@@ -23,6 +23,7 @@
         DOM.content = document.getElementById('sales-page-content');
         DOM.restaurantSelect = document.getElementById('restaurant-select');
         DOM.periodSelect = document.getElementById('period-select');
+        DOM.channelSelect = document.getElementById('sales-channel-select');
         DOM.dateFrom = document.getElementById('sales-date-from');
         DOM.dateTo = document.getElementById('sales-date-to');
         DOM.adminAvatar = document.getElementById('sales-topbar-avatar');
@@ -70,6 +71,8 @@
         document.getElementById('view-title').textContent='Дашборд';
         DOM.restaurantSelect.value='';
         DOM.periodSelect.value='1d';
+        DOM.channelSelect.value='all';
+        syncExecutiveChannelFilter();
         setSalesMenuOpen(false, false);
         document.getElementById('sales-app-shell').hidden = true;
         document.getElementById('sales-login-screen').hidden = false;
@@ -150,7 +153,11 @@
         } catch (e) { console.error(e); }
     }
 
+    const executiveChannelViews=new Set(['overview','restaurants','channels','factors','deviations','discounts']);
+    const executiveChannelLabels={all:'Все каналы',hall:'Зал',delivery:'Доставка',other:'Не распределено'};
+    function syncExecutiveChannelFilter(){document.getElementById('sales-channel-field').hidden=!executiveChannelViews.has(state.view);}
     async function loadDashboard() {
+        syncExecutiveChannelFilter();
         if(state.view==='reports' && state.reportIndex!==null)return;
         if(state.view==='settings'){await loadOrderTypeSettings();return;}
         if(state.view==='plans'){await renderExecutivePlans();return;}
@@ -173,7 +180,7 @@
         try {
             const res = await apiFetch('/api/sales/dashboard', {
                 method: 'POST',
-                body: JSON.stringify({ restaurant_key: restaurantKey, restaurant_keys: state.selectedRestaurants, period, date_from: DOM.dateFrom.value, date_to: DOM.dateTo.value }),
+                body: JSON.stringify({ restaurant_key: restaurantKey, restaurant_keys: state.selectedRestaurants, period, date_from: DOM.dateFrom.value, date_to: DOM.dateTo.value, channel: executiveChannelViews.has(state.view)?DOM.channelSelect.value:'all' }),
             });
 
             if (requestId !== state.dashboardRequest) return;
@@ -564,7 +571,7 @@
         const top=document.createElement('div');top.className='executive-search-heading';
         const heading=document.createElement('h2');heading.textContent=title+' по ресторанам';
         const close=document.createElement('button');close.type='button';close.className='btn btn-secondary';close.textContent='Закрыть';close.onclick=()=>dialog.close();top.append(heading,close);dialog.append(top);
-        const period=document.createElement('p');period.className='section-note executive-metric-period';const previous=data.overview?.previous_metrics||{};period.textContent='Период: '+formatDate(DOM.dateFrom.value)+' — '+formatDate(DOM.dateTo.value)+(previous.date_from?' · Сравнение: '+formatDate(previous.date_from)+' — '+formatDate(previous.date_to):'')+(data.overview?.cutoff_hour==null?'':' · До '+String(data.overview.cutoff_hour).padStart(2,'0')+':00 МСК');dialog.append(period);
+        const period=document.createElement('p');period.className='section-note executive-metric-period';const previous=data.overview?.previous_metrics||{};period.textContent='Канал: '+(executiveChannelLabels[data.overview?.channel||'all']||'Все каналы')+' · Период: '+formatDate(DOM.dateFrom.value)+' — '+formatDate(DOM.dateTo.value)+(previous.date_from?' · Сравнение: '+formatDate(previous.date_from)+' — '+formatDate(previous.date_to):'')+(data.overview?.cutoff_hour==null?'':' · До '+String(data.overview.cutoff_hour).padStart(2,'0')+':00 МСК');dialog.append(period);
         const wrap=document.createElement('div');wrap.className='table-wrap executive-table';
         const table=document.createElement('table');table.className='table';
         table.innerHTML='<thead><tr><th>Ресторан</th><th>Текущий период</th><th>Сравнение</th><th>Изменение</th></tr></thead><tbody></tbody>';
@@ -699,7 +706,7 @@
         if(state.view==='overview'){
             const cards=Array.from(DOM.content.querySelectorAll('.sales-v2-kpi:not([hidden])'));
             if(!cards.length){showToast('Дождитесь загрузки данных','error');return;}
-            const rows=[['Показатель','Значение','Предыдущий период'],...cards.map(card=>[card.querySelector('.sales-v2-kpi-heading span:last-child').textContent,(card.dataset.executiveValue===''?'—':card.dataset.executiveFormat==='number'?formatNumber(Number(card.dataset.executiveValue)):card.dataset.executiveFormat==='percent'?Number(card.dataset.executiveValue).toFixed(1)+'%':money(Number(card.dataset.executiveValue))),card.querySelector('.sales-kpi-comparison b')?.textContent||'—'])];
+            const rows=[['Канал продаж',executiveChannelLabels[state.dashboardData?.overview?.channel||'all']||'Все каналы'],['Показатель','Значение','Предыдущий период'],...cards.map(card=>[card.querySelector('.sales-v2-kpi-heading span:last-child').textContent,(card.dataset.executiveValue===''?'—':card.dataset.executiveFormat==='number'?formatNumber(Number(card.dataset.executiveValue)):card.dataset.executiveFormat==='percent'?Number(card.dataset.executiveValue).toFixed(1)+'%':money(Number(card.dataset.executiveValue))),card.querySelector('.sales-kpi-comparison b')?.textContent||'—'])];
             const chart=state.dashboardData?.turnover_chart;
             if(chart?.points?.length){
                 rows.push([],['Период','ТО','Зал','Доставка','ТО сравнения','Зал сравнения','Доставка сравнения']);
@@ -739,7 +746,7 @@
         const head=cols=>'<thead><tr>'+cols.map(c=>'<th scope="col">'+esc(c)+'</th>').join('')+'</tr></thead>';
         const table=(cols,body)=>'<div class="table-wrap executive-table"><table class="table">'+head(cols)+'<tbody>'+body+'</tbody></table></div>';
         const tr=(r,cells)=>'<tr><th scope="row">'+esc(r.name)+'</th>'+cells.map(c=>'<td>'+c+'</td>').join('')+'</tr>';
-        DOM.content.innerHTML='<div class="intro"><div><h2>'+titles[view]+'</h2><p>'+subtitles[view]+'</p><p class="section-note">Период: '+esc(period)+' · Сравнение: '+esc(comparison)+'</p></div><button type="button" class="btn btn-secondary" id="executive-export">Экспорт CSV</button></div>'+
+        DOM.content.innerHTML='<div class="intro"><div><h2>'+titles[view]+'</h2><p>'+subtitles[view]+'</p><p class="section-note">Период: '+esc(period)+' · Сравнение: '+esc(comparison)+' · '+esc(executiveChannelLabels[data.overview?.channel||'all']||'Все каналы')+'</p></div><button type="button" class="btn btn-secondary" id="executive-export">Экспорт CSV</button></div>'+
           (view==='restaurants'?'<section class="panel"><h3>Сравнение ресторанов</h3><div class="executive-compare-controls"><label>Ресторан A<select id="exec-compare-a" class="form-input"></select></label><label>Ресторан B<select id="exec-compare-b" class="form-input"></select></label></div><div id="exec-compare-result"></div></section>':'')+
           '<section class="panel"><div class="executive-compare-controls"><label>Поиск ресторана<input id="exec-rest-search" type="search" class="form-input" placeholder="Название"></label>'+(view==='deviations'?'<label>Порог падения<select id="exec-threshold" class="form-input"><option value="0">Любое</option><option value="5">От 5%</option><option value="10">От 10%</option><option value="15">От 15%</option></select></label>':'')+'</div><div id="exec-analytics-result"></div></section>';
         const result=document.getElementById('exec-analytics-result');
@@ -841,7 +848,7 @@
             const options=state.restaurants.map(r=>'<label class="rest-restaurant-option"><input type="checkbox" class="rest-restaurant-check" value="'+esc(r.key)+'" '+(selectedRestaurants.includes(r.key)?'checked':'')+'><span>'+esc(r.name)+'</span></label>').join('');
             DOM.content.innerHTML=
                 '<div class="sales-v2-dashboard">'+
-                '<div class="sales-v2-heading"><div><div class="sales-v2-eyebrow">WOKKER SALES <span class="sales-v3-slash">/</span> КОМАНДНЫЙ ЦЕНТР</div><h2>Пульс продаж<span class="sales-v3-heading-period"> · обзор</span></h2><p>Контроль товарооборота, динамики и эффективности ресторанов · '+esc(availableDates)+'</p></div><div class="sales-v2-status"><span class="sales-v2-status-dot"></span> Источник: iiko</div></div>'+ 
+                '<div class="sales-v2-heading"><div><div class="sales-v2-eyebrow">WOKKER SALES <span class="sales-v3-slash">/</span> КОМАНДНЫЙ ЦЕНТР</div><h2>Пульс продаж<span class="sales-v3-heading-period"> · обзор</span></h2><p>Контроль товарооборота, динамики и эффективности ресторанов · '+esc(availableDates)+' · '+esc(executiveChannelLabels[o.channel||'all']||'Все каналы')+'</p></div><div class="sales-v2-status"><span class="sales-v2-status-dot"></span> Источник: iiko</div></div>'+ 
                 '<div class="sales-v2-toolbar"><div class="sales-v2-presets">'+[['1d','Сегодня'],['7d','7 дней'],['30d','30 дней'],['90d','90 дней'],['365d','Год']].map(p=>'<button type="button" class="rest-period '+(DOM.periodSelect.value===p[0]?'selected':'')+'" data-rest-period="'+p[0]+'">'+p[1]+'</button>').join('')+'</div><div class="sales-v2-date-range"><label>С даты <input type="date" id="sales-inline-date-from" value="'+esc(DOM.dateFrom.value||'')+'"></label><label>По дату <input type="date" id="sales-inline-date-to" value="'+esc(DOM.dateTo.value||'')+'"></label></div></div>'+
                 (o.cutoff_hour==null?'':'<p class="executive-comparison-note">Срез до '+String(o.cutoff_hour).padStart(2,'0')+':00 МСК · Сравнение с тем же днём прошлой недели. Записи без часа открытия не входят в этот срез.</p>')+
                 '<div class="sales-v2-kpis sales-v4-kpis sales-compact-kpis">'+
@@ -1213,6 +1220,7 @@
             ++state.dashboardRequest;
             executiveChartCleanup?.();
             state.view = button.dataset.view;
+            syncExecutiveChannelFilter();
             state.reportIndex = null;
             sessionStorage.removeItem('wokker_sales_report');
             ++state.recordsRequest;
@@ -1262,6 +1270,7 @@
         DOM.dateFrom.addEventListener('change', () => { if (DOM.periodSelect.value === 'custom') loadDashboard(); });
         DOM.dateTo.addEventListener('change', () => { if (DOM.periodSelect.value === 'custom') loadDashboard(); });
         DOM.restaurantSelect.addEventListener('change',()=>{state.selectedRestaurants=null;loadDashboard();});
+        DOM.channelSelect.addEventListener('change',loadDashboard);
 
         // Одна кнопка загрузки отчёта iiko
         document.getElementById('btn-import-iiko').addEventListener('click', openUploadModal);

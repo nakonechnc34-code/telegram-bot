@@ -4,7 +4,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 HTML = (ROOT / "frontend/sales.html").read_text(encoding="utf-8")
 JS = (ROOT / "frontend/sales.js").read_text(encoding="utf-8")
-CSS = (ROOT / "frontend/sales.css").read_text(encoding="utf-8")
+CSS = (ROOT / "frontend/sales.css").read_text(encoding="utf-8") + (ROOT / "frontend/sales-v47.css").read_text(encoding="utf-8")
 API = (ROOT / "routes/sales.py").read_text(encoding="utf-8")
 
 
@@ -16,14 +16,15 @@ def test_dashboard_period_presets_supported_by_api():
 
 
 def test_reference_dashboard_layout():
-    for item in ("sales-v2-dashboard", "sales-v2-kpis", "sales-leading-chart",
-                 "sales-v2-restaurant-panel", "rest-restaurant-check",
-                 "sales-v2-presets"):
-        assert item in JS
-        assert item in CSS
-    for label in ("ТОВАРООБОРОТ", "Средний чек", "Чеки", "Гости", "Доля доставки"):
-        assert label in JS
-
+    for widget in ("trend", "structure", "ranking", "insights"):
+        assert f'data-widget="{widget}"' in JS
+    for label in ("Обзор продаж", "Структура продаж", "Эффективность ресторанов", "WOKKER Insights"):
+        assert label in HTML + JS
+    assert 'href="/sales-v47.css"' in HTML
+    assert 'id="v47-multi-host"' in HTML
+    assert 'class="v47-period-presets' in HTML
+    assert 'grid-template-columns:repeat(12,minmax(0,1fr))' in CSS
+    assert "const executiveCardIds=['sales','change','hall','delivery','checks','average','discounts']" in JS
 
 def test_unavailable_metrics_not_fabricated():
     # The dashboard must not manufacture receipt counts, average receipt or discounts
@@ -56,22 +57,15 @@ def test_restaurant_turnover_api_still_provides_channel_split():
     assert 'restaurant_channels.setdefault(' in API
 
 
-def test_turnover_chart_defaults_to_today_and_ends_dashboard():
-    html = (ROOT / "frontend/sales.html").read_text(encoding="utf-8")
-    assert '<option value="1d" selected>Сегодня</option>' in html
+def test_turnover_chart_defaults_to_today_and_preserves_four_widgets():
+    assert '<option value="1d" selected>Сегодня</option>' in HTML
     assert "period: '1d'" in JS
-    assert "sales-leading-chart" in JS
-    dashboard = JS.split("'<div class=\"sales-v2-dashboard\">", 1)[1].split(
-        "DOM.content.querySelectorAll('[data-rest-period]')", 1
-    )[0]
-    assert dashboard.strip().endswith("'</div></div>';")
-    for token in ("restaurantTurnoverPanel", "sales-v3-context-strip",
-                  "sales-v4-secondary-stats", "sales-v4-layout", "sales-v4-insights"):
-        assert token not in dashboard
+    assert '<option value="cumulative" selected>Накопительно</option>' in JS
+    assert "widgets.structure+widgets.ranking+widgets.insights" in JS
     for key in ("total", "hall", "delivery", "previous"):
         assert f'data-sales-chart-series="{key}"' in JS
     assert "turnoverChart.granularity==='hour'" in JS
-
+    assert "ctx.fillRect(" in JS
 
 def test_turnover_chart_uses_scoped_current_and_comparison_periods():
     assert '"turnover_chart": chart_series' in API

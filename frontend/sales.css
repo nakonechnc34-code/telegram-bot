@@ -653,3 +653,13 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
 .sales-v2-kpi-heading svg{width:18px;height:18px;display:block}
 @media(min-width:851px){.topbar .eyebrow,.topbar .page-title{display:none}.topbar{min-height:0;padding-block:10px}.content{padding-top:16px}}
 @media(prefers-reduced-motion:reduce){.sales-v2-kpi,.btn,.nav-link,.rest-period,.modal,.modal-overlay{animation:none!important;transition:none!important}}
+
+/* Executive dashboard personalization: accessible, no decorative motion. */
+.executive-layout-toolbar{display:flex;flex-direction:column;align-items:flex-end;gap:12px;margin:12px 0}
+.executive-layout-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:8px;width:100%;background:#fff;border:1px solid #e1e6ed;border-radius:10px;padding:12px}
+.executive-layout-options[hidden],.sales-v2-kpi[hidden]{display:none!important}
+.executive-layout-option{display:flex;align-items:center;gap:6px;border:1px solid #e1e6ed;border-radius:7px;padding:8px}
+.executive-layout-option label{display:flex;align-items:center;gap:8px;flex:1;font-size:13px}
+.executive-layout-option .btn{min-width:32px;padding:4px 8px}
+.executive-editable{cursor:grab;border-style:dashed!important}
+.executive-editable:active{cursor:grabbing}

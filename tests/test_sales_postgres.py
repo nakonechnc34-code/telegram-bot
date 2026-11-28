@@ -110,6 +110,31 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch):
             assert not empty["executive_restaurants"]
             all_data = await call(sales.sales_dashboard, {"period":"1d"}, admin)
             assert all_data["overview"]["total_sales"] == 10999
+            # The channel restriction must apply to current, prior, restaurant,
+            # hourly and KPI aggregates, not just the rendered chart.
+            hall = await call(sales.sales_dashboard, {"period":"1d","channel":"hall"})
+            assert hall["overview"]["channel"] == "hall"
+            assert hall["overview"]["total_sales"] == 800
+            assert hall["overview"]["checks"] == 8
+            assert hall["overview"]["discounts"] == 100
+            assert hall["overview"]["previous_metrics"]["total_sales"] == 500
+            assert hall["previous_total_sales"] == 500
+            assert hall["turnover_chart"]["points"][10]["has_data"] is False
+            assert hall["turnover_chart"]["points"][15]["total"] == 800
+            assert hall["turnover_chart"]["points"][15]["previous"]["total"] == 500
+            assert next(r for r in hall["executive_restaurants"] if r["key"]=="a")["current"]["sales"] == 800
+            delivery = await call(sales.sales_dashboard, {"period":"1d","channel":"delivery"})
+            assert delivery["overview"]["total_sales"] == 200
+            assert delivery["overview"]["checks"] == 2
+            assert delivery["overview"]["previous_metrics"]["total_sales"] == 300
+            assert delivery["overview"]["avg_check"] == 100
+            other = await call(sales.sales_dashboard, {"period":"1d","channel":"other"})
+            assert other["overview"]["has_data"] is False
+            other_admin = await call(sales.sales_dashboard, {"period":"1d","channel":"other"}, admin)
+            assert other_admin["overview"]["total_sales"] == 9999
+            await call(sales.sales_dashboard, {"period":"1d","channel":"delivery","restaurant_key":"b"}, status=403)
+            await call(sales.sales_dashboard, {"period":"1d","channel":"invalid"}, status=400)
+
 
             day = {"date_from":"2026-11-28","date_to":"2026-11-28"}
             settings = await call(sales.sales_order_type_settings, {"action":"get",**day})

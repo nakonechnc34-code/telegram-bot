@@ -263,3 +263,33 @@ test('Executive CSV export contains the displayed metrics and omits unavailable 
   expect(csv).toContain('"10:00";"1200";"700";"500";"1000";"600";"400"');
   expect(csv).toContain('"11:00";"";"";"";"800";"400";"400"');
 });
+
+test('KPI drill-down displays authorized restaurant values and restores focus',async ({page})=>{
+  await openSales(page);
+  await page.route('**/api/sales/dashboard',route=>route.fulfill({json:{success:true,data:{
+    overview:{total_sales:1500,has_data:true,cutoff_hour:16,previous_metrics:{total_sales:1000,date_from:'2026-11-22',date_to:'2026-11-22'}},imports:[],
+    executive_restaurants:[
+      {key:'a',name:'Ресторан А',current:{sales:1500,checks:10},previous:{sales:1000,checks:8}},
+      {key:'b',name:'Ресторан Б',current:null,previous:{sales:0,checks:0}}
+    ]
+  }}}));
+  await page.reload();
+  const button=page.getByRole('button',{name:'Чистый товарооборот по ресторанам',exact:true});
+  await expect(button).toBeVisible();
+  await button.click();
+  const dialog=page.getByRole('dialog',{name:'Чистый товарооборот по ресторанам'});
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText('До 16:00 МСК');
+  const a=dialog.getByRole('row').filter({hasText:'Ресторан А'});
+  await expect(a.locator('td').nth(0)).toContainText(/1\s?500/);
+  await expect(a.locator('td').nth(2)).toContainText('500');
+  const b=dialog.getByRole('row').filter({hasText:'Ресторан Б'});
+  await expect(b.locator('td').nth(0)).toHaveText('—');
+  await expect(b.locator('td').nth(2)).toHaveText('—');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(button).toBeFocused();
+  await page.locator('#sales-sidebar [data-view="restaurants"]').click();
+  await expect(page.locator('#period-select')).toBeVisible();
+  await expect(page.locator('#restaurant-select')).toBeVisible();
+});

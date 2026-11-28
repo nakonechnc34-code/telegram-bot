@@ -13,6 +13,7 @@ import secrets
 import hashlib
 import logging
 from datetime import datetime, date, timedelta
+from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
 from functools import wraps
 
@@ -861,6 +862,97 @@ def _executive_restaurant_metrics(rows, mapping):
         gross = item["sales"] + item["discounts"] if item["discounts"] is not None else None
         item["discount_share"] = 100 * item["discounts"] / gross if gross and gross > 0 else None
     return result
+
+
+def _parse_sales_plan_amount(value):
+    """Validate a nonnegative amount without silently rounding."""
+    if type(value) not in (str, int, float):
+        raise ValueError("Некорректная сумма плана")
+    try:
+        amount = Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        raise ValueError("Некорректная сумма плана") from None
+    if not amount.is_finite() or amount < 0 or amount > Decimal("999999999999.99"):
+        raise ValueError("Некорректная сумма плана")
+    if amount.as_tuple().exponent < -2:
+        raise ValueError("Допустимо не более двух знаков после запятой")
+    return amount
+
+
+@routes.post("/api/sales/plans")
+@sales_required
+async def sales_plans(request: web.Request) -> web.Response:
+    user = request["admin"]
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise ValueError()
+        action = body.get("action", "get")
+        start = date.fromisoformat(body["date_from"])
+        end = date.fromisoformat(body["date_to"])
+        if action not in ("get", "save") or not 0 <= (end-start).days <= 366 or (action == "save" and start != end):
+            raise ValueError()
+    except (KeyError, ValueError, TypeError):
+        return web.json_response({"error": "Выберите период до 367 дней; план сохраняется за один день"}, status=400)
+    if action == "save" and not user.get("is_super_admin"):
+        return web.json_response({"error": "Редактирование планов доступно супер-администратору"}, status=403)
+    allowed = await _sales_restaurant_scope(request)
+    key = body.get("restaurant_key")
+    selected = body.get("restaurant_keys")
+    if key is not None and (not isinstance(key, str) or not key):
+        return web.json_response({"error": "Некорректный ресторан"}, status=400)
+    if selected is not None and (not isinstance(selected, list) or len(selected) > 5000 or any(not isinstance(k, str) or not k for k in selected)):
+        return web.json_response({"error": "Некорректный список ресторанов"}, status=400)
+    if allowed is not None and ((key and key not in allowed) or (selected is not None and any(k not in allowed for k in selected))):
+        return web.json_response({"error": "Forbidden"}, status=403)
+    scoped = [key] if key else list(dict.fromkeys(selected)) if selected is not None else allowed
+    days = (end-start).days+1
+    try:
+        async with db.get_pool(request.app).acquire() as conn:
+            if action == "save":
+                if not key:
+                    return web.json_response({"error": "Выберите ресторан"}, status=400)
+                if not await conn.fetchval("SELECT EXISTS(SELECT 1 FROM restaurants WHERE key=$1)", key):
+                    return web.json_response({"error": "Ресторан не найден"}, status=404)
+                try:
+                    amount = _parse_sales_plan_amount(body.get("amount"))
+                except ValueError as exc:
+                    return web.json_response({"error": str(exc)}, status=400)
+                await conn.execute("""
+                    INSERT INTO sales_daily_plans (restaurant_key,plan_date,amount,updated_by)
+                    VALUES ($1,$2,$3,$4)
+                    ON CONFLICT (restaurant_key,plan_date) DO UPDATE
+                    SET amount=EXCLUDED.amount, updated_by=EXCLUDED.updated_by, updated_at=NOW()
+                """, key, start, amount, user["user_id"])
+            rows = await conn.fetch("""
+                WITH plans AS (
+                    SELECT restaurant_key, SUM(amount) AS plan, COUNT(*) AS plan_days
+                    FROM sales_daily_plans WHERE plan_date BETWEEN $1 AND $2
+                      AND ($3::text[] IS NULL OR restaurant_key=ANY($3::text[]))
+                    GROUP BY restaurant_key
+                ), actual AS (
+                    SELECT restaurant_key, SUM(total_amount) AS actual, COUNT(DISTINCT sale_date) AS actual_days
+                    FROM sales_records WHERE sale_date BETWEEN $1 AND $2
+                      AND ($3::text[] IS NULL OR restaurant_key=ANY($3::text[]))
+                    GROUP BY restaurant_key
+                )
+                SELECT r.key,r.name,p.plan,p.plan_days,a.actual,a.actual_days
+                FROM restaurants r LEFT JOIN plans p ON p.restaurant_key=r.key
+                LEFT JOIN actual a ON a.restaurant_key=r.key
+                WHERE ($3::text[] IS NULL OR r.key=ANY($3::text[]))
+                ORDER BY r.name
+            """, start, end, scoped)
+    except UndefinedTableError:
+        return web.json_response({"error": "Требуется миграция планов Sales"}, status=503)
+    return web.json_response({"success": True, "data": {
+        "date_from": str(start), "date_to": str(end), "days": days,
+        "can_edit": bool(user.get("is_super_admin")),
+        "restaurants": [{"key": row["key"], "name": row["name"],
+            "plan": float(row["plan"]) if row["plan"] is not None else None,
+            "plan_days": int(row["plan_days"] or 0),
+            "actual": float(row["actual"]) if row["actual"] is not None else None,
+            "actual_days": int(row["actual_days"] or 0)} for row in rows],
+    }}, headers={"Cache-Control": "no-store"})
 
 
 @routes.post("/api/sales/dashboard")

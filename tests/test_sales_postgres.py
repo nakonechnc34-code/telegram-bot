@@ -38,9 +38,9 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch):
             await conn.execute(f'CREATE SCHEMA "{schema}"')
             await conn.execute(f'SET search_path TO "{schema}"')
             await conn.execute("""
-                CREATE TABLE restaurants (key text PRIMARY KEY, name text NOT NULL);
+                CREATE TABLE restaurants (key text PRIMARY KEY, name text NOT NULL, address text, sort integer, territory_manager_id bigint);
                 CREATE TABLE users (user_id bigint PRIMARY KEY, full_name text);
-                INSERT INTO restaurants VALUES ('a','A'),('b','B'),('office','Офис'),('empty','C');
+                INSERT INTO restaurants (key,name,territory_manager_id) VALUES ('a','A',2),('b','B',1),('office','Офис',1),('empty','C',NULL);
                 INSERT INTO users VALUES (1,'Admin'),(2,'Manager');
             """)
             for filename in ("002_create_sales_tables.sql", "004_sales_order_type_settings.sql",
@@ -83,6 +83,14 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch):
                 assert response.status == status, response.text
                 return json.loads(response.text).get("data")
 
+            directory = await call(sales.sales_restaurants, {})
+            assert {r["key"] for r in directory} == {"a", "empty"}
+            a = next(r for r in directory if r["key"] == "a")
+            assert a["territory_manager_id"] == "2"
+            assert a["territory_manager_name"] == "Manager"
+            assert next(r for r in directory if r["key"] == "empty")["territory_manager_id"] is None
+            admin_directory = await call(sales.sales_restaurants, {}, admin)
+            assert {r["key"] for r in admin_directory} == {"a", "b", "empty"}
             data = await call(sales.sales_dashboard, {"period": "1d"})
             overview = data["overview"]
             assert overview["total_sales"] == 1000

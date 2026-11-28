@@ -325,3 +325,24 @@ test('Restaurant filters batch selections, preserve search and apply the exact s
   await expect(page.locator('#exec-rest-count')).toHaveText('Выбрано 1 из 3');
   await expect(page.locator('#exec-rest-apply')).toBeDisabled();
 });
+
+test('Channel filter reloads authorized analytics and does not change full daily plans', async ({page})=>{
+  await openSales(page);
+  const requests=[];
+  await page.route('**/api/sales/dashboard',route=>{
+    const params=route.request().postDataJSON();requests.push(params);
+    return route.fulfill({json:{success:true,data:{overview:{channel:params.channel,total_sales:params.channel==='delivery'?200:1000,has_data:true},imports:[]}}});
+  });
+  const channel=page.locator('#sales-channel-select');
+  await channel.selectOption('delivery');
+  await expect.poll(()=>requests.at(-1)?.channel).toBe('delivery');
+  await expect(page.locator('[data-executive-card="sales"] strong')).toHaveText(/200/);
+  await page.locator('#sales-sidebar [data-view="restaurants"]').click();
+  await expect(channel).toBeVisible();
+  await expect(channel).toHaveValue('delivery');
+  await page.locator('#sales-sidebar [data-view="plans"]').click();
+  await expect(channel).toBeHidden();
+  await page.locator('#sales-sidebar [data-view="overview"]').click();
+  await expect(channel).toHaveValue('delivery');
+  await expect(page.locator('[data-executive-card="sales"] strong')).toHaveText(/200/);
+});

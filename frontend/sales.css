@@ -630,3 +630,26 @@ button:focus-visible,input:focus-visible,select:focus-visible,[tabindex]:focus-v
 .workspace, #sales-page-content, #sales-page-content .panel { min-width: 0; max-width: 100%; }
 .turnover-report-scroll, .hourly-report-scroll, .table-wrap { max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; }
 @media (max-width: 850px) { .hourly-report-filters input, .hourly-report-filters select { font-size: 16px; min-width: 0; max-width: 100%; } }
+
+/* Executive V4.7: functional motion and restrained financial typography. */
+:root{--exec-ink:#172338;--exec-muted:#66748a;--exec-line:#e1e6ed;--exec-red:#c92535;--exec-ease:cubic-bezier(.2,0,0,1)}
+body{background:#f3f5f8;font-family:Inter,"Segoe UI",system-ui,Arial,sans-serif;font-variant-numeric:tabular-nums}
+.sales-v2-dashboard,.sales-v2-panel,.sales-v2-kpi,.panel,.table-wrap{color:var(--exec-ink)}
+.sales-v2-panel,.sales-v2-kpi,.panel{border:1px solid var(--exec-line);border-radius:10px;box-shadow:0 2px 6px #17233805;background:#fff}
+.sales-v2-kpi{transition:border-color 160ms var(--exec-ease),box-shadow 160ms var(--exec-ease);transform:none}
+.sales-v2-kpi:hover{transform:none;border-color:#aab8ca;box-shadow:0 3px 12px #1723380a}
+.sales-v2-kpi>strong{font-variant-numeric:tabular-nums lining-nums;letter-spacing:-.045em;font-weight:700;color:var(--exec-ink)}
+.sales-v2-kpi-heading,.sales-v2-muted{color:var(--exec-muted)}
+.btn,.rest-period,.nav-link,.modal-close{transition:background-color 160ms var(--exec-ease),color 160ms var(--exec-ease),border-color 160ms var(--exec-ease);box-shadow:none}
+.btn:hover,.btn:active,.nav-link:hover,.rest-period:hover{transform:none}
+.btn{border-radius:7px;min-height:36px;font-weight:600}
+.btn-primary{background:var(--exec-red);border-color:var(--exec-red);color:#fff}
+.btn-secondary{background:#fff;border:1px solid #d5dde7;color:#344359}
+.btn-secondary:hover{background:#f5f7fa;border-color:#aab8ca}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid #315b90;outline-offset:3px}
+.workspace-context{display:none}
+.sales-v2-heading{margin-top:0}
+.sales-v2-kpi-heading .sales-v2-icon{background:#f1f4f8;color:#526174;box-shadow:none}
+.sales-v2-kpi-heading svg{width:18px;height:18px;display:block}
+@media(min-width:851px){.topbar .eyebrow,.topbar .page-title{display:none}.topbar{min-height:0;padding-block:10px}.content{padding-top:16px}}
+@media(prefers-reduced-motion:reduce){.sales-v2-kpi,.btn,.nav-link,.rest-period,.modal,.modal-overlay{animation:none!important;transition:none!important}}

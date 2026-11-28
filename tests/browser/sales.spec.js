@@ -241,3 +241,25 @@ test('Executive chart reveals comparative values and persists its dimensions', a
   await expect(layout).toHaveAttribute('data-chart-size','large');
   await expect(layout).toHaveAttribute('data-chart-width','wide');
 });
+
+test('Executive CSV export contains the displayed metrics and omits unavailable chart data',async ({page})=>{
+  const fs=require('node:fs/promises');
+  await openSales(page);
+  await page.route('**/api/sales/dashboard',route=>route.fulfill({json:{success:true,data:{
+    overview:{total_sales:1200,has_data:true,cutoff_hour:12},imports:[],
+    turnover_chart:{granularity:'hour',previous_has_data:true,points:[
+      {label:'10:00',total:1200,hall:700,delivery:500,has_data:true,previous:{total:1000,hall:600,delivery:400},previous_has_data:true},
+      {label:'11:00',total:0,hall:0,delivery:0,has_data:false,previous:{total:800,hall:400,delivery:400},previous_has_data:true}
+    ]}
+  }}}));
+  await page.reload();
+  await expect(page.locator('#sales-turnover-chart')).toBeVisible();
+  const downloadPromise=page.waitForEvent('download');
+  await page.locator('#btn-export').click();
+  const download=await downloadPromise;
+  expect(download.suggestedFilename()).toBe('sales-overview.csv');
+  const csv=await fs.readFile(await download.path(),'utf8');
+  expect(csv).toContain('"Чистый товарооборот"');
+  expect(csv).toContain('"10:00";"1200";"700";"500";"1000";"600";"400"');
+  expect(csv).toContain('"11:00";"";"";"";"800";"400";"400"');
+});

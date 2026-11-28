@@ -209,3 +209,35 @@ test('Executive quick search and favorite reports persist across reloads', async
   await page.getByRole('button',{name:'Убрать из избранного: Почасовая выручка',exact:true}).click();
   await expect(favorites.getByRole('button',{name:'Почасовая выручка',exact:true})).toHaveCount(0);
 });
+
+test('Executive chart reveals comparative values and persists its dimensions', async ({page})=>{
+  await openSales(page);
+  await page.route('**/api/sales/dashboard',route=>route.fulfill({json:{success:true,data:{overview:{total_sales:1200},imports:[],turnover_chart:{granularity:'hour',previous_has_data:true,comparison_label:'Прошлая неделя',points:[
+    {label:'10:00',total:1200,hall:700,delivery:500,has_data:true,previous:{total:1000,hall:600,delivery:400},previous_has_data:true},
+    {label:'11:00',total:0,hall:0,delivery:0,has_data:false,previous:{total:800,hall:400,delivery:400},previous_has_data:true}
+  ]}}}}));
+  await page.reload();
+  const canvas=page.locator('#sales-turnover-chart'), reading=page.locator('#executive-chart-reading');
+  await expect(canvas).toBeVisible();
+  await page.locator('[data-sales-chart-series="previous"]').check();
+  await canvas.focus();
+  await canvas.press('Home');
+  await expect(reading).toContainText('10:00');
+  await expect(reading).toContainText(/1\s?200/);
+  await expect(reading).toContainText(/1\s?000/);
+  await canvas.press('ArrowRight');
+  await expect(reading).toContainText('11:00');
+  await expect(reading).toContainText('Нет данных');
+  await canvas.press('Escape');
+  await expect(page.locator('#executive-chart-tooltip')).toBeHidden();
+  await page.getByRole('button',{name:'Настроить дашборд',exact:true}).click();
+  await page.getByLabel('Высота графика',{exact:true}).selectOption('large');
+  await page.getByLabel('Ширина графика',{exact:true}).selectOption('wide');
+  await page.getByRole('button',{name:'Готово',exact:true}).click();
+  const layout=page.locator('.sales-chart-filter-layout');
+  await expect(layout).toHaveAttribute('data-chart-size','large');
+  await expect(layout).toHaveAttribute('data-chart-width','wide');
+  await page.reload();
+  await expect(layout).toHaveAttribute('data-chart-size','large');
+  await expect(layout).toHaveAttribute('data-chart-width','wide');
+});

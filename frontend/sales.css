@@ -737,3 +737,6 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
 .executive-chart-reading{font-size:12px;color:#526174;min-height:34px;padding:8px 0;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .executive-profile-tools label{display:grid;gap:5px;flex:1 1 200px;min-width:0;font-size:12px;color:#526174}
 @media(max-width:650px){.sales-chart-filter-layout[data-chart-size="standard"] .sales-leading-chart-area{height:260px}.sales-chart-filter-layout[data-chart-size="large"] .sales-leading-chart-area{height:350px}.sales-chart-filter-layout[data-chart-size="compact"] .sales-leading-chart-area{height:210px}}
+
+/* Upload is available from the dedicated import panel only. */
+#btn-import-iiko[hidden]{display:none!important}

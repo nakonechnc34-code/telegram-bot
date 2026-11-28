@@ -574,12 +574,13 @@
         const period=document.createElement('p');period.className='section-note executive-metric-period';const previous=data.overview?.previous_metrics||{};period.textContent='Канал: '+(executiveChannelLabels[data.overview?.channel||'all']||'Все каналы')+' · Период: '+formatDate(DOM.dateFrom.value)+' — '+formatDate(DOM.dateTo.value)+(previous.date_from?' · Сравнение: '+formatDate(previous.date_from)+' — '+formatDate(previous.date_to):'')+(data.overview?.cutoff_hour==null?'':' · До '+String(data.overview.cutoff_hour).padStart(2,'0')+':00 МСК');dialog.append(period);
         const wrap=document.createElement('div');wrap.className='table-wrap executive-table';
         const table=document.createElement('table');table.className='table';
-        table.innerHTML='<thead><tr><th>Ресторан</th><th>Текущий период</th><th>Сравнение</th><th>Изменение</th></tr></thead><tbody></tbody>';
+        const discountDetail=id==='discounts';
+        table.innerHTML='<thead><tr><th>Ресторан</th><th>Текущий период</th><th>Сравнение</th><th>Изменение</th>'+(discountDetail?'<th>Доля скидок</th><th>Прошлая доля</th><th>Изм., п.п.</th>':'')+'</tr></thead><tbody></tbody>';
         const body=table.querySelector('tbody'), format=v=>v==null?'—':metric==='checks'?formatNumber(v):money(v);
         const rows=(data.executive_restaurants||[]).filter(r=>r.current||r.previous);
-        rows.sort((a,b)=>(b.current?.[metric]??-Infinity)-(a.current?.[metric]??-Infinity));
-        rows.forEach(r=>{const c=r.current?.[metric],p=r.previous?.[metric];const tr=document.createElement('tr');[r.name,format(c),format(p),format(c==null||p==null?null:c-p)].forEach((value,i)=>{const td=document.createElement(i===0?'th':'td');if(i===0)td.scope='row';td.textContent=value;tr.append(td);});body.append(tr);});
-        if(!rows.length){const tr=document.createElement('tr'),td=document.createElement('td');td.colSpan=4;td.textContent='Нет данных за выбранный период';tr.append(td);body.append(tr);}
+        rows.sort((a,b)=>(b.current?.[discountDetail?'discount_share':metric]??-Infinity)-(a.current?.[discountDetail?'discount_share':metric]??-Infinity));
+        rows.forEach(r=>{const c=r.current?.[metric],p=r.previous?.[metric];const tr=document.createElement('tr');const values=[r.name,format(c),format(p),format(c==null||p==null?null:c-p)];if(discountDetail){const cs=r.current?.discount_share,ps=r.previous?.discount_share;values.push(cs==null?'—':cs.toFixed(1)+'%',ps==null?'—':ps.toFixed(1)+'%',cs==null||ps==null?'—':((cs-ps)>0?'+':'')+(cs-ps).toFixed(1));}values.forEach((value,i)=>{const td=document.createElement(i===0?'th':'td');if(i===0)td.scope='row';td.textContent=value;tr.append(td);});body.append(tr);});
+        if(!rows.length){const tr=document.createElement('tr'),td=document.createElement('td');td.colSpan=discountDetail?7:4;td.textContent='Нет данных за выбранный период';tr.append(td);body.append(tr);}
         wrap.append(table);dialog.append(wrap);
         const exportButton=document.createElement('button');exportButton.className='btn btn-secondary';exportButton.type='button';exportButton.textContent='Экспорт CSV';exportButton.onclick=()=>executiveExportTable(table,'sales-kpi-'+id+'.csv');dialog.append(exportButton);
         const focus=document.activeElement;dialog.addEventListener('close',()=>{dialog.remove();if(focus?.isConnected)focus.focus();},{once:true});document.body.append(dialog);dialog.showModal();
@@ -707,8 +708,11 @@
             const cards=Array.from(DOM.content.querySelectorAll('.sales-v2-kpi:not([hidden])'));
             if(!cards.length){showToast('Дождитесь загрузки данных','error');return;}
             const rows=[['Канал продаж',executiveChannelLabels[state.dashboardData?.overview?.channel||'all']||'Все каналы'],['Показатель','Значение','Предыдущий период'],...cards.map(card=>[card.querySelector('.sales-v2-kpi-heading span:last-child').textContent,(card.dataset.executiveValue===''?'—':card.dataset.executiveFormat==='number'?formatNumber(Number(card.dataset.executiveValue)):card.dataset.executiveFormat==='percent'?Number(card.dataset.executiveValue).toFixed(1)+'%':money(Number(card.dataset.executiveValue))),card.querySelector('.sales-kpi-comparison b')?.textContent||'—'])];
-            const chart=state.dashboardData?.turnover_chart;
+            const originalChart=state.dashboardData?.turnover_chart;
+            const mode=document.getElementById('exec-chart-mode')?.value||'interval';
+            const chart=originalChart?executiveChartData(originalChart,mode):null;
             if(chart?.points?.length){
+                rows.push([],['Режим графика',mode==='cumulative'?'Накопительный по загруженным интервалам':'За каждый интервал']);
                 rows.push([],['Период','ТО','Зал','Доставка','ТО сравнения','Зал сравнения','Доставка сравнения']);
                 chart.points.forEach(p=>rows.push([p.label,...['total','hall','delivery'].map(k=>p.has_data===false?'':p[k]??''),...['total','hall','delivery'].map(k=>p.previous_has_data===false?'':p.previous?.[k]??'')]));
             }
@@ -862,6 +866,7 @@
                 '</div>'+
                 '<div class="sales-chart-filter-layout">'+
                 '<section class="sales-v2-panel sales-leading-chart"><div class="sales-v2-panel-head"><div><div class="sales-v2-eyebrow">ТОВАРООБОРОТ</div><h3>'+(turnoverChart.granularity==='hour'?'Почасовой ТО':'ТО по дням')+'</h3></div><span class="sales-v2-muted">'+esc(availableDates)+'</span></div>'+
+                '<div class="executive-chart-mode"><label>Режим графика <select class="form-input" id="exec-chart-mode"><option value="interval">За каждый интервал</option><option value="cumulative">Накопительный</option></select></label><span id="exec-chart-mode-note" class="sales-v2-muted"></span></div>'+
                 '<div class="sales-chart-switches"><label><input type="checkbox" data-sales-chart-series="total" checked> Общий ТО</label><label><input type="checkbox" data-sales-chart-series="hall"> Зал</label><label><input type="checkbox" data-sales-chart-series="delivery"> Доставка</label><label><input type="checkbox" data-sales-chart-series="previous" '+(turnoverChart.previous_has_data?'':'disabled')+'> '+esc(turnoverChart.comparison_label||'Аналогичный период')+'</label></div>'+
                 '<div class="rest-graph-area sales-leading-chart-area"><canvas id="sales-turnover-chart" tabindex="0" role="img" aria-label="График товарооборота. Стрелки влево и вправо для просмотра значений" aria-describedby="executive-chart-reading"></canvas><div class="executive-chart-tooltip" id="executive-chart-tooltip" hidden></div></div>'+
                 '<div class="executive-chart-reading" id="executive-chart-reading" aria-live="polite">Наведите на график или используйте стрелки на клавиатуре.</div>'+
@@ -900,9 +905,12 @@
             refreshSelection();
             executiveCards();
             const chartControls=Array.from(DOM.content.querySelectorAll('[data-sales-chart-series]'));
-            const drawLeadingChart=()=>renderTurnoverChart(turnoverChart,chartControls.filter(el=>el.checked).map(el=>el.dataset.salesChartSeries));
+            const mode=document.getElementById('exec-chart-mode');
+            const getChart=()=>executiveChartData(turnoverChart,mode.value);
+            const drawLeadingChart=()=>{document.getElementById('exec-chart-mode-note').textContent=mode.value==='cumulative'?'Накопление по загруженным интервалам; пропуски не заменяются нулями.':'';renderTurnoverChart(getChart(),chartControls.filter(el=>el.checked).map(el=>el.dataset.salesChartSeries));};
+            mode.addEventListener('change',drawLeadingChart);
             chartControls.forEach(el=>el.addEventListener('change',drawLeadingChart));
-            bindExecutiveChart(turnoverChart,chartControls,drawLeadingChart);
+            bindExecutiveChart(turnoverChart,[...chartControls,mode],drawLeadingChart,getChart);
             requestAnimationFrame(drawLeadingChart);
         }
     }
@@ -997,16 +1005,32 @@
 
     // One observer per dashboard; release it when leaving or replacing the chart.
     let executiveChartCleanup=null;
-    function bindExecutiveChart(chart,controls,draw){
+    function executiveChartData(chart,mode){
+        if(mode!=='cumulative')return chart;
+        const keys=['total','hall','delivery'],current={total:0,hall:0,delivery:0},previous={total:0,hall:0,delivery:0};
+        const accumulate=(source,present,totals)=>{
+            const result={};
+            for(const k of keys){
+                const n=source?.[k];
+                if(present===false||n==null||!Number.isFinite(Number(n)))result[k]=null;
+                else{totals[k]+=Number(n);result[k]=totals[k];}
+            }
+            return result;
+        };
+        return {...chart,points:(chart.points||[]).map(p=>({...p,...accumulate(p,p.has_data,current),previous:accumulate(p.previous,p.previous_has_data,previous)}))};
+    }
+
+    function bindExecutiveChart(chart,controls,draw,getChart=()=>chart){
         executiveChartCleanup?.();
         const canvas=document.getElementById('sales-turnover-chart'),tooltip=document.getElementById('executive-chart-tooltip'),reading=document.getElementById('executive-chart-reading');
         if(!canvas||!tooltip||!reading)return;
-        const parent=canvas.parentElement,points=chart.points||[];
+        const parent=canvas.parentElement;
         let active=-1,frame=0;
         const names={total:'Общий ТО',hall:'Зал',delivery:'Доставка'};
         const selected=()=>controls.filter(c=>c.checked).map(c=>c.dataset.salesChartSeries);
         const clear=()=>{active=-1;tooltip.hidden=true;reading.textContent='Наведите на график или используйте стрелки на клавиатуре.';};
         const inspect=index=>{
+            const points=getChart().points||[];
             if(!points.length){clear();return;}
             active=Math.max(0,Math.min(index,points.length-1));
             const point=points[active],keys=selected(),lines=[];
@@ -1026,8 +1050,8 @@
             tooltip.style.left=Math.max(0,Math.min(x+10,width-tooltip.offsetWidth))+'px';
             reading.textContent=label+' · '+lines.join(' · ');
         };
-        const position=e=>{const rect=canvas.getBoundingClientRect();const plot=Math.max(1,rect.width-85);inspect(Math.round((e.clientX-rect.left-65)/plot*(points.length-1)));};
-        const key=e=>{if(!['ArrowLeft','ArrowRight','Home','End','Escape'].includes(e.key))return;e.preventDefault();if(e.key==='Escape'){clear();return;}inspect(e.key==='Home'?0:e.key==='End'?points.length-1:active<0?0:active+(e.key==='ArrowRight'?1:-1));};
+        const position=e=>{const points=getChart().points||[];const rect=canvas.getBoundingClientRect();const plot=Math.max(1,rect.width-85);inspect(Math.round((e.clientX-rect.left-65)/plot*(points.length-1)));};
+        const key=e=>{const points=getChart().points||[];if(!['ArrowLeft','ArrowRight','Home','End','Escape'].includes(e.key))return;e.preventDefault();if(e.key==='Escape'){clear();return;}inspect(e.key==='Home'?0:e.key==='End'?points.length-1:active<0?0:active+(e.key==='ArrowRight'?1:-1));};
         const redraw=()=>{cancelAnimationFrame(frame);frame=requestAnimationFrame(()=>{if(!canvas.isConnected){executiveChartCleanup?.();return;}draw();if(active>=0)inspect(active);});};
         canvas.addEventListener('pointermove',position);canvas.addEventListener('pointerdown',position);canvas.addEventListener('pointerleave',clear);canvas.addEventListener('keydown',key);canvas.addEventListener('blur',clear);
         controls.forEach(c=>c.addEventListener('change',redraw));

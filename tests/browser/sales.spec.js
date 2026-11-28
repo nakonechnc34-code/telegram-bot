@@ -109,3 +109,38 @@ test('Channel settings show scoped turnover and preview changes before saving', 
   await expect.poll(()=>saved?.['Агрегатор']).toBe('Доставка');
   await expect(page.locator('select[data-method="Наличные"]')).toHaveValue('Доставка');
 });
+
+test('Executive restaurant analytics show real API metrics and distinguish missing data', async ({ page }) => {
+  await page.addInitScript(()=>sessionStorage.setItem('wokker_sales_token','test-only-token'));
+  const current={sales:1200,hall:700,delivery:400,other:100,checks:12,avg_check:100,discounts:100,discount_share:100/13};
+  const previous={sales:1000,hall:600,delivery:400,other:0,checks:10,avg_check:100,discounts:0,discount_share:0};
+  await page.route('**/api/sales/**', route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==='/api/sales/me')return route.fulfill({json:{full_name:'Тест'}});
+    const data=path==='/api/sales/dashboard'?{overview:{},imports:[],executive_restaurants:[
+      {key:'a',name:'Ресторан А',current,previous},
+      {key:'b',name:'Ресторан Б',current:{...current,sales:800,checks:null,avg_check:null,discounts:null,discount_share:null},previous},
+      {key:'c',name:'Ресторан В',current:null,previous}
+    ]}:[];
+    return route.fulfill({json:{success:true,data}});
+  });
+  await page.goto('/sales.html');
+  await expect(page.locator('#sales-turnover-chart')).toBeVisible();
+  const nav=page.locator('#sales-sidebar');
+  const result=page.locator('#exec-analytics-result');
+  await nav.getByRole('button',{name:'Рестораны',exact:true}).click();
+  await expect(result.getByRole('row').filter({hasText:'Ресторан А'})).toContainText(/1\s?200/);
+  await expect(page.locator('#exec-compare-result')).toContainText('Средний чек');
+  await page.locator('#exec-compare-b').selectOption('a');
+  await expect(page.locator('#exec-compare-result')).toContainText('Выберите два разных ресторана');
+  await nav.getByRole('button',{name:'Факторы роста',exact:true}).click();
+  await expect(result.getByRole('row').filter({hasText:'Ресторан А'}).locator('td').nth(1)).toContainText('200');
+  await expect(result.getByRole('row').filter({hasText:'Ресторан Б'}).locator('td').nth(1)).toHaveText('—');
+  await nav.getByRole('button',{name:'Скидки',exact:true}).click();
+  await expect(result.getByRole('row').filter({hasText:'Ресторан Б'}).locator('td').nth(1)).toHaveText('—');
+  await nav.getByRole('button',{name:'Отклонения',exact:true}).click();
+  await expect(result.getByRole('row').filter({hasText:'Ресторан Б'})).toHaveCount(1);
+  await expect(result.getByRole('row').filter({hasText:'Ресторан В'})).toHaveCount(0);
+  await page.locator('#exec-threshold').selectOption('15');
+  await expect(result.getByRole('row').filter({hasText:'Ресторан Б'})).toHaveCount(1);
+});

@@ -1509,20 +1509,22 @@ async def sales_restaurants(request: web.Request) -> web.Response:
     async with pool.acquire() as conn:
         if allowed is not None:
             rows = await conn.fetch("""
-                SELECT r.key, r.name, r.address,
+                SELECT r.key, r.name, r.address, r.territory_manager_id, u.full_name AS territory_manager_name,
                   (SELECT COUNT(*) FROM sales_records sr WHERE sr.restaurant_key = r.key) total_records,
                   (SELECT COALESCE(SUM(total_amount),0) FROM sales_records sr WHERE sr.restaurant_key = r.key) total_sales,
                   (SELECT MAX(sale_date) FROM sales_records sr WHERE sr.restaurant_key = r.key) last_sale_date
-                FROM restaurants r WHERE r.key = ANY($1) ORDER BY r.sort NULLS FIRST, r.name""", allowed)
+                FROM restaurants r LEFT JOIN users u ON u.user_id = r.territory_manager_id WHERE r.key = ANY($1) ORDER BY r.sort NULLS FIRST, r.name""", allowed)
         else:
             rows = await conn.fetch("""
-                SELECT r.key, r.name, r.address,
+                SELECT r.key, r.name, r.address, r.territory_manager_id, u.full_name AS territory_manager_name,
                   (SELECT COUNT(*) FROM sales_records sr WHERE sr.restaurant_key = r.key) total_records,
                   (SELECT COALESCE(SUM(total_amount),0) FROM sales_records sr WHERE sr.restaurant_key = r.key) total_sales,
                   (SELECT MAX(sale_date) FROM sales_records sr WHERE sr.restaurant_key = r.key) last_sale_date
-                FROM restaurants r ORDER BY r.sort NULLS FIRST, r.name""")
+                FROM restaurants r LEFT JOIN users u ON u.user_id = r.territory_manager_id ORDER BY r.sort NULLS FIRST, r.name""")
     return web.json_response({"success": True, "data": [
         {"key": r["key"], "name": r["name"], "address": r["address"],
+         "territory_manager_id": str(r["territory_manager_id"]) if r["territory_manager_id"] is not None else None,
+         "territory_manager_name": r["territory_manager_name"],
          "total_records": int(r["total_records"] or 0), "total_sales": float(r["total_sales"] or 0),
          "last_sale_date": str(r["last_sale_date"]) if r["last_sale_date"] else None} for r in rows]})
 

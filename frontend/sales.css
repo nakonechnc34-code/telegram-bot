@@ -674,3 +674,17 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
 [data-payment-row][hidden]{display:none!important}
 #save-order-types{margin-top:16px}
 @media(max-width:600px){.executive-channel-summary{grid-template-columns:1fr}}
+
+/* Executive analysis — consistent tabular hierarchy and accessible comparisons. */
+.executive-compare-controls{display:flex;flex-wrap:wrap;gap:14px;margin:12px 0 18px;align-items:end}
+.executive-compare-controls label{display:grid;gap:6px;min-width:0;flex:1 1 220px;font-size:12px;font-weight:600;color:#526174}
+.executive-compare-controls input,.executive-compare-controls select{width:100%;min-width:0}
+.executive-table{margin:12px 0;max-width:100%;overflow-x:auto;border:1px solid #e1e6ed;border-radius:8px}
+.executive-table .table th,.executive-table .table td{padding:10px 12px;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.executive-table .table th:first-child{text-align:left;white-space:normal;min-width:155px}
+.executive-table .table thead th{background:#f1f4f8;color:#526174;font-size:12px}
+.executive-table .table tbody th{font-weight:600;color:#172338}
+.executive-table .positive{color:#10774e;font-weight:600}
+.executive-table .negative{color:#c92535;font-weight:600}
+.executive-table .table tbody tr:hover{background:#f8fafc}
+@media(max-width:600px){.executive-compare-controls label{flex-basis:100%}.executive-table .table th,.executive-table .table td{padding:8px;font-size:12px}}

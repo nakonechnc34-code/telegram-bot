@@ -189,3 +189,23 @@ test('Personal workspaces retain separate card orders and survive reload',async 
   await select.selectOption('personal');
   await expect(first).toHaveAttribute('data-executive-card','sales');
 });
+
+test('Executive quick search and favorite reports persist across reloads', async ({page})=>{
+  await openSales(page);
+  await page.keyboard.press('Control+k');
+  const dialog=page.getByRole('dialog',{name:'Быстрый поиск'});
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('searchbox').fill('План-факт');
+  await dialog.getByRole('searchbox').press('Enter');
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator('#view-title')).toHaveText('План-факт');
+  await page.locator('#sales-sidebar [data-view="reports"]').click();
+  await page.getByRole('button',{name:'В избранное: Почасовая выручка',exact:true}).click();
+  const favorites=page.locator('.executive-report-shortcuts').filter({hasText:'Избранные отчёты'});
+  await expect(favorites.getByRole('button',{name:'Почасовая выручка',exact:true})).toBeVisible();
+  await page.reload();
+  await page.locator('#sales-sidebar [data-view="reports"]').click();
+  await expect(favorites.getByRole('button',{name:'Почасовая выручка',exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Убрать из избранного: Почасовая выручка',exact:true}).click();
+  await expect(favorites.getByRole('button',{name:'Почасовая выручка',exact:true})).toHaveCount(0);
+});

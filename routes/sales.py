@@ -837,6 +837,32 @@ async def sales_order_type_report(request: web.Request) -> web.Response:
         for r in restaurants]})
 
 
+
+def _executive_restaurant_metrics(rows, mapping):
+    """Aggregate real turnover and propagate incomplete check/discount coverage."""
+    result = {}
+    for row in rows:
+        item = result.setdefault(row["restaurant_key"], {
+            "sales": 0.0, "hall": 0.0, "delivery": 0.0, "other": 0.0,
+            "checks": 0.0, "discounts": 0.0,
+        })
+        amount = float(row["sales"] or 0)
+        channel = {"Зал": "hall", "Доставка": "delivery"}.get(
+            mapping.get(row["payment_method"] or ""), "other")
+        item["sales"] += amount
+        item[channel] += amount
+        for metric, coverage in (("checks", "check_rows"), ("discounts", "discount_rows")):
+            if row[coverage] != row["row_count"] or row[metric] is None:
+                item[metric] = None
+            elif item[metric] is not None:
+                item[metric] += float(row[metric])
+    for item in result.values():
+        item["avg_check"] = item["sales"] / item["checks"] if item["checks"] else None
+        gross = item["sales"] + item["discounts"] if item["discounts"] is not None else None
+        item["discount_share"] = 100 * item["discounts"] / gross if gross and gross > 0 else None
+    return result
+
+
 @routes.post("/api/sales/dashboard")
 @sales_required
 async def sales_dashboard(request: web.Request) -> web.Response:
@@ -1037,6 +1063,32 @@ async def sales_dashboard(request: web.Request) -> web.Response:
             "date_to": str(chart_previous_to - timedelta(days=1)),
         }
 
+        # Executive analytics uses exactly the same scope and comparison windows as KPIs.
+        async def executive_metrics(where, args):
+            rows = await conn.fetch(f"""
+                SELECT sr.restaurant_key, sr.payment_method, COUNT(*) AS row_count,
+                       SUM(sr.total_amount) AS sales,
+                       COUNT(CASE WHEN sr.extra_data::jsonb ? 'check_count'
+                                  THEN (sr.extra_data::jsonb->>'check_count')::numeric
+                                  WHEN sr.extra_data::jsonb ? 'source_restaurant' THEN sr.quantity END) AS check_rows,
+                       SUM(CASE WHEN sr.extra_data::jsonb ? 'check_count'
+                                THEN (sr.extra_data::jsonb->>'check_count')::numeric
+                                WHEN sr.extra_data::jsonb ? 'source_restaurant' THEN sr.quantity END) AS checks,
+                       COUNT(sr.extra_data::jsonb->>'reported_discount') AS discount_rows,
+                       SUM((sr.extra_data::jsonb->>'reported_discount')::numeric) AS discounts
+                FROM sales_records sr {where} GROUP BY 1, 2
+            """, *args)
+            return _executive_restaurant_metrics(rows, order_mapping)
+
+        executive_current = await executive_metrics(w, params)
+        executive_previous = await executive_metrics(chart_previous_where, chart_previous_params)
+        executive_restaurants = [
+            {"key": r["key"], "name": r["name"],
+             "current": executive_current.get(r["key"]),
+             "previous": executive_previous.get(r["key"])}
+            for r in by_rest
+        ]
+
         def chart_points(rows, start):
             points = {}
             for item in rows:
@@ -1170,6 +1222,7 @@ async def sales_dashboard(request: web.Request) -> web.Response:
         "hourly_revenue": [{"hour": int(r["opening_hour"]), "sales": float(r["sales"] or 0),
                             "checks": int(r["checks"] or 0)} for r in hourly],
         "restaurant_channels": restaurant_channels,
+        "executive_restaurants": executive_restaurants,
         "turnover_chart": chart_series,
         "by_restaurant": [{"key": r["key"], "name": r["name"],
                            "total_sales": float(r["total"] or 0), "profit": float(r["profit"] or 0)} for r in by_rest],

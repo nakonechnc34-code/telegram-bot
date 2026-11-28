@@ -749,3 +749,29 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
 .executive-section-toolbar .avatar{display:none}
 .workspace:has(.sales-v2-dashboard) .executive-section-toolbar .filter-field{display:none}
 @media(max-width:850px){.executive-section-toolbar{padding:4px 12px 0;justify-content:flex-start}.executive-section-toolbar .filter-field{flex:1 1 130px}.executive-section-toolbar .topbar-select{width:100%}.workspace:has(.sales-v2-dashboard) .executive-section-toolbar{justify-content:flex-end}}
+
+/* Executive V4.7: financial hierarchy follows the metric, not its position. */
+.sales-v2-heading h2{font-size:clamp(23px,2.4vw,32px);font-weight:720;letter-spacing:-.045em;color:#172338}
+.sales-compact-kpis{grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.sales-compact-kpis .sales-v2-kpi:nth-child(n){display:flex;flex-direction:column;min-width:0;min-height:174px;padding:15px 16px;border:1px solid #e1e6ed;border-radius:10px;background:#fff;box-shadow:0 1px 2px #17233808,0 4px 14px #17233804;color:#172338;transition:border-color 160ms ease,box-shadow 160ms ease}
+.sales-compact-kpis .sales-v2-kpi:nth-child(n):hover{border-color:#aab9cc;box-shadow:0 2px 8px #1723380d}
+.sales-compact-kpis .sales-v2-kpi[data-executive-card="sales"]{grid-column:span 2;border-top:3px solid #c92535}
+.sales-compact-kpis .sales-v2-kpi:nth-child(n) strong{font-size:clamp(18px,2vw,26px);font-variant-numeric:tabular-nums lining-nums;letter-spacing:-.035em;margin-top:12px;line-height:1.2;color:#172338;overflow-wrap:anywhere}
+.sales-compact-kpis .sales-v2-kpi[data-executive-card="sales"] strong{font-size:clamp(25px,2.7vw,36px)}
+.sales-compact-kpis .sales-v2-kpi:nth-child(n) .sales-v2-kpi-heading{font-size:12px;font-weight:650;color:#526174;line-height:1.35}
+.sales-compact-kpis .sales-v2-kpi:nth-child(n) .sales-v2-icon{width:28px;height:28px;flex:none;border-radius:7px;background:#f1f4f8;color:#526174;font-size:15px}
+.sales-compact-kpis .sales-v2-kpi[data-executive-card="sales"] .sales-v2-icon{background:#fff0f1;color:#c92535}
+.sales-compact-kpis .sales-v2-kpi:nth-child(n) .sales-v2-kpi-footer{margin:5px 0 0;color:#66748a}
+.executive-metric-open{display:inline-flex;align-self:flex-end;margin-top:auto;padding:8px 0 0;border:0;background:transparent;color:#315b90;font-size:11px;font-weight:650;line-height:1.5;text-align:right}
+.executive-metric-open:hover{text-decoration:underline}
+.executive-metric-open:disabled{opacity:.4;text-decoration:none}
+.executive-metric-dialog{width:min(920px,calc(100% - 24px))}
+.executive-metric-dialog .executive-table{max-height:55vh;overflow:auto}
+.executive-metric-dialog .executive-table thead th{position:sticky;top:0;z-index:1}
+.executive-metric-period,.executive-comparison-note{font-size:12px;color:#526174;font-variant-numeric:tabular-nums}
+.executive-comparison-note{padding:9px 12px;border-left:2px solid #aab9cc;background:#f7f9fc;margin:0}
+.sales-compact-kpis .sales-v2-kpi[hidden]{display:none!important}
+@media(max-width:1100px){.sales-compact-kpis{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:760px){.sales-compact-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.sales-compact-kpis .sales-v2-kpi[data-executive-card="sales"]{grid-column:1/-1}.sales-compact-kpis .sales-v2-kpi:nth-child(n){padding:12px;min-height:154px}}
+@media(max-width:380px){.sales-compact-kpis{grid-template-columns:minmax(0,1fr)}.sales-compact-kpis .sales-v2-kpi[data-executive-card="sales"]{grid-column:auto}}
+@media(prefers-reduced-motion:reduce){.sales-compact-kpis .sales-v2-kpi:nth-child(n){transition:none}}

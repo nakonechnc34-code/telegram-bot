@@ -570,11 +570,15 @@
         finance:{name:'Финансовая аналитика',order:['sales','discounts','average','checks','change','hall','delivery'],hidden:['delivery']},
         personal:{name:'Мой дашборд',order:[...executiveCardIds],hidden:[]}
     };
+    const executiveWidgetIds=['trend','structure','ranking','insights'];
+    const executiveWidgetNames={trend:'Динамика товарооборота',structure:'Структура продаж',ranking:'Эффективность ресторанов',insights:'WOKKER Insights'};
     function normalizeExecutiveLayout(saved){
         saved=saved&&typeof saved==='object'?saved:{};
         const order=Array.isArray(saved.order)?[...new Set(saved.order.filter(k=>executiveCardIds.includes(k)))]:[];
         const hidden=Array.isArray(saved.hidden)?[...new Set(saved.hidden.filter(k=>executiveCardIds.includes(k)))].slice(0,executiveCardIds.length-1):[];
-        return {order:[...order,...executiveCardIds.filter(k=>!order.includes(k))],hidden,chartSize:['compact','standard','large'].includes(saved.chartSize)?saved.chartSize:'standard',chartWidth:['normal','wide'].includes(saved.chartWidth)?saved.chartWidth:'normal'};
+        const widgets=Array.isArray(saved.widgets)?[...new Set(saved.widgets.filter(k=>executiveWidgetIds.includes(k)))]:[];
+        const validWidgets=key=>Array.isArray(saved[key])?[...new Set(saved[key].filter(k=>executiveWidgetIds.includes(k)))]:[];
+        return {widgets:[...widgets,...executiveWidgetIds.filter(k=>!widgets.includes(k))],hiddenWidgets:validWidgets('hiddenWidgets').slice(0,3),wideWidgets:validWidgets('wideWidgets'),compact:!!saved.compact,order:[...order,...executiveCardIds.filter(k=>!order.includes(k))],hidden,chartSize:['compact','standard','large'].includes(saved.chartSize)?saved.chartSize:'standard',chartWidth:['normal','wide'].includes(saved.chartWidth)?saved.chartWidth:'normal'};
     }
     function executiveProfileKey(){return 'wokker-sales-executive-profiles-v1:'+executiveLayoutScope;}
     function executiveProfiles(){
@@ -619,6 +623,7 @@
         const grid=DOM.content.querySelector('.sales-v2-kpis');
         if(!grid)return;
         const layout=executiveLayout(), cards=new Map(Array.from(grid.children).map(c=>[c.dataset.executiveCard,c]));
+        const widgetGrid=DOM.content.querySelector('.sales-chart-filter-layout'),widgets=new Map(Array.from(widgetGrid.querySelectorAll('[data-widget]')).map(w=>[w.dataset.widget,w]));
         const bar=document.createElement('div');bar.className='executive-layout-toolbar';
         bar.innerHTML='<div class="executive-profile-bar"><label>Рабочее пространство <select class="form-input" id="executive-profile-select"></select></label><button type="button" class="btn btn-secondary" id="executive-customize" aria-expanded="false">Настроить дашборд</button></div><div class="executive-layout-options" hidden></div>';
         grid.before(bar);
@@ -629,7 +634,7 @@
         profileSelect.onchange=()=>{if(editing)executiveSave(layout);switchProfile(profileSelect.value);};
 
         let editing=false, dragged=null;
-        const apply=()=>{layout.order.forEach(id=>{const c=cards.get(id);if(c){grid.append(c);c.hidden=!editing&&layout.hidden.includes(id);c.draggable=editing;c.classList.toggle('executive-editable',editing);const detail=c.querySelector('.executive-metric-open');if(detail)detail.disabled=editing;}});const chart=DOM.content.querySelector('.sales-chart-filter-layout');if(chart){chart.dataset.chartSize=layout.chartSize;chart.dataset.chartWidth=layout.chartWidth;}};
+        const apply=()=>{layout.order.forEach(id=>{const c=cards.get(id);if(c){grid.append(c);c.hidden=!editing&&layout.hidden.includes(id);c.draggable=editing;c.classList.toggle('executive-editable',editing);const detail=c.querySelector('.executive-metric-open');if(detail)detail.disabled=editing;}});const chart=DOM.content.querySelector('.sales-chart-filter-layout');if(chart){chart.dataset.chartSize=layout.chartSize;chart.dataset.chartWidth=layout.chartWidth;layout.widgets.forEach(id=>{const w=widgets.get(id);if(w){chart.append(w);w.hidden=!editing&&layout.hiddenWidgets.includes(id);w.classList.toggle('v47-wide',layout.wideWidgets.includes(id));w.classList.toggle('v47-editing',editing);w.draggable=editing;}});}grid.closest('.v47-overview').classList.toggle('v47-compact',layout.compact);};
         const refresh=()=>{
             options.replaceChildren();
             layout.order.forEach(id=>{
@@ -642,6 +647,16 @@
                 [-1,1].forEach(step=>{const b=document.createElement('button');b.type='button';b.className='btn btn-secondary';b.textContent=step<0?'↑':'↓';b.setAttribute('aria-label',(step<0?'Выше: ':'Ниже: ')+label.textContent);const i=layout.order.indexOf(id);b.disabled=i+step<0||i+step>=layout.order.length;b.onclick=()=>{const j=layout.order.indexOf(id);[layout.order[j],layout.order[j+step]]=[layout.order[j+step],layout.order[j]];apply();refresh();};line.append(b);});
                 options.append(line);
             });
+            const widgetTitle=document.createElement('h3');widgetTitle.textContent='Аналитические блоки';options.append(widgetTitle);
+            layout.widgets.forEach(id=>{
+                const line=document.createElement('div');line.className='executive-layout-option v47-widget-option';
+                const label=document.createElement('label'),check=document.createElement('input');check.type='checkbox';check.checked=!layout.hiddenWidgets.includes(id);label.append(check,document.createTextNode(executiveWidgetNames[id]));
+                check.onchange=()=>{layout.hiddenWidgets=layout.hiddenWidgets.filter(k=>k!==id);if(!check.checked){if(layout.hiddenWidgets.length>=widgets.size-1){check.checked=true;return;}layout.hiddenWidgets.push(id);}apply();};
+                line.append(label);
+                [-1,1].forEach(step=>{const b=document.createElement('button');b.type='button';b.className='btn btn-secondary';b.textContent=step<0?'↑':'↓';b.setAttribute('aria-label',(step<0?'Выше: ':'Ниже: ')+executiveWidgetNames[id]);const i=layout.widgets.indexOf(id);b.disabled=i+step<0||i+step>=layout.widgets.length;b.onclick=()=>{const j=layout.widgets.indexOf(id);[layout.widgets[j],layout.widgets[j+step]]=[layout.widgets[j+step],layout.widgets[j]];apply();refresh();};line.append(b);});
+                const wide=document.createElement('button');wide.type='button';wide.className='btn btn-secondary';wide.textContent='↔';wide.setAttribute('aria-label','На всю ширину: '+executiveWidgetNames[id]);wide.setAttribute('aria-pressed',String(layout.wideWidgets.includes(id)));wide.onclick=()=>{layout.wideWidgets=layout.wideWidgets.includes(id)?layout.wideWidgets.filter(k=>k!==id):[...layout.wideWidgets,id];apply();refresh();};line.append(wide);options.append(line);
+            });
+            const density=document.createElement('label'),dense=document.createElement('input');dense.type='checkbox';dense.checked=layout.compact;density.append(dense,document.createTextNode('Компактная плотность'));dense.onchange=()=>{layout.compact=dense.checked;apply();};options.append(density);
             const reset=document.createElement('button');reset.type='button';reset.className='btn btn-secondary';reset.textContent='Сбросить расположение';reset.onclick=()=>{Object.assign(layout,normalizeExecutiveLayout({}));apply();refresh();};options.append(reset);
             const profileTools=document.createElement('div');profileTools.className='executive-profile-tools';
             const name=document.createElement('input');name.type='text';name.maxLength=60;name.placeholder='Название нового пространства';name.className='form-input';name.setAttribute('aria-label','Название рабочего пространства');
@@ -656,6 +671,13 @@
             options.append(sizes,profileTools);
         };
         toggle.onclick=()=>{editing=!editing;toggle.textContent=editing?'Готово':'Настроить дашборд';toggle.setAttribute('aria-expanded',String(editing));options.hidden=!editing;if(editing)refresh();else executiveSave(layout);apply();};
+        let draggedWidget=null;
+        widgets.forEach((w,id)=>{
+            w.addEventListener('dragstart',e=>{if(!editing){e.preventDefault();return;}draggedWidget=id;e.dataTransfer.setData('text/plain',id);e.dataTransfer.effectAllowed='move';});
+            w.addEventListener('dragover',e=>{if(editing&&draggedWidget)e.preventDefault();});
+            w.addEventListener('drop',e=>{if(!editing||!draggedWidget)return;e.preventDefault();const from=layout.widgets.indexOf(draggedWidget),to=layout.widgets.indexOf(id);layout.widgets.splice(from,1);layout.widgets.splice(to,0,draggedWidget);draggedWidget=null;apply();refresh();});
+            w.addEventListener('dragend',()=>{draggedWidget=null;});
+        });
         cards.forEach((card,id)=>{
             const title=card.querySelector('.sales-v2-kpi-heading span:last-child').textContent;
             const detail=document.createElement('button');detail.type='button';detail.className='executive-metric-open v47-card-hit';detail.textContent='По ресторанам';detail.setAttribute('aria-label',title+' по ресторанам');detail.onclick=()=>{if(!editing)executiveMetricDetail(id,title);};
@@ -741,6 +763,7 @@
             const originalChart=state.dashboardData?.turnover_chart;
             const mode=document.getElementById('exec-chart-mode')?.value||'interval';
             const chart=originalChart?executiveChartData(originalChart,mode):null;
+            if(chart)chart.points=chart.points.slice(Number(document.getElementById('v47-chart-zoom')?.value)||0);
             if(chart?.points?.length){
                 rows.push([],['Режим графика',mode==='cumulative'?'Накопительный по загруженным интервалам':'За каждый интервал']);
                 rows.push([],['Период','ТО','Зал','Доставка','ТО сравнения','Зал сравнения','Доставка сравнения']);
@@ -994,6 +1017,7 @@
                 '<div class="executive-chart-mode"><label>Режим графика <select class="form-input" id="exec-chart-mode"><option value="cumulative" selected>Накопительно</option><option value="interval">'+(turnoverChart.granularity==='hour'?'По часам':'По дням')+'</option></select></label><span id="exec-chart-mode-note" class="sales-v2-muted"></span></div>'+
                 '<div class="sales-chart-switches"><label><input type="checkbox" data-sales-chart-series="total" checked> Общий ТО</label><label><input type="checkbox" data-sales-chart-series="hall"> Зал</label><label><input type="checkbox" data-sales-chart-series="delivery"> Доставка</label><label><input type="checkbox" data-sales-chart-series="previous" '+(turnoverChart.previous_has_data?'checked':'disabled')+'> '+esc(turnoverChart.comparison_label||'Аналогичный период')+'</label></div>'+
                 '<div class="rest-graph-area sales-leading-chart-area"><canvas id="sales-turnover-chart" tabindex="0" role="img" aria-label="График товарооборота. Стрелки влево и вправо для просмотра значений" aria-describedby="executive-chart-reading"></canvas><div class="executive-chart-tooltip" id="executive-chart-tooltip" hidden></div></div>'+
+                '<div class="v47-chart-scale"><label for="v47-chart-zoom">Масштаб</label><input id="v47-chart-zoom" type="range" min="0" max="'+Math.max(0,turnoverChart.points.length-3)+'" value="0"><button type="button" class="btn btn-secondary" id="v47-chart-reset">Весь период</button></div>'+
                 '<div class="executive-chart-reading" id="executive-chart-reading" aria-live="polite">Наведите на график или используйте стрелки на клавиатуре.</div>'+
                 '<p class="sales-v2-muted">Для сравнения используются фактически загруженные данные iiko. Зал и доставка определяются настройками типов заказов.</p></section>'+
                 widgets.structure+widgets.ranking+widgets.insights+'</div>'+
@@ -1021,11 +1045,14 @@
             executiveCards();
             const chartControls=Array.from(DOM.content.querySelectorAll('[data-sales-chart-series]'));
             const mode=document.getElementById('exec-chart-mode');
-            const getChart=()=>executiveChartData(turnoverChart,mode.value);
+            const zoom=document.getElementById('v47-chart-zoom');
+            const getChart=()=>{const chart=executiveChartData(turnoverChart,mode.value);return {...chart,points:chart.points.slice(Number(zoom.value)||0)};};
             const drawLeadingChart=()=>{document.getElementById('exec-chart-mode-note').textContent=mode.value==='cumulative'?'Накопление по загруженным интервалам; пропуски не заменяются нулями.':'';renderTurnoverChart(getChart(),chartControls.filter(el=>el.checked).map(el=>el.dataset.salesChartSeries),mode.value);};
+            zoom.addEventListener('input',()=>{drawLeadingChart();zoom.dispatchEvent(new Event('change'));});
+            document.getElementById('v47-chart-reset').onclick=()=>{zoom.value='0';zoom.dispatchEvent(new Event('change'));};
             mode.addEventListener('change',drawLeadingChart);
             chartControls.forEach(el=>el.addEventListener('change',drawLeadingChart));
-            bindExecutiveChart(turnoverChart,[...chartControls,mode],drawLeadingChart,getChart);
+            bindExecutiveChart(turnoverChart,[...chartControls,mode,zoom],drawLeadingChart,getChart);
             requestAnimationFrame(drawLeadingChart);
         }
     }

@@ -558,10 +558,12 @@
         if(!data)return;
         const metrics={sales:'sales',average:'avg_check',checks:'checks',discounts:'discounts',delivery:'delivery',hall:'hall',change:'sales'};
         const metric=metrics[id];if(!metric)return;
+        if(document.querySelector('.executive-metric-dialog[open]'))return;
         const dialog=document.createElement('dialog');dialog.className='executive-search-dialog executive-metric-dialog';dialog.setAttribute('aria-label',title+' по ресторанам');
         const top=document.createElement('div');top.className='executive-search-heading';
         const heading=document.createElement('h2');heading.textContent=title+' по ресторанам';
         const close=document.createElement('button');close.type='button';close.className='btn btn-secondary';close.textContent='Закрыть';close.onclick=()=>dialog.close();top.append(heading,close);dialog.append(top);
+        const period=document.createElement('p');period.className='section-note executive-metric-period';const previous=data.overview?.previous_metrics||{};period.textContent='Период: '+formatDate(DOM.dateFrom.value)+' — '+formatDate(DOM.dateTo.value)+(previous.date_from?' · Сравнение: '+formatDate(previous.date_from)+' — '+formatDate(previous.date_to):'')+(data.overview?.cutoff_hour==null?'':' · До '+String(data.overview.cutoff_hour).padStart(2,'0')+':00 МСК');dialog.append(period);
         const wrap=document.createElement('div');wrap.className='table-wrap executive-table';
         const table=document.createElement('table');table.className='table';
         table.innerHTML='<thead><tr><th>Ресторан</th><th>Текущий период</th><th>Сравнение</th><th>Изменение</th></tr></thead><tbody></tbody>';
@@ -886,6 +888,7 @@
 
     async function loadOrderTypeSettings() {
         const requestId=++state.dashboardRequest;
+        DOM.content.innerHTML='<section class="panel"><div class="loading">Загрузка настроек…</div></section>';
         try {
             dashboardDateRange();
             const from=DOM.dateFrom.value,to=DOM.dateTo.value;
@@ -1035,15 +1038,15 @@
                 visible.push(priorKey);
             });
         }
-        const hasData=(p,key)=>series[key].previous?p.previous_has_data!==false:p.has_data!==false;
+        const hasData=(p,key)=>{const prior=series[key].previous;const field=prior?key.slice(9):key;const source=prior?p.previous:p;return (prior?p.previous_has_data:p.has_data)!==false&&source?.[field]!=null&&Number.isFinite(Number(source[field]));};
         const pad={left:65,right:20,top:20,bottom:44}, width=Math.max(1,W-pad.left-pad.right), height=Math.max(1,H-pad.top-pad.bottom);
         const amounts=points.flatMap(p=>visible.filter(key=>hasData(p,key)).map(key=>series[key].value(p)));
-        const max=Math.max(1,...amounts);
+        const min=Math.min(0,...amounts),max=Math.max(1,...amounts),range=max-min;
         ctx.clearRect(0,0,W,H);ctx.font='11px sans-serif';
         for(let i=0;i<=4;i++){
             const y=pad.top+height*i/4;
             ctx.strokeStyle='#e5e7eb';ctx.beginPath();ctx.moveTo(pad.left,y);ctx.lineTo(W-pad.right,y);ctx.stroke();
-            ctx.fillStyle='#6b7280';ctx.textAlign='right';ctx.fillText(formatNumber(max*(4-i)/4),pad.left-8,y+4);
+            ctx.fillStyle='#6b7280';ctx.textAlign='right';ctx.fillText(formatNumber(max-range*i/4),pad.left-8,y+4);
         }
         visible.forEach(key=>{
             const item=series[key];ctx.strokeStyle=item.color;ctx.lineWidth=2.5;
@@ -1052,7 +1055,7 @@
             points.forEach((p,i)=>{
                 if(!hasData(p,key)){drawing=false;return;}
                 const x=pad.left+(points.length===1?width/2:width*i/(points.length-1));
-                const y=pad.top+height*(1-item.value(p)/max);
+                const y=pad.top+height*(max-item.value(p))/range;
                 if(!drawing)ctx.moveTo(x,y);else ctx.lineTo(x,y);
                 drawing=true;
             });
@@ -1061,7 +1064,7 @@
                 points.forEach((p,i)=>{
                     if(!hasData(p,key))return;
                     const x=pad.left+(points.length===1?width/2:width*i/(points.length-1));
-                    const y=pad.top+height*(1-item.value(p)/max);
+                    const y=pad.top+height*(max-item.value(p))/range;
                     ctx.beginPath();ctx.arc(x,y,3,0,Math.PI*2);ctx.fillStyle=item.color;ctx.fill();
                 });
             }
@@ -1262,7 +1265,7 @@
         DOM.uploadRestaurant.addEventListener('change', () => { DOM.btnUpload.disabled = !DOM.uploadRestaurant.value || !state.uploadFile; });
         DOM.btnUpload.addEventListener('click', uploadFile);
 
-        DOM.btnDownloadTemplate.addEventListener('click', () => window.open('/api/sales/template?webToken=' + encodeURIComponent(getToken() || ''), '_blank'));
+        DOM.btnDownloadTemplate.addEventListener('click',async()=>{try{const file=await apiFetch('/api/sales/template',{method:'GET'},'blob');const url=URL.createObjectURL(file);const link=document.createElement('a');link.href=url;link.download='sales_template.xlsx';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}catch(error){showToast(error.message,'error');}});
 
         document.getElementById('btn-detail').addEventListener('click', () => {
             state.detailPage = 1;

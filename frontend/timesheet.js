@@ -77,7 +77,9 @@ function renderMatrix(){
     for(const date of dates){const d=new Date(date+'T12:00:00Z');th(date.slice(8)+'.'+date.slice(5,7)+' '+['Вс','Пн','Вт','Ср','Чт','Пт','Сб'][d.getUTCDay()],d.getUTCDay()%6===0?'weekend':'');}
     th('Часов');
     const groups=new Map();
+    const search = byId('matrix-search').value.trim().toLocaleLowerCase('ru');
     for(const employee of employeesData){
+        if (search && ![employee.full_name,employee.position].join(' ').toLocaleLowerCase('ru').includes(search)) continue;
         const home=employee.main_restaurant_key||'';
         const keys=new Set([home]);
         for(const date of dates){const cell=employee.data_by_date?.[date];if(cell?.rk)keys.add(cell.rk);for(const key of Object.keys(employee.imported_by_date?.[date]||{}))keys.add(key);}
@@ -118,6 +120,52 @@ function renderMatrix(){
     }
     scroll.scrollLeft=left;scroll.scrollTop=top;
 }
+function renderHomeOverview(dates,employees) {
+    const byRestaurant = new Map();
+    const count = minutes => (minutes / 60).toLocaleString('ru-RU',{maximumFractionDigits:2}) + ' ч';
+    const add = (key,cell) => {
+        if (cell.s !== 'work') return;
+        const n = cell.imported ? cell.minutes : Math.round((Number(cell.h) || 0) * 60);
+        if (n > 0) byRestaurant.set(key,(byRestaurant.get(key) || 0) + n);
+    };
+    for (const employee of employees) for (const day of dates) {
+        const imports = Object.entries(employee.imported_by_date?.[day] || {});
+        if (imports.length) imports.forEach(([key,cell]) => add(key,cell));
+        else {
+            const cell = employee.data_by_date?.[day];
+            if (cell) add(cell.rk || employee.main_restaurant_key || '',cell);
+        }
+    }
+    const minutes = [...byRestaurant.values()];
+    byId('home-employees').textContent = employees.length;
+    byId('home-restaurants').textContent = restaurantNames.size;
+    byId('home-hours').textContent = count(minutes.reduce((a,b) => a + b,0));
+    byId('home-period').textContent = byId('period-title').textContent;
+    const chart = byId('home-chart');
+    chart.replaceChildren();
+    if (!minutes.length) chart.textContent = 'Нет рабочих часов за период';
+    for (const [key,value] of byRestaurant) {
+        const row = document.createElement('div');
+        row.className = 'chart-row';
+        const name = document.createElement('button');
+        name.type = 'button';
+        name.textContent = restaurantNames.get(key) || 'Без ресторана';
+        name.onclick = () => {
+            restaurantFilter.value = restaurantNames.has(key) ? key : '';
+            renderMatrix();
+            showPage(1);
+        };
+        const meter = document.createElement('progress');
+        meter.max = Math.max(...minutes);
+        meter.value = value;
+        meter.setAttribute('aria-label',name.textContent);
+        const total = document.createElement('strong');
+        total.textContent = count(value);
+        row.append(name,meter,total);
+        chart.append(row);
+    }
+}
+
 async function loadDay(){
     const version=++loadVersion;
     if(!dateInput.value)return;
@@ -128,13 +176,14 @@ async function loadDay(){
     try{
         const {employees}=await api('/api/timesheet/matrix',{body:JSON.stringify({date_from:dates[0],date_to:dates[dates.length-1],period:period.value})});
         if(version!==loadVersion)return;
-        employeesData=employees;loadedRange=dates;renderMatrix();
+        employeesData=employees;loadedRange=dates;renderMatrix();renderHomeOverview(dates,employees);
         statusLine.textContent=employees.length?'':'Нет доступных сотрудников';
     }catch(error){if(version===loadVersion){table.replaceChildren();loadedRange=null;statusLine.textContent=error.message;}}
 }
 dateInput.addEventListener('change',loadDay);
 period.addEventListener('change',loadDay);
 restaurantFilter.addEventListener('change',renderMatrix);
+byId('matrix-search').addEventListener('input',renderMatrix);
 function shiftPeriod(delta){
     const d=new Date(dateInput.value+'T12:00:00Z');
     if(period.value==='week')d.setUTCDate(d.getUTCDate()+delta*7);
@@ -352,7 +401,39 @@ function clearAttendancePreview() {
     byId('preview-rows').replaceChildren();
     byId('preview-summary').textContent = '';
     byId('upload-status').textContent = '';
+    attendanceStep(0);
 }
+function attendanceStep(index) {
+    byId('attendance-steps').querySelectorAll('li').forEach((item, i) => {
+        if (i === index) item.setAttribute('aria-current','step');
+        else item.removeAttribute('aria-current');
+    });
+}
+const attendanceDrop = byId('attendance-drop');
+const attendanceFile = byId('import-form').elements.file;
+function showAttendanceFile() {
+    const file = attendanceFile.files[0];
+    byId('attendance-file-name').textContent = file ? file.name + ' · ' + Math.max(1,Math.ceil(file.size / 1024)) + ' КБ' : '';
+}
+attendanceFile.addEventListener('change',showAttendanceFile);
+attendanceDrop.addEventListener('dragover',event => {
+    event.preventDefault();
+    if (!attendanceFile.disabled) attendanceDrop.classList.add('over');
+});
+attendanceDrop.addEventListener('dragleave',() => attendanceDrop.classList.remove('over'));
+attendanceDrop.addEventListener('drop',event => {
+    event.preventDefault();
+    attendanceDrop.classList.remove('over');
+    if (attendanceFile.disabled) return;
+    const files = event.dataTransfer.files;
+    if (files.length !== 1 || !/\.xlsx$/i.test(files[0].name)) {
+        byId('upload-status').textContent = 'Перетащите один файл Excel (.xlsx)';
+        return;
+    }
+    attendanceFile.files = files;
+    attendanceFile.dispatchEvent(new Event('change',{bubbles:true}));
+});
+
 byId('import-form').addEventListener('change', () => {
     attendanceMapping = {employees: Object.create(null), restaurants: Object.create(null)};
     renderAttendanceMatching(null);
@@ -366,6 +447,7 @@ byId('import-form').addEventListener('submit', async event => {
     const button = event.submitter;
     button.disabled = true;
     byId('upload-status').textContent = 'Проверка файла…';
+    attendanceStep(1);
     try {
         const data = new FormData(event.currentTarget);
         const params = new URLSearchParams({restaurant_key: data.get('restaurant_key')});
@@ -401,6 +483,7 @@ byId('import-form').addEventListener('submit', async event => {
         }
         byId('preview-rows').replaceChildren(fragment);
         byId('attendance-preview').hidden = false;
+        attendanceStep(2);
         byId('upload-status').textContent = [result.ok ? 'Проверка завершена. Данные не сохранены.' : 'Ошибок: ' + result.error_count, ...result.errors].join('\n');
     } catch (error) {
         if (version === previewVersion) byId('upload-status').textContent = error.message;
@@ -469,6 +552,11 @@ function clearSession(){
     byId('kol-status').textContent = '';
     byId('kol-settings-status').textContent = '';
     byId('kol-plan-result').replaceChildren();
+    for (const id of ['home-employees','home-restaurants','home-hours']) byId(id).textContent = '—';
+    byId('home-chart').replaceChildren();
+    byId('home-period').textContent = '';
+    byId('import-form').reset();
+    showAttendanceFile();
     resetMatchingRegistry();
     resetRates();
     resetRounding();
@@ -783,7 +871,7 @@ for (const [id, resource] of [['kol-plan-form','plans'],['kol-attribution-form',
     });
 }
 
-const pageNames = ['Главная','Табель','Начисления','Отчёты','Согласование','Настройки','Панель загрузки','Ставки сотрудников','Выплаты'];
+const pageNames = ['Главная','Табели','Начисления','Отчёты','Согласование','Настройки','Загрузка табеля','Ставки сотрудников','Выплаты','Реестры'];
 
 const approvalLabels = {draft:'Черновик',pending:'На согласовании',approved:'Утверждён',returned:'Возвращён на доработку'};
 let approvalVersion = 0;
@@ -1010,13 +1098,40 @@ async function loadRates(){
 byId('rates-search').addEventListener('input',renderRateEmployees);
 byId('rates-restaurant').addEventListener('change',renderRateEmployees);
 byId('rates-refresh').addEventListener('click',loadRates);
+function setWorkspaceTab(kind, value) {
+    const tabs = kind === 'upload' ? {file:'upload-file-panel',history:'upload-history-panel'} :
+        {work:'settings-work',matching:'settings-matching',companies:'settings-companies'};
+    for (const [name,id] of Object.entries(tabs)) byId(id).hidden = name !== value;
+    document.querySelectorAll('[data-' + kind + ']').forEach(button => {
+        button.setAttribute('aria-current', String(button.dataset[kind] === value));
+    });
+}
+for (const kind of ['upload','settings']) {
+    document.querySelectorAll('[data-' + kind + ']').forEach(button => button.addEventListener('click', () => {
+        setWorkspaceTab(kind,button.dataset[kind]);
+        if (kind === 'settings' && button.dataset.settings === 'matching') loadMatchingRegistry();
+    }));
+}
+byId('upload-matching-link').addEventListener('click', () => {
+    showPage(5);
+    setWorkspaceTab('settings','matching');
+    loadMatchingRegistry();
+});
+setWorkspaceTab('upload','file');
+setWorkspaceTab('settings','work');
+
 function showPage(index) {
     byId('page-title').textContent = pageNames[index];
     byId('home-panel').hidden = index !== 0;
     byId('timesheet-panel').hidden = index !== 1;
     byId('future-panel').hidden = index !== 5;
     byId('payment-panel').hidden = index !== 8;
-    if(index===8&&token)openPayments();
+    byId('register-panel').hidden = index !== 9;
+    byId('payment-policy').hidden = ![8,9].includes(index);
+    byId('payment-status').hidden = ![5,8,9].includes(index);
+    if ([5,8,9].includes(index) && token) openPayments();
+    if (index === 9) byId('register-create-slot').append(byId('payment-create'));
+    if (index === 8) byId('payment-overview').append(byId('payment-create'));
     byId('rates-panel').hidden = index !== 7;
     if(index===7&&token)loadRates();else resetRates();
     if(index===5 && token)loadRounding();else resetRounding();
@@ -1069,6 +1184,8 @@ function updateRegistryChoices(selected = '') {
     target.value = selected;
 }
 function openRegistryEntry(kind, source, target = '') {
+    showPage(5);
+    setWorkspaceTab('settings','matching');
     const form = byId('registry-form');
     form.elements.kind.value = kind;
     form.elements.source.value = source;
@@ -1164,17 +1281,32 @@ function resetPayments() {
     paymentAccountRows = [];
     paymentCanApprove = false;
     paymentRequests = new WeakMap();
-    byId("payment-panel").querySelectorAll("form").forEach(form => form.reset());
+    for (const id of ['payment-panel','register-panel','payment-companies']) byId(id).querySelectorAll('form').forEach(form => form.reset());
     for (const id of ['payment-account-rows','payment-register-rows','payment-line-rows','payment-events','payment-actions','payment-company-history','payment-supplement-rows']) {
         byId(id).replaceChildren();
     }
     for (const id of ['payment-policy','payment-register-title','payment-status']) byId(id).textContent = '';
-    byId('payment-details').hidden = true;
+    if (byId('payment-details').open) byId('payment-details').close();
+    byId('payment-summary').hidden = true;
+    paymentRegisterRows = [];
+    legacyPeriodVersion++;
+    byId('legacy-period-rows').replaceChildren();
+    byId('legacy-period-form').hidden = true;
+    byId('legacy-period-next').hidden = true;
+    byId('legacy-period-status').textContent = '';
 }
 function fillPaymentRow(target, fields) {
     const row = target.insertRow();
     for (const value of fields) row.insertCell().textContent = value ?? '—';
     return row;
+}
+function paymentCents(value) {
+    const [whole,fraction=''] = String(value ?? '0').split('.');
+    return BigInt(whole + fraction.padEnd(2,'0'));
+}
+function formatPaymentCents(cents) {
+    const n = cents < 0n ? -cents : cents;
+    return (cents < 0n ? '−' : '') + (n / 100n).toLocaleString('ru-RU') + ',' + String(n % 100n).padStart(2,'0') + ' ₽';
 }
 function paymentAmount(value) {return value.trim().replace(',', '.');}
 function paymentFields(form) {return Object.fromEntries(new FormData(form));}
@@ -1199,13 +1331,48 @@ async function savePayment(form, path, body) {
         if (response.id && (path === paymentApi || path.endsWith('/transition'))) {
             await openPaymentRegister(response.id);
         }
-        if (token === currentToken) byId('payment-status').textContent = 'Операция сохранена';
+        if (token === currentToken) paymentStatus('Операция сохранена');
     } catch (error) {
-        if (token === currentToken) byId('payment-status').textContent = error.message;
+        if (token === currentToken) paymentStatus(error.message);
     } finally {
         button.disabled = false;
     }
 }
+let paymentRegisterRows = [];
+function paymentStatus(value) {
+    byId('payment-status').textContent = value;
+    byId('payment-dialog-status').textContent = value;
+}
+function renderPaymentRegisters() {
+    const target = byId('payment-register-rows');
+    target.replaceChildren();
+    const state = byId('register-state').value;
+    const search = byId('register-search').value.trim().replace(/^№\s*/,'');
+    const from = byId('register-from').value, to = byId('register-to').value;
+    const matches = paymentRegisterRows.filter(r => (!state || r.state === state) && String(r.id).includes(search) &&
+        (!from || r.planned_date >= from) && (!to || r.planned_date <= to));
+    for (const register of matches) {
+        const row = fillPaymentRow(target,[null,register.planned_date,paymentStates[register.state],register.amount]);
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = 'Открыть №' + register.id;
+        button.addEventListener('click', () => openPaymentRegister(register.id));
+        row.cells[0].replaceChildren(button);
+    }
+    if (!matches.length) {
+        const cell = target.insertRow().insertCell();
+        cell.colSpan = 4;
+        cell.textContent = 'Нет реестров по выбранным условиям';
+    }
+}
+byId('payment-close').addEventListener('click',() => byId('payment-details').close());
+byId('register-search').addEventListener('input',renderPaymentRegisters);
+for (const id of ['register-state','register-from','register-to']) byId(id).addEventListener('change',renderPaymentRegisters);
+byId('register-refresh').addEventListener('click',openPayments);
+for (const state of ['draft','reserved','approved','confirmed','cancelled']) {
+    byId('register-state').add(new Option(paymentStates[state],state));
+}
+
 async function openPayments() {
     const version = ++paymentVersion;
     byId('payment-status').textContent = '';
@@ -1221,17 +1388,17 @@ async function openPayments() {
     byId('payment-supplement-decision').hidden = supplements.value?.can_decide !== true;
     paymentCanApprove = privileged && registers.value.can_approve;
     byId('payment-policy').textContent = '';
+    byId('payment-summary').hidden = !privileged;
+    byId('register-list').hidden = !privileged;
+    byId('legacy-period-panel').hidden = !privileged;
+    paymentRegisterRows = [];
+    if (!privileged && !byId('register-panel').hidden) paymentStatus(registers.reason?.message || 'Данные выплат недоступны');
     if (privileged) {
         paymentPolicy = registers.value.policy;
         byId('payment-policy').textContent = paymentPolicy ? 'Правило резерва: вниз, коэффициент справочный.' :
             'Рабочая политика выключена. Доступны черновики и отмена.';
-        for (const register of registers.value.registers) {
-            const row = fillPaymentRow(byId('payment-register-rows'),[null,register.planned_date,paymentStates[register.state],register.amount]);
-            const button = document.createElement('button');
-            button.textContent = 'Открыть №' + register.id;
-            button.addEventListener('click', () => openPaymentRegister(register.id));
-            row.cells[0].replaceChildren(button);
-        }
+        paymentRegisterRows = registers.value.registers;
+        renderPaymentRegisters();
         const options = companies.value.companies.filter(x => x.active);
         for (const id of ['payment-create','payment-coefficient-form']) {
             byId(id).elements.company_id.replaceChildren(...options.map(x => new Option(x.name,String(x.id))));
@@ -1244,16 +1411,23 @@ async function openPayments() {
             }
         }
         paymentAccountRows = accounts.value.accounts;
+        for (const [id,keys] of Object.entries({total:['total_salary','extra'],paid:['paid'],reserved:['reserved'],available:['available']})) {
+            const sum = paymentAccountRows.reduce((n,account) => keys.reduce((x,key) => x + paymentCents(account[key]), n),0n);
+            byId('payment-' + id).textContent = formatPaymentCents(sum);
+        }
         paymentAccountRows.forEach((account,index) => {
             const row = fillPaymentRow(byId('payment-account-rows'),[account.full_name,account.restaurant_name,account.month_start,
-                account.total_salary,account.extra,account.reserved,account.paid,account.available,null]);
+                account.total_salary,account.extra,account.reserved,account.paid,account.available,
+                account.needs_reconciliation ? 'Требуется сверка исторических выплат' :
+                Number(account.debt) < 0 ? 'Переплата ' + String(account.debt).slice(1) + ' ₽ · на рассмотрение HR' :
+                'Остаток задолженности ' + account.debt + ' ₽',null]);
             const amount = document.createElement('input');
             amount.name = 'amount-' + index;
             amount.inputMode = 'decimal';
             amount.setAttribute('aria-label','Запросить выплаты сотруднику ' + account.full_name + ' за ' + account.month_start);
             amount.disabled = account.needs_reconciliation || Number(account.available) <= 0;
             if (account.needs_reconciliation) amount.placeholder = 'Требуется сверка';
-            row.cells[8].replaceChildren(amount);
+            row.cells[9].replaceChildren(amount);
         });
     }
     if (supplements.status === 'fulfilled') {
@@ -1273,7 +1447,8 @@ async function openPaymentRegister(id) {
         if (version !== paymentDetailsVersion || token !== currentToken) return;
         paymentSelection = register;
         const result = byId('payment-details');
-        result.hidden = false;
+        if (!result.open) result.showModal();
+        byId('payment-dialog-status').textContent = '';
         byId('payment-register-title').textContent = 'Реестр №' + id + ' · ' + paymentStates[register.state];
         for (const key of ['payment-line-rows','payment-events','payment-actions']) byId(key).replaceChildren();
         byId('payment-transition').hidden = true;
@@ -1282,6 +1457,10 @@ async function openPaymentRegister(id) {
             fillPaymentRow(byId('payment-line-rows'),[line.employee_name ?? line.user_id,line.restaurant_key,line.month_start,
                 line.hourly_rate,line.whole_hours,line.amount,line.debt_after]);
         }
+        const whole = register.lines.reduce((hours,line) => hours + (line.whole_hours ?? 0),0);
+        byId('register-totals').textContent = register.state === 'draft' ? 'Суммы будут проверены при резервировании' :
+            'Часы выплаты: ' + whole + ' · ' + (register.state === 'confirmed' ? 'Выплачено' : 'Сумма по реестру') +
+            ': ' + (register.lines.some(line => line.amount !== null) ? formatPaymentCents(register.lines.reduce((n,line)=>n+paymentCents(line.amount),0n)) : '—');
         for (const event of register.events) {
             const row = document.createElement('li');
             row.textContent = event.occurred_at + ' · ' + (paymentActions[event.action] ?? 'Создание') + ' · №' + event.actor_id +
@@ -1308,21 +1487,92 @@ async function openPaymentRegister(id) {
             byId('payment-actions').append(button);
         }
         if (register.state === 'confirmed' || (register.state === 'approved' && paymentPolicy === register.policy)) {
-            const button = document.createElement('button');
-            button.textContent = 'Скачать Excel реестра';
-            button.addEventListener('click',async () => {
-                try {
-                    const file = await api(paymentApi+'/'+id+'/excel',{method:'GET',binary:true});
-                    if (token !== currentToken) return;
-                    const url = URL.createObjectURL(file), link = document.createElement('a');
-                    link.href=url;link.download='payment-register-'+id+'.xlsx';link.click();
-                    setTimeout(()=>URL.revokeObjectURL(url),1000);
-                } catch(error) {if (token === currentToken) byId('payment-status').textContent=error.message;}
-            });
-            byId('payment-actions').append(button);
+            for (const [sheet,label] of [['','Скачать Excel реестра'],['hours','Скачать «Выплаты часами»'],
+                                         ['reconciliation','Скачать «Финансовая сверка»']]) {
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.textContent = label;
+                button.addEventListener('click',async () => {
+                    try {
+                        const query = sheet ? '?' + new URLSearchParams({sheet}) : '';
+                        const file = await api(paymentApi+'/'+id+'/excel'+query,{method:'GET',binary:true});
+                        if (token !== currentToken) return;
+                        const url = URL.createObjectURL(file), link = document.createElement('a');
+                        link.href=url;
+                        link.download='payment-register-'+id+(sheet ? '-'+sheet : '')+'.xlsx';
+                        link.click();
+                        setTimeout(()=>URL.revokeObjectURL(url),1000);
+                    } catch(error) {if (token === currentToken) paymentStatus(error.message);}
+                });
+                byId('payment-actions').append(button);
+            }
         }
-    } catch(error) {if (token === currentToken) byId('payment-status').textContent=error.message;}
+    } catch(error) {if (token === currentToken) paymentStatus(error.message);}
 }
+const legacyPeriodForm = byId('legacy-period-form');
+let legacyPeriodVersion = 0;
+let legacyNext = null;
+async function loadLegacyPeriods(before) {
+    const version = ++legacyPeriodVersion;
+    const status = byId('legacy-period-status'), rows = byId('legacy-period-rows');
+    const next = byId('legacy-period-next');
+    rows.replaceChildren();
+    next.hidden = true;
+    status.textContent = 'Загрузка…';
+    try {
+        const query = before ? '?' + new URLSearchParams({before}) : '';
+        const result = await api(paymentApi + '/legacy-periods' + query,{method:'GET'});
+        if (version !== legacyPeriodVersion || !token) return;
+        legacyNext = result.next_before;
+        next.hidden = !legacyNext;
+        status.textContent = result.payments.length ? '' : 'Исторических выплат нет';
+        for (const item of result.payments) {
+            const row = fillPaymentRow(rows,[item.id,item.full_name || '№ ' + item.user_id,
+                item.payment_date ?? 'Дата не указана',formatPaymentCents(paymentCents(item.amount)),null]);
+            if (item.month_start) {
+                row.cells[4].textContent = [item.month_start.slice(0,7),restaurantNames.get(item.restaurant_key) || item.restaurant_key,
+                    item.reason,'автор №' + item.created_by,item.created_at].join(' · ');
+            } else {
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.textContent = 'Указать период';
+                button.onclick = () => {
+                    legacyPeriodForm.reset();
+                    legacyPeriodForm.hidden = false;
+                    legacyPeriodForm.elements.payment_id.value = item.id;
+                    legacyPeriodForm.elements.restaurant_key.replaceChildren(new Option('Выберите ресторан',''),
+                        ...[...restaurantNames].map(([key,name]) => new Option(name,key)));
+                    legacyPeriodForm.elements.restaurant_key.focus();
+                };
+                row.cells[4].replaceChildren(button);
+            }
+        }
+    } catch (error) {
+        if (version === legacyPeriodVersion) status.textContent = error.message;
+    }
+}
+byId('legacy-period-refresh').addEventListener('click',() => loadLegacyPeriods());
+byId('legacy-period-next').addEventListener('click',() => loadLegacyPeriods(legacyNext));
+legacyPeriodForm.addEventListener('submit',async event => {
+    event.preventDefault();
+    const button = event.submitter;
+    const active = token;
+    const fields = paymentFields(legacyPeriodForm);
+    button.disabled = true;
+    try {
+        await api(paymentApi + '/legacy-periods',{body:JSON.stringify({
+            payment_id:Number(fields.payment_id),restaurant_key:fields.restaurant_key,
+            month_start:fields.month + '-01',reason:fields.reason
+        })});
+        if (active !== token) return;
+        legacyPeriodForm.hidden = true;
+        await Promise.all([loadLegacyPeriods(),openPayments()]);
+        if (active === token) byId('legacy-period-status').textContent = 'Расчётный период подтверждён';
+    } catch (error) {
+        if (active === token) byId('legacy-period-status').textContent = error.message;
+    } finally { button.disabled = false; }
+});
+
 byId('payment-create').addEventListener('submit',event => {
     event.preventDefault();
     const form = event.currentTarget, data = paymentFields(form);

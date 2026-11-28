@@ -31,6 +31,7 @@ async function openRegistry(page, allowed = true) {
 
 test('matching registry search, create, update, delete and history', async ({page}) => {
   await openRegistry(page);
+  await page.locator('#upload-matching-link').click();
   const registry = page.locator('#matching-registry');
   await expect(registry).toBeVisible();
   await expect(registry).toContainText('Устарело');
@@ -78,11 +79,13 @@ test('partial archive requires successful preview before recovery', async ({page
     }
     return route.fulfill({json:{records:[{id:7,created_at:'2026-11-28',resolved_at:resolved?'2026-11-28':null,diagnostics:{error_count:1,errors:['Не найден сотрудник'],matching:{employees:['external'],restaurants:[]}}}]}});
   });
+  await page.locator('[data-upload=history]').click();
   await page.getByText('Отчёты с ошибками',{exact:true}).click();
   const panel = page.locator('#partial-report-list');
   await expect(panel).toContainText('Отчёт №7');
   await panel.getByRole('button',{name:'Сопоставить сотрудника external'}).click();
   await expect(page.locator('#registry-form input[name="source"]')).toHaveValue('external');
+  await page.locator('nav [data-page="6"]').click();
   const save = panel.getByRole('button',{name:'Сохранить исправленные часы'});
   await expect(save).toBeDisabled();
   await panel.getByRole('button',{name:'Повторная проверка'}).click();

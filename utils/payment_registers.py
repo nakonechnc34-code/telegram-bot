@@ -124,7 +124,9 @@ def _fund_line(cursor, line):
            (SELECT COALESCE(SUM(l.amount),0) FROM timesheet_payment_register_lines l
             JOIN timesheet_payment_registers r ON r.id=l.register_id
             WHERE l.restaurant_key=s.restaurant_key AND l.month_start=s.month_start AND l.user_id=s.user_id
-              AND r.state IN ('reserved','approved','confirmed')) AS committed
+              AND r.state IN ('reserved','approved','confirmed')) +
+           (SELECT COALESCE(SUM(h.amount),0) FROM timesheet_legacy_payout_periods h
+            WHERE h.restaurant_key=s.restaurant_key AND h.month_start=s.month_start AND h.user_id=s.user_id) AS committed
         FROM timesheet_accrual_snapshots s JOIN timesheet_approvals a
           USING (restaurant_key,month_start,revision)
         WHERE s.restaurant_key=%s AND s.month_start=%s AND s.user_id=%s AND a.status='approved'
@@ -133,8 +135,9 @@ def _fund_line(cursor, line):
     if not account:
         raise RegisterConflict("Сначала требуется утверждённый снимок начислений")
     cursor.execute("""
-        SELECT 1 FROM payments WHERE user_id=%s AND status='approved' AND record_type='payout'
-            AND (payment_date IS NULL OR payment_date >= %s) LIMIT 1
+        SELECT 1 FROM payments p WHERE p.user_id=%s AND p.status='approved' AND p.record_type='payout'
+            AND (p.payment_date IS NULL OR p.payment_date >= %s)
+            AND NOT EXISTS (SELECT 1 FROM timesheet_legacy_payout_periods h WHERE h.payment_id=p.id) LIMIT 1
     """, (employee, month))
     if cursor.fetchone():
         raise RegisterConflict("Требуется сверка ранее проведённых выплат сотрудника")
@@ -303,11 +306,13 @@ def recent_accounts():
         cursor.execute("""
             SELECT s.restaurant_key,s.restaurant_name,s.month_start,s.user_id,s.full_name,s.rate,
                 s.total_salary, COALESCE(x.extra,0) AS extra, COALESCE(f.reserved,0) AS reserved,
-                COALESCE(f.paid,0) AS paid,
-                s.total_salary+COALESCE(x.extra,0)-COALESCE(f.paid,0) AS debt,
-                s.total_salary+COALESCE(x.extra,0)-COALESCE(f.reserved,0)-COALESCE(f.paid,0) AS available,
+                (COALESCE(f.paid,0)+COALESCE(h.paid,0)) AS paid,
+                s.total_salary+COALESCE(x.extra,0)-(COALESCE(f.paid,0)+COALESCE(h.paid,0)) AS debt,
+                s.total_salary+COALESCE(x.extra,0)-COALESCE(f.reserved,0)-(COALESCE(f.paid,0)+COALESCE(h.paid,0)) AS available,
                 EXISTS(SELECT 1 FROM payments p WHERE p.user_id=s.user_id AND p.status='approved'
-                    AND p.record_type='payout' AND (p.payment_date IS NULL OR p.payment_date>=s.month_start)) AS needs_reconciliation
+                    AND p.record_type='payout' AND (p.payment_date IS NULL OR p.payment_date>=s.month_start)
+                    AND NOT EXISTS (SELECT 1 FROM timesheet_legacy_payout_periods lp WHERE lp.payment_id=p.id)
+                ) AS needs_reconciliation
             FROM timesheet_accrual_snapshots s JOIN timesheet_approvals a
                 USING (restaurant_key,month_start,revision)
             LEFT JOIN LATERAL (
@@ -320,6 +325,46 @@ def recent_accounts():
                 FROM timesheet_payment_register_lines l JOIN timesheet_payment_registers r ON r.id=l.register_id
                 WHERE l.restaurant_key=s.restaurant_key AND l.month_start=s.month_start AND l.user_id=s.user_id
             ) f ON TRUE
+            LEFT JOIN LATERAL (
+                SELECT SUM(amount) paid FROM timesheet_legacy_payout_periods
+                WHERE restaurant_key=s.restaurant_key AND month_start=s.month_start AND user_id=s.user_id
+            ) h ON TRUE
             WHERE a.status='approved' ORDER BY s.month_start DESC,s.restaurant_name,s.full_name,s.user_id LIMIT 500
         """)
         return cursor.fetchall()
+
+def legacy_period_queue(before):
+    with get_conn() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
+        cursor.execute("""
+            SELECT p.id,p.user_id,u.full_name,p.payment_date,p.amount,
+                   h.restaurant_key,h.month_start,h.created_at,h.created_by,h.reason
+            FROM payments p LEFT JOIN users u ON u.user_id=p.user_id
+            LEFT JOIN timesheet_legacy_payout_periods h ON h.payment_id=p.id
+            WHERE p.record_type='payout' AND p.status='approved' AND p.id<%s
+            ORDER BY p.id DESC LIMIT 51
+        """, (before,))
+        rows = cursor.fetchall()
+        return {"payments": rows[:50], "next_before": rows[49]["id"] if len(rows) > 50 else None}
+
+
+def link_legacy_period(actor, payment, restaurant, month, reason):
+    with locked_cursor() as cursor:
+        cursor.execute("""
+            INSERT INTO timesheet_legacy_payout_periods
+                (payment_id,restaurant_key,month_start,revision,user_id,amount,created_by,reason)
+            SELECT p.id,s.restaurant_key,s.month_start,s.revision,p.user_id,p.amount,%s,%s
+            FROM payments p
+            JOIN timesheet_accrual_snapshots s ON s.user_id=p.user_id
+            JOIN timesheet_approvals a USING (restaurant_key,month_start,revision)
+            WHERE p.id=%s AND p.status='approved' AND p.record_type='payout'
+              AND p.amount>0 AND s.restaurant_key=%s AND s.month_start=%s AND a.status='approved'
+              AND NOT EXISTS (
+                SELECT 1 FROM timesheet_payment_register_lines l
+                JOIN timesheet_payment_registers r ON r.id=l.register_id
+                WHERE l.restaurant_key=s.restaurant_key AND l.month_start=s.month_start
+                  AND l.user_id=p.user_id AND r.state IN ('reserved','approved')
+              )
+            ON CONFLICT (payment_id) DO NOTHING
+        """, (actor, reason, payment, restaurant, month))
+        if not cursor.rowcount:
+            raise RegisterConflict("Нет утверждённых начислений, выплата уже сопоставлена или есть активный реестр")

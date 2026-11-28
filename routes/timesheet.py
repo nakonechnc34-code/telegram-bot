@@ -1983,12 +1983,16 @@ def _can_approve_timesheet(user):
 
 def _approval_exceeds_corrected_obligations(cur, key, month, revision):
     cur.execute("""
-        WITH paid AS (
-            SELECT l.user_id, SUM(l.amount) AS amount
+        WITH payments_for_period AS (
+            SELECT l.user_id, l.amount
             FROM timesheet_payment_register_lines l
             JOIN timesheet_payment_registers r ON r.id=l.register_id
             WHERE l.restaurant_key=%s AND l.month_start=%s AND r.state='confirmed'
-            GROUP BY l.user_id
+            UNION ALL
+            SELECT user_id,amount FROM timesheet_legacy_payout_periods
+            WHERE restaurant_key=%s AND month_start=%s
+        ), paid AS (
+            SELECT user_id,SUM(amount) AS amount FROM payments_for_period GROUP BY user_id
         )
         SELECT EXISTS (
             SELECT 1 FROM paid p
@@ -1999,7 +2003,7 @@ def _approval_exceeds_corrected_obligations(cur, key, month, revision):
                 WHERE x.restaurant_key=%s AND x.month_start=%s AND x.user_id=p.user_id AND x.state='approved'
             ),0)
         ) AS conflict
-    """, (key, month, key, month, revision, key, month))
+    """, (key, month, key, month, key, month, revision, key, month))
     return cur.fetchone()["conflict"]
 
 
@@ -2044,6 +2048,7 @@ def _sync_approval_transition(user, key, month, action, comment, revision):
                     WHERE s.restaurant_key=%s AND s.month_start=%s AND s.revision=%s
                       AND p.status='approved' AND p.record_type='payout'
                       AND (p.payment_date IS NULL OR p.payment_date>=s.month_start)
+                      AND NOT EXISTS (SELECT 1 FROM timesheet_legacy_payout_periods h WHERE h.payment_id=p.id)
                     LIMIT 1
                 """, (key, month, revision))
                 if cur.fetchone():

@@ -42,6 +42,8 @@ def payout_database(monkeypatch):
         for _ in range(2):
             cur.execute(migration.read_text(encoding="utf-8"))
         cur.execute(migration.with_name("018_timesheet_kol.sql").read_text(encoding="utf-8"))
+        for _ in range(2):
+            cur.execute(migration.with_name("020_timesheet_legacy_payout_periods.sql").read_text(encoding="utf-8"))
 
     @contextmanager
     def connection():
@@ -107,6 +109,9 @@ def test_register_partials_idempotency_and_historical_parameters(payout_database
         operation(first["id"],"cancel",note="must not cancel confirmed")
     excel = load_workbook(BytesIO(_make_excel(confirmed)))
     assert excel["Выплаты часами"]["F2"].value == 85
+    standalone = load_workbook(BytesIO(_make_excel(confirmed, "Выплаты часами")))
+    assert standalone.sheetnames == ["Выплаты часами"]
+    assert standalone.active["F2"].value == 85
     assert excel["Выплаты часами"]["B2"].data_type == "s"
     assert excel["Отчёт"]["B2"].data_type == "s"
     another = draft(company,"32975")
@@ -179,3 +184,30 @@ def test_kol_queue_requires_explicit_restaurant(payout_database):
     assert timesheet._sync_kol_attribute(11, "b", 1, "Подтверждено документом")
     assert not timesheet._sync_kol_attribute(11, "a", 1, "Перезапись")
     assert not timesheet._sync_unattributed_kol_payouts(2**31)["payments"]
+
+def test_legacy_period_link_is_independent_and_reduces_payable_balance(payout_database, monkeypatch):
+    monkeypatch.setenv("WOKKER_PAYMENT_POLICY", "down_reference_v1")
+    with register.get_conn() as conn, conn.cursor() as cur:
+        cur.execute("INSERT INTO payments VALUES (8,7,500.25,'2026-11-12','approved','payout')")
+    company = register.add_company(11, "Компания", MONTH, Decimal(1))
+    register_id = draft(company, "60225")["id"]
+    assert timesheet._sync_kol_attribute(11, "b", 8, "Ресторан по банковским документам")
+    assert register.recent_accounts()[0]["needs_reconciliation"]
+    with pytest.raises(register.RegisterConflict, match="сверка"):
+        operation(register_id, "reserve")
+    with pytest.raises(register.RegisterConflict):
+        register.link_legacy_period(11, 8, "b", MONTH, "Нет начислений")
+    register.link_legacy_period(11, 8, "a", MONTH, "Период по расчётному листку")
+    with pytest.raises(register.RegisterConflict):
+        register.link_legacy_period(12, 8, "a", MONTH, "Попытка перезаписи")
+    account = register.recent_accounts()[0]
+    assert (account["paid"], account["debt"], account["available"]) == (Decimal("500.25"), Decimal("60224.75"), Decimal("60224.75"))
+    assert not account["needs_reconciliation"]
+    assert register.legacy_period_queue(2**31)["payments"][0]["created_by"] == 11
+    with pytest.raises(register.RegisterConflict, match="превышает"):
+        operation(register_id, "reserve")
+    exact = draft(company, "60224.75")["id"]
+    assert operation(exact, "reserve")["lines"][0]["debt_after"] == Decimal("24.75")
+    with register.get_conn() as conn, conn.cursor() as cur:
+        cur.execute("SELECT restaurant_key FROM timesheet_kol_payment_locations WHERE payment_id=8")
+        assert cur.fetchone() == ("b",)

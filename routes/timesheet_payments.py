@@ -83,6 +83,39 @@ async def accounts(request):
     return _json({"accounts": await _run(store.recent_accounts)})
 
 
+@routes.get(PREFIX + "/legacy-periods")
+async def legacy_periods(request):
+    user, err = await _timesheet_user(request)
+    if err or not _is_hr_or_super(user):
+        return denied(err or 403)
+    try:
+        before = int(request.query.get("before", 2**31))
+        if not 1 <= before <= 2**31:
+            raise ValueError
+    except ValueError:
+        return _bad_input()
+    return _json(await _run(store.legacy_period_queue, before))
+
+
+@routes.post(PREFIX + "/legacy-periods")
+async def assign_legacy_period(request):
+    user, err = await _timesheet_user(request)
+    if err or not _is_hr_or_super(user):
+        return denied(err or 403)
+    try:
+        body = await request.json()
+        payment_id = _identifier(body["payment_id"])
+        if payment_id >= 2**31:
+            raise ValueError
+        await _run(store.link_legacy_period, user["user_id"], payment_id,
+                   _text(body["restaurant_key"]), _month(body["month_start"]), _text(body["reason"], 1000))
+    except store.RegisterConflict as exc:
+        return _json({"error": str(exc)}, 409)
+    except (KeyError, ValueError, TypeError):
+        return _bad_input()
+    return _json({"ok": True}, 201)
+
+
 @routes.post(PREFIX)
 async def create_register(request):
     user, err = await _timesheet_user(request)
@@ -125,14 +158,20 @@ async def register_details(request):
         return _json({"error": "Для выгрузки требуется утверждение HR"}, 409)
     if result["state"] == "approved" and result["policy"] != store.active_policy():
         return _json({"error": "Рабочая финансовая политика отключена"}, 409)
-    return web.Response(body=_make_excel(result), headers={
+    subset = request.query.get("sheet")
+    sheets = {"hours": "Выплаты часами", "reconciliation": "Финансовая сверка"}
+    if subset is not None and subset not in sheets:
+        return _bad_input()
+    filename = f"payment-register-{register_id}" + (f"-{subset}" if subset else "")
+    output = await _run(_make_excel, result, sheets.get(subset))
+    return web.Response(body=output, headers={
         "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        "Content-Disposition": f'attachment; filename="payment-register-{register_id}.xlsx"',
+        "Content-Disposition": f'attachment; filename="{filename}.xlsx"',
         "Cache-Control": "no-store",
     })
 
 
-def _make_excel(result):
+def _make_excel(result, only_sheet=None):
     workbook = Workbook()
     sheet = workbook.active
     sheet.title = "Отчёт"
@@ -152,7 +191,13 @@ def _make_excel(result):
         hours.cell(hours.max_row,2).data_type = "s"
         hours.cell(hours.max_row,3).data_type = "s"
         check.cell(check.max_row,2).data_type = "s"
+    if only_sheet:
+        for tab in list(workbook):
+            if tab.title != only_sheet:
+                workbook.remove(tab)
+        workbook.active = 0
     for tab in workbook:
+        tab.auto_filter.ref = tab.dimensions
         tab.freeze_panes = "A2"
         for column in tab.columns:
             tab.column_dimensions[column[0].column_letter].width = 24

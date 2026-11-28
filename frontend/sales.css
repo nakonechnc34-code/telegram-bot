@@ -740,3 +740,12 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
 
 /* Upload is available from the dedicated import panel only. */
 #btn-import-iiko[hidden]{display:none!important}
+
+/* Functional section controls, independent of the retired service header. */
+.executive-section-toolbar{display:flex;align-items:end;justify-content:flex-end;flex-wrap:wrap;gap:8px 12px;max-width:1640px;margin:0 auto;padding:16px 32px 0}
+.executive-section-toolbar .filter-field{font-size:12px;color:#526174;min-width:0}
+.executive-section-toolbar .filter-field[hidden],.executive-section-toolbar [hidden]{display:none!important}
+.executive-section-toolbar .topbar-select{min-width:0;max-width:100%;padding:8px 10px}
+.executive-section-toolbar .avatar{display:none}
+.workspace:has(.sales-v2-dashboard) .executive-section-toolbar .filter-field{display:none}
+@media(max-width:850px){.executive-section-toolbar{padding:4px 12px 0;justify-content:flex-start}.executive-section-toolbar .filter-field{flex:1 1 130px}.executive-section-toolbar .topbar-select{width:100%}.workspace:has(.sales-v2-dashboard) .executive-section-toolbar{justify-content:flex-end}}

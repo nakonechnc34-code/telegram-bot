@@ -785,3 +785,14 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
 .executive-chart-mode label{display:flex;align-items:center;gap:8px;font-size:12px;color:#526174}
 .executive-chart-mode select{padding:7px 10px;font-size:12px}
 .executive-chart-mode-note{font-size:12px;color:#526174}
+
+/* Consistent executive summary hierarchy across analytics sections. */
+.executive-section-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:12px 0}
+.executive-section-metric{display:flex;flex-direction:column;gap:7px;min-width:0;padding:16px;border:1px solid #e1e6ed;border-radius:10px;background:#fff}
+.executive-section-metric>span{font-size:12px;color:#526174;font-weight:650}
+.executive-section-metric>strong{font-size:clamp(20px,2.4vw,30px);letter-spacing:-.04em;font-variant-numeric:tabular-nums;color:#172338;overflow-wrap:anywhere}
+.executive-section-metric>small{font-size:11px;color:#66748a}
+.exec-alert-state{display:block;color:#526174;font-size:12px;margin-bottom:5px}
+.exec-alert-action[aria-pressed=true]{border-color:#b4c9bd;color:#176044}
+@media(max-width:850px){.executive-section-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:380px){.executive-section-metrics{grid-template-columns:minmax(0,1fr)}}

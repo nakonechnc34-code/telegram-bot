@@ -986,9 +986,16 @@ def _sales_completed_hour_condition(cutoff):
 async def sales_dashboard(request: web.Request) -> web.Response:
     user = request['admin']
     body = await request.json()
+    if not isinstance(body, dict):
+        return web.json_response({"error": "Некорректный запрос"}, status=400)
+    channel = body.get("channel", "all")
+    if channel not in ("all", "hall", "delivery", "other"):
+        return web.json_response({"error": "Некорректный канал продаж"}, status=400)
     now_moscow = datetime.now(ZoneInfo("Europe/Moscow"))
     period = body.get("period", "1d")
     key = body.get("restaurant_key")
+    if key is not None and (not isinstance(key, str) or not key):
+        return web.json_response({"error": "Некорректный ресторан"}, status=400)
     allowed = await _sales_restaurant_scope(request)
     if allowed is not None and key and key not in allowed:
         return web.json_response({"error": "Forbidden"}, status=403)
@@ -1024,10 +1031,22 @@ async def sales_dashboard(request: web.Request) -> web.Response:
     cutoff = now_moscow.hour if days == 1 and date_from == now_moscow.date() else None
     if cutoff is not None:
         conditions.append(_sales_completed_hour_condition(cutoff))
-    w, _ = _where(conditions, params)
-
+    summary_params = list(params)
     pool = db.get_pool(request.app)
     async with pool.acquire() as conn:
+        order_mapping = await _order_type_mapping(conn)
+        channel_methods = None
+        channel_condition = None
+        if channel != "all":
+            categories = {"hall": ("Зал",), "delivery": ("Доставка",), "other": ("Зал", "Доставка")}
+            channel_methods = [method for method, category in order_mapping.items() if category in categories[channel]]
+            def method_filter(index):
+                predicate = f"COALESCE(sr.payment_method, '') = ANY(${index}::text[])"
+                return f"NOT ({predicate})" if channel == "other" else predicate
+            channel_condition = method_filter(len(params) + 1)
+            conditions.append(channel_condition)
+            params.append(channel_methods)
+        w, _ = _where(conditions, params)
         row = await conn.fetchrow(
             f"SELECT COALESCE(SUM(sr.total_amount), 0) AS s, COALESCE(SUM(sr.cost_amount), 0) AS c, "
             f"COALESCE(SUM(sr.profit_amount), 0) AS p, COALESCE(SUM(sr.quantity), 0) AS i, COUNT(*) AS row_count "
@@ -1037,7 +1056,7 @@ async def sales_dashboard(request: web.Request) -> web.Response:
             "total_sales": ts, "total_cost": tc, "total_profit": tp,
             "avg_margin": round(tp * 100 / ts, 2) if ts else 0,
             "total_items_sold": ti, "period_days": days,
-            "has_data": bool(row["row_count"]), "cutoff_hour": cutoff,
+            "has_data": bool(row["row_count"]), "cutoff_hour": cutoff, "channel": channel,
         }
         async def period_metrics(where, args, sales):
             metrics = await conn.fetchrow(
@@ -1070,6 +1089,8 @@ async def sales_dashboard(request: web.Request) -> web.Response:
         join_filter = "AND sr.restaurant_key = ANY($3)" if scoped_keys is not None else ""
         if cutoff is not None:
             join_filter += " AND " + _sales_completed_hour_condition(cutoff)
+        if channel_condition is not None:
+            join_filter += " AND " + channel_condition
         by_rest = await conn.fetch(f"""
             SELECT r.name, r.key, COALESCE(SUM(sr.total_amount),0) total,
                    COALESCE(SUM(sr.profit_amount),0) profit
@@ -1109,6 +1130,9 @@ async def sales_dashboard(request: web.Request) -> web.Response:
             previous_params.append(scoped_keys)
         if cutoff is not None:
             previous_conditions.append(_sales_completed_hour_condition(cutoff))
+        if channel_condition is not None:
+            previous_conditions.append(channel_condition)
+            previous_params.append(channel_methods)
         previous_where, _ = _where(previous_conditions, previous_params)
         previous_rows = await conn.fetch(
             f"""SELECT sr.payment_method method, SUM(sr.total_amount) sales
@@ -1136,6 +1160,9 @@ async def sales_dashboard(request: web.Request) -> web.Response:
         compare_args = [comparison_day, last_week_day, cutoff_hour]
         if scoped_keys is not None:
             compare_args.append(scoped_keys)
+        if channel_condition is not None:
+            compare_filter += " AND " + method_filter(len(compare_args) + 1)
+            compare_args.append(channel_methods)
         compare_rows = await conn.fetch(f"""
             SELECT sr.sale_date, (sr.extra_data::jsonb->>'opening_hour')::int AS opening_hour,
                    sr.payment_method AS method, SUM(sr.total_amount) AS sales
@@ -1147,11 +1174,7 @@ async def sales_dashboard(request: web.Request) -> web.Response:
               {compare_filter}
             GROUP BY 1, 2, 3 ORDER BY 1, 2
         """, *compare_args)
-        comparison_days_present = await conn.fetch(
-            "SELECT DISTINCT sale_date FROM sales_records WHERE sale_date IN ($1, $2)"
-            + (" AND restaurant_key = ANY($3)" if scoped_keys is not None else ""),
-            *([comparison_day, last_week_day, scoped_keys]
-              if scoped_keys is not None else [comparison_day, last_week_day]))
+        comparison_days_present = compare_rows
         # Time-series for the leading chart. Both windows use the same restaurant scope.
         # Today compares with the same weekday last week; longer periods compare
         # with the immediately preceding period of equal length.
@@ -1160,6 +1183,8 @@ async def sales_dashboard(request: web.Request) -> web.Response:
         chart_previous_params = [chart_previous_from, chart_previous_to]
         if scoped_keys is not None:
             chart_previous_params.append(scoped_keys)
+        if channel_condition is not None:
+            chart_previous_params.append(channel_methods)
         chart_previous_where, _ = _where(previous_conditions, chart_previous_params)
         chart_current = await conn.fetch(
             f"""SELECT sr.sale_date AS day, sr.payment_method AS method,
@@ -1179,7 +1204,6 @@ async def sales_dashboard(request: web.Request) -> web.Response:
                        SUM(sr.total_amount) AS sales
                 FROM sales_records sr {chart_previous_where}
                 GROUP BY 1, 2, 3""", *chart_previous_params)
-        order_mapping = await _order_type_mapping(conn)
         prior_sales = sum(float(item["sales"] or 0) for item in chart_previous)
         prior_delivery = sum(float(item["sales"] or 0) for item in chart_previous
                              if order_mapping.get(item["method"] or "") == "Доставка")
@@ -1342,7 +1366,7 @@ async def sales_dashboard(request: web.Request) -> web.Response:
         summary_filter = "AND restaurant_key = ANY($3)" if scoped_keys is not None else ""
         summaries = await conn.fetch(
             f"SELECT * FROM sales_daily_summary WHERE summary_date >= $1 AND summary_date < $2 {summary_filter} "
-            f"ORDER BY summary_date DESC LIMIT 30", *params)
+            f"ORDER BY summary_date DESC LIMIT 30", *summary_params) if channel == "all" else []
 
     return web.json_response({"success": True, "data": {
         "overview": overview,

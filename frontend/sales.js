@@ -552,6 +552,28 @@
     function executiveWriteProfiles(config){try{localStorage.setItem(executiveProfileKey(),JSON.stringify(config));}catch(_){showToast('Не удалось сохранить расположение в браузере','error');}}
     function executiveLayout(){const config=executiveProfiles();return normalizeExecutiveLayout(config.profiles[config.active]);}
     function executiveSave(layout){const config=executiveProfiles();config.profiles[config.active]={...config.profiles[config.active],...normalizeExecutiveLayout(layout)};executiveWriteProfiles(config);}
+    function executiveMetricDetail(id,title){
+        const data=state.dashboardData;
+        if(!data)return;
+        const metrics={sales:'sales',average:'avg_check',checks:'checks',discounts:'discounts',delivery:'delivery',hall:'hall',change:'sales'};
+        const metric=metrics[id];if(!metric)return;
+        const dialog=document.createElement('dialog');dialog.className='executive-search-dialog executive-metric-dialog';dialog.setAttribute('aria-label',title+' по ресторанам');
+        const top=document.createElement('div');top.className='executive-search-heading';
+        const heading=document.createElement('h2');heading.textContent=title+' по ресторанам';
+        const close=document.createElement('button');close.type='button';close.className='btn btn-secondary';close.textContent='Закрыть';close.onclick=()=>dialog.close();top.append(heading,close);dialog.append(top);
+        const wrap=document.createElement('div');wrap.className='table-wrap executive-table';
+        const table=document.createElement('table');table.className='table';
+        table.innerHTML='<thead><tr><th>Ресторан</th><th>Текущий период</th><th>Сравнение</th><th>Изменение</th></tr></thead><tbody></tbody>';
+        const body=table.querySelector('tbody'), format=v=>v==null?'—':metric==='checks'?formatNumber(v):money(v);
+        const rows=(data.executive_restaurants||[]).filter(r=>r.current||r.previous);
+        rows.sort((a,b)=>(b.current?.[metric]??-Infinity)-(a.current?.[metric]??-Infinity));
+        rows.forEach(r=>{const c=r.current?.[metric],p=r.previous?.[metric];const tr=document.createElement('tr');[r.name,format(c),format(p),format(c==null||p==null?null:c-p)].forEach((value,i)=>{const td=document.createElement(i===0?'th':'td');if(i===0)td.scope='row';td.textContent=value;tr.append(td);});body.append(tr);});
+        if(!rows.length){const tr=document.createElement('tr'),td=document.createElement('td');td.colSpan=4;td.textContent='Нет данных за выбранный период';tr.append(td);body.append(tr);}
+        wrap.append(table);dialog.append(wrap);
+        const exportButton=document.createElement('button');exportButton.className='btn btn-secondary';exportButton.type='button';exportButton.textContent='Экспорт CSV';exportButton.onclick=()=>executiveExportTable(table,'sales-kpi-'+id+'.csv');dialog.append(exportButton);
+        const focus=document.activeElement;dialog.addEventListener('close',()=>{dialog.remove();if(focus?.isConnected)focus.focus();},{once:true});document.body.append(dialog);dialog.showModal();
+    }
+
     function executiveCards(){
         const grid=DOM.content.querySelector('.sales-v2-kpis');
         if(!grid)return;
@@ -566,7 +588,7 @@
         profileSelect.onchange=()=>{if(editing)executiveSave(layout);switchProfile(profileSelect.value);};
 
         let editing=false, dragged=null;
-        const apply=()=>{layout.order.forEach(id=>{const c=cards.get(id);if(c){grid.append(c);c.hidden=!editing&&layout.hidden.includes(id);c.draggable=editing;c.classList.toggle('executive-editable',editing);}});const chart=DOM.content.querySelector('.sales-chart-filter-layout');if(chart){chart.dataset.chartSize=layout.chartSize;chart.dataset.chartWidth=layout.chartWidth;}};
+        const apply=()=>{layout.order.forEach(id=>{const c=cards.get(id);if(c){grid.append(c);c.hidden=!editing&&layout.hidden.includes(id);c.draggable=editing;c.classList.toggle('executive-editable',editing);const detail=c.querySelector('.executive-metric-open');if(detail)detail.disabled=editing;}});const chart=DOM.content.querySelector('.sales-chart-filter-layout');if(chart){chart.dataset.chartSize=layout.chartSize;chart.dataset.chartWidth=layout.chartWidth;}};
         const refresh=()=>{
             options.replaceChildren();
             layout.order.forEach(id=>{
@@ -594,6 +616,9 @@
         };
         toggle.onclick=()=>{editing=!editing;toggle.textContent=editing?'Готово':'Настроить дашборд';toggle.setAttribute('aria-expanded',String(editing));options.hidden=!editing;if(editing)refresh();else executiveSave(layout);apply();};
         cards.forEach((card,id)=>{
+            const title=card.querySelector('.sales-v2-kpi-heading span:last-child').textContent;
+            const detail=document.createElement('button');detail.type='button';detail.className='executive-metric-open';detail.textContent='По ресторанам';detail.setAttribute('aria-label',title+' по ресторанам');detail.onclick=()=>{if(!editing)executiveMetricDetail(id,title);};
+            card.append(detail);
             card.addEventListener('dragstart',e=>{if(!editing){e.preventDefault();return;}dragged=id;e.dataTransfer.setData('text/plain',id);e.dataTransfer.effectAllowed='move';});
             card.addEventListener('dragover',e=>{if(editing&&dragged)e.preventDefault();});
             card.addEventListener('drop',e=>{if(!editing||!dragged)return;e.preventDefault();const from=layout.order.indexOf(dragged),to=layout.order.indexOf(id);layout.order.splice(from,1);layout.order.splice(to,0,dragged);dragged=null;apply();refresh();});

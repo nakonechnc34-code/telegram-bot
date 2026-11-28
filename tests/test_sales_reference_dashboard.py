@@ -31,12 +31,12 @@ def test_unavailable_metrics_not_fabricated():
     overview = JS.split("function renderDashboard(data)", 1)[1].split(
         "async function loadOrderTypeSettings()", 1
     )[0]
-    assert "kpi('sales','₽','Чистый товарооборот',money(total)" in overview
-    assert "kpi('delivery','%','Доля доставки',deliveryShare==null?'—'" in overview
+    assert "kpi('sales','₽','Чистый товарооборот',total==null?'—':money(total)" in overview
+    assert "kpi('delivery','₽','Доставка',total==null?'—':money(deliveryAmount)" in overview
     assert "kpi('average','▤','Средний чек',o.avg_check==null?'—'" in overview
     assert "kpi('checks','▣','Количество чеков',o.checks==null?'—'" in overview
     assert "kpi('discounts','%','Скидки',o.discounts==null?'—'" in overview
-    assert "prior.total_sales==null?'—':money(total-prior.total_sales)" in overview
+    assert "total==null||prior.total_sales==null?'—':money(total-prior.total_sales)" in overview
     assert "const deliveryShare=total>0?" in overview
     assert "raw===''||!Number.isFinite(target)||prev==null" in JS
     assert overview.index("sales-compact-kpis") < overview.index("sales-chart-filter-layout")
@@ -96,7 +96,7 @@ def test_dashboard_heading_uses_selected_dates_not_only_imported_dates():
 def test_kpi_comparison_uses_same_scoped_window_as_chart():
     assert "period_metrics(chart_previous_where, chart_previous_params, prior_sales)" in API
     assert 'overview["previous_metrics"]' in API
-    for field in ("total_sales", "avg_check", "checks", "discounts", "delivery_share"):
+    for field in ("total_sales", "avg_check", "checks", "discounts", "delivery_sales", "hall_sales"):
         assert "prior." + field in JS
     assert "previous==null?'Нет данных'" in JS
 
@@ -127,3 +127,33 @@ def test_sales_office_scope_preserves_existing_permissions():
     for permissions, expected in [(None, ["a", "b"]), (["office", "a"], ["a"]), (["office"], []), ([], [])]:
         request = Request(admin={"allowed": permissions})
         assert asyncio.run(ns["_sales_restaurant_scope"](request, Connection())) == expected
+
+
+def test_today_comparison_uses_same_completed_moscow_hours():
+    import pytest
+    from routes.sales import _sales_completed_hour_condition
+    for cutoff in (0, 16, 23, 24):
+        condition = _sales_completed_hour_condition(cutoff)
+        assert condition.endswith(f"< {cutoff}")
+        assert "CASE WHEN" in condition
+        assert "opening_hour" in condition
+    for invalid in (-1, 25, True, "16", 1.5):
+        with pytest.raises(ValueError):
+            _sales_completed_hour_condition(invalid)
+    assert 'cutoff = now_moscow.hour if days == 1 and date_from == now_moscow.date() else None' in API
+    assert 'conditions.append(_sales_completed_hour_condition(cutoff))' in API
+    assert 'previous_conditions.append(_sales_completed_hour_condition(cutoff))' in API
+    assert 'join_filter += " AND " + _sales_completed_hour_condition(cutoff)' in API
+    assert 'legacy_previous_from = date_from - timedelta(days=7) if days == 1 else previous_from' in API
+
+
+def test_sales_routes_have_no_duplicate_registrations():
+    import ast
+    tree = ast.parse(API)
+    paths = []
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for decorator in node.decorator_list:
+                if isinstance(decorator, ast.Call) and isinstance(decorator.func, ast.Attribute) and isinstance(decorator.func.value, ast.Name) and decorator.func.value.id == "routes":
+                    paths.append((decorator.func.attr, decorator.args[0].value))
+    assert len(paths) == len(set(paths))

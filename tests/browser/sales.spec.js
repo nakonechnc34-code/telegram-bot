@@ -472,3 +472,35 @@ test('Approved V4.7 overview restores four widgets, default card order and click
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog',{name:'Бета',exact:true})).toHaveCount(0);
 });
+
+test('V4.7 widgets can be rearranged, resized and hidden independently in a saved workspace',async ({page})=>{
+  await openSales(page);
+  await page.getByRole('button',{name:'Настроить дашборд',exact:true}).click();
+  const options=page.locator('.executive-layout-options');
+  await options.getByRole('button',{name:'Выше: Структура продаж',exact:true}).click();
+  await options.getByRole('button',{name:'На всю ширину: Структура продаж',exact:true}).click();
+  await options.getByRole('checkbox',{name:'WOKKER Insights',exact:true}).uncheck();
+  await options.getByRole('checkbox',{name:'Компактная плотность',exact:true}).check();
+  await page.getByRole('button',{name:'Готово',exact:true}).click();
+  const layout=page.locator('.sales-chart-filter-layout');
+  await expect(layout.locator('[data-widget]').first()).toHaveAttribute('data-widget','structure');
+  await expect(layout.locator('[data-widget="structure"]')).toHaveClass(/v47-wide/);
+  await expect(layout.locator('[data-widget="insights"]')).toBeHidden();
+  await expect(page.locator('.v47-overview')).toHaveClass(/v47-compact/);
+  await page.reload();
+  await expect(layout.locator('[data-widget]').first()).toHaveAttribute('data-widget','structure');
+  await expect(layout.locator('[data-widget="insights"]')).toBeHidden();
+});
+test('V4.7 chart zoom shows only the selected interval range and resets',async ({page})=>{
+  await openSales(page);
+  await page.route('**/api/sales/dashboard',route=>route.fulfill({json:{success:true,data:{overview:{total_sales:1500,has_data:true},imports:[],turnover_chart:{granularity:'hour',previous_has_data:true,points:Array.from({length:6},(_,i)=>({label:(10+i)+':00',total:250,has_data:true,previous:{total:200},previous_has_data:true}))}}}}));
+  await page.reload();
+  const slider=page.locator('#v47-chart-zoom'),canvas=page.locator('#sales-turnover-chart'),reading=page.locator('#executive-chart-reading');
+  await slider.fill('2');
+  await canvas.focus();await canvas.press('Home');
+  await expect(reading).toContainText('12:00');
+  await expect(reading).toContainText('750');
+  await page.locator('#v47-chart-reset').click();
+  await canvas.focus();await canvas.press('Home');
+  await expect(reading).toContainText('10:00');
+});

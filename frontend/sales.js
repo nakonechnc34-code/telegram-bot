@@ -52,6 +52,7 @@
         state.reportIndex = null;
         state.token = null;
         executiveCardValues.clear();
+        document.getElementById('executive-search-dialog')?.close();
         state.dashboardData=null;
         state.selectedRestaurants=null;
         executiveLayoutScope='legacy';
@@ -207,18 +208,70 @@
             if(typeof value==='string'&&(el.tagName!=='SELECT'||Array.from(el.options).some(o=>o.value===value)))el.value=value;
         }
     }
+    // Persist only report identifiers, never report contents or filter data.
+    function executiveReportPrefs(){
+        let raw={};
+        try{raw=JSON.parse(localStorage.getItem('wokker-sales-report-prefs-v1:'+executiveLayoutScope))||{};}catch(_){}
+        const clean=items=>Array.isArray(items)?[...new Set(items.filter(i=>Number.isInteger(i)&&i>=0&&i<salesReportCatalog.length))]:[];
+        return {favorites:clean(raw.favorites),recent:clean(raw.recent).slice(0,5)};
+    }
+    function executiveSaveReportPrefs(prefs){
+        try{localStorage.setItem('wokker-sales-report-prefs-v1:'+executiveLayoutScope,JSON.stringify(prefs));}catch(_){showToast('Не удалось сохранить настройки отчётов','error');}
+    }
+    function executiveVisitReport(index){
+        if(state.view!=='reports')document.querySelector('.side-nav [data-view="reports"]').click();
+        openReport(index);
+    }
+    function executiveQuickSearch(){
+        if(!state.token||document.getElementById('sales-app-shell').hidden)return;
+        if(document.getElementById('executive-search-dialog'))return;
+        const previousFocus=document.activeElement;
+        const dialog=document.createElement('dialog');
+        dialog.id='executive-search-dialog';dialog.className='executive-search-dialog';
+        dialog.setAttribute('aria-labelledby','executive-search-title');
+        dialog.innerHTML='<div class="executive-search-heading"><h2 id="executive-search-title">Быстрый поиск</h2><button type="button" class="btn btn-secondary" aria-label="Закрыть поиск">Esc</button></div><label class="executive-search-label">Раздел или отчёт<input type="search" class="form-input" placeholder="Например, почасовая выручка" autocomplete="off"></label><div class="executive-search-results"></div>';
+        document.body.append(dialog);
+        const input=dialog.querySelector('input'), results=dialog.querySelector('.executive-search-results');
+        const entries=[...Array.from(document.querySelectorAll('.side-nav [data-view]:not([hidden])')).map(b=>({name:b.textContent.trim(),type:'Раздел',description:'',run:()=>b.click()})),...salesReportCatalog.map((r,i)=>({name:r.name,description:r.description,type:'Отчёт',run:()=>executiveVisitReport(i)}))];
+        let current=0;
+        const buttons=()=>Array.from(results.querySelectorAll('button'));
+        const select=i=>{const list=buttons();if(!list.length)return;current=(i+list.length)%list.length;list.forEach((b,j)=>b.classList.toggle('is-current',j===current));list[current].scrollIntoView({block:'nearest'});};
+        const render=()=>{
+            const term=input.value.trim().toLocaleLowerCase('ru');results.replaceChildren();current=0;
+            const filtered=entries.filter(e=>(e.name+' '+e.description+' '+e.type).toLocaleLowerCase('ru').includes(term));
+            filtered.forEach(e=>{const b=document.createElement('button');b.type='button';b.className='executive-search-result';const name=document.createElement('strong'), type=document.createElement('small');name.textContent=e.name;type.textContent=e.type;b.append(name,type);b.onclick=()=>{dialog.close();e.run();};results.append(b);});
+            if(!filtered.length){const p=document.createElement('p');p.textContent='Ничего не найдено';results.append(p);}else select(0);
+        };
+        dialog.querySelector('.executive-search-heading button').onclick=()=>dialog.close();
+        dialog.addEventListener('close',()=>{dialog.remove();if(previousFocus?.isConnected)previousFocus.focus();},{once:true});
+        dialog.addEventListener('click',e=>{if(e.target===dialog){const rect=dialog.getBoundingClientRect();if(e.clientX<rect.left||e.clientX>rect.right||e.clientY<rect.top||e.clientY>rect.bottom)dialog.close();}});
+        input.addEventListener('input',render);
+        input.addEventListener('keydown',e=>{if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();select(current+(e.key==='ArrowDown'?1:-1));}else if(e.key==='Enter'){e.preventDefault();buttons()[current]?.click();}});
+        dialog.showModal();render();input.focus();
+    }
     function openReport(index){
         if(!Number.isInteger(index)||!salesReportCatalog[index])return;
         ++state.dashboardRequest;
         state.reportIndex=index;
+        const prefs=executiveReportPrefs();prefs.recent=[index,...prefs.recent.filter(i=>i!==index)].slice(0,5);executiveSaveReportPrefs(prefs);
         salesReportCatalog[index].open();
         saveReportState();
     }
     function renderReportCatalog(){
-        state.reportIndex = null;
+        state.reportIndex=null;
         sessionStorage.removeItem('wokker_sales_report');
-        DOM.content.innerHTML='<section class="panel sales-report-catalog"><h2>Список отчётов</h2><p class="section-note">Выберите отчёт для просмотра и анализа.</p><div class="sales-report-catalog-list"><div class="sales-report-catalog-header"><span>№</span><span>Наименование</span><span>Описание</span><span></span></div>'+salesReportCatalog.map((report,i)=>'<button type="button" class="sales-report-catalog-row" data-report-index="'+i+'"><span class="sales-report-number">'+(i+1)+'</span><strong>'+esc(report.name)+'</strong><span class="sales-report-description">'+esc(report.description)+'</span><span aria-hidden="true" class="sales-report-arrow">›</span></button>').join('')+'</div></section>';
+        const prefs=executiveReportPrefs();
+        const shortcuts=(title,ids)=>'<section class="panel executive-report-shortcuts"><h3>'+title+'</h3><div>'+ (ids.length?ids.map(i=>'<button type="button" class="btn btn-secondary" data-report-index="'+i+'">'+esc(salesReportCatalog[i].name)+'</button>').join(''):'<p class="section-note">Пока нет отчётов</p>')+'</div></section>';
+        DOM.content.innerHTML='<div class="intro"><div><h2>Отчёты</h2><p>Быстрый доступ к рабочей аналитике.</p></div></div>'+
+          shortcuts('Избранные отчёты',prefs.favorites)+shortcuts('Недавно открытые',prefs.recent)+
+          '<section class="panel sales-report-catalog"><h2>Список отчётов</h2><p class="section-note">Выберите отчёт для просмотра и анализа.</p><div class="sales-report-catalog-list"><div class="sales-report-catalog-header"><span>№</span><span>Наименование</span><span>Описание</span><span></span></div>'+
+          salesReportCatalog.map((report,i)=>'<div class="executive-report-row"><button type="button" class="sales-report-catalog-row" data-report-index="'+i+'"><span class="sales-report-number">'+(i+1)+'</span><strong>'+esc(report.name)+'</strong><span class="sales-report-description">'+esc(report.description)+'</span><span aria-hidden="true" class="sales-report-arrow">›</span></button><button type="button" class="executive-report-star" aria-pressed="'+prefs.favorites.includes(i)+'" data-favorite-index="'+i+'" aria-label="'+esc((prefs.favorites.includes(i)?'Убрать из избранного: ':'В избранное: ')+report.name)+'">'+(prefs.favorites.includes(i)?'★':'☆')+'</button></div>').join('')+'</div></section>';
         DOM.content.querySelectorAll('[data-report-index]').forEach(button=>button.addEventListener('click',()=>openReport(Number(button.dataset.reportIndex))));
+        DOM.content.querySelectorAll('[data-favorite-index]').forEach(button=>button.addEventListener('click',()=>{
+            const i=Number(button.dataset.favoriteIndex),config=executiveReportPrefs();
+            config.favorites=config.favorites.includes(i)?config.favorites.filter(n=>n!==i):[...config.favorites,i];
+            executiveSaveReportPrefs(config);renderReportCatalog();DOM.content.querySelector('[data-favorite-index="'+i+'"]')?.focus();
+        }));
     }
     function renderRestaurantTurnoverReport(){
         const today=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
@@ -1056,6 +1109,10 @@
             else if(state.dashboardData) renderDashboard(state.dashboardData); else loadDashboard();
         }));
 
+        document.getElementById('executive-search-trigger').addEventListener('click',executiveQuickSearch);
+        document.addEventListener('keydown',e=>{
+            if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'&&state.token&&!document.getElementById('sales-app-shell').hidden){e.preventDefault();executiveQuickSearch();}
+        });
         DOM.content.addEventListener('change',saveReportState);
         DOM.menuToggle.addEventListener('click', () => setSalesMenuOpen(true));
         DOM.sidebarClose.addEventListener('click', () => setSalesMenuOpen(false));

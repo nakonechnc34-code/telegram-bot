@@ -1002,8 +1002,8 @@
             bindExecutiveOverviewWidgets(data);
             const multi=document.getElementById('v47-multi-select');document.getElementById('v47-multi-host').replaceChildren(multi);
             const search=document.getElementById('rest-search');
-            search.addEventListener('input',()=>{const term=search.value.toLocaleLowerCase('ru');DOM.content.querySelectorAll('.rest-restaurant-check').forEach(input=>{input.closest('label').hidden=!input.closest('label').textContent.toLocaleLowerCase('ru').includes(term);});});
-            const restaurantChecks=Array.from(DOM.content.querySelectorAll('.rest-restaurant-check'));
+            search.addEventListener('input',()=>{const term=search.value.toLocaleLowerCase('ru');multi.querySelectorAll('.rest-restaurant-check').forEach(input=>{input.closest('label').hidden=!input.closest('label').textContent.toLocaleLowerCase('ru').includes(term);});});
+            const restaurantChecks=Array.from(multi.querySelectorAll('.rest-restaurant-check'));
             const allCheck=document.getElementById('rest-all'),applyRestaurants=document.getElementById('exec-rest-apply'),resetRestaurants=document.getElementById('exec-rest-reset');
             const selectedKeys=()=>restaurantChecks.filter(input=>input.checked).map(input=>input.value);
             const refreshSelection=()=>{

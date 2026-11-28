@@ -73,6 +73,8 @@
         document.getElementById('view-title').textContent='Дашборд';
         DOM.restaurantSelect.value='';
         DOM.periodSelect.value='1d';
+        document.querySelectorAll('[data-rest-period]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.restPeriod==='1d')));
+        document.getElementById('v47-multi-host').replaceChildren();
         DOM.channelSelect.value='all';
         DOM.territorySelect.value='all';
         state.restaurants=[];
@@ -181,13 +183,14 @@
     }
     const executiveChannelViews=new Set(['overview','restaurants','channels','factors','deviations','discounts']);
     const executiveChannelLabels={all:'Все каналы',hall:'Зал',delivery:'Доставка',other:'Не распределено'};
-    function syncExecutiveChannelFilter(){document.getElementById('sales-channel-field').hidden=!executiveChannelViews.has(state.view);document.getElementById('sales-territory-field').hidden=!(executiveChannelViews.has(state.view)||state.view==='plans');}
+    function syncExecutiveChannelFilter(){DOM.workspace.dataset.salesView=state.view;document.getElementById('sales-channel-field').hidden=!executiveChannelViews.has(state.view);document.getElementById('sales-territory-field').hidden=!(executiveChannelViews.has(state.view)||state.view==='plans');}
     async function loadDashboard() {
         syncExecutiveChannelFilter();
         if(state.view==='reports' && state.reportIndex!==null)return;
         if(state.view==='settings'){await loadOrderTypeSettings();return;}
         if(state.view==='plans'){await renderExecutivePlans();return;}
         executiveChartCleanup?.();
+        document.getElementById('v47-multi-host').replaceChildren();
         DOM.content.innerHTML = '<div class="loading">Загрузка аналитики…</div>';
         const requestId = ++state.dashboardRequest;
         state.dashboardData=null;
@@ -975,8 +978,7 @@
             const options=available.map(r=>'<label class="rest-restaurant-option"><input type="checkbox" class="rest-restaurant-check" value="'+esc(r.key)+'" '+(selectedRestaurants.includes(r.key)?'checked':'')+'><span>'+esc(r.name)+'</span></label>').join('');
             DOM.content.innerHTML=
                 '<div class="sales-v2-dashboard v47-overview">'+
-                '<div class="sales-v2-heading v47-heading"><div><h2>Обзор продаж</h2><p>Оперативная аналитика товарооборота сети</p></div></div>'+ 
-                '<div class="sales-v2-toolbar"><div class="sales-v2-presets">'+[['1d','Сегодня'],['7d','7 дней'],['30d','30 дней'],['90d','90 дней'],['365d','Год']].map(p=>'<button type="button" class="rest-period '+(DOM.periodSelect.value===p[0]?'selected':'')+'" data-rest-period="'+p[0]+'">'+p[1]+'</button>').join('')+'</div><div class="sales-v2-date-range"><label>С даты <input type="date" id="sales-inline-date-from" value="'+esc(DOM.dateFrom.value||'')+'"></label><label>По дату <input type="date" id="sales-inline-date-to" value="'+esc(DOM.dateTo.value||'')+'"></label></div></div>'+
+                 
                 '<div class="executive-comparison-note v47-comparison"><strong>Текущий период: '+esc(availableDates)+(o.cutoff_hour==null?'':' · до '+String(o.cutoff_hour).padStart(2,'0')+':00 МСК')+'</strong><span>Сравнение: '+esc(prior.date_from?formatDate(prior.date_from)+(prior.date_to&&prior.date_to!==prior.date_from?' — '+formatDate(prior.date_to):''):'Нет данных о периоде сравнения')+(o.cutoff_hour==null?'':' · до '+String(o.cutoff_hour).padStart(2,'0')+':00 МСК')+'</span></div>'+
                 '<div class="sales-v2-kpis sales-v4-kpis sales-compact-kpis">'+
                   kpi('sales','₽','Чистый товарооборот',total==null?'—':money(total),'к предыдущему периоду',comparison(total,prior.total_sales,money),total)+
@@ -995,22 +997,10 @@
                 '<div class="executive-chart-reading" id="executive-chart-reading" aria-live="polite">Наведите на график или используйте стрелки на клавиатуре.</div>'+
                 '<p class="sales-v2-muted">Для сравнения используются фактически загруженные данные iiko. Зал и доставка определяются настройками типов заказов.</p></section>'+
                 widgets.structure+widgets.ranking+widgets.insights+'</div>'+
-                '<section class="sales-v2-panel sales-v2-restaurant-panel v47-multi-filter"><div class="sales-v2-panel-head"><div><div class="sales-v2-eyebrow">ФИЛЬТР</div><h3>Рестораны</h3></div></div><p class="sales-v2-muted"><span id="exec-rest-count">Выбрано '+selectedRestaurants.length+' из '+available.length+'</span></p><input id="rest-search" type="search" placeholder="Найти ресторан…" aria-label="Поиск по ресторанам"><div class="rest-restaurant-list"><label class="rest-restaurant-option"><input type="checkbox" id="rest-all" '+(selectedRestaurants.length===available.length?'checked':'')+'> Все рестораны</label>'+options+'</div><div class="executive-filter-actions"><button type="button" class="btn btn-primary" id="exec-rest-apply" disabled>Применить</button><button type="button" class="btn btn-secondary" id="exec-rest-reset" disabled>Отменить</button></div></section>'+
+                '<details class="v47-multi-filter sales-v2-restaurant-panel" id="v47-multi-select"><summary>Выбор нескольких ресторанов</summary><div class="v47-multi-body"><p class="sales-v2-muted"><span id="exec-rest-count">Выбрано '+selectedRestaurants.length+' из '+available.length+'</span></p><input id="rest-search" type="search" placeholder="Найти ресторан…" aria-label="Поиск по ресторанам"><div class="rest-restaurant-list"><label class="rest-restaurant-option"><input type="checkbox" id="rest-all" '+(selectedRestaurants.length===available.length?'checked':'')+'> Все рестораны</label>'+options+'</div><div class="executive-filter-actions"><button type="button" class="btn btn-primary" id="exec-rest-apply" disabled>Применить</button><button type="button" class="btn btn-secondary" id="exec-rest-reset" disabled>Отменить</button></div></div></details>'+
                 '</div>';
             bindExecutiveOverviewWidgets(data);
-            DOM.content.querySelectorAll('[data-rest-period]').forEach(button=>button.addEventListener('click',()=>{DOM.periodSelect.value=button.dataset.restPeriod;DOM.periodSelect.dispatchEvent(new Event('change'));}));
-            const inlineFrom=document.getElementById('sales-inline-date-from');
-            const inlineTo=document.getElementById('sales-inline-date-to');
-            const applyInlineDates=()=>{
-                if(!inlineFrom.value||!inlineTo.value)return;
-                if(inlineFrom.value>inlineTo.value){showToast('Дата начала должна быть не позднее даты окончания','error');return;}
-                DOM.dateFrom.value=inlineFrom.value;
-                DOM.dateTo.value=inlineTo.value;
-                DOM.periodSelect.value='custom';
-                DOM.periodSelect.dispatchEvent(new Event('change'));
-            };
-            inlineFrom.addEventListener('change',applyInlineDates);
-            inlineTo.addEventListener('change',applyInlineDates);
+            const multi=document.getElementById('v47-multi-select');document.getElementById('v47-multi-host').replaceChildren(multi);
             const search=document.getElementById('rest-search');
             search.addEventListener('input',()=>{const term=search.value.toLocaleLowerCase('ru');DOM.content.querySelectorAll('.rest-restaurant-check').forEach(input=>{input.closest('label').hidden=!input.closest('label').textContent.toLocaleLowerCase('ru').includes(term);});});
             const restaurantChecks=Array.from(DOM.content.querySelectorAll('.rest-restaurant-check'));
@@ -1416,7 +1406,9 @@
             document.getElementById('custom-to-field').hidden = !custom;
             loadDashboard();
         }
-        DOM.periodSelect.addEventListener('change', updateDateControls);
+        const updatePresetButtons=()=>document.querySelectorAll('[data-rest-period]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.restPeriod===DOM.periodSelect.value)));
+        document.querySelectorAll('[data-rest-period]').forEach(b=>b.addEventListener('click',()=>{DOM.periodSelect.value=b.dataset.restPeriod;DOM.periodSelect.dispatchEvent(new Event('change'));}));
+        DOM.periodSelect.addEventListener('change',()=>{updatePresetButtons();updateDateControls();});updatePresetButtons();
         DOM.dateFrom.addEventListener('change', () => { if (DOM.periodSelect.value === 'custom') loadDashboard(); });
         DOM.dateTo.addEventListener('change', () => { if (DOM.periodSelect.value === 'custom') loadDashboard(); });
         DOM.restaurantSelect.addEventListener('change',()=>{state.selectedRestaurants=null;loadDashboard();});

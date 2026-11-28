@@ -135,6 +135,7 @@
 
     async function loadDashboard() {
         if(state.view==='reports' && state.reportIndex!==null)return;
+        if(state.view==='settings'){await loadOrderTypeSettings();return;}
         DOM.content.innerHTML = '<div class="loading">Загрузка аналитики…</div>';
         const requestId = ++state.dashboardRequest;
         const restaurantKey = DOM.restaurantSelect.value || null;
@@ -603,28 +604,51 @@
     }
 
     async function loadOrderTypeSettings() {
+        const requestId=++state.dashboardRequest;
         try {
-            const res=await apiFetch('/api/sales/order-type-settings',{method:'POST',body:JSON.stringify({action:'get'})});
-            if(state.view!=='settings')return;
-            const d=res.data||{}, mapping=d.mapping||{}, methods=d.methods||[];
-            DOM.content.innerHTML='<div class="intro"><div><h2>Типы заказов</h2><p>Каждый способ оплаты из отчёта iiko относится к Залу, Доставке или нераспределённым. Изменения применяются к ранее загруженным данным.</p></div></div>'+
-                '<section class="panel"><h3>Распределение способов оплаты</h3><p class="section-note">Неизвестные способы оплаты остаются нераспределёнными, пока администратор не назначит тип.</p>'+
-                '<div class="table-wrap"><table class="table"><thead><tr><th>Способ оплаты iiko</th><th>Тип заказа</th></tr></thead><tbody>'+
-                methods.map((m,i)=>'<tr><td>'+esc(m)+'</td><td><select class="form-input order-type-select" data-method="'+esc(m)+'" '+(d.can_edit?'':'disabled')+'>'+
-                    ['Зал','Доставка','Не распределено'].map(t=>'<option value="'+t+'" '+((mapping[m]||'Не распределено')===t?'selected':'')+'>'+t+'</option>').join('')+'</select></td></tr>').join('')+
+            dashboardDateRange();
+            const from=DOM.dateFrom.value,to=DOM.dateTo.value;
+            if(!from||!to||from>to){DOM.content.innerHTML='<section class="panel">Выберите корректный период в фильтрах.</section>';return;}
+            const res=await apiFetch('/api/sales/order-type-settings',{method:'POST',body:JSON.stringify({action:'get',date_from:from,date_to:to})});
+            if(state.view!=='settings'||requestId!==state.dashboardRequest)return;
+            const d=res.data||{}, mapping=d.mapping||{}, methods=d.methods||[], turnover=d.turnover||{}, amounts=turnover.methods||{};
+            const channels=['Зал','Доставка','Не распределено'];
+            const hasAmount=m=>Object.prototype.hasOwnProperty.call(amounts,m);
+            DOM.content.innerHTML='<div class="intro"><div><h2>Типы заказов</h2><p>Назначьте канал каждому способу оплаты iiko. Изменения применяются к ранее загруженным данным.</p></div></div>'+
+                '<section class="panel"><h3>Товарооборот по каналам</h3><p class="section-note">'+esc(formatDate(from)+' — '+formatDate(to))+' · Все доступные рестораны. Предварительный расчёт до сохранения.</p><div class="executive-channel-summary" id="executive-channel-summary" aria-live="polite"></div></section>'+
+                '<section class="panel"><h3>Распределение способов оплаты</h3><p class="section-note">Неизвестные способы оплаты остаются нераспределёнными. «—» означает отсутствие записей за период.</p>'+
+                '<label class="executive-method-search">Поиск способа оплаты<input class="form-input" type="search" id="executive-method-search" placeholder="Например, Наличные"></label>'+
+                '<div class="table-wrap"><table class="table"><thead><tr><th>Способ оплаты iiko</th><th>Товарооборот</th><th>Канал продаж</th></tr></thead><tbody>'+
+                methods.map(m=>'<tr data-payment-row><td>'+esc(m)+'</td><td class="executive-amount">'+(hasAmount(m)?money(amounts[m]):'—')+'</td><td><select class="form-input order-type-select" data-method="'+esc(m)+'" '+(d.can_edit?'':'disabled')+'>'+
+                    channels.map(t=>'<option value="'+t+'" '+((mapping[m]||'Не распределено')===t?'selected':'')+'>'+t+'</option>').join('')+'</select></td></tr>').join('')+
+                (turnover.unidentified_sales?'<tr><td>Способ оплаты не указан</td><td class="executive-amount">'+money(turnover.unidentified_sales)+'</td><td>Не распределено</td></tr>':'')+
                 '</tbody></table></div>'+(d.can_edit?'<button class="btn btn-primary" id="save-order-types">Сохранить настройки</button>':'<p class="section-note">Редактирование доступно администратору сети.</p>')+'</section>';
+            const selects=Array.from(DOM.content.querySelectorAll('.order-type-select'));
+            const preview=()=>{
+                const totals=Object.fromEntries(channels.map(c=>[c,0]));
+                totals['Не распределено']=Number(turnover.unidentified_sales||0);
+                selects.forEach(select=>{if(hasAmount(select.dataset.method))totals[select.value]+=Number(amounts[select.dataset.method]);});
+                document.getElementById('executive-channel-summary').innerHTML=channels.map(c=>'<div class="executive-channel-tile"><span>'+c+'</span><strong>'+(turnover.has_data?money(totals[c]):'—')+'</strong></div>').join('');
+            };
+            preview();
+            selects.forEach(select=>select.addEventListener('change',preview));
+            document.getElementById('executive-method-search').addEventListener('input',e=>{
+                const term=e.target.value.toLocaleLowerCase('ru').trim();
+                DOM.content.querySelectorAll('[data-payment-row]').forEach(row=>{row.hidden=!row.cells[0].textContent.toLocaleLowerCase('ru').includes(term);});
+            });
             if(d.can_edit)document.getElementById('save-order-types').addEventListener('click',async()=>{
-                const updated={};
-                document.querySelectorAll('.order-type-select').forEach(select=>{updated[select.dataset.method]=select.value;});
+                const updated=Object.fromEntries(selects.map(select=>[select.dataset.method,select.value]));
                 const btn=document.getElementById('save-order-types');btn.disabled=true;
+                selects.forEach(select=>select.disabled=true);
                 try{
                     await apiFetch('/api/sales/order-type-settings',{method:'POST',body:JSON.stringify({action:'save',mapping:updated})});
                     state.dashboardData=null;
                     showToast('Настройки типов заказа сохранены');
+                    if(state.view==='settings'&&requestId===state.dashboardRequest)await loadOrderTypeSettings();
                 }catch(e){showToast('Ошибка сохранения: '+e.message,'error');}
-                finally{btn.disabled=false;}
+                finally{btn.disabled=false;selects.forEach(select=>select.disabled=false);}
             });
-        }catch(e){if(state.view==='settings')DOM.content.innerHTML='<section class="panel"><div class="empty-state">Не удалось загрузить настройки: '+esc(e.message)+'</div></section>';}
+        }catch(e){if(state.view==='settings'&&requestId===state.dashboardRequest)DOM.content.innerHTML='<section class="panel"><div class="empty-state">Не удалось загрузить настройки: '+esc(e.message)+'</div></section>';}
     }
 
     async function loadProducts() {

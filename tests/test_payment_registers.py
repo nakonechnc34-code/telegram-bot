@@ -11,6 +11,8 @@ from openpyxl import load_workbook
 import psycopg2
 import pytest
 
+from psycopg2.extras import RealDictCursor
+from routes import timesheet
 from routes.timesheet_payments import _make_excel
 from utils import payment_registers as register
 
@@ -26,19 +28,20 @@ def payout_database(monkeypatch):
         cur.execute(f"CREATE SCHEMA {schema}; SET LOCAL search_path TO {schema}")
         cur.execute("""
             CREATE TABLE restaurants(key TEXT PRIMARY KEY, name TEXT NOT NULL, territory_manager_id BIGINT);
-            CREATE TABLE users(user_id BIGINT PRIMARY KEY, restaurant_key TEXT, is_fired BOOLEAN);
+            CREATE TABLE users(user_id BIGINT PRIMARY KEY, restaurant_key TEXT, is_fired BOOLEAN, full_name TEXT);
             CREATE TABLE payments(id INTEGER PRIMARY KEY, user_id BIGINT, amount NUMERIC(10,2), payment_date DATE, status TEXT, record_type TEXT);
             CREATE TABLE timesheet_approvals(restaurant_key TEXT,month_start DATE,revision INTEGER,status TEXT);
             CREATE TABLE timesheet_accrual_snapshots(restaurant_key TEXT,month_start DATE,revision INTEGER,user_id BIGINT,
               full_name TEXT,restaurant_name TEXT,rate NUMERIC,total_salary NUMERIC(18,2),
               PRIMARY KEY(restaurant_key,month_start,revision,user_id));
             INSERT INTO restaurants VALUES ('a','Restaurant A',22),('b','Restaurant B',23);
-            INSERT INTO users VALUES (7,'a',false);
+            INSERT INTO users VALUES (7,'a',false,'Сотрудник');
             INSERT INTO timesheet_approvals VALUES ('a','2026-11-01',1,'approved');
             INSERT INTO timesheet_accrual_snapshots VALUES ('a','2026-11-01',1,7,'=literal','Restaurant A',350,60725);
         """)
         for _ in range(2):
             cur.execute(migration.read_text(encoding="utf-8"))
+        cur.execute(migration.with_name("018_timesheet_kol.sql").read_text(encoding="utf-8"))
 
     @contextmanager
     def connection():
@@ -50,6 +53,7 @@ def payout_database(monkeypatch):
             conn.close()
 
     monkeypatch.setattr(register, "get_conn", connection)
+    monkeypatch.setattr(timesheet, "get_conn", connection)
     try:
         yield
     finally:
@@ -141,3 +145,37 @@ def test_two_hr_cannot_reserve_or_confirm_twice(payout_database, monkeypatch):
     assert len(winners) == 1
     assert sum(e["action"]=="confirm" for e in winners[0]["events"]) == 1
     assert register.recent_accounts()[0]["paid"] == fields["amount"]
+
+def test_corrected_obligations_preserve_confirmed_amount(payout_database, monkeypatch):
+    monkeypatch.setenv("WOKKER_PAYMENT_POLICY", "down_reference_v1")
+    company = register.add_company(11, "Компания", MONTH, Decimal("1"))
+    payout_id = draft(company, "4200")["id"]
+    operation(payout_id, "reserve")
+    operation(payout_id, "approve")
+    established = operation(payout_id, "confirm", actual_date=DAY, reference="bank", amount=Decimal(4200))
+    with register.get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("""
+            INSERT INTO timesheet_accrual_snapshots VALUES
+                ('a','2026-11-01',2,7,'Сотрудник','Restaurant A',400,4199.99),
+                ('a','2026-11-01',3,7,'Сотрудник','Restaurant A',400,4200)
+        """)
+        assert timesheet._approval_exceeds_corrected_obligations(cur, "a", MONTH, 2)
+        assert not timesheet._approval_exceeds_corrected_obligations(cur, "a", MONTH, 3)
+        assert timesheet._approval_exceeds_corrected_obligations(cur, "a", MONTH, 4)
+    assert register.read_register(payout_id) == established
+
+
+def test_kol_queue_requires_explicit_restaurant(payout_database):
+    with register.get_conn() as conn, conn.cursor() as cur:
+        cur.execute("""
+            INSERT INTO payments VALUES
+                (1,7,10.50,'2026-11-10','approved','payout'),
+                (2,7,20.15,NULL,'approved','payout'),
+                (3,7,30.20,'2026-11-10','pending','payout')
+        """)
+    pending = timesheet._sync_unattributed_kol_payouts(2**31)
+    assert [(row["id"], row["amount"]) for row in pending["payments"]] == [(1, Decimal("10.50"))]
+    assert not timesheet._sync_unattributed_kol_payouts(1)["payments"]
+    assert timesheet._sync_kol_attribute(11, "b", 1, "Подтверждено документом")
+    assert not timesheet._sync_kol_attribute(11, "a", 1, "Перезапись")
+    assert not timesheet._sync_unattributed_kol_payouts(2**31)["payments"]

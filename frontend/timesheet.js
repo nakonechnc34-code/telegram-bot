@@ -459,6 +459,12 @@ for (const [key, label] of Object.entries(labels)) editForm.elements.status.add(
 function clearSession(){
     resetPayments();
     kolVersion++;
+    kolPayoutVersion++;
+    nextKolPayout = null;
+    byId('kol-payouts-rows').replaceChildren();
+    byId('kol-payouts').hidden = true;
+    byId('kol-payouts-next').hidden = true;
+    byId('kol-attribution-form').reset();
     byId('kol-result').replaceChildren();
     byId('kol-status').textContent = '';
     byId('kol-settings-status').textContent = '';
@@ -709,6 +715,48 @@ async function loadKolPlans() {
         if (version === kolVersion) status.textContent = error.message;
     }
 }
+let kolPayoutVersion = 0;
+let nextKolPayout = null;
+async function loadKolPayouts(before) {
+    const version = ++kolPayoutVersion;
+    const status = byId('kol-settings-status');
+    const rows = byId('kol-payouts-rows');
+    const next = byId('kol-payouts-next');
+    next.hidden = true;
+    rows.replaceChildren();
+    status.textContent = 'Загрузка выплат…';
+    try {
+        const query = before ? '?' + new URLSearchParams({before}) : '';
+        const result = await api('/api/timesheet/kol/attribution' + query, {method:'GET'});
+        if (version !== kolPayoutVersion || !token) return;
+        const form = byId('kol-attribution-form');
+        for (const payment of result.payments) {
+            const row = rows.insertRow();
+            for (const value of [payment.id, payment.full_name || '№ ' + payment.user_id,
+                                 payment.payment_date, kolNumber.format(payment.amount)]) {
+                row.insertCell().textContent = value;
+            }
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.textContent = 'Выбрать';
+            button.addEventListener('click', () => {
+                form.reset();
+                form.elements.payment_id.value = payment.id;
+                form.elements.restaurant_key.focus();
+            });
+            row.insertCell().append(button);
+        }
+        byId('kol-payouts').hidden = !result.payments.length;
+        status.textContent = result.payments.length ? '' : 'Нет проведённых выплат без ресторана на этой странице';
+        nextKolPayout = result.next_before;
+        next.hidden = !nextKolPayout;
+    } catch (error) {
+        if (version === kolPayoutVersion) status.textContent = error.message;
+    }
+}
+byId('kol-payouts-refresh').addEventListener('click', () => loadKolPayouts());
+byId('kol-payouts-next').addEventListener('click', () => loadKolPayouts(nextKolPayout));
+
 byId('kol-plan-history').addEventListener('click', loadKolPlans);
 for (const [id, resource] of [['kol-plan-form','plans'],['kol-attribution-form','attribution']]) {
     byId(id).addEventListener('submit', async event => {
@@ -722,6 +770,13 @@ for (const [id, resource] of [['kol-plan-form','plans'],['kol-attribution-form',
             if (version !== kolVersion || !token) return;
             status.textContent = resource === 'plans' ? 'Версия плана сохранена' : 'Выплата сопоставлена';
             byId('kol-result').replaceChildren();
+            if (resource === 'attribution') {
+                event.target.reset();
+                byId('kol-payouts').hidden = true;
+                byId('kol-payouts-rows').replaceChildren();
+                byId('kol-payouts-next').hidden = true;
+                ++kolPayoutVersion;
+            }
         } catch (error) {
             if (version === kolVersion) status.textContent = error.message;
         }

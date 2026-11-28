@@ -1981,6 +1981,28 @@ def _can_approve_timesheet(user):
     return _is_hr_or_super(user) and _is_hr_position(user.get("position"))
 
 
+def _approval_exceeds_corrected_obligations(cur, key, month, revision):
+    cur.execute("""
+        WITH paid AS (
+            SELECT l.user_id, SUM(l.amount) AS amount
+            FROM timesheet_payment_register_lines l
+            JOIN timesheet_payment_registers r ON r.id=l.register_id
+            WHERE l.restaurant_key=%s AND l.month_start=%s AND r.state='confirmed'
+            GROUP BY l.user_id
+        )
+        SELECT EXISTS (
+            SELECT 1 FROM paid p
+            LEFT JOIN timesheet_accrual_snapshots s
+              ON s.restaurant_key=%s AND s.month_start=%s AND s.revision=%s AND s.user_id=p.user_id
+            WHERE p.amount > COALESCE(s.total_salary,0) + COALESCE((
+                SELECT SUM(x.amount) FROM timesheet_payment_supplements x
+                WHERE x.restaurant_key=%s AND x.month_start=%s AND x.user_id=p.user_id AND x.state='approved'
+            ),0)
+        ) AS conflict
+    """, (key, month, key, month, revision, key, month))
+    return cur.fetchone()["conflict"]
+
+
 def _sync_approval_transition(user, key, month, action, comment, revision):
     with get_conn() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
@@ -2003,17 +2025,29 @@ def _sync_approval_transition(user, key, month, action, comment, revision):
             target = transitions.get((row["status"],action))
             if not target or revision != row["revision"]:
                 return 409, {"error":"approval_conflict"}
-            if action == "reopen":
+            has_registers = False
+            if action in ("reopen", "approve"):
                 cur.execute("SELECT to_regclass('timesheet_payment_register_lines') AS register_table")
-                if cur.fetchone()["register_table"]:
-                    cur.execute("""
-                        SELECT 1 FROM timesheet_payment_register_lines l
-                        JOIN timesheet_payment_registers r ON r.id=l.register_id
-                        WHERE l.restaurant_key=%s AND l.month_start=%s
-                          AND r.state IN ('reserved','approved','confirmed') LIMIT 1
-                    """, (key, month))
-                    if cur.fetchone():
-                        return 409, {"error": "Период связан с реестром выплат. Требуется финансовая сверка."}
+                has_registers = bool(cur.fetchone()["register_table"])
+            if action == "reopen" and has_registers:
+                cur.execute("""
+                    SELECT 1 FROM timesheet_payment_register_lines l
+                    JOIN timesheet_payment_registers r ON r.id=l.register_id
+                    WHERE l.restaurant_key=%s AND l.month_start=%s
+                      AND r.state IN ('reserved','approved') LIMIT 1
+                """, (key, month))
+                if cur.fetchone():
+                    return 409, {"error": "Перед открытием периода отмените или проведите активные реестры."}
+                cur.execute("""
+                    SELECT 1 FROM timesheet_accrual_snapshots s
+                    JOIN payments p ON p.user_id=s.user_id
+                    WHERE s.restaurant_key=%s AND s.month_start=%s AND s.revision=%s
+                      AND p.status='approved' AND p.record_type='payout'
+                      AND (p.payment_date IS NULL OR p.payment_date>=s.month_start)
+                    LIMIT 1
+                """, (key, month, revision))
+                if cur.fetchone():
+                    return 409, {"error": "Перед открытием периода требуется сверка исторических выплат."}
             if target == "approved":
                 cur.execute("WITH effective AS (" + _EFFECTIVE_ATTENDANCE_SQL + """)
                     SELECT DISTINCT u.user_id,u.full_name
@@ -2028,12 +2062,17 @@ def _sync_approval_transition(user, key, month, action, comment, revision):
                 if missing:
                     return 409, {"error":"missing_hourly_rates","employees":missing}
             next_revision = revision + 1
+            if target == "approved" and has_registers:
+                cur.execute("SAVEPOINT approval_financial_check")
             cur.execute("UPDATE timesheet_approvals SET status=%s,revision=%s,updated_by=%s,updated_at=NOW() WHERE restaurant_key=%s AND month_start=%s",
                         (target,next_revision,user["user_id"],key,month))
             cur.execute("INSERT INTO timesheet_approval_history(restaurant_key,month_start,revision,previous_status,new_status,actor_id,comment) VALUES (%s,%s,%s,%s,%s,%s,%s)",
                         (key,month,next_revision,row["status"],target,user["user_id"],comment))
             if target == "approved":
                 _snapshot_approved_accruals(cur,key,month,next_revision)
+                if has_registers and _approval_exceeds_corrected_obligations(cur, key, month, next_revision):
+                    cur.execute("ROLLBACK TO SAVEPOINT approval_financial_check")
+                    return 409, {"error": "Проведённые выплаты превышают обязательства после корректировки. Требуется финансовая сверка."}
             return 200, {"status":target,"revision":next_revision}
 
 
@@ -2465,6 +2504,39 @@ async def handle_timesheet_kol_plan(request):
     if not await _run(_sync_add_kol_plan, user["user_id"], restaurant, effective, percentage):
         return web.json_response({"error": "Ресторан отсутствует или план на эту дату уже записан"}, status=409)
     return web.json_response({"ok": True}, status=201)
+
+
+def _sync_unattributed_kol_payouts(before):
+    with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("""
+            SELECT p.id, p.user_id, u.full_name, p.payment_date, p.amount
+            FROM payments p
+            LEFT JOIN users u ON u.user_id=p.user_id
+            LEFT JOIN timesheet_kol_payment_locations l ON l.payment_id=p.id
+            WHERE p.status='approved' AND p.record_type='payout'
+              AND p.payment_date IS NOT NULL AND l.payment_id IS NULL AND p.id < %s
+            ORDER BY p.id DESC LIMIT 51
+        """, (before,))
+        rows = cur.fetchall()
+        return {"payments": rows[:50], "next_before": rows[49]["id"] if len(rows) > 50 else None}
+
+
+@routes.get("/api/timesheet/kol/attribution")
+async def handle_timesheet_kol_unattributed(request):
+    user, err = await _timesheet_user(request)
+    if err or not _is_hr_or_super(user):
+        return denied(err or 403)
+    try:
+        before = int(request.query.get("before", 2**31))
+        if not 1 <= before <= 2**31:
+            raise ValueError
+    except ValueError:
+        return web.json_response({"error": "Некорректный номер выплаты"}, status=400)
+    from decimal import Decimal
+    result = await _run(_sync_unattributed_kol_payouts, before)
+    return web.json_response(result, dumps=lambda value: json.dumps(
+        value, default=lambda item: str(item) if isinstance(item, Decimal) else item.isoformat()),
+        headers={"Cache-Control": "no-store"})
 
 
 def _sync_kol_attribute(actor, restaurant, payment_id, reason):

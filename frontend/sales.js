@@ -53,6 +53,7 @@
         state.token = null;
         executiveCardValues.clear();
         document.getElementById('executive-search-dialog')?.close();
+        executiveChartCleanup?.();
         state.dashboardData=null;
         state.selectedRestaurants=null;
         executiveLayoutScope='legacy';
@@ -152,6 +153,7 @@
         if(state.view==='reports' && state.reportIndex!==null)return;
         if(state.view==='settings'){await loadOrderTypeSettings();return;}
         if(state.view==='plans'){await renderExecutivePlans();return;}
+        executiveChartCleanup?.();
         DOM.content.innerHTML = '<div class="loading">Загрузка аналитики…</div>';
         const requestId = ++state.dashboardRequest;
         const restaurantKey = DOM.restaurantSelect.value || null;
@@ -534,7 +536,7 @@
         saved=saved&&typeof saved==='object'?saved:{};
         const order=Array.isArray(saved.order)?[...new Set(saved.order.filter(k=>executiveCardIds.includes(k)))]:[];
         const hidden=Array.isArray(saved.hidden)?[...new Set(saved.hidden.filter(k=>executiveCardIds.includes(k)))].slice(0,executiveCardIds.length-1):[];
-        return {order:[...order,...executiveCardIds.filter(k=>!order.includes(k))],hidden};
+        return {order:[...order,...executiveCardIds.filter(k=>!order.includes(k))],hidden,chartSize:['compact','standard','large'].includes(saved.chartSize)?saved.chartSize:'standard',chartWidth:['normal','wide'].includes(saved.chartWidth)?saved.chartWidth:'normal'};
     }
     function executiveProfileKey(){return 'wokker-sales-executive-profiles-v1:'+executiveLayoutScope;}
     function executiveProfiles(){
@@ -564,7 +566,7 @@
         profileSelect.onchange=()=>{if(editing)executiveSave(layout);switchProfile(profileSelect.value);};
 
         let editing=false, dragged=null;
-        const apply=()=>{layout.order.forEach(id=>{const c=cards.get(id);if(c){grid.append(c);c.hidden=!editing&&layout.hidden.includes(id);c.draggable=editing;c.classList.toggle('executive-editable',editing);}});};
+        const apply=()=>{layout.order.forEach(id=>{const c=cards.get(id);if(c){grid.append(c);c.hidden=!editing&&layout.hidden.includes(id);c.draggable=editing;c.classList.toggle('executive-editable',editing);}});const chart=DOM.content.querySelector('.sales-chart-filter-layout');if(chart){chart.dataset.chartSize=layout.chartSize;chart.dataset.chartWidth=layout.chartWidth;}};
         const refresh=()=>{
             options.replaceChildren();
             layout.order.forEach(id=>{
@@ -577,7 +579,7 @@
                 [-1,1].forEach(step=>{const b=document.createElement('button');b.type='button';b.className='btn btn-secondary';b.textContent=step<0?'↑':'↓';b.setAttribute('aria-label',(step<0?'Выше: ':'Ниже: ')+label.textContent);const i=layout.order.indexOf(id);b.disabled=i+step<0||i+step>=layout.order.length;b.onclick=()=>{const j=layout.order.indexOf(id);[layout.order[j],layout.order[j+step]]=[layout.order[j+step],layout.order[j]];apply();refresh();};line.append(b);});
                 options.append(line);
             });
-            const reset=document.createElement('button');reset.type='button';reset.className='btn btn-secondary';reset.textContent='Сбросить расположение';reset.onclick=()=>{layout.order=[...executiveCardIds];layout.hidden=[];apply();refresh();};options.append(reset);
+            const reset=document.createElement('button');reset.type='button';reset.className='btn btn-secondary';reset.textContent='Сбросить расположение';reset.onclick=()=>{Object.assign(layout,normalizeExecutiveLayout({}));apply();refresh();};options.append(reset);
             const profileTools=document.createElement('div');profileTools.className='executive-profile-tools';
             const name=document.createElement('input');name.type='text';name.maxLength=60;name.placeholder='Название нового пространства';name.className='form-input';name.setAttribute('aria-label','Название рабочего пространства');
             const create=document.createElement('button');create.type='button';create.className='btn btn-secondary';create.textContent='Создать пространство';
@@ -585,7 +587,10 @@
             profileTools.append(name,create);
             const active=executiveProfiles().active;
             if(active.startsWith('custom-')){const remove=document.createElement('button');remove.type='button';remove.className='btn btn-secondary';remove.textContent='Удалить пространство';remove.onclick=()=>{const config=executiveProfiles();delete config.profiles[config.active];config.active='personal';executiveWriteProfiles(config);fillProfiles();Object.assign(layout,normalizeExecutiveLayout(config.profiles.personal));apply();refresh();};profileTools.append(remove);}
-            options.append(profileTools);
+            const sizes=document.createElement('div');sizes.className='executive-profile-tools';
+            const sizeControls=[['chartSize','Высота графика',[['compact','Компактная'],['standard','Стандартная'],['large','Увеличенная']]],['chartWidth','Ширина графика',[['normal','С фильтром сбоку'],['wide','На всю ширину']]]];
+            sizeControls.forEach(([key,title,values])=>{const label=document.createElement('label'),select=document.createElement('select');label.textContent=title;select.className='form-input';select.setAttribute('aria-label',title);values.forEach(([value,text])=>{const o=document.createElement('option');o.value=value;o.textContent=text;select.append(o);});select.value=layout[key];select.onchange=()=>{layout[key]=select.value;apply();};label.append(select);sizes.append(label);});
+            options.append(sizes,profileTools);
         };
         toggle.onclick=()=>{editing=!editing;toggle.textContent=editing?'Готово':'Настроить дашборд';toggle.setAttribute('aria-expanded',String(editing));options.hidden=!editing;if(editing)refresh();else executiveSave(layout);apply();};
         cards.forEach((card,id)=>{
@@ -793,7 +798,8 @@
                 '<div class="sales-chart-filter-layout">'+
                 '<section class="sales-v2-panel sales-leading-chart"><div class="sales-v2-panel-head"><div><div class="sales-v2-eyebrow">ТОВАРООБОРОТ</div><h3>'+(turnoverChart.granularity==='hour'?'Почасовой ТО':'ТО по дням')+'</h3></div><span class="sales-v2-muted">'+esc(availableDates)+'</span></div>'+
                 '<div class="sales-chart-switches"><label><input type="checkbox" data-sales-chart-series="total" checked> Общий ТО</label><label><input type="checkbox" data-sales-chart-series="hall"> Зал</label><label><input type="checkbox" data-sales-chart-series="delivery"> Доставка</label><label><input type="checkbox" data-sales-chart-series="previous" '+(turnoverChart.previous_has_data?'':'disabled')+'> '+esc(turnoverChart.comparison_label||'Аналогичный период')+'</label></div>'+
-                '<div class="rest-graph-area sales-leading-chart-area"><canvas id="sales-turnover-chart" role="img" aria-label="График товарооборота"></canvas></div>'+
+                '<div class="rest-graph-area sales-leading-chart-area"><canvas id="sales-turnover-chart" tabindex="0" role="img" aria-label="График товарооборота. Стрелки влево и вправо для просмотра значений" aria-describedby="executive-chart-reading"></canvas><div class="executive-chart-tooltip" id="executive-chart-tooltip" hidden></div></div>'+
+                '<div class="executive-chart-reading" id="executive-chart-reading" aria-live="polite">Наведите на график или используйте стрелки на клавиатуре.</div>'+
                 '<p class="sales-v2-muted">Для сравнения используются фактически загруженные данные iiko. Зал и доставка определяются настройками типов заказов.</p></section>'+
                 '<section class="sales-v2-panel sales-v2-restaurant-panel"><div class="sales-v2-panel-head"><div><div class="sales-v2-eyebrow">ФИЛЬТР</div><h3>Рестораны</h3></div></div><p class="sales-v2-muted">Выбрано '+selectedRestaurants.length+' из '+state.restaurants.length+'</p><input id="rest-search" type="search" placeholder="Найти ресторан…" aria-label="Поиск по ресторанам"><div class="rest-restaurant-list"><label class="rest-restaurant-option"><input type="checkbox" id="rest-all" '+(selectedRestaurants.length===state.restaurants.length?'checked':'')+'> Все рестораны</label>'+options+'</div></section>'+
                 '</div></div>';
@@ -818,6 +824,7 @@
             const chartControls=Array.from(DOM.content.querySelectorAll('[data-sales-chart-series]'));
             const drawLeadingChart=()=>renderTurnoverChart(turnoverChart,chartControls.filter(el=>el.checked).map(el=>el.dataset.salesChartSeries));
             chartControls.forEach(el=>el.addEventListener('change',drawLeadingChart));
+            bindExecutiveChart(turnoverChart,chartControls,drawLeadingChart);
             requestAnimationFrame(drawLeadingChart);
         }
     }
@@ -907,6 +914,46 @@
             if(page>1){const prev=document.createElement('button');prev.className='btn btn-secondary';prev.textContent='← Назад';prev.addEventListener('click',()=>loadInlineRecords(page-1));pager.appendChild(prev);}
             if(page<(d.pages||1)){const next=document.createElement('button');next.className='btn btn-secondary';next.textContent='Далее →';next.addEventListener('click',()=>loadInlineRecords(page+1));pager.appendChild(next);}
         }catch(e){if(state.view==='records'&&requestId===state.recordsRequest)target.innerHTML='<div class="empty-state"><strong>Ошибка загрузки</strong>'+esc(e.message)+'</div>';}
+    }
+
+    // One observer per dashboard; release it when leaving or replacing the chart.
+    let executiveChartCleanup=null;
+    function bindExecutiveChart(chart,controls,draw){
+        executiveChartCleanup?.();
+        const canvas=document.getElementById('sales-turnover-chart'),tooltip=document.getElementById('executive-chart-tooltip'),reading=document.getElementById('executive-chart-reading');
+        if(!canvas||!tooltip||!reading)return;
+        const parent=canvas.parentElement,points=chart.points||[];
+        let active=-1,frame=0;
+        const names={total:'Общий ТО',hall:'Зал',delivery:'Доставка'};
+        const selected=()=>controls.filter(c=>c.checked).map(c=>c.dataset.salesChartSeries);
+        const clear=()=>{active=-1;tooltip.hidden=true;reading.textContent='Наведите на график или используйте стрелки на клавиатуре.';};
+        const inspect=index=>{
+            if(!points.length){clear();return;}
+            active=Math.max(0,Math.min(index,points.length-1));
+            const point=points[active],keys=selected(),lines=[];
+            const format=(source,key,available)=>available===false||source?.[key]==null?'Нет данных':money(source[key]);
+            keys.filter(k=>Object.hasOwn(names,k)).forEach(k=>{
+                lines.push(names[k]+': '+format(point,k,point.has_data));
+                if(keys.includes('previous'))lines.push('Сравнение · '+names[k]+': '+format(point.previous,k,point.previous_has_data));
+            });
+            if(!lines.length){clear();return;}
+            const label=String(point.label||'');
+            tooltip.replaceChildren();
+            const title=document.createElement('strong');title.textContent=label;tooltip.append(title);
+            lines.forEach(line=>{const el=document.createElement('span');el.textContent=line;tooltip.append(el);});
+            tooltip.hidden=false;
+            const width=parent.clientWidth,plot=Math.max(1,width-85);
+            const x=65+(points.length===1?plot/2:plot*active/(points.length-1));
+            tooltip.style.left=Math.max(0,Math.min(x+10,width-tooltip.offsetWidth))+'px';
+            reading.textContent=label+' · '+lines.join(' · ');
+        };
+        const position=e=>{const rect=canvas.getBoundingClientRect();const plot=Math.max(1,rect.width-85);inspect(Math.round((e.clientX-rect.left-65)/plot*(points.length-1)));};
+        const key=e=>{if(!['ArrowLeft','ArrowRight','Home','End','Escape'].includes(e.key))return;e.preventDefault();if(e.key==='Escape'){clear();return;}inspect(e.key==='Home'?0:e.key==='End'?points.length-1:active<0?0:active+(e.key==='ArrowRight'?1:-1));};
+        const redraw=()=>{cancelAnimationFrame(frame);frame=requestAnimationFrame(()=>{if(!canvas.isConnected){executiveChartCleanup?.();return;}draw();if(active>=0)inspect(active);});};
+        canvas.addEventListener('pointermove',position);canvas.addEventListener('pointerdown',position);canvas.addEventListener('pointerleave',clear);canvas.addEventListener('keydown',key);canvas.addEventListener('blur',clear);
+        controls.forEach(c=>c.addEventListener('change',redraw));
+        const observer=new ResizeObserver(redraw);observer.observe(parent);
+        executiveChartCleanup=()=>{observer.disconnect();cancelAnimationFrame(frame);controls.forEach(c=>c.removeEventListener('change',redraw));executiveChartCleanup=null;};
     }
 
     function renderTurnoverChart(chart, selected) {
@@ -1092,6 +1139,7 @@
         const navLinks = document.querySelectorAll('.side-nav [data-view]:not([hidden])');
         navLinks.forEach(button => button.addEventListener('click', () => {
             ++state.dashboardRequest;
+            executiveChartCleanup?.();
             state.view = button.dataset.view;
             state.reportIndex = null;
             sessionStorage.removeItem('wokker_sales_report');

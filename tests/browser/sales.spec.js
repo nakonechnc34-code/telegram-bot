@@ -144,3 +144,48 @@ test('Executive restaurant analytics show real API metrics and distinguish missi
   await page.locator('#exec-threshold').selectOption('15');
   await expect(result.getByRole('row').filter({hasText:'Ресторан Б'})).toHaveCount(1);
 });
+
+test('Plan-fact edits a daily plan and does not fabricate partial or absent values', async ({page})=>{
+  await openSales(page);
+  let amount=null;
+  await page.route('**/api/sales/plans',async route=>{
+    const body=route.request().postDataJSON();
+    if(body.action==='save'){expect(body.restaurant_key).toBe('a');amount=Number(body.amount);}
+    const data={date_from:body.date_from,date_to:body.date_to,days:1,can_edit:true,restaurants:[
+      {key:'a',name:'Ресторан А',plan:amount,plan_days:amount==null?0:1,actual:500,actual_days:1},
+      {key:'b',name:'Ресторан Б',plan:1000,plan_days:1,actual:null,actual_days:0}
+    ]};
+    await route.fulfill({json:{success:true,data}});
+  });
+  await page.locator('#sales-sidebar').getByRole('button',{name:'План-факт',exact:true}).click();
+  const a=page.locator('#exec-plan-table tbody tr').filter({hasText:'Ресторан А'});
+  const b=page.locator('#exec-plan-table tbody tr').filter({hasText:'Ресторан Б'});
+  await expect(a.locator('td').nth(0)).toHaveText('—');
+  await expect(b.locator('td').nth(1)).toHaveText('—');
+  await expect(b.locator('td').nth(2)).toHaveText('—');
+  await page.locator('#exec-plan-amount').fill('1000');
+  await page.getByRole('button',{name:'Сохранить план',exact:true}).click();
+  await expect(a.locator('td').nth(2)).toHaveText('50.0%');
+  expect(amount).toBe(1000);
+});
+
+test('Personal workspaces retain separate card orders and survive reload',async ({page})=>{
+  await openSales(page);
+  const first=page.locator('.sales-v2-kpis > article').first();
+  const select=page.locator('#executive-profile-select');
+  await select.selectOption('operations');
+  await expect(first).toHaveAttribute('data-executive-card','change');
+  await select.selectOption('personal');
+  await expect(first).toHaveAttribute('data-executive-card','sales');
+  await page.getByRole('button',{name:'Настроить дашборд',exact:true}).click();
+  await page.getByRole('textbox',{name:'Название рабочего пространства'}).fill('Моя аналитика');
+  await page.getByRole('button',{name:'Создать пространство',exact:true}).click();
+  await page.getByRole('button',{name:'Выше: Средний чек',exact:true}).click();
+  await page.getByRole('button',{name:'Готово',exact:true}).click();
+  await expect(first).toHaveAttribute('data-executive-card','average');
+  await page.reload();
+  await expect(first).toHaveAttribute('data-executive-card','average');
+  await expect(select.locator('option:checked')).toHaveText('Моя аналитика');
+  await select.selectOption('personal');
+  await expect(first).toHaveAttribute('data-executive-card','sales');
+});

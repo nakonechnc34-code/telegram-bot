@@ -127,7 +127,8 @@ def test_hourly_dashboard_uses_scoped_sales():
     assert "sr.extra_data::jsonb->>'opening_hour'" in source
     assert '"hourly_revenue":' in source
     assert "turnoverChart.granularity==='hour'" in JS
-    assert 'Почасовой ТО' in JS
+    assert "Динамика товарооборота" in JS
+    assert "По часам" in JS
 
 
 def test_order_type_mapping_is_persistent_and_authorized():

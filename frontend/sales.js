@@ -456,21 +456,46 @@
     // Store only non-sensitive layout preferences, never financial values or tokens.
     const executiveCardIds=['sales','average','checks','discounts','delivery','hall','change'];
     const executiveCardValues=new Map();
-    function executiveLayout(){
-        let saved={};
-        try{saved=JSON.parse(localStorage.getItem('wokker-sales-executive-layout-v1'))||{};}catch(_){}
+    let executiveLayoutScope='legacy';
+    const executivePresetLayouts={
+        network:{name:'Управление сетью',order:[...executiveCardIds],hidden:[]},
+        operations:{name:'Оперативный контроль',order:['change','sales','hall','delivery','checks','average','discounts'],hidden:['discounts']},
+        finance:{name:'Финансовая аналитика',order:['sales','discounts','average','checks','change','hall','delivery'],hidden:['delivery']},
+        personal:{name:'Мой дашборд',order:[...executiveCardIds],hidden:[]}
+    };
+    function normalizeExecutiveLayout(saved){
+        saved=saved&&typeof saved==='object'?saved:{};
         const order=Array.isArray(saved.order)?[...new Set(saved.order.filter(k=>executiveCardIds.includes(k)))]:[];
-        return {order:[...order,...executiveCardIds.filter(k=>!order.includes(k))],hidden:Array.isArray(saved.hidden)?saved.hidden.filter(k=>executiveCardIds.includes(k)):[]};
+        const hidden=Array.isArray(saved.hidden)?[...new Set(saved.hidden.filter(k=>executiveCardIds.includes(k)))].slice(0,executiveCardIds.length-1):[];
+        return {order:[...order,...executiveCardIds.filter(k=>!order.includes(k))],hidden};
     }
-    function executiveSave(layout){try{localStorage.setItem('wokker-sales-executive-layout-v1',JSON.stringify(layout));}catch(_){showToast('Не удалось сохранить расположение в браузере','error');}}
+    function executiveProfileKey(){return 'wokker-sales-executive-profiles-v1:'+executiveLayoutScope;}
+    function executiveProfiles(){
+        let saved={};
+        try{saved=JSON.parse(localStorage.getItem(executiveProfileKey()))||{};}catch(_){}
+        const profiles=Object.fromEntries(Object.entries(executivePresetLayouts).map(([id,p])=>[id,{name:p.name,...normalizeExecutiveLayout(saved.profiles?.[id]||p)}]));
+        if(saved.profiles&&typeof saved.profiles==='object')Object.entries(saved.profiles).slice(0,24).forEach(([id,p])=>{
+            if(/^custom-[a-z0-9-]{1,60}$/.test(id)&&typeof p?.name==='string'&&p.name.trim())profiles[id]={name:p.name.slice(0,60),...normalizeExecutiveLayout(p)};
+        });
+        const active=Object.prototype.hasOwnProperty.call(profiles,saved.active)?saved.active:'personal';
+        return {active,profiles};
+    }
+    function executiveWriteProfiles(config){try{localStorage.setItem(executiveProfileKey(),JSON.stringify(config));}catch(_){showToast('Не удалось сохранить расположение в браузере','error');}}
+    function executiveLayout(){const config=executiveProfiles();return normalizeExecutiveLayout(config.profiles[config.active]);}
+    function executiveSave(layout){const config=executiveProfiles();config.profiles[config.active]={...config.profiles[config.active],...normalizeExecutiveLayout(layout)};executiveWriteProfiles(config);}
     function executiveCards(){
         const grid=DOM.content.querySelector('.sales-v2-kpis');
         if(!grid)return;
         const layout=executiveLayout(), cards=new Map(Array.from(grid.children).map(c=>[c.dataset.executiveCard,c]));
         const bar=document.createElement('div');bar.className='executive-layout-toolbar';
-        bar.innerHTML='<button type="button" class="btn btn-secondary" aria-expanded="false">Настроить дашборд</button><div class="executive-layout-options" hidden></div>';
+        bar.innerHTML='<div class="executive-profile-bar"><label>Рабочее пространство <select class="form-input" id="executive-profile-select"></select></label><button type="button" class="btn btn-secondary" id="executive-customize" aria-expanded="false">Настроить дашборд</button></div><div class="executive-layout-options" hidden></div>';
         grid.before(bar);
-        const toggle=bar.querySelector('button'), options=bar.querySelector('div');
+        const toggle=bar.querySelector('#executive-customize'), options=bar.querySelector('.executive-layout-options'), profileSelect=bar.querySelector('#executive-profile-select');
+        const fillProfiles=()=>{const config=executiveProfiles();profileSelect.replaceChildren();Object.entries(config.profiles).forEach(([id,p])=>{const op=document.createElement('option');op.value=id;op.textContent=p.name;profileSelect.append(op);});profileSelect.value=config.active;};
+        fillProfiles();
+        const switchProfile=id=>{const config=executiveProfiles();if(!Object.prototype.hasOwnProperty.call(config.profiles,id))return;config.active=id;executiveWriteProfiles(config);Object.assign(layout,normalizeExecutiveLayout(config.profiles[id]));apply();if(editing)refresh();};
+        profileSelect.onchange=()=>{if(editing)executiveSave(layout);switchProfile(profileSelect.value);};
+
         let editing=false, dragged=null;
         const apply=()=>{layout.order.forEach(id=>{const c=cards.get(id);if(c){grid.append(c);c.hidden=!editing&&layout.hidden.includes(id);c.draggable=editing;c.classList.toggle('executive-editable',editing);}});};
         const refresh=()=>{
@@ -486,6 +511,14 @@
                 options.append(line);
             });
             const reset=document.createElement('button');reset.type='button';reset.className='btn btn-secondary';reset.textContent='Сбросить расположение';reset.onclick=()=>{layout.order=[...executiveCardIds];layout.hidden=[];apply();refresh();};options.append(reset);
+            const profileTools=document.createElement('div');profileTools.className='executive-profile-tools';
+            const name=document.createElement('input');name.type='text';name.maxLength=60;name.placeholder='Название нового пространства';name.className='form-input';name.setAttribute('aria-label','Название рабочего пространства');
+            const create=document.createElement('button');create.type='button';create.className='btn btn-secondary';create.textContent='Создать пространство';
+            create.onclick=()=>{const title=name.value.trim();if(!title){name.focus();return;}const config=executiveProfiles();if(Object.keys(config.profiles).length>=20){showToast('Достигнут лимит рабочих пространств','error');return;}const id='custom-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,8);config.profiles[config.active]={...config.profiles[config.active],...normalizeExecutiveLayout(layout)};config.profiles[id]={name:title,...normalizeExecutiveLayout(layout)};config.active=id;executiveWriteProfiles(config);fillProfiles();refresh();};
+            profileTools.append(name,create);
+            const active=executiveProfiles().active;
+            if(active.startsWith('custom-')){const remove=document.createElement('button');remove.type='button';remove.className='btn btn-secondary';remove.textContent='Удалить пространство';remove.onclick=()=>{const config=executiveProfiles();delete config.profiles[config.active];config.active='personal';executiveWriteProfiles(config);fillProfiles();Object.assign(layout,normalizeExecutiveLayout(config.profiles.personal));apply();refresh();};profileTools.append(remove);}
+            options.append(profileTools);
         };
         toggle.onclick=()=>{editing=!editing;toggle.textContent=editing?'Готово':'Настроить дашборд';toggle.setAttribute('aria-expanded',String(editing));options.hidden=!editing;if(editing)refresh();else executiveSave(layout);apply();};
         cards.forEach((card,id)=>{
@@ -1093,6 +1126,7 @@
         if (!state.token) { showSalesLogin(); return; }
         try {
             const meRes = await apiFetch('/api/sales/me', {method:'POST',body:'{}'});
+            executiveLayoutScope=typeof meRes.layout_scope==='string'&&/^[0-9]+$/.test(meRes.layout_scope)?meRes.layout_scope:'legacy';
             DOM.adminAvatar.textContent = (meRes.full_name || 'W').charAt(0).toUpperCase();
         } catch (_) { showSalesLogin('Войдите по логину и паролю'); return; }
         showSalesApp();

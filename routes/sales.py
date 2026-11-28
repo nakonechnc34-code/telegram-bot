@@ -127,7 +127,7 @@ async def sales_logout(request: web.Request) -> web.Response:
 @sales_required
 async def sales_me(request: web.Request) -> web.Response:
     user = request["user"]
-    return web.json_response({"success": True, "full_name": user.get("full_name") or ""}, headers={"Cache-Control": "no-store"})
+    return web.json_response({"success": True, "full_name": user.get("full_name") or "", "layout_scope": str(user["user_id"])}, headers={"Cache-Control": "no-store"})
 
 
 def _to_date(val):

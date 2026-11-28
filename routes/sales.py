@@ -12,6 +12,7 @@ import uuid
 import secrets
 import hashlib
 import logging
+import math
 from datetime import datetime, date, timedelta
 from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
@@ -176,8 +177,9 @@ def _where(conditions, params):
 
 def _optional_metric(value):
     try:
-        return float(str(value).replace(" ", "").replace(",", ".")) if value is not None else None
-    except (ValueError, TypeError):
+        number = float(str(value).replace(" ", "").replace("\u00a0", "").replace("\u202f", "").replace(",", ".")) if value is not None and not isinstance(value, bool) else None
+        return number if number is not None and math.isfinite(number) else None
+    except (ValueError, TypeError, OverflowError):
         return None
 
 
@@ -196,10 +198,15 @@ def _parse_iiko_daily(ws) -> list[dict]:
     def col(*names): return next((i for i, h in enumerate(headers) if any(n in h for n in names)), -1)
 
     i_date, i_rest, i_pay = col("учетный день", "дата"), col("торговое предприятие", "ресторан"), col("тип оплаты", "оплата")
-    i_sum, i_chk = col("сумма со скидкой", "сумма"), col("чеков", "кол-во")
+    i_sum = col("сумма со скидкой")
+    if i_sum == -1:
+        i_sum = next((i for i, h in enumerate(headers) if h == "сумма" or h.startswith("сумма,") or h.startswith("сумма продажи")), -1)
+    i_chk = col("чеков", "количество чеков")
+    if i_chk == -1:
+        i_chk = col("кол-во чеков")
     i_hour = col("час открытия")
     i_guests = col("количество гостей", "гостей")
-    i_discount = col("сумма скидки", "скидка")
+    i_discount = next((i for i, h in enumerate(headers) if "со скидкой" not in h and ("сумма скидки" in h or h in ("скидка", "скидки")) and "%" not in h), -1)
 
     if i_sum == -1 or i_pay == -1 or i_rest == -1 or i_date == -1:
         return []
@@ -214,7 +221,10 @@ def _parse_iiko_daily(ws) -> list[dict]:
         if raw_rest and "всего" in str(raw_rest).lower(): continue
         if raw_date and "всего" in str(raw_date).lower(): continue
 
-        cur_date = _to_date(raw_date) or cur_date
+        parsed_date = _to_date(raw_date)
+        if parsed_date is not None and parsed_date != cur_date:
+            cur_hour = None
+        cur_date = parsed_date or cur_date
         if raw_rest:
             cur_rest = str(raw_rest).strip()
             cur_hour = None
@@ -225,22 +235,23 @@ def _parse_iiko_daily(ws) -> list[dict]:
                 cur_hour = None
                 continue
             try:
-                hour = int(float(hour_text.split(':')[0].replace(',', '.')))
-                cur_hour = hour if 0 <= hour <= 23 else None
-            except (ValueError, TypeError):
+                hour = _optional_metric(hour_text.split(':')[0])
+                cur_hour = int(hour) if hour is not None and hour.is_integer() and 0 <= hour <= 23 else None
+            except (ValueError, TypeError, OverflowError):
                 cur_hour = None
 
         if raw_pay is None or raw_sum is None or cur_date is None: continue
         if "всего" in str(raw_pay).lower(): continue
-        try: total = float(str(raw_sum).replace(",", ".").strip())
-        except (ValueError, TypeError): continue
-        try: checks = int(float(str(raw_chk).replace(",", "."))) if raw_chk else 0
-        except (ValueError, TypeError): checks = 0
+        total = _optional_metric(raw_sum)
+        if total is None:
+            continue
+        count = _optional_metric(raw_chk)
+        checks = int(count) if count is not None and count.is_integer() and 0 <= count <= 2147483647 else None
 
         records.append({
             "sale_date": cur_date, "payment_method": str(raw_pay).strip(),
-            "total_amount": total, "quantity": checks,
-            "check_count": checks if i_chk >= 0 and raw_chk is not None else None,
+            "total_amount": total, "quantity": checks if checks is not None else 0,
+            "check_count": checks,
             "guest_count": _optional_metric(get(i_guests)),
             "reported_discount": _optional_metric(get(i_discount)),
             "category": None, "product_name": None,
@@ -1534,6 +1545,10 @@ async def export_sales(request: web.Request) -> web.Response:
             ws.append([r["sale_date"], r["restaurant_name"], r["restaurant_key"], r["category"],
                        r["product_name"], r["quantity"], r["unit_price"], r["total_amount"],
                        r["cost_amount"], r["profit_amount"], r["payment_method"], r["employee_name"]])
+            # Imported text must remain literal, never an executable XLSX formula.
+            for cell in ws[ws.max_row]:
+                if isinstance(cell.value, str):
+                    cell.data_type = "s"
         for col in ws.columns:
             width = max((len(str(c.value)) for c in col if c.value), default=0) + 4
             ws.column_dimensions[col[0].column_letter].width = min(width, 40)

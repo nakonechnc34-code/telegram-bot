@@ -136,6 +136,7 @@
     async function loadDashboard() {
         if(state.view==='reports' && state.reportIndex!==null)return;
         if(state.view==='settings'){await loadOrderTypeSettings();return;}
+        if(state.view==='plans'){await renderExecutivePlans();return;}
         DOM.content.innerHTML = '<div class="loading">Загрузка аналитики…</div>';
         const requestId = ++state.dashboardRequest;
         const restaurantKey = DOM.restaurantSelect.value || null;
@@ -504,6 +505,57 @@
         apply();
     }
 
+    async function renderExecutivePlans(){
+        const requestId=++state.dashboardRequest;
+        dashboardDateRange();
+        const from=DOM.dateFrom.value,to=DOM.dateTo.value;
+        DOM.content.innerHTML='<div class="intro"><div><h2>План-факт</h2><p>Дневные планы и фактические продажи из отчётов iiko.</p></div></div><section class="panel"><div class="loading">Загрузка планов…</div></section>';
+        if(!from||!to||from>to){DOM.content.querySelector('.loading').textContent='Выберите корректный период.';return;}
+        const params={action:'get',date_from:from,date_to:to,restaurant_key:DOM.restaurantSelect.value||null,restaurant_keys:state.selectedRestaurants};
+        try{
+            const res=await apiFetch('/api/sales/plans',{method:'POST',body:JSON.stringify(params)});
+            if(state.view!=='plans'||requestId!==state.dashboardRequest)return;
+            const data=res.data||{}, rows=data.restaurants||[], days=data.days;
+            const value=n=>n==null?'—':money(n);
+            const complete=r=>r.plan_days===days&&r.plan!=null;
+            const pct=r=>complete(r)&&r.actual!=null&&r.plan>0?r.actual/r.plan*100:null;
+            const diff=r=>complete(r)&&r.actual!=null?r.actual-r.plan:null;
+            const planAll=rows.length&&rows.every(complete)?rows.reduce((n,r)=>n+r.plan,0):null;
+            const actualAll=rows.some(r=>r.actual!=null)?rows.reduce((n,r)=>n+(r.actual??0),0):null;
+            const coverage=rows.reduce((n,r)=>n+r.actual_days,0);
+            const possible=rows.length*days;
+            const tile=(title,v)=>'<div class="executive-channel-tile"><span>'+title+'</span><strong>'+v+'</strong></div>';
+            DOM.content.innerHTML='<div class="intro"><div><h2>План-факт</h2><p>'+esc(formatDate(from)+' — '+formatDate(to))+' · Факт по загруженным отчётам iiko</p></div><button id="exec-plan-export" type="button" class="btn btn-secondary">Экспорт CSV</button></div>'+
+                '<section class="panel"><div class="executive-channel-summary">'+tile('План выбранных ресторанов',value(planAll))+tile('Загруженный факт',value(actualAll))+tile('Покрытие факта (ресторан-дни)',coverage+' / '+possible)+'</div><p class="section-note">Неполный план не считается полным. Процент выполнения сопоставляет загруженный факт с полным планом периода, в том числе в течение текущего дня.</p></section>'+
+                '<section class="panel"><h3>Выполнение плана по ресторанам</h3><div class="table-wrap executive-table"><table class="table" id="exec-plan-table"><thead><tr><th>Ресторан</th><th>План</th><th>Факт</th><th>Выполнение</th><th>Отклонение</th><th>Дни плана / факта</th></tr></thead><tbody>'+rows.map(r=>{
+                    const p=pct(r),d=diff(r);
+                    return '<tr><th scope="row">'+esc(r.name)+'</th><td>'+value(r.plan)+(r.plan!=null&&!complete(r)?' <small>(часть)</small>':'')+'</td><td>'+value(r.actual)+'</td><td>'+(p==null?'—':'<div class="exec-plan-progress"><strong>'+p.toFixed(1)+'%</strong><span><i style="width:'+Math.max(0,Math.min(p,100))+'%"></i></span></div>')+'</td><td class="'+(d==null?'':d<0?'negative':'positive')+'">'+value(d)+'</td><td>'+r.plan_days+'/'+days+' · '+r.actual_days+'/'+days+'</td></tr>';
+                }).join('')+'</tbody></table></div></section>'+
+                (data.can_edit&&from===to?'<section class="panel"><h3>Установить дневной план</h3><form id="exec-plan-form" class="executive-compare-controls"><label>Ресторан<select class="form-input" id="exec-plan-restaurant" required></select></label><label>План, ₽<input class="form-input" id="exec-plan-amount" type="number" min="0" max="999999999999.99" step="0.01" required></label><button class="btn btn-primary" type="submit">Сохранить план</button></form></section>':data.can_edit?'<section class="panel"><p>Для редактирования плана выберите один день в фильтре.</p></section>':'<section class="panel"><p>Планы редактирует супер-администратор.</p></section>');
+            const form=document.getElementById('exec-plan-form');
+            if(form){
+                const select=document.getElementById('exec-plan-restaurant'), amount=document.getElementById('exec-plan-amount');
+                rows.forEach(r=>{const option=document.createElement('option');option.value=r.key;option.textContent=r.name;select.append(option);});
+                const prefill=()=>{amount.value=rows.find(r=>r.key===select.value)?.plan??'';};select.onchange=prefill;prefill();
+                form.addEventListener('submit',async e=>{e.preventDefault();const button=form.querySelector('button');button.disabled=true;try{
+                    await apiFetch('/api/sales/plans',{method:'POST',body:JSON.stringify({action:'save',date_from:from,date_to:to,restaurant_key:select.value,amount:amount.value})});
+                    showToast('План сохранён');if(state.view==='plans'&&requestId===state.dashboardRequest)await renderExecutivePlans();
+                }catch(e){showToast(e.message,'error');}finally{button.disabled=false;}});
+            }
+            document.getElementById('exec-plan-export').onclick=()=>executiveExportTable(document.getElementById('exec-plan-table'),'sales-plans.csv');
+        }catch(e){if(state.view==='plans'&&requestId===state.dashboardRequest)DOM.content.innerHTML='<section class="panel"><p role="alert">'+esc(e.message)+'</p><button class="btn btn-secondary" id="exec-plan-retry">Повторить</button></section>',document.getElementById('exec-plan-retry').onclick=renderExecutivePlans;}
+    }
+
+    function executiveExportTable(table,filename){
+        const csv=Array.from(table.querySelectorAll('tr')).map(row=>Array.from(row.cells).map(cell=>{
+            let value=cell.textContent.trim();
+            if(/^[=+@-]/.test(value)&&!/^[+-]?[\d\s,.]+(?:\s?[₽%])?$/.test(value))value="'"+value;
+            return '"'+value.replace(/"/g,'""')+'"';
+        }).join(';')).join('\r\n');
+        const url=URL.createObjectURL(new Blob(['\ufeff',csv],{type:'text/csv;charset=utf-8'}));
+        const link=document.createElement('a');link.href=url;link.download=filename;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+    }
+
     function renderExecutiveAnalytics(data,view){
         const all=data.executive_restaurants||[];
         const rows=all.filter(r=>r.current||r.previous);
@@ -579,6 +631,8 @@
         if(view==='settings') {
             DOM.content.innerHTML=intro('Настройки типов заказа','Управляйте распределением продаж по каналам. Изменения применяются к аналитике.')+'<section class="panel sales-workflow-card"><div class="sales-workflow-icon" aria-hidden="true">⚙</div><div><h3>Классификация заказов</h3><p class="section-note">Назначьте каждому способу оплаты тип заказа: Зал, Доставка или Не распределено.</p></div></section><section class="panel"><div class="loading">Загрузка настроек…</div></section>';
             loadOrderTypeSettings();
+        } else if(view==='plans') {
+            renderExecutivePlans();
         } else if(['restaurants','channels','factors','deviations','discounts'].includes(view)) {
             renderExecutiveAnalytics(data,view);
         } else if(view==='reports') {

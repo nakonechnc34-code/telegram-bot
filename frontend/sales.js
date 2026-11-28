@@ -53,6 +53,7 @@
         state.token = null;
         executiveCardValues.clear();
         document.getElementById('executive-search-dialog')?.close();
+        document.querySelectorAll('.executive-metric-dialog[open]').forEach(dialog=>dialog.close());
         executiveChartCleanup?.();
         state.dashboardData=null;
         state.selectedRestaurants=null;
@@ -676,14 +677,41 @@
         }catch(e){if(state.view==='plans'&&requestId===state.dashboardRequest)DOM.content.innerHTML='<section class="panel"><p role="alert">'+esc(e.message)+'</p><button class="btn btn-secondary" id="exec-plan-retry">Повторить</button></section>',document.getElementById('exec-plan-retry').onclick=renderExecutivePlans;}
     }
 
-    function executiveExportTable(table,filename){
-        const csv=Array.from(table.querySelectorAll('tr')).map(row=>Array.from(row.cells).map(cell=>{
-            let value=cell.textContent.trim();
+    function executiveDownloadCSV(rows,filename){
+        const csv=rows.map(row=>row.map(cell=>{
+            let value=String(cell??'').trim();
+            // Spreadsheet formula protection, including leading control characters.
             if(/^[=+@-]/.test(value)&&!/^[+-]?[\d\s,.]+(?:\s?[₽%])?$/.test(value))value="'"+value;
             return '"'+value.replace(/"/g,'""')+'"';
         }).join(';')).join('\r\n');
         const url=URL.createObjectURL(new Blob(['\ufeff',csv],{type:'text/csv;charset=utf-8'}));
         const link=document.createElement('a');link.href=url;link.download=filename;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+    }
+    function executiveTableRows(table){
+        return Array.from(table.querySelectorAll('tr:not([hidden])')).map(row=>Array.from(row.cells).filter(cell=>!cell.querySelector('button')||cell.querySelector('select')).map(cell=>cell.querySelector('select')?.selectedOptions[0]?.textContent??cell.textContent.trim()));
+    }
+    function executiveExportTable(table,filename){executiveDownloadCSV(executiveTableRows(table),filename);}
+    function executiveExportPage(){
+        const filename='sales-'+state.view+'.csv';
+        if(state.view==='overview'){
+            const cards=Array.from(DOM.content.querySelectorAll('.sales-v2-kpi:not([hidden])'));
+            if(!cards.length){showToast('Дождитесь загрузки данных','error');return;}
+            const rows=[['Показатель','Значение','Предыдущий период'],...cards.map(card=>[card.querySelector('.sales-v2-kpi-heading span:last-child').textContent,card.querySelector('strong').textContent,card.querySelector('.sales-kpi-comparison b')?.textContent||'—'])];
+            const chart=state.dashboardData?.turnover_chart;
+            if(chart?.points?.length){
+                rows.push([],['Период','ТО','Зал','Доставка','ТО сравнения','Зал сравнения','Доставка сравнения']);
+                chart.points.forEach(p=>rows.push([p.label,...['total','hall','delivery'].map(k=>p.has_data===false?'':p[k]??''),...['total','hall','delivery'].map(k=>p.previous_has_data===false?'':p.previous?.[k]??'')]));
+            }
+            executiveDownloadCSV(rows,filename);return;
+        }
+        if(state.view==='reports'&&state.reportIndex===null){
+            executiveDownloadCSV([['Отчёт','Описание'],...salesReportCatalog.map(r=>[r.name,r.description])],filename);return;
+        }
+        const tables=Array.from(DOM.content.querySelectorAll('table')).filter(t=>!t.closest('.hourly-mobile-results'));
+        if(!tables.length){showToast('Нет загруженных данных для экспорта','error');return;}
+        const rows=[];
+        tables.forEach((table,i)=>{if(i)rows.push([]);rows.push(...executiveTableRows(table));});
+        executiveDownloadCSV(rows,filename);
     }
 
     function renderExecutiveAnalytics(data,view){
@@ -1180,7 +1208,7 @@
             });
             document.getElementById('view-title').textContent = button.textContent.trim();
             setSalesMenuOpen(false);
-            if(state.view==='settings') renderDashboard(state.dashboardData||{overview:{},daily_trend:[],by_restaurant:[],imports:[]});
+            if(state.view==='reports')renderReportCatalog();
             else loadDashboard();
         }));
 
@@ -1244,27 +1272,7 @@
         document.getElementById('close-detail-modal').addEventListener('click', () => DOM.detailModal.classList.remove('active'));
         DOM.detailModal.addEventListener('click', (e) => { if (e.target === DOM.detailModal) DOM.detailModal.classList.remove('active'); });
         DOM.btnSearchDetail.addEventListener('click', () => loadRecords(1));
-        document.getElementById('btn-export').addEventListener('click', async () => {
-            try {
-                const file = await apiFetch('/api/sales/export', {
-                    method: 'POST',
-                    body: JSON.stringify({
-                        restaurant_key: DOM.restaurantSelect.value,
-                        period: DOM.periodSelect.value,
-                        date_from: DOM.dateFrom.value,
-                        date_to: DOM.dateTo.value
-                    })
-                }, 'blob');
-                const url = URL.createObjectURL(file);
-                const link = document.createElement('a');
-                link.href = url;
-                link.download = 'sales.xlsx';
-                link.click();
-                setTimeout(() => URL.revokeObjectURL(url), 1000);
-            } catch (error) {
-                showToast(error.message, 'error');
-            }
-        });
+        document.getElementById('btn-export').addEventListener('click',executiveExportPage);
     }
 
     async function startSales() {

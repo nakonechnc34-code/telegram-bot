@@ -779,6 +779,27 @@
           (view==='restaurants'?'<section class="panel"><h3>Сравнение ресторанов</h3><div class="executive-compare-controls"><label>Ресторан A<select id="exec-compare-a" class="form-input"></select></label><label>Ресторан B<select id="exec-compare-b" class="form-input"></select></label></div><div id="exec-compare-result"></div></section>':'')+
           '<section class="panel"><div class="executive-compare-controls"><label>Поиск ресторана<input id="exec-rest-search" type="search" class="form-input" placeholder="Название"></label>'+(view==='deviations'?'<label>Порог падения<select id="exec-threshold" class="form-input"><option value="0">Любое</option><option value="5">От 5%</option><option value="10">От 10%</option><option value="15">От 15%</option></select></label>':'')+'</div><div id="exec-analytics-result"></div></section>';
         const result=document.getElementById('exec-analytics-result');
+        const summary=document.createElement('section');summary.className='panel executive-territory-summary';
+        result.closest('section').before(summary);
+        function renderTerritorySummary(filtered){
+            if(view==='deviations'){summary.hidden=true;return;}
+            summary.hidden=false;
+            const directory=new Map(state.restaurants.map(r=>[r.key,r]));
+            const groups=new Map();
+            filtered.forEach(r=>{const rest=directory.get(r.key)||r,k=territoryKey(rest);if(!groups.has(k))groups.set(k,{name:territoryName(rest),rows:[]});groups.get(k).rows.push(r);});
+            // Only compare like-for-like covered restaurants; disclose incomplete totals.
+            function aggregate(list,side,field){
+                const values=list.map(r=>r[side]?.[field]);
+                return values.length&&values.every(v=>v!=null)?values.reduce((n,v)=>n+Number(v),0):null;
+            }
+            const groupRow=(name,list)=>{
+                const current=aggregate(list,'current','sales'),previous=aggregate(list,'previous','sales');
+                const checks=aggregate(list,'current','checks'),discounts=aggregate(list,'current','discounts');
+                return tr({name},[String(list.length),val(current),val(previous),change(delta(current,previous)),change(growth(current,previous),percent),val(checks,formatNumber),val(current!=null&&checks>0?current/checks:null),val(discounts)]);
+            };
+            const list=[...groups.values()].sort((a,b)=>a.name.localeCompare(b.name,'ru'));
+            summary.innerHTML='<h3>Сводка по территориям</h3><p class="section-note">Итоги по отфильтрованным ресторанам. Прочерк — отсутствуют данные хотя бы одной точки.</p>'+table(['Территория','Ресторанов','ТО','Прошлый ТО','Изм., ₽','Изм., %','Чеки','Средний чек','Скидки'],filtered.length?groupRow('Итого по выборке',filtered)+list.map(g=>groupRow(g.name,g.rows)).join(''):'<tr><td colspan="9">Нет данных для выбранных условий</td></tr>');
+        }
         const render=()=>{
             const term=document.getElementById('exec-rest-search').value.toLocaleLowerCase('ru').trim();
             let filtered=rows.filter(r=>r.name.toLocaleLowerCase('ru').includes(term));
@@ -791,11 +812,13 @@
             else if(view==='discounts'){cols=['Ресторан','Чистый ТО','Скидки','Доля скидок','Прошлая доля','Изменение, п.п.'];body=filtered.map(r=>tr(r,[val(r.current?.sales),val(r.current?.discounts),val(r.current?.discount_share,percent),val(r.previous?.discount_share,percent),val(delta(r.current?.discount_share,r.previous?.discount_share),v=>(v>0?'+':'')+v.toFixed(1))]));}
             else{cols=['Ресторан','ТО','Прошлый ТО','Изменение, ₽','Изменение, %','Чеки','Средний чек','Скидки'];body=filtered.map(r=>tr(r,[val(r.current?.sales),val(r.previous?.sales),change(delta(r.current?.sales,r.previous?.sales)),change(growth(r.current?.sales,r.previous?.sales),percent),val(r.current?.checks,formatNumber),val(r.current?.avg_check),val(r.current?.discounts)]));}
             result.innerHTML=table(cols,body.join('')||'<tr><td colspan="'+cols.length+'">Нет данных для выбранных условий</td></tr>');
+            renderTerritorySummary(filtered);
         };
         document.getElementById('exec-rest-search').addEventListener('input',render);
         document.getElementById('exec-threshold')?.addEventListener('change',render);
         document.getElementById('executive-export').addEventListener('click',()=>{
-            const csv=Array.from(result.querySelectorAll('tr')).map(row=>Array.from(row.cells).map(cell=>{
+            const exportRows=[...(!summary.hidden?summary.querySelectorAll('tr'):[]),...result.querySelectorAll('tr')];
+            const csv=exportRows.map(row=>Array.from(row.cells).map(cell=>{
                 let value=cell.textContent.trim();
                 if(/^[=+@\-]/.test(value)&&!/^[+-]?[\d\s,.]+(?:\s?[₽%])?$/.test(value))value="'"+value;
                 return '"'+value.replace(/"/g,'""')+'"';

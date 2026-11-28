@@ -346,3 +346,50 @@ test('Channel filter reloads authorized analytics and does not change full daily
   await expect(channel).toHaveValue('delivery');
   await expect(page.locator('[data-executive-card="sales"] strong')).toHaveText(/200/);
 });
+
+test('Cumulative chart uses uploaded intervals, preserves gaps and exports matching values',async ({page})=>{
+  const fs=require('node:fs/promises');
+  await openSales(page);
+  await page.route('**/api/sales/dashboard',route=>route.fulfill({json:{success:true,data:{overview:{total_sales:1500,has_data:true},imports:[],turnover_chart:{granularity:'hour',previous_has_data:true,points:[
+    {label:'10:00',total:1200,hall:700,delivery:500,has_data:true,previous:{total:1000,hall:600,delivery:400},previous_has_data:true},
+    {label:'11:00',total:0,hall:0,delivery:0,has_data:false,previous:{total:800,hall:400,delivery:400},previous_has_data:true},
+    {label:'12:00',total:300,hall:200,delivery:100,has_data:true,previous:{total:200,hall:100,delivery:100},previous_has_data:true}
+  ]}}}}));
+  await page.reload();
+  const mode=page.locator('#exec-chart-mode'),canvas=page.locator('#sales-turnover-chart'),reading=page.locator('#executive-chart-reading');
+  await mode.selectOption('cumulative');
+  await page.locator('[data-sales-chart-series="previous"]').check();
+  await canvas.focus();
+  await canvas.press('End');
+  await expect(reading).toContainText(/1\s?500/);
+  await expect(reading).toContainText(/2\s?000/);
+  await canvas.press('ArrowLeft');
+  await expect(reading).toContainText('Нет данных');
+  await expect(reading).toContainText(/1\s?800/);
+  const event=page.waitForEvent('download');
+  await page.locator('#btn-export').click();
+  const file=await event;
+  const csv=await fs.readFile(await file.path(),'utf8');
+  expect(csv).toContain('"12:00";"1500";"900";"600";"2000";"1100";"900"');
+  expect(csv).toContain('"11:00";"";"";"";"1800";"1000";"800"');
+  await mode.selectOption('interval');
+  await canvas.focus();
+  await canvas.press('End');
+  await expect(reading).toContainText('300');
+});
+
+test('Discount detail compares gross discount shares without fabricating missing data',async ({page})=>{
+  await openSales(page);
+  await page.route('**/api/sales/dashboard',route=>route.fulfill({json:{success:true,data:{overview:{total_sales:1000,discounts:100,has_data:true},imports:[],executive_restaurants:[
+    {key:'a',name:'Альфа',current:{discounts:100,discount_share:10},previous:{discounts:50,discount_share:5}},
+    {key:'b',name:'Бета',current:{discounts:null,discount_share:null},previous:null}
+  ]}}}));
+  await page.reload();
+  await page.getByRole('button',{name:'Скидки по ресторанам',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:'Скидки по ресторанам'});
+  const a=dialog.getByRole('row').filter({hasText:'Альфа'});
+  await expect(a.locator('td').nth(3)).toHaveText('10.0%');
+  await expect(a.locator('td').nth(4)).toHaveText('5.0%');
+  await expect(a.locator('td').nth(5)).toHaveText('+5.0');
+  await expect(dialog.getByRole('row').filter({hasText:'Бета'}).locator('td').nth(3)).toHaveText('—');
+});

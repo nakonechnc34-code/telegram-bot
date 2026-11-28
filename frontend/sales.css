@@ -775,3 +775,8 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
 @media(max-width:760px){.sales-compact-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.sales-compact-kpis .sales-v2-kpi[data-executive-card="sales"]{grid-column:1/-1}.sales-compact-kpis .sales-v2-kpi:nth-child(n){padding:12px;min-height:154px}}
 @media(max-width:380px){.sales-compact-kpis{grid-template-columns:minmax(0,1fr)}.sales-compact-kpis .sales-v2-kpi[data-executive-card="sales"]{grid-column:auto}}
 @media(prefers-reduced-motion:reduce){.sales-compact-kpis .sales-v2-kpi:nth-child(n){transition:none}}
+
+/* Batch selection keeps the restaurant search usable while changing several filters. */
+.executive-filter-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;padding-top:12px;border-top:1px solid #e1e6ed}
+.executive-filter-actions .btn{flex:1;padding:8px 10px;font-size:12px}
+.rest-restaurant-option[hidden]{display:none!important}

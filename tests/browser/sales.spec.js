@@ -424,3 +424,27 @@ test('Territory filter intersects restaurant selection and groups authorized ana
   await expect.poll(()=>requests.at(-1)?.restaurant_keys).toBeNull();
   await expect(summary).toContainText('Территория Б');
 });
+
+test('Deviation queue flags each declining channel and remembers reviews within the session',async ({page})=>{
+  await openSales(page);
+  await page.route('**/api/sales/dashboard',route=>route.fulfill({json:{success:true,data:{overview:{channel:'all'},imports:[],executive_restaurants:[
+    {key:'a',name:'Альфа',current:{sales:700,hall:400,delivery:300},previous:{sales:1000,hall:600,delivery:400}},
+    {key:'b',name:'Бета',current:null,previous:{sales:1000,hall:600,delivery:400}}
+  ]}}}));
+  await page.locator('#sales-sidebar [data-view="deviations"]').click();
+  const result=page.locator('#exec-analytics-result'),metrics=page.locator('.executive-section-metrics');
+  await expect(result.locator('tbody tr')).toHaveCount(3);
+  await expect(result).not.toContainText('Бета');
+  await expect(metrics).toContainText('Отклонений');
+  const first=result.getByRole('row').filter({hasText:'Общий ТО'});
+  await first.getByRole('button',{name:'Отметить',exact:true}).click();
+  await expect(first).toContainText('Проверено');
+  await expect(first.getByRole('button')).toHaveAttribute('aria-pressed','true');
+  await page.locator('#exec-threshold').selectOption('15');
+  await expect(first).toContainText('Проверено');
+  await first.getByRole('button',{name:'Отменить отметку'}).click();
+  await expect(first).toContainText('Требует внимания');
+  await page.locator('#sales-sidebar [data-view="factors"]').click();
+  await expect(metrics).toContainText('Эффект чеков');
+  await expect(metrics.locator('article').first().locator('strong')).toHaveText('—');
+});

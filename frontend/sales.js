@@ -157,6 +157,7 @@
         executiveChartCleanup?.();
         DOM.content.innerHTML = '<div class="loading">Загрузка аналитики…</div>';
         const requestId = ++state.dashboardRequest;
+        state.dashboardData=null;
         const restaurantKey = DOM.restaurantSelect.value || null;
         const period = DOM.periodSelect.value;
         if (period !== 'custom') dashboardDateRange();
@@ -698,7 +699,7 @@
         if(state.view==='overview'){
             const cards=Array.from(DOM.content.querySelectorAll('.sales-v2-kpi:not([hidden])'));
             if(!cards.length){showToast('Дождитесь загрузки данных','error');return;}
-            const rows=[['Показатель','Значение','Предыдущий период'],...cards.map(card=>[card.querySelector('.sales-v2-kpi-heading span:last-child').textContent,card.querySelector('strong').textContent,card.querySelector('.sales-kpi-comparison b')?.textContent||'—'])];
+            const rows=[['Показатель','Значение','Предыдущий период'],...cards.map(card=>[card.querySelector('.sales-v2-kpi-heading span:last-child').textContent,(card.dataset.executiveValue===''?'—':card.dataset.executiveFormat==='number'?formatNumber(Number(card.dataset.executiveValue)):card.dataset.executiveFormat==='percent'?Number(card.dataset.executiveValue).toFixed(1)+'%':money(Number(card.dataset.executiveValue))),card.querySelector('.sales-kpi-comparison b')?.textContent||'—'])];
             const chart=state.dashboardData?.turnover_chart;
             if(chart?.points?.length){
                 rows.push([],['Период','ТО','Зал','Доставка','ТО сравнения','Зал сравнения','Доставка сравнения']);
@@ -858,7 +859,7 @@
                 '<div class="rest-graph-area sales-leading-chart-area"><canvas id="sales-turnover-chart" tabindex="0" role="img" aria-label="График товарооборота. Стрелки влево и вправо для просмотра значений" aria-describedby="executive-chart-reading"></canvas><div class="executive-chart-tooltip" id="executive-chart-tooltip" hidden></div></div>'+
                 '<div class="executive-chart-reading" id="executive-chart-reading" aria-live="polite">Наведите на график или используйте стрелки на клавиатуре.</div>'+
                 '<p class="sales-v2-muted">Для сравнения используются фактически загруженные данные iiko. Зал и доставка определяются настройками типов заказов.</p></section>'+
-                '<section class="sales-v2-panel sales-v2-restaurant-panel"><div class="sales-v2-panel-head"><div><div class="sales-v2-eyebrow">ФИЛЬТР</div><h3>Рестораны</h3></div></div><p class="sales-v2-muted">Выбрано '+selectedRestaurants.length+' из '+state.restaurants.length+'</p><input id="rest-search" type="search" placeholder="Найти ресторан…" aria-label="Поиск по ресторанам"><div class="rest-restaurant-list"><label class="rest-restaurant-option"><input type="checkbox" id="rest-all" '+(selectedRestaurants.length===state.restaurants.length?'checked':'')+'> Все рестораны</label>'+options+'</div></section>'+
+                '<section class="sales-v2-panel sales-v2-restaurant-panel"><div class="sales-v2-panel-head"><div><div class="sales-v2-eyebrow">ФИЛЬТР</div><h3>Рестораны</h3></div></div><p class="sales-v2-muted"><span id="exec-rest-count">Выбрано '+selectedRestaurants.length+' из '+state.restaurants.length+'</span></p><input id="rest-search" type="search" placeholder="Найти ресторан…" aria-label="Поиск по ресторанам"><div class="rest-restaurant-list"><label class="rest-restaurant-option"><input type="checkbox" id="rest-all" '+(selectedRestaurants.length===state.restaurants.length?'checked':'')+'> Все рестораны</label>'+options+'</div><div class="executive-filter-actions"><button type="button" class="btn btn-primary" id="exec-rest-apply" disabled>Применить</button><button type="button" class="btn btn-secondary" id="exec-rest-reset" disabled>Отменить</button></div></section>'+
                 '</div></div>';
             DOM.content.querySelectorAll('[data-rest-period]').forEach(button=>button.addEventListener('click',()=>{DOM.periodSelect.value=button.dataset.restPeriod;DOM.periodSelect.dispatchEvent(new Event('change'));}));
             const inlineFrom=document.getElementById('sales-inline-date-from');
@@ -875,8 +876,21 @@
             inlineTo.addEventListener('change',applyInlineDates);
             const search=document.getElementById('rest-search');
             search.addEventListener('input',()=>{const term=search.value.toLocaleLowerCase('ru');DOM.content.querySelectorAll('.rest-restaurant-check').forEach(input=>{input.closest('label').hidden=!input.closest('label').textContent.toLocaleLowerCase('ru').includes(term);});});
-            document.getElementById('rest-all').addEventListener('change',e=>{state.selectedRestaurants=e.target.checked?null:[];DOM.restaurantSelect.value='';loadDashboard();});
-            DOM.content.querySelectorAll('.rest-restaurant-check').forEach(input=>input.addEventListener('change',()=>{const keys=Array.from(DOM.content.querySelectorAll('.rest-restaurant-check:checked')).map(el=>el.value);state.selectedRestaurants=keys.length===state.restaurants.length?null:keys;DOM.restaurantSelect.value='';loadDashboard();}));
+            const restaurantChecks=Array.from(DOM.content.querySelectorAll('.rest-restaurant-check'));
+            const allCheck=document.getElementById('rest-all'),applyRestaurants=document.getElementById('exec-rest-apply'),resetRestaurants=document.getElementById('exec-rest-reset');
+            const selectedKeys=()=>restaurantChecks.filter(input=>input.checked).map(input=>input.value);
+            const refreshSelection=()=>{
+                const keys=selectedKeys(),changed=keys.length!==selectedRestaurants.length||keys.some(k=>!selectedRestaurants.includes(k));
+                allCheck.checked=restaurantChecks.length>0&&keys.length===restaurantChecks.length;
+                allCheck.indeterminate=keys.length>0&&keys.length<restaurantChecks.length;
+                document.getElementById('exec-rest-count').textContent='Выбрано '+keys.length+' из '+restaurantChecks.length;
+                applyRestaurants.disabled=resetRestaurants.disabled=!changed;
+            };
+            allCheck.addEventListener('change',()=>{restaurantChecks.forEach(input=>{input.checked=allCheck.checked;});refreshSelection();});
+            restaurantChecks.forEach(input=>input.addEventListener('change',refreshSelection));
+            resetRestaurants.addEventListener('click',()=>{restaurantChecks.forEach(input=>{input.checked=selectedRestaurants.includes(input.value);});refreshSelection();});
+            applyRestaurants.addEventListener('click',()=>{const keys=selectedKeys();state.selectedRestaurants=keys.length===state.restaurants.length?null:keys;DOM.restaurantSelect.value='';loadDashboard();});
+            refreshSelection();
             executiveCards();
             const chartControls=Array.from(DOM.content.querySelectorAll('[data-sales-chart-series]'));
             const drawLeadingChart=()=>renderTurnoverChart(turnoverChart,chartControls.filter(el=>el.checked).map(el=>el.dataset.salesChartSeries));

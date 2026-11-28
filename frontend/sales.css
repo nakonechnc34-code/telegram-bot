@@ -796,3 +796,36 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
 .exec-alert-action[aria-pressed=true]{border-color:#b4c9bd;color:#176044}
 @media(max-width:850px){.executive-section-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:380px){.executive-section-metrics{grid-template-columns:minmax(0,1fr)}}
+
+/* Visual audit: compact page rhythm, title first, and graph before the long filter on mobile. */
+.sales-v2-dashboard{gap:14px}
+.sales-v2-toolbar{order:0;background:#fff;border:1px solid #e1e6ed;border-radius:10px;padding:8px 12px;box-shadow:none}
+.sales-v2-heading{padding:0 0 2px;gap:12px}
+.sales-v2-heading h2{margin:4px 0;letter-spacing:-.04em}
+.sales-v2-heading p{color:#526174}
+.sales-v2-toolbar .rest-period.selected{box-shadow:none}
+.executive-layout-toolbar{margin:0;gap:8px}
+.executive-profile-bar{gap:8px}
+.sales-compact-kpis .sales-v2-kpi:nth-child(n){min-height:152px;padding:13px 15px}
+.sales-compact-kpis .sales-v2-kpi:nth-child(n) strong{margin-top:8px}
+.sales-compact-kpis .sales-kpi-comparison{margin-top:8px;padding-top:7px}
+.sales-chart-filter-layout{gap:12px}
+.sales-v2-panel{padding:18px}
+.executive-section-toolbar{padding-top:10px;gap:8px}
+@media(max-width:850px){
+  .sales-v2-dashboard{gap:12px}
+  .sales-v2-heading{flex-direction:row;align-items:flex-start;gap:6px}
+  .sales-v2-heading p{font-size:12px}
+  .sales-v2-heading .sales-v2-status{padding:5px 9px}
+  .sales-v2-toolbar{padding:8px;gap:8px}
+  .sales-v2-toolbar .rest-period{padding:7px 8px;min-height:34px}
+  .sales-chart-filter-layout>.sales-v2-restaurant-panel{grid-row:auto}
+  .sales-chart-filter-layout>.sales-leading-chart{grid-row:1}
+  .executive-profile-bar{flex-wrap:nowrap;align-items:end}
+  .executive-profile-bar label{flex:1;min-width:0}
+  .executive-profile-bar .btn{font-size:12px;white-space:normal;max-width:45%;padding:8px 10px}
+  .sales-compact-kpis .sales-v2-kpi:nth-child(n){min-height:138px;padding:11px}
+  .sales-v2-panel{padding:14px}
+  .executive-section-toolbar{padding-top:4px}
+  .table-wrap{border-radius:8px}
+}

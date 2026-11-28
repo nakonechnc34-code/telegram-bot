@@ -1,0 +1,64 @@
+const { test, expect } = require('@playwright/test');
+const path = require('node:path');
+const fs = require('node:fs/promises');
+
+// Render the actual application with deterministic, explicitly synthetic API fixtures.
+// No production credentials, data or writes are used.
+const restaurants=[
+  {key:'a',name:'Ресторан Альфа',territory_manager_id:'10',territory_manager_name:'Территория 1'},
+  {key:'b',name:'Ресторан Бета',territory_manager_id:'20',territory_manager_name:'Территория 2'},
+  {key:'c',name:'Ресторан Гамма',territory_manager_id:'10',territory_manager_name:'Территория 1'}
+];
+const metrics=(sales,hall,delivery,checks,discounts)=>({sales,hall,delivery,other:sales-hall-delivery,checks,avg_check:sales/checks,discounts,discount_share:100*discounts/(sales+discounts)});
+const rows=[
+  {...restaurants[0],current:metrics(124000,81000,43000,310,7200),previous:metrics(110000,75000,35000,290,6200)},
+  {...restaurants[1],current:metrics(84000,52000,32000,210,4800),previous:metrics(100000,65000,35000,250,4500)},
+  {...restaurants[2],current:metrics(92000,57000,35000,230,5300),previous:metrics(86000,56000,30000,220,5000)}
+];
+const points=Array.from({length:24},(_,i)=>{
+  const present=i>=10&&i<16, amount=[36000,42000,51000,64000,57000,50000][i-10]||0;
+  const previous=amount*[.9,1.1,.95,1.05,.8,1][i-10]||0;
+  return {label:String(i).padStart(2,'0')+':00',has_data:present,previous_has_data:present,total:amount,hall:amount*.63,delivery:amount*.37,previous:{total:previous,hall:previous*.63,delivery:previous*.37}};
+});
+const dashboard={overview:{channel:'all',total_sales:300000,checks:750,avg_check:400,discounts:17300,has_data:true,cutoff_hour:16,previous_metrics:{total_sales:296000,checks:760,avg_check:296000/760,discounts:15700,hall_sales:196000,delivery_sales:100000,date_from:'2026-11-21',date_to:'2026-11-21'}},by_order_type:[{type:'Зал',sales:190000},{type:'Доставка',sales:110000}],executive_restaurants:rows,turnover_chart:{granularity:'hour',previous_has_data:true,comparison_label:'Тот же день прошлой недели',points},imports:[{id:1,filename:'Тестовый отчёт iiko.xlsx',restaurant_key:'a',rows_count:120,upload_date:'2026-11-28',status:'completed',can_delete:true}]};
+
+for(const viewport of [{name:'desktop',width:1440,height:1000},{name:'mobile',width:390,height:844}]){
+  test('Sales visual audit '+viewport.name,async ({page},testInfo)=>{
+    test.setTimeout(90000);
+    await page.setViewportSize({width:viewport.width,height:viewport.height});
+    const errors=[];
+    page.on('pageerror',error=>errors.push(error.message));
+    await page.addInitScript(()=>sessionStorage.setItem('wokker_sales_token','synthetic-test-only'));
+    await page.route('**/api/sales/**',route=>{
+      const endpoint=new URL(route.request().url()).pathname;
+      if(endpoint==='/api/sales/me')return route.fulfill({json:{full_name:'Тестовый администратор',layout_scope:'999999'}});
+      let data=[];
+      if(endpoint==='/api/sales/restaurants')data=restaurants;
+      if(endpoint==='/api/sales/dashboard')data=dashboard;
+      if(endpoint==='/api/sales/plans')data={days:1,can_edit:true,restaurants:rows.map((r,i)=>({key:r.key,name:r.name,plan:[120000,100000,95000][i],plan_days:1,actual:r.current.sales,actual_days:1}))};
+      if(endpoint==='/api/sales/order-type-settings')data={mapping:{'Наличные':'Зал','Карта':'Зал','Агрегатор':'Доставка'},methods:['Наличные','Карта','Агрегатор'],can_edit:true,turnover:{has_data:true,methods:{'Наличные':40000,'Карта':150000,'Агрегатор':110000}}};
+      return route.fulfill({json:{success:true,data}});
+    });
+    await page.goto('/sales.html');
+    await expect(page.locator('#sales-turnover-chart')).toBeVisible();
+    const out=path.join(__dirname,'visual-results',viewport.name);
+    await fs.mkdir(out,{recursive:true});
+    const sections=[['overview','#sales-turnover-chart'],['restaurants','#exec-analytics-result table'],['channels','#exec-analytics-result table'],['plans','#exec-plan-table'],['factors','#exec-analytics-result table'],['deviations','#exec-analytics-result table'],['discounts','#exec-analytics-result table'],['reports','.sales-report-catalog'],['imports','#import-from-panel'],['settings','#executive-method-search']];
+    for(const [section,ready] of sections){
+      if(section!=='overview'){
+        if(viewport.name==='mobile')await page.locator('#menu-toggle').click();
+        await page.locator('#sales-sidebar [data-view="'+section+'"]').click();
+        await expect(page.locator(ready)).toBeVisible();
+      }
+      await page.evaluate(()=>document.fonts.ready);
+      await page.evaluate(()=>window.scrollTo(0,0));
+      const screenshot=path.join(out,section+'.png');
+      await page.screenshot({path:screenshot,fullPage:true,animations:'disabled'});
+      await testInfo.attach(section,{path:screenshot,contentType:'image/png'});
+      const overflow=await page.evaluate(()=>({viewport:document.documentElement.clientWidth,document:document.documentElement.scrollWidth}));
+      expect.soft(overflow.document,section+' page horizontal overflow').toBeLessThanOrEqual(overflow.viewport+2);
+      await expect(page.locator('#btn-export')).toBeVisible();
+    }
+    expect(errors).toEqual([]);
+  });
+}

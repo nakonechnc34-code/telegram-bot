@@ -104,3 +104,46 @@ def test_plan_migration_is_registered_and_independent():
     assert "CHECK (amount >= 0)" in sql
     assert "023_sales_daily_plans.sql" in app
     assert "DELETE FROM sales_records" not in sql
+
+
+def test_iiko_distinguishes_turnover_discount_and_missing_receipts():
+    from datetime import date
+    from openpyxl import Workbook
+    from routes.sales import _parse_iiko_daily
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["Учетный день", "Торговое предприятие", "Час открытия",
+               "Тип оплаты", "Сумма скидки", "Сумма со скидкой", "Чеков"])
+    ws.append([date(2026, 11, 27), "A", 15, "Cash", 20, "1 000,50", 5])
+    ws.append([None, None, None, "App", 0, 100, "bad"])
+    ws.append([None, None, None, "Cash", None, 0, 0])
+    ws.append([date(2026, 11, 28), None, None, "Cash", 10, 100, None])
+    ws.append([None, None, "15.5", "Cash", "NaN", 50, 1.5])
+    ws.append([None, None, 16, "Cash", 0, "Infinity", 1])
+    rows = _parse_iiko_daily(ws)
+    assert len(rows) == 5
+    assert rows[0]["total_amount"] == 1000.5
+    assert rows[0]["reported_discount"] == 20
+    assert rows[0]["check_count"] == 5
+    assert rows[1]["check_count"] is None
+    assert rows[2]["check_count"] == 0
+    assert rows[3]["opening_hour"] is None
+    assert rows[3]["check_count"] is None
+    assert rows[4]["opening_hour"] is None
+    assert rows[4]["reported_discount"] is None
+    assert rows[4]["check_count"] is None
+    wb.close()
+
+
+def test_iiko_net_turnover_is_not_used_as_discount():
+    from datetime import date
+    from openpyxl import Workbook
+    from routes.sales import _parse_iiko_daily
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["Учетный день", "Торговое предприятие", "Тип оплаты", "Сумма со скидкой", "Чеков"])
+    ws.append([date(2026, 11, 28), "A", "Cash", 500, 5])
+    row = _parse_iiko_daily(ws)[0]
+    assert row["total_amount"] == 500
+    assert row["reported_discount"] is None
+    wb.close()

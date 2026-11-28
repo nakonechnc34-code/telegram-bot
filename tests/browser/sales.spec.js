@@ -81,3 +81,31 @@ test('Executive dashboard preserves unknown metrics and remembers layout', async
   await expect(card('discounts')).toBeVisible();
   await expect(page.locator('.sales-v2-kpis > article').first()).toHaveAttribute('data-executive-card', 'sales');
 });
+
+test('Channel settings show scoped turnover and preview changes before saving', async ({ page }) => {
+  await openSales(page);
+  let saved=null;
+  await page.route('**/api/sales/order-type-settings', async route=>{
+    const body=route.request().postDataJSON();
+    if(body.action==='save') saved=body.mapping;
+    const data={mapping:saved||{'Наличные':'Зал','Агрегатор':'Доставка'},methods:['Наличные','Агрегатор','Нет продаж'],can_edit:true,turnover:{has_data:true,methods:{'Наличные':1000,'Агрегатор':500},unidentified_sales:100}};
+    if(body.action==='get'){expect(body.date_from).toMatch(/^\d{4}-\d{2}-\d{2}$/);expect(body.date_to).toMatch(/^\d{4}-\d{2}-\d{2}$/);}
+    await route.fulfill({json:{success:true,data}});
+  });
+  await page.locator('#sales-sidebar').getByRole('button',{name:'Настройки'}).click();
+  const tiles=page.locator('.executive-channel-tile strong');
+  await expect(tiles.nth(0)).toHaveText(/1\s?000/);
+  await expect(tiles.nth(1)).toHaveText(/500/);
+  await expect(tiles.nth(2)).toHaveText(/100/);
+  const cash=page.locator('select[data-method="Наличные"]');
+  await cash.selectOption('Доставка');
+  await expect(tiles.nth(0)).toHaveText(/^0/);
+  await expect(tiles.nth(1)).toHaveText(/1\s?500/);
+  expect(saved).toBeNull();
+  await page.locator('#executive-method-search').fill('Наличные');
+  await expect(page.locator('[data-payment-row]:visible')).toHaveCount(1);
+  await page.locator('#save-order-types').click();
+  await expect.poll(()=>saved?.['Наличные']).toBe('Доставка');
+  await expect.poll(()=>saved?.['Агрегатор']).toBe('Доставка');
+  await expect(page.locator('select[data-method="Наличные"]')).toHaveValue('Доставка');
+});

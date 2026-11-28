@@ -53,6 +53,20 @@
         state.token = null;
         executiveCardValues.clear();
         state.dashboardData=null;
+        state.selectedRestaurants=null;
+        executiveLayoutScope='legacy';
+        ++state.dashboardRequest;
+        state.view='overview';
+        DOM.content.replaceChildren();
+        document.querySelectorAll('.side-nav [data-view]').forEach(button=>{
+            const active=button.dataset.view==='overview';
+            button.classList.toggle('active',active);
+            if(active)button.setAttribute('aria-current','page');
+            else button.removeAttribute('aria-current');
+        });
+        document.getElementById('view-title').textContent='Дашборд';
+        DOM.restaurantSelect.value='';
+        DOM.periodSelect.value='1d';
         setSalesMenuOpen(false, false);
         document.getElementById('sales-app-shell').hidden = true;
         document.getElementById('sales-login-screen').hidden = false;

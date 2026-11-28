@@ -132,6 +132,26 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch):
             partial = await call(sales.sales_plans, {"action":"get","date_from":"2026-11-27","date_to":"2026-11-28"})
             assert partial["days"] == 2
             assert next(r for r in partial["restaurants"] if r["key"]=="a")["plan_days"] == 1
+            # Actual XLSX response: imported formula-like text must be literal,
+            # and a scoped user must not receive records from other restaurants.
+            from io import BytesIO
+            from openpyxl import load_workbook
+            await conn.execute("UPDATE sales_records SET product_name=$1 WHERE restaurant_key='a'", "=1+1")
+            response = await sales.export_sales.__wrapped__(Request(body=day, admin=manager))
+            assert response.status == 200
+            workbook = load_workbook(BytesIO(response.body))
+            try:
+                sheet = workbook.active
+                assert sheet.max_row == 5
+                for row in list(sheet.iter_rows())[1:]:
+                    assert row[2].value == "a"
+                    assert row[4].value == "=1+1"
+                    assert row[4].data_type == "s"
+            finally:
+                workbook.close()
+            forbidden = await sales.export_sales.__wrapped__(Request(body={**day, "restaurant_key":"b"}, admin=manager))
+            assert forbidden.status == 403
+
         finally:
             await conn.execute("RESET search_path")
             await conn.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')

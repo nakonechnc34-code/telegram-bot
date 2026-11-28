@@ -58,6 +58,12 @@ for(const viewport of [{name:'desktop',width:1440,height:1000},{name:'mobile',wi
       const overflow=await page.evaluate(()=>({viewport:document.documentElement.clientWidth,document:document.documentElement.scrollWidth}));
       expect.soft(overflow.document,section+' page horizontal overflow').toBeLessThanOrEqual(overflow.viewport+2);
       await expect(page.locator('#btn-export')).toBeVisible();
+      await expect(page.getByRole('button',{name:'Экспорт CSV',exact:true})).toHaveCount(1);
+      if(section==='overview'&&viewport.name==='mobile'){
+        const graph=await page.locator('.sales-leading-chart').boundingBox();
+        const filter=await page.locator('.sales-v2-restaurant-panel').boundingBox();
+        expect(graph.y).toBeLessThan(filter.y);
+      }
     }
     expect(errors).toEqual([]);
   });

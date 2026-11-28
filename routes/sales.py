@@ -868,8 +868,11 @@ def _parse_sales_plan_amount(value):
     """Validate a nonnegative amount without silently rounding."""
     if type(value) not in (str, int, float):
         raise ValueError("Некорректная сумма плана")
+    raw = str(value)
+    if len(raw) > 32 or not raw or any(c not in "0123456789." for c in raw):
+        raise ValueError("Некорректная сумма плана")
     try:
-        amount = Decimal(str(value))
+        amount = Decimal(raw)
     except (InvalidOperation, ValueError):
         raise ValueError("Некорректная сумма плана") from None
     if not amount.is_finite() or amount < 0 or amount > Decimal("999999999999.99"):

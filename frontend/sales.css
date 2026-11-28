@@ -663,3 +663,14 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
 .executive-layout-option .btn{min-width:32px;padding:4px 8px}
 .executive-editable{cursor:grab;border-style:dashed!important}
 .executive-editable:active{cursor:grabbing}
+
+/* Executive channel settings: monetary columns and live classification preview. */
+.executive-channel-summary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:12px 0}
+.executive-channel-tile{border:1px solid #e1e6ed;border-radius:8px;padding:14px;min-width:0;background:#f8fafc;display:grid;gap:6px}
+.executive-channel-tile span{font-size:12px;color:#526174}
+.executive-channel-tile strong{font-size:clamp(16px,2vw,24px);font-variant-numeric:tabular-nums;overflow-wrap:anywhere;letter-spacing:-.025em}
+.executive-method-search{display:grid;gap:6px;max-width:420px;margin:12px 0;font-size:12px;color:#526174}
+.executive-amount{text-align:right!important;white-space:nowrap;font-variant-numeric:tabular-nums;font-weight:600}
+[data-payment-row][hidden]{display:none!important}
+#save-order-types{margin-top:16px}
+@media(max-width:600px){.executive-channel-summary{grid-template-columns:1fr}}

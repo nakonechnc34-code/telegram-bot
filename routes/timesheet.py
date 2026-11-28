@@ -233,7 +233,7 @@ async def handle_timesheet_restaurants(request):
     return web.json_response({"restaurants": rests})
 
 
-def _sync_timesheet_matrix(user_id, date_from, date_to, include_imports=False):
+def _sync_timesheet_matrix(user_id, date_from, date_to, include_imports=False, include_edits=False):
     with get_conn() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("SELECT * FROM users WHERE user_id = %s", (user_id,))
@@ -339,6 +339,24 @@ def _sync_timesheet_matrix(user_id, date_from, date_to, include_imports=False):
                                 cell["raw_minutes"] = raw
                                 cell["minutes"] = round_daily_minutes(raw, step_minutes)
                                 cell["h"] = cell["minutes"] / 60
+            if include_edits:
+                cur.execute("""
+                    SELECT DISTINCT ON (h.user_id,h.work_date)
+                           h.user_id,h.work_date,h.actor_name,h.created_at::text,h.reason,h.before_cell,h.after_cell,
+                           COALESCE(h.new_restaurant,h.old_restaurant) AS restaurant
+                    FROM timesheet_cell_edits h
+                    WHERE h.user_id=ANY(%s) AND h.work_date BETWEEN %s::date AND %s::date
+                      AND (%s OR (
+                        (h.old_restaurant IS NULL OR h.old_restaurant IN (SELECT key FROM restaurants WHERE territory_manager_id=%s))
+                        AND (h.new_restaurant IS NULL OR h.new_restaurant IN (SELECT key FROM restaurants WHERE territory_manager_id=%s))
+                        AND COALESCE(h.new_restaurant,h.old_restaurant) IS NOT NULL))
+                    ORDER BY h.user_id,h.work_date,h.id DESC
+                """, (emp_ids,date_from,date_to,is_hr_or_super,user_id,user_id))
+                for item in cur.fetchall():
+                    row = dict(item)
+                    day = row.pop("work_date").isoformat()
+                    employee = row.pop("user_id")
+                    full_date_map[employee].setdefault(day, {})["edit"] = row
             for e in employees:
                 e["imported_by_date"] = imported[e["user_id"]]
                 e["data"] = data_map[e["user_id"]]
@@ -365,11 +383,12 @@ async def handle_timesheet_matrix(request):
     except (ValueError, TypeError, OverflowError):
         return web.json_response({"error": "invalid_dates"}, status=400)
 
-    employees = await _run(_sync_timesheet_matrix, user["user_id"], date_from, date_to, body.get("period") in ("week", "month"))
+    employees = await _run(_sync_timesheet_matrix, user["user_id"], date_from, date_to,
+                           body.get("period") in ("week", "month"), body.get("include_edits") is True)
     return web.json_response({"employees": employees})
 
 
-def _sync_save_cell(user_id, target_uid, work_date, hours, status, restaurant_key=None, start_time=None, end_time=None):
+def _sync_save_cell(user_id, target_uid, work_date, hours, status, restaurant_key=None, start_time=None, end_time=None, reason=""):
     hours = round(hours, 2)
     with get_conn() as conn:
         with conn.cursor() as cur:
@@ -399,6 +418,8 @@ def _sync_save_cell(user_id, target_uid, work_date, hours, status, restaurant_ke
                     return "forbidden"
                 if existing and not _restaurant_in_scope(actor, existing[0] or home, territory):
                     return "forbidden"
+            cur.execute("SELECT set_config('wokker.timesheet_edit_actor', %s, true), "
+                        "set_config('wokker.timesheet_edit_reason', %s, true)", (str(user_id), reason))
             if hours <= 0 and status == 'work':
                 cur.execute("DELETE FROM timesheet_records WHERE user_id = %s AND work_date = %s", (target_uid, work_date))
             else:
@@ -412,6 +433,41 @@ def _sync_save_cell(user_id, target_uid, work_date, hours, status, restaurant_ke
                     (target_uid, work_date, hours, status, restaurant_key, start_time or None, end_time or None)
                 )
     return True
+
+
+def _sync_cell_edit_history(user, employee, day, before):
+    with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("""
+            SELECT h.id,h.actor_name,h.created_at::text,h.reason,h.before_cell,h.after_cell
+            FROM timesheet_cell_edits h
+            WHERE h.user_id=%s AND h.work_date=%s AND h.id<%s
+              AND (%s OR (
+                (h.old_restaurant IS NULL OR h.old_restaurant IN (SELECT key FROM restaurants WHERE territory_manager_id=%s))
+                AND (h.new_restaurant IS NULL OR h.new_restaurant IN (SELECT key FROM restaurants WHERE territory_manager_id=%s))
+                AND COALESCE(h.new_restaurant,h.old_restaurant) IS NOT NULL))
+            ORDER BY h.id DESC LIMIT 51
+        """, (employee,day,before,_is_hr_or_super(user),user["user_id"],user["user_id"]))
+        rows = cur.fetchall()
+        return {"entries": rows[:50], "next_before": rows[49]["id"] if len(rows)>50 else None}
+
+
+@routes.get('/api/timesheet/cell-edits')
+async def handle_timesheet_cell_edits(request):
+    user, err = await _timesheet_user(request)
+    if err:
+        return denied(err)
+    try:
+        employee = _positive_id(request.query.get("user_id"))
+        day = date.fromisoformat(request.query.get("date", ""))
+        before = int(request.query.get("before", 2**63-1))
+        if not employee or not 1 <= before < 2**63:
+            raise ValueError
+    except (ValueError, TypeError):
+        return web.json_response({"error":"Некорректная ячейка табеля"}, status=400)
+    if not await _run(_check_can_edit_user,user,employee):
+        return denied(403)
+    result = await _run(_sync_cell_edit_history,user,employee,day,before)
+    return web.json_response(result,headers={"Cache-Control":"no-store"})
 
 
 @routes.post('/api/timesheet/save_cell')
@@ -442,6 +498,9 @@ async def handle_timesheet_save_cell(request):
             or status not in ("work", "vacation", "sick", "absent")
             or (restaurant_key is not None and not isinstance(restaurant_key, str))):
         return web.json_response({"error": "invalid_data"}, status=400)
+    reason = body.get("reason", "")
+    if not isinstance(reason, str) or len(reason) > 1000 or ("reason" in body and not reason.strip()):
+        return web.json_response({"error": "Укажите причину изменения"}, status=400)
     restaurant_key = restaurant_key or None
     allowed = await _run(_check_can_edit_user, user, target_uid)
     if not allowed:
@@ -453,7 +512,7 @@ async def handle_timesheet_save_cell(request):
             return web.json_response({"error": "forbidden_restaurant"}, status=403)
 
     try:
-        saved = await _run(_sync_save_cell, user["user_id"], target_uid, work_date, hours, status, restaurant_key, start_time, end_time)
+        saved = await _run(_sync_save_cell, user["user_id"], target_uid, work_date, hours, status, restaurant_key, start_time, end_time, reason.strip())
     except CheckViolation as exc:
         if exc.diag.message_primary != "Timesheet is locked for approval":
             raise
@@ -1262,43 +1321,49 @@ async def handle_import_attendance(request):
     if request.path == "/api/timesheet/import_attendance":
         return web.json_response({"error": "Используйте предварительную проверку и сохранение отчёта"}, status=410)
 
-    reader = await request.multipart()
-    file_data = None
-    default_rest = request.query.get("restaurant_key")
-    mapping = None
-    mapping_seen = False
+    if request.content_type != "multipart/form-data":
+        return web.json_response({"error": "Загрузите Excel через форму выбора файла"}, status=400)
 
-    while True:
-        part = await reader.next()
-        if part is None:
-            break
-        if part.name == 'file':
-            if file_data is not None:
-                return web.json_response({"error": "Допускается один файл"}, status=400)
-            file_data = bytearray()
-            while chunk := await part.read_chunk():
-                file_data.extend(chunk)
-                if request.client_max_size and len(file_data) > request.client_max_size:
-                    return web.json_response({"error": "Файл слишком большой"}, status=413)
-        elif part.name == "mapping":
-            if not _is_hr_or_super(user):
-                return denied(403)
-            if mapping_seen:
-                return web.json_response({"error": "Допускается один набор соответствий"}, status=400)
-            mapping_seen = True
-            try:
-                raw_mapping = bytearray()
+    try:
+        reader = await request.multipart()
+        file_data = None
+        default_rest = request.query.get("restaurant_key")
+        mapping = None
+        mapping_seen = False
+
+        while True:
+            part = await reader.next()
+            if part is None:
+                break
+            if part.name == 'file':
+                if file_data is not None:
+                    return web.json_response({"error": "Допускается один файл"}, status=400)
+                file_data = bytearray()
                 while chunk := await part.read_chunk():
-                    raw_mapping.extend(chunk)
+                    file_data.extend(chunk)
+                    if request.client_max_size and len(file_data) > request.client_max_size:
+                        return web.json_response({"error": "Файл слишком большой"}, status=413)
+            elif part.name == "mapping":
+                if not _is_hr_or_super(user):
+                    return denied(403)
+                if mapping_seen:
+                    return web.json_response({"error": "Допускается один набор соответствий"}, status=400)
+                mapping_seen = True
+                try:
+                    raw_mapping = bytearray()
+                    while chunk := await part.read_chunk():
+                        raw_mapping.extend(chunk)
+                        if len(raw_mapping) > 100000:
+                            break
                     if len(raw_mapping) > 100000:
-                        break
-                if len(raw_mapping) > 100000:
-                    return web.json_response({"error": "Слишком много соответствий"}, status=400)
-                mapping = json.loads(raw_mapping)
-                if not isinstance(mapping, dict):
-                    raise ValueError("Invalid mapping")
-            except (ValueError, UnicodeError):
-                return web.json_response({"error": "Некорректные соответствия"}, status=400)
+                        return web.json_response({"error": "Слишком много соответствий"}, status=400)
+                    mapping = json.loads(raw_mapping)
+                    if not isinstance(mapping, dict):
+                        raise ValueError("Invalid mapping")
+                except (ValueError, UnicodeError):
+                    return web.json_response({"error": "Некорректные соответствия"}, status=400)
+    except (ValueError, AssertionError):
+        return web.json_response({"error": "Не удалось прочитать форму загрузки Excel"}, status=400)
 
     if not file_data:
         return web.json_response({"error": "Файл не загружен"}, status=400)
@@ -1709,14 +1774,31 @@ async def handle_payment_add(request):
         return web.json_response({"error": "forbidden_edit_other"}, status=403)
 
     def _sync():
+        from utils.payment_registers import active_policy
+
         with get_conn() as conn:
             with conn.cursor() as cur:
+                cur.execute("SELECT pg_advisory_xact_lock(814726, 2)")
+                if active_policy():
+                    return False
+                cur.execute("SELECT to_regclass('timesheet_payment_register_lines')")
+                if cur.fetchone()[0]:
+                    cur.execute("""
+                        SELECT 1 FROM timesheet_payment_register_lines l
+                        JOIN timesheet_payment_registers r ON r.id=l.register_id
+                        WHERE l.user_id=%s AND r.state IN ('reserved','approved','confirmed') LIMIT 1
+                    """, (target_uid,))
+                    if cur.fetchone():
+                        return False
                 cur.execute("""
                     INSERT INTO payments (user_id, amount, comment, created_by, record_type, status, payment_date)
                     VALUES (%s, %s, %s, %s, 'payout', 'approved', COALESCE(%s::date, CURRENT_DATE))
                 """, (target_uid, amount, comment, user["user_id"], payment_date))
 
-    await _run(_sync)
+        return True
+
+    if not await _run(_sync):
+        return web.json_response({"error": "Используйте серверный реестр выплат"}, status=409)
     return web.json_response({"ok": True})
 
 
@@ -1958,6 +2040,32 @@ def _can_approve_timesheet(user):
     return _is_hr_or_super(user) and _is_hr_position(user.get("position"))
 
 
+def _approval_exceeds_corrected_obligations(cur, key, month, revision):
+    cur.execute("""
+        WITH payments_for_period AS (
+            SELECT l.user_id, l.amount
+            FROM timesheet_payment_register_lines l
+            JOIN timesheet_payment_registers r ON r.id=l.register_id
+            WHERE l.restaurant_key=%s AND l.month_start=%s AND r.state='confirmed'
+            UNION ALL
+            SELECT user_id,amount FROM timesheet_legacy_payout_periods
+            WHERE restaurant_key=%s AND month_start=%s
+        ), paid AS (
+            SELECT user_id,SUM(amount) AS amount FROM payments_for_period GROUP BY user_id
+        )
+        SELECT EXISTS (
+            SELECT 1 FROM paid p
+            LEFT JOIN timesheet_accrual_snapshots s
+              ON s.restaurant_key=%s AND s.month_start=%s AND s.revision=%s AND s.user_id=p.user_id
+            WHERE p.amount > COALESCE(s.total_salary,0) + COALESCE((
+                SELECT SUM(x.amount) FROM timesheet_payment_supplements x
+                WHERE x.restaurant_key=%s AND x.month_start=%s AND x.user_id=p.user_id AND x.state='approved'
+            ),0)
+        ) AS conflict
+    """, (key, month, key, month, key, month, revision, key, month))
+    return cur.fetchone()["conflict"]
+
+
 def _sync_approval_transition(user, key, month, action, comment, revision):
     with get_conn() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
@@ -1980,6 +2088,30 @@ def _sync_approval_transition(user, key, month, action, comment, revision):
             target = transitions.get((row["status"],action))
             if not target or revision != row["revision"]:
                 return 409, {"error":"approval_conflict"}
+            has_registers = False
+            if action in ("reopen", "approve"):
+                cur.execute("SELECT to_regclass('timesheet_payment_register_lines') AS register_table")
+                has_registers = bool(cur.fetchone()["register_table"])
+            if action == "reopen" and has_registers:
+                cur.execute("""
+                    SELECT 1 FROM timesheet_payment_register_lines l
+                    JOIN timesheet_payment_registers r ON r.id=l.register_id
+                    WHERE l.restaurant_key=%s AND l.month_start=%s
+                      AND r.state IN ('reserved','approved') LIMIT 1
+                """, (key, month))
+                if cur.fetchone():
+                    return 409, {"error": "Перед открытием периода отмените или проведите активные реестры."}
+                cur.execute("""
+                    SELECT 1 FROM timesheet_accrual_snapshots s
+                    JOIN payments p ON p.user_id=s.user_id
+                    WHERE s.restaurant_key=%s AND s.month_start=%s AND s.revision=%s
+                      AND p.status='approved' AND p.record_type='payout'
+                      AND (p.payment_date IS NULL OR p.payment_date>=s.month_start)
+                      AND NOT EXISTS (SELECT 1 FROM timesheet_legacy_payout_periods h WHERE h.payment_id=p.id)
+                    LIMIT 1
+                """, (key, month, revision))
+                if cur.fetchone():
+                    return 409, {"error": "Перед открытием периода требуется сверка исторических выплат."}
             if target == "approved":
                 cur.execute("WITH effective AS (" + _EFFECTIVE_ATTENDANCE_SQL + """)
                     SELECT DISTINCT u.user_id,u.full_name
@@ -1994,12 +2126,17 @@ def _sync_approval_transition(user, key, month, action, comment, revision):
                 if missing:
                     return 409, {"error":"missing_hourly_rates","employees":missing}
             next_revision = revision + 1
+            if target == "approved" and has_registers:
+                cur.execute("SAVEPOINT approval_financial_check")
             cur.execute("UPDATE timesheet_approvals SET status=%s,revision=%s,updated_by=%s,updated_at=NOW() WHERE restaurant_key=%s AND month_start=%s",
                         (target,next_revision,user["user_id"],key,month))
             cur.execute("INSERT INTO timesheet_approval_history(restaurant_key,month_start,revision,previous_status,new_status,actor_id,comment) VALUES (%s,%s,%s,%s,%s,%s,%s)",
                         (key,month,next_revision,row["status"],target,user["user_id"],comment))
             if target == "approved":
                 _snapshot_approved_accruals(cur,key,month,next_revision)
+                if has_registers and _approval_exceeds_corrected_obligations(cur, key, month, next_revision):
+                    cur.execute("ROLLBACK TO SAVEPOINT approval_financial_check")
+                    return 409, {"error": "Проведённые выплаты превышают обязательства после корректировки. Требуется финансовая сверка."}
             return 200, {"status":target,"revision":next_revision}
 
 
@@ -2307,3 +2444,214 @@ async def handle_rate_employees(request):
     if result is None:
         return denied(403)
     return web.json_response(result,headers={"Cache-Control":"no-store"})
+
+
+def _kol_scope(cursor, restaurant):
+    cursor.execute("SELECT key FROM restaurants WHERE %s IS NULL OR key = %s ORDER BY key",
+                   (restaurant, restaurant))
+    return [row["key"] for row in cursor.fetchall()]
+
+
+def _sync_kol_report(periods, restaurant):
+    from utils.attendance_kol import load_period
+
+    with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        keys = _kol_scope(cur, restaurant)
+        if restaurant and not keys:
+            return None
+        return [load_period(cur, start, end, keys, all_restaurants=restaurant is None)
+                for start, end in periods]
+
+
+def _kol_date_range(data):
+    if not isinstance(data, dict):
+        raise ValueError
+    start, end = (date.fromisoformat(data[key]) for key in ("date_from", "date_to"))
+    if not 0 <= (end - start).days <= 366:
+        raise ValueError
+    return start, end
+
+
+def _kol_excel(periods):
+    workbook = Workbook()
+    for index, period in enumerate(periods):
+        sheet = workbook.active if index == 0 else workbook.create_sheet()
+        sheet.title = "КОЛ" if index == 0 else "Сравнение"
+        sheet.append(["Период", period["start"], period["end"]])
+        sheet.append(["Выплаты без ресторана", period["unattributed"]["count"], period["unattributed"]["amount"]])
+        sheet.append(["Объект", "Товарооборот", "Выплаты", "КОЛ, %", "План, %", "Отклонение, п. п.", "Отклонение, ₽"])
+        fields = ["turnover", "paid", "percentage", "planned_percentage", "difference_pp", "difference_rubles"]
+        for item in period["restaurants"]:
+            sheet.append([item["name"], *(item[key] for key in fields)])
+            sheet.cell(sheet.max_row, 1).data_type = "s"
+        for item in period["territories"]:
+            sheet.append([f"Территория ТУ №{item['territory_manager_id']}" if item["territory_manager_id"] else "Без территории",
+                          *(item[key] for key in fields)])
+        sheet.append(["Итого", *(period["total"][key] for key in fields)])
+        for cell in sheet[3]:
+            cell.font = Font(color="FFFFFF", bold=True)
+            cell.fill = PatternFill("solid", fgColor="12664E")
+        for row in sheet.iter_rows(min_row=4, min_col=2):
+            for cell in row:
+                cell.number_format = "#,##0.00"
+        for column in "ABCDEFG":
+            sheet.column_dimensions[column].width = 26
+        sheet.freeze_panes = "B4"
+    output = io.BytesIO()
+    workbook.save(output)
+    return output.getvalue()
+
+
+@routes.post("/api/timesheet/kol")
+@routes.post("/api/timesheet/kol/excel")
+async def handle_timesheet_kol(request):
+    from decimal import Decimal
+
+    user, err = await _timesheet_user(request)
+    if err or not _is_hr_or_super(user):
+        return denied(err or 403)
+    try:
+        body = await request.json()
+        periods = [_kol_date_range(body)]
+        comparison = body.get("comparison")
+        if comparison is not None:
+            periods.append(_kol_date_range(comparison))
+        restaurant = body.get("restaurant_key") or None
+        if restaurant is not None and (not isinstance(restaurant, str) or len(restaurant) > 255):
+            raise ValueError
+    except (ValueError, TypeError, KeyError):
+        return web.json_response({"error": "Укажите корректный период до 367 дней и ресторан"}, status=400)
+    result = await _run(_sync_kol_report, periods, restaurant)
+    if result is None:
+        return web.json_response({"error": "Ресторан не найден"}, status=404)
+    if request.path.endswith("/excel"):
+        return web.Response(body=_kol_excel(result), headers={
+            "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "Content-Disposition": 'attachment; filename="WOKKER_KOL.xlsx"',
+            "Cache-Control": "no-store",
+        })
+    return web.json_response({"periods": result}, dumps=lambda value: json.dumps(
+        value, default=lambda item: str(item) if isinstance(item, Decimal) else item.isoformat()),
+        headers={"Cache-Control": "no-store"})
+
+
+def _sync_add_kol_plan(actor, restaurant, effective, percentage):
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("""
+            INSERT INTO timesheet_kol_plans(restaurant_key,effective_from,percentage,created_by)
+            SELECT key,%s,%s,%s FROM restaurants WHERE key=%s
+            ON CONFLICT (restaurant_key,effective_from) DO NOTHING
+        """, (effective, percentage, actor, restaurant))
+        return cur.rowcount == 1
+
+
+@routes.post("/api/timesheet/kol/plans")
+async def handle_timesheet_kol_plan(request):
+    from decimal import Decimal, InvalidOperation
+
+    user, err = await _timesheet_user(request)
+    if err or not _is_hr_or_super(user):
+        return denied(err or 403)
+    try:
+        body = await request.json()
+        restaurant = body["restaurant_key"]
+        effective = date.fromisoformat(body["effective_from"])
+        raw = body["percentage"]
+        if not isinstance(raw, str) or not re.fullmatch(r"\d{1,3}(?:\.\d{1,4})?", raw):
+            raise ValueError
+        percentage = Decimal(raw)
+        if not 0 <= percentage <= 100 or not isinstance(restaurant, str) or not 1 <= len(restaurant) <= 255:
+            raise ValueError
+    except (ValueError, TypeError, KeyError, InvalidOperation):
+        return web.json_response({"error": "Укажите ресторан, дату и план от 0 до 100%"}, status=400)
+    if not await _run(_sync_add_kol_plan, user["user_id"], restaurant, effective, percentage):
+        return web.json_response({"error": "Ресторан отсутствует или план на эту дату уже записан"}, status=409)
+    return web.json_response({"ok": True}, status=201)
+
+
+def _sync_unattributed_kol_payouts(before):
+    with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("""
+            SELECT p.id, p.user_id, u.full_name, p.payment_date, p.amount
+            FROM payments p
+            LEFT JOIN users u ON u.user_id=p.user_id
+            LEFT JOIN timesheet_kol_payment_locations l ON l.payment_id=p.id
+            WHERE p.status='approved' AND p.record_type='payout'
+              AND p.payment_date IS NOT NULL AND l.payment_id IS NULL AND p.id < %s
+            ORDER BY p.id DESC LIMIT 51
+        """, (before,))
+        rows = cur.fetchall()
+        return {"payments": rows[:50], "next_before": rows[49]["id"] if len(rows) > 50 else None}
+
+
+@routes.get("/api/timesheet/kol/attribution")
+async def handle_timesheet_kol_unattributed(request):
+    user, err = await _timesheet_user(request)
+    if err or not _is_hr_or_super(user):
+        return denied(err or 403)
+    try:
+        before = int(request.query.get("before", 2**31))
+        if not 1 <= before <= 2**31:
+            raise ValueError
+    except ValueError:
+        return web.json_response({"error": "Некорректный номер выплаты"}, status=400)
+    from decimal import Decimal
+    result = await _run(_sync_unattributed_kol_payouts, before)
+    return web.json_response(result, dumps=lambda value: json.dumps(
+        value, default=lambda item: str(item) if isinstance(item, Decimal) else item.isoformat()),
+        headers={"Cache-Control": "no-store"})
+
+
+def _sync_kol_attribute(actor, restaurant, payment_id, reason):
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("""
+            INSERT INTO timesheet_kol_payment_locations(payment_id, restaurant_key, created_by, reason)
+            SELECT p.id, r.key, %s, %s FROM payments p CROSS JOIN restaurants r
+            WHERE p.id=%s AND p.status='approved' AND p.record_type='payout'
+              AND p.payment_date IS NOT NULL AND r.key=%s
+            ON CONFLICT (payment_id) DO NOTHING
+        """, (actor, reason, payment_id, restaurant))
+        return cur.rowcount == 1
+
+
+@routes.post("/api/timesheet/kol/attribution")
+async def handle_timesheet_kol_attribution(request):
+    user, err = await _timesheet_user(request)
+    if err or not _is_hr_or_super(user):
+        return denied(err or 403)
+    try:
+        body = await request.json()
+        payment_id = body["payment_id"]
+        restaurant = body["restaurant_key"]
+        reason = body["reason"].strip() if isinstance(body["reason"], str) else ""
+        if type(payment_id) is not int or not 0 < payment_id < 2**31 or not reason or len(reason) > 1000:
+            raise ValueError
+        if not isinstance(restaurant, str) or not 1 <= len(restaurant) <= 255:
+            raise ValueError
+    except (TypeError, KeyError, ValueError):
+        return web.json_response({"error": "Укажите выплату, ресторан и основание"}, status=400)
+    if not await _run(_sync_kol_attribute, user["user_id"], restaurant, payment_id, reason):
+        return web.json_response({"error": "Выплата не найдена, не проведена или уже сопоставлена"}, status=409)
+    return web.json_response({"ok": True}, status=201)
+
+
+@routes.get("/api/timesheet/kol/plans")
+async def handle_timesheet_kol_plan_history(request):
+    user, err = await _timesheet_user(request)
+    if err or not _is_hr_or_super(user):
+        return denied(err or 403)
+    restaurant = request.query.get("restaurant_key", "")
+    if not 1 <= len(restaurant) <= 255:
+        return web.json_response({"error": "Выберите ресторан"}, status=400)
+
+    def load():
+        with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("""
+                SELECT effective_from::text, percentage::text, created_by, created_at::text
+                FROM timesheet_kol_plans WHERE restaurant_key=%s
+                ORDER BY effective_from DESC
+            """, (restaurant,))
+            return cur.fetchall()
+
+    return web.json_response({"plans": await _run(load)}, headers={"Cache-Control": "no-store"})

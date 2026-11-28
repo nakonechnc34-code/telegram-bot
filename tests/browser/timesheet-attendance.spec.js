@@ -24,6 +24,7 @@ for (const viewport of [{width:1440,height:900},{width:390,height:844}]) {
     await page.locator('#import-form button[type=submit]').click();
     await expect(page.locator('#preview-summary')).toContainText('8 ч 15 мин');
     await page.locator('#confirm-attendance').click();
+    await page.locator('[data-upload=history]').click();
     await expect(page.locator('#attendance-history-rows')).toContainText('№42');
     await page.locator('nav [data-page="1"]').click();
     await page.locator('#date').fill('2026-11-16');

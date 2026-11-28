@@ -412,6 +412,10 @@ async def _send_static_file(name, content_type):
     return web.Response(**kwargs)
 
 
+async def handle_sales_v47_css(request):
+    return await _send_static_file("sales-v47.css", "text/css")
+
+
 async def handle_timesheet_js(request):
     return await _send_static_file("timesheet.js", "application/javascript")
 
@@ -553,6 +557,7 @@ app.router.add_get("/timesheet.js", handle_timesheet_js)
 app.router.add_get("/sales", handle_sales_page)
 app.router.add_get("/sales/", handle_sales_page)
 app.router.add_get("/sales.css", handle_sales_css)
+app.router.add_get("/sales-v47.css", handle_sales_v47_css)
 app.router.add_get("/sales.js", handle_sales_js)
 app.router.add_get("/favicon.ico", handle_favicon)
 app.router.add_get("/api/health", handle_health)

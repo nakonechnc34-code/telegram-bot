@@ -99,7 +99,7 @@ def test_turnover_comparison_follows_selected_channels():
     assert "channels.forEach(key=>" in JS
     assert "const priorKey='previous_'+key" in JS
     assert "(p.previous||{})[key]" in JS
-    assert "color:series[key].color" in JS
+    assert "color:key==='total'?'#8da4c4':series[key].color" in JS
     assert "ctx.setLineDash(item.previous?[6,4]:[])" in JS
 
 

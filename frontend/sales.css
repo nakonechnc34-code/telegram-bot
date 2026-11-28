@@ -747,7 +747,7 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
 .executive-section-toolbar .filter-field[hidden],.executive-section-toolbar [hidden]{display:none!important}
 .executive-section-toolbar .topbar-select{min-width:0;max-width:100%;padding:8px 10px}
 .executive-section-toolbar .avatar{display:none}
-.workspace:has(.sales-v2-dashboard) .executive-section-toolbar .filter-field:not(.executive-channel-filter){display:none}
+.workspace:has(.sales-v2-dashboard) .executive-section-toolbar .filter-field:not(.executive-channel-filter):not(.executive-territory-filter){display:none}
 @media(max-width:850px){.executive-section-toolbar{padding:4px 12px 0;justify-content:flex-start}.executive-section-toolbar .filter-field{flex:1 1 130px}.executive-section-toolbar .topbar-select{width:100%}.workspace:has(.sales-v2-dashboard) .executive-section-toolbar{justify-content:flex-end}}
 
 /* Executive V4.7: financial hierarchy follows the metric, not its position. */

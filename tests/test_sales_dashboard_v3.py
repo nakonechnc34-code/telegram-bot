@@ -56,3 +56,51 @@ def test_executive_metrics_share_dashboard_scope_and_comparison_dates():
     assert '"executive_restaurants": executive_restaurants' in api
     assert "executive_current.get(r[\"key\"])" in api
     assert "executive_previous.get(r[\"key\"])" in api
+
+
+def test_sales_plan_amount_is_strict():
+    import pytest
+    from decimal import Decimal
+    from routes.sales import _parse_sales_plan_amount
+    assert _parse_sales_plan_amount("12345.67") == Decimal("12345.67")
+    assert _parse_sales_plan_amount("0") == Decimal("0")
+    for value in (None, True, -1, "-0.01", "NaN", "Infinity", "0e999999",
+                  "1.001", "1000000000000", "", {}, "1,23"):
+        with pytest.raises(ValueError):
+            _parse_sales_plan_amount(value)
+
+
+def test_sales_plan_authorization_and_scope_before_database(monkeypatch):
+    import asyncio
+    import json
+    from routes import sales
+    class Request(dict):
+        async def json(self):
+            return self["body"]
+    async def scope(request):
+        return ["a"]
+    monkeypatch.setattr(sales, "_sales_restaurant_scope", scope)
+    base = {"date_from": "2026-11-28", "date_to": "2026-11-28"}
+    handler = sales.sales_plans.__wrapped__
+    cases = [
+        ({"action":"save", "restaurant_key":"a", "amount":"10"}, {}, 403),
+        ({"action":"get", "restaurant_key":"b"}, {}, 403),
+        ({"action":"get", "restaurant_keys":["a","b"]}, {}, 403),
+        ({"action":"save", "restaurant_key":"b", "amount":"10"}, {"is_super_admin":True}, 403),
+        ({"action":"save", "date_to":"2026-11-29"}, {"is_super_admin":True}, 400),
+        ({"action":"get", "date_to":"2025-11-28"}, {}, 400),
+    ]
+    for body, admin, status in cases:
+        response = asyncio.run(handler(Request(body={**base, **body}, admin=admin)))
+        assert response.status == status
+        assert "error" in json.loads(response.text)
+
+
+def test_plan_migration_is_registered_and_independent():
+    sql = (ROOT / "database/023_sales_daily_plans.sql").read_text(encoding="utf-8")
+    app = (ROOT / "app.py").read_text(encoding="utf-8")
+    assert "CREATE TABLE IF NOT EXISTS sales_daily_plans" in sql
+    assert "PRIMARY KEY (restaurant_key, plan_date)" in sql
+    assert "CHECK (amount >= 0)" in sql
+    assert "023_sales_daily_plans.sql" in app
+    assert "DELETE FROM sales_records" not in sql

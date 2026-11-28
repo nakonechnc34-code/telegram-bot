@@ -393,3 +393,34 @@ test('Discount detail compares gross discount shares without fabricating missing
   await expect(a.locator('td').nth(5)).toHaveText('+5.0');
   await expect(dialog.getByRole('row').filter({hasText:'Бета'}).locator('td').nth(3)).toHaveText('—');
 });
+
+test('Territory filter intersects restaurant selection and groups authorized analytics',async ({page})=>{
+  await openSales(page);
+  const requests=[];
+  const restaurants=[
+    {key:'a',name:'Альфа',territory_manager_id:'10',territory_manager_name:'Территория А'},
+    {key:'b',name:'Бета',territory_manager_id:'20',territory_manager_name:'Территория Б'},
+    {key:'c',name:'Гамма',territory_manager_id:'10',territory_manager_name:'Территория А'}
+  ];
+  await page.route('**/api/sales/restaurants',route=>route.fulfill({json:{success:true,data:restaurants}}));
+  await page.route('**/api/sales/dashboard',route=>{
+    const params=route.request().postDataJSON();requests.push(params);
+    const rows=restaurants.filter(r=>!params.restaurant_keys||params.restaurant_keys.includes(r.key)).map(r=>({key:r.key,name:r.name,current:{sales:100,checks:1,avg_check:100,discounts:0},previous:{sales:80,checks:1,avg_check:80,discounts:0}}));
+    return route.fulfill({json:{success:true,data:{overview:{total_sales:rows.length*100,has_data:true},imports:[],executive_restaurants:rows}}});
+  });
+  await page.reload();
+  const territory=page.locator('#sales-territory-select');
+  await territory.selectOption('10');
+  await expect.poll(()=>requests.at(-1)?.restaurant_keys).toEqual(['a','c']);
+  await expect(page.locator('.rest-restaurant-check')).toHaveCount(2);
+  await page.locator('.rest-restaurant-check[value="c"]').uncheck();
+  await page.locator('#exec-rest-apply').click();
+  await expect.poll(()=>requests.at(-1)?.restaurant_keys).toEqual(['a']);
+  await page.locator('#sales-sidebar [data-view="restaurants"]').click();
+  const summary=page.locator('.executive-territory-summary');
+  await expect(summary).toContainText('Территория А');
+  await expect(summary).not.toContainText('Территория Б');
+  await territory.selectOption('all');
+  await expect.poll(()=>requests.at(-1)?.restaurant_keys).toBeNull();
+  await expect(summary).toContainText('Территория Б');
+});

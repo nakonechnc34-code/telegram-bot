@@ -1,0 +1,140 @@
+"""Exercise the actual Sales handlers against a disposable PostgreSQL service."""
+import asyncio
+import json
+import os
+from contextlib import asynccontextmanager
+from datetime import datetime
+from pathlib import Path
+from uuid import uuid4
+from zoneinfo import ZoneInfo
+
+import asyncpg
+import pytest
+
+from routes import sales
+
+ROOT = Path(__file__).resolve().parents[1]
+DSN = os.getenv("SALES_TEST_DSN")
+pytestmark = pytest.mark.skipif(not DSN, reason="SALES_TEST_DSN not configured")
+
+
+def test_sales_postgres_dashboard_plans_and_scope(monkeypatch):
+    class FixedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            value = datetime(2026, 11, 28, 16, 30, tzinfo=ZoneInfo("Europe/Moscow"))
+            return value.astimezone(tz) if tz else value.replace(tzinfo=None)
+
+    class Request(dict):
+        app = None
+
+        async def json(self):
+            return self["body"]
+
+    async def scenario():
+        conn = await asyncpg.connect(DSN)
+        schema = "sales_ci_" + uuid4().hex
+        try:
+            await conn.execute(f'CREATE SCHEMA "{schema}"')
+            await conn.execute(f'SET search_path TO "{schema}"')
+            await conn.execute("""
+                CREATE TABLE restaurants (key text PRIMARY KEY, name text NOT NULL);
+                CREATE TABLE users (user_id bigint PRIMARY KEY, full_name text);
+                INSERT INTO restaurants VALUES ('a','A'),('b','B'),('office','Офис'),('empty','C');
+                INSERT INTO users VALUES (1,'Admin'),(2,'Manager');
+            """)
+            for filename in ("002_create_sales_tables.sql", "004_sales_order_type_settings.sql",
+                             "023_sales_daily_plans.sql"):
+                sql = (ROOT / "database" / filename).read_text(encoding="utf-8")
+                await conn.execute(sql)
+                await conn.execute(sql)
+            await conn.execute("""
+                INSERT INTO sales_imports (restaurant_key,filename,file_path,uploaded_by,status)
+                VALUES ('a','test.xlsx','test',1,'completed');
+                INSERT INTO sales_order_type_settings (id,mapping)
+                VALUES (1,'{"Cash":"Зал","App":"Доставка"}');
+                INSERT INTO sales_records (import_id,restaurant_key,sale_date,quantity,total_amount,payment_method,extra_data)
+                VALUES
+                (1,'a','2026-11-28',8,800,'Cash','{"opening_hour":15,"check_count":8,"reported_discount":100}'),
+                (1,'a','2026-11-28',2,200,'App','{"opening_hour":10,"check_count":2,"reported_discount":0}'),
+                (1,'a','2026-11-28',3,300,'Cash','{"opening_hour":16,"check_count":3,"reported_discount":0}'),
+                (1,'a','2026-11-28',1,99,'Cash','{"opening_hour":"bad"}'),
+                (1,'a','2026-11-21',5,500,'Cash','{"opening_hour":15,"check_count":5,"reported_discount":50}'),
+                (1,'a','2026-11-21',3,300,'App','{"opening_hour":10,"check_count":3,"reported_discount":0}'),
+                (1,'a','2026-11-21',9,900,'Cash','{"opening_hour":16,"check_count":9}'),
+                (1,'a','2026-11-27',1,777,'Cash','{"opening_hour":10}'),
+                (1,'b','2026-11-28',9,9999,'Secret','{"opening_hour":10}'),
+                (1,'office','2026-11-28',1,8888,'Office','{"opening_hour":10}');
+            """)
+            class Pool:
+                @asynccontextmanager
+                async def acquire(self):
+                    yield conn
+            async def allowed(user):
+                return None if user.get("is_super_admin") else ["a", "empty"]
+            monkeypatch.setattr(sales.db, "get_pool", lambda app: Pool())
+            monkeypatch.setattr(sales, "_allowed_rests", allowed)
+            monkeypatch.setattr(sales, "datetime", FixedClock)
+            manager = {"user_id": 2, "is_super_admin": False}
+            admin = {"user_id": 1, "is_super_admin": True}
+
+            async def call(handler, body, user=manager, status=200):
+                response = await handler.__wrapped__(Request(body=body, admin=user))
+                assert response.status == status, response.text
+                return json.loads(response.text).get("data")
+
+            data = await call(sales.sales_dashboard, {"period": "1d"})
+            overview = data["overview"]
+            assert overview["total_sales"] == 1000
+            assert overview["cutoff_hour"] == 16
+            assert overview["checks"] == 10
+            assert overview["avg_check"] == 100
+            assert overview["discounts"] == 100
+            assert overview["previous_metrics"]["total_sales"] == 800
+            assert overview["previous_metrics"]["delivery_sales"] == 300
+            assert data["previous_total_sales"] == 800
+            assert {r["key"] for r in data["executive_restaurants"]} == {"a", "empty"}
+            rows = {r["key"]: r for r in data["executive_restaurants"]}
+            assert rows["a"]["current"]["sales"] == 1000
+            assert rows["a"]["previous"]["sales"] == 800
+            assert rows["empty"]["current"] is None
+            assert data["turnover_chart"]["points"][16]["has_data"] is False
+            assert data["turnover_chart"]["points"][16]["previous_has_data"] is False
+            assert data["turnover_chart"]["points"][15]["total"] == 800
+            assert data["turnover_chart"]["points"][15]["previous"]["total"] == 500
+            assert next(r for r in data["by_restaurant"] if r["key"] == "a")["total_sales"] == 1000
+            await call(sales.sales_dashboard, {"period":"1d","restaurant_key":"b"}, status=403)
+            await call(sales.sales_dashboard, {"period":"1d","restaurant_keys":["a","b"]}, status=403)
+            empty = await call(sales.sales_dashboard, {"period":"1d","restaurant_keys":[]})
+            assert empty["overview"]["has_data"] is False
+            assert not empty["executive_restaurants"]
+            all_data = await call(sales.sales_dashboard, {"period":"1d"}, admin)
+            assert all_data["overview"]["total_sales"] == 10999
+
+            day = {"date_from":"2026-11-28","date_to":"2026-11-28"}
+            settings = await call(sales.sales_order_type_settings, {"action":"get",**day})
+            assert settings["turnover"]["methods"] == {"Cash":1199,"App":200}
+            assert "Secret" not in settings["methods"]
+            await call(sales.sales_order_type_settings, {"action":"save","mapping":{}}, status=403)
+            plans = await call(sales.sales_plans, {"action":"get",**day})
+            assert all(r["plan"] is None for r in plans["restaurants"])
+            await call(sales.sales_plans, {"action":"save","restaurant_key":"a","amount":"2000",**day}, status=403)
+            await call(sales.sales_plans, {"action":"save","restaurant_key":"a","amount":"2000",**day}, admin)
+            await call(sales.sales_plans, {"action":"save","restaurant_key":"a","amount":"2500.50",**day}, admin)
+            assert await conn.fetchval("SELECT COUNT(*) FROM sales_daily_plans") == 1
+            plans = await call(sales.sales_plans, {"action":"get",**day})
+            rows = {r["key"]:r for r in plans["restaurants"]}
+            assert rows["a"]["plan"] == 2500.5
+            assert rows["a"]["actual"] == 1399
+            assert rows["empty"]["plan"] is None and rows["empty"]["actual"] is None
+            await call(sales.sales_plans, {"action":"get","restaurant_key":"b",**day}, status=403)
+            await call(sales.sales_plans, {"action":"save","restaurant_key":"office","amount":"10",**day}, admin,403)
+            partial = await call(sales.sales_plans, {"action":"get","date_from":"2026-11-27","date_to":"2026-11-28"})
+            assert partial["days"] == 2
+            assert next(r for r in partial["restaurants"] if r["key"]=="a")["plan_days"] == 1
+        finally:
+            await conn.execute("RESET search_path")
+            await conn.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+            await conn.close()
+
+    asyncio.run(scenario())

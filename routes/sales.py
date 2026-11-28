@@ -1130,9 +1130,9 @@ async def sales_dashboard(request: web.Request) -> web.Response:
                    sr.payment_method AS method, SUM(sr.total_amount) AS sales
             FROM sales_records sr
             WHERE sr.sale_date IN ($1, $2)
-              AND sr.extra_data IS NOT NULL
-              AND (sr.extra_data::jsonb->>'opening_hour') ~ '^(?:[0-9]|1[0-9]|2[0-3])$'
-              AND (sr.extra_data::jsonb->>'opening_hour')::int < $3
+              AND CASE WHEN (sr.extra_data::jsonb->>'opening_hour') ~ '^(?:[0-9]|1[0-9]|2[0-3])$'
+                       THEN (sr.extra_data::jsonb->>'opening_hour')::int < $3
+                       ELSE FALSE END
               {compare_filter}
             GROUP BY 1, 2, 3 ORDER BY 1, 2
         """, *compare_args)

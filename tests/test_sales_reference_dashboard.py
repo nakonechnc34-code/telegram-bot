@@ -31,11 +31,14 @@ def test_unavailable_metrics_not_fabricated():
     overview = JS.split("function renderDashboard(data)", 1)[1].split(
         "async function loadOrderTypeSettings()", 1
     )[0]
-    assert "kpi('₽','Продажи'" in overview
-    assert "kpi('%','Доля доставки',total>0?" in overview
-    assert "kpi('▤','Средний чек',o.avg_check==null?'—'" in overview
-    assert "kpi('▣','Чеки',o.checks==null?'—'" in overview
-    assert "kpi('%','Скидки',o.discounts==null?'—'" in overview
+    assert "kpi('sales','₽','Чистый товарооборот',money(total)" in overview
+    assert "kpi('delivery','%','Доля доставки',deliveryShare==null?'—'" in overview
+    assert "kpi('average','▤','Средний чек',o.avg_check==null?'—'" in overview
+    assert "kpi('checks','▣','Количество чеков',o.checks==null?'—'" in overview
+    assert "kpi('discounts','%','Скидки',o.discounts==null?'—'" in overview
+    assert "prior.total_sales==null?'—':money(total-prior.total_sales)" in overview
+    assert "const deliveryShare=total>0?" in overview
+    assert "raw===''||!Number.isFinite(target)||prev==null" in JS
     assert overview.index("sales-compact-kpis") < overview.index("sales-chart-filter-layout")
     assert 'metrics[coverage] == metrics["rows_count"]' in API
     assert 'sales / result["checks"] if result["checks"] else None' in API

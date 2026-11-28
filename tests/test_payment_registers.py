@@ -44,6 +44,7 @@ def payout_database(monkeypatch):
         cur.execute(migration.with_name("018_timesheet_kol.sql").read_text(encoding="utf-8"))
         for _ in range(2):
             cur.execute(migration.with_name("020_timesheet_legacy_payout_periods.sql").read_text(encoding="utf-8"))
+            cur.execute(migration.with_name("022_timesheet_payment_policy_hold.sql").read_text(encoding="utf-8"))
 
     @contextmanager
     def connection():
@@ -211,3 +212,42 @@ def test_legacy_period_link_is_independent_and_reduces_payable_balance(payout_da
     with register.get_conn() as conn, conn.cursor() as cur:
         cur.execute("SELECT restaurant_key FROM timesheet_kol_payment_locations WHERE payment_id=8")
         assert cur.fetchone() == ("b",)
+
+def test_hr_hold_cannot_activate_unconfigured_policy(payout_database, monkeypatch):
+    monkeypatch.delenv("WOKKER_PAYMENT_POLICY", raising=False)
+    with pytest.raises(register.RegisterConflict):
+        register.set_policy_hold(11, False, "Не утверждено")
+    monkeypatch.setenv("WOKKER_PAYMENT_POLICY", "down_reference_v1")
+    company = register.add_company(11, "Компания", MONTH, Decimal(1))
+    payout = draft(company, "4200")["id"]
+    assert register.set_policy_hold(11, True, "Сверка")["policy"] is None
+    with pytest.raises(register.RegisterConflict, match="политика отключена"):
+        operation(payout, "reserve")
+    assert register.set_policy_hold(12, False, "Сверка завершена")["hold"]["actor_id"] == 12
+    assert operation(payout, "reserve")["state"] == "reserved"
+
+
+def test_cell_audit_tracks_committed_edits_and_restaurant_scope(payout_database):
+    migration = Path(__file__).resolve().parents[1] / "database/021_timesheet_cell_edits.sql"
+    day = date(2026, 11, 20)
+    with register.get_conn() as conn, conn.cursor() as cur:
+        cur.execute("""
+            CREATE TABLE timesheet_records (user_id BIGINT, work_date DATE, hours NUMERIC,
+                status TEXT, restaurant_key TEXT, start_time TIME, end_time TIME);
+            INSERT INTO timesheet_records VALUES (7,'2026-11-20',2,'work','a','09:00','11:00');
+        """)
+        for _ in range(2):
+            cur.execute(migration.read_text(encoding="utf-8"))
+        cur.execute("SELECT set_config('wokker.timesheet_edit_actor','7',true), "
+                    "set_config('wokker.timesheet_edit_reason','Исправлена смена',true)")
+        cur.execute("UPDATE timesheet_records SET hours=3,end_time='12:00'")
+        cur.execute("UPDATE timesheet_records SET hours=3")
+        cur.execute("DELETE FROM timesheet_records")
+    entries = timesheet._sync_cell_edit_history({"user_id":22}, 7, day, 2**63-1)["entries"]
+    assert len(entries) == 2
+    assert entries[0]["after_cell"] is None and entries[0]["before_cell"]["hours"] == 3
+    assert entries[1]["before_cell"]["hours"] == 2
+    assert entries[1]["after_cell"]["hours"] == 3
+    assert entries[1]["reason"] == "Исправлена смена"
+    assert entries[1]["actor_name"] == "Сотрудник"
+    assert timesheet._sync_cell_edit_history({"user_id":23},7,day,2**63-1)["entries"] == []

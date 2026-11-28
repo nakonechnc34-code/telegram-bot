@@ -150,6 +150,7 @@
     .workspace-drop.over{outline:3px solid var(--accent)}
     #attendance-steps{padding-left:26px}#attendance-steps li{padding:8px}#attendance-steps [aria-current]{background:var(--soft);font-weight:700}
     .workspace-drawer{margin:0 0 0 auto;height:100dvh;max-height:100dvh;width:min(660px,100%);max-width:100%;border-radius:10px 0 0 10px;overflow:auto}
+    #matrix-scroll .cell-button.is-edited{border:2px solid #b42332}
     .workspace-drawer .table{margin-block:12px}.workspace-drawer h2,.workspace-drawer h3{margin-top:14px}
     .chart-row{display:grid;grid-template-columns:minmax(90px,1fr) minmax(50px,1.5fr) auto;gap:10px;align-items:center;margin-block:10px}
     .chart-row progress{width:100%;accent-color:var(--accent)}
@@ -323,6 +324,13 @@
     </div>
     <section id="settings-work"><h2>Округление рабочего времени</h2><p>Настройка применяется к расчётам рабочего времени. Утверждённые начисления сохраняются.</p><p id="rounding-status" role="status"></p><form id="rounding-form" hidden class="toolbar"><label>Интервал <select id="rounding-step"><option value="1">1 мин.</option><option value="5">5 мин.</option><option value="10">10 мин.</option><option value="15">15 мин.</option><option value="30">30 мин.</option><option value="60">60 мин.</option></select></label><button type="submit" disabled>Сохранить</button></form><div id="rounding-history" hidden><h3>История изменений</h3><div class="table"><table><thead><tr><th>Дата</th><th>Автор (ID)</th><th>Было</th><th>Стало</th></tr></thead><tbody id="rounding-rows"></tbody></table></div></div></section>  <div id="settings-companies" hidden><section id="payment-companies" hidden>
     <h2>Компании выплат</h2>
+    <h3>Финансовая политика</h3>
+    <p id="settings-payment-policy" role="status"></p>
+    <p>Для проведения выплат требуется утверждённое правило расчёта.</p>
+    <form id="payment-policy-form" class="toolbar" hidden>
+      <label>Основание <input name="reason" maxlength="1000" required></label>
+      <button type="submit">Приостановить проведение</button>
+    </form>
     <form id="payment-company-form" class="toolbar">
       <label>Новая компания <input name="name" maxlength="150" required></label>
       <label>Коэффициент <input name="coefficient" inputmode="decimal" required></label>
@@ -373,17 +381,23 @@
   </section><section><h2>Этапы загрузки</h2><ol id="attendance-steps"><li>Файл Excel</li><li>Предварительная проверка</li><li>Сохранение отчёта</li></ol></section></div>
   <p id="upload-status" role="status" style="white-space:pre-wrap"></p><section id="attendance-matching" hidden><h2>Ручное сопоставление</h2><p>Введите табельный номер из админ-панели или выберите ресторан. Затем повторите проверку.</p><div id="matching-fields"></div></section><section id="attendance-preview" hidden><h2>Результат проверки</h2><p id="preview-summary"></p><p>Предпросмотр не сохраняет данные в табель.</p><button id="confirm-attendance" type="button" disabled>Сохранить проверенный отчёт</button><p>Отчёт сохраняется отдельно, без начисления зарплаты.</p><div class="table"><table><thead><tr><th>Табельный номер</th><th>Дата</th><th>Ресторан</th><th>Смены / статус</th><th>Часы и минуты</th></tr></thead><tbody id="preview-rows"></tbody></table></div></section></div><section id="upload-history-panel"><h2>История загрузок</h2><button id="refresh-attendance-history" type="button">Обновить</button><p id="attendance-history-status" role="status"></p><div class="table"><table><thead><tr><th>Отчёт</th><th>Загружен</th><th>Ресторан</th><th>Период</th><th>Записей</th><th>Отработано</th><th>Действия</th></tr></thead><tbody id="attendance-history-rows"></tbody></table></div></section></div>
   <dialog id="editor" class="workspace-drawer">
-    <h2 id="employee-name"></h2>
+    <h2 id="employee-name"></h2><p id="cell-edit-date"></p>
     <form id="edit-form">
       <label>Статус <select name="status"></select></label>
       <label>Часы <input name="hours" type="number" min="0" max="24" step="0.01" required></label>
       <label>Начало <input name="start_time" type="time"></label>
       <label>Конец <input name="end_time" type="time"></label>
       <label>Ресторан <select name="restaurant_key" id="edit-restaurant"></select></label>
+      <label>Причина изменения <textarea name="reason" required maxlength="1000"></textarea></label>
       <p id="edit-status" role="status"></p>
       <button type="submit">Сохранить</button>
       <button id="cancel" type="button">Отмена</button>
     </form>
+    <details id="cell-edit-history"><summary>История изменений</summary>
+      <ol id="cell-edit-entries"></ol>
+      <p id="cell-history-status" role="status"></p>
+      <button id="cell-history-next" type="button" hidden>Предыдущие изменения</button>
+    </details>
   </dialog>
 </main>
 </body>

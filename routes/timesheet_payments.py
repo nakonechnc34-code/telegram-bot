@@ -71,8 +71,28 @@ async def registers(request):
     user, err = await _timesheet_user(request)
     if err or not _is_hr_or_super(user):
         return denied(err or 403)
-    return _json({"policy": store.active_policy(), "can_approve": _finance_hr(user),
+    return _json({"policy": (await _run(store.policy_state))["policy"], "can_approve": _finance_hr(user),
                   "registers": await _run(store.recent_registers)})
+
+
+@routes.get(PREFIX + "/policy")
+@routes.post(PREFIX + "/policy")
+async def payment_policy(request):
+    user, err = await _timesheet_user(request)
+    if err or not _is_hr_or_super(user):
+        return denied(err or 403)
+    if request.method == "GET":
+        return _json(await _run(store.policy_state))
+    try:
+        body = await request.json()
+        paused = body["paused"]
+        if type(paused) is not bool:
+            raise ValueError
+        return _json(await _run(store.set_policy_hold,user["user_id"],paused,_text(body["reason"],1000)))
+    except store.RegisterConflict as exc:
+        return _json({"error":str(exc)},409)
+    except (KeyError, ValueError, TypeError):
+        return _bad_input()
 
 
 @routes.get(PREFIX + "/accounts")
@@ -156,7 +176,7 @@ async def register_details(request):
         return _json(result)
     if result["state"] not in ("approved", "confirmed"):
         return _json({"error": "Для выгрузки требуется утверждение HR"}, 409)
-    if result["state"] == "approved" and result["policy"] != store.active_policy():
+    if result["state"] == "approved" and result["policy"] != (await _run(store.policy_state))["policy"]:
         return _json({"error": "Рабочая финансовая политика отключена"}, 409)
     subset = request.query.get("sheet")
     sheets = {"hours": "Выплаты часами", "reconciliation": "Финансовая сверка"}

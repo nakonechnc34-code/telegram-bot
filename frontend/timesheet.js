@@ -34,15 +34,61 @@ function fillRestaurants(select, restaurants) {
     for (const restaurant of restaurants) select.add(new Option(restaurant.name, restaurant.key));
 }
 
+const editHistory = byId('cell-edit-history');
+let editHistoryVersion = 0;
+let editHistoryCursor = null;
+function editDescription(entry) {
+    const label = value => value ? [value.hours + ' ч',labels[value.status],value.start && value.end ? value.start.slice(0,5) + '–' + value.end.slice(0,5) : '',
+        restaurantNames.get(value.restaurant) || value.restaurant].filter(Boolean).join(', ') : 'нет записи';
+    const hours = new Intl.NumberFormat('ru-RU',{maximumFractionDigits:2,signDisplay:'exceptZero'});
+    const difference = (entry.after_cell?.hours ?? 0) - (entry.before_cell?.hours ?? 0);
+    return [entry.actor_name,new Date(entry.created_at).toLocaleString('ru-RU'),
+        label(entry.before_cell) + ' → ' + label(entry.after_cell), 'Разница: ' + hours.format(difference) + ' ч',
+        entry.reason].filter(Boolean).join(' · ');
+}
+async function loadCellEditHistory(before) {
+    if (!selected || !editor.open) return;
+    const version = ++editHistoryVersion;
+    const entries = byId('cell-edit-entries'), status = byId('cell-history-status'), next = byId('cell-history-next');
+    if (!before) entries.replaceChildren();
+    next.hidden = true;
+    status.textContent = 'Загрузка…';
+    const params = new URLSearchParams({user_id:selected.employee.user_id,date:selected.date});
+    if (before) params.set('before',before);
+    try {
+        const data = await api('/api/timesheet/cell-edits?' + params,{method:'GET'});
+        if (version !== editHistoryVersion || !editor.open) return;
+        for (const entry of data.entries) {
+            const row = document.createElement('li');
+            row.textContent = editDescription(entry);
+            entries.append(row);
+        }
+        editHistoryCursor = data.next_before;
+        next.hidden = !editHistoryCursor;
+        status.textContent = entries.children.length ? '' : 'За этот день изменений нет';
+    } catch (error) {
+        if (version === editHistoryVersion) status.textContent = error.message;
+    }
+}
+editHistory.addEventListener('toggle',() => {if (editHistory.open) loadCellEditHistory();});
+byId('cell-history-next').addEventListener('click',() => loadCellEditHistory(editHistoryCursor));
+
 function openEditor(employee, cell, date) {
     selected = { employee, date };
+    editHistoryVersion++;
+    editHistory.open = false;
+    byId('cell-edit-entries').replaceChildren();
+    byId('cell-history-status').textContent = '';
+    byId('cell-history-next').hidden = true;
+    byId('cell-edit-date').textContent = date;
+    editForm.elements.reason.value = '';
     byId('employee-name').textContent = employee.full_name;
     byId('edit-status').textContent = '';
     editForm.elements.status.value = cell.s || 'work';
     editForm.elements.hours.value = cell.h || 0;
     editForm.elements.start_time.value = cell.st || '';
     editForm.elements.end_time.value = cell.et || '';
-    editForm.elements.restaurant_key.value = cell.rk || employee.main_restaurant_key || '';
+    editForm.elements.restaurant_key.value = cell.rk || cell.edit?.restaurant || employee.main_restaurant_key || '';
     editor.showModal();
 }
 
@@ -82,7 +128,7 @@ function renderMatrix(){
         if (search && ![employee.full_name,employee.position].join(' ').toLocaleLowerCase('ru').includes(search)) continue;
         const home=employee.main_restaurant_key||'';
         const keys=new Set([home]);
-        for(const date of dates){const cell=employee.data_by_date?.[date];if(cell?.rk)keys.add(cell.rk);for(const key of Object.keys(employee.imported_by_date?.[date]||{}))keys.add(key);}
+        for(const date of dates){const cell=employee.data_by_date?.[date];if(cell?.rk)keys.add(cell.rk);if(cell?.edit?.restaurant)keys.add(cell.edit.restaurant);for(const key of Object.keys(employee.imported_by_date?.[date]||{}))keys.add(key);}
         for(const key of keys){
             if(restaurantFilter.value&&key!==restaurantFilter.value)continue;
             if(key&&!restaurantNames.has(key))continue;
@@ -104,13 +150,18 @@ function renderMatrix(){
                 const imports=employee.imported_by_date?.[date]||{};
                 const cell=imports[key]||(Object.keys(imports).length?{}:legacy);
                 if(Object.keys(imports).length&&!imports[key]){row.insertCell().textContent='—';continue;}
-                const actual=cell.rk||employee.main_restaurant_key||'';
+                const actual=cell.rk||cell.edit?.restaurant||employee.main_restaurant_key||'';
                 const td=row.insertCell();
                 if(actual!==key){td.textContent='—';continue;}
                 const button=document.createElement('button');button.type='button';button.className='cell-button';
                 button.textContent=({vacation:'В',sick:'Б',absent:'Н'})[cell.s]??(cell.imported?`${Math.floor(cell.minutes/60)}:${String(cell.minutes%60).padStart(2,'0')}`:(cell.h||'—'));
                 if(cell.s&&cell.s!=='work')button.classList.add('has-status');else if(Number(cell.h)>0)button.classList.add('has-hours');
                 button.setAttribute('aria-label',employee.full_name+' '+date+' '+button.textContent);
+                if(cell.edit){
+                    button.classList.add('is-edited');
+                    button.title = editDescription(cell.edit);
+                    button.setAttribute('aria-label',button.getAttribute('aria-label') + ' · Изменено');
+                }
                 if(cell.imported){button.disabled=true;button.title='Из отчёта iiko';}else button.addEventListener('click',()=>openEditor(employee,cell,date));td.append(button);
                 if(cell.s==='work')hours+=cell.imported?cell.minutes:Math.round((Number(cell.h)||0)*60);
             }
@@ -174,7 +225,7 @@ async function loadDay(){
     byId('period-title').textContent=formatDate(dates[0])+' — '+formatDate(dates[dates.length-1]);
     statusLine.textContent='Загрузка…';
     try{
-        const {employees}=await api('/api/timesheet/matrix',{body:JSON.stringify({date_from:dates[0],date_to:dates[dates.length-1],period:period.value})});
+        const {employees}=await api('/api/timesheet/matrix',{body:JSON.stringify({date_from:dates[0],date_to:dates[dates.length-1],period:period.value,include_edits:true})});
         if(version!==loadVersion)return;
         employeesData=employees;loadedRange=dates;renderMatrix();renderHomeOverview(dates,employees);
         statusLine.textContent=employees.length?'':'Нет доступных сотрудников';
@@ -196,6 +247,10 @@ byId('cancel').addEventListener('click', () => editor.close());
 editForm.addEventListener('submit', async event => {
     event.preventDefault();
     const button = event.submitter;
+    if (!editForm.elements.reason.value.trim()) {
+        byId('edit-status').textContent = 'Укажите причину изменения';
+        return;
+    }
     button.disabled = true;
     try {
         const values = Object.fromEntries(new FormData(editForm));
@@ -1110,6 +1165,7 @@ for (const kind of ['upload','settings']) {
     document.querySelectorAll('[data-' + kind + ']').forEach(button => button.addEventListener('click', () => {
         setWorkspaceTab(kind,button.dataset[kind]);
         if (kind === 'settings' && button.dataset.settings === 'matching') loadMatchingRegistry();
+        if (kind === 'settings' && button.dataset.settings === 'companies') loadPaymentPolicy();
     }));
 }
 byId('upload-matching-link').addEventListener('click', () => {
@@ -1130,6 +1186,7 @@ function showPage(index) {
     byId('payment-policy').hidden = ![8,9].includes(index);
     byId('payment-status').hidden = ![5,8,9].includes(index);
     if ([5,8,9].includes(index) && token) openPayments();
+    if (index === 5 && token && !byId('settings-companies').hidden) loadPaymentPolicy();
     if (index === 9) byId('register-create-slot').append(byId('payment-create'));
     if (index === 8) byId('payment-overview').append(byId('payment-create'));
     byId('rates-panel').hidden = index !== 7;
@@ -1278,6 +1335,9 @@ function resetPayments() {
     paymentDetailsVersion++;
     paymentSelection = undefined;
     paymentPolicy = undefined;
+    paymentPolicySettings = null;
+    paymentPolicyForm.hidden = true;
+    byId('settings-payment-policy').textContent = '';
     paymentAccountRows = [];
     paymentCanApprove = false;
     paymentRequests = new WeakMap();
@@ -1373,6 +1433,45 @@ for (const state of ['draft','reserved','approved','confirmed','cancelled']) {
     byId('register-state').add(new Option(paymentStates[state],state));
 }
 
+const paymentPolicyForm = byId('payment-policy-form');
+let paymentPolicySettings = null;
+function renderPaymentPolicy(data) {
+    paymentPolicySettings = data;
+    const paused = data.hold?.paused === true;
+    const text = !data.configured ? 'Финансовая политика выключена. Требуется утверждённая настройка.' :
+        paused ? 'Проведение выплат приостановлено.' : 'Утверждённая политика действует.';
+    byId('settings-payment-policy').textContent = [text,data.hold?.reason,
+        data.hold ? 'Автор №' + data.hold.actor_id + ' · ' + data.hold.created_at : ''].filter(Boolean).join(' ');
+    paymentPolicyForm.hidden = !data.configured;
+    paymentPolicyForm.querySelector('button').textContent = paused ? 'Возобновить проведение' : 'Приостановить проведение';
+}
+async function loadPaymentPolicy() {
+    const session = token;
+    try {
+        const data = await api(paymentApi+'/policy',{method:'GET'});
+        if (session === token) renderPaymentPolicy(data);
+    } catch (error) {
+        if (session === token) byId('settings-payment-policy').textContent = error.message;
+    }
+}
+paymentPolicyForm.addEventListener('submit',async event => {
+    event.preventDefault();
+    if (!paymentPolicySettings?.configured) return;
+    const button = event.submitter, session = token;
+    button.disabled = true;
+    try {
+        const data = await api(paymentApi+'/policy',{body: JSON.stringify({
+            paused: paymentPolicySettings.hold?.paused !== true, reason: paymentPolicyForm.elements.reason.value
+        })});
+        if (session !== token) return;
+        paymentPolicyForm.reset();
+        renderPaymentPolicy(data);
+        await openPayments();
+    } catch (error) {
+        if (session === token) byId('settings-payment-policy').textContent = error.message;
+    } finally {button.disabled = false;}
+});
+
 async function openPayments() {
     const version = ++paymentVersion;
     byId('payment-status').textContent = '';
@@ -1396,7 +1495,8 @@ async function openPayments() {
     if (privileged) {
         paymentPolicy = registers.value.policy;
         byId('payment-policy').textContent = paymentPolicy ? 'Правило резерва: вниз, коэффициент справочный.' :
-            'Рабочая политика выключена. Доступны черновики и отмена.';
+            'Финансовая политика выключена. Для проведения выплат требуется утверждённая настройка. Доступны черновики и отмена.';
+
         paymentRegisterRows = registers.value.registers;
         renderPaymentRegisters();
         const options = companies.value.companies.filter(x => x.active);

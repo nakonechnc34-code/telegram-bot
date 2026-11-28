@@ -27,6 +27,35 @@ def locked_cursor():
         yield cursor
 
 
+def _policy_state(cursor):
+    cursor.execute("""
+        SELECT paused,actor_id,reason,created_at FROM timesheet_payment_policy_holds
+        ORDER BY id DESC LIMIT 1
+    """)
+    hold = cursor.fetchone()
+    configured = active_policy()
+    return {"configured": bool(configured), "hold": hold,
+            "policy": configured if not hold or not hold["paused"] else None}
+
+
+def policy_state():
+    with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cursor:
+        return _policy_state(cursor)
+
+
+def set_policy_hold(actor, paused, reason):
+    with locked_cursor() as cursor:
+        state = _policy_state(cursor)
+        if not paused and not state["configured"]:
+            raise RegisterConflict("Сначала требуется утверждённая настройка финансовой политики")
+        if paused != bool(state["hold"] and state["hold"]["paused"]):
+            cursor.execute("""
+                INSERT INTO timesheet_payment_policy_holds (paused,actor_id,reason)
+                VALUES (%s,%s,%s)
+            """, (paused,actor,reason))
+        return _policy_state(cursor)
+
+
 def _event(cursor, register_id, operation_id, action, actor, note=None, signature=None):
     cursor.execute("""
         INSERT INTO timesheet_payment_events(register_id,operation_id,action,actor_id,note,input_signature)
@@ -173,7 +202,7 @@ def transition(actor, register_id, operation_id, action, *, today, note=None,
         target = states.get((register["state"], action)) if register else None
         if not target:
             raise RegisterConflict("Переход недоступен для текущего статуса")
-        policy = active_policy()
+        policy = _policy_state(cursor)["policy"] if action != "cancel" else None
         if action != "cancel" and (not policy or (action != "reserve" and policy != register["policy"])):
             raise RegisterConflict("Рабочая финансовая политика отключена")
         if action == "reserve":

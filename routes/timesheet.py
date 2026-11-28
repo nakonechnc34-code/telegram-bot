@@ -233,7 +233,7 @@ async def handle_timesheet_restaurants(request):
     return web.json_response({"restaurants": rests})
 
 
-def _sync_timesheet_matrix(user_id, date_from, date_to, include_imports=False):
+def _sync_timesheet_matrix(user_id, date_from, date_to, include_imports=False, include_edits=False):
     with get_conn() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("SELECT * FROM users WHERE user_id = %s", (user_id,))
@@ -339,6 +339,24 @@ def _sync_timesheet_matrix(user_id, date_from, date_to, include_imports=False):
                                 cell["raw_minutes"] = raw
                                 cell["minutes"] = round_daily_minutes(raw, step_minutes)
                                 cell["h"] = cell["minutes"] / 60
+            if include_edits:
+                cur.execute("""
+                    SELECT DISTINCT ON (h.user_id,h.work_date)
+                           h.user_id,h.work_date,h.actor_name,h.created_at::text,h.reason,h.before_cell,h.after_cell,
+                           COALESCE(h.new_restaurant,h.old_restaurant) AS restaurant
+                    FROM timesheet_cell_edits h
+                    WHERE h.user_id=ANY(%s) AND h.work_date BETWEEN %s::date AND %s::date
+                      AND (%s OR (
+                        (h.old_restaurant IS NULL OR h.old_restaurant IN (SELECT key FROM restaurants WHERE territory_manager_id=%s))
+                        AND (h.new_restaurant IS NULL OR h.new_restaurant IN (SELECT key FROM restaurants WHERE territory_manager_id=%s))
+                        AND COALESCE(h.new_restaurant,h.old_restaurant) IS NOT NULL))
+                    ORDER BY h.user_id,h.work_date,h.id DESC
+                """, (emp_ids,date_from,date_to,is_hr_or_super,user_id,user_id))
+                for item in cur.fetchall():
+                    row = dict(item)
+                    day = row.pop("work_date").isoformat()
+                    employee = row.pop("user_id")
+                    full_date_map[employee].setdefault(day, {})["edit"] = row
             for e in employees:
                 e["imported_by_date"] = imported[e["user_id"]]
                 e["data"] = data_map[e["user_id"]]
@@ -365,11 +383,12 @@ async def handle_timesheet_matrix(request):
     except (ValueError, TypeError, OverflowError):
         return web.json_response({"error": "invalid_dates"}, status=400)
 
-    employees = await _run(_sync_timesheet_matrix, user["user_id"], date_from, date_to, body.get("period") in ("week", "month"))
+    employees = await _run(_sync_timesheet_matrix, user["user_id"], date_from, date_to,
+                           body.get("period") in ("week", "month"), body.get("include_edits") is True)
     return web.json_response({"employees": employees})
 
 
-def _sync_save_cell(user_id, target_uid, work_date, hours, status, restaurant_key=None, start_time=None, end_time=None):
+def _sync_save_cell(user_id, target_uid, work_date, hours, status, restaurant_key=None, start_time=None, end_time=None, reason=""):
     hours = round(hours, 2)
     with get_conn() as conn:
         with conn.cursor() as cur:
@@ -399,6 +418,8 @@ def _sync_save_cell(user_id, target_uid, work_date, hours, status, restaurant_ke
                     return "forbidden"
                 if existing and not _restaurant_in_scope(actor, existing[0] or home, territory):
                     return "forbidden"
+            cur.execute("SELECT set_config('wokker.timesheet_edit_actor', %s, true), "
+                        "set_config('wokker.timesheet_edit_reason', %s, true)", (str(user_id), reason))
             if hours <= 0 and status == 'work':
                 cur.execute("DELETE FROM timesheet_records WHERE user_id = %s AND work_date = %s", (target_uid, work_date))
             else:
@@ -412,6 +433,41 @@ def _sync_save_cell(user_id, target_uid, work_date, hours, status, restaurant_ke
                     (target_uid, work_date, hours, status, restaurant_key, start_time or None, end_time or None)
                 )
     return True
+
+
+def _sync_cell_edit_history(user, employee, day, before):
+    with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("""
+            SELECT h.id,h.actor_name,h.created_at::text,h.reason,h.before_cell,h.after_cell
+            FROM timesheet_cell_edits h
+            WHERE h.user_id=%s AND h.work_date=%s AND h.id<%s
+              AND (%s OR (
+                (h.old_restaurant IS NULL OR h.old_restaurant IN (SELECT key FROM restaurants WHERE territory_manager_id=%s))
+                AND (h.new_restaurant IS NULL OR h.new_restaurant IN (SELECT key FROM restaurants WHERE territory_manager_id=%s))
+                AND COALESCE(h.new_restaurant,h.old_restaurant) IS NOT NULL))
+            ORDER BY h.id DESC LIMIT 51
+        """, (employee,day,before,_is_hr_or_super(user),user["user_id"],user["user_id"]))
+        rows = cur.fetchall()
+        return {"entries": rows[:50], "next_before": rows[49]["id"] if len(rows)>50 else None}
+
+
+@routes.get('/api/timesheet/cell-edits')
+async def handle_timesheet_cell_edits(request):
+    user, err = await _timesheet_user(request)
+    if err:
+        return denied(err)
+    try:
+        employee = _positive_id(request.query.get("user_id"))
+        day = date.fromisoformat(request.query.get("date", ""))
+        before = int(request.query.get("before", 2**63-1))
+        if not employee or not 1 <= before < 2**63:
+            raise ValueError
+    except (ValueError, TypeError):
+        return web.json_response({"error":"Некорректная ячейка табеля"}, status=400)
+    if not await _run(_check_can_edit_user,user,employee):
+        return denied(403)
+    result = await _run(_sync_cell_edit_history,user,employee,day,before)
+    return web.json_response(result,headers={"Cache-Control":"no-store"})
 
 
 @routes.post('/api/timesheet/save_cell')
@@ -442,6 +498,9 @@ async def handle_timesheet_save_cell(request):
             or status not in ("work", "vacation", "sick", "absent")
             or (restaurant_key is not None and not isinstance(restaurant_key, str))):
         return web.json_response({"error": "invalid_data"}, status=400)
+    reason = body.get("reason", "")
+    if not isinstance(reason, str) or len(reason) > 1000 or ("reason" in body and not reason.strip()):
+        return web.json_response({"error": "Укажите причину изменения"}, status=400)
     restaurant_key = restaurant_key or None
     allowed = await _run(_check_can_edit_user, user, target_uid)
     if not allowed:
@@ -453,7 +512,7 @@ async def handle_timesheet_save_cell(request):
             return web.json_response({"error": "forbidden_restaurant"}, status=403)
 
     try:
-        saved = await _run(_sync_save_cell, user["user_id"], target_uid, work_date, hours, status, restaurant_key, start_time, end_time)
+        saved = await _run(_sync_save_cell, user["user_id"], target_uid, work_date, hours, status, restaurant_key, start_time, end_time, reason.strip())
     except CheckViolation as exc:
         if exc.diag.message_primary != "Timesheet is locked for approval":
             raise

@@ -164,6 +164,8 @@ def run_migrations():
                 cur.execute((migrations / "018_timesheet_kol.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "019_timesheet_payment_registers.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "020_timesheet_legacy_payout_periods.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "021_timesheet_cell_edits.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "022_timesheet_payment_policy_hold.sql").read_text(encoding="utf-8"))
                 cur.execute("SELECT 1 FROM users LIMIT 1")
                 if cur.fetchone() is None:
                     if not config.LOGIN_RE.fullmatch(config.ADMIN_LOGIN):

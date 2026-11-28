@@ -1164,10 +1164,14 @@ async def sales_dashboard(request: web.Request) -> web.Response:
         prior_sales = sum(float(item["sales"] or 0) for item in chart_previous)
         prior_delivery = sum(float(item["sales"] or 0) for item in chart_previous
                              if order_mapping.get(item["method"] or "") == "Доставка")
+        prior_hall = sum(float(item["sales"] or 0) for item in chart_previous
+                         if order_mapping.get(item["method"] or "") == "Зал")
         overview["previous_metrics"] = {
             **await period_metrics(chart_previous_where, chart_previous_params, prior_sales),
             "total_sales": prior_sales if chart_previous else None,
             "delivery_share": 100 * prior_delivery / prior_sales if prior_sales > 0 else None,
+            "delivery_sales": prior_delivery if chart_previous else None,
+            "hall_sales": prior_hall if chart_previous else None,
             "date_from": str(chart_previous_from),
             "date_to": str(chart_previous_to - timedelta(days=1)),
             "cutoff_hour": cutoff,

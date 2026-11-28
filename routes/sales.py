@@ -561,6 +561,16 @@ async def sales_order_type_settings(request: web.Request) -> web.Response:
         return web.json_response({"error": "Неизвестное действие"}, status=400)
     if action == "save" and not user.get("is_super_admin"):
         return web.json_response({"error": "Редактирование доступно администратору сети"}, status=403)
+    # Optional period for turnover preview; legacy callers retain their response.
+    start = end = None
+    if "date_from" in body or "date_to" in body:
+        try:
+            start = date.fromisoformat(body["date_from"])
+            end = date.fromisoformat(body["date_to"])
+            if not 0 <= (end - start).days <= 366:
+                raise ValueError()
+        except (ValueError, TypeError, KeyError):
+            return web.json_response({"error": "Выберите период от 1 до 367 дней"}, status=400)
     pool = db.get_pool(request.app)
     async with pool.acquire() as conn:
         if action == "save":
@@ -585,9 +595,26 @@ async def sales_order_type_settings(request: web.Request) -> web.Response:
             rows = await conn.fetch("SELECT DISTINCT payment_method FROM sales_records WHERE payment_method IS NOT NULL ORDER BY payment_method")
         else:
             rows = await conn.fetch("SELECT DISTINCT payment_method FROM sales_records WHERE restaurant_key = ANY($1) AND payment_method IS NOT NULL ORDER BY payment_method", allowed)
+        turnover = None
+        if start is not None:
+            # Always intersect with the same Sales-only scope used to discover methods.
+            scoped = " AND restaurant_key = ANY($3::text[])" if allowed is not None else ""
+            args = [start, end] + ([allowed] if allowed is not None else [])
+            amounts = await conn.fetch(
+                "SELECT payment_method, SUM(total_amount) AS sales FROM sales_records "
+                "WHERE sale_date BETWEEN $1 AND $2" + scoped + " GROUP BY payment_method", *args)
+            turnover = {
+                "methods": {row["payment_method"]: float(row["sales"] or 0)
+                            for row in amounts if row["payment_method"] is not None},
+                "unidentified_sales": sum(float(row["sales"] or 0) for row in amounts
+                                          if row["payment_method"] is None),
+                "has_data": bool(amounts),
+                "date_from": str(start), "date_to": str(end),
+            }
     methods = sorted(set(mapping) | {r["payment_method"] for r in rows})
     return web.json_response({"success": True, "data": {
         "mapping": mapping, "methods": methods, "can_edit": bool(user.get("is_super_admin")),
+        "turnover": turnover,
     }})
 
 

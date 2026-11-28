@@ -32,7 +32,9 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install -r requirements.txt
-      - run: python -m pytest tests/test_attendance_payroll_postgres.py -q
+      - run: >-
+          python -m pytest -q tests/test_attendance_payroll_postgres.py
+          tests/test_attendance_kol.py tests/test_payment_registers.py
         env:
           ATTENDANCE_BACKUP_FIXTURE: '1'
       - name: Backup and restore payroll data

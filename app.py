@@ -60,6 +60,7 @@ from routes.auth import routes as auth_routes
 from routes.users import routes as users_routes
 from routes.medbooks import routes as medbooks_routes
 from routes.timesheet import routes as timesheet_routes
+from routes.timesheet_payments import routes as timesheet_payment_routes
 from routes.content import routes as content_routes
 from routes.core import routes as core_routes
 from routes.academy import routes as academy_routes
@@ -160,6 +161,8 @@ def run_migrations():
                 cur.execute((migrations / "015_attendance_matching.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "016_attendance_partial_reports.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "017_attendance_archive_lookup.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "018_timesheet_kol.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "019_timesheet_payment_registers.sql").read_text(encoding="utf-8"))
                 cur.execute("SELECT 1 FROM users LIMIT 1")
                 if cur.fetchone() is None:
                     if not config.LOGIN_RE.fullmatch(config.ADMIN_LOGIN):
@@ -525,6 +528,7 @@ app.add_routes(auth_routes)
 app.add_routes(users_routes)
 app.add_routes(medbooks_routes)
 app.add_routes(timesheet_routes)
+app.add_routes(timesheet_payment_routes)
 app.add_routes(content_routes)
 app.add_routes(core_routes)
 app.add_routes(academy_routes)

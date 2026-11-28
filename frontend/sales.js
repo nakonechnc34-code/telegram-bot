@@ -504,6 +504,72 @@
         apply();
     }
 
+    function renderExecutiveAnalytics(data,view){
+        const all=data.executive_restaurants||[];
+        const rows=all.filter(r=>r.current||r.previous);
+        const val=(v,format=money)=>v==null?'—':format(v);
+        const percent=v=>Number(v).toFixed(1)+'%';
+        const delta=(c,p)=>c==null||p==null?null:c-p;
+        const growth=(c,p)=>c==null||p==null||p<=0?null:(c/p-1)*100;
+        const signed=(v,format=money)=>v==null?'—':(v>0?'+':'')+format(v);
+        const change=(v,format=money)=>'<span class="'+(v==null?'':v<0?'negative':v>0?'positive':'')+'">'+esc(signed(v,format))+'</span>';
+        const factor=r=>{
+            const c=r.current,p=r.previous;
+            if(!c||!p||c.checks==null||p.checks==null||c.avg_check==null||p.avg_check==null)return [null,null];
+            return [(c.checks-p.checks)*p.avg_check,c.checks*(c.avg_check-p.avg_check)];
+        };
+        const titles={restaurants:'Рестораны',channels:'Каналы продаж',factors:'Факторы роста',deviations:'Отклонения',discounts:'Скидки'};
+        const subtitles={restaurants:'Показатели ресторанов и сравнение двух точек.',channels:'Вклад зала, доставки и нераспределённых продаж в изменение ТО.',factors:'Изменение ТО за счёт количества чеков и среднего чека.',deviations:'Рестораны с отрицательной динамикой относительно периода сравнения.',discounts:'Сумма и доля скидок от товарооборота до скидок.'};
+        const prior=data.overview?.previous_metrics||{};
+        const period=DOM.dateFrom.value+' — '+DOM.dateTo.value;
+        const comparison=prior.date_from&&prior.date_to?prior.date_from+' — '+prior.date_to:'Нет периода сравнения';
+        const head=cols=>'<thead><tr>'+cols.map(c=>'<th scope="col">'+esc(c)+'</th>').join('')+'</tr></thead>';
+        const table=(cols,body)=>'<div class="table-wrap executive-table"><table class="table">'+head(cols)+'<tbody>'+body+'</tbody></table></div>';
+        const tr=(r,cells)=>'<tr><th scope="row">'+esc(r.name)+'</th>'+cells.map(c=>'<td>'+c+'</td>').join('')+'</tr>';
+        DOM.content.innerHTML='<div class="intro"><div><h2>'+titles[view]+'</h2><p>'+subtitles[view]+'</p><p class="section-note">Период: '+esc(period)+' · Сравнение: '+esc(comparison)+'</p></div><button type="button" class="btn btn-secondary" id="executive-export">Экспорт CSV</button></div>'+
+          (view==='restaurants'?'<section class="panel"><h3>Сравнение ресторанов</h3><div class="executive-compare-controls"><label>Ресторан A<select id="exec-compare-a" class="form-input"></select></label><label>Ресторан B<select id="exec-compare-b" class="form-input"></select></label></div><div id="exec-compare-result"></div></section>':'')+
+          '<section class="panel"><div class="executive-compare-controls"><label>Поиск ресторана<input id="exec-rest-search" type="search" class="form-input" placeholder="Название"></label>'+(view==='deviations'?'<label>Порог падения<select id="exec-threshold" class="form-input"><option value="0">Любое</option><option value="5">От 5%</option><option value="10">От 10%</option><option value="15">От 15%</option></select></label>':'')+'</div><div id="exec-analytics-result"></div></section>';
+        const result=document.getElementById('exec-analytics-result');
+        const render=()=>{
+            const term=document.getElementById('exec-rest-search').value.toLocaleLowerCase('ru').trim();
+            let filtered=rows.filter(r=>r.name.toLocaleLowerCase('ru').includes(term));
+            const threshold=Number(document.getElementById('exec-threshold')?.value||0);
+            if(view==='deviations')filtered=filtered.filter(r=>{const g=growth(r.current?.sales,r.previous?.sales);return g!=null&&g<0&&g<=-threshold;});
+            filtered.sort((a,b)=>view==='discounts'?(b.current?.discount_share??-Infinity)-(a.current?.discount_share??-Infinity):view==='deviations'?(delta(a.current?.sales,a.previous?.sales)??Infinity)-(delta(b.current?.sales,b.previous?.sales)??Infinity):(b.current?.sales??-Infinity)-(a.current?.sales??-Infinity));
+            let cols,body;
+            if(view==='channels'){cols=['Ресторан','Зал','Изм. зала','Доставка','Изм. доставки','Не распределено','Изм. прочих','Изм. ТО'];body=filtered.map(r=>tr(r,[val(r.current?.hall),change(delta(r.current?.hall,r.previous?.hall)),val(r.current?.delivery),change(delta(r.current?.delivery,r.previous?.delivery)),val(r.current?.other),change(delta(r.current?.other,r.previous?.other)),change(delta(r.current?.sales,r.previous?.sales))]));}
+            else if(view==='factors'){cols=['Ресторан','Изм. ТО','Вклад чеков','Вклад среднего чека','Чеки','Средний чек'];body=filtered.map(r=>{const f=factor(r);return tr(r,[change(delta(r.current?.sales,r.previous?.sales)),change(f[0]),change(f[1]),val(r.current?.checks,formatNumber),val(r.current?.avg_check)]);});}
+            else if(view==='discounts'){cols=['Ресторан','Чистый ТО','Скидки','Доля скидок','Прошлая доля','Изменение, п.п.'];body=filtered.map(r=>tr(r,[val(r.current?.sales),val(r.current?.discounts),val(r.current?.discount_share,percent),val(r.previous?.discount_share,percent),val(delta(r.current?.discount_share,r.previous?.discount_share),v=>(v>0?'+':'')+v.toFixed(1))]));}
+            else{cols=['Ресторан','ТО','Прошлый ТО','Изменение, ₽','Изменение, %','Чеки','Средний чек','Скидки'];body=filtered.map(r=>tr(r,[val(r.current?.sales),val(r.previous?.sales),change(delta(r.current?.sales,r.previous?.sales)),change(growth(r.current?.sales,r.previous?.sales),percent),val(r.current?.checks,formatNumber),val(r.current?.avg_check),val(r.current?.discounts)]));}
+            result.innerHTML=table(cols,body.join('')||'<tr><td colspan="'+cols.length+'">Нет данных для выбранных условий</td></tr>');
+        };
+        document.getElementById('exec-rest-search').addEventListener('input',render);
+        document.getElementById('exec-threshold')?.addEventListener('change',render);
+        document.getElementById('executive-export').addEventListener('click',()=>{
+            const csv=Array.from(result.querySelectorAll('tr')).map(row=>Array.from(row.cells).map(cell=>{
+                let value=cell.textContent.trim();
+                if(/^[=+@\-]/.test(value)&&!/^[+-]?[\d\s,.]+(?:\s?[₽%])?$/.test(value))value="'"+value;
+                return '"'+value.replace(/"/g,'""')+'"';
+            }).join(';')).join('\r\n');
+            const url=URL.createObjectURL(new Blob(['\ufeff',csv],{type:'text/csv;charset=utf-8'}));
+            const link=document.createElement('a');link.href=url;link.download='sales-'+view+'.csv';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+        });
+        if(view==='restaurants'){
+            const a=document.getElementById('exec-compare-a'),b=document.getElementById('exec-compare-b');
+            [a,b].forEach(select=>{all.forEach(r=>{const op=document.createElement('option');op.value=r.key;op.textContent=r.name;select.append(op);});});
+            if(b.options.length>1)b.selectedIndex=1;
+            const compare=()=>{
+                const left=all.find(r=>r.key===a.value),right=all.find(r=>r.key===b.value);
+                const el=document.getElementById('exec-compare-result');
+                if(!left||!right||left.key===right.key){el.textContent='Выберите два разных ресторана.';return;}
+                const metrics=[['Товарооборот','sales',money],['Чеки','checks',formatNumber],['Средний чек','avg_check',money],['Скидки','discounts',money],['Доля скидок','discount_share',percent],['Зал','hall',money],['Доставка','delivery',money]];
+                el.innerHTML=table(['Показатель',left.name,right.name],metrics.map(([label,key,fmt])=>'<tr><th scope="row">'+label+'</th><td>'+val(left.current?.[key],fmt)+'</td><td>'+val(right.current?.[key],fmt)+'</td></tr>').join(''));
+            };
+            a.addEventListener('change',compare);b.addEventListener('change',compare);compare();
+        }
+        render();
+    }
+
     function renderDashboard(data) {
         const {overview:o, daily_trend:trend=[], by_restaurant:restaurants=[], by_order_type:orderTypes=[], previous_total_sales:previousSales=0, imports=[]} = data;
         const turnoverChart=data.turnover_chart||{points:[],granularity:'day',previous_has_data:false};
@@ -513,9 +579,8 @@
         if(view==='settings') {
             DOM.content.innerHTML=intro('Настройки типов заказа','Управляйте распределением продаж по каналам. Изменения применяются к аналитике.')+'<section class="panel sales-workflow-card"><div class="sales-workflow-icon" aria-hidden="true">⚙</div><div><h3>Классификация заказов</h3><p class="section-note">Назначьте каждому способу оплаты тип заказа: Зал, Доставка или Не распределено.</p></div></section><section class="panel"><div class="loading">Загрузка настроек…</div></section>';
             loadOrderTypeSettings();
-        } else if(view==='restaurants') {
-            DOM.content.innerHTML=intro('ТО ресторанов','Сравнение ресторанов по товарообороту.')+
-            table('Рейтинг ресторанов',['№','Ресторан','ТО'],restRows(restaurants));
+        } else if(['restaurants','channels','factors','deviations','discounts'].includes(view)) {
+            renderExecutiveAnalytics(data,view);
         } else if(view==='reports') {
             renderReportCatalog();
         } else if(view==='imports') {

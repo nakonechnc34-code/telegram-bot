@@ -68,7 +68,7 @@ test('Executive dashboard preserves unknown metrics and remembers layout', async
   }
   await page.getByRole('button', { name: 'Настроить дашборд' }).click();
   await page.locator('.executive-layout-options').getByRole('checkbox', { name: 'Скидки', exact: true }).uncheck();
-  await page.getByRole('button', { name: 'Выше: Средний чек', exact: true }).click();
+  for(let i=0;i<5;i++) await page.getByRole('button', { name: 'Выше: Средний чек', exact: true }).click();
   await page.getByRole('button', { name: 'Готово', exact: true }).click();
   await expect(card('discounts')).toBeHidden();
   await expect(page.locator('.sales-v2-kpis > article').first()).toHaveAttribute('data-executive-card', 'average');
@@ -180,7 +180,7 @@ test('Personal workspaces retain separate card orders and survive reload',async 
   await page.getByRole('button',{name:'Настроить дашборд',exact:true}).click();
   await page.getByRole('textbox',{name:'Название рабочего пространства'}).fill('Моя аналитика');
   await page.getByRole('button',{name:'Создать пространство',exact:true}).click();
-  await page.getByRole('button',{name:'Выше: Средний чек',exact:true}).click();
+  for(let i=0;i<5;i++) await page.getByRole('button',{name:'Выше: Средний чек',exact:true}).click();
   await page.getByRole('button',{name:'Готово',exact:true}).click();
   await expect(first).toHaveAttribute('data-executive-card','average');
   await page.reload();
@@ -254,6 +254,7 @@ test('Executive CSV export contains the displayed metrics and omits unavailable 
   }}}));
   await page.reload();
   await expect(page.locator('#sales-turnover-chart')).toBeVisible();
+  await page.locator('#exec-chart-mode').selectOption('interval');
   const downloadPromise=page.waitForEvent('download');
   await page.locator('#btn-export').click();
   const download=await downloadPromise;
@@ -307,6 +308,7 @@ test('Restaurant filters batch selections, preserve search and apply the exact s
   await page.reload();
   await expect(page.locator('.rest-restaurant-check')).toHaveCount(3);
   const count=()=>requests.length, initial=count();
+  await page.locator('#v47-multi-select summary').click();
   const search=page.locator('#rest-search');
   await search.fill('Бета');
   await page.locator('.rest-restaurant-check[value="b"]').uncheck();
@@ -323,6 +325,7 @@ test('Restaurant filters batch selections, preserve search and apply the exact s
   await page.locator('#exec-rest-apply').click();
   await expect.poll(()=>requests.at(-1)?.restaurant_keys).toEqual(['a']);
   await expect(page.locator('#exec-rest-count')).toHaveText('Выбрано 1 из 3');
+  await page.locator('#v47-multi-select summary').click();
   await expect(page.locator('#exec-rest-apply')).toBeDisabled();
 });
 
@@ -413,6 +416,7 @@ test('Territory filter intersects restaurant selection and groups authorized ana
   await territory.selectOption('10');
   await expect.poll(()=>requests.at(-1)?.restaurant_keys).toEqual(['a','c']);
   await expect(page.locator('.rest-restaurant-check')).toHaveCount(2);
+  await page.locator('#v47-multi-select summary').click();
   await page.locator('.rest-restaurant-check[value="c"]').uncheck();
   await page.locator('#exec-rest-apply').click();
   await expect.poll(()=>requests.at(-1)?.restaurant_keys).toEqual(['a']);
@@ -447,4 +451,24 @@ test('Deviation queue flags each declining channel and remembers reviews within 
   await page.locator('#sales-sidebar [data-view="factors"]').click();
   await expect(metrics).toContainText('Эффект чеков');
   await expect(metrics.locator('article').first().locator('strong')).toHaveText('—');
+});
+
+
+test('Approved V4.7 overview restores four widgets, default card order and clickable ranking',async ({page})=>{
+  await openSales(page);
+  await page.route('**/api/sales/dashboard',route=>route.fulfill({json:{success:true,data:{overview:{total_sales:1500,has_data:true,previous_metrics:{total_sales:1200,hall_sales:800,delivery_sales:400}},by_order_type:[{type:'Зал',sales:1000},{type:'Доставка',sales:500}],imports:[],executive_restaurants:[{key:'a',name:'Альфа',current:{sales:1000},previous:{sales:800}},{key:'b',name:'Бета',current:{sales:500},previous:{sales:400}}]}}}));
+  await page.reload();
+  await expect(page.getByRole('heading',{name:'Обзор продаж',exact:true})).toBeVisible();
+  await expect(page.locator('.sales-v2-kpis > article')).toHaveCount(7);
+  expect(await page.locator('.sales-v2-kpis > article').evaluateAll(nodes=>nodes.map(n=>n.dataset.executiveCard))).toEqual(['sales','change','hall','delivery','checks','average','discounts']);
+  expect(await page.locator('.sales-chart-filter-layout > [data-widget]').evaluateAll(nodes=>nodes.map(n=>n.dataset.widget))).toEqual(['trend','structure','ranking','insights']);
+  await expect(page.locator('#exec-chart-mode')).toHaveValue('cumulative');
+  await expect(page.locator('.v47-structure')).toContainText('66.7%');
+  await expect(page.locator('.v47-insights')).toContainText('Положительная динамика');
+  await page.locator('[data-v47-sort="sales"]').click();
+  await expect(page.locator('#v47-ranking-body tr').first()).toContainText('Бета');
+  await page.getByRole('button',{name:'01 Бета'}).click();
+  await expect(page.getByRole('dialog',{name:'Бета',exact:true})).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog',{name:'Бета',exact:true})).toHaveCount(0);
 });

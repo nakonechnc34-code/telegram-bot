@@ -293,3 +293,35 @@ test('KPI drill-down displays authorized restaurant values and restores focus',a
   await expect(page.locator('#period-select')).toBeVisible();
   await expect(page.locator('#restaurant-select')).toBeVisible();
 });
+
+test('Restaurant filters batch selections, preserve search and apply the exact selected scope',async ({page})=>{
+  await openSales(page);
+  const requests=[];
+  await page.route('**/api/sales/restaurants',route=>route.fulfill({json:{success:true,data:[
+    {key:'a',name:'Альфа'},{key:'b',name:'Бета'},{key:'c',name:'Гамма'}
+  ]}}));
+  await page.route('**/api/sales/dashboard',route=>{
+    requests.push(route.request().postDataJSON());
+    return route.fulfill({json:{success:true,data:{overview:{total_sales:100,has_data:true},imports:[]}}});
+  });
+  await page.reload();
+  await expect(page.locator('.rest-restaurant-check')).toHaveCount(3);
+  const count=()=>requests.length, initial=count();
+  const search=page.locator('#rest-search');
+  await search.fill('Бета');
+  await page.locator('.rest-restaurant-check[value="b"]').uncheck();
+  await expect(search).toHaveValue('Бета');
+  expect(count()).toBe(initial);
+  await expect(page.locator('#exec-rest-count')).toHaveText('Выбрано 2 из 3');
+  await search.clear();
+  await page.locator('.rest-restaurant-check[value="c"]').uncheck();
+  expect(count()).toBe(initial);
+  await page.locator('#exec-rest-reset').click();
+  await expect(page.locator('#exec-rest-count')).toHaveText('Выбрано 3 из 3');
+  await page.locator('.rest-restaurant-check[value="b"]').uncheck();
+  await page.locator('.rest-restaurant-check[value="c"]').uncheck();
+  await page.locator('#exec-rest-apply').click();
+  await expect.poll(()=>requests.at(-1)?.restaurant_keys).toEqual(['a']);
+  await expect(page.locator('#exec-rest-count')).toHaveText('Выбрано 1 из 3');
+  await expect(page.locator('#exec-rest-apply')).toBeDisabled();
+});

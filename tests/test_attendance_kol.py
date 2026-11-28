@@ -32,6 +32,8 @@ def test_postgres_kol_uses_confirmed_cashflow_and_current_sales():
             cur.execute("""
                 CREATE TABLE restaurants(key TEXT PRIMARY KEY, name TEXT, territory_manager_id BIGINT);
                 CREATE TABLE payments(id INTEGER PRIMARY KEY, amount NUMERIC(10,2), payment_date DATE, status TEXT, record_type TEXT);
+                CREATE TABLE timesheet_payment_registers(id INTEGER PRIMARY KEY, state TEXT, actual_date DATE);
+                CREATE TABLE timesheet_payment_register_lines(register_id INTEGER, restaurant_key TEXT, amount NUMERIC(18,2));
                 CREATE TABLE sales_records(restaurant_key TEXT, sale_date DATE, total_amount NUMERIC(12,2));
                 INSERT INTO restaurants VALUES ('a','=literal',1),('b','Restaurant B',1);
                 INSERT INTO payments VALUES (1,100,'2026-11-01','approved','payout'),

@@ -457,6 +457,7 @@ dateInput.value = [today.getFullYear(), String(today.getMonth() + 1).padStart(2,
     String(today.getDate()).padStart(2, '0')].join('-');
 for (const [key, label] of Object.entries(labels)) editForm.elements.status.add(new Option(label, key));
 function clearSession(){
+    resetPayments();
     kolVersion++;
     byId('kol-result').replaceChildren();
     byId('kol-status').textContent = '';
@@ -727,7 +728,7 @@ for (const [id, resource] of [['kol-plan-form','plans'],['kol-attribution-form',
     });
 }
 
-const pageNames = ['Главная','Табель','Начисления','Отчёты','Согласование','Настройки','Панель загрузки','Ставки сотрудников'];
+const pageNames = ['Главная','Табель','Начисления','Отчёты','Согласование','Настройки','Панель загрузки','Ставки сотрудников','Выплаты'];
 
 const approvalLabels = {draft:'Черновик',pending:'На согласовании',approved:'Утверждён',returned:'Возвращён на доработку'};
 let approvalVersion = 0;
@@ -959,6 +960,8 @@ function showPage(index) {
     byId('home-panel').hidden = index !== 0;
     byId('timesheet-panel').hidden = index !== 1;
     byId('future-panel').hidden = index !== 5;
+    byId('payment-panel').hidden = index !== 8;
+    if(index===8&&token)openPayments();
     byId('rates-panel').hidden = index !== 7;
     if(index===7&&token)loadRates();else resetRates();
     if(index===5 && token)loadRounding();else resetRounding();
@@ -1090,6 +1093,213 @@ byId('registry-form').addEventListener('submit', event => {
     event.preventDefault();
     changeMatchingRegistry('POST', Object.fromEntries(new FormData(event.currentTarget)));
 });
+
+const paymentApi = '/api/timesheet/payment-registers';
+const paymentStates = {draft:'Черновик',reserved:'Резерв',approved:'Утверждён',confirmed:'Выплачен',cancelled:'Отменён',
+    pending:'На согласовании HR', rejected:'Отклонено'};
+const paymentActions = {reserve:'Зарезервировать',approve:'Утвердить HR',confirm:'Подтвердить выплату',cancel:'Отменить'};
+let paymentVersion = 0, paymentDetailsVersion = 0, paymentSelection, paymentPolicy, paymentAccountRows = [];
+let paymentRequests = new WeakMap();
+let paymentCanApprove = false;
+function resetPayments() {
+    paymentVersion++;
+    paymentDetailsVersion++;
+    paymentSelection = undefined;
+    paymentPolicy = undefined;
+    paymentAccountRows = [];
+    paymentCanApprove = false;
+    paymentRequests = new WeakMap();
+    byId("payment-panel").querySelectorAll("form").forEach(form => form.reset());
+    for (const id of ['payment-account-rows','payment-register-rows','payment-line-rows','payment-events','payment-actions','payment-company-history','payment-supplement-rows']) {
+        byId(id).replaceChildren();
+    }
+    for (const id of ['payment-policy','payment-register-title','payment-status']) byId(id).textContent = '';
+    byId('payment-details').hidden = true;
+}
+function fillPaymentRow(target, fields) {
+    const row = target.insertRow();
+    for (const value of fields) row.insertCell().textContent = value ?? '—';
+    return row;
+}
+function paymentAmount(value) {return value.trim().replace(',', '.');}
+function paymentFields(form) {return Object.fromEntries(new FormData(form));}
+function rememberPaymentRequest(form, body, key) {
+    const signature = JSON.stringify(body);
+    const prior = paymentRequests.get(form);
+    const id = prior?.signature === signature ? prior.id : crypto.randomUUID();
+    paymentRequests.set(form,{signature,id});
+    return {...body,[key]:id};
+}
+async function savePayment(form, path, body) {
+    const currentToken = token;
+    const button = form.querySelector('button[type=submit]');
+    button.disabled = true;
+    try {
+        const response = await api(path,{body:JSON.stringify(body)});
+        if (token !== currentToken) return;
+        paymentRequests.delete(form);
+        form.reset();
+        await openPayments();
+        if (token !== currentToken) return;
+        if (response.id && (path === paymentApi || path.endsWith('/transition'))) {
+            await openPaymentRegister(response.id);
+        }
+        if (token === currentToken) byId('payment-status').textContent = 'Операция сохранена';
+    } catch (error) {
+        if (token === currentToken) byId('payment-status').textContent = error.message;
+    } finally {
+        button.disabled = false;
+    }
+}
+async function openPayments() {
+    const version = ++paymentVersion;
+    byId('payment-status').textContent = '';
+    const [registers, accounts, companies, supplements] = await Promise.allSettled([
+        api(paymentApi,{method:'GET'}), api(paymentApi+'/accounts',{method:'GET'}),
+        api(paymentApi+'/companies',{method:'GET'}), api(paymentApi+'/supplements',{method:'GET'})
+    ]);
+    if (version !== paymentVersion || !token) return;
+    for (const id of ['payment-register-rows','payment-account-rows','payment-company-history','payment-supplement-rows']) byId(id).replaceChildren();
+    const privileged = registers.status === 'fulfilled' && accounts.status === 'fulfilled' && companies.status === 'fulfilled';
+    for (const id of ['payment-create','payment-companies']) byId(id).hidden = !privileged;
+    byId('payment-supplement').hidden = supplements.value?.can_create !== true;
+    byId('payment-supplement-decision').hidden = supplements.value?.can_decide !== true;
+    paymentCanApprove = privileged && registers.value.can_approve;
+    byId('payment-policy').textContent = '';
+    if (privileged) {
+        paymentPolicy = registers.value.policy;
+        byId('payment-policy').textContent = paymentPolicy ? 'Правило резерва: вниз, коэффициент справочный.' :
+            'Рабочая политика выключена. Доступны черновики и отмена.';
+        for (const register of registers.value.registers) {
+            const row = fillPaymentRow(byId('payment-register-rows'),[null,register.planned_date,paymentStates[register.state],register.amount]);
+            const button = document.createElement('button');
+            button.textContent = 'Открыть №' + register.id;
+            button.addEventListener('click', () => openPaymentRegister(register.id));
+            row.cells[0].replaceChildren(button);
+        }
+        const options = companies.value.companies.filter(x => x.active);
+        for (const id of ['payment-create','payment-coefficient-form']) {
+            byId(id).elements.company_id.replaceChildren(...options.map(x => new Option(x.name,String(x.id))));
+        }
+        for (const company of companies.value.companies) {
+            for (const item of company.history) {
+                const element = document.createElement('li');
+                element.textContent = company.name + ' · ' + item.from + ' · ' + item.coefficient + ' · автор №' + item.created_by;
+                byId('payment-company-history').append(element);
+            }
+        }
+        paymentAccountRows = accounts.value.accounts;
+        paymentAccountRows.forEach((account,index) => {
+            const row = fillPaymentRow(byId('payment-account-rows'),[account.full_name,account.restaurant_name,account.month_start,
+                account.total_salary,account.extra,account.reserved,account.paid,account.available,null]);
+            const amount = document.createElement('input');
+            amount.name = 'amount-' + index;
+            amount.inputMode = 'decimal';
+            amount.setAttribute('aria-label','Запросить выплаты сотруднику ' + account.full_name + ' за ' + account.month_start);
+            amount.disabled = account.needs_reconciliation || Number(account.available) <= 0;
+            if (account.needs_reconciliation) amount.placeholder = 'Требуется сверка';
+            row.cells[8].replaceChildren(amount);
+        });
+    }
+    if (supplements.status === 'fulfilled') {
+        for (const item of supplements.value.supplements) {
+            fillPaymentRow(byId('payment-supplement-rows'),[item.id,item.restaurant_name,item.user_id,item.month_start,
+                item.amount,item.comment,paymentStates[item.state]]);
+        }
+    } else {
+        byId('payment-status').textContent = supplements.reason.message;
+    }
+}
+async function openPaymentRegister(id) {
+    const version = ++paymentDetailsVersion;
+    const currentToken = token;
+    try {
+        const register = await api(paymentApi+'/'+id,{method:'GET'});
+        if (version !== paymentDetailsVersion || token !== currentToken) return;
+        paymentSelection = register;
+        const result = byId('payment-details');
+        result.hidden = false;
+        byId('payment-register-title').textContent = 'Реестр №' + id + ' · ' + paymentStates[register.state];
+        for (const key of ['payment-line-rows','payment-events','payment-actions']) byId(key).replaceChildren();
+        byId('payment-transition').hidden = true;
+        byId('payment-transition').reset();
+        for (const line of register.lines) {
+            fillPaymentRow(byId('payment-line-rows'),[line.employee_name ?? line.user_id,line.restaurant_key,line.month_start,
+                line.hourly_rate,line.whole_hours,line.amount,line.debt_after]);
+        }
+        for (const event of register.events) {
+            const row = document.createElement('li');
+            row.textContent = event.occurred_at + ' · ' + (paymentActions[event.action] ?? 'Создание') + ' · №' + event.actor_id +
+                (event.note ? ' · ' + event.note : '');
+            byId('payment-events').append(row);
+        }
+        const candidates = {draft:['reserve','cancel'],reserved:['approve','cancel'],approved:['confirm','cancel'],confirmed:[],cancelled:[]};
+        for (const action of candidates[register.state]) {
+            if (['approve','confirm'].includes(action) && !paymentCanApprove) continue;
+            const button = document.createElement('button');
+            button.textContent = paymentActions[action];
+            button.disabled = action !== 'cancel' && !paymentPolicy;
+            button.addEventListener('click', () => {
+                const form = byId('payment-transition');
+                form.dataset.action = action;
+                form.hidden = false;
+                for (const name of ['reason','actual_date','external_reference','amount']) {
+                    const field = form.elements[name];
+                    const visible = name === 'reason' ? action === 'cancel' : action === 'confirm';
+                    field.closest('label').hidden = !visible;
+                    field.required = visible;
+                }
+            });
+            byId('payment-actions').append(button);
+        }
+        if (register.state === 'confirmed' || (register.state === 'approved' && paymentPolicy === register.policy)) {
+            const button = document.createElement('button');
+            button.textContent = 'Скачать Excel реестра';
+            button.addEventListener('click',async () => {
+                try {
+                    const file = await api(paymentApi+'/'+id+'/excel',{method:'GET',binary:true});
+                    if (token !== currentToken) return;
+                    const url = URL.createObjectURL(file), link = document.createElement('a');
+                    link.href=url;link.download='payment-register-'+id+'.xlsx';link.click();
+                    setTimeout(()=>URL.revokeObjectURL(url),1000);
+                } catch(error) {if (token === currentToken) byId('payment-status').textContent=error.message;}
+            });
+            byId('payment-actions').append(button);
+        }
+    } catch(error) {if (token === currentToken) byId('payment-status').textContent=error.message;}
+}
+byId('payment-create').addEventListener('submit',event => {
+    event.preventDefault();
+    const form = event.currentTarget, data = paymentFields(form);
+    const lines = paymentAccountRows.flatMap((item,index) => data['amount-'+index]?.trim() ? [{
+        restaurant_key:item.restaurant_key,month_start:item.month_start,user_id:item.user_id,amount:paymentAmount(data['amount-'+index])
+    }] : []);
+    savePayment(form,paymentApi,rememberPaymentRequest(form,{company_id:Number(data.company_id),planned_date:data.planned_date,lines},'request_id'));
+});
+byId('payment-transition').addEventListener('submit',event => {
+    event.preventDefault();
+    if (!paymentSelection) return;
+    const form = event.currentTarget, data = paymentFields(form);
+    const body = {action:form.dataset.action,reason:data.reason,actual_date:data.actual_date,external_reference:data.external_reference,
+        amount:paymentAmount(data.amount)};
+    savePayment(form,paymentApi+'/'+paymentSelection.id+'/transition',rememberPaymentRequest(form,body,'operation_id'));
+});
+for (const [id,path] of [['payment-company-form','companies'],['payment-coefficient-form','companies'],['payment-supplement','supplements'],['payment-supplement-decision','supplements']]) {
+    byId(id).addEventListener('submit',event => {
+        event.preventDefault();
+        const form = event.currentTarget, body = paymentFields(form);
+        let suffix = '/'+path;
+        if (id==='payment-coefficient-form') suffix += '/'+Number(body.company_id)+'/coefficients';
+        if (id==='payment-supplement-decision') suffix += '/'+Number(body.id)+'/decision';
+        if (body.coefficient) body.coefficient = paymentAmount(body.coefficient);
+        if (id==='payment-supplement') {
+            body.amount = paymentAmount(body.amount);
+            body.user_id = Number(body.user_id);
+            body.month_start = body.month+'-01';
+        }
+        savePayment(form,paymentApi+suffix,id==='payment-supplement' ? rememberPaymentRequest(form,body,'request_id') : body);
+    });
+}
 
 showPage(0);
 startTimesheet();

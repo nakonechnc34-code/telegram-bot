@@ -35,18 +35,23 @@ def load_period(cursor, start, end, restaurant_keys, *, all_restaurants):
                 ORDER BY effective_from DESC LIMIT 1
             ) plan ON TRUE
             GROUP BY sales.restaurant_key
-        ), payouts AS (
-            SELECT pl.restaurant_key, SUM(p.amount) AS paid
+        ), payment_facts AS (
+            SELECT pl.restaurant_key,p.amount
             FROM payments p JOIN timesheet_kol_payment_locations pl ON pl.payment_id = p.id
             WHERE p.status = 'approved' AND p.record_type = 'payout'
                 AND p.payment_date BETWEEN %s AND %s AND pl.restaurant_key = ANY(%s)
-            GROUP BY pl.restaurant_key
+            UNION ALL
+            SELECT l.restaurant_key,l.amount FROM timesheet_payment_register_lines l
+            JOIN timesheet_payment_registers r ON r.id=l.register_id
+            WHERE r.state='confirmed' AND r.actual_date BETWEEN %s AND %s AND l.restaurant_key=ANY(%s)
+        ), payouts AS (
+            SELECT restaurant_key,SUM(amount) AS paid FROM payment_facts GROUP BY restaurant_key
         )
         SELECT r.key, r.name, r.territory_manager_id, s.turnover, s.target, COALESCE(p.paid,0) AS paid
         FROM restaurants r LEFT JOIN sales_totals s ON s.restaurant_key = r.key
         LEFT JOIN payouts p ON p.restaurant_key = r.key
         WHERE r.key = ANY(%s) ORDER BY r.name, r.key
-    """, (start, end, restaurant_keys, start, end, restaurant_keys, restaurant_keys))
+    """, (start, end, restaurant_keys, start, end, restaurant_keys, start, end, restaurant_keys, restaurant_keys))
     source = cursor.fetchall()
     cursor.execute("""
         SELECT COUNT(*) AS count, COALESCE(SUM(p.amount),0) AS amount

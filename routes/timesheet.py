@@ -1715,14 +1715,31 @@ async def handle_payment_add(request):
         return web.json_response({"error": "forbidden_edit_other"}, status=403)
 
     def _sync():
+        from utils.payment_registers import active_policy
+
         with get_conn() as conn:
             with conn.cursor() as cur:
+                cur.execute("SELECT pg_advisory_xact_lock(814726, 2)")
+                if active_policy():
+                    return False
+                cur.execute("SELECT to_regclass('timesheet_payment_register_lines')")
+                if cur.fetchone()[0]:
+                    cur.execute("""
+                        SELECT 1 FROM timesheet_payment_register_lines l
+                        JOIN timesheet_payment_registers r ON r.id=l.register_id
+                        WHERE l.user_id=%s AND r.state IN ('reserved','approved','confirmed') LIMIT 1
+                    """, (target_uid,))
+                    if cur.fetchone():
+                        return False
                 cur.execute("""
                     INSERT INTO payments (user_id, amount, comment, created_by, record_type, status, payment_date)
                     VALUES (%s, %s, %s, %s, 'payout', 'approved', COALESCE(%s::date, CURRENT_DATE))
                 """, (target_uid, amount, comment, user["user_id"], payment_date))
 
-    await _run(_sync)
+        return True
+
+    if not await _run(_sync):
+        return web.json_response({"error": "Используйте серверный реестр выплат"}, status=409)
     return web.json_response({"ok": True})
 
 
@@ -1986,6 +2003,17 @@ def _sync_approval_transition(user, key, month, action, comment, revision):
             target = transitions.get((row["status"],action))
             if not target or revision != row["revision"]:
                 return 409, {"error":"approval_conflict"}
+            if action == "reopen":
+                cur.execute("SELECT to_regclass('timesheet_payment_register_lines') AS register_table")
+                if cur.fetchone()["register_table"]:
+                    cur.execute("""
+                        SELECT 1 FROM timesheet_payment_register_lines l
+                        JOIN timesheet_payment_registers r ON r.id=l.register_id
+                        WHERE l.restaurant_key=%s AND l.month_start=%s
+                          AND r.state IN ('reserved','approved','confirmed') LIMIT 1
+                    """, (key, month))
+                    if cur.fetchone():
+                        return 409, {"error": "Период связан с реестром выплат. Требуется финансовая сверка."}
             if target == "approved":
                 cur.execute("WITH effective AS (" + _EFFECTIVE_ATTENDANCE_SQL + """)
                     SELECT DISTINCT u.user_id,u.full_name

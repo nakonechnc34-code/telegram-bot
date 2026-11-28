@@ -693,7 +693,7 @@
             const coverage=rows.reduce((n,r)=>n+r.actual_days,0);
             const possible=rows.length*days;
             const tile=(title,v)=>'<div class="executive-channel-tile"><span>'+title+'</span><strong>'+v+'</strong></div>';
-            DOM.content.innerHTML='<div class="intro"><div><h2>План-факт</h2><p>'+esc(formatDate(from)+' — '+formatDate(to))+' · Факт по загруженным отчётам iiko</p></div><button id="exec-plan-export" type="button" class="btn btn-secondary">Экспорт CSV</button></div>'+
+            DOM.content.innerHTML='<div class="intro"><div><h2>План-факт</h2><p>'+esc(formatDate(from)+' — '+formatDate(to))+' · Факт по загруженным отчётам iiko</p></div></div>'+
                 '<section class="panel"><div class="executive-channel-summary">'+tile('План выбранных ресторанов',value(planAll))+tile('Загруженный факт',value(actualAll))+tile('Покрытие факта (ресторан-дни)',coverage+' / '+possible)+'</div><p class="section-note">Неполный план не считается полным. Процент выполнения сопоставляет загруженный факт с полным планом периода, в том числе в течение текущего дня.</p></section>'+
                 '<section class="panel"><h3>Выполнение плана по ресторанам</h3><div class="table-wrap executive-table"><table class="table" id="exec-plan-table"><thead><tr><th>Ресторан</th><th>План</th><th>Факт</th><th>Выполнение</th><th>Отклонение</th><th>Дни плана / факта</th></tr></thead><tbody>'+rows.map(r=>{
                     const p=pct(r),d=diff(r);
@@ -710,7 +710,7 @@
                     showToast('План сохранён');if(state.view==='plans'&&requestId===state.dashboardRequest)await renderExecutivePlans();
                 }catch(e){showToast(e.message,'error');}finally{button.disabled=false;}});
             }
-            document.getElementById('exec-plan-export').onclick=()=>executiveExportTable(document.getElementById('exec-plan-table'),'sales-plans.csv');
+
         }catch(e){if(state.view==='plans'&&requestId===state.dashboardRequest)DOM.content.innerHTML='<section class="panel"><p role="alert">'+esc(e.message)+'</p><button class="btn btn-secondary" id="exec-plan-retry">Повторить</button></section>',document.getElementById('exec-plan-retry').onclick=renderExecutivePlans;}
     }
 
@@ -725,12 +725,12 @@
         const link=document.createElement('a');link.href=url;link.download=filename;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
     }
     function executiveTableRows(table){
-        return Array.from(table.querySelectorAll('tr:not([hidden])')).map(row=>Array.from(row.cells).filter(cell=>!cell.querySelector('button')||cell.querySelector('select')).map(cell=>cell.querySelector('select')?.selectedOptions[0]?.textContent??cell.textContent.trim()));
+        return Array.from(table.querySelectorAll('tr:not([hidden])')).map(row=>Array.from(row.cells).filter(cell=>!cell.querySelector('button')||cell.querySelector('select,.exec-alert-state')).map(cell=>cell.querySelector('select')?.selectedOptions[0]?.textContent??cell.querySelector('.exec-alert-state')?.textContent??cell.textContent.trim()));
     }
     function executiveExportTable(table,filename){executiveDownloadCSV(executiveTableRows(table),filename);}
     function executiveExportPage(){
         const filename='sales-'+state.view+'.csv';
-        if(state.view==='deviations'&&document.getElementById('executive-export')){document.getElementById('executive-export').click();return;}
+        if(state.view==='plans'){const table=document.getElementById('exec-plan-table');if(table){executiveExportTable(table,filename);return;}}
         if(state.view==='overview'){
             const cards=Array.from(DOM.content.querySelectorAll('.sales-v2-kpi:not([hidden])'));
             if(!cards.length){showToast('Дождитесь загрузки данных','error');return;}
@@ -748,7 +748,7 @@
         if(state.view==='reports'&&state.reportIndex===null){
             executiveDownloadCSV([['Отчёт','Описание'],...salesReportCatalog.map(r=>[r.name,r.description])],filename);return;
         }
-        const tables=Array.from(DOM.content.querySelectorAll('table')).filter(t=>!t.closest('.hourly-mobile-results'));
+        const tables=Array.from(DOM.content.querySelectorAll('table')).filter(t=>!t.closest('.hourly-mobile-results,[hidden]'));
         if(!tables.length){showToast('Нет загруженных данных для экспорта','error');return;}
         const rows=[];
         tables.forEach((table,i)=>{if(i)rows.push([]);rows.push(...executiveTableRows(table));});
@@ -779,7 +779,7 @@
         const head=cols=>'<thead><tr>'+cols.map(c=>'<th scope="col">'+esc(c)+'</th>').join('')+'</tr></thead>';
         const table=(cols,body)=>'<div class="table-wrap executive-table"><table class="table">'+head(cols)+'<tbody>'+body+'</tbody></table></div>';
         const tr=(r,cells)=>'<tr><th scope="row">'+esc(r.name)+'</th>'+cells.map(c=>'<td>'+c+'</td>').join('')+'</tr>';
-        DOM.content.innerHTML='<div class="intro"><div><h2>'+titles[view]+'</h2><p>'+subtitles[view]+'</p><p class="section-note">Период: '+esc(period)+' · Сравнение: '+esc(comparison)+' · '+esc(executiveChannelLabels[data.overview?.channel||'all']||'Все каналы')+'</p></div><button type="button" class="btn btn-secondary" id="executive-export">Экспорт CSV</button></div>'+
+        DOM.content.innerHTML='<div class="intro"><div><h2>'+titles[view]+'</h2><p>'+subtitles[view]+'</p><p class="section-note">Период: '+esc(period)+' · Сравнение: '+esc(comparison)+' · '+esc(executiveChannelLabels[data.overview?.channel||'all']||'Все каналы')+'</p></div></div>'+
           (view==='restaurants'?'<section class="panel"><h3>Сравнение ресторанов</h3><div class="executive-compare-controls"><label>Ресторан A<select id="exec-compare-a" class="form-input"></select></label><label>Ресторан B<select id="exec-compare-b" class="form-input"></select></label></div><div id="exec-compare-result"></div></section>':'')+
           '<section class="panel"><div class="executive-compare-controls"><label>Поиск ресторана<input id="exec-rest-search" type="search" class="form-input" placeholder="Название"></label>'+(view==='deviations'?'<label>Порог падения<select id="exec-threshold" class="form-input"><option value="0">Любое</option><option value="5">От 5%</option><option value="10">От 10%</option><option value="15">От 15%</option></select></label>':'')+'</div><div id="exec-analytics-result"></div></section>';
         const result=document.getElementById('exec-analytics-result');
@@ -837,16 +837,6 @@
         };
         document.getElementById('exec-rest-search').addEventListener('input',render);
         document.getElementById('exec-threshold')?.addEventListener('change',render);
-        document.getElementById('executive-export').addEventListener('click',()=>{
-            const exportRows=[...(!summary.hidden?summary.querySelectorAll('tr'):[]),...result.querySelectorAll('tr')];
-            const csv=exportRows.map(row=>Array.from(row.cells).map(cell=>{
-                let value=(cell.querySelector('.exec-alert-state')?.textContent||cell.textContent).trim();
-                if(/^[=+@\-]/.test(value)&&!/^[+-]?[\d\s,.]+(?:\s?[₽%])?$/.test(value))value="'"+value;
-                return '"'+value.replace(/"/g,'""')+'"';
-            }).join(';')).join('\r\n');
-            const url=URL.createObjectURL(new Blob(['\ufeff',csv],{type:'text/csv;charset=utf-8'}));
-            const link=document.createElement('a');link.href=url;link.download='sales-'+view+'.csv';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
-        });
         if(view==='restaurants'){
             const a=document.getElementById('exec-compare-a'),b=document.getElementById('exec-compare-b');
             [a,b].forEach(select=>{all.forEach(r=>{const op=document.createElement('option');op.value=r.key;op.textContent=r.name;select.append(op);});});
@@ -937,7 +927,7 @@
                 '<div class="sales-chart-filter-layout">'+
                 '<section class="sales-v2-panel sales-leading-chart"><div class="sales-v2-panel-head"><div><div class="sales-v2-eyebrow">ТОВАРООБОРОТ</div><h3>'+(turnoverChart.granularity==='hour'?'Почасовой ТО':'ТО по дням')+'</h3></div><span class="sales-v2-muted">'+esc(availableDates)+'</span></div>'+
                 '<div class="executive-chart-mode"><label>Режим графика <select class="form-input" id="exec-chart-mode"><option value="interval">За каждый интервал</option><option value="cumulative">Накопительный</option></select></label><span id="exec-chart-mode-note" class="sales-v2-muted"></span></div>'+
-                '<div class="sales-chart-switches"><label><input type="checkbox" data-sales-chart-series="total" checked> Общий ТО</label><label><input type="checkbox" data-sales-chart-series="hall"> Зал</label><label><input type="checkbox" data-sales-chart-series="delivery"> Доставка</label><label><input type="checkbox" data-sales-chart-series="previous" '+(turnoverChart.previous_has_data?'':'disabled')+'> '+esc(turnoverChart.comparison_label||'Аналогичный период')+'</label></div>'+
+                '<div class="sales-chart-switches"><label><input type="checkbox" data-sales-chart-series="total" checked> Общий ТО</label><label><input type="checkbox" data-sales-chart-series="hall"> Зал</label><label><input type="checkbox" data-sales-chart-series="delivery"> Доставка</label><label><input type="checkbox" data-sales-chart-series="previous" '+(turnoverChart.previous_has_data?'checked':'disabled')+'> '+esc(turnoverChart.comparison_label||'Аналогичный период')+'</label></div>'+
                 '<div class="rest-graph-area sales-leading-chart-area"><canvas id="sales-turnover-chart" tabindex="0" role="img" aria-label="График товарооборота. Стрелки влево и вправо для просмотра значений" aria-describedby="executive-chart-reading"></canvas><div class="executive-chart-tooltip" id="executive-chart-tooltip" hidden></div></div>'+
                 '<div class="executive-chart-reading" id="executive-chart-reading" aria-live="polite">Наведите на график или используйте стрелки на клавиатуре.</div>'+
                 '<p class="sales-v2-muted">Для сравнения используются фактически загруженные данные iiko. Зал и доставка определяются настройками типов заказов.</p></section>'+

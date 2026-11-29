@@ -28,16 +28,18 @@ def payout_database(monkeypatch):
         cur.execute(f"CREATE SCHEMA {schema}; SET LOCAL search_path TO {schema}")
         cur.execute("""
             CREATE TABLE restaurants(key TEXT PRIMARY KEY, name TEXT NOT NULL, territory_manager_id BIGINT);
-            CREATE TABLE users(user_id BIGINT PRIMARY KEY, restaurant_key TEXT, is_fired BOOLEAN, full_name TEXT);
+            CREATE TABLE users(user_id BIGINT PRIMARY KEY, restaurant_key TEXT, is_fired BOOLEAN, full_name TEXT, position TEXT DEFAULT 'Cook');
+            CREATE TABLE control_guest_identity_history(user_id BIGINT,full_name TEXT,login TEXT);
             CREATE TABLE payments(id INTEGER PRIMARY KEY, user_id BIGINT, amount NUMERIC(10,2), payment_date DATE, status TEXT, record_type TEXT);
             CREATE TABLE timesheet_approvals(restaurant_key TEXT,month_start DATE,revision INTEGER,status TEXT);
             CREATE TABLE timesheet_accrual_snapshots(restaurant_key TEXT,month_start DATE,revision INTEGER,user_id BIGINT,
               full_name TEXT,restaurant_name TEXT,rate NUMERIC,total_salary NUMERIC(18,2),
+              worked_minutes INTEGER DEFAULT 10410,position TEXT DEFAULT 'Cook',payment_type TEXT DEFAULT 'hourly',
               PRIMARY KEY(restaurant_key,month_start,revision,user_id));
             INSERT INTO restaurants VALUES ('a','Restaurant A',22),('b','Restaurant B',23);
-            INSERT INTO users VALUES (7,'a',false,'Сотрудник');
+            INSERT INTO users(user_id,restaurant_key,is_fired,full_name) VALUES (7,'a',false,'Сотрудник');
             INSERT INTO timesheet_approvals VALUES ('a','2026-11-01',1,'approved');
-            INSERT INTO timesheet_accrual_snapshots VALUES ('a','2026-11-01',1,7,'=literal','Restaurant A',350,60725);
+            INSERT INTO timesheet_accrual_snapshots(restaurant_key,month_start,revision,user_id,full_name,restaurant_name,rate,total_salary) VALUES ('a','2026-11-01',1,7,'=literal','Restaurant A',350,60725);
         """)
         for _ in range(2):
             cur.execute(migration.read_text(encoding="utf-8"))
@@ -45,6 +47,8 @@ def payout_database(monkeypatch):
         for _ in range(2):
             cur.execute(migration.with_name("020_timesheet_legacy_payout_periods.sql").read_text(encoding="utf-8"))
             cur.execute(migration.with_name("022_timesheet_payment_policy_hold.sql").read_text(encoding="utf-8"))
+            cur.execute(migration.with_name("025_timesheet_supplement_workflow.sql").read_text(encoding="utf-8"))
+            cur.execute(migration.with_name("026_timesheet_finance_directories.sql").read_text(encoding="utf-8"))
 
     @contextmanager
     def connection():
@@ -83,7 +87,8 @@ def test_register_partials_idempotency_and_historical_parameters(payout_database
     with pytest.raises(register.RegisterConflict, match="зоны"):
         register.create_supplement(23,str(uuid4()),"a",MONTH,7,Decimal(2000),"Scope check")
     supplement = register.create_supplement(22,str(uuid4()),"a",MONTH,7,Decimal(2000),"Work")
-    register.decide_supplement(11,supplement,"approved","Verified")
+    register.submit_supplement(22,supplement,0)
+    register.decide_supplement(11,supplement,"approved","Verified",1)
     key = str(uuid4())
     first = draft(company,"30000",key)
     assert draft(company,"30000",key)["id"] == first["id"]
@@ -251,3 +256,87 @@ def test_cell_audit_tracks_committed_edits_and_restaurant_scope(payout_database)
     assert entries[1]["reason"] == "Исправлена смена"
     assert entries[1]["actor_name"] == "Сотрудник"
     assert timesheet._sync_cell_edit_history({"user_id":23},7,day,2**63-1)["entries"] == []
+
+def test_monthly_accounts_export_uses_exact_approved_snapshot(payout_database):
+    from routes.timesheet_payments import _monthly_accounts_excel
+    rows = register.recent_accounts(MONTH)
+    assert len(rows) == 1
+    assert rows[0]["worked_minutes"] == 10410
+    assert rows[0]["territory_key"] == "22"
+    assert register.recent_accounts(date(2026,10,1)) == []
+    book = load_workbook(BytesIO(_monthly_accounts_excel(rows)))
+    sheet = book.active
+    assert sheet["A2"].data_type == "s" and sheet["A2"].value == "=literal"
+    assert sheet["E2"].value == 173.5
+    assert sheet["I2"].value == 60725
+    assert sheet["L2"].value == 60725
+
+def test_supplement_draft_return_revision_and_accounting(payout_database):
+    request = str(uuid4())
+    id = register.create_supplement(22,request,"a",MONTH,7,Decimal("100.01"),"Draft","bonus",DAY)
+    assert register.create_supplement(22,request,"a",MONTH,7,Decimal("100.01"),"Draft","bonus",DAY) == id
+    assert register.recent_accounts(MONTH)[0]["extra"] == 0
+    with pytest.raises(register.RegisterConflict):
+        register.decide_supplement(11,id,"approved","",0)
+    with pytest.raises(register.RegisterConflict):
+        register.submit_supplement(23,id,0)
+    register.submit_supplement(22,id,0)
+    with pytest.raises(register.RegisterConflict):
+        register.edit_supplement(22,id,1,"a",MONTH,7,Decimal("200"),"Edit","bonus",DAY)
+    register.decide_supplement(11,id,"returned","Correct",1)
+    register.edit_supplement(22,id,2,"a",MONTH,7,Decimal("200.02"),"Corrected","bonus",DAY)
+    with pytest.raises(register.RegisterConflict):
+        register.submit_supplement(22,id,2)
+    register.submit_supplement(22,id,3)
+    assert register.recent_accounts(MONTH)[0]["extra"] == 0
+    register.decide_supplement(11,id,"approved","",4)
+    assert register.recent_accounts(MONTH)[0]["extra"] == Decimal("200.02")
+    row=register.supplements(22)[0]
+    assert [e["action"] for e in row["history"]] == ["create","submit","returned","edit","submit","approved"]
+    assert register.supplements(23) == []
+    with register.get_conn() as conn, conn.cursor() as cur:
+        cur.execute("INSERT INTO control_guest_identity_history VALUES (7,'Сотрудник','old')")
+    assert register.supplements(22) == []
+    assert register.supplement_options(22)["employees"] == []
+    with pytest.raises(register.RegisterConflict):
+        register.create_supplement(22,str(uuid4()),"a",MONTH,7,Decimal(100),"Scope")
+
+def test_register_preview_has_no_side_effect_and_rejects_changed_financial_data(payout_database,monkeypatch):
+    company=register.add_company(11,"Preview",MONTH,Decimal("1.1250"))
+    lines=[("a",MONTH,7,Decimal("1000.00"))]
+    preview=register.preview_register(company,DAY,lines)
+    assert preview["lines"][0]["whole_hours"] == 2
+    assert preview["lines"][0]["amount"] == Decimal("700.00")
+    assert register.recent_registers() == []
+    assert register.recent_accounts(MONTH)[0]["reserved"] == 0
+    register.add_coefficient(11,company,DAY,Decimal("1.2500"))
+    with pytest.raises(register.RegisterConflict,match="Обновите предпросмотр"):
+        register.create_register(11,str(uuid4()),company,DAY,lines,preview["fingerprint"])
+    assert register.recent_registers() == []
+    fresh=register.preview_register(company,DAY,lines)
+    request_id=str(uuid4())
+    draft=register.create_register(11,request_id,company,DAY,lines,fresh["fingerprint"])
+    assert draft["state"] == "draft"
+    assert register.recent_registers()[0]["employee_count"] == 1
+    assert register.recent_accounts(MONTH)[0]["reserved"] == 0
+    assert register.create_register(11,request_id,company,DAY,lines,fresh["fingerprint"])["id"] == draft["id"]
+
+def test_finance_directory_revisions_and_historical_labels(payout_database):
+    company=register.add_company(11,"Directory",MONTH,Decimal("1.1250"),"1234567890","Initial")
+    with pytest.raises(register.RegisterConflict):
+        register.add_company(11,"directory",MONTH,Decimal("1"))
+    register.edit_company(11,company,0,"Renamed","1234567890","Updated",False)
+    with pytest.raises(register.RegisterConflict):
+        register.edit_company(11,company,0,"Stale",None,"",True)
+    row=next(c for c in register.companies() if c["id"]==company)
+    assert row["name"]=="Renamed" and not row["active"] and row["revision"]==1
+    assert row["history"][0]["coefficient"]=="1.1250"
+    register.save_supplement_kind(11,"custom","Test kind",True)
+    id=register.create_supplement(22,str(uuid4()),"a",MONTH,7,Decimal("100"),"Reason","custom")
+    register.save_supplement_kind(11,"custom","Changed kind",False,0)
+    assert next(s for s in register.supplements() if s["id"]==id)["kind_name"]=="Test kind"
+    with pytest.raises(register.RegisterConflict):
+        register.create_supplement(22,str(uuid4()),"a",MONTH,7,Decimal("100"),"Reason","custom")
+    with register.get_conn() as conn,conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM timesheet_directory_events")
+        assert cur.fetchone()[0]==4

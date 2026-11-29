@@ -167,6 +167,16 @@ async def _sales_restaurant_scope(request, conn=None):
             and (allowed is None or r["key"] in allowed)]
 
 
+# Imported employee names are not reliable identifiers. Suppress exact historical
+# names and logins without exposing the identity registry to Sales clients.
+_SALES_EMPLOYEE_NAME = """CASE WHEN EXISTS (
+    SELECT 1 FROM control_guest_identity_history g
+    WHERE lower(btrim(sr.employee_name)) IN (
+        NULLIF(lower(btrim(g.full_name)), ''), NULLIF(lower(btrim(g.login)), '')
+    )
+) THEN NULL ELSE sr.employee_name END AS employee_name"""
+
+
 def _where(conditions, params):
     return f"WHERE {' AND '.join(conditions)}" if conditions else "", params
 
@@ -1246,7 +1256,11 @@ async def sales_records(request: web.Request) -> web.Response:
     async with pool.acquire() as conn:
         total = await conn.fetchval(f"SELECT COUNT(*) FROM sales_records sr {w}", *params)
         rows = await conn.fetch(
-            f"SELECT sr.*, r.name restaurant_name FROM sales_records sr "
+            f"SELECT sr.id, sr.restaurant_key, sr.sale_date, sr.category, sr.subcategory, "
+            f"sr.product_name, sr.sku, sr.quantity, sr.unit_price, sr.total_amount, "
+            f"sr.cost_amount, sr.profit_amount, sr.profit_margin, sr.payment_method, "
+            f"sr.shift_number, sr.discount_amount, {_SALES_EMPLOYEE_NAME}, "
+            f"r.name restaurant_name FROM sales_records sr "
             f"LEFT JOIN restaurants r ON r.key = sr.restaurant_key {w} "
             f"ORDER BY sr.sale_date DESC, sr.id DESC LIMIT ${idx} OFFSET ${idx+1}",
             *params, limit, (page - 1) * limit)
@@ -1323,7 +1337,7 @@ async def export_sales(request: web.Request) -> web.Response:
         rows = await conn.fetch(
             f"SELECT sr.sale_date, sr.restaurant_key, r.name restaurant_name, sr.category, "
             f"sr.product_name, sr.quantity, sr.unit_price, sr.total_amount, sr.cost_amount, "
-            f"sr.profit_amount, sr.payment_method, sr.employee_name "
+            f"sr.profit_amount, sr.payment_method, {_SALES_EMPLOYEE_NAME} "
             f"FROM sales_records sr LEFT JOIN restaurants r ON r.key = sr.restaurant_key {w} "
             f"ORDER BY sr.sale_date DESC", *params)
 
@@ -1338,6 +1352,10 @@ async def export_sales(request: web.Request) -> web.Response:
             ws.append([r["sale_date"], r["restaurant_name"], r["restaurant_key"], r["category"],
                        r["product_name"], r["quantity"], r["unit_price"], r["total_amount"],
                        r["cost_amount"], r["profit_amount"], r["payment_method"], r["employee_name"]])
+            # Never interpret imported text as an executable spreadsheet formula.
+            for cell in ws[ws.max_row]:
+                if isinstance(cell.value, str):
+                    cell.data_type = "s"
         for col in ws.columns:
             width = max((len(str(c.value)) for c in col if c.value), default=0) + 4
             ws.column_dimensions[col[0].column_letter].width = min(width, 40)

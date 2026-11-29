@@ -37,7 +37,7 @@ test('Desktop dashboard uses API data and opens checks without execution control
 test('Phone redirects to restricted mobile workspace with four sections',async({page})=>{
  await page.setViewportSize({width:390,height:844});
  const calls=[];
- await mount(page,key=>{calls.push(key);if(key==='me')return{full_name:'Тест',can_assign:true};if(key==='checks')return{checks:[]};return{}});
+ await mount(page,key=>{calls.push(key);if(key==='me')return{full_name:'Тест',can_assign:true};if(key==='checks')return{checks:[]};if(key==='assignment-catalog')return{restaurants:[{key:'a',name:'Тестовый ресторан'}],templates:[{id:1,title:'Аудит кухни',category:'audit',version:1,question_count:2}]};return{}});
  await page.addInitScript(()=>sessionStorage.setItem('wokker_control_mobile_token','test'));
  await page.goto('http://control-v3.test/control');
  await expect(page).toHaveURL('http://control-v3.test/control/mobile');
@@ -46,6 +46,10 @@ test('Phone redirects to restricted mobile workspace with four sections',async({
  expect(calls).not.toContain('templates');
  expect(calls).not.toContain('analytics');
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+ await page.locator('#navigation button').filter({hasText:'Назначить'}).click();
+ await expect(page.getByRole('heading',{name:'Назначить проверку',exact:true})).toBeVisible();
+ await expect(page.getByText('Тестовый ресторан',{exact:true})).toBeAttached();
+ await capture(page,'10-mobile-assignment');
 });
 
 test('Builder publishes only executable template and previews the selected question',async({page})=>{
@@ -254,3 +258,39 @@ test('Mobile draft reconnect: '+scenario,async({page})=>{
  await page.reload();await page.getByRole('button',{name:'Начать проверку'}).click();await expect(page.getByLabel('Температура, °C',{exact:true})).toHaveValue('3');
 });
 }
+
+test('Capture remaining desktop management sections with scoped fixture data',async({page})=>{
+ await page.setViewportSize({width:1440,height:960});
+ const restaurant={key:'a',name:'Тестовый ресторан'};
+ await mount(page,key=>{
+  if(key==='me')return{full_name:'Тест',position:'ТУ',template_editor:true,can_assign:true};
+  if(key==='restaurants')return{restaurants:[restaurant]};
+  if(key==='analytics')return{summary:{average_score:null,completed:0,tasks_created:0,critical_tasks:0,overdue_now:0},restaurants:[]};
+  if(key==='analytics/trends')return{current:{average_score:null},previous:{average_score:null},daily:[]};
+  if(key==='notifications')return{notifications:[],unread:0};
+  if(key==='templates')return{templates:[{id:1,title:'Аудит кухни',version:1}]};
+  if(key==='schedules')return{schedules:[{id:1,title:'Аудит кухни',restaurant_key:'a',frequency:'weekly',next_due:'2090-01-01T12:00:00Z',active:true}]};
+  if(key==='haccp/equipment')return{manager:true,equipment:[{id:1,name:'Холодильник',restaurant_key:'a',kind:'temperature',lower_limit:0,upper_limit:5,unit:'°C',last_value:7,last_deviation:true}]};
+  if(key==='tasks')return{manager:true,user_id:'1',tasks:[{id:'4',restaurant_key:'a',restaurant_name:restaurant.name,description:'Проверить холодильник',critical:true,overdue:true,status:'review',assignee_id:'2',due_at:'2026-11-29T12:00:00Z'}]};
+  return{};
+ });
+ await page.addInitScript(()=>sessionStorage.setItem('wokker_control_token','test'));
+ await page.goto('http://control-v3.test/control');
+ await expect(page.locator('#desktopOverview')).toBeVisible();
+ for(const [button,panel,content,name] of [
+  ['schedule','schedulePanel','Аудит кухни','11-desktop-schedule'],
+  ['haccp','haccpPanel','Холодильник','12-desktop-haccp'],
+  ['tasks','tasksPanel','Тестовый ресторан','13-desktop-tasks'],
+ ]){
+  await page.locator('#'+button).click();
+  await expect(page.locator('#'+panel)).toBeVisible();
+  await expect(page.locator('#'+panel)).toContainText(content);
+  await page.evaluate(()=>window.scrollTo(0,0));
+  await capture(page,name);
+ }
+ await page.locator('#rests').click();
+ await expect(page.locator('#title')).toHaveText('Рестораны');
+ await expect(page.locator('.restaurant-directory')).toContainText(restaurant.name);
+ await page.evaluate(()=>window.scrollTo(0,0));
+ await capture(page,'14-desktop-restaurants');
+});

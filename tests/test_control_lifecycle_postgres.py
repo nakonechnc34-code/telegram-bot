@@ -112,6 +112,34 @@ def test_audit_correction_lifecycle():
                 assert await conn.fetchval("SELECT status FROM control_tasks WHERE id=$1",tid) == "closed"
                 assert await conn.fetchval("SELECT draft_payload IS NULL FROM control_checks WHERE id=$1",cid)
                 assert await conn.fetchval("SELECT count(*) FROM control_check_drafts WHERE check_id=$1",cid)==0
+                # Simulate the real 2.0 schema data on an unfinished audit.
+                from pathlib import Path
+                legacy_definition={"title":"Legacy audit","category":"audit","sections":[{"title":"Kitchen",
+                    "questions":[{"text":"Clean","type":"yes_no_na","weight":1,"required":True}]}]}
+                legacy_template=await call(control.save_template,"templates/save",tokens["admin"],legacy_definition)
+                legacy=await call(control.assign_check,"checks/assign",tokens["mobile"],
+                    {"restaurant_key":"lifecycle-a","template_id":legacy_template["id"],"version":legacy_template["version"],
+                     "due_at":"2090-02-01T12:00:00+03:00"},201)
+                lid=legacy["id"]
+                await conn.execute("""INSERT INTO control_check_drafts(check_id,user_id,answers,revision)
+                    VALUES($1,981001,'{"0:0":"yes"}',2),($1,981002,'{"0:0":"no"}',5)""",lid)
+                migration=(Path(__file__).resolve().parents[1]/"database"/"023_control_private_drafts.sql").read_text(encoding="utf-8")
+                await conn.execute(migration)
+                await conn.execute(migration)
+                admin_draft=await call(control.check_draft,"checks/draft",tokens["mobile"],{"id":lid})
+                worker_draft=await call(control.check_draft,"checks/draft",tokens["worker"],{"id":lid})
+                assert admin_draft["revision"]==worker_draft["revision"]==5
+                assert admin_draft["draft"]["answers"]=={"0:0":{"value":"yes","comment":""}}
+                assert worker_draft["draft"]["answers"]=={"0:0":{"value":"no","comment":""}}
+                await call(control.check_draft,"checks/draft",tokens["foreign"],{"id":lid},404)
+                await call(control.complete_check,"checks/complete",tokens["worker"],
+                    {"id":lid,"revision":5,"answers":admin_draft["draft"]["answers"]},409)
+                result=await call(control.complete_check,"checks/complete",tokens["worker"],
+                    {"id":lid,"revision":5,"answers":worker_draft["draft"]["answers"]})
+                assert result=={"score":0,"violations":1}
+                assert await conn.fetchval("SELECT count(*) FROM control_check_drafts WHERE check_id=$1",lid)==0
+                print("CONTROL 2.0 upgrade: separate legacy drafts restored, no cross-user overwrite, completion cleanup verified")
+
         finally:
             await tx.rollback()
             await conn.close()

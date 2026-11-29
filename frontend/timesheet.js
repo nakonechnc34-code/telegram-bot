@@ -2295,6 +2295,8 @@ function renderPaymentRegisters() {
         button.type = 'button';
         button.textContent = 'Открыть №' + register.id;
         button.addEventListener('click', () => openPaymentRegister(register.id));
+        row.cells[4].classList.add('numeric');
+        const badge=document.createElement('span');badge.className='badge '+({draft:'info',reserved:'warn',approved:'info',confirmed:'ok',cancelled:'err'}[register.state]||'info');badge.textContent=paymentStates[register.state]||register.state;row.cells[5].replaceChildren(badge);
         row.cells[8].replaceChildren(button);
         if(register.created_at){const small=document.createElement('small');small.textContent=register.created_at;row.cells[0].append(small);}
         if(register.coefficient){const small=document.createElement('small');small.textContent='Коэффициент '+register.coefficient;row.cells[2].append(small);}
@@ -2570,6 +2572,9 @@ function filterPaymentAccounts() {
     }
     const visibleAccounts = [...byId('payment-account-rows').rows].filter(row => !row.hidden)
         .map(row => paymentAccountRows[Number(row.dataset.account)]);
+    byId('payment-account-table').hidden=!visibleAccounts.length;
+    byId('payment-account-empty').hidden=!!visibleAccounts.length;
+    byId('payment-select-all').disabled=!visiblePaymentSelection().length;
     for (const [id,keys] of Object.entries({total:['total_salary','extra'],paid:['paid'],reserved:['reserved'],available:['available']})) {
         const sum = visibleAccounts.reduce((n,account) => keys.reduce((x,key) => x + paymentCents(account[key]), n),0n);
         byId('payment-' + id).textContent = formatPaymentCents(sum);
@@ -2651,6 +2656,8 @@ async function openPayments() {
                 account.needs_reconciliation ? 'Требуется сверка исторических выплат' :
                 Number(account.debt) < 0 ? 'Переплата ' + String(account.debt).slice(1) + ' ₽ · на рассмотрение HR' :
                 'Остаток задолженности ' + account.debt + ' ₽',null]);
+            for(let i=4;i<=8;i++)row.cells[i].classList.add('numeric');
+            if(account.territory_key){const territory=document.createElement('small');territory.textContent=account.territory_key==='unassigned'?'Без территории':'Территория ТУ №'+account.territory_key;row.cells[2].append(territory);}
             const amount = document.createElement('input');
             amount.name = 'amount-' + index;
             amount.inputMode = 'decimal';

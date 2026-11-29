@@ -390,7 +390,7 @@ def test_operational_network_as_of_audit_and_scope():
                 assert control.completed_report_task_view(hr_user)
                 for handler,endpoint,body in [(control.check_report,"checks/report",{"id":cid}),
                     (control.report_photo,"checks/report/photo",{"id":cid,"photo_id":str(await pool.fetchval("SELECT id FROM control_check_photos WHERE check_id=$1",cid))}),
-                    (control.task_evidence_photo,"tasks/evidence/photo",{"id":task,"kind":"after","photo_id":str(await pool.fetchval("SELECT id FROM control_task_photos WHERE task_id=$1",task))})]:
+                    (control.operational_evidence_photo,"checks/operational/evidence",{"id":task,"kind":"after","photo_id":str(await pool.fetchval("SELECT id FROM control_task_photos WHERE task_id=$1",task))})]:
                     request=SimpleNamespace(app={},path="/api/control/"+endpoint,headers={"Authorization":"Bearer "+token_hr},json=AsyncMock(return_value=body))
                     assert (await handler(request)).status==200
                 # Spy on renderer inputs while preserving actual PDF generation.

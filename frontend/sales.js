@@ -753,7 +753,7 @@
         const link=document.createElement('a');link.href=url;link.download=filename;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
     }
     function executiveTableRows(table){
-        return Array.from(table.querySelectorAll('tr:not([hidden])')).map(row=>Array.from(row.cells).filter(cell=>!cell.querySelector('button')||cell.querySelector('select,.exec-alert-state')).map(cell=>cell.querySelector('select')?.selectedOptions[0]?.textContent??cell.querySelector('.exec-alert-state')?.textContent??cell.textContent.trim()));
+        return Array.from(table.querySelectorAll('tr:not([hidden])')).map(row=>Array.from(row.cells).filter(cell=>!cell.querySelector('button')||cell.querySelector('select,.exec-alert-state,.v47-passport-link')).map(cell=>cell.querySelector('select')?.selectedOptions[0]?.textContent??cell.querySelector('.exec-alert-state')?.textContent??cell.querySelector('.v47-passport-link')?.textContent.replace(/ →$/,'')??cell.textContent.trim()));
     }
     function executiveExportTable(table,filename){executiveDownloadCSV(executiveTableRows(table),filename);}
     function executiveExportPage(){

@@ -450,12 +450,20 @@ function clearAttendanceReportDetail(){
     const dialog=byId('attendance-report-detail');if(dialog.open)dialog.close();
     byId('attendance-report-title').textContent='';byId('attendance-report-fields').replaceChildren();
 }
+function attendanceHistoryDate(value){
+    const text=String(value??'');
+    return text.replace(/^(\d{4})-(\d{2})-(\d{2})/,'$3.$2.$1').replace('T',' ');
+}
+function attendanceHistoryPeriod(record){
+    const from=attendanceHistoryDate(record.date_from),to=attendanceHistoryDate(record.date_to);
+    return from===to?from:from+' — '+to;
+}
 function showAttendanceReportDetail(record){
     if(!token)return;
     const node=byId('attendance-report-fields');node.replaceChildren();
     byId('attendance-report-title').textContent='Отчёт №'+record.id;
-    for(const [label,value] of [['Загружен',record.created_at],['Ресторан',restaurantNames.get(record.restaurant_key)||record.restaurant_key],['Период',record.date_from+' — '+record.date_to],['Записей',record.record_count],['Отработано',Math.floor(Number(record.total_minutes)/60)+' ч '+(Number(record.total_minutes)%60)+' мин']]){
-        const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=label;dd.textContent=value??'—';node.append(dt,dd);
+    for(const [label,value] of [['Загружен',attendanceHistoryDate(record.created_at)],['Ресторан',restaurantNames.get(record.restaurant_key)||record.restaurant_key],['Период',attendanceHistoryPeriod(record)],['Записей',record.record_count],['Отработано',Math.floor(Number(record.total_minutes)/60)+' ч '+(Number(record.total_minutes)%60)+' мин']]){
+        const block=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=label;dd.textContent=value??'—';block.append(dt,dd);node.append(block);
     }
     byId('attendance-report-detail').showModal();
 }
@@ -480,9 +488,13 @@ async function loadAttendanceHistory() {
                 restaurantNames.get(record.restaurant_key) || record.restaurant_key,
                 record.date_from + ' — ' + record.date_to, record.record_count,
                 Math.floor(minutes / 60) + ' ч ' + (minutes % 60) + ' мин'];
-            for (const value of values) {
+            row.dataset.search=values.join(' ');
+            values[1]=attendanceHistoryDate(record.created_at);
+            values[3]=attendanceHistoryPeriod(record);
+            for (const [index,value] of values.entries()) {
                 const cell = document.createElement('td');
                 cell.textContent = value;
+                if(index===4||index===5)cell.classList.add('numeric');
                 row.append(cell);
             }
             const actions = document.createElement('td');
@@ -527,7 +539,7 @@ function filterAttendanceHistory(){
     const rows=[...byId('attendance-history-rows').rows];
     let visible=0;
     for(const row of rows){
-        row.hidden=!!(restaurant&&row.dataset.restaurant!==restaurant)||!!(month&&(row.dataset.from.slice(0,7)>month||row.dataset.to.slice(0,7)<month))||!row.textContent.toLocaleLowerCase('ru').includes(search);
+        row.hidden=!!(restaurant&&row.dataset.restaurant!==restaurant)||!!(month&&(row.dataset.from.slice(0,7)>month||row.dataset.to.slice(0,7)<month))||![row.dataset.search,row.textContent].join(' ').toLocaleLowerCase('ru').includes(search);
         if(!row.hidden)visible++;
     }
     const message=byId('attendance-history-filter-status');

@@ -18,6 +18,8 @@ test('Desktop dashboard uses API data and opens checks without execution control
  await page.addInitScript(()=>sessionStorage.setItem('wokker_control_token','test'));
  await page.goto('http://control-v3.test/control');
  await expect(page.locator('#desktopOverview')).toBeVisible();
+ await expect(page.getByRole('heading',{name:'Операционный обзор',exact:true})).toBeVisible();
+ await expect(page.locator('.metric-icon svg')).toHaveCount(4);
  await expect(page.locator('#desktopMetrics')).toContainText('93%');
  await expect(page.locator('#desktopRanking')).toContainText(restaurant.name);
  await expect(page.locator('#desktopTrend svg')).toBeVisible();
@@ -154,6 +156,7 @@ test('Mobile audit saves, restores, requires evidence, reports and submits corre
  await page.locator('input[type=file]').setInputFiles({name:'after.png',mimeType:'image/png',buffer:png});
  await page.getByRole('button',{name:'Отправить на проверку'}).click();
  await expect(page.locator('#view')).toContainText('Ожидает подтверждения на сайте');
+ await expect(page.locator('#status')).toHaveAttribute('data-kind','success');
  await capture(page,'07-mobile-corrections');
  expect(requests.filter(x=>x[0]==='checks/complete')).toHaveLength(1);
  expect(requests.some(x=>x[0]==='templates/save'||x[0]==='analytics')).toBe(false);

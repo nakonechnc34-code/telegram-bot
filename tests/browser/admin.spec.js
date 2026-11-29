@@ -398,41 +398,47 @@ test('workspace platform launcher does not inherit Sales access for HR',async({p
     await expect(dialog.getByRole('link',{name:/WOKKER Табель/})).toHaveAttribute('href','/timesheet');
 });
 
-test('workspace columns persist and employee view saves only the fixed tab',async({page})=>{
+test('workspace columns persist independently of retired saved views',async({page})=>{
+    await page.addInitScript(()=>{
+        if(!localStorage.getItem('workspace-test-seeded')){
+            localStorage.setItem('workspace-test-seeded','1');
+            localStorage.setItem('wokker_workspace_views_v1',JSON.stringify({columns:[2],employees:'fired',med:{status:'invalid',priority:true}}));
+            localStorage.setItem('wokker_workspace_views_extra_v1',JSON.stringify({employees:{2:'fired'}}));
+        }
+    });
     await login(page);
     await workspaceRecordFixtures(page);
     await page.locator('.nav-item[data-page="users"]').click();
     await expect(page.getByRole('button',{name:'Тест Первый',exact:true})).toBeVisible();
-    await page.locator('#wk-users-columns summary').click();
-    await page.locator('[data-wk-column="2"]').uncheck();
     await expect(page.locator('#users-table tr').first().locator('td').nth(2)).toBeHidden();
+    await expect(page.locator('[data-tab="active"]')).toHaveClass(/active/);
+    await expect(page.locator('#wk-users-view-slot,#wk-users-view-save,#wk-users-view-load,#wk-users-view-reset')).toHaveCount(0);
     await page.locator('#wk-users-columns summary').click();
-    await page.locator('[data-tab="fired"]').click();
-    await page.locator('#wk-users-view-save').click();
-    await page.locator('[data-tab="active"]').click();
-    await page.locator('#wk-users-view-load').click();
-    await expect(page.locator('[data-tab="fired"]')).toHaveClass(/active/);
-    const prefs=await page.evaluate(()=>JSON.parse(localStorage.getItem('wokker_workspace_views_v1')));
-    expect(prefs).toEqual({columns:[2],employees:'fired',med:null});
+    await page.locator('[data-wk-column="2"]').check();
+    await page.locator('[data-wk-column="3"]').uncheck();
+    await expect(page.locator('#users-table tr').first().locator('td').nth(3)).toBeHidden();
+    const prefs=await page.evaluate(()=>[JSON.parse(localStorage.getItem('wokker_workspace_columns_v1')),localStorage.getItem('wokker_workspace_views_v1'),localStorage.getItem('wokker_workspace_views_extra_v1')]);
+    expect(prefs).toEqual([[3],null,null]);
     await page.locator('.nav-item[data-page="dashboard"]').click();
     await page.locator('.nav-item[data-page="users"]').click();
-    await expect(page.locator('#users-table tr').first().locator('td').nth(2)).toBeHidden();
+    await expect(page.locator('#users-table tr').first().locator('td').nth(3)).toBeHidden();
 });
-test('workspace medical view restores fixed filters without persisting personal searches',async({page})=>{
+test('workspace medical filters work without saved-view controls',async({page})=>{
     await login(page);
     await page.route('**/api/admin/medbooks',route=>route.fulfill({json:{users:workspaceMedUsers,doctors:[],tests:[],vaccines:[]}}));
     await page.locator('.nav-item[data-page="medbooks"]').click();
+    await expect(page.locator('#wk-med-view-slot,#wk-med-view-save,#wk-med-view-load,#wk-med-view-reset')).toHaveCount(0);
     await page.locator('[data-med-status="invalid"]').click();
     await page.locator('#med-priority').check();
-    await page.locator('#med-search').fill('Тест Первый');
-    await page.locator('#wk-med-view-save').click();
-    await page.locator('#med-reset').click();
-    await page.locator('#wk-med-view-load').click();
     await expect(page.locator('#med-count')).toHaveText('Показано 1 из 3');
-    await expect(page.locator('#med-priority')).toBeChecked();
-    const prefs=await page.evaluate(()=>JSON.parse(localStorage.getItem('wokker_workspace_views_v1')));
-    expect(prefs.med).toEqual({status:'invalid',priority:true});
-    expect(JSON.stringify(prefs)).not.toContain('Тест Первый');
+    await page.locator('#med-search').fill('Тест Первый');
+    await page.locator('#med-reset').click();
+    await expect(page.locator('#med-count')).toHaveText('Показано 3 из 3');
+    await expect(page.locator('#med-priority')).not.toBeChecked();
+    for(const tab of ['doctors','tests','vaccines','staff']){
+        await page.locator('[data-mt="'+tab+'"]').click();
+        await expect(page.locator('.workspace-view-slot,[id^="wk-med-view-"]')).toHaveCount(0);
+    }
 });
 test('workspace unsaved editor dismissal requires confirmation but successful save closes',async({page})=>{
     await login(page);
@@ -576,7 +582,7 @@ test('workspace critical queue opens the scoped employee record and caps visible
     await expect(page.locator('#page-content table')).not.toContainText('Тест Второй');
 });
 
-test('workspace medical reasons overlap and numbered view slots remain independent',async({page})=>{
+test('workspace medical reasons overlap and reset independently',async({page})=>{
     await login(page);
     await page.route('**/api/admin/medbooks',route=>route.fulfill({json:{users:[
         {user_id:11,full_name:'Тест Первый',medbook_status:'invalid',medbook_issue_reasons:['missing','expired']},
@@ -586,22 +592,11 @@ test('workspace medical reasons overlap and numbered view slots remain independe
     await page.locator('.nav-item[data-page="medbooks"]').click();
     await page.locator('#med-reason').selectOption('missing');
     await expect(page.locator('#med-count')).toHaveText('Показано 1 из 3');
-    await page.locator('#wk-med-view-slot').selectOption('2');
-    await page.locator('#wk-med-view-save').click();
     await page.locator('#med-reason').selectOption('expired');
     await expect(page.locator('#med-count')).toHaveText('Показано 2 из 3');
-    await page.locator('#wk-med-view-slot').selectOption('3');
-    await page.locator('#wk-med-view-save').click();
     await page.locator('#med-reset').click();
-    await page.locator('#wk-med-view-slot').selectOption('2');
-    await page.locator('#wk-med-view-load').click();
-    await expect(page.locator('#med-reason')).toHaveValue('missing');
-    await page.locator('#wk-med-view-reset').click();
-    await page.locator('#wk-med-view-slot').selectOption('3');
-    await page.locator('#wk-med-view-load').click();
-    await expect(page.locator('#med-reason')).toHaveValue('expired');
-    const raw=await page.evaluate(()=>JSON.parse(localStorage.getItem('wokker_workspace_views_extra_v1')));
-    expect(raw.med).toEqual({'3':{status:'all',priority:false,reason:'expired'}});
+    await expect(page.locator('#med-reason')).toHaveValue('');
+    await expect(page.locator('#med-count')).toHaveText('Показано 3 из 3');
 });
 
 test('workspace permission editor never converts false or nonboolean platform grants into true',async({page})=>{

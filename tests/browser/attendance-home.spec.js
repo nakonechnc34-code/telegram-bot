@@ -16,7 +16,10 @@ for(const width of [1440,390]) {
         if(deny)return route.fulfill({status:403,json:{error:'Forbidden'}});
         return route.fulfill({json:{restaurants:restaurants.map((r,i)=>({...r,status:['pending','approved','draft'][i]}))}});
       }
-      const data={restaurants:{restaurants},matrix:{employees},accounts:{accounts:[]},status:{status:'draft',history:[]}};
+      if(deny&&['accounts','partial_reports','supplements'].includes(key))return route.fulfill({status:403,json:{error:'Forbidden'}});
+      const data={restaurants:{restaurants},matrix:{employees},accounts:{accounts:[]},status:{status:'draft',history:[]},
+        partial_reports:{records:[{id:1,resolved_at:null},{id:2,resolved_at:'2026-11-25'}]},
+        supplements:{can_decide:true,supplements:[{id:1,state:'pending'},{id:2,state:'approved'},{id:3,state:'pending'}]}};
       await route.fulfill({json:data[key]||{}});
     });
     await page.goto('/timesheet.html');
@@ -25,6 +28,9 @@ for(const width of [1440,390]) {
     await expect(page.locator('#home-review')).toHaveText('1');
     await expect(page.locator('#home-approved')).toHaveText('1');
     await expect(page.locator('#home-approval-queue')).toHaveText('2 из 3 ресторанов');
+    await expect(page.locator('#home-import-queue')).toHaveText('Отчётов к обработке в списке: 1');
+    await expect(page.locator('#home-supplement-queue')).toHaveText('На согласовании: 2');
+    await expect(page.locator('#home-register-queue-row')).toBeVisible();
     await expect(page.locator('#home-month-label')).toContainText('11.2026');
     await expect(page.locator('#home-hours-label')).toContainText('месяц');
     await expect(page.locator('#period')).toHaveValue('month');
@@ -48,5 +54,9 @@ for(const width of [1440,390]) {
     await expect(page.locator('#home-approval-queue')).toHaveText('Нет доступных статусов');
     await expect(page.locator('#home-review-card')).toBeHidden();
     await expect(page.locator('#home-approved-card')).toBeHidden();
+    await expect(page.locator('#home-import-queue-row')).toBeHidden();
+    await expect(page.locator('#home-supplement-queue-row')).toBeHidden();
+    await expect(page.locator('#home-register-queue-row')).toBeHidden();
+    await expect(page.locator('#home-supplement-queue')).toBeEmpty();
   });
 }

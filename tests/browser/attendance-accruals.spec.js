@@ -62,6 +62,18 @@ for(const width of [1440,390]){
     await page.locator('aside nav [data-page="2"]').click();
     await expect(page.locator('#monthly-accrual-rows tr')).toHaveCount(2);
     await expect(page.locator('#monthly-accrual-table')).toBeVisible();
+    const table=page.locator('#monthly-accrual-table');
+    await expect(table).toHaveAttribute('tabindex','0');
+    await expect(table).toHaveAttribute('aria-label','Начисления сотрудников');
+    await expect(page.locator('#monthly-accrual-rows tr').first().locator('td').first()).toHaveCSS('position','sticky');
+    if(width===390){
+      await table.focus();
+      await expect(table).toBeFocused();
+      const bounds=await table.evaluate(el=>{el.scrollLeft=el.scrollWidth;const row=el.querySelector('tbody tr');return {scroll:el.scrollLeft,left:el.getBoundingClientRect().left,cell:row.cells[0].getBoundingClientRect().left};});
+      expect(bounds.scroll).toBeGreaterThan(0);
+      expect(Math.abs(bounds.cell-bounds.left)).toBeLessThanOrEqual(2);
+      await table.evaluate(el=>el.scrollLeft=0);
+    }
     await expect(page.locator('#monthly-accrual-empty')).toBeHidden();
     await expect(page.locator('#monthly-accrual-rows tr').first().locator('td').nth(2)).toHaveText('11.2026');
     await expect(page.locator('#monthly-accrual-rows .badge.info')).toHaveCount(2);

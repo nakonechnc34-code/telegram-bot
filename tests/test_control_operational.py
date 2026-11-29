@@ -55,6 +55,9 @@ def req(body):
 
 @pytest.mark.parametrize("role,scope,guest,manager", [
     ({"is_super_admin":True},None,None,True),
+    ({"position":"HR","is_admin":True,"restaurant_key":"b","permissions":{"control_access":True},"control_client_kind":"mobile"},None,None,True),
+    ({"position":"Территориальный управляющий","permissions":{"control_access":True},"control_client_kind":"desktop"},None,None,True),
+    ({"position":"Территориальный управляющий","permissions":{"control_access":True},"control_client_kind":"mobile"},None,None,False),
     ({"position":"УС","restaurant_key":"a","permissions":{"control_access":True}},["a"],None,False),
     ({"position":"Тайный гость","permissions":{"control_access":True},"control_client_kind":"mobile"},[],123,False),
 ])
@@ -205,3 +208,51 @@ def test_public_report_page_is_only_shell_and_has_security_headers():
         assert 'id="report"></article>' in response.text
         assert "CI Restaurant" not in response.text
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("role,scope,all_evidence",[
+    ({"position":"HR","is_admin":True,"permissions":{"control_access":True}},None,True),
+    ({"position":"HR","is_admin":True,"permissions":{}},[],False),
+    ({"position":"HR","is_admin":True,"is_fired":True,"permissions":{"control_access":True}},[],False),
+    ({"position":"УС","permissions":{"control_access":True,"control_view_all":True}},["a"],False),
+    ({"position":"Кассир","permissions":{"control_access":True}},[],False),
+    ({"position":"Тайный гость","permissions":{"control_access":True,"control_manage":True}},[],False),
+])
+def test_completed_report_permission_matrix(role,scope,all_evidence):
+    user={"user_id":123,"restaurant_key":"a","control_client_kind":"mobile",**role}
+    assert asyncio.run(control.completed_report_scope(user))==scope
+    assert control.completed_report_task_view(user) is all_evidence
+    if role["position"]=="HR" and all_evidence:
+        assert asyncio.run(control.restaurant_scope(user))==["a"]
+        assert not control.task_manager(user)
+
+
+@pytest.mark.parametrize("role,scope,manager",[
+    ({"position":"HR","is_admin":True,"permissions":{"control_access":True}},None,True),
+    ({"position":"УС","permissions":{"control_access":True}},["a"],False),
+    ({"position":"Территориальный управляющий","permissions":{"control_access":True}},None,False),
+])
+def test_operational_evidence_is_completed_and_scoped(monkeypatch,role,scope,manager):
+    user={"user_id":123,"restaurant_key":"a","control_client_kind":"mobile",**role}
+    monkeypatch.setattr(control,"control_user",AsyncMock(return_value=user))
+    pool=MagicMock()
+    conn=pool.acquire.return_value.__aenter__.return_value
+    conn.fetchrow=AsyncMock(return_value=None)
+    monkeypatch.setattr(control.db,"get_pool",lambda app:pool)
+    request=req({"id":18,"kind":"after","photo_id":"12"})
+    request.path="/api/control/checks/operational/evidence"
+    response=asyncio.run(control.operational_evidence_photo(request))
+    assert response.status==404
+    sql,*params=conn.fetchrow.call_args.args
+    assert "c.completed_at IS NOT NULL" in sql
+    assert "t.id=$1 AND p.id=$2" in sql
+    assert params==[18,12,scope,manager,123]
+
+
+def test_guest_cannot_read_operational_correction_evidence(monkeypatch):
+    guest={"user_id":123,"position":"Тайный гость","permissions":{"control_access":True}}
+    monkeypatch.setattr(control,"control_user",AsyncMock(return_value=guest))
+    pool=MagicMock()
+    monkeypatch.setattr(control.db,"get_pool",pool)
+    assert asyncio.run(control.operational_evidence_photo(req({"id":18,"kind":"after","photo_id":"12"}))).status==403
+    pool.assert_not_called()

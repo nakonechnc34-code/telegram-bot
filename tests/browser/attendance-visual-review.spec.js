@@ -21,11 +21,14 @@ const employees = [
   data_by_date:Object.fromEntries((restaurant_key==='r-3'?[2,3,4,5,6,9,10,11,12,13,16,17,18,19,20,23,24,25]:[2,3,5,6,9,10,11,16,17,19,20,23,24,25]).map(d=>['2026-11-'+String(d).padStart(2,'0'),{h:personnel_number==='0103'?7:8,s:personnel_number==='0103'&&d===18?'vacation':'work',rk:restaurant_key}])),
   imported_by_date:{}
 }));
+employees.find(e=>e.personnel_number==='0103').data_by_date['2026-11-18']={h:0,s:'vacation',rk:'r-1'};
 const accounts = employees.filter(e=>e.restaurant_key==='r-3').map(e=>({
   user_id:e.user_id,full_name:e.full_name,restaurant_key:e.restaurant_key,worked_minutes:8640,rate:e.rate,
+  territory_key:'20',personnel_number:e.personnel_number,
   restaurant_name:e.restaurant_name,month_start:'2026-11-01',
   total_salary:(144*e.rate).toFixed(2),extra:'0.00',reserved:'0.00',paid:'0.00',debt:(144*e.rate).toFixed(2),available:(144*e.rate).toFixed(2)
 }));
+accounts.push({user_id:2,full_name:employees[1].full_name,personnel_number:'0102',restaurant_key:'r-2',restaurant_name:'Город',territory_key:'10',month_start:'2026-10-01',worked_minutes:360,rate:475,total_salary:'2850.00',extra:'0.00',reserved:'0.00',paid:'0.00',debt:'2850.00',available:'2850.00'});
 const fixtures = {
   restaurants:{restaurants},matrix:{employees},accruals:{report:employees.slice(-2).map(e=>({...e,total_hours:144,total_salary:144*e.rate}))},
   kol:{periods:[{start:'2026-11-01',end:'2026-11-29',restaurants:[{name:'Метрополис',turnover:'100000',paid:'10000',percentage:'10',planned_percentage:'12',difference_pp:'-2',difference_rubles:'-2000'}],territories:[],total:{turnover:'100000',paid:'10000',percentage:'10',planned_percentage:'12',difference_pp:'-2',difference_rubles:'-2000'},unattributed:{count:0,amount:'0'}}]},
@@ -38,7 +41,7 @@ const fixtures = {
   'report-center':{title:'Отработанное время',period:'2026-11-01 — 2026-11-30',headers:['Сотрудник','Ресторан','Часы'],numeric:[2],rows:employees.map(e=>[e.full_name,e.restaurant_name,144]),notice:'',fingerprint:'fixture'},
   accounts:{accounts},companies:{companies:[{id:1,name:'Учебная компания',active:true,history:[]}]},
   supplements:{supplements:[]},
-  history:{records:[{id:42,restaurant_key:'r-3',date_from:'2026-11-25',date_to:'2026-11-25',created_at:'2026-11-26',record_count:2,total_minutes:960}]},partial_reports:{records:[]},
+  history:{records:[{id:42,restaurant_key:'r-2',date_from:'2026-10-31',date_to:'2026-10-31',created_at:'2026-11-02T08:30:00Z',record_count:1,total_minutes:360}]},partial_reports:{records:[]},
   matching:{entries:[{kind:'employees',source:'0101',target:'1',stale:false}],
     history:[],employees:employees.map(e=>({id:String(e.user_id),full_name:e.full_name,personnel_number:e.personnel_number})),
     restaurants:restaurants.map(r=>({id:r.key,name:r.name}))}
@@ -80,6 +83,7 @@ for(const viewport of [{width:1440,height:900},{width:390,height:844}]) {
         if(url.origin!==workingOrigin)return route.abort();
         if(!url.pathname.startsWith('/api/'))return route.continue();
         const key=url.pathname.split('/').pop();
+        if(key==='accounts'&&url.searchParams.has('month'))return route.fulfill({json:{accounts:accounts.filter(a=>a.month_start===url.searchParams.get('month'))}});
         return route.fulfill({json:fixtures[key]||{}});
       });
       await reference.route('**/*',route=>route.request().url()===workingOrigin+'/attendance-reference.html'
@@ -124,6 +128,10 @@ for(const viewport of [{width:1440,height:900},{width:390,height:844}]) {
         if(name==='02-timesheets'){
           await expect(page.locator('#employees .restaurant-row')).toHaveCount(0);
           await expect(page.locator('#matrix-restaurant-summary')).toContainText('Утверждён HR');
+        }
+        if(name==='06-payments'){
+          await page.locator('#payment-account-month').fill('2026-11');
+          await expect(page.locator('#payment-account-rows tr:visible')).toHaveCount(2);
         }
         if(name==='07-registers'){await page.locator('#payment-register-link').click();await reference.locator('[data-action="pay-tab"][data-value="registers"]').evaluate(el=>el.click());}
         if(name==='10-settings')await reference.locator('[data-action="tab"][data-value="rounding"]').evaluate(el=>el.click());

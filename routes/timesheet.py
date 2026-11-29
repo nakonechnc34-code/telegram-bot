@@ -1660,7 +1660,11 @@ def _timesheet_matrix_workbook(employees, start, end, restaurant="", search=""):
     sheet.append(["Сотрудник", "Должность", "Ресторан", *days, "Всего часов"])
     for employee in employees:
         name, position = employee["full_name"], employee.get("position") or ""
-        if search and search.casefold() not in (name + " " + position).casefold():
+        identifier = search.casefold().removeprefix("id:")
+        if search.casefold().startswith("id:") and identifier.isascii() and identifier.isdecimal():
+            if str(employee.get("user_id")) != identifier:
+                continue
+        elif search and search.casefold() not in (name + " " + position).casefold():
             continue
         home = employee.get("main_restaurant_key") or ""
         locations = {}

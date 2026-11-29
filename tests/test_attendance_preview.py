@@ -469,3 +469,20 @@ def test_matrix_excel_exports_actual_days_absences_and_restaurant_filter():
     assert sheet["A2"].data_type == "s"
     assert list(next(sheet.values))[3:] == ["2026-06-01","2026-06-02","Всего часов"]
     assert list(sheet.values)[1][2:] == ("b",2.5,None,2.5)
+
+
+def test_matrix_excel_exact_employee_id_does_not_export_namesakes():
+    from io import BytesIO
+    from openpyxl import load_workbook
+    from routes.timesheet import _timesheet_matrix_workbook
+
+    employees = [
+        {"user_id": ident, "full_name": "Однофамилец", "position": "Повар",
+         "main_restaurant_key": "a", "imported_by_date": {},
+         "data_by_date": {"2026-06-01": {"h": hours, "s": "work"}}}
+        for ident, hours in [(12, 4), (123, 8)]
+    ]
+    sheet = load_workbook(BytesIO(_timesheet_matrix_workbook(
+        employees, "2026-06-01", "2026-06-01", "", "ID:12"))).active
+    assert sheet.max_row == 2
+    assert sheet["D2"].value == 4

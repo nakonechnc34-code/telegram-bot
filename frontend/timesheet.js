@@ -116,6 +116,10 @@ function periodDates(){
     for(const d=new Date(start);d<=end;d.setUTCDate(d.getUTCDate()+1))dates.push(iso(d));
     return dates;
 }
+function matchesEmployeeSearch(employee,search,fields){
+    const id = /^id:([0-9]+)$/.exec(search);
+    return id ? String(employee.user_id)===id[1] : fields.filter(x=>x!=null).join(' ').toLocaleLowerCase('ru').includes(search);
+}
 function renderMatrix(){
     if(!loadedRange)return;
     const dates=loadedRange;
@@ -130,7 +134,7 @@ function renderMatrix(){
     const groups=new Map();
     const search = byId('matrix-search').value.trim().toLocaleLowerCase('ru');
     for(const employee of employeesData){
-        if (search && ![employee.full_name,employee.position].join(' ').toLocaleLowerCase('ru').includes(search)) continue;
+        if (!matchesEmployeeSearch(employee,search,[employee.full_name,employee.position])) continue;
         const home=employee.main_restaurant_key||'';
         const keys=new Set([home]);
         for(const date of dates){const cell=employee.data_by_date?.[date];if(cell?.rk)keys.add(cell.rk);if(cell?.edit?.restaurant)keys.add(cell.edit.restaurant);for(const key of Object.keys(employee.imported_by_date?.[date]||{}))keys.add(key);}
@@ -697,6 +701,9 @@ dateInput.value = [today.getFullYear(), String(today.getMonth() + 1).padStart(2,
 for (const [key, label] of Object.entries(labels)) editForm.elements.status.add(new Option(label, key));
 function clearSession(){
     resetStaff();
+    byId('staff-search').value='';
+    byId('staff-restaurant').replaceChildren(new Option('Все рестораны',''));
+    byId('matrix-search').value='';
     resetApproval();
     byId('home-finance').hidden = true;
     resetPayments();
@@ -1295,7 +1302,7 @@ function renderRateEmployees(){
     const search=byId('rates-search').value.trim().toLowerCase(), restaurant=byId('rates-restaurant').value;
     for(const e of ratesData.employees){
         if(restaurant&&e.restaurant_key!==restaurant)continue;
-        if(search&&!String(e.full_name).toLowerCase().includes(search))continue;
+        if(!matchesEmployeeSearch(e,search,[e.full_name,e.personnel_number]))continue;
         const row=rows.insertRow();
         for(const value of [e.full_name+(e.payment_type==='fixed'?' · Оклад':''),e.restaurant_name,e.rate])row.insertCell().textContent=value??'—';
         const actions=row.insertCell();
@@ -1417,10 +1424,13 @@ const pageSubtitles = [
     'Фактические выплаты и товарооборот'
 ];
 let staffVersion = 0;
-let staffEmployees = [];
+let staffEmployees = [], staffPermissions = {}, staffSelection = null;
 function resetStaff() {
     staffVersion++;
     staffEmployees = [];
+    staffPermissions = {};staffSelection=null;
+    byId('staff-card-title').textContent='';
+    byId('staff-rate-link').hidden=true;
     byId('staff-rows').replaceChildren();
     byId('staff-card-details').replaceChildren();
     byId('staff-status').textContent = '';
@@ -1428,12 +1438,16 @@ function resetStaff() {
 }
 function showStaffCard(employee) {
     const dialog = byId('staff-card');
+    staffSelection = employee;
+    const rateLink=byId('staff-rate-link');
+    rateLink.hidden=!(staffPermissions.can_manage||staffPermissions.can_request);
+    rateLink.textContent=staffPermissions.can_manage?'Изменить ставку':'Запросить изменение ставки';
     byId('staff-card-title').textContent = employee.full_name;
     const details = byId('staff-card-details');
     details.replaceChildren();
     for (const [name,value] of Object.entries({
         'Табельный номер':employee.personnel_number,'Ресторан':employee.restaurant_name,
-        'Должность':employee.position,'Часовая ставка':employee.rate ? employee.rate+' ₽' : '—'
+        'Должность':employee.position,'Часовая ставка':Number(employee.rate)>0 ? rub.format(Number(employee.rate))+' / ч' : 'Не назначена'
     })) {
         const block = document.createElement('div'), term = document.createElement('dt'), data = document.createElement('dd');
         term.textContent = name;
@@ -1477,11 +1491,29 @@ async function loadStaff() {
         const result = await api('/api/timesheet/rate-employees',{method:'GET'});
         if (version !== staffVersion || !token) return;
         staffEmployees = result.employees;
+        staffPermissions={can_manage:result.can_manage===true,can_request:result.can_request===true};
         renderStaff();
     } catch(error) {
         if (version === staffVersion) byId('staff-status').textContent = error.message;
     }
 }
+byId('staff-sheet-link').addEventListener('click',()=>{
+    if(!token||!staffSelection)return;
+    const id=staffSelection.user_id;
+    byId('staff-card').close();
+    restaurantFilter.value='';
+    byId('matrix-search').value='ID:'+id;
+    showPage(1);
+    renderMatrix();
+});
+byId('staff-rate-link').addEventListener('click',()=>{
+    if(!token||!staffSelection||!(staffPermissions.can_manage||staffPermissions.can_request))return;
+    const id=staffSelection.user_id;
+    byId('staff-card').close();
+    showPage(7);
+    byId('rates-search').value='ID:'+id;
+    renderRateEmployees();
+});
 byId('staff-search').addEventListener('input',renderStaff);
 byId('staff-restaurant').addEventListener('change',renderStaff);
 let homeMonthVersion = 0;

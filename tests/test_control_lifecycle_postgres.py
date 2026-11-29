@@ -105,6 +105,8 @@ def test_audit_correction_lifecycle():
                 await call(control.change_task,"tasks/change",tokens["admin"],{"id":tid,"action":"return","comment":"Проверить ещё раз"})
                 await call(control.change_task,"tasks/change",tokens["worker"],{"id":tid,"action":"submit","comment":"Повторно исправлено","photo":photo})
                 await call(control.change_task,"tasks/change",tokens["admin"],{"id":tid,"action":"approve"})
+                visible_tasks=await call(control.list_tasks,"tasks",tokens["worker"],{})
+                assert any(t["id"]==tid and t["restaurant_name"]=="CI A" for t in visible_tasks["tasks"])
                 ev = await call(control.task_evidence,"tasks/evidence",tokens["worker"],{"id":tid})
                 assert ev["before"] and len(ev["after"]) == 2 and ev["history"][0]["action"] == "approve"
                 await call(control.task_evidence,"tasks/evidence",tokens["foreign"],{"id":tid},404)

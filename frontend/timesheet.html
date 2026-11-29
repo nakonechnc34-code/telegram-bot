@@ -57,7 +57,7 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
 #attendance-drop [type=file]{width:min(240px,100%);font-size:13px}
 .matching-choice{display:flex;align-items:end;flex-wrap:wrap;gap:10px;margin-block:12px}
 .matching-choice select{width:min(420px,100%)}
-#payment-create .tablebox{margin:0;grid-column:1;grid-row:1;min-width:0}
+#payment-create .account-panel{grid-column:1;grid-row:1;min-width:0}
 #payment-create .register-controls{grid-column:2;grid-row:1;display:grid;gap:10px}
 @media(max-width:1150px){#payment-create .register-controls{grid-column:1;grid-row:2}}
 #settings-navigation [aria-current=true], .subtabs [aria-current=true]{background:var(--soft);color:var(--primary);border-color:var(--line)}
@@ -65,7 +65,7 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
 #payment-overview>.summaryband{margin-bottom:16px}
 #settings-navigation{grid-area:1/1}
 #settings-content{min-width:0}
-#attendance-steps{margin-top:12px}
+#attendance-steps{margin-top:12px} #attendance-drop{margin-top:12px} #upload-status{white-space:pre-line} #upload-status:empty{display:none}
 .badge:empty{display:none}
 @media(max-width:850px){#settings-navigation{grid-area:auto}}
 @media(max-width:560px){.toolbar>*{max-width:100%}main>div{min-width:0}.drop{min-height:225px}}
@@ -138,7 +138,15 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
   </div>
   <p id="payment-status" role="status" hidden></p>
   <p id="payment-policy" role="status" hidden></p>
-  <div id="payment-panel" hidden><section class="panel" id="payment-overview">
+  <div id="payment-panel" hidden>
+    <nav class="tabs subtabs" aria-label="Разделы выплат">
+      <button type="button" data-pay-section="due" aria-current="page">К выплате</button>
+      <button type="button" data-pay-section="extras">Дополнительные выплаты</button>
+      <button type="button" data-pay-section="pending">На согласовании</button>
+      <button type="button" id="payment-register-link">Реестры выплат</button>
+      <button type="button" id="payment-history-link">История выплат</button>
+    </nav>
+    <section class="stack" id="payment-overview">
     <h2>Подготовка выплат</h2>
     <div id="payment-summary" class="summaryband" hidden>
       <div><small>Начислено с доплатами</small><strong id="payment-total">—</strong></div>
@@ -147,15 +155,25 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
       <div><small>Доступно к выплате</small><strong id="payment-available">—</strong></div>
     </div>
     <form id="payment-create" class="paygrid" hidden>
-      <div class="panel register-controls"><h3>Новый реестр</h3>
+      <div class="panel register-controls"><div class="panelhead"><h2>Новый реестр</h2></div>
+        <dl class="paytrail"><div><dt>Выбрано сотрудников</dt><dd id="payment-picked">0</dd></div><div><dt>Доступно по выборке</dt><dd id="payment-picked-total">0 ₽</dd></div></dl>
         <label>Компания <select name="company_id" required></select></label>
         <label>Дата выплаты <input name="planned_date" type="date" required></label>
         <button type="submit" class="primary">Создать черновик</button>
       </div>
-      <div class="tablebox"><table><thead><tr><th>Сотрудник</th><th>Ресторан</th><th>Период</th><th>Начислено</th><th>Доплаты</th><th>Резерв</th><th>Выплачено</th><th>Доступно</th><th>Финансовая сверка</th><th>Запросить, ₽</th></tr></thead><tbody id="payment-account-rows"></tbody></table></div>
+      <div class="panel account-panel">
+        <div class="panelhead"><h2>Сотрудники к выплате</h2></div>
+        <div class="filters">
+          <label class="field">Расчётный период <input id="payment-account-month" type="month"></label>
+          <label class="field">Ресторан <select id="payment-account-restaurant"><option value="">Все</option></select></label>
+          <label class="field">Поиск сотрудника <input id="payment-account-search" type="search"></label>
+          <label class="field">Остаток <select id="payment-account-debt"><option value="">Все</option><option value="open">Доступен</option><option value="reserved">Есть резерв</option><option value="closed">Погашен</option></select></label>
+        </div>
+        <label class="check"><input id="payment-select-all" type="checkbox"> Выбрать всех в выборке</label>
+        <div class="tablebox"><table><thead><tr><th>Выбор</th><th>Сотрудник</th><th>Ресторан</th><th>Период</th><th>Начислено</th><th>Доплаты</th><th>Резерв</th><th>Выплачено</th><th>Доступно</th><th>Финансовая сверка</th><th>Запросить, ₽</th></tr></thead><tbody id="payment-account-rows"></tbody></table></div></div>
     </form>
   </section>
-  <section class="panel"><h2>Доплаты</h2>
+  <section class="panel" id="payment-extras" hidden><div class="panelhead"><h2 id="payment-extras-title">Доплаты</h2></div>
     <form id="payment-supplement" class="toolbar">
       <label>Ключ ресторана <input name="restaurant_key" maxlength="255" required></label>
       <label>ID сотрудника <input name="user_id" type="number" min="1" required></label>
@@ -173,16 +191,16 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
     </form>
   </section></div>
   <div id="register-panel" hidden><section class="panel">
-    <h2>Реестры выплат</h2>
-    <div class="toolbar">
-      <label>Поиск по номеру <input id="register-search" type="search"></label>
+    <div class="panelhead"><h2>Реестры и резервы</h2></div>
+    <div class="filters">
+      <label>Номер, компания или автор <input id="register-search" type="search"></label>
       <label>Статус <select id="register-state"><option value="">Все</option></select></label>
       <label>Дата с <input id="register-from" type="date"></label>
       <label>Дата по <input id="register-to" type="date"></label>
-      <button id="register-refresh" type="button">Обновить</button>
+      <label>Компания <select id="register-company"><option value="">Все</option></select></label><button id="register-refresh" type="button">Обновить</button>
     </div>
     <div id="register-create-slot"></div>
-    <div id="register-list" class="tablebox"><table><thead><tr><th>Реестр</th><th>Дата</th><th>Статус</th><th>Сумма</th></tr></thead><tbody id="payment-register-rows"></tbody></table></div>
+    <div id="register-list" class="tablebox"><table><thead><tr><th>Реестр</th><th>Дата выплаты</th><th>Компания</th><th>Сумма</th><th>Статус</th><th>Автор</th><th>Подтвердил</th></tr></thead><tbody id="payment-register-rows"></tbody></table></div>
     <dialog id="payment-details" class="drawer" aria-labelledby="payment-register-title">
       <button id="payment-close" type="button">Закрыть</button>
       <p id="payment-dialog-status" role="status"></p>
@@ -261,22 +279,36 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
   <label>Комментарий / причина возврата <textarea id="approval-comment" maxlength="2000"></textarea></label>
   <h3>История согласования</h3><div id="approval-history"></div></article></section></div>
   <div id="rates-panel" hidden><section class="panel"><h2>Ставки сотрудников</h2><p id="rates-status" role="status"></p><div class="toolbar"><label>Поиск <input id="rates-search" type="search" placeholder="ФИО сотрудника"></label><label>Ресторан <select id="rates-restaurant"><option value="">Все рестораны</option></select></label><button id="rates-refresh" type="button">Обновить</button></div><div class="tablebox"><table><thead><tr><th>Сотрудник</th><th>Ресторан</th><th>Ставка, ₽/ч</th><th>Действие</th></tr></thead><tbody id="rates-rows"></tbody></table></div><h3>Запросы на изменение ставки</h3><div class="tablebox"><table><thead><tr><th>Сотрудник</th><th>Новая ставка</th><th>Причина</th><th>Статус</th><th>Решение</th></tr></thead><tbody id="rate-request-rows"></tbody></table></div><h3>История изменений</h3><div class="tablebox"><table><thead><tr><th>Сотрудник</th><th>Было</th><th>Стало</th><th>Дата</th><th>Автор</th></tr></thead><tbody id="rate-history-rows"></tbody></table></div></section></div><div id="future-panel" class="settingsnav" hidden>
-    <nav id="settings-navigation" aria-label="Настройки">
-      <button type="button" data-settings="work">Рабочее время</button>
-      <button type="button" data-settings="matching">Сопоставления</button>
+    <nav id="settings-navigation" class="tabs" aria-label="Разделы настроек">
+      <div class="mini muted">Рабочее пространство</div>
+      <button type="button" data-page="7">Почасовые ставки</button>
+      <button type="button" data-settings="work">Округление рабочего времени</button>
+      <button type="button" data-settings="policy">Округление выплат</button>
+      <div class="mini muted">Импорт табеля</div>
+      <button type="button" data-settings="errors">Ошибки загрузки</button>
+      <button type="button" data-settings="employees">Сопоставления сотрудников</button>
+      <button type="button" data-settings="restaurants">Сопоставления ресторанов</button>
+      <button type="button" id="settings-archive">Архив исходных файлов</button>
+      <button type="button" data-settings="audit">История изменений</button>
+      <div class="mini muted">Выплаты</div>
       <button type="button" data-settings="companies">Компании выплат</button>
-      <button type="button" data-page="7">Ставки сотрудников</button>
+      <button type="button" data-settings="coefficients">Коэффициенты компаний</button>
     </nav>
     <div id="settings-content" class="stack">
+    <section id="settings-errors" class="panel" hidden>
+      <div class="panelhead"><h2>Строки на проверке</h2></div>
+      <div id="settings-errors-content"></div>
+    </section>
     <section class="panel" id="settings-work"><h2>Округление рабочего времени</h2><p>Настройка применяется к расчётам рабочего времени. Утверждённые начисления сохраняются.</p><p id="rounding-status" role="status"></p><form id="rounding-form" hidden class="toolbar"><label>Интервал <select id="rounding-step"><option value="1">1 мин.</option><option value="5">5 мин.</option><option value="10">10 мин.</option><option value="15">15 мин.</option><option value="30">30 мин.</option><option value="60">60 мин.</option></select></label><button type="submit" disabled>Сохранить</button></form><div id="rounding-history" hidden><h3>История изменений</h3><div class="tablebox"><table><thead><tr><th>Дата</th><th>Автор (ID)</th><th>Было</th><th>Стало</th></tr></thead><tbody id="rounding-rows"></tbody></table></div></div></section>  <div id="settings-companies" hidden><section class="panel" id="payment-companies" hidden>
-    <h2>Компании выплат</h2>
-    <h3>Финансовая политика</h3>
+    <div class="panelhead"><h2 id="settings-finance-title">Компании выплат</h2></div>
+    <div id="settings-policy-fields">
     <p id="settings-payment-policy" role="status"></p>
     <p>Для проведения выплат требуется утверждённое правило расчёта.</p>
     <form id="payment-policy-form" class="toolbar" hidden>
       <label>Основание <input name="reason" maxlength="1000" required></label>
       <button type="submit">Приостановить проведение</button>
     </form>
+    </div>
     <form id="payment-company-form" class="toolbar">
       <label>Новая компания <input name="name" maxlength="150" required></label>
       <label>Коэффициент <input name="coefficient" inputmode="decimal" required></label>
@@ -291,7 +323,7 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
     </form>
     <ul id="payment-company-history"></ul>
   </section></div>
-<div id="settings-matching" hidden><section class="panel" id="matching-registry" hidden><h2>Постоянные соответствия</h2><form id="registry-form"><label>Тип <select name="kind"><option value="employees">Сотрудник</option><option value="restaurants">Ресторан</option></select></label><label>Значение в Excel <input name="source" required maxlength="200"></label><label>Поиск по ФИО, номеру или названию <input id="registry-search" type="search"></label><label>Назначение <select name="target" required></select></label><button type="submit">Сохранить соответствие</button></form><button id="registry-refresh" type="button">Обновить</button><p id="registry-status" role="status"></p><div class="tablebox"><table><thead><tr><th>Тип</th><th>Источник</th><th>ID</th><th>Статус</th><th>Действия</th></tr></thead><tbody id="registry-rows"></tbody></table></div><h3>История изменений</h3><div class="tablebox"><table><thead><tr><th>Тип</th><th>Источник</th><th>Было</th><th>Стало</th><th>Автор ID</th><th>Дата</th></tr></thead><tbody id="registry-history"></tbody></table></div></section></div></div></div>
+<div id="settings-matching" hidden><section class="panel" id="matching-registry" hidden><h2 id="settings-registry-title">Постоянные соответствия</h2><div id="settings-registry-entries"><form id="registry-form"><label>Тип <select name="kind"><option value="employees">Сотрудник</option><option value="restaurants">Ресторан</option></select></label><label>Значение в Excel <input name="source" required maxlength="200"></label><label>Поиск по ФИО, номеру или названию <input id="registry-search" type="search"></label><label>Назначение <select name="target" required></select></label><button type="submit">Сохранить соответствие</button></form><button id="registry-refresh" type="button">Обновить</button><p id="registry-status" role="status"></p><div class="tablebox"><table><thead><tr><th>Тип</th><th>Источник</th><th>ID</th><th>Статус</th><th>Действия</th></tr></thead><tbody id="registry-rows"></tbody></table></div></div><div id="settings-registry-audit"><h3>История изменений</h3><div class="tablebox"><table><thead><tr><th>Тип</th><th>Источник</th><th>Было</th><th>Стало</th><th>Автор ID</th><th>Дата</th></tr></thead><tbody id="registry-history"></tbody></table></div></div></section></div></div></div>
   <div id="timesheet-panel" hidden><div class="actions"><button class="primary" type="button" data-page="4">К согласованию</button></div>
   <section class="panel toolbar" aria-label="Дата и экспорт">
     <label>Период <select id="period"><option value="week">Неделя</option><option value="month">Месяц</option></select></label><button id="prev" type="button" aria-label="Предыдущий период">←</button><label>Дата <input type="date" id="date" required></label><button id="next" type="button" aria-label="Следующий период">→</button><strong id="period-title"></strong><label>Ресторан <select id="restaurant-filter"><option value="">Все рестораны</option></select></label>
@@ -308,24 +340,61 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
 
   </div>
   <div id="upload-panel" hidden>
-  <div class="tabs subtabs" aria-label="Загрузка табеля">
-    <button type="button" data-upload="file">Загрузка файла</button>
-    <button type="button" data-upload="history">История загрузок</button>
-    <button type="button" id="upload-matching-link">Сопоставления</button>
+    <div id="upload-file-panel" class="grid">
+      <div class="stack">
+        <section class="panel">
+          <div class="panelhead"><h2 id="upload-card-title">Файл отчёта</h2><span class="badge info">Excel</span></div>
+          <form id="import-form">
+            <label class="field">Ресторан для строк без названия <select name="restaurant_key" id="import-restaurant"></select></label>
+            <div class="drop" id="attendance-drop">
+              <svg class="sheetart" viewBox="0 0 132 80" fill="none" aria-hidden="true"><rect x="28" y="16" width="72" height="50" rx="11" fill="currentColor" opacity=".12" transform="rotate(-12 64 41)"/><rect x="45" y="8" width="49" height="60" rx="9" fill="var(--surface)" stroke="currentColor" stroke-width="1.7"/><path d="M55 27h29v26H55zm0 8h29m-29 9h29M65 27v26m9-26v26" stroke="currentColor" stroke-width="1.3"/><circle cx="93" cy="59" r="13" fill="currentColor"/><path d="M93 65V53m-4 4 4-4 4 4" stroke="var(--on)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><path d="M22 53v10m-5-5h10m86-38v10m-5-5h10" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" opacity=".65"/></svg>
+              <h3>Перетащите Excel сюда</h3>
+              <p class="muted">Поддерживаются файлы .xlsx</p>
+              <div class="actions">
+                <button id="upload-pick" class="primary" type="button">Выбрать файл</button>
+                <button id="upload-verify" type="submit" hidden>Проверить файл</button>
+                <button id="upload-matching-link" type="button">Сопоставления</button>
+              </div>
+              <input type="file" name="file" accept=".xlsx" hidden>
+              <output id="attendance-file-name"></output>
+            </div>
+          </form>
+          <div class="drop" id="upload-processing" hidden role="status">
+            <svg class="sheetart" viewBox="0 0 132 80" fill="none" aria-hidden="true"><rect x="28" y="16" width="72" height="50" rx="11" fill="currentColor" opacity=".12" transform="rotate(-12 64 41)"/><rect x="45" y="8" width="49" height="60" rx="9" fill="var(--surface)" stroke="currentColor" stroke-width="1.7"/><path d="M55 27h29v26H55zm0 8h29m-29 9h29M65 27v26m9-26v26" stroke="currentColor" stroke-width="1.3"/><circle cx="93" cy="59" r="13" fill="currentColor"/><path d="M93 65V53m-4 4 4-4 4 4" stroke="var(--on)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><path d="M22 53v10m-5-5h10m86-38v10m-5-5h10" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" opacity=".65"/></svg>
+            <h3 id="upload-processing-title"></h3>
+            <div class="progressFill" aria-hidden="true"></div><progress aria-label="Обработка отчёта"></progress>
+          </div>
+          <div class="notice" id="upload-notice" hidden><p id="upload-status" role="status"></p></div>
+          <section class="stack" id="attendance-matching" hidden><h2>Ручное сопоставление</h2><p>Выберите сотрудника или ресторан из справочника. Сохранённое сопоставление применяется при следующей проверке и загрузках.</p><div id="matching-fields"></div></section><section id="attendance-preview" class="stack" hidden><p id="preview-summary"></p><div id="preview-metrics" class="stats"></div><p>Предпросмотр не сохраняет данные в табель.</p><button id="confirm-attendance" type="button" disabled>Сохранить проверенный отчёт</button><p>Отчёт сохраняется отдельно, без начисления зарплаты.</p><div class="tablebox"><table><thead><tr><th>Табельный номер</th><th>Дата</th><th>Ресторан</th><th>Смены / статус</th><th>Часы и минуты</th></tr></thead><tbody id="preview-rows"></tbody></table></div></section>
+          <div class="actions" id="upload-result-actions" hidden>
+            <button class="primary" type="button" data-page="10">Открыть отчёты</button>
+            <button id="upload-reset" type="button">Новая загрузка</button>
+          </div>
+        </section>
+        <section class="panel">
+          <div class="panelhead"><h2>Последние отчёты</h2><button class="quiet" type="button" data-upload="history">Вся история</button></div>
+          <div class="recent" id="upload-recent"></div>
+        </section>
+      </div>
+      <div class="stack">
+        <section class="panel">
+          <div class="panelhead"><h2>Этапы импорта</h2></div>
+          <ol class="steps" id="attendance-steps">
+            <li><span class="stepnum">1</span>Выбор файла</li>
+            <li><span class="stepnum">2</span>Анализ Excel</li>
+            <li><span class="stepnum">3</span>Проверка данных</li>
+            <li><span class="stepnum">4</span>Сохранение отчёта</li>
+            <li><span class="stepnum">5</span>Результат загрузки</li>
+          </ol>
+        </section>
+        <section class="panel">
+          <div class="panelhead"><h2>Сохранность данных</h2></div>
+          <ul class="rules"><li>Смены проходят предварительную проверку.</li><li>Строки с ошибками доступны в архиве для повторной обработки.</li><li>Утверждённые табели защищены от изменений.</li></ul>
+        </section>
+      </div>
+    </div>
+    <section class="panel" id="upload-history-panel"><div class="panelhead"><h2>Сохранённые отчёты</h2><button class="primary" type="button" data-upload="file">Новая загрузка</button></div><button id="refresh-attendance-history" type="button">Обновить</button><p id="attendance-history-status" role="status"></p><div class="tablebox"><table><thead><tr><th>Отчёт</th><th>Загружен</th><th>Ресторан</th><th>Период</th><th>Записей</th><th>Отработано</th><th>Действия</th></tr></thead><tbody id="attendance-history-rows"></tbody></table></div></section>
   </div>
-  <div id="upload-file-panel">
-  <div class="grid"><section class="panel"><div class="panelhead"><h2>Файл отчёта</h2><span class="badge info">Excel</span></div>
-    <form id="import-form" class="stack">      <label>Ресторан для строк без названия <select name="restaurant_key" id="import-restaurant"></select></label>
-      <label class="drop" id="attendance-drop" tabindex="0"><svg class="sheetart" viewBox="0 0 132 80" fill="none" aria-hidden="true"><rect x="28" y="16" width="72" height="50" rx="11" fill="currentColor" opacity=".12" transform="rotate(-12 64 41)"/><rect x="45" y="8" width="49" height="60" rx="9" fill="var(--surface)" stroke="currentColor" stroke-width="1.7"/><path d="M55 27h29v26H55zm0 8h29m-29 9h29M65 27v26m9-26v26" stroke="currentColor" stroke-width="1.3"/><circle cx="93" cy="59" r="13" fill="currentColor"/><path d="M93 65V53m-4 4 4-4 4 4" stroke="var(--on)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><path d="M22 53v10m-5-5h10m86-38v10m-5-5h10" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" opacity=".65"/></svg><strong>Перетащите Excel сюда</strong>
-        <span>или выберите журнал явки в формате .xlsx</span>
-        <input type="file" name="file" accept=".xlsx" required>
-        <output id="attendance-file-name"></output>
-      </label>
-
-      <button class="primary" type="submit">Проверить файл</button>
-    </form>
-  </section><section class="panel"><h2>Этапы импорта</h2><ol id="attendance-steps" class="steps"><li><span class="stepnum">1</span>Выбор файла</li><li><span class="stepnum">2</span>Анализ Excel</li><li><span class="stepnum">3</span>Подтверждение и сохранение</li></ol></section></div>
-  <p id="upload-status" role="status" style="white-space:pre-wrap"></p><section class="panel" id="attendance-matching" hidden><h2>Ручное сопоставление</h2><p>Выберите сотрудника или ресторан из справочника. Сохранённое сопоставление применяется при следующей проверке и загрузках.</p><div id="matching-fields"></div></section><section class="panel" id="attendance-preview" hidden><h2>Результат проверки</h2><p id="preview-summary"></p><p>Предпросмотр не сохраняет данные в табель.</p><button id="confirm-attendance" type="button" disabled>Сохранить проверенный отчёт</button><p>Отчёт сохраняется отдельно, без начисления зарплаты.</p><div class="tablebox"><table><thead><tr><th>Табельный номер</th><th>Дата</th><th>Ресторан</th><th>Смены / статус</th><th>Часы и минуты</th></tr></thead><tbody id="preview-rows"></tbody></table></div></section></div><section class="panel" id="upload-history-panel"><h2>История загрузок</h2><button id="refresh-attendance-history" type="button">Обновить</button><p id="attendance-history-status" role="status"></p><div class="tablebox"><table><thead><tr><th>Отчёт</th><th>Загружен</th><th>Ресторан</th><th>Период</th><th>Записей</th><th>Отработано</th><th>Действия</th></tr></thead><tbody id="attendance-history-rows"></tbody></table></div></section></div>
   <dialog id="editor" class="drawer">
     <h2 id="employee-name"></h2><p id="cell-edit-date"></p>
     <form id="edit-form">

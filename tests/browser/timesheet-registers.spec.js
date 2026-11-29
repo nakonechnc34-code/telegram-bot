@@ -52,3 +52,36 @@ for (const width of [1440,1024,768,390]) {
     expect(errors).toEqual([]);
   });
 }
+
+test('payment selection follows the restaurant filter without submitting hidden employees', async ({page}) => {
+  await page.addInitScript(() => sessionStorage.setItem('wokker_timesheet_token','test-token'));
+  const account = {month_start:'2026-11-01',total_salary:'2000.00',extra:'0.00',reserved:'0.00',paid:'0.00',debt:'2000.00',available:'2000.00'};
+  const issued = [];
+  await page.route('**/api/timesheet/**',async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/restaurants')) return route.fulfill({json:{restaurants:[{key:'a',name:'А'},{key:'b',name:'Б'}]}});
+    if (path.endsWith('/matrix')) return route.fulfill({json:{employees:[]}});
+    if (path.endsWith('/payment-registers')) {
+      if (route.request().method() === 'POST') issued.push(route.request().postDataJSON());
+      return route.fulfill({json:{policy:null,can_approve:true,registers:[]}});
+    }
+    if (path.endsWith('/accounts')) return route.fulfill({json:{accounts:[
+      {...account,user_id:42,restaurant_key:'a',restaurant_name:'А',full_name:'Первый'},
+      {...account,user_id:43,restaurant_key:'b',restaurant_name:'Б',full_name:'Второй'}
+    ]}});
+    if (path.endsWith('/companies')) return route.fulfill({json:{companies:[{id:1,name:'Компания',active:true,history:[]}]}});
+    if (path.endsWith('/supplements')) return route.fulfill({json:{supplements:[]}});
+    return route.abort();
+  });
+  await page.goto('/timesheet.html');
+  await page.getByRole('navigation').getByRole('button',{name:'Выплаты',exact:true}).click();
+  await expect(page.locator('#payment-account-rows tr')).toHaveCount(2);
+  await page.locator('#payment-select-all').check();
+  await expect(page.locator('#payment-picked')).toHaveText('2');
+  await page.locator('#payment-account-restaurant').selectOption('b');
+  await expect(page.locator('#payment-picked')).toHaveText('1');
+  await page.locator('#payment-create [name=planned_date]').fill('2026-11-28');
+  await page.locator('#payment-create button[type=submit]').click();
+  await expect.poll(() => issued.length).toBe(1);
+  expect(issued[0].lines).toEqual([{restaurant_key:'b',month_start:'2026-11-01',user_id:43,amount:'2000.00'}]);
+});

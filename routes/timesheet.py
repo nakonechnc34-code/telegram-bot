@@ -1109,9 +1109,11 @@ def _attendance_manual_conflict(cursor, records):
     if not cursor.fetchone()["edit_log"]:
         return None
     cursor.execute("""
-        SELECT h.user_id,h.work_date::text
-        FROM jsonb_to_recordset(%s::jsonb) AS incoming(user_id BIGINT,date DATE)
+        SELECT h.user_id,h.work_date::text,u.full_name,incoming.restaurant_key,r.name AS restaurant_name
+        FROM jsonb_to_recordset(%s::jsonb) AS incoming(user_id BIGINT,date DATE,restaurant_key TEXT)
         JOIN timesheet_cell_edits h ON h.user_id=incoming.user_id AND h.work_date=incoming.date
+        LEFT JOIN users u ON u.user_id=h.user_id
+        LEFT JOIN restaurants r ON r.key=incoming.restaurant_key
         ORDER BY h.work_date,h.id LIMIT 1
     """, (json.dumps(records),))
     return cursor.fetchone()
@@ -1167,7 +1169,9 @@ def _sync_stage_attendance(user, rows, default_rest_key=None, partial=False, sou
             edited = _attendance_manual_conflict(cur, records)
             if edited:
                 return {"ok":False,"errors":[
-                    f"Сохранение остановлено: {edited['work_date']}, сотрудник №{edited['user_id']} — "
+                    f"Сохранение остановлено: {edited['work_date']}, "
+                    f"сотрудник {edited['full_name'] or '№'+str(edited['user_id'])}, "
+                    f"ресторан {edited['restaurant_name'] or edited['restaurant_key']} — "
                     "день исправлен вручную. Исключите этот день из загрузки или передайте его на сверку HR."
                 ]}
             if partial:

@@ -136,3 +136,50 @@ def test_repeats_are_consecutive_and_unknown_is_not_success():
     result=compare_repeats(ROW["definition"],sections,[fail]*5,control.report_sections)
     assert result["items"]["0:0"]["consecutive"]==5
     assert result["items"]["0:0"]["lower_bound"]
+
+
+def test_pdf_rejects_large_evidence_before_reading_binary(monkeypatch):
+    user={"user_id":123,"is_super_admin":True}
+    monkeypatch.setattr(control,"control_user",AsyncMock(return_value=user))
+    pool=MagicMock()
+    conn=pool.acquire.return_value.__aenter__.return_value
+    conn.transaction=MagicMock()
+    conn.transaction.return_value.__aenter__=AsyncMock()
+    conn.transaction.return_value.__aexit__=AsyncMock()
+    conn.fetchrow=AsyncMock(return_value=ROW)
+    conn.fetch=AsyncMock(side_effect=[
+        [{"id":9,"question_key":"0:0"}], [{"completed_at":NOW,"score":50}],
+        [TASK], [], [{"id":9,"size":40*1024*1024}], [{"id":12,"size":1}]
+    ])
+    conn.fetchval=AsyncMock()
+    monkeypatch.setattr(control.db,"get_pool",lambda app:pool)
+    request=req({"id":42,"photo_ids":[999]})
+    request.path="/api/control/checks/operational/pdf"
+    response=asyncio.run(control.operational_report(request))
+    assert response.status==413
+    assert json.loads(response.text)=={"error":"report_photo_limit"}
+    assert conn.fetch.call_args_list[4].args[1:]==(42,[9])
+    assert conn.fetch.call_args_list[5].args[1:]==(42,[12],True,123)
+    conn.fetchval.assert_not_awaited()
+
+
+def test_pdf_rejects_excessive_photo_count_without_loading_evidence(monkeypatch):
+    monkeypatch.setattr(control,"control_user",AsyncMock(return_value={"user_id":123,"is_super_admin":True}))
+    pool=MagicMock()
+    conn=pool.acquire.return_value.__aenter__.return_value
+    conn.transaction=MagicMock()
+    conn.transaction.return_value.__aenter__=AsyncMock()
+    conn.transaction.return_value.__aexit__=AsyncMock()
+    conn.fetchrow=AsyncMock(return_value=ROW)
+    conn.fetch=AsyncMock(side_effect=[
+        [{"id":i,"question_key":str(i)} for i in range(1,202)],
+        [{"completed_at":NOW,"score":50}], [], []
+    ])
+    conn.fetchval=AsyncMock()
+    monkeypatch.setattr(control.db,"get_pool",lambda app:pool)
+    request=req({"id":42})
+    request.path="/api/control/checks/operational/pdf"
+    response=asyncio.run(control.operational_report(request))
+    assert response.status==413
+    assert conn.fetch.await_count==4
+    conn.fetchval.assert_not_awaited()

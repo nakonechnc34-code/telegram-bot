@@ -49,7 +49,7 @@ function renderBuilder(){
  builderButton(head,'Копировать',()=>{current.questions.splice(selectedQuestion+1,0,structuredClone(q));selectedQuestion++;builderDirty=true;renderBuilder()});
  builderButton(head,'Удалить',()=>{if(!confirm('Удалить вопрос?'))return;current.questions.splice(selectedQuestion,1);builderDirty=true;renderBuilder()},'builder-danger');
  const label=builderElement(card,'label','Текст вопроса'),text=builderElement(label,'textarea');text.maxLength=1000;text.rows=3;text.value=q.text;text.oninput=()=>{q.text=text.value;list.children[selectedQuestion].querySelector('button').textContent=(selectedQuestion+1)+'. '+(q.text||'Новый вопрос');builderChanged()};
- const typeLabel=builderElement(card,'label','Тип ответа'),sel=builderElement(typeLabel,'select');
+ const typeLabel=builderElement(card,'label','Тип ответа'),sel=builderElement(typeLabel,'select');sel.setAttribute('aria-label','Тип ответа');
  for(const [key,name] of Object.entries(BUILDER_TYPES)){const o=builderElement(sel,'option',name);o.value=key}sel.value=q.type;sel.onchange=()=>{q.type=sel.value;if(['text','photo'].includes(q.type)){q.weight=0;q.critical=false;q.create_task=false}if(['number','temperature'].includes(q.type)){q.lower??='';q.upper??=''}builderDirty=true;renderBuilder()};
  const evidenceOnly=['text','photo'].includes(q.type);
  if(['number','temperature'].includes(q.type)){for(const [key,name] of [['lower','Минимальное допустимое значение'],['upper','Максимальное допустимое значение']]){const x=field(card,name,q[key]??'',v=>{q[key]=v;builderChanged()});x.inputMode='decimal'}builderElement(card,'p','Значения вне диапазона считаются нарушением.','muted')}

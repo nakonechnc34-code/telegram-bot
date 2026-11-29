@@ -61,7 +61,30 @@ test('Builder publishes only executable template and previews the selected quest
  await expect(page.locator('#builderPreview')).toContainText('Чистые столы?');
  await expect(page.locator('#builderPreview')).toContainText('Критический');
  await expect(page.getByLabel('Тип ответа',{exact:true}).locator('option[value=temperature]')).toBeEnabled();
+ await page.getByLabel('Тип ответа',{exact:true}).selectOption('temperature');
+ await page.getByLabel('Минимальное допустимое значение',{exact:true}).fill('0');
+ await page.getByLabel('Максимальное допустимое значение',{exact:true}).fill('5');
+ await expect(page.locator('#builderPreview')).toContainText('0 … 5');
+ await page.getByLabel('Тип ответа',{exact:true}).selectOption('yes_no_na');
  await page.locator('#saveTemplate').click();
  await expect(page.locator('#builderStatus')).toContainText('Опубликована версия 1');
  expect(payload.sections[0].questions[0]).toMatchObject({text:'Чистые столы?',weight:5,type:'yes_no_na',critical:true});
+});
+
+test('Desktop analytics shows correction cohorts and recurring tasks for chosen period',async({page})=>{
+ await page.setViewportSize({width:1440,height:960});
+ const restaurant={key:'a',name:'Тестовый ресторан'}, calls=[];
+ const metrics={created:4,closed:2,review:1,open:1,overdue:1,critical:1,due_matured:3,on_time:1,timed_closed:2,closure_rate:50,on_time_rate:33.33,average_hours:12};
+ await mount(page,(key,req)=>{calls.push([key,req.postDataJSON()]);if(key==='me')return{full_name:'Тест',template_editor:true,can_assign:true};if(key==='restaurants')return{restaurants:[restaurant]};if(key==='analytics')return{summary:{average_score:90,completed:3,tasks_created:4,critical_tasks:1,overdue_now:1},restaurants:[],territories:[]};if(key==='analytics/trends')return{current:{average_score:90,completed:3,readings:0,deviations:0},previous:{average_score:null,completed:0,readings:0,deviations:0},previous_start:'2026-10-25',previous_end:'2026-10-31',daily:[]};if(key==='analytics/rating')return{weights:{},restaurants:[]};if(key==='analytics/corrections')return{current:metrics,previous:{...metrics,closure_rate:null},previous_start:'2026-10-25',previous_end:'2026-10-31',repeat_limit:100,repeated:[{name:restaurant.name,description:'Маркировка',checks:2,critical:1,unclosed:1}]};return{}});
+ await page.addInitScript(()=>sessionStorage.setItem('wokker_control_token','test'));
+ await page.goto('http://control-v3.test/control');
+ await page.locator('#analytics').click();
+ await expect(page.getByRole('heading',{name:'Устранение нарушений',exact:true})).toBeVisible();
+ await expect(page.locator('.analytics-corrections')).toContainText('50%');
+ await expect(page.locator('.analytics-table')).toContainText('Маркировка');
+ await page.locator('#analyticsStart').fill('2026-11-01');
+ await page.locator('#analyticsEnd').fill('2026-11-07');
+ await page.locator('#analyticsRest').selectOption('a');
+ await page.locator('#analyticsRefresh').click();
+ await expect.poll(()=>calls.filter(x=>x[0]==='analytics/corrections').at(-1)?.[1]).toEqual({start:'2026-11-01',end:'2026-11-07',restaurant_key:'a'});
 });

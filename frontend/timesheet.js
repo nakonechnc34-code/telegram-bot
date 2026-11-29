@@ -8,6 +8,7 @@ const editForm = byId('edit-form');
 const statusLine = byId('status');
 const labels = { work: 'Работа', vacation: 'Отпуск', sick: 'Больничный', absent: 'Неявка' };
 let token = sessionStorage.getItem('wokker_timesheet_token');
+let sessionRevision = 0;
 let selected;
 let loadVersion = 0;
 
@@ -15,13 +16,17 @@ let loadVersion = 0;
 
 async function api(path, { body, method = 'POST', binary = false } = {}) {
     if (!token) throw new Error('Войдите в аккаунт, чтобы открыть табель');
-    const requestToken = token;
+    const requestToken = token, revision = sessionRevision;
+    const ensureSession = () => {
+        if (token !== requestToken || revision !== sessionRevision) throw new Error('Сессия изменилась');
+    };
     const headers = { Authorization: 'Bearer ' + requestToken };
     if (typeof body === 'string') headers['Content-Type'] = 'application/json';
     const response = await fetch(path, { method, headers, body });
-    if (token !== requestToken) throw new Error('Сессия изменилась');
+    ensureSession();
     if (!response.ok) {
         const error = await response.json().catch(() => ({}));
+        ensureSession();
         if (response.status === 403) throw new Error('Нет доступа к этой операции');
         if (response.status === 401) {
             if (token === requestToken) clearSession();
@@ -31,7 +36,9 @@ async function api(path, { body, method = 'POST', binary = false } = {}) {
         failure.details = error;
         throw failure;
     }
-    return binary ? response.blob() : response.json();
+    const data = await (binary ? response.blob() : response.json());
+    ensureSession();
+    return data;
 }
 
 function fillRestaurants(select, restaurants) {
@@ -721,6 +728,7 @@ dateInput.value = [today.getFullYear(), String(today.getMonth() + 1).padStart(2,
     String(today.getDate()).padStart(2, '0')].join('-');
 for (const [key, label] of Object.entries(labels)) editForm.elements.status.add(new Option(label, key));
 function clearSession(){
+    sessionRevision++;
     resetStaff();
     byId('staff-search').value='';
     byId('staff-restaurant').replaceChildren(new Option('Все рестораны',''));
@@ -771,6 +779,7 @@ function clearSession(){
 }
 async function startTimesheet(){
     if(!token){clearSession();return;}
+    const revision=sessionRevision;
     try {
         const {restaurants}=await api('/api/timesheet/restaurants');
         restaurantFilter.replaceChildren(new Option('Все рестораны',''));
@@ -785,8 +794,8 @@ async function startTimesheet(){
         document.querySelector('aside').hidden=false;
         document.querySelector('main').hidden=false;
         await loadDay();
-        if (token) loadHomeMonth();
-    }catch(error){clearSession();byId('login-error').textContent=error.message;}
+        if (token && revision===sessionRevision) loadHomeMonth();
+    }catch(error){if(revision===sessionRevision){clearSession();byId('login-error').textContent=error.message;}}
 }
 byId('login-form').addEventListener('submit',async event=>{
     event.preventDefault();
@@ -795,6 +804,7 @@ byId('login-form').addEventListener('submit',async event=>{
         const response=await fetch('/api/timesheet/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.fromEntries(new FormData(event.currentTarget)))});
         const result=await response.json();
         if(!response.ok)throw new Error(result.error||'Ошибка входа');
+        sessionRevision++;
         token=result.token;sessionStorage.setItem('wokker_timesheet_token',token);
         byId('login-form').reset();byId('login-error').textContent='';
         await startTimesheet();

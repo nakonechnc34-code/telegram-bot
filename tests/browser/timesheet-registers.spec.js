@@ -144,3 +144,40 @@ test('expired session cannot expose previous user payment supplements on re-logi
   } finally { release(); }
   await expect(page.locator('#payment-supplement-rows tr')).toHaveCount(0);
 });
+
+
+test('late JSON, binary and error bodies cannot cross a re-login boundary',async({page})=>{
+  await page.addInitScript(()=>sessionStorage.setItem('wokker_timesheet_token','first-token'));
+  await page.route('**/api/timesheet/**',async route=>{
+    const key=new URL(route.request().url()).pathname.split('/').pop();
+    if(key==='expire')return route.fulfill({status:401,json:{error:'expired'}});
+    const data={login:{token:'second-token'},restaurants:{restaurants:[]},matrix:{employees:[]},accounts:{accounts:[]},overview:{restaurants:[]}};
+    await route.fulfill({json:data[key]||{}});
+  });
+  await page.goto('/timesheet.html');
+  await expect(page.locator('#home-employees')).toHaveText('0');
+  await page.evaluate(()=>{
+    const realFetch=window.fetch.bind(window);
+    const pending=[];
+    window.fetch=async(path,options)=>{
+      if(!String(path).includes('/late-'))return realFetch(path,options);
+      const mode=String(path).split('/late-')[1];
+      const read=()=>new Promise(resolve=>pending.push(()=>resolve(mode==='binary'?new Blob(['PRIVATE']):{error:'PRIVATE',secret:'PRIVATE'})));
+      return {ok:mode!=='error',status:mode==='error'?401:200,json:read,blob:read};
+    };
+    window.lateResults=Promise.all(['json','binary','error'].map(mode=>api('/api/timesheet/late-'+mode,{binary:mode==='binary'}).then(()=> 'unexpected success',error=>error.message)));
+    window.latePendingCount=()=>pending.length;
+    window.releaseLateBodies=()=>pending.forEach(release=>release());
+  });
+  await expect.poll(()=>page.evaluate(()=>window.latePendingCount())).toBe(3);
+  await page.evaluate(()=>api('/api/timesheet/expire').catch(()=>{}));
+  await expect(page.locator('#login-panel')).toBeVisible();
+  await page.locator('#login-form [name=login]').fill('second');
+  await page.locator('#login-form [name=password]').fill('password');
+  await page.locator('#login-form button[type=submit]').click();
+  await expect(page.locator('#home-employees')).toHaveText('0');
+  const results=await page.evaluate(()=>{window.releaseLateBodies();return window.lateResults;});
+  expect(results).toEqual(['Сессия изменилась','Сессия изменилась','Сессия изменилась']);
+  await expect(page.locator('#login-panel')).toBeHidden();
+  expect(await page.evaluate(()=>sessionStorage.getItem('wokker_timesheet_token'))).toBe('second-token');
+});

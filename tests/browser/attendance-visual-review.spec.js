@@ -179,7 +179,19 @@ for(const viewport of [{width:1440,height:900},{width:390,height:844}]) {
         await reference.locator('[data-action="tab"][data-value="'+referenceTab+'"]').evaluate(el=>el.click());
         await expect(page.locator(ready).first()).toBeVisible();
         if(workingTab==='general')await expect(page.locator('#workspace-general-form [name=name]')).toHaveValue('WOKKER');
-        if(workingTab==='companies'||workingTab==='coefficients')await expect(page.locator('#payment-company-rows tr')).toHaveCount(2);
+        if(workingTab==='companies'||workingTab==='coefficients'){
+          await expect(page.locator('#payment-company-rows tr')).toHaveCount(2);
+          const kind=workingTab==='companies'?'company':'coefficient';
+          const form=page.locator('#payment-'+kind+'-form'),button=page.locator('#payment-'+kind+'-add');
+          await expect(form).toBeHidden();
+          await expect(button).toBeVisible();
+          await button.click();
+          await expect(form).toBeVisible();
+          await expect(button).toHaveAttribute('aria-expanded','true');
+          await button.click();
+          await expect(form).toBeHidden();
+          await expect(button).toHaveAttribute('aria-expanded','false');
+        }
         if(workingTab==='kinds')await expect(page.locator('#kind-rows tr')).toHaveCount(5);
         if(workingTab==='options')await expect(page.locator('#workspace-options-form [name=suggestions]')).toBeChecked();
         await page.waitForLoadState('networkidle');

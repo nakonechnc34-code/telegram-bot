@@ -724,3 +724,31 @@ test('SSSG and SSTG use paired weighted totals and preserve missing metrics',asy
   await page.locator('#growth-load').click();
   await expect(result).toHaveText('Выберите периоды одинаковой продолжительности');
 });
+
+
+test('V4.7 prioritizes restaurant passport and import history without removing tools',async ({page})=>{
+  await openSales(page);
+  await page.locator('#sales-sidebar [data-view="restaurants"]').click();
+  const content=page.locator('#sales-page-content');
+  const metrics=content.locator('.executive-section-metrics');
+  const passport=content.locator('.v47-analytics-panel');
+  const chart=content.locator('.v47-analytics-visual');
+  const summary=content.locator('.executive-territory-summary');
+  const compare=content.locator('.v47-restaurant-compare');
+  for(const item of [metrics,passport,chart,summary,compare])await expect(item).toBeVisible();
+  expect(await content.locator(':scope > section').evaluateAll(nodes=>nodes.map(el=>el.className))).toEqual([
+    expect.stringContaining('executive-section-metrics'),
+    expect.stringContaining('v47-analytics-panel'),
+    expect.stringContaining('v47-analytics-visual'),
+    expect.stringContaining('executive-territory-summary'),
+    expect.stringContaining('v47-restaurant-compare')
+  ]);
+  await page.locator('#sales-sidebar [data-view="imports"]').click();
+  const action=content.locator('.v47-import-actions');
+  await expect(action.locator('#import-from-panel')).toBeVisible();
+  await expect(content.locator('.v47-import-actions + .table-wrap')).toContainText('История загрузок');
+  await expect(content.locator('.table-wrap + .sales-section-stats')).toBeVisible();
+  await expect(content.locator('.sales-import-hero')).toHaveCount(0);
+  await action.locator('#import-from-panel').click();
+  await expect(page.locator('#upload-modal')).toHaveClass(/active/);
+});

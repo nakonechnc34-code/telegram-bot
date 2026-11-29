@@ -38,11 +38,15 @@ def test_executive_restaurant_metrics_aggregate_and_preserve_missing_values():
     assert a["sales"] == 1100
     assert (a["hall"], a["delivery"], a["other"]) == (800, 200, 100)
     assert a["checks"] == 11 and a["avg_check"] == 100
+    assert (a["hall_checks"], a["delivery_checks"], a["other_checks"]) == (8, 2, 1)
+    assert a["hall_avg_check"] == a["delivery_avg_check"] == 100
     assert a["discounts"] == 200
     assert abs(a["discount_share"] - 200 / 1300 * 100) < 1e-8
     b = result["b"]
     assert b["sales"] == 150
     assert b["checks"] is None and b["avg_check"] is None
+    assert b["hall_checks"] == 1 and b["hall_avg_check"] == 100
+    assert b["delivery_checks"] is None and b["delivery_avg_check"] is None
     assert b["discounts"] is None and b["discount_share"] is None
     assert result["c"]["sales"] == 0 and result["c"]["discounts"] == 0
     assert result["c"]["avg_check"] is None

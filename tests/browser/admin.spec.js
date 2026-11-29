@@ -201,3 +201,45 @@ test('linked cards never fabricate missing restaurants or grant edit rights',asy
   await expect(page.locator('#workspace-restaurant-edit')).toHaveCount(0);
   await expect(page.locator('#workspace-restaurant-tu')).toHaveCount(0);
 });
+
+const workspaceMedUsers=[
+ {user_id:11,full_name:'Тест Первый',position:'Повар',restaurant_name:'Ресторан Тест 1',medbook_status:'invalid'},
+ {user_id:12,full_name:'Тест Второй',position:'Кассир',restaurant_name:'Ресторан Тест 2',medbook_status:'ok'},
+ {user_id:13,full_name:'Тест Третий',position:'Повар',restaurant_name:'Ресторан Тест 1',medbook_status:'expiring'}
+];
+test('document center filters by server status and restaurant, with reset',async({page})=>{
+ await login(page);
+ await page.route('**/api/admin/medbooks',route=>route.fulfill({json:{users:workspaceMedUsers,doctors:[],tests:[],vaccines:[]}}));
+ await page.locator('.nav-item[data-page="medbooks"]').click();
+ await expect(page.locator('#med-count')).toHaveText('Показано 3 из 3');
+ await page.locator('[data-med-status="invalid"]').click();
+ await expect(page.locator('#med-count')).toHaveText('Показано 1 из 3');
+ await expect(page.locator('#med-users-table')).toContainText('Тест Первый');
+ await expect(page.locator('#med-users-table')).not.toContainText('Тест Второй');
+ await page.locator('#med-reset').click();
+ await page.locator('#med-restaurant').selectOption('Ресторан Тест 1');
+ await page.locator('#med-priority').check();
+ await expect(page.locator('#med-users-table tr').first()).toContainText('Тест Первый');
+ await expect(page.locator('#med-count')).toHaveText('Показано 2 из 3');
+ await page.locator('#med-search').fill('Третий');
+ await expect(page.locator('#med-count')).toHaveText('Показано 1 из 3');
+});
+test('employee link uses fresh authorized document list and never opens missing record',async({page})=>{
+ await login(page);
+ await page.route('**/api/admin/users',route=>route.fulfill({json:{users:[{...workspaceUsers[0],medbook_status:'invalid'}]}}));
+ await page.route('**/api/admin/medbooks',route=>route.fulfill({json:{users:[workspaceMedUsers[1]],doctors:[],tests:[],vaccines:[]}}));
+ await page.locator('.nav-item[data-page="users"]').click();
+ await page.getByRole('button',{name:'Тест Первый',exact:true}).click();
+ await page.locator('#workspace-user-medbook').click();
+ await expect(page.locator('#med-count')).toHaveText('Показано 0 из 1');
+ await expect(page.locator('#med-users-table')).not.toContainText('Тест Второй');
+ await page.locator('#med-reset').click();
+ await expect(page.locator('#med-count')).toHaveText('Показано 1 из 1');
+});
+test('document center respects server rejection and does not display fixture data',async({page})=>{
+ await login(page);
+ await page.route('**/api/admin/medbooks',route=>route.fulfill({status:403,json:{error:'forbidden'}}));
+ await page.locator('.nav-item[data-page="medbooks"]').click();
+ await expect(page.getByText('Нет доступа к медицинским книжкам',{exact:true})).toBeVisible();
+ await expect(page.locator('#med-users-table')).toHaveCount(0);
+});

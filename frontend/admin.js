@@ -477,15 +477,21 @@ function openWorkspaceUserCard(user) {
     const isFired = !!user.is_fired;
     const canEdit = !isFired && hasPerm('users_edit');
     const status = isFired ? 'Уволен' : 'Активен';
+    const canLinkMedbook = !isFired && ['ok','expiring','invalid'].includes(user.medbook_status);
     const payment = user.payment_type === 'fixed' ? 'Фиксированный оклад' : user.payment_type === 'hourly' ? 'Почасовая' : '—';
     openModal('Карточка сотрудника',
         `<div class="workspace-record-header"><div class="workspace-record-avatar">${esc((user.full_name || '?').charAt(0).toUpperCase())}</div><div><h3>${esc(user.full_name || '—')}</h3><p>${esc(user.position || 'Должность не указана')}</p></div><span class="tag ${isFired ? 'tag--amber' : 'tag--green'}">${status}</span></div>
         <h4 class="workspace-record-section">Основные сведения</h4>${workspaceCardFields([['Логин',user.login],['Табельный номер',user.personnel_number],['Должность',user.position],['Ресторан',user.restaurant_name],['Тип оплаты',payment],['Дата трудоустройства',user.hire_date]])}
-        ${user.restaurant_key ? '<button class="btn btn--outline" type="button" id="workspace-user-restaurant">Открыть ресторан →</button>' : ''}`,
+        ${user.restaurant_key ? '<button class="btn btn--outline" type="button" id="workspace-user-restaurant">Открыть ресторан →</button>' : ''}
+        ${canLinkMedbook ? '<button class="btn btn--outline" type="button" id="workspace-user-medbook">Медкнижка →</button>' : ''}`,
         `<button class="btn btn--ghost" onclick="closeModal()">Закрыть</button>${canEdit ? '<button type="button" class="btn btn--primary" id="workspace-user-edit">Редактировать</button>' : ''}`, {wide:true});
     const valid = () => token === getToken() && $('page-content').dataset.page === 'users';
     $('workspace-user-edit')?.addEventListener('click', () => {
         if (valid() && hasPerm('users_edit')) openEditUser(user.user_id);
+    });
+    $('workspace-user-medbook')?.addEventListener('click', () => {
+        if (!valid()) return;
+        closeModal(); navigate('medbooks', {userId:user.user_id});
     });
     $('workspace-user-restaurant')?.addEventListener('click', () => {
         if (!valid()) return;
@@ -610,9 +616,25 @@ async function restoreUser(uid) {
 // MEDBOOKS
 // ═══════════════════════════════════════════
 let _medTab = 'staff';
-async function loadMedbooks() {
-    const data = await cachedApi('/api/admin/medbooks', {});
+async function loadMedbooks(options = {}) {
+    const root = $('page-content');
+    const token = getToken();
+    const marker = document.createElement('div');
+    marker.className = 'loading'; marker.textContent = 'Загрузка...';
+    root.replaceChildren(marker);
+    let data;
+    try {
+        data = await api('/api/admin/medbooks', {});
+    } catch (e) {
+        if (marker.isConnected && token === getToken() && !['unauthorized','fired'].includes(e.message))
+            root.innerHTML = '<div class="empty">' + (e.message === 'forbidden' ? 'Нет доступа к медицинским книжкам' : 'Ошибка: ' + esc(e.message)) + '</div>';
+        return;
+    }
+    if (!marker.isConnected || token !== getToken()) return;
+    let selectedUid = options?.userId == null ? null : String(options.userId);
+    if (selectedUid !== null) _medTab = 'staff';
     _medTab = _medTab || 'staff';
+    let statusFilter = 'all', search = '', restaurantFilter = '', priority = false;
     const canEdit = hasPerm('medbook_edit');
 
     $('page-content').innerHTML = `
@@ -645,29 +667,66 @@ async function loadMedbooks() {
             const ok = users.filter(u => u.medbook_status === 'ok').length;
             const exp = users.filter(u => u.medbook_status === 'expiring').length;
             const inv = users.filter(u => u.medbook_status === 'invalid').length;
+            const statuses = {ok:['tag--green','Действительна'],expiring:['tag--amber','Скоро истекает'],invalid:['tag--pink','Недействительна']};
+            const restaurants = [...new Set(users.map(u => u.restaurant_name || ''))].filter(Boolean).sort((a,b)=>a.localeCompare(b,'ru'));
             $('med-content').innerHTML = `
-                <div class="stats-grid" style="margin-bottom:24px;">
-                    <div class="neu-card neu-card--stat green"><div class="neu-card__label">Действительны</div><div class="neu-card__value" style="color:var(--green);">${ok}</div></div>
-                    <div class="neu-card neu-card--stat yellow"><div class="neu-card__label">Скоро истекают</div><div class="neu-card__value" style="color:var(--yellow);">${exp}</div></div>
-                    <div class="neu-card neu-card--stat pink"><div class="neu-card__label">Недействительны</div><div class="neu-card__value" style="color:var(--red);">${inv}</div></div>
+                <div class="workspace-doc-header"><div><h3>Контроль медицинских книжек</h3><p>Статусы рассчитаны сервером. В выборке — доступные вам сотрудники.</p></div><button type="button" class="btn btn--outline" id="med-refresh">Обновить</button></div>
+                <div class="workspace-doc-stats" aria-label="Фильтр по состоянию">
+                    ${[['all','Все сотрудники',users.length],['invalid','Недействительны',inv],['expiring','Скоро истекают',exp],['ok','Действительны',ok]].map(([key,label,count])=>`<button type="button" class="workspace-doc-stat" data-med-status="${key}" aria-pressed="${statusFilter===key}"><span>${label}</span><strong>${count}</strong></button>`).join('')}
                 </div>
+                <div class="workspace-doc-toolbar">
+                    <input class="form-input" id="med-search" type="search" placeholder="Поиск по ФИО, должности" aria-label="Поиск сотрудников" value="${esc(search)}">
+                    <select class="form-select" id="med-restaurant" aria-label="Ресторан"><option value="">Все рестораны</option>${restaurants.map(r=>`<option value="${esc(r)}" ${r===restaurantFilter?'selected':''}>${esc(r)}</option>`).join('')}</select>
+                    <label><input id="med-priority" type="checkbox" ${priority?'checked':''}> Сначала проблемные</label>
+                    <button class="btn btn--sm btn--ghost" id="med-reset" type="button">Сбросить</button>
+                </div>
+                <div class="workspace-doc-meta"><output id="med-count" aria-live="polite"></output><span id="med-scope"></span></div>
                 <div class="table-wrap">
                     <table class="t"><thead><tr><th>ФИО</th><th>Должность</th><th>Ресторан</th><th>Статус</th><th>Действия</th></tr></thead>
-                    <tbody>${users.map((u,i) => {
-                        const st = u.medbook_status==='ok'?'tag--green':u.medbook_status==='expiring'?'tag--amber':'tag--pink';
-                        const tx = u.medbook_status==='ok'?'OK':u.medbook_status==='expiring'?'Истекает':'Не заполнена';
-                        return `<tr>
-                            <td><div class="name-cell"><div class="avatar" style="background:${getAvatarGradient(i)}">${(u.full_name||'?').charAt(0).toUpperCase()}</div>${esc(u.full_name||'—')}</div></td>
-                            <td>${esc(u.position||'—')}</td><td>${esc(u.restaurant_name||'—')}</td>
-                            <td><span class="tag ${st}">${tx}</span></td>
-                            <td>${canEdit ? `<button class="btn btn--sm btn--outline" onclick="openEditMedbook(${u.user_id})">Изменить</button>` : ''}</td>
-                        </tr>`;
-                    }).join('') || '<tr><td colspan="5" style="text-align:center;padding:40px;">Нет сотрудников</td></tr>'}</tbody></table></div>`;
+                    <tbody id="med-users-table"></tbody></table>
+                </div>`;
+            const body = $('med-users-table');
+            const renderRows = () => {
+                if (!body.isConnected || token !== getToken()) return;
+                const q = search.trim().toLocaleLowerCase('ru');
+                const filtered = users.filter(u =>
+                    (selectedUid === null || String(u.user_id) === selectedUid) &&
+                    (statusFilter === 'all' || u.medbook_status === statusFilter) &&
+                    (!restaurantFilter || u.restaurant_name === restaurantFilter) &&
+                    (!q || [u.full_name,u.position].some(v=>String(v||'').toLocaleLowerCase('ru').includes(q)))
+                );
+                if (priority) {
+                    const order = {invalid:0,expiring:1,ok:2};
+                    filtered.sort((a,b)=>(order[a.medbook_status]??3)-(order[b.medbook_status]??3));
+                }
+                $('med-count').textContent = 'Показано ' + filtered.length + ' из ' + users.length;
+                $('med-scope').textContent = selectedUid === null ? '' : 'Выбран сотрудник · Сбросить для всех';
+                body.innerHTML = filtered.map((u,i)=>{
+                    const [st,tx] = statuses[u.medbook_status] || ['','Нет данных'];
+                    return `<tr><td><div class="name-cell"><div class="avatar" style="background:${getAvatarGradient(i)}">${esc((u.full_name||'?').charAt(0).toUpperCase())}</div>${esc(u.full_name||'—')}</div></td>
+                        <td>${esc(u.position||'—')}</td><td>${esc(u.restaurant_name||'—')}</td><td><span class="tag ${st}">${tx}</span></td>
+                        <td>${canEdit ? `<button type="button" class="btn btn--sm btn--outline" data-med-edit="${i}">Изменить</button>` : ''}</td></tr>`;
+                }).join('') || '<tr><td colspan="5" class="empty">Нет доступных сотрудников по выбранным условиям</td></tr>';
+                body.querySelectorAll('[data-med-edit]').forEach(btn=>btn.addEventListener('click',()=>{
+                    if (body.isConnected && token===getToken() && hasPerm('medbook_edit')) openEditMedbook(filtered[Number(btn.dataset.medEdit)].user_id);
+                }));
+                root.querySelectorAll('[data-med-status]').forEach(btn=>btn.setAttribute('aria-pressed',String(btn.dataset.medStatus===statusFilter)));
+            };
+            root.querySelectorAll('[data-med-status]').forEach(btn=>btn.addEventListener('click',()=>{statusFilter=btn.dataset.medStatus;renderRows();}));
+            $('med-search').addEventListener('input',e=>{search=e.target.value;renderRows();});
+            $('med-restaurant').addEventListener('change',e=>{restaurantFilter=e.target.value;renderRows();});
+            $('med-priority').addEventListener('change',e=>{priority=e.target.checked;renderRows();});
+            $('med-reset').addEventListener('click',()=>{
+                selectedUid=null;statusFilter='all';search='';restaurantFilter='';priority=false;
+                $('med-search').value='';$('med-restaurant').value='';$('med-priority').checked=false;renderRows();
+            });
+            $('med-refresh').addEventListener('click',()=>navigate('medbooks',selectedUid===null?undefined:{userId:selectedUid}));
+            renderRows();
         } else {
             const typeMap = { doctors: 'doctor', tests: 'test', vaccines: 'vaccine' };
             const typeLabel = { doctors: 'Врач', tests: 'Анализ', vaccines: 'Вакцина' };
             const list = d[_medTab] || [];
-            const canManage = hasPerm('medbook_doctors_manage') || hasPerm('medbook_tests_manage') || hasPerm('medbook_vaccines_manage');
+            const canManage = hasPerm('medbook_edit') || hasPerm({doctors:'medbook_doctors_manage',tests:'medbook_tests_manage',vaccines:'medbook_vaccines_manage'}[_medTab]);
             const type = typeMap[_medTab];
             $('med-content').innerHTML = `
                 <div style="margin-bottom:16px;">

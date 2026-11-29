@@ -67,6 +67,7 @@ def test_modals_counters_and_responsive_css():
 def test_redesign_is_isolated_from_existing_routing():
     assert "$('page-content').dataset.page = page;" in JS
     assert "const loader = PAGE_LOADERS[page]" in JS
-    assert "loader().then(" in JS
+    assert "loader(options).then(" in JS
+    assert "function navigate(page, options)" in JS
     assert '<link rel="stylesheet" href="/admin-soft-depth.css">' in HTML
     assert '<script src="/admin.js"></script>' in HTML

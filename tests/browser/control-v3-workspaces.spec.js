@@ -328,3 +328,34 @@ test('Desktop management sections fit viewport '+desktopWidth,async({page})=>{
  if(desktopWidth===1440)await capture(page,'14-desktop-restaurants');
 });
 }
+
+
+test('Mobile assignment explains empty guest directory and refreshes after access is granted',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ let guests=[], assigned=null;
+ await mount(page,(key,req)=>{
+  if(key==='me')return{full_name:'Тест',can_assign:true,client_kind:'mobile'};
+  if(key==='checks')return{checks:[]};
+  if(key==='assignment-catalog')return{restaurants:[{key:'a',name:'Тестовый ресторан'}],templates:[{id:1,title:'Гостевой аудит',category:'mystery_guest',version:1,question_count:3}]};
+  if(key==='guests')return{guests};
+  if(key==='checks/assign'){assigned=req.postDataJSON();return{id:2}};
+  return{};
+ });
+ await page.addInitScript(()=>sessionStorage.setItem('wokker_control_mobile_token','test'));
+ await page.goto('http://control-v3.test/control/mobile');
+ await page.locator('#navigation button[data-page=assign]').click();
+ await expect(page.getByText('Нет доступных тайных гостей.',{exact:false})).toBeVisible();
+ const guest=page.locator('#view select').nth(2);
+ await expect(guest).toBeDisabled();
+ await page.locator('#view input[type=datetime-local]').fill('2090-01-01T12:00');
+ await page.locator('#view').getByRole('button',{name:'Назначить',exact:true}).click();
+ await expect(page.locator('#status')).toContainText('Нет доступных тайных гостей');
+ expect(assigned).toBeNull();
+ guests=[{id:'a'.repeat(64),name:'Тайный гость aaaaaaaaaa'}];
+ await page.getByRole('button',{name:'Обновить список',exact:true}).click();
+ await expect(guest).toBeEnabled();
+ await guest.selectOption('a'.repeat(64));
+ await expect(page.locator('#view input[type=datetime-local]')).toHaveValue('2090-01-01T12:00');
+ await page.locator('#view').getByRole('button',{name:'Назначить',exact:true}).click();
+ await expect.poll(()=>assigned?.guest_id).toBe('a'.repeat(64));
+});

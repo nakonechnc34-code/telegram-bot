@@ -2,7 +2,20 @@ const {test,expect}=require('@playwright/test');
 const fs=require('node:fs');const path=require('node:path');
 const root=path.resolve(__dirname,'../../frontend');
 const captures=path.resolve(__dirname,'control-visual-review');
-async function capture(page,name){fs.mkdirSync(captures,{recursive:true});await page.screenshot({path:path.join(captures,name+'.png'),fullPage:true,animations:'disabled'})}
+async function capture(page,name){
+ fs.mkdirSync(captures,{recursive:true});
+ // Review the actual viewport, not a stitched full page with fixed navigation in its middle.
+ const viewport=page.viewportSize();
+ const original=await page.evaluate(()=>window.scrollY);
+ await page.evaluate(()=>window.scrollTo(0,0));
+ await page.screenshot({path:path.join(captures,name+'.png'),animations:'disabled'});
+ const total=await page.evaluate(()=>document.documentElement.scrollHeight);
+ if(total>viewport.height+5){
+  await page.evaluate(()=>window.scrollTo(0,document.documentElement.scrollHeight));
+  await page.screenshot({path:path.join(captures,name+'-scrolled.png'),animations:'disabled'});
+ }
+ await page.evaluate(y=>window.scrollTo(0,y),original);
+}
 async function mount(page,handler){await page.route('http://control-v3.test/**',async route=>{
  const pathname=new URL(route.request().url()).pathname;
  if(pathname.startsWith('/api/control/')){const result=await handler(pathname.slice(13),route.request());if(result?.__abort)return route.abort('failed');return route.fulfill(result&&result.__response?result.__response:{json:result});}
@@ -120,7 +133,7 @@ test('Mobile audit saves, restores, requires evidence, reports and submits corre
   if(key==='checks/complete'){expect(body.revision).toBe(revision);expect(body.answers).toEqual({'0:0':{value:'yes',comment:''},'0:1':{value:'7',comment:'Выше нормы'}});expect(photos).toEqual(['0:1']);completed=true;return{score:50,violations:1}}
   if(key==='checks/report')return{report:{id:7,definition,restaurant_name:check.restaurant_name,version:1,due_at:check.due_at,completed_at:'2090-01-01T11:00:00Z',score:50,summary:{earned:5,possible:10,passed:1,failed:1,excluded:0,evidence:0,unanswered:0,unknown:0},sections:[{title:'Кухня',earned:5,possible:10,score:50,failed:1,items:[{...definition.sections[0].questions[0],value:'yes',status:'passed'},{...definition.sections[0].questions[1],value:'7',comment:'Выше нормы',status:'failed',photo_id:'12'}]}]}};
   if(key==='checks/report/photo')return{__response:{contentType:'image/png',body:png}};
-  if(key==='tasks')return{user_id:2,tasks:[{id:21,assignee_id:2,status:taskStatus,description:'Температура холодильника',restaurant_key:'a',critical:true}]};
+  if(key==='tasks')return{user_id:2,tasks:[{id:21,assignee_id:2,status:taskStatus,description:'Температура холодильника',restaurant_key:'a',restaurant_name:'Тестовый ресторан',critical:true}]};
   if(key==='tasks/change'){if(body.action==='start')taskStatus='in_progress';else if(body.action==='submit'){expect(body.comment).toBe('Исправлено');expect(body.photo).toBeTruthy();taskStatus='review'}return{ok:true}}
   if(key==='tasks/evidence')return{before:null,after:[],history:[]};
   return error(403,'forbidden');
@@ -161,6 +174,7 @@ test('Mobile audit saves, restores, requires evidence, reports and submits corre
  await page.getByRole('button',{name:'Отправить на проверку'}).click();
  await expect(page.locator('#view')).toContainText('Ожидает подтверждения на сайте');
  await expect(page.locator('#status')).toHaveAttribute('data-kind','success');
+ await expect(page.locator('.correction-mobile-card')).toContainText('Тестовый ресторан');
  await capture(page,'07-mobile-corrections');
  expect(requests.filter(x=>x[0]==='checks/complete')).toHaveLength(1);
  expect(requests.some(x=>x[0]==='templates/save'||x[0]==='analytics')).toBe(false);
@@ -285,6 +299,8 @@ test('Capture remaining desktop management sections with scoped fixture data',as
   await page.locator('#'+button).click();
   await expect(page.locator('#'+panel)).toBeVisible();
   await expect(page.locator('#'+panel)).toContainText(content);
+  if(button==='schedule'){await expect(page.locator('#scheduleCreate').getByLabel('Ресторан',{exact:true})).toBeVisible();await expect(page.locator('#scheduleCreate').getByLabel('Периодичность',{exact:true})).toBeVisible()}
+  if(button==='haccp'){await expect(page.locator('#haccpCreate').getByLabel('Тип точки контроля',{exact:true})).toBeVisible()}
   await page.evaluate(()=>window.scrollTo(0,0));
   await capture(page,name);
  }

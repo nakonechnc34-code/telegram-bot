@@ -1192,7 +1192,15 @@ async def sales_dashboard(request: web.Request) -> web.Response:
                              AND (sr.extra_data::jsonb->>'opening_hour') ~ '^(?:[0-9]|1[0-9]|2[0-3])$'
                             THEN (sr.extra_data::jsonb->>'opening_hour')::int
                             ELSE NULL END AS hour,
-                       SUM(sr.total_amount) AS sales
+                       SUM(sr.total_amount) AS sales, COUNT(*) AS row_count,
+                       COUNT(CASE WHEN sr.extra_data::jsonb ? 'check_count'
+                                  THEN (sr.extra_data::jsonb->>'check_count')::numeric
+                                  WHEN sr.extra_data::jsonb ? 'source_restaurant' THEN sr.quantity END) AS check_rows,
+                       SUM(CASE WHEN sr.extra_data::jsonb ? 'check_count'
+                                THEN (sr.extra_data::jsonb->>'check_count')::numeric
+                                WHEN sr.extra_data::jsonb ? 'source_restaurant' THEN sr.quantity END) AS checks,
+                       COUNT(sr.extra_data::jsonb->>'reported_discount') AS discount_rows,
+                       SUM((sr.extra_data::jsonb->>'reported_discount')::numeric) AS discounts
                 FROM sales_records sr {w}
                 GROUP BY 1, 2, 3""", *params)
         chart_previous = await conn.fetch(
@@ -1201,7 +1209,15 @@ async def sales_dashboard(request: web.Request) -> web.Response:
                              AND (sr.extra_data::jsonb->>'opening_hour') ~ '^(?:[0-9]|1[0-9]|2[0-3])$'
                             THEN (sr.extra_data::jsonb->>'opening_hour')::int
                             ELSE NULL END AS hour,
-                       SUM(sr.total_amount) AS sales
+                       SUM(sr.total_amount) AS sales, COUNT(*) AS row_count,
+                       COUNT(CASE WHEN sr.extra_data::jsonb ? 'check_count'
+                                  THEN (sr.extra_data::jsonb->>'check_count')::numeric
+                                  WHEN sr.extra_data::jsonb ? 'source_restaurant' THEN sr.quantity END) AS check_rows,
+                       SUM(CASE WHEN sr.extra_data::jsonb ? 'check_count'
+                                THEN (sr.extra_data::jsonb->>'check_count')::numeric
+                                WHEN sr.extra_data::jsonb ? 'source_restaurant' THEN sr.quantity END) AS checks,
+                       COUNT(sr.extra_data::jsonb->>'reported_discount') AS discount_rows,
+                       SUM((sr.extra_data::jsonb->>'reported_discount')::numeric) AS discounts
                 FROM sales_records sr {chart_previous_where}
                 GROUP BY 1, 2, 3""", *chart_previous_params)
         prior_sales = sum(float(item["sales"] or 0) for item in chart_previous)
@@ -1257,6 +1273,13 @@ async def sales_dashboard(request: web.Request) -> web.Response:
                 point = points.setdefault(idx, {"total": 0.0, "hall": 0.0, "delivery": 0.0})
                 amount = float(item["sales"] or 0)
                 point["total"] += amount
+                for field, coverage in (("checks", "check_rows"), ("discounts", "discount_rows")):
+                    if field not in point:
+                        point[field] = 0.0
+                    if item[field] is None or item[coverage] != item["row_count"]:
+                        point[field] = None
+                    elif point[field] is not None:
+                        point[field] += float(item[field])
                 if category == "Зал":
                     point["hall"] += amount
                 elif category == "Доставка":

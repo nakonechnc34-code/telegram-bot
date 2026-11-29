@@ -703,13 +703,13 @@ async def sales_hourly_comparison(request: web.Request) -> web.Response:
         keys = [r["key"] for r in restaurants]
         rows = await conn.fetch("""
             SELECT restaurant_key, sale_date, payment_method,
-                   SUM(CASE WHEN hour < $3 THEN total_amount ELSE 0 END) AS sales
+                   SUM(total_amount) AS sales
             FROM (
                 SELECT restaurant_key, sale_date, payment_method, total_amount,
                        CASE WHEN (extra_data::jsonb->>'opening_hour') ~ '^(?:[0-9]|1[0-9]|2[0-3])$'
                             THEN (extra_data::jsonb->>'opening_hour')::int END AS hour
                 FROM sales_records WHERE sale_date IN ($1, $2) AND restaurant_key = ANY($4::text[])
-            ) records WHERE hour IS NOT NULL
+            ) records WHERE hour IS NOT NULL AND hour < $3
             GROUP BY 1, 2, 3
         """, current, previous, cutoff, keys)
         mapping = await _order_type_mapping(conn)

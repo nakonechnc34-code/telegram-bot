@@ -584,3 +584,43 @@ test('Management pages expose only relevant filters and import history ignores a
   await expect(page.locator('#restaurant-select')).toBeVisible();
   await expect(page.locator('#v47-page-title')).toHaveText('Обзор продаж');
 });
+
+
+test('V4.7 report catalog keeps responsive cards and independent accessible actions', async ({page}) => {
+  await page.setViewportSize({width:1440,height:900});
+  await openSales(page);
+  await page.locator('#sales-sidebar [data-view="reports"]').click();
+  const catalog=page.locator('.sales-report-catalog-list');
+  const cards=catalog.locator('.executive-report-row');
+  await expect(cards).toHaveCount(5);
+  for (const [width,columns] of [[1440,3],[900,2],[390,1]]) {
+    await page.setViewportSize({width,height:900});
+    await expect(catalog).toBeVisible();
+    await expect.poll(async()=>catalog.evaluate(el=>getComputedStyle(el).gridTemplateColumns.split(' ').length)).toBe(columns);
+    await expect(catalog.locator('.sales-report-catalog-header')).toBeHidden();
+    for (const card of await cards.all()) {
+      await expect(card.locator('.sales-report-description')).toBeVisible();
+      await expect(card.locator('.sales-report-catalog-row')).toBeVisible();
+      await expect(card.locator('.executive-report-star')).toBeVisible();
+      const bounds=await card.boundingBox();
+      expect(bounds.x).toBeGreaterThanOrEqual(-1);
+      expect(bounds.x+bounds.width).toBeLessThanOrEqual(width+1);
+    }
+    const positions=await cards.evaluateAll(nodes=>nodes.map(el=>({x:el.getBoundingClientRect().x,y:el.getBoundingClientRect().y})));
+    for(let i=1;i<columns;i++){
+      expect(Math.abs(positions[i].y-positions[0].y)).toBeLessThan(2);
+      expect(positions[i].x).toBeGreaterThan(positions[i-1].x);
+    }
+    expect(positions[columns].y).toBeGreaterThan(positions[0].y);
+  }
+  const favorite=cards.nth(1).locator('.executive-report-star');
+  await favorite.focus();
+  await favorite.press('Enter');
+  await expect(favorite).toHaveAttribute('aria-pressed','true');
+  await expect(favorite).toBeFocused();
+  await expect(catalog).toBeVisible();
+  await cards.nth(1).locator('.sales-report-catalog-row').click();
+  await expect(page.getByRole('heading',{name:'Товарооборот по ресторанам',exact:true})).toBeVisible();
+  await page.locator('#turnover-back').click();
+  await expect(favorite).toHaveAttribute('aria-pressed','true');
+});

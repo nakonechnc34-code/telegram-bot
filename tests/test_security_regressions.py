@@ -9,7 +9,7 @@ import pytest
 from multidict import CIMultiDict
 
 from middleware import rate_limit
-from routes import auth, medbooks, timesheet, users
+from routes import auth, core, medbooks, timesheet, users
 from utils import auth_helpers
 
 
@@ -512,3 +512,57 @@ def test_individual_rate_authorized(monkeypatch, role):
     response=asyncio.run(timesheet.handle_individual_rate(request({"user_id":99,"hourly_rate":"400.25","actor_id":999})))
     assert response.status==200
     run.assert_awaited_once_with(timesheet._sync_set_individual_rate,42,99,Decimal("400.25"))
+
+
+@pytest.mark.parametrize("body", [
+    [], {"user_id": 12}, {"user_id": 12, "permissions": []},
+    {"user_id": True, "permissions": {}}, {"user_id": 12.5, "permissions": {}},
+    {"user_id": 12, "permissions": {"users_edit": "false"}},
+    {"user_id": 12, "permissions": {"unknown": True}},
+])
+def test_workspace_permission_payload_validation(monkeypatch, body):
+    monkeypatch.setattr(core, "get_admin_user", AsyncMock(return_value=({"user_id": 1, "is_super_admin": True}, None)))
+    run = AsyncMock()
+    monkeypatch.setattr(core, "_run", run)
+    assert asyncio.run(core.handle_admin_set_permissions(request(body))).status == 400
+    run.assert_not_called()
+
+
+def test_workspace_permission_change_requires_superadmin(monkeypatch):
+    monkeypatch.setattr(core, "get_admin_user", AsyncMock(return_value=({"user_id": 1, "is_super_admin": False, "is_admin": True, "position": "HR"}, None)))
+    run = AsyncMock()
+    monkeypatch.setattr(core, "_run", run)
+    assert asyncio.run(core.handle_admin_set_permissions(request({"user_id": 2, "permissions": {}}))).status == 403
+    run.assert_not_called()
+
+
+@pytest.mark.parametrize("rowcount", [0, 1])
+def test_workspace_permission_target_predicate_and_audit(monkeypatch, rowcount):
+    monkeypatch.setattr(core, "get_admin_user", AsyncMock(return_value=({"user_id": 1, "is_super_admin": True}, None)))
+    cursor = mock_cursor(core, monkeypatch)
+    cursor.rowcount = rowcount
+    response = asyncio.run(core.handle_admin_set_permissions(request({"user_id": 2, "permissions": {"users_edit": True, "sales_access": False}})))
+    assert response.status == (200 if rowcount else 404)
+    query, params = cursor.execute.call_args_list[0].args
+    assert "COALESCE(is_admin, FALSE) = TRUE" in query
+    assert "COALESCE(is_super_admin, FALSE) = FALSE" in query
+    assert "COALESCE(is_fired, FALSE) = FALSE" in query
+    assert params[0].adapted == {"users_edit": True}
+    assert params[1] == 2
+    assert cursor.execute.call_count == (2 if rowcount else 1)
+    if rowcount:
+        assert "INSERT INTO admin_audit" in cursor.execute.call_args.args[0]
+
+
+@pytest.mark.parametrize("handler", [medbooks.handle_admin_medbook_get, medbooks.handle_admin_medbook_save])
+def test_workspace_medbook_direct_target_matches_active_staff(monkeypatch, handler):
+    monkeypatch.setattr(medbooks, "get_admin_user", AsyncMock(return_value=({"user_id": 1, "is_super_admin": True}, None)))
+    cursor = mock_cursor(medbooks, monkeypatch)
+    cursor.fetchone.return_value = None
+    cursor.rowcount = 0
+    response = asyncio.run(handler(request({"user_id": 2, "medbook": {}})))
+    assert response.status == 404
+    query = cursor.execute.call_args.args[0]
+    for field in ("is_admin", "is_super_admin", "is_fired"):
+        assert field in query
+    assert "login IS NOT NULL" in query

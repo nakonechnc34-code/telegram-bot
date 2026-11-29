@@ -280,3 +280,17 @@ test('workspace appearance cancel does not persist draft settings',async({page})
     await page.locator('#workspace-settings').click();
     await expect(settings.getByRole('radio',{name:'Светлая'})).toBeChecked();
 });
+
+test('workspace session rejection clears old sensitive modal and page content',async({page})=>{
+    await login(page);
+    await page.route('**/api/admin/users',route=>route.fulfill({json:{users:[{user_id:11,login:'aaa11',full_name:'Тест Первый',position:'Повар'}]}}));
+    await page.locator('.nav-item[data-page="users"]').click();
+    await page.getByRole('button',{name:'Тест Первый',exact:true}).click();
+    await expect(page.locator('#modal-overlay')).toBeVisible();
+    await page.route('**/api/admin/me',route=>route.fulfill({status:401,json:{error:'unauthorized'}}));
+    await page.evaluate(async()=>{try{await api('/api/admin/me',{});}catch(_){}});
+    await expect(page.locator('#login-screen')).toBeVisible();
+    await expect(page.locator('#modal-overlay')).not.toBeVisible();
+    await expect(page.locator('#modal-body')).toBeEmpty();
+    await expect(page.locator('#page-content')).toBeEmpty();
+});

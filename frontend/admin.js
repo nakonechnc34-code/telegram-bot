@@ -27,7 +27,9 @@ async function cachedApi(path, body, ttl = 30000) {
     const key = path + (body ? JSON.stringify(body) : '');
     const now = Date.now();
     if (_cacheData[key] && now - _cacheData[key].time < ttl) return _cacheData[key].data;
+    const token = getToken();
     const data = await api(path, body);
+    if (token !== getToken()) throw new Error('unauthorized');
     _cacheData[key] = { data, time: now };
     return data;
 }
@@ -56,18 +58,21 @@ function fmtDate(iso, withTime) {
 }
 
 async function api(path, body) {
+    const sessionToken = getToken();
     const res = await fetch(path, {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
-            'Authorization': 'Bearer ' + getToken(),
+            'Authorization': 'Bearer ' + sessionToken,
         },
         body: JSON.stringify(body || {}),
     });
+    if (sessionToken !== getToken()) throw new Error('unauthorized');
     if (res.status === 401) { clearToken(); showLogin(); throw new Error('unauthorized'); }
     if (res.status === 403) {
         let j = {};
         try { j = await res.json(); } catch (e) {}
+        if (sessionToken !== getToken()) throw new Error('unauthorized');
         if (j.error === 'fired') { clearToken(); showLogin(); throw new Error('fired'); }
         throw new Error(j.error || 'forbidden');
     }
@@ -76,7 +81,9 @@ async function api(path, body) {
         try { const j = await res.json(); msg = j.detail || j.error || msg; } catch (e) {}
         throw new Error(msg);
     }
-    return res.json();
+    const result = await res.json();
+    if (sessionToken !== getToken()) throw new Error('unauthorized');
+    return result;
 }
 
 async function uploadFile(file) {
@@ -130,6 +137,16 @@ function closeModal() {
 }
 
 function showLogin() {
+    ME = null;
+    _adminPermsMap = {};
+    window._restaurants = [];
+    window._tuCandidates = [];
+    closeModal();
+    closeSidebar();
+    for (const id of ['modal-body','modal-footer','page-content','toasts']) {
+        const node = $(id);
+        if (node) node.replaceChildren();
+    }
     const appEl = $('app'); const loginScreenEl = $('login-screen');
     if (appEl) appEl.style.display = 'none';
     if (loginScreenEl) loginScreenEl.style.display = 'flex';
@@ -202,6 +219,7 @@ const PAGE_TITLES = {
 };
 
 function navigate(page, options) {
+    if (!ME || !getToken() || (page === 'admins' && !isSuperAdmin()) || !Object.hasOwn(PAGE_LOADERS, page)) return;
     document.querySelectorAll('.nav-item').forEach(item => {
         item.classList.toggle('nav-item--active', item.dataset.page === page);
     });

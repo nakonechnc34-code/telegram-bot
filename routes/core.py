@@ -501,21 +501,39 @@ async def handle_admin_set_permissions(request):
         body = await request.json()
     except Exception:
         return web.json_response({"error": "invalid_json"}, status=400)
-    uid = _safe_int(body.get("user_id"))
-    if uid <= 0:
+    if not isinstance(body, dict):
+        return web.json_response({"error": "invalid_json"}, status=400)
+    raw_uid = body.get("user_id")
+    if type(raw_uid) is not int and not (isinstance(raw_uid, str) and raw_uid.isascii() and raw_uid.isdecimal()):
         return web.json_response({"error": "invalid_id"}, status=400)
-    perms = body.get("permissions") or {}
-    cleaned = {k: True for k in PERM_KEYS if perms.get(k)}
+    uid = _safe_int(raw_uid)
+    if not 0 < uid <= 9223372036854775807:
+        return web.json_response({"error": "invalid_id"}, status=400)
+    perms = body.get("permissions")
+    if not isinstance(perms, dict) or any(k not in PERM_KEYS or type(v) is not bool for k, v in perms.items()):
+        return web.json_response({"error": "invalid_permissions"}, status=400)
+    cleaned = {k: True for k in PERM_KEYS if perms.get(k) is True}
 
     def _sync():
         with get_conn() as conn:
             with conn.cursor() as cur:
-                cur.execute("UPDATE users SET permissions = %s WHERE user_id = %s", (Json(cleaned), uid))
+                # The target predicate is part of the UPDATE, not a separate read.
+                cur.execute(
+                    "UPDATE users SET permissions = %s WHERE user_id = %s "
+                    "AND COALESCE(is_admin, FALSE) = TRUE "
+                    "AND COALESCE(is_super_admin, FALSE) = FALSE "
+                    "AND COALESCE(is_fired, FALSE) = FALSE",
+                    (Json(cleaned), uid),
+                )
+                if cur.rowcount != 1:
+                    return False
                 cur.execute(
                     "INSERT INTO admin_audit (admin_id, action, target_type, target_id, details) VALUES (%s,%s,%s,%s,%s)",
-                    (admin["user_id"], "set_permissions", "user", str(uid), ",".join(cleaned.keys()))
+                    (admin["user_id"], "set_permissions", "user", str(uid), ",".join(sorted(cleaned)))
                 )
-    await _run(_sync)
+                return True
+    if not await _run(_sync):
+        return web.json_response({"error": "not_found"}, status=404)
     return web.json_response({"ok": True})
 
 

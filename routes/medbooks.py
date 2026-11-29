@@ -122,7 +122,8 @@ def _sync_medbooks_full(user_id, is_tu_flag):
                 cur.execute(
                     "SELECT u.user_id, u.full_name, u.position, u.medbook, r.name AS restaurant_name "
                     "FROM users u LEFT JOIN restaurants r ON u.restaurant_key = r.key "
-                    "WHERE COALESCE(u.is_admin, FALSE) = FALSE AND COALESCE(u.is_fired, FALSE) = FALSE "
+                    "WHERE COALESCE(u.is_admin, FALSE) = FALSE AND COALESCE(u.is_super_admin, FALSE) = FALSE "
+                    "AND COALESCE(u.is_fired, FALSE) = FALSE "
                     "AND u.login IS NOT NULL AND r.territory_manager_id = %s ORDER BY u.full_name",
                     (user_id,)
                 )
@@ -130,7 +131,8 @@ def _sync_medbooks_full(user_id, is_tu_flag):
                 cur.execute(
                     "SELECT u.user_id, u.full_name, u.position, u.medbook, r.name AS restaurant_name "
                     "FROM users u LEFT JOIN restaurants r ON u.restaurant_key = r.key "
-                    "WHERE COALESCE(u.is_admin, FALSE) = FALSE AND COALESCE(u.is_fired, FALSE) = FALSE "
+                    "WHERE COALESCE(u.is_admin, FALSE) = FALSE AND COALESCE(u.is_super_admin, FALSE) = FALSE "
+                    "AND COALESCE(u.is_fired, FALSE) = FALSE "
                     "AND u.login IS NOT NULL ORDER BY u.full_name"
                 )
             users = [dict(r) for r in cur.fetchall()]
@@ -173,7 +175,9 @@ async def handle_admin_medbook_get(request):
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
                 cur.execute(
                     "SELECT u.user_id, u.full_name, u.position, u.medbook, r.name AS restaurant_name "
-                    "FROM users u LEFT JOIN restaurants r ON u.restaurant_key = r.key WHERE u.user_id = %s" + scope,
+                    "FROM users u LEFT JOIN restaurants r ON u.restaurant_key = r.key WHERE u.user_id = %s "
+                    "AND COALESCE(u.is_admin, FALSE) = FALSE AND COALESCE(u.is_super_admin, FALSE) = FALSE "
+                    "AND COALESCE(u.is_fired, FALSE) = FALSE AND u.login IS NOT NULL" + scope,
                     params
                 )
                 return cur.fetchone()
@@ -213,6 +217,8 @@ async def handle_admin_medbook_save(request):
     if uid <= 0:
         return web.json_response({"error": "invalid_id"}, status=400)
 
+    if not isinstance(body, dict):
+        return web.json_response({"error": "invalid_json"}, status=400)
     mb = body.get("medbook")
     if mb is None:
         mb = {"doctors": {}, "tests": {}, "vaccines": {}}
@@ -222,7 +228,9 @@ async def handle_admin_medbook_save(request):
         return web.json_response({"error": "invalid_medbook"}, status=400)
 
     def _sync():
-        query = "UPDATE users SET medbook = %s WHERE user_id = %s"
+        query = ("UPDATE users SET medbook = %s WHERE user_id = %s "
+                 "AND COALESCE(is_admin, FALSE) = FALSE AND COALESCE(is_super_admin, FALSE) = FALSE "
+                 "AND COALESCE(is_fired, FALSE) = FALSE AND login IS NOT NULL")
         params = (Json(mb), uid)
         if _is_tu(admin):
             query += (" AND restaurant_key IN "

@@ -9,6 +9,8 @@ from zoneinfo import ZoneInfo
 from threading import Lock
 from xml.sax.saxutils import escape
 
+from PIL import Image, ImageOps
+from reportlab.lib.utils import ImageReader
 from reportlab.lib.colors import HexColor
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.pdfbase import pdfmetrics
@@ -52,6 +54,33 @@ def date(value,short=False):
         "%d.%m" if short else "%d.%m.%Y, %H:%M")
 
 
+def prepare_evidence(evidence):
+    """Re-encode bounded raster images, without original metadata or attachments."""
+    result={}
+    for key, raw in (evidence or {}).items():
+        try:
+            if len(raw)>5*1024*1024:
+                continue
+            with Image.open(BytesIO(raw)) as im:
+                if im.format not in ("JPEG","PNG","WEBP") or im.width*im.height>24_000_000:
+                    continue
+                im=ImageOps.exif_transpose(im)
+                im.thumbnail((1200,1200))
+                # Composite transparency on white. Do not retain EXIF or other source metadata.
+                if "A" in im.getbands() or "transparency" in im.info:
+                    rgba=im.convert("RGBA")
+                    rgb=Image.new("RGB",rgba.size,"white")
+                    rgb.paste(rgba,mask=rgba.getchannel("A"))
+                else:
+                    rgb=im.convert("RGB")
+                out=BytesIO()
+                rgb.save(out,format="JPEG",quality=82,optimize=True)
+                result[key]=ImageReader(BytesIO(out.getvalue()))
+        except (OSError,ValueError,TypeError,Image.DecompressionBombError):
+            continue
+    return result
+
+
 def key_label(key):
     try:
         return ".".join(str(int(v)+1) for v in key.split(":"))
@@ -60,8 +89,9 @@ def key_label(key):
 
 
 class Layout:
-    def __init__(self,c,report,total):
+    def __init__(self,c,report,total,evidence):
         self.c,self.r,self.total=c,report,total
+        self.evidence=evidence
         self.n=0
         self.y=153
         self.chapter=0
@@ -92,6 +122,25 @@ class Layout:
         p=self.paragraph(s,w,size,font,color);_,h=p.wrap(w,H)
         p.drawOn(self.c,x,H-y-h)
         return h
+
+    def photo(self,x,y,w,h,kind,pid):
+        image=self.evidence.get((kind,str(pid))) if pid else None
+        if image is None:
+            self.rect(x,y,w,h,LIGHT,LINE,r=5)
+            self.para(x+8,y+h/2-8,"Фото недоступно" if pid else "Фото не предоставлено",w-16,9,color=MUTED)
+            return
+        iw,ih=image.getSize()
+        scale=min(w/iw,h/ih)
+        dw,dh=iw*scale,ih*scale
+        self.c.drawImage(image,x+(w-dw)/2,H-y-(h+dh)/2,dw,dh)
+
+    def repeat_label(self,v):
+        repeat=v.get("repeat")
+        if repeat and repeat["previous_failed"] is True:
+            return "Повтор · "+("не менее " if repeat["lower_bound"] else "")+str(repeat["consecutive"])+" подряд"
+        if repeat and repeat["previous_failed"] is False:
+            return "Без повтора"
+        return "Повторность: нет данных"
 
     def brand(self):
         self.rect(M,30,27,27,RED,r=6)
@@ -262,20 +311,39 @@ class Layout:
 
     def violations(self):
         self.start(2,"Нарушения",f"{len(self.r['violations'])} замечаний · критические в приоритете")
-        for v in self.r["violations"]:
-            self.ensure(100)
-            self.flow(key_label(v["key"])+" · "+v["section"]+(" · Критическое" if v["critical"] else ""),font="OpB",color=RED)
-            self.flow(v["text"],size=11,font="OpB")
-            if v["comment"]:self.flow("Комментарий аудитора: "+v["comment"],color=MUTED)
-            repeat=v.get("repeat")
-            label="нет данных"
-            if repeat and repeat["previous_failed"] is True:
-                label=("не менее " if repeat["lower_bound"] else "")+str(repeat["consecutive"])+" подряд"
-            elif repeat and repeat["previous_failed"] is False:
-                label="не повторяется"
-            self.flow("Фото: "+("приложено к проверке" if v["before_photo_id"] else "нет данных")+
-                      " · Повторность: "+label,size=9,color=MUTED)
-            self.line(M,self.y,W-M,self.y);self.y+=12
+        for idx,v in enumerate(self.r["violations"],1):
+            label=self.repeat_label(v)
+            title=v["text"]
+            comment="Комментарий аудитора: "+v["comment"] if v["comment"] else ""
+            meta=key_label(v["key"])+" · "+v["section"]+(" · Критическое" if v["critical"] else "")
+            tw=CW-184
+            th=self.paragraph(title,tw,11,"OpB").wrap(tw,H)[1]
+            ch=self.paragraph(comment,tw,10,"OpR",MUTED).wrap(tw,H)[1] if comment else 0
+            mh=self.paragraph(meta,tw,8,"OpR",MUTED).wrap(tw,H)[1]
+            height=max(170,th+ch+mh+66)
+            if height>540:
+                # Long comments remain lossless, with normal page breaks.
+                self.ensure(80)
+                self.flow(f"{idx:02d} · "+label,font="OpB",color=RED)
+                self.flow(meta,size=9,color=MUTED)
+                self.flow(title,font="OpB",size=11)
+                if comment:self.flow(comment,color=MUTED)
+                self.ensure(138)
+                self.photo(M,self.y,160,130,"before",v["before_photo_id"])
+                self.y+=144
+                continue
+            self.ensure(height+12)
+            y=self.y
+            self.rect(M,y,CW,height,WHITE,LINE)
+            self.rect(M,y,4,height,RED,r=2)
+            self.text(M+13,y+12,f"{idx:02d}",13,"OpB",RED)
+            self.para(M+45,y+12,label,CW-60,10,"OpB",RED if label.startswith("Повтор ·") else MUTED)
+            yy=y+36
+            yy+=self.para(M+16,yy,meta,tw,8,color=MUTED)+6
+            yy+=self.para(M+16,yy,title,tw,11,"OpB")+9
+            if comment:self.para(M+16,yy,comment,tw,10,color=MUTED)
+            self.photo(W-M-150,y+36,138,height-49,"before",v["before_photo_id"])
+            self.y+=height+12
         if not self.r["violations"]:self.flow("Нарушений не выявлено.")
 
     def details(self):
@@ -291,30 +359,57 @@ class Layout:
                 if item["type"] not in ("yes_no_na","photo") and item["value"] is not None:
                     self.flow("Ответ: "+str(item["value"]),size=9)
                 if item["comment"]:self.flow(item["comment"],size=9,color=MUTED)
-                if item["photo_id"]:self.flow("Фото приложено",size=8,color=MUTED)
+                if item["photo_id"]:
+                    self.ensure(98)
+                    self.photo(M,self.y,132,90,"before",item["photo_id"])
+                    self.y+=100
                 self.line(M,self.y,W-M,self.y);self.y+=9
         self.flow("Оценка учитывает веса оценённых вопросов. Не применимые и информационные пункты исключаются.",size=9,color=MUTED)
 
     def corrections(self):
         self.start(4,"Контроль устранения","Фото до / после · статусы · сроки")
         c=self.r["corrections"]
-        self.flow(f"Просрочено доступных задач: {c['overdue']} · Нет сведений: {c['unavailable']}",font="OpB",color=RED)
+        self.flow(f"Данные на момент формирования · нет доступных сведений: {c['unavailable']}",size=9,color=MUTED)
+        self.ensure(92)
+        w=(CW-27)/4
+        stats=c["statuses"]
+        for i,(label,value) in enumerate((("ВСЕГО",len(self.r["violations"])),("ПРОСРОЧЕНО",c["overdue"]),("НА ПРОВЕРКЕ",stats.get("review",0)),("В РАБОТЕ",stats.get("in_progress",0)))):
+            self.metric(M+i*(w+9),self.y,w,label,str(value),"доступные данные" if i else "нарушения")
+        self.y+=90
         for v in self.r["violations"]:
-            self.ensure(145)
             t=v["correction"]
-            self.flow(key_label(v["key"])+" · "+v["text"],font="OpB")
             status=TASK_STATUS.get(t["status"],"Нет данных") if t else "Нет данных"
-            if t and t["overdue"]:status+=" · Просрочено"
-            self.flow(status+" · Срок: "+date(t["due_at"] if t else None),font="OpB",color=RED if t and t["overdue"] else MUTED)
-            self.ensure(76)
-            for i,(label,sub) in enumerate((
-                ("ДО · фото аудитора","Приложено" if v["before_photo_id"] else "Фото отсутствует"),
-                ("ПОСЛЕ · подтверждение",f"Фото: {len(t['after_photo_ids'])}" if t and t["after_photo_ids"] else "Нет данных"))):
-                xx=M+i*(CW/2+4)
-                self.rect(xx,self.y,CW/2-4,63,LIGHT)
-                self.text(xx+10,self.y+10,label,8,"OpS",MUTED)
-                self.text(xx+10,self.y+31,sub,9)
-            self.y+=78
+            overdue=bool(t and t["overdue"])
+            color=RED if overdue else GREEN if t and t["status"]=="closed" else AMBER if t and t["status"]=="review" else DARK
+            if overdue:status+=" · Просрочено"
+            title=key_label(v["key"])+" · "+v["text"]
+            th=self.paragraph(title,CW-28,11,"OpB").wrap(CW-28,H)[1]
+            after=t["after_photo_ids"] if t else []
+            info=status+" · Срок: "+date(t["due_at"] if t else None)
+            h=th+158
+            if h>540:
+                self.flow(title,font="OpB")
+                title="Фотоподтверждение";th=15;h=173
+            self.ensure(h+10)
+            y=self.y
+            self.rect(M,y,CW,h,"#FFF1F2" if overdue else WHITE,LINE)
+            self.rect(M,y,4,h,color,r=2)
+            yy=y+10
+            yy+=self.para(M+14,yy,title,CW-28,11,"OpB")+6
+            self.para(M+14,yy,info,CW-28,9,"OpB",color)
+            yy+=22
+            self.line(M+14,yy,W-M-14,yy)
+            yy+=8
+            colw=(CW-38)/2
+            for i,(kind,label,pid) in enumerate((
+                ("before","ДО · фото аудитора",v["before_photo_id"]),
+                ("after","ПОСЛЕ · последнее подтверждение",after[0] if after else None))):
+                xx=M+14+i*(colw+10)
+                self.text(xx,yy,label,8,"OpS",MUTED)
+                self.photo(xx,yy+15,colw,83,kind,pid)
+            if len(after)>1:
+                self.text(W-M-14,yy+102,"Ещё фото: "+str(len(after)-1),8,color=MUTED,align="right")
+            self.y+=h+10
         if not self.r["violations"]:self.flow("Корректирующие задачи не требуются.")
 
     def confirmation(self):
@@ -342,21 +437,22 @@ class Layout:
         return self.n
 
 
-def render_operational_pdf(report):
+def render_operational_pdf(report,evidence=None):
     """Return generated PDF bytes. Caller is responsible for data authorization."""
     register_fonts()
     if report.get("schema_version")!="operational-3.0":
         raise ValueError("unsupported report schema")
     # Two passes keep total page counts accurate for arbitrarily long checklists.
+    images=prepare_evidence(evidence)
     count_stream=BytesIO()
     c=canvas.Canvas(count_stream,pagesize=(W,H))
-    count=Layout(c,report,None).run()
+    count=Layout(c,report,None,images).run()
     c.save()
     output=BytesIO()
     c=canvas.Canvas(output,pagesize=(W,H))
     c.setTitle("WOKKER CONTROL — Operational 3.0")
     c.setAuthor("WOKKER CONTROL")
-    if Layout(c,report,count).run()!=count:
+    if Layout(c,report,count,images).run()!=count:
         raise RuntimeError("unstable pagination")
     c.save()
     return output.getvalue()

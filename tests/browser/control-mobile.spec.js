@@ -5,13 +5,20 @@ const root=path.resolve(__dirname,'../../frontend');
 async function setup(page,{width=390,guest=false}={}){
   await page.setViewportSize({width,height:844});
   const calls=[];
-  let completed=false,submitted=false;
+  let completed=false,submitted=false,draft={answers:{},revision:0};
   await page.route('http://control.test/**',async route=>{
     const url=new URL(route.request().url());
     if(url.pathname.startsWith('/api/control/')){
       const key=url.pathname.slice('/api/control/'.length);
       calls.push(key);
       const check={id:'101',definition:{title:'Контроль кухни',sections:[{title:'Кухня',questions:[{text:'Чистота',required:true}]}]},restaurant_key:'a',due_at:'2026-11-25T08:00:00Z',completed_at:completed?'2026-11-25T08:01:00Z':null,score:completed?100:null};
+      if(key==='checks/draft'){
+        const body=route.request().postDataJSON();
+        if(!('answers' in body))return route.fulfill({json:draft});
+        if(body.revision!==draft.revision)return route.fulfill({status:409,json:{error:'draft_conflict'}});
+        draft={answers:body.answers,revision:draft.revision+1};
+        return route.fulfill({json:{revision:draft.revision}});
+      }
       if(key==='checks/complete'){completed=true;return route.fulfill({json:{score:100,violations:0}})}
       if(key==='checks/photo')return route.fulfill({json:{id:1}});
       if(key==='checks/report')return route.fulfill({json:{completed_at:'2026-11-25T08:01:00Z',score:100,sections:[{title:'Кухня',questions:[{text:'Чистота',answer:'yes',critical:false}]}]}});
@@ -59,6 +66,7 @@ test('Mobile completes audit and displays result',async({page})=>{
   const calls=await setup(page);
   await page.getByRole('button',{name:'Открыть',exact:true}).click();
   await page.locator('#checkForm select').selectOption('yes');
+  await expect(page.locator('#checkForm')).toContainText('Черновик сохранён');
   await page.getByRole('button',{name:'Завершить проверку'}).click();
   await expect(page.locator('#checkStatus')).toContainText('100%');
   await expect(page.locator('#checkList')).toContainText('100%');
@@ -117,6 +125,7 @@ test('Mobile retries audit photo and completion after connection failure',async(
   await setup(page);
   await page.getByRole('button',{name:'Открыть',exact:true}).click();
   await page.locator('#checkForm select').selectOption('yes');
+  await expect(page.locator('#checkForm')).toContainText('Черновик сохранён');
   let photoAttempts=0,completeAttempts=0;
   await page.route('**/api/control/checks/photo',async route=>{
     if(++photoAttempts===1)return route.abort('internetdisconnected');
@@ -157,5 +166,35 @@ test('Mobile retries correction after connection failure without selecting photo
   await expect(page.locator('#taskBoard input[type=file]')).toHaveValue(/correction.jpg/);
   await page.getByRole('button',{name:'На проверку',exact:true}).click();
   await expect(page.locator('#taskBoard input[type=file]')).toHaveCount(0);
+  expect(attempts).toBe(2);
+});
+
+test('Mobile restores server draft after reload without storing answers in browser',async({page})=>{
+  await setup(page);
+  await page.getByRole('button',{name:'Открыть',exact:true}).click();
+  await page.locator('#checkForm select').selectOption('no');
+  await expect(page.locator('#checkForm')).toContainText('Черновик сохранён');
+  expect(await page.evaluate(()=>Object.keys(localStorage))).toEqual([]);
+  expect(await page.evaluate(()=>Object.keys(sessionStorage))).toEqual(['wokker_control_token']);
+  await page.reload();
+  await page.getByRole('button',{name:'Открыть',exact:true}).click();
+  await expect(page.locator('#checkForm')).toContainText('Черновик восстановлен');
+  await expect(page.locator('#checkForm select')).toHaveValue('no');
+});
+test('Mobile draft retry after network interruption',async({page})=>{
+  await setup(page);
+  await page.getByRole('button',{name:'Открыть',exact:true}).click();
+  await expect(page.locator('#checkForm select')).toBeVisible();
+  let attempts=0;
+  await page.route('**/api/control/checks/draft',async route=>{
+    if(++attempts===1)return route.abort('internetdisconnected');
+    return route.fallback();
+  });
+  await page.locator('#checkForm select').selectOption('yes');
+  await expect(page.locator('#checkForm')).toContainText('Черновик не сохранён');
+  await page.getByRole('button',{name:'Завершить проверку'}).click();
+  await expect(page.locator('#checkStatus')).toContainText('Дождитесь сохранения черновика');
+  await page.getByRole('button',{name:'Повторить сохранение черновика'}).click();
+  await expect(page.locator('#checkForm')).toContainText('Черновик сохранён');
   expect(attempts).toBe(2);
 });

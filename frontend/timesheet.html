@@ -178,6 +178,17 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
 #register-panel .filters input,#register-panel .filters select,#upload-history-panel .filters input,#upload-history-panel .filters select{min-width:0;max-width:100%}
 #payment-register-rows small{display:block;color:var(--muted)}
 @media(max-width:560px){#register-panel .filters,#upload-history-panel .filters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}#register-panel .filters input,#register-panel .filters select,#upload-history-panel .filters input,#upload-history-panel .filters select{width:100%}}
+/* Keep financial precision while matching the approved compact mobile panels. */
+@media(max-width:560px){
+  #home-finance,#payment-summary,#monthly-accrual-summary{grid-template-columns:repeat(2,minmax(0,1fr))}
+  #home-finance>div,#payment-summary>div,#monthly-accrual-summary>div{padding:10px 6px}
+  #home-finance strong,#payment-summary strong,#monthly-accrual-summary strong{font-size:clamp(14px,4.4vw,20px);overflow-wrap:anywhere;line-height:1.3}
+  #monthly-accrual-summary>div:last-child{grid-column:1/-1;border-left:0;border-top:1px solid #4f6a60}
+  #approval-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;align-items:end}
+  #approval-form>*{min-width:0;max-width:100%}
+  #approval-form input,#approval-form select{min-width:0;width:100%}
+  #approval-form button{justify-self:start}
+}
 </style>
 <script src="/timesheet.js" defer></script>
 </head>

@@ -62,8 +62,12 @@ for (const viewport of [{width:1440,height:900},{width:390,height:844}]) {
     await page.locator('#date').fill('2026-11-16');
     await page.locator('#date').dispatchEvent('change');
     await expect(page.getByRole('button',{name:'Test Cook 2026-11-16 8:15'})).toBeDisabled();
+    await expect(page.getByRole('button',{name:'Test Cook 2026-11-16 8:15'})).toHaveClass(/has-hours/);
+    await expect(page.getByRole('button',{name:'Test Cook 2026-11-17 ·',exact:true})).toHaveText('·');
     await page.locator('#period').selectOption('month');
     await expect(page.getByRole('button',{name:'Test Cook 2026-11-16 8:15'})).toBeDisabled();
+    await expect(page.getByRole('button',{name:'Test Cook 2026-11-16 8:15'})).toHaveClass(/has-hours/);
+    await expect(page.getByRole('button',{name:'Test Cook 2026-11-17 ·',exact:true})).toHaveText('·');
     await openAttendanceNavigation(page);
     await page.locator('nav [data-page="10"]').click();
     page.once('dialog', d=>d.dismiss());

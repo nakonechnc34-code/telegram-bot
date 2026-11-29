@@ -211,7 +211,17 @@ for(const viewport of [{width:1440,height:900},{width:390,height:844}]) {
           await page.locator('#payment-company-history .tablebox').evaluate(el=>el.scrollLeft=0);
         }
         if(workingTab==='kinds')await expect(page.locator('#kind-rows tr')).toHaveCount(5);
-        if(workingTab==='options')await expect(page.locator('#workspace-options-form [name=suggestions]')).toBeChecked();
+        if(workingTab==='options'){
+          await expect(page.locator('#workspace-options-form [name=suggestions]')).toBeChecked();
+          await expect(page.locator('#rounding-form')).toBeVisible();
+          await expect(page.locator('#rounding-history')).toBeHidden();
+          await page.locator('#rounding-history-link').click();
+          await expect(page.locator('#rounding-history')).toBeVisible();
+          await expect(page.locator('[data-settings=work]')).toHaveAttribute('aria-current','true');
+          await page.locator('[data-settings=options]').click();
+          await expect(page.locator('#workspace-options-form')).toBeVisible();
+          await expect(page.locator('#rounding-history')).toBeHidden();
+        }
         await page.waitForLoadState('networkidle');
         await page.evaluate(()=>window.scrollTo(0,0));
         await reference.evaluate(()=>window.scrollTo(0,0));

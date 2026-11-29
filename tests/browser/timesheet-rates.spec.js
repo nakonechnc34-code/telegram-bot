@@ -87,9 +87,9 @@ test('approval blocked by missing rate links to employee rates',async({page})=>{
   await openAttendanceNavigation(page);
   await page.locator('nav [data-page="4"]').click();
   await page.locator('#approval-restaurant').selectOption('a');
-  await expect(page.locator('#approval-badge')).toHaveText('На согласовании');
+  await expect(page.locator('#approval-badge')).toHaveText('На согласовании HR');
   page.once('dialog',dialog=>dialog.accept());
-  await page.locator('#approval-actions').getByRole('button',{name:'Утвердить',exact:true}).click();
+  await page.locator('#approval-actions').getByRole('button',{name:'Утвердить HR',exact:true}).click();
   await expect(page.locator('#approval-status')).toContainText('не назначена почасовая ставка');
   await expect(page.locator('#approval-status')).toContainText('Тест Сотрудник');
   await page.getByRole('button',{name:'Перейти к ставкам сотрудников'}).click();

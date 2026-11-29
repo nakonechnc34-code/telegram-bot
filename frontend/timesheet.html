@@ -189,7 +189,7 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
   #approval-form input,#approval-form select{min-width:0;width:100%}
   #approval-form button{justify-self:start}
 }
-#workspace-heading{margin-bottom:var(--gap);align-items:flex-end}
+#workspace-heading{display:flex;margin-bottom:var(--gap);align-items:flex-end}
 #workspace-heading .header{margin-bottom:0;min-width:0}
 #workspace-heading #home-month-label:empty{display:none}
 #attendance-history-rows td:first-child{font-weight:700;white-space:nowrap}
@@ -207,6 +207,14 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
 #payment-account-rows td:nth-child(9){font-weight:700;color:var(--primary)}
 .sr-only{position:absolute;width:1px;height:1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 @media(max-width:1150px){#payment-create .register-controls{position:static}}
+#approval-form{display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) auto;gap:11px;align-items:end}
+#approval-form>*{min-width:0}
+#approval-form input,#approval-form select{min-width:0;width:100%}
+@media(max-width:850px){#approval-form{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:560px){
+  #monthly-accrual-panel .filters{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  #monthly-accrual-panel .filters>*{min-width:0}
+}
 </style>
 <script src="/timesheet.js" defer></script>
 </head>
@@ -435,7 +443,7 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
     </details>
   </section></div>
   <div id="approval-panel" hidden><section class="panel"><div class="panelhead"><h2>Рестораны и периоды</h2></div>
-  <form id="approval-form" class="toolbar"><label id="approval-territory-field" hidden>Территория <select id="approval-territory"><option value="">Все территории</option></select></label><label>Ресторан <select id="approval-restaurant"></select></label><label>Месяц <input id="approval-month" type="month" required></label><button type="submit">Показать</button></form>
+  <form id="approval-form" class="toolbar"><label>Расчётный период <input id="approval-month" type="month" required></label><label id="approval-territory-field" hidden>Территория <select id="approval-territory"><option value="">Все территории</option></select></label><label>Ресторан <select id="approval-restaurant"></select></label><button type="submit">Показать</button></form>
   <p id="approval-overview-status" role="status" class="muted"></p><div id="approval-cards" class="shop" aria-label="Статусы ресторанов"></div>
   <article class="detail-card" id="approval-details" hidden><div class="panelhead"><h3 id="approval-restaurant-name"></h3><span class="badge info" id="approval-badge"></span></div>
   <div id="approval-detail-flow"></div><p id="approval-status" role="status"></p><div id="approval-actions" class="actions"></div>

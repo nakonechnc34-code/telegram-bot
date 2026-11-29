@@ -53,7 +53,19 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
 #matrix-scroll .cell-button{min-height:34px}
 .chart-row{display:grid;grid-template-columns:minmax(100px,1fr) 2fr auto;gap:10px;align-items:center}
 .chart-row strong{font-variant-numeric:tabular-nums}
-.chart-row progress{width:100%}
+.chart-row progress{width:100%;accent-color:#538c75}
+.home-context{gap:8px}.home-context .sub{margin:0}
+#home-chart{display:grid;gap:12px;margin-top:12px}
+#home-chart button{white-space:normal;overflow-wrap:anywhere;min-width:0;text-align:left;justify-content:flex-start}
+@media(max-width:560px){
+  #nav{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px}
+  #nav button{width:100%;min-width:0;white-space:normal;text-align:left;padding:5px 8px}
+  #nav button span{min-width:0;overflow-wrap:anywhere}
+  #nav button .icon{flex-shrink:0}
+  .chart-row{grid-template-columns:minmax(0,1fr) auto;gap:5px 10px}
+  .chart-row progress{grid-column:1/-1;grid-row:2}
+  .home-context .primary{max-width:100%}
+}
 #attendance-drop [type=file]{width:min(240px,100%);font-size:13px}
 .matching-choice{display:flex;align-items:end;flex-wrap:wrap;gap:10px;margin-block:12px}
 .matching-choice select{width:min(420px,100%)}
@@ -110,6 +122,7 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
   </div>
 
   <div id="home-panel">
+    <div class="row home-context"><p class="sub" id="home-month-label"></p><button class="primary" type="button" data-page="6">Загрузить табель</button></div>
     <div id="home-finance" class="summaryband" hidden aria-label="Расчёты за рабочий период">
       <div><small>Начислено</small><strong id="home-total"></strong></div>
       <div><small>Выплачено</small><strong id="home-paid"></strong></div>
@@ -119,17 +132,18 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
     <div class="stats" aria-label="Показатели табеля">
       <div class="stat"><strong id="home-employees">—</strong><small>Сотрудники</small></div>
       <div class="stat"><strong id="home-restaurants">—</strong><small>Рестораны</small></div>
-      <div class="stat"><strong id="home-hours">—</strong><small>Часы за период</small></div>
+      <div class="stat"><strong id="home-hours">—</strong><small id="home-hours-label">Часы за период</small></div>
+      <div class="stat" id="home-review-card" hidden><strong id="home-review">—</strong><small>На согласовании за месяц</small></div>
+      <div class="stat" id="home-approved-card" hidden><strong id="home-approved">—</strong><small>Утверждено за месяц</small></div>
     </div>
     <div class="grid">
       <section class="panel"><h2>Отработано по ресторанам</h2><p id="home-period" role="status"></p><div id="home-chart"></div></section>
       <section class="panel"><h2>Требует внимания</h2>
         <div class="queue">
-          <div class="row"><strong>Табели</strong><button class="quiet" type="button" data-page="1">Открыть табели</button></div>
-          <button type="button" data-page="6">Загрузить табель</button>
-          <button type="button" data-page="4">К согласованию</button>
-          <button type="button" data-page="8">К выплатам</button>
-          <button type="button" data-page="9">К реестрам</button>
+          <div class="row"><div><strong>Табели в работе</strong><small id="home-approval-queue">Статусы за месяц</small></div><button class="quiet" id="home-approval-link" type="button">К согласованию</button></div>
+          <div class="row"><div><strong>Рабочее время</strong><small>Проверка смен и часов</small></div><button class="quiet" type="button" data-page="1">Открыть табели</button></div>
+          <div class="row"><div><strong>Дополнительные выплаты</strong><small>Заявки на согласовании</small></div><button class="quiet" id="home-supplement-link" type="button">К заявкам</button></div>
+          <div class="row"><div><strong>Реестры выплат</strong><small>Резервирование и история</small></div><button class="quiet" type="button" data-page="9">К реестрам</button></div>
         </div>
       </section>
     </div>

@@ -178,7 +178,7 @@ function renderMatrix(){
     scroll.scrollLeft=left;scroll.scrollTop=top;
 }
 function renderHomeOverview(dates,employees) {
-    const byRestaurant = new Map();
+    const byRestaurant = new Map([...restaurantNames.keys()].map(key=>[key,0]));
     const count = minutes => (minutes / 60).toLocaleString('ru-RU',{maximumFractionDigits:2}) + ' ч';
     const add = (key,cell) => {
         if (cell.s !== 'work') return;
@@ -198,6 +198,7 @@ function renderHomeOverview(dates,employees) {
     byId('home-restaurants').textContent = restaurantNames.size;
     byId('home-hours').textContent = count(minutes.reduce((a,b) => a + b,0));
     byId('home-period').textContent = byId('period-title').textContent;
+    byId('home-hours-label').textContent = period.value === 'month' ? 'Часы за месяц табеля' : 'Часы за неделю табеля';
     const chart = byId('home-chart');
     chart.replaceChildren();
     if (!minutes.length) chart.textContent = 'Нет рабочих часов за период';
@@ -213,7 +214,7 @@ function renderHomeOverview(dates,employees) {
             showPage(1);
         };
         const meter = document.createElement('progress');
-        meter.max = Math.max(...minutes);
+        meter.max = Math.max(1,...minutes);
         meter.value = value;
         meter.setAttribute('aria-label',name.textContent);
         const total = document.createElement('strong');
@@ -709,7 +710,11 @@ function clearSession(){
     byId('kol-status').textContent = '';
     byId('kol-settings-status').textContent = '';
     byId('kol-plan-result').replaceChildren();
-    for (const id of ['home-employees','home-restaurants','home-hours']) byId(id).textContent = '—';
+    homeMonthVersion++;
+    for (const id of ['home-employees','home-restaurants','home-hours','home-review','home-approved','home-total','home-paid','home-debt','home-available']) byId(id).textContent = '—';
+    for (const id of ['home-review-card','home-approved-card']) byId(id).hidden = true;
+    byId('home-month-label').textContent = '';
+    byId('home-approval-queue').textContent = 'Статусы за месяц';
     byId('home-chart').replaceChildren();
     byId('home-period').textContent = '';
     byId('import-form').reset();
@@ -746,7 +751,7 @@ async function startTimesheet(){
         document.querySelector('aside').hidden=false;
         document.querySelector('main').hidden=false;
         await loadDay();
-        if (token) loadHomeFinance();
+        if (token) loadHomeMonth();
     }catch(error){clearSession();byId('login-error').textContent=error.message;}
 }
 byId('login-form').addEventListener('submit',async event=>{
@@ -1429,23 +1434,48 @@ async function loadStaff() {
 }
 byId('staff-search').addEventListener('input',renderStaff);
 byId('staff-restaurant').addEventListener('change',renderStaff);
-async function loadHomeFinance() {
-    const session = token;
+let homeMonthVersion = 0;
+async function loadHomeMonth() {
+    const session = token, version = ++homeMonthVersion;
     const month = dateInput.value.slice(0,7);
+    if (!session || !month) return;
+    byId('home-month-label').textContent = 'Финансы и согласование · ' + month.slice(5) + '.' + month.slice(0,4);
     byId('home-finance').hidden = true;
-    try {
-        const result = await api('/api/timesheet/payment-registers/accounts',{method:'GET'});
-        if (session !== token || !token || month !== dateInput.value.slice(0,7)) return;
-        const rows = (result.accounts || []).filter(account => account.month_start.slice(0,7) === month);
+    for (const id of ['home-review-card','home-approved-card']) byId(id).hidden = true;
+    byId('home-approval-queue').textContent = 'Загрузка статусов…';
+    const [finance,approval] = await Promise.allSettled([
+        api('/api/timesheet/payment-registers/accounts',{method:'GET'}),
+        api('/api/timesheet/approval/overview?' + new URLSearchParams({month:month+'-01'}),{method:'GET'})
+    ]);
+    if (version !== homeMonthVersion || session !== token || !token || month !== dateInput.value.slice(0,7)) return;
+    if (finance.status === 'fulfilled' && Array.isArray(finance.value.accounts)) {
+        const rows = finance.value.accounts.filter(account => account.month_start.slice(0,7) === month);
         for (const [id,keys] of Object.entries({total:['total_salary','extra'],paid:['paid'],debt:['debt'],available:['available']})) {
             const amount = rows.reduce((sum,row) => keys.reduce((total,key) => total+paymentCents(row[key]),sum),0n);
             byId('home-'+id).textContent = formatPaymentCents(amount);
         }
         byId('home-finance').hidden = false;
-    } catch {
-        // The directory permissions do not imply access to financial totals.
+    }
+    const statuses = approval.status === 'fulfilled' ? approval.value.restaurants : null;
+    if (Array.isArray(statuses) && statuses.length) {
+        const reviewed = statuses.filter(r=>r.status==='pending').length;
+        const approved = statuses.filter(r=>r.status==='approved').length;
+        byId('home-review').textContent = reviewed;
+        byId('home-approved').textContent = approved;
+        for (const id of ['home-review-card','home-approved-card']) byId(id).hidden = false;
+        byId('home-approval-queue').textContent = (statuses.length-approved)+' из '+statuses.length+' ресторанов';
+    } else {
+        byId('home-approval-queue').textContent = 'Нет доступных статусов';
     }
 }
+byId('home-approval-link').addEventListener('click',()=>{
+    byId('approval-month').value = dateInput.value.slice(0,7);
+    showPage(4);
+});
+byId('home-supplement-link').addEventListener('click',()=>{
+    renderPaymentSection('pending');
+    showPage(8);
+});
 
 function showPage(index) {
     byId('page-title').textContent = pageNames[index];
@@ -1453,7 +1483,7 @@ function showPage(index) {
     byId('workspace-subtitle').textContent = pageSubtitles[index];
     byId('staff-panel').hidden = index !== 11;
     if (index === 11 && token) loadStaff(); else resetStaff();
-    if (index === 0 && token) loadHomeFinance();
+    if (index === 0 && token) loadHomeMonth();
     byId('home-panel').hidden = index !== 0;
     byId('timesheet-panel').hidden = index !== 1;
     byId('future-panel').hidden = index !== 5;

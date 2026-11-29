@@ -41,6 +41,9 @@ for (const viewport of [{width:1440,height:900},{width:390,height:844}]) {
     await expect(page.locator('#upload-recent')).toContainText('Отчёт №42');
     await page.locator('[data-upload=history]').click();
     await expect(page.locator('#attendance-history-rows')).toContainText('№42');
+    await page.locator('#attendance-history-rows button').filter({hasText:'Подробнее'}).click();
+    await expect(page.locator('#attendance-report-title')).toHaveText('Отчёт №42');
+    await page.locator('#attendance-report-detail button').click();
     await page.locator('#attendance-history-search').fill('999');
     await expect(page.locator('#attendance-history-rows tr:visible')).toHaveCount(0);
     await expect(page.locator('#attendance-history-filter-status')).toHaveText('Нет отчётов по выбранным условиям');

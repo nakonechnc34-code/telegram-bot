@@ -44,6 +44,9 @@ for (const width of [1440,1024,768,390]) {
     await page.locator('#register-from').fill('2026-11-29');
     await expect(entry).toHaveCount(0);
     await page.locator('#register-from').fill('2026-11-28');
+    await page.locator('#register-month').fill('2026-10');
+    await expect(entry).toHaveCount(0);
+    await page.locator('#register-month').fill('2026-11');
     await entry.click();
     const drawer = page.getByRole('dialog',{name:/Реестр №27/});
     await expect(drawer).toBeVisible();

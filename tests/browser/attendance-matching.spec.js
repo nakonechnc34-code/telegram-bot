@@ -38,6 +38,8 @@ test('matching registry search, create, update, delete and history', async ({pag
   const registry = page.locator('#matching-registry');
   await expect(registry).toBeVisible();
   await expect(registry).toContainText('Устарело');
+  await expect(page.locator('#registry-editor')).not.toHaveAttribute('open','');
+  await page.locator('#registry-add').click();
   const search = page.locator('#registry-search');
   const target = registry.locator('select[name="target"]');
   await search.fill('Alpha');
@@ -67,6 +69,7 @@ test('matching registry search, create, update, delete and history', async ({pag
   await row.getByRole('button',{name:'Удалить'}).click();
   await expect(row).toHaveCount(0);
   await expect(page.locator('#registry-history tr')).toHaveCount(3);
+  await page.locator('#registry-add').click();
   await registry.locator('select[name="kind"]').selectOption('restaurants');
   await expect(target.locator('option[value="a"]')).toHaveText('Test Restaurant');
 });

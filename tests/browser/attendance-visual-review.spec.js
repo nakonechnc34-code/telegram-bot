@@ -49,7 +49,7 @@ const screens = [
   ['04-accruals',2,'accrual','accruals-panel'],
   ['05-staff',11,'staff','staff-panel'],
   ['06-payments',8,'payments','payment-panel'],
-  ['07-registers',9,'payments','register-panel'],
+  ['07-registers',8,'payments','register-panel'],
   ['08-upload',6,'upload','upload-file-panel'],
   ['09-history',10,'history','upload-history-panel'],
   ['10-settings',5,'settings','settings-work'],
@@ -99,7 +99,7 @@ for(const viewport of [{width:1440,height:900},{width:390,height:844}]) {
           await expect(page.locator('#employees .restaurant-row')).toHaveCount(0);
           await expect(page.locator('#matrix-restaurant-summary')).toContainText('Утверждён HR');
         }
-        if(name==='07-registers')await reference.locator('[data-action="pay-tab"][data-value="registers"]').evaluate(el=>el.click());
+        if(name==='07-registers'){await page.locator('#payment-register-link').click();await reference.locator('[data-action="pay-tab"][data-value="registers"]').evaluate(el=>el.click());}
         if(name==='10-settings')await reference.locator('[data-action="tab"][data-value="rounding"]').evaluate(el=>el.click());
         if(name==='11-matching'){
           await page.locator('[data-settings=employees]').evaluate(el=>el.click());

@@ -1541,6 +1541,8 @@ function setWorkspaceTab(kind, value) {
         byId('attendance-history-status').before(partialPanel);
     } else {
         settingsSection = value;
+        byId('settings-kinds').hidden=value!=='kinds';
+        if(value==='kinds'&&token)loadKinds();
         byId('settings-work').hidden = value !== 'work';
         byId('settings-errors').hidden = value !== 'errors';
         byId('settings-matching').hidden = !registrySections.includes(value);
@@ -1812,6 +1814,8 @@ function showPage(index) {
     byId('payment-status').hidden = ![5,8,9].includes(index);
     if ([5,8,9].includes(index) && token) openPayments();
     if (index === 5 && token && settingsSection === 'policy') loadPaymentPolicy();
+    if(index===5&&token&&settingsSection==='kinds')loadKinds();
+    if(index!==5)resetDirectories();
     if (index === 9) {
         byId('register-create-details').open = false;
         byId('register-create-slot').append(byId('payment-create'));
@@ -2008,6 +2012,7 @@ function resetPayments() {
     paymentSupplementRows = [];
     resetSupplementWorkspace();
     paymentCompanyNames = new Map();
+    resetDirectories();
     for(const id of ['payment-extra-month','payment-extra-search','payment-extra-state','payment-company-search','payment-company-state','payment-extra-territory','payment-extra-restaurant'])byId(id).value='';
     byId('payment-extra-empty').hidden=true;
     byId('payment-company-empty').hidden=true;
@@ -2269,6 +2274,58 @@ byId('payment-supplement-decision').addEventListener('submit',async e=>{
         if(revision===sessionRevision)paymentStatus('Решение сохранено');
     }catch(error){if(revision===sessionRevision)byId('payment-extra-decision-status').textContent=error.message;}finally{button.disabled=false;}
 });
+let directoryVersion=0,kindRows=[],directorySelection=null;
+function resetDirectories(){
+    directoryVersion++;kindRows=[];directorySelection=null;
+    byId('kind-rows').replaceChildren();byId('kind-status').textContent='';byId('kind-add').hidden=true;
+    byId('kind-search').value='';byId('directory-form').reset();byId('directory-status').textContent='';
+    if(byId('directory-editor').open)byId('directory-editor').close();
+}
+function renderKinds(){
+    const body=byId('kind-rows');body.replaceChildren();
+    const search=byId('kind-search').value.trim().toLocaleLowerCase('ru');
+    for(const item of kindRows){
+        if(!item.name.toLocaleLowerCase('ru').includes(search))continue;
+        const row=fillPaymentRow(body,[item.name,item.active?'Активен':'Деактивирован',null]);
+        const button=document.createElement('button');button.type='button';button.textContent='Редактировать';button.onclick=()=>openDirectory('kind',item);row.cells[2].replaceChildren(button);
+    }
+    byId('kind-status').textContent=body.rows.length?'':'Виды не найдены';
+}
+async function loadKinds(){
+    const version=++directoryVersion;
+    kindRows=[];byId('kind-rows').replaceChildren();byId('kind-add').hidden=true;byId('kind-status').textContent='Загрузка…';
+    try{
+        const result=await api(paymentApi+'/supplement-kinds',{method:'GET'});
+        if(version!==directoryVersion||!token)return;
+        kindRows=result.kinds||[];byId('kind-add').hidden=false;renderKinds();
+    }catch(error){if(version===directoryVersion&&token)byId('kind-status').textContent=error.message;}
+}
+function openDirectory(kind,item=null){
+    if(!token||byId('future-panel').hidden)return;
+    const form=byId('directory-form');form.reset();directorySelection={kind,item};
+    byId('directory-title').textContent=kind==='company'?'Карточка компании':item?'Редактировать вид выплаты':'Добавить вид выплаты';
+    byId('directory-company-fields').hidden=kind!=='company';form.elements.name.maxLength=kind==='company'?150:90;
+    form.elements.name.value=item?.name||'';form.elements.tax_id.value=item?.tax_id||'';form.elements.comment.value=item?.comment||'';form.elements.active.checked=item?.active??true;
+    byId('directory-status').textContent='';byId('directory-editor').showModal();
+}
+byId('kind-search').addEventListener('input',renderKinds);
+byId('kind-add').addEventListener('click',()=>openDirectory('kind'));
+byId('directory-form').addEventListener('submit',async e=>{
+    e.preventDefault();const selection=directorySelection,revision=sessionRevision,form=e.currentTarget,button=e.submitter;
+    if(!selection||!token)return;
+    const {kind,item}=selection,body={name:form.elements.name.value,active:form.elements.active.checked};
+    if(item)body.revision=item.revision;
+    if(kind==='company'){body.tax_id=form.elements.tax_id.value;body.comment=form.elements.comment.value;}
+    const path=paymentApi+(kind==='company'?'/companies':'/supplement-kinds')+(item?'/'+encodeURIComponent(item.id)+'/edit':'');
+    button.disabled=true;
+    try{
+        await api(path,{body:JSON.stringify(body)});
+        if(revision!==sessionRevision||directorySelection!==selection)return;
+        byId('directory-editor').close();directorySelection=null;
+        if(kind==='company')await openPayments();else await loadKinds();
+    }catch(error){if(revision===sessionRevision&&directorySelection===selection)byId('directory-status').textContent=error.message;}
+    finally{button.disabled=false;}
+});
 function filterPaymentCompanies(){
     const search=byId('payment-company-search').value.trim().toLocaleLowerCase('ru').replace(/^№\s*/,'');
     const state=byId('payment-company-state').value;
@@ -2381,8 +2438,9 @@ async function openPayments() {
         }
         for(const company of companies.value.companies){
             for(const item of (company.history.length?company.history:[{}])){
-                const row=fillPaymentRow(byId('payment-company-rows'),[company.name+' · №'+company.id,company.active?'Активна':'Неактивна',item.coefficient,item.from,item.created_by,item.created_at]);
-                row.dataset.search=(company.name+' '+company.id).toLocaleLowerCase('ru');
+                const row=fillPaymentRow(byId('payment-company-rows'),[company.name+' · №'+company.id,company.active?'Активна':'Неактивна',item.coefficient,item.from,item.created_by,item.created_at,company.tax_id,null]);
+                const edit=document.createElement('button');edit.type='button';edit.textContent='Карточка / редактировать';edit.onclick=()=>openDirectory('company',company);row.cells[7].replaceChildren(edit);
+                row.dataset.search=(company.name+' '+company.id+' '+(company.tax_id||'')).toLocaleLowerCase('ru');
                 row.dataset.state=company.active?'active':'inactive';
             }
         }

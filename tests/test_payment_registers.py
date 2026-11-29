@@ -48,6 +48,7 @@ def payout_database(monkeypatch):
             cur.execute(migration.with_name("020_timesheet_legacy_payout_periods.sql").read_text(encoding="utf-8"))
             cur.execute(migration.with_name("022_timesheet_payment_policy_hold.sql").read_text(encoding="utf-8"))
             cur.execute(migration.with_name("025_timesheet_supplement_workflow.sql").read_text(encoding="utf-8"))
+            cur.execute(migration.with_name("026_timesheet_finance_directories.sql").read_text(encoding="utf-8"))
 
     @contextmanager
     def connection():
@@ -319,3 +320,23 @@ def test_register_preview_has_no_side_effect_and_rejects_changed_financial_data(
     assert register.recent_registers()[0]["employee_count"] == 1
     assert register.recent_accounts(MONTH)[0]["reserved"] == 0
     assert register.create_register(11,request_id,company,DAY,lines,fresh["fingerprint"])["id"] == draft["id"]
+
+def test_finance_directory_revisions_and_historical_labels(payout_database):
+    company=register.add_company(11,"Directory",MONTH,Decimal("1.1250"),"1234567890","Initial")
+    with pytest.raises(register.RegisterConflict):
+        register.add_company(11,"directory",MONTH,Decimal("1"))
+    register.edit_company(11,company,0,"Renamed","1234567890","Updated",False)
+    with pytest.raises(register.RegisterConflict):
+        register.edit_company(11,company,0,"Stale",None,"",True)
+    row=next(c for c in register.companies() if c["id"]==company)
+    assert row["name"]=="Renamed" and not row["active"] and row["revision"]==1
+    assert row["history"][0]["coefficient"]=="1.1250"
+    register.save_supplement_kind(11,"custom","Test kind",True)
+    id=register.create_supplement(22,str(uuid4()),"a",MONTH,7,Decimal("100"),"Reason","custom")
+    register.save_supplement_kind(11,"custom","Changed kind",False,0)
+    assert next(s for s in register.supplements() if s["id"]==id)["kind_name"]=="Test kind"
+    with pytest.raises(register.RegisterConflict):
+        register.create_supplement(22,str(uuid4()),"a",MONTH,7,Decimal("100"),"Reason","custom")
+    with register.get_conn() as conn,conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM timesheet_directory_events")
+        assert cur.fetchone()[0]==4

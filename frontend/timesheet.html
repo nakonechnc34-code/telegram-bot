@@ -373,8 +373,11 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
       <div class="mini muted">Выплаты</div>
       <button type="button" data-settings="companies">Компании выплат</button>
       <button type="button" data-settings="coefficients">Коэффициенты компаний</button>
+      <button type="button" data-settings="kinds">Виды дополнительных выплат</button>
     </nav>
     <div id="settings-content" class="stack">
+    <section id="settings-kinds" class="panel" hidden><div class="panelhead"><h2>Виды дополнительных выплат</h2><button id="kind-add" type="button" class="primary" hidden>Добавить вид</button></div><label>Название вида <input type="search" id="kind-search"></label><p id="kind-status" role="status"></p><div class="tablebox"><table><thead><tr><th>Вид выплаты</th><th>Статус</th><th>Действия</th></tr></thead><tbody id="kind-rows"></tbody></table></div></section>
+    <dialog id="directory-editor" class="drawer"><div class="panelhead"><h2 id="directory-title"></h2><form method="dialog"><button>Закрыть</button></form></div><form id="directory-form" class="stack"><label>Название <input name="name" maxlength="150" required></label><div id="directory-company-fields"><label>ИНН <input name="tax_id" pattern="[0-9]{10}|[0-9]{12}" inputmode="numeric" maxlength="12"></label><label>Комментарий <textarea name="comment" maxlength="300"></textarea></label></div><label class="check"><input name="active" type="checkbox"> Активен</label><p id="directory-status" role="status"></p><button type="submit" class="primary">Сохранить</button></form></dialog>
     <section id="settings-errors" class="panel" hidden>
       <div class="panelhead"><h2>Строки на проверке</h2></div>
       <div id="settings-errors-content"></div>
@@ -390,7 +393,7 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
     </form>
     </div>
     <form id="payment-company-form" class="toolbar">
-      <label>Новая компания <input name="name" maxlength="150" required></label>
+      <label>Новая компания <input name="name" maxlength="150" required></label><label>ИНН <input name="tax_id" pattern="[0-9]{10}|[0-9]{12}" inputmode="numeric" maxlength="12"></label><label>Комментарий <input name="comment" maxlength="300"></label>
       <label>Коэффициент <input name="coefficient" inputmode="decimal" required></label>
       <label>Действует с <input name="effective_from" type="date" required></label>
       <button type="submit">Добавить компанию</button>
@@ -401,7 +404,7 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
       <label>Действует с <input name="effective_from" type="date" required></label>
       <button type="submit">Записать версию</button>
     </form>
-    <div id="payment-company-history" class="stack"><div class="filters"><label>Название или ID компании <input id="payment-company-search" type="search"></label><label>Состояние <select id="payment-company-state"><option value="">Все</option><option value="active">Активные</option><option value="inactive">Неактивные</option></select></label></div><div class="tablebox"><table><thead><tr><th>Компания</th><th>Статус</th><th>Коэффициент</th><th>Действует с</th><th>Автор (ID)</th><th>Дата записи</th></tr></thead><tbody id="payment-company-rows"></tbody></table></div><p id="payment-company-empty" class="muted" role="status" hidden>Нет данных по выбранным условиям.</p></div>
+    <div id="payment-company-history" class="stack"><div class="filters"><label>Название, ИНН или ID компании <input id="payment-company-search" type="search"></label><label>Состояние <select id="payment-company-state"><option value="">Все</option><option value="active">Активные</option><option value="inactive">Неактивные</option></select></label></div><div class="tablebox"><table><thead><tr><th>Компания</th><th>Статус</th><th>Коэффициент</th><th>Действует с</th><th>Автор (ID)</th><th>Дата записи</th><th>ИНН</th><th>Действия</th></tr></thead><tbody id="payment-company-rows"></tbody></table></div><p id="payment-company-empty" class="muted" role="status" hidden>Нет данных по выбранным условиям.</p></div>
   </section></div>
 <div id="settings-matching" hidden><section class="panel" id="matching-registry" hidden><h2 id="settings-registry-title">Постоянные соответствия</h2><div id="settings-registry-entries"><p class="sub">Соответствия сохраняются по внутренним идентификаторам сотрудников и ресторанов.</p><div class="filters"><label class="field">Поиск сохранённых соответствий <input id="registry-list-search" type="search" placeholder="Номер, имя или название"></label></div><form id="registry-form"><label>Тип <select name="kind"><option value="employees">Сотрудник</option><option value="restaurants">Ресторан</option></select></label><label>Значение в Excel <input name="source" required maxlength="200"></label><label>Поиск по ФИО, номеру или названию <input id="registry-search" type="search"></label><label>Назначение <select name="target" required></select></label><button type="submit">Сохранить соответствие</button></form><button id="registry-refresh" type="button">Обновить</button><p id="registry-status" role="status"></p><div class="tablebox"><table><thead><tr><th>Тип</th><th>Источник</th><th>ID</th><th>В системе</th><th>Статус</th><th>Действия</th></tr></thead><tbody id="registry-rows"></tbody></table></div><p id="registry-list-empty" class="muted" role="status" hidden>Соответствия не найдены.</p></div><div id="settings-registry-audit"><h3>История изменений</h3><div class="tablebox"><table><thead><tr><th>Тип</th><th>Источник</th><th>Было</th><th>Стало</th><th>Автор ID</th><th>Дата</th></tr></thead><tbody id="registry-history"></tbody></table></div></div></section></div></div></div>
   <div id="timesheet-panel" hidden><div class="actions"><button class="primary" type="button" id="matrix-approval-link">К согласованию</button><button id="export" type="button">Скачать Excel</button></div>

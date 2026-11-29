@@ -4,7 +4,7 @@ import json
 import re
 from datetime import date, datetime
 from decimal import Decimal
-from uuid import UUID
+from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 from aiohttp import web
@@ -332,6 +332,7 @@ async def register_transition(request):
 @routes.get(PREFIX + "/companies")
 @routes.post(PREFIX + "/companies")
 @routes.post(PREFIX + r"/companies/{company_id:\d+}/coefficients")
+@routes.post(PREFIX + r"/companies/{company_id:\d+}/edit")
 async def companies(request):
     user, err = await _timesheet_user(request)
     if err or not _is_hr_or_super(user):
@@ -340,6 +341,14 @@ async def companies(request):
         return _json({"companies": await _run(store.companies)})
     try:
         body = await request.json()
+        if request.path.endswith("/edit"):
+            company=_identifier(int(request.match_info["company_id"]))
+            name,tax,comment=_company_metadata(body)
+            if type(body["active"]) is not bool:
+                raise ValueError
+            await _run(store.edit_company,user["user_id"],company,_supplement_revision(body["revision"]),
+                       name,tax,comment,body["active"])
+            return _json({"id":company})
         day, coefficient = date.fromisoformat(body["effective_from"]), _amount(body["coefficient"], 4)
         if coefficient >= Decimal("1000000"):
             raise ValueError
@@ -347,11 +356,47 @@ async def companies(request):
             company = _identifier(int(request.match_info["company_id"]))
             await _run(store.add_coefficient, user["user_id"], company, day, coefficient)
         else:
-            company = await _run(store.add_company, user["user_id"], _text(body["name"], 150), day, coefficient)
+            name,tax,comment=_company_metadata(body)
+            company = await _run(store.add_company,user["user_id"],name,day,coefficient,tax,comment)
         return _json({"id": company}, 201)
     except store.RegisterConflict as exc:
         return _json({"error": str(exc)}, 409)
     except (KeyError, ValueError, TypeError):
+        return _bad_input()
+
+
+def _company_metadata(body):
+    tax=body.get("tax_id","")
+    comment=body.get("comment","")
+    if not isinstance(tax,str) or (tax and not re.fullmatch(r"[0-9]{10}|[0-9]{12}",tax)):
+        raise ValueError
+    if not isinstance(comment,str) or len(comment)>300:
+        raise ValueError
+    return _text(body["name"],150),tax or None,comment.strip()
+
+
+@routes.get(PREFIX + "/supplement-kinds")
+@routes.post(PREFIX + "/supplement-kinds")
+@routes.post(PREFIX + "/supplement-kinds/{kind_id}/edit")
+async def supplement_kinds(request):
+    user,err=await _timesheet_user(request)
+    if err or not _is_hr_or_super(user):
+        return denied(err or 403)
+    if request.method=="GET":
+        return _json(await _run(store.supplement_options))
+    try:
+        body=await request.json()
+        active=body["active"]
+        if type(active) is not bool:
+            raise ValueError
+        editing="kind_id" in request.match_info
+        id=_text(request.match_info["kind_id"],90) if editing else str(uuid4())
+        revision=_supplement_revision(body["revision"]) if editing else None
+        await _run(store.save_supplement_kind,user["user_id"],id,_text(body["name"],90),active,revision)
+        return _json({"id":id})
+    except store.RegisterConflict as exc:
+        return _json({"error":str(exc)},409)
+    except (KeyError,ValueError,TypeError):
         return _bad_input()
 
 

@@ -269,3 +269,27 @@ test('supplement draft uses scoped employee and separate submit transition',asyn
   await expect(page.locator('#payment-supplement-rows')).toContainText('На согласовании HR');
   expect(writes[0].user_id).toBe(7);expect(writes[0].amount).toBe('100.01');expect(writes[1].revision).toBe(0);
 });
+
+
+test('finance settings kind editor uses server revision',async({page})=>{
+  await page.addInitScript(()=>sessionStorage.setItem('wokker_timesheet_token','test-token'));
+  let kind={id:'bonus',name:'Премия',active:true,revision:0};const writes=[];
+  await page.route('**/api/timesheet/**',async route=>{
+    const url=new URL(route.request().url()),key=url.pathname.split('/').pop();
+    if(url.pathname.endsWith('/supplement-kinds/bonus/edit')){
+      const body=route.request().postDataJSON();writes.push(body);kind={...kind,...body,revision:1};return route.fulfill({json:{id:'bonus'}});
+    }
+    const data={restaurants:{restaurants:[]},matrix:{employees:[]},accounts:{accounts:[]},'payment-registers':{policy:null,can_approve:true,registers:[]},companies:{companies:[]},supplements:{supplements:[]},'supplement-kinds':{kinds:[kind]}};
+    await route.fulfill({json:data[key]||{}});
+  });
+  await page.goto('/timesheet.html');await openAttendanceNavigation(page);
+  await page.locator('aside nav [data-page="5"]').click();
+  await page.locator('[data-settings=kinds]').click();
+  await page.locator('#kind-rows button').click();
+  await page.locator('#directory-form [name=name]').fill('Премия за качество');
+  await page.locator('#directory-form [name=active]').uncheck();
+  await page.locator('#directory-form button[type=submit]').click();
+  await expect(page.locator('#kind-rows')).toContainText('Премия за качество');
+  await expect(page.locator('#kind-rows')).toContainText('Деактивирован');
+  expect(writes).toEqual([{name:'Премия за качество',active:false,revision:0}]);
+});

@@ -305,12 +305,60 @@ def companies():
         return cursor.fetchall()
 
 
-def add_company(actor, name, effective, coefficient):
+def _directory_event(cursor,kind,target,actor,before,after):
+    cursor.execute("""
+        INSERT INTO timesheet_directory_events(kind,target_id,actor_id,action,before_data,after_data)
+        VALUES (%s,%s,%s,%s,%s::jsonb,%s::jsonb)
+    """,(kind,str(target),actor,"edit" if before else "create",
+          json.dumps(dict(before),default=str) if before else None,json.dumps(dict(after),default=str)))
+
+
+def _unique_company(cursor,name,exclude=None):
+    cursor.execute("""SELECT 1 FROM timesheet_payment_companies WHERE lower(btrim(name))=lower(btrim(%s))
+                      AND (%s::bigint IS NULL OR id<>%s) LIMIT 1""",(name,exclude,exclude))
+    if cursor.fetchone():
+        raise RegisterConflict("Компания с таким названием уже существует")
+
+
+def edit_company(actor,id,revision,name,tax_id,comment,active):
     with locked_cursor() as cursor:
+        cursor.execute("SELECT * FROM timesheet_payment_companies WHERE id=%s FOR UPDATE",(id,))
+        before=cursor.fetchone()
+        if not before or before["revision"]!=revision:
+            raise RegisterConflict("Компания изменена. Обновите список.")
+        _unique_company(cursor,name,id)
+        cursor.execute("""UPDATE timesheet_payment_companies SET name=%s,tax_id=%s,comment=%s,
+                       active=%s,updated_by=%s,revision=revision+1 WHERE id=%s RETURNING *""",
+                       (name,tax_id,comment,active,actor,id))
+        _directory_event(cursor,"company",id,actor,before,cursor.fetchone())
+
+
+def save_supplement_kind(actor,id,name,active,revision=None):
+    with locked_cursor() as cursor:
+        cursor.execute("SELECT * FROM timesheet_supplement_kinds WHERE id=%s FOR UPDATE",(id,))
+        before=cursor.fetchone()
+        if (revision is None and before) or (revision is not None and (not before or before["revision"]!=revision)):
+            raise RegisterConflict("Вид выплаты изменён. Обновите список.")
+        cursor.execute("SELECT 1 FROM timesheet_supplement_kinds WHERE lower(btrim(name))=lower(btrim(%s)) AND id<>%s",(name,id))
+        if cursor.fetchone():
+            raise RegisterConflict("Вид выплаты с таким названием уже существует")
+        if before:
+            cursor.execute("UPDATE timesheet_supplement_kinds SET name=%s,active=%s,revision=revision+1 WHERE id=%s RETURNING *",(name,active,id))
+        else:
+            cursor.execute("INSERT INTO timesheet_supplement_kinds(id,name,active) VALUES (%s,%s,%s) RETURNING *",(id,name,active))
+        _directory_event(cursor,"supplement_kind",id,actor,before,cursor.fetchone())
+
+
+def add_company(actor, name, effective, coefficient, tax_id=None, comment=""):
+    with locked_cursor() as cursor:
+        _unique_company(cursor,name)
         cursor.execute("""
-            INSERT INTO timesheet_payment_companies(name,created_by) VALUES (%s,%s) RETURNING id
-        """, (name, actor))
-        company_id = cursor.fetchone()["id"]
+            INSERT INTO timesheet_payment_companies(name,created_by,tax_id,comment,updated_by)
+            VALUES (%s,%s,%s,%s,%s) RETURNING *
+        """, (name,actor,tax_id,comment,actor))
+        row=cursor.fetchone()
+        company_id=row["id"]
+        _directory_event(cursor,"company",company_id,actor,None,row)
         _add_coefficient(cursor, actor, company_id, effective, coefficient)
         return company_id
 
@@ -444,7 +492,7 @@ def decide_supplement(actor,supplement_id,decision,reason,revision):
 
 def supplement_options(actor=None):
     with get_conn() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
-        cursor.execute("SELECT id,name,active FROM timesheet_supplement_kinds ORDER BY name,id")
+        cursor.execute("SELECT id,name,active,revision FROM timesheet_supplement_kinds ORDER BY name,id")
         kinds=cursor.fetchall()
         employees=[]
         if actor is not None:

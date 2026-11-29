@@ -42,3 +42,26 @@ test('Phone redirects to restricted mobile workspace with four sections',async({
  expect(calls).not.toContain('analytics');
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
+
+test('Builder publishes only executable template and previews the selected question',async({page})=>{
+ await page.setViewportSize({width:1440,height:960});
+ let payload=null;
+ await mount(page,(key,req)=>{if(key==='me')return{full_name:'Тест',template_editor:true,can_assign:true};if(key==='restaurants')return{restaurants:[]};if(key==='templates')return{templates:[]};if(key==='templates/save'){payload=req.postDataJSON();return{id:1,version:1}};if(key==='analytics')return{summary:{average_score:null,completed:0,tasks_created:0,critical_tasks:0,overdue_now:0},restaurants:[]};if(key==='analytics/trends')return{current:{average_score:null},previous:{average_score:null},daily:[]};return{}});
+ await page.addInitScript(()=>sessionStorage.setItem('wokker_control_token','test'));
+ await page.goto('http://control-v3.test/control');
+ await page.locator('#templates').click();
+ await expect(page.locator('#builder')).toBeVisible();
+ await page.locator('#templateTitle').fill('Аудит кухни');
+ await page.locator('#addSection').click();
+ await page.getByLabel('Название раздела',{exact:true}).fill('Санитария');
+ await page.getByRole('button',{name:'＋ Добавить вопрос',exact:true}).click();
+ await page.getByLabel('Текст вопроса',{exact:true}).fill('Чистые столы?');
+ await page.getByLabel('Вес вопроса',{exact:true}).fill('5');
+ await page.getByLabel('Критический пункт',{exact:true}).check();
+ await expect(page.locator('#builderPreview')).toContainText('Чистые столы?');
+ await expect(page.locator('#builderPreview')).toContainText('Критический');
+ await expect(page.getByLabel('Тип ответа',{exact:true}).locator('option[value=temperature]')).toBeDisabled();
+ await page.locator('#saveTemplate').click();
+ await expect(page.locator('#builderStatus')).toContainText('Опубликована версия 1');
+ expect(payload.sections[0].questions[0]).toMatchObject({text:'Чистые столы?',weight:5,type:'yes_no_na',critical:true});
+});

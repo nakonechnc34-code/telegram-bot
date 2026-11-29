@@ -223,6 +223,8 @@ async def save_template(request):
     try:
         body = await request.json()
         definition = validate_template(body)
+        if not executable_template(definition):
+            raise ValueError("unsupported_template")
         tid = body.get("id")
         if tid is not None and (not valid_control_id(tid) or tid <= 0):
             raise ValueError("invalid_id")

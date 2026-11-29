@@ -1,0 +1,149 @@
+"""Real PostgreSQL regression tests for Workspace. Local disposable service only."""
+import asyncio
+import json
+import os
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, closing
+from threading import Barrier
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import psycopg2
+from psycopg2 import sql
+import pytest
+
+from config import PERM_KEYS
+from routes import content, core, medbooks
+
+
+@pytest.fixture
+def workspace_db(monkeypatch):
+    dsn = os.getenv("WORKSPACE_TEST_DSN")
+    if not dsn:
+        pytest.skip("WORKSPACE_TEST_DSN not configured")
+    params = psycopg2.extensions.parse_dsn(dsn)
+    if params.get("host") not in ("127.0.0.1", "localhost", "::1") or params.get("dbname") != "attendance_test":
+        pytest.fail("Workspace tests require the local disposable attendance_test database")
+    schema = "workspace_" + uuid.uuid4().hex
+
+    @contextmanager
+    def connect():
+        with closing(psycopg2.connect(dsn, connect_timeout=5)) as conn:
+            with conn:
+                with conn.cursor() as cur:
+                    cur.execute(sql.SQL("SET LOCAL search_path TO {}").format(sql.Identifier(schema)))
+                    cur.execute("SET LOCAL lock_timeout = '8s'")
+                    cur.execute("SET LOCAL statement_timeout = '15s'")
+                yield conn
+
+    with closing(psycopg2.connect(dsn)) as setup, setup, setup.cursor() as cur:
+        cur.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+    try:
+        with connect() as conn, conn.cursor() as cur:
+            cur.execute("""CREATE TABLE news(id bigint PRIMARY KEY,status text);
+                CREATE TABLE standards(id bigint PRIMARY KEY,status text);
+                CREATE TABLE admin_audit(admin_id bigint,action text,target_type text,target_id text,details text);
+                CREATE TABLE restaurants(key text PRIMARY KEY,name text,territory_manager_id bigint);
+                CREATE TABLE users(user_id bigint PRIMARY KEY,full_name text,position text,restaurant_key text,
+                  login text,is_admin boolean,is_super_admin boolean,is_fired boolean,permissions jsonb,medbook jsonb);
+                INSERT INTO news VALUES(1,'pending'),(2,'pending'),(3,'published');
+                INSERT INTO standards SELECT * FROM news;
+                INSERT INTO restaurants VALUES('a','A',42),('b','B',43);
+                INSERT INTO users VALUES
+                  (1,'Super','HR','a','aaa01',true,true,false,'{}','{}'),
+                  (2,'Manager','Manager','a','aaa02',true,false,false,'{}','{}'),
+                  (3,'Former','Manager','a','aaa03',true,false,true,'{}','{}'),
+                  (4,'Staff A','Cook','a','aaa04',false,false,false,'{}','{}'),
+                  (5,'Staff B','Cook','b','aaa05',false,false,false,'{}','{}'),
+                  (6,'Guest','Тайный гость','a','aaa06',false,false,false,'{}','{}'),
+                  (7,'Former staff','Cook','a','aaa07',false,false,true,'{}','{}');
+                """)
+        for module in (content, core, medbooks):
+            monkeypatch.setattr(module, "get_conn", connect)
+        monkeypatch.setattr(medbooks, "_sync_get_medbook_refs", lambda: ([], [], []))
+        yield connect
+    finally:
+        with closing(psycopg2.connect(dsn)) as cleanup, cleanup, cleanup.cursor() as cur:
+            cur.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+
+
+def req(body):
+    return SimpleNamespace(json=AsyncMock(return_value=body))
+
+
+def read(connect, statement):
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(statement)
+        return cur.fetchall()
+
+
+def superadmin(monkeypatch, module):
+    monkeypatch.setattr(module, "get_admin_user", AsyncMock(return_value=({"user_id": 1, "is_super_admin": True}, None)))
+
+
+@pytest.mark.parametrize("kind", ["news", "standards"])
+def test_workspace_concurrent_moderation(workspace_db, monkeypatch, kind):
+    superadmin(monkeypatch, content)
+    barrier = Barrier(2)
+
+    def submit(action, ids):
+        barrier.wait(timeout=5)
+        return asyncio.run(content.handle_admin_content_moderate_batch(req({"kind":kind,"action":action,"ids":ids}))).status
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a = pool.submit(submit,"approve",[1,2])
+        b = pool.submit(submit,"reject",[2,1])
+        assert sorted([a.result(timeout=25),b.result(timeout=25)]) == [200,409]
+    rows = read(workspace_db, f"SELECT id,status FROM {kind} ORDER BY id")
+    assert rows[0][1] == rows[1][1] in ("published","rejected")
+    assert rows[2] == (3,"published")
+    assert len(read(workspace_db,"SELECT * FROM admin_audit")) == 2
+
+
+def test_workspace_batch_rollback_on_audit_failure(workspace_db, monkeypatch):
+    superadmin(monkeypatch, content)
+    with workspace_db() as conn, conn.cursor() as cur:
+        cur.execute("ALTER TABLE admin_audit ADD CHECK (target_id <> '2')")
+    with pytest.raises(psycopg2.errors.CheckViolation):
+        asyncio.run(content.handle_admin_content_moderate_batch(req({"kind":"news","action":"approve","ids":[1,2]})))
+    assert read(workspace_db,"SELECT id,status FROM news ORDER BY id") == [(1,"pending"),(2,"pending"),(3,"published")]
+    assert read(workspace_db,"SELECT * FROM admin_audit") == []
+
+
+@pytest.mark.parametrize("handler,kind", [(content.handle_admin_news_approve,"news"),(content.handle_admin_standard_reject,"standards"),(content.handle_admin_news_reject,"news"),(content.handle_admin_standard_approve,"standards")])
+def test_workspace_single_moderation_replay(workspace_db, monkeypatch, handler, kind):
+    superadmin(monkeypatch, content)
+    assert asyncio.run(handler(req({"id":1}))).status == 200
+    assert asyncio.run(handler(req({"id":1}))).status == 409
+    assert asyncio.run(handler(req({"id":3}))).status == 409
+    assert len(read(workspace_db,"SELECT * FROM admin_audit")) == 1
+    assert read(workspace_db,f"SELECT status FROM {kind} WHERE id=3") == [("published",)]
+
+
+def test_workspace_all_permissions_postgres(workspace_db, monkeypatch):
+    superadmin(monkeypatch, core)
+    grants = dict.fromkeys(PERM_KEYS, True)
+    assert len(grants) == 27
+    assert asyncio.run(core.handle_admin_set_permissions(req({"user_id":2,"permissions":grants}))).status == 200
+    assert read(workspace_db,"SELECT permissions FROM users WHERE user_id=2") == [(grants,)]
+    for target in (1,3,4,999):
+        assert asyncio.run(core.handle_admin_set_permissions(req({"user_id":target,"permissions":grants}))).status == 404
+    assert len(read(workspace_db,"SELECT * FROM admin_audit")) == 1
+    assert asyncio.run(core.handle_admin_set_permissions(req({"user_id":2,"permissions":{}}))).status == 200
+    assert read(workspace_db,"SELECT permissions FROM users WHERE user_id=2") == [({},)]
+
+
+def test_workspace_medbook_scope_postgres(workspace_db, monkeypatch):
+    admin = {"user_id":42,"position":"Территориальный управляющий","is_admin":True,"permissions":{"medbook_edit":True}}
+    monkeypatch.setattr(medbooks,"get_admin_user",AsyncMock(return_value=(admin,None)))
+    payload = {"doctors":{"1":"01.11.2026"}}
+    for uid in (1,2,3,5,6,7,999):
+        assert asyncio.run(medbooks.handle_admin_medbook_get(req({"user_id":uid}))).status == 404
+        assert asyncio.run(medbooks.handle_admin_medbook_save(req({"user_id":uid,"medbook":payload}))).status == 404
+    assert asyncio.run(medbooks.handle_admin_medbook_save(req({"user_id":4,"medbook":payload}))).status == 200
+    response = asyncio.run(medbooks.handle_admin_medbook_get(req({"user_id":4})))
+    assert json.loads(response.body)["medbook"] == payload
+    assert read(workspace_db,"SELECT user_id FROM users WHERE medbook <> '{}'::jsonb") == [(4,)]
+    admin.update({"is_super_admin":True})
+    assert asyncio.run(medbooks.handle_admin_medbook_get(req({"user_id":6}))).status == 200

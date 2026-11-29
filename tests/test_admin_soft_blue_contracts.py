@@ -28,7 +28,12 @@ def test_auth_and_permissions_remain_wired():
     assert "/api/admin/login" in JS
     assert "/api/admin/me" in JS
     assert "function hasPerm(perm)" in JS
-    assert "ME.permissions[perm]" in JS
+    permission_gate = JS.split("function hasPerm(perm)", 1)[1].split("\n}", 1)[0]
+    assert "workspaceAssignedPermission(ME.permissions,perm)" in permission_gate
+    assert "workspacePermissionCell(ME,perm)" in permission_gate
+    assert "ME.permissions[perm]" not in permission_gate
+    assert "function workspaceAssignedPermission(" in JS
+    assert "workspaceAssignedPermission(activePerms,p.key)" in JS
     assert "adminsNav.style.display = ME.is_super_admin ? 'flex' : 'none'" in JS
     assert 'id="nav-admins" style="display:none;"' in HTML
     assert "getToken()" in JS and "showLogin()" in JS
@@ -67,6 +72,7 @@ def test_modals_counters_and_responsive_css():
 def test_redesign_is_isolated_from_existing_routing():
     assert "$('page-content').dataset.page = page;" in JS
     assert "const loader = PAGE_LOADERS[page]" in JS
-    assert "loader().then(" in JS
+    assert "loader(options).then(" in JS
+    assert "function navigate(page, options)" in JS
     assert '<link rel="stylesheet" href="/admin-soft-depth.css">' in HTML
     assert '<script src="/admin.js"></script>' in HTML

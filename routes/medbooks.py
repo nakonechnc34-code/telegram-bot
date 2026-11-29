@@ -91,6 +91,12 @@ def _mb_items(medbook, doctors, tests, vaccines):
     return items
 
 
+def medbook_issue_reasons(medbook, doctors, tests, vaccines):
+    """Independent reason flags; a record can have several problems."""
+    found = {entry_status(date_str, validity) for date_str, validity in _mb_items(medbook, doctors, tests, vaccines)}
+    return [reason for reason in ("missing", "expired", "invalid_date") if reason in found]
+
+
 def compute_medbook_status(medbook, doctors, tests, vaccines):
     has_expiring = False
     for date_str, validity in _mb_items(medbook, doctors, tests, vaccines):
@@ -122,7 +128,8 @@ def _sync_medbooks_full(user_id, is_tu_flag, include_guests=False):
                 cur.execute(
                     "SELECT u.user_id, u.full_name, u.position, u.medbook, r.name AS restaurant_name "
                     "FROM users u LEFT JOIN restaurants r ON u.restaurant_key = r.key "
-                    "WHERE COALESCE(u.is_admin, FALSE) = FALSE AND COALESCE(u.is_fired, FALSE) = FALSE "
+                    "WHERE COALESCE(u.is_admin, FALSE) = FALSE AND COALESCE(u.is_super_admin, FALSE) = FALSE "
+                    "AND COALESCE(u.is_fired, FALSE) = FALSE "
                     "AND u.login IS NOT NULL AND r.territory_manager_id = %s "
                     "AND (%s OR lower(btrim(COALESCE(u.position, ''))) <> 'тайный гость') ORDER BY u.full_name",
                     (user_id, include_guests)
@@ -131,7 +138,8 @@ def _sync_medbooks_full(user_id, is_tu_flag, include_guests=False):
                 cur.execute(
                     "SELECT u.user_id, u.full_name, u.position, u.medbook, r.name AS restaurant_name "
                     "FROM users u LEFT JOIN restaurants r ON u.restaurant_key = r.key "
-                    "WHERE COALESCE(u.is_admin, FALSE) = FALSE AND COALESCE(u.is_fired, FALSE) = FALSE "
+                    "WHERE COALESCE(u.is_admin, FALSE) = FALSE AND COALESCE(u.is_super_admin, FALSE) = FALSE "
+                    "AND COALESCE(u.is_fired, FALSE) = FALSE "
                     "AND u.login IS NOT NULL AND (%s OR lower(btrim(COALESCE(u.position, ''))) <> 'тайный гость') ORDER BY u.full_name",
                     (include_guests,)
                 )
@@ -139,6 +147,7 @@ def _sync_medbooks_full(user_id, is_tu_flag, include_guests=False):
     for u in users:
         mb = u.get("medbook") or {}
         u["medbook_status"] = compute_medbook_status(mb, doctors, tests, vaccines)
+        u["medbook_issue_reasons"] = medbook_issue_reasons(mb, doctors, tests, vaccines)
     return doctors, tests, vaccines, users
 
 
@@ -177,7 +186,9 @@ async def handle_admin_medbook_get(request):
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
                 cur.execute(
                     "SELECT u.user_id, u.full_name, u.position, u.medbook, r.name AS restaurant_name "
-                    "FROM users u LEFT JOIN restaurants r ON u.restaurant_key = r.key WHERE u.user_id = %s" + scope,
+                    "FROM users u LEFT JOIN restaurants r ON u.restaurant_key = r.key WHERE u.user_id = %s "
+                    "AND COALESCE(u.is_admin, FALSE) = FALSE AND COALESCE(u.is_super_admin, FALSE) = FALSE "
+                    "AND COALESCE(u.is_fired, FALSE) = FALSE AND u.login IS NOT NULL" + scope,
                     params
                 )
                 return cur.fetchone()
@@ -226,7 +237,9 @@ async def handle_admin_medbook_save(request):
         return web.json_response({"error": "invalid_medbook"}, status=400)
 
     def _sync():
-        query = "UPDATE users SET medbook = %s WHERE user_id = %s"
+        query = ("UPDATE users SET medbook = %s WHERE user_id = %s "
+                 "AND COALESCE(is_admin, FALSE) = FALSE AND COALESCE(is_super_admin, FALSE) = FALSE "
+                 "AND COALESCE(is_fired, FALSE) = FALSE AND login IS NOT NULL")
         params = (Json(mb), uid)
         query += " AND (%s OR lower(btrim(COALESCE(position, ''))) <> 'тайный гость')"
         params += (_is_hr_or_super(admin),)

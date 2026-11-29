@@ -37,7 +37,7 @@
   <div class="layout">
     <!-- Sidebar -->
     <aside class="sidebar" id="sidebar">
-      <div class="sidebar-logo"><span>Wokker</span> <span class="badge">Admin</span></div>
+      <div class="sidebar-logo"><span class="workspace-mark" aria-hidden="true">W</span><span class="workspace-brand">WOKKER<small>WORKSPACE</small></span></div>
 
       <nav id="nav">
         <div class="sd-nav-heading" role="presentation">Обзор</div>
@@ -123,12 +123,16 @@
           <h2 class="topbar-title" id="page-title">Дашборд</h2>
         </div>
         <div class="topbar-right">
-          <div class="topbar-search">
+          <button type="button" class="btn btn--outline workspace-platform-trigger" id="workspace-platforms" aria-haspopup="dialog">Платформы <span aria-hidden="true">⌄</span></button>
+          <button type="button" class="topbar-search workspace-search" id="workspace-search" aria-haspopup="dialog">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
-            <input type="text" placeholder="Поиск..." disabled>
-          </div>
-          <button class="topbar-icon-btn" title="Уведомления">
+            <span>Поиск разделов</span><kbd>Ctrl K</kbd>
+          </button>
+          <button class="topbar-icon-btn" title="Уведомления пока не подключены" aria-label="Уведомления пока не подключены" disabled>
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.73 21a2 2 0 0 1-3.46 0"></path></svg>
+          </button>
+          <button type="button" class="topbar-icon-btn" id="workspace-settings" aria-label="Настройки рабочего пространства" title="Настройки рабочего пространства" aria-haspopup="dialog">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M19 5l-2 2M7 17l-2 2"/></svg>
           </button>
           <div class="topbar-avatar" id="topbar-avatar">?</div>
         </div>

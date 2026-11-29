@@ -12,6 +12,10 @@ from xml.sax.saxutils import escape
 from PIL import Image, ImageOps
 from reportlab.lib.utils import ImageReader
 from reportlab.lib.colors import HexColor
+from reportlab.graphics.barcode.qr import QrCodeWidget
+from reportlab.graphics.shapes import Drawing
+from reportlab.graphics import renderPDF
+from routes.control_operational import report_url
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
@@ -421,9 +425,24 @@ class Layout:
         self.flow("Отчёт WC-"+self.r["id"]+" · Сформирован "+date(self.r["generated_at"]))
         self.y+=12
         self.flow("Защищённая онлайн-версия",size=15,font="OpB")
-        self.rect(M,self.y,CW,110,LIGHT)
-        self.para(M+14,self.y+15,"QR-код недоступен: защищённая онлайн-версия ещё не подключена.",CW-28,11,"OpS")
-        self.y+=127
+        self.ensure(155)
+        y=self.y
+        self.rect(M,y,CW,138,LIGHT)
+        # Reconstruct the canonical link instead of trusting arbitrary report data.
+        url=report_url(int(self.r["id"]))
+        widget=QrCodeWidget(url,barLevel="M",barBorder=4)
+        x0,y0,x1,y1=widget.getBounds()
+        scale=110/(x1-x0)
+        drawing=Drawing(110,110,transform=[scale,0,0,scale,-x0*scale,-y0*scale])
+        drawing.add(widget)
+        self.rect(M+12,y+12,114,114,WHITE,r=2)
+        renderPDF.draw(drawing,self.c,M+14,H-y-124)
+        xx=M+139
+        self.para(xx,y+16,"Откройте онлайн-версию отчёта",CW-153,12,"OpB")
+        self.para(xx,y+40,"Доступ только после входа в WOKKER CONTROL и проверки прав.",CW-153,10,color=MUTED)
+        self.para(xx,y+78,url,CW-153,8,color=RED)
+        self.c.linkURL(url,(M+12,H-y-126,W-M-12,H-y-12),relative=0,thickness=0)
+        self.y+=155
         self.flow("Статусы корректирующих задач",size=15,font="OpB")
         for label in ("Новая — ожидает начала выполнения","В работе — нарушение устраняется",
                       "На проверке — ожидает подтверждения","Закрыта — устранение подтверждено",

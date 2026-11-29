@@ -55,6 +55,7 @@ for (const viewport of [{width:1440,height:900},{width:390,height:844}]) {
     denyHistory = false;
     await openAttendanceNavigation(page);
     await page.locator('nav [data-page="1"]').click();
+    await page.locator('#period').selectOption('week');
     await page.locator('#date').fill('2026-11-16');
     await page.locator('#date').dispatchEvent('change');
     await expect(page.getByRole('button',{name:'Test Cook 2026-11-16 8:15'})).toBeDisabled();

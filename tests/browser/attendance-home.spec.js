@@ -26,7 +26,9 @@ for(const width of [1440,390]) {
     await expect(page.locator('#home-approved')).toHaveText('1');
     await expect(page.locator('#home-approval-queue')).toHaveText('2 из 3 ресторанов');
     await expect(page.locator('#home-month-label')).toContainText('11.2026');
-    await expect(page.locator('#home-hours-label')).toContainText('неделю');
+    await expect(page.locator('#home-hours-label')).toContainText('месяц');
+    await expect(page.locator('#period')).toHaveValue('month');
+    await expect(page.locator('#matrix-head th')).toHaveCount(32);
     if(width===390){
       await expect(page.locator('#nav')).toBeHidden();
       await page.locator('#mobileMenu').click();

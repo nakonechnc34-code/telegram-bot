@@ -161,7 +161,7 @@ function renderMatrix(){
     const groups=new Map();
     const search = byId('matrix-search').value.trim().toLocaleLowerCase('ru');
     for(const employee of employeesData){
-        if (!matchesEmployeeSearch(employee,search,[employee.full_name,employee.position])) continue;
+        if (!matchesEmployeeSearch(employee,search,[employee.full_name,employee.position,employee.personnel_number])) continue;
         const home=employee.main_restaurant_key||'';
         const keys=new Set([home]);
         for(const date of dates){const cell=employee.data_by_date?.[date];if(cell?.rk)keys.add(cell.rk);if(cell?.edit?.restaurant)keys.add(cell.edit.restaurant);for(const key of Object.keys(employee.imported_by_date?.[date]||{}))keys.add(key);}
@@ -179,7 +179,7 @@ function renderMatrix(){
         for(const employee of employees){
             const row=table.insertRow(),name=row.insertCell();name.className='employee-col';row.className='employee-row';
             const fullName=document.createElement('span');fullName.className='employee-name';fullName.textContent=employee.full_name;
-            const position=document.createElement('span');position.className='employee-position';position.textContent=employee.position||'';name.append(fullName,position);
+            const position=document.createElement('span');position.className='employee-position';position.textContent=[employee.personnel_number?'№ '+employee.personnel_number:'',employee.position,restaurantNames.get(key)].filter(Boolean).join(' · ');name.append(fullName,position);
             const totalCell=row.insertCell();totalCell.className='hours-total';
             let hours=0;
             for(const date of dates){
@@ -191,7 +191,7 @@ function renderMatrix(){
                 const td=row.insertCell();
                 if(actual!==key){td.textContent='—';continue;}
                 const button=document.createElement('button');button.type='button';button.className='cell-button';
-                button.textContent=({vacation:'В',sick:'Б',absent:'Н'})[cell.s]??(cell.imported?`${Math.floor(cell.minutes/60)}:${String(cell.minutes%60).padStart(2,'0')}`:(cell.h||'—'));
+                button.textContent=({vacation:'О',sick:'Б',absent:'Н'})[cell.s]??(cell.imported?`${Math.floor(cell.minutes/60)}:${String(cell.minutes%60).padStart(2,'0')}`:(cell.h||'—'));
                 if(cell.s&&cell.s!=='work')button.classList.add('has-status');else if(Number(cell.h)>0)button.classList.add('has-hours');
                 button.setAttribute('aria-label',employee.full_name+' '+date+' '+button.textContent);
                 if(cell.edit){

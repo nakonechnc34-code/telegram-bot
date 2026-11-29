@@ -5,9 +5,9 @@ const crypto = require('node:crypto');
 
 // The approved prototype is deliberately isolated from the working application.
 // These screenshots are review evidence, not a pixel-equality assertion.
-const referencePath = process.env.ATTENDANCE_REFERENCE;
-const referenceBlob = 'fcda366bf3baabaa53da6a09116236139a0eb8e6';
-const restaurants = [{key:'r-1',name:'Метрополис'},{key:'r-2',name:'Город'},{key:'r-3',name:'Город Север'}];
+const referencePath = require('node:path').join(__dirname,'fixtures','attendance-approved.html');
+const referenceBlob = '533ebbf8ce277878d95220ea55f6c7e32c038063';
+const restaurants = [{key:'r-1',name:'Метрополис',territory_key:'10'},{key:'r-2',name:'Город',territory_key:'10'},{key:'r-3',name:'Город Север',territory_key:'20'}];
 const employees = [
   ['Альфа','0101','Повар','r-1'],['Бета','0102','Кассир','r-2'],
   ['Гамма','0103','Повар','r-1'],['Гамма','0104','Кассир','r-2'],
@@ -16,19 +16,19 @@ const employees = [
 ].map(([name,personnel_number,position,restaurant_key],i)=>({
   user_id:i+1, full_name:'Сотрудник '+name, personnel_number, position,
   restaurant_key, main_restaurant_key:restaurant_key,
-  restaurant_name:restaurants.find(r=>r.key===restaurant_key).name, rate:400,
-  data_by_date:{'2026-11-25':{h:8,s:'work',rk:restaurant_key}},
+  restaurant_name:restaurants.find(r=>r.key===restaurant_key).name, rate:450+i*25,
+  data_by_date:Object.fromEntries((restaurant_key==='r-3'?[2,3,4,5,6,9,10,11,12,13,16,17,18,19,20,23,24,25]:[2,3,5,6,9,10,11,16,17,19,20,23,24,25]).map(d=>['2026-11-'+String(d).padStart(2,'0'),{h:personnel_number==='0103'?7:8,s:personnel_number==='0103'&&d===18?'vacation':'work',rk:restaurant_key}])),
   imported_by_date:{}
 }));
-const accounts = employees.map(e=>({
+const accounts = employees.filter(e=>e.restaurant_key==='r-3').map(e=>({
   user_id:e.user_id,full_name:e.full_name,restaurant_key:e.restaurant_key,
   restaurant_name:e.restaurant_name,month_start:'2026-11-01',
-  total_salary:'3200.00',extra:'0.00',reserved:'0.00',paid:'0.00',debt:'3200.00',available:'3200.00'
+  total_salary:(144*e.rate).toFixed(2),extra:'0.00',reserved:'0.00',paid:'0.00',debt:(144*e.rate).toFixed(2),available:(144*e.rate).toFixed(2)
 }));
 const fixtures = {
-  restaurants:{restaurants},matrix:{employees},accruals:{report:employees.slice(-2).map(e=>({...e,total_hours:8,total_salary:3200}))},
+  restaurants:{restaurants},matrix:{employees},accruals:{report:employees.slice(-2).map(e=>({...e,total_hours:144,total_salary:144*e.rate}))},
   kol:{periods:[{start:'2026-11-01',end:'2026-11-29',restaurants:[{name:'Метрополис',turnover:'100000',paid:'10000',percentage:'10',planned_percentage:'12',difference_pp:'-2',difference_rubles:'-2000'}],territories:[],total:{turnover:'100000',paid:'10000',percentage:'10',planned_percentage:'12',difference_pp:'-2',difference_rubles:'-2000'},unattributed:{count:0,amount:'0'}}]},
-  overview:{restaurants:restaurants.map(r=>({...r,status:'draft'}))},
+  overview:{restaurants:restaurants.map(r=>({...r,status:r.key==='r-3'?'approved':'draft'}))},
   status:{status:'draft',revision:1,history:[]},
   rounding:{step_minutes:5,revision:1,history:[]},
   'rate-employees':{employees,can_manage:true,can_request:false},
@@ -58,7 +58,6 @@ const screens = [
 
 for(const viewport of [{width:1440,height:900},{width:390,height:844}]) {
   test('attendance visual evidence '+viewport.width,async({page,browser},testInfo)=>{
-    test.skip(!referencePath,'Set ATTENDANCE_REFERENCE to the approved prototype HTML');
     test.setTimeout(90000);
     const html = fs.readFileSync(referencePath);
     const actualBlob = crypto.createHash('sha1').update('blob '+html.length+'\0').update(html).digest('hex');
@@ -85,6 +84,8 @@ for(const viewport of [{width:1440,height:900},{width:390,height:844}]) {
         ? route.fulfill({contentType:'text/html; charset=utf-8',body:html}) : route.abort());
       await page.goto('/timesheet.html');
       await expect(page.locator('#home-employees')).toHaveText('7');
+      await expect(page.locator('#period')).toHaveValue('month');
+      await expect(page.locator('#matrix-head th')).toHaveCount(32);
       await reference.goto(workingOrigin+'/attendance-reference.html');
       await reference.locator('#role').selectOption('hr');
       for(const [name,index,refPage,panel] of screens){

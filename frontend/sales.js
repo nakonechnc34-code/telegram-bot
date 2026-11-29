@@ -8,6 +8,7 @@
         restaurants: [],
         dashboardData: null,
         uploadFile: null,
+        uploadPending: false,
         detailPage: 1,
         view: 'overview',
         reportIndex: null,
@@ -1348,40 +1349,58 @@
     }
 
     // --- MODALS ---
+    function syncUploadControls() {
+        const busy = state.uploadPending;
+        DOM.btnUpload.disabled = busy || !state.uploadFile || !DOM.uploadRestaurant.value;
+        DOM.btnUpload.textContent = busy ? 'Загрузка…' : 'Загрузить';
+        DOM.uploadRestaurant.disabled = busy;
+        DOM.fileInput.disabled = busy;
+        DOM.fileDropZone.setAttribute('aria-disabled', String(busy));
+        DOM.uploadModal.setAttribute('aria-busy', String(busy));
+        document.getElementById('close-upload-modal').disabled = busy;
+        document.getElementById('btn-cancel-upload').disabled = busy;
+    }
+
     function openUploadModal() {
+        if (state.uploadPending) return;
         state.uploadFile = null;
         DOM.fileInfo.textContent = '';
         DOM.fileInput.value = '';
-        DOM.btnUpload.disabled = true;
+        syncUploadControls();
         DOM.uploadModal.classList.add('active');
     }
 
     function closeUploadModal() {
+        if (state.uploadPending) return;
         DOM.uploadModal.classList.remove('active');
         state.uploadFile = null;
+        syncUploadControls();
     }
 
     function handleFileSelect(file) {
-        if (!file) return;
-        if (!/\.(xlsx|csv)$/i.test(file.name) || file.size > 10 * 1024 * 1024) {
+        if (state.uploadPending || !file) return;
+        if (!/\.(xlsx|csv)$/i.test(file.name) || !file.size || file.size > 10 * 1024 * 1024) {
             state.uploadFile = null;
-            DOM.btnUpload.disabled = true;
-            showToast('Допустимы файлы XLSX/CSV до 10 МБ', 'error');
+            DOM.fileInfo.textContent = '';
+            DOM.fileInput.value = '';
+            syncUploadControls();
+            showToast('Выберите непустой файл XLSX/CSV до 10 МБ', 'error');
             return;
         }
         state.uploadFile = file;
         DOM.fileInfo.textContent = `✅ ${file.name} (${(file.size / 1024).toFixed(1)} КБ)`;
-        DOM.btnUpload.disabled = !DOM.uploadRestaurant.value;
+        syncUploadControls();
     }
 
     async function uploadFile() {
-        if (!state.uploadFile || !DOM.uploadRestaurant.value) return;
+        if (state.uploadPending || !state.uploadFile || !DOM.uploadRestaurant.value) return;
         const formData = new FormData();
         formData.append('file', state.uploadFile);
         formData.append('restaurant_key', DOM.uploadRestaurant.value);
 
-        DOM.btnUpload.disabled = true;
-        DOM.btnUpload.textContent = 'Загрузка…';
+        state.uploadPending = true;
+        syncUploadControls();
+        let uploaded = false;
 
         try {
             const res = await fetch('/api/sales/upload', {
@@ -1392,16 +1411,19 @@
             const data = await res.json();
             if (data.success) {
                 showToast('Файл успешно загружен');
-                closeUploadModal();
-                loadDashboard();
+                uploaded = true;
             } else {
                 showToast(data.error || 'Ошибка загрузки', 'error');
             }
         } catch (e) {
             showToast('Ошибка сети: ' + e.message, 'error');
         } finally {
-            DOM.btnUpload.disabled = false;
-            DOM.btnUpload.textContent = 'Загрузить';
+            state.uploadPending = false;
+            syncUploadControls();
+            if (uploaded) {
+                closeUploadModal();
+                await loadDashboard();
+            }
         }
     }
 
@@ -1527,13 +1549,13 @@
         document.getElementById('btn-cancel-upload').addEventListener('click', closeUploadModal);
         DOM.uploadModal.addEventListener('click', (e) => { if (e.target === DOM.uploadModal) closeUploadModal(); });
 
-        DOM.fileDropZone.addEventListener('click', () => DOM.fileInput.click());
+        DOM.fileDropZone.addEventListener('click', () => { if (!state.uploadPending) DOM.fileInput.click(); });
         DOM.fileDropZone.addEventListener('dragover', (e) => { e.preventDefault(); DOM.fileDropZone.classList.add('dragover'); });
         DOM.fileDropZone.addEventListener('dragleave', () => DOM.fileDropZone.classList.remove('dragover'));
         DOM.fileDropZone.addEventListener('drop', (e) => { e.preventDefault(); DOM.fileDropZone.classList.remove('dragover'); handleFileSelect(e.dataTransfer.files[0]); });
         DOM.fileInput.addEventListener('change', () => handleFileSelect(DOM.fileInput.files[0]));
 
-        DOM.uploadRestaurant.addEventListener('change', () => { DOM.btnUpload.disabled = !DOM.uploadRestaurant.value || !state.uploadFile; });
+        DOM.uploadRestaurant.addEventListener('change', syncUploadControls);
         DOM.btnUpload.addEventListener('click', uploadFile);
 
         DOM.btnDownloadTemplate.addEventListener('click',async()=>{try{const file=await apiFetch('/api/sales/template',{method:'GET'},'blob');const url=URL.createObjectURL(file);const link=document.createElement('a');link.href=url;link.download='sales_template.xlsx';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}catch(error){showToast(error.message,'error');}});

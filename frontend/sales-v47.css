@@ -120,3 +120,11 @@ dialog.v47-drawer::backdrop{background:#17233855}
 .v47-overview .v47-ranking-table th[scope=row]{background:white;color:#172338;font-weight:650}
 .v47-overview .v47-ranking-table th[scope=row] button{color:#172338}
 @media(max-width:850px){.v47-page-actions{flex-wrap:wrap;justify-content:flex-end}.v47-overview .executive-chart-reading{grid-template-columns:repeat(2,minmax(0,1fr))}.v47-overview .sales-chart-filter-layout[data-chart-size=standard] .sales-leading-chart-area{height:250px}.v47-overview .sales-compact-kpis .sales-v2-kpi:nth-child(n){min-height:120px;padding:12px}}
+
+/* Dashboard actions share the title row; the workspace chooser is never a separate row. */
+.v47-page-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;min-width:0}
+.v47-page-actions .v47-workspace-select{display:block;min-width:0;margin:0}
+.v47-page-actions .v47-workspace-select select{width:auto;max-width:210px;height:38px;min-height:38px;margin:0;padding:8px 27px 8px 12px;border:1px solid #d5dde7;border-radius:7px;background-color:#fff;color:#344359;font-size:12px;font-weight:600;box-shadow:0 1px 2px #17233808;text-overflow:ellipsis}
+.v47-page-actions #executive-customize,.v47-page-actions #btn-export{min-height:38px;white-space:nowrap;margin:0}
+.workspace:not([data-sales-view=overview]) .v47-workspace-select{display:none!important}
+@media(max-width:850px){.workspace[data-sales-view=overview] .v47-page-head{flex-wrap:wrap;gap:10px}.workspace[data-sales-view=overview] .v47-page-actions{flex:1 1 100%;justify-content:flex-start;flex-wrap:wrap}.v47-page-actions .v47-workspace-select select{max-width:155px;height:36px;min-height:36px;padding:7px 21px 7px 8px}.v47-page-actions #executive-customize,.v47-page-actions #btn-export{min-height:36px;font-size:12px;padding:7px 9px}}

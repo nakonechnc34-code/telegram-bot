@@ -729,7 +729,7 @@ function clearSession(){
     byId('attendance-history-status').textContent = '';
     clearAttendancePreview();
     sessionStorage.removeItem('wokker_timesheet_token');
-    token=null;accrualVersion++;accrualRows=[];byId('accruals-rows').replaceChildren();byId('accruals-total').textContent='';loadVersion++;employeesData=[];loadedRange=null;table.replaceChildren();
+    token=null;accrualVersion++;accrualRows=[];accrualReady=false;byId('accruals-summary').hidden=true;for(const id of ['accruals-hours','accruals-count','accruals-amount'])byId(id).textContent='—';byId('accruals-rows').replaceChildren();byId('accruals-total').textContent='';byId('accruals-status').textContent='';loadVersion++;employeesData=[];loadedRange=null;table.replaceChildren();
     if(editor.open)editor.close();
     byId('attendance-shell').hidden=true;
     document.querySelector('aside').hidden=true;
@@ -772,7 +772,7 @@ byId('logout').addEventListener('click',async()=>{
 });
 
 
-let accrualRows = [], accrualVersion = 0;
+let accrualRows = [], accrualVersion = 0, accrualReady = false;
 const rub = new Intl.NumberFormat('ru-RU', {style:'currency',currency:'RUB'});
 function accrualHours(hours) {
     const minutes = Math.round(Number(hours)*60);
@@ -783,6 +783,8 @@ function renderAccruals() {
     const search = byId('accruals-search').value.trim().toLocaleLowerCase('ru');
     const rows = accrualRows.filter(r => (!restaurant || r.restaurant_name===restaurant) &&
         String(r.full_name||'').toLocaleLowerCase('ru').includes(search));
+    const sort = byId('accruals-sort').value;
+    rows.sort((a,b)=>(sort==='amount'?Number(b.total_salary)-Number(a.total_salary):sort==='hours'?Number(b.total_hours)-Number(a.total_hours):0) || String(a.full_name||'').localeCompare(String(b.full_name||''),'ru'));
     const tbody = byId('accruals-rows');
     tbody.replaceChildren();
     for (const r of rows) {
@@ -793,17 +795,27 @@ function renderAccruals() {
         }
         tbody.append(tr);
     }
-    byId('accruals-total').textContent='Итого: '+rub.format(rows.reduce((sum,r)=>sum+Number(r.total_salary),0));
+    const amount = rows.reduce((sum,r)=>sum+paymentCents(Number(r.total_salary).toFixed(2)),0n);
+    const minutes = rows.reduce((sum,r)=>sum+Math.round(Number(r.total_hours)*60),0);
+    byId('accruals-summary').hidden = !accrualReady;
+    byId('accruals-hours').textContent = accrualReady ? accrualHours(minutes/60) : '—';
+    byId('accruals-count').textContent = accrualReady ? rows.length : '—';
+    byId('accruals-amount').textContent = accrualReady ? formatPaymentCents(amount) : '—';
+    byId('accruals-total').textContent = accrualReady ? 'Итого по выборке: '+formatPaymentCents(amount) : '';
+    if(accrualReady && !rows.length){const cell=tbody.insertRow().insertCell();cell.colSpan=6;cell.textContent='Начисления не найдены по выбранным условиям';}
 }
 async function loadAccruals() {
     const version=++accrualVersion;
-    accrualRows=[];renderAccruals();
+    accrualRows=[];accrualReady=false;renderAccruals();
+    const from=byId('accruals-from').value,to=byId('accruals-to').value;
+    if(!from||!to||from>to){byId('accruals-status').textContent='Укажите корректный период';return;}
     byId('accruals-status').textContent='Загрузка…';
     try {
         const result=await api('/api/timesheet/accruals',{body:JSON.stringify({
-            date_from:byId('accruals-from').value,date_to:byId('accruals-to').value})});
+            date_from:from,date_to:to})});
         if(version!==accrualVersion || !token)return;
         accrualRows=result.report;
+        accrualReady=true;
         const select=byId('accruals-restaurant'), previous=select.value;
         select.replaceChildren(new Option('Все рестораны',''));
         for(const name of [...new Set(accrualRows.map(r=>r.restaurant_name).filter(Boolean))].sort())select.add(new Option(name,name));
@@ -813,12 +825,17 @@ async function loadAccruals() {
             ? 'Внимание: отчёт неполный. Для исторических табелей выберите полный месяц: '+result.legacy_partial_months.join(', ')
             : (accrualRows.length?'':'Нет данных за период');
     } catch(error) {
-        if(version===accrualVersion)byId('accruals-status').textContent=error.message;
+        if(version===accrualVersion){accrualRows=[];accrualReady=false;renderAccruals();byId('accruals-status').textContent=error.message;}
     }
 }
 byId('accruals-form').addEventListener('submit',e=>{e.preventDefault();loadAccruals();});
 byId('accruals-search').addEventListener('input',renderAccruals);
 byId('accruals-restaurant').addEventListener('change',renderAccruals);
+byId('accruals-sort').addEventListener('change',renderAccruals);
+for(const id of ['accruals-from','accruals-to'])byId(id).addEventListener('input',()=>{
+    accrualVersion++;accrualRows=[];accrualReady=false;renderAccruals();
+    byId('accruals-status').textContent='Период изменён. Нажмите «Рассчитать».';
+});
 function openAccruals(){
     if(!byId('accruals-from').value){
         const today=new Date();

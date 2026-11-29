@@ -75,6 +75,8 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
 #settings-navigation [aria-current=true], .subtabs [aria-current=true]{background:var(--soft);color:var(--primary);border-color:var(--line)}
 #payment-create input[name^=amount]{min-width:100px}
 #payment-overview>.summaryband{margin-bottom:16px}
+#accruals-summary{grid-template-columns:repeat(3,minmax(0,1fr))}
+@media(max-width:510px){#accruals-summary{grid-template-columns:minmax(0,1fr)}#accruals-summary>div{border-left:0}#accruals-summary>div+div{border-top:1px solid #4f6a60}}
 #settings-navigation{grid-area:1/1}
 #settings-content{min-width:0}
 #settings-matching,#matching-registry,#settings-registry-entries,#settings-registry-audit{min-width:0;max-width:100%}
@@ -164,12 +166,13 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
     </div>
   </div>
   <div id="accruals-panel" hidden>
-    <section class="panel"><h2>Начисления сотрудникам</h2><p>Расчёт по данным табеля. Начисления не являются подтверждением выплаты.</p>
+    <div class="summaryband" id="accruals-summary" hidden aria-label="Итоги выбранных начислений"><div><small>Утверждённые часы</small><strong id="accruals-hours">—</strong></div><div><small>Строк в выборке</small><strong id="accruals-count">—</strong></div><div><small>За рабочие часы</small><strong class="accent" id="accruals-amount">—</strong></div></div>
+    <section class="panel"><h2>Начисления сотрудникам</h2><p>Расчёт по утверждённым HR снимкам табелей. Доплаты, резервы и фактические выплаты — в разделе «Выплаты».</p>
     <form id="accruals-form" class="toolbar"><label>С <input id="accruals-from" type="date" required></label><label>По <input id="accruals-to" type="date" required></label><button type="submit">Рассчитать</button><button type="button" id="accruals-export">Excel за весь период</button></form>
-    <label>Ресторан <select id="accruals-restaurant"><option value="">Все рестораны</option></select></label>
-    <label>Поиск сотрудника <input id="accruals-search" type="search"></label>
+    <div class="filters"><label>Ресторан <select id="accruals-restaurant"><option value="">Все рестораны</option></select></label>
+    <label>Поиск сотрудника <input id="accruals-search" type="search"></label><label>Сортировка <select id="accruals-sort"><option value="name">По имени</option><option value="amount">По начислению</option><option value="hours">По часам</option></select></label></div>
     <p id="accruals-status" role="status"></p><strong id="accruals-total"></strong></section>
-    <section class="panel tablebox" style="overflow-x:auto"><table><thead><tr><th>Сотрудник</th><th>Должность</th><th>Ресторан</th><th>Часы</th><th>Ставка / оклад</th><th>Начислено</th></tr></thead><tbody id="accruals-rows"></tbody></table></section>
+    <section class="panel tablebox" style="overflow-x:auto"><table><thead><tr><th>Сотрудник</th><th>Должность</th><th>Ресторан</th><th>Часы HR</th><th>Ставка, ₽/ч</th><th>За часы</th></tr></thead><tbody id="accruals-rows"></tbody></table></section>
   </div>
   <p id="payment-status" role="status" hidden></p>
   <p id="payment-policy" role="status" hidden></p>

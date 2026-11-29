@@ -226,23 +226,26 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
     </form>
   </section>
   <section class="panel" id="payment-extras" hidden><div class="panelhead"><h2 id="payment-extras-title">Доплаты</h2></div>
-    <form id="payment-supplement" class="toolbar">
-      <label>Ключ ресторана <input name="restaurant_key" maxlength="255" required></label>
-      <label>ID сотрудника <input name="user_id" type="number" min="1" required></label>
-      <label>Период <input name="month" type="month" required></label>
+    <div class="actions"><button type="button" class="primary" id="payment-extra-new" hidden>Добавить выплату</button></div>
+    <dialog class="drawer" id="payment-extra-editor"><div class="panelhead"><h2 id="payment-extra-editor-title">Добавить выплату</h2><form method="dialog"><button>Закрыть</button></form></div>
+    <form id="payment-supplement" class="stack">
+      <label>Ресторан <select name="restaurant_key" required></select></label>
+      <label>Сотрудник <select name="user_id" required></select></label>
+      <label>Расчётный период <input name="month" type="month" required></label>
+      <label>Вид выплаты <select name="kind_id" required></select></label>
       <label>Сумма, ₽ <input name="amount" inputmode="decimal" required></label>
-      <label>Обоснование <input name="reason" maxlength="1000" required></label>
-      <button type="submit">Отправить заявку ТУ</button>
-    </form>
-    <div class="filters"><label id="payment-extra-territory-field" hidden>Территория <select id="payment-extra-territory"><option value="">Все территории</option></select></label><label>Ресторан <select id="payment-extra-restaurant"><option value="">Все рестораны</option></select></label><label>Период <input id="payment-extra-month" type="month"></label><label>Номер заявки или ID сотрудника <input id="payment-extra-search" type="search"></label><label id="payment-extra-state-field">Статус <select id="payment-extra-state"><option value="">Все</option><option value="pending">На согласовании</option><option value="approved">Согласована</option><option value="rejected">Отклонена</option></select></label></div>
+      <label>Предполагаемая дата выплаты <input name="planned_date" type="date"></label>
+      <label>Обоснование выплаты <textarea name="reason" maxlength="1000" required></textarea></label>
+      <p class="sub">Автор и дата создания фиксируются автоматически.</p><p id="payment-extra-editor-status" role="status"></p>
+      <button type="submit" class="primary">Сохранить черновик</button>
+    </form></dialog>
+    <div class="filters"><label id="payment-extra-territory-field" hidden>Территория <select id="payment-extra-territory"><option value="">Все территории</option></select></label><label>Ресторан <select id="payment-extra-restaurant"><option value="">Все рестораны</option></select></label><label>Период <input id="payment-extra-month" type="month"></label><label>Сотрудник или номер заявки <input id="payment-extra-search" type="search"></label><label id="payment-extra-state-field">Статус <select id="payment-extra-state"><option value="">Все</option><option value="draft">Черновик</option><option value="returned">Возвращена на доработку</option><option value="pending">На согласовании HR</option><option value="approved">Согласована</option><option value="rejected">Отклонена</option></select></label></div>
     <p id="payment-extra-empty" role="status" hidden></p>
-    <div class="tablebox"><table><thead><tr><th>Заявка</th><th>Ресторан</th><th>ID сотрудника</th><th>Период</th><th>Сумма</th><th>Причина</th><th>Статус</th></tr></thead><tbody id="payment-supplement-rows"></tbody></table></div>
-    <form id="payment-supplement-decision" class="toolbar" hidden>
-      <label>Номер заявки <input name="id" type="number" min="1" required></label>
-      <label>Решение <select name="decision"><option value="approved">Согласовать</option><option value="rejected">Отклонить</option></select></label>
-      <label>Основание <input name="reason" maxlength="1000" required></label>
-      <button type="submit">Сохранить решение HR</button>
-    </form>
+    <div class="tablebox"><table><thead><tr><th>Сотрудник</th><th>Ресторан</th><th>Период</th><th>Вид выплаты</th><th>Сумма</th><th>Статус</th><th>Автор</th><th></th></tr></thead><tbody id="payment-supplement-rows"></tbody></table></div>
+    <dialog class="drawer" id="payment-extra-detail"><div class="panelhead"><h2 id="payment-extra-title"></h2><form method="dialog"><button>Закрыть</button></form></div><dl class="details" id="payment-extra-fields"></dl>
+      <div id="payment-extra-actions" class="actions"></div><form id="payment-supplement-decision" class="stack" hidden><label>Комментарий <textarea name="reason" maxlength="1000"></textarea></label><p id="payment-extra-decision-status" role="status"></p><button type="submit" class="primary">Подтвердить решение</button></form>
+      <h3>История заявки</h3><div id="payment-extra-history"></div>
+    </dialog>
   </section></div>
   <div id="register-panel" hidden><section class="panel">
     <div class="panelhead"><h2>Реестры и резервы</h2></div>

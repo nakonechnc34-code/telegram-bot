@@ -168,6 +168,7 @@ def run_migrations():
                 cur.execute((migrations / "021_timesheet_cell_edits.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "022_timesheet_payment_policy_hold.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "024_timesheet_tu_approval.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "025_timesheet_supplement_workflow.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "007_control_sessions.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "008_control_templates.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "009_control_checks.sql").read_text(encoding="utf-8"))

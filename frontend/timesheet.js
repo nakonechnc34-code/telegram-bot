@@ -1947,6 +1947,7 @@ function resetPayments() {
     paymentCanApprove = false;
     paymentRequests = new WeakMap();
     paymentSupplementRows = [];
+    resetSupplementWorkspace();
     paymentCompanyNames = new Map();
     for(const id of ['payment-extra-month','payment-extra-search','payment-extra-state','payment-company-search','payment-company-state','payment-extra-territory','payment-extra-restaurant'])byId(id).value='';
     byId('payment-extra-empty').hidden=true;
@@ -1957,7 +1958,7 @@ function resetPayments() {
     }
     for (const id of ['payment-policy','payment-register-title','payment-status','payment-dialog-status','register-totals']) byId(id).textContent = '';
     for (const id of ['payment-total','payment-paid','payment-reserved','payment-available']) byId(id).textContent = '—';
-    for (const id of ['payment-create','payment-companies','payment-supplement','payment-supplement-decision','register-list','legacy-period-panel']) byId(id).hidden = true;
+    for (const id of ['payment-create','payment-companies','payment-extra-new','payment-supplement-decision','register-list','legacy-period-panel']) byId(id).hidden = true;
     for (const id of ['payment-create','payment-coefficient-form']) byId(id).elements.company_id.replaceChildren();
     for (const id of ['register-company','payment-account-restaurant']) byId(id).replaceChildren(new Option('Все',''));
     updatePaymentSelection();
@@ -2094,6 +2095,8 @@ paymentPolicyForm.addEventListener('submit',async event => {
 
 let paymentCompanyNames = new Map();
 let paymentSupplementRows = [];
+let supplementEmployees=[],supplementKinds=[],supplementCanCreate=false,supplementCanDecide=false,supplementEditing=null,supplementSelected=null,supplementAction=null;
+const supplementLabels={draft:'Черновик',returned:'Возвращена на доработку',pending:'На согласовании HR',approved:'Согласована',rejected:'Отклонена'};
 let paymentSection = 'due';
 function renderPaymentSection(section) {
     paymentSection = section;
@@ -2124,19 +2127,88 @@ function renderPaymentExtras(){
     const rows=byId('payment-supplement-rows');
     rows.replaceChildren();
     const month=byId('payment-extra-month').value, restaurant=byId('payment-extra-restaurant').value;
-    const search=byId('payment-extra-search').value.trim().replace(/^№\s*/,'');
+    const search=byId('payment-extra-search').value.trim().replace(/^№\s*/,'').toLocaleLowerCase('ru');
     const state=paymentSection==='pending'?'pending':byId('payment-extra-state').value;
     byId('payment-extra-state-field').hidden=paymentSection==='pending';
     for(const item of paymentSupplementRows){
         if(!territoryMatches(item.restaurant_key,'payment-extra-territory') || (restaurant&&restaurant!==item.restaurant_key) ||
            (month&&!item.month_start.startsWith(month)) || (state&&item.state!==state) ||
-           (search&&!String(item.id).includes(search)&&!String(item.user_id).includes(search)))continue;
-        fillPaymentRow(rows,[item.id,item.restaurant_name,item.user_id,item.month_start,item.amount,item.comment,paymentStates[item.state]]);
+           (search&&![item.id,item.user_id,item.full_name].join(' ').toLocaleLowerCase('ru').includes(search)))continue;
+        const row=fillPaymentRow(rows,[item.full_name||'ID '+item.user_id,item.restaurant_name,item.month_start.slice(0,7),item.kind_name||'—',item.amount,supplementLabels[item.state]||item.state,item.creator_name||item.created_by,null]);
+        const button=document.createElement('button');button.type='button';button.className='quiet';button.textContent='Открыть заявку';button.onclick=()=>openSupplementDetail(item);row.cells[7].replaceChildren(button);
     }
     const empty=byId('payment-extra-empty');
     empty.hidden=rows.rows.length>0;
     empty.textContent='Нет заявок по выбранным условиям.';
 }
+function resetSupplementWorkspace(){
+    supplementEmployees=[];supplementKinds=[];supplementCanCreate=false;supplementCanDecide=false;
+    supplementEditing=null;supplementSelected=null;supplementAction=null;
+    for(const id of ['payment-extra-editor','payment-extra-detail'])if(byId(id).open)byId(id).close();
+    for(const id of ['payment-extra-fields','payment-extra-actions','payment-extra-history','payment-extra-title','payment-extra-editor-status','payment-extra-decision-status'])byId(id).replaceChildren();
+    for(const key of ['restaurant_key','user_id','kind_id'])byId('payment-supplement').elements[key].replaceChildren();
+}
+function supplementEditable(item){return supplementCanCreate&&['draft','returned'].includes(item.state);}
+function fillSupplementEmployees(selected=''){
+    const form=byId('payment-supplement');
+    form.elements.user_id.replaceChildren(new Option('Выберите сотрудника',''),...supplementEmployees.filter(e=>e.restaurant_key===form.elements.restaurant_key.value).map(e=>new Option(e.full_name,String(e.user_id))));
+    form.elements.user_id.value=selected;
+}
+function openSupplementEditor(item=null){
+    if(!supplementCanCreate||(item&&!supplementEditable(item)))return;
+    if(byId('payment-extra-detail').open)byId('payment-extra-detail').close();
+    const form=byId('payment-supplement');form.reset();paymentRequests.delete(form);supplementEditing=item;
+    form.elements.restaurant_key.replaceChildren(new Option('Выберите ресторан',''),...[...restaurantNames].map(([key,name])=>new Option(name,key)));
+    form.elements.restaurant_key.value=item?.restaurant_key||'';
+    fillSupplementEmployees(item?String(item.user_id):'');
+    form.elements.kind_id.replaceChildren(new Option('Выберите вид',''),...supplementKinds.filter(k=>k.active).map(k=>new Option(k.name,k.id)));
+    form.elements.kind_id.value=item?.kind_id||'';
+    form.elements.month.value=item?.month_start.slice(0,7)||dateInput.value.slice(0,7);
+    form.elements.amount.value=item?.amount||'';form.elements.planned_date.value=item?.planned_date||'';form.elements.reason.value=item?.comment||'';
+    byId('payment-extra-editor-title').textContent=item?'Редактировать заявку':'Добавить выплату';
+    byId('payment-extra-editor-status').textContent='';byId('payment-extra-editor').showModal();
+}
+function openSupplementDetail(item){
+    supplementSelected=item;supplementAction=null;
+    byId('payment-extra-title').textContent=(item.full_name||'ID '+item.user_id)+' · №'+item.id;
+    const fields=byId('payment-extra-fields');fields.replaceChildren();
+    for(const [label,value] of [['Сумма',item.amount+' ₽'],['Вид',item.kind_name],['Ресторан',item.restaurant_name],['Период',item.month_start],['Статус',supplementLabels[item.state]],['Создал',item.creator_name||item.created_by],['Дата создания',item.created_at],['Предполагаемая дата',item.planned_date],['Обоснование',item.comment]]){
+        const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=label;dd.textContent=value??'—';fields.append(dt,dd);
+    }
+    const history=byId('payment-extra-history');history.replaceChildren();
+    for(const event of item.history||[]){const line=document.createElement('p');line.textContent=[event.created_at,event.actor_name,({create:'Черновик создан',edit:'Заявка обновлена',submit:'Отправлена HR'})[event.action]||supplementLabels[event.action],event.comment].filter(Boolean).join(' · ');history.append(line);}
+    if(!history.children.length){const line=document.createElement('p');line.textContent=[item.created_at,'Создана',item.decided_at,item.decision_reason].filter(Boolean).join(' · ')||'История прежних заявок не детализирована';history.append(line);}
+    const actions=byId('payment-extra-actions');actions.replaceChildren();byId('payment-supplement-decision').hidden=true;
+    const add=(label,fn)=>{const b=document.createElement('button');b.type='button';b.textContent=label;b.onclick=fn;actions.append(b);};
+    const choose=action=>{supplementAction=action;const f=byId('payment-supplement-decision');f.reset();f.elements.reason.required=['returned','rejected'].includes(action);f.hidden=false;byId('payment-extra-decision-status').textContent='';};
+    if(supplementEditable(item)){add('Редактировать',()=>openSupplementEditor(item));add('Отправить HR',()=>choose('submit'));}
+    if(supplementCanDecide&&item.state==='pending'){add('Согласовать',()=>choose('approved'));add('Вернуть на доработку',()=>choose('returned'));add('Отклонить',()=>choose('rejected'));}
+    if(!byId('payment-extra-detail').open)byId('payment-extra-detail').showModal();
+}
+byId('payment-extra-new').addEventListener('click',()=>openSupplementEditor());
+byId('payment-supplement').elements.restaurant_key.addEventListener('change',()=>fillSupplementEmployees());
+byId('payment-supplement').addEventListener('submit',async e=>{
+    e.preventDefault();const form=e.currentTarget,button=e.submitter,revision=sessionRevision,item=supplementEditing;
+    const fields=paymentFields(form),body={restaurant_key:fields.restaurant_key,user_id:Number(fields.user_id),month_start:fields.month+'-01',kind_id:fields.kind_id,amount:paymentAmount(fields.amount),planned_date:fields.planned_date||null,reason:fields.reason};
+    button.disabled=true;
+    try{
+        await api(paymentApi+'/supplements'+(item?'/'+item.id+'/edit':''),{body:JSON.stringify(item?{...body,revision:item.revision}:rememberPaymentRequest(form,body,'request_id'))});
+        if(revision!==sessionRevision)return;
+        paymentRequests.delete(form);byId('payment-extra-editor').close();await openPayments();
+        if(revision===sessionRevision)paymentStatus('Черновик сохранён');
+    }catch(error){if(revision===sessionRevision)byId('payment-extra-editor-status').textContent=error.message;}finally{button.disabled=false;}
+});
+byId('payment-supplement-decision').addEventListener('submit',async e=>{
+    e.preventDefault();const item=supplementSelected,action=supplementAction,button=e.submitter,revision=sessionRevision;
+    if(!item||!action)return;
+    button.disabled=true;
+    try{
+        await api(paymentApi+'/supplements/'+item.id+(action==='submit'?'/submit':'/decision'),{body:JSON.stringify({revision:item.revision,reason:e.currentTarget.elements.reason.value,decision:action})});
+        if(revision!==sessionRevision)return;
+        byId('payment-extra-detail').close();await openPayments();
+        if(revision===sessionRevision)paymentStatus('Решение сохранено');
+    }catch(error){if(revision===sessionRevision)byId('payment-extra-decision-status').textContent=error.message;}finally{button.disabled=false;}
+});
 function filterPaymentCompanies(){
     const search=byId('payment-company-search').value.trim().toLocaleLowerCase('ru').replace(/^№\s*/,'');
     const state=byId('payment-company-state').value;
@@ -2217,8 +2289,11 @@ async function openPayments() {
     for (const id of ['payment-register-rows','payment-account-rows','payment-company-rows','payment-supplement-rows']) byId(id).replaceChildren();
     const privileged = registers.status === 'fulfilled' && accounts.status === 'fulfilled' && companies.status === 'fulfilled';
     for (const id of ['payment-create','payment-companies']) byId(id).hidden = !privileged;
-    byId('payment-supplement').hidden = supplements.value?.can_create !== true;
-    byId('payment-supplement-decision').hidden = supplements.value?.can_decide !== true;
+    supplementCanCreate=supplements.value?.can_create===true;
+    supplementCanDecide=supplements.value?.can_decide===true;
+    supplementEmployees=supplements.value?.employees||[];
+    supplementKinds=supplements.value?.kinds||[];
+    byId('payment-extra-new').hidden=!supplementCanCreate;
     paymentCanApprove = privileged && registers.value.can_approve;
     byId('payment-policy').textContent = '';
     byId('payment-summary').hidden = !privileged;
@@ -2439,20 +2514,14 @@ byId('payment-transition').addEventListener('submit',event => {
         amount:paymentAmount(data.amount)};
     savePayment(form,paymentApi+'/'+paymentSelection.id+'/transition',rememberPaymentRequest(form,body,'operation_id'));
 });
-for (const [id,path] of [['payment-company-form','companies'],['payment-coefficient-form','companies'],['payment-supplement','supplements'],['payment-supplement-decision','supplements']]) {
+for (const [id,path] of [['payment-company-form','companies'],['payment-coefficient-form','companies']]) {
     byId(id).addEventListener('submit',event => {
         event.preventDefault();
         const form = event.currentTarget, body = paymentFields(form);
         let suffix = '/'+path;
         if (id==='payment-coefficient-form') suffix += '/'+Number(body.company_id)+'/coefficients';
-        if (id==='payment-supplement-decision') suffix += '/'+Number(body.id)+'/decision';
         if (body.coefficient) body.coefficient = paymentAmount(body.coefficient);
-        if (id==='payment-supplement') {
-            body.amount = paymentAmount(body.amount);
-            body.user_id = Number(body.user_id);
-            body.month_start = body.month+'-01';
-        }
-        savePayment(form,paymentApi+suffix,id==='payment-supplement' ? rememberPaymentRequest(form,body,'request_id') : body);
+        savePayment(form,paymentApi+suffix,body);
     });
 }
 

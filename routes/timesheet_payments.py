@@ -333,34 +333,60 @@ async def companies(request):
         return _bad_input()
 
 
+def _supplement_revision(value):
+    if type(value) is not int or not 0 <= value < 2147483647:
+        raise ValueError
+    return value
+
+
+def _supplement_fields(body):
+    return (_text(body["restaurant_key"]),_month(body["month_start"]),_identifier(body["user_id"]),
+            _amount(body["amount"]),_text(body["reason"],1000),_text(body["kind_id"],90),
+            date.fromisoformat(body["planned_date"]) if body.get("planned_date") else None)
+
+
 @routes.get(PREFIX + "/supplements")
 @routes.post(PREFIX + "/supplements")
 @routes.post(PREFIX + r"/supplements/{supplement_id:\d+}/decision")
+@routes.post(PREFIX + r"/supplements/{supplement_id:\d+}/edit")
+@routes.post(PREFIX + r"/supplements/{supplement_id:\d+}/submit")
 async def supplements(request):
     user, err = await _timesheet_user(request)
     if err:
         return denied(err)
+    tu = _is_tu(user) and not _is_hr_or_super(user)
+    actor = user["user_id"]
     if request.method == "GET":
-        return _json({"can_create": _is_tu(user), "can_decide": _finance_hr(user),
-                      "supplements": await _run(store.supplements, user["user_id"] if _is_tu(user) else None)})
+        scope = actor if tu else None
+        return _json({"can_create":tu,"can_decide":_finance_hr(user),
+                      "supplements":await _run(store.supplements,scope),
+                      **await _run(store.supplement_options,scope)})
     try:
-        body = await request.json()
+        body=await request.json()
         if "supplement_id" in request.match_info:
-            if not _finance_hr(user):
+            id=_identifier(int(request.match_info["supplement_id"]))
+            revision=_supplement_revision(body["revision"])
+            if request.path.endswith("/decision"):
+                if not _finance_hr(user):
+                    return denied(403)
+                decision=body["decision"]
+                if decision not in ("approved","rejected","returned"):
+                    raise ValueError
+                reason=_text(body["reason"],1000) if decision!="approved" or body.get("reason") else ""
+                await _run(store.decide_supplement,actor,id,decision,reason,revision)
+            elif not tu:
                 return denied(403)
-            decision = body["decision"]
-            if decision not in ("approved","rejected"):
-                raise ValueError
-            await _run(store.decide_supplement, user["user_id"],
-                       _identifier(int(request.match_info["supplement_id"])), decision, _text(body["reason"],1000))
-            return _json({"ok": True})
-        if not _is_tu(user):
+            elif request.path.endswith("/edit"):
+                await _run(store.edit_supplement,actor,id,revision,*_supplement_fields(body))
+            else:
+                reason=_text(body["reason"],1000) if body.get("reason") else ""
+                await _run(store.submit_supplement,actor,id,revision,reason)
+            return _json({"ok":True})
+        if not tu:
             return denied(403)
-        result = await _run(store.create_supplement, user["user_id"], _uuid(body["request_id"]),
-                            _text(body["restaurant_key"]), _month(body["month_start"]),
-                            _identifier(body["user_id"]), _amount(body["amount"]), _text(body["reason"],1000))
-        return _json({"id": result}, 201)
+        id=await _run(store.create_supplement,actor,_uuid(body["request_id"]),*_supplement_fields(body))
+        return _json({"id":id},201)
     except store.RegisterConflict as exc:
-        return _json({"error": str(exc)}, 409)
-    except (KeyError, ValueError, TypeError):
+        return _json({"error":str(exc)},409)
+    except (KeyError,ValueError,TypeError,OverflowError):
         return _bad_input()

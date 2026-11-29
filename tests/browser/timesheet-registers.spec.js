@@ -135,7 +135,10 @@ test('expired session cannot expose previous user payment supplements on re-logi
   await openAttendanceNavigation(page);
   await nav.getByRole('button',{name:'Выплаты',exact:true}).click();
   await page.locator('[data-pay-section=extras]').click();
-  await expect(page.locator('#payment-supplement-rows')).toContainText('PRIVATE-FIRST-SESSION');
+  await expect(page.locator('#payment-supplement-rows')).toContainText('ID ');
+  await page.locator('#payment-supplement-rows button').click();
+  await expect(page.locator('#payment-extra-fields')).toContainText('PRIVATE-FIRST-SESSION');
+  await page.locator('#payment-extra-detail button').first().click();
   expire = true;
   await page.locator('#payment-register-link').click();
   await expect(page.locator('#login-panel')).toBeVisible();
@@ -220,4 +223,39 @@ test('supplement and company history filters use real returned records',async({p
   await expect(page.locator('#payment-company-rows tr:visible')).toContainText('Бета');
   await page.locator('#payment-company-search').fill('Альфа');
   await expect(page.locator('#payment-company-empty')).toBeVisible();
+});
+
+
+test('supplement draft uses scoped employee and separate submit transition',async({page})=>{
+  await page.addInitScript(()=>sessionStorage.setItem('wokker_timesheet_token','test-token'));
+  let item=null;const writes=[];
+  const restaurants=[{key:'a',name:'А'},{key:'b',name:'Б'}];
+  await page.route('**/api/timesheet/**',async route=>{
+    const url=new URL(route.request().url()),key=url.pathname.split('/').pop();
+    if(route.request().method()==='POST'&&key==='supplements'){
+      const body=route.request().postDataJSON();writes.push(body);
+      item={...body,id:21,revision:0,state:'draft',full_name:'Альфа',restaurant_name:'А',kind_name:'Премия',comment:body.reason,history:[]};
+      return route.fulfill({json:{id:21}});
+    }
+    if(key==='submit'){writes.push(route.request().postDataJSON());item={...item,state:'pending',revision:1};return route.fulfill({json:{ok:true}});}
+    if(['payment-registers','accounts','companies'].includes(key))return route.fulfill({status:403,json:{error:'Forbidden'}});
+    await route.fulfill({json:({restaurants:{restaurants},matrix:{employees:[]},overview:{restaurants:[]},supplements:{can_create:true,can_decide:false,kinds:[{id:'bonus',name:'Премия',active:true}],employees:[{user_id:7,full_name:'Альфа',restaurant_key:'a'},{user_id:8,full_name:'Бета',restaurant_key:'b'}],supplements:item?[item]:[]}})[key]||{}});
+  });
+  await page.goto('/timesheet.html');await openAttendanceNavigation(page);await page.locator('aside nav [data-page="8"]').click();
+  await page.locator('#payment-extra-new').click();
+  const form=page.locator('#payment-supplement');
+  await form.locator('[name=restaurant_key]').selectOption('a');
+  await expect(form.locator('[name=user_id] option')).toHaveCount(2);
+  await form.locator('[name=user_id]').selectOption('7');
+  await form.locator('[name=kind_id]').selectOption('bonus');
+  await form.locator('[name=month]').fill('2026-11');
+  await form.locator('[name=amount]').fill('100,01');
+  await form.locator('[name=reason]').fill('Премия');
+  await form.locator('button[type=submit]').click();
+  await expect(page.locator('#payment-supplement-rows')).toContainText('Черновик');
+  await page.locator('#payment-supplement-rows button').click();
+  await page.locator('#payment-extra-actions').getByRole('button',{name:'Отправить HR'}).click();
+  await page.locator('#payment-supplement-decision button[type=submit]').click();
+  await expect(page.locator('#payment-supplement-rows')).toContainText('На согласовании HR');
+  expect(writes[0].user_id).toBe(7);expect(writes[0].amount).toBe('100.01');expect(writes[1].revision).toBe(0);
 });

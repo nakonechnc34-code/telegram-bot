@@ -62,7 +62,34 @@ def test_pdf_renderer_paginates_long_comments_and_checklists(tmp_path):
         assert "Проверка контрольного пункта 60" in text
         # Count both ends of each phrase independently: line breaks may separate words.
         assert text.count("Длинный") == 180
-        assert text.count("комментарий для") + text.count("комментарий\nдля") <= 180
+        assert text.count("комментарий") == 180
         assert text.count("переноса.") == 180
         assert "Подтверждение проверки" in text
         assert text.count("OPERATIONAL 3.0 /")>6
+
+
+def test_pdf_renderer_populated_network_and_repeat_analysis(tmp_path):
+    from datetime import timedelta
+    data=fixture()
+    at=datetime.fromisoformat(data["completed_at"])
+    data["history"]=[{"completed_at":(at-timedelta(days=7*(4-i))).isoformat(),"score":score}
+                     for i,score in enumerate((75,80,40,50,50))]
+    data["previous_score"]=50
+    data["delta_pp"]=0
+    data["network_comparison"]={"rank":2,"scored_restaurants":3,"checked_restaurants":3,
+        "average_score":65,"delta_pp":-15,
+        "sections":[{"index":0,"average_score":65,"sample_count":3}]}
+    data["violations"][0]["repeat"]={"previous_failed":True,"consecutive":2,"lower_bound":False,"prior_checks":4}
+    data["repeat_analysis"]={"repeat_count":1}
+    pdf=render_operational_pdf(data)
+    path=tmp_path/"analytics.pdf"
+    path.write_bytes(pdf)
+    if shutil.which("pdftotext"):
+        extracted=subprocess.check_output(["pdftotext","-layout",str(path),"-"],text=True)
+        for label in ("2 из 3","65%","-15 п.п.","2 подряд","80%"):
+            assert label in extracted
+    folder=Path("artifacts/operational-report")
+    folder.mkdir(parents=True,exist_ok=True)
+    (folder/"synthetic-analytics.pdf").write_bytes(pdf)
+    if shutil.which("pdftoppm"):
+        subprocess.run(["pdftoppm","-r","110","-png",str(path),str(folder/"analytics")],check=True)

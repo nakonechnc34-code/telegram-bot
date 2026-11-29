@@ -157,3 +157,19 @@ dialog.v47-drawer::backdrop{background:#17233855}
 .v47-passport-link{color:#344359;font:inherit;font-weight:650;text-align:left;background:none;border:0;padding:0;cursor:pointer}
 .v47-passport-link:hover{text-decoration:underline}
 @media(max-width:850px){.v47-analytics-panel,.v47-analytics-visual{padding:14px}.v47-analysis-bar>div:first-child{font-size:12px}}
+
+/* V4.7 channel cards and plan-versus-actual summary. */
+.executive-section-metrics.v47-channel-summary{grid-template-columns:repeat(2,minmax(0,1fr))}
+.v47-channel-card{padding:20px;min-width:0;border:1px solid #e1e6ed;border-radius:12px;background:#fff}
+.v47-channel-card h3{margin:0 0 12px;font-size:17px;color:#172338}
+.v47-channel-value{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.v47-channel-value>strong{font-size:clamp(23px,2.7vw,34px);letter-spacing:-.04em;font-variant-numeric:tabular-nums;color:#172338}
+.v47-channel-mini{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:16px;padding-top:14px;border-top:1px solid #e1e6ed}
+.v47-channel-mini>div{display:grid;gap:4px;min-width:0}
+.v47-channel-mini span,.v47-channel-mini small{font-size:12px;color:#66748a}
+.v47-channel-mini strong{font-size:20px;letter-spacing:-.02em;color:#172338}
+.v47-channel-other{grid-column:1/-1;display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:12px 18px;font-size:13px;color:#526174}
+.v47-plan-bar-note{display:flex;justify-content:space-between;font-size:12px;color:#66748a;margin-top:5px}
+.v47-plan-summary .positive,.v47-channel-summary .positive{color:#16865d}
+.v47-plan-summary .negative,.v47-channel-summary .negative{color:#c92535}
+@media(max-width:850px){.executive-section-metrics.v47-channel-summary{grid-template-columns:minmax(0,1fr)}.v47-channel-card{padding:14px}}

@@ -857,12 +857,18 @@ def _executive_restaurant_metrics(rows, mapping):
         item = result.setdefault(row["restaurant_key"], {
             "sales": 0.0, "hall": 0.0, "delivery": 0.0, "other": 0.0,
             "checks": 0.0, "discounts": 0.0,
+            "hall_checks": 0.0, "delivery_checks": 0.0, "other_checks": 0.0,
         })
         amount = float(row["sales"] or 0)
         channel = {"Зал": "hall", "Доставка": "delivery"}.get(
             mapping.get(row["payment_method"] or ""), "other")
         item["sales"] += amount
         item[channel] += amount
+        channel_checks = channel + "_checks"
+        if row["check_rows"] != row["row_count"] or row["checks"] is None:
+            item[channel_checks] = None
+        elif item[channel_checks] is not None:
+            item[channel_checks] += float(row["checks"])
         for metric, coverage in (("checks", "check_rows"), ("discounts", "discount_rows")):
             if row[coverage] != row["row_count"] or row[metric] is None:
                 item[metric] = None
@@ -870,6 +876,9 @@ def _executive_restaurant_metrics(rows, mapping):
                 item[metric] += float(row[metric])
     for item in result.values():
         item["avg_check"] = item["sales"] / item["checks"] if item["checks"] else None
+        for channel in ("hall", "delivery", "other"):
+            checks = item[channel + "_checks"]
+            item[channel + "_avg_check"] = item[channel] / checks if checks else None
         gross = item["sales"] + item["discounts"] if item["discounts"] is not None else None
         item["discount_share"] = 100 * item["discounts"] / gross if gross and gross > 0 else None
     return result

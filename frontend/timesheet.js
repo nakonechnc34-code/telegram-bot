@@ -506,8 +506,10 @@ async function loadAttendanceHistory() {
             const row = document.createElement('div'), name = document.createElement('strong'), details = document.createElement('small');
             row.className = 'row';
             name.textContent = 'Отчёт №'+record.id;
-            details.textContent = restaurantNames.get(record.restaurant_key) || record.restaurant_key;
-            row.append(name,details);
+            details.textContent = [restaurantNames.get(record.restaurant_key)||record.restaurant_key,record.date_from+' — '+record.date_to].join(' · ');
+            const info=document.createElement('div');info.className='file-name';info.append(name,details);
+            const open=document.createElement('button');open.type='button';open.className='quiet';open.textContent='Открыть';open.setAttribute('aria-label','Открыть отчёт №'+record.id+' — '+(restaurantNames.get(record.restaurant_key)||record.restaurant_key));open.onclick=()=>showAttendanceReportDetail(record);
+            row.append(info,open);
             recent.append(row);
         }
         if (!recent.children.length) recent.textContent = 'Отчётов пока нет';
@@ -1434,7 +1436,10 @@ async function loadApprovalOverview() {
                 byId('approval-details').scrollIntoView({block:'nearest'});
             };
             const head=document.createElement('div'), actions=document.createElement('div');
-            head.className='panelhead';head.append(title,badge);
+            const identity=document.createElement('div'), territory=document.createElement('p');
+            territory.className='muted mini';territory.textContent=staffTerritory(item.key);
+            identity.append(title,territory);
+            head.className='panelhead';head.append(identity,badge);
             actions.className='actions';actions.append(button);
             card.append(head,approvalFlow(item.status),actions);
             list.append(card);
@@ -1459,6 +1464,7 @@ async function loadApproval(){
         const data=await api('/api/timesheet/approval/status',{body:JSON.stringify(payload)});
         if(version!==approvalVersion)return;
         status.textContent='';
+        byId('approval-badge').className='badge '+({approved:'ok',pending:'warn',returned:'err'}[data.status]||'info');
         byId('approval-badge').textContent=approvalLabels[data.status]||data.status;
         byId('approval-detail-flow').replaceChildren(approvalFlow(data.status));
         for(const h of data.history){
@@ -2078,7 +2084,11 @@ function renderMatchingRegistry(data) {
         const targetLabel = target ? (entry.kind === 'employees' ? [target.full_name, target.personnel_number].filter(Boolean).join(' · ') : target.name) : '—';
         const values = [kindLabel(entry.kind), entry.source, entry.target, targetLabel, entry.stale ? 'Устарело — требуется замена' : 'Активно'];
         row.dataset.search = values.join(' ');row.dataset.stale=String(!!entry.stale);
-        for (const value of values) row.insertCell().textContent = value;
+        for (const [index,value] of values.entries()) {
+            const cell=row.insertCell();
+            if(index===4){const badge=document.createElement('span');badge.className='badge '+(entry.stale?'warn':'ok');badge.textContent=value;cell.append(badge);}
+            else cell.textContent=value;
+        }
         const actions = row.insertCell();
         const edit = document.createElement('button');
         edit.type = 'button'; edit.textContent = 'Изменить';

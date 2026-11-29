@@ -1162,7 +1162,7 @@ function reportParams(){
     return new URLSearchParams({kind:fields.get('report_type'),date_from:fields.get('date_from'),date_to:fields.get('date_to'),restaurant:fields.get('restaurant'),territory:fields.get('territory'),search:fields.get('search'),company:fields.get('company')});
 }
 function renderReport(result){
-    byId('report-title').textContent=result.title;byId('report-period').textContent=result.period;byId('report-notice').textContent=result.notice||'';
+    byId('report-title').textContent=result.title;byId('report-period').textContent=String(result.period??'').replace(/(\d{4})-(\d{2})-(\d{2})/g,'$3.$2.$1');byId('report-notice').textContent=result.notice||'';
     const head=byId('report-head').insertRow();
     for(const label of result.headers){const th=document.createElement('th');th.textContent=label;head.append(th);}
     for(const values of result.rows){

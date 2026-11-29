@@ -40,7 +40,7 @@ def test_catalog_is_scoped_read_only_and_executable(monkeypatch, role, scope):
     assert response.status == 200
     assert response.headers["Cache-Control"] == "no-store"
     assert json.loads(response.text) == {"restaurants": [{"key": "a", "name": "A"}],
-        "templates": [{"id": 1, "title": "Проверка", "version": 1, "category": "audit", "question_count": 1}]}
+        "templates": [{"id": 1, "title": "Проверка", "version": 1, "category": "audit", "question_count": 1}, {"id": 3, "title": "Проверка", "version": 1, "category": "audit", "question_count": 1}]}
     sql, actual_scope = conn.fetch.call_args_list[0].args
     assert "key=ANY($1)" in sql
     assert actual_scope == scope

@@ -60,7 +60,7 @@ test('Builder publishes only executable template and previews the selected quest
  await page.getByLabel('Критический пункт',{exact:true}).check();
  await expect(page.locator('#builderPreview')).toContainText('Чистые столы?');
  await expect(page.locator('#builderPreview')).toContainText('Критический');
- await expect(page.getByLabel('Тип ответа',{exact:true}).locator('option[value=temperature]')).toBeDisabled();
+ await expect(page.getByLabel('Тип ответа',{exact:true}).locator('option[value=temperature]')).toBeEnabled();
  await page.locator('#saveTemplate').click();
  await expect(page.locator('#builderStatus')).toContainText('Опубликована версия 1');
  expect(payload.sections[0].questions[0]).toMatchObject({text:'Чистые столы?',weight:5,type:'yes_no_na',critical:true});

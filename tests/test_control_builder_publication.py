@@ -6,7 +6,7 @@ import pytest
 from routes import control
 
 
-@pytest.mark.parametrize("kind,comment", [("temperature", False), ("number", False), ("photo", False), ("text", False), ("yes_no_na", True)])
+@pytest.mark.parametrize("kind,comment", [("temperature", False), ("number", False), ("photo", False), ("text", False)])
 def test_unexecutable_template_cannot_be_published(monkeypatch, kind, comment):
     monkeypatch.setattr(control, "template_editor", AsyncMock(return_value={"user_id": 1}))
     pool = MagicMock()

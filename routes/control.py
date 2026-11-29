@@ -184,10 +184,23 @@ async def templates(request):
         items.append(item)
     return web.json_response({"templates": items}, headers=NO_STORE)
 
+def question_executable(q):
+    kind = q.get("type")
+    if kind == "yes_no_na":
+        return True
+    if kind in ("number", "temperature"):
+        try:
+            return reading_number(q.get("lower")) <= reading_number(q.get("upper"))
+        except ValueError:
+            return False
+    if kind in ("text", "photo"):
+        # Evidence-only questions must not silently affect a compliance score.
+        return q.get("weight") == 0 and not q.get("critical") and not q.get("create_task")
+    return False
+
+
 def executable_template(definition):
-    """Until expanded answer support lands, expose only executable versions."""
-    return all(q["type"] == "yes_no_na" and not q.get("comment_required")
-               for section in definition["sections"] for q in section["questions"])
+    return all(question_executable(q) for section in definition["sections"] for q in section["questions"])
 
 
 @routes.post("/api/control/assignment-catalog")
@@ -294,29 +307,60 @@ def score_check(definition, answers, photo_keys=()):
         raise ValueError("unknown_question")
     earned = possible = 0
     violations = []
-    for key,q in questions.items():
-        answer = answers.get(key)
-        if answer is None:
+    for key, q in questions.items():
+        if not question_executable(q):
+            raise ValueError("unsupported_answer")
+        if key not in answers:
             if q.get("required") or q.get("critical"):
                 raise ValueError("required_answer")
             continue
-        # Only yes/no/NA checks are supported by this execution stage.
-        if q["type"] != "yes_no_na" or answer not in ("yes","no","na"):
-            raise ValueError("unsupported_answer")
-        if answer == "na":
-            if q.get("critical"):
-                raise ValueError("critical_na")
-            continue
-        if q.get("photo_required") and key not in photo_keys:
-            raise ValueError("photo_required")
-        if q.get("comment_required"):
-            raise ValueError("evidence_not_supported")
-        possible += q["weight"]
-        if answer == "yes":
-            earned += q["weight"]
+        raw = answers[key]
+        if isinstance(raw, dict):
+            if set(raw) - {"value", "comment"} or "value" not in raw:
+                raise ValueError("invalid_answers")
+            value = raw["value"]
+            comment = raw.get("comment", "")
+            if not isinstance(comment, str) or len(comment) > 4000:
+                raise ValueError("invalid_comment")
         else:
-            violations.append((key,q))
-    return (round(100*earned/possible,2) if possible else None), violations
+            # Backward compatibility: existing clients and stored yes/no answers.
+            value, comment = raw, ""
+            if q["type"] != "yes_no_na":
+                raise ValueError("unsupported_answer")
+        kind = q["type"]
+        if kind == "yes_no_na":
+            if not isinstance(value, str) or value not in ("yes", "no", "na"):
+                raise ValueError("unsupported_answer")
+            if value == "na":
+                if q.get("critical"):
+                    raise ValueError("critical_na")
+                continue
+            passed = value == "yes"
+        elif kind in ("number", "temperature"):
+            if isinstance(value, str) and len(value) > 64:
+                raise ValueError("invalid_number")
+            number = reading_number(value)
+            passed = reading_number(q["lower"]) <= number <= reading_number(q["upper"])
+        elif kind == "text":
+            if not isinstance(value, str) or not value.strip() or len(value) > 4000:
+                raise ValueError("invalid_text")
+            passed = None
+        else:
+            if value != "photo":
+                raise ValueError("unsupported_answer")
+            passed = None
+        if (q.get("photo_required") or kind == "photo") and key not in photo_keys:
+            raise ValueError("photo_required")
+        if q.get("comment_required") and not comment.strip():
+            raise ValueError("comment_required")
+        if passed is not None:
+            possible += q["weight"]
+            if passed:
+                earned += q["weight"]
+            else:
+                violations.append((key, q))
+    return (round(100*earned/possible, 2) if possible else None), violations
+
 
 def guest_alias(user_id):
     secret = os.environ.get("CONTROL_GUEST_ALIAS_SECRET")
@@ -791,7 +835,7 @@ async def save_schedule(request):
         if not row or not await conn.fetchval("SELECT 1 FROM restaurants WHERE key=$1",key):
             return web.json_response({"error":"not_found"},status=404,headers=NO_STORE)
         definition=json.loads(row["definition"]) if isinstance(row["definition"],str) else row["definition"]
-        if any(q["type"]!="yes_no_na" or q.get("comment_required") for sec in definition["sections"] for q in sec["questions"]):
+        if not executable_template(definition):
             return web.json_response({"error":"unsupported_template"},status=400,headers=NO_STORE)
         if definition.get("category")=="mystery_guest":
             return web.json_response({"error":"Назначьте тайного гостя вручную"},status=400,headers=NO_STORE)

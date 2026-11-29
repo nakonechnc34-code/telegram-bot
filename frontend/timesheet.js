@@ -59,7 +59,6 @@ async function loadCellEditHistory(before) {
         const data = await api('/api/timesheet/cell-edits?' + params,{method:'GET'});
         if (version !== editHistoryVersion || !editor.open) return;
         for (const entry of data.entries) {
-        if (['employees','restaurants'].includes(settingsSection) && entry.kind !== settingsSection) continue;
             const row = document.createElement('li');
             row.textContent = editDescription(entry);
             entries.append(row);
@@ -1529,6 +1528,7 @@ function renderMatchingRegistry(data) {
     rows.replaceChildren();
     const kindLabel = kind => kind === 'employees' ? 'Сотрудник' : 'Ресторан';
     for (const entry of data.entries) {
+        if (['employees','restaurants'].includes(settingsSection) && entry.kind !== settingsSection) continue;
         const row = rows.insertRow();
         for (const value of [kindLabel(entry.kind), entry.source, entry.target, entry.stale ? 'Устарело — требуется замена' : 'Активно'])
             row.insertCell().textContent = value;

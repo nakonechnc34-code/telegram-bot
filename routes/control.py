@@ -167,6 +167,37 @@ async def templates(request):
         items.append(item)
     return web.json_response({"templates": items}, headers=NO_STORE)
 
+def executable_template(definition):
+    """Until expanded answer support lands, expose only executable versions."""
+    return all(q["type"] == "yes_no_na" and not q.get("comment_required")
+               for section in definition["sections"] for q in section["questions"])
+
+
+@routes.post("/api/control/assignment-catalog")
+async def assignment_catalog(request):
+    user = await control_user(request)
+    if not user or not task_manager(user):
+        return web.json_response({"error": "Доступ запрещён"}, status=403, headers=NO_STORE)
+    scope = await restaurant_scope(user)
+    async with db.get_pool(request.app).acquire() as conn:
+        restaurants = await conn.fetch(
+            "SELECT key,name FROM restaurants WHERE ($1::text[] IS NULL OR key=ANY($1)) ORDER BY name,key",
+            scope)
+        rows = await conn.fetch("""SELECT t.id,t.title,v.version,v.definition
+            FROM control_templates t JOIN LATERAL
+            (SELECT version,definition FROM control_template_versions WHERE template_id=t.id ORDER BY version DESC LIMIT 1) v ON TRUE
+            ORDER BY t.title,t.id""")
+    items = []
+    for row in rows:
+        definition = json.loads(row["definition"]) if isinstance(row["definition"], str) else row["definition"]
+        if executable_template(definition):
+            items.append({"id": row["id"], "title": row["title"], "version": row["version"],
+                          "category": definition.get("category", "checklist"),
+                          "question_count": sum(len(section["questions"]) for section in definition["sections"])})
+    return web.json_response({"restaurants": [dict(row) for row in restaurants], "templates": items},
+                             headers=NO_STORE)
+
+
 @routes.post("/api/control/templates/save")
 async def save_template(request):
     user = await template_editor(request)
@@ -318,7 +349,7 @@ async def assign_check(request):
         if not row or not await conn.fetchval("SELECT 1 FROM restaurants WHERE key=$1",key):
             return web.json_response({"error":"not_found"},status=404,headers=NO_STORE)
         definition = json.loads(row["definition"]) if isinstance(row["definition"],str) else row["definition"]
-        if any(q["type"]!="yes_no_na" or q.get("comment_required") for sec in definition["sections"] for q in sec["questions"]):
+        if not executable_template(definition):
             return web.json_response({"error":"Шаблон требует ещё не реализованных типов ответов или доказательств"},status=400,headers=NO_STORE)
         if definition.get("category")=="mystery_guest":
             guest=body.get("guest_id")

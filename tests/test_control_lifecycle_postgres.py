@@ -282,3 +282,83 @@ def test_guest_onboarding_and_access_revocation(monkeypatch):
             await pool.close()
 
     asyncio.run(run())
+
+
+def test_operational_network_as_of_audit_and_scope():
+    dsn=os.getenv("CONTROL_TEST_DSN")
+    if not dsn:
+        pytest.skip("CONTROL_TEST_DSN is not configured")
+    from datetime import datetime, timezone, timedelta
+    async def run():
+        pool=await asyncpg.create_pool(dsn,min_size=1,max_size=3)
+        uid=983001
+        rest=["operational-ci-"+x for x in ("a","b","c","d","e")]
+        token_admin="op-admin-"*7
+        token_local="op-local-"*7
+        token_foreign="op-other-"*7
+        template=None
+        at=datetime(2026,11,29,12,tzinfo=timezone.utc)
+        definition={"title":"Operational CI","category":"audit","sections":[{"title":"Service","questions":[
+            {"type":"yes_no_na","text":"Uniform","weight":1},
+            {"type":"yes_no_na","text":"Greeting","weight":1}]}]}
+        fail={"0:0":"no","0:1":"yes"}
+        full={"0:0":"yes","0:1":"yes"}
+        zero={"0:0":"no","0:1":"no"}
+        async def report(token,cid,status=200):
+            req=SimpleNamespace(app={},path="/api/control/checks/operational",
+                headers={"Authorization":"Bearer "+token},json=AsyncMock(return_value={"id":cid}))
+            result=await control.operational_report(req)
+            assert result.status==status,(result.status,result.text)
+            return json.loads(result.text).get("report")
+        async def add(key,version,days,answers,score):
+            time=at+timedelta(days=days)
+            return await pool.fetchval("""INSERT INTO control_checks(restaurant_key,version_id,assigned_by,
+                due_at,completed_at,completed_by,answers,score) VALUES($1,$2,$3,$4,$4,$3,$5::jsonb,$6)
+                RETURNING id""",key,version,uid,time,json.dumps(answers),score)
+        try:
+            for key in rest:
+                await pool.execute("INSERT INTO restaurants(key,name) VALUES($1,$1)",key)
+            for actor,key,superuser,token in [(uid,rest[0],True,token_admin),
+                (uid+1,rest[0],False,token_local),(uid+2,rest[1],False,token_foreign)]:
+                await pool.execute("""INSERT INTO users(user_id,full_name,login,position,restaurant_key,is_super_admin,permissions)
+                    VALUES($1,'CI employee',$2,'УС',$3,$4,'{"control_access":true}')""",
+                    actor,"operational-ci-"+str(actor),key,superuser)
+                await pool.execute("INSERT INTO control_sessions(token_hash,user_id,client_kind) VALUES($1,$2,'desktop')",
+                    hashlib.sha256(token.encode()).hexdigest(),actor)
+            template=await pool.fetchval("INSERT INTO control_templates(title,created_by) VALUES ('Operational CI',$1) RETURNING id",uid)
+            v1=await pool.fetchval("INSERT INTO control_template_versions(template_id,version,definition) VALUES($1,1,$2::jsonb) RETURNING id",template,json.dumps(definition))
+            v2=await pool.fetchval("INSERT INTO control_template_versions(template_id,version,definition) VALUES($1,2,$2::jsonb) RETURNING id",template,json.dumps(definition))
+            await add(rest[0],v1,-8,full,100)
+            await add(rest[0],v1,-4,fail,50)
+            cid=await add(rest[0],v1,0,fail,50)
+            await add(rest[1],v1,-3,zero,0)
+            await add(rest[1],v1,-1,full,100)
+            await add(rest[1],v1,1,zero,0)
+            await add(rest[2],v1,-91,full,100)
+            await add(rest[3],v2,-1,full,100)
+            await add(rest[4],v1,-2,{},None)
+            await add(rest[0],v2,-1,full,100)
+            with patch.object(control.db,"get_pool",return_value=pool):
+                result=await report(token_admin,cid)
+                net=result["network_comparison"]
+                assert net["rank"]==2 and net["scored_restaurants"]==2 and net["checked_restaurants"]==3
+                assert net["average_score"]==75 and net["delta_pp"]==-25
+                assert net["sections"]==[{"index":0,"average_score":75,"sample_count":2}]
+                assert [h["score"] for h in result["history"]]==[100,50,50]
+                assert result["repeat_analysis"]["repeat_count"]==1
+                assert result["violations"][0]["repeat"]["consecutive"]==2
+                assert "operational-ci-b" not in json.dumps(result)
+                scoped=await report(token_local,cid)
+                assert scoped["network_comparison"] is None
+                assert scoped["repeat_analysis"]["repeat_count"]==1
+                await report(token_foreign,cid,404)
+                print("Operational network: 90-day cutoff, latest per site, version isolation, unscored and scoped access verified")
+        finally:
+            if template is not None:
+                await pool.execute("DELETE FROM control_checks WHERE version_id IN (SELECT id FROM control_template_versions WHERE template_id=$1)",template)
+                await pool.execute("DELETE FROM control_template_versions WHERE template_id=$1",template)
+                await pool.execute("DELETE FROM control_templates WHERE id=$1",template)
+            await pool.execute("DELETE FROM users WHERE user_id=ANY($1::bigint[])",[uid,uid+1,uid+2])
+            await pool.execute("DELETE FROM restaurants WHERE key=ANY($1::text[])",rest)
+            await pool.close()
+    asyncio.run(run())

@@ -2,10 +2,11 @@
 const {test,expect}=require('@playwright/test');
 const fs=require('node:fs/promises');
 const path=require('node:path');
+const permissions=[{"key":"users_create","label":"Добавлять сотрудников"},{"key":"users_edit","label":"Редактировать сотрудников"},{"key":"users_fire","label":"Увольнять сотрудников"},{"key":"citizenships_edit","label":"Управлять гражданствами"},{"key":"medbook_edit","label":"Заполнять медкнижки"},{"key":"medbook_doctors_manage","label":"Врачи: добавление и сроки"},{"key":"medbook_tests_manage","label":"Анализы: добавление и сроки"},{"key":"medbook_vaccines_manage","label":"Прививки: добавление и сроки"},{"key":"restaurant_tu","label":"Менять ТУ у ресторанов"},{"key":"restaurant_create","label":"Добавлять рестораны"},{"key":"restaurant_edit","label":"Редактировать рестораны"},{"key":"standards_edit","label":"Предлагать стандарты"},{"key":"checklist_create","label":"Создавать чек-листы"},{"key":"checklist_edit","label":"Редактировать чек-листы"},{"key":"news_write","label":"Писать новости"},{"key":"news_edit","label":"Редактировать новости"},{"key":"news_suggest","label":"Предлагать новости"},{"key":"faq_edit","label":"Редактировать FAQ"},{"key":"positions_edit","label":"Управлять должностями"},{"key":"questions_reply","label":"Отвечать на вопросы"},{"key":"certification_edit","label":"Управлять вопросами сертификации"},{"key":"academy_edit","label":"Управлять Академией"},{"key":"timesheet_access","label":"Доступ к Табелю"},{"key":"sales_access","label":"Доступ к WOKKER Sales"},{"key":"control_access","label":"Доступ к WOKKER CONTROL"},{"key":"control_view_all","label":"CONTROL: просмотр всех ресторанов"},{"key":"control_manage","label":"CONTROL: управление в пределах своих ресторанов"}];
 const pages=['dashboard','users','medbooks','news','standards','certification','faq','restaurants','positions','citizenships','questions','admins','reports','audit'];
 for(const theme of ['light','dark']){
  test('workspace visual review '+theme,async({page},testInfo)=>{
-    test.setTimeout(90000);
+    test.setTimeout(120000);
     await page.setViewportSize({width:1440,height:1000});
     await page.route('**/*',route=>{
       const u=new URL(route.request().url());
@@ -20,7 +21,12 @@ for(const theme of ['light','dark']){
       else if(p.endsWith('/users'))json={users:[{user_id:11,full_name:'Тестовый сотрудник',login:'abc11',position:'Повар',restaurant_key:'r1',restaurant_name:'Ресторан Тест',personnel_number:'123',payment_type:'hourly',medbook_status:'invalid'}]};
       else if(p.endsWith('/medbooks'))json={users:[{user_id:11,full_name:'Тестовый сотрудник',position:'Повар',restaurant_name:'Ресторан Тест',medbook_status:'invalid'}],doctors:[],tests:[],vaccines:[]};
       else if(p.endsWith('/restaurants'))json={restaurants:[{key:'r1',name:'Ресторан Тест',address:'Тестовый адрес',force_status:'open'}],tu_candidates:[]};
-      else if(p.endsWith('/admins'))json={admins:[{user_id:2,full_name:'Тестовый менеджер',login:'abc22',is_super_admin:false,permissions:{users_edit:true}}]};
+      else if(p.endsWith('/admins'))json={admins:[
+        {user_id:1,full_name:'Тестовый администратор',login:'abc12',is_super_admin:true,permissions:{}},
+        {user_id:2,full_name:'Тестовый менеджер',login:'abc22',position:'Территориальный управляющий',is_super_admin:false,permissions:{users_edit:true,control_access:true,timesheet_access:true}},
+        {user_id:3,full_name:'Тест HR',login:'abc33',position:'HR',is_super_admin:false,permissions:{}}
+      ]};
+      else if(p.endsWith('/permissions-list'))json={permissions};
       return route.fulfill({json});
     });
     await page.addInitScript(t=>localStorage.setItem('wokker_workspace_appearance_v1',JSON.stringify({theme:t})),theme);
@@ -36,7 +42,53 @@ for(const theme of ['light','dark']){
       await expect(page.locator('#page-content')).toHaveAttribute('data-page',name);
       await page.waitForLoadState('networkidle');
       await expect(page.locator('#page-content > .loading')).toHaveCount(0);
+      if(theme==='dark'&&['users','medbooks'].includes(name)){
+        await expect(page.locator('#page-content .table-wrap')).toHaveCSS('background-color','rgb(25, 38, 54)');
+        await expect(page.locator('#page-content table.t tbody tr').first()).toHaveCSS('background-color','rgb(25, 38, 54)');
+      }
       await page.screenshot({path:path.join(dir,name+'.png'),animations:'disabled',fullPage:true});
     }
+    const go=async name=>{
+      await page.locator('.nav-item[data-page="'+name+'"]').click();
+      await expect(page.locator('#page-content')).toHaveAttribute('data-page',name);
+    };
+    const shot=async name=>page.screenshot({path:path.join(dir,name+'.png'),animations:'disabled',fullPage:true});
+    const close=async()=>{await page.locator('#modal-close').click();await expect(page.locator('#modal-overlay')).not.toBeVisible();};
+    await go('users');
+    await page.getByRole('button',{name:'Тестовый сотрудник',exact:true}).click();
+    await expect(page.locator('.workspace-record-drawer')).toBeVisible();
+    await shot('employee-drawer');await close();
+    await go('restaurants');
+    await page.getByRole('button',{name:'Ресторан Тест',exact:true}).click();
+    await expect(page.locator('.workspace-record-drawer')).toBeVisible();
+    await shot('restaurant-drawer');await close();
+    await go('admins');
+    await page.locator('#workspace-permission-matrix').click();
+    await expect(page.locator('.workspace-matrix tbody tr')).toHaveCount(27);
+    await shot('permission-matrix');await close();
+    await page.getByRole('button',{name:'Права',exact:true}).first().click();
+    await expect(page.locator('.perm-checkbox')).toHaveCount(27);
+    await shot('permission-editor');await close();
+    await go('news');
+    await page.getByRole('button',{name:'Создать',exact:true}).click();
+    await page.locator('#n-title').fill('Обновление стандартов работы');
+    await page.locator('#n-body').fill('Тестовый материал для визуальной проверки.');
+    await expect(page.locator('#wk-preview-title')).toHaveText('Обновление стандартов работы');
+    await shot('news-editor');
+    page.once('dialog',d=>d.accept());await close();
+    await go('standards');
+    await page.getByRole('button',{name:'Создать',exact:true}).click();
+    await page.locator('#std-title').fill('Контроль кухни');
+    await page.locator('#std-content-type').selectOption('table');
+    await page.locator('#paste-table-area').fill('Продукт\tВес\nРис\t100');
+    await expect(page.locator('#wk-preview-content table')).toContainText('Рис');
+    await shot('standard-editor');
+    page.once('dialog',d=>d.accept());await close();
+    await page.locator('#workspace-platforms').click();
+    await expect(page.getByRole('dialog',{name:'Платформы WOKKER'})).toBeVisible();
+    await shot('platforms');await page.keyboard.press('Escape');
+    await page.locator('#workspace-settings').click();
+    await expect(page.getByRole('dialog',{name:'Рабочее пространство'})).toBeVisible();
+    await shot('settings');await page.keyboard.press('Escape');
  });
 }

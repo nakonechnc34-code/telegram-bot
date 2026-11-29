@@ -525,3 +525,17 @@ a.workspace-platform-item:hover{background:var(--primary-bg);border-color:var(--
 .workspace-batch-toolbar label{display:flex;align-items:center;gap:6px}
 .workspace-batch-toolbar input,[data-wk-batch-id]{accent-color:var(--primary)}
 .workspace-batch-status{font-size:12px;color:var(--text-sec)}
+
+/* 10.16 — remove remaining light surfaces in dark mode, including populated rows. */
+html[data-workspace-theme="dark"] #app #page-content .table-wrap {
+    background:var(--bg-card);border-color:var(--border);
+}
+html[data-workspace-theme="dark"] #app #page-content table.t thead {background:#233247}
+html[data-workspace-theme="dark"] #app #page-content table.t tbody tr {background:var(--bg-card)}
+html[data-workspace-theme="dark"] #app #page-content table.t tbody tr:hover {background:#22334A}
+html[data-workspace-theme="dark"] #app #page-content .btn--outline {
+    background:var(--primary-bg);color:var(--primary);border-color:var(--border)
+}
+html[data-workspace-theme="dark"] #app #page-content .btn--outline:hover {
+    background:#344B71;color:#FFF;border-color:var(--primary)
+}

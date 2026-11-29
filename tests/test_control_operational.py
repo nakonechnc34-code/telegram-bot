@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from routes import control
-from routes.control_operational import build_report
+from routes.control_operational import build_report, compare_network, compare_repeats
 
 NOW = datetime(2026, 11, 29, 12, tzinfo=timezone.utc)
 ROW = {"id": 42, "restaurant_key": "a", "restaurant_name": "Океания",
@@ -68,7 +68,7 @@ def test_operational_route_scopes_data(monkeypatch,role,scope,guest,manager):
     conn.transaction.return_value.__aexit__ = AsyncMock()
     conn.fetchrow = AsyncMock(return_value=ROW)
     conn.fetch = AsyncMock(side_effect=[[{"id":9,"question_key":"0:0"}],
-                                       [{"completed_at":NOW,"score":50}]] + ([] if guest else [[TASK]]))
+                                       [{"completed_at":NOW,"score":50}]] + ([] if guest else [[TASK]]) + ([[]] if scope is None else []))
     conn.fetchval = AsyncMock(return_value=NOW)
     monkeypatch.setattr(control.db,"get_pool",lambda app:pool)
     response = asyncio.run(control.operational_report(req({"id":42})))
@@ -76,7 +76,12 @@ def test_operational_route_scopes_data(monkeypatch,role,scope,guest,manager):
     assert conn.fetchrow.call_args.args[1:] == (42,scope,guest)
     assert conn.fetch.call_args_list[1].args[1:] == ("a",8,NOW,42,guest)
     assert "LIMIT 5" in conn.fetch.call_args_list[1].args[0]
-    assert conn.fetch.await_count == (2 if guest else 3)
+    assert conn.fetch.await_count == (2 if guest else 4 if scope is None else 3)
+    if scope is None:
+        query, *params = conn.fetch.call_args_list[3].args
+        assert "DISTINCT ON (c.restaurant_key)" in query and "90 days" in query
+        assert "(c.completed_at,c.id)<=($2,$3)" in query
+        assert params == [8,NOW,42]
     if not guest:
         assert conn.fetch.call_args_list[2].args[1:] == (42,manager,123)
     else:
@@ -97,3 +102,37 @@ def test_operational_invalid_ids(monkeypatch,body):
 def test_operational_no_session(monkeypatch):
     monkeypatch.setattr(control,"control_user",AsyncMock(return_value=None))
     assert asyncio.run(control.operational_report(req({"id":42}))).status == 403
+
+
+def test_network_comparison_excludes_unscored_preserves_zero_and_ties():
+    latest=[
+        {"score":50,"answers":ROW["answers"],"photo_keys":["0:0"]},
+        {"score":50,"answers":ROW["answers"],"photo_keys":["0:0"]},
+        {"score":100,"answers":{"0:0":"yes","0:1":"yes","0:2":"na"},"photo_keys":[]},
+        {"score":0,"answers":{"0:0":"no","0:1":"no","0:2":"na"},"photo_keys":[]},
+        {"score":None,"answers":{},"photo_keys":[]},
+    ]
+    data=compare_network(ROW,ROW["definition"],latest,control.report_sections)
+    assert data["rank"] == 2
+    assert data["scored_restaurants"] == 4 and data["checked_restaurants"] == 5
+    assert data["average_score"] == 50 and data["delta_pp"] == 0
+    assert data["sections"] == [{"index":0,"average_score":50,"sample_count":4}]
+    assert not any(key in data for key in ("answers","restaurant_key","guest_id"))
+    empty=compare_network(dict(ROW,score=None),ROW["definition"],[],control.report_sections)
+    assert empty["rank"] is None and empty["average_score"] is None
+
+
+def test_repeats_are_consecutive_and_unknown_is_not_success():
+    sections=control.report_sections(ROW["definition"],ROW["answers"],{"0:0":"1"})
+    fail={"answers":ROW["answers"],"photo_keys":["0:0"]}
+    passed={"answers":{"0:0":"yes","0:1":"yes"},"photo_keys":[]}
+    unknown={"answers":{},"photo_keys":[]}
+    result=compare_repeats(ROW["definition"],sections,[fail,fail,passed,fail],control.report_sections)
+    assert result["repeat_count"]==1
+    assert result["items"]["0:0"] == {"previous_failed":True,"consecutive":2,"lower_bound":False,"prior_checks":3}
+    result=compare_repeats(ROW["definition"],sections,[fail,unknown,fail],control.report_sections)
+    assert result["items"]["0:0"]["previous_failed"] is None
+    assert result["items"]["0:0"]["lower_bound"]
+    result=compare_repeats(ROW["definition"],sections,[fail]*5,control.report_sections)
+    assert result["items"]["0:0"]["consecutive"]==5
+    assert result["items"]["0:0"]["lower_bound"]

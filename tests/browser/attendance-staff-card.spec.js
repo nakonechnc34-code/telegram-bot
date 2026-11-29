@@ -18,6 +18,15 @@ for(const role of ['HR','TU']){
     await openAttendanceNavigation(page);
     await page.locator('aside nav [data-page="11"]').click();
     await expect(page.locator('#staff-rows tr')).toHaveCount(2);
+    await expect(page.locator('#staff-rows tr').first().locator('td strong')).toHaveText('Тест Однофамилец');
+    await page.locator('#staff-search').fill('Нет такого сотрудника');
+    await expect(page.locator('#staff-list-empty')).toBeVisible();
+    await expect(page.locator('#staff-list-table')).toBeHidden();
+    await page.locator('#staff-search').fill('0012');
+    await expect(page.locator('#staff-list-empty')).toBeHidden();
+    await expect(page.locator('#staff-list-table')).toBeVisible();
+    await page.locator('#staff-search').fill('');
+    await expect(page.locator('#staff-rows tr')).toHaveCount(2);
     await page.locator('#staff-rows tr').first().getByRole('button',{name:'Карточка'}).click();
     await expect(page.locator('#staff-rate-link')).toHaveText(role==='HR'?'Изменить ставку':'Запросить изменение ставки');
     await page.locator('#staff-sheet-link').click();

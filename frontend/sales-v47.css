@@ -143,3 +143,17 @@ dialog.v47-drawer::backdrop{background:#17233855}
 .v47-overview .sales-v2-kpi strong{margin-top:9px!important}
 .v47-overview .sales-v2-kpi-footer{margin-top:6px!important}
 @media(max-width:850px){.v47-chart-tools{align-items:flex-start}.v47-chart-segments button{padding:6px 8px}.v47-overview .sales-compact-kpis .sales-v2-kpi:nth-child(n){min-height:112px;padding:12px}}
+
+/* V4.7 analytics: real data passports and quantitative comparisons. */
+.v47-analytics-panel,.v47-analytics-visual{margin:0 0 16px;padding:20px;border:1px solid #e1e6ed;border-radius:12px;background:#fff;box-shadow:0 1px 3px #17233808}
+.v47-analytics-panel h3,.v47-analytics-visual h3{margin:0 0 6px;font-size:17px;font-weight:700;color:#172338}
+.v47-analytics-visual[hidden]{display:none!important}
+.v47-analysis-bars{display:grid;gap:14px;margin-top:18px}
+.v47-analysis-bar>div:first-child{display:flex;justify-content:space-between;align-items:center;gap:12px;font-size:13px;color:#172338}
+.v47-analysis-bar>div:first-child strong{white-space:nowrap;font-variant-numeric:tabular-nums}
+.v47-meter{height:8px;margin-top:7px;border-radius:6px;background:#edf1f6;overflow:hidden}
+.v47-meter i{display:block;height:100%;border-radius:6px;background:#8da4c4}
+.v47-meter i.positive{background:#16865d}.v47-meter i.negative{background:#c92535}
+.v47-passport-link{color:#344359;font:inherit;font-weight:650;text-align:left;background:none;border:0;padding:0;cursor:pointer}
+.v47-passport-link:hover{text-decoration:underline}
+@media(max-width:850px){.v47-analytics-panel,.v47-analytics-visual{padding:14px}.v47-analysis-bar>div:first-child{font-size:12px}}

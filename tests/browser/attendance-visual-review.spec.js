@@ -134,7 +134,17 @@ for(const viewport of [{width:1440,height:900},{width:390,height:844}]) {
           await expect(page.locator('#payment-account-rows tr:visible')).toHaveCount(2);
         }
         if(name==='07-registers'){await page.locator('#payment-register-link').click();await reference.locator('[data-action="pay-tab"][data-value="registers"]').evaluate(el=>el.click());}
-        if(name==='10-settings')await reference.locator('[data-action="tab"][data-value="rounding"]').evaluate(el=>el.click());
+        if(name==='10-settings'){
+          await reference.locator('[data-action="tab"][data-value="rounding"]').evaluate(el=>el.click());
+          await expect(page.locator('#settings-work > section.panel')).toHaveCount(2);
+          await expect(page.locator('#rounding-settings-card')).toBeVisible();
+          await expect(page.locator('#rounding-history')).toBeVisible();
+          await expect(page.locator('#rounding-empty')).toBeVisible();
+          if(viewport.width===390){
+            await expect(page.locator('#settings-navigation')).toHaveCSS('display','grid');
+            await expect(page.locator('#settings-navigation > div').first()).toBeVisible();
+          }
+        }
         if(name==='11-matching'){
           await page.locator('[data-settings=employees]').evaluate(el=>el.click());
           await reference.locator('[data-action="tab"][data-value="employees"]').evaluate(el=>el.click());

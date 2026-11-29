@@ -9,7 +9,7 @@ const restaurants=[
   {key:'b',name:'Ресторан Бета',territory_manager_id:'20',territory_manager_name:'Территория 2'},
   {key:'c',name:'Ресторан Гамма',territory_manager_id:'10',territory_manager_name:'Территория 1'}
 ];
-const metrics=(sales,hall,delivery,checks,discounts)=>({sales,hall,delivery,other:sales-hall-delivery,checks,avg_check:sales/checks,discounts,discount_share:100*discounts/(sales+discounts)});
+const metrics=(sales,hall,delivery,checks,discounts)=>({sales,hall,delivery,other:sales-hall-delivery,checks,hall_checks:Math.round(checks*hall/sales),delivery_checks:checks-Math.round(checks*hall/sales),avg_check:sales/checks,discounts,discount_share:100*discounts/(sales+discounts)});
 const rows=[
   {...restaurants[0],current:metrics(124000,81000,43000,310,7200),previous:metrics(110000,75000,35000,290,6200)},
   {...restaurants[1],current:metrics(84000,52000,32000,210,4800),previous:metrics(100000,65000,35000,250,4500)},

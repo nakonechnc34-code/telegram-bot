@@ -1820,6 +1820,12 @@ function filterPaymentAccounts() {
         const amount = row.querySelector('input[name^=amount]');
         amount.disabled = row.hidden || row.querySelector('[type=checkbox]').disabled;
     }
+    const visibleAccounts = [...byId('payment-account-rows').rows].filter(row => !row.hidden)
+        .map(row => paymentAccountRows[Number(row.dataset.account)]);
+    for (const [id,keys] of Object.entries({total:['total_salary','extra'],paid:['paid'],reserved:['reserved'],available:['available']})) {
+        const sum = visibleAccounts.reduce((n,account) => keys.reduce((x,key) => x + paymentCents(account[key]), n),0n);
+        byId('payment-' + id).textContent = formatPaymentCents(sum);
+    }
     updatePaymentSelection();
 }
 for (const id of ['payment-account-month','payment-account-restaurant','payment-account-search','payment-account-debt']) {
@@ -1882,10 +1888,6 @@ async function openPayments() {
         const restaurant = byId('payment-account-restaurant'), currentRestaurant = restaurant.value;
         restaurant.replaceChildren(new Option('Все',''),...[...restaurantNames].map(([key,name])=>new Option(name,key)));
         restaurant.value = currentRestaurant;
-        for (const [id,keys] of Object.entries({total:['total_salary','extra'],paid:['paid'],reserved:['reserved'],available:['available']})) {
-            const sum = paymentAccountRows.reduce((n,account) => keys.reduce((x,key) => x + paymentCents(account[key]), n),0n);
-            byId('payment-' + id).textContent = formatPaymentCents(sum);
-        }
         paymentAccountRows.forEach((account,index) => {
             const row = fillPaymentRow(byId('payment-account-rows'),[null,account.full_name,account.restaurant_name,account.month_start,
                 account.total_salary,account.extra,account.reserved,account.paid,account.available,

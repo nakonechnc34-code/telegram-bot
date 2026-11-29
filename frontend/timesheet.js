@@ -1013,6 +1013,8 @@ function renderMonthlyAccruals(){
     byId('monthly-accrual-export').disabled=!monthlyAccrualReady||!monthlyAccrualRows.length;
 }
 async function loadMonthlyAccruals(){
+    if(byId('monthly-accrual-detail').open)byId('monthly-accrual-detail').close();
+    byId('monthly-accrual-metrics').replaceChildren();byId('monthly-accrual-title').textContent='';
     const version=++monthlyAccrualVersion;monthlyAccrualRows=[];monthlyAccrualReady=false;renderMonthlyAccruals();
     const status=byId('monthly-accrual-status');
     if(!byId('monthly-accrual-month').value){status.textContent='Выберите месяц';return;}

@@ -60,6 +60,7 @@ from routes.auth import routes as auth_routes
 from routes.users import routes as users_routes
 from routes.medbooks import routes as medbooks_routes
 from routes.timesheet import routes as timesheet_routes
+from routes.timesheet_payments import routes as timesheet_payment_routes
 from routes.content import routes as content_routes
 from routes.core import routes as core_routes
 from routes.academy import routes as academy_routes
@@ -150,6 +151,22 @@ def run_migrations():
                 cur.execute((migrations / "004_sales_order_type_settings.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "005_sales_sessions.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "006_timesheet_sessions.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "007_attendance_imports.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "008_timesheet_approval.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "009_timesheet_approval_locks.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "010_timesheet_accrual_snapshots.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "011_timesheet_rounding_settings.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "012_timesheet_individual_rates.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "013_timesheet_daily_snapshots.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "014_timesheet_rate_backfill.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "015_attendance_matching.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "016_attendance_partial_reports.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "017_attendance_archive_lookup.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "018_timesheet_kol.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "019_timesheet_payment_registers.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "020_timesheet_legacy_payout_periods.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "021_timesheet_cell_edits.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "022_timesheet_payment_policy_hold.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "007_control_sessions.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "008_control_templates.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "009_control_checks.sql").read_text(encoding="utf-8"))
@@ -528,6 +545,7 @@ app.add_routes(auth_routes)
 app.add_routes(users_routes)
 app.add_routes(medbooks_routes)
 app.add_routes(timesheet_routes)
+app.add_routes(timesheet_payment_routes)
 app.add_routes(content_routes)
 app.add_routes(core_routes)
 app.add_routes(academy_routes)

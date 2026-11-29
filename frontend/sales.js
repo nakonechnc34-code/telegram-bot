@@ -720,10 +720,17 @@
             const actualAll=rows.some(r=>r.actual!=null)?rows.reduce((n,r)=>n+(r.actual??0),0):null;
             const coverage=rows.reduce((n,r)=>n+r.actual_days,0);
             const possible=rows.length*days;
-            const tile=(title,v)=>'<div class="executive-channel-tile"><span>'+title+'</span><strong>'+v+'</strong></div>';
+            const tile=(title,v,note='',tone='')=>'<article class="panel executive-section-metric"><span>'+title+'</span><strong class="'+tone+'">'+v+'</strong><small>'+note+'</small></article>';
+            const fullFact=possible>0&&coverage===possible;
+            const totalPercent=planAll>0&&actualAll!=null?actualAll/planAll*100:null;
+            const totalDifference=planAll!=null&&actualAll!=null?actualAll-planAll:null;
+            const tone=d=>d==null?'':d<0?'negative':d>0?'positive':'';
+            const factNote=fullFact?'Все каналы · все ресторан-дни':'Загружено '+coverage+' / '+possible+' ресторан-дней';
+            const bars=rows.map(r=>{const p=pct(r),d=diff(r);return '<div class="v47-analysis-bar"><div><b>'+esc(r.name)+'</b><strong class="'+tone(d)+'">'+(p==null?'—':p.toFixed(1)+'%')+'</strong></div>'+(p==null?'<p class="section-note">'+(!complete(r)?'Нет полного плана':'Нет данных факта или план равен нулю')+'</p>':'<div class="v47-meter" aria-hidden="true"><i class="'+tone(d)+'" style="width:'+Math.max(0,Math.min(100,p))+'%"></i></div>')+'<div class="v47-plan-bar-note"><span>'+value(r.actual)+' / '+value(r.plan)+'</span><span>'+value(d)+'</span></div></div>';}).join('');
             DOM.content.innerHTML='<div class="intro"><div><h2>План-факт</h2><p>'+esc(formatDate(from)+' — '+formatDate(to))+' · Факт по загруженным отчётам iiko</p></div></div>'+
-                '<section class="panel"><div class="executive-channel-summary">'+tile('План выбранных ресторанов',value(planAll))+tile('Загруженный факт',value(actualAll))+tile('Покрытие факта (ресторан-дни)',coverage+' / '+possible)+'</div><p class="section-note">Неполный план не считается полным. Процент выполнения сопоставляет загруженный факт с полным планом периода, в том числе в течение текущего дня.</p></section>'+
-                '<section class="panel"><h3>Выполнение плана по ресторанам</h3><div class="table-wrap executive-table"><table class="table" id="exec-plan-table"><thead><tr><th>Ресторан</th><th>План</th><th>Факт</th><th>Выполнение</th><th>Отклонение</th><th>Дни плана / факта</th></tr></thead><tbody>'+rows.map(r=>{
+                '<section class="executive-section-metrics v47-plan-summary">'+tile('План',value(planAll),'План выбранного периода')+tile('Факт',value(actualAll),factNote)+tile('Выполнение',totalPercent==null?'—':totalPercent.toFixed(1)+'%',fullFact?'От установленного плана':'По загруженному факту',tone(totalDifference))+tile('Отклонение',value(totalDifference),'Факт минус план',tone(totalDifference))+'</section>'+
+                '<section class="panel v47-analytics-visual"><h3>Выполнение по ресторанам</h3><p class="section-note">'+esc(factNote)+'. Процент сопоставляет загруженный факт с полным планом периода, в том числе в течение текущего дня. Неполный план не считается полным.</p><div class="v47-analysis-bars">'+(bars||'<p class="section-note">Нет ресторанов для выбранных условий</p>')+'</div></section>'+
+                '<section class="panel"><h3>Плановые показатели</h3><div class="table-wrap executive-table"><table class="table" id="exec-plan-table"><thead><tr><th>Ресторан</th><th>План</th><th>Факт</th><th>Выполнение</th><th>Отклонение</th><th>Дни плана / факта</th></tr></thead><tbody>'+rows.map(r=>{
                     const p=pct(r),d=diff(r);
                     return '<tr><th scope="row">'+esc(r.name)+'</th><td>'+value(r.plan)+(r.plan!=null&&!complete(r)?' <small>(часть)</small>':'')+'</td><td>'+value(r.actual)+'</td><td>'+(p==null?'—':'<div class="exec-plan-progress"><strong>'+p.toFixed(1)+'%</strong><span><i style="width:'+Math.max(0,Math.min(p,100))+'%"></i></span></div>')+'</td><td class="'+(d==null?'':d<0?'negative':'positive')+'">'+value(d)+'</td><td>'+r.plan_days+'/'+days+' · '+r.actual_days+'/'+days+'</td></tr>';
                 }).join('')+'</tbody></table></div></section>'+
@@ -833,7 +840,17 @@
             const avg=ratio(n,c),oldAvg=ratio(p,pc);let html='';
             if(view==='deviations')html=tile('Отклонений',String(alerts.length))+tile('Ресторанов',String(new Set(alerts.map(x=>x.r.key)).size))+tile('Проверено',String(alerts.filter(x=>executiveReviewedAlerts.has(x.id)).length),'Только в текущем сеансе')+tile('Порог',document.getElementById('exec-threshold').value+'%','Сигналы не суммируются');
             else if(view==='factors'){const f=factor({current:{checks:c,avg_check:avg},previous:{checks:pc,avg_check:oldAvg}});html=tile('Изменение ТО',val(delta(n,p)), 'Факт минус сравнение')+tile('Эффект чеков',val(f[0]),'При прежнем среднем чеке')+tile('Эффект среднего чека',val(f[1]),'При текущем числе чеков')+tile('Средний чек',val(avg),'Было '+val(oldAvg));}
-            else if(view==='channels'){html=['hall','delivery','other'].map(k=>tile(({hall:'Зал',delivery:'Доставка',other:'Не распределено'})[k],val(aggregate(list,'current',k)),'Было '+val(aggregate(list,'previous',k)))).join('')+tile('Изменение ТО',val(delta(n,p)));}
+            else if(view==='channels'){
+                const channelCard=(k,label)=>{
+                    const now=aggregate(list,'current',k),before=aggregate(list,'previous',k),checks=aggregate(list,'current',k+'_checks'),oldChecks=aggregate(list,'previous',k+'_checks');
+                    const average=ratio(now,checks),oldAverage=ratio(before,oldChecks);
+                    return '<article class="panel v47-channel-card"><h3>'+label+'</h3><div class="v47-channel-value"><strong>'+val(now)+'</strong>'+change(growth(now,before),percent)+'</div><p class="section-note">Было '+val(before)+'</p><div class="v47-channel-mini"><div><span>Чеки</span><strong>'+val(checks,formatNumber)+'</strong><small>Было '+val(oldChecks,formatNumber)+' · '+change(growth(checks,oldChecks),percent)+'</small></div><div><span>Средний чек</span><strong>'+val(average)+'</strong><small>Было '+val(oldAverage)+' · '+change(growth(average,oldAverage),percent)+'</small></div></div></article>';
+                };
+                html=channelCard('hall','Зал')+channelCard('delivery','Доставка');
+                const other=aggregate(list,'current','other'),oldOther=aggregate(list,'previous','other');
+                if(other!==0||oldOther!==0)html+='<article class="panel v47-channel-other"><span>Не распределено</span><strong>'+val(other)+'</strong><small>Было '+val(oldOther)+' · '+change(delta(other,oldOther))+'</small></article>';
+                cards.classList.add('v47-channel-summary');
+            }
             else if(view==='discounts')html=tile('Скидки',val(d))+tile('Доля скидок',val(n!=null&&d!=null&&n+d>0?100*d/(n+d):null,percent),'От ТО до скидок')+tile('Прошлые скидки',val(aggregate(list,'previous','discounts')))+tile('Чистый ТО',val(n));
             else{const leader=[...list].filter(r=>r.current?.avg_check!=null).sort((a,b)=>b.current.avg_check-a.current.avg_check)[0];html=tile('Чеки',val(c,formatNumber),'Было '+val(pc,formatNumber))+tile('Средний чек',val(avg),'Было '+val(oldAvg))+tile('Лидер по среднему чеку',leader?.name||'—',leader?val(leader.current.avg_check):'Нет данных')+tile('Ресторанов в выборке',String(list.length),'По выбранным фильтрам');}
             cards.innerHTML=html;

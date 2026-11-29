@@ -821,6 +821,9 @@
             DOM.content.querySelector('.intro').append(b);
         }
         const result=document.getElementById('exec-analytics-result');
+        const mainPanel=result.closest('section');mainPanel.classList.add('v47-analytics-panel');
+        const panelHeading=document.createElement('h3');panelHeading.textContent=({restaurants:'Паспорт эффективности',channels:'Вклад каналов по ресторанам',factors:'Факторы по ресторанам',deviations:'Очередь внимания',discounts:'Скидки по ресторанам'})[view];mainPanel.prepend(panelHeading);
+        const visual=document.createElement('section');visual.className='panel v47-analytics-visual';if(view==='factors')mainPanel.before(visual);else mainPanel.after(visual);
         const cards=document.createElement('section');cards.className='executive-section-metrics';cards.setAttribute('aria-label','Сводные показатели');DOM.content.querySelector('.intro').after(cards);
         const tile=(title,value,note='')=>'<article class="panel executive-section-metric"><span>'+esc(title)+'</span><strong>'+esc(value)+'</strong><small>'+esc(note)+'</small></article>';
         const aggregate=(list,side,field)=>{const values=list.map(r=>r[side]?.[field]);return values.length&&values.every(v=>v!=null)?values.reduce((n,v)=>n+Number(v),0):null;};
@@ -832,9 +835,25 @@
             else if(view==='factors'){const f=factor({current:{checks:c,avg_check:avg},previous:{checks:pc,avg_check:oldAvg}});html=tile('Изменение ТО',val(delta(n,p)), 'Факт минус сравнение')+tile('Эффект чеков',val(f[0]),'При прежнем среднем чеке')+tile('Эффект среднего чека',val(f[1]),'При текущем числе чеков')+tile('Средний чек',val(avg),'Было '+val(oldAvg));}
             else if(view==='channels'){html=['hall','delivery','other'].map(k=>tile(({hall:'Зал',delivery:'Доставка',other:'Не распределено'})[k],val(aggregate(list,'current',k)),'Было '+val(aggregate(list,'previous',k)))).join('')+tile('Изменение ТО',val(delta(n,p)));}
             else if(view==='discounts')html=tile('Скидки',val(d))+tile('Доля скидок',val(n!=null&&d!=null&&n+d>0?100*d/(n+d):null,percent),'От ТО до скидок')+tile('Прошлые скидки',val(aggregate(list,'previous','discounts')))+tile('Чистый ТО',val(n));
-            else html=tile('Товарооборот',val(n),'Было '+val(p))+tile('Чеки',val(c,formatNumber),'Было '+val(pc,formatNumber))+tile('Средний чек',val(avg),'Было '+val(oldAvg))+tile('Ресторанов',String(list.length),'В текущей выборке');
+            else{const leader=[...list].filter(r=>r.current?.avg_check!=null).sort((a,b)=>b.current.avg_check-a.current.avg_check)[0];html=tile('Чеки',val(c,formatNumber),'Было '+val(pc,formatNumber))+tile('Средний чек',val(avg),'Было '+val(oldAvg))+tile('Лидер по среднему чеку',leader?.name||'—',leader?val(leader.current.avg_check):'Нет данных')+tile('Ресторанов в выборке',String(list.length),'По выбранным фильтрам');}
             cards.innerHTML=html;
         }
+        const renderVisual=list=>{
+            visual.hidden=!['restaurants','factors'].includes(view);
+            if(visual.hidden)return;
+            let entries=[],title='',note='';
+            if(view==='restaurants'){
+                title='Сравнение среднего чека';note='Текущий период · по каждому ресторану';
+                entries=[...list].sort((a,b)=>(b.current?.avg_check??-Infinity)-(a.current?.avg_check??-Infinity)).map(r=>({name:r.name,value:r.current?.avg_check,color:'blue'}));
+            }else{
+                title='Из чего сложилось изменение';const n=aggregate(list,'current','sales'),p=aggregate(list,'previous','sales'),c=aggregate(list,'current','checks'),pc=aggregate(list,'previous','checks');
+                const effects=factor({current:{checks:c,avg_check:ratio(n,c)},previous:{checks:pc,avg_check:ratio(p,pc)}});
+                note='Прошлый ТО '+val(p)+' → текущий ТО '+val(n)+'. Два эффекта в сумме равны изменению при полной сопоставимости данных.';
+                entries=[{name:'Количество чеков',value:effects[0]},{name:'Средний чек',value:effects[1]}];
+            }
+            const max=Math.max(1,...entries.map(e=>Math.abs(e.value??0)));
+            visual.innerHTML='<h3>'+title+'</h3><p class="section-note">'+esc(note)+'</p><div class="v47-analysis-bars">'+(entries.map(e=>'<div class="v47-analysis-bar"><div><b>'+esc(e.name)+'</b><strong>'+ (view==='factors'?change(e.value):val(e.value))+'</strong></div>'+(e.value==null?'<span class="section-note">Нет данных</span>':'<div class="v47-meter" aria-hidden="true"><i class="'+(e.color|| (e.value<0?'negative':'positive'))+'" style="width:'+Math.min(100,100*Math.abs(e.value)/max)+'%"></i></div>')+'</div>').join('')||'<p class="section-note">Нет данных для выбранных условий</p>')+'</div>';
+        };
         const summary=document.createElement('section');summary.className='panel executive-territory-summary';
         result.closest('section').before(summary);
         function renderTerritorySummary(filtered){
@@ -864,13 +883,15 @@
             filtered.sort((a,b)=>view==='discounts'?(b.current?.discount_share??-Infinity)-(a.current?.discount_share??-Infinity):view==='deviations'?(delta(a.current?.sales,a.previous?.sales)??Infinity)-(delta(b.current?.sales,b.previous?.sales)??Infinity):(b.current?.sales??-Infinity)-(a.current?.sales??-Infinity));
             let cols,body;
             if(view==='deviations'){cols=['Ресторан','Показатель','Текущий ТО','Прошлый ТО','Изменение, ₽','Изменение, %','Статус'];body=alerts.map((x,i)=>tr(x.r,[x.label,val(x.c),val(x.p),change(delta(x.c,x.p)),change(x.g,percent),'<span class="exec-alert-state">'+(executiveReviewedAlerts.has(x.id)?'Проверено':'Требует внимания')+'</span> <button type="button" class="btn btn-secondary exec-alert-action" data-alert-index="'+i+'" aria-pressed="'+executiveReviewedAlerts.has(x.id)+'">'+(executiveReviewedAlerts.has(x.id)?'Отменить отметку':'Отметить')+'</button>']));}
-            else if(view==='channels'){cols=['Ресторан','Зал','Изм. зала','Доставка','Изм. доставки','Не распределено','Изм. прочих','Изм. ТО'];body=filtered.map(r=>tr(r,[val(r.current?.hall),change(delta(r.current?.hall,r.previous?.hall)),val(r.current?.delivery),change(delta(r.current?.delivery,r.previous?.delivery)),val(r.current?.other),change(delta(r.current?.other,r.previous?.other)),change(delta(r.current?.sales,r.previous?.sales))]));}
+            else if(view==='channels'){cols=['Ресторан','Зал ТО','Δ зал %','Δ зал ₽','Доставка ТО','Δ доставка %','Δ доставка ₽','Сигнал'];body=filtered.map(r=>{const h=delta(r.current?.hall,r.previous?.hall),d=delta(r.current?.delivery,r.previous?.delivery);const signal=h==null||d==null?'—':h<0&&d>0?'Зал ↓ / доставка ↑':d<0&&h>0?'Доставка ↓ / зал ↑':h<0&&d<0?'Оба канала ↓':'—';return tr(r,[val(r.current?.hall),change(growth(r.current?.hall,r.previous?.hall),percent),change(h),val(r.current?.delivery),change(growth(r.current?.delivery,r.previous?.delivery),percent),change(d),esc(signal)]);});}
             else if(view==='factors'){cols=['Ресторан','Изм. ТО','Вклад чеков','Вклад среднего чека','Чеки','Средний чек'];body=filtered.map(r=>{const f=factor(r);return tr(r,[change(delta(r.current?.sales,r.previous?.sales)),change(f[0]),change(f[1]),val(r.current?.checks,formatNumber),val(r.current?.avg_check)]);});}
             else if(view==='discounts'){cols=['Ресторан','Чистый ТО','Скидки','Доля скидок','Прошлая доля','Изменение, п.п.'];body=filtered.map(r=>tr(r,[val(r.current?.sales),val(r.current?.discounts),val(r.current?.discount_share,percent),val(r.previous?.discount_share,percent),val(delta(r.current?.discount_share,r.previous?.discount_share),v=>(v>0?'+':'')+v.toFixed(1))]));}
-            else{cols=['Ресторан','ТО','Прошлый ТО','Изменение, ₽','Изменение, %','Чеки','Средний чек','Скидки'];body=filtered.map(r=>tr(r,[val(r.current?.sales),val(r.previous?.sales),change(delta(r.current?.sales,r.previous?.sales)),change(growth(r.current?.sales,r.previous?.sales),percent),val(r.current?.checks,formatNumber),val(r.current?.avg_check),val(r.current?.discounts)]));}
+            else{const total=aggregate(filtered,'current','sales');cols=['Ресторан','ТО','Чеки','Средний чек','Δ чеков','Δ среднего чека','Доля ТО'];body=filtered.map(r=>tr(r,[val(r.current?.sales),val(r.current?.checks,formatNumber),val(r.current?.avg_check),change(growth(r.current?.checks,r.previous?.checks),percent),change(growth(r.current?.avg_check,r.previous?.avg_check),percent),val(total>0&&r.current?.sales!=null?100*r.current.sales/total:null,percent)]));}
             result.innerHTML=table(cols,body.join('')||'<tr><td colspan="'+cols.length+'">Нет данных для выбранных условий</td></tr>');
             renderTerritorySummary(filtered);
             renderSectionMetrics(filtered,alerts);
+            renderVisual(filtered);
+            if(view==='restaurants')result.querySelectorAll('tbody tr th[scope=row]').forEach((cell,i)=>{const r=filtered[i];if(!r)return;const button=document.createElement('button');button.type='button';button.className='v47-passport-link';button.textContent=r.name+' →';button.onclick=()=>executiveRestaurantDetail(r);cell.replaceChildren(button);});
             if(view==='deviations')result.querySelectorAll('[data-alert-index]').forEach(button=>button.onclick=()=>{const x=alerts[Number(button.dataset.alertIndex)];if(!x)return;if(executiveReviewedAlerts.has(x.id))executiveReviewedAlerts.delete(x.id);else executiveReviewedAlerts.add(x.id);const index=button.dataset.alertIndex;render();result.querySelector('[data-alert-index="'+index+'"]')?.focus();});
         };
         document.getElementById('exec-rest-search').addEventListener('input',render);

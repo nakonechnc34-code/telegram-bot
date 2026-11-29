@@ -109,7 +109,7 @@ const restaurantFilter = byId('restaurant-filter');
 let employeesData = [];
 let restaurantNames = new Map();
 let restaurantTerritories = new Map();
-const territoryPairs = [['matrix-territory','restaurant-filter'],['staff-territory','staff-restaurant'],['approval-territory','approval-restaurant']];
+const territoryPairs = [['matrix-territory','restaurant-filter'],['staff-territory','staff-restaurant'],['approval-territory','approval-restaurant'],['payment-account-territory','payment-account-restaurant'],['payment-extra-territory','payment-extra-restaurant']];
 function territoryMatches(key,id){
     const value=byId(id).value;
     return !value || restaurantTerritories.get(key)===value;
@@ -1875,8 +1875,11 @@ function resetPayments() {
     paymentRequests = new WeakMap();
     paymentSupplementRows = [];
     paymentCompanyNames = new Map();
+    for(const id of ['payment-extra-month','payment-extra-search','payment-extra-state','payment-company-search','payment-company-state','payment-extra-territory','payment-extra-restaurant'])byId(id).value='';
+    byId('payment-extra-empty').hidden=true;
+    byId('payment-company-empty').hidden=true;
     for (const id of ['payment-panel','register-panel','payment-companies']) byId(id).querySelectorAll('form').forEach(form => form.reset());
-    for (const id of ['payment-account-rows','payment-register-rows','payment-line-rows','payment-events','payment-actions','payment-company-history','payment-supplement-rows']) {
+    for (const id of ['payment-account-rows','payment-register-rows','payment-line-rows','payment-events','payment-actions','payment-company-rows','payment-supplement-rows']) {
         byId(id).replaceChildren();
     }
     for (const id of ['payment-policy','payment-register-title','payment-status','payment-dialog-status','register-totals']) byId(id).textContent = '';
@@ -2028,12 +2031,7 @@ function renderPaymentSection(section) {
         if (button.dataset.paySection === section) button.setAttribute('aria-current','page');
         else button.removeAttribute('aria-current');
     }
-    const rows = byId('payment-supplement-rows');
-    rows.replaceChildren();
-    for (const item of paymentSupplementRows) {
-        if (section === 'pending' && item.state !== 'pending') continue;
-        fillPaymentRow(rows,[item.id,item.restaurant_name,item.user_id,item.month_start,item.amount,item.comment,paymentStates[item.state]]);
-    }
+    renderPaymentExtras();
 }
 for (const button of document.querySelectorAll('[data-pay-section]')) {
     button.addEventListener('click',() => renderPaymentSection(button.dataset.paySection));
@@ -2048,6 +2046,41 @@ byId('payment-history-link').addEventListener('click',() => {
     showPage(9);
     renderPaymentRegisters();
 });
+
+function renderPaymentExtras(){
+    const rows=byId('payment-supplement-rows');
+    rows.replaceChildren();
+    const month=byId('payment-extra-month').value, restaurant=byId('payment-extra-restaurant').value;
+    const search=byId('payment-extra-search').value.trim().replace(/^№\s*/,'');
+    const state=paymentSection==='pending'?'pending':byId('payment-extra-state').value;
+    byId('payment-extra-state-field').hidden=paymentSection==='pending';
+    for(const item of paymentSupplementRows){
+        if(!territoryMatches(item.restaurant_key,'payment-extra-territory') || (restaurant&&restaurant!==item.restaurant_key) ||
+           (month&&!item.month_start.startsWith(month)) || (state&&item.state!==state) ||
+           (search&&!String(item.id).includes(search)&&!String(item.user_id).includes(search)))continue;
+        fillPaymentRow(rows,[item.id,item.restaurant_name,item.user_id,item.month_start,item.amount,item.comment,paymentStates[item.state]]);
+    }
+    const empty=byId('payment-extra-empty');
+    empty.hidden=rows.rows.length>0;
+    empty.textContent='Нет заявок по выбранным условиям.';
+}
+function filterPaymentCompanies(){
+    const search=byId('payment-company-search').value.trim().toLocaleLowerCase('ru').replace(/^№\s*/,'');
+    const state=byId('payment-company-state').value;
+    let visible=0;
+    for(const row of byId('payment-company-rows').rows){
+        row.hidden=!!(search&&!row.dataset.search.includes(search)||state&&state!==row.dataset.state);
+        if(!row.hidden)visible++;
+    }
+    byId('payment-company-empty').hidden=visible>0;
+}
+byId('payment-extra-territory').addEventListener('change',()=>{
+    refreshTerritoryRestaurants('payment-extra-territory','payment-extra-restaurant');renderPaymentExtras();
+});
+for(const id of ['payment-extra-restaurant','payment-extra-month','payment-extra-search','payment-extra-state'])
+    byId(id).addEventListener('input',renderPaymentExtras);
+for(const id of ['payment-company-search','payment-company-state'])
+    byId(id).addEventListener('input',filterPaymentCompanies);
 
 function visiblePaymentSelection() {
     return [...byId('payment-account-rows').rows].filter(row => !row.hidden && !row.querySelector('[type=checkbox]').disabled);
@@ -2066,7 +2099,7 @@ function filterPaymentAccounts() {
     const search = byId('payment-account-search').value.trim().toLocaleLowerCase('ru'), debt = byId('payment-account-debt').value;
     for (const row of byId('payment-account-rows').rows) {
         const account = paymentAccountRows[Number(row.dataset.account)];
-        row.hidden = (month && !account.month_start.startsWith(month)) ||
+        row.hidden = !territoryMatches(account.restaurant_key,'payment-account-territory') || (month && !account.month_start.startsWith(month)) ||
             (restaurant && account.restaurant_key !== restaurant) ||
             (search && !account.full_name.toLocaleLowerCase('ru').includes(search)) ||
             (debt === 'open' && Number(account.available) <= 0) ||
@@ -2086,6 +2119,9 @@ function filterPaymentAccounts() {
 for (const id of ['payment-account-month','payment-account-restaurant','payment-account-search','payment-account-debt']) {
     byId(id).addEventListener('input',filterPaymentAccounts);
 }
+byId('payment-account-territory').addEventListener('change',()=>{
+    refreshTerritoryRestaurants('payment-account-territory','payment-account-restaurant');filterPaymentAccounts();
+});
 byId('payment-select-all').addEventListener('change',event => {
     const checked = event.currentTarget.checked;
     for (const row of visiblePaymentSelection()) {
@@ -2105,7 +2141,7 @@ async function openPayments() {
         api(paymentApi+'/companies',{method:'GET'}), api(paymentApi+'/supplements',{method:'GET'})
     ]);
     if (version !== paymentVersion || !token) return;
-    for (const id of ['payment-register-rows','payment-account-rows','payment-company-history','payment-supplement-rows']) byId(id).replaceChildren();
+    for (const id of ['payment-register-rows','payment-account-rows','payment-company-rows','payment-supplement-rows']) byId(id).replaceChildren();
     const privileged = registers.status === 'fulfilled' && accounts.status === 'fulfilled' && companies.status === 'fulfilled';
     for (const id of ['payment-create','payment-companies']) byId(id).hidden = !privileged;
     byId('payment-supplement').hidden = supplements.value?.can_create !== true;
@@ -2134,17 +2170,16 @@ async function openPayments() {
         for (const id of ['payment-create','payment-coefficient-form']) {
             byId(id).elements.company_id.replaceChildren(...options.map(x => new Option(x.name,String(x.id))));
         }
-        for (const company of companies.value.companies) {
-            for (const item of company.history) {
-                const element = document.createElement('li');
-                element.textContent = company.name + ' · ' + item.from + ' · ' + item.coefficient + ' · автор №' + item.created_by;
-                byId('payment-company-history').append(element);
+        for(const company of companies.value.companies){
+            for(const item of (company.history.length?company.history:[{}])){
+                const row=fillPaymentRow(byId('payment-company-rows'),[company.name+' · №'+company.id,company.active?'Активна':'Неактивна',item.coefficient,item.from,item.created_by,item.created_at]);
+                row.dataset.search=(company.name+' '+company.id).toLocaleLowerCase('ru');
+                row.dataset.state=company.active?'active':'inactive';
             }
         }
+        filterPaymentCompanies();
         paymentAccountRows = accounts.value.accounts;
-        const restaurant = byId('payment-account-restaurant'), currentRestaurant = restaurant.value;
-        restaurant.replaceChildren(new Option('Все',''),...[...restaurantNames].map(([key,name])=>new Option(name,key)));
-        restaurant.value = currentRestaurant;
+        refreshTerritoryRestaurants('payment-account-territory','payment-account-restaurant');
         paymentAccountRows.forEach((account,index) => {
             const row = fillPaymentRow(byId('payment-account-rows'),[null,account.full_name,account.restaurant_name,account.month_start,
                 account.total_salary,account.extra,account.reserved,account.paid,account.available,
@@ -2175,6 +2210,7 @@ async function openPayments() {
         });
     }
     paymentSupplementRows = supplements.status === 'fulfilled' ? supplements.value.supplements : [];
+    refreshTerritoryRestaurants('payment-extra-territory','payment-extra-restaurant');
     if (supplements.status === 'rejected') byId('payment-status').textContent = supplements.reason.message;
     if (!privileged && paymentSection === 'due') paymentSection = 'extras';
     renderPaymentSection(paymentSection);

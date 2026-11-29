@@ -68,7 +68,7 @@ test('payment selection follows the restaurant filter without submitting hidden 
   const issued = [];
   await page.route('**/api/timesheet/**',async route => {
     const path = new URL(route.request().url()).pathname;
-    if (path.endsWith('/restaurants')) return route.fulfill({json:{restaurants:[{key:'a',name:'А'},{key:'b',name:'Б'}]}});
+    if (path.endsWith('/restaurants')) return route.fulfill({json:{restaurants:[{key:'a',name:'А',territory_key:'10'},{key:'b',name:'Б',territory_key:'20'}]}});
     if (path.endsWith('/matrix')) return route.fulfill({json:{employees:[]}});
     if (path.endsWith('/payment-registers')) {
       if (route.request().method() === 'POST') issued.push(route.request().postDataJSON());
@@ -89,6 +89,8 @@ test('payment selection follows the restaurant filter without submitting hidden 
   await expect(page.locator('#payment-available')).toHaveText(/4\s000,00 ₽/);
   await page.locator('#payment-select-all').check();
   await expect(page.locator('#payment-picked')).toHaveText('2');
+  await page.locator('#payment-account-territory').selectOption('20');
+  await expect(page.locator('#payment-account-restaurant option')).toHaveCount(2);
   await page.locator('#payment-account-restaurant').selectOption('b');
   await expect(page.locator('#payment-picked')).toHaveText('1');
   await expect(page.locator('#payment-available')).toHaveText(/2\s000,00 ₽/);
@@ -186,4 +188,36 @@ test('late JSON, binary and error bodies cannot cross a re-login boundary',async
   expect(results).toEqual(['Сессия изменилась','Сессия изменилась','Сессия изменилась']);
   await expect(page.locator('#login-panel')).toBeHidden();
   expect(await page.evaluate(()=>sessionStorage.getItem('wokker_timesheet_token'))).toBe('second-token');
+});
+
+
+test('supplement and company history filters use real returned records',async({page})=>{
+  await page.addInitScript(()=>sessionStorage.setItem('wokker_timesheet_token','test-token'));
+  await page.route('**/api/timesheet/**',async route=>{
+    const key=new URL(route.request().url()).pathname.split('/').pop();
+    const data={restaurants:{restaurants:[{key:'a',name:'А',territory_key:'10'},{key:'b',name:'Б',territory_key:'20'}]},matrix:{employees:[]},accounts:{accounts:[]},'payment-registers':{policy:null,can_approve:true,registers:[]},companies:{companies:[{id:1,name:'Альфа',active:true,history:[{coefficient:'1.2',from:'2026-11-01',created_by:1}]},{id:2,name:'Бета',active:false,history:[{coefficient:'1.5',from:'2026-10-01',created_by:1}]}]},supplements:{supplements:[{id:21,user_id:42,restaurant_key:'a',restaurant_name:'А',month_start:'2026-11-01',amount:'100.00',state:'pending'},{id:22,user_id:43,restaurant_key:'b',restaurant_name:'Б',month_start:'2026-10-01',amount:'200.00',state:'approved'}]}};
+    await route.fulfill({json:data[key]||{}});
+  });
+  await page.goto('/timesheet.html');
+  await openAttendanceNavigation(page);
+  await page.locator('aside nav [data-page="8"]').click();
+  await page.locator('[data-pay-section=extras]').click();
+  await expect(page.locator('#payment-supplement-rows tr')).toHaveCount(2);
+  await page.locator('#payment-extra-territory').selectOption('20');
+  await expect(page.locator('#payment-supplement-rows tr')).toHaveCount(1);
+  await expect(page.locator('#payment-supplement-rows')).toContainText('200.00');
+  await page.locator('[data-pay-section=pending]').click();
+  await expect(page.locator('#payment-extra-empty')).toBeVisible();
+  await page.locator('#payment-extra-territory').selectOption('');
+  await expect(page.locator('#payment-supplement-rows tr')).toHaveCount(1);
+  await expect(page.locator('#payment-supplement-rows')).toContainText('100.00');
+  await openAttendanceNavigation(page);
+  await page.locator('aside nav [data-page="5"]').click();
+  await page.locator('[data-settings=companies]').click();
+  await expect(page.locator('#payment-company-rows tr')).toHaveCount(2);
+  await page.locator('#payment-company-state').selectOption('inactive');
+  await expect(page.locator('#payment-company-rows tr:visible')).toHaveCount(1);
+  await expect(page.locator('#payment-company-rows tr:visible')).toContainText('Бета');
+  await page.locator('#payment-company-search').fill('Альфа');
+  await expect(page.locator('#payment-company-empty')).toBeVisible();
 });

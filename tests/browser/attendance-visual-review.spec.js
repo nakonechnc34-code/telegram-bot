@@ -96,6 +96,14 @@ for(const viewport of [{width:1440,height:900},{width:390,height:844}]) {
         await page.locator('aside nav [data-page="'+index+'"]').click();
         if(viewport.width<=850)await expect(page.locator('#nav')).toBeHidden();
         await reference.locator('#nav [data-value="'+refPage+'"]').evaluate(el=>el.click());
+        await expect(page.locator('#home-heading-actions')).toHaveCount(1);
+        await expect(page.locator('#matrix-heading-actions')).toHaveCount(1);
+        if(name==='01-home'){
+          await expect(page.locator('#workspace-heading #home-heading-actions')).toBeVisible();
+        }else await expect(page.locator('#home-heading-actions')).toBeHidden();
+        if(name==='02-timesheets'){
+          await expect(page.locator('#workspace-heading #matrix-heading-actions')).toBeVisible();
+        }else await expect(page.locator('#matrix-heading-actions')).toBeHidden();
         if(name==='02-timesheets'){
           await expect(page.locator('#employees .restaurant-row')).toHaveCount(0);
           await expect(page.locator('#matrix-restaurant-summary')).toContainText('Утверждён HR');

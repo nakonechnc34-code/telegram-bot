@@ -366,7 +366,7 @@ def test_operational_network_as_of_audit_and_scope():
                     assert "attachment" in response.headers["Content-Disposition"]
                 return response
             incomplete=await pool.fetchval("""INSERT INTO control_checks(restaurant_key,version_id,assigned_by,due_at)
-                VALUES($1,$2,$3,$4) RETURNING id""",rest[0],v1,uid,at)
+                VALUES($1,$2,$3,$4) RETURNING id""",rest[0],v1,uid,at+timedelta(hours=1))
             with patch.object(control.db,"get_pool",return_value=pool):
                 request=SimpleNamespace(app={},path="/api/control/checks",headers={"Authorization":"Bearer "+token_hr},json=AsyncMock(return_value={}))
                 listed=await control.list_checks(request)

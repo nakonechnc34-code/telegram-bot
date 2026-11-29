@@ -68,6 +68,20 @@ for(const viewport of [{name:'desktop',width:1440,height:1000},{name:'tablet-lan
       expect.soft(overflow.document,section+' page horizontal overflow').toBeLessThanOrEqual(overflow.viewport+2);
       await expect(page.locator('#btn-export')).toBeVisible();
       await expect(page.getByRole('button',{name:'Экспорт CSV',exact:true})).toHaveCount(1);
+      if(viewport.width<=600&&['imports','settings'].includes(section)){
+        const controls=section==='imports'?page.locator('.sales-delete-import'):page.locator('.order-type-select');
+        expect(await controls.count()).toBeGreaterThan(0);
+        for(const control of await controls.all()){
+          await expect(control).toBeVisible();
+          const rect=await control.boundingBox();
+          expect(rect.x).toBeGreaterThanOrEqual(0);
+          expect(rect.x+rect.width).toBeLessThanOrEqual(viewport.width);
+          expect(rect.height).toBeGreaterThanOrEqual(44);
+        }
+        const table=page.locator('#sales-page-content .table');
+        const size=await table.evaluate(el=>({width:el.clientWidth,scroll:el.scrollWidth}));
+        expect(size.scroll).toBeLessThanOrEqual(size.width+2);
+      }
       if(section==='overview'){
         await expect(page.locator('.sales-chart-filter-layout > [data-widget]')).toHaveCount(4);
         await expect(page.locator('[data-v47-mode="cumulative"]')).toHaveAttribute('aria-pressed','true');

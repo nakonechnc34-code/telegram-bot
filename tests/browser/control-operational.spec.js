@@ -29,7 +29,7 @@ for(const width of [390,1440])test('QR report requires login and offers protecte
   if(req.headers().authorization!=='Bearer '+token||revoked)return {status:403,json:{error:'forbidden'}};
   if(key==='checks/operational')return {json:{report}};
   if(key==='checks/operational/pdf')return {contentType:'application/pdf',body:'%PDF-1.4\n%%EOF'};
-  if(key==='checks/report/photo'||key==='tasks/evidence/photo')return {contentType:'image/png',body:png};
+  if(key==='checks/report/photo'||key==='checks/operational/evidence')return {contentType:'image/png',body:png};
   return {json:{ok:true}};
  });
  await page.goto(origin+'/control/operational#id=42');
@@ -51,7 +51,7 @@ for(const width of [390,1440])test('QR report requires login and offers protecte
  await expect(page.getByAltText('Фото до')).toHaveAttribute('src',/^data:image\/png/);
  await page.getByRole('button',{name:'Последнее фото после',exact:true}).click();
  await expect(page.getByAltText('Последнее фото после')).toBeVisible();
- expect(calls.find(x=>x.key==='tasks/evidence/photo').body).toEqual({id:8,kind:'after',photo_id:'9'});
+ expect(calls.find(x=>x.key==='checks/operational/evidence').body).toEqual({id:8,kind:'after',photo_id:'9'});
  const downloaded=page.waitForEvent('download');
  await page.getByRole('button',{name:'Скачать PDF'}).click();
  expect((await downloaded).suggestedFilename()).toBe('WOKKER-Operational-42.pdf');

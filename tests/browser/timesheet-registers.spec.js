@@ -35,7 +35,9 @@ for (const width of [1440,1024,768,390]) {
     await expect(page.locator('#register-create-slot form')).toBeHidden();
     const entry = page.getByRole('button',{name:'Открыть №27'});
     await expect(entry).toBeVisible();
+    await expect(page.locator('#payment-register-rows .badge.ok')).toHaveText('Выплачен');
     await page.locator('#register-search').fill('99');
+    await expect(page.locator('#register-empty')).toBeVisible();
     await expect(entry).toHaveCount(0);
     await page.locator('#register-search').fill('№27');
     await page.locator('#register-state').selectOption('draft');
@@ -61,6 +63,9 @@ for (const width of [1440,1024,768,390]) {
     await page.getByRole('navigation').getByRole('button',{name:'Выплаты',exact:true}).click();
     await expect(page.locator('#payment-summary')).toBeVisible();
     await expect(page.locator('#payment-overview form')).toBeVisible();
+    await expect(page.locator('#payment-account-empty')).toBeVisible();
+    await expect(page.locator('#payment-account-table')).toBeHidden();
+    await expect(page.locator('#payment-select-all')).toBeDisabled();
     expect(errors).toEqual([]);
   });
 }
@@ -105,7 +110,13 @@ test('payment selection follows the restaurant filter without submitting hidden 
   await page.locator('#payment-account-search').fill('Никого');
   await expect(page.locator('#payment-available')).toHaveText('0,00 ₽');
   await expect(page.locator('#payment-picked')).toHaveText('0');
+  await expect(page.locator('#payment-account-empty')).toBeVisible();
+  await expect(page.locator('#payment-account-table')).toBeHidden();
+  await expect(page.locator('#payment-select-all')).toBeDisabled();
   await page.locator('#payment-account-search').fill('');
+  await expect(page.locator('#payment-account-empty')).toBeHidden();
+  await expect(page.locator('#payment-account-table')).toBeVisible();
+  await expect(page.locator('#payment-select-all')).toBeEnabled();
   await expect(page.locator('#payment-available')).toHaveText(/2\s000,00 ₽/);
   await expect(page.locator('#payment-picked')).toHaveText('1');
   const partial=page.locator('#payment-account-rows tr:visible input[name^=amount]');

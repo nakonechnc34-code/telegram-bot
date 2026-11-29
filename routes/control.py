@@ -42,24 +42,40 @@ def token_hash(request):
         return None
     return hashlib.sha256(token.encode()).hexdigest()
 
+MOBILE_PATHS = frozenset({
+    "/api/control/me", "/api/control/checks", "/api/control/checks/complete",
+    "/api/control/checks/photo", "/api/control/checks/report",
+    "/api/control/assignment-catalog", "/api/control/guests", "/api/control/checks/assign",
+    "/api/control/tasks", "/api/control/tasks/change",
+})
+
+
+def mobile_session(user):
+    return user.get("control_client_kind") == "mobile"
+
+
 async def control_user(request):
     digest = token_hash(request)
     if not digest:
         return None
     async with db.get_pool(request.app).acquire() as conn:
-        row = await conn.fetchrow("""SELECT u.* FROM control_sessions s
+        row = await conn.fetchrow("""SELECT u.*, s.client_kind AS control_client_kind FROM control_sessions s
             JOIN users u ON u.user_id=s.user_id
             WHERE s.token_hash=$1 AND s.expires_at>NOW()""", digest)
     user = dict(row) if row else None
     if not control_allowed(user):
         return None
+    if mobile_session(user) and request.path not in MOBILE_PATHS:
+        return None
     if is_mystery_guest(user) and request.path not in (
-        "/api/control/me","/api/control/checks","/api/control/checks/complete","/api/control/checks/photo"
+        "/api/control/me","/api/control/checks","/api/control/checks/complete","/api/control/checks/photo",
+        "/api/control/checks/report"
     ):
         return None
     return user
 
 @routes.post("/api/control/login")
+@routes.post("/api/control/mobile/login")
 async def login(request):
     try:
         body = await request.json()
@@ -79,8 +95,9 @@ async def login(request):
     _reset_rate_limit(ip)
     token = secrets.token_urlsafe(48)
     async with db.get_pool(request.app).acquire() as conn:
-        await conn.execute("INSERT INTO control_sessions(token_hash,user_id) VALUES($1,$2)",
-                           hashlib.sha256(token.encode()).hexdigest(), user["user_id"])
+        await conn.execute("INSERT INTO control_sessions(token_hash,user_id,client_kind) VALUES($1,$2,$3)",
+                           hashlib.sha256(token.encode()).hexdigest(), user["user_id"],
+                           "mobile" if getattr(request, "path", "") == "/api/control/mobile/login" else "desktop")
     return web.json_response({"token": token}, headers=NO_STORE)
 
 @routes.post("/api/control/logout")
@@ -96,7 +113,7 @@ async def me(request):
     user = await control_user(request)
     if not user:
         return web.json_response({"error": "Доступ запрещён"}, status=403, headers=NO_STORE)
-    return web.json_response({"full_name": "Тайный гость" if is_mystery_guest(user) else user.get("full_name"), "position": user.get("position"), "template_editor":control_template_edit(user),"mystery_guest":is_mystery_guest(user)}, headers=NO_STORE)
+    return web.json_response({"full_name": "Тайный гость" if is_mystery_guest(user) else user.get("full_name"), "position": user.get("position"), "template_editor":control_template_edit(user),"mystery_guest":is_mystery_guest(user), "can_assign":task_manager(user)}, headers=NO_STORE)
 
 @routes.post("/api/control/restaurants")
 async def restaurants(request):
@@ -378,8 +395,10 @@ async def list_checks(request):
         return web.json_response({"error":"Доступ запрещён"},status=403,headers=NO_STORE)
     scope = await restaurant_scope(user)
     async with db.get_pool(request.app).acquire() as conn:
-        rows = await conn.fetch("""SELECT c.id,c.restaurant_key,c.due_at,c.completed_at,c.score,v.definition
+        rows = await conn.fetch("""SELECT c.id,c.restaurant_key,c.due_at,c.completed_at,c.score,v.definition,
+            r.name AS restaurant_name, ($2::bigint IS NOT NULL OR c.guest_id IS NULL) AS can_complete
             FROM control_checks c JOIN control_template_versions v ON v.id=c.version_id
+            JOIN restaurants r ON r.key=c.restaurant_key
             WHERE (CASE WHEN $2::bigint IS NOT NULL THEN c.guest_id=$2 AND v.definition->>'category'='mystery_guest' ELSE ($1::text[] IS NULL OR c.restaurant_key=ANY($1)) END) ORDER BY c.due_at DESC LIMIT 200""",scope,user['user_id'] if is_mystery_guest(user) else None)
     items=[]
     for row in rows:
@@ -391,6 +410,37 @@ async def list_checks(request):
             item["definition"]=json.loads(item["definition"])
         items.append(item)
     return web.json_response({"checks":items},headers=NO_STORE)
+
+@routes.post("/api/control/checks/report")
+async def check_report(request):
+    user = await control_user(request)
+    if not user:
+        return web.json_response({"error": "Доступ запрещён"}, status=403, headers=NO_STORE)
+    try:
+        body = await request.json()
+        if not isinstance(body, dict) or not valid_control_id(body.get("id")):
+            raise ValueError()
+    except (ValueError, TypeError):
+        return web.json_response({"error": "invalid_id"}, status=400, headers=NO_STORE)
+    scope = await restaurant_scope(user)
+    guest_id = user["user_id"] if is_mystery_guest(user) else None
+    async with db.get_pool(request.app).acquire() as conn:
+        row = await conn.fetchrow("""SELECT c.id,r.name AS restaurant_name,c.completed_at,c.score,c.answers,
+            v.definition,v.version FROM control_checks c JOIN control_template_versions v ON v.id=c.version_id
+            JOIN restaurants r ON r.key=c.restaurant_key
+            WHERE c.id=$1 AND c.completed_at IS NOT NULL AND
+            (CASE WHEN $3::bigint IS NOT NULL THEN c.guest_id=$3 AND v.definition->>'category'='mystery_guest'
+             ELSE ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) END)""", body["id"], scope, guest_id)
+    if not row:
+        return web.json_response({"error": "not_found"}, status=404, headers=NO_STORE)
+    result = dict(row)
+    for key in ("definition", "answers"):
+        if isinstance(result[key], str):
+            result[key] = json.loads(result[key])
+    result["completed_at"] = result["completed_at"].isoformat()
+    result["score"] = float(result["score"]) if result["score"] is not None else None
+    return web.json_response({"report": result}, headers=NO_STORE)
+
 
 @routes.post("/api/control/checks/complete")
 async def complete_check(request):
@@ -461,14 +511,14 @@ async def list_tasks(request):
             FROM control_tasks t JOIN control_checks c ON c.id=t.check_id
             WHERE ($1::text[] IS NULL OR c.restaurant_key=ANY($1))
             AND ($2::boolean OR t.assignee_id=$3)
-            ORDER BY t.critical DESC,t.id DESC LIMIT 200""",scope,task_manager(user),user["user_id"],_is_hr_or_super(user))
+            ORDER BY t.critical DESC,t.id DESC LIMIT 200""",scope,task_manager(user) and not mobile_session(user),user["user_id"],_is_hr_or_super(user))
     items=[]
     for row in rows:
         item=dict(row)
         for key in ("created_at","due_at"):
             item[key]=item[key].isoformat() if item[key] else None
         items.append(item)
-    return web.json_response({"tasks":items,"manager":task_manager(user),"user_id":user["user_id"]},headers=NO_STORE)
+    return web.json_response({"tasks":items,"manager":task_manager(user) and not mobile_session(user),"user_id":user["user_id"]},headers=NO_STORE)
 
 @routes.post("/api/control/tasks/change")
 async def change_task(request):
@@ -488,7 +538,9 @@ async def change_task(request):
     except (ValueError,TypeError):
         return web.json_response({"error":"invalid_request"},status=400,headers=NO_STORE)
     scope=await restaurant_scope(user)
-    manager=task_manager(user)
+    if mobile_session(user) and action not in ("start", "submit"):
+        return web.json_response({"error":"forbidden"},status=403,headers=NO_STORE)
+    manager=task_manager(user) and not mobile_session(user)
     async with db.get_pool(request.app).acquire() as conn:
         async with conn.transaction():
             row=await conn.fetchrow("""SELECT t.*,c.restaurant_key FROM control_tasks t

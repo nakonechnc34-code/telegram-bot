@@ -180,6 +180,7 @@ def run_migrations():
                 cur.execute((migrations / "017_control_notifications.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "018_control_guest_identity_history.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "019_control_query_indexes.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "020_control_mobile_sessions.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "023_sales_daily_plans.sql").read_text(encoding="utf-8"))
                 cur.execute("SELECT 1 FROM users LIMIT 1")
                 if cur.fetchone() is None:
@@ -586,6 +587,21 @@ app.router.add_get("/control-mobile.js", handle_control_mobile_js)
 app.router.add_get("/control.js", handle_control_js)
 app.router.add_get("/control", handle_control_page)
 app.router.add_get("/control/", handle_control_page)
+
+async def handle_control_mobile_page(request):
+    return await _handle_html("control-mobile-v3.html", _STATIC_FILES_CACHE.setdefault("control-mobile-v3.html", {"data": None, "mtime": 0.0}))
+
+async def handle_control_mobile_v3_css(request):
+    return await _send_static_file("control-mobile-v3.css", "text/css")
+
+async def handle_control_mobile_v3_js(request):
+    return await _send_static_file("control-mobile-v3.js", "application/javascript")
+
+app.router.add_get("/control/mobile", handle_control_mobile_page)
+app.router.add_get("/control/mobile/", handle_control_mobile_page)
+app.router.add_get("/control-mobile-v3.css", handle_control_mobile_v3_css)
+app.router.add_get("/control-mobile-v3.js", handle_control_mobile_v3_js)
+
 app.router.add_get("/sales", handle_sales_page)
 app.router.add_get("/sales/", handle_sales_page)
 app.router.add_get("/sales.css", handle_sales_css)

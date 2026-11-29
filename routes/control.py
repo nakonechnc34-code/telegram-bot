@@ -44,7 +44,7 @@ def token_hash(request):
 
 MOBILE_PATHS = frozenset({
     "/api/control/me", "/api/control/checks", "/api/control/checks/complete",
-    "/api/control/checks/photo", "/api/control/checks/report", "/api/control/checks/report/photo", "/api/control/checks/operational",
+    "/api/control/checks/photo", "/api/control/checks/report", "/api/control/checks/report/photo", "/api/control/checks/operational", "/api/control/checks/operational/pdf",
     "/api/control/assignment-catalog", "/api/control/guests", "/api/control/checks/assign",
     "/api/control/tasks", "/api/control/tasks/change", "/api/control/tasks/evidence", "/api/control/tasks/evidence/photo",
     "/api/control/checks/draft", "/api/control/checks/draft/save",
@@ -82,7 +82,7 @@ async def control_user(request):
         return None
     if is_mystery_guest(user) and request.path not in (
         "/api/control/me","/api/control/checks","/api/control/checks/complete","/api/control/checks/photo",
-        "/api/control/checks/report", "/api/control/checks/report/photo", "/api/control/checks/operational", "/api/control/checks/draft", "/api/control/checks/draft/save"
+        "/api/control/checks/report", "/api/control/checks/report/photo", "/api/control/checks/operational", "/api/control/checks/operational/pdf", "/api/control/checks/draft", "/api/control/checks/draft/save"
     ):
         return None
     return user
@@ -581,9 +581,11 @@ async def check_report(request):
 
 
 @routes.post("/api/control/checks/operational")
+@routes.post("/api/control/checks/operational/pdf")
 async def operational_report(request):
     """Read-only Operational 3.0 data contract, independent of the legacy report."""
     from routes.control_operational import build_report, compare_network, compare_repeats
+    pdf = request.path.endswith("/pdf")
     user = await control_user(request)
     if not user:
         return web.json_response({"error": "forbidden"}, status=403, headers=NO_STORE)
@@ -639,6 +641,36 @@ async def operational_report(request):
                     ARRAY(SELECT p.question_key FROM control_check_photos p
                           WHERE p.check_id=latest.id) AS photo_keys FROM latest""",
                     row["version_id"],row["completed_at"],row["id"])
+            evidence = {}
+            if pdf:
+                # The photo list is derived only from the authorized check and tasks.
+                # Latest correction photo per task; all original check photos.
+                # Bound both count and bytes before loading binary content.
+                before_ids = [p["id"] for p in photo_rows]
+                after_ids = [int(t["after_photo_ids"][0]) for t in tasks if t["after_photo_ids"]]
+                if len(before_ids)+len(after_ids)>200:
+                    return web.json_response({"error":"report_photo_limit"},status=413,headers=NO_STORE)
+                before_meta = await conn.fetch("""SELECT id,octet_length(content) AS size
+                    FROM control_check_photos WHERE check_id=$1 AND id=ANY($2::bigint[])""",
+                    row["id"],before_ids)
+                after_meta = await conn.fetch("""SELECT p.id,octet_length(p.content) AS size
+                    FROM control_task_photos p JOIN control_tasks t ON t.id=p.task_id
+                    WHERE t.check_id=$1 AND p.id=ANY($2::bigint[])
+                    AND ($3::boolean OR t.assignee_id=$4)""",row["id"],after_ids,
+                    task_manager(user) and not mobile_session(user),user["user_id"]) if after_ids else []
+                if sum(p["size"] or 0 for p in [*before_meta,*after_meta])>40*1024*1024:
+                    return web.json_response({"error":"report_photo_limit"},status=413,headers=NO_STORE)
+                for kind,metadata in (("before",before_meta),("after",after_meta)):
+                    for p in metadata:
+                        if kind=="before":
+                            raw = await conn.fetchval("SELECT content FROM control_check_photos WHERE id=$1 AND check_id=$2",p["id"],row["id"])
+                        else:
+                            raw = await conn.fetchval("""SELECT p.content FROM control_task_photos p
+                                JOIN control_tasks t ON t.id=p.task_id WHERE p.id=$1 AND t.check_id=$2
+                                AND ($3::boolean OR t.assignee_id=$4)""",p["id"],row["id"],
+                                task_manager(user) and not mobile_session(user),user["user_id"])
+                        if raw is not None:
+                            evidence[(kind,str(p["id"]))] = bytes(raw)
             generated_at = await conn.fetchval("SELECT NOW()")
     definition = json.loads(row["definition"]) if isinstance(row["definition"],str) else row["definition"]
     answers = json.loads(row["answers"]) if isinstance(row["answers"],str) else row["answers"]
@@ -646,6 +678,12 @@ async def operational_report(request):
     network = compare_network(row,definition,network_rows,report_sections) if network_rows is not None else None
     repeats = compare_repeats(definition,sections,history,report_sections) if guest_id is None else None
     result = build_report(row,definition,sections,history,tasks,generated_at,network,repeats)
+    if pdf:
+        from routes.control_operational_pdf import render_operational_pdf
+        data = await asyncio.to_thread(render_operational_pdf,result,evidence)
+        return web.Response(body=data,content_type="application/pdf",headers={
+            **NO_STORE,"X-Content-Type-Options":"nosniff",
+            "Content-Disposition":f'attachment; filename="WOKKER-Operational-{row["id"]}.pdf"'})
     return web.json_response({"report":result},headers=NO_STORE)
 
 

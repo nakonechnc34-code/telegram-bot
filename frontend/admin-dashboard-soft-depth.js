@@ -29,7 +29,15 @@
         </section>
         <section class="sd-panel workspace-doc-summary" aria-label="Контроль документов">
           <div class="sd-panel__head"><div><h4>Контроль документов</h4><p class="workspace-panel-sub">Состояние медицинских книжек</p></div></div>
-          <strong id="wk-doc-alerts">—</strong><p class="workspace-panel-sub" id="wk-doc-caption">Требуют внимания</p>
+          <div class="workspace-doc-fallback"><strong id="wk-doc-alerts">—</strong><p class="workspace-panel-sub" id="wk-doc-caption">Требуют внимания</p></div>
+          <div id="wk-doc-chart" hidden>
+            <div class="workspace-doc-chart-row"><div id="wk-doc-ring" class="workspace-doc-ring" aria-hidden="true"><strong id="wk-doc-percent">—</strong></div><div><strong id="wk-doc-valid-total"></strong><p class="workspace-panel-sub">Действительные медкнижки</p></div></div>
+            <div class="workspace-doc-legend" aria-label="Распределение медицинских книжек">
+              <div><i class="wk-dot-ok"></i><span>Действительны</span><strong id="wk-doc-ok"></strong></div>
+              <div><i class="wk-dot-exp"></i><span>Скоро истекают</span><strong id="wk-doc-exp"></strong></div>
+              <div><i class="wk-dot-inv"></i><span>Недействительны</span><strong id="wk-doc-inv"></strong></div>
+            </div>
+          </div>
           <button type="button" class="sd-link" data-sd-page="medbooks">Открыть реестр →</button>
         </section>
       </div>
@@ -95,6 +103,24 @@
       const tasks = [];
       if (mayReadMed) {
         current.querySelector('#wk-doc-alerts').textContent = String(stats.medbooks_alert ?? '—');
+        const breakdown = data.medbook_breakdown;
+        if (breakdown && ['ok','expiring','invalid'].every(k => Number.isSafeInteger(breakdown[k]) && breakdown[k] >= 0)) {
+          const {ok,expiring,invalid} = breakdown;
+          const total = ok + expiring + invalid;
+          if (Number.isSafeInteger(total)) {
+            const good = total ? ok / total * 100 : 0;
+            const warning = total ? (ok + expiring) / total * 100 : 0;
+            const ring = current.querySelector('#wk-doc-ring');
+            ring.style.setProperty('--wk-good', good + '%');
+            ring.style.setProperty('--wk-warning', warning + '%');
+            ring.classList.toggle('wk-doc-empty', total === 0);
+            current.querySelector('#wk-doc-percent').textContent = total ? Math.round(good) + '%' : '—';
+            current.querySelector('#wk-doc-valid-total').textContent = ok + ' из ' + total;
+            for (const [id,value] of [['ok',ok],['exp',expiring],['inv',invalid]]) current.querySelector('#wk-doc-' + id).textContent = String(value);
+            current.querySelector('#wk-doc-chart').hidden = false;
+            current.querySelector('.workspace-doc-fallback').hidden = true;
+          }
+        }
         if (stats.medbooks_alert > 0) tasks.push({kind:'medbooks',title:'Медицинские книжки',detail:'Требуют внимания: ' + stats.medbooks_alert});
       }
       if (stats.news_pending > 0) tasks.push({kind:'news',title:'Новости',detail:'На модерации: ' + stats.news_pending});

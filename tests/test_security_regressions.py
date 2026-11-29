@@ -566,3 +566,35 @@ def test_workspace_medbook_direct_target_matches_active_staff(monkeypatch, handl
     for field in ("is_admin", "is_super_admin", "is_fired"):
         assert field in query
     assert "login IS NOT NULL" in query
+
+
+@pytest.mark.parametrize("authorized,territorial", [(False, False), (True, False), (True, True)])
+def test_workspace_dashboard_medbook_breakdown_uses_authorized_population(monkeypatch, authorized, territorial):
+    admin = {"user_id": 42, "is_super_admin": authorized and not territorial, "is_admin": True,
+             "position": "Территориальный управляющий" if territorial else "Менеджер"}
+    monkeypatch.setattr(users, "get_admin_user", AsyncMock(return_value=(admin, None)))
+    cursor = mock_cursor(users, monkeypatch)
+    cursor.fetchone.side_effect = [{"active": 100}, {"cnt": 0}, {"cnt": 0}, {"cnt": 0}]
+    employees = [{"full_name": "A", "medbook": None}, {"full_name": "B", "medbook": {}},
+                 {"full_name": "C", "medbook": {}}]
+    cursor.fetchall.side_effect = [[], [], []] + ([employees] if authorized else [])
+    refs = Mock(return_value=([], [], []))
+    statuses = Mock(side_effect=["invalid", "expiring", "ok"])
+    monkeypatch.setattr(users, "_sync_get_medbook_refs", refs)
+    monkeypatch.setattr(users, "compute_medbook_status", statuses)
+    response = asyncio.run(users.handle_admin_dashboard_summary(request({})))
+    assert response.status == 200
+    data = json.loads(response.body)
+    if not authorized:
+        assert data["medbook_breakdown"] is None
+        refs.assert_not_called()
+        statuses.assert_not_called()
+        return
+    assert data["medbook_breakdown"] == {"ok": 1, "expiring": 1, "invalid": 1}
+    assert data["stats"]["medbooks_alert"] == 2
+    assert statuses.call_args_list[0].args[0] == {}
+    query, params = cursor.execute.call_args.args
+    assert "medbook IS NOT NULL" not in query
+    assert "is_super_admin" in query
+    assert ("territory_manager_id" in query) == territorial
+    assert params == ((42,) if territorial else ())

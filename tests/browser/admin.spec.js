@@ -306,3 +306,18 @@ test('overview priority tabs use summary counts and existing navigation',async({
     await page.locator('#wk-attention-list').getByRole('button',{name:/Новости/}).click();
     await expect(page.locator('#page-content')).toHaveAttribute('data-page','news');
 });
+
+test('overview document distribution is based on server counts, including empty populations',async({page})=>{
+    await login(page);
+    let breakdown={ok:9,expiring:5,invalid:2};
+    await page.route('**/api/admin/dashboard/summary',route=>route.fulfill({json:{stats:{active:16,medbooks_alert:breakdown.expiring+breakdown.invalid},medbook_breakdown:breakdown,questions:[],users:[]}}));
+    await page.locator('#sd-refresh').click();
+    await expect(page.locator('#wk-doc-chart')).toBeVisible();
+    await expect(page.locator('#wk-doc-percent')).toHaveText('56%');
+    await expect(page.locator('#wk-doc-valid-total')).toHaveText('9 из 16');
+    await expect(page.locator('#wk-doc-inv')).toHaveText('2');
+    breakdown={ok:0,expiring:0,invalid:0};
+    await page.locator('#sd-refresh').click();
+    await expect(page.locator('#wk-doc-valid-total')).toHaveText('0 из 0');
+    await expect(page.locator('#wk-doc-percent')).toHaveText('—');
+});

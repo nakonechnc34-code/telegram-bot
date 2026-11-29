@@ -15,10 +15,12 @@ const rows=[
   {...restaurants[1],current:metrics(84000,52000,32000,210,4800),previous:metrics(100000,65000,35000,250,4500)},
   {...restaurants[2],current:metrics(92000,57000,35000,230,5300),previous:metrics(86000,56000,30000,220,5000)}
 ];
+const currentTotals=[36000,42000,51000,64000,57000,50000], previousTotals=[32000,44000,49000,62000,57000,52000];
+const allocate=(totals,sum)=>{const total=totals.reduce((a,b)=>a+b,0);let used=0;return totals.map((v,i)=>{const n=i===totals.length-1?sum-used:Math.round(sum*v/total);used+=n;return n;});};
+const hall=allocate(currentTotals,190000),previousHall=allocate(previousTotals,196000),checks=allocate(currentTotals,750),priorChecks=allocate(previousTotals,760),discounts=allocate(currentTotals,17300),priorDiscounts=allocate(previousTotals,15700);
 const points=Array.from({length:24},(_,i)=>{
-  const present=i>=10&&i<16, amount=[36000,42000,51000,64000,57000,50000][i-10]||0;
-  const previous=amount*[.9,1.1,.95,1.05,.8,1][i-10]||0;
-  return {label:String(i).padStart(2,'0')+':00',has_data:present,previous_has_data:present,total:amount,hall:amount*.63,delivery:amount*.37,previous:{total:previous,hall:previous*.63,delivery:previous*.37}};
+  const present=i>=10&&i<16,k=i-10,amount=currentTotals[k]||0,previous=previousTotals[k]||0;
+  return {label:String(i).padStart(2,'0')+':00',has_data:present,previous_has_data:present,total:amount,hall:hall[k]||0,delivery:amount-(hall[k]||0),checks:present?checks[k]:null,discounts:present?discounts[k]:null,previous:{total:previous,hall:previousHall[k]||0,delivery:previous-(previousHall[k]||0),checks:present?priorChecks[k]:null,discounts:present?priorDiscounts[k]:null}};
 });
 const dashboard={overview:{channel:'all',total_sales:300000,checks:750,avg_check:400,discounts:17300,has_data:true,cutoff_hour:16,previous_metrics:{total_sales:296000,checks:760,avg_check:296000/760,discounts:15700,hall_sales:196000,delivery_sales:100000,date_from:'2026-11-21',date_to:'2026-11-21'}},by_order_type:[{type:'Зал',sales:190000},{type:'Доставка',sales:110000}],executive_restaurants:rows,turnover_chart:{granularity:'hour',cutoff_hour:16,previous_has_data:true,comparison_label:'Тот же день прошлой недели',points},imports:[{id:1,filename:'Тестовый отчёт iiko.xlsx',restaurant_key:'a',rows_count:120,upload_date:'2026-11-28',status:'completed',can_delete:true}]};
 
@@ -62,6 +64,8 @@ for(const viewport of [{name:'desktop',width:1440,height:1000},{name:'mobile',wi
       await expect(page.getByRole('button',{name:'Экспорт CSV',exact:true})).toHaveCount(1);
       if(section==='overview'){
         await expect(page.locator('.sales-chart-filter-layout > [data-widget]')).toHaveCount(4);
+        await expect(page.locator('[data-v47-mode="cumulative"]')).toHaveAttribute('aria-pressed','true');
+        await expect(page.locator('#executive-chart-reading')).toContainText(/296\s?000/);
         await expect(page.locator('#restaurant-select')).toBeVisible();
         await expect(page.locator('.v47-page-actions #executive-customize')).toBeVisible();
         await expect(page.locator('.v47-page-actions #executive-profile-select')).toBeVisible();

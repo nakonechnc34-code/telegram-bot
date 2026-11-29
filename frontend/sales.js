@@ -774,6 +774,7 @@
                     chart.points.forEach(p=>rows.push([p.label,...['total','hall','delivery'].map(k=>p.has_data===false?'':p[k]??''),...['total','hall','delivery'].map(k=>p.previous_has_data===false?'':p.previous?.[k]??'')]));
                 }else{const label=metric==='checks'?'Чеки':'Скидки';rows.push([],['Период',label,label+' сравнения']);chart.points.forEach(p=>rows.push([p.label,p.has_data===false?'':p.total??'',p.previous_has_data===false?'':p.previous?.total??'']));}
             }
+            const ranking=DOM.content.querySelector('.v47-ranking:not([hidden]) table');if(ranking){rows.push([],['Эффективность ресторанов'],...Array.from(ranking.rows).map(row=>Array.from(row.cells).map(cell=>cell.textContent.trim())));}
             executiveDownloadCSV(rows,filename);return;
         }
         if(state.view==='reports'&&state.reportIndex===null){
@@ -1203,7 +1204,7 @@
                 lines.push(label+': '+format(point,k,point.has_data));
                 if(keys.includes('previous'))lines.push('Сравнение · '+label+': '+format(point.previous,k,point.previous_has_data));
             });
-            if(!lines.length){clear();return;}
+            if(!lines.length){active=-1;tooltip.hidden=true;reading.textContent='Выберите показатель графика.';return;}
             const label=String(point.label||'');
             tooltip.replaceChildren();
             const title=document.createElement('strong');title.textContent=label;tooltip.append(title);
@@ -1212,7 +1213,8 @@
             const width=parent.clientWidth,plot=Math.max(1,width-85);
             const x=65+(points.length===1?plot/2:plot*active/(points.length-1));
             tooltip.style.left=Math.max(0,Math.min(x+10,width-tooltip.offsetWidth))+'px';
-            const current=point.has_data===false?null:point.total,prior=point.previous_has_data===false?null:point.previous?.total;
+            const field=keys.find(k=>Object.hasOwn(names,k))||'total';
+            const current=point.has_data===false?null:point[field],prior=point.previous_has_data===false?null:point.previous?.[field];
             const delta=current!=null&&prior!=null?current-prior:null,change=delta!=null&&prior>0?100*delta/prior:null;
             const fmt=v=>v==null?'—':metric==='checks'?formatNumber(v):money(v);
             reading.replaceChildren();[[label+' · текущий',fmt(current)],[label+' · база',fmt(prior)],['Разница',delta==null?'—':(delta>0?'+':'')+fmt(delta)],['Динамика',change==null?'—':(change>0?'+':'')+change.toFixed(1)+'%']].forEach(([name,value],i)=>{const div=document.createElement('div'),small=document.createElement('small'),strong=document.createElement('strong');small.textContent=name;strong.textContent=value;if(i>1&&delta!=null)strong.className=delta>0?'positive':delta<0?'negative':'';div.append(small,strong);reading.append(div);});

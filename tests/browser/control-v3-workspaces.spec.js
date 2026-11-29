@@ -3,7 +3,7 @@ const fs=require('node:fs');const path=require('node:path');
 const root=path.resolve(__dirname,'../../frontend');
 async function mount(page,handler){await page.route('http://control-v3.test/**',async route=>{
  const pathname=new URL(route.request().url()).pathname;
- if(pathname.startsWith('/api/control/'))return route.fulfill({json:handler(pathname.slice(13),route.request())});
+ if(pathname.startsWith('/api/control/')){const result=await handler(pathname.slice(13),route.request());return route.fulfill(result&&result.__response?result.__response:{json:result});}
  const name=pathname==='/control'?'control.html':pathname==='/control/mobile'?'control-mobile-v3.html':pathname.slice(1);
  return route.fulfill({body:fs.readFileSync(path.join(root,name)),contentType:name.endsWith('.css')?'text/css':name.endsWith('.js')?'application/javascript':'text/html'});
 });}
@@ -87,4 +87,80 @@ test('Desktop analytics shows correction cohorts and recurring tasks for chosen 
  await page.locator('#analyticsRest').selectOption('a');
  await page.locator('#analyticsRefresh').click();
  await expect.poll(()=>calls.filter(x=>x[0]==='analytics/corrections').at(-1)?.[1]).toEqual({start:'2026-11-01',end:'2026-11-07',restaurant_key:'a'});
+});
+
+test('Mobile audit saves, restores, requires evidence, reports and submits correction',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0uUAAAAASUVORK5CYII=','base64');
+ const definition={title:'Аудит кухни',sections:[{title:'Кухня',questions:[
+  {text:'Маркировка',type:'yes_no_na',weight:5,required:true},
+  {text:'Температура холодильника',type:'temperature',weight:5,required:true,critical:true,photo_required:true,comment_required:true,lower:0,upper:5}
+ ]}]};
+ const check={id:7,definition,restaurant_name:'Тестовый ресторан',restaurant_key:'a',due_at:'2090-01-01T12:00:00Z',completed_at:null,can_complete:true,score:null};
+ let draft=null,revision=0,photos=[],completed=false,taskStatus='new';const requests=[];
+ const error=(status,error)=>({__response:{status,json:{error}}});
+ await mount(page,(key,req)=>{
+  const body=req.postDataJSON();requests.push([key,body]);
+  if(key==='me')return{full_name:'Тест',can_assign:false,client_kind:'mobile'};
+  if(key==='checks')return{checks:[{...check,completed_at:completed?'2090-01-01T11:00:00Z':null,score:completed?50:null}]};
+  if(key==='checks/draft')return{draft,revision,photo_keys:photos};
+  if(key==='checks/draft/save'){if(body.revision!==revision)return error(409,'draft_conflict');draft=body.draft;return{revision:++revision}}
+  if(key==='checks/photo'){expect(body.revision).toBe(revision);expect(body.question_key).toBe('0:1');expect(body.photo).toBeTruthy();photos=['0:1'];return{id:12,revision:++revision}}
+  if(key==='checks/complete'){expect(body.revision).toBe(revision);expect(body.answers).toEqual({'0:0':{value:'yes',comment:''},'0:1':{value:'7',comment:'Выше нормы'}});expect(photos).toEqual(['0:1']);completed=true;return{score:50,violations:1}}
+  if(key==='checks/report')return{report:{id:7,definition,restaurant_name:check.restaurant_name,version:1,due_at:check.due_at,completed_at:'2090-01-01T11:00:00Z',score:50,summary:{earned:5,possible:10,passed:1,failed:1,excluded:0,evidence:0,unanswered:0,unknown:0},sections:[{title:'Кухня',earned:5,possible:10,score:50,failed:1,items:[{...definition.sections[0].questions[0],value:'yes',status:'passed'},{...definition.sections[0].questions[1],value:'7',comment:'Выше нормы',status:'failed',photo_id:'12'}]}]}};
+  if(key==='checks/report/photo')return{__response:{contentType:'image/png',body:png}};
+  if(key==='tasks')return{user_id:2,tasks:[{id:21,assignee_id:2,status:taskStatus,description:'Температура холодильника',restaurant_key:'a',critical:true}]};
+  if(key==='tasks/change'){if(body.action==='start')taskStatus='in_progress';else if(body.action==='submit'){expect(body.comment).toBe('Исправлено');expect(body.photo).toBeTruthy();taskStatus='review'}return{ok:true}}
+  if(key==='tasks/evidence')return{before:null,after:[],history:[]};
+  return error(403,'forbidden');
+ });
+ await page.addInitScript(()=>sessionStorage.setItem('wokker_control_mobile_token','test'));
+ await page.goto('http://control-v3.test/control/mobile');
+ await page.getByRole('button',{name:'Начать проверку'}).click();
+ await page.getByRole('button',{name:'Да',exact:true}).click();
+ await page.getByRole('button',{name:'Следующий вопрос'}).click();
+ await expect(page.getByRole('heading',{name:'Температура холодильника'})).toBeVisible();
+ await page.getByLabel('Температура, °C',{exact:true}).fill('7');
+ await page.getByLabel('Комментарий (обязательно)',{exact:true}).fill('Выше нормы');
+ await page.getByRole('button',{name:'Сохранить сейчас'}).click();
+ await expect(page.locator('#draftStatus')).toHaveText('Черновик сохранён');
+ await page.reload();
+ await page.getByRole('button',{name:'Начать проверку'}).click();
+ await expect(page.getByLabel('Температура, °C',{exact:true})).toHaveValue('7');
+ await expect(page.getByLabel('Комментарий (обязательно)',{exact:true})).toHaveValue('Выше нормы');
+ await page.getByRole('button',{name:'Завершить проверку'}).click();
+ await expect(page.locator('#status')).toContainText('Заполните обязательные поля');
+ expect(completed).toBe(false);
+ await page.locator('input[type=file]').setInputFiles({name:'evidence.png',mimeType:'image/png',buffer:png});
+ await page.getByRole('button',{name:'Загрузить фото'}).click();
+ await expect(page.locator('#view')).toContainText('Фото загружено');
+ await page.getByRole('button',{name:'Завершить проверку'}).click();
+ await page.getByRole('button',{name:'Открыть отчёт'}).click();
+ await expect(page.locator('.control-report')).toContainText('50%');
+ await expect(page.locator('.control-report')).toContainText('Выше нормы');
+ await expect(page.locator('.control-report')).toContainText('Нарушение');
+ await page.locator('#navigation button[data-page=corrections]').click();
+ await page.getByRole('button',{name:'Взять в работу'}).click();
+ await page.getByLabel('Что исправлено?',{exact:true}).fill('Исправлено');
+ await page.locator('input[type=file]').setInputFiles({name:'after.png',mimeType:'image/png',buffer:png});
+ await page.getByRole('button',{name:'Отправить на проверку'}).click();
+ await expect(page.locator('#view')).toContainText('Ожидает подтверждения на сайте');
+ expect(requests.filter(x=>x[0]==='checks/complete')).toHaveLength(1);
+ expect(requests.some(x=>x[0]==='templates/save'||x[0]==='analytics')).toBe(false);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test('Guest mobile navigation has only own checks and reports',async({page})=>{
+ await page.setViewportSize({width:320,height:700});
+ const calls=[];
+ await mount(page,key=>{calls.push(key);if(key==='me')return{full_name:'Тайный гость',mystery_guest:true,can_assign:false,client_kind:'mobile'};if(key==='checks')return{checks:[]};return{}});
+ await page.addInitScript(()=>sessionStorage.setItem('wokker_control_mobile_token','guest-test'));
+ await page.goto('http://control-v3.test/control/mobile');
+ await expect(page.locator('#navigation button:visible')).toHaveCount(2);
+ await expect(page.locator('#navigation button[data-page=assign]')).toBeHidden();
+ await expect(page.locator('#navigation button[data-page=corrections]')).toBeHidden();
+ await page.locator('#navigation button[data-page=reports]').click();
+ await expect(page.getByRole('heading',{name:'Отчёты',exact:true})).toBeVisible();
+ expect(calls.every(x=>['me','checks'].includes(x))).toBe(true);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
 });

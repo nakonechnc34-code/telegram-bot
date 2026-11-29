@@ -61,6 +61,9 @@ for(const width of [1440,390]){
     await openAttendanceNavigation(page);
     await page.locator('aside nav [data-page="2"]').click();
     await expect(page.locator('#monthly-accrual-rows tr')).toHaveCount(2);
+    await expect(page.locator('#monthly-accrual-rows .badge.info')).toHaveCount(2);
+    await expect(page.locator('#monthly-accrual-rows tr').first().locator('td').nth(1)).toContainText('Территория ТУ №10');
+    await expect(page.locator('#monthly-accrual-rows tr').first().locator('td').nth(7)).toHaveCSS('white-space','nowrap');
     await expect(page.locator('#monthly-total')).toHaveText(/6\s600,02 ₽/);
     await page.locator('#monthly-accrual-territory').selectOption('20');
     await expect(page.locator('#monthly-accrual-rows tr')).toHaveCount(1);
@@ -68,6 +71,7 @@ for(const width of [1440,390]){
     await page.locator('#monthly-accrual-rows button').click();
     await expect(page.locator('#monthly-accrual-detail')).toBeVisible();
     await expect(page.locator('#monthly-accrual-metrics')).toContainText('Зарезервировано');
+    await expect(page.locator('#monthly-accrual-metrics > div').filter({has:page.locator('dt',{hasText:'Зарезервировано'})}).locator('dd')).toHaveText('0,00 ₽');
     await page.locator('#monthly-accrual-detail button').first().click();
     const download=page.waitForEvent('download');await page.locator('#monthly-accrual-export').click();await download;
     expect(exports[0].territory).toBe('20');

@@ -200,6 +200,13 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
   #workspace-heading{gap:10px;align-items:flex-start}
   #workspace-heading>.actions{width:100%;justify-content:flex-start}
 }
+#accruals-panel [aria-pressed=true]{background:var(--soft);color:var(--primary);border-color:var(--primary)}
+#payment-overview>.summaryband{margin-bottom:0}
+#payment-create .register-controls{align-self:start;position:sticky;top:16px}
+#payment-create .register-controls dd{font-weight:700;font-variant-numeric:tabular-nums}
+#payment-account-rows td:nth-child(9){font-weight:700;color:var(--primary)}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+@media(max-width:1150px){#payment-create .register-controls{position:static}}
 </style>
 <script src="/timesheet.js" defer></script>
 </head>
@@ -215,7 +222,7 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
 <div>
 <header class="top"><div class="crumb"><span id="workspace-name">WOKKER · Табель 2.0</span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg><strong id="workspace-crumb">Главная</strong></div><button id="logout" type="button">Выйти</button></header>
 <main id="main" tabindex="-1" hidden>
-<div class="headline" id="workspace-heading"><div class="header"><p class="eyebrow">Рабочее пространство</p><h1 id="page-title">Главная</h1><p id="workspace-subtitle" class="sub"></p><p class="sub" id="home-month-label"></p></div><div class="actions" id="home-heading-actions" hidden><button class="primary" type="button" data-page="6">Загрузить табель</button></div><div class="actions" id="matrix-heading-actions" hidden><button class="primary" type="button" id="matrix-approval-link">К согласованию</button><button id="export" type="button">Скачать Excel</button></div></div>
+<div class="headline" id="workspace-heading"><div class="header"><p class="eyebrow">Рабочее пространство</p><h1 id="page-title">Главная</h1><p id="workspace-subtitle" class="sub"></p><p class="sub" id="home-month-label"></p></div><div class="actions" id="home-heading-actions" hidden><button class="primary" type="button" data-page="6">Загрузить табель</button></div><div class="actions" id="matrix-heading-actions" hidden><button class="primary" type="button" id="matrix-approval-link">К согласованию</button><button id="export" type="button">Скачать Excel</button></div><div class="actions" id="accrual-heading-actions" hidden><button type="button" id="monthly-accrual-export" disabled>Скачать Excel</button></div><div class="actions" id="approval-heading-actions" hidden><button type="button" data-page="1">К табелям</button></div></div>
 
   <div id="staff-panel" hidden>
     <section class="panel">
@@ -266,7 +273,7 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
   <div id="accruals-panel" hidden>
     <div class="actions"><button type="button" id="monthly-accrual-mode" aria-pressed="true">Начисления за месяц</button><button type="button" id="period-accrual-mode" aria-pressed="false">За часы · произвольный период</button></div>
     <div id="monthly-accrual-panel" class="stack">
-      <div class="actions"><button type="button" id="monthly-accrual-export" disabled>Скачать Excel</button></div>
+      
       <div class="summaryband" id="monthly-accrual-summary" hidden><div><small>За рабочие часы</small><strong id="monthly-earned">—</strong></div><div><small>Согласованные доплаты</small><strong id="monthly-extra">—</strong></div><div><small>Всего начислено</small><strong class="accent" id="monthly-total">—</strong></div></div>
       <section class="panel"><div class="panelhead"><h2>Начисления сотрудников</h2></div><p class="sub">За часы — по снимкам табелей, утверждённых HR.</p>
       <div class="filters"><label>Месяц <input type="month" id="monthly-accrual-month"></label><label id="monthly-accrual-territory-field" hidden>Территория <select id="monthly-accrual-territory"><option value="">Все территории</option></select></label><label>Ресторан <select id="monthly-accrual-restaurant"><option value="">Все рестораны</option></select></label><label>Сотрудник <input type="search" id="monthly-accrual-search" maxlength="200"></label><label>Сортировка <select id="monthly-accrual-sort"><option value="name">По имени</option><option value="amount">По начислению</option><option value="debt">По остатку</option></select></label></div>
@@ -294,16 +301,16 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
       <button type="button" id="payment-history-link" data-pay-section="history">История выплат</button>
     </nav>
     <section class="stack" id="payment-overview">
-    <h2>Подготовка выплат</h2>
+    <h2 class="sr-only">Подготовка выплат</h2>
     <div id="payment-summary" class="summaryband" hidden>
-      <div><small>Начислено с доплатами</small><strong id="payment-total">—</strong></div>
-      <div><small>Выплачено</small><strong id="payment-paid">—</strong></div>
-      <div><small>Зарезервировано</small><strong id="payment-reserved">—</strong></div>
-      <div><small>Доступно к выплате</small><strong id="payment-available">—</strong></div>
+      <div><small>Начислено</small><strong id="payment-total">—</strong></div>
+      <div><small>Фактически выплачено</small><strong id="payment-paid">—</strong></div>
+      <div><small>В резерве</small><strong id="payment-reserved">—</strong></div>
+      <div><small>Доступно к выплате</small><strong class="accent" id="payment-available">—</strong></div>
     </div>
     <form id="payment-create" class="paygrid" hidden>
       <div class="panel register-controls"><div class="panelhead"><h2>Новый реестр</h2></div>
-        <dl class="paytrail"><div><dt>Выбрано сотрудников</dt><dd id="payment-picked">0</dd></div><div><dt>Доступно по выборке</dt><dd id="payment-picked-total">0 ₽</dd></div></dl>
+        <dl class="paytrail"><div><dt>Выбрано сотрудников</dt><dd id="payment-picked">0</dd></div><div><dt>Запрошено к выплате</dt><dd id="payment-picked-total">0 ₽</dd></div></dl>
         <label>Компания <select name="company_id" required></select></label>
         <label>Дата выплаты <input name="planned_date" type="date" required></label>
         <p class="sub">Сначала проверьте суммы. Резервирование и утверждение HR выполняются отдельно.</p><button type="submit" class="primary">Предпросмотр реестра</button>
@@ -427,7 +434,7 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
       <ul id="kol-plan-result"></ul>
     </details>
   </section></div>
-  <div id="approval-panel" hidden><section class="panel"><div class="panelhead"><h2>Рестораны и периоды</h2><button class="quiet" type="button" data-page="1">К табелям</button></div>
+  <div id="approval-panel" hidden><section class="panel"><div class="panelhead"><h2>Рестораны и периоды</h2></div>
   <form id="approval-form" class="toolbar"><label id="approval-territory-field" hidden>Территория <select id="approval-territory"><option value="">Все территории</option></select></label><label>Ресторан <select id="approval-restaurant"></select></label><label>Месяц <input id="approval-month" type="month" required></label><button type="submit">Показать</button></form>
   <p id="approval-overview-status" role="status" class="muted"></p><div id="approval-cards" class="shop" aria-label="Статусы ресторанов"></div>
   <article class="detail-card" id="approval-details" hidden><div class="panelhead"><h3 id="approval-restaurant-name"></h3><span class="badge info" id="approval-badge"></span></div>

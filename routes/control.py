@@ -338,6 +338,18 @@ async def restaurant_scope(user):
     return [user["restaurant_key"]] if user.get("restaurant_key") else []
 
 
+async def completed_report_scope(user):
+    """HR may read completed reports network-wide without gaining management scope."""
+    if control_allowed(user) and not is_mystery_guest(user) and _is_hr_or_super(user):
+        return None
+    return await restaurant_scope(user)
+
+
+def completed_report_task_view(user):
+    return bool(control_allowed(user) and not is_mystery_guest(user) and
+                (_is_hr_or_super(user) or (task_manager(user) and not mobile_session(user))))
+
+
 def score_check(definition, answers, photo_keys=()):
     if not isinstance(answers, dict):
         raise ValueError("invalid_answers")
@@ -484,7 +496,7 @@ async def list_checks(request):
             r.name AS restaurant_name, ($2::bigint IS NOT NULL OR c.guest_id IS NULL) AS can_complete
             FROM control_checks c JOIN control_template_versions v ON v.id=c.version_id
             JOIN restaurants r ON r.key=c.restaurant_key
-            WHERE (CASE WHEN $2::bigint IS NOT NULL THEN c.guest_id=$2 AND v.definition->>'category'='mystery_guest' ELSE ($1::text[] IS NULL OR c.restaurant_key=ANY($1)) END) ORDER BY c.due_at DESC LIMIT 200""",scope,user['user_id'] if is_mystery_guest(user) else None)
+            WHERE (CASE WHEN $2::bigint IS NOT NULL THEN c.guest_id=$2 AND v.definition->>'category'='mystery_guest' ELSE ($1::text[] IS NULL OR c.restaurant_key=ANY($1) OR ($3::boolean AND c.completed_at IS NOT NULL)) END) ORDER BY c.due_at DESC LIMIT 200""",scope,user['user_id'] if is_mystery_guest(user) else None,_is_hr_or_super(user) and not is_mystery_guest(user))
     items=[]
     for row in rows:
         item=dict(row)
@@ -554,7 +566,7 @@ async def check_report(request):
             raise ValueError()
     except (ValueError, TypeError):
         return web.json_response({"error": "invalid_id"}, status=400, headers=NO_STORE)
-    scope = await restaurant_scope(user)
+    scope = await completed_report_scope(user)
     guest_id = user["user_id"] if is_mystery_guest(user) else None
     async with db.get_pool(request.app).acquire() as conn:
         row = await conn.fetchrow("""SELECT c.id,r.name AS restaurant_name,c.due_at,c.completed_at,c.score,c.answers,
@@ -595,7 +607,7 @@ async def operational_report(request):
             raise ValueError()
     except (ValueError, TypeError):
         return web.json_response({"error": "invalid_id"}, status=400, headers=NO_STORE)
-    scope = await restaurant_scope(user)
+    scope = await completed_report_scope(user)
     guest_id = user["user_id"] if is_mystery_guest(user) else None
     async with db.get_pool(request.app).acquire() as conn:
         async with conn.transaction(isolation="repeatable_read", readonly=True):
@@ -625,7 +637,7 @@ async def operational_report(request):
                     ARRAY(SELECT p.id::text FROM control_task_photos p WHERE p.task_id=t.id
                           ORDER BY p.id DESC LIMIT 100) AS after_photo_ids
                     FROM control_tasks t WHERE t.check_id=$1 AND ($2::boolean OR t.assignee_id=$3)
-                    ORDER BY t.id""", row["id"],task_manager(user) and not mobile_session(user),user["user_id"])
+                    ORDER BY t.id""", row["id"],completed_report_task_view(user),user["user_id"])
             network_rows = None
             if guest_id is None and scope is None:
                 # The cutoff is the audit time, not PDF download time. A later audit
@@ -657,7 +669,7 @@ async def operational_report(request):
                     FROM control_task_photos p JOIN control_tasks t ON t.id=p.task_id
                     WHERE t.check_id=$1 AND p.id=ANY($2::bigint[])
                     AND ($3::boolean OR t.assignee_id=$4)""",row["id"],after_ids,
-                    task_manager(user) and not mobile_session(user),user["user_id"]) if after_ids else []
+                    completed_report_task_view(user),user["user_id"]) if after_ids else []
                 if sum(p["size"] or 0 for p in [*before_meta,*after_meta])>40*1024*1024:
                     return web.json_response({"error":"report_photo_limit"},status=413,headers=NO_STORE)
                 for kind,metadata in (("before",before_meta),("after",after_meta)):
@@ -668,7 +680,7 @@ async def operational_report(request):
                             raw = await conn.fetchval("""SELECT p.content FROM control_task_photos p
                                 JOIN control_tasks t ON t.id=p.task_id WHERE p.id=$1 AND t.check_id=$2
                                 AND ($3::boolean OR t.assignee_id=$4)""",p["id"],row["id"],
-                                task_manager(user) and not mobile_session(user),user["user_id"])
+                                completed_report_task_view(user),user["user_id"])
                         if raw is not None:
                             evidence[(kind,str(p["id"]))] = bytes(raw)
             generated_at = await conn.fetchval("SELECT NOW()")
@@ -700,7 +712,7 @@ async def report_photo(request):
             raise ValueError()
     except (ValueError, TypeError, KeyError):
         return web.Response(status=400, headers=NO_STORE)
-    scope = await restaurant_scope(user)
+    scope = await completed_report_scope(user)
     guest_id = user["user_id"] if is_mystery_guest(user) else None
     async with db.get_pool(request.app).acquire() as conn:
         row = await conn.fetchrow("""SELECT p.content FROM control_check_photos p
@@ -980,8 +992,8 @@ async def task_evidence_photo(request):
             if kind == "before" else "JOIN control_task_photos p ON p.task_id=t.id")
     async with db.get_pool(request.app).acquire() as conn:
         row = await conn.fetchrow("""SELECT p.content FROM control_tasks t JOIN control_checks c ON c.id=t.check_id
-            """ + join + """ WHERE t.id=$1 AND p.id=$2 AND ($3::text[] IS NULL OR c.restaurant_key=ANY($3))
-            AND ($4::boolean OR t.assignee_id=$5)""", tid, int(raw), scope, manager, user["user_id"])
+            """ + join + """ WHERE t.id=$1 AND p.id=$2 AND (($3::text[] IS NULL OR c.restaurant_key=ANY($3))
+            AND ($4::boolean OR t.assignee_id=$5) OR ($6::boolean AND c.completed_at IS NOT NULL))""", tid, int(raw), scope, manager, user["user_id"], _is_hr_or_super(user))
     if not row:
         return web.Response(status=404, headers=NO_STORE)
     return await safe_photo_response(row["content"])

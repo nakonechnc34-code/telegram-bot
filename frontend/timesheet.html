@@ -220,7 +220,7 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
         <dl class="paytrail"><div><dt>Выбрано сотрудников</dt><dd id="payment-picked">0</dd></div><div><dt>Доступно по выборке</dt><dd id="payment-picked-total">0 ₽</dd></div></dl>
         <label>Компания <select name="company_id" required></select></label>
         <label>Дата выплаты <input name="planned_date" type="date" required></label>
-        <button type="submit" class="primary">Создать черновик</button>
+        <p class="sub">Сначала проверьте суммы. Резервирование и утверждение HR выполняются отдельно.</p><button type="submit" class="primary">Предпросмотр реестра</button>
       </div>
       <div class="panel account-panel">
         <div class="panelhead"><h2>Сотрудники к выплате</h2></div>
@@ -257,21 +257,11 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
       <h3>История заявки</h3><div id="payment-extra-history"></div>
     </dialog>
   </section></div>
-  <div id="register-panel" hidden><section class="panel">
-    <div class="panelhead"><h2>Реестры и резервы</h2></div>
-    <div class="filters">
-      <label>Номер, компания или автор <input id="register-search" type="search"></label>
-      <label>Статус <select id="register-state"><option value="">Все</option></select></label>
-      <label>Дата с <input id="register-from" type="date"></label>
-      <label>Дата по <input id="register-to" type="date"></label>
-      <label>Компания <select id="register-company"><option value="">Все</option></select></label><button id="register-refresh" type="button">Обновить</button>
-    </div>
-    <div id="register-list" class="tablebox"><table><thead><tr><th>Реестр</th><th>Дата выплаты</th><th>Компания</th><th>Сумма</th><th>Статус</th><th>Автор</th><th>Подтвердил</th></tr></thead><tbody id="payment-register-rows"></tbody></table></div>
-    <details id="register-create-details" hidden><summary>Создать новый реестр</summary><div id="register-create-slot"></div></details>
+    <dialog id="payment-preview" class="drawer" aria-labelledby="payment-preview-title"><div class="panelhead"><h2 id="payment-preview-title">Предварительный реестр</h2><form method="dialog"><button>Назад к суммам</button></form></div><p id="payment-preview-company"></p><p id="payment-preview-policy" class="dashboardnote"></p><div id="payment-preview-summary" class="summaryband"></div><div class="tablebox"><table><thead><tr><th>Сотрудник</th><th>Ресторан</th><th>Период</th><th>Запрошено</th><th>Ставка</th><th>Целые часы</th><th>Расчётная сумма</th><th>Остаток после резерва</th></tr></thead><tbody id="payment-preview-rows"></tbody></table></div><p id="payment-preview-status" role="status"></p><button type="button" class="primary" id="payment-preview-confirm">Подтвердить формирование черновика</button></dialog>
     <dialog id="payment-details" class="drawer" aria-labelledby="payment-register-title">
       <button id="payment-close" type="button">Закрыть</button>
       <p id="payment-dialog-status" role="status"></p>
-      <h3 id="payment-register-title"></h3>
+      <h3 id="payment-register-title"></h3><dl class="details" id="payment-register-meta"></dl><div class="actions"><label>Представление выплат <select id="payment-register-unit"><option value="all">Все показатели</option><option value="rubles">Выплаты в рублях</option><option value="hours">Выплаты часами</option></select></label></div>
       <div class="tablebox"><table><thead><tr><th>Сотрудник</th><th>Ресторан</th><th>Период</th><th>Ставка</th><th>Целые часы</th><th>Сумма</th><th>Остаток на дату резерва</th></tr></thead><tbody id="payment-line-rows"></tbody></table></div>
       <p id="register-totals"></p><h3>История действий</h3><ul id="payment-events"></ul>
       <div class="toolbar" id="payment-actions"></div>
@@ -283,6 +273,19 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
         <button type="submit">Подтвердить</button>
       </form>
     </dialog>
+  <div id="register-panel" hidden><section class="panel">
+    <div class="panelhead"><h2>Реестры и резервы</h2></div>
+    <div class="filters">
+      <label>Номер, компания или автор <input id="register-search" type="search"></label>
+      <label>Статус <select id="register-state"><option value="">Все</option></select></label>
+      <label>Дата с <input id="register-from" type="date"></label>
+      <label>Дата по <input id="register-to" type="date"></label>
+      <label>Компания <select id="register-company"><option value="">Все</option></select></label><button id="register-refresh" type="button">Обновить</button>
+    </div>
+    <div id="register-list" class="tablebox"><table><thead><tr><th>Реестр</th><th>Дата выплаты</th><th>Компания</th><th>Сотрудников</th><th>Сумма</th><th>Статус</th><th>Автор</th><th>Подтвердил</th></tr></thead><tbody id="payment-register-rows"></tbody></table></div>
+    <details id="register-create-details" hidden><summary>Создать новый реестр</summary><div id="register-create-slot"></div></details>
+
+
   </section>
   <section class="panel" id="legacy-period-panel" hidden><h2>Расчётные периоды исторических выплат</h2>
     <p>Выберите выплату и укажите расчётный период по подтверждающему документу. Ресторан для КОЛ проверяется отдельно.</p>

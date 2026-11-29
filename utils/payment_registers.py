@@ -1,6 +1,7 @@
 """Transactional register storage. No bank transfers are initiated here."""
 
 import json
+import hashlib
 import os
 from contextlib import contextmanager
 from decimal import Decimal
@@ -100,14 +101,19 @@ def read_register(register_id):
 def recent_registers():
     with get_conn() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
         cursor.execute("""
-            SELECT r.*, COALESCE(SUM(l.amount),0) AS amount
+            SELECT r.*, COALESCE(SUM(l.amount),0) AS amount,
+                SUM(l.requested) AS requested_total,COUNT(DISTINCT l.user_id) AS employee_count,
+                c.name AS current_company_name,author.full_name AS creator_name,reviewer.full_name AS confirmer_name
             FROM timesheet_payment_registers r JOIN timesheet_payment_register_lines l ON l.register_id=r.id
-            GROUP BY r.id ORDER BY r.id DESC LIMIT 200
+            JOIN timesheet_payment_companies c ON c.id=r.company_id
+            LEFT JOIN users author ON author.user_id=r.created_by
+            LEFT JOIN users reviewer ON reviewer.user_id=r.confirmed_by
+            GROUP BY r.id,c.name,author.full_name,reviewer.full_name ORDER BY r.id DESC LIMIT 200
         """)
         return cursor.fetchall()
 
 
-def create_register(actor, request_id, company, planned_date, lines):
+def create_register(actor, request_id, company, planned_date, lines, expected_preview=None):
     with locked_cursor() as cursor:
         cursor.execute("SELECT * FROM timesheet_payment_registers WHERE request_id=%s", (request_id,))
         prior = cursor.fetchone()
@@ -119,6 +125,8 @@ def create_register(actor, request_id, company, planned_date, lines):
                     actor, company, planned_date, set(lines)):
                 raise RegisterConflict("Идентификатор черновика уже использован")
             return existing
+        if expected_preview is not None and _preview_register(cursor,company,planned_date,lines)["fingerprint"] != expected_preview:
+            raise RegisterConflict("Остаток, ставка, коэффициент или финансовая политика изменились. Обновите предпросмотр.")
         cursor.execute("SELECT 1 FROM timesheet_payment_events WHERE operation_id=%s", (request_id,))
         if cursor.fetchone():
             raise RegisterConflict("Идентификатор черновика уже используется как операция")
@@ -143,7 +151,7 @@ def create_register(actor, request_id, company, planned_date, lines):
         return _read_register(cursor, register_id)
 
 
-def _fund_line(cursor, line):
+def _calculate_line(cursor, line):
     employee, month, restaurant = line["user_id"], line["month_start"], line["restaurant_key"]
     cursor.execute("""
         SELECT s.revision,s.full_name,s.total_salary,s.rate,
@@ -177,6 +185,12 @@ def _fund_line(cursor, line):
         raise RegisterConflict("Сумма превышает доступный остаток или ставка недействительна") from exc
     if not plan.hours:
         raise RegisterConflict("Для выбранной суммы нет целого часа; остаток сохранён")
+    return account, plan
+
+
+def _fund_line(cursor, line):
+    account, plan = _calculate_line(cursor,line)
+    employee, month, restaurant = line["user_id"], line["month_start"], line["restaurant_key"]
     cursor.execute("""
         UPDATE timesheet_payment_register_lines SET revision=%s,employee_name=%s,approved_wages=%s,
            supplements=%s,hourly_rate=%s,whole_hours=%s,amount=%s,debt_after=%s
@@ -186,6 +200,38 @@ def _fund_line(cursor, line):
           line["register_id"], restaurant, month, employee))
     if cursor.rowcount != 1:
         raise RegisterConflict("Строка уже зафиксирована")
+
+
+def _preview_register(cursor, company, planned_date, lines):
+    cursor.execute("""
+        SELECT c.name,k.coefficient,k.effective_from FROM timesheet_payment_companies c
+        JOIN LATERAL (SELECT coefficient,effective_from FROM timesheet_payment_coefficients
+            WHERE company_id=c.id AND effective_from<=%s ORDER BY effective_from DESC LIMIT 1) k ON TRUE
+        WHERE c.id=%s AND c.active
+    """,(planned_date,company))
+    coefficient=cursor.fetchone()
+    if not coefficient:
+        raise RegisterConflict("Нет действующего коэффициента активной компании")
+    rows=[]
+    for restaurant,month,employee,requested in sorted(lines):
+        account,plan=_calculate_line(cursor,{"restaurant_key":restaurant,"month_start":month,
+            "user_id":employee,"requested":requested})
+        rows.append({"restaurant_key":restaurant,"month_start":month,"user_id":employee,
+                     "employee_name":account["full_name"],"revision":account["revision"],
+                     "approved_wages":account["total_salary"],"supplements":account["supplements"],
+                     "hourly_rate":account["rate"],"available":account["total_salary"]+account["supplements"]-account["committed"],
+                     "requested":requested,"whole_hours":plan.hours,"amount":plan.hourly_amount,"debt_after":plan.debt})
+    result={"company_id":company,"company_name":coefficient["name"],"coefficient":coefficient["coefficient"],
+            "effective_from":coefficient["effective_from"],"planned_date":planned_date,
+            "policy":_policy_state(cursor)["policy"],"lines":rows}
+    result["fingerprint"]=hashlib.sha256(json.dumps(result,default=str,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+    return result
+
+
+def preview_register(company,planned_date,lines):
+    # Same transaction lock and exact calculation as reservation, no writes.
+    with locked_cursor() as cursor:
+        return _preview_register(cursor,company,planned_date,lines)
 
 
 def transition(actor, register_id, operation_id, action, *, today, note=None,

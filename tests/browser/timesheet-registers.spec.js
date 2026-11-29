@@ -70,6 +70,10 @@ test('payment selection follows the restaurant filter without submitting hidden 
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith('/restaurants')) return route.fulfill({json:{restaurants:[{key:'a',name:'А',territory_key:'10'},{key:'b',name:'Б',territory_key:'20'}]}});
     if (path.endsWith('/matrix')) return route.fulfill({json:{employees:[]}});
+    if(path.endsWith('/preview')){
+      const body=route.request().postDataJSON();
+      return route.fulfill({json:{company_name:'Компания',planned_date:body.planned_date,coefficient:'1.00',policy:null,fingerprint:'a'.repeat(64),lines:body.lines.map(l=>({...l,employee_name:'Второй',requested:l.amount,hourly_rate:'500.00',whole_hours:4,amount:l.amount,debt_after:'0.00'}))}});
+    }
     if (path.endsWith('/payment-registers')) {
       if (route.request().method() === 'POST') issued.push(route.request().postDataJSON());
       return route.fulfill({json:{policy:null,can_approve:true,registers:[]}});
@@ -102,7 +106,13 @@ test('payment selection follows the restaurant filter without submitting hidden 
   await expect(page.locator('#payment-picked')).toHaveText('1');
   await page.locator('#payment-create [name=planned_date]').fill('2026-11-28');
   await page.locator('#payment-create button[type=submit]').click();
+  await expect(page.locator('#payment-preview')).toBeVisible();
+  expect(issued).toHaveLength(0);
+  await expect(page.locator('#payment-preview-rows tr')).toHaveCount(1);
+  await expect(page.locator('#payment-preview-rows')).toContainText('Второй');
+  await page.locator('#payment-preview-confirm').click();
   await expect.poll(() => issued.length).toBe(1);
+  expect(issued[0].preview_fingerprint).toBe('a'.repeat(64));
   expect(issued[0].lines).toEqual([{restaurant_key:'b',month_start:'2026-11-01',user_id:43,amount:'2000.00'}]);
 });
 

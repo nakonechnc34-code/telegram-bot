@@ -185,27 +185,49 @@ async def assign_legacy_period(request):
     return _json({"ok": True}, 201)
 
 
+def _register_fields(body):
+    inputs=body["lines"]
+    if not isinstance(inputs,list) or not 1<=len(inputs)<=200:
+        raise ValueError
+    lines=[(_text(row["restaurant_key"]),_month(row["month_start"]),_identifier(row["user_id"]),
+            _amount(row["amount"])) for row in inputs]
+    if len({row[:3] for row in lines})!=len(lines):
+        raise ValueError
+    return _identifier(body["company_id"]),date.fromisoformat(body["planned_date"]),lines
+
+
+@routes.post(PREFIX + "/preview")
+async def preview_register(request):
+    user,err=await _timesheet_user(request)
+    if err or not _is_hr_or_super(user):
+        return denied(err or 403)
+    try:
+        fields=_register_fields(await request.json())
+        return _json(await _run(store.preview_register,*fields))
+    except store.RegisterConflict as exc:
+        return _json({"error":str(exc)},409)
+    except (KeyError,ValueError,TypeError,OverflowError):
+        return _bad_input()
+
+
 @routes.post(PREFIX)
 async def create_register(request):
     user, err = await _timesheet_user(request)
     if err or not _is_hr_or_super(user):
         return denied(err or 403)
     try:
-        body = await request.json()
-        inputs = body["lines"]
-        if not isinstance(inputs, list) or not 1 <= len(inputs) <= 200:
+        body=await request.json()
+        company,planned_date,lines=_register_fields(body)
+        fingerprint=body.get("preview_fingerprint")
+        if fingerprint is not None and (not isinstance(fingerprint,str) or not re.fullmatch(r"[a-f0-9]{64}",fingerprint)):
             raise ValueError
-        lines = [(_text(row["restaurant_key"]), _month(row["month_start"]),
-                  _identifier(row["user_id"]), _amount(row["amount"])) for row in inputs]
-        if len({row[:3] for row in lines}) != len(lines):
-            raise ValueError
-        result = await _run(store.create_register, user["user_id"], _uuid(body["request_id"]),
-                            _identifier(body["company_id"]), date.fromisoformat(body["planned_date"]), lines)
+        result=await _run(store.create_register,user["user_id"],_uuid(body["request_id"]),
+                          company,planned_date,lines,fingerprint)
     except store.RegisterConflict as exc:
-        return _json({"error": str(exc)}, 409)
-    except (KeyError, ValueError, TypeError):
+        return _json({"error":str(exc)},409)
+    except (KeyError,ValueError,TypeError,OverflowError):
         return _bad_input()
-    return _json(result, 201)
+    return _json(result,201)
 
 
 @routes.get(PREFIX + r"/{register_id:\d+}")

@@ -1934,10 +1934,14 @@ const paymentStates = {draft:'Черновик',reserved:'Резерв',approved
 const paymentActions = {reserve:'Зарезервировать',approve:'Утвердить HR',confirm:'Подтвердить выплату',cancel:'Отменить'};
 let paymentVersion = 0, paymentDetailsVersion = 0, paymentSelection, paymentPolicy, paymentAccountRows = [];
 let paymentRequests = new WeakMap();
+let registerPreviewVersion=0,registerPreview=null;
 let paymentCanApprove = false;
 function resetPayments() {
     paymentVersion++;
     paymentDetailsVersion++;
+    clearRegisterPreview();
+    byId('payment-register-meta').replaceChildren();
+    byId('payment-register-unit').value='all';
     paymentSelection = undefined;
     paymentPolicy = undefined;
     paymentPolicySettings = null;
@@ -2029,11 +2033,12 @@ function renderPaymentRegisters() {
     const search = byId('register-search').value.trim().replace(/^№\s*/,'').toLocaleLowerCase('ru');
     const from = byId('register-from').value, to = byId('register-to').value;
     const matches = paymentRegisterRows.filter(r => (!state || r.state === state) && (!company || String(r.company_id) === company) &&
-        [r.id,r.company_name,r.created_by].join(' ').toLocaleLowerCase('ru').includes(search) &&
+        [r.id,r.company_name,r.current_company_name,r.created_by,r.creator_name].join(' ').toLocaleLowerCase('ru').includes(search) &&
         (!from || r.planned_date >= from) && (!to || r.planned_date <= to));
     for (const register of matches) {
-        const row = fillPaymentRow(target,[null,register.actual_date || register.planned_date,register.company_name ?? paymentCompanyNames.get(String(register.company_id)),
-            register.amount,paymentStates[register.state],register.created_by,register.confirmed_by]);
+        const row = fillPaymentRow(target,[null,register.actual_date || register.planned_date,register.company_name ?? register.current_company_name ?? paymentCompanyNames.get(String(register.company_id)),
+            register.employee_count??(register.lines?new Set(register.lines.map(l=>l.user_id)).size:'—'),
+            register.state==='draft'?(register.requested_total??'—'):register.amount,paymentStates[register.state],register.creator_name??register.created_by,register.confirmer_name??register.confirmed_by]);
         const button = document.createElement('button');
         button.type = 'button';
         button.textContent = 'Открыть №' + register.id;
@@ -2042,7 +2047,7 @@ function renderPaymentRegisters() {
     }
     if (!matches.length) {
         const cell = target.insertRow().insertCell();
-        cell.colSpan = 7;
+        cell.colSpan = 8;
         cell.textContent = 'Нет реестров по выбранным условиям';
     }
 }
@@ -2279,6 +2284,7 @@ byId('payment-select-all').addEventListener('change',event => {
 });
 
 async function openPayments() {
+    clearRegisterPreview();
     const version = ++paymentVersion;
     byId('payment-status').textContent = '';
     const [registers, accounts, companies, supplements] = await Promise.allSettled([
@@ -2375,13 +2381,19 @@ async function openPaymentRegister(id) {
         if (!result.open) result.showModal();
         byId('payment-dialog-status').textContent = '';
         byId('payment-register-title').textContent = 'Реестр №' + id + ' · ' + paymentStates[register.state];
+        const meta=byId('payment-register-meta');meta.replaceChildren();
+        for(const [label,value] of [['Создан',register.created_at],['Автор (ID)',register.created_by],['Компания',register.company_name??paymentCompanyNames.get(String(register.company_id))],['Коэффициент',register.coefficient],['Действует с',register.coefficient_from],['Плановая дата',register.planned_date],['Фактическая дата',register.actual_date],['Подтвердил (ID)',register.confirmed_by],['Номер операции',register.external_reference]]){
+            const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=label;dd.textContent=value??'—';meta.append(dt,dd);
+        }
+        byId('payment-register-unit').value='all';
         for (const key of ['payment-line-rows','payment-events','payment-actions']) byId(key).replaceChildren();
         byId('payment-transition').hidden = true;
         byId('payment-transition').reset();
         for (const line of register.lines) {
             fillPaymentRow(byId('payment-line-rows'),[line.employee_name ?? line.user_id,line.restaurant_key,line.month_start,
-                line.hourly_rate,line.whole_hours,line.amount,line.debt_after]);
+                line.hourly_rate,line.whole_hours,register.state==='draft'?line.requested:line.amount,line.debt_after]);
         }
+        renderRegisterUnit();
         const whole = register.lines.reduce((hours,line) => hours + (line.whole_hours ?? 0),0);
         byId('register-totals').textContent = register.state === 'draft' ? 'Суммы будут проверены при резервировании' :
             'Часы выплаты: ' + whole + ' · ' + (register.state === 'confirmed' ? 'Выплачено' : 'Сумма по реестру') +
@@ -2498,13 +2510,58 @@ legacyPeriodForm.addEventListener('submit',async event => {
     } finally { button.disabled = false; }
 });
 
-byId('payment-create').addEventListener('submit',event => {
-    event.preventDefault();
-    const form = event.currentTarget, data = paymentFields(form);
-    const lines = paymentAccountRows.flatMap((item,index) => data['amount-'+index]?.trim() ? [{
-        restaurant_key:item.restaurant_key,month_start:item.month_start,user_id:item.user_id,amount:paymentAmount(data['amount-'+index])
-    }] : []);
-    savePayment(form,paymentApi,rememberPaymentRequest(form,{company_id:Number(data.company_id),planned_date:data.planned_date,lines},'request_id'));
+function renderRegisterUnit(){
+    const unit=byId('payment-register-unit').value;
+    const table=byId('payment-line-rows').closest('table');
+    for(const row of table.rows)for(const [i,cell] of [...row.cells].entries())cell.hidden=unit==='rubles'?[3,4].includes(i):unit==='hours'?[5,6].includes(i):false;
+}
+byId('payment-register-unit').addEventListener('change',renderRegisterUnit);
+function clearRegisterPreview(){
+    registerPreviewVersion++;registerPreview=null;
+    if(byId('payment-preview').open)byId('payment-preview').close();
+    for(const id of ['payment-preview-company','payment-preview-policy','payment-preview-summary','payment-preview-rows','payment-preview-status'])byId(id).replaceChildren();
+}
+function registerInput(){
+    const form=byId('payment-create'),data=paymentFields(form);
+    const lines=visiblePaymentSelection().filter(row=>row.querySelector('[type=checkbox]').checked).map(row=>{
+        const i=Number(row.dataset.account),item=paymentAccountRows[i];
+        return {restaurant_key:item.restaurant_key,month_start:item.month_start,user_id:item.user_id,amount:paymentAmount(data['amount-'+i]||'')};
+    });
+    return {company_id:Number(data.company_id),planned_date:data.planned_date,lines};
+}
+byId('payment-create').addEventListener('submit',async event=>{
+    event.preventDefault();clearRegisterPreview();
+    const form=event.currentTarget,body=registerInput(),revision=sessionRevision,version=registerPreviewVersion,button=event.submitter;
+    if(!body.lines.length){paymentStatus('Выберите сотрудников к выплате');return;}
+    button.disabled=true;
+    try{
+        const result=await api(paymentApi+'/preview',{body:JSON.stringify(body)});
+        if(revision!==sessionRevision||version!==registerPreviewVersion)return;
+        registerPreview={body,result};
+        byId('payment-preview-company').textContent=result.company_name+' · '+result.planned_date+' · коэффициент '+result.coefficient;
+        byId('payment-preview-policy').textContent=(result.policy?'Расчёт по действующей политике.':'Предварительный расчёт: финансовая политика выключена.')+' Коэффициент справочный. Черновик не резервирует деньги; суммы повторно проверяются при резервировании.';
+        const sum=key=>formatPaymentCents(result.lines.reduce((n,row)=>n+paymentCents(row[key]),0n));
+        byId('payment-preview-summary').append(...[['Сотрудников',new Set(result.lines.map(row=>row.user_id)).size],['Запрошено',sum('requested')],['Расчётная сумма',sum('amount')],['Остаток после резерва',sum('debt_after')]].map(([label,value])=>{
+            const div=document.createElement('div'),small=document.createElement('small'),strong=document.createElement('strong');small.textContent=label;strong.textContent=value;div.append(small,strong);return div;
+        }));
+        for(const line of result.lines)fillPaymentRow(byId('payment-preview-rows'),[line.employee_name,restaurantNames.get(line.restaurant_key)||line.restaurant_key,line.month_start,line.requested,line.hourly_rate,line.whole_hours,line.amount,line.debt_after]);
+        byId('payment-preview').showModal();
+    }catch(error){if(revision===sessionRevision&&version===registerPreviewVersion)paymentStatus(error.message);}finally{button.disabled=false;}
+});
+byId('payment-preview-confirm').addEventListener('click',async event=>{
+    const preview=registerPreview,revision=sessionRevision,version=registerPreviewVersion,button=event.currentTarget;
+    if(!preview)return;
+    if(JSON.stringify(registerInput())!==JSON.stringify(preview.body)){byId('payment-preview-status').textContent='Выбор изменился. Вернитесь к суммам и повторите предпросмотр.';return;}
+    button.disabled=true;
+    try{
+        const form=byId('payment-create');
+        const body=rememberPaymentRequest(form,{...preview.body,preview_fingerprint:preview.result.fingerprint},'request_id');
+        const result=await api(paymentApi,{body:JSON.stringify(body)});
+        if(revision!==sessionRevision||version!==registerPreviewVersion)return;
+        paymentRequests.delete(form);form.reset();clearRegisterPreview();showPage(9);
+        if(result.id)await openPaymentRegister(result.id);
+        if(revision===sessionRevision)paymentStatus('Черновик сформирован. Резервирование выполняется отдельно.');
+    }catch(error){if(revision===sessionRevision&&version===registerPreviewVersion)byId('payment-preview-status').textContent=error.message;}finally{button.disabled=false;}
 });
 byId('payment-transition').addEventListener('submit',event => {
     event.preventDefault();

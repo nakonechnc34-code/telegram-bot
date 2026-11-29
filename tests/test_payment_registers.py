@@ -299,3 +299,23 @@ def test_supplement_draft_return_revision_and_accounting(payout_database):
     assert register.supplement_options(22)["employees"] == []
     with pytest.raises(register.RegisterConflict):
         register.create_supplement(22,str(uuid4()),"a",MONTH,7,Decimal(100),"Scope")
+
+def test_register_preview_has_no_side_effect_and_rejects_changed_financial_data(payout_database,monkeypatch):
+    company=register.add_company(11,"Preview",MONTH,Decimal("1.1250"))
+    lines=[("a",MONTH,7,Decimal("1000.00"))]
+    preview=register.preview_register(company,DAY,lines)
+    assert preview["lines"][0]["whole_hours"] == 2
+    assert preview["lines"][0]["amount"] == Decimal("700.00")
+    assert register.recent_registers() == []
+    assert register.recent_accounts(MONTH)[0]["reserved"] == 0
+    register.add_coefficient(11,company,DAY,Decimal("1.2500"))
+    with pytest.raises(register.RegisterConflict,match="Обновите предпросмотр"):
+        register.create_register(11,str(uuid4()),company,DAY,lines,preview["fingerprint"])
+    assert register.recent_registers() == []
+    fresh=register.preview_register(company,DAY,lines)
+    request_id=str(uuid4())
+    draft=register.create_register(11,request_id,company,DAY,lines,fresh["fingerprint"])
+    assert draft["state"] == "draft"
+    assert register.recent_registers()[0]["employee_count"] == 1
+    assert register.recent_accounts(MONTH)[0]["reserved"] == 0
+    assert register.create_register(11,request_id,company,DAY,lines,fresh["fingerprint"])["id"] == draft["id"]

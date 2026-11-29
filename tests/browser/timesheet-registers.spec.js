@@ -76,9 +76,17 @@ test('payment selection follows the restaurant filter without submitting hidden 
   await page.goto('/timesheet.html');
   await page.getByRole('navigation').getByRole('button',{name:'Выплаты',exact:true}).click();
   await expect(page.locator('#payment-account-rows tr')).toHaveCount(2);
+  await expect(page.locator('#payment-available')).toHaveText(/4\s000,00 ₽/);
   await page.locator('#payment-select-all').check();
   await expect(page.locator('#payment-picked')).toHaveText('2');
   await page.locator('#payment-account-restaurant').selectOption('b');
+  await expect(page.locator('#payment-picked')).toHaveText('1');
+  await expect(page.locator('#payment-available')).toHaveText(/2\s000,00 ₽/);
+  await page.locator('#payment-account-search').fill('Никого');
+  await expect(page.locator('#payment-available')).toHaveText('0,00 ₽');
+  await expect(page.locator('#payment-picked')).toHaveText('0');
+  await page.locator('#payment-account-search').fill('');
+  await expect(page.locator('#payment-available')).toHaveText(/2\s000,00 ₽/);
   await expect(page.locator('#payment-picked')).toHaveText('1');
   await page.locator('#payment-create [name=planned_date]').fill('2026-11-28');
   await page.locator('#payment-create button[type=submit]').click();

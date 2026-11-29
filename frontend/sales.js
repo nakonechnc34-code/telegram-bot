@@ -628,6 +628,8 @@
         bar.innerHTML='<div class="executive-profile-bar"><label>Рабочее пространство <select class="form-input" id="executive-profile-select"></select></label><button type="button" class="btn btn-secondary" id="executive-customize" aria-expanded="false">Настроить дашборд</button></div><div class="executive-layout-options" hidden></div>';
         grid.before(bar);
         const toggle=bar.querySelector('#executive-customize'), options=bar.querySelector('.executive-layout-options'), profileSelect=bar.querySelector('#executive-profile-select');
+        const actions=document.querySelector('.v47-page-actions');actions.querySelector('#executive-customize')?.remove();actions.prepend(toggle);
+        options.prepend(bar.querySelector('.executive-profile-bar'));
         const fillProfiles=()=>{const config=executiveProfiles();profileSelect.replaceChildren();Object.entries(config.profiles).forEach(([id,p])=>{const op=document.createElement('option');op.value=id;op.textContent=p.name;profileSelect.append(op);});profileSelect.value=config.active;};
         fillProfiles();
         const switchProfile=id=>{const config=executiveProfiles();if(!Object.prototype.hasOwnProperty.call(config.profiles,id))return;config.active=id;executiveWriteProfiles(config);Object.assign(layout,normalizeExecutiveLayout(config.profiles[id]));apply();if(editing)refresh();};
@@ -636,7 +638,7 @@
         let editing=false, dragged=null;
         const apply=()=>{layout.order.forEach(id=>{const c=cards.get(id);if(c){grid.append(c);c.hidden=!editing&&layout.hidden.includes(id);c.draggable=editing;c.classList.toggle('executive-editable',editing);const detail=c.querySelector('.executive-metric-open');if(detail)detail.disabled=editing;}});const chart=DOM.content.querySelector('.sales-chart-filter-layout');if(chart){chart.dataset.chartSize=layout.chartSize;chart.dataset.chartWidth=layout.chartWidth;layout.widgets.forEach(id=>{const w=widgets.get(id);if(w){chart.append(w);w.hidden=!editing&&layout.hiddenWidgets.includes(id);w.classList.toggle('v47-wide',layout.wideWidgets.includes(id));w.classList.toggle('v47-editing',editing);w.draggable=editing;}});}grid.closest('.v47-overview').classList.toggle('v47-compact',layout.compact);};
         const refresh=()=>{
-            options.replaceChildren();
+            const profileBar=options.querySelector('.executive-profile-bar')||bar.querySelector('.executive-profile-bar');options.replaceChildren(profileBar);
             layout.order.forEach(id=>{
                 const card=cards.get(id);if(!card)return;
                 const line=document.createElement('div');line.className='executive-layout-option';
@@ -670,7 +672,7 @@
             sizeControls.forEach(([key,title,values])=>{const label=document.createElement('label'),select=document.createElement('select');label.textContent=title;select.className='form-input';select.setAttribute('aria-label',title);values.forEach(([value,text])=>{const o=document.createElement('option');o.value=value;o.textContent=text;select.append(o);});select.value=layout[key];select.onchange=()=>{layout[key]=select.value;apply();};label.append(select);sizes.append(label);});
             options.append(sizes,profileTools);
         };
-        toggle.onclick=()=>{editing=!editing;toggle.textContent=editing?'Готово':'Настроить дашборд';toggle.setAttribute('aria-expanded',String(editing));options.hidden=!editing;if(editing)refresh();else executiveSave(layout);apply();};
+        toggle.onclick=()=>{editing=!editing;toggle.textContent=editing?'Готово':'Настроить дашборд';toggle.setAttribute('aria-expanded',String(editing));options.hidden=!editing;bar.hidden=!editing;if(editing)refresh();else executiveSave(layout);apply();};
         let draggedWidget=null;
         widgets.forEach((w,id)=>{
             w.addEventListener('dragstart',e=>{if(!editing){e.preventDefault();return;}draggedWidget=id;e.dataTransfer.setData('text/plain',id);e.dataTransfer.effectAllowed='move';});
@@ -695,7 +697,7 @@
             function tick(now){if(!value.isConnected)return;const t=Math.min(1,(now-start)/340);value.textContent=t===1?final:format(prev+(target-prev)*(1-Math.pow(1-t,3)));if(t<1)requestAnimationFrame(tick);}
             requestAnimationFrame(tick);
         });
-        apply();
+        bar.hidden=true;apply();
     }
 
     async function renderExecutivePlans(){
@@ -760,7 +762,7 @@
             const cards=Array.from(DOM.content.querySelectorAll('.sales-v2-kpi:not([hidden])'));
             if(!cards.length){showToast('Дождитесь загрузки данных','error');return;}
             const rows=[['Канал продаж',executiveChannelLabels[state.dashboardData?.overview?.channel||'all']||'Все каналы'],['Показатель','Значение','Предыдущий период'],...cards.map(card=>[card.querySelector('.sales-v2-kpi-heading span:last-child').textContent,(card.dataset.executiveValue===''?'—':card.dataset.executiveFormat==='number'?formatNumber(Number(card.dataset.executiveValue)):card.dataset.executiveFormat==='percent'?Number(card.dataset.executiveValue).toFixed(1)+'%':money(Number(card.dataset.executiveValue))),card.querySelector('.sales-kpi-comparison b')?.textContent||'—'])];
-            const originalChart=state.dashboardData?.turnover_chart;
+            const originalChart=state.dashboardData?.turnover_chart?executiveChartWindow(state.dashboardData.turnover_chart):null;
             const mode=document.getElementById('exec-chart-mode')?.value||'interval';
             const metric=document.getElementById('v47-chart-metric')?.value||'sales';
             const chart=originalChart?executiveChartData(originalChart,mode,metric):null;
@@ -951,7 +953,7 @@
 
     function renderDashboard(data) {
         const {overview:o, daily_trend:trend=[], by_restaurant:restaurants=[], by_order_type:orderTypes=[], previous_total_sales:previousSales=0, imports=[]} = data;
-        const turnoverChart=data.turnover_chart||{points:[],granularity:'day',previous_has_data:false};
+        const turnoverChart=executiveChartWindow(data.turnover_chart||{points:[],granularity:'day',previous_has_data:false});
         const view=state.view;
         const intro = (title,subtitle,tag='ДАННЫЕ ИЗ ОТЧЁТОВ') => '<div class="intro"><div><h2>'+title+'</h2><p>'+subtitle+'</p></div><span class="eyebrow-tag">'+tag+'</span></div>';
         const table=(title,heads,rows,empty='Нет данных за выбранный период')=>'<section class="table-wrap"><div class="table-title">'+title+'</div><table class="table"><thead><tr>'+heads.map(h=>'<th>'+h+'</th>').join('')+'</tr></thead><tbody>'+(rows||'<tr><td colspan="'+heads.length+'" class="text-center">'+empty+'</td></tr>')+'</tbody></table></section>';
@@ -1001,8 +1003,9 @@
             const kpi=(id,icon,title,value,subtitle,change,raw,fmt='money')=>'<article class="sales-v2-kpi" data-executive-card="'+id+'" data-executive-value="'+(raw==null?'':Number(raw))+'" data-executive-format="'+fmt+'"><div class="sales-v2-kpi-heading"><span class="sales-v2-icon" aria-hidden="true">'+icon+'</span><span>'+title+'</span></div><strong>'+value+'</strong><div class="sales-v2-kpi-footer"><span>'+subtitle+'</span></div>'+change+'</article>';
                         const deliveryAmount=orderTypes.filter(r=>r.type==='Доставка').reduce((n,r)=>n+Number(r.sales||0),0);
             const deliveryShare=total>0?100*deliveryAmount/total:null;
+            const hallShare=total>0?100*Number(orderTypes.find(r=>r.type==='Зал')?.sales||0)/total:null;
 
-            const availableDates=DOM.dateFrom.value&&DOM.dateTo.value?formatDate(DOM.dateFrom.value)+' — '+formatDate(DOM.dateTo.value):(trend.length?formatDate(trend[0].date)+' — '+formatDate(trend[trend.length-1].date):'Нет загруженных данных');
+            const availableDates=DOM.dateFrom.value&&DOM.dateTo.value?formatDate(DOM.dateFrom.value)+(DOM.dateFrom.value===DOM.dateTo.value?'':' — '+formatDate(DOM.dateTo.value)):(trend.length?formatDate(trend[0].date)+' — '+formatDate(trend[trend.length-1].date):'Нет загруженных данных');
             const available=availableRestaurants();
             const selectedRestaurants=DOM.restaurantSelect.value?[DOM.restaurantSelect.value]:effectiveRestaurantKeys()??available.map(r=>r.key);
             const widgets=executiveOverviewWidgets(data);
@@ -1013,11 +1016,11 @@
                 '<div class="executive-comparison-note v47-comparison"><strong>Текущий период: '+esc(availableDates)+(o.cutoff_hour==null?'':' · до '+String(o.cutoff_hour).padStart(2,'0')+':00 МСК')+'</strong><span>Сравнение: '+esc(prior.date_from?formatDate(prior.date_from)+(prior.date_to&&prior.date_to!==prior.date_from?' — '+formatDate(prior.date_to):''):'Нет данных о периоде сравнения')+(o.cutoff_hour==null?'':' · до '+String(o.cutoff_hour).padStart(2,'0')+':00 МСК')+'</span></div>'+
                 '<div class="sales-v2-kpis sales-v4-kpis sales-compact-kpis">'+
                   kpi('sales','₽','Чистый товарооборот',total==null?'—':money(total),'к предыдущему периоду',comparison(total,prior.total_sales,money),total)+
-                  kpi('change','₽','Изменение ТО',total==null||prior.total_sales==null?'—':money(total-prior.total_sales),'К периоду сравнения','',total==null||prior.total_sales==null?null:total-prior.total_sales)+
-                  kpi('hall','₽','Продажи в зале',total==null?'—':money(orderTypes.find(r=>r.type==='Зал')?.sales||0),'За выбранный период',comparison(total==null?null:(orderTypes.find(r=>r.type==='Зал')?.sales||0),prior.hall_sales,money),total==null?null:(orderTypes.find(r=>r.type==='Зал')?.sales||0))+
+                  kpi('change','↗','Изменение ТО',total==null||prior.total_sales==null?'—':money(total-prior.total_sales),'Было '+(prior.total_sales==null?'—':money(prior.total_sales)),'',total==null||prior.total_sales==null?null:total-prior.total_sales)+
+                  kpi('hall','₽','Продажи в зале',total==null?'—':money(orderTypes.find(r=>r.type==='Зал')?.sales||0),hallShare==null?'Доля зала: —':hallShare.toFixed(1)+'% от товарооборота',comparison(total==null?null:(orderTypes.find(r=>r.type==='Зал')?.sales||0),prior.hall_sales,money),total==null?null:(orderTypes.find(r=>r.type==='Зал')?.sales||0))+
                   kpi('delivery','₽','Доставка',total==null?'—':money(deliveryAmount),deliveryShare==null?'Доля доставки: —':'Доля доставки: '+deliveryShare.toFixed(1)+'%',comparison(total==null?null:deliveryAmount,prior.delivery_sales,money),total==null?null:deliveryAmount)+
-                  kpi('checks','▣','Количество чеков',o.checks==null?'—':formatNumber(o.checks),'Количество заказов',comparison(o.checks,prior.checks,formatNumber),o.checks,'number')+
-                  kpi('average','▤','Средний чек',o.avg_check==null?'—':money(o.avg_check),'Среднее значение за период',comparison(o.avg_check,prior.avg_check,money),o.avg_check)+
+                  kpi('checks','▣','Количество чеков',o.checks==null?'—':formatNumber(o.checks),'',comparison(o.checks,prior.checks,formatNumber),o.checks,'number')+
+                  kpi('average','▤','Средний чек',o.avg_check==null?'—':money(o.avg_check),'',comparison(o.avg_check,prior.avg_check,money),o.avg_check)+
                   kpi('discounts','%','Скидки',o.discounts==null?'—':money(o.discounts),o.discounts==null||total==null||total+o.discounts<=0?'Нет данных о доле':(100*o.discounts/(total+o.discounts)).toFixed(1)+'% от ТО до скидок',comparison(o.discounts,prior.discounts,money),o.discounts)+
                 '</div>'+
                 '<div class="sales-chart-filter-layout">'+
@@ -1157,6 +1160,12 @@
 
     // One observer per dashboard; release it when leaving or replacing the chart.
     let executiveChartCleanup=null;
+    function executiveChartWindow(chart){
+        if(chart.granularity!=='hour'||!Number.isInteger(chart.cutoff_hour))return chart;
+        const points=(chart.points||[]).filter(p=>{const h=Number(String(p.label).split(':')[0]);return Number.isInteger(h)&&h<chart.cutoff_hour;});
+        const first=points.findIndex(p=>p.has_data===true||p.previous_has_data===true);
+        return {...chart,points:first<0?points:points.slice(first)};
+    }
     function executiveChartData(chart,mode,metric='sales'){
         if(metric!=='sales'){chart={...chart,metric,points:(chart.points||[]).map(p=>({...p,total:p[metric]??null,hall:null,delivery:null,previous:{total:p.previous?.[metric]??null,hall:null,delivery:null}}))};}
         if(mode!=='cumulative')return chart;
@@ -1181,8 +1190,8 @@
         let active=-1,frame=0;
         const names={total:'Общий ТО',hall:'Зал',delivery:'Доставка'};
         const selected=()=>controls.filter(c=>c.checked&&!c.disabled).map(c=>c.dataset.salesChartSeries);
-        const clear=()=>{active=-1;tooltip.hidden=true;reading.textContent='Наведите на график или используйте стрелки на клавиатуре.';};
-        const inspect=index=>{
+        const clear=()=>{active=-1;tooltip.hidden=true;const pts=getChart().points||[];const last=pts.findLastIndex(p=>p.has_data!==false&&p.total!=null||p.previous_has_data!==false&&p.previous?.total!=null);if(last>=0){inspect(last,false);active=-1;}else reading.textContent='Нет данных за выбранный период.';};
+        const inspect=(index,showTooltip=true)=>{
             const points=getChart().points||[];
             if(!points.length){clear();return;}
             active=Math.max(0,Math.min(index,points.length-1));
@@ -1199,18 +1208,22 @@
             tooltip.replaceChildren();
             const title=document.createElement('strong');title.textContent=label;tooltip.append(title);
             lines.forEach(line=>{const el=document.createElement('span');el.textContent=line;tooltip.append(el);});
-            tooltip.hidden=false;
+            tooltip.hidden=!showTooltip;
             const width=parent.clientWidth,plot=Math.max(1,width-85);
             const x=65+(points.length===1?plot/2:plot*active/(points.length-1));
             tooltip.style.left=Math.max(0,Math.min(x+10,width-tooltip.offsetWidth))+'px';
-            reading.textContent=label+' · '+lines.join(' · ');
+            const current=point.has_data===false?null:point.total,prior=point.previous_has_data===false?null:point.previous?.total;
+            const delta=current!=null&&prior!=null?current-prior:null,change=delta!=null&&prior>0?100*delta/prior:null;
+            const fmt=v=>v==null?'—':metric==='checks'?formatNumber(v):money(v);
+            reading.replaceChildren();[[label+' · текущий',fmt(current)],[label+' · база',fmt(prior)],['Разница',delta==null?'—':(delta>0?'+':'')+fmt(delta)],['Динамика',change==null?'—':(change>0?'+':'')+change.toFixed(1)+'%']].forEach(([name,value],i)=>{const div=document.createElement('div'),small=document.createElement('small'),strong=document.createElement('strong');small.textContent=name;strong.textContent=value;if(i>1&&delta!=null)strong.className=delta>0?'positive':delta<0?'negative':'';div.append(small,strong);reading.append(div);});
+            const accessible=document.createElement('span');accessible.className='v47-sr-only';accessible.textContent=label+' · '+lines.join(' · ');reading.append(accessible);
         };
         const position=e=>{const points=getChart().points||[];const rect=canvas.getBoundingClientRect();const plot=Math.max(1,rect.width-85);inspect(Math.round((e.clientX-rect.left-65)/plot*(points.length-1)));};
         const key=e=>{const points=getChart().points||[];if(!['ArrowLeft','ArrowRight','Home','End','Escape'].includes(e.key))return;e.preventDefault();if(e.key==='Escape'){clear();return;}inspect(e.key==='Home'?0:e.key==='End'?points.length-1:active<0?0:active+(e.key==='ArrowRight'?1:-1));};
-        const redraw=()=>{cancelAnimationFrame(frame);frame=requestAnimationFrame(()=>{if(!canvas.isConnected){executiveChartCleanup?.();return;}draw();if(active>=0)inspect(active);});};
+        const redraw=()=>{cancelAnimationFrame(frame);frame=requestAnimationFrame(()=>{if(!canvas.isConnected){executiveChartCleanup?.();return;}draw();if(active>=0)inspect(active);else clear();});};
         canvas.addEventListener('pointermove',position);canvas.addEventListener('pointerdown',position);canvas.addEventListener('pointerleave',clear);canvas.addEventListener('keydown',key);canvas.addEventListener('blur',clear);
         controls.forEach(c=>c.addEventListener('change',redraw));
-        const observer=new ResizeObserver(redraw);observer.observe(parent);
+        const observer=new ResizeObserver(redraw);observer.observe(parent);clear();
         executiveChartCleanup=()=>{observer.disconnect();cancelAnimationFrame(frame);controls.forEach(c=>c.removeEventListener('change',redraw));executiveChartCleanup=null;};
     }
 
@@ -1241,16 +1254,17 @@
         const hasData=(p,key)=>{const prior=series[key].previous;const field=prior?key.slice(9):key;const source=prior?p.previous:p;return (prior?p.previous_has_data:p.has_data)!==false&&source?.[field]!=null&&Number.isFinite(Number(source[field]));};
         const pad={left:65,right:20,top:20,bottom:44}, width=Math.max(1,W-pad.left-pad.right), height=Math.max(1,H-pad.top-pad.bottom);
         const amounts=points.flatMap(p=>visible.filter(key=>hasData(p,key)).map(key=>series[key].value(p)));
-        const min=Math.min(0,...amounts),max=Math.max(1,...amounts),range=max-min;
+        const min=Math.min(0,...amounts),max=Math.max(1,...amounts)*1.12,range=max-min;
         ctx.clearRect(0,0,W,H);ctx.font='11px sans-serif';
         for(let i=0;i<=4;i++){
             const y=pad.top+height*i/4;
-            ctx.strokeStyle='#e5e7eb';ctx.beginPath();ctx.moveTo(pad.left,y);ctx.lineTo(W-pad.right,y);ctx.stroke();
-            ctx.fillStyle='#6b7280';ctx.textAlign='right';ctx.fillText(formatNumber(max-range*i/4),pad.left-8,y+4);
+            ctx.strokeStyle='#e1e7ef';ctx.setLineDash([3,4]);ctx.beginPath();ctx.moveTo(pad.left,y);ctx.lineTo(W-pad.right,y);ctx.stroke();ctx.setLineDash([]);
+            ctx.fillStyle='#6b7280';ctx.textAlign='right';const v=max-range*i/4;ctx.fillText(Math.abs(v)>=1e6?(v/1e6).toFixed(1)+' млн':Math.abs(v)>=1000?(v/1000).toFixed(Math.abs(v)<10000?1:0)+' тыс.':formatNumber(v),pad.left-8,y+4);
         }
         visible.forEach((key,seriesIndex)=>{
             const item=series[key];ctx.strokeStyle=item.color;ctx.lineWidth=2.5;
             if(mode==='interval'){const bw=Math.max(1,Math.min(18,width/Math.max(1,points.length)/Math.max(1,visible.length+1))),zero=pad.top+height*max/range;ctx.fillStyle=item.color;points.forEach((p,i)=>{if(!hasData(p,key))return;const x=pad.left+(points.length===1?width/2:width*i/(points.length-1))+(seriesIndex-(visible.length-1)/2)*bw,y=pad.top+height*(max-item.value(p))/range;ctx.fillRect(x-bw/2,Math.min(y,zero),bw-0.5,Math.abs(zero-y));});return;}
+            if(key==='total'&&mode==='cumulative'){const gradient=ctx.createLinearGradient(0,pad.top,0,pad.top+height);gradient.addColorStop(0,'#c9253524');gradient.addColorStop(1,'#c9253500');let segment=[];const fill=()=>{if(segment.length<2){segment=[];return;}ctx.beginPath();segment.forEach(([x,y],i)=>i?ctx.lineTo(x,y):ctx.moveTo(x,y));const zero=pad.top+height*max/range;ctx.lineTo(segment.at(-1)[0],zero);ctx.lineTo(segment[0][0],zero);ctx.closePath();ctx.fillStyle=gradient;ctx.fill();segment=[];};points.forEach((p,i)=>{if(!hasData(p,key)){fill();return;}segment.push([pad.left+(points.length===1?width/2:width*i/(points.length-1)),pad.top+height*(max-item.value(p))/range]);});fill();}
             ctx.setLineDash(item.previous?[6,4]:[]);
             ctx.beginPath();let drawing=false;
             points.forEach((p,i)=>{

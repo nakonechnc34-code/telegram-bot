@@ -1743,8 +1743,10 @@ async def handle_report_center(request):
         restaurant=request.query.get("restaurant","")
         territory=request.query.get("territory","")
         search=request.query.get("search","").strip()
-        company=request.query.get("company","")
-        company=_positive_id(company) if company else None
+        raw_company=request.query.get("company","")
+        company=_positive_id(raw_company) if raw_company else None
+        if raw_company and not company:
+            raise ValueError
         if kind not in ("hours","accruals","balances") or (last-first).days>366 or len(restaurant)>255 or len(search)>200 or (territory and not re.fullmatch(r"[0-9]{1,19}|unassigned",territory)):
             raise ValueError
         if company and kind!="balances":

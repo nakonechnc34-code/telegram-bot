@@ -27,7 +27,9 @@ async function cachedApi(path, body, ttl = 30000) {
     const key = path + (body ? JSON.stringify(body) : '');
     const now = Date.now();
     if (_cacheData[key] && now - _cacheData[key].time < ttl) return _cacheData[key].data;
+    const token = getToken();
     const data = await api(path, body);
+    if (token !== getToken()) throw new Error('unauthorized');
     _cacheData[key] = { data, time: now };
     return data;
 }
@@ -56,18 +58,21 @@ function fmtDate(iso, withTime) {
 }
 
 async function api(path, body) {
+    const sessionToken = getToken();
     const res = await fetch(path, {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
-            'Authorization': 'Bearer ' + getToken(),
+            'Authorization': 'Bearer ' + sessionToken,
         },
         body: JSON.stringify(body || {}),
     });
+    if (sessionToken !== getToken()) throw new Error('unauthorized');
     if (res.status === 401) { clearToken(); showLogin(); throw new Error('unauthorized'); }
     if (res.status === 403) {
         let j = {};
         try { j = await res.json(); } catch (e) {}
+        if (sessionToken !== getToken()) throw new Error('unauthorized');
         if (j.error === 'fired') { clearToken(); showLogin(); throw new Error('fired'); }
         throw new Error(j.error || 'forbidden');
     }
@@ -76,7 +81,9 @@ async function api(path, body) {
         try { const j = await res.json(); msg = j.detail || j.error || msg; } catch (e) {}
         throw new Error(msg);
     }
-    return res.json();
+    const result = await res.json();
+    if (sessionToken !== getToken()) throw new Error('unauthorized');
+    return result;
 }
 
 async function uploadFile(file) {
@@ -111,25 +118,75 @@ function isHR() {
     return String(ME.position || '').trim().toUpperCase() === 'HR';
 }
 function canPublish() { return isSuperAdmin() || isHR(); }
+function workspaceAssignedPermission(permissions, key) {
+    let p=permissions;
+    if(typeof p==='string'){try{p=JSON.parse(p);}catch(_){return false;}}
+    if(!p||typeof p!=='object'||Array.isArray(p)||!Object.hasOwn(p,key))return false;
+    const value=p[key];
+    // Sales and CONTROL require literal boolean true. Other grants follow the server's legacy parser.
+    if(['sales_access','control_access','control_view_all','control_manage'].includes(key))return value===true;
+    return value===true||value===1||value==='1'||(typeof value==='string'&&value.toLowerCase()==='true');
+}
 function hasPerm(perm) {
     if (!ME) return false;
+    if (['sales_access','timesheet_access','control_access','control_view_all','control_manage'].includes(perm)) {
+        return ['role','direct'].includes(workspacePermissionCell(ME,perm));
+    }
     if (ME.is_super_admin || isHR()) return true;
-    return !!(ME.permissions && ME.permissions[perm]);
+    return workspaceAssignedPermission(ME.permissions,perm);
+}
+
+
+let workspaceFormBaseline=null;
+let workspaceFormRevision=0;
+function workspaceFormSnapshot() {
+    const body=$('modal-body');
+    if(!body)return '';
+    const fields=[...body.querySelectorAll('input,select,textarea,[contenteditable="true"]')].filter(el=>!['perm-search','perm-assigned','paste-table-area'].includes(el.id)&&el.type!=='button'&&el.type!=='submit');
+    return JSON.stringify(fields.map(el=>[
+        el.id||el.name||el.getAttribute('data-col')||'',
+        el.isContentEditable?el.innerHTML:el.type==='checkbox'||el.type==='radio'?el.checked:el.type==='file'?[...el.files].map(f=>[f.name,f.size,f.lastModified]):el.value
+    ]).concat([...body.querySelectorAll('#n-image-preview,#n-image-preview-edit,#std-image-preview,#std-file-preview-box,#std-file-name')].map(el=>[el.id,el.getAttribute('src'),el.style.display,el.textContent])));
+}
+function workspaceDirtyForm() {
+    return workspaceFormBaseline!==null && $('modal-overlay')?.classList.contains('show') && workspaceFormSnapshot()!==workspaceFormBaseline;
+}
+function workspaceCanDismiss() {
+    return !workspaceDirtyForm()||window.confirm('Есть несохранённые изменения. Закрыть форму без сохранения?');
 }
 
 function openModal(title, bodyHtml, footerHtml, opts) {
+    workspaceFormBaseline=null;
+    const revision=++workspaceFormRevision;
     opts = opts || {};
     const titleEl = $('modal-title'); if (titleEl) titleEl.textContent = title;
     const bodyEl = $('modal-body'); if (bodyEl) bodyEl.innerHTML = bodyHtml;
     const footerEl = $('modal-footer'); if (footerEl) footerEl.innerHTML = footerHtml || '';
-    const boxEl = $('modal-box'); if (boxEl) boxEl.className = 'modal' + (opts.wide ? ' wide' : '');
+    const boxEl = $('modal-box'); if (boxEl) boxEl.className = 'modal' + (opts.wide ? ' wide' : '') + (opts.drawer ? ' workspace-record-drawer' : '');
     const overlayEl = $('modal-overlay'); if (overlayEl) overlayEl.classList.add('show');
+    // Capture after synchronous editor initialization (table rows, selects, existing attachments).
+    queueMicrotask(()=>{
+        if(revision!==workspaceFormRevision||!overlayEl?.classList.contains('show'))return;
+        if($('modal-footer')?.querySelector('button[id*="save"],#create-news-btn'))workspaceFormBaseline=workspaceFormSnapshot();
+    });
 }
 function closeModal() {
+    workspaceFormBaseline=null;
+    workspaceFormRevision++;
     const overlayEl = $('modal-overlay'); if (overlayEl) overlayEl.classList.remove('show');
 }
 
 function showLogin() {
+    ME = null;
+    _adminPermsMap = {};
+    window._restaurants = [];
+    window._tuCandidates = [];
+    closeModal();
+    closeSidebar();
+    for (const id of ['modal-body','modal-footer','page-content','toasts']) {
+        const node = $(id);
+        if (node) node.replaceChildren();
+    }
     const appEl = $('app'); const loginScreenEl = $('login-screen');
     if (appEl) appEl.style.display = 'none';
     if (loginScreenEl) loginScreenEl.style.display = 'flex';
@@ -201,7 +258,8 @@ const PAGE_TITLES = {
     admins: 'Администраторы', reports: 'Отчёты', audit: 'История'
 };
 
-function navigate(page) {
+function navigate(page, options) {
+    if (!ME || !getToken() || (page === 'admins' && !isSuperAdmin()) || !Object.hasOwn(PAGE_LOADERS, page)) return;
     document.querySelectorAll('.nav-item').forEach(item => {
         item.classList.toggle('nav-item--active', item.dataset.page === page);
     });
@@ -211,7 +269,7 @@ function navigate(page) {
     $('page-content').innerHTML = '<div class="loading">Загрузка...</div>';
     const loader = PAGE_LOADERS[page];
     if (loader) {
-        loader().then(() => refreshCounters()).catch(e => {
+        loader(options).then(() => refreshCounters()).catch(e => {
             console.error('load:', e);
             if (e.message !== 'unauthorized' && e.message !== 'fired') {
                 $('page-content').innerHTML = '<div class="empty">Ошибка: ' + esc(e.message) + '</div>';
@@ -339,7 +397,42 @@ async function loadDashboard() {
 // ═══════════════════════════════════════════
 // USERS
 // ═══════════════════════════════════════════
-async function loadUsers() {
+
+/* Presentation preferences: an allowlist of fixed values only. */
+// Column visibility remains independent of the removed saved-view feature.
+const WORKSPACE_COLUMNS_KEY='wokker_workspace_columns_v1';
+function workspaceReadColumns() {
+    try {
+        const saved=localStorage.getItem(WORKSPACE_COLUMNS_KEY);
+        const cols=saved===null?JSON.parse(localStorage.getItem('wokker_workspace_views_v1')||'{}')?.columns:JSON.parse(saved);
+        return Array.isArray(cols)?[...new Set(cols.filter(n=>[0,2,3,4].includes(n)))]:[];
+    } catch (_) {return [];}
+}
+function workspaceSaveColumns(columns) {
+    try {localStorage.setItem(WORKSPACE_COLUMNS_KEY,JSON.stringify(columns));}
+    catch (_) {toast('Браузер не разрешил сохранить настройки столбцов','error');}
+}
+function workspaceRetireSavedViews() {
+    try {
+        // Preserve the existing column preference, discard obsolete filter presets.
+        if(localStorage.getItem(WORKSPACE_COLUMNS_KEY)===null&&localStorage.getItem('wokker_workspace_views_v1')!==null)
+            localStorage.setItem(WORKSPACE_COLUMNS_KEY,JSON.stringify(workspaceReadColumns()));
+        localStorage.removeItem('wokker_workspace_views_v1');
+        localStorage.removeItem('wokker_workspace_views_extra_v1');
+    }catch(_){}
+}
+workspaceRetireSavedViews();
+function workspaceUserColumns(table, hidden) {
+    if(!table?.isConnected)return;
+    for(const row of table.closest('table').rows) {
+        if(row.cells.length!==6)continue;
+        [...row.cells].forEach((cell,i)=>{cell.hidden=hidden.includes(i);});
+    }
+}
+
+async function loadUsers(options = {}) {
+    let restaurantKey = typeof options?.restaurantKey === 'string' ? options.restaurantKey : '';
+    const restaurantName = typeof options?.restaurantName === 'string' ? options.restaurantName : '';
     const canCreate = hasPerm('users_create');
 
     $('page-content').innerHTML = `
@@ -354,6 +447,10 @@ async function loadUsers() {
                     ${canCreate ? '<button class="btn btn--primary" onclick="openAddUser()">Добавить</button>' : ''}
                 </div>
             </div>
+            <div class="workspace-view-toolbar">
+                <details id="wk-users-columns"><summary>Столбцы</summary><div class="workspace-column-options">${[[0,'Логин'],[2,'Должность'],[3,'Ресторан'],[4,'Статус']].map(([i,label])=>`<label><input type="checkbox" data-wk-column="${i}"> ${label}</label>`).join('')}<button type="button" class="btn btn--sm btn--ghost" id="wk-users-columns-reset">Все столбцы</button></div></details>
+            </div>
+            ${restaurantKey ? `<div class="workspace-scope" id="users-restaurant-scope"><span>Ресторан: <strong>${esc(restaurantName || restaurantKey)}</strong></span><button type="button" class="btn btn--sm btn--ghost" id="users-clear-restaurant">Сбросить фильтр</button></div>` : ''}
             <div class="table-wrap">
                 <table class="t">
                     <thead>
@@ -372,7 +469,27 @@ async function loadUsers() {
         </div>`;
 
     let currentTab = 'active';
-    let currentSearch = '';
+    let hiddenColumns = workspaceReadColumns();
+    let currentSearch = typeof options?.search === 'string' ? options.search.slice(0,100) : '';
+    const table = $('users-table');
+    const sessionToken = getToken();
+    let requestId = 0;
+    const columnsBox=$('wk-users-columns');
+    const syncColumns=()=>{
+        columnsBox.querySelectorAll('[data-wk-column]').forEach(input=>{input.checked=!hiddenColumns.includes(Number(input.dataset.wkColumn));});
+        workspaceUserColumns(table,hiddenColumns);
+    };
+    syncColumns();
+    columnsBox.addEventListener('change',()=>{
+        hiddenColumns=[...columnsBox.querySelectorAll('[data-wk-column]:not(:checked)')].map(input=>Number(input.dataset.wkColumn));
+        workspaceSaveColumns(hiddenColumns);syncColumns();
+    });
+    $('wk-users-columns-reset').addEventListener('click',()=>{hiddenColumns=[];workspaceSaveColumns([]);syncColumns();});
+    $('users-clear-restaurant')?.addEventListener('click', () => {
+        restaurantKey = '';
+        $('users-restaurant-scope')?.remove();
+        loadUsersTable();
+    });
 
     document.querySelectorAll('[data-tab]').forEach(btn => {
         btn.addEventListener('click', () => {
@@ -384,6 +501,7 @@ async function loadUsers() {
     });
 
     const searchInput = $('users-search');
+    searchInput.value = currentSearch;
     let timer = null;
     searchInput.addEventListener('input', () => {
         currentSearch = searchInput.value;
@@ -394,16 +512,19 @@ async function loadUsers() {
     await loadUsersTable();
 
     async function loadUsersTable() {
+        const ticket = ++requestId;
+        if (!table.isConnected || getToken() !== sessionToken) return;
         try {
             const data = await cachedApi('/api/admin/users', { search: currentSearch, fired: currentTab === 'fired' }, 5000);
-            const users = data.users || [];
-            const tbody = $('users-table');
+            if (!table.isConnected || ticket !== requestId || getToken() !== sessionToken) return;
+            const users = (data.users || []).filter(u => !restaurantKey || u.restaurant_key === restaurantKey);
+            const tbody = table;
 
             tbody.innerHTML = users.map((u, i) => {
                 if (currentTab === 'fired') {
                     return `<tr>
                         <td>${u.login ? esc(u.login) : '<span class="tag">нет</span>'}</td>
-                        <td><div class="name-cell"><div class="avatar" style="background:${getAvatarGradient(i)}">${(u.full_name||'?').charAt(0).toUpperCase()}</div>${esc(u.full_name||'—')}</div></td>
+                        <td><div class="name-cell"><div class="avatar" style="background:${getAvatarGradient(i)}">${esc((u.full_name||'?').charAt(0).toUpperCase())}</div><button type="button" class="workspace-record-link" data-user-card="${i}">${esc(u.full_name||'—')}</button></div></td>
                         <td>${esc(u.position||'—')}</td>
                         <td>${esc(u.restaurant_name||'—')}</td>
                         <td><span class="tag tag--amber">Уволен</span></td>
@@ -419,9 +540,9 @@ async function loadUsers() {
                     <td>${u.login ? esc(u.login) : '<span class="tag">нет</span>'}</td>
                     <td>
                         <div class="name-cell">
-                            <div class="avatar" style="background:${getAvatarGradient(i)}">${(u.full_name||'?').charAt(0).toUpperCase()}</div>
+                            <div class="avatar" style="background:${getAvatarGradient(i)}">${esc((u.full_name||'?').charAt(0).toUpperCase())}</div>
                             <div>
-                                <div style="font-weight:800; color:var(--text-main);">${esc(u.full_name||'—')}</div>
+                                <button type="button" class="workspace-record-link" data-user-card="${i}">${esc(u.full_name||'—')}</button>
                                 <div style="font-size:12px; color:var(--text-sec); margin-top:2px;">
                                     ${u.personnel_number ? 'Таб: '+esc(u.personnel_number) : ''} 
                                     ${u.payment_type === 'fixed' ? ' • Оклад' : ' • Почасовка'}
@@ -440,10 +561,50 @@ async function loadUsers() {
                     </td>
                 </tr>`;
             }).join('') || '<tr><td colspan="6" style="text-align:center;color:var(--text-sec);padding:40px;">Нет сотрудников</td></tr>';
+            syncColumns();
+            tbody.querySelectorAll('[data-user-card]').forEach(button => button.addEventListener('click', () => {
+                if (table.isConnected && getToken() === sessionToken) openWorkspaceUserCard(users[Number(button.dataset.userCard)]);
+            }));
         } catch (e) {
-            $('users-table').innerHTML = `<tr><td colspan="6" style="text-align:center;color:var(--text-sec);padding:40px;">Ошибка: ${esc(e.message)}</td></tr>`;
+            if (!table.isConnected || ticket !== requestId || getToken() !== sessionToken) return;
+            table.innerHTML = `<tr><td colspan="6" style="text-align:center;color:var(--text-sec);padding:40px;">Ошибка: ${esc(e.message)}</td></tr>`;
         }
     }
+}
+
+// Read-only cards deliberately use the already authorized list response.
+function workspaceCardFields(fields) {
+    return '<dl class="workspace-record-fields">' + fields.map(([label, value]) =>
+        '<div><dt>' + esc(label) + '</dt><dd>' + esc(value == null || value === '' ? '—' : value) + '</dd></div>'
+    ).join('') + '</dl>';
+}
+
+function openWorkspaceUserCard(user) {
+    if (!user || !getToken() || $('page-content').dataset.page !== 'users') return;
+    const token = getToken();
+    const isFired = !!user.is_fired;
+    const canEdit = !isFired && hasPerm('users_edit');
+    const status = isFired ? 'Уволен' : 'Активен';
+    const canLinkMedbook = !isFired && ['ok','expiring','invalid'].includes(user.medbook_status);
+    const payment = user.payment_type === 'fixed' ? 'Фиксированный оклад' : user.payment_type === 'hourly' ? 'Почасовая' : '—';
+    openModal('Карточка сотрудника',
+        `<div class="workspace-record-header"><div class="workspace-record-avatar">${esc((user.full_name || '?').charAt(0).toUpperCase())}</div><div><h3>${esc(user.full_name || '—')}</h3><p>${esc(user.position || 'Должность не указана')}</p></div><span class="tag ${isFired ? 'tag--amber' : 'tag--green'}">${status}</span></div>
+        <h4 class="workspace-record-section">Основные сведения</h4>${workspaceCardFields([['Логин',user.login],['Табельный номер',user.personnel_number],['Должность',user.position],['Ресторан',user.restaurant_name],['Тип оплаты',payment],['Дата трудоустройства',user.hire_date]])}
+        ${user.restaurant_key ? '<button class="btn btn--outline" type="button" id="workspace-user-restaurant">Открыть ресторан →</button>' : ''}
+        ${canLinkMedbook ? '<button class="btn btn--outline" type="button" id="workspace-user-medbook">Медкнижка →</button>' : ''}`,
+        `<button class="btn btn--ghost" onclick="closeModal()">Закрыть</button>${canEdit ? '<button type="button" class="btn btn--primary" id="workspace-user-edit">Редактировать</button>' : ''}`, {wide:true,drawer:true});
+    const valid = () => token === getToken() && $('page-content').dataset.page === 'users';
+    $('workspace-user-edit')?.addEventListener('click', () => {
+        if (valid() && hasPerm('users_edit')) openEditUser(user.user_id);
+    });
+    $('workspace-user-medbook')?.addEventListener('click', () => {
+        if (!valid()) return;
+        closeModal(); navigate('medbooks', {userId:user.user_id});
+    });
+    $('workspace-user-restaurant')?.addEventListener('click', () => {
+        if (!valid()) return;
+        closeModal(); navigate('restaurants', {restaurantKey:user.restaurant_key});
+    });
 }
 
 async function openAddUser() {
@@ -563,9 +724,26 @@ async function restoreUser(uid) {
 // MEDBOOKS
 // ═══════════════════════════════════════════
 let _medTab = 'staff';
-async function loadMedbooks() {
-    const data = await cachedApi('/api/admin/medbooks', {});
+async function loadMedbooks(options = {}) {
+    const root = $('page-content');
+    const token = getToken();
+    const marker = document.createElement('div');
+    marker.className = 'loading'; marker.textContent = 'Загрузка...';
+    root.replaceChildren(marker);
+    let data;
+    try {
+        data = await api('/api/admin/medbooks', {});
+    } catch (e) {
+        if (marker.isConnected && token === getToken() && !['unauthorized','fired'].includes(e.message))
+            root.innerHTML = '<div class="empty">' + (e.message === 'forbidden' ? 'Нет доступа к медицинским книжкам' : 'Ошибка: ' + esc(e.message)) + '</div>';
+        return;
+    }
+    if (!marker.isConnected || token !== getToken()) return;
+    let selectedUid = options?.userId == null ? null : String(options.userId);
+    const requestedStatus=['ok','invalid','expiring'].includes(options?.status)?options.status:'all';
+    if (selectedUid !== null || requestedStatus!=='all') _medTab = 'staff';
     _medTab = _medTab || 'staff';
+    let statusFilter = requestedStatus, search = '', restaurantFilter = '', priority = false, reasonFilter = '';
     const canEdit = hasPerm('medbook_edit');
 
     $('page-content').innerHTML = `
@@ -598,29 +776,70 @@ async function loadMedbooks() {
             const ok = users.filter(u => u.medbook_status === 'ok').length;
             const exp = users.filter(u => u.medbook_status === 'expiring').length;
             const inv = users.filter(u => u.medbook_status === 'invalid').length;
+            const statuses = {ok:['tag--green','Действительна'],expiring:['tag--amber','Скоро истекает'],invalid:['tag--pink','Недействительна']};
+            const reasonLabels={missing:'Не заполнено',expired:'Просрочено',invalid_date:'Некорректная дата'};
+            const restaurants = [...new Set(users.map(u => u.restaurant_name || ''))].filter(Boolean).sort((a,b)=>a.localeCompare(b,'ru'));
             $('med-content').innerHTML = `
-                <div class="stats-grid" style="margin-bottom:24px;">
-                    <div class="neu-card neu-card--stat green"><div class="neu-card__label">Действительны</div><div class="neu-card__value" style="color:var(--green);">${ok}</div></div>
-                    <div class="neu-card neu-card--stat yellow"><div class="neu-card__label">Скоро истекают</div><div class="neu-card__value" style="color:var(--yellow);">${exp}</div></div>
-                    <div class="neu-card neu-card--stat pink"><div class="neu-card__label">Недействительны</div><div class="neu-card__value" style="color:var(--red);">${inv}</div></div>
+                <div class="workspace-doc-header"><div><h3>Контроль медицинских книжек</h3><p>Статусы рассчитаны сервером. В выборке — доступные вам сотрудники.</p></div><button type="button" class="btn btn--outline" id="med-refresh">Обновить</button></div>
+                <div class="workspace-doc-stats" aria-label="Фильтр по состоянию">
+                    ${[['all','Все сотрудники',users.length],['invalid','Недействительны',inv],['expiring','Скоро истекают',exp],['ok','Действительны',ok]].map(([key,label,count])=>`<button type="button" class="workspace-doc-stat" data-med-status="${key}" aria-pressed="${statusFilter===key}"><span>${label}</span><strong>${count}</strong></button>`).join('')}
                 </div>
+                <div class="workspace-doc-toolbar">
+                    <select class="form-select" id="med-reason" aria-label="Причина недействительности"><option value="">Все причины</option>${Object.entries(reasonLabels).map(([key,label])=>`<option value="${key}" ${key===reasonFilter?'selected':''}>${label} (${users.filter(u=>Array.isArray(u.medbook_issue_reasons)&&u.medbook_issue_reasons.includes(key)).length})</option>`).join('')}</select>
+                    <input class="form-input" id="med-search" type="search" placeholder="Поиск по ФИО, должности" aria-label="Поиск сотрудников" value="${esc(search)}">
+                    <select class="form-select" id="med-restaurant" aria-label="Ресторан"><option value="">Все рестораны</option>${restaurants.map(r=>`<option value="${esc(r)}" ${r===restaurantFilter?'selected':''}>${esc(r)}</option>`).join('')}</select>
+                    <label><input id="med-priority" type="checkbox" ${priority?'checked':''}> Сначала проблемные</label>
+                    <button class="btn btn--sm btn--ghost" id="med-reset" type="button">Сбросить</button>
+                </div>
+                <div class="workspace-doc-meta"><output id="med-count" aria-live="polite"></output><span id="med-scope"></span></div>
                 <div class="table-wrap">
                     <table class="t"><thead><tr><th>ФИО</th><th>Должность</th><th>Ресторан</th><th>Статус</th><th>Действия</th></tr></thead>
-                    <tbody>${users.map((u,i) => {
-                        const st = u.medbook_status==='ok'?'tag--green':u.medbook_status==='expiring'?'tag--amber':'tag--pink';
-                        const tx = u.medbook_status==='ok'?'OK':u.medbook_status==='expiring'?'Истекает':'Не заполнена';
-                        return `<tr>
-                            <td><div class="name-cell"><div class="avatar" style="background:${getAvatarGradient(i)}">${(u.full_name||'?').charAt(0).toUpperCase()}</div>${esc(u.full_name||'—')}</div></td>
-                            <td>${esc(u.position||'—')}</td><td>${esc(u.restaurant_name||'—')}</td>
-                            <td><span class="tag ${st}">${tx}</span></td>
-                            <td>${canEdit ? `<button class="btn btn--sm btn--outline" onclick="openEditMedbook(${u.user_id})">Изменить</button>` : ''}</td>
-                        </tr>`;
-                    }).join('') || '<tr><td colspan="5" style="text-align:center;padding:40px;">Нет сотрудников</td></tr>'}</tbody></table></div>`;
+                    <tbody id="med-users-table"></tbody></table>
+                </div>`;
+            const body = $('med-users-table');
+            const renderRows = () => {
+                if (!body.isConnected || token !== getToken()) return;
+                const q = search.trim().toLocaleLowerCase('ru');
+                const filtered = users.filter(u =>
+                    (selectedUid === null || String(u.user_id) === selectedUid) &&
+                    (statusFilter === 'all' || u.medbook_status === statusFilter) &&
+                    (!reasonFilter || (Array.isArray(u.medbook_issue_reasons) && u.medbook_issue_reasons.includes(reasonFilter))) &&
+                    (!restaurantFilter || u.restaurant_name === restaurantFilter) &&
+                    (!q || [u.full_name,u.position].some(v=>String(v||'').toLocaleLowerCase('ru').includes(q)))
+                );
+                if (priority) {
+                    const order = {invalid:0,expiring:1,ok:2};
+                    filtered.sort((a,b)=>(order[a.medbook_status]??3)-(order[b.medbook_status]??3));
+                }
+                $('med-count').textContent = 'Показано ' + filtered.length + ' из ' + users.length;
+                $('med-scope').textContent = selectedUid === null ? '' : 'Выбран сотрудник · Сбросить для всех';
+                body.innerHTML = filtered.map((u,i)=>{
+                    const [st,tx] = statuses[u.medbook_status] || ['','Нет данных'];
+                    return `<tr><td><div class="name-cell"><div class="avatar" style="background:${getAvatarGradient(i)}">${esc((u.full_name||'?').charAt(0).toUpperCase())}</div>${esc(u.full_name||'—')}</div></td>
+                        <td>${esc(u.position||'—')}</td><td>${esc(u.restaurant_name||'—')}</td><td><span class="tag ${st}">${tx}</span>${Array.isArray(u.medbook_issue_reasons)?u.medbook_issue_reasons.filter(key=>Object.hasOwn(reasonLabels,key)).map(key=>`<small class="workspace-med-reason">${reasonLabels[key]}</small>`).join(''):''}</td>
+                        <td>${canEdit ? `<button type="button" class="btn btn--sm btn--outline" data-med-edit="${i}">Изменить</button>` : ''}</td></tr>`;
+                }).join('') || '<tr><td colspan="5" class="empty">Нет доступных сотрудников по выбранным условиям</td></tr>';
+                body.querySelectorAll('[data-med-edit]').forEach(btn=>btn.addEventListener('click',()=>{
+                    if (body.isConnected && token===getToken() && hasPerm('medbook_edit')) openEditMedbook(filtered[Number(btn.dataset.medEdit)].user_id);
+                }));
+                root.querySelectorAll('[data-med-status]').forEach(btn=>btn.setAttribute('aria-pressed',String(btn.dataset.medStatus===statusFilter)));
+            };
+            root.querySelectorAll('[data-med-status]').forEach(btn=>btn.addEventListener('click',()=>{statusFilter=btn.dataset.medStatus;renderRows();}));
+            $('med-reason').addEventListener('change',e=>{reasonFilter=e.target.value;renderRows();});
+            $('med-search').addEventListener('input',e=>{search=e.target.value;renderRows();});
+            $('med-restaurant').addEventListener('change',e=>{restaurantFilter=e.target.value;renderRows();});
+            $('med-priority').addEventListener('change',e=>{priority=e.target.checked;renderRows();});
+            $('med-reset').addEventListener('click',()=>{
+                selectedUid=null;statusFilter='all';search='';restaurantFilter='';priority=false;reasonFilter='';$('med-reason').value='';
+                $('med-search').value='';$('med-restaurant').value='';$('med-priority').checked=false;renderRows();
+            });
+            $('med-refresh').addEventListener('click',()=>navigate('medbooks',{userId:selectedUid,status:statusFilter}));
+            renderRows();
         } else {
             const typeMap = { doctors: 'doctor', tests: 'test', vaccines: 'vaccine' };
             const typeLabel = { doctors: 'Врач', tests: 'Анализ', vaccines: 'Вакцина' };
             const list = d[_medTab] || [];
-            const canManage = hasPerm('medbook_doctors_manage') || hasPerm('medbook_tests_manage') || hasPerm('medbook_vaccines_manage');
+            const canManage = hasPerm('medbook_edit') || hasPerm({doctors:'medbook_doctors_manage',tests:'medbook_tests_manage',vaccines:'medbook_vaccines_manage'}[_medTab]);
             const type = typeMap[_medTab];
             $('med-content').innerHTML = `
                 <div style="margin-bottom:16px;">
@@ -912,8 +1131,63 @@ function bindTablePasteHandler() {
 // ═══════════════════════════════════════════
 // NEWS
 // ═══════════════════════════════════════════
+
+function workspaceBatchToolbar() {
+    return '<div class="workspace-batch-toolbar"><label><input type="checkbox" id="wk-batch-all"> Выбрать до 100</label><span id="wk-batch-count" aria-live="polite">Выбрано: 0</span><button type="button" class="btn btn--sm btn--outline-success" data-wk-batch-action="approve" disabled>Принять выбранные</button><button type="button" class="btn btn--sm btn--outline-danger" data-wk-batch-action="reject" disabled>Отклонить выбранные</button></div><p id="wk-batch-status" role="status" class="workspace-batch-status"></p>';
+}
+function bindWorkspaceBatchModeration(kind) {
+    const root=$('page-content'), all=$('wk-batch-all');
+    if(!all||!canPublish())return;
+    const token=getToken(), count=$('wk-batch-count'), notice=$('wk-batch-status');
+    const boxes=[...root.querySelectorAll('[data-wk-batch-id]')];
+    const actions=[...root.querySelectorAll('[data-wk-batch-action]')];
+    const selected=()=>boxes.filter(b=>b.checked).map(b=>Number(b.dataset.wkBatchId));
+    let busy=false;
+    const active=()=>all.isConnected&&token===getToken()&&canPublish();
+    const update=()=>{
+        if(!active())return;
+        const n=selected().length;
+        count.textContent='Выбрано: '+n;
+        all.checked=n===Math.min(100,boxes.length)&&n>0;
+        all.indeterminate=n>0&&!all.checked;
+        all.disabled=busy;
+        boxes.forEach(b=>b.disabled=busy||(!b.checked&&n>=100));
+        actions.forEach(b=>b.disabled=busy||!n||n>100);
+    };
+    all.addEventListener('change',()=>{boxes.forEach((b,i)=>b.checked=all.checked&&i<100);update();});
+    boxes.forEach(b=>b.addEventListener('change',update));
+    actions.forEach(button=>button.addEventListener('click',async()=>{
+        if(!active()||busy)return;
+        const ids=selected(),action=button.dataset.wkBatchAction;
+        if(!ids.length||ids.length>100||!confirm((action==='approve'?'Принять':'Отклонить')+' выбранные материалы ('+ids.length+')?'))return;
+        busy=true;update();notice.textContent='Выполняется…';
+        const individual=[...root.querySelectorAll('[data-wk-batch-single]')];
+        individual.forEach(b=>b.disabled=true);
+        try{
+            const res=await api('/api/admin/content/moderate-batch',{kind,action,ids});
+            if(!active())return;
+            if(res.ok!==true||res.updated!==ids.length)throw Error('Неподтверждённый результат');
+            clearCache();
+            toast('Обработано: '+res.updated,'success');
+            navigate(kind==='news'?'news':'standards');
+        }catch(e){
+            if(active()){
+                notice.textContent='Не удалось подтвердить обработку. Обновите список перед повтором: '+e.message;
+                // Do not retry an uncertain request automatically.
+                const refresh=document.createElement('button');refresh.type='button';refresh.className='btn btn--sm btn--outline';refresh.textContent='Обновить список';
+                refresh.addEventListener('click',()=>{if(active()){clearCache();navigate(kind==='news'?'news':'standards');}});
+                notice.append(document.createTextNode(' '),refresh);
+            }
+        }
+        // Keep this selection locked until refresh, including on an uncertain network result.
+    }));
+    update();
+}
+
 async function loadNews() {
+    const token=getToken(), root=$('page-content'), marker=root.firstElementChild;
     const data = await cachedApi('/api/admin/news', {});
+    if(token!==getToken()||!marker?.isConnected||root.dataset.page!=='news')return;
     const all = data.news || [];
     const pending = all.filter(n => n.status === 'pending');
     const others = all.filter(n => n.status !== 'pending');
@@ -928,12 +1202,14 @@ async function loadNews() {
             ${canPublish() && pending.length ? `
                 <div style="background:var(--yellow-bg); border:1px solid #fde68a; border-radius:8px; padding:16px; margin-bottom:24px;">
                     <strong style="color:var(--yellow); font-size:14px;">На модерации: ${pending.length}</strong>
+                    ${workspaceBatchToolbar()}
                     <div style="display:flex;flex-direction:column;gap:8px;margin-top:12px;">
                         ${pending.map(n => `
-                            <div style="display:flex;gap:12px;align-items:center;padding:12px;background:#fff;border:1px solid #fde68a;border-radius:6px;box-shadow:var(--shadow-sm);">
+                            <div style="display:flex;gap:12px;align-items:center;padding:12px;background:var(--bg-card);border:1px solid var(--border);border-radius:6px;box-shadow:var(--shadow-sm);">
+                                <input type="checkbox" data-wk-batch-id="${Number(n.id)}" aria-label="Выбрать: ${esc(n.title||'Материал')}">
                                 <div style="flex:1;"><strong style="font-size:14px;">${esc(n.title)}</strong><br><span style="font-size:12px;color:var(--text-sec);">${esc(n.proposed_by||'')} · ${fmtDate(n.created_at)}</span></div>
-                                <button class="btn btn--sm btn--outline-success" onclick="approveNews(${n.id})">Принять</button>
-                                <button class="btn btn--sm btn--outline-danger" onclick="rejectNews(${n.id})">Отклонить</button>
+                                <button class="btn btn--sm btn--outline-success" data-wk-batch-single onclick="approveNews(${n.id})">Принять</button>
+                                <button class="btn btn--sm btn--outline-danger" data-wk-batch-single onclick="rejectNews(${n.id})">Отклонить</button>
                             </div>`).join('')}
                     </div>
                 </div>` : ''}
@@ -947,11 +1223,79 @@ async function loadNews() {
                     if (n.status==='pending' && canPublish()) acts += `<button class="btn btn--sm btn--outline-danger" style="margin-left:8px;" onclick="rejectNews(${n.id})">Отклонить</button>`;
                     if (canEdit) acts += `<button class="btn btn--sm btn--outline" style="margin-left:8px;" onclick="openNewsEdit(${n.id})">Изменить</button>`;
                     if (canEdit && n.status !== 'pending') acts += `<button class="btn btn--sm btn--outline-danger" style="margin-left:8px;" onclick="deleteNews(${n.id})">Удалить</button>`;
-                    return `<tr><td style="text-align:center;">${n.image_url ? `<img src="${getFileUrl(n.image_url)}" style="width:48px;height:48px;object-fit:cover;border-radius:6px;box-shadow:var(--shadow-sm);">` : '<span style="color:var(--text-sec);">—</span>'}</td>
+                    return `<tr><td style="text-align:center;">${n.image_url ? `<img src="${esc(getFileUrl(n.image_url))}" style="width:48px;height:48px;object-fit:cover;border-radius:6px;box-shadow:var(--shadow-sm);">` : '<span style="color:var(--text-sec);">—</span>'}</td>
                         <td style="font-weight:600;">${esc(n.title||'—')}</td><td>${esc(n.proposed_by||'—')}</td><td style="color:var(--text-sec);">${fmtDate(n.created_at)}</td><td><span class="tag ${st}">${tx}</span></td><td>${acts}</td></tr>`;
                 }).join('') || '<tr><td colspan="6" style="text-align:center;padding:40px;">Нет новостей</td></tr>'}</tbody></table>
             </div>
         </div>`;
+    bindWorkspaceBatchModeration('news');
+}
+
+
+function bindWorkspaceMaterialPreview(kind) {
+    const body = $('modal-body');
+    const box = $('modal-box');
+    const standard = kind === 'standard';
+    const title = standard ? $('std-title') : ($('n-title') || $('edit-n-title'));
+    if (!title || !body || !box) return;
+    const form = document.createElement('section');
+    form.className = 'workspace-material-form';
+    while (body.firstChild) form.append(body.firstChild);
+    const panel = document.createElement('aside');
+    panel.className = 'workspace-material-preview';
+    panel.setAttribute('aria-label','Предпросмотр материала');
+    panel.innerHTML = '<header><strong>Предпросмотр</strong><span>Черновик · не опубликован</span></header><div class="workspace-preview-card"><p id="wk-preview-meta"></p><h3 id="wk-preview-title"></h3><div id="wk-preview-content"></div><p id="wk-preview-attachment"></p></div><p class="workspace-preview-note">Предпросмотр содержания. Итоговое форматирование может отличаться.</p>';
+    const layout = document.createElement('div');
+    layout.className = 'workspace-material-layout';
+    layout.append(form,panel);body.append(layout);
+    box.classList.add('workspace-material-wide');
+    const field = id => form.querySelector('#'+id);
+    const out = id => panel.querySelector('#'+id);
+    const update = () => {
+        if (!layout.isConnected) return;
+        out('wk-preview-title').textContent = title.value.trim() || 'Заголовок материала';
+        const content = out('wk-preview-content');
+        content.replaceChildren();
+        const level = field('n-level') || field('edit-n-level');
+        const intent = field('n-intent');
+        const label = el => el?.selectedOptions?.[0]?.textContent || '';
+        out('wk-preview-meta').textContent = standard
+            ? [field('std-number')?.value,label(field('std-group'))].filter(Boolean).join(' · ')
+            : [label(level),label(intent),intent?.value==='schedule'?field('n-publish-at')?.value:''].filter(Boolean).join(' · ');
+        if (standard && field('std-content-type')?.value === 'table') {
+            const table = document.createElement('table');
+            const head = table.createTHead().insertRow();
+            const headers = [...form.querySelectorAll('#table-editor-container thead input')];
+            for (const input of headers) {const th=document.createElement('th');th.textContent=input.value;head.append(th);}
+            const tbody = table.createTBody();
+            const rows = [...form.querySelectorAll('#table-editor-rows tr')];
+            for (const row of rows.slice(0,30)) {
+                const tr=tbody.insertRow();
+                for (const input of row.querySelectorAll('input')) tr.insertCell().textContent=input.value;
+            }
+            if (headers.length) content.append(table);
+            if (rows.length>30) {const p=document.createElement('p');p.textContent='Предпросмотр первых 30 строк';content.append(p);}
+        } else {
+            const text = standard ? field('std-body')?.innerText : (field('n-body')||field('edit-n-body'))?.value;
+            const p=document.createElement('p');p.textContent=text?.trim()||'Здесь появится текст материала';content.append(p);
+        }
+        const imageBox=standard?field('std-image-preview-box'):(field('n-image-preview-box')||field('n-image-preview-box-edit'));
+        const hasImage=imageBox && imageBox.style.display!=='none' && !!imageBox.querySelector('img')?.getAttribute('src');
+        const fileBox=field('std-file-preview-box');
+        const fileName=fileBox&&fileBox.style.display!=='none'?field('std-file-name')?.textContent:'';
+        out('wk-preview-attachment').textContent=[hasImage?'Фото прикреплено':'',fileName?'Файл: '+fileName:''].filter(Boolean).join(' · ');
+    };
+    form.addEventListener('input',update);form.addEventListener('change',update);
+    // Observe only the form: DOCX import, attachments and table row mutations also refresh the preview.
+    const observer=new MutationObserver(update);
+    observer.observe(form,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['style','src']});
+    const cleanup=new MutationObserver(()=>{
+        if(!layout.isConnected||!$('modal-overlay').classList.contains('show')){
+            observer.disconnect();cleanup.disconnect();
+        }
+    });
+    cleanup.observe(body,{childList:true});cleanup.observe($('modal-overlay'),{attributes:true,attributeFilter:['class']});
+    update();
 }
 
 async function openAddNews() {
@@ -976,6 +1320,7 @@ async function openAddNews() {
         <div class="form-hint" id="news-error"></div>
     `, `<button class="btn btn--ghost" onclick="closeModal()">Отмена</button><button class="btn btn--primary" id="create-news-btn">${canPublishFlag ? 'Создать' : 'Предложить'}</button>`);
 
+    bindWorkspaceMaterialPreview('news');
     $('n-image-btn').addEventListener('click', () => $('n-image-file').click());
     $('n-image-file').addEventListener('change', async (e) => {
         const file = e.target.files[0];
@@ -1037,7 +1382,7 @@ async function openNewsEdit(id) {
             <input type="file" id="n-image-file-edit" accept="image/*" style="display:none;">
             <button type="button" class="btn btn--ghost" id="n-image-btn-edit" style="width:100%;padding:24px;border:2px dashed var(--border);border-radius:8px;">${n.image_url ? 'Заменить фото' : 'Прикрепить фото'}</button>
             <div id="n-image-preview-box-edit" style="display:${n.image_url ? 'block' : 'none'};margin-top:16px;text-align:center;">
-                <img id="n-image-preview-edit" src="${getFileUrl(n.image_url)}" style="max-width:100%;max-height:150px;border-radius:8px;object-fit:contain;box-shadow:var(--shadow-sm);">
+                <img id="n-image-preview-edit" src="${esc(getFileUrl(n.image_url))}" style="max-width:100%;max-height:150px;border-radius:8px;object-fit:contain;box-shadow:var(--shadow-sm);">
             </div>
         </div>
         <div class="form-group"><label>Заголовок</label><input class="form-input" id="edit-n-title" value="${esc(n.title)}"></div>
@@ -1046,6 +1391,7 @@ async function openNewsEdit(id) {
         <div class="form-hint" id="edit-news-error"></div>
     `, `<button class="btn btn--ghost" onclick="closeModal()">Отмена</button><button class="btn btn--primary" id="save-news-btn">Сохранить</button>`);
 
+    bindWorkspaceMaterialPreview('news');
     $('n-image-btn-edit').addEventListener('click', () => $('n-image-file-edit').click());
     $('n-image-file-edit').addEventListener('change', async (e) => {
         const file = e.target.files[0];
@@ -1090,7 +1436,9 @@ async function deleteNews(id) { if (!confirm('Удалить?')) return; try { a
 // STANDARDS
 // ═══════════════════════════════════════════
 async function loadStandards() {
+    const token=getToken(), root=$('page-content'), marker=root.firstElementChild;
     const data = await cachedApi('/api/admin/standards', {});
+    if(token!==getToken()||!marker?.isConnected||root.dataset.page!=='standards')return;
     const all = data.standards || [];
     const pending = all.filter(s => s.status === 'pending');
     const others = all.filter(s => s.status !== 'pending');
@@ -1105,12 +1453,14 @@ async function loadStandards() {
             ${canPublish() && pending.length ? `
                 <div style="background:var(--yellow-bg); border:1px solid #fde68a; border-radius:8px; padding:16px; margin-bottom:24px;">
                     <strong style="color:var(--yellow); font-size:14px;">На согласовании: ${pending.length}</strong>
+                    ${workspaceBatchToolbar()}
                     <div style="display:flex;flex-direction:column;gap:8px;margin-top:12px;">
                         ${pending.map(s => `
-                            <div style="display:flex;gap:12px;align-items:center;padding:12px;background:#fff;border:1px solid #fde68a;border-radius:6px;box-shadow:var(--shadow-sm);">
+                            <div style="display:flex;gap:12px;align-items:center;padding:12px;background:var(--bg-card);border:1px solid var(--border);border-radius:6px;box-shadow:var(--shadow-sm);">
+                                <input type="checkbox" data-wk-batch-id="${Number(s.id)}" aria-label="Выбрать: ${esc(s.title||'Материал')}">
                                 <div style="flex:1;"><strong style="font-size:14px;">${esc(s.title)}</strong> <span class="tag tag--purple">${esc(s.group_name||'')}</span><br><span style="font-size:12px;color:var(--text-sec);">${esc(s.proposed_by||'')} · ${fmtDate(s.created_at)}</span></div>
-                                <button class="btn btn--sm btn--outline-success" onclick="approveStandard(${s.id})">Принять</button>
-                                <button class="btn btn--sm btn--outline-danger" onclick="rejectStandard(${s.id})">Отклонить</button>
+                                <button class="btn btn--sm btn--outline-success" data-wk-batch-single onclick="approveStandard(${s.id})">Принять</button>
+                                <button class="btn btn--sm btn--outline-danger" data-wk-batch-single onclick="rejectStandard(${s.id})">Отклонить</button>
                             </div>`).join('')}
                     </div>
                 </div>` : ''}
@@ -1131,6 +1481,7 @@ async function loadStandards() {
                 }).join('') || '<tr><td colspan="7" style="text-align:center;padding:40px;">Нет стандартов</td></tr>'}</tbody></table>
             </div>
         </div>`;
+    bindWorkspaceBatchModeration('standards');
 }
 
 function renderTableEditor(headers, rows) {
@@ -1250,7 +1601,7 @@ async function openAddStandard() {
         <div id="std-table-area" style="display:none;margin-bottom:24px;">
             <div class="form-group" style="background:var(--green-bg);padding:16px;border-radius:8px;border:1px dashed #6ee7b7;">
                 <label style="color:var(--green);">Вставить таблицу из Excel/Word (Ctrl+V)</label>
-                <textarea class="form-textarea" id="paste-table-area" placeholder="Скопируйте таблицу из Excel и вставьте сюда..." style="min-height:80px;font-size:13px;background:#fff;margin-bottom:0;"></textarea>
+                <textarea class="form-textarea" id="paste-table-area" placeholder="Скопируйте таблицу из Excel и вставьте сюда..." style="min-height:80px;font-size:13px;background:var(--bg-card);margin-bottom:0;"></textarea>
                 <div class="form-hint" style="color:var(--green);opacity:0.8;">После вставки таблица появится ниже. Вы сможете её отредактировать.</div>
             </div>
             <label style="display:block;font-size:12px;font-weight:700;color:var(--text-sec);margin-bottom:8px;text-transform:uppercase;">Ручная настройка</label>
@@ -1262,6 +1613,7 @@ async function openAddStandard() {
     bindTablePasteHandler();
     bindStandardRichPaste();
     bindStandardDocxImport();
+    bindWorkspaceMaterialPreview('standard');
 
     $('std-image-btn').addEventListener('click', () => $('std-image-file').click());
     $('std-image-file').addEventListener('change', async (e) => {
@@ -1345,7 +1697,7 @@ async function openStdEdit(sid) {
                 <input type="file" id="std-image-file" accept="image/*" style="display:none;">
                 <button type="button" class="btn btn--ghost" id="std-image-btn" style="width:100%;padding:16px;border:2px dashed var(--border);border-radius:8px;">${std.image_url ? 'Заменить фото' : 'Прикрепить фото'}</button>
                 <div id="std-image-preview-box" style="display:${std.image_url ? 'block' : 'none'};margin-top:12px;text-align:center;">
-                    <img id="std-image-preview" src="${getFileUrl(std.image_url)}" style="max-width:100%;max-height:100px;border-radius:8px;box-shadow:var(--shadow-sm);">
+                    <img id="std-image-preview" src="${esc(getFileUrl(std.image_url))}" style="max-width:100%;max-height:100px;border-radius:8px;box-shadow:var(--shadow-sm);">
                 </div>
             </div>
             <div class="form-group">
@@ -1373,7 +1725,7 @@ async function openStdEdit(sid) {
         <div id="std-table-area" style="display:${std.content_type === 'table' ? 'block' : 'none'};margin-bottom:24px;">
             <div class="form-group" style="background:var(--green-bg);padding:16px;border-radius:8px;border:1px dashed #6ee7b7;">
                 <label style="color:var(--green);">Вставить таблицу из Excel (Ctrl+V)</label>
-                <textarea class="form-textarea" id="paste-table-area" style="min-height:80px;font-size:13px;background:#fff;margin-bottom:0;"></textarea>
+                <textarea class="form-textarea" id="paste-table-area" style="min-height:80px;font-size:13px;background:var(--bg-card);margin-bottom:0;"></textarea>
             </div>
             <div id="table-editor-container"></div>
         </div>
@@ -1386,6 +1738,7 @@ async function openStdEdit(sid) {
     bindTablePasteHandler();
     bindStandardRichPaste();
     bindStandardDocxImport();
+    bindWorkspaceMaterialPreview('standard');
 
     $('std-image-btn').addEventListener('click', () => $('std-image-file').click());
     $('std-image-file').addEventListener('change', async (e) => {
@@ -1677,9 +2030,16 @@ async function deleteCitizenship(id) {
 // ═══════════════════════════════════════════
 // RESTAURANTS
 // ═══════════════════════════════════════════
-async function loadRestaurants() {
+async function loadRestaurants(options = {}) {
+    const root = $('page-content');
+    const token = getToken();
+    // Mark this request independently from any later navigation to the same section.
+    const marker = document.createElement('div');
+    marker.className = 'loading'; marker.textContent = 'Загрузка...';
+    root.replaceChildren(marker);
     try {
         const data = await api('/api/admin/restaurants', {});
+        if (!marker.isConnected || token !== getToken()) return;
         const rests = data.restaurants || [];
         const tus = data.tu_candidates || [];
         window._restaurants = rests;
@@ -1696,8 +2056,8 @@ async function loadRestaurants() {
                 <div class="table-wrap">
                     <table class="t"><thead><tr><th>Название</th><th>Ключ</th><th>Адрес</th><th>ТУ</th><th>Статус</th><th>Действия</th></tr></thead>
                     <tbody>
-                    ${rests.map(r => `<tr>
-                        <td style="font-weight:600;">${esc(r.name)}</td>
+                    ${rests.map((r,i) => `<tr>
+                        <td><button type="button" class="workspace-record-link" data-restaurant-card="${i}">${esc(r.name)}</button></td>
                         <td><span class="tag">${esc(r.key)}</span></td>
                         <td>${esc(r.address || '—')}</td>
                         <td>${esc(r.territory_manager_name || '—')}</td>
@@ -1713,7 +2073,37 @@ async function loadRestaurants() {
                     </tbody></table>
                 </div>
             </div>`;
-    } catch (e) { $('page-content').innerHTML = `<div class="empty">Ошибка: ${esc(e.message)}</div>`; }
+        root.querySelectorAll('[data-restaurant-card]').forEach(button => button.addEventListener('click', () => {
+            if (button.isConnected && token === getToken()) openWorkspaceRestaurantCard(rests[Number(button.dataset.restaurantCard)]);
+        }));
+        if (options?.restaurantKey) {
+            const selected = rests.find(r => r.key === options.restaurantKey);
+            if (selected) openWorkspaceRestaurantCard(selected);
+            else toast('Ресторан недоступен или не найден', 'error');
+        }
+    } catch (e) { if (marker.isConnected && token === getToken()) root.innerHTML = `<div class="empty">Ошибка: ${esc(e.message)}</div>`; }
+}
+
+function openWorkspaceRestaurantCard(restaurant) {
+    if (!restaurant || !getToken() || $('page-content').dataset.page !== 'restaurants') return;
+    const token = getToken();
+    const closed = restaurant.force_status === 'closed';
+    openModal('Карточка ресторана',
+        `<div class="workspace-record-header"><div class="workspace-record-avatar">W</div><div><h3>${esc(restaurant.name || restaurant.key)}</h3><p>${esc(restaurant.address || 'Адрес не указан')}</p></div><span class="tag ${closed ? 'tag--pink' : 'tag--green'}">${closed ? 'Закрыт' : 'Открыт'}</span></div>
+        <h4 class="workspace-record-section">Основные сведения</h4>${workspaceCardFields([['Ключ ресторана',restaurant.key],['Территориальный управляющий',restaurant.territory_manager_name],['Адрес',restaurant.address],['Телефон',restaurant.phone],['Часы работы',restaurant.hours],['Организация',restaurant.org]])}
+        <button class="btn btn--outline" type="button" id="workspace-restaurant-team">Сотрудники ресторана →</button>`,
+        `<button class="btn btn--ghost" onclick="closeModal()">Закрыть</button>${hasPerm('restaurant_tu') ? '<button type="button" class="btn btn--outline" id="workspace-restaurant-tu">Назначить ТУ</button>' : ''}${hasPerm('restaurant_edit') ? '<button type="button" class="btn btn--primary" id="workspace-restaurant-edit">Редактировать</button>' : ''}`, {wide:true,drawer:true});
+    const valid = () => token === getToken() && $('page-content').dataset.page === 'restaurants';
+    $('workspace-restaurant-team').addEventListener('click', () => {
+        if (!valid()) return;
+        closeModal(); navigate('users', {restaurantKey:restaurant.key, restaurantName:restaurant.name});
+    });
+    $('workspace-restaurant-edit')?.addEventListener('click', () => {
+        if (valid() && hasPerm('restaurant_edit')) openEditRestaurant(restaurant.key);
+    });
+    $('workspace-restaurant-tu')?.addEventListener('click', () => {
+        if (valid() && hasPerm('restaurant_tu')) openTURestaurant(restaurant.key, restaurant.territory_manager_id);
+    });
 }
 
 function openAddRestaurant() {
@@ -1842,12 +2232,17 @@ async function loadQuestions() {
 async function loadAdmins() {
     $('page-content').innerHTML = `
         <div class="neu-card">
-            <div class="neu-card__header"><div class="neu-card__header-title">Администраторы</div></div>
+            <div class="neu-card__header"><div class="neu-card__header-title">Администраторы</div>${isSuperAdmin()?'<button type="button" class="btn btn--outline" id="workspace-permission-matrix">Матрица полномочий</button>':''}</div>
             <div id="admins-list"><div class="loading">Загрузка...</div></div>
         </div>`;
     try {
+        const matrixButton = $('workspace-permission-matrix');
+        const listRoot = $('admins-list');
+        const token = getToken();
         const data = await api('/api/admin/admins', {});
+        if(!listRoot?.isConnected || token!==getToken() || !isSuperAdmin()) return;
         const admins = data.admins || [];
+        matrixButton?.addEventListener('click',()=>openWorkspacePermissionMatrix());
         _adminPermsMap = {};
         $('admins-list').innerHTML = `<div class="table-wrap"><table class="t"><thead><tr><th>ФИО</th><th>Логин</th><th>Роль</th><th>Действия</th></tr></thead><tbody>
         ${admins.map(a => {
@@ -1878,48 +2273,126 @@ async function loadAdmins() {
     } catch (e) { $('admins-list').innerHTML = `<div class="empty">Ошибка: ${esc(e.message)}</div>`; }
 }
 
-async function openEditPermissions(uid) {
-    const meta = _adminPermsMap[uid] || { name: '', permissions: {} };
-    const name = meta.name;
-    const activePerms = meta.permissions || {};
 
-    let permsList = [];
+function workspacePermissionCell(user,key) {
+    const value=user?.workspace_permissions?.[key];
+    return ['role','direct','none'].includes(value)?value:'unknown';
+}
+async function openWorkspacePermissionMatrix() {
+    if(!isSuperAdmin()||$('page-content').dataset.page!=='admins')return;
+    const token=getToken(), root=$('admins-list'), trigger=$('workspace-permission-matrix');
+    if(!root?.isConnected||!trigger||trigger.disabled)return;
+    trigger.disabled=true;
+    try{
+        const [directory,permissions]=await Promise.all([api('/api/admin/admins',{}),api('/api/admin/permissions-list',{})]);
+        if(token!==getToken()||!root.isConnected||!isSuperAdmin())return;
+        if(!Array.isArray(directory.admins)||!Array.isArray(permissions.permissions)||!permissions.permissions.length)throw Error('Неполный ответ сервера');
+        const admins=directory.admins;
+        const keys=permissions.permissions;
+        const names={role:'По роли',direct:'Назначено',none:'Нет',unknown:'Не подтверждено'};
+        openModal('Матрица полномочий',
+            `<p class="workspace-matrix-note">Серверная сводка базовых разрешений и правил входа Sales, Табеля и CONTROL. Не заменяет проверку конкретной операции, территории или сессии.</p>
+            <div class="workspace-matrix-legend"><span>По роли — наследуемое</span><span>Назначено — индивидуальное</span><span>Нет — отсутствует по этим правилам</span></div>
+            <input id="wk-matrix-filter" class="form-input" placeholder="Поиск разрешения" aria-label="Поиск разрешения">
+            <div class="workspace-matrix-scroll"><table class="t workspace-matrix"><thead><tr><th>Разрешение</th>${admins.map(a=>`<th>${esc(a.full_name||a.login||'—')}</th>`).join('')}</tr></thead><tbody>${keys.map(p=>`<tr data-wk-perm="${esc(p.key)}"><th scope="row">${esc(p.label||p.key)}</th>${admins.map(a=>{const state=workspacePermissionCell(a,p.key);return `<td><span class="wk-matrix-cell wk-matrix-${state}">${names[state]}</span></td>`;}).join('')}</tr>`).join('')}</tbody></table></div>`,
+            '<button type="button" class="btn btn--ghost" onclick="closeModal()">Закрыть</button>',{wide:true});
+        $('modal-box').classList.add('workspace-matrix-wide');
+        $('wk-matrix-filter').addEventListener('input',e=>{
+            const q=e.target.value.trim().toLocaleLowerCase('ru');
+            $('modal-body').querySelectorAll('[data-wk-perm]').forEach(row=>{row.hidden=!(row.dataset.wkPerm+' '+row.firstElementChild.textContent).toLocaleLowerCase('ru').includes(q);});
+        });
+    }catch(e){if(token===getToken()&&root.isConnected)toast('Не удалось загрузить матрицу: '+e.message,'error');}
+    finally{if(trigger.isConnected)trigger.disabled=false;}
+}
+
+async function openEditPermissions(uid) {
+    if (!isSuperAdmin() || !_adminPermsMap[uid]) return;
+    const meta = _adminPermsMap[uid];
+    const activePerms = meta.permissions || {};
+    const sessionToken = getToken();
+    const sameSession = () => isSuperAdmin() && !!sessionToken && getToken() === sessionToken;
+    const onAdminsPage = () => $('page-content').dataset.page === 'admins';
+    let permsList;
     try {
         const data = await api('/api/admin/permissions-list', {});
-        permsList = data.permissions || [];
+        if (!sameSession() || !onAdminsPage()) return;
+        if (!Array.isArray(data.permissions) || !data.permissions.length) throw new Error('Список разрешений пуст');
+        permsList = data.permissions;
     } catch (e) { toast('Ошибка загрузки списка прав', 'error'); return; }
-
-    let html = `<div class="form-group">
-        <label style="margin-bottom:16px; display:block; font-size:15px;">Права для: <strong>${esc(name)}</strong></label>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">`;
-
-    permsList.forEach(p => {
-        const checked = activePerms[p.key] ? 'checked' : '';
-        html += `<label style="display:flex;align-items:flex-start;gap:8px;font-size:13px;cursor:pointer;line-height:1.3;padding:8px; border:1px solid var(--border); border-radius:6px; background:#f8fafc;">
-            <input type="checkbox" class="perm-checkbox" value="${esc(p.key)}" ${checked} style="margin-top:2px;">
-            <span>${esc(p.label)}</span>
-        </label>`;
-    });
-
-    html += `</div></div><div class="form-hint error" id="perm-error"></div>`;
-
-    openModal('Настройка прав администратора', html, `<button class="btn btn--ghost" onclick="closeModal()">Отмена</button><button class="btn btn--primary" id="perm-save">Сохранить</button>`);
-
-    $('perm-save').addEventListener('click', async () => {
-        const errEl = $('perm-error'); errEl.textContent = '';
-        const newPerms = {};
-        document.querySelectorAll('.perm-checkbox:checked').forEach(cb => {
-            newPerms[cb.value] = true;
-        });
-
+    // Categories are presentation only. The server remains the source of permission keys.
+    const groups = [
+        ['Сотрудники', ['users_create','users_edit','users_fire']],
+        ['Медицинские книжки', ['medbook_edit','medbook_doctors_manage','medbook_tests_manage','medbook_vaccines_manage']],
+        ['Рестораны и справочники', ['restaurant_tu','restaurant_create','restaurant_edit','positions_edit','citizenships_edit']],
+        ['Новости и стандарты', ['news_write','news_edit','news_suggest','standards_edit']],
+        ['Коммуникации и обучение', ['faq_edit','questions_reply','certification_edit','academy_edit']],
+        ['Чек-листы', ['checklist_create','checklist_edit']],
+        ['Доступ к платформам', ['timesheet_access','sales_access']],
+        ['WOKKER CONTROL', ['control_access','control_view_all','control_manage']]
+    ];
+    const known = new Set(groups.flatMap(g => g[1]));
+    groups.push(['Другие разрешения', permsList.filter(p => !known.has(p.key)).map(p => p.key)]);
+    const before = new Set(permsList.filter(p => workspaceAssignedPermission(activePerms,p.key)).map(p => p.key));
+    const escape = esc;
+    const sections = groups.map(([title, keys]) => {
+        const list = permsList.filter(p => keys.includes(p.key));
+        if (!list.length) return '';
+        return `<fieldset class="workspace-perm-group"><legend>${escape(title)}</legend>
+            <div class="workspace-perm-grid">${list.map(p => `<label class="workspace-perm-item"><input type="checkbox" class="perm-checkbox" value="${escape(p.key)}" ${before.has(p.key) ? 'checked' : ''}><span>${escape(p.label)}</span></label>`).join('')}</div></fieldset>`;
+    }).join('');
+    openModal('Настройка прав администратора', `
+        <div class="workspace-perm-heading"><div><strong>${escape(meta.name)}</strong><p>Индивидуальные разрешения. Полномочия, наследуемые по роли, могут действовать независимо от этого списка.</p></div><output id="perm-count" aria-live="polite"></output></div>
+        <div class="workspace-perm-toolbar"><input class="form-input" id="perm-search" type="search" placeholder="Поиск разрешений" aria-label="Поиск разрешений"><label><input id="perm-assigned" type="checkbox"> Только назначенные</label></div>
+        <div id="perm-groups">${sections}</div><p id="perm-empty" hidden>Разрешения не найдены</p><div class="form-hint error" id="perm-error" role="alert"></div>
+        `, `<button class="btn btn--ghost" id="perm-cancel">Отмена</button><button class="btn btn--primary" id="perm-save">Сохранить</button>`, {wide:true});
+    const body = $('modal-body'), save = $('perm-save'), cancel = $('perm-cancel');
+    const boxes = [...body.querySelectorAll('.perm-checkbox')];
+    const selection = () => new Set(boxes.filter(c => c.checked).map(c => c.value));
+    const update = () => {
+        const chosen = selection();
+        $('perm-count').textContent = 'Назначено ' + chosen.size + ' из ' + boxes.length;
+        const q = $('perm-search').value.trim().toLocaleLowerCase('ru');
+        for (const box of boxes) {
+            const item = box.closest('label');
+            item.hidden = ($('perm-assigned').checked && !box.checked) || !(item.textContent + ' ' + box.value).toLocaleLowerCase('ru').includes(q);
+        }
+        let visible = 0;
+        for (const group of body.querySelectorAll('.workspace-perm-group')) {
+            group.hidden = !group.querySelector('.workspace-perm-item:not([hidden])');
+            if (!group.hidden) visible++;
+        }
+        $('perm-empty').hidden = visible > 0;
+        save.disabled = chosen.size === before.size && [...chosen].every(k => before.has(k));
+    };
+    $('perm-search').addEventListener('input', update);
+    $('perm-assigned').addEventListener('change', update);
+    boxes.forEach(box => box.addEventListener('change', update));
+    cancel.addEventListener('click', () => closeModal());
+    update();
+    save.addEventListener('click', async () => {
+        if (!sameSession() || !onAdminsPage() || save.disabled) return;
+        const chosen = selection();
+        const added = [...chosen].filter(k => !before.has(k)).length;
+        const removed = [...before].filter(k => !chosen.has(k)).length;
+        if (!window.confirm('Изменить права? Добавлено: ' + added + ', отозвано: ' + removed + '.')) return;
+        const errEl = $('perm-error');
+        errEl.textContent = '';
+        save.disabled = true; cancel.disabled = true;
+        boxes.forEach(box => { box.disabled = true; });
         try {
-            await api('/api/admin/set-permissions', { user_id: uid, permissions: newPerms });
+            await api('/api/admin/set-permissions', { user_id: uid, permissions: Object.fromEntries([...chosen].map(k => [k,true])) });
             clearCache();
+            if (!sameSession() || !onAdminsPage()) return;
             toast('Права обновлены', 'success');
-            closeModal();
-            loadAdmins();
+            if (save.isConnected) closeModal();
+            await loadAdmins();
         } catch (e) {
-            errEl.textContent = 'Ошибка: ' + e.message;
+            if (errEl.isConnected) errEl.textContent = 'Ошибка: ' + e.message;
+        } finally {
+            if (save.isConnected && $('modal-overlay').classList.contains('show')) {
+                boxes.forEach(box => { box.disabled = false; });
+                cancel.disabled = false; update();
+            }
         }
     });
 }
@@ -1953,18 +2426,25 @@ async function loadAudit() {
             <div class="neu-card__header"><div class="neu-card__header-title">История действий</div></div>
             <div id="audit-list"><div class="loading">Загрузка...</div></div>
         </div>`;
+    const root=$('audit-list'),token=getToken();
     try {
         const data = await api('/api/admin/audit', {});
+        if(!root.isConnected||token!==getToken())return;
         const list = data.audit || [];
-        $('audit-list').innerHTML = `<div class="table-wrap"><table class="t"><thead><tr><th>Дата</th><th>Действие</th><th>Объект</th><th>Детали</th></tr></thead><tbody>
-        ${list.map(a => `<tr>
-            <td style="white-space:nowrap; color:var(--text-sec); font-size:12px;">${fmtDate(a.created_at, true)}</td>
-            <td style="font-weight:600;">${esc(a.action || '—')}</td>
-            <td><span class="tag">${esc((a.target_type || '') + ' ' + (a.target_id || ''))}</span></td>
-            <td style="font-size:13px;color:var(--text-sec);">${esc(a.details || '')}</td>
-        </tr>`).join('')}
-        </tbody></table></div>`;
-    } catch (e) { $('audit-list').innerHTML = `<div class="empty">Ошибка: ${esc(e.message)}</div>`; }
+        const actions=[...new Set(list.map(a=>String(a.action||'')).filter(Boolean))].sort();
+        root.innerHTML=`<div class="workspace-view-toolbar"><input class="form-input" type="search" id="wk-audit-search" aria-label="Поиск в истории" placeholder="Поиск по действию, объекту или деталям"><select class="form-select" id="wk-audit-action" aria-label="Тип действия"><option value="">Все действия</option>${actions.map(a=>`<option value="${esc(a)}">${esc(a)}</option>`).join('')}</select><button type="button" class="btn btn--sm btn--ghost" id="wk-audit-reset">Сбросить</button></div><p id="wk-audit-count" class="workspace-audit-count" aria-live="polite"></p><div class="table-wrap"><table class="t"><thead><tr><th>Дата</th><th>Действие</th><th>Объект</th><th>Детали</th></tr></thead><tbody id="wk-audit-rows"></tbody></table></div>`;
+        const render=()=>{
+            if(!root.isConnected||token!==getToken())return;
+            const q=$('wk-audit-search').value.trim().toLocaleLowerCase('ru'), action=$('wk-audit-action').value;
+            const filtered=list.filter(a=>(!action||a.action===action)&&(!q||[a.action,a.target_type,a.target_id,a.details].some(v=>String(v??'').toLocaleLowerCase('ru').includes(q))));
+            $('wk-audit-count').textContent='Показано '+filtered.length+' из '+list.length+' загруженных записей';
+            $('wk-audit-rows').innerHTML=filtered.map(a=>`<tr><td style="white-space:nowrap;color:var(--text-sec);font-size:12px;">${esc(fmtDate(a.created_at,true))}</td><td style="font-weight:600;">${esc(a.action||'—')}</td><td><span class="tag">${esc((a.target_type||'')+' '+(a.target_id||''))}</span></td><td style="font-size:13px;color:var(--text-sec);">${esc(a.details||'')}</td></tr>`).join('')||'<tr><td colspan="4" class="empty">Нет записей по выбранным условиям</td></tr>';
+        };
+        $('wk-audit-search').addEventListener('input',render);
+        $('wk-audit-action').addEventListener('change',render);
+        $('wk-audit-reset').addEventListener('click',()=>{$('wk-audit-search').value='';$('wk-audit-action').value='';render();});
+        render();
+    }catch(e){if(root.isConnected&&token===getToken())root.innerHTML=`<div class="empty">Ошибка: ${esc(e.message)}</div>`;}
 }
 
 // ═══════════════════════════════════════════
@@ -2032,9 +2512,20 @@ document.addEventListener('DOMContentLoaded', () => {
     $('hamburger')?.addEventListener('click', openSidebar);
     $('overlay')?.addEventListener('click', closeSidebar);
 
-    // Modal close
+    // Explicit dismissals are guarded; successful save and forced logout call closeModal directly.
+    $('modal-overlay')?.addEventListener('click', e => {
+        const button=e.target.closest('button');
+        const dismiss=e.target===$('modal-overlay')||button?.id==='modal-close'||button?.id==='perm-cancel'||(button&&$('modal-footer')?.contains(button)&&['Отмена','Закрыть'].includes(button.textContent.trim()));
+        if(dismiss&&!workspaceCanDismiss()){e.preventDefault();e.stopImmediatePropagation();}
+    },true);
     $('modal-close')?.addEventListener('click', closeModal);
     $('modal-overlay')?.addEventListener('click', e => { if (e.target === $('modal-overlay')) closeModal(); });
+    document.addEventListener('keydown',e=>{
+        if(e.key==='Escape'&&$('modal-overlay')?.classList.contains('show')&&!document.querySelector('dialog[open]')){
+            e.preventDefault();if(workspaceCanDismiss())closeModal();
+        }
+    });
+    window.addEventListener('beforeunload',e=>{if(workspaceDirtyForm()){e.preventDefault();e.returnValue='';}});
 
     // Auto-init
     if (getToken()) {

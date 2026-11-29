@@ -1,0 +1,111 @@
+const {test, expect} = require('@playwright/test');
+const fs = require('node:fs');
+const crypto = require('node:crypto');
+
+// The approved prototype is deliberately isolated from the working application.
+// These screenshots are review evidence, not a pixel-equality assertion.
+const referencePath = process.env.ATTENDANCE_REFERENCE;
+const referenceBlob = 'fcda366bf3baabaa53da6a09116236139a0eb8e6';
+const restaurants = [{key:'r-1',name:'Метрополис'},{key:'r-2',name:'Город'},{key:'r-3',name:'Город Север'}];
+const employees = [
+  ['Альфа','0101','Повар','r-1'],['Бета','0102','Кассир','r-2'],
+  ['Гамма','0103','Повар','r-1'],['Гамма','0104','Кассир','r-2'],
+  ['Дельта','0105','Старший смены','r-2'],['Эпсилон','0106','Повар','r-3'],
+  ['Дзета','0107','Кассир','r-3']
+].map(([name,personnel_number,position,restaurant_key],i)=>({
+  user_id:i+1, full_name:'Сотрудник '+name, personnel_number, position,
+  restaurant_key, main_restaurant_key:restaurant_key,
+  restaurant_name:restaurants.find(r=>r.key===restaurant_key).name, rate:400,
+  data_by_date:{'2026-11-25':{h:8,s:'work',rk:restaurant_key}},
+  imported_by_date:{}
+}));
+const accounts = employees.map(e=>({
+  user_id:e.user_id,full_name:e.full_name,restaurant_key:e.restaurant_key,
+  restaurant_name:e.restaurant_name,month_start:'2026-11-01',
+  total_salary:'3200.00',extra:'0.00',reserved:'0.00',paid:'0.00',debt:'3200.00',available:'3200.00'
+}));
+const fixtures = {
+  restaurants:{restaurants},matrix:{employees},accruals:{report:[]},
+  overview:{restaurants:restaurants.map(r=>({...r,status:'draft'}))},
+  status:{status:'draft',revision:1,history:[]},
+  rounding:{step_minutes:5,revision:1,history:[]},
+  'rate-employees':{employees,can_manage:true,can_request:false},
+  'rate-requests':{requests:[]},'rate-history':{history:[]},
+  'payment-registers':{policy:null,can_approve:true,registers:[]},
+  accounts:{accounts},companies:{companies:[{id:1,name:'Учебная компания',active:true,history:[]}]},
+  supplements:{supplements:[]},
+  history:{records:[]},partial_reports:{records:[]},
+  matching:{entries:[{kind:'employees',source:'0101',target:'1',stale:false}],
+    history:[],employees:employees.map(e=>({id:String(e.user_id),full_name:e.full_name,personnel_number:e.personnel_number})),
+    restaurants:restaurants.map(r=>({id:r.key,name:r.name}))}
+};
+const screens = [
+  ['01-home',0,'home','home-panel'],
+  ['02-timesheets',1,'sheets','timesheet-panel'],
+  ['03-approval',4,'approval','approval-panel'],
+  ['04-accruals',2,'accrual','accruals-panel'],
+  ['05-staff',11,'staff','staff-panel'],
+  ['06-payments',8,'payments','payment-panel'],
+  ['07-registers',9,'payments','register-panel'],
+  ['08-upload',6,'upload','upload-file-panel'],
+  ['09-history',10,'history','upload-history-panel'],
+  ['10-settings',5,'settings','settings-work'],
+  ['11-matching',5,'settings','matching-registry'],
+  ['12-reports',3,'reports','reports-panel']
+];
+
+for(const viewport of [{width:1440,height:900},{width:390,height:844}]) {
+  test('attendance visual evidence '+viewport.width,async({page,browser},testInfo)=>{
+    test.skip(!referencePath,'Set ATTENDANCE_REFERENCE to the approved prototype HTML');
+    test.setTimeout(90000);
+    const html = fs.readFileSync(referencePath);
+    const actualBlob = crypto.createHash('sha1').update('blob '+html.length+'\0').update(html).digest('hex');
+    expect(actualBlob).toBe(referenceBlob);
+    const referenceContext = await browser.newContext({viewport,locale:'ru-RU',timezoneId:'Europe/Moscow'});
+    const reference = await referenceContext.newPage();
+    const errors = [];
+    const workingOrigin = new URL(testInfo.project.use.baseURL).origin;
+    try {
+      await page.setViewportSize(viewport);
+      await page.clock.setFixedTime(new Date('2026-11-29T09:00:00+03:00'));
+      await reference.clock.setFixedTime(new Date('2026-11-29T09:00:00+03:00'));
+      page.on('pageerror',error=>errors.push('working: '+error.message));
+      reference.on('pageerror',error=>errors.push('reference: '+error.message));
+      await page.addInitScript(()=>sessionStorage.setItem('wokker_timesheet_token','visual-test-token'));
+      await page.route('**/*',async route=>{
+        const url=new URL(route.request().url());
+        if(url.origin!==workingOrigin)return route.abort();
+        if(!url.pathname.startsWith('/api/'))return route.continue();
+        const key=url.pathname.split('/').pop();
+        return route.fulfill({json:fixtures[key]||{}});
+      });
+      await reference.route('**/*',route=>route.request().url()===workingOrigin+'/attendance-reference.html'
+        ? route.fulfill({contentType:'text/html; charset=utf-8',body:html}) : route.abort());
+      await page.goto('/timesheet.html');
+      await expect(page.locator('#home-employees')).toHaveText('7');
+      await reference.goto(workingOrigin+'/attendance-reference.html');
+      await reference.locator('#role').selectOption('hr');
+      for(const [name,index,refPage,panel] of screens){
+        // Programmatic navigation keeps screenshots at the top even when the mobile menu scrolls.
+        await page.locator('aside nav [data-page="'+index+'"]').evaluate(el=>el.click());
+        await reference.locator('#nav [data-value="'+refPage+'"]').evaluate(el=>el.click());
+        if(name==='07-registers')await reference.locator('[data-action="pay-tab"][data-value="registers"]').evaluate(el=>el.click());
+        if(name==='10-settings')await reference.locator('[data-action="tab"][data-value="rounding"]').evaluate(el=>el.click());
+        if(name==='11-matching'){
+          await page.locator('[data-settings=employees]').evaluate(el=>el.click());
+          await reference.locator('[data-action="tab"][data-value="employees"]').evaluate(el=>el.click());
+        }
+        await page.waitForLoadState('networkidle');
+        await expect(page.locator('#'+panel)).toBeVisible();
+        await expect(reference.locator('#main')).toBeVisible();
+        await page.evaluate(()=>window.scrollTo(0,0));
+        await reference.evaluate(()=>window.scrollTo(0,0));
+        await page.screenshot({path:testInfo.outputPath('visual',name+'-working.png'),fullPage:true,animations:'disabled'});
+        await reference.screenshot({path:testInfo.outputPath('visual',name+'-reference.png'),fullPage:true,animations:'disabled'});
+        expect.soft(await page.evaluate(()=>document.documentElement.scrollWidth),name+' working overflow').toBeLessThanOrEqual(viewport.width);
+        expect.soft(await reference.evaluate(()=>document.documentElement.scrollWidth),name+' reference overflow').toBeLessThanOrEqual(viewport.width);
+      }
+      expect(errors).toEqual([]);
+    } finally { await referenceContext.close(); }
+  });
+}

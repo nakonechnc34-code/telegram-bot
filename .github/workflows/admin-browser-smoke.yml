@@ -15,12 +15,28 @@ jobs:
         working-directory: tests/browser
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: f4a6f6ac1fec7fb5bd82b7155849b3514daac5ab
+          path: attendance-reference
+          persist-credentials: false
+          sparse-checkout: WOKKER_Attendance_2.0_Interactive.html
+          sparse-checkout-cone-mode: false
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
       - run: npm install --no-audit --no-fund
       - run: npx playwright install --with-deps chromium
       - run: npm test
+        env:
+          ATTENDANCE_REFERENCE: ../../attendance-reference/WOKKER_Attendance_2.0_Interactive.html
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: attendance-visual-review
+          path: tests/browser/test-results/**/visual/*.png
+          retention-days: 7
+          if-no-files-found: warn
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

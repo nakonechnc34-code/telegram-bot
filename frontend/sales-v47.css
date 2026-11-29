@@ -128,3 +128,18 @@ dialog.v47-drawer::backdrop{background:#17233855}
 .v47-page-actions #executive-customize,.v47-page-actions #btn-export{min-height:38px;white-space:nowrap;margin:0}
 .workspace:not([data-sales-view=overview]) .v47-workspace-select{display:none!important}
 @media(max-width:850px){.workspace[data-sales-view=overview] .v47-page-head{flex-wrap:wrap;gap:10px}.workspace[data-sales-view=overview] .v47-page-actions{flex:1 1 100%;justify-content:flex-start;flex-wrap:wrap}.v47-page-actions .v47-workspace-select select{max-width:155px;height:36px;min-height:36px;padding:7px 21px 7px 8px}.v47-page-actions #executive-customize,.v47-page-actions #btn-export{min-height:36px;font-size:12px;padding:7px 9px}}
+
+/* Reference V4.7 chart switches and navigation rhythm. */
+.v47-nav-label{font-size:10px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:#66748a;padding:14px 12px 4px}
+.v47-chart-tools{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+.v47-chart-segments{display:flex;align-items:center;gap:4px;flex-wrap:wrap;color:#66748a;font-size:12px}
+.v47-chart-segments button{min-height:32px;padding:6px 10px;border:1px solid #d5dde7;background:#fff;border-radius:6px;font-size:12px;font-weight:650;color:#344359}
+.v47-chart-segments button[aria-pressed=true]{background:#eaf0f7;border-color:#c5d3e4;color:#233f63}
+.v47-chart-mode-segments{padding:3px;background:#f0f3f6;border:1px solid #e1e6ed;border-radius:8px}
+.v47-chart-mode-segments button{border:0;background:transparent;color:#66748a}
+.v47-chart-mode-segments button[aria-pressed=true]{background:#fff;color:#172338;box-shadow:0 1px 3px #17233812}
+.v47-chart-tools [hidden]{display:none!important}
+.v47-overview .sales-compact-kpis .sales-v2-kpi:nth-child(n){min-height:126px;padding:15px 17px}
+.v47-overview .sales-v2-kpi strong{margin-top:9px!important}
+.v47-overview .sales-v2-kpi-footer{margin-top:6px!important}
+@media(max-width:850px){.v47-chart-tools{align-items:flex-start}.v47-chart-segments button{padding:6px 8px}.v47-overview .sales-compact-kpis .sales-v2-kpi:nth-child(n){min-height:112px;padding:12px}}

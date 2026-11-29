@@ -678,3 +678,49 @@ test('iiko upload prevents concurrent submission and supports retry after server
   await expect(submit).toBeDisabled();
   await expect(page.locator('#file-info')).toHaveText('');
 });
+
+
+test('SSSG and SSTG use paired weighted totals and preserve missing metrics',async ({page})=>{
+  await openSales(page);
+  const metric=(sales,checks)=>({sales,checks});
+  const restaurant=(key,name,total,hall,delivery)=>({key,name,territory_manager_id:'2',territory_manager_name:'Территория А',metrics:total?{total,hall,delivery}:null});
+  const current=[
+    restaurant('a','Альфа',metric(1000,10),metric(800,8),metric(200,2)),
+    restaurant('b','Бета',metric(900,null),metric(600,6),metric(300,null)),
+    restaurant('c','Гамма',metric(500,5),metric(500,5),metric(0,0)),
+    restaurant('d','Дельта',metric(100,1),metric(100,1),metric(0,0))
+  ];
+  const prior=[
+    restaurant('a','Альфа',metric(500,5),metric(400,4),metric(100,1)),
+    restaurant('b','Бета',metric(1000,10),metric(800,8),metric(200,2)),
+    restaurant('c','Гамма',null,null,null),
+    restaurant('d','Дельта',metric(0,0),metric(0,0),metric(0,0))
+  ];
+  await page.route('**/api/sales/order-type-report',route=>{
+    const {date_from}=route.request().postDataJSON();
+    return route.fulfill({json:{success:true,data:date_from==='2026-11-21'?prior:current}});
+  });
+  await page.locator('#sales-sidebar [data-view="reports"]').click();
+  await page.locator('.sales-report-catalog-row').filter({hasText:'SSSG и SSTG'}).click();
+  await page.locator('#growth-mode').selectOption('custom');
+  await page.locator('#growth-from').fill('2026-11-28');
+  await page.locator('#growth-to').fill('2026-11-28');
+  await page.locator('#growth-prior-from').fill('2026-11-21');
+  await page.locator('#growth-prior-to').fill('2026-11-21');
+  await page.locator('#growth-load').click();
+  const result=page.locator('#growth-result');
+  const row=name=>result.locator('tbody tr').filter({has:page.getByRole('rowheader',{name,exact:true})});
+  await expect(row('Альфа').locator('td')).toHaveText(['+100%','+100%','+100%','+100%','+100%','+100%']);
+  await expect(row('Бета').locator('td')).toHaveText(['-10%','—','-25%','-25%','+50%','—']);
+  await expect(row('Гамма').locator('td')).toHaveText(Array(6).fill('—'));
+  await expect(row('Дельта').locator('td')).toHaveText(Array(6).fill('—'));
+  const company=row('Итого компания (доступные рестораны)').locator('td');
+  // 2000 / 1500 (not a mean of restaurant percentages).
+  await expect(company.nth(0)).toHaveText('+33,3%');
+  // Only restaurants with check counts in both periods contribute to SSTG.
+  await expect(company.nth(1)).toHaveText('+120%');
+  await expect(result).toContainText('Сопоставимые рестораны: 3/4');
+  await page.locator('#growth-prior-to').fill('2026-11-22');
+  await page.locator('#growth-load').click();
+  await expect(result).toHaveText('Выберите периоды одинаковой продолжительности');
+});

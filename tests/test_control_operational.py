@@ -1,0 +1,98 @@
+import asyncio
+import json
+from datetime import datetime, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from routes import control
+from routes.control_operational import build_report
+
+NOW = datetime(2026, 11, 29, 12, tzinfo=timezone.utc)
+ROW = {"id": 42, "restaurant_key": "a", "restaurant_name": "Океания",
+       "version_id": 8, "version": 1, "score": 50, "due_at": NOW, "completed_at": NOW,
+       "definition": {"title": "Гостевой визит", "sections": [{"title": "Сервис", "questions": [
+           {"type": "yes_no_na", "text": "Uniform", "weight": 1, "required": True, "critical": True},
+           {"type": "yes_no_na", "text": "Greeting", "weight": 1},
+           {"type": "yes_no_na", "text": "Optional", "weight": 1}]}]},
+       "answers": {"0:0": {"value":"no","comment":"Fix uniform"}, "0:1":"yes","0:2":"na"}}
+TASK = {"id": 18, "question_key":"0:0", "status":"review", "due_at":NOW,
+        "overdue":True, "after_photo_ids":["12"]}
+
+
+def test_operational_projection_keeps_saved_score_and_marks_unavailable_corrections():
+    sections = control.report_sections(ROW["definition"],ROW["answers"],{"0:0":"9"})
+    history = [{"completed_at": NOW,"score":50},{"completed_at":NOW,"score":70}]
+    row = dict(ROW, score=49.75, guest_id=123, completed_by=123)
+    report = build_report(row,ROW["definition"],sections,history,[],NOW)
+    assert report["score"] == 49.75
+    assert report["delta_pp"] == -20.25
+    assert report["summary"]["excluded"] == 1
+    assert report["photo_count"] == 1
+    assert report["violations"][0]["before_photo_id"] == "9"
+    assert report["violations"][0]["correction"] is None
+    assert report["corrections"]["unavailable"] == 1
+    assert report["auditor_identity"] == "hidden"
+    assert "guest_id" not in report and "completed_by" not in report
+    assert report["network_comparison"] is None and report["repeat_analysis"] is None
+
+
+def test_operational_projection_refreshes_corrections_without_changing_score():
+    sections = control.report_sections(ROW["definition"],ROW["answers"],{"0:0":"9"})
+    first = build_report(ROW,ROW["definition"],sections,[],[TASK],NOW)
+    second = build_report(ROW,ROW["definition"],sections,[],[dict(TASK,status="closed",overdue=False)],NOW)
+    assert first["score"] == second["score"] == 50
+    assert first["corrections"]["overdue"] == 1
+    assert second["corrections"]["overdue"] == 0
+    assert second["violations"][0]["correction"]["after_photo_ids"] == ["12"]
+    assert second["history"] == [] and second["delta_pp"] is None
+
+
+def req(body):
+    return SimpleNamespace(app={},path="/api/control/checks/operational",
+                           json=AsyncMock(return_value=body))
+
+
+@pytest.mark.parametrize("role,scope,guest,manager", [
+    ({"is_super_admin":True},None,None,True),
+    ({"position":"УС","restaurant_key":"a","permissions":{"control_access":True}},["a"],None,False),
+    ({"position":"Тайный гость","permissions":{"control_access":True},"control_client_kind":"mobile"},[],123,False),
+])
+def test_operational_route_scopes_data(monkeypatch,role,scope,guest,manager):
+    user = {"user_id":123, **role}
+    monkeypatch.setattr(control,"control_user",AsyncMock(return_value=user))
+    pool = MagicMock()
+    conn = pool.acquire.return_value.__aenter__.return_value
+    conn.transaction.return_value.__aenter__ = AsyncMock()
+    conn.transaction.return_value.__aexit__ = AsyncMock()
+    conn.fetchrow = AsyncMock(return_value=ROW)
+    conn.fetch = AsyncMock(side_effect=[[{"id":9,"question_key":"0:0"}],
+                                       [{"completed_at":NOW,"score":50}]] + ([] if guest else [[TASK]]))
+    conn.fetchval = AsyncMock(return_value=NOW)
+    monkeypatch.setattr(control.db,"get_pool",lambda app:pool)
+    response = asyncio.run(control.operational_report(req({"id":42})))
+    assert response.status == 200 and response.headers["Cache-Control"] == "no-store"
+    assert conn.fetchrow.call_args.args[1:] == (42,scope,guest)
+    assert conn.fetch.call_args_list[1].args[1:] == ("a",8,NOW,42,guest)
+    assert "LIMIT 5" in conn.fetch.call_args_list[1].args[0]
+    assert conn.fetch.await_count == (2 if guest else 3)
+    if not guest:
+        assert conn.fetch.call_args_list[2].args[1:] == (42,manager,123)
+    else:
+        assert json.loads(response.text)["report"]["violations"][0]["correction"] is None
+    conn.transaction.assert_called_once_with(isolation="repeatable_read",readonly=True)
+    conn.execute.assert_not_called()
+
+
+@pytest.mark.parametrize("body", [None,{},{"id":True},{"id":-1},{"id":"42"}])
+def test_operational_invalid_ids(monkeypatch,body):
+    monkeypatch.setattr(control,"control_user",AsyncMock(return_value={"user_id":1,"is_super_admin":True}))
+    pool = MagicMock()
+    monkeypatch.setattr(control.db,"get_pool",lambda app:pool)
+    assert asyncio.run(control.operational_report(req(body))).status == 400
+    pool.acquire.assert_not_called()
+
+
+def test_operational_no_session(monkeypatch):
+    monkeypatch.setattr(control,"control_user",AsyncMock(return_value=None))
+    assert asyncio.run(control.operational_report(req({"id":42}))).status == 403

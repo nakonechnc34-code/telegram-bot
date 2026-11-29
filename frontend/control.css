@@ -8,3 +8,12 @@ select,textarea{font:inherit;max-width:100%;padding:10px;border:1px solid #aaa;b
 .mobile-overview{display:none}@media(max-width:650px){.mobile-overview{display:block;background:transparent;padding:0;box-shadow:none}.overview-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.overview-metric{background:white;color:#171717;text-align:left;padding:16px;border-radius:14px;min-height:96px;box-shadow:0 2px 8px #00000008}.overview-metric strong{display:block;font-size:28px;color:#d71920}.overview-metric span{display:block;font-size:12px;margin-top:8px}.overview-metric:last-child{grid-column:1/-1}}
 
 @media(max-width:650px){.overview-rating{display:block;width:100%;text-align:left;background:#202020;color:#fff;border-radius:16px;padding:18px;margin-bottom:12px}.overview-rating span,.overview-rating small{display:block;color:#ddd;font-size:12px}.overview-rating strong{display:block;font-size:38px;margin:10px 0}.overview-attention{display:block;width:100%;text-align:left;background:#fff;color:#222;border-left:4px solid #d71920;margin:8px 0;padding:14px;border-radius:10px}.mobile-overview h3{margin-top:22px}}
+
+/* Mobile workflow: audits, results, corrective tasks and logout only. */
+@media(max-width:650px){
+  .layout aside button:not(#logout),
+  .mobile-nav [data-target="home"],
+  .mobile-nav [data-target="haccp"],
+  .layout main > section:not(#checksPanel):not(#tasksPanel){display:none!important}
+  .mobile-nav [data-target="tasks"] span{white-space:nowrap}
+}

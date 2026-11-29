@@ -201,3 +201,21 @@ test('Desktop notifications and conditional guest selection use scoped existing 
  await expect(page.locator('#assignGuestField')).toBeHidden();
  await capture(page,'08-desktop-assignment');
 });
+
+test('Desktop settings displays server capabilities without editing accounts',async({page})=>{
+ await page.setViewportSize({width:1440,height:960});
+ const calls=[];
+ await mount(page,(key)=>{calls.push(key);if(key==='me')return{full_name:'Тест',position:'УС',template_editor:false,can_assign:false};if(key==='restaurants')return{restaurants:[{key:'a',name:'Ресторан А'}]};if(key==='notifications')return{notifications:[],unread:0};if(key==='analytics')return{summary:{average_score:null,completed:0,tasks_created:0,critical_tasks:0,overdue_now:0},restaurants:[]};if(key==='analytics/trends')return{current:{average_score:null},previous:{average_score:null},daily:[]};if(key==='settings')return{position:'УС',scope:'restaurant',capabilities:{network_view:false,template_edit:false,assign_checks:false,review_corrections:false},rating_weights:{audits:35,checklists:20,haccp:20,tasks:15,learning:5,mystery_guest:5},timezone:'Europe/Moscow'};return{}});
+ await page.addInitScript(()=>sessionStorage.setItem('wokker_control_token','test'));
+ await page.goto('http://control-v3.test/control');
+ await page.getByRole('button',{name:'Настройки',exact:true}).click();
+ await expect(page.locator('#controlSettingsPanel')).toBeVisible();
+ await expect(page.locator('#controlSettingsContent')).toContainText('Свой ресторан');
+ await expect(page.locator('#controlSettingsContent')).toContainText('35%');
+ await expect(page.locator('#controlSettingsContent input,#controlSettingsContent select')).toHaveCount(0);
+ await expect(page.locator('#desktopOverview')).toBeHidden();
+ await capture(page,'09-desktop-settings');
+ await page.locator('#home').click();
+ await expect(page.locator('#controlSettingsPanel')).toBeHidden();
+ expect(calls).toContain('settings');
+});

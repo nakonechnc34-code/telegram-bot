@@ -133,6 +133,27 @@ async def me(request):
         return web.json_response({"error": "Доступ запрещён"}, status=403, headers=NO_STORE)
     return web.json_response({"full_name": "Тайный гость" if is_mystery_guest(user) else user.get("full_name"), "position": user.get("position"), "template_editor":control_template_edit(user) and not mobile_session(user),"mystery_guest":is_mystery_guest(user), "can_assign":task_manager(user), "client_kind":user.get("control_client_kind","desktop")}, headers=NO_STORE)
 
+@routes.post("/api/control/settings")
+async def control_settings(request):
+    user = await control_user(request)
+    if not user or mobile_session(user) or is_mystery_guest(user):
+        return web.json_response({"error": "Доступ запрещён"}, status=403, headers=NO_STORE)
+    scope = await restaurant_scope(user)
+    return web.json_response({
+        "position": user.get("position") or "",
+        "scope": "network" if scope is None else "restaurant" if scope else "none",
+        "capabilities": {
+            "network_view": control_network_view(user),
+            "template_edit": control_template_edit(user),
+            "assign_checks": task_manager(user),
+            "review_corrections": task_manager(user),
+        },
+        "rating_weights": RATING_WEIGHTS,
+        "timezone": "Europe/Moscow",
+        "learning_basis": "in_development",
+    }, headers=NO_STORE)
+
+
 @routes.post("/api/control/restaurants")
 async def restaurants(request):
     user = await control_user(request)

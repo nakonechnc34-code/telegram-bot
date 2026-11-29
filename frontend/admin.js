@@ -201,7 +201,7 @@ const PAGE_TITLES = {
     admins: 'Администраторы', reports: 'Отчёты', audit: 'История'
 };
 
-function navigate(page) {
+function navigate(page, options) {
     document.querySelectorAll('.nav-item').forEach(item => {
         item.classList.toggle('nav-item--active', item.dataset.page === page);
     });
@@ -211,7 +211,7 @@ function navigate(page) {
     $('page-content').innerHTML = '<div class="loading">Загрузка...</div>';
     const loader = PAGE_LOADERS[page];
     if (loader) {
-        loader().then(() => refreshCounters()).catch(e => {
+        loader(options).then(() => refreshCounters()).catch(e => {
             console.error('load:', e);
             if (e.message !== 'unauthorized' && e.message !== 'fired') {
                 $('page-content').innerHTML = '<div class="empty">Ошибка: ' + esc(e.message) + '</div>';
@@ -339,7 +339,9 @@ async function loadDashboard() {
 // ═══════════════════════════════════════════
 // USERS
 // ═══════════════════════════════════════════
-async function loadUsers() {
+async function loadUsers(options = {}) {
+    let restaurantKey = typeof options?.restaurantKey === 'string' ? options.restaurantKey : '';
+    const restaurantName = typeof options?.restaurantName === 'string' ? options.restaurantName : '';
     const canCreate = hasPerm('users_create');
 
     $('page-content').innerHTML = `
@@ -354,6 +356,7 @@ async function loadUsers() {
                     ${canCreate ? '<button class="btn btn--primary" onclick="openAddUser()">Добавить</button>' : ''}
                 </div>
             </div>
+            ${restaurantKey ? `<div class="workspace-scope" id="users-restaurant-scope"><span>Ресторан: <strong>${esc(restaurantName || restaurantKey)}</strong></span><button type="button" class="btn btn--sm btn--ghost" id="users-clear-restaurant">Сбросить фильтр</button></div>` : ''}
             <div class="table-wrap">
                 <table class="t">
                     <thead>
@@ -373,6 +376,14 @@ async function loadUsers() {
 
     let currentTab = 'active';
     let currentSearch = '';
+    const table = $('users-table');
+    const sessionToken = getToken();
+    let requestId = 0;
+    $('users-clear-restaurant')?.addEventListener('click', () => {
+        restaurantKey = '';
+        $('users-restaurant-scope')?.remove();
+        loadUsersTable();
+    });
 
     document.querySelectorAll('[data-tab]').forEach(btn => {
         btn.addEventListener('click', () => {
@@ -394,16 +405,19 @@ async function loadUsers() {
     await loadUsersTable();
 
     async function loadUsersTable() {
+        const ticket = ++requestId;
+        if (!table.isConnected || getToken() !== sessionToken) return;
         try {
             const data = await cachedApi('/api/admin/users', { search: currentSearch, fired: currentTab === 'fired' }, 5000);
-            const users = data.users || [];
-            const tbody = $('users-table');
+            if (!table.isConnected || ticket !== requestId || getToken() !== sessionToken) return;
+            const users = (data.users || []).filter(u => !restaurantKey || u.restaurant_key === restaurantKey);
+            const tbody = table;
 
             tbody.innerHTML = users.map((u, i) => {
                 if (currentTab === 'fired') {
                     return `<tr>
                         <td>${u.login ? esc(u.login) : '<span class="tag">нет</span>'}</td>
-                        <td><div class="name-cell"><div class="avatar" style="background:${getAvatarGradient(i)}">${(u.full_name||'?').charAt(0).toUpperCase()}</div>${esc(u.full_name||'—')}</div></td>
+                        <td><div class="name-cell"><div class="avatar" style="background:${getAvatarGradient(i)}">${esc((u.full_name||'?').charAt(0).toUpperCase())}</div><button type="button" class="workspace-record-link" data-user-card="${i}">${esc(u.full_name||'—')}</button></div></td>
                         <td>${esc(u.position||'—')}</td>
                         <td>${esc(u.restaurant_name||'—')}</td>
                         <td><span class="tag tag--amber">Уволен</span></td>
@@ -419,9 +433,9 @@ async function loadUsers() {
                     <td>${u.login ? esc(u.login) : '<span class="tag">нет</span>'}</td>
                     <td>
                         <div class="name-cell">
-                            <div class="avatar" style="background:${getAvatarGradient(i)}">${(u.full_name||'?').charAt(0).toUpperCase()}</div>
+                            <div class="avatar" style="background:${getAvatarGradient(i)}">${esc((u.full_name||'?').charAt(0).toUpperCase())}</div>
                             <div>
-                                <div style="font-weight:800; color:var(--text-main);">${esc(u.full_name||'—')}</div>
+                                <button type="button" class="workspace-record-link" data-user-card="${i}">${esc(u.full_name||'—')}</button>
                                 <div style="font-size:12px; color:var(--text-sec); margin-top:2px;">
                                     ${u.personnel_number ? 'Таб: '+esc(u.personnel_number) : ''} 
                                     ${u.payment_type === 'fixed' ? ' • Оклад' : ' • Почасовка'}
@@ -440,10 +454,43 @@ async function loadUsers() {
                     </td>
                 </tr>`;
             }).join('') || '<tr><td colspan="6" style="text-align:center;color:var(--text-sec);padding:40px;">Нет сотрудников</td></tr>';
+            tbody.querySelectorAll('[data-user-card]').forEach(button => button.addEventListener('click', () => {
+                if (table.isConnected && getToken() === sessionToken) openWorkspaceUserCard(users[Number(button.dataset.userCard)]);
+            }));
         } catch (e) {
-            $('users-table').innerHTML = `<tr><td colspan="6" style="text-align:center;color:var(--text-sec);padding:40px;">Ошибка: ${esc(e.message)}</td></tr>`;
+            if (!table.isConnected || ticket !== requestId || getToken() !== sessionToken) return;
+            table.innerHTML = `<tr><td colspan="6" style="text-align:center;color:var(--text-sec);padding:40px;">Ошибка: ${esc(e.message)}</td></tr>`;
         }
     }
+}
+
+// Read-only cards deliberately use the already authorized list response.
+function workspaceCardFields(fields) {
+    return '<dl class="workspace-record-fields">' + fields.map(([label, value]) =>
+        '<div><dt>' + esc(label) + '</dt><dd>' + esc(value == null || value === '' ? '—' : value) + '</dd></div>'
+    ).join('') + '</dl>';
+}
+
+function openWorkspaceUserCard(user) {
+    if (!user || !getToken() || $('page-content').dataset.page !== 'users') return;
+    const token = getToken();
+    const isFired = !!user.is_fired;
+    const canEdit = !isFired && hasPerm('users_edit');
+    const status = isFired ? 'Уволен' : 'Активен';
+    const payment = user.payment_type === 'fixed' ? 'Фиксированный оклад' : user.payment_type === 'hourly' ? 'Почасовая' : '—';
+    openModal('Карточка сотрудника',
+        `<div class="workspace-record-header"><div class="workspace-record-avatar">${esc((user.full_name || '?').charAt(0).toUpperCase())}</div><div><h3>${esc(user.full_name || '—')}</h3><p>${esc(user.position || 'Должность не указана')}</p></div><span class="tag ${isFired ? 'tag--amber' : 'tag--green'}">${status}</span></div>
+        <h4 class="workspace-record-section">Основные сведения</h4>${workspaceCardFields([['Логин',user.login],['Табельный номер',user.personnel_number],['Должность',user.position],['Ресторан',user.restaurant_name],['Тип оплаты',payment],['Дата трудоустройства',user.hire_date]])}
+        ${user.restaurant_key ? '<button class="btn btn--outline" type="button" id="workspace-user-restaurant">Открыть ресторан →</button>' : ''}`,
+        `<button class="btn btn--ghost" onclick="closeModal()">Закрыть</button>${canEdit ? '<button type="button" class="btn btn--primary" id="workspace-user-edit">Редактировать</button>' : ''}`, {wide:true});
+    const valid = () => token === getToken() && $('page-content').dataset.page === 'users';
+    $('workspace-user-edit')?.addEventListener('click', () => {
+        if (valid() && hasPerm('users_edit')) openEditUser(user.user_id);
+    });
+    $('workspace-user-restaurant')?.addEventListener('click', () => {
+        if (!valid()) return;
+        closeModal(); navigate('restaurants', {restaurantKey:user.restaurant_key});
+    });
 }
 
 async function openAddUser() {
@@ -1677,9 +1724,16 @@ async function deleteCitizenship(id) {
 // ═══════════════════════════════════════════
 // RESTAURANTS
 // ═══════════════════════════════════════════
-async function loadRestaurants() {
+async function loadRestaurants(options = {}) {
+    const root = $('page-content');
+    const token = getToken();
+    // Mark this request independently from any later navigation to the same section.
+    const marker = document.createElement('div');
+    marker.className = 'loading'; marker.textContent = 'Загрузка...';
+    root.replaceChildren(marker);
     try {
         const data = await api('/api/admin/restaurants', {});
+        if (!marker.isConnected || token !== getToken()) return;
         const rests = data.restaurants || [];
         const tus = data.tu_candidates || [];
         window._restaurants = rests;
@@ -1696,8 +1750,8 @@ async function loadRestaurants() {
                 <div class="table-wrap">
                     <table class="t"><thead><tr><th>Название</th><th>Ключ</th><th>Адрес</th><th>ТУ</th><th>Статус</th><th>Действия</th></tr></thead>
                     <tbody>
-                    ${rests.map(r => `<tr>
-                        <td style="font-weight:600;">${esc(r.name)}</td>
+                    ${rests.map((r,i) => `<tr>
+                        <td><button type="button" class="workspace-record-link" data-restaurant-card="${i}">${esc(r.name)}</button></td>
                         <td><span class="tag">${esc(r.key)}</span></td>
                         <td>${esc(r.address || '—')}</td>
                         <td>${esc(r.territory_manager_name || '—')}</td>
@@ -1713,7 +1767,37 @@ async function loadRestaurants() {
                     </tbody></table>
                 </div>
             </div>`;
-    } catch (e) { $('page-content').innerHTML = `<div class="empty">Ошибка: ${esc(e.message)}</div>`; }
+        root.querySelectorAll('[data-restaurant-card]').forEach(button => button.addEventListener('click', () => {
+            if (button.isConnected && token === getToken()) openWorkspaceRestaurantCard(rests[Number(button.dataset.restaurantCard)]);
+        }));
+        if (options?.restaurantKey) {
+            const selected = rests.find(r => r.key === options.restaurantKey);
+            if (selected) openWorkspaceRestaurantCard(selected);
+            else toast('Ресторан недоступен или не найден', 'error');
+        }
+    } catch (e) { if (marker.isConnected && token === getToken()) root.innerHTML = `<div class="empty">Ошибка: ${esc(e.message)}</div>`; }
+}
+
+function openWorkspaceRestaurantCard(restaurant) {
+    if (!restaurant || !getToken() || $('page-content').dataset.page !== 'restaurants') return;
+    const token = getToken();
+    const closed = restaurant.force_status === 'closed';
+    openModal('Карточка ресторана',
+        `<div class="workspace-record-header"><div class="workspace-record-avatar">W</div><div><h3>${esc(restaurant.name || restaurant.key)}</h3><p>${esc(restaurant.address || 'Адрес не указан')}</p></div><span class="tag ${closed ? 'tag--pink' : 'tag--green'}">${closed ? 'Закрыт' : 'Открыт'}</span></div>
+        <h4 class="workspace-record-section">Основные сведения</h4>${workspaceCardFields([['Ключ ресторана',restaurant.key],['Территориальный управляющий',restaurant.territory_manager_name],['Адрес',restaurant.address],['Телефон',restaurant.phone],['Часы работы',restaurant.hours],['Организация',restaurant.org]])}
+        <button class="btn btn--outline" type="button" id="workspace-restaurant-team">Сотрудники ресторана →</button>`,
+        `<button class="btn btn--ghost" onclick="closeModal()">Закрыть</button>${hasPerm('restaurant_tu') ? '<button type="button" class="btn btn--outline" id="workspace-restaurant-tu">Назначить ТУ</button>' : ''}${hasPerm('restaurant_edit') ? '<button type="button" class="btn btn--primary" id="workspace-restaurant-edit">Редактировать</button>' : ''}`, {wide:true});
+    const valid = () => token === getToken() && $('page-content').dataset.page === 'restaurants';
+    $('workspace-restaurant-team').addEventListener('click', () => {
+        if (!valid()) return;
+        closeModal(); navigate('users', {restaurantKey:restaurant.key, restaurantName:restaurant.name});
+    });
+    $('workspace-restaurant-edit')?.addEventListener('click', () => {
+        if (valid() && hasPerm('restaurant_edit')) openEditRestaurant(restaurant.key);
+    });
+    $('workspace-restaurant-tu')?.addEventListener('click', () => {
+        if (valid() && hasPerm('restaurant_tu')) openTURestaurant(restaurant.key, restaurant.territory_manager_id);
+    });
 }
 
 function openAddRestaurant() {

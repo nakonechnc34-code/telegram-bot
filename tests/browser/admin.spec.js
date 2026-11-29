@@ -151,3 +151,53 @@ test('dashboard quick links respect existing hidden administrator navigation', a
   await page.locator('.workspace-quick [data-sd-page="users"]').click();
   await expect(page.locator('#users-search')).toBeVisible();
 });
+
+const workspaceRestaurants = [
+  {key:'r1',name:'Ресторан Тест 1',address:'Тестовый адрес',phone:'123',hours:'10–22',org:'Тест',territory_manager_name:'Тест ТУ',territory_manager_id:7,force_status:'open'},
+  {key:'r2',name:'Ресторан Тест 2',force_status:'closed'}
+];
+const workspaceUsers = [
+  {user_id:11,login:'aaa11',full_name:'Тест Первый',position:'Повар',restaurant_key:'r1',restaurant_name:'Ресторан Тест 1',personnel_number:'123',payment_type:'hourly'},
+  {user_id:12,login:'bbb12',full_name:'Тест Второй',position:'Кассир',restaurant_key:'r2',restaurant_name:'Ресторан Тест 2'}
+];
+async function workspaceRecordFixtures(page, restaurants=workspaceRestaurants){
+  await page.route('**/api/admin/restaurants', route=>route.fulfill({json:{restaurants,tu_candidates:[]}}));
+  await page.route('**/api/admin/users', route=>route.fulfill({json:{users:workspaceUsers}}));
+}
+test('linked cards use server records and restaurant key filter',async({page})=>{
+  await login(page);
+  await workspaceRecordFixtures(page);
+  await page.locator('.nav-item[data-page="users"]').click();
+  await page.getByRole('button',{name:'Тест Первый',exact:true}).click();
+  await expect(page.locator('#modal-title')).toHaveText('Карточка сотрудника');
+  await expect(page.locator('#modal-body')).toContainText('123');
+  await page.locator('#workspace-user-restaurant').click();
+  await expect(page.locator('#modal-title')).toHaveText('Карточка ресторана');
+  await expect(page.locator('#modal-body')).toContainText('Тестовый адрес');
+  await page.locator('#workspace-restaurant-team').click();
+  await expect(page.locator('#users-restaurant-scope')).toContainText('Ресторан Тест 1');
+  await expect(page.getByRole('button',{name:'Тест Первый',exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Тест Второй',exact:true})).toHaveCount(0);
+  await page.locator('#users-clear-restaurant').click();
+  await expect(page.getByRole('button',{name:'Тест Второй',exact:true})).toBeVisible();
+});
+test('linked cards never fabricate missing restaurants or grant edit rights',async({page})=>{
+  await mockBackend(page);
+  await page.route('**/api/admin/me',route=>route.fulfill({json:{profile:{...admin,is_super_admin:false,is_hr:false,permissions:{},position:'Менеджер'}}}));
+  await workspaceRecordFixtures(page,[workspaceRestaurants[0]]);
+  await page.goto('/admin.html');
+  await page.locator('#login-login').fill('abc12');
+  await page.locator('#login-password').fill('test-password');
+  await page.locator('#login-btn').click();
+  await expect(page.locator('#app')).toBeVisible();
+  await page.locator('.nav-item[data-page="users"]').click();
+  await page.getByRole('button',{name:'Тест Второй',exact:true}).click();
+  await expect(page.locator('#workspace-user-edit')).toHaveCount(0);
+  await page.locator('#workspace-user-restaurant').click();
+  await expect(page.locator('#page-content')).toHaveAttribute('data-page','restaurants');
+  await expect(page.getByText('Ресторан недоступен или не найден',{exact:true})).toBeVisible();
+  await expect(page.locator('#modal-overlay')).not.toBeVisible();
+  await page.getByRole('button',{name:'Ресторан Тест 1',exact:true}).click();
+  await expect(page.locator('#workspace-restaurant-edit')).toHaveCount(0);
+  await expect(page.locator('#workspace-restaurant-tu')).toHaveCount(0);
+});

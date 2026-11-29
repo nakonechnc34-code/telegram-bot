@@ -2276,6 +2276,7 @@ function resetPayments() {
     paymentDetailsVersion++;
     clearRegisterPreview();
     byId('payment-register-meta').replaceChildren();
+    byId('payment-events-empty').hidden=true;
     byId('payment-register-unit').value='all';
     paymentSelection = undefined;
     paymentPolicy = undefined;
@@ -2374,9 +2375,9 @@ function renderPaymentRegisters() {
         [r.id,r.company_name,r.current_company_name,r.created_by,r.creator_name].join(' ').toLocaleLowerCase('ru').includes(search) &&
         (paymentSection!=='history'||r.state==='confirmed') && (!month||(r.actual_date||r.planned_date).startsWith(month)) && (!from || (r.actual_date||r.planned_date) >= from) && (!to || (r.actual_date||r.planned_date) <= to));
     for (const register of matches) {
-        const row = fillPaymentRow(target,['№'+register.id,register.actual_date || register.planned_date,register.company_name ?? register.current_company_name ?? paymentCompanyNames.get(String(register.company_id)),
+        const row = fillPaymentRow(target,['№'+register.id,registerDisplayDate(register.actual_date || register.planned_date),register.company_name ?? register.current_company_name ?? paymentCompanyNames.get(String(register.company_id)),
             register.employee_count??(register.lines?new Set(register.lines.map(l=>l.user_id)).size:'—'),
-            register.state==='draft'?(register.requested_total??'—'):register.amount,paymentStates[register.state],register.creator_name??register.created_by,register.confirmer_name??register.confirmed_by,null]);
+            registerDisplayMoney(register.state==='draft'?register.requested_total:register.amount),paymentStates[register.state],register.creator_name??register.created_by,register.confirmer_name??register.confirmed_by,null]);
         const button = document.createElement('button');
         button.type = 'button';
         button.textContent = 'Открыть №' + register.id;
@@ -2384,8 +2385,8 @@ function renderPaymentRegisters() {
         row.cells[4].classList.add('numeric');
         const badge=document.createElement('span');badge.className='badge '+({draft:'info',reserved:'warn',approved:'info',confirmed:'ok',cancelled:'err'}[register.state]||'info');badge.textContent=paymentStates[register.state]||register.state;row.cells[5].replaceChildren(badge);
         row.cells[8].replaceChildren(button);
-        if(register.created_at){const small=document.createElement('small');small.textContent=register.created_at;row.cells[0].append(small);}
-        if(register.coefficient){const small=document.createElement('small');small.textContent='Коэффициент '+register.coefficient;row.cells[2].append(small);}
+        if(register.created_at){const small=document.createElement('small');small.textContent=registerDisplayDate(register.created_at);row.cells[0].append(small);}
+        if(register.coefficient){const small=document.createElement('small');small.textContent='Коэффициент '+formatDirectoryCoefficient(register.coefficient);row.cells[2].append(small);}
     }
     byId('register-empty').hidden=!!matches.length;
     byId('register-list').hidden=!matches.length;
@@ -2805,6 +2806,8 @@ async function openPayments() {
     renderPaymentSection(paymentSection);
     if (privileged) filterPaymentAccounts();
 }
+function registerDisplayMoney(value){return value==null||value===''||value==='—'?'—':formatPaymentCents(paymentCents(value));}
+function registerDisplayDate(value){return value?attendanceHistoryDate(value):'—';}
 async function openPaymentRegister(id) {
     const version = ++paymentDetailsVersion;
     const currentToken = token;
@@ -2817,26 +2820,31 @@ async function openPaymentRegister(id) {
         byId('payment-dialog-status').textContent = '';
         byId('payment-register-title').textContent = 'Реестр №' + id + ' · ' + paymentStates[register.state];
         const meta=byId('payment-register-meta');meta.replaceChildren();
-        for(const [label,value] of [['Создан',register.created_at],['Автор (ID)',register.created_by],['Компания',register.company_name??paymentCompanyNames.get(String(register.company_id))],['Коэффициент',register.coefficient],['Действует с',register.coefficient_from],['Плановая дата',register.planned_date],['Фактическая дата',register.actual_date],['Подтвердил (ID)',register.confirmed_by],['Номер операции',register.external_reference]]){
-            const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=label;dd.textContent=value??'—';meta.append(dt,dd);
+        for(const [label,value] of [['Создан',registerDisplayDate(register.created_at)],['Автор (ID)',register.created_by],['Компания',register.company_name??paymentCompanyNames.get(String(register.company_id))],['Коэффициент',formatDirectoryCoefficient(register.coefficient)],['Действует с',registerDisplayDate(register.coefficient_from)],['Плановая дата',registerDisplayDate(register.planned_date)],['Фактическая дата',registerDisplayDate(register.actual_date)],['Подтвердил (ID)',register.confirmed_by],['Номер операции',register.external_reference]]){
+            const block=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=label;dd.textContent=value??'—';block.append(dt,dd);meta.append(block);
         }
         byId('payment-register-unit').value='all';
         for (const key of ['payment-line-rows','payment-events','payment-actions']) byId(key).replaceChildren();
         byId('payment-transition').hidden = true;
         byId('payment-transition').reset();
         for (const line of register.lines) {
-            fillPaymentRow(byId('payment-line-rows'),[line.employee_name ?? line.user_id,line.restaurant_key,line.month_start,
-                line.hourly_rate,line.whole_hours,register.state==='draft'?line.requested:line.amount,line.debt_after]);
+            const row=fillPaymentRow(byId('payment-line-rows'),[line.employee_name ?? line.user_id,line.restaurant_key,line.month_start?line.month_start.slice(5,7)+'.'+line.month_start.slice(0,4):null,
+                registerDisplayMoney(line.hourly_rate),line.whole_hours,registerDisplayMoney(register.state==='draft'?line.requested:line.amount),registerDisplayMoney(line.debt_after)]);
+            for(let i=3;i<=6;i++)row.cells[i].classList.add('numeric');
         }
         renderRegisterUnit();
         const whole = register.lines.reduce((hours,line) => hours + (line.whole_hours ?? 0),0);
         byId('register-totals').textContent = register.state === 'draft' ? 'Суммы будут проверены при резервировании' :
             'Часы выплаты: ' + whole + ' · ' + (register.state === 'confirmed' ? 'Выплачено' : 'Сумма по реестру') +
             ': ' + (register.lines.some(line => line.amount !== null) ? formatPaymentCents(register.lines.reduce((n,line)=>n+paymentCents(line.amount),0n)) : '—');
+        byId('payment-events-empty').hidden=!!register.events.length;
         for (const event of register.events) {
-            const row = document.createElement('li');
-            row.textContent = event.occurred_at + ' · ' + (paymentActions[event.action] ?? 'Создание') + ' · №' + event.actor_id +
-                (event.note ? ' · ' + event.note : '');
+            const row=document.createElement('li'),head=document.createElement('div'),title=document.createElement('strong'),stamp=document.createElement('small');
+            head.className='row';title.textContent=paymentActions[event.action]??(event.action==='create'?'Создание':event.action);
+            stamp.className='muted';stamp.textContent=registerDisplayDate(event.occurred_at);
+            head.append(title,stamp);row.append(head);
+            if(event.actor_id!=null){const actor=document.createElement('p');actor.className='muted mini';actor.textContent='Автор №'+event.actor_id;row.append(actor);}
+            if(event.note){const note=document.createElement('p');note.textContent=event.note;row.append(note);}
             byId('payment-events').append(row);
         }
         const candidates = {draft:['reserve','cancel'],reserved:['approve','cancel'],approved:['confirm','cancel'],confirmed:[],cancelled:[]};
@@ -2844,6 +2852,7 @@ async function openPaymentRegister(id) {
             if (['approve','confirm'].includes(action) && !paymentCanApprove) continue;
             const button = document.createElement('button');
             button.textContent = paymentActions[action];
+            if(action!=='cancel')button.className='primary';
             button.disabled = action !== 'cancel' && !paymentPolicy;
             button.addEventListener('click', () => {
                 const form = byId('payment-transition');

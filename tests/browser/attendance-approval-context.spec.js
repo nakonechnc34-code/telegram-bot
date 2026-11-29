@@ -11,7 +11,7 @@ for(const width of [1440,390]){
       const url=new URL(route.request().url()), key=url.pathname.split('/').pop();
       if(key==='status'){
         requests.push(route.request().postDataJSON());
-        return route.fulfill({json:{status:current,revision:1,history:[],can_review:true,can_approve:true}});
+        return route.fulfill({json:{status:current,revision:1,history:current==='returned'?[{created_at:'2026-10-28T12:30:00Z',actor_name:'HR',previous_status:'pending',new_status:'returned',comment:'Проверить часы'}]:[],can_review:true,can_approve:true}});
       }
       const data={restaurants:{restaurants},matrix:{employees:[{user_id:1,full_name:'Test Cook',main_restaurant_key:'b',data_by_date:{},imported_by_date:{}}]},accounts:{accounts:[]},overview:{restaurants:[{...restaurants[0],status:'draft'},{...restaurants[1],status:current}]}};
       await route.fulfill({json:data[key]||{}});
@@ -32,12 +32,22 @@ for(const width of [1440,390]){
     await expect(page.locator('#approval-cards article')).toHaveCount(1);
     await expect(page.locator('#approval-cards [aria-current=step]')).toHaveText('На согласовании HR');
     await expect(page.locator('#approval-detail-flow [aria-current=step]')).toHaveText('На согласовании HR');
+    await expect(page.locator('#approval-detail-flow .complete')).toHaveCount(2);
+    await expect(page.locator('#approval-detail-context')).toContainText('10.2026');
+    await expect(page.locator('#approval-history-empty')).toBeVisible();
+    await expect(page.locator('#approval-comment-field')).toBeVisible();
     expect(requests).toContainEqual({restaurant_key:'b',month_start:'2026-10-01'});
     expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     current='returned';
     await page.locator('#approval-form button[type=submit]').click();
     await expect(page.locator('#approval-detail-flow [aria-current=step]')).toHaveText('Возвращён на доработку');
     await expect(page.locator('#approval-cards [aria-current=step]')).toHaveText('Возвращён на доработку');
+    await expect(page.locator('#approval-history-empty')).toBeHidden();
+    await expect(page.locator('#approval-history .approval-event')).toHaveCount(1);
+    await expect(page.locator('#approval-history')).toContainText('28.10.2026');
+    await expect(page.locator('#approval-history')).toContainText('Проверить часы');
+    await expect(page.locator('#approval-comment-field')).toBeHidden();
+    await expect(page.locator('#approval-actions button')).toHaveCount(0);
   });
 }
 

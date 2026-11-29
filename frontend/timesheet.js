@@ -1463,7 +1463,10 @@ function showPage(index) {
     byId('payment-status').hidden = ![5,8,9].includes(index);
     if ([5,8,9].includes(index) && token) openPayments();
     if (index === 5 && token && settingsSection === 'policy') loadPaymentPolicy();
-    if (index === 9) byId('register-create-slot').append(byId('payment-create'));
+    if (index === 9) {
+        byId('register-create-details').open = false;
+        byId('register-create-slot').append(byId('payment-create'));
+    }
     if (index === 8) byId('payment-overview').append(byId('payment-create'));
     byId('rates-panel').hidden = index !== 7;
     if(index===7&&token)loadRates();else resetRates();
@@ -1659,6 +1662,8 @@ function resetPayments() {
     renderPaymentSection('due');
     if (byId('payment-details').open) byId('payment-details').close();
     byId('payment-summary').hidden = true;
+    byId('register-create-details').hidden = true;
+    byId('register-create-details').open = false;
     paymentRegisterRows = [];
     legacyPeriodVersion++;
     byId('legacy-period-rows').replaceChildren();
@@ -1883,6 +1888,8 @@ async function openPayments() {
     byId('payment-policy').textContent = '';
     byId('payment-summary').hidden = !privileged;
     byId('register-list').hidden = !privileged;
+    byId('register-create-details').hidden = !privileged;
+    if (!privileged) byId('register-create-details').open = false;
     byId('legacy-period-panel').hidden = !privileged;
     paymentRegisterRows = [];
     if (!privileged && !byId('register-panel').hidden) paymentStatus(registers.reason?.message || 'Данные выплат недоступны');

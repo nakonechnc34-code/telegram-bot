@@ -24,7 +24,13 @@ for (const width of [1440,1024,768,390]) {
     });
     await page.goto('/timesheet.html');
     await page.getByRole('navigation').getByRole('button',{name:'Реестры',exact:true}).click();
+    const create = page.locator('#register-create-details');
+    await expect(create).toBeVisible();
+    await expect(page.locator('#register-create-slot form')).toBeHidden();
+    await create.locator('summary').click();
     await expect(page.locator('#register-create-slot form')).toBeVisible();
+    await create.locator('summary').click();
+    await expect(page.locator('#register-create-slot form')).toBeHidden();
     const entry = page.getByRole('button',{name:'Открыть №27'});
     await expect(entry).toBeVisible();
     await page.locator('#register-search').fill('99');

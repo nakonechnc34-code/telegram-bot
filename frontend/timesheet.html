@@ -205,8 +205,8 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
       <label>Дата по <input id="register-to" type="date"></label>
       <label>Компания <select id="register-company"><option value="">Все</option></select></label><button id="register-refresh" type="button">Обновить</button>
     </div>
-    <div id="register-create-slot"></div>
     <div id="register-list" class="tablebox"><table><thead><tr><th>Реестр</th><th>Дата выплаты</th><th>Компания</th><th>Сумма</th><th>Статус</th><th>Автор</th><th>Подтвердил</th></tr></thead><tbody id="payment-register-rows"></tbody></table></div>
+    <details id="register-create-details" hidden><summary>Создать новый реестр</summary><div id="register-create-slot"></div></details>
     <dialog id="payment-details" class="drawer" aria-labelledby="payment-register-title">
       <button id="payment-close" type="button">Закрыть</button>
       <p id="payment-dialog-status" role="status"></p>

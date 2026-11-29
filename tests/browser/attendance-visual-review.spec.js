@@ -25,7 +25,8 @@ const accounts = employees.map(e=>({
   total_salary:'3200.00',extra:'0.00',reserved:'0.00',paid:'0.00',debt:'3200.00',available:'3200.00'
 }));
 const fixtures = {
-  restaurants:{restaurants},matrix:{employees},accruals:{report:[]},
+  restaurants:{restaurants},matrix:{employees},accruals:{report:employees.slice(-2).map(e=>({...e,total_hours:8,total_salary:3200}))},
+  kol:{periods:[{start:'2026-11-01',end:'2026-11-29',restaurants:[{name:'Метрополис',turnover:'100000',paid:'10000',percentage:'10',planned_percentage:'12',difference_pp:'-2',difference_rubles:'-2000'}],territories:[],total:{turnover:'100000',paid:'10000',percentage:'10',planned_percentage:'12',difference_pp:'-2',difference_rubles:'-2000'},unattributed:{count:0,amount:'0'}}]},
   overview:{restaurants:restaurants.map(r=>({...r,status:'draft'}))},
   status:{status:'draft',revision:1,history:[]},
   rounding:{step_minutes:5,revision:1,history:[]},
@@ -34,7 +35,7 @@ const fixtures = {
   'payment-registers':{policy:null,can_approve:true,registers:[]},
   accounts:{accounts},companies:{companies:[{id:1,name:'Учебная компания',active:true,history:[]}]},
   supplements:{supplements:[]},
-  history:{records:[]},partial_reports:{records:[]},
+  history:{records:[{id:42,restaurant_key:'r-3',date_from:'2026-11-25',date_to:'2026-11-25',created_at:'2026-11-26',record_count:2,total_minutes:960}]},partial_reports:{records:[]},
   matching:{entries:[{kind:'employees',source:'0101',target:'1',stale:false}],
     history:[],employees:employees.map(e=>({id:String(e.user_id),full_name:e.full_name,personnel_number:e.personnel_number})),
     restaurants:restaurants.map(r=>({id:r.key,name:r.name}))}
@@ -105,6 +106,13 @@ for(const viewport of [{width:1440,height:900},{width:390,height:844}]) {
         expect.soft(await page.evaluate(()=>document.documentElement.scrollWidth),name+' working overflow').toBeLessThanOrEqual(viewport.width);
         expect.soft(await reference.evaluate(()=>document.documentElement.scrollWidth),name+' reference overflow').toBeLessThanOrEqual(viewport.width);
       }
+      // KOL is a separate working workspace; the approved prototype has no equivalent standalone screen.
+      await page.locator('aside nav [data-page="12"]').evaluate(el=>el.click());
+      await page.locator('#kol-form button[type=submit]').click();
+      await expect(page.locator('#kol-result .kol-period')).toHaveCount(1);
+      await page.evaluate(()=>window.scrollTo(0,0));
+      await page.screenshot({path:testInfo.outputPath('visual','13-kol-working.png'),fullPage:true,animations:'disabled'});
+      expect.soft(await page.evaluate(()=>document.documentElement.scrollWidth),'KOL working overflow').toBeLessThanOrEqual(viewport.width);
       expect(errors).toEqual([]);
     } finally { await referenceContext.close(); }
   });

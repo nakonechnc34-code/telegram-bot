@@ -39,6 +39,13 @@ for (const viewport of [{width:1440,height:900},{width:390,height:844}]) {
     await expect(page.locator('#upload-recent')).toContainText('Отчёт №42');
     await page.locator('[data-upload=history]').click();
     await expect(page.locator('#attendance-history-rows')).toContainText('№42');
+    await page.locator('#attendance-history-search').fill('999');
+    await expect(page.locator('#attendance-history-rows tr:visible')).toHaveCount(0);
+    await expect(page.locator('#attendance-history-filter-status')).toHaveText('Нет отчётов по выбранным условиям');
+    await page.locator('#attendance-history-search').fill('№42');
+    await page.locator('#attendance-history-restaurant').selectOption('a');
+    await expect(page.locator('#attendance-history-rows tr:visible')).toHaveCount(1);
+    await page.locator('#attendance-history-search').fill('');
     denyHistory = true;
     await page.locator('#refresh-attendance-history').click();
     await expect(page.locator('#upload-recent')).toHaveText('История недоступна');

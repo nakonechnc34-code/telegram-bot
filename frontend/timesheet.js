@@ -393,6 +393,7 @@ async function loadAttendanceHistory() {
     const status = byId('attendance-history-status');
     const rows = byId('attendance-history-rows');
     rows.replaceChildren();
+    byId('attendance-history-filter-status').hidden=true;
     byId('upload-recent').textContent = 'Загрузка истории…';
     status.textContent = 'Загрузка истории…';
     try {
@@ -402,6 +403,7 @@ async function loadAttendanceHistory() {
         for (const record of result.records) {
             const row = document.createElement('tr');
             const minutes = Number(record.total_minutes);
+            row.dataset.restaurant=record.restaurant_key;
             const values = ['№' + record.id, record.created_at,
                 restaurantNames.get(record.restaurant_key) || record.restaurant_key,
                 record.date_from + ' — ' + record.date_to, record.record_count,
@@ -422,6 +424,10 @@ async function loadAttendanceHistory() {
             fragment.append(row);
         }
         rows.replaceChildren(fragment);
+        const picker=byId('attendance-history-restaurant'),previous=picker.value;
+        picker.replaceChildren(new Option('Все рестораны',''),...[...new Set(result.records.map(r=>r.restaurant_key))].map(key=>new Option(restaurantNames.get(key)||key,key)));
+        if([...picker.options].some(o=>o.value===previous))picker.value=previous;
+        filterAttendanceHistory();
         const recent = byId('upload-recent');
         recent.replaceChildren();
         for (const record of result.records.slice(0,2)) {
@@ -441,6 +447,21 @@ async function loadAttendanceHistory() {
         }
     }
 }
+function filterAttendanceHistory(){
+    const search=byId('attendance-history-search').value.trim().toLocaleLowerCase('ru').replace(/^№\s*/,'');
+    const restaurant=byId('attendance-history-restaurant').value;
+    const rows=[...byId('attendance-history-rows').rows];
+    let visible=0;
+    for(const row of rows){
+        row.hidden=!!(restaurant&&row.dataset.restaurant!==restaurant)||!row.textContent.toLocaleLowerCase('ru').includes(search);
+        if(!row.hidden)visible++;
+    }
+    const message=byId('attendance-history-filter-status');
+    message.hidden=!rows.length||(!search&&!restaurant);
+    message.textContent=visible?'Найдено: '+visible+' из '+rows.length:'Нет отчётов по выбранным условиям';
+}
+byId('attendance-history-search').addEventListener('input',filterAttendanceHistory);
+byId('attendance-history-restaurant').addEventListener('change',filterAttendanceHistory);
 byId('refresh-attendance-history').addEventListener('click', loadAttendanceHistory);
 async function renderAttendanceMatching(matching) {
     const fields = byId('matching-fields');
@@ -732,6 +753,10 @@ function clearSession(){
     resetRates();
     resetRounding();
     historyVersion++;
+    byId('attendance-history-search').value='';
+    byId('attendance-history-restaurant').replaceChildren(new Option('Все рестораны',''));
+    byId('attendance-history-filter-status').hidden=true;
+    byId('attendance-history-filter-status').textContent='';
     byId('attendance-history-rows').replaceChildren();
     byId('upload-recent').replaceChildren();
     byId('attendance-history-status').textContent = '';

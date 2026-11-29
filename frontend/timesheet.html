@@ -433,7 +433,7 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
         </section>
       </div>
     </div>
-    <section class="panel" id="upload-history-panel"><div class="panelhead"><h2>Сохранённые отчёты</h2><button class="primary" type="button" data-upload="file">Новая загрузка</button></div><button id="refresh-attendance-history" type="button">Обновить</button><p id="attendance-history-status" role="status"></p><div class="tablebox"><table><thead><tr><th>Отчёт</th><th>Загружен</th><th>Ресторан</th><th>Период</th><th>Записей</th><th>Отработано</th><th>Действия</th></tr></thead><tbody id="attendance-history-rows"></tbody></table></div></section>
+    <section class="panel" id="upload-history-panel"><div class="panelhead"><h2>Сохранённые отчёты</h2><button class="primary" type="button" data-upload="file">Новая загрузка</button></div><div class="filters"><label>Поиск по номеру, ресторану или дате <input id="attendance-history-search" type="search" placeholder="Введите запрос"></label><label>Ресторан <select id="attendance-history-restaurant"><option value="">Все рестораны</option></select></label><button id="refresh-attendance-history" type="button">Обновить</button></div><p id="attendance-history-filter-status" role="status" hidden></p><p id="attendance-history-status" role="status"></p><div class="tablebox"><table><thead><tr><th>Отчёт</th><th>Загружен</th><th>Ресторан</th><th>Период</th><th>Записей</th><th>Отработано</th><th>Действия</th></tr></thead><tbody id="attendance-history-rows"></tbody></table></div></section>
   </div>
   <dialog id="editor" class="drawer">
     <h2 id="employee-name"></h2><p id="cell-edit-date"></p>

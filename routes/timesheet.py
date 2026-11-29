@@ -2217,7 +2217,7 @@ async def handle_approval_status(request):
 
 # Individual hourly rates: HR and super administrators may write.
 def _can_set_individual_rate(user):
-    return bool(user and not user.get("is_fired") and _is_hr_or_super(user))
+    return bool(user and not user.get("is_fired") and not _private_guest(user) and _is_hr_or_super(user))
 
 
 def _sync_set_individual_rate(actor, target, rate):
@@ -2277,13 +2277,13 @@ def _sync_create_rate_request(actor, target, rate, reason):
             cur.execute("SELECT pg_advisory_xact_lock(814726, 2)")
             cur.execute("SELECT * FROM users WHERE user_id=%s FOR UPDATE", (actor,))
             user = cur.fetchone()
-            if not user or user.get("is_fired") or not (_is_tu(user) or user.get("is_super_admin")):
+            if not user or user.get("is_fired") or _private_guest(user) or not (_is_tu(user) or user.get("is_super_admin")):
                 return 403
-            cur.execute("""SELECT u.user_id,r.territory_manager_id FROM users u
+            cur.execute("""SELECT u.user_id,u.position,r.territory_manager_id FROM users u
                 LEFT JOIN restaurants r ON r.key=u.restaurant_key
                 WHERE u.user_id=%s AND NOT COALESCE(u.is_fired,FALSE) FOR UPDATE OF u""", (target,))
             employee = cur.fetchone()
-            if not employee or (not user.get("is_super_admin") and employee["territory_manager_id"] != actor):
+            if not employee or (not user.get("is_super_admin") and (_private_guest(employee) or employee["territory_manager_id"] != actor)):
                 return 404
             cur.execute("""INSERT INTO timesheet_rate_requests(user_id,requested_by,proposed_rate,reason)
                 VALUES (%s,%s,%s,%s) ON CONFLICT (user_id) WHERE status='pending'
@@ -2383,7 +2383,7 @@ def _sync_rate_records(actor, kind):
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("SELECT * FROM users WHERE user_id=%s", (actor,))
             user = cur.fetchone()
-            if not user or user.get("is_fired") or not (_can_set_individual_rate(user) or _is_tu(user)):
+            if not user or user.get("is_fired") or _private_guest(user) or not (_can_set_individual_rate(user) or _is_tu(user)):
                 return None
             if kind == "requests":
                 sql = """SELECT q.id,q.user_id,u.full_name,u.restaurant_key,
@@ -2404,7 +2404,11 @@ def _sync_rate_records(actor, kind):
                 order = " ORDER BY h.id DESC"
             params = []
             if not _can_set_individual_rate(user):
-                sql += " WHERE r.territory_manager_id=%s"
+                sql += """ WHERE r.territory_manager_id=%s
+                    AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=u.user_id)
+                    AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id = """ + (
+                        "q.requested_by OR g.user_id=q.decided_by)" if kind == "requests" else "h.actor_id)"
+                    )
                 params.append(actor)
             cur.execute(sql + order + " LIMIT 500", params)
             return [dict(row) for row in cur.fetchall()]
@@ -2429,7 +2433,7 @@ def _sync_rate_employees(actor):
             cur.execute("SELECT * FROM users WHERE user_id=%s", (actor,))
             user = cur.fetchone()
             manage = _can_set_individual_rate(user)
-            if not user or user.get("is_fired") or not (manage or _is_tu(user)):
+            if not user or user.get("is_fired") or _private_guest(user) or not (manage or _is_tu(user)):
                 return None
             sql = """SELECT u.user_id,u.full_name,u.position,u.restaurant_key,
                 r.name AS restaurant_name,u.payment_type,
@@ -2440,7 +2444,7 @@ def _sync_rate_employees(actor):
                 WHERE NOT COALESCE(u.is_fired,FALSE) AND u.login IS NOT NULL"""
             params = []
             if not manage:
-                sql += " AND r.territory_manager_id=%s"
+                sql += " AND r.territory_manager_id=%s AND lower(btrim(COALESCE(u.position, ''))) <> 'тайный гость'"
                 params.append(actor)
             cur.execute(sql+" ORDER BY r.name,u.full_name,u.user_id",params)
             return {"employees":[dict(row) for row in cur.fetchall()],

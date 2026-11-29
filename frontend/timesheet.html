@@ -78,6 +78,16 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
 #kol-result{min-width:0}#kol-result .summaryband{grid-template-columns:repeat(4,minmax(0,1fr))}#kol-result .summaryband strong{overflow-wrap:anywhere}#kol-result .kol-period{min-width:0;display:grid;gap:12px}#kol-result .kol-total td{font-weight:700;background:var(--soft)}#kol-result .dashboardnote{overflow-wrap:anywhere}
 @media(max-width:510px){#kol-result .summaryband{grid-template-columns:repeat(2,minmax(0,1fr))}}
 #accruals-summary{grid-template-columns:repeat(3,minmax(0,1fr))}
+#accruals-panel,#monthly-accrual-panel,#period-accrual-panel,#accruals-panel .panel,#accruals-panel .tablebox,#payment-extras,#payment-extras .tablebox{min-width:0;max-width:100%;box-sizing:border-box}
+#accruals-panel .tablebox,#payment-extras .tablebox{width:100%;overflow-x:auto}
+#accruals-panel .filters>label,#accruals-panel .toolbar>label,#payment-extras .filters>label{min-width:0;max-width:100%}
+#accruals-panel input,#accruals-panel select,#payment-extras input,#payment-extras select,#payment-extra-editor input,#payment-extra-editor select{min-width:0;max-width:100%}
+#accruals-panel .summaryband strong{overflow-wrap:anywhere}
+@media(max-width:560px){
+  #accruals-panel .toolbar,#accruals-panel .filters,#payment-extras .filters{display:grid;grid-template-columns:minmax(0,1fr)}
+  #accruals-panel .toolbar input,#accruals-panel .filters input,#accruals-panel .filters select,#payment-extras .filters input,#payment-extras .filters select{width:100%}
+  #accruals-panel .actions>button{max-width:100%;white-space:normal}
+}
 @media(max-width:510px){#accruals-summary{grid-template-columns:minmax(0,1fr)}#accruals-summary>div{border-left:0}#accruals-summary>div+div{border-top:1px solid #4f6a60}}
 #settings-navigation{grid-area:1/1}
 #settings-content{min-width:0}

@@ -27,7 +27,8 @@
     if (app.hidden || !mobile.matches) { close(); return; }
     const checks = document.getElementById('checks');
     if (!checks.hidden && !checks.disabled &&
-        !['Проверки', 'Задачи'].includes(title.textContent)) checks.click();
+        (!['Проверки', 'Задачи'].includes(title.textContent) ||
+         (document.getElementById('checksPanel').hidden && document.getElementById('tasksPanel').hidden))) checks.click();
   }
   for (const button of nav.querySelectorAll('[data-target]')) {
     button.addEventListener('click', () => {

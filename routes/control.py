@@ -458,6 +458,8 @@ async def complete_check(request):
         body=await request.json()
         if not isinstance(body,dict) or not valid_control_id(body.get("id")):
             raise ValueError()
+        if "revision" in body and (type(body["revision"]) is not int or not 0<=body["revision"]<2**53):
+            raise ValueError()
     except (ValueError,TypeError):
         return web.json_response({"error":"invalid_check"},status=400,headers=NO_STORE)
     scope=await restaurant_scope(user)
@@ -469,6 +471,14 @@ async def complete_check(request):
                 return web.json_response({"error":"not_found"},status=404,headers=NO_STORE)
             if row["completed_at"]:
                 return web.json_response({"error":"already_completed"},status=409,headers=NO_STORE)
+            draft = await conn.fetchrow("SELECT answers,revision FROM control_check_drafts WHERE check_id=$1 AND user_id=$2",
+                row["id"],user["user_id"])
+            if draft:
+                saved = json.loads(draft["answers"]) if isinstance(draft["answers"],str) else draft["answers"]
+                if body.get("revision") != draft["revision"] or body.get("answers") != saved:
+                    return web.json_response({"error":"draft_conflict"},status=409,headers=NO_STORE)
+            elif body.get("revision",0) != 0:
+                return web.json_response({"error":"draft_conflict"},status=409,headers=NO_STORE)
             definition=json.loads(row["definition"]) if isinstance(row["definition"],str) else row["definition"]
             try:
                 photos=await conn.fetch("SELECT question_key FROM control_check_photos WHERE check_id=$1",row["id"])

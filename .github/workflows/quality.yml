@@ -417,11 +417,6 @@ jobs:
           print('Sales employee name redaction verified')
           PY
 
-      - name: Install PostgreSQL 16 client for backup compatibility
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y postgresql-client-16
-          echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
       - name: Verify combined database backup and restore
         env:
           DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/control_ci
@@ -429,12 +424,21 @@ jobs:
           CONFIRM_DISPOSABLE_RESTORE: 'YES'
         run: |
           set -euo pipefail
+          export BACKUP_DIR="$(mktemp -d)"
+          trap 'rm -rf -- "$BACKUP_DIR"' EXIT
+          # Reuse the PostgreSQL 16 service image, avoiding runner apt repositories.
+          cat > "$BACKUP_DIR/pg_dump" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          exec docker run --rm --pull=never --network host --user "$(id -u):$(id -g)" -v "$BACKUP_DIR:$BACKUP_DIR" postgres:16 "$(basename "$0")" "$@"
+          SH
+          cp "$BACKUP_DIR/pg_dump" "$BACKUP_DIR/pg_restore"
+          chmod 700 "$BACKUP_DIR/pg_dump" "$BACKUP_DIR/pg_restore"
+          export PATH="$BACKUP_DIR:$PATH"
           pg_dump --version
           pg_restore --version
           pg_dump --version | grep -Eq 'PostgreSQL\) 16\.'
           pg_restore --version | grep -Eq 'PostgreSQL\) 16\.'
-          export BACKUP_DIR="$(mktemp -d)"
-          trap 'rm -rf -- "$BACKUP_DIR"' EXIT
           psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -c 'CREATE DATABASE control_restore_ci'
           psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
           INSERT INTO restaurants(key,name) VALUES ('backup-ci','Backup fixture');

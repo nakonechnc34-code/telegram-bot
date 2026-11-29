@@ -273,6 +273,52 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch, tmp_path):
             forbidden = await sales.export_sales.__wrapped__(Request(body={**day, "restaurant_key":"b"}, admin=manager))
             assert forbidden.status == 403
 
+            # Cross-module privacy: former guest identity remains hidden in imported
+            # employee names and import history, including after changing position.
+            await conn.execute("""
+                INSERT INTO control_guest_identity_history VALUES (1,'Synthetic Private Name','private-login');
+                UPDATE sales_records SET employee_name=' PRIVATE-LOGIN ' WHERE restaurant_key='a' AND sale_date='2026-11-28' AND total_amount=800;
+                UPDATE sales_records SET employee_name='Synthetic Private Name' WHERE restaurant_key='a' AND sale_date='2026-11-28' AND total_amount=200;
+                UPDATE sales_records SET employee_name='Ordinary Employee' WHERE restaurant_key='a' AND sale_date='2026-11-28' AND total_amount=300;
+                UPDATE sales_imports SET filename='Synthetic Private Name.xlsx',error_message='private-login' WHERE id=1;
+                UPDATE users SET position='Тайный гость' WHERE user_id=1;
+            """)
+            for actor in (manager,admin):
+                private = await call(sales.sales_dashboard,{"period":"1d"},actor)
+                imported = next(i for i in private["imports"] if i["id"]==1)
+                assert imported["filename"] == "Отчёт"
+                assert imported["uploader_name"] is None and imported["error_message"] is None
+                records = await call(sales.sales_records,{"restaurant_key":"a",**day},actor)
+                employee_by_sales = {row["total_amount"]:row["employee_name"] for row in records["records"]}
+                assert employee_by_sales[800] is None and employee_by_sales[200] is None
+                assert employee_by_sales[300] == "Ordinary Employee"
+                exported = await sales.export_sales.__wrapped__(Request(body={"restaurant_key":"a",**day},admin=actor))
+                assert exported.status == 200
+                private_book = load_workbook(BytesIO(exported.body))
+                try:
+                    employees = {row[7].value:row[11].value for row in list(private_book.active.iter_rows())[1:]}
+                    assert employees[800] is None and employees[200] is None
+                    assert employees[300] == "Ordinary Employee"
+                finally:
+                    private_book.close()
+            private_directory = await call(sales.sales_restaurants,{},admin)
+            hidden = next(r for r in private_directory if r["key"]=="b")
+            assert hidden["territory_manager_id"] is None and hidden["territory_manager_name"] is None
+            for handler in (sales.sales_restaurant_turnover,sales.sales_order_type_report):
+                hidden = next(r for r in await call(handler,day,admin) if r["key"]=="b")
+                assert hidden["territory_manager_id"] is None and hidden["territory_manager_name"] is None
+            hidden = next(r for r in await call(sales.sales_hourly_comparison,{"current":"2026-11-28","previous":"2026-11-21","cutoff":16},admin) if r["key"]=="b")
+            assert hidden["territory_manager_id"] is None and hidden["territory_manager_name"] is None
+            await conn.execute("UPDATE users SET position=NULL WHERE user_id=1")
+            historic = await call(sales.sales_dashboard,{"period":"1d"},admin)
+            assert next(i for i in historic["imports"] if i["id"]==1)["uploader_name"] is None
+            # Restore test fixture for upload/replacement assertions below.
+            await conn.execute("""
+                DELETE FROM control_guest_identity_history WHERE user_id=1;
+                UPDATE sales_records SET employee_name=NULL WHERE restaurant_key='a';
+                UPDATE sales_imports SET filename='test.xlsx',error_message=NULL WHERE id=1;
+            """)
+
             # Exercise real XLSX parsing, upload, replacement and deletion
             # with PostgreSQL, not pre-seeded records or mocked write queries.
             from aiohttp.web import FileField
@@ -441,6 +487,14 @@ def test_sales_session_revocation_and_isolation_postgres(monkeypatch):
             await me(token,403)
             await conn.execute("UPDATE users SET is_admin=true WHERE user_id=2")
             await me(token)
+            await conn.execute("ALTER TABLE users ADD COLUMN position text")
+            await conn.execute("UPDATE users SET position=' Тайный гость ' WHERE user_id=2")
+            await me(token,403)
+            await conn.execute("UPDATE users SET position='Тайный гость' WHERE user_id=1")
+            await me(admin_token,403)
+            await conn.execute("UPDATE users SET position=NULL")
+            await me(token)
+            await me(admin_token)
             # Even a regular employee with the flag cannot use Sales.
             employee_token = "employee-test-" + uuid4().hex
             await conn.execute("INSERT INTO sales_sessions(token_hash,user_id) VALUES($1,3)",digest(employee_token))

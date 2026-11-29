@@ -337,6 +337,22 @@ jobs:
                           CASE WHEN $5 THEN NOW() END,CASE WHEN $5 THEN $6::jsonb END,
                           CASE WHEN $5 THEN 50 END)""",cid,rest,version,guest,done,json.dumps({'0:0':'no','0:1':'yes'}))
                   with patch.object(control.db,'get_pool',return_value=SimpleNamespace(acquire=acquire)):
+                      async def draft(uid,cid,**fields):
+                          async def body():
+                              return {'id':cid,**fields}
+                          req=SimpleNamespace(app={},path='/api/control/checks/draft',
+                              headers={'Authorization':'Bearer '+str(uid)*8},json=body)
+                          return await control.check_draft(req)
+                      assert (await draft(960003,960005)).status==404
+                      assert (await draft(960001,960005)).status==404
+                      assert json.loads((await draft(960002,960005)).text)=={'answers':{},'revision':0}
+                      saved=await draft(960002,960005,answers={'0:0':'no'},revision=0)
+                      assert saved.status==200 and json.loads(saved.text)=={'revision':1}
+                      assert json.loads((await draft(960002,960005)).text)=={'answers':{'0:0':'no'},'revision':1}
+                      assert (await draft(960002,960005,answers={'0:0':'yes'},revision=0)).status==409
+                      assert (await draft(960002,960005,answers={'0:0':'na'},revision=1)).status==400
+                      assert (await draft(960002,960003)).status==409
+                      print('Private audit draft persistence and revision conflicts verified')
                       for uid,cid,status in [
                           (960001,960001,200),(960001,960002,404),(960001,960003,200),
                           (960002,960003,200),(960002,960004,404),(960002,960001,404),

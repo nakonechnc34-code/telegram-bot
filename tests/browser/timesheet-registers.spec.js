@@ -296,3 +296,58 @@ test('finance settings kind editor uses server revision',async({page})=>{
   await expect(page.locator('#kind-rows')).toContainText('Деактивирован');
   expect(writes).toEqual([{name:'Премия за качество',active:false,revision:0}]);
 });
+
+test('payment history does not leave a confirmed-only filter in the register workspace', async ({page}) => {
+  await page.setViewportSize({width:1440,height:900});
+  await page.addInitScript(() => sessionStorage.setItem('wokker_timesheet_token','test-token'));
+  let reads = 0;
+  const registers = [
+    {id:27,planned_date:'2026-11-28',state:'confirmed',amount:'4200.00'},
+    {id:28,planned_date:'2026-11-29',state:'draft',requested_total:'500.00'}
+  ];
+  await page.route('**/api/timesheet/**', async route => {
+    const key = new URL(route.request().url()).pathname.split('/').pop();
+    if (key === 'payment-registers') {
+      reads++;
+      return route.fulfill({json:{policy:null,can_approve:true,registers}});
+    }
+    const data = {restaurants:{restaurants:[]},matrix:{employees:[]},overview:{restaurants:[]},
+      accounts:{accounts:[]},companies:{companies:[]},supplements:{supplements:[]}};
+    return route.fulfill({json:data[key] || {}});
+  });
+  await page.goto('/timesheet.html');
+  const nav = page.getByRole('navigation');
+  const payments = nav.getByRole('button',{name:'Выплаты',exact:true});
+  const standalone = nav.getByRole('button',{name:'Реестры',exact:true});
+  const state = page.locator('#register-state');
+  const draft = page.getByRole('button',{name:'Открыть №28'});
+  const confirmed = page.getByRole('button',{name:'Открыть №27'});
+  await openAttendanceNavigation(page);
+  await payments.click();
+  const before = reads;
+  await page.locator('[data-pay-section=history]').click();
+  await expect.poll(() => reads).toBeGreaterThan(before);
+  await expect(confirmed).toBeVisible();
+  await expect(draft).toHaveCount(0);
+  await expect(state).toHaveValue('confirmed');
+  await expect(state).toBeDisabled();
+  await standalone.click();
+  await expect(state).toBeEnabled();
+  await expect(state).toHaveValue('');
+  await expect(draft).toBeVisible();
+  await expect(confirmed).toBeVisible();
+
+  await payments.click();
+  await page.locator('[data-pay-section=history]').click();
+  await expect(state).toHaveValue('confirmed');
+  await page.locator('[data-pay-section=due]').click();
+  await standalone.click();
+  await expect(state).toHaveValue('');
+  await expect(draft).toBeVisible();
+
+  await state.selectOption('draft');
+  await page.locator('#register-refresh').click();
+  await expect(draft).toBeVisible();
+  await expect(confirmed).toHaveCount(0);
+  await expect(state).toHaveValue('draft');
+});

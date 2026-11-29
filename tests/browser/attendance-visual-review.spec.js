@@ -38,14 +38,14 @@ const fixtures = {
   'rate-employees':{employees,can_manage:true,can_request:false},
   'rate-requests':{requests:[]},'rate-history':{history:[]},
   'payment-registers':{policy:null,can_approve:true,registers:[]},
-  'report-center':{title:'Отработанное время',period:'2026-11-01 — 2026-11-30',headers:['Сотрудник','Ресторан','Часы'],numeric:[2],rows:employees.map(e=>[e.full_name,e.restaurant_name,144]),notice:'',fingerprint:'fixture'},
+  'report-center':{title:'Отработанное время',period:'2026-11-01 — 2026-11-30',headers:['Сотрудник','Ресторан','Часы'],numeric:[2],rows:employees.map(e=>[e.full_name,e.restaurant_name,Object.values(e.data_by_date).filter(cell=>cell.s==='work').reduce((n,cell)=>n+cell.h,0)]),notice:'',fingerprint:'fixture'},
   workspace:{name:'WOKKER',default_month:'2026-11-01',suggestions:true,revision:0,can_manage:true},
   accounts:{accounts},companies:{companies:[
     {id:1,name:'ООО «Городская кухня»',active:true,history:[{coefficient:'1.00',from:'2026-10-01',created_by:1,created_at:'2026-10-01T08:00:00Z'}]},
     {id:2,name:'ООО «Ресторанный союз»',active:true,history:[{coefficient:'1.08',from:'2026-10-01',created_by:1,created_at:'2026-10-01T08:00:00Z'}]}
   ]},
   'supplement-kinds':{kinds:['Премия','Дополнительное вознаграждение','Компенсация','Доплата','Прочая выплата'].map((name,i)=>({id:'kind-'+i,name,active:true,revision:0}))},
-  supplements:{supplements:[]},
+  supplements:{can_decide:true,can_create:false,supplements:[]},
   history:{records:[{id:42,restaurant_key:'r-2',date_from:'2026-10-31',date_to:'2026-10-31',created_at:'2026-11-02T08:30:00Z',record_count:1,total_minutes:360}]},partial_reports:{records:[]},
   matching:{entries:[{kind:'employees',source:'0101',target:'1',stale:false}],
     history:[],employees:employees.map(e=>({id:String(e.user_id),full_name:e.full_name,personnel_number:e.personnel_number})),
@@ -164,6 +164,34 @@ for(const viewport of [{width:1440,height:900},{width:390,height:844}]) {
         expect.soft(await page.evaluate(()=>document.documentElement.scrollWidth),name+' working overflow').toBeLessThanOrEqual(viewport.width);
         expect.soft(await reference.evaluate(()=>document.documentElement.scrollWidth),name+' reference overflow').toBeLessThanOrEqual(viewport.width);
       }
+      // Review actual generated reports and matching employee details, not only initial screens.
+      await page.locator('#report-generate').click();
+      await reference.locator('[data-action="report-run"]').evaluate(el=>el.click());
+      await expect(page.locator('#report-preview')).toBeVisible();
+      await expect(page.locator('#report-rows tr')).toHaveCount(7);
+      await expect(page.locator('#report-row-count')).toHaveText('Строк: 7');
+      await expect(page.locator('#report-export')).toBeEnabled();
+      await expect(reference.locator('#reportResult table tbody tr').first()).toBeVisible();
+      await page.evaluate(()=>{window.scrollTo(0,0);document.querySelector('#report-table').scrollLeft=0;});
+      await reference.evaluate(()=>window.scrollTo(0,0));
+      await page.screenshot({path:testInfo.outputPath('visual','19-report-preview-working.png'),fullPage:true,animations:'disabled'});
+      await reference.screenshot({path:testInfo.outputPath('visual','19-report-preview-reference.png'),fullPage:true,animations:'disabled'});
+      expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
+      await openAttendanceNavigation(page);
+      await page.locator('aside nav [data-page="2"]').click();
+      await reference.locator('#nav [data-value="accrual"]').evaluate(el=>el.click());
+      await page.locator('#monthly-accrual-rows tr').filter({hasText:'Сотрудник Эпсилон'}).getByRole('button',{name:'Подробнее'}).click();
+      await reference.locator('tr').filter({hasText:'Сотрудник Эпсилон'}).locator('[data-action="account"]').evaluate(el=>el.click());
+      await expect(page.locator('#monthly-accrual-detail')).toBeVisible();
+      await expect(page.locator('#monthly-accrual-title')).toContainText('Сотрудник Эпсилон');
+      await expect(page.locator('#monthly-accrual-metrics')).toContainText('Зарезервировано');
+      await expect(reference.locator('#dialog')).toBeVisible();
+      await expect(reference.locator('#dialog-title')).toContainText('Сотрудник Эпсилон');
+      await page.screenshot({path:testInfo.outputPath('visual','20-accrual-detail-working.png'),fullPage:true,animations:'disabled'});
+      await reference.screenshot({path:testInfo.outputPath('visual','20-accrual-detail-reference.png'),fullPage:true,animations:'disabled'});
+      await page.locator('#monthly-accrual-detail').getByRole('button',{name:'Закрыть'}).click();
+      await reference.locator('#dialog [data-action="close"]').evaluate(el=>el.click());
+      expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
       // Compare settings subsections that were not covered by the original review.
       await openAttendanceNavigation(page);
       await page.locator('aside nav [data-page="5"]').click();

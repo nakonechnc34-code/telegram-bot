@@ -24,7 +24,7 @@ const points=Array.from({length:24},(_,i)=>{
 });
 const dashboard={overview:{channel:'all',total_sales:300000,checks:750,avg_check:400,discounts:17300,has_data:true,cutoff_hour:16,previous_metrics:{total_sales:296000,checks:760,avg_check:296000/760,discounts:15700,hall_sales:196000,delivery_sales:100000,date_from:'2026-11-21',date_to:'2026-11-21'}},by_order_type:[{type:'Зал',sales:190000},{type:'Доставка',sales:110000}],executive_restaurants:rows,turnover_chart:{granularity:'hour',cutoff_hour:16,previous_has_data:true,comparison_label:'Тот же день прошлой недели',points},imports:[{id:1,filename:'Тестовый отчёт iiko.xlsx',restaurant_key:'a',rows_count:120,upload_date:'2026-11-28',status:'completed',can_delete:true}]};
 
-for(const viewport of [{name:'desktop',width:1440,height:1000},{name:'mobile',width:390,height:844}]){
+for(const viewport of [{name:'desktop',width:1440,height:1000},{name:'tablet-landscape',width:1024,height:768},{name:'tablet-portrait',width:768,height:1024},{name:'mobile',width:390,height:844}]){
   test('Sales visual audit '+viewport.name,async ({page},testInfo)=>{
     test.setTimeout(90000);
     await page.setViewportSize({width:viewport.width,height:viewport.height});
@@ -38,6 +38,10 @@ for(const viewport of [{name:'desktop',width:1440,height:1000},{name:'mobile',wi
       if(endpoint==='/api/sales/restaurants')data=restaurants;
       if(endpoint==='/api/sales/dashboard')data=dashboard;
       if(endpoint==='/api/sales/plans')data={days:1,can_edit:true,restaurants:rows.map((r,i)=>({key:r.key,name:r.name,plan:[120000,100000,95000][i],plan_days:1,actual:r.current.sales,actual_days:1}))};
+      if(endpoint==='/api/sales/hourly-comparison')data=rows.map(r=>({...r,current:{total:r.current.sales,hall:r.current.hall,delivery:r.current.delivery},previous:{total:r.previous.sales,hall:r.previous.hall,delivery:r.previous.delivery}}));
+      if(endpoint==='/api/sales/restaurant-turnover')data=rows.map(r=>({...r,turnover:{total:r.current.sales,hall:r.current.hall,delivery:r.current.delivery}}));
+      if(endpoint==='/api/sales/order-type-report')data=rows.map(r=>{const period=route.request().postDataJSON();const m=period.date_from==='2026-11-28'?r.current:r.previous;return {...r,metrics:{total:{sales:m.sales,checks:m.checks},hall:{sales:m.hall,checks:m.hall_checks},delivery:{sales:m.delivery,checks:m.delivery_checks}}};});
+      if(endpoint==='/api/sales/hourly-average')return route.fulfill({json:{success:true,restaurants,restaurant_key:'a',days:Array.from({length:7},()=>({dates:['2026-11-07','2026-11-14','2026-11-21'],available:['2026-11-21'],hours:Array.from({length:24},(_,i)=>i>=10&&i<16?10000+i*500:0)}))}});
       if(endpoint==='/api/sales/order-type-settings')data={mapping:{'Наличные':'Зал','Карта':'Зал','Агрегатор':'Доставка'},methods:['Наличные','Карта','Агрегатор'],can_edit:true,turnover:{has_data:true,methods:{'Наличные':40000,'Карта':150000,'Агрегатор':110000}}};
       return route.fulfill({json:{success:true,data}});
     });
@@ -48,7 +52,7 @@ for(const viewport of [{name:'desktop',width:1440,height:1000},{name:'mobile',wi
     const sections=[['overview','#sales-turnover-chart'],['restaurants','#exec-analytics-result table'],['channels','#exec-analytics-result table'],['plans','#exec-plan-table'],['factors','#exec-analytics-result table'],['deviations','#exec-analytics-result table'],['discounts','#exec-analytics-result table'],['reports','.sales-report-catalog'],['imports','#import-from-panel'],['settings','#executive-method-search']];
     for(const [section,ready] of sections){
       if(section!=='overview'){
-        if(viewport.name==='mobile')await page.locator('#menu-toggle').click();
+        if(await page.locator('#menu-toggle').isVisible())await page.locator('#menu-toggle').click();
         await page.locator('#sales-sidebar [data-view="'+(section==='discounts'?'factors':section)+'"]').click();
         if(section==='discounts')await page.locator('#v47-discount-detail').click();
         await expect(page.locator(ready)).toBeVisible();
@@ -79,6 +83,27 @@ for(const viewport of [{name:'desktop',width:1440,height:1000},{name:'mobile',wi
         }
       }
 
+    }
+    if(await page.locator('#menu-toggle').isVisible())await page.locator('#menu-toggle').click();
+    await page.locator('#sales-sidebar [data-view="reports"]').click();
+    const reports=[
+      ['hourly-comparison','#hourly-result .hourly-company-top','#sales-report-back'],
+      ['restaurant-turnover','#turnover-result table','#turnover-back'],
+      ['order-type','#order-type-result table','#order-type-back'],
+      ['growth','#growth-result table','#growth-back'],
+      ['hourly-average','#avg-result table','#avg-back']
+    ];
+    for(const [index,[name,ready,back]] of reports.entries()){
+      await page.locator('.sales-report-catalog-row').nth(index).click();
+      await expect(page.locator(ready)).toBeVisible();
+      await page.evaluate(()=>window.scrollTo(0,0));
+      const screenshot=path.join(out,'report-'+name+'.png');
+      await page.screenshot({path:screenshot,fullPage:true,animations:'disabled'});
+      await testInfo.attach('report-'+name,{path:screenshot,contentType:'image/png'});
+      const overflow=await page.evaluate(()=>({viewport:document.documentElement.clientWidth,document:document.documentElement.scrollWidth}));
+      expect.soft(overflow.document,name+' page horizontal overflow').toBeLessThanOrEqual(overflow.viewport+2);
+      await page.locator(back).click();
+      await expect(page.locator('.sales-report-catalog-row')).toHaveCount(5);
     }
     expect(errors).toEqual([]);
   });

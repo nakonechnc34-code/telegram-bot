@@ -70,7 +70,7 @@
             if(active)button.setAttribute('aria-current','page');
             else button.removeAttribute('aria-current');
         });
-        document.getElementById('view-title').textContent='Дашборд';
+        document.getElementById('view-title').textContent='Обзор';
         DOM.restaurantSelect.value='';
         DOM.periodSelect.value='1d';
         document.querySelectorAll('[data-rest-period]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.restPeriod==='1d')));
@@ -808,6 +808,11 @@
         DOM.content.innerHTML='<div class="intro"><div><h2>'+titles[view]+'</h2><p>'+subtitles[view]+'</p><p class="section-note">Период: '+esc(period)+' · Сравнение: '+esc(comparison)+' · '+esc(executiveChannelLabels[data.overview?.channel||'all']||'Все каналы')+'</p></div></div>'+
           (view==='restaurants'?'<section class="panel"><h3>Сравнение ресторанов</h3><div class="executive-compare-controls"><label>Ресторан A<select id="exec-compare-a" class="form-input"></select></label><label>Ресторан B<select id="exec-compare-b" class="form-input"></select></label></div><div id="exec-compare-result"></div></section>':'')+
           '<section class="panel"><div class="executive-compare-controls"><label>Поиск ресторана<input id="exec-rest-search" type="search" class="form-input" placeholder="Название"></label>'+(view==='deviations'?'<label>Порог падения<select id="exec-threshold" class="form-input"><option value="0">Любое</option><option value="5">От 5%</option><option value="10">От 10%</option><option value="15">От 15%</option></select></label>':'')+'</div><div id="exec-analytics-result"></div></section>';
+        if(view==='factors'||view==='discounts'){
+            const b=document.createElement('button');b.type='button';b.className='btn btn-secondary';b.id='v47-discount-detail';b.textContent=view==='factors'?'Скидки':'К факторам роста';
+            b.onclick=()=>{if(view==='discounts'){document.querySelector('.side-nav [data-view="factors"]').click();return;}state.view='discounts';document.getElementById('view-title').textContent='Скидки';loadDashboard();};
+            DOM.content.querySelector('.intro').append(b);
+        }
         const result=document.getElementById('exec-analytics-result');
         const cards=document.createElement('section');cards.className='executive-section-metrics';cards.setAttribute('aria-label','Сводные показатели');DOM.content.querySelector('.intro').after(cards);
         const tile=(title,value,note='')=>'<article class="panel executive-section-metric"><span>'+esc(title)+'</span><strong>'+esc(value)+'</strong><small>'+esc(note)+'</small></article>';

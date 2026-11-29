@@ -626,3 +626,55 @@ test('V4.7 report catalog keeps responsive cards and independent accessible acti
   await page.locator('#turnover-back').click();
   await expect(favorite).toHaveAttribute('aria-pressed','true');
 });
+
+
+test('iiko upload prevents concurrent submission and supports retry after server error', async ({page})=>{
+  await openSales(page);
+  await page.route('**/api/sales/restaurants', route=>route.fulfill({json:{success:true,data:[{key:'a',name:'Альфа'},{key:'b',name:'Бета'}]}}));
+  let calls=0, release;
+  const gate=new Promise(resolve=>{release=resolve;});
+  await page.route('**/api/sales/upload',async route=>{
+    calls++;
+    if(calls===1){
+      await gate;
+      await route.fulfill({status:409,json:{error:'Повторите загрузку позже'}});
+    }else{
+      await route.fulfill({json:{success:true,import_id:17,rows_count:1}});
+    }
+  });
+  await page.reload();
+  await page.locator('#sales-sidebar [data-view="imports"]').click();
+  await page.locator('#import-from-panel').click();
+  const modal=page.locator('#upload-modal'),restaurant=page.locator('#upload-restaurant');
+  const input=page.locator('#file-input'),submit=page.locator('#btn-upload');
+  await restaurant.selectOption('a');
+  await input.setInputFiles({name:'empty.csv',mimeType:'text/csv',buffer:Buffer.alloc(0)});
+  await expect(submit).toBeDisabled();
+  await input.setInputFiles({name:'report.csv',mimeType:'text/csv',buffer:Buffer.from('date,total\n2026-11-28,100')});
+  await expect(submit).toBeEnabled();
+  await submit.click();
+  try{
+    await expect.poll(()=>calls).toBe(1);
+    await expect(modal).toHaveAttribute('aria-busy','true');
+    await expect(submit).toBeDisabled();
+    await expect(restaurant).toBeDisabled();
+    await expect(input).toBeDisabled();
+    await expect(page.locator('#btn-cancel-upload')).toBeDisabled();
+    await expect(page.locator('#close-upload-modal')).toBeDisabled();
+    await submit.dispatchEvent('click');
+    await restaurant.dispatchEvent('change');
+    await expect(submit).toBeDisabled();
+    expect(calls).toBe(1);
+  }finally{release();}
+  await expect(modal).toHaveAttribute('aria-busy','false');
+  await expect(submit).toBeEnabled();
+  await expect(restaurant).toHaveValue('a');
+  await expect(page.locator('#file-info')).toContainText('report.csv');
+  await submit.click();
+  await expect(modal).not.toHaveClass(/\bactive\b/);
+  expect(calls).toBe(2);
+  await expect(page.getByText('История загрузок',{exact:true})).toBeVisible();
+  await page.locator('#import-from-panel').click();
+  await expect(submit).toBeDisabled();
+  await expect(page.locator('#file-info')).toHaveText('');
+});

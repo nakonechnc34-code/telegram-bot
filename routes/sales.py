@@ -598,7 +598,7 @@ async def delete_sales_import(request: web.Request) -> web.Response:
     user = request["admin"]
     body = await request.json()
     import_id = body.get("import_id")
-    if type(import_id) is not int or import_id <= 0:
+    if type(import_id) is not int or not 0 < import_id < 2**31:
         return web.json_response({"error": "Некорректный идентификатор отчёта"}, status=400)
 
     allowed = await _sales_restaurant_scope(request)
@@ -1119,10 +1119,17 @@ async def sales_dashboard(request: web.Request) -> web.Response:
             if allowed is not None else "TRUE"
         )
         imports = await conn.fetch(f"""
-            SELECT si.*, CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL ELSE u.full_name END AS uploader_name,
+            SELECT si.id, si.restaurant_key, si.upload_date, si.rows_count, si.status,
+                   CASE WHEN g.private_identity THEN 'Отчёт' ELSE si.filename END AS filename,
+                   CASE WHEN g.private_identity THEN NULL ELSE si.error_message END AS error_message,
+                   CASE WHEN g.private_identity THEN NULL ELSE u.full_name END AS uploader_name,
                    {deletion_scope} AS can_delete
             FROM sales_imports si
             LEFT JOIN users u ON u.user_id = si.uploaded_by
+            CROSS JOIN LATERAL (
+                SELECT EXISTS (SELECT 1 FROM control_guest_identity_history h WHERE h.user_id=si.uploaded_by)
+                    OR lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' AS private_identity
+            ) g
             {import_filter} ORDER BY si.upload_date DESC LIMIT 20""",
             *([scoped_keys, allowed] if scoped_keys is not None and allowed is not None else ([scoped_keys] if scoped_keys is not None else [])))
 

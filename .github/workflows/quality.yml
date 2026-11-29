@@ -333,7 +333,7 @@ jobs:
                       await conn.execute("""INSERT INTO control_checks(id,restaurant_key,version_id,assigned_by,due_at,
                           guest_id,completed_by,completed_at,answers,score)
                           VALUES($1,$2,$3,960004,NOW()+$1::bigint*INTERVAL '1 second',$4,
-                          CASE WHEN $5::boolean THEN COALESCE($4,960004) END,
+                          CASE WHEN $5::boolean THEN COALESCE($4::bigint,960004::bigint) END,
                           CASE WHEN $5 THEN NOW() END,CASE WHEN $5 THEN $6::jsonb END,
                           CASE WHEN $5 THEN 50 END)""",cid,rest,version,guest,done,json.dumps({'0:0':'no','0:1':'yes'}))
                   with patch.object(control.db,'get_pool',return_value=SimpleNamespace(acquire=acquire)):

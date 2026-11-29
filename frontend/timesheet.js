@@ -1955,6 +1955,9 @@ function showPage(index) {
     byId('page-title').textContent = pageNames[index];
     byId('workspace-crumb').textContent = pageNames[index];
     byId('workspace-subtitle').textContent = pageSubtitles[index];
+    byId('home-heading-actions').hidden=index!==0;
+    byId('home-month-label').hidden=index!==0;
+    byId('matrix-heading-actions').hidden=index!==1;
     byId('staff-panel').hidden = index !== 11;
     if (index === 11 && token) loadStaff(); else resetStaff();
     if (index === 0 && token) loadHomeMonth();

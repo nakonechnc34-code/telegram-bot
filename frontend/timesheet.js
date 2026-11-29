@@ -191,8 +191,8 @@ function renderMatrix(){
                 const td=row.insertCell();
                 if(actual!==key){td.textContent='—';continue;}
                 const button=document.createElement('button');button.type='button';button.className='cell-button';
-                button.textContent=({vacation:'О',sick:'Б',absent:'Н'})[cell.s]??(cell.imported?`${Math.floor(cell.minutes/60)}:${String(cell.minutes%60).padStart(2,'0')}`:(cell.h||'—'));
-                if(cell.s&&cell.s!=='work')button.classList.add('has-status');else if(Number(cell.h)>0)button.classList.add('has-hours');
+                button.textContent=({vacation:'О',sick:'Б',absent:'Н'})[cell.s]??(cell.imported?`${Math.floor(cell.minutes/60)}:${String(cell.minutes%60).padStart(2,'0')}`:(cell.h||'·'));
+                if(cell.s&&cell.s!=='work')button.classList.add('has-status');else if((cell.imported?Number(cell.minutes):Number(cell.h))>0)button.classList.add('has-hours');
                 button.setAttribute('aria-label',employee.full_name+' '+date+' '+button.textContent);
                 if(cell.edit){
                     button.classList.add('is-edited');
@@ -216,7 +216,7 @@ function renderMatrixRestaurantSummary(){
     for(const [key,minutes] of matrixRestaurantTotals){
         const item=matrixApprovalMonth===dateInput.value.slice(0,7)?matrixApprovalRows.find(r=>r.key===key):null;
         const badge=document.createElement('span');badge.className='badge '+({approved:'ok',pending:'warn',returned:'err'}[item?.status]||'info');
-        badge.textContent=(restaurantNames.get(key)||'Без ресторана')+' · '+accrualHours(minutes/60)+(item?' · '+(approvalLabels[item.status]||item.status):'');
+        badge.textContent=(restaurantNames.get(key)||'Без ресторана')+' · '+accrualHours(minutes/60)+(item?' · '+(approvalLabels[item.status]||item.status):' · Статус недоступен');
         node.append(badge);
     }
 }

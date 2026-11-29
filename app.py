@@ -603,6 +603,29 @@ app.router.add_get("/control/mobile/", handle_control_mobile_page)
 app.router.add_get("/control-mobile-v3.css", handle_control_mobile_v3_css)
 app.router.add_get("/control-mobile-v3.js", handle_control_mobile_v3_js)
 
+async def handle_control_mobile_manifest(request):
+    return await _send_static_file("control-mobile.webmanifest", "application/manifest+json")
+
+async def handle_control_mobile_sw(request):
+    response = await _send_static_file("control-mobile-sw.js", "application/javascript")
+    response.headers["Cache-Control"] = "no-cache"
+    return response
+
+async def handle_control_mobile_pwa_js(request):
+    return await _send_static_file("control-mobile-pwa.js", "application/javascript")
+
+async def handle_control_icon192(request):
+    return await _send_static_file("control-icon-192.png", "image/png")
+
+async def handle_control_icon512(request):
+    return await _send_static_file("control-icon-512.png", "image/png")
+
+app.router.add_get("/control-mobile.webmanifest", handle_control_mobile_manifest)
+app.router.add_get("/control-mobile-sw.js", handle_control_mobile_sw)
+app.router.add_get("/control-mobile-pwa.js", handle_control_mobile_pwa_js)
+app.router.add_get("/control-icon-192.png", handle_control_icon192)
+app.router.add_get("/control-icon-512.png", handle_control_icon512)
+
 async def handle_control_report_js(request):
     return await _send_static_file("control-report-v3.js", "application/javascript")
 

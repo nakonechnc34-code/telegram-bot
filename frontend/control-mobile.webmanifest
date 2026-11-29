@@ -1,0 +1,26 @@
+{
+  "id": "/control/mobile",
+  "name": "ВОККЕР Контроль",
+  "short_name": "Контроль",
+  "description": "Мобильные проверки, отчёты и исправления ресторанов ВОККЕР",
+  "start_url": "/control/mobile",
+  "scope": "/control/mobile",
+  "display": "standalone",
+  "background_color": "#f3f5f8",
+  "theme_color": "#18232f",
+  "lang": "ru",
+  "icons": [
+    {
+      "src": "/control-icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/control-icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -24,7 +24,7 @@ self.addEventListener('activate', (event) => {
         caches.keys().then((cacheNames) => {
             return Promise.all(
                 cacheNames.map((cache) => {
-                    if (cache !== CACHE_NAME) {
+                    if (cache.startsWith("wokker-cache-") && cache !== CACHE_NAME) {
                         return caches.delete(cache);
                     }
                 })
@@ -38,7 +38,7 @@ self.addEventListener('fetch', (event) => {
     const url = new URL(event.request.url);
 
     // Игнорируем API и скачивание файлов, чтобы не ломать авторизацию
-    if (url.pathname.startsWith('/uploads/') || url.pathname.startsWith('/api/')) {
+    if (url.pathname.startsWith('/uploads/') || url.pathname.startsWith('/api/') || url.pathname.startsWith('/control')) {
         return; 
     }
 

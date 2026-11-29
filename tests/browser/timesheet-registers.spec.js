@@ -85,3 +85,48 @@ test('payment selection follows the restaurant filter without submitting hidden 
   await expect.poll(() => issued.length).toBe(1);
   expect(issued[0].lines).toEqual([{restaurant_key:'b',month_start:'2026-11-01',user_id:43,amount:'2000.00'}]);
 });
+
+
+test('expired session cannot expose previous user payment supplements on re-login', async ({page}) => {
+  await page.addInitScript(() => sessionStorage.setItem('wokker_timesheet_token','first-token'));
+  let expire = false;
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  await page.route('**/api/timesheet/**',async route => {
+    const path = new URL(route.request().url()).pathname;
+    const second = route.request().headers().authorization === 'Bearer second-token';
+    if (path.endsWith('/login')) return route.fulfill({json:{token:'second-token'}});
+    if (path.endsWith('/restaurants')) return route.fulfill({json:{restaurants:[{key:'a',name:'А'}]}});
+    if (path.endsWith('/matrix')) return route.fulfill({json:{employees:[]}});
+    if (path.endsWith('/payment-registers')) {
+      if (!second && expire) return route.fulfill({status:401,json:{error:'expired'}});
+      if (second) await gate;
+      return route.fulfill({json:{policy:null,can_approve:true,registers:[]}});
+    }
+    if (path.endsWith('/accounts')) return route.fulfill({json:{accounts:[]}});
+    if (path.endsWith('/companies')) return route.fulfill({json:{companies:[]}});
+    if (path.endsWith('/supplements')) return route.fulfill({json:{supplements:second?[]:[
+      {id:123,restaurant_name:'А',user_id:42,month_start:'2026-11-01',amount:'500.00',comment:'PRIVATE-FIRST-SESSION',state:'pending'}
+    ]}});
+    return route.fulfill({json:{}});
+  });
+  const nav = page.getByRole('navigation');
+  await page.goto('/timesheet.html');
+  await nav.getByRole('button',{name:'Выплаты',exact:true}).click();
+  await page.locator('[data-pay-section=extras]').click();
+  await expect(page.locator('#payment-supplement-rows')).toContainText('PRIVATE-FIRST-SESSION');
+  expire = true;
+  await page.locator('#payment-register-link').click();
+  await expect(page.locator('#login-panel')).toBeVisible();
+  await expect(page.locator('#payment-supplement-rows tr')).toHaveCount(0);
+  await page.locator('#login-form [name=login]').fill('second');
+  await page.locator('#login-form [name=password]').fill('password');
+  await page.locator('#login-form button[type=submit]').click();
+  try {
+    await nav.getByRole('button',{name:'Выплаты',exact:true}).click();
+    await page.locator('[data-pay-section=extras]').click();
+    await expect(page.locator('#payment-supplement-rows tr')).toHaveCount(0);
+    await expect(page.locator('#payment-summary')).toBeHidden();
+  } finally { release(); }
+  await expect(page.locator('#payment-supplement-rows tr')).toHaveCount(0);
+});

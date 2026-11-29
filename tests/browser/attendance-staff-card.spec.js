@@ -47,8 +47,15 @@ for(const role of ['HR','TU']){
     expect(writes[0]).toEqual(role==='HR'?{user_id:12,hourly_rate:'450.50'}:{user_id:12,proposed_rate:'450.50',reason:'Повышение'});
     await expect(page.locator('#staff-panel')).toBeVisible();
     await expect(page.locator('#staff-rate-requests')).toBeVisible();
-    if(role==='HR')await expect(page.locator('#staff-rate-history')).toBeVisible();
-    else await expect(page.locator('#staff-rate-history')).toBeHidden();
+    await expect(page.locator('#staff-request-empty')).toBeVisible();
+    await expect(page.locator('#staff-request-status')).toBeEmpty();
+    if(role==='HR'){
+      await expect(page.locator('#staff-rate-history')).toBeVisible();
+      await expect(page.locator('#staff-history-empty')).toBeVisible();
+    }else{
+      await expect(page.locator('#staff-rate-history')).toBeHidden();
+      await expect(page.locator('#staff-history-empty')).toBeHidden();
+    }
     await expect(page.locator('#staff-rows tr')).toHaveCount(2);
     await page.locator('#staff-rows tr').last().getByRole('button',{name:role==='HR'?'Изменить ставку':'Запросить ставку',exact:true}).click();
     await expect(dialog).toBeVisible();

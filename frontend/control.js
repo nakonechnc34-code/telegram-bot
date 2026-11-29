@@ -135,11 +135,11 @@ async function openCheck(c) {
   const inputs=[...form.querySelectorAll('select,input,button')].filter(el=>el!==b&&!el.disabled);
   for(const el of inputs)el.disabled=true;
   try{
-   const result=await api('checks/complete',{id:c.id,answers});
+   const result=await api('checks/complete',{id:c.id,answers,revision});
    if(!current())return;
    await openChecks();
    if(session===token)$('checkStatus').textContent='Проверка сохранена. Оценка: '+(result.score===null?'без оценки':result.score+'%')+'; нарушения: '+result.violations;
-  }catch(e){if(current())$('checkStatus').textContent=e.status===409?'Проверка уже завершена. Откройте список проверок и посмотрите результат.':e.message}
+  }catch(e){if(current()){if(e.status===409&&e.message==='draft_conflict'){conflict=true;draftStatus.textContent='Черновик изменён в другой сессии. Откройте проверку заново и проверьте ответы.'} $('checkStatus').textContent=e.status===409&&e.message!=='draft_conflict'?'Проверка уже завершена. Откройте список проверок и посмотрите результат.':e.message}}
   finally{submitting=false;b.disabled=false;for(const el of inputs)el.disabled=false}
  };
 }

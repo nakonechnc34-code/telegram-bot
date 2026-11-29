@@ -75,6 +75,8 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
 #settings-navigation [aria-current=true], .subtabs [aria-current=true]{background:var(--soft);color:var(--primary);border-color:var(--line)}
 #payment-create input[name^=amount]{min-width:100px}
 #payment-overview>.summaryband{margin-bottom:16px}
+#kol-result{min-width:0}#kol-result .summaryband{grid-template-columns:repeat(4,minmax(0,1fr))}#kol-result .summaryband strong{overflow-wrap:anywhere}#kol-result .kol-period{min-width:0;display:grid;gap:12px}#kol-result .kol-total td{font-weight:700;background:var(--soft)}#kol-result .dashboardnote{overflow-wrap:anywhere}
+@media(max-width:510px){#kol-result .summaryband{grid-template-columns:repeat(2,minmax(0,1fr))}}
 #accruals-summary{grid-template-columns:repeat(3,minmax(0,1fr))}
 @media(max-width:510px){#accruals-summary{grid-template-columns:minmax(0,1fr)}#accruals-summary>div{border-left:0}#accruals-summary>div+div{border-top:1px solid #4f6a60}}
 #settings-navigation{grid-area:1/1}
@@ -271,17 +273,17 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
     </form>
   </section>
   </div>
-  <div id="reports-panel" hidden><section class="panel" id="reports-hours"><h2>Отчёты за период</h2><form id="reports-form" class="toolbar"><label>С <input name="date_from" type="date" required></label><label>По <input name="date_to" type="date" required></label><button type="submit">Скачать Excel</button></form><p id="reports-status" role="status"></p></section>
-  <section class="panel" id="reports-kol"><h2>КОЛ</h2>
+  <div id="reports-panel" hidden><section class="panel" id="reports-hours"><h2>Сформировать отчёт</h2><p class="sub">Отработанное время и утверждённые начисления — разные отчёты.</p><form id="reports-form" class="toolbar"><label>Вид отчёта <select name="report_type"><option value="hours">Отработанное время</option><option value="accruals">Утверждённые начисления</option></select></label><label>С <input name="date_from" type="date" required></label><label>По <input name="date_to" type="date" required></label><button class="primary" type="submit">Скачать Excel</button></form><p id="reports-status" role="status"></p><div class="actions"><button type="button" class="quiet" data-page="12">КОЛ · фактические выплаты</button></div></section>
+  <section class="panel" id="reports-kol"><h2>КОЛ</h2><p class="sub">Фактически проведённые выплаты / товарооборот × 100%. Если данных недостаточно, показатель не рассчитывается.</p>
     <form id="kol-form" class="toolbar">
       <label>С <input name="date_from" type="date" required></label>
       <label>По <input name="date_to" type="date" required></label>
       <label>Ресторан <select name="restaurant_key"><option value="">Вся сеть</option></select></label>
       <label>Сравнить с <input name="comparison_from" type="date"></label>
       <label>По <input name="comparison_to" type="date"></label>
-      <button type="submit">Рассчитать КОЛ</button><button type="button" id="kol-export">Скачать Excel КОЛ</button>
+      <button class="primary" type="submit">Рассчитать КОЛ</button><button type="button" id="kol-export">Скачать Excel КОЛ</button>
     </form>
-    <p id="kol-status" role="status"></p><div id="kol-result"></div>
+    <p id="kol-status" role="status"></p><div id="kol-result" class="stack"></div>
 
     <details><summary>Планы КОЛ и сверка выплат</summary>
       <form id="kol-plan-form" class="toolbar">

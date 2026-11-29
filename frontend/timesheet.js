@@ -708,6 +708,7 @@ function clearSession(){
     byId('home-finance').hidden = true;
     resetPayments();
     kolVersion++;
+    kolReportVersion++;
     kolPayoutVersion++;
     nextKolPayout = null;
     byId('kol-payouts-rows').replaceChildren();
@@ -853,20 +854,24 @@ function openAccruals(){
     loadAccruals();
 }
 
-async function exportAccrualPeriod(from,to,status) {
+async function exportAccrualPeriod(from,to,status,matrix=false) {
     status.textContent='';
     if(!from || !to || from>to){status.textContent='Укажите корректный период';return;}
     try {
-        const file=await api('/api/timesheet/export_excel?'+new URLSearchParams({date_from:from,date_to:to}),{method:'GET',binary:true});
+        const params=new URLSearchParams({date_from:from,date_to:to});
+        if(matrix)params.set('format','matrix');
+        const session=token;
+        const file=await api('/api/timesheet/export_excel?'+params,{method:'GET',binary:true});
+        if(!token||session!==token)return;
         const url=URL.createObjectURL(file), link=document.createElement('a');
-        link.href=url;link.download='accruals-'+from+'-'+to+'.xlsx';link.click();
+        link.href=url;link.download=(matrix?'timesheet-':'accruals-')+from+'-'+to+'.xlsx';link.click();
         setTimeout(()=>URL.revokeObjectURL(url),1000);
     }catch(error){status.textContent=error.message;}
 }
 byId('accruals-export').addEventListener('click',()=>exportAccrualPeriod(byId('accruals-from').value,byId('accruals-to').value,byId('accruals-status')));
 byId('reports-form').addEventListener('submit',e=>{
     e.preventDefault();const data=new FormData(e.currentTarget);
-    exportAccrualPeriod(data.get('date_from'),data.get('date_to'),byId('reports-status'));
+    exportAccrualPeriod(data.get('date_from'),data.get('date_to'),byId('reports-status'),data.get('report_type')==='hours');
 });
 function openReports(){
     const form=byId('reports-form');
@@ -894,15 +899,40 @@ function openReports(){
 }
 
 const kolForm = byId('kol-form');
-let kolVersion = 0;
+let kolVersion = 0, kolReportVersion = 0;
 const kolNumber = new Intl.NumberFormat('ru-RU', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+function kolValue(value,suffix='') {
+    return value==null || !Number.isFinite(Number(value)) ? '—' : kolNumber.format(Number(value))+suffix;
+}
+function kolSummary(items){
+    const band=document.createElement('div');band.className='summaryband';
+    for(const [label,value] of items){
+        const item=document.createElement('div'),small=document.createElement('small'),strong=document.createElement('strong');
+        small.textContent=label;strong.textContent=value;item.append(small,strong);band.append(item);
+    }
+    return band;
+}
+function invalidateKolReport(message){
+    kolReportVersion++;
+    byId('kol-result').replaceChildren();
+    byId('kol-status').textContent=message;
+}
 function showKol(periods) {
     const result = byId('kol-result');
     result.replaceChildren();
+    if(periods.length===2){
+        const [current,previous]=periods;
+        const delta=(key,suffix)=>current.total[key]==null||previous.total[key]==null?'—':kolValue(Number(current.total[key])-Number(previous.total[key]),suffix);
+        const heading=document.createElement('h3');heading.textContent='Изменение: основной период минус период сравнения';
+        result.append(heading,kolSummary([['Товарооборот',delta('turnover',' ₽')],['Выплаты',delta('paid',' ₽')],['КОЛ',delta('percentage',' п. п.')],['План',delta('planned_percentage',' п. п.')]]));
+    }
     for (const period of periods) {
+        const section=document.createElement('section');section.className='kol-period';
         const title = document.createElement('h3');
         title.textContent = period.start + ' — ' + period.end;
         const notice = document.createElement('p');
+        notice.className='dashboardnote';
+        notice.hidden=!period.unattributed.count;
         if (period.unattributed.count) {
             notice.textContent = 'Выплат без привязки к ресторану: ' + period.unattributed.count +
                 '. Показатели ресторанов и территорий появятся после сверки.';
@@ -923,21 +953,23 @@ function showKol(periods) {
         ];
         for (const object of objects) {
             const row = rows.insertRow();
+            if(object===objects[objects.length-1])row.className='kol-total';
             row.insertCell().textContent = object.name;
             for (const key of ['turnover','paid','percentage','planned_percentage','difference_pp','difference_rubles']) {
-                row.insertCell().textContent = object[key] === null ? '—' : kolNumber.format(object[key]);
+                row.insertCell().textContent = kolValue(object[key]);
             }
         }
         const wrap = document.createElement('div');
         wrap.className = 'tablebox';
         wrap.tabIndex = 0;
         wrap.append(grid);
-        result.append(title, notice, wrap);
+        section.append(title,kolSummary([['Товарооборот',kolValue(period.total.turnover,' ₽')],['Выплаты',kolValue(period.total.paid,' ₽')],['КОЛ',kolValue(period.total.percentage,' %')],['План',kolValue(period.total.planned_percentage,' %')]]),notice,wrap);
+        result.append(section);
     }
 }
 async function submitKol(exportExcel) {
     if (!kolForm.reportValidity()) return;
-    const version = ++kolVersion;
+    const version = ++kolReportVersion;
     const status = byId('kol-status');
     status.textContent = '';
     const fields = new FormData(kolForm);
@@ -951,11 +983,16 @@ async function submitKol(exportExcel) {
         }
         body.comparison = {date_from:comparisonFrom, date_to:comparisonTo};
     }
-    byId('kol-result').replaceChildren();
+    if(body.date_from>body.date_to||(body.comparison&&body.comparison.date_from>body.comparison.date_to)){
+        status.textContent='Дата начала должна быть не позже окончания';return;
+    }
+    if(!exportExcel)byId('kol-result').replaceChildren();
+    status.textContent=exportExcel?'Подготовка Excel…':'Расчёт КОЛ…';
     try {
         const data = await api('/api/timesheet/kol' + (exportExcel ? '/excel' : ''),
                                {body: JSON.stringify(body), binary:exportExcel});
-        if (version !== kolVersion || !token) return;
+        if (version !== kolReportVersion || !token) return;
+        status.textContent='';
         if (exportExcel) {
             const url = URL.createObjectURL(data), link = document.createElement('a');
             link.href = url;
@@ -966,9 +1003,10 @@ async function submitKol(exportExcel) {
             showKol(data.periods);
         }
     } catch (error) {
-        if (version === kolVersion) status.textContent = error.message;
+        if (version === kolReportVersion) status.textContent = error.message;
     }
 }
+kolForm.addEventListener('input',()=>invalidateKolReport('Параметры изменены. Рассчитайте КОЛ повторно.'));
 kolForm.addEventListener('submit', e => {e.preventDefault(); submitKol(false);});
 byId('kol-export').addEventListener('click', () => submitKol(true));
 
@@ -1048,7 +1086,7 @@ for (const [id, resource] of [['kol-plan-form','plans'],['kol-attribution-form',
             await api('/api/timesheet/kol/' + resource, {body:JSON.stringify(payload)});
             if (version !== kolVersion || !token) return;
             status.textContent = resource === 'plans' ? 'Версия плана сохранена' : 'Выплата сопоставлена';
-            byId('kol-result').replaceChildren();
+            invalidateKolReport('Данные изменены. Рассчитайте КОЛ повторно.');
             if (resource === 'attribution') {
                 event.target.reset();
                 byId('kol-payouts').hidden = true;

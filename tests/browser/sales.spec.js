@@ -257,7 +257,7 @@ test('Executive CSV export contains the displayed metrics and omits unavailable 
   }}}));
   await page.reload();
   await expect(page.locator('#sales-turnover-chart')).toBeVisible();
-  await page.locator('#exec-chart-mode').selectOption('interval');
+  await page.locator('[data-v47-mode="interval"]').click();
   const downloadPromise=page.waitForEvent('download');
   await page.locator('#btn-export').click();
   const download=await downloadPromise;
@@ -363,7 +363,7 @@ test('Cumulative chart uses uploaded intervals, preserves gaps and exports match
   ]}}}}));
   await page.reload();
   const mode=page.locator('#exec-chart-mode'),canvas=page.locator('#sales-turnover-chart'),reading=page.locator('#executive-chart-reading');
-  await mode.selectOption('cumulative');
+  await page.locator('[data-v47-mode="cumulative"]').click();
   await page.locator('[data-sales-chart-series="previous"]').check();
   await canvas.focus();
   await canvas.press('End');
@@ -378,7 +378,7 @@ test('Cumulative chart uses uploaded intervals, preserves gaps and exports match
   const csv=await fs.readFile(await file.path(),'utf8');
   expect(csv).toContain('"12:00";"1500";"900";"600";"2000";"1100";"900"');
   expect(csv).toContain('"11:00";"";"";"";"1800";"1000";"800"');
-  await mode.selectOption('interval');
+  await page.locator('[data-v47-mode="interval"]').click();
   await canvas.focus();
   await canvas.press('End');
   await expect(reading).toContainText('300');
@@ -516,13 +516,13 @@ test('V4.7 chart switches to real receipts and discounts without fabricating una
   ]}}}}));
   await page.reload();
   const metric=page.locator('#v47-chart-metric'),canvas=page.locator('#sales-turnover-chart'),reading=page.locator('#executive-chart-reading');
-  await metric.selectOption('checks');
+  await page.locator('[data-v47-metric="checks"]').click();
   await canvas.focus();await canvas.press('Home');
   await expect(reading).toContainText('Чеки: 8');
   await expect(reading).toContainText('Сравнение · Чеки: 6');
   await canvas.press('End');
   await expect(reading).toContainText('Нет данных');
-  await metric.selectOption('discounts');
+  await page.locator('[data-v47-metric="discounts"]').click();
   await canvas.focus();await canvas.press('Home');
   await expect(reading).toContainText(/Скидки: 0/);
   await expect(reading).toContainText(/Сравнение · Скидки: 25/);

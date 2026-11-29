@@ -1,6 +1,8 @@
 const {test,expect}=require('@playwright/test');
 const fs=require('node:fs');const path=require('node:path');
 const root=path.resolve(__dirname,'../../frontend');
+const captures=path.resolve(__dirname,'control-visual-review');
+async function capture(page,name){fs.mkdirSync(captures,{recursive:true});await page.screenshot({path:path.join(captures,name+'.png'),fullPage:true,animations:'disabled'})}
 async function mount(page,handler){await page.route('http://control-v3.test/**',async route=>{
  const pathname=new URL(route.request().url()).pathname;
  if(pathname.startsWith('/api/control/')){const result=await handler(pathname.slice(13),route.request());return route.fulfill(result&&result.__response?result.__response:{json:result});}
@@ -20,6 +22,7 @@ test('Desktop dashboard uses API data and opens checks without execution control
  await expect(page.locator('#desktopRanking')).toContainText(restaurant.name);
  await expect(page.locator('#desktopTrend svg')).toBeVisible();
  await expect(page.locator('#desktopAssign')).toBeVisible();
+ await capture(page,'01-desktop-overview');
  await page.locator('#desktopAssign').click();
  await expect(page.locator('#checksPanel')).toBeVisible();
  await expect(page.locator('#desktopOverview')).toBeHidden();
@@ -37,7 +40,7 @@ test('Phone redirects to restricted mobile workspace with four sections',async({
  await page.goto('http://control-v3.test/control');
  await expect(page).toHaveURL('http://control-v3.test/control/mobile');
  await expect(page.locator('#navigation button:visible')).toHaveCount(4);
- await expect(page.getByRole('heading',{name:'Проверки',exact:true})).toBeVisible();
+ await expect(page.getByRole('heading',{name:'Мои проверки',exact:true})).toBeVisible();
  expect(calls).not.toContain('templates');
  expect(calls).not.toContain('analytics');
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
@@ -60,6 +63,7 @@ test('Builder publishes only executable template and previews the selected quest
  await page.getByLabel('Критический пункт',{exact:true}).check();
  await expect(page.locator('#builderPreview')).toContainText('Чистые столы?');
  await expect(page.locator('#builderPreview')).toContainText('Критический');
+ await capture(page,'02-desktop-builder');
  await expect(page.getByLabel('Тип ответа',{exact:true}).locator('option[value=temperature]')).toBeEnabled();
  await page.getByLabel('Тип ответа',{exact:true}).selectOption('temperature');
  await page.getByLabel('Минимальное допустимое значение',{exact:true}).fill('0');
@@ -82,6 +86,7 @@ test('Desktop analytics shows correction cohorts and recurring tasks for chosen 
  await expect(page.getByRole('heading',{name:'Устранение нарушений',exact:true})).toBeVisible();
  await expect(page.locator('.analytics-corrections')).toContainText('50%');
  await expect(page.locator('.analytics-table')).toContainText('Маркировка');
+ await capture(page,'03-desktop-analytics');
  await page.locator('#analyticsStart').fill('2026-11-01');
  await page.locator('#analyticsEnd').fill('2026-11-07');
  await page.locator('#analyticsRest').selectOption('a');
@@ -116,6 +121,8 @@ test('Mobile audit saves, restores, requires evidence, reports and submits corre
  });
  await page.addInitScript(()=>sessionStorage.setItem('wokker_control_mobile_token','test'));
  await page.goto('http://control-v3.test/control/mobile');
+ await expect(page.getByRole('button',{name:'Начать проверку'})).toBeVisible();
+ await capture(page,'04-mobile-checks');
  await page.getByRole('button',{name:'Начать проверку'}).click();
  await page.getByRole('button',{name:'Да',exact:true}).click();
  await page.getByRole('button',{name:'Следующий вопрос'}).click();
@@ -128,6 +135,7 @@ test('Mobile audit saves, restores, requires evidence, reports and submits corre
  await page.getByRole('button',{name:'Начать проверку'}).click();
  await expect(page.getByLabel('Температура, °C',{exact:true})).toHaveValue('7');
  await expect(page.getByLabel('Комментарий (обязательно)',{exact:true})).toHaveValue('Выше нормы');
+ await capture(page,'05-mobile-audit');
  await page.getByRole('button',{name:'Завершить проверку'}).click();
  await expect(page.locator('#status')).toContainText('Заполните обязательные поля');
  expect(completed).toBe(false);
@@ -139,12 +147,14 @@ test('Mobile audit saves, restores, requires evidence, reports and submits corre
  await expect(page.locator('.control-report')).toContainText('50%');
  await expect(page.locator('.control-report')).toContainText('Выше нормы');
  await expect(page.locator('.control-report')).toContainText('Нарушение');
+ await capture(page,'06-mobile-report');
  await page.locator('#navigation button[data-page=corrections]').click();
  await page.getByRole('button',{name:'Взять в работу'}).click();
  await page.getByLabel('Что исправлено?',{exact:true}).fill('Исправлено');
  await page.locator('input[type=file]').setInputFiles({name:'after.png',mimeType:'image/png',buffer:png});
  await page.getByRole('button',{name:'Отправить на проверку'}).click();
  await expect(page.locator('#view')).toContainText('Ожидает подтверждения на сайте');
+ await capture(page,'07-mobile-corrections');
  expect(requests.filter(x=>x[0]==='checks/complete')).toHaveLength(1);
  expect(requests.some(x=>x[0]==='templates/save'||x[0]==='analytics')).toBe(false);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);

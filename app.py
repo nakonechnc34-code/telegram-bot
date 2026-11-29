@@ -262,6 +262,10 @@ async def security_headers_middleware(request, handler):
         "connect-src 'self' https://fonts.googleapis.com; "
         "frame-ancestors 'none'; child-src 'none';"
     )
+    if request.path == "/control/operational":
+        csp = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; "
+               "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self';")
+        response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["Content-Security-Policy"] = csp
     if response.content_type == "text/html":
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
@@ -637,6 +641,22 @@ async def handle_control_report_css(request):
 
 app.router.add_get("/control-report-v3.js", handle_control_report_js)
 app.router.add_get("/control-report-v3.css", handle_control_report_css)
+
+async def handle_control_operational_page(request):
+    response = await _handle_html("control-operational.html", _STATIC_FILES_CACHE.setdefault("control-operational.html", {"data": None, "mtime": 0.0}))
+    response.headers["X-Robots-Tag"] = "noindex, nofollow, noarchive"
+    return response
+
+async def handle_control_operational_js(request):
+    return await _send_static_file("control-operational.js", "application/javascript")
+
+async def handle_control_operational_css(request):
+    return await _send_static_file("control-operational.css", "text/css")
+
+app.router.add_get("/control/operational", handle_control_operational_page)
+app.router.add_get("/control-operational.js", handle_control_operational_js)
+app.router.add_get("/control-operational.css", handle_control_operational_css)
+
 
 app.router.add_get("/sales", handle_sales_page)
 app.router.add_get("/sales/", handle_sales_page)

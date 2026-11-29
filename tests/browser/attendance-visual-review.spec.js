@@ -1,6 +1,7 @@
 const {openAttendanceNavigation}=require('./attendance-navigation');
 const {test, expect} = require('@playwright/test');
 const fs = require('node:fs');
+test.use({locale:'ru-RU',timezoneId:'Europe/Moscow'});
 const crypto = require('node:crypto');
 
 // The approved prototype is deliberately isolated from the working application.

@@ -54,7 +54,7 @@ async def control_user(request):
     if not control_allowed(user):
         return None
     if is_mystery_guest(user) and request.path not in (
-        "/api/control/me","/api/control/checks","/api/control/checks/complete","/api/control/checks/photo"
+        "/api/control/me","/api/control/checks","/api/control/checks/complete","/api/control/checks/photo","/api/control/checks/report","/api/control/checks/draft"
     ):
         return None
     return user
@@ -361,6 +361,94 @@ async def list_checks(request):
         items.append(item)
     return web.json_response({"checks":items},headers=NO_STORE)
 
+@routes.post("/api/control/checks/draft")
+async def check_draft(request):
+    user = await control_user(request)
+    if not user:
+        return web.json_response({"error":"forbidden"}, status=403, headers=NO_STORE)
+    try:
+        body = await request.json()
+        if not isinstance(body,dict) or not valid_control_id(body.get("id")):
+            raise ValueError()
+        saving = "answers" in body
+        if saving and (not isinstance(body["answers"],dict) or len(body["answers"])>500
+            or type(body.get("revision")) is not int or not 0<=body["revision"]<2**53):
+            raise ValueError()
+    except (ValueError,TypeError):
+        return web.json_response({"error":"invalid_draft"}, status=400, headers=NO_STORE)
+    scope = await restaurant_scope(user)
+    async with db.get_pool(request.app).acquire() as conn:
+        async with conn.transaction():
+            row = await conn.fetchrow("""SELECT c.completed_at,v.definition FROM control_checks c
+                JOIN control_template_versions v ON v.id=c.version_id WHERE c.id=$1 AND
+                (CASE WHEN $3::bigint IS NOT NULL THEN c.guest_id=$3 AND v.definition->>'category'='mystery_guest'
+                 ELSE c.guest_id IS NULL AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) END)
+                FOR UPDATE OF c""",body["id"],scope,user["user_id"] if is_mystery_guest(user) else None)
+            if not row:
+                return web.json_response({"error":"not_found"},status=404,headers=NO_STORE)
+            if row["completed_at"]:
+                return web.json_response({"error":"already_completed"},status=409,headers=NO_STORE)
+            draft = await conn.fetchrow("SELECT answers,revision FROM control_check_drafts WHERE check_id=$1 AND user_id=$2",
+                body["id"],user["user_id"])
+            revision = draft["revision"] if draft else 0
+            if not saving:
+                answers = draft["answers"] if draft else {}
+                if isinstance(answers,str):
+                    answers=json.loads(answers)
+                return web.json_response({"answers":answers,"revision":revision},headers=NO_STORE)
+            definition = json.loads(row["definition"]) if isinstance(row["definition"],str) else row["definition"]
+            questions={f"{i}:{j}":q for i,sec in enumerate(definition["sections"]) for j,q in enumerate(sec["questions"])}
+            answers=body["answers"]
+            if any(k not in questions or a not in ("yes","no","na")
+                or questions[k]["type"]!="yes_no_na" or (a=="na" and questions[k].get("critical"))
+                for k,a in answers.items()):
+                return web.json_response({"error":"invalid_answers"},status=400,headers=NO_STORE)
+            if body["revision"]!=revision:
+                return web.json_response({"error":"draft_conflict"},status=409,headers=NO_STORE)
+            await conn.execute("""INSERT INTO control_check_drafts(check_id,user_id,answers,revision)
+                VALUES($1,$2,$3::jsonb,$4) ON CONFLICT(check_id,user_id) DO UPDATE SET
+                answers=EXCLUDED.answers,revision=EXCLUDED.revision,updated_at=NOW()""",
+                body["id"],user["user_id"],json.dumps(answers),revision+1)
+    return web.json_response({"revision":revision+1},headers=NO_STORE)
+
+
+@routes.post("/api/control/checks/report")
+async def check_report(request):
+    user = await control_user(request)
+    if not user:
+        return web.json_response({"error":"forbidden"}, status=403, headers=NO_STORE)
+    try:
+        body = await request.json()
+        cid = body["id"]
+        if not valid_control_id(cid):
+            raise ValueError()
+    except (ValueError, TypeError, KeyError):
+        return web.json_response({"error":"invalid_id"}, status=400, headers=NO_STORE)
+    scope = await restaurant_scope(user)
+    async with db.get_pool(request.app).acquire() as conn:
+        row = await conn.fetchrow("""SELECT c.completed_at,c.score,c.answers,v.definition
+            FROM control_checks c JOIN control_template_versions v ON v.id=c.version_id
+            WHERE c.id=$1 AND c.completed_at IS NOT NULL AND
+            (CASE WHEN $3::bigint IS NOT NULL THEN c.guest_id=$3 AND v.definition->>'category'='mystery_guest'
+             ELSE ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) END)""",
+            cid, scope, user["user_id"] if is_mystery_guest(user) else None)
+    if not row:
+        return web.json_response({"error":"not_found"}, status=404, headers=NO_STORE)
+    definition = json.loads(row["definition"]) if isinstance(row["definition"],str) else row["definition"]
+    answers = json.loads(row["answers"]) if isinstance(row["answers"],str) else row["answers"]
+    answers = answers if isinstance(answers,dict) else {}
+    sections = []
+    for i, section in enumerate(definition["sections"]):
+        questions = []
+        for j, q in enumerate(section["questions"]):
+            answer = answers.get(f"{i}:{j}")
+            questions.append({"text":q["text"], "answer":answer if answer in ("yes","no","na") else None,
+                              "critical":bool(q.get("critical"))})
+        sections.append({"title":section["title"],"questions":questions})
+    return web.json_response({"completed_at":row["completed_at"].isoformat(),
+        "score":float(row["score"]) if row["score"] is not None else None,
+        "sections":sections}, headers=NO_STORE)
+
 @routes.post("/api/control/checks/complete")
 async def complete_check(request):
     user = await control_user(request)
@@ -369,6 +457,8 @@ async def complete_check(request):
     try:
         body=await request.json()
         if not isinstance(body,dict) or not valid_control_id(body.get("id")):
+            raise ValueError()
+        if "revision" in body and (type(body["revision"]) is not int or not 0<=body["revision"]<2**53):
             raise ValueError()
     except (ValueError,TypeError):
         return web.json_response({"error":"invalid_check"},status=400,headers=NO_STORE)
@@ -381,6 +471,14 @@ async def complete_check(request):
                 return web.json_response({"error":"not_found"},status=404,headers=NO_STORE)
             if row["completed_at"]:
                 return web.json_response({"error":"already_completed"},status=409,headers=NO_STORE)
+            draft = await conn.fetchrow("SELECT answers,revision FROM control_check_drafts WHERE check_id=$1 AND user_id=$2",
+                row["id"],user["user_id"])
+            if draft:
+                saved = json.loads(draft["answers"]) if isinstance(draft["answers"],str) else draft["answers"]
+                if body.get("revision") != draft["revision"] or body.get("answers") != saved:
+                    return web.json_response({"error":"draft_conflict"},status=409,headers=NO_STORE)
+            elif body.get("revision",0) != 0:
+                return web.json_response({"error":"draft_conflict"},status=409,headers=NO_STORE)
             definition=json.loads(row["definition"]) if isinstance(row["definition"],str) else row["definition"]
             try:
                 photos=await conn.fetch("SELECT question_key FROM control_check_photos WHERE check_id=$1",row["id"])
@@ -388,6 +486,7 @@ async def complete_check(request):
             except ValueError as exc:
                 return web.json_response({"error":str(exc)},status=400,headers=NO_STORE)
             await conn.execute("UPDATE control_checks SET completed_at=NOW(),completed_by=$1,answers=$2::jsonb,score=$3 WHERE id=$4",user["user_id"],json.dumps(body["answers"]),score,row["id"])
+            await conn.execute("DELETE FROM control_check_drafts WHERE check_id=$1",row["id"])
             for key,q in violations:
                 if q.get("create_task") or q.get("critical"):
                     await conn.execute("INSERT INTO control_tasks(check_id,question_key,description,critical) VALUES($1,$2,$3,$4)",row["id"],key,q["text"],bool(q.get("critical")))

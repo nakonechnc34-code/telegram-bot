@@ -32,7 +32,7 @@ jobs:
       - name: Compile Python source
         run: python -m compileall -q app.py config.py db.py routes utils middleware tests
       - name: Run tests
-        run: python -m pytest tests/ -q
+        run: python -m pytest tests/ -q -rs
       - name: Check shell script syntax
         run: bash -n scripts/backup_postgres.sh scripts/verify_restore_postgres.sh
 
@@ -273,6 +273,201 @@ jobs:
                   await pool.close()
           asyncio.run(main())
           print('Live session and restaurant scope verified')
+          PY
+
+      - name: Verify completed CONTROL report access on PostgreSQL
+        env:
+          DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/control_ci
+          ADMIN_PASSWORD: ci-only-placeholder-not-used-for-login
+        run: |
+          python - <<'PY'
+          import asyncio
+          import hashlib
+          import json
+          import os
+          from contextlib import asynccontextmanager
+          from types import SimpleNamespace
+          from unittest.mock import patch
+          import asyncpg
+          from routes import control
+
+          async def main():
+              conn = await asyncpg.connect(os.environ['DATABASE_URL'])
+              tx = conn.transaction()
+              await tx.start()
+              @asynccontextmanager
+              async def acquire():
+                  yield conn
+              async def report(token, cid):
+                  async def body():
+                      return {'id': cid}
+                  req = SimpleNamespace(app={}, path='/api/control/checks/report',
+                      headers={'Authorization':'Bearer '+token}, json=body)
+                  return await control.check_report(req)
+              try:
+                  await conn.execute("INSERT INTO restaurants(key,name) VALUES ('report-ci-a','A'),('report-ci-b','B')")
+                  for uid, name, role, rest, admin in [
+                      (960001,'Report manager','УС','report-ci-a',False),
+                      (960002,'Private guest A','Тайный гость',None,False),
+                      (960003,'Private guest B','Тайный гость',None,False),
+                      (960004,'Report super','',None,True)]:
+                      await conn.execute("""INSERT INTO users(user_id,full_name,position,restaurant_key,is_super_admin,permissions)
+                          VALUES($1,$2,$3,$4,$5,$6::jsonb)""",uid,name,role,rest,admin,
+                          json.dumps({'control_access':True,'control_view_all':True}))
+                      token = str(uid)*8
+                      await conn.execute("INSERT INTO control_sessions(token_hash,user_id) VALUES($1,$2)",
+                          hashlib.sha256(token.encode()).hexdigest(),uid)
+                  await conn.execute("INSERT INTO control_templates(id,title,created_by) VALUES(960001,'Report',960004)")
+                  for vid,category in [(960001,'audit'),(960002,'mystery_guest')]:
+                      definition = {'title':'Report','category':category,'sections':[{'title':'Kitchen','questions':[
+                          {'text':'Clean','critical':True,'type':'yes_no_na','weight':1},
+                          {'text':'Safe','type':'yes_no_na','weight':1}]}]}
+                      await conn.execute("""INSERT INTO control_template_versions(id,template_id,version,definition)
+                          VALUES($1,960001,$2,$3::jsonb)""",vid,vid-960000,json.dumps(definition))
+                  for cid,rest,version,guest,done in [
+                      (960001,'report-ci-a',960001,None,True),
+                      (960002,'report-ci-b',960001,None,True),
+                      (960003,'report-ci-a',960002,960002,True),
+                      (960004,'report-ci-a',960002,960003,True),
+                      (960005,'report-ci-a',960002,960002,False)]:
+                      await conn.execute("""INSERT INTO control_checks(id,restaurant_key,version_id,assigned_by,due_at,
+                          guest_id,completed_by,completed_at,answers,score)
+                          VALUES($1,$2,$3,960004,NOW()+$1::bigint*INTERVAL '1 second',$4,
+                          CASE WHEN $5::boolean THEN COALESCE($4::bigint,960004::bigint) END,
+                          CASE WHEN $5 THEN NOW() END,CASE WHEN $5 THEN $6::jsonb END,
+                          CASE WHEN $5 THEN 50 END)""",cid,rest,version,guest,done,json.dumps({'0:0':'no','0:1':'yes'}))
+                  with patch.object(control.db,'get_pool',return_value=SimpleNamespace(acquire=acquire)):
+                      async def draft(uid,cid,**fields):
+                          async def body():
+                              return {'id':cid,**fields}
+                          req=SimpleNamespace(app={},path='/api/control/checks/draft',
+                              headers={'Authorization':'Bearer '+str(uid)*8},json=body)
+                          return await control.check_draft(req)
+                      assert (await draft(960003,960005)).status==404
+                      assert (await draft(960001,960005)).status==404
+                      assert json.loads((await draft(960002,960005)).text)=={'answers':{},'revision':0}
+                      saved=await draft(960002,960005,answers={'0:0':'no'},revision=0)
+                      assert saved.status==200 and json.loads(saved.text)=={'revision':1}
+                      assert json.loads((await draft(960002,960005)).text)=={'answers':{'0:0':'no'},'revision':1}
+                      assert (await draft(960002,960005,answers={'0:0':'yes'},revision=0)).status==409
+                      assert (await draft(960002,960005,answers={'0:0':'na'},revision=1)).status==400
+                      assert (await draft(960002,960003)).status==409
+                      async def complete(uid,cid,**fields):
+                          async def body():
+                              return {'id':cid,**fields}
+                          req=SimpleNamespace(app={},path='/api/control/checks/complete',
+                              headers={'Authorization':'Bearer '+str(uid)*8},json=body)
+                          return await control.complete_check(req)
+                      stale=await complete(960002,960005,answers={'0:0':'yes','0:1':'yes'},revision=0)
+                      assert stale.status==409 and json.loads(stale.text)['error']=='draft_conflict'
+                      wrong=await complete(960002,960005,answers={'0:0':'yes'},revision=1)
+                      assert wrong.status==409 and json.loads(wrong.text)['error']=='draft_conflict'
+                      assert await conn.fetchval("SELECT completed_at FROM control_checks WHERE id=960005") is None
+                      print('Private audit draft persistence and revision conflicts verified')
+                      for uid,cid,status in [
+                          (960001,960001,200),(960001,960002,404),(960001,960003,200),
+                          (960002,960003,200),(960002,960004,404),(960002,960001,404),
+                          (960002,960005,404),(960004,960002,200),(960004,960005,404)]:
+                          response=await report(str(uid)*8,cid)
+                          assert response.status==status,(uid,cid,response.status,status)
+                          assert response.headers['Cache-Control']=='no-store'
+                          if status==200:
+                              data=json.loads(response.text)
+                              assert set(data)=={'completed_at','score','sections'}
+                              assert data['score']==50
+                              assert [q['answer'] for q in data['sections'][0]['questions']]==['no','yes']
+                              assert 'Private guest' not in response.text
+                      await conn.execute("UPDATE users SET permissions='{}' WHERE user_id=960002")
+                      assert (await report(str(960002)*8,960003)).status==403
+                      await conn.execute("UPDATE control_sessions SET expires_at=NOW()-INTERVAL '1 second' WHERE user_id=960001")
+                      assert (await report(str(960001)*8,960001)).status==403
+                  print('Completed report: real session, restaurant scope, guest ownership, revocation and no-store verified')
+              finally:
+                  await tx.rollback()
+                  await conn.close()
+          asyncio.run(main())
+          PY
+
+      - name: Verify concurrent CONTROL draft and completion transactions
+        env:
+          DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/control_ci
+          ADMIN_PASSWORD: ci-only-placeholder-not-used-for-login
+        run: |
+          python - <<'PY'
+          import asyncio
+          import hashlib
+          import json
+          import os
+          from types import SimpleNamespace
+          from unittest.mock import patch
+          import asyncpg
+          from routes import control
+
+          async def main():
+              pool=await asyncpg.create_pool(os.environ['DATABASE_URL'],min_size=2,max_size=4)
+              uid,cid=965001,965001
+              tokens=['concurrent-a-'*5,'concurrent-b-'*5]
+              definition={'title':'Concurrent audit','category':'audit','sections':[{'title':'Kitchen',
+                  'questions':[{'text':'Clean','type':'yes_no_na','weight':1,'required':True,'critical':True}]}]}
+              async def call(fn, path, token, **fields):
+                  async def body():
+                      return {'id':cid,**fields}
+                  request=SimpleNamespace(app={},path='/api/control/checks/'+path,
+                      headers={'Authorization':'Bearer '+token},json=body)
+                  return await fn(request)
+              async def draft(token, **fields):
+                  return await call(control.check_draft,'draft',token,**fields)
+              async def complete(token, **fields):
+                  return await call(control.complete_check,'complete',token,**fields)
+              async def race(*requests):
+                  return await asyncio.wait_for(asyncio.gather(*requests),timeout=15)
+              try:
+                  async with pool.acquire() as conn:
+                      async with conn.transaction():
+                          await conn.execute("INSERT INTO restaurants(key,name) VALUES ('concurrent-ci','Concurrent CI')")
+                          await conn.execute("INSERT INTO users(user_id,full_name,position,restaurant_key,is_super_admin) VALUES (965001,'Concurrent CI','УС','concurrent-ci',true)")
+                          for token in tokens:
+                              await conn.execute("INSERT INTO control_sessions(token_hash,user_id) VALUES($1,$2)",hashlib.sha256(token.encode()).hexdigest(),uid)
+                          await conn.execute("INSERT INTO control_templates(id,title,created_by) VALUES(965001,'Concurrent',965001)")
+                          await conn.execute("INSERT INTO control_template_versions(id,template_id,version,definition) VALUES(965001,965001,1,$1::jsonb)",json.dumps(definition))
+                          await conn.execute("INSERT INTO control_checks(id,restaurant_key,version_id,assigned_by,due_at) VALUES(965001,'concurrent-ci',965001,965001,NOW())")
+                  with patch.object(control.db,'get_pool',return_value=pool):
+                      results=await race(draft(tokens[0],answers={'0:0':'yes'},revision=0),
+                                         draft(tokens[1],answers={'0:0':'no'},revision=0))
+                      assert sorted(r.status for r in results)==[200,409], [r.status for r in results]
+                      saved=json.loads((await draft(tokens[0])).text)
+                      assert saved['revision']==1
+                      results=await race(draft(tokens[0],answers={'0:0':'no'},revision=1),
+                                         complete(tokens[1],answers=saved['answers'],revision=1))
+                      assert sorted(r.status for r in results)==[200,409], [r.status for r in results]
+                      if results[0].status==200:
+                          saved=json.loads((await draft(tokens[1])).text)
+                          assert saved=={'answers':{'0:0':'no'},'revision':2}
+                          results=await race(complete(tokens[0],**saved),complete(tokens[1],**saved))
+                          assert sorted(r.status for r in results)==[200,409]
+                      row=await pool.fetchrow("SELECT completed_at,answers,score FROM control_checks WHERE id=$1",cid)
+                      assert row['completed_at'] is not None
+                      actual=json.loads(row['answers'])
+                      assert actual in ({'0:0':'no'},{'0:0':'yes'})
+                      assert row['score']==(0 if actual['0:0']=='no' else 100)
+                      assert await pool.fetchval("SELECT count(*) FROM control_check_drafts WHERE check_id=$1",cid)==0
+                      assert await pool.fetchval("SELECT count(*) FROM control_tasks WHERE check_id=$1",cid)==(1 if actual['0:0']=='no' else 0)
+                      assert (await complete(tokens[0],answers=actual,revision=1)).status==409
+                      assert (await draft(tokens[1])).status==409
+                  print('Concurrent draft writers and audit completion: one winner, no duplicate tasks, no remaining draft')
+              finally:
+                  async with pool.acquire() as conn:
+                      async with conn.transaction():
+                          await conn.execute("DELETE FROM control_tasks WHERE check_id=965001")
+                          await conn.execute("DELETE FROM control_check_drafts WHERE check_id=965001")
+                          await conn.execute("DELETE FROM control_checks WHERE id=965001")
+                          await conn.execute("DELETE FROM control_template_versions WHERE id=965001")
+                          await conn.execute("DELETE FROM control_templates WHERE id=965001")
+                          await conn.execute("DELETE FROM control_sessions WHERE user_id=965001")
+                          await conn.execute("DELETE FROM users WHERE user_id=965001")
+                          await conn.execute("DELETE FROM restaurants WHERE key='concurrent-ci'")
+                  await pool.close()
+          asyncio.run(main())
           PY
 
       - name: Benchmark CONTROL analytics on synthetic network data

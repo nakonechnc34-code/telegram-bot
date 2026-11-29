@@ -1,6 +1,6 @@
 
 const $=id=>document.getElementById(id);let token=sessionStorage.getItem('wokker_control_token')||'';
-async function api(path,body={}){const session=token;const r=await fetch('/api/control/'+path,{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+token},body:JSON.stringify(body)});const data=await r.json();if(session!==token)throw new Error('Сессия завершена');if(!r.ok){const e=new Error(data.error||'Ошибка запроса');e.status=r.status;throw e}return data}
+async function api(path,body={}){const session=token;let r,data;try{r=await fetch('/api/control/'+path,{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+session},body:JSON.stringify(body)});data=await r.json()}catch(e){if(session!==token)throw new Error('Сессия завершена');throw new Error('Не удалось получить подтверждение от сервера. Проверьте соединение и повторите действие.')};if(session!==token)throw new Error('Сессия завершена');if(!r.ok){const e=new Error(data.error||'Ошибка запроса');e.status=r.status;throw e}return data}
 function clear(){$("analyticsPanel").hidden=true;$("analyticsResults").replaceChildren();$("analyticsRest").replaceChildren();$("analyticsStatus").textContent="";draft={title:"",sections:[]};savedTemplates=[];for(const id of ["templateList","sections","assignRest","assignTemplate","assignGuest"])$(id).replaceChildren();for(const id of ["templateTitle","assignDue","password"])$(id).value="";$("assignment").hidden=true;for(const id of ["builderStatus","checkStatus","taskStatus","haccpStatus","scheduleStatus","academyStatus","documentsStatus","status"])$(id).textContent="";$("documentsPanel").hidden=true;for(const id of ["documentsEditor","documentsList","documentsRead"])$(id).replaceChildren();$("academyPanel").hidden=true;$("academyResults").replaceChildren();$("academyRest").replaceChildren();$("schedulePanel").hidden=true;$("scheduleCreate").replaceChildren();$("scheduleList").replaceChildren();$("haccpPanel").hidden=true;for(const id of ["haccpCreate","haccpList","haccpHistory"])$(id).replaceChildren();$("tasksPanel").hidden=true;$("taskBoard").replaceChildren();$('checksPanel').hidden=true;$('checkForm').replaceChildren();$('checkForm').hidden=true;$('checkList').replaceChildren();$('builder').hidden=true;token='';sessionStorage.removeItem('wokker_control_token');$('app').hidden=true;$('login').hidden=false;$('list').replaceChildren();$('who').textContent=''}
 async function load(){try{const me=await api('me');for(const b of document.querySelectorAll('aside button')){if(!['documents','academyStats'].includes(b.id))b.hidden=!!me.mystery_guest&&!['checks','logout'].includes(b.id)}$('templates').hidden=!me.template_editor||me.mystery_guest;if(me.mystery_guest){$('who').textContent=me.full_name||'';$('login').hidden=true;$('app').hidden=false;for(const sec of document.querySelectorAll('main > section'))sec.hidden=true;$('checks').textContent='Мои задания и чек-листы';await openChecks();return}$('checks').textContent='Проверки';for(const sec of document.querySelectorAll('main > section:not([id])'))sec.hidden=false;const data=await api('restaurants');$('who').textContent=me.full_name||'';$('list').replaceChildren();for(const r of data.restaurants){const li=document.createElement('li');li.textContent=r.name;$('list').append(li)}$('status').textContent='Доступно: '+data.restaurants.length;$('login').hidden=true;$('app').hidden=false}catch(e){clear();$('error').textContent=e.message}}
 $('form').addEventListener('submit',async e=>{e.preventDefault();$('error').textContent='';const btn=e.target.querySelector('button');btn.disabled=true;try{const d=await api('login',{login:$('username').value,password:$('password').value});token=d.token;sessionStorage.setItem('wokker_control_token',token);await load()}catch(e){$('error').textContent=e.message}finally{$('password').value='';btn.disabled=false}});
@@ -20,8 +20,129 @@ $('addSection').onclick=()=>{draft.sections.push({title:'',questions:[]});render
 $('saveTemplate').onclick=async()=>{const b=$('saveTemplate');b.disabled=true;try{const result=await api('templates/save',draft);draft.id=result.id;draft.version=result.version;$('builderStatus').textContent='Сохранена версия '+result.version;await refreshTemplates()}catch(e){$('builderStatus').textContent=e.message}finally{b.disabled=false}};
 
 function options(el,items){el.replaceChildren();for(const [value,label] of items){const o=document.createElement('option');o.value=value;o.textContent=label;el.append(o)}}
-async function openChecks(){$('haccpPanel').hidden=true;$('tasksPanel').hidden=true; $('builder').hidden=true;$('checksPanel').hidden=false;$('title').textContent='Проверки';$('assignment').hidden=true;$('assignGuest').replaceChildren();$('checkForm').replaceChildren();$('checkList').replaceChildren();$('checkForm').hidden=true;try{const data=await api('checks');$('checkList').replaceChildren();for(const c of data.checks){const row=document.createElement('p');row.dataset.notificationSource=String(c.id);row.textContent=c.definition.title+' · '+c.restaurant_key+' · '+new Date(c.due_at).toLocaleString()+' · '+(c.completed_at?(c.score===null?'Без оценки':c.score+'%'):'Ожидает выполнения');if(!c.completed_at)action(row,'Открыть',()=>openCheck(c));else if($('checks').textContent!=='Мои задания и чек-листы')action(row,'Фотографии',()=>showCheckPhotos(c));$('checkList').append(row)}if($('home').hidden)return;try{const t=await api('templates');const r=await api('restaurants');const g=await api('guests');options($('assignGuest'),[['','Выберите сотрудника'],...g.guests.map(x=>[x.id,x.name])]);options($('assignRest'),r.restaurants.map(x=>[x.key,x.name]));options($('assignTemplate'),t.templates.map(x=>[x.id+':'+x.version,x.title+' v'+x.version]));$('assignment').hidden=false}catch(e){if(e.status!==403)throw e}}catch(e){$('checkStatus').textContent=e.message}}
-function openCheck(c){const form=$('checkForm');form.replaceChildren();form.hidden=false;const answers={};const pending=new Set();for(const [i,sec] of c.definition.sections.entries()){const h=document.createElement('h3');h.textContent=sec.title;form.append(h);for(const [j,q] of sec.questions.entries()){const label=document.createElement('label');label.textContent=q.text;const select=document.createElement('select');options(select,[['','Выберите ответ'],['yes','Да'],['no','Нет'],...(!q.critical?[['na','Не применимо']]:[])]);select.required=!!(q.required||q.critical);select.onchange=()=>{if(select.value)answers[i+':'+j]=select.value;else delete answers[i+':'+j]};label.append(select);form.append(label);const photo=document.createElement('input');photo.type='file';photo.accept='image/jpeg,image/png';const note=document.createElement('p');note.textContent=q.photo_required?'Фото обязательно для ответа Да или Нет':'Фото по необходимости';form.append(note,photo);photo.onchange=async()=>{const file=photo.files[0];if(!file)return;if(file.size>5*1024*1024||!['image/jpeg','image/png'].includes(file.type)){note.textContent='Выберите JPG или PNG до 5 МБ';return}pending.add(photo);photo.disabled=true;const session=token;try{const encoded=await fileBase64(file);if(session!==token)throw new Error('Сессия завершена');await api('checks/photo',{id:c.id,question_key:i+':'+j,photo:encoded});note.textContent='Фото сохранено'}catch(e){note.textContent=e.message}finally{pending.delete(photo);photo.disabled=false}}}}const b=document.createElement('button');b.textContent='Завершить проверку';form.append(b);form.onsubmit=async e=>{e.preventDefault();if(pending.size){$('checkStatus').textContent='Дождитесь загрузки фотографий';return}b.disabled=true;try{const result=await api('checks/complete',{id:c.id,answers});await openChecks();$('checkStatus').textContent='Проверка сохранена. Оценка: '+(result.score===null?'без оценки':result.score+'%')+'; нарушения: '+result.violations}catch(e){$('checkStatus').textContent=e.message}finally{b.disabled=false}}}
+async function openChecks(){$('haccpPanel').hidden=true;$('tasksPanel').hidden=true; $('builder').hidden=true;$('checksPanel').hidden=false;$('title').textContent='Проверки';$('assignment').hidden=true;$('assignGuest').replaceChildren();$('checkForm').replaceChildren();$('checkList').replaceChildren();$('checkForm').hidden=true;try{const data=await api('checks');$('checkList').replaceChildren();for(const c of data.checks){const row=document.createElement('p');row.dataset.notificationSource=String(c.id);row.textContent=c.definition.title+' · '+c.restaurant_key+' · '+new Date(c.due_at).toLocaleString()+' · '+(c.completed_at?(c.score===null?'Без оценки':c.score+'%'):'Ожидает выполнения');if(!c.completed_at)action(row,'Открыть',()=>openCheck(c));else {action(row,'Результат',()=>showCheckReport(c));if($('checks').textContent!=='Мои задания и чек-листы')action(row,'Фотографии',()=>showCheckPhotos(c));}$('checkList').append(row)}if($('home').hidden)return;try{const t=await api('templates');const r=await api('restaurants');const g=await api('guests');options($('assignGuest'),[['','Выберите сотрудника'],...g.guests.map(x=>[x.id,x.name])]);options($('assignRest'),r.restaurants.map(x=>[x.key,x.name]));options($('assignTemplate'),t.templates.map(x=>[x.id+':'+x.version,x.title+' v'+x.version]));$('assignment').hidden=false}catch(e){if(e.status!==403)throw e}}catch(e){$('checkStatus').textContent=e.message}}
+async function showCheckReport(c) {
+ const form=$('checkForm'), session=token;
+ form.replaceChildren();form.hidden=false;
+ const panel=document.createElement('section');panel.className='check-report';form.append(panel);
+ const status=document.createElement('p');status.setAttribute('role','status');status.textContent='Загрузка результата…';panel.append(status);
+ const current=()=>session===token&&panel.isConnected&&!form.hidden&&!$('checksPanel').hidden;
+ try{
+  const result=await api('checks/report',{id:c.id});
+  if(!current())return;
+  panel.replaceChildren();
+  const heading=document.createElement('h2');heading.textContent='Результат: '+c.definition.title;panel.append(heading);
+  const meta=document.createElement('p');meta.textContent=c.restaurant_key+' · '+new Date(result.completed_at).toLocaleString('ru-RU');panel.append(meta);
+  const score=document.createElement('h3');score.textContent='Оценка: '+(result.score==null?'без оценки':result.score+'%');panel.append(score);
+  const questions=result.sections.flatMap(s=>s.questions);
+  const total=document.createElement('p');total.textContent='Нарушения: '+questions.filter(q=>q.answer==='no').length+' · Критические: '+questions.filter(q=>q.answer==='no'&&q.critical).length;panel.append(total);
+  const labels={yes:'Да',no:'Нет — нарушение',na:'Не применимо'};
+  for(const section of result.sections){
+   const h=document.createElement('h3');h.textContent=section.title;panel.append(h);
+   for(const q of section.questions){
+    const row=document.createElement('div');row.className='report-answer';row.dataset.answer=q.answer||'unanswered';
+    const name=document.createElement('strong');name.textContent=q.text;
+    const value=document.createElement('span');value.textContent=(labels[q.answer]||'Нет ответа')+(q.critical?' · Критический вопрос':'');
+    row.append(name,value);panel.append(row);
+   }
+  }
+  action(panel,'Закрыть результат',()=>{form.replaceChildren();form.hidden=true});
+ }catch(e){if(current())status.textContent=e.message}
+}
+async function openCheck(c) {
+ const form=$('checkForm'), session=token;
+ form.replaceChildren();form.hidden=false;
+ const answers={},pending=new Set(),failed=new Set();
+ const marker=document.createElement('span');marker.hidden=true;form.append(marker);
+ let submitting=false,revision=0,dirty=false,saving=false,conflict=false;
+ const current=()=>session===token&&marker.isConnected&&!form.hidden&&!$('checksPanel').hidden;
+ const draftStatus=document.createElement('p');draftStatus.setAttribute('role','status');draftStatus.textContent='Загрузка черновика…';form.append(draftStatus);
+ const retryDraft=document.createElement('button');retryDraft.type='button';retryDraft.textContent='Повторить сохранение черновика';retryDraft.hidden=true;form.append(retryDraft);
+ try{
+  const draft=await api('checks/draft',{id:c.id});
+  if(!current())return;
+  Object.assign(answers,draft.answers);revision=draft.revision;
+  draftStatus.textContent=revision?'Черновик восстановлен':'Ответы сохраняются автоматически';
+ }catch(e){if(current()){draftStatus.textContent='Черновик недоступен: '+e.message;action(form,'Повторить загрузку черновика',()=>openCheck(c))}return}
+ async function saveDraft(){
+  if(!current()||saving||conflict||!dirty)return;
+  saving=true;retryDraft.hidden=true;draftStatus.textContent='Сохранение черновика…';
+  let snapshot;
+  try{
+   while(dirty&&current()){
+    dirty=false;snapshot={...answers};
+    const result=await api('checks/draft',{id:c.id,answers:snapshot,revision});
+    if(!current())return;
+    revision=result.revision;
+   }
+   if(current())draftStatus.textContent='Черновик сохранён';
+  }catch(e){
+   if(current()){
+    dirty=true;
+    if(e.status===409){
+     conflict=true;
+     draftStatus.textContent='Черновик изменён в другой сессии или предыдущая отправка уже сохранена. Откройте проверку заново, чтобы сверить ответы.';
+    }else{
+     draftStatus.textContent='Черновик не сохранён. Не закрывайте страницу; повторите сохранение.';
+     retryDraft.hidden=false;
+    }
+   }
+  }finally{saving=false}
+ }
+ retryDraft.onclick=saveDraft;
+ for(const [i,sec] of c.definition.sections.entries()){
+  const h=document.createElement('h3');h.textContent=sec.title;form.append(h);
+  for(const [j,q] of sec.questions.entries()){
+   const key=i+':'+j;
+   const label=document.createElement('label');label.textContent=q.text;
+   const select=document.createElement('select');
+   options(select,[['','Выберите ответ'],['yes','Да'],['no','Нет'],...(!q.critical?[['na','Не применимо']]:[])]);
+   select.required=!!(q.required||q.critical);
+   select.value=answers[key]||'';
+   select.onchange=()=>{if(select.value)answers[key]=select.value;else delete answers[key];dirty=true;saveDraft()};
+   label.append(select);form.append(label);
+   const photo=document.createElement('input');photo.type='file';photo.accept='image/jpeg,image/png';
+   const note=document.createElement('p');note.setAttribute('role','status');
+   note.textContent=q.photo_required?'Фото обязательно для ответа Да или Нет':'Фото по необходимости';
+   const retry=document.createElement('button');retry.type='button';retry.textContent='Повторить загрузку фото';retry.hidden=true;
+   form.append(note,photo,retry);
+   async function upload(){
+    if(!current()||submitting||pending.has(photo))return;
+    const file=photo.files[0];if(!file)return;
+    failed.add(photo);
+    if(file.size>5*1024*1024||!['image/jpeg','image/png'].includes(file.type)){
+     note.textContent='Выберите JPG или PNG до 5 МБ';retry.hidden=true;return;
+    }
+    pending.add(photo);photo.disabled=true;retry.hidden=true;note.textContent='Загрузка фото…';
+    try{
+     const encoded=await fileBase64(file);if(!current())return;
+     await api('checks/photo',{id:c.id,question_key:key,photo:encoded});
+     if(!current())return;
+     failed.delete(photo);note.textContent='Фото сохранено';
+    }catch(e){if(current()){note.textContent=e.message;retry.hidden=false}}
+    finally{pending.delete(photo);photo.disabled=false}
+   }
+   photo.onchange=upload;retry.onclick=upload;
+  }
+ }
+ const b=document.createElement('button');b.textContent='Завершить проверку';form.append(b);
+ form.onsubmit=async e=>{
+  e.preventDefault();if(!current()||submitting)return;
+  if(conflict||saving||dirty){$('checkStatus').textContent='Дождитесь сохранения черновика или устраните конфликт';return}
+  if(pending.size){$('checkStatus').textContent='Дождитесь загрузки фотографий';return}
+  if(failed.size){$('checkStatus').textContent='Не все фотографии сохранены. Повторите загрузку или выберите другое фото.';return}
+  submitting=true;b.disabled=true;
+  const inputs=[...form.querySelectorAll('select,input,button')].filter(el=>el!==b&&!el.disabled);
+  for(const el of inputs)el.disabled=true;
+  try{
+   const result=await api('checks/complete',{id:c.id,answers,revision});
+   if(!current())return;
+   await openChecks();
+   if(session===token)$('checkStatus').textContent='Проверка сохранена. Оценка: '+(result.score===null?'без оценки':result.score+'%')+'; нарушения: '+result.violations;
+  }catch(e){if(current()){if(e.status===409&&e.message==='draft_conflict'){conflict=true;draftStatus.textContent='Черновик изменён в другой сессии. Откройте проверку заново и проверьте ответы.'} $('checkStatus').textContent=e.status===409&&e.message!=='draft_conflict'?'Проверка уже завершена. Откройте список проверок и посмотрите результат.':e.message}}
+  finally{submitting=false;b.disabled=false;for(const el of inputs)el.disabled=false}
+ };
+}
 $('checks').onclick=openChecks;
 $('assignCheck').onclick=async()=>{try{const [id,version]=$('assignTemplate').value.split(':').map(Number);await api('checks/assign',{restaurant_key:$('assignRest').value,template_id:id,version,guest_id:$('assignGuest').value||null,due_at:new Date($('assignDue').value).toISOString()});await openChecks();$('checkStatus').textContent='Проверка назначена'}catch(e){$('checkStatus').textContent=e.message}};
 
@@ -32,12 +153,21 @@ async function openTasks(){$('haccpPanel').hidden=true;
  for(const t of data.tasks.filter(x=>x.status===status)){const box=document.createElement('fieldset');box.dataset.notificationSource=String(t.id);const p=document.createElement('p');p.textContent=t.description+' · '+t.restaurant_key+(t.critical?' · Критическое':'')+(t.overdue?' · Просрочено':'');box.append(p);
  const meta=document.createElement('p');meta.textContent='Ответственный: '+(t.assignee_id||'не назначен')+'; срок: '+(t.due_at?new Date(t.due_at).toLocaleString():'не назначен');box.append(meta);
  let comment='';field(box,'Комментарий','',v=>comment=v);
- async function change(action,extra={}){try{await api('tasks/change',{id:t.id,action,comment,...extra});await openTasks()}catch(e){$('taskStatus').textContent=e.message}}
- if(data.manager&&['new','in_progress'].includes(status)){let assignee='',due='';field(box,'ID сотрудника',t.assignee_id||'',v=>assignee=v,'number');assignee=t.assignee_id||'';field(box,'Срок','',v=>due=v,'datetime-local');action(box,'Назначить',()=>{if(!assignee||!due){$('taskStatus').textContent='Укажите сотрудника и срок';return}change('assign',{assignee_id:Number(assignee),due_at:new Date(due).toISOString()})})}
+ let changing=false;const taskSession=token;
+ async function change(action,extra={}){
+  if(changing||taskSession!==token||!box.isConnected||$('tasksPanel').hidden)return;
+  changing=true;const enabled=[...box.querySelectorAll('button,input')].filter(el=>!el.disabled);enabled.forEach(el=>el.disabled=true);
+  try{
+   await api('tasks/change',{id:t.id,action,comment,...extra});
+   if(taskSession===token&&box.isConnected&&!$('tasksPanel').hidden)await openTasks();
+  }catch(e){if(taskSession===token&&box.isConnected)$('taskStatus').textContent=e.status===409?'Статус задачи изменился. Откройте список задач заново и проверьте результат.':e.message}
+  finally{changing=false;enabled.forEach(el=>el.disabled=false)}
+ }
+ if(data.manager&&['new','in_progress'].includes(status)){const management=document.createElement('div');management.className='desktop-task-management';box.append(management);let assignee='',due='';field(management,'ID сотрудника',t.assignee_id||'',v=>assignee=v,'number');assignee=t.assignee_id||'';field(management,'Срок','',v=>due=v,'datetime-local');action(management,'Назначить',()=>{if(!assignee||!due){$('taskStatus').textContent='Укажите сотрудника и срок';return}change('assign',{assignee_id:Number(assignee),due_at:new Date(due).toISOString()})})}
  if(t.assignee_id===data.user_id&&status==='new')action(box,'В работу',()=>change('start'));
  if(t.assignee_id===data.user_id&&status==='in_progress'){const photo=document.createElement('input');photo.type='file';photo.accept='image/jpeg,image/png';const label=document.createElement('label');label.textContent='Фото устранения (обязательно)';label.append(photo);box.append(label);action(box,'На проверку',async()=>{const file=photo.files[0];if(!file||file.size>5*1024*1024||!['image/jpeg','image/png'].includes(file.type)){$('taskStatus').textContent='Прикрепите JPG или PNG до 5 МБ';return}const session=token;try{const encoded=await fileBase64(file);if(session===token)await change('submit',{photo:encoded})}catch(e){$('taskStatus').textContent=e.message}})}
  action(box,'Фото до / после',()=>showTaskPhotos(t,box));
- if(data.manager&&t.assignee_id!==data.user_id&&status==='review'){action(box,'Подтвердить',()=>change('approve'));action(box,'Вернуть',()=>change('return'))}
+ if(data.manager&&t.assignee_id!==data.user_id&&status==='review'){const management=document.createElement('div');management.className='desktop-task-management';box.append(management);action(management,'Подтвердить',()=>change('approve'));action(management,'Вернуть',()=>change('return'))}
  action(box,'История',async()=>{try{const result=await api('tasks/history',{id:t.id});const pre=document.createElement('pre');pre.style.whiteSpace='pre-wrap';pre.textContent=result.history.map(x=>new Date(x.created_at).toLocaleString()+' · '+x.action+' · '+(x.details.comment||'')).join('\n')||'Нет изменений';box.append(pre)}catch(e){$('taskStatus').textContent=e.message}});col.append(box)}$('taskBoard').append(col)}
  }catch(e){$('taskStatus').textContent=e.message}
 }

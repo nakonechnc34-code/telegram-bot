@@ -110,6 +110,11 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch):
             assert data["turnover_chart"]["points"][16]["previous_has_data"] is False
             assert data["turnover_chart"]["points"][15]["total"] == 800
             assert data["turnover_chart"]["points"][15]["previous"]["total"] == 500
+            point = data["turnover_chart"]["points"][15]
+            assert point["checks"] == 8 and point["discounts"] == 100
+            assert point["previous"]["checks"] == 5 and point["previous"]["discounts"] == 50
+            assert data["turnover_chart"]["points"][10]["discounts"] == 0
+
             assert next(r for r in data["by_restaurant"] if r["key"] == "a")["total_sales"] == 1000
             await call(sales.sales_dashboard, {"period":"1d","restaurant_key":"b"}, status=403)
             await call(sales.sales_dashboard, {"period":"1d","restaurant_keys":["a","b"]}, status=403)
@@ -118,6 +123,8 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch):
             assert not empty["executive_restaurants"]
             all_data = await call(sales.sales_dashboard, {"period":"1d"}, admin)
             assert all_data["overview"]["total_sales"] == 10999
+            assert all_data["turnover_chart"]["points"][10]["checks"] is None
+            assert all_data["turnover_chart"]["points"][10]["discounts"] is None
             # The channel restriction must apply to current, prior, restaurant,
             # hourly and KPI aggregates, not just the rendered chart.
             hall = await call(sales.sales_dashboard, {"period":"1d","channel":"hall"})

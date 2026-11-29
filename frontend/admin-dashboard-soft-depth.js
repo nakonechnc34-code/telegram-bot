@@ -42,6 +42,16 @@
           <button type="button" class="sd-link" data-sd-page="medbooks">Открыть реестр →</button>
         </section>
       </div>
+      <div class="workspace-network-grid" id="wk-network-grid" hidden>
+        <section class="sd-panel" id="wk-network-panel" aria-label="Рестораны" hidden>
+          <div class="sd-panel__head"><div><h4>Рестораны</h4><p class="workspace-panel-sub" id="wk-network-caption">Доступная выборка</p></div><button class="sd-link" type="button" data-sd-page="restaurants">Все рестораны →</button></div>
+          <div id="wk-network-rows" aria-live="polite"><div class="sd-empty">Загрузка…</div></div>
+        </section>
+        <section class="sd-panel" id="wk-recent-panel" aria-label="Последние действия" hidden>
+          <div class="sd-panel__head"><div><h4>Последние действия</h4><p class="workspace-panel-sub">Журнал административных операций</p></div><button class="sd-link" type="button" data-sd-page="audit">Вся история →</button></div>
+          <div id="wk-recent-rows" aria-live="polite"><div class="sd-empty">Загрузка…</div></div>
+        </section>
+      </div>
       <section class="workspace-quick" data-workspace-block="quick" aria-label="Быстрые переходы"><strong>Быстрые переходы</strong>
         <button type="button" data-sd-page="users">Сотрудники →</button>
         <button type="button" data-sd-page="medbooks">Медкнижки →</button>
@@ -95,6 +105,47 @@
         if (active() && !nav.hidden && getComputedStyle(nav).display !== 'none') nav.click();
       });
     });
+    // Separate requests and failures: optional panels never block the main overview.
+    const network=current.querySelector('#wk-network-panel'),recent=current.querySelector('#wk-recent-panel');
+    const networkGrid=current.querySelector('#wk-network-grid');
+    const territorial=!isSuperAdmin()&&!isHR()&&String(ME.position||'').toLocaleLowerCase('ru').includes('территориальный');
+    const highRole=isSuperAdmin()||isHR();
+    const visibleNav=page=>[...document.querySelectorAll('#nav .nav-item')].find(el=>el.dataset.page===page&&!el.hidden&&getComputedStyle(el).display!=='none');
+    const networkAllowed=!!visibleNav('restaurants')&&(highRole||territorial);
+    const auditAllowed=!!visibleNav('audit')&&highRole;
+    network.hidden=!networkAllowed;recent.hidden=!auditAllowed;
+    networkGrid.hidden=!networkAllowed&&!auditAllowed;
+    networkGrid.classList.toggle('workspace-network-single',networkAllowed!==auditAllowed);
+    const loadPanel=async (allowed,target,path,render)=>{
+      if(!allowed)return;
+      try{
+        const data=await api(path,{});
+        if(active()&&target.isConnected)render(data,target);
+      }catch(e){if(active()&&target.isConnected)target.innerHTML='<div class="sd-empty">Данные недоступны</div>';}
+    };
+    void loadPanel(networkAllowed,current.querySelector('#wk-network-rows'),'/api/admin/restaurants',(data,target)=>{
+      if(!Array.isArray(data.restaurants))throw Error('invalid restaurant response');
+      const rests=data.restaurants;
+      current.querySelector('#wk-network-caption').textContent=(territorial?'В вашей территории: ':'Доступно ресторанов: ')+rests.length;
+      target.replaceChildren();
+      for(const r of rests.slice(0,5)){
+        if(typeof r.key!=='string'||!r.key)continue;
+        const btn=document.createElement('button');btn.type='button';btn.className='workspace-network-row';
+        const title=document.createElement('strong');title.textContent=r.name||r.key;
+        const status=document.createElement('span');status.className='workspace-network-status';
+        const closed=r.force_status==='closed';status.textContent=closed?'Принудительно закрыт':'Без принудительного закрытия';
+        status.classList.toggle('workspace-network-closed',closed);
+        btn.append(title,status);btn.addEventListener('click',()=>{if(active()&&visibleNav('restaurants')){navigate('restaurants',{restaurantKey:r.key});closeSidebar();}});
+        target.append(btn);
+      }
+      if(!target.childElementCount)target.innerHTML='<div class="sd-empty">Нет доступных ресторанов</div>';
+    });
+    void loadPanel(auditAllowed,current.querySelector('#wk-recent-rows'),'/api/admin/audit',(data,target)=>{
+      if(!Array.isArray(data.audit))throw Error('invalid audit response');
+      const labels={set_permissions:'Изменение прав',change_password:'Изменение пароля',moderate_approve:'Согласование материала',moderate_reject:'Отклонение материала',moderate_batch_approve:'Пакетное согласование',moderate_batch_reject:'Пакетное отклонение'};
+      // No actor identities, target IDs or free-text audit details on the dashboard.
+      target.innerHTML=data.audit.slice(0,5).map(a=>row(Object.hasOwn(labels,a.action)?labels[a.action]:'Административная операция',a.created_at?fmtDate(a.created_at,true):'Дата не указана','·')).join('')||'<div class="sd-empty">Нет записей</div>';
+    });
     try {
       const data = await cachedApi('/api/admin/dashboard/summary', {}, 10000);
       if (!active()) return;
@@ -137,7 +188,7 @@
           }else tasks.push({kind:'medbooks',title:'Медицинские книжки',detail:'Требуют внимания: '+stats.medbooks_alert});
         }
       }
-      if (stats.news_pending > 0) tasks.push({kind:'news',title:'Новости',detail:'На модерации: ' + stats.news_pending});
+      if (stats.news_pending > 0) tasks.push({kind:'news',title:'Новости',detail:'На модерации: ' + stats.news_pending+(highRole&&Array.isArray(data.news)&&data.news.length?' · '+data.news.slice(0,2).map(n=>String(n.title||'').slice(0,80)).filter(Boolean).join(' / '):'')});
       if (stats.standards_pending > 0) tasks.push({kind:'standards',title:'Стандарты',detail:'На модерации: ' + stats.standards_pending});
       if (stats.questions_open > 0) tasks.push({kind:'questions',title:'Открытые вопросы',detail:'Ожидают ответа: ' + stats.questions_open});
       // Counts only here: do not introduce new personal or medical fields in the overview.

@@ -488,7 +488,14 @@ async def handle_admin_dashboard_summary(request):
                 stats["standards_pending"] = cur.fetchone()["cnt"] or 0
 
                 guest_filter = "" if _is_hr_or_super(user) else " AND lower(btrim(COALESCE(position, ''))) <> 'тайный гость'"
-                cur.execute("SELECT user_id, full_name, position FROM users WHERE login IS NOT NULL AND COALESCE(is_fired, FALSE) = FALSE AND COALESCE(is_admin, FALSE) = FALSE" + guest_filter + " ORDER BY created_at DESC LIMIT 4")
+                new_users_query = ("SELECT user_id, full_name, position, created_at FROM users WHERE login IS NOT NULL "
+                                   "AND COALESCE(is_fired, FALSE) = FALSE AND COALESCE(is_admin, FALSE) = FALSE "
+                                   "AND COALESCE(is_super_admin, FALSE) = FALSE" + guest_filter)
+                new_users_params = ()
+                if _is_tu(user):
+                    new_users_query += " AND restaurant_key IN (SELECT key FROM restaurants WHERE territory_manager_id = %s)"
+                    new_users_params = (user["user_id"],)
+                cur.execute(new_users_query + " ORDER BY created_at DESC LIMIT 4", new_users_params)
                 new_users = [dict(r) for r in cur.fetchall()]
 
                 total_mb_alerts = 0

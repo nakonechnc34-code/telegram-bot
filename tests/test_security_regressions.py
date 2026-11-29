@@ -698,3 +698,20 @@ def test_workspace_batch_lock_and_audit(monkeypatch, kind, rows, expected):
     if expected == 200:
         assert "status = 'pending'" in cursor.execute.call_args_list[1].args[0]
         assert "admin_audit" in cursor.execute.call_args_list[2].args[0]
+
+
+def test_workspace_dashboard_new_users_are_territorially_scoped(monkeypatch):
+    admin = {"user_id": 42, "is_admin": True, "position": "Территориальный управляющий"}
+    monkeypatch.setattr(users, "get_admin_user", AsyncMock(return_value=(admin, None)))
+    cursor = mock_cursor(users, monkeypatch)
+    cursor.fetchone.side_effect = [{"active": 100}, {"cnt": 0}, {"cnt": 0}, {"cnt": 0}]
+    cursor.fetchall.side_effect = [[], [], [], []]
+    monkeypatch.setattr(users, "_sync_get_medbook_refs", Mock(return_value=([], [], [])))
+    assert asyncio.run(users.handle_admin_dashboard_summary(request({}))).status == 200
+    calls = [c.args for c in cursor.execute.call_args_list if "SELECT user_id, full_name, position, created_at FROM users" in c.args[0]]
+    assert len(calls) == 1
+    query, params = calls[0]
+    assert "территориальный" not in query
+    assert "territory_manager_id = %s" in query
+    assert "тайный гость" in query
+    assert params == (42,)

@@ -27,6 +27,9 @@ for(const theme of ['light','dark']){
         {user_id:3,full_name:'Тест HR',login:'abc33',position:'HR',is_super_admin:false,permissions:{}}
       ]};
       else if(p.endsWith('/permissions-list'))json={permissions};
+      else if(p.endsWith('/news'))json={news:[{id:21,title:'Обновление меню',body:'Тестовый материал',status:'pending'},{id:22,title:'Новости команды',status:'published'}]};
+      else if(p.endsWith('/standards'))json={standards:[{id:31,title:'Контроль кухни',number:'1',group_name:'Кухня',status:'pending'},{id:32,title:'Приёмка товара',number:'2',group_name:'Склад',status:'published'}]};
+      else if(p.endsWith('/audit'))json={audit:[{action:'set_permissions',created_at:'2026-11-28T10:00:00',target_type:'user',target_id:'11',details:'users_edit'},{action:'moderate_batch_approve',created_at:'2026-11-28T09:00:00',target_type:'news',target_id:'21',details:'published'}]};
       return route.fulfill({json});
     });
     await page.addInitScript(t=>localStorage.setItem('wokker_workspace_appearance_v1',JSON.stringify({theme:t})),theme);
@@ -42,6 +45,10 @@ for(const theme of ['light','dark']){
       await expect(page.locator('#page-content')).toHaveAttribute('data-page',name);
       await page.waitForLoadState('networkidle');
       await expect(page.locator('#page-content > .loading')).toHaveCount(0);
+      if(name==='dashboard'){
+        await expect(page.locator('#wk-network-rows')).toContainText('Ресторан Тест');
+        await expect(page.locator('#wk-recent-rows')).toContainText('Изменение прав');
+      }
       if(theme==='dark'&&['users','medbooks'].includes(name)){
         await expect(page.locator('#page-content .table-wrap')).toHaveCSS('background-color','rgb(25, 38, 54)');
         await expect(page.locator('#page-content table.t tbody tr').first()).toHaveCSS('background-color','rgb(25, 38, 54)');

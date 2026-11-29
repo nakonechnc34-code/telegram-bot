@@ -517,3 +517,29 @@ test('workspace overview opens the exact medical status and keeps account exit v
     const exit=await page.locator('#logout-btn').boundingBox();
     expect(exit.y+exit.height).toBeLessThanOrEqual(await page.evaluate(()=>innerHeight));
 });
+
+test('workspace network overview opens authorized restaurant and omits audit details',async({page})=>{
+    await login(page);
+    await workspaceRecordFixtures(page);
+    await page.route('**/api/admin/audit',route=>route.fulfill({json:{audit:[{action:'set_permissions',target_id:'98765',details:'Скрытые детали',created_at:'2026-11-28T10:00:00'}]}}));
+    await page.locator('#sd-refresh').click();
+    await expect(page.locator('#wk-network-caption')).toHaveText('Доступно ресторанов: 2');
+    await expect(page.locator('#wk-recent-rows')).toContainText('Изменение прав');
+    await expect(page.locator('#wk-recent-rows')).not.toContainText('Скрытые детали');
+    await expect(page.locator('#wk-recent-rows')).not.toContainText('98765');
+    await page.locator('#wk-network-rows').getByRole('button',{name:/Ресторан Тест 2/}).click();
+    await expect(page.locator('#modal-title')).toHaveText('Карточка ресторана');
+    await expect(page.locator('#modal-body')).toContainText('Ресторан Тест 2');
+});
+test('workspace restricted overview does not request optional network or audit data',async({page})=>{
+    await mockBackend(page);
+    let extra=0;
+    await page.route('**/api/admin/restaurants',route=>{extra++;return route.fulfill({json:{restaurants:[]}});});
+    await page.route('**/api/admin/audit',route=>{extra++;return route.fulfill({json:{audit:[]}});});
+    await page.route('**/api/admin/me',route=>route.fulfill({json:{profile:{...admin,is_super_admin:false,is_hr:false,position:'Менеджер'}}}));
+    await page.goto('/admin.html');
+    await page.locator('#login-login').fill('abc12');await page.locator('#login-password').fill('test-password');await page.locator('#login-btn').click();
+    await expect(page.locator('#stat-active')).toHaveText('0');
+    await expect(page.locator('#wk-network-grid')).toBeHidden();
+    expect(extra).toBe(0);
+});

@@ -63,6 +63,7 @@ def test_operational_route_scopes_data(monkeypatch,role,scope,guest,manager):
     monkeypatch.setattr(control,"control_user",AsyncMock(return_value=user))
     pool = MagicMock()
     conn = pool.acquire.return_value.__aenter__.return_value
+    conn.transaction = MagicMock()
     conn.transaction.return_value.__aenter__ = AsyncMock()
     conn.transaction.return_value.__aexit__ = AsyncMock()
     conn.fetchrow = AsyncMock(return_value=ROW)

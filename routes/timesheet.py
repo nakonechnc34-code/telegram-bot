@@ -800,14 +800,19 @@ async def handle_attendance_matching(request):
     try:
         result = await _run(_sync_matching_registry,user,change)
     except ValueError:
-        return web.json_response({"error":"Назначение не найдено или неоднозначно"},status=400)
+        return web.json_response({"error":"Выбранная запись недоступна. Обновите справочник и выберите действующего сотрудника или ресторан."},status=400)
     return web.json_response(result,headers={"Cache-Control":"no-store"})
 
 
 def _merge_saved_attendance_mapping(rows, saved, manual):
     merged = {"employees": {}, "restaurants": {}}
+    restaurant_variants = {}
     for entry in saved:
         merged[entry["kind"]][entry["source"]] = entry["target"]
+        if entry["kind"] == "restaurants" and isinstance(entry["target"], tuple):
+            normalized = _attendance_restaurant_name(entry["source"])
+            target = entry["target"]
+            restaurant_variants.setdefault(normalized, {})[target[1]] = target
     for kind, target_type in (("employees", "personnel_number"), ("restaurants", "restaurant_name")):
         for source, target in (manual or {}).get(kind, {}).items():
             merged[kind][source] = (target_type, target, source)
@@ -818,6 +823,11 @@ def _merge_saved_attendance_mapping(rows, saved, manual):
     def resolve(kind, value):
         key = source(value)
         target = merged[kind].get(str(key) if kind == "employees" else key)
+        if target is None and kind == "restaurants":
+            candidates = restaurant_variants.get(_attendance_restaurant_name(key), {})
+            if len(candidates) == 1:
+                selected = next(iter(candidates.values()))
+                target = (selected[0], selected[1], key)
         if isinstance(value, tuple) and value[0].startswith("confirmed_"):
             return (*value, target)
         return target if target is not None else value

@@ -104,3 +104,34 @@ test('partial archive does not expose records on forbidden response', async ({pa
   await page.route('**/api/timesheet/import_attendance/partial_reports', route => route.fulfill({status:403,json:{error:'Forbidden'}}));
   await expect(page.getByText('Отчёты с ошибками',{exact:true})).toBeHidden();
 });
+
+
+test('upload persists selected restaurant ID even when names are equivalent', async ({page}) => {
+  await page.addInitScript(() => sessionStorage.setItem('wokker_timesheet_token','test-token'));
+  let target = null;
+  await page.route('**/api/timesheet/**',async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/matching')) {
+      if (route.request().method() === 'POST') {
+        expect(route.request().postDataJSON()).toEqual({kind:'restaurants',source:'Белая Дача',target:'city-b'});
+        target = 'city-b';
+      }
+      return route.fulfill({json:{entries:[],history:[],employees:[],restaurants:[
+        {id:'city-a',name:'Москва Сити'},{id:'city-b',name:'МОСКВА  СИТИ'}
+      ]}});
+    }
+    if (path.endsWith('/preview')) return route.fulfill({json:target ? {
+      ok:true,matching:{employees:[],restaurants:[]},errors:[],total_minutes:240,
+      records:[{personnel_number:'021',date:'2026-07-07',restaurant_key:target,shifts:['08:00-12:00'],minutes:240}]
+    } : {ok:false,partial_allowed:true,records:[],matching:{employees:[],restaurants:['Белая Дача']},errors:['Неизвестный ресторан'],error_count:1,total_minutes:0}});
+    return route.fulfill({json:{restaurants:[],employees:[],records:[]}});
+  });
+  await page.goto('/timesheet.html');
+  await page.locator('aside [data-page="6"]').click();
+  await page.locator('#import-form input[type=file]').setInputFiles({name:'attendance.xlsx',mimeType:'application/octet-stream',buffer:Buffer.from('xlsx')});
+  await page.locator('#import-form button[type=submit]').click();
+  await page.locator('#matching-fields select').selectOption('city-b');
+  await page.locator('#matching-fields button').click();
+  await expect(page.locator('#preview-summary')).toContainText('4 ч 0 мин');
+  await expect(page.locator('#confirm-attendance')).toBeEnabled();
+});

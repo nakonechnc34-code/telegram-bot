@@ -416,32 +416,64 @@ async function loadAttendanceHistory() {
     }
 }
 byId('refresh-attendance-history').addEventListener('click', loadAttendanceHistory);
-let attendanceMapping = {employees: Object.create(null), restaurants: Object.create(null)};
-function renderAttendanceMatching(matching) {
+async function renderAttendanceMatching(matching) {
     const fields = byId('matching-fields');
     fields.replaceChildren();
-    byId('attendance-matching').hidden = !matching || !(matching.employees.length || matching.restaurants.length);
-    if (!matching) return;
-    for (const [kind, sources] of Object.entries(matching)) {
+    const panel = byId('attendance-matching');
+    panel.hidden = !matching || !(matching.employees.length || matching.restaurants.length);
+    if (panel.hidden) return;
+    const version = previewVersion;
+    fields.textContent = 'Загрузка справочников…';
+    let directory;
+    try {
+        directory = await api('/api/timesheet/matching',{method:'GET'});
+    } catch (error) {
+        if (version === previewVersion) fields.textContent = error.message;
+        return;
+    }
+    if (version !== previewVersion) return;
+    fields.replaceChildren();
+    for (const [kind,sources] of Object.entries(matching)) {
         for (const source of sources) {
+            const employee = kind === 'employees';
+            const item = document.createElement('div');
+            item.className = 'matching-choice';
             const label = document.createElement('label');
-            label.textContent = (kind === 'employees' ? 'Табельный номер ' : 'Ресторан ') + source + ' → ';
-            const control = document.createElement(kind === 'employees' ? 'input' : 'select');
-            if (kind === 'employees') {
-                control.placeholder = 'Номер из админ-панели';
-                control.maxLength = 50;
-            } else {
-                control.add(new Option('Выберите ресторан', ''));
-                for (const [key, name] of restaurantNames) if (key) control.add(new Option(name, name));
+            label.textContent = (employee ? 'Табельный номер ' : 'Ресторан ') + source;
+            const select = document.createElement('select');
+            select.add(new Option(employee ? 'Выберите сотрудника' : 'Выберите ресторан',''));
+            for (const target of directory[kind]) {
+                const name = employee ? [target.full_name,target.personnel_number].filter(Boolean).join(' · ') : target.name;
+                select.add(new Option(name + ' (' + target.id + ')', target.id));
             }
-            control.value = attendanceMapping[kind][source] || '';
-            control.addEventListener('change', () => {
-                if (control.value.trim()) attendanceMapping[kind][source] = control.value.trim();
-                else delete attendanceMapping[kind][source];
-                clearAttendancePreview();
+            const save = document.createElement('button');
+            save.type = 'button';
+            save.textContent = 'Сохранить сопоставление';
+            save.disabled = true;
+            const status = document.createElement('p');
+            status.setAttribute('role','status');
+            select.addEventListener('change', () => {
+                save.disabled = !select.value;
+                status.textContent = '';
             });
-            label.append(control);
-            fields.append(label, document.createElement('br'));
+            save.addEventListener('click',async () => {
+                const session = token;
+                save.disabled = select.disabled = true;
+                try {
+                    await api('/api/timesheet/matching',{body:JSON.stringify({kind,source,target:select.value})});
+                    if (session !== token || version !== previewVersion) return;
+                    clearAttendancePreview();
+                    byId('import-form').requestSubmit(byId('import-form').querySelector('button[type=submit]'));
+                } catch (error) {
+                    if (session === token && version === previewVersion) status.textContent = source + ' · ' + error.message;
+                } finally {
+                    select.disabled = false;
+                    save.disabled = !select.value;
+                }
+            });
+            label.append(select);
+            item.append(label,save,status);
+            fields.append(item);
         }
     }
 }
@@ -490,7 +522,6 @@ attendanceDrop.addEventListener('drop',event => {
 });
 
 byId('import-form').addEventListener('change', () => {
-    attendanceMapping = {employees: Object.create(null), restaurants: Object.create(null)};
     renderAttendanceMatching(null);
     clearAttendancePreview();
 });
@@ -507,7 +538,6 @@ byId('import-form').addEventListener('submit', async event => {
         const data = new FormData(event.currentTarget);
         const params = new URLSearchParams({restaurant_key: data.get('restaurant_key')});
         data.delete('restaurant_key');
-        if (Object.values(attendanceMapping).some(entries => Object.keys(entries).length)) data.append('mapping', JSON.stringify(attendanceMapping));
         const result = await api('/api/timesheet/import_attendance/preview?' + params, {body: data});
         if (version !== previewVersion) return;
         renderAttendanceMatching(result.matching);
@@ -926,7 +956,7 @@ for (const [id, resource] of [['kol-plan-form','plans'],['kol-attribution-form',
     });
 }
 
-const pageNames = ['Главная','Табели','Начисления','Отчёты','Согласование','Настройки','Загрузка табеля','Ставки сотрудников','Выплаты','Реестры'];
+const pageNames = ['Главная','Табели','Начисления','Отчёты','Согласование','Настройки','Загрузка табеля','Ставки сотрудников','Выплаты','Реестры','История загрузок'];
 
 const approvalLabels = {draft:'Черновик',pending:'На согласовании',approved:'Утверждён',returned:'Возвращён на доработку'};
 let approvalVersion = 0;
@@ -1199,13 +1229,19 @@ function showPage(index) {
     if(index === 3) openReports();
     byId('accruals-panel').hidden = index !== 2;
     if(index === 2 && token) openAccruals();
-    byId('upload-panel').hidden = index !== 6;
-    if (index === 6 && token) { loadAttendanceHistory(); loadMatchingRegistry(); }
+    byId('upload-panel').hidden = ![6,10].includes(index);
+    if (index === 10) setWorkspaceTab('upload','history');
+    if ([6,10].includes(index) && token) { loadAttendanceHistory(); loadMatchingRegistry(); }
     document.querySelectorAll('nav [data-page]').forEach(button => {
         if (Number(button.dataset.page) === index) button.setAttribute('aria-current','page');
         else button.removeAttribute('aria-current');
     });
 }
+const mobileMenu = byId('mobileMenu');
+if (window.matchMedia('(max-width:850px)').matches) mobileMenu.setAttribute('aria-expanded','true');
+mobileMenu.addEventListener('click', () => {
+    mobileMenu.setAttribute('aria-expanded', String(mobileMenu.getAttribute('aria-expanded') !== 'true'));
+});
 document.querySelectorAll('[data-page]').forEach(button => {
     button.addEventListener('click', () => showPage(Number(button.dataset.page)));
 });
@@ -1252,7 +1288,7 @@ function openRegistryEntry(kind, source, target = '') {
 }
 function renderMatchingRegistry(data) {
     registryDirectory = {employees: data.employees || [], restaurants: data.restaurants || []};
-    updateRegistryChoices();
+    updateRegistryChoices(byId('registry-form').elements.target.value);
     const rows = byId('registry-rows');
     rows.replaceChildren();
     const kindLabel = kind => kind === 'employees' ? 'Сотрудник' : 'Ресторан';
@@ -1309,7 +1345,7 @@ async function changeMatchingRegistry(method, values) {
         status.textContent = 'Изменения сохранены';
         if (partialPanel.open) await loadPartialReports();
     } catch (error) {
-        if (version === registryVersion) status.textContent = error.message;
+        if (version === registryVersion) status.textContent = values.source + ' · ' + error.message;
     } finally { registryBusy = false; }
 }
 byId('registry-search').addEventListener('input', () => updateRegistryChoices());

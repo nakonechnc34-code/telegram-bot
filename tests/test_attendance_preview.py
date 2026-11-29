@@ -436,3 +436,18 @@ def test_partial_stage_rejects_missing_source():
         with pytest.raises(ValueError):
             _sync_stage_attendance({"user_id": 1}, [], partial=True)
         conn.assert_not_called()
+
+
+def test_saved_restaurant_alias_uses_id_and_never_guesses_between_conflicting_aliases():
+    from routes.timesheet import _merge_saved_attendance_mapping
+
+    report = [("2026-07-07", "00021", "08:00-12:00", "БЕЛАЯ  ДАЧА")]
+    entries = [{"kind": "restaurants", "source": "Белая Дача",
+                "target": ("restaurant_key", "city-a", "Белая Дача")}]
+    assert _merge_saved_attendance_mapping(report, entries, None)[0][-1] == (
+        "restaurant_key", "city-a", "БЕЛАЯ  ДАЧА")
+    entries.append({"kind": "restaurants", "source": "белая дача",
+                    "target": ("restaurant_key", "city-b", "белая дача")})
+    assert _merge_saved_attendance_mapping(report, entries, None) == report
+    exact = [(*report[0][:3], "белая дача")]
+    assert _merge_saved_attendance_mapping(exact, entries, None)[0][-1][1] == "city-b"

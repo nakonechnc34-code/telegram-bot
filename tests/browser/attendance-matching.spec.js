@@ -1,3 +1,4 @@
+const {openAttendanceNavigation}=require('./attendance-navigation');
 const { test, expect } = require('@playwright/test');
 
 async function openRegistry(page, allowed = true, mixed = false) {
@@ -27,6 +28,7 @@ async function openRegistry(page, allowed = true, mixed = false) {
     await route.fulfill({json:data});
   });
   await page.goto('/timesheet.html');
+  await openAttendanceNavigation(page);
   await page.locator('nav [data-page="6"]').click();
 }
 
@@ -96,6 +98,7 @@ test('partial archive requires successful preview before recovery', async ({page
   await expect(panel).toContainText('Отчёт №7');
   await panel.getByRole('button',{name:'Сопоставить сотрудника external'}).click();
   await expect(page.locator('#registry-form input[name="source"]')).toHaveValue('external');
+  await openAttendanceNavigation(page);
   await page.locator('nav [data-page="10"]').click();
   const save = panel.getByRole('button',{name:'Сохранить исправленные часы'});
   await expect(save).toBeDisabled();
@@ -159,6 +162,7 @@ test('employee and restaurant registry sections show only their own kind', async
   await page.locator('[data-settings=restaurants]').click();
   await expect(rows).toHaveCount(1);
   await expect(rows.first().locator('td').first()).toHaveText('Ресторан');
+  await openAttendanceNavigation(page);
   await page.locator('nav [data-page="6"]').click();
   await page.locator('#upload-matching-link').click();
   await expect(rows).toHaveCount(2);

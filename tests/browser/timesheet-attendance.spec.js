@@ -1,3 +1,4 @@
+const {openAttendanceNavigation}=require('./attendance-navigation');
 const { test, expect } = require('@playwright/test');
 
 for (const viewport of [{width:1440,height:900},{width:390,height:844}]) {
@@ -24,6 +25,7 @@ for (const viewport of [{width:1440,height:900},{width:390,height:844}]) {
       await route.fulfill({json:data});
     });
     await page.goto('/timesheet.html');
+    await openAttendanceNavigation(page);
     await page.locator('nav [data-page="6"]').click();
     await page.locator('#import-form input[type=file]').setInputFiles({name:'attendance.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:Buffer.from('mock upload')});
     await page.locator('#import-form button[type=submit]').click();
@@ -51,12 +53,14 @@ for (const viewport of [{width:1440,height:900},{width:390,height:844}]) {
     await expect(page.locator('#upload-recent')).toHaveText('История недоступна');
     await expect(page.locator('#attendance-history-rows tr')).toHaveCount(0);
     denyHistory = false;
+    await openAttendanceNavigation(page);
     await page.locator('nav [data-page="1"]').click();
     await page.locator('#date').fill('2026-11-16');
     await page.locator('#date').dispatchEvent('change');
     await expect(page.getByRole('button',{name:'Test Cook 2026-11-16 8:15'})).toBeDisabled();
     await page.locator('#period').selectOption('month');
     await expect(page.getByRole('button',{name:'Test Cook 2026-11-16 8:15'})).toBeDisabled();
+    await openAttendanceNavigation(page);
     await page.locator('nav [data-page="10"]').click();
     page.once('dialog', d=>d.dismiss());
     await page.getByRole('button',{name:'Удалить отчёт №42 — A'}).click();

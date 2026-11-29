@@ -728,6 +728,7 @@ dateInput.value = [today.getFullYear(), String(today.getMonth() + 1).padStart(2,
     String(today.getDate()).padStart(2, '0')].join('-');
 for (const [key, label] of Object.entries(labels)) editForm.elements.status.add(new Option(label, key));
 function clearSession(){
+    byId('mobileMenu').setAttribute('aria-expanded','false');
     sessionRevision++;
     resetStaff();
     byId('staff-search').value='';
@@ -1643,6 +1644,7 @@ byId('home-supplement-link').addEventListener('click',()=>{
 });
 
 function showPage(index) {
+    byId('mobileMenu').setAttribute('aria-expanded','false');
     byId('page-title').textContent = pageNames[index];
     byId('workspace-crumb').textContent = pageNames[index];
     byId('workspace-subtitle').textContent = pageSubtitles[index];
@@ -1684,9 +1686,14 @@ function showPage(index) {
     });
 }
 const mobileMenu = byId('mobileMenu');
-if (window.matchMedia('(max-width:850px)').matches) mobileMenu.setAttribute('aria-expanded','true');
 mobileMenu.addEventListener('click', () => {
     mobileMenu.setAttribute('aria-expanded', String(mobileMenu.getAttribute('aria-expanded') !== 'true'));
+});
+document.addEventListener('keydown',event=>{
+    if(event.key==='Escape' && mobileMenu.getAttribute('aria-expanded')==='true' && window.matchMedia('(max-width:850px)').matches){
+        mobileMenu.setAttribute('aria-expanded','false');
+        mobileMenu.focus();
+    }
 });
 document.querySelectorAll('[data-page]').forEach(button => {
     button.addEventListener('click', () => showPage(Number(button.dataset.page)));

@@ -1,3 +1,4 @@
+const {openAttendanceNavigation}=require('./attendance-navigation');
 const {test,expect}=require('@playwright/test');
 for(const role of ['HR','TU']){
   test('staff card targets exact employee id '+role,async({page})=>{
@@ -13,6 +14,7 @@ for(const role of ['HR','TU']){
     });
     await page.goto('/timesheet.html');
     await expect(page.locator('#home-employees')).toHaveText('2');
+    await openAttendanceNavigation(page);
     await page.locator('aside nav [data-page="11"]').click();
     await expect(page.locator('#staff-rows tr')).toHaveCount(2);
     await page.locator('#staff-rows tr').first().getByRole('button',{name:'Карточка'}).click();
@@ -22,6 +24,7 @@ for(const role of ['HR','TU']){
     await expect(page.locator('#employees .employee-row')).toHaveCount(1);
     await page.locator('#export').click();
     await expect.poll(()=>exports).toEqual(['ID:12']);
+    await openAttendanceNavigation(page);
     await page.locator('aside nav [data-page="11"]').click();
     await page.locator('#staff-rows tr').first().getByRole('button',{name:'Карточка'}).click();
     await page.locator('#staff-rate-link').click();

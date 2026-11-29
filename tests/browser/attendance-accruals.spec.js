@@ -1,3 +1,4 @@
+const {openAttendanceNavigation}=require('./attendance-navigation');
 const {test,expect}=require('@playwright/test');
 for(const width of [1440,390]){
   test('approved accruals summary sorting and stale period '+width,async({page})=>{
@@ -15,6 +16,7 @@ for(const width of [1440,390]){
       await route.fulfill({json:data[key]||{}});
     });
     await page.goto('/timesheet.html');
+    await openAttendanceNavigation(page);
     await page.locator('aside nav [data-page="2"]').click();
     await expect(page.locator('#accruals-hours')).toHaveText('18:15');
     await expect(page.locator('#accruals-amount')).toHaveText(/7\s300,03 ₽/);

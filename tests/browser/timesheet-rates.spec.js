@@ -1,3 +1,4 @@
+const {openAttendanceNavigation}=require('./attendance-navigation');
 const {test,expect}=require('@playwright/test');
 for(const role of ['HR','TU','super']){
  test('hourly rate controls '+role,async({page})=>{
@@ -16,6 +17,7 @@ for(const role of ['HR','TU','super']){
    await route.fulfill({json:data[path]||{}});
   });
   await page.goto('/timesheet.html');
+  await openAttendanceNavigation(page);
   await page.locator('aside nav [data-page="7"]').click();
   const row=page.locator('#rates-rows tr');
   await expect(row).toContainText('Тест Сотрудник · Оклад');
@@ -52,6 +54,7 @@ for(const decision of ['approved','rejected']){
    await route.fulfill({json:data[endpoint]||{}});
   });
   await page.goto('/timesheet.html');
+  await openAttendanceNavigation(page);
   await page.locator('aside nav [data-page="7"]').click();
   const row=page.locator('#rate-request-rows tr');
   await expect(row).toContainText('На рассмотрении');
@@ -81,6 +84,7 @@ test('approval blocked by missing rate links to employee rates',async({page})=>{
     await route.fulfill({json:data[endpoint]||{}});
   });
   await page.goto('/timesheet.html');
+  await openAttendanceNavigation(page);
   await page.locator('nav [data-page="4"]').click();
   await page.locator('#approval-restaurant').selectOption('a');
   await expect(page.locator('#approval-badge')).toHaveText('На согласовании');

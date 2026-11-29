@@ -1,3 +1,4 @@
+const {openAttendanceNavigation}=require('./attendance-navigation');
 const {test, expect} = require('@playwright/test');
 const fs = require('node:fs');
 const crypto = require('node:crypto');
@@ -87,8 +88,9 @@ for(const viewport of [{width:1440,height:900},{width:390,height:844}]) {
       await reference.goto(workingOrigin+'/attendance-reference.html');
       await reference.locator('#role').selectOption('hr');
       for(const [name,index,refPage,panel] of screens){
-        // Programmatic navigation keeps screenshots at the top even when the mobile menu scrolls.
-        await page.locator('aside nav [data-page="'+index+'"]').evaluate(el=>el.click());
+        await openAttendanceNavigation(page);
+        await page.locator('aside nav [data-page="'+index+'"]').click();
+        if(viewport.width<=850)await expect(page.locator('#nav')).toBeHidden();
         await reference.locator('#nav [data-value="'+refPage+'"]').evaluate(el=>el.click());
         if(name==='07-registers')await reference.locator('[data-action="pay-tab"][data-value="registers"]').evaluate(el=>el.click());
         if(name==='10-settings')await reference.locator('[data-action="tab"][data-value="rounding"]').evaluate(el=>el.click());
@@ -107,7 +109,9 @@ for(const viewport of [{width:1440,height:900},{width:390,height:844}]) {
         expect.soft(await reference.evaluate(()=>document.documentElement.scrollWidth),name+' reference overflow').toBeLessThanOrEqual(viewport.width);
       }
       // KOL is a separate working workspace; the approved prototype has no equivalent standalone screen.
-      await page.locator('aside nav [data-page="12"]').evaluate(el=>el.click());
+      await openAttendanceNavigation(page);
+      await page.locator('aside nav [data-page="12"]').click();
+      if(viewport.width<=850)await expect(page.locator('#nav')).toBeHidden();
       await page.locator('#kol-form button[type=submit]').click();
       await expect(page.locator('#kol-result .kol-period')).toHaveCount(1);
       await page.evaluate(()=>window.scrollTo(0,0));

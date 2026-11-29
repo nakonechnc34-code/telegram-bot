@@ -1,3 +1,4 @@
+const {openAttendanceNavigation}=require('./attendance-navigation');
 const {test,expect} = require('@playwright/test');
 
 for (const width of [1440,1024,768,390]) {
@@ -23,6 +24,7 @@ for (const width of [1440,1024,768,390]) {
       await route.abort();
     });
     await page.goto('/timesheet.html');
+    await openAttendanceNavigation(page);
     await page.getByRole('navigation').getByRole('button',{name:'Реестры',exact:true}).click();
     const create = page.locator('#register-create-details');
     await expect(create).toBeVisible();
@@ -52,6 +54,7 @@ for (const width of [1440,1024,768,390]) {
     expect((await download).suggestedFilename()).toBe('payment-register-27-hours.xlsx');
     await page.keyboard.press('Escape');
     await expect(drawer).toBeHidden();
+    await openAttendanceNavigation(page);
     await page.getByRole('navigation').getByRole('button',{name:'Выплаты',exact:true}).click();
     await expect(page.locator('#payment-summary')).toBeVisible();
     await expect(page.locator('#payment-overview form')).toBeVisible();
@@ -80,6 +83,7 @@ test('payment selection follows the restaurant filter without submitting hidden 
     return route.abort();
   });
   await page.goto('/timesheet.html');
+  await openAttendanceNavigation(page);
   await page.getByRole('navigation').getByRole('button',{name:'Выплаты',exact:true}).click();
   await expect(page.locator('#payment-account-rows tr')).toHaveCount(2);
   await expect(page.locator('#payment-available')).toHaveText(/4\s000,00 ₽/);
@@ -126,6 +130,7 @@ test('expired session cannot expose previous user payment supplements on re-logi
   });
   const nav = page.getByRole('navigation');
   await page.goto('/timesheet.html');
+  await openAttendanceNavigation(page);
   await nav.getByRole('button',{name:'Выплаты',exact:true}).click();
   await page.locator('[data-pay-section=extras]').click();
   await expect(page.locator('#payment-supplement-rows')).toContainText('PRIVATE-FIRST-SESSION');
@@ -137,6 +142,7 @@ test('expired session cannot expose previous user payment supplements on re-logi
   await page.locator('#login-form [name=password]').fill('password');
   await page.locator('#login-form button[type=submit]').click();
   try {
+    await openAttendanceNavigation(page);
     await nav.getByRole('button',{name:'Выплаты',exact:true}).click();
     await page.locator('[data-pay-section=extras]').click();
     await expect(page.locator('#payment-supplement-rows tr')).toHaveCount(0);

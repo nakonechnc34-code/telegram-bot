@@ -1,3 +1,4 @@
+const {openAttendanceNavigation}=require('./attendance-navigation');
 const {test,expect}=require('@playwright/test');
 for(const width of [1440,390]){
   test('KOL comparison and export preserve report; filter invalidates '+width,async({page})=>{
@@ -17,6 +18,7 @@ for(const width of [1440,390]){
       await route.fulfill({json:data[key]||{}});
     });
     await page.goto('/timesheet.html');
+    await openAttendanceNavigation(page);
     await page.locator('aside nav [data-page="12"]').click();
     const form=page.locator('#kol-form');
     for(const [key,value] of Object.entries({date_from:'2026-11-01',date_to:'2026-11-15',comparison_from:'2026-10-01',comparison_to:'2026-10-15'}))await form.locator('[name='+key+']').fill(value);
@@ -34,6 +36,7 @@ for(const width of [1440,390]){
     await form.locator('[name=restaurant_key]').selectOption('a');
     await expect(page.locator('#kol-result .kol-period')).toHaveCount(0);
     await expect(page.locator('#kol-status')).toContainText('Параметры изменены');
+    await openAttendanceNavigation(page);
     await page.locator('aside nav [data-page="3"]').click();
     const report=page.locator('#reports-form');
     const download=page.waitForEvent('download');

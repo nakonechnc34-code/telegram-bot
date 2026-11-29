@@ -1,3 +1,4 @@
+const {openAttendanceNavigation}=require('./attendance-navigation');
 const {test,expect} = require('@playwright/test');
 for(const width of [1440,390]) {
   test('home monthly approval summary and zero-hour restaurants '+width,async({page})=>{
@@ -27,16 +28,20 @@ for(const width of [1440,390]) {
     await expect(page.locator('#home-month-label')).toContainText('11.2026');
     await expect(page.locator('#home-hours-label')).toContainText('неделю');
     if(width===390){
-      await page.locator('#mobileMenu').click();
       await expect(page.locator('#nav')).toBeHidden();
       await page.locator('#mobileMenu').click();
       await expect(page.locator('#nav')).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(page.locator('#nav')).toBeHidden();
+      await expect(page.locator('#mobileMenu')).toBeFocused();
     }
     expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     await page.locator('#home-approval-link').click();
+    if(width===390)await expect(page.locator('#nav')).toBeHidden();
     await expect(page.locator('#approval-month')).toHaveValue('2026-11');
     expect(months).toContain('2026-11-01');
     deny=true;
+    await openAttendanceNavigation(page);
     await page.locator('aside nav [data-page="0"]').click();
     await expect(page.locator('#home-approval-queue')).toHaveText('Нет доступных статусов');
     await expect(page.locator('#home-review-card')).toBeHidden();

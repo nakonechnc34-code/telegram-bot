@@ -1,3 +1,4 @@
+const {openAttendanceNavigation}=require('./attendance-navigation');
 const {test,expect}=require('@playwright/test');
 for(const width of [1440,390]){
   test('matrix approval context and real server stages '+width,async({page})=>{
@@ -17,6 +18,7 @@ for(const width of [1440,390]){
     });
     await page.goto('/timesheet.html');
     await expect(page.locator('#home-restaurants')).toHaveText('2');
+    await openAttendanceNavigation(page);
     await page.locator('aside nav [data-page="1"]').click();
     await page.locator('#date').fill('2026-10-15');
     await page.locator('#date').dispatchEvent('change');

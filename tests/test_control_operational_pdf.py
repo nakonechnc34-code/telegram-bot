@@ -93,3 +93,38 @@ def test_pdf_renderer_populated_network_and_repeat_analysis(tmp_path):
     (folder/"synthetic-analytics.pdf").write_bytes(pdf)
     if shutil.which("pdftoppm"):
         subprocess.run(["pdftoppm","-r","110","-png",str(path),str(folder/"analytics")],check=True)
+
+
+def test_pdf_embeds_only_referenced_evidence_and_removes_metadata(tmp_path):
+    from io import BytesIO
+    from PIL import Image, PngImagePlugin
+    from routes.control_operational_pdf import prepare_evidence
+    def photo(color):
+        out=BytesIO()
+        meta=PngImagePlugin.PngInfo()
+        meta.add_text("Author","PRIVATE-CI-IDENTITY")
+        Image.new("RGB",(320,200),color).save(out,format="PNG",pnginfo=meta)
+        return out.getvalue()
+    data=fixture()
+    data["violations"][0]["correction"]["after_photo_ids"]=["1","2"]
+    raw={("before","1"):photo("#b76d42"),("after","1"):photo("#32965c"),
+         ("after","2"):photo("blue"),("before","999"):photo("yellow")}
+    prepared=prepare_evidence(raw)
+    assert prepared[("before","1")].getSize()==(320,200)
+    assert not prepare_evidence({("before","1"):b"not an image"})
+    pdf=render_operational_pdf(data,raw)
+    assert b"PRIVATE-CI-IDENTITY" not in pdf
+    path=tmp_path/"evidence.pdf"
+    path.write_bytes(pdf)
+    if shutil.which("pdfimages"):
+        # Original appears in violation, checklist and correction; latest after appears once.
+        lines=subprocess.check_output(["pdfimages","-list",str(path)],text=True).splitlines()[2:]
+        assert len(lines)==4, lines
+    if shutil.which("pdftotext"):
+        txt=subprocess.check_output(["pdftotext","-layout",str(path),"-"],text=True)
+        assert "Ещё фото: 1" in txt and "Просрочено" in txt
+    folder=Path("artifacts/operational-report")
+    folder.mkdir(parents=True,exist_ok=True)
+    (folder/"synthetic-evidence.pdf").write_bytes(pdf)
+    if shutil.which("pdftoppm"):
+        subprocess.run(["pdftoppm","-r","110","-png",str(path),str(folder/"evidence")],check=True)

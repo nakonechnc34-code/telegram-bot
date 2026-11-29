@@ -51,8 +51,18 @@ MOBILE_PATHS = frozenset({
 })
 
 
+EXECUTION_PATHS = frozenset({
+    "/api/control/checks/complete", "/api/control/checks/photo",
+    "/api/control/checks/draft", "/api/control/checks/draft/save",
+})
+
+
 def mobile_session(user):
     return user.get("control_client_kind") == "mobile"
+
+
+def desktop_session(user):
+    return user.get("control_client_kind") == "desktop"
 
 
 async def control_user(request):
@@ -67,6 +77,8 @@ async def control_user(request):
     if not control_allowed(user):
         return None
     if mobile_session(user) and request.path not in MOBILE_PATHS:
+        return None
+    if desktop_session(user) and request.path in EXECUTION_PATHS:
         return None
     if is_mystery_guest(user) and request.path not in (
         "/api/control/me","/api/control/checks","/api/control/checks/complete","/api/control/checks/photo",
@@ -93,13 +105,18 @@ async def login(request):
     user = await db._run(_sync_get_user_by_login, data["login"])
     if not user or not verify_password(data["password"], user.get("password_hash") or "") or not control_allowed(user):
         return web.json_response({"error": "Неверные данные или доступ не назначен"}, status=401, headers=NO_STORE)
-    _reset_rate_limit(ip)
     token = secrets.token_urlsafe(48)
     async with db.get_pool(request.app).acquire() as conn:
-        await conn.execute("INSERT INTO control_sessions(token_hash,user_id,client_kind) VALUES($1,$2,$3)",
-                           hashlib.sha256(token.encode()).hexdigest(), user["user_id"],
-                           "mobile" if getattr(request, "path", "") == "/api/control/mobile/login" else "desktop")
-    return web.json_response({"token": token}, headers=NO_STORE)
+        async with conn.transaction():
+            # Serialize issuance with changes that revoke the user's sessions.
+            current = await conn.fetchrow("SELECT * FROM users WHERE user_id=$1 FOR UPDATE", user["user_id"])
+            if not current or not control_allowed(dict(current)) or current["password_hash"] != user.get("password_hash") or current["login"] != user.get("login"):
+                return web.json_response({"error": "Данные учётной записи изменились. Войдите повторно."}, status=401, headers=NO_STORE)
+            kind = "mobile" if is_mystery_guest(dict(current)) or getattr(request, "path", "") == "/api/control/mobile/login" else "desktop"
+            await conn.execute("INSERT INTO control_sessions(token_hash,user_id,client_kind) VALUES($1,$2,$3)",
+                               hashlib.sha256(token.encode()).hexdigest(), user["user_id"], kind)
+    _reset_rate_limit(ip)
+    return web.json_response({"token": token, "client_kind": kind}, headers=NO_STORE)
 
 @routes.post("/api/control/logout")
 async def logout(request):
@@ -114,7 +131,7 @@ async def me(request):
     user = await control_user(request)
     if not user:
         return web.json_response({"error": "Доступ запрещён"}, status=403, headers=NO_STORE)
-    return web.json_response({"full_name": "Тайный гость" if is_mystery_guest(user) else user.get("full_name"), "position": user.get("position"), "template_editor":control_template_edit(user),"mystery_guest":is_mystery_guest(user), "can_assign":task_manager(user)}, headers=NO_STORE)
+    return web.json_response({"full_name": "Тайный гость" if is_mystery_guest(user) else user.get("full_name"), "position": user.get("position"), "template_editor":control_template_edit(user) and not mobile_session(user),"mystery_guest":is_mystery_guest(user), "can_assign":task_manager(user), "client_kind":user.get("control_client_kind","desktop")}, headers=NO_STORE)
 
 @routes.post("/api/control/restaurants")
 async def restaurants(request):
@@ -839,7 +856,7 @@ async def change_task(request):
     except (ValueError,TypeError):
         return web.json_response({"error":"invalid_request"},status=400,headers=NO_STORE)
     scope=await restaurant_scope(user)
-    if mobile_session(user) and action not in ("start", "submit"):
+    if (mobile_session(user) and action not in ("start", "submit")) or (desktop_session(user) and action in ("start", "submit")):
         return web.json_response({"error":"forbidden"},status=403,headers=NO_STORE)
     manager=task_manager(user) and not mobile_session(user)
     async with db.get_pool(request.app).acquire() as conn:

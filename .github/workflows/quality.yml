@@ -94,6 +94,36 @@ jobs:
           finally:
               close_pool()
           PY
+      - name: Verify CONTROL session invalidation on real PostgreSQL
+        run: |
+          psql -h localhost -U ci -d control_ci -v ON_ERROR_STOP=1 <<'SQL'
+          BEGIN;
+          INSERT INTO restaurants(key,name) VALUES ('ci-session-a','A'),('ci-session-b','B');
+          INSERT INTO users(user_id,full_name,login,position,restaurant_key,permissions)
+          VALUES (910001,'CI test','ci-session-a','УС','ci-session-a','{"control_access":true}'),
+                 (910002,'CI other','ci-session-b','УС','ci-session-b','{"control_access":true}');
+          INSERT INTO control_sessions(token_hash,user_id,client_kind) VALUES ('first',910001,'desktop'),('other',910002,'mobile');
+          UPDATE users SET full_name='CI renamed' WHERE user_id=910001;
+          DO $$ BEGIN
+            IF NOT EXISTS(SELECT 1 FROM control_sessions WHERE token_hash='first') THEN RAISE EXCEPTION 'Unrelated update revoked session'; END IF;
+          END $$;
+          UPDATE users SET permissions='{"control_access":false}' WHERE user_id=910001;
+          UPDATE users SET permissions='{"control_access":true}' WHERE user_id=910001;
+          DO $$ BEGIN
+            IF EXISTS(SELECT 1 FROM control_sessions WHERE token_hash='first') THEN RAISE EXCEPTION 'Revoked session revived'; END IF;
+          END $$;
+          INSERT INTO control_sessions(token_hash,user_id,client_kind) VALUES ('second',910001,'mobile');
+          UPDATE users SET restaurant_key='ci-session-b' WHERE user_id=910001;
+          DO $$ BEGIN
+            IF EXISTS(SELECT 1 FROM control_sessions WHERE token_hash='second') OR NOT EXISTS(SELECT 1 FROM control_sessions WHERE token_hash='other') THEN RAISE EXCEPTION 'Scope revocation failed'; END IF;
+          END $$;
+          INSERT INTO control_sessions(token_hash,user_id,client_kind) VALUES ('third',910001,'mobile');
+          UPDATE users SET password_hash='ci-only-hash' WHERE user_id=910001;
+          DO $$ BEGIN
+            IF EXISTS(SELECT 1 FROM control_sessions WHERE token_hash='third') THEN RAISE EXCEPTION 'Password change did not revoke session'; END IF;
+          END $$;
+          ROLLBACK;
+          SQL
       - name: Verify notification schema
         run: |
           psql -h localhost -U ci -d control_ci -v ON_ERROR_STOP=1 -c "SELECT recipient_id, restaurant_key, event_kind, source_id, created_at, read_at FROM control_notifications LIMIT 0"

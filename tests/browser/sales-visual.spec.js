@@ -47,7 +47,8 @@ for(const viewport of [{name:'desktop',width:1440,height:1000},{name:'mobile',wi
     for(const [section,ready] of sections){
       if(section!=='overview'){
         if(viewport.name==='mobile')await page.locator('#menu-toggle').click();
-        await page.locator('#sales-sidebar [data-view="'+section+'"]').click();
+        await page.locator('#sales-sidebar [data-view="'+(section==='discounts'?'factors':section)+'"]').click();
+        if(section==='discounts')await page.locator('#v47-discount-detail').click();
         await expect(page.locator(ready)).toBeVisible();
       }
       await page.evaluate(()=>document.fonts.ready);

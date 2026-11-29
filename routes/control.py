@@ -54,7 +54,7 @@ async def control_user(request):
     if not control_allowed(user):
         return None
     if is_mystery_guest(user) and request.path not in (
-        "/api/control/me","/api/control/checks","/api/control/checks/complete","/api/control/checks/photo"
+        "/api/control/me","/api/control/checks","/api/control/checks/complete","/api/control/checks/photo","/api/control/checks/report"
     ):
         return None
     return user
@@ -360,6 +360,43 @@ async def list_checks(request):
             item["definition"]=json.loads(item["definition"])
         items.append(item)
     return web.json_response({"checks":items},headers=NO_STORE)
+
+@routes.post("/api/control/checks/report")
+async def check_report(request):
+    user = await control_user(request)
+    if not user:
+        return web.json_response({"error":"forbidden"}, status=403, headers=NO_STORE)
+    try:
+        body = await request.json()
+        cid = body["id"]
+        if not valid_control_id(cid):
+            raise ValueError()
+    except (ValueError, TypeError, KeyError):
+        return web.json_response({"error":"invalid_id"}, status=400, headers=NO_STORE)
+    scope = await restaurant_scope(user)
+    async with db.get_pool(request.app).acquire() as conn:
+        row = await conn.fetchrow("""SELECT c.completed_at,c.score,c.answers,v.definition
+            FROM control_checks c JOIN control_template_versions v ON v.id=c.version_id
+            WHERE c.id=$1 AND c.completed_at IS NOT NULL AND
+            (CASE WHEN $3::bigint IS NOT NULL THEN c.guest_id=$3 AND v.definition->>'category'='mystery_guest'
+             ELSE ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) END)""",
+            cid, scope, user["user_id"] if is_mystery_guest(user) else None)
+    if not row:
+        return web.json_response({"error":"not_found"}, status=404, headers=NO_STORE)
+    definition = json.loads(row["definition"]) if isinstance(row["definition"],str) else row["definition"]
+    answers = json.loads(row["answers"]) if isinstance(row["answers"],str) else row["answers"]
+    answers = answers if isinstance(answers,dict) else {}
+    sections = []
+    for i, section in enumerate(definition["sections"]):
+        questions = []
+        for j, q in enumerate(section["questions"]):
+            answer = answers.get(f"{i}:{j}")
+            questions.append({"text":q["text"], "answer":answer if answer in ("yes","no","na") else None,
+                              "critical":bool(q.get("critical"))})
+        sections.append({"title":section["title"],"questions":questions})
+    return web.json_response({"completed_at":row["completed_at"].isoformat(),
+        "score":float(row["score"]) if row["score"] is not None else None,
+        "sections":sections}, headers=NO_STORE)
 
 @routes.post("/api/control/checks/complete")
 async def complete_check(request):

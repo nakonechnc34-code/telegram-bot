@@ -38,6 +38,7 @@ test('matching registry search, create, update, delete and history', async ({pag
   const registry = page.locator('#matching-registry');
   await expect(registry).toBeVisible();
   await expect(registry).toContainText('Устарело');
+  await expect(page.locator('#registry-history-empty')).toBeVisible();
   await expect(page.locator('#registry-editor')).not.toHaveAttribute('open','');
   await page.locator('#registry-add').click();
   const search = page.locator('#registry-search');
@@ -69,6 +70,8 @@ test('matching registry search, create, update, delete and history', async ({pag
   await row.getByRole('button',{name:'Удалить'}).click();
   await expect(row).toHaveCount(0);
   await expect(page.locator('#registry-history tr')).toHaveCount(3);
+  await expect(page.locator('#registry-history-empty')).toBeHidden();
+  await expect(page.locator('#registry-history tr').first().locator('td').nth(5)).toHaveText('28.11.2026');
   await page.locator('#registry-add').click();
   await registry.locator('select[name="kind"]').selectOption('restaurants');
   await expect(target.locator('option[value="a"]')).toHaveText('Test Restaurant');
@@ -84,12 +87,13 @@ test('matching registry remains hidden on forbidden response', async ({page}) =>
 
 test('partial archive requires successful preview before recovery', async ({page}) => {
   await openRegistry(page);
-  let ready = false, resolved = false, saves = 0;
+  let ready = false, resolved = false, saves = 0, rejectSave = true;
   await page.route('**/api/timesheet/import_attendance/partial_reports**', async route => {
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith('/preview')) return route.fulfill({json:{ok:ready,errors:ready?[]:['Не найден сотрудник']}});
     if (path.endsWith('/stage')) {
       saves++;
+      if(rejectSave)return route.fulfill({status:409,json:{error:'Данные изменились'}});
       resolved = true;
       return route.fulfill({json:{ok:true,success_count:1}});
     }
@@ -99,6 +103,8 @@ test('partial archive requires successful preview before recovery', async ({page
   await page.getByText('Отчёты с ошибками',{exact:true}).click();
   const panel = page.locator('#partial-report-list');
   await expect(panel).toContainText('Отчёт №7');
+  await expect(panel.locator('.archive-card .badge.warn')).toHaveText('Ошибок: 1');
+  await expect(panel).toContainText('28.11.2026');
   await panel.getByRole('button',{name:'Сопоставить сотрудника external'}).click();
   await expect(page.locator('#registry-form input[name="source"]')).toHaveValue('external');
   await openAttendanceNavigation(page);
@@ -111,9 +117,16 @@ test('partial archive requires successful preview before recovery', async ({page
   await panel.getByRole('button',{name:'Повторная проверка'}).click();
   await expect(save).toBeEnabled();
   await save.click();
-  await expect(panel).toContainText('Обработан');
+  await expect(panel).toContainText('Данные изменились');
+  await expect(save).toBeDisabled();
+  rejectSave=false;
+  await panel.getByRole('button',{name:'Повторная проверка'}).click();
+  await expect(save).toBeEnabled();
+  await save.click();
+  await expect(panel.locator('.archive-card .badge.ok')).toHaveText('Обработан');
   await expect(save).toHaveCount(0);
-  expect(saves).toBe(1);
+  await expect(panel.getByRole('button',{name:'Сопоставить сотрудника external'})).toHaveCount(0);
+  expect(saves).toBe(2);
 });
 
 test('partial archive does not expose records on forbidden response', async ({page}) => {

@@ -385,6 +385,15 @@ test('workspace platform launcher uses independent URLs without transferring tok
     await expect(dialog.getByRole('link',{name:/WOKKER Табель/})).toHaveAttribute('href','/timesheet');
     await expect(dialog.getByRole('link',{name:/WOKKER Control/})).toHaveAttribute('href','/control');
     await expect(dialog.getByRole('link',{name:/WOKKER Sales/})).toHaveAttribute('rel','noopener noreferrer');
+    await expect(dialog.locator('.workspace-platform-item')).toHaveCount(5);
+    await expect(dialog.locator('[data-platform="admin"]')).toContainText('Текущая система');
+    await expect(dialog.getByRole('link',{name:/WOKKER Academy/})).toHaveAttribute('href','/academy');
+    await expect(dialog.getByRole('link')).toHaveCount(4);
+    await expect(page.locator('#workspace-platforms')).toHaveAttribute('aria-expanded','true');
+    await page.keyboard.press('Escape');
+    await expect(dialog).not.toBeVisible();
+    await expect(page.locator('#workspace-platforms')).toBeFocused();
+    await expect(page.locator('#workspace-platforms')).toHaveAttribute('aria-expanded','false');
 });
 test('workspace platform launcher does not inherit Sales access for HR',async({page})=>{
     await mockBackend(page);
@@ -395,6 +404,8 @@ test('workspace platform launcher does not inherit Sales access for HR',async({p
     await page.locator('#workspace-platforms').click();
     const dialog=page.getByRole('dialog',{name:'Платформы WOKKER'});
     await expect(dialog.getByRole('link',{name:/WOKKER Sales/})).toHaveCount(0);
+    await expect(dialog.locator('[data-platform="sales"]')).toHaveAttribute('data-state','locked');
+    await expect(dialog.locator('[data-platform="sales"]')).toContainText('Нет доступа');
     await expect(dialog.getByRole('link',{name:/WOKKER Табель/})).toHaveAttribute('href','/timesheet');
 });
 

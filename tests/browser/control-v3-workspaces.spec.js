@@ -314,8 +314,8 @@ test('Desktop management sections fit viewport '+desktopWidth,async({page})=>{
   await page.locator('#'+button).click();
   await expect(page.locator('#'+panel)).toBeVisible();
   await expect(page.locator('#'+panel)).toContainText(content);
-  if(button==='schedule'){await expect(page.locator('#scheduleCreate').getByLabel('Ресторан',{exact:true})).toBeVisible();await expect(page.locator('#scheduleCreate').getByLabel('Периодичность',{exact:true})).toBeVisible()}
-  if(button==='haccp'){await expect(page.locator('#haccpCreate').getByLabel('Тип точки контроля',{exact:true})).toBeVisible()}
+  if(button==='schedule'){await expect(page.locator('#scheduleCreate').getByRole('combobox',{name:'Ресторан',exact:true})).toBeVisible();await expect(page.locator('#scheduleCreate').getByRole('combobox',{name:'Периодичность',exact:true})).toBeVisible()}
+  if(button==='haccp'){await expect(page.locator('#haccpCreate').getByRole('combobox',{name:'Тип точки контроля',exact:true})).toBeVisible()}
   await page.evaluate(()=>window.scrollTo(0,0));
   await fitsViewport(page);
   if(desktopWidth===1440)await capture(page,name);

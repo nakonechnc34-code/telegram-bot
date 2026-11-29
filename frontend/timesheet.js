@@ -1933,8 +1933,8 @@ byId('home-approval-link').addEventListener('click',()=>{
     showPage(4);
 });
 byId('home-supplement-link').addEventListener('click',()=>{
-    renderPaymentSection('pending');
     showPage(8);
+    renderPaymentSection('pending');
 });
 
 function showPage(index) {
@@ -1963,7 +1963,7 @@ function showPage(index) {
     if(index===5&&token&&settingsSection==='kinds')loadKinds();
     if(index!==5)resetDirectories();
     if (index === 9) {
-        paymentSection='registers';byId('register-list-title').textContent='Реестры и резервы';
+        paymentSection='registers';byId('register-state').disabled=false;byId('register-list-title').textContent='Реестры и резервы';
         byId('register-create-details').open = false;
         byId('register-create-slot').append(byId('payment-create'));
     }
@@ -2319,6 +2319,7 @@ let supplementEmployees=[],supplementKinds=[],supplementCanCreate=false,suppleme
 const supplementLabels={draft:'Черновик',returned:'Возвращена на доработку',pending:'На согласовании HR',approved:'Согласована',rejected:'Отклонена'};
 let paymentSection = 'due';
 function renderPaymentSection(section) {
+    const changed=paymentSection!==section;
     paymentSection = section;
     byId('payment-overview').hidden = section !== 'due';
     byId('payment-extras').hidden = !['extras','pending'].includes(section);
@@ -2338,13 +2339,13 @@ function renderPaymentSection(section) {
     }
     renderPaymentExtras();
     if(['registers','history'].includes(section)){
-        byId('register-state').value=section==='history'?'confirmed':'';
+        if(changed)byId('register-state').value=section==='history'?'confirmed':'';
         byId('register-state').disabled=section==='history';
         renderPaymentRegisters();
     }else byId('register-state').disabled=false;
 }
 for (const button of document.querySelectorAll('[data-pay-section]')) {
-    button.addEventListener('click',() => renderPaymentSection(button.dataset.paySection));
+    button.addEventListener('click',()=>{renderPaymentSection(button.dataset.paySection);if(['registers','history'].includes(button.dataset.paySection)&&token)openPayments();});
 }
 
 function renderPaymentExtras(){

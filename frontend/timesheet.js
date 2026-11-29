@@ -1015,15 +1015,16 @@ function resetMonthlyAccruals(){
     byId('monthly-accrual-table').hidden=true;byId('monthly-accrual-empty').hidden=true;
     byId('monthly-accrual-export').disabled=true;byId('monthly-accrual-status').textContent='';
     byId('monthly-accrual-search').value='';byId('monthly-accrual-month').value='';
-    byId('monthly-accrual-metrics').replaceChildren();byId('monthly-accrual-title').textContent='';
+    byId('monthly-accrual-metrics').replaceChildren();byId('monthly-accrual-title').textContent='';byId('monthly-accrual-context').textContent='';
     if(byId('monthly-accrual-detail').open)byId('monthly-accrual-detail').close();
 }
 function monthlyStatus(row){
     return row.needs_reconciliation||monthlyMoney(row,'debt')<0n?'Требуется сверка':monthlyMoney(row,'debt')===0n?'Выплачено':monthlyMoney(row,'reserved')>0n?'Есть резерв':'Готово к выплате';
 }
 function showMonthlyDetail(row){
-    byId('monthly-accrual-title').textContent=row.full_name+' · '+row.restaurant_name;
-    const items=[['Период',row.month_start.slice(5,7)+'.'+row.month_start.slice(0,4)],['ID',row.user_id],['Часы HR',accrualHours(row.worked_minutes/60)],['Ставка',rub.format(row.rate)],['За часы',formatPaymentCents(monthlyMoney(row,'total_salary'))],['Доплаты',formatPaymentCents(monthlyMoney(row,'extra'))],['Начислено',formatPaymentCents(monthlyTotal(row))],...['paid','reserved','available','debt'].map((key,i)=>[['Выплачено','Зарезервировано','Доступно','Долг'][i],formatPaymentCents(monthlyMoney(row,key))]),['Статус',monthlyStatus(row)]];
+    byId('monthly-accrual-title').textContent=row.full_name;
+    byId('monthly-accrual-context').textContent=[row.personnel_number?'№ '+row.personnel_number:null,'ID '+row.user_id,row.restaurant_name,row.month_start.slice(5,7)+'.'+row.month_start.slice(0,4)].filter(Boolean).join(' · ');
+    const items=[['Часы HR',accrualHours(row.worked_minutes/60)],['Ставка',rub.format(row.rate)],['За часы',formatPaymentCents(monthlyMoney(row,'total_salary'))],['Доплаты',formatPaymentCents(monthlyMoney(row,'extra'))],['Начислено',formatPaymentCents(monthlyTotal(row))],...['paid','reserved','available','debt'].map((key,i)=>[['Выплачено','Зарезервировано','Доступно','Долг'][i],formatPaymentCents(monthlyMoney(row,key))]),['Статус',monthlyStatus(row)]];
     const metrics=byId('monthly-accrual-metrics');metrics.replaceChildren();
     for(const [label,value] of items){const block=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=label;dd.textContent=value;block.append(dt,dd);metrics.append(block);}
     byId('monthly-accrual-detail').showModal();
@@ -1054,7 +1055,7 @@ function renderMonthlyAccruals(){
 }
 async function loadMonthlyAccruals(){
     if(byId('monthly-accrual-detail').open)byId('monthly-accrual-detail').close();
-    byId('monthly-accrual-metrics').replaceChildren();byId('monthly-accrual-title').textContent='';
+    byId('monthly-accrual-metrics').replaceChildren();byId('monthly-accrual-title').textContent='';byId('monthly-accrual-context').textContent='';
     const version=++monthlyAccrualVersion;monthlyAccrualRows=[];monthlyAccrualReady=false;renderMonthlyAccruals();
     const status=byId('monthly-accrual-status');
     if(!byId('monthly-accrual-month').value){status.textContent='Выберите месяц';return;}

@@ -26,8 +26,19 @@ def test_no_fake_sales_metrics_or_new_public_endpoints():
     assert "formatCurrency(overview.total_sales)" not in JS
     assert "Прибыль по отчёту" in JS
     for endpoint in ("/api/sales/dashboard", "/api/sales/restaurants",
-                     "/api/sales/records", "/api/sales/upload", "/api/sales/export"):
+                     "/api/sales/records", "/api/sales/upload"):
         assert endpoint in JS
+    # CSV is exported from the currently displayed authorized data. The legacy
+    # XLSX endpoint remains available only to authenticated Sales users.
+    assert "addEventListener('click',executiveExportPage)" in JS
+    assert "function executiveDownloadCSV(" in JS
+    assert 'id="btn-export">Экспорт CSV</button>' in HTML
+    source = (ROOT / "routes/sales.py").read_text(encoding="utf-8")
+    assert '@routes.post("/api/sales/export")\n@sales_required\nasync def export_sales' in source
+    export = source.split("async def export_sales(", 1)[1].split('@routes.get("/api/sales/template")', 1)[0]
+    assert "allowed = await _sales_restaurant_scope(request)" in export
+    assert "key not in allowed" in export
+    assert "sr.restaurant_key = ANY(" in export
 
 
 def test_mobile_layout_and_accessible_navigation():
@@ -116,7 +127,8 @@ def test_hourly_dashboard_uses_scoped_sales():
     assert "sr.extra_data::jsonb->>'opening_hour'" in source
     assert '"hourly_revenue":' in source
     assert "turnoverChart.granularity==='hour'" in JS
-    assert 'Почасовой ТО' in JS
+    assert "Динамика товарооборота" in JS
+    assert "По часам" in JS
 
 
 def test_order_type_mapping_is_persistent_and_authorized():

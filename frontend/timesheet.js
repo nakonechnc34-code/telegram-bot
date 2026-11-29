@@ -2576,7 +2576,16 @@ function renderCompanyDirectory(){
             const row=fillPaymentRow(body,[company.name,company.active?'Активна':'Неактивна',item.coefficient,item.from,history?item.created_by:company.updated_by??company.created_by,item.created_at,company.tax_id,null]);
             const name=document.createElement('strong'),id=document.createElement('small');name.textContent=company.name;id.textContent='№'+company.id;row.cells[0].replaceChildren(name,id);
             const badge=document.createElement('span');badge.className='badge '+(company.active?'ok':'warn');badge.textContent=row.cells[1].textContent;row.cells[1].replaceChildren(badge);
-            const edit=document.createElement('button');edit.type='button';edit.textContent='Карточка / редактировать';edit.onclick=()=>openDirectory('company',company);row.cells[7].replaceChildren(edit);
+            const edit=document.createElement('button');edit.type='button';
+            edit.textContent=history&&company.active?'Добавить версию':'Карточка';
+            edit.onclick=()=>{
+                if(history&&company.active){
+                    const form=byId('payment-coefficient-form');
+                    if(form.hidden)byId('payment-coefficient-add').click();
+                    if(!form.hidden){form.elements.company_id.value=String(company.id);form.elements.coefficient.focus();}
+                }else openDirectory('company',company);
+            };
+            row.cells[7].replaceChildren(edit);
             row.dataset.search=(company.name+' '+company.id+' '+(company.tax_id||'')).toLocaleLowerCase('ru');
             row.dataset.state=company.active?'active':'inactive';
         }

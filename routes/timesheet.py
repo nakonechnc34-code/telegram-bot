@@ -255,6 +255,7 @@ async def handle_workspace_settings(request):
             if not 1<=len(change["name"])<=65 or type(change.get("suggestions")) is not bool or type(change.get("revision")) is not int or not 0<=change["revision"]<2147483647:
                 raise ValueError
             month=change.get("default_month")
+            change["default_month"]=month
             if month is not None and (not isinstance(month,str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-01",month) or date.fromisoformat(month).day!=1):
                 raise ValueError
         except (ValueError,TypeError):

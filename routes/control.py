@@ -1468,7 +1468,7 @@ async def control_analytics(request):
               AND ($3::text[] IS NULL OR c.restaurant_key=ANY($3))
             GROUP BY c.restaurant_key
         )
-        SELECT r.key AS restaurant_key,r.name,CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL ELSE r.territory_manager_id END AS territory_manager_id,CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL ELSE u.full_name END AS territory_manager,COALESCE(c.completed,0) AS completed,
+        SELECT r.key AS restaurant_key,r.name,CASE WHEN (lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' OR EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=r.territory_manager_id)) THEN NULL ELSE r.territory_manager_id END AS territory_manager_id,CASE WHEN (lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' OR EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=r.territory_manager_id)) THEN NULL ELSE u.full_name END AS territory_manager,COALESCE(c.completed,0) AS completed,
             COALESCE(c.scored,0) AS scored,c.score_sum,
             COALESCE(t.tasks_created,0) AS tasks_created,COALESCE(t.critical_tasks,0) AS critical_tasks,
             COALESCE(o.overdue_now,0) AS overdue_now
@@ -1546,6 +1546,90 @@ async def analytics_trends(request):
         daily.append({"date":day.isoformat(),**summarize(day,day+timedelta(days=1))})
     return web.json_response({"current":current,"previous":prior,"previous_start":previous.isoformat(),
         "previous_end":(start-timedelta(days=1)).isoformat(),"daily":daily},headers=NO_STORE)
+
+def correction_metrics(row):
+    counts = {key: int(row[key]) for key in ("created", "closed", "review", "open", "overdue",
+                                               "critical", "due_matured", "on_time", "timed_closed")}
+    counts["closure_rate"] = round(100 * counts["closed"] / counts["created"], 2) if counts["created"] else None
+    counts["on_time_rate"] = round(100 * counts["on_time"] / counts["due_matured"], 2) if counts["due_matured"] else None
+    counts["average_hours"] = round(float(row["average_hours"]), 2) if row["average_hours"] is not None else None
+    return counts
+
+
+@routes.post("/api/control/analytics/corrections")
+async def correction_analytics(request):
+    from datetime import timedelta
+    user = await control_user(request)
+    if not user or mobile_session(user) or is_mystery_guest(user):
+        return web.json_response({"error": "Доступ запрещён"}, status=403, headers=NO_STORE)
+    try:
+        body = await request.json()
+        start, end = analytics_period(body)
+        previous = start - (end - start)
+        key = body.get("restaurant_key")
+        if key is not None and (not isinstance(key, str) or not key or len(key) > 200):
+            raise ValueError()
+    except (ValueError, TypeError, KeyError, OverflowError):
+        return web.json_response({"error": "Укажите корректный период до 366 дней"}, status=400, headers=NO_STORE)
+    scope = await restaurant_scope(user)
+    if key is not None:
+        if scope is not None and key not in scope:
+            return web.json_response({"error": "not_found"}, status=404, headers=NO_STORE)
+        scope = [key]
+    async with db.get_pool(request.app).acquire() as conn:
+        async with conn.transaction(isolation="repeatable_read", readonly=True):
+            rows = await conn.fetch("""WITH bounds AS (
+                SELECT ($1::date::timestamp AT TIME ZONE 'Europe/Moscow') AS prior,
+                       ($2::date::timestamp AT TIME ZONE 'Europe/Moscow') AS lo,
+                       ($3::date::timestamp AT TIME ZONE 'Europe/Moscow') AS hi
+            ), cohort AS (
+                SELECT t.*, CASE WHEN t.created_at>=b.lo THEN 'current' ELSE 'previous' END AS period,
+                       a.approved_at
+                FROM control_tasks t JOIN control_checks c ON c.id=t.check_id CROSS JOIN bounds b
+                LEFT JOIN LATERAL (
+                    SELECT MAX(h.created_at) AS approved_at FROM control_task_history h
+                    WHERE h.task_id=t.id AND h.action='approve'
+                ) a ON TRUE
+                WHERE t.created_at>=b.prior AND t.created_at<b.hi
+                  AND ($4::text[] IS NULL OR c.restaurant_key=ANY($4))
+            )
+            SELECT period,COUNT(*) AS created,
+                COUNT(*) FILTER(WHERE status='closed') AS closed,
+                COUNT(*) FILTER(WHERE status='review') AS review,
+                COUNT(*) FILTER(WHERE status IN ('new','in_progress')) AS open,
+                COUNT(*) FILTER(WHERE status<>'closed' AND due_at<NOW()) AS overdue,
+                COUNT(*) FILTER(WHERE critical) AS critical,
+                COUNT(*) FILTER(WHERE due_at<=NOW()) AS due_matured,
+                COUNT(*) FILTER(WHERE due_at<=NOW() AND status='closed' AND approved_at<=due_at) AS on_time,
+                COUNT(*) FILTER(WHERE status='closed' AND approved_at>=created_at) AS timed_closed,
+                AVG(EXTRACT(EPOCH FROM (approved_at-created_at))/3600)
+                    FILTER(WHERE status='closed' AND approved_at>=created_at) AS average_hours
+            FROM cohort GROUP BY period""", previous, start, end, scope)
+            repeated = await conn.fetch("""WITH bounds AS (
+                SELECT ($1::date::timestamp AT TIME ZONE 'Europe/Moscow') AS lo,
+                       ($2::date::timestamp AT TIME ZONE 'Europe/Moscow') AS hi
+            )
+            SELECT r.key AS restaurant_key,r.name,
+                MIN(t.description) AS description,COUNT(DISTINCT t.check_id) AS checks,
+                COUNT(*) FILTER(WHERE t.critical) AS critical,
+                COUNT(*) FILTER(WHERE t.status<>'closed') AS unclosed
+            FROM control_tasks t JOIN control_checks c ON c.id=t.check_id
+            JOIN restaurants r ON r.key=c.restaurant_key CROSS JOIN bounds b
+            WHERE t.created_at>=b.lo AND t.created_at<b.hi
+              AND ($3::text[] IS NULL OR c.restaurant_key=ANY($3))
+            GROUP BY r.key,r.name,lower(btrim(t.description))
+            HAVING COUNT(DISTINCT t.check_id)>1
+            ORDER BY checks DESC,r.name,description,r.key LIMIT 100""", start, end, scope)
+    empty = dict.fromkeys(("created", "closed", "review", "open", "overdue", "critical",
+                          "due_matured", "on_time", "timed_closed"), 0)
+    empty["average_hours"] = None
+    periods = {r["period"]: correction_metrics(r) for r in rows}
+    return web.json_response({"current": periods.get("current", correction_metrics(empty)),
+        "previous": periods.get("previous", correction_metrics(empty)),
+        "previous_start": previous.isoformat(), "previous_end": (start-timedelta(days=1)).isoformat(),
+        "repeated": [dict(r) for r in repeated], "repeat_limit": 100,
+        "basis": "task_created_period_current_status"}, headers=NO_STORE)
+
 
 RATING_WEIGHTS={"audits":35,"checklists":20,"haccp":20,"tasks":15,"learning":5,"mystery_guest":5}
 

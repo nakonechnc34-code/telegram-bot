@@ -98,3 +98,25 @@ dialog.v47-drawer::backdrop{background:#17233855}
 /* The accessible full-card button must sit above legacy positioned KPI text. */
 .v47-overview .v47-card-hit{z-index:5;pointer-events:auto}
 .v47-overview .v47-card-hit:disabled{pointer-events:none}
+
+/* Screenshot comparison with the accepted V4.7: title actions, compact KPI rows and data readout. */
+.workspace[data-sales-view=overview] .executive-section-toolbar .filter-field:not([hidden]):not(.v47-period-select){display:grid!important}
+.workspace:not([data-sales-view=overview]) #executive-customize{display:none!important}
+.v47-overview .executive-layout-toolbar[hidden]{display:none!important}
+.v47-overview .executive-layout-toolbar{align-items:stretch}
+.v47-overview .executive-layout-options .executive-profile-bar{justify-content:flex-start}
+.v47-overview .sales-compact-kpis .sales-v2-kpi:nth-child(n){min-height:136px;padding:17px 18px}
+.v47-overview .sales-v2-kpi-footer:has(span:empty){display:none}
+.v47-overview .sales-kpi-comparison{margin-top:5px}
+.v47-overview .sales-kpi-comparison>div{justify-content:flex-start;gap:8px}
+.v47-overview .sales-v2-kpi[data-executive-card=change] strong{color:#16865d}
+.v47-overview .sales-v2-kpi[data-executive-card=change][data-executive-value^="-"] strong{color:#c92535}
+.v47-overview .sales-v2-kpi[data-executive-card=change][data-executive-value=""] strong,.v47-overview .sales-v2-kpi[data-executive-card=change][data-executive-value="0"] strong{color:#172338}
+.v47-overview .sales-chart-filter-layout[data-chart-size=standard] .sales-leading-chart-area{height:265px}
+.v47-overview .executive-chart-reading{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;padding:13px;border:1px solid #e1e6ed;border-radius:9px;background:#f6f8fb}
+.v47-overview .executive-chart-reading small{display:block;color:#66748a;font-size:11px}
+.v47-overview .executive-chart-reading strong{font-size:clamp(12px,1.3vw,17px);display:block}
+.v47-sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.v47-overview .v47-ranking-table th[scope=row]{background:white;color:#172338;font-weight:650}
+.v47-overview .v47-ranking-table th[scope=row] button{color:#172338}
+@media(max-width:850px){.v47-page-actions{flex-wrap:wrap;justify-content:flex-end}.v47-overview .executive-chart-reading{grid-template-columns:repeat(2,minmax(0,1fr))}.v47-overview .sales-chart-filter-layout[data-chart-size=standard] .sales-leading-chart-area{height:250px}.v47-overview .sales-compact-kpis .sales-v2-kpi:nth-child(n){min-height:120px;padding:12px}}

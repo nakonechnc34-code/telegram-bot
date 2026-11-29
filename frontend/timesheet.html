@@ -223,6 +223,16 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
   #payment-create .filters,#register-panel .filters{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
   #payment-create .filters>* ,#register-panel .filters>*{min-width:0}
 }
+#attendance-history-rows td:nth-child(2),#attendance-history-rows td:nth-child(4){font-variant-numeric:tabular-nums}
+#attendance-report-fields>div{min-width:0}
+#upload-recent .file-name{min-width:0}
+#upload-recent .file-name small{display:block;color:var(--muted)}
+@media(max-width:560px){
+  #upload-history-panel .filters label:first-child{grid-column:1/-1}
+  #refresh-attendance-history{grid-column:1/-1;justify-self:start}
+  #attendance-report-fields{grid-template-columns:repeat(2,minmax(0,1fr))}
+  #attendance-report-fields>div:first-child,#attendance-report-fields>div:nth-child(3){grid-column:1/-1}
+}
 </style>
 <script src="/timesheet.js" defer></script>
 </head>

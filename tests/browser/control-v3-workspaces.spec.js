@@ -24,7 +24,7 @@ async function capture(page,name){
 async function mount(page,handler){await page.route('http://control-v3.test/**',async route=>{
  const pathname=new URL(route.request().url()).pathname;
  if(pathname.startsWith('/api/control/')){const result=await handler(pathname.slice(13),route.request());if(result?.__abort)return route.abort('failed');return route.fulfill(result&&result.__response?result.__response:{json:result});}
- const name=pathname==='/control'?'control.html':pathname==='/control/mobile'?'control-mobile-v3.html':pathname.slice(1);
+ const name=pathname==='/control'?'control.html':pathname==='/control/mobile'?'control-mobile-v3.html':pathname==='/control/operational'?'control-operational.html':pathname.slice(1);
  return route.fulfill({body:fs.readFileSync(path.join(root,name)),contentType:name.endsWith('.css')?'text/css':name.endsWith('.js')?'application/javascript':'text/html'});
 });}
 test('Desktop dashboard uses API data and opens checks without execution controls',async({page})=>{
@@ -366,4 +366,69 @@ test('Mobile assignment explains empty guest directory and refreshes after acces
  await expect(page.locator('#view input[type=datetime-local]')).toHaveValue('2090-01-01T12:00');
  await page.locator('#view').getByRole('button',{name:'Назначить',exact:true}).click();
  await expect.poll(()=>assigned?.guest_id).toBe('a'.repeat(64));
+});
+
+
+test('Desktop report integrates Operational download, share and authorized online reader',async({page})=>{
+ await page.setViewportSize({width:1440,height:960});
+ const restaurant={key:'a',name:'CI Restaurant'};
+ const definition={title:'Гостевой визит',sections:[]};
+ const at='2026-11-29T12:00:00Z';
+ const check={id:42,restaurant_key:'a',restaurant_name:restaurant.name,due_at:at,completed_at:at,score:80,definition};
+ const legacy={...check,version:1,summary:{earned:8,possible:10,passed:1,failed:0,excluded:0,evidence:0,unanswered:0,unknown:0},sections:[]};
+ const operational={id:'42',title:definition.title,restaurant_name:restaurant.name,completed_at:at,generated_at:at,score:80,critical_count:0,photo_count:0,management_summary:'CI summary',history:[],network_comparison:null,violations:[],sections:[]};
+ let mode='deny',release,started;const pending=new Promise(resolve=>{started=resolve});
+ let downloads=0;page.on('download',()=>downloads++);
+ await mount(page,async(key,req)=>{
+  if(key==='me')return{full_name:'Тест',template_editor:true,can_assign:true,client_kind:'desktop'};
+  if(key==='restaurants')return{restaurants:[restaurant]};
+  if(key==='analytics')return{summary:{average_score:80,completed:1,tasks_created:0,critical_tasks:0,overdue_now:0},restaurants:[]};
+  if(key==='analytics/trends')return{current:{average_score:80},previous:{average_score:null},daily:[]};
+  if(key==='notifications')return{notifications:[],unread:0};
+  if(key==='checks')return{checks:[check]};
+  if(key==='assignment-catalog')return{restaurants:[restaurant],templates:[]};
+  if(key==='checks/report')return{report:legacy};
+  if(key==='checks/operational/pdf'){
+   expect(req.postDataJSON()).toEqual({id:42});
+   expect(req.headers().authorization).toBe('Bearer test');
+   if(mode==='deny')return{__response:{status:403,json:{error:'forbidden'}}};
+   if(mode==='late'){started();await new Promise(resolve=>{release=resolve})}
+   return{__response:{contentType:'application/pdf',body:'%PDF-1.4\n%%EOF'}};
+  }
+  if(key==='checks/operational'){
+   expect(req.postDataJSON()).toEqual({id:42});
+   expect(req.headers().authorization).toBe('Bearer test');
+   return{report:operational};
+  }
+  return{};
+ });
+ await page.addInitScript(()=>sessionStorage.setItem('wokker_control_token','test'));
+ await page.goto('http://control-v3.test/control');
+ await expect(page.locator('#desktopOverview')).toBeVisible();
+ await page.locator('#checks').click();
+ await page.locator('#checkList').getByRole('button',{name:'Отчёт',exact:true}).click();
+ await expect(page.getByRole('link',{name:'Открыть Operational 3.0'})).toBeVisible();
+ await page.getByRole('button',{name:'Скачать PDF',exact:true}).click();
+ await expect(page.locator('.operational-actions [role=status]')).toContainText('Доступ запрещён');
+ expect(downloads).toBe(0);
+ mode='success';
+ const downloaded=page.waitForEvent('download');
+ await page.getByRole('button',{name:'Скачать PDF',exact:true}).click();
+ expect((await downloaded).suggestedFilename()).toBe('WOKKER-Operational-42.pdf');
+ await page.getByRole('button',{name:'Поделиться ссылкой'}).click();
+ await expect(page.getByLabel('Защищённая ссылка')).toHaveValue('https://wokkeruser.ru/control/operational#id=42');
+ await capture(page,'16-desktop-operational-actions');
+ mode='late';
+ await page.getByRole('button',{name:'Скачать PDF',exact:true}).click();
+ await pending;
+ await page.locator('#home').click();
+ await expect(page.locator('#checksPanel')).toBeHidden();
+ const finished=page.waitForResponse(response=>response.url().endsWith('/api/control/checks/operational/pdf'));
+ release();await finished;
+ await page.locator('#checks').click();
+ await page.locator('#checkList').getByRole('button',{name:'Отчёт',exact:true}).click();
+ await page.getByRole('link',{name:'Открыть Operational 3.0'}).click();
+ await expect(page).toHaveURL('http://control-v3.test/control/operational#id=42');
+ await expect(page.getByText('CI summary')).toBeVisible();
+ expect(downloads).toBe(1);
 });

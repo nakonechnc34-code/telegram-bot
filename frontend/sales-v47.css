@@ -245,3 +245,50 @@ dialog.v47-drawer::backdrop{background:#17233855}
 @media (max-width: 700px) {
   .sales-report-catalog .sales-report-catalog-list {grid-template-columns: minmax(0, 1fr)}
 }
+
+
+/* Mobile management screens: expose write actions without lateral scrolling.
+   Analytics tables retain horizontal scrolling for side-by-side comparisons. */
+@media(max-width:600px){
+  .workspace[data-sales-view="imports"] .v47-import-actions{
+    flex-direction:column;align-items:stretch;gap:8px
+  }
+  .workspace[data-sales-view="imports"] .v47-import-actions #import-from-panel{
+    width:100%;min-height:44px
+  }
+  .workspace:is([data-sales-view="imports"],[data-sales-view="settings"]) .content .table{
+    min-width:0;width:100%;display:block
+  }
+  .workspace:is([data-sales-view="imports"],[data-sales-view="settings"]) .content .table thead{
+    position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap
+  }
+  .workspace:is([data-sales-view="imports"],[data-sales-view="settings"]) .content .table tbody{
+    display:block;padding:0 12px
+  }
+  .workspace:is([data-sales-view="imports"],[data-sales-view="settings"]) .content .table tbody tr{
+    display:grid;grid-template-columns:minmax(0,1fr);gap:4px;padding:12px 0;border-bottom:1px solid #e1e6ed
+  }
+  .workspace:is([data-sales-view="imports"],[data-sales-view="settings"]) .content .table tbody tr:last-child{
+    border-bottom:0
+  }
+  .workspace:is([data-sales-view="imports"],[data-sales-view="settings"]) .content .table td{
+    display:flex;align-items:center;justify-content:space-between;gap:12px;
+    min-width:0;padding:4px 0;border:0;white-space:normal;overflow-wrap:anywhere;text-align:right
+  }
+  .workspace:is([data-sales-view="imports"],[data-sales-view="settings"]) .content .table td:first-child{
+    display:block;text-align:left;font-weight:650;font-size:14px
+  }
+  .workspace:is([data-sales-view="imports"],[data-sales-view="settings"]) .content .table td::before{
+    color:#526174;font-size:12px;font-weight:400;text-align:left;flex:none
+  }
+  .workspace[data-sales-view="imports"] .content .table td:nth-child(2)::before{content:"Ресторан"}
+  .workspace[data-sales-view="imports"] .content .table td:nth-child(3)::before{content:"Строк"}
+  .workspace[data-sales-view="imports"] .content .table td:nth-child(4)::before{content:"Дата"}
+  .workspace[data-sales-view="imports"] .content .table td:nth-child(5)::before{content:"Статус"}
+  .workspace[data-sales-view="settings"] .content .table td:nth-child(2)::before{content:"Товарооборот"}
+  .workspace[data-sales-view="imports"] .sales-delete-import,
+  .workspace[data-sales-view="settings"] .order-type-select{
+    width:100%;min-width:0;min-height:44px
+  }
+  .workspace[data-sales-view="settings"] .content .table tr[hidden]{display:none}
+}

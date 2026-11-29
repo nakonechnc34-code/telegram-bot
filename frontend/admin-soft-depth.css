@@ -508,3 +508,15 @@ html[data-workspace-theme="dark"] :focus-visible{outline:2px solid #B3C5FF;outli
 a.workspace-platform-item:hover{background:var(--primary-bg);border-color:var(--primary)}
 .workspace-platform-trigger{white-space:nowrap;font-size:12px}
 @media(max-width:720px){.workspace-platform-trigger{padding:7px;font-size:11px}.workspace-record-drawer .workspace-record-fields{grid-template-columns:1fr}}
+
+/* Workspace 10.11: fixed-value view presets and visible table preferences. */
+.workspace-view-toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 14px}
+.workspace-view-toolbar .form-input,.workspace-view-toolbar .form-select{flex:1;min-width:170px;max-width:360px}
+#wk-users-columns{position:relative}
+#wk-users-columns summary{cursor:pointer;list-style:none;padding:7px 10px;border:1px solid var(--border);border-radius:6px;color:var(--text-main);font-size:12px;background:var(--bg-card)}
+#wk-users-columns summary::after{content:" ⌄"}
+.workspace-column-options{position:absolute;top:calc(100% + 5px);left:0;min-width:180px;padding:9px;display:grid;gap:6px;background:var(--bg-card);border:1px solid var(--border);border-radius:8px;box-shadow:var(--shadow-md);z-index:10}
+.workspace-column-options label{display:flex;align-items:center;gap:8px;padding:5px;font-size:13px;color:var(--text-main)}
+.workspace-column-options input{accent-color:var(--primary)}
+#app #page-content table.t :is(td,th)[hidden]{display:none!important}
+.workspace-audit-count{font-size:12px;color:var(--text-sec);margin:0 0 10px}

@@ -124,15 +124,43 @@ function hasPerm(perm) {
     return !!(ME.permissions && ME.permissions[perm]);
 }
 
+
+let workspaceFormBaseline=null;
+let workspaceFormRevision=0;
+function workspaceFormSnapshot() {
+    const body=$('modal-body');
+    if(!body)return '';
+    const fields=[...body.querySelectorAll('input,select,textarea,[contenteditable="true"]')].filter(el=>!['perm-search','perm-assigned','paste-table-area'].includes(el.id)&&el.type!=='button'&&el.type!=='submit');
+    return JSON.stringify(fields.map(el=>[
+        el.id||el.name||el.getAttribute('data-col')||'',
+        el.isContentEditable?el.innerHTML:el.type==='checkbox'||el.type==='radio'?el.checked:el.type==='file'?[...el.files].map(f=>[f.name,f.size,f.lastModified]):el.value
+    ]).concat([...body.querySelectorAll('#n-image-preview,#n-image-preview-edit,#std-image-preview,#std-file-preview-box,#std-file-name')].map(el=>[el.id,el.getAttribute('src'),el.style.display,el.textContent])));
+}
+function workspaceDirtyForm() {
+    return workspaceFormBaseline!==null && $('modal-overlay')?.classList.contains('show') && workspaceFormSnapshot()!==workspaceFormBaseline;
+}
+function workspaceCanDismiss() {
+    return !workspaceDirtyForm()||window.confirm('Есть несохранённые изменения. Закрыть форму без сохранения?');
+}
+
 function openModal(title, bodyHtml, footerHtml, opts) {
+    workspaceFormBaseline=null;
+    const revision=++workspaceFormRevision;
     opts = opts || {};
     const titleEl = $('modal-title'); if (titleEl) titleEl.textContent = title;
     const bodyEl = $('modal-body'); if (bodyEl) bodyEl.innerHTML = bodyHtml;
     const footerEl = $('modal-footer'); if (footerEl) footerEl.innerHTML = footerHtml || '';
     const boxEl = $('modal-box'); if (boxEl) boxEl.className = 'modal' + (opts.wide ? ' wide' : '') + (opts.drawer ? ' workspace-record-drawer' : '');
     const overlayEl = $('modal-overlay'); if (overlayEl) overlayEl.classList.add('show');
+    // Capture after synchronous editor initialization (table rows, selects, existing attachments).
+    queueMicrotask(()=>{
+        if(revision!==workspaceFormRevision||!overlayEl?.classList.contains('show'))return;
+        if($('modal-footer')?.querySelector('button[id*="save"],#create-news-btn'))workspaceFormBaseline=workspaceFormSnapshot();
+    });
 }
 function closeModal() {
+    workspaceFormBaseline=null;
+    workspaceFormRevision++;
     const overlayEl = $('modal-overlay'); if (overlayEl) overlayEl.classList.remove('show');
 }
 
@@ -357,6 +385,35 @@ async function loadDashboard() {
 // ═══════════════════════════════════════════
 // USERS
 // ═══════════════════════════════════════════
+
+/* Presentation preferences: an allowlist of fixed values only. */
+const WORKSPACE_VIEW_KEY = 'wokker_workspace_views_v1';
+function workspaceReadViews() {
+    let v={};
+    try { v=JSON.parse(localStorage.getItem(WORKSPACE_VIEW_KEY)||'{}')||{}; } catch (_) {}
+    return {
+        columns: Array.isArray(v.columns) ? [...new Set(v.columns.filter(n=>[0,2,3,4].includes(n)))] : [],
+        employees: v.employees==='fired'?'fired':v.employees==='active'?'active':null,
+        med: v.med && ['all','ok','invalid','expiring'].includes(v.med.status) ? {status:v.med.status,priority:v.med.priority===true}:null
+    };
+}
+function workspaceWriteViews(value) {
+    try { localStorage.setItem(WORKSPACE_VIEW_KEY, JSON.stringify(value)); return true; }
+    catch (_) { toast('Браузер не разрешил сохранить настройки','error');return false; }
+}
+function workspaceSaveView(key,value) {
+    const settings=workspaceReadViews();
+    settings[key]=value;
+    if(workspaceWriteViews(settings))toast('Представление сохранено в этом браузере','success');
+}
+function workspaceUserColumns(table, hidden) {
+    if(!table?.isConnected)return;
+    for(const row of table.closest('table').rows) {
+        if(row.cells.length!==6)continue;
+        [...row.cells].forEach((cell,i)=>{cell.hidden=hidden.includes(i);});
+    }
+}
+
 async function loadUsers(options = {}) {
     let restaurantKey = typeof options?.restaurantKey === 'string' ? options.restaurantKey : '';
     const restaurantName = typeof options?.restaurantName === 'string' ? options.restaurantName : '';
@@ -373,6 +430,12 @@ async function loadUsers(options = {}) {
                     <input class="form-input" id="users-search" placeholder="Поиск по ФИО, логину..." style="width:280px; border-radius:30px; padding:12px 20px;">
                     ${canCreate ? '<button class="btn btn--primary" onclick="openAddUser()">Добавить</button>' : ''}
                 </div>
+            </div>
+            <div class="workspace-view-toolbar">
+                <details id="wk-users-columns"><summary>Столбцы</summary><div class="workspace-column-options">${[[0,'Логин'],[2,'Должность'],[3,'Ресторан'],[4,'Статус']].map(([i,label])=>`<label><input type="checkbox" data-wk-column="${i}"> ${label}</label>`).join('')}<button type="button" class="btn btn--sm btn--ghost" id="wk-users-columns-reset">Все столбцы</button></div></details>
+                <button type="button" class="btn btn--sm btn--outline" id="wk-users-view-save">Запомнить вкладку</button>
+                <button type="button" class="btn btn--sm btn--ghost" id="wk-users-view-load">Моё представление</button>
+                <button type="button" class="btn btn--sm btn--ghost" id="wk-users-view-reset">Удалить сохранённое</button>
             </div>
             ${restaurantKey ? `<div class="workspace-scope" id="users-restaurant-scope"><span>Ресторан: <strong>${esc(restaurantName || restaurantKey)}</strong></span><button type="button" class="btn btn--sm btn--ghost" id="users-clear-restaurant">Сбросить фильтр</button></div>` : ''}
             <div class="table-wrap">
@@ -393,10 +456,29 @@ async function loadUsers(options = {}) {
         </div>`;
 
     let currentTab = 'active';
+    let hiddenColumns = workspaceReadViews().columns;
     let currentSearch = typeof options?.search === 'string' ? options.search.slice(0,100) : '';
     const table = $('users-table');
     const sessionToken = getToken();
     let requestId = 0;
+    const columnsBox=$('wk-users-columns');
+    const syncColumns=()=>{
+        columnsBox.querySelectorAll('[data-wk-column]').forEach(input=>{input.checked=!hiddenColumns.includes(Number(input.dataset.wkColumn));});
+        workspaceUserColumns(table,hiddenColumns);
+    };
+    syncColumns();
+    columnsBox.addEventListener('change',()=>{
+        hiddenColumns=[...columnsBox.querySelectorAll('[data-wk-column]:not(:checked)')].map(input=>Number(input.dataset.wkColumn));
+        workspaceSaveView('columns',hiddenColumns);syncColumns();
+    });
+    $('wk-users-columns-reset').addEventListener('click',()=>{hiddenColumns=[];workspaceSaveView('columns',[]);syncColumns();});
+    $('wk-users-view-save').addEventListener('click',()=>workspaceSaveView('employees',currentTab));
+    $('wk-users-view-load').addEventListener('click',()=>{
+        const saved=workspaceReadViews().employees;
+        if(!saved){toast('Нет сохранённого представления','error');return;}
+        document.querySelector('[data-tab="'+saved+'"]')?.click();
+    });
+    $('wk-users-view-reset').addEventListener('click',()=>workspaceSaveView('employees',null));
     $('users-clear-restaurant')?.addEventListener('click', () => {
         restaurantKey = '';
         $('users-restaurant-scope')?.remove();
@@ -473,6 +555,7 @@ async function loadUsers(options = {}) {
                     </td>
                 </tr>`;
             }).join('') || '<tr><td colspan="6" style="text-align:center;color:var(--text-sec);padding:40px;">Нет сотрудников</td></tr>';
+            syncColumns();
             tbody.querySelectorAll('[data-user-card]').forEach(button => button.addEventListener('click', () => {
                 if (table.isConnected && getToken() === sessionToken) openWorkspaceUserCard(users[Number(button.dataset.userCard)]);
             }));
@@ -699,6 +782,11 @@ async function loadMedbooks(options = {}) {
                     <label><input id="med-priority" type="checkbox" ${priority?'checked':''}> Сначала проблемные</label>
                     <button class="btn btn--sm btn--ghost" id="med-reset" type="button">Сбросить</button>
                 </div>
+                <div class="workspace-view-toolbar">
+                    <button type="button" class="btn btn--sm btn--outline" id="wk-med-view-save">Запомнить статус и порядок</button>
+                    <button type="button" class="btn btn--sm btn--ghost" id="wk-med-view-load">Моё представление</button>
+                    <button type="button" class="btn btn--sm btn--ghost" id="wk-med-view-reset">Удалить сохранённое</button>
+                </div>
                 <div class="workspace-doc-meta"><output id="med-count" aria-live="polite"></output><span id="med-scope"></span></div>
                 <div class="table-wrap">
                     <table class="t"><thead><tr><th>ФИО</th><th>Должность</th><th>Ресторан</th><th>Статус</th><th>Действия</th></tr></thead>
@@ -739,6 +827,13 @@ async function loadMedbooks(options = {}) {
                 selectedUid=null;statusFilter='all';search='';restaurantFilter='';priority=false;
                 $('med-search').value='';$('med-restaurant').value='';$('med-priority').checked=false;renderRows();
             });
+            $('wk-med-view-save').addEventListener('click',()=>workspaceSaveView('med',{status:statusFilter,priority}));
+            $('wk-med-view-load').addEventListener('click',()=>{
+                const saved=workspaceReadViews().med;
+                if(!saved){toast('Нет сохранённого представления','error');return;}
+                statusFilter=saved.status;priority=saved.priority;$('med-priority').checked=priority;renderRows();
+            });
+            $('wk-med-view-reset').addEventListener('click',()=>workspaceSaveView('med',null));
             $('med-refresh').addEventListener('click',()=>navigate('medbooks',selectedUid===null?undefined:{userId:selectedUid}));
             renderRows();
         } else {
@@ -2284,18 +2379,25 @@ async function loadAudit() {
             <div class="neu-card__header"><div class="neu-card__header-title">История действий</div></div>
             <div id="audit-list"><div class="loading">Загрузка...</div></div>
         </div>`;
+    const root=$('audit-list'),token=getToken();
     try {
         const data = await api('/api/admin/audit', {});
+        if(!root.isConnected||token!==getToken())return;
         const list = data.audit || [];
-        $('audit-list').innerHTML = `<div class="table-wrap"><table class="t"><thead><tr><th>Дата</th><th>Действие</th><th>Объект</th><th>Детали</th></tr></thead><tbody>
-        ${list.map(a => `<tr>
-            <td style="white-space:nowrap; color:var(--text-sec); font-size:12px;">${fmtDate(a.created_at, true)}</td>
-            <td style="font-weight:600;">${esc(a.action || '—')}</td>
-            <td><span class="tag">${esc((a.target_type || '') + ' ' + (a.target_id || ''))}</span></td>
-            <td style="font-size:13px;color:var(--text-sec);">${esc(a.details || '')}</td>
-        </tr>`).join('')}
-        </tbody></table></div>`;
-    } catch (e) { $('audit-list').innerHTML = `<div class="empty">Ошибка: ${esc(e.message)}</div>`; }
+        const actions=[...new Set(list.map(a=>String(a.action||'')).filter(Boolean))].sort();
+        root.innerHTML=`<div class="workspace-view-toolbar"><input class="form-input" type="search" id="wk-audit-search" aria-label="Поиск в истории" placeholder="Поиск по действию, объекту или деталям"><select class="form-select" id="wk-audit-action" aria-label="Тип действия"><option value="">Все действия</option>${actions.map(a=>`<option value="${esc(a)}">${esc(a)}</option>`).join('')}</select><button type="button" class="btn btn--sm btn--ghost" id="wk-audit-reset">Сбросить</button></div><p id="wk-audit-count" class="workspace-audit-count" aria-live="polite"></p><div class="table-wrap"><table class="t"><thead><tr><th>Дата</th><th>Действие</th><th>Объект</th><th>Детали</th></tr></thead><tbody id="wk-audit-rows"></tbody></table></div>`;
+        const render=()=>{
+            if(!root.isConnected||token!==getToken())return;
+            const q=$('wk-audit-search').value.trim().toLocaleLowerCase('ru'), action=$('wk-audit-action').value;
+            const filtered=list.filter(a=>(!action||a.action===action)&&(!q||[a.action,a.target_type,a.target_id,a.details].some(v=>String(v??'').toLocaleLowerCase('ru').includes(q))));
+            $('wk-audit-count').textContent='Показано '+filtered.length+' из '+list.length+' загруженных записей';
+            $('wk-audit-rows').innerHTML=filtered.map(a=>`<tr><td style="white-space:nowrap;color:var(--text-sec);font-size:12px;">${esc(fmtDate(a.created_at,true))}</td><td style="font-weight:600;">${esc(a.action||'—')}</td><td><span class="tag">${esc((a.target_type||'')+' '+(a.target_id||''))}</span></td><td style="font-size:13px;color:var(--text-sec);">${esc(a.details||'')}</td></tr>`).join('')||'<tr><td colspan="4" class="empty">Нет записей по выбранным условиям</td></tr>';
+        };
+        $('wk-audit-search').addEventListener('input',render);
+        $('wk-audit-action').addEventListener('change',render);
+        $('wk-audit-reset').addEventListener('click',()=>{$('wk-audit-search').value='';$('wk-audit-action').value='';render();});
+        render();
+    }catch(e){if(root.isConnected&&token===getToken())root.innerHTML=`<div class="empty">Ошибка: ${esc(e.message)}</div>`;}
 }
 
 // ═══════════════════════════════════════════
@@ -2363,9 +2465,20 @@ document.addEventListener('DOMContentLoaded', () => {
     $('hamburger')?.addEventListener('click', openSidebar);
     $('overlay')?.addEventListener('click', closeSidebar);
 
-    // Modal close
+    // Explicit dismissals are guarded; successful save and forced logout call closeModal directly.
+    $('modal-overlay')?.addEventListener('click', e => {
+        const button=e.target.closest('button');
+        const dismiss=e.target===$('modal-overlay')||button?.id==='modal-close'||button?.id==='perm-cancel'||(button&&$('modal-footer')?.contains(button)&&['Отмена','Закрыть'].includes(button.textContent.trim()));
+        if(dismiss&&!workspaceCanDismiss()){e.preventDefault();e.stopImmediatePropagation();}
+    },true);
     $('modal-close')?.addEventListener('click', closeModal);
     $('modal-overlay')?.addEventListener('click', e => { if (e.target === $('modal-overlay')) closeModal(); });
+    document.addEventListener('keydown',e=>{
+        if(e.key==='Escape'&&$('modal-overlay')?.classList.contains('show')&&!document.querySelector('dialog[open]')){
+            e.preventDefault();if(workspaceCanDismiss())closeModal();
+        }
+    });
+    window.addEventListener('beforeunload',e=>{if(workspaceDirtyForm()){e.preventDefault();e.returnValue='';}});
 
     // Auto-init
     if (getToken()) {

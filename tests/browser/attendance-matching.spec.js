@@ -149,6 +149,7 @@ test('employee and restaurant registry sections show only their own kind', async
   await page.locator('[data-settings=restaurants]').click();
   await expect(rows).toHaveCount(1);
   await expect(rows.first().locator('td').first()).toHaveText('Ресторан');
-  await page.locator('[data-settings=matching]').click();
+  await page.locator('nav [data-page="6"]').click();
+  await page.locator('#upload-matching-link').click();
   await expect(rows).toHaveCount(2);
 });

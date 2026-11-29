@@ -634,9 +634,12 @@ async function openAddUser() {
             <div class="form-group"><label>Табельный номер</label><input class="form-input" id="user-persnum" placeholder="Например: 1024"></div>
             <div class="form-group"><label>Тип оплаты</label><select class="form-select" id="user-payment"><option value="hourly">Почасовая</option><option value="fixed">Фиксированный оклад</option></select></div>
         </div>
+        <p id="user-guest-info" class="form-hint" hidden>Тайный гость получит доступ только к WOKKER CONTROL. Административные права не выдаются.</p>
         <div class="form-hint" id="user-error"></div>
     `, `<button class="btn btn--ghost" onclick="closeModal()">Отмена</button><button class="btn btn--primary" id="user-save">Создать</button>`);
 
+    const guestInfo = () => { $('user-guest-info').hidden = $('user-position').value.trim().toLocaleLowerCase('ru') !== 'тайный гость'; };
+    $('user-position').addEventListener('change',guestInfo); guestInfo();
     $('user-save').addEventListener('click', async () => {
         const errEl = $('user-error'); errEl.textContent = '';
         const fn = $('user-full-name').value.trim();
@@ -686,9 +689,20 @@ async function openEditUser(uid) {
             <div class="form-group"><label>Тип оплаты</label><select class="form-select" id="ed-payment"><option value="hourly" ${user.payment_type==='hourly'?'selected':''}>Почасовая</option><option value="fixed" ${user.payment_type==='fixed'?'selected':''}>Фиксированный оклад</option></select></div>
         </div>
         ${isSuperAdmin() && !user.is_super_admin ? `<div class="form-group"><label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="ed-isadmin" ${user.is_admin?'checked':''}> Права администратора</label></div>` : ''}
+        ${(isSuperAdmin() || isHR()) && !user.is_super_admin && !user.is_fired ? `<div class="form-group" id="ed-guest-control-group" hidden><label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="ed-guest-control" ${user.permissions?.control_access===true?'checked':''}> Доступ к WOKKER CONTROL</label><p class="form-hint">Разрешает вход тайному гостю и назначение проверок. Не выдаёт права администратора.</p></div>` : ''}
         <div class="form-hint" id="ed-error"></div>
     `, `<button class="btn btn--ghost" onclick="closeModal()">Отмена</button><button class="btn btn--primary" id="ed-save">Сохранить</button>`);
 
+    const wasGuest = String(user.position||'').trim().toLocaleLowerCase('ru') === 'тайный гость';
+    const guestSelected = () => $('ed-position').value.trim().toLocaleLowerCase('ru') === 'тайный гость';
+    const refreshGuestControl = () => {
+        const group=$('ed-guest-control-group'), access=$('ed-guest-control');
+        if(!group || !access)return;
+        group.hidden=!guestSelected();
+        if(guestSelected() && !wasGuest)access.checked=true;
+    };
+    $('ed-position').addEventListener('change',refreshGuestControl);
+    refreshGuestControl();
     $('ed-save').addEventListener('click', async () => {
         const errEl = $('ed-error'); errEl.textContent = '';
         const updates = {
@@ -700,6 +714,7 @@ async function openEditUser(uid) {
         };
         const pw = $('ed-password').value; if (pw) updates.password = pw;
         if (isSuperAdmin() && !user.is_super_admin) updates.is_admin = $('ed-isadmin').checked;
+        if (guestSelected() && $('ed-guest-control')) updates.guest_control_access = $('ed-guest-control').checked;
         try {
             await api('/api/admin/user/update', { user_id: uid, updates });
             clearCache();

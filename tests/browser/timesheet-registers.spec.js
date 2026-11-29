@@ -88,7 +88,7 @@ test('payment selection follows the restaurant filter without submitting hidden 
     }
     if (path.endsWith('/accounts')) return route.fulfill({json:{accounts:[
       {...account,user_id:42,restaurant_key:'a',restaurant_name:'А',full_name:'Первый'},
-      {...account,user_id:43,restaurant_key:'b',restaurant_name:'Б',full_name:'Второй'}
+      {...account,user_id:43,restaurant_key:'b',restaurant_name:'Б',full_name:'Второй',personnel_number:'00743'}
     ]}});
     if (path.endsWith('/companies')) return route.fulfill({json:{companies:[{id:1,name:'Компания',active:true,history:[]}]}});
     if (path.endsWith('/supplements')) return route.fulfill({json:{supplements:[]}});
@@ -107,6 +107,14 @@ test('payment selection follows the restaurant filter without submitting hidden 
   await page.locator('#payment-account-restaurant').selectOption('b');
   await expect(page.locator('#payment-picked')).toHaveText('1');
   await expect(page.locator('#payment-available')).toHaveText(/2\s000,00 ₽/);
+  await page.locator('#payment-account-search').fill('ID:43');
+  await expect(page.locator('#payment-account-rows tr:visible')).toHaveCount(1);
+  await expect(page.locator('#payment-account-rows tr:visible').locator('td').nth(3)).toHaveText('11.2026');
+  await expect(page.locator('#payment-account-rows tr:visible').locator('td').nth(8)).toHaveText(/2\s000,00 ₽/);
+  await page.locator('#payment-account-search').fill('00743');
+  await expect(page.locator('#payment-account-rows tr:visible')).toHaveCount(1);
+  await page.locator('#payment-account-search').fill('ID:42');
+  await expect(page.locator('#payment-account-rows tr:visible')).toHaveCount(0);
   await page.locator('#payment-account-search').fill('Никого');
   await expect(page.locator('#payment-available')).toHaveText('0,00 ₽');
   await expect(page.locator('#payment-picked')).toHaveText('0');

@@ -233,7 +233,7 @@ test('supplement and company history filters use real returned records',async({p
   await page.addInitScript(()=>sessionStorage.setItem('wokker_timesheet_token','test-token'));
   await page.route('**/api/timesheet/**',async route=>{
     const key=new URL(route.request().url()).pathname.split('/').pop();
-    const data={restaurants:{restaurants:[{key:'a',name:'А',territory_key:'10'},{key:'b',name:'Б',territory_key:'20'}]},matrix:{employees:[]},accounts:{accounts:[]},'payment-registers':{policy:null,can_approve:true,registers:[]},companies:{companies:[{id:1,name:'Альфа',active:true,history:[{coefficient:'9.9',from:'2099-01-01',created_by:1},{coefficient:'1.2',from:'2020-11-01',created_by:1},{coefficient:'1.1',from:'2019-10-01',created_by:1}]},{id:2,name:'Бета',active:false,history:[{coefficient:'1.5',from:'2026-10-01',created_by:1}]}]},supplements:{supplements:[{id:21,user_id:42,restaurant_key:'a',restaurant_name:'А',month_start:'2026-11-01',amount:'100.00',state:'pending'},{id:22,user_id:43,restaurant_key:'b',restaurant_name:'Б',month_start:'2026-10-01',amount:'200.00',state:'approved'}]}};
+    const data={restaurants:{restaurants:[{key:'a',name:'А',territory_key:'10'},{key:'b',name:'Б',territory_key:'20'}]},matrix:{employees:[]},accounts:{accounts:[]},'payment-registers':{policy:null,can_approve:true,registers:[]},companies:{companies:[{id:1,name:'Альфа',active:true,history:[{coefficient:'9.9',from:'2099-01-01',created_by:1},{coefficient:'1.2345',from:'2020-11-01',created_by:1},{coefficient:'1.1',from:'2019-10-01',created_by:1}]},{id:2,name:'Бета',active:false,history:[{coefficient:'1.5',from:'2026-10-01',created_by:1}]}]},supplements:{supplements:[{id:21,user_id:42,restaurant_key:'a',restaurant_name:'А',month_start:'2026-11-01',amount:'100.00',state:'pending'},{id:22,user_id:43,restaurant_key:'b',restaurant_name:'Б',month_start:'2026-10-01',amount:'200.00',state:'approved'}]}};
     await route.fulfill({json:data[key]||{}});
   });
   await page.goto('/timesheet.html');
@@ -253,10 +253,12 @@ test('supplement and company history filters use real returned records',async({p
   await page.locator('aside nav [data-page="5"]').click();
   await page.locator('[data-settings=companies]').click();
   await expect(page.locator('#payment-company-rows tr')).toHaveCount(2);
-  await expect(page.locator('#payment-company-rows tr').filter({hasText:'Альфа'}).locator('td').nth(2)).toHaveText('1.2');
+  await expect(page.locator('#payment-company-rows tr').filter({hasText:'Альфа'}).locator('td').nth(2)).toHaveText('1,2345');
   await page.locator('[data-settings=coefficients]').click();
   await expect(page.locator('#payment-company-rows tr')).toHaveCount(4);
-  await expect(page.locator('#payment-company-rows tr').filter({hasText:'Альфа'}).first()).toContainText('9.9');
+  await expect(page.locator('#payment-company-rows tr').filter({hasText:'Альфа'}).first()).toContainText('9,90');
+  await expect(page.locator('#payment-company-rows tr').filter({hasText:'Альфа'}).first().locator('td').nth(3)).toHaveText('01.01.2099');
+  await expect(page.locator('#payment-company-rows tr').filter({hasText:'Альфа'}).nth(1).locator('td').nth(2)).toHaveText('1,2345');
   await page.locator('[data-settings=companies]').click();
   await expect(page.locator('#payment-company-rows tr')).toHaveCount(2);
   await page.locator('#payment-company-state').selectOption('inactive');

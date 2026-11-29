@@ -64,7 +64,9 @@ for(const viewport of [{name:'desktop',width:1440,height:1000},{name:'mobile',wi
         await expect(page.locator('.sales-chart-filter-layout > [data-widget]')).toHaveCount(4);
         await expect(page.locator('#restaurant-select')).toBeVisible();
         await expect(page.locator('.v47-page-actions #executive-customize')).toBeVisible();
-        await expect(page.locator('#executive-profile-select')).toBeHidden();
+        await expect(page.locator('.v47-page-actions #executive-profile-select')).toBeVisible();
+        expect(await page.locator('.v47-page-actions').evaluate(el=>Array.from(el.querySelectorAll('select,button')).map(node=>node.id))).toEqual(['executive-profile-select','executive-customize','btn-export']);
+        await expect(page.locator('.executive-layout-toolbar')).toBeHidden();
         await expect(page.locator('#v47-multi-select')).not.toHaveAttribute('open','');
         if(viewport.name==='mobile'){
           const graph=await page.locator('.sales-leading-chart').boundingBox();

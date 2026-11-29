@@ -7,6 +7,7 @@ from utils.auth_helpers import (
     _extract_token, _sync_create_session, _sync_delete_session
 )
 from middleware.auth import require_admin
+from utils.workspace_permissions import workspace_permission_summary
 
 routes = web.RouteTableDef()
 
@@ -109,5 +110,6 @@ async def handle_admin_me(request):
             "is_super_admin": bool(user.get("is_super_admin")),
             "is_hr": (user.get("position") or "").strip().upper() == "HR",
             "permissions": user.get("permissions") or {},
+            "workspace_permissions": workspace_permission_summary(user),
         }
     })

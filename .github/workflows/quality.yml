@@ -289,12 +289,16 @@ jobs:
                       user = await control.control_user(request)
                       assert await control.restaurant_scope(user) == ['a']
                       await pool.execute("UPDATE users SET restaurant_key='b' WHERE user_id=900099")
+                      assert await control.control_user(request) is None
+                      await pool.execute("INSERT INTO control_sessions(token_hash,user_id) VALUES($1,900099)",digest)
                       assert await control.restaurant_scope(await control.control_user(request)) == ['b']
                       await pool.execute("UPDATE users SET permissions='{}' WHERE user_id=900099")
                       assert await control.control_user(request) is None
                       await pool.execute("UPDATE users SET permissions='{\"control_access\":true}',is_fired=true WHERE user_id=900099")
                       assert await control.control_user(request) is None
                       await pool.execute("UPDATE users SET is_fired=false WHERE user_id=900099")
+                      assert await control.control_user(request) is None
+                      await pool.execute("INSERT INTO control_sessions(token_hash,user_id) VALUES($1,900099)",digest)
                       assert await control.control_user(request) is not None
                       await pool.execute("UPDATE control_sessions SET expires_at=NOW()-INTERVAL '1 second' WHERE token_hash=$1",digest)
                       assert await control.control_user(request) is None
@@ -305,6 +309,12 @@ jobs:
           print('Live session and restaurant scope verified')
           PY
 
+      - name: Exercise CONTROL audit and correction lifecycle on PostgreSQL
+        env:
+          DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/control_ci
+          CONTROL_TEST_DSN: postgresql://ci:ci@127.0.0.1:5432/control_ci
+          ADMIN_PASSWORD: ci-only-placeholder-not-used-for-login
+        run: python -m pytest tests/test_control_lifecycle_postgres.py -q
       - name: Benchmark CONTROL analytics on synthetic network data
         run: |
           python - <<'PY'

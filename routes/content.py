@@ -292,9 +292,17 @@ async def handle_admin_news_approve(request):
     def _sync():
         with get_conn() as conn:
             with conn.cursor() as cur:
-                cur.execute("UPDATE news SET status = 'published' WHERE id = %s", (nid,))
+                cur.execute("UPDATE news SET status = 'published' WHERE id = %s AND status = 'pending'", (nid,))
+                if cur.rowcount != 1:
+                    return False
+                cur.execute(
+                    "INSERT INTO admin_audit (admin_id, action, target_type, target_id, details) VALUES (%s,%s,%s,%s,%s)",
+                    (admin["user_id"], "moderate_approve", "news", str(nid), "published"),
+                )
+                return True
 
-    await _run(_sync)
+    if not await _run(_sync):
+        return web.json_response({"error": "moderation_conflict"}, status=409)
     return web.json_response({"ok": True})
 
 
@@ -316,10 +324,66 @@ async def handle_admin_news_reject(request):
     def _sync():
         with get_conn() as conn:
             with conn.cursor() as cur:
-                cur.execute("UPDATE news SET status = 'rejected' WHERE id = %s", (nid,))
+                cur.execute("UPDATE news SET status = 'rejected' WHERE id = %s AND status = 'pending'", (nid,))
+                if cur.rowcount != 1:
+                    return False
+                cur.execute(
+                    "INSERT INTO admin_audit (admin_id, action, target_type, target_id, details) VALUES (%s,%s,%s,%s,%s)",
+                    (admin["user_id"], "moderate_reject", "news", str(nid), "rejected"),
+                )
+                return True
 
-    await _run(_sync)
+    if not await _run(_sync):
+        return web.json_response({"error": "moderation_conflict"}, status=409)
     return web.json_response({"ok": True})
+
+
+
+# Batch moderation deliberately uses a single transaction and a fixed table allowlist.
+@routes.post('/api/admin/content/moderate-batch')
+async def handle_admin_content_moderate_batch(request):
+    admin, err = await get_admin_user(request)
+    if err:
+        return denied(err)
+    if not _is_hr_or_super(admin):
+        return denied(403)
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"error": "invalid_json"}, status=400)
+    if not isinstance(body, dict):
+        return web.json_response({"error": "invalid_json"}, status=400)
+    kind, action, ids = body.get("kind"), body.get("action"), body.get("ids")
+    if kind not in ("news", "standards") or action not in ("approve", "reject"):
+        return web.json_response({"error": "invalid_action"}, status=400)
+    if (not isinstance(ids, list) or not 1 <= len(ids) <= 100
+            or any(type(i) is not int or not 0 < i < 2**63 for i in ids)
+            or len(set(ids)) != len(ids)):
+        return web.json_response({"error": "invalid_ids"}, status=400)
+    table = "news" if kind == "news" else "standards"
+    status = "published" if action == "approve" else "rejected"
+
+    def _sync():
+        with get_conn() as conn:
+            with conn.cursor() as cur:
+                # Lock all selected rows in stable order before making any change.
+                cur.execute(f"SELECT id, status FROM {table} WHERE id = ANY(%s) ORDER BY id FOR UPDATE", (ids,))
+                rows = cur.fetchall()
+                if len(rows) != len(ids) or any(row[1] != "pending" for row in rows):
+                    return False
+                cur.execute(f"UPDATE {table} SET status = %s WHERE id = ANY(%s) AND status = 'pending'", (status, ids))
+                if cur.rowcount != len(ids):
+                    # An unexpected mismatch must roll back, not commit a partial batch.
+                    raise RuntimeError("batch moderation row count mismatch")
+                for item_id in sorted(ids):
+                    cur.execute(
+                        "INSERT INTO admin_audit (admin_id, action, target_type, target_id, details) VALUES (%s,%s,%s,%s,%s)",
+                        (admin["user_id"], "moderate_batch_" + action, kind, str(item_id), status),
+                    )
+                return True
+    if not await _run(_sync):
+        return web.json_response({"error": "moderation_conflict"}, status=409)
+    return web.json_response({"ok": True, "updated": len(ids)})
 
 
 # ================== СТАНДАРТЫ ==================
@@ -700,9 +764,17 @@ async def handle_admin_standard_approve(request):
     def _sync():
         with get_conn() as conn:
             with conn.cursor() as cur:
-                cur.execute("UPDATE standards SET status = 'published' WHERE id = %s", (sid,))
+                cur.execute("UPDATE standards SET status = 'published' WHERE id = %s AND status = 'pending'", (sid,))
+                if cur.rowcount != 1:
+                    return False
+                cur.execute(
+                    "INSERT INTO admin_audit (admin_id, action, target_type, target_id, details) VALUES (%s,%s,%s,%s,%s)",
+                    (admin["user_id"], "moderate_approve", "standards", str(sid), "published"),
+                )
+                return True
 
-    await _run(_sync)
+    if not await _run(_sync):
+        return web.json_response({"error": "moderation_conflict"}, status=409)
     return web.json_response({"ok": True})
 
 
@@ -724,9 +796,17 @@ async def handle_admin_standard_reject(request):
     def _sync():
         with get_conn() as conn:
             with conn.cursor() as cur:
-                cur.execute("UPDATE standards SET status = 'rejected' WHERE id = %s", (sid,))
+                cur.execute("UPDATE standards SET status = 'rejected' WHERE id = %s AND status = 'pending'", (sid,))
+                if cur.rowcount != 1:
+                    return False
+                cur.execute(
+                    "INSERT INTO admin_audit (admin_id, action, target_type, target_id, details) VALUES (%s,%s,%s,%s,%s)",
+                    (admin["user_id"], "moderate_reject", "standards", str(sid), "rejected"),
+                )
+                return True
 
-    await _run(_sync)
+    if not await _run(_sync):
+        return web.json_response({"error": "moderation_conflict"}, status=409)
     return web.json_response({"ok": True})
 
 

@@ -411,7 +411,9 @@ def _sync_dashboard_stats(admin):
                 doctors, tests, vaccines = _sync_get_medbook_refs()
                 query = ("SELECT medbook FROM users WHERE login IS NOT NULL "
                          "AND COALESCE(is_fired, FALSE) = FALSE AND COALESCE(is_admin, FALSE) = FALSE "
-                         "AND medbook IS NOT NULL")
+                         "AND COALESCE(is_super_admin, FALSE) = FALSE")
+                if not _is_hr_or_super(admin):
+                    query += " AND lower(btrim(COALESCE(position, ''))) <> 'тайный гость'"
                 params = ()
                 if _is_tu(admin):
                     query += (" AND restaurant_key IN "
@@ -419,7 +421,7 @@ def _sync_dashboard_stats(admin):
                     params = (admin["user_id"],)
                 cur.execute(query, params)
                 for row in cur.fetchall():
-                    status = compute_medbook_status(row[0], doctors, tests, vaccines)
+                    status = compute_medbook_status(row[0] or {}, doctors, tests, vaccines)
                     if status in ("invalid", "expiring"):
                         mb_alerts += 1
     return {
@@ -486,29 +488,41 @@ async def handle_admin_dashboard_summary(request):
                 stats["standards_pending"] = cur.fetchone()["cnt"] or 0
 
                 guest_filter = "" if _is_hr_or_super(user) else " AND lower(btrim(COALESCE(position, ''))) <> 'тайный гость'"
-                cur.execute("SELECT user_id, full_name, position FROM users WHERE login IS NOT NULL AND COALESCE(is_fired, FALSE) = FALSE AND COALESCE(is_admin, FALSE) = FALSE" + guest_filter + " ORDER BY created_at DESC LIMIT 4")
+                new_users_query = ("SELECT user_id, full_name, position, created_at FROM users WHERE login IS NOT NULL "
+                                   "AND COALESCE(is_fired, FALSE) = FALSE AND COALESCE(is_admin, FALSE) = FALSE "
+                                   "AND COALESCE(is_super_admin, FALSE) = FALSE" + guest_filter)
+                new_users_params = ()
+                if _is_tu(user):
+                    new_users_query += " AND restaurant_key IN (SELECT key FROM restaurants WHERE territory_manager_id = %s)"
+                    new_users_params = (user["user_id"],)
+                cur.execute(new_users_query + " ORDER BY created_at DESC LIMIT 4", new_users_params)
                 new_users = [dict(r) for r in cur.fetchall()]
 
                 total_mb_alerts = 0
                 mb_alerts = []
+                mb_breakdown = None
                 if _can_read_medbooks(user):
                     doctors, tests, vaccines = _sync_get_medbook_refs()
-                    query = ("SELECT full_name, medbook FROM users WHERE login IS NOT NULL "
+                    mb_breakdown = {"ok": 0, "expiring": 0, "invalid": 0}
+                    query = ("SELECT user_id, full_name, medbook FROM users WHERE login IS NOT NULL "
                              "AND COALESCE(is_fired, FALSE) = FALSE AND COALESCE(is_admin, FALSE) = FALSE "
-                             "AND medbook IS NOT NULL")
+                             "AND COALESCE(is_super_admin, FALSE) = FALSE")
                     query += guest_filter
                     params = ()
                     if _is_tu(user):
                         query += (" AND restaurant_key IN "
                                   "(SELECT key FROM restaurants WHERE territory_manager_id = %s)")
                         params = (user["user_id"],)
-                    cur.execute(query, params)
+                    cur.execute(query + " ORDER BY user_id", params)
+                    prioritized = {"invalid": [], "expiring": []}
                     for employee in cur.fetchall():
-                        status = compute_medbook_status(employee["medbook"], doctors, tests, vaccines)
-                        if status in ("invalid", "expiring"):
+                        status = compute_medbook_status(employee["medbook"] or {}, doctors, tests, vaccines)
+                        mb_breakdown[status] += 1
+                        if status in prioritized:
                             total_mb_alerts += 1
-                            if len(mb_alerts) < 5:
-                                mb_alerts.append({"full_name": employee["full_name"], "status": status})
+                            if len(prioritized[status]) < 5:
+                                prioritized[status].append({"user_id": employee["user_id"], "full_name": employee["full_name"], "status": status})
+                    mb_alerts = (prioritized["invalid"] + prioritized["expiring"])[:5]
 
                 stats["medbooks_alert"] = total_mb_alerts
 
@@ -518,6 +532,7 @@ async def handle_admin_dashboard_summary(request):
             "news": pending_news,
             "users": new_users,
             "medbook_alerts": mb_alerts,
+            "medbook_breakdown": mb_breakdown,
         }
 
     data = await _run(_sync)

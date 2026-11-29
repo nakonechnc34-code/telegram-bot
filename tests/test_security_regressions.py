@@ -9,7 +9,7 @@ import pytest
 from multidict import CIMultiDict
 
 from middleware import rate_limit
-from routes import auth, medbooks, timesheet, users
+from routes import auth, core, medbooks, timesheet, users
 from utils import auth_helpers
 
 
@@ -569,3 +569,150 @@ def test_mystery_guest_denied_all_academy_routes(handler_name, monkeypatch):
     response = asyncio.run(getattr(academy, handler_name)(request({})))
     assert response.status == 403
     run.assert_not_called()
+
+
+@pytest.mark.parametrize("body", [
+    [], {"user_id": 12}, {"user_id": 12, "permissions": []},
+    {"user_id": True, "permissions": {}}, {"user_id": 12.5, "permissions": {}},
+    {"user_id": 12, "permissions": {"users_edit": "false"}},
+    {"user_id": 12, "permissions": {"unknown": True}},
+])
+def test_workspace_permission_payload_validation(monkeypatch, body):
+    monkeypatch.setattr(core, "get_admin_user", AsyncMock(return_value=({"user_id": 1, "is_super_admin": True}, None)))
+    run = AsyncMock()
+    monkeypatch.setattr(core, "_run", run)
+    assert asyncio.run(core.handle_admin_set_permissions(request(body))).status == 400
+    run.assert_not_called()
+
+
+def test_workspace_permission_change_requires_superadmin(monkeypatch):
+    monkeypatch.setattr(core, "get_admin_user", AsyncMock(return_value=({"user_id": 1, "is_super_admin": False, "is_admin": True, "position": "HR"}, None)))
+    run = AsyncMock()
+    monkeypatch.setattr(core, "_run", run)
+    assert asyncio.run(core.handle_admin_set_permissions(request({"user_id": 2, "permissions": {}}))).status == 403
+    run.assert_not_called()
+
+
+@pytest.mark.parametrize("rowcount", [0, 1])
+def test_workspace_permission_target_predicate_and_audit(monkeypatch, rowcount):
+    monkeypatch.setattr(core, "get_admin_user", AsyncMock(return_value=({"user_id": 1, "is_super_admin": True}, None)))
+    cursor = mock_cursor(core, monkeypatch)
+    cursor.rowcount = rowcount
+    response = asyncio.run(core.handle_admin_set_permissions(request({"user_id": 2, "permissions": {"users_edit": True, "sales_access": False}})))
+    assert response.status == (200 if rowcount else 404)
+    query, params = cursor.execute.call_args_list[0].args
+    assert "COALESCE(is_admin, FALSE) = TRUE" in query
+    assert "COALESCE(is_super_admin, FALSE) = FALSE" in query
+    assert "COALESCE(is_fired, FALSE) = FALSE" in query
+    assert params[0].adapted == {"users_edit": True}
+    assert params[1] == 2
+    assert cursor.execute.call_count == (2 if rowcount else 1)
+    if rowcount:
+        assert "INSERT INTO admin_audit" in cursor.execute.call_args.args[0]
+
+
+@pytest.mark.parametrize("handler", [medbooks.handle_admin_medbook_get, medbooks.handle_admin_medbook_save])
+def test_workspace_medbook_direct_target_matches_active_staff(monkeypatch, handler):
+    monkeypatch.setattr(medbooks, "get_admin_user", AsyncMock(return_value=({"user_id": 1, "is_super_admin": True}, None)))
+    cursor = mock_cursor(medbooks, monkeypatch)
+    cursor.fetchone.return_value = None
+    cursor.rowcount = 0
+    response = asyncio.run(handler(request({"user_id": 2, "medbook": {}})))
+    assert response.status == 404
+    query = cursor.execute.call_args.args[0]
+    for field in ("is_admin", "is_super_admin", "is_fired"):
+        assert field in query
+    assert "login IS NOT NULL" in query
+
+
+@pytest.mark.parametrize("authorized,territorial", [(False, False), (True, False), (True, True)])
+def test_workspace_dashboard_medbook_breakdown_uses_authorized_population(monkeypatch, authorized, territorial):
+    admin = {"user_id": 42, "is_super_admin": authorized and not territorial, "is_admin": True,
+             "position": "Территориальный управляющий" if territorial else "Менеджер"}
+    monkeypatch.setattr(users, "get_admin_user", AsyncMock(return_value=(admin, None)))
+    cursor = mock_cursor(users, monkeypatch)
+    cursor.fetchone.side_effect = [{"active": 100}, {"cnt": 0}, {"cnt": 0}, {"cnt": 0}]
+    employees = [{"user_id": 11, "full_name": "A", "medbook": None}, {"user_id": 12, "full_name": "B", "medbook": {}},
+                 {"user_id": 13, "full_name": "C", "medbook": {}}]
+    cursor.fetchall.side_effect = [[], [], []] + ([employees] if authorized else [])
+    refs = Mock(return_value=([], [], []))
+    statuses = Mock(side_effect=["invalid", "expiring", "ok"])
+    monkeypatch.setattr(users, "_sync_get_medbook_refs", refs)
+    monkeypatch.setattr(users, "compute_medbook_status", statuses)
+    response = asyncio.run(users.handle_admin_dashboard_summary(request({})))
+    assert response.status == 200
+    data = json.loads(response.body)
+    if not authorized:
+        assert data["medbook_breakdown"] is None
+        refs.assert_not_called()
+        statuses.assert_not_called()
+        return
+    assert data["medbook_breakdown"] == {"ok": 1, "expiring": 1, "invalid": 1}
+    assert data["stats"]["medbooks_alert"] == 2
+    assert data["medbook_alerts"] == [{"user_id": 11, "full_name": "A", "status": "invalid"}, {"user_id": 12, "full_name": "B", "status": "expiring"}]
+    assert statuses.call_args_list[0].args[0] == {}
+    query, params = cursor.execute.call_args.args
+    assert "medbook IS NOT NULL" not in query
+    assert "is_super_admin" in query
+    assert ("тайный гость" in query) == territorial
+    assert ("territory_manager_id" in query) == territorial
+    assert params == ((42,) if territorial else ())
+
+
+@pytest.mark.parametrize("body", [
+    None, [], {}, {"kind": "users", "action": "approve", "ids": [1]},
+    {"kind": "news", "action": "delete", "ids": [1]},
+    {"kind": "news", "action": "approve", "ids": [True]},
+    {"kind": "news", "action": "approve", "ids": [1, 1]},
+    {"kind": "news", "action": "approve", "ids": []},
+])
+def test_workspace_batch_invalid(monkeypatch, body):
+    from routes import content
+    monkeypatch.setattr(content, "get_admin_user", AsyncMock(return_value=({"user_id": 1, "is_super_admin": True}, None)))
+    run = AsyncMock()
+    monkeypatch.setattr(content, "_run", run)
+    assert asyncio.run(content.handle_admin_content_moderate_batch(request(body))).status == 400
+    run.assert_not_called()
+
+
+def test_workspace_batch_requires_moderation_role(monkeypatch):
+    from routes import content
+    monkeypatch.setattr(content, "get_admin_user", AsyncMock(return_value=({"user_id": 1, "is_admin": True, "permissions": {"news_edit": True}}, None)))
+    run = AsyncMock()
+    monkeypatch.setattr(content, "_run", run)
+    assert asyncio.run(content.handle_admin_content_moderate_batch(request({"kind": "news", "action": "approve", "ids": [1]}))).status == 403
+    run.assert_not_called()
+
+
+@pytest.mark.parametrize("kind", ["news", "standards"])
+@pytest.mark.parametrize("rows,expected", [([(1,"pending"), (2,"pending")],200), ([(1,"pending"), (2,"published")],409), ([(1,"pending")],409)])
+def test_workspace_batch_lock_and_audit(monkeypatch, kind, rows, expected):
+    from routes import content
+    monkeypatch.setattr(content, "get_admin_user", AsyncMock(return_value=({"user_id": 1, "is_super_admin": True}, None)))
+    cursor = mock_cursor(content, monkeypatch)
+    cursor.fetchall.return_value = rows
+    cursor.rowcount = 2
+    response = asyncio.run(content.handle_admin_content_moderate_batch(request({"kind": kind, "action": "approve", "ids": [2,1]})))
+    assert response.status == expected
+    assert "FOR UPDATE" in cursor.execute.call_args_list[0].args[0]
+    assert cursor.execute.call_count == (4 if expected == 200 else 1)
+    if expected == 200:
+        assert "status = 'pending'" in cursor.execute.call_args_list[1].args[0]
+        assert "admin_audit" in cursor.execute.call_args_list[2].args[0]
+
+
+def test_workspace_dashboard_new_users_are_territorially_scoped(monkeypatch):
+    admin = {"user_id": 42, "is_admin": True, "position": "Территориальный управляющий"}
+    monkeypatch.setattr(users, "get_admin_user", AsyncMock(return_value=(admin, None)))
+    cursor = mock_cursor(users, monkeypatch)
+    cursor.fetchone.side_effect = [{"active": 100}, {"cnt": 0}, {"cnt": 0}, {"cnt": 0}]
+    cursor.fetchall.side_effect = [[], [], [], []]
+    monkeypatch.setattr(users, "_sync_get_medbook_refs", Mock(return_value=([], [], [])))
+    assert asyncio.run(users.handle_admin_dashboard_summary(request({}))).status == 200
+    calls = [c.args for c in cursor.execute.call_args_list if "SELECT user_id, full_name, position, created_at FROM users" in c.args[0]]
+    assert len(calls) == 1
+    query, params = calls[0]
+    assert "территориальный" not in query
+    assert "territory_manager_id = %s" in query
+    assert "тайный гость" in query
+    assert params == (42,)

@@ -1777,7 +1777,7 @@ function resetStaff() {
     staffVersion++;
     staffEmployees = [];
     staffPermissions = {};staffSelection=null;
-    for(const id of ['staff-rate-requests','staff-rate-history','staff-request-table','staff-history-table'])byId(id).hidden=true;
+    for(const id of ['staff-rate-requests','staff-rate-history','staff-request-table','staff-history-table','staff-request-empty','staff-history-empty'])byId(id).hidden=true;
     for(const id of ['staff-request-rows','staff-history-rows','staff-request-status','staff-history-status'])byId(id).replaceChildren();
     byId('staff-card-title').textContent='';
     byId('staff-rate-link').hidden=true;
@@ -1885,14 +1885,16 @@ async function loadStaff() {
                 }
             }
             byId('staff-request-table').hidden=!rows.length;
-            byId('staff-request-status').textContent=rows.length?'':'Запросов пока нет';
+            byId('staff-request-empty').hidden=!!rows.length;
+            byId('staff-request-status').textContent='';
         }else byId('staff-request-status').textContent=requests.reason.message;
         if(staffPermissions.can_manage){
             if(history?.status==='fulfilled'){
                 const rows=history.value.history||[];
                 for(const row of rows)fillPaymentRow(byId('staff-history-rows'),[row.full_name,row.previous_rate,row.new_rate,row.created_at,row.actor_id]);
                 byId('staff-history-table').hidden=!rows.length;
-                byId('staff-history-status').textContent=rows.length?'':'Изменений ставок пока нет';
+                byId('staff-history-empty').hidden=!!rows.length;
+                byId('staff-history-status').textContent='';
             }else byId('staff-history-status').textContent=history?.reason?.message||'История недоступна';
         }
     } catch(error) {

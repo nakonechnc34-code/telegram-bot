@@ -1109,7 +1109,8 @@ let reportVersion=0,reportCompaniesVersion=0,generatedReport=null;
 const reportForm=byId('reports-form');
 function invalidateReport(message=''){
     reportVersion++;generatedReport=null;byId('report-preview').hidden=true;byId('report-initial').hidden=false;
-    for(const id of ['report-title','report-period','report-notice','report-head','report-rows'])byId(id).replaceChildren();
+    byId('report-generate').disabled=false;reportForm.removeAttribute('aria-busy');
+    for(const id of ['report-title','report-period','report-notice','report-head','report-rows','report-row-count'])byId(id).replaceChildren();
     byId('report-export').disabled=byId('report-print').disabled=true;
     byId('reports-status').textContent=message;
 }
@@ -1117,7 +1118,7 @@ function resetReportCenter(){
     reportCompaniesVersion++;invalidateReport();reportForm.reset();
     reportForm.elements.company.replaceChildren(new Option('Все компании',''));
     const balance=reportForm.elements.report_type.querySelector('[value=balances]');balance.hidden=balance.disabled=true;
-    byId('report-company-field').hidden=true;
+    byId('report-company-field').hidden=true;reportMode();
 }
 function reportMonthDates(){
     const m=reportForm.elements.month.value;if(!m)return;
@@ -1128,7 +1129,8 @@ function reportMode(){
     const balance=reportForm.elements.report_type.value==='balances';
     byId('report-company-field').hidden=!balance;
     if(!balance)reportForm.elements.company.value='';
-    if(balance){if(!reportForm.elements.month.value)reportForm.elements.month.value=dateInput.value.slice(0,7);reportMonthDates();}
+    if(balance){if(!reportForm.elements.month.value)reportForm.elements.month.value=reportForm.elements.date_from.value.slice(0,7)||dateInput.value.slice(0,7);reportMonthDates();}
+    reportForm.elements.month.required=balance;
     reportForm.elements.date_from.readOnly=reportForm.elements.date_to.readOnly=balance;
 }
 async function loadReportCompanies(){
@@ -1142,7 +1144,15 @@ async function loadReportCompanies(){
         const balance=reportForm.elements.report_type.querySelector('[value=balances]');balance.hidden=balance.disabled=false;
     }catch(error){if(version===reportCompaniesVersion&&session===sessionRevision&&token){const balance=reportForm.elements.report_type.querySelector('[value=balances]');balance.hidden=balance.disabled=true;if(reportForm.elements.report_type.value==='balances'){reportForm.elements.report_type.value='hours';reportMode();invalidateReport();}}}
 }
-reportForm.addEventListener('input',()=>invalidateReport('Параметры изменены. Сформируйте отчёт.'));
+reportForm.addEventListener('input',event=>{
+    if(['date_from','date_to'].includes(event.target.name)&&reportForm.elements.report_type.value!=='balances'){
+        const from=reportForm.elements.date_from.value,to=reportForm.elements.date_to.value,m=from.slice(0,7);
+        let fullMonth=false;
+        if(from&&to){const end=new Date(m+'-01T12:00:00Z');end.setUTCMonth(end.getUTCMonth()+1,0);fullMonth=from===m+'-01'&&to===iso(end);}
+        reportForm.elements.month.value=fullMonth?m:'';
+    }
+    invalidateReport('Параметры изменены. Сформируйте отчёт.');
+});
 reportForm.elements.month.addEventListener('change',()=>{reportMonthDates();invalidateReport('Параметры изменены. Сформируйте отчёт.');});
 reportForm.elements.report_type.addEventListener('change',()=>{reportMode();invalidateReport('Параметры изменены. Сформируйте отчёт.');});
 byId('report-territory').addEventListener('change',()=>{refreshTerritoryRestaurants('report-territory','report-restaurant');invalidateReport('Параметры изменены. Сформируйте отчёт.');});
@@ -1154,18 +1164,26 @@ function renderReport(result){
     byId('report-title').textContent=result.title;byId('report-period').textContent=result.period;byId('report-notice').textContent=result.notice||'';
     const head=byId('report-head').insertRow();
     for(const label of result.headers){const th=document.createElement('th');th.textContent=label;head.append(th);}
-    for(const values of result.rows)fillPaymentRow(byId('report-rows'),values.map((value,i)=>result.numeric.includes(i)?Number(value).toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2}):value));
+    for(const values of result.rows){
+        const row=fillPaymentRow(byId('report-rows'),values.map((value,i)=>result.numeric.includes(i)&&value!=null?Number(value).toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2}):value));
+        for(const i of result.numeric)row.cells[i]?.classList.add('numeric');
+    }
+    byId('report-row-count').textContent='Строк: '+result.rows.length;
+    byId('report-table').hidden=!result.rows.length;
     byId('report-empty').hidden=!!result.rows.length;byId('report-preview').hidden=false;byId('report-initial').hidden=true;
     byId('report-export').disabled=byId('report-print').disabled=!result.rows.length;
 }
 reportForm.addEventListener('submit',async e=>{
     e.preventDefault();invalidateReport();const version=reportVersion,session=sessionRevision,params=reportParams();
+    if(params.get('date_from')>params.get('date_to')){byId('reports-status').textContent='Дата начала должна быть не позже даты окончания.';return;}
     byId('reports-status').textContent='Формирование…';
+    byId('report-initial').hidden=true;byId('report-generate').disabled=true;reportForm.setAttribute('aria-busy','true');
     try{
         const result=await api('/api/timesheet/report-center?'+params,{method:'GET'});
         if(version!==reportVersion||session!==sessionRevision||!token)return;
         generatedReport={params,result};renderReport(result);byId('reports-status').textContent='';
-    }catch(error){if(version===reportVersion&&session===sessionRevision&&token)byId('reports-status').textContent=error.message;}
+    }catch(error){if(version===reportVersion&&session===sessionRevision&&token){byId('reports-status').textContent=error.message;byId('report-initial').hidden=false;}}
+    finally{if(version===reportVersion&&session===sessionRevision){byId('report-generate').disabled=false;reportForm.removeAttribute('aria-busy');}}
 });
 byId('report-export').addEventListener('click',async()=>{
     if(!generatedReport)return;

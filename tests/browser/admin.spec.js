@@ -603,3 +603,35 @@ test('workspace medical reasons overlap and numbered view slots remain independe
     const raw=await page.evaluate(()=>JSON.parse(localStorage.getItem('wokker_workspace_views_extra_v1')));
     expect(raw.med).toEqual({'3':{status:'all',priority:false,reason:'expired'}});
 });
+
+test('workspace permission editor never converts false or nonboolean platform grants into true',async({page})=>{
+    await login(page);
+    await page.route('**/api/admin/admins',route=>route.fulfill({json:{admins:[
+      {user_id:17,full_name:'Тест',is_super_admin:false,permissions:JSON.stringify({users_create:'false',users_edit:'1',news_write:'TRUE',sales_access:'true',control_access:1,control_manage:true})}
+    ]}}));
+    await page.route('**/api/admin/permissions-list',route=>route.fulfill({json:{permissions:workspacePermissions}}));
+    let payload;
+    await page.route('**/api/admin/set-permissions',route=>{payload=route.request().postDataJSON();return route.fulfill({json:{ok:true}});});
+    await page.locator('.nav-item[data-page="admins"]').click();
+    await page.getByRole('button',{name:'Права',exact:true}).click();
+    await expect(page.locator('.perm-checkbox[value="users_create"]')).not.toBeChecked();
+    await expect(page.locator('.perm-checkbox[value="sales_access"]')).not.toBeChecked();
+    await expect(page.locator('.perm-checkbox[value="control_access"]')).not.toBeChecked();
+    await expect(page.locator('.perm-checkbox[value="users_edit"]')).toBeChecked();
+    await expect(page.locator('.perm-checkbox[value="news_write"]')).toBeChecked();
+    await expect(page.locator('.perm-checkbox[value="control_manage"]')).toBeChecked();
+    await page.locator('.perm-checkbox[value="faq_edit"]').check();
+    page.once('dialog',d=>d.accept());
+    await page.locator('#perm-save').click();
+    await expect.poll(()=>payload).toEqual({user_id:17,permissions:{users_edit:true,news_write:true,control_manage:true,faq_edit:true}});
+});
+test('workspace permission controls respect legacy server values',async({page})=>{
+    await mockBackend(page);
+    await page.route('**/api/admin/me',route=>route.fulfill({json:{profile:{full_name:'Тест',login:'abc12',is_super_admin:false,position:'Менеджер',permissions:'{"users_create":"false","users_edit":"1","medbook_edit":"false"}'}}}));
+    await page.goto('/admin.html');
+    await page.locator('#login-login').fill('abc12');await page.locator('#login-password').fill('test-password');await page.locator('#login-btn').click();
+    await expect(page.locator('#app')).toBeVisible();
+    await expect(page.locator('#wk-overview-new-user')).toBeHidden();
+    await expect(page.locator('.workspace-doc-summary')).toBeHidden();
+    expect(await page.evaluate(()=>hasPerm('users_edit'))).toBe(true);
+});

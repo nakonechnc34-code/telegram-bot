@@ -118,10 +118,22 @@ function isHR() {
     return String(ME.position || '').trim().toUpperCase() === 'HR';
 }
 function canPublish() { return isSuperAdmin() || isHR(); }
+function workspaceAssignedPermission(permissions, key) {
+    let p=permissions;
+    if(typeof p==='string'){try{p=JSON.parse(p);}catch(_){return false;}}
+    if(!p||typeof p!=='object'||Array.isArray(p)||!Object.hasOwn(p,key))return false;
+    const value=p[key];
+    // Sales and CONTROL require literal boolean true. Other grants follow the server's legacy parser.
+    if(['sales_access','control_access','control_view_all','control_manage'].includes(key))return value===true;
+    return value===true||value===1||value==='1'||(typeof value==='string'&&value.toLowerCase()==='true');
+}
 function hasPerm(perm) {
     if (!ME) return false;
+    if (['sales_access','timesheet_access','control_access','control_view_all','control_manage'].includes(perm)) {
+        return ['role','direct'].includes(workspacePermissionCell(ME,perm));
+    }
     if (ME.is_super_admin || isHR()) return true;
-    return !!(ME.permissions && ME.permissions[perm]);
+    return workspaceAssignedPermission(ME.permissions,perm);
 }
 
 
@@ -2377,7 +2389,7 @@ async function openEditPermissions(uid) {
     ];
     const known = new Set(groups.flatMap(g => g[1]));
     groups.push(['Другие разрешения', permsList.filter(p => !known.has(p.key)).map(p => p.key)]);
-    const before = new Set(permsList.filter(p => activePerms[p.key]).map(p => p.key));
+    const before = new Set(permsList.filter(p => workspaceAssignedPermission(activePerms,p.key)).map(p => p.key));
     const escape = esc;
     const sections = groups.map(([title, keys]) => {
         const list = permsList.filter(p => keys.includes(p.key));

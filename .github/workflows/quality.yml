@@ -75,13 +75,25 @@ jobs:
       PGPASSWORD: ci
     steps:
       - uses: actions/checkout@v4
-      - name: Apply SQL migrations twice
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install application dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Apply actual application startup migrations twice
+        env:
+          DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/control_ci
+          ADMIN_PASSWORD: ci-only-placeholder-not-used-for-login
         run: |
-          for pass in 1 2; do
-            for migration in database/*.sql; do
-              psql -h localhost -U ci -d control_ci -v ON_ERROR_STOP=1 -f "$migration"
-            done
-          done
+          python - <<'PY'
+          from app import run_migrations
+          from db import close_pool
+          try:
+              run_migrations()
+              run_migrations()
+          finally:
+              close_pool()
+          PY
       - name: Verify notification schema
         run: |
           psql -h localhost -U ci -d control_ci -v ON_ERROR_STOP=1 -c "SELECT recipient_id, restaurant_key, event_kind, source_id, created_at, read_at FROM control_notifications LIMIT 0"
@@ -106,9 +118,6 @@ jobs:
           END $$;
           ROLLBACK;
           SQL
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
       - name: Validate actual notification generation SQL
         run: |
           python - <<'PY'

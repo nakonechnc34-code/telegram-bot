@@ -287,6 +287,13 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
 #approval-history .approval-event p{margin:4px 0;overflow-wrap:anywhere;white-space:pre-wrap}
 #approval-history .approval-event .row{flex-wrap:wrap;gap:6px}
 @media(max-width:560px){#approval-actions button{width:100%;white-space:normal}}
+#monthly-accrual-table,#payment-account-table,#register-list{max-width:100%;overflow-x:auto}
+#monthly-accrual-table th,#payment-account-table th{vertical-align:bottom}
+#monthly-accrual-rows .numeric,#payment-account-rows .numeric{font-variant-numeric:tabular-nums;text-align:right}
+#monthly-accrual-rows td:nth-child(8),#payment-account-rows td:nth-child(9){font-weight:700;color:var(--primary)}
+#monthly-accrual-rows td:first-child small,#payment-account-rows td:nth-child(2) small{display:block;color:var(--muted);font-weight:400}
+#monthly-accrual-rows td:nth-child(3),#payment-account-rows td:nth-child(4){white-space:nowrap}
+@media(min-width:1200px){#monthly-accrual-table th,#monthly-accrual-table td,#payment-account-table th,#payment-account-table td{padding:9px 8px}}
 </style>
 <script src="/timesheet.js" defer></script>
 </head>
@@ -358,7 +365,7 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
       <div class="summaryband" id="monthly-accrual-summary" hidden><div><small>За рабочие часы</small><strong id="monthly-earned">—</strong></div><div><small>Согласованные доплаты</small><strong id="monthly-extra">—</strong></div><div><small>Всего начислено</small><strong class="accent" id="monthly-total">—</strong></div></div>
       <section class="panel"><div class="panelhead"><h2>Начисления сотрудников</h2></div><p class="sub">За часы — по снимкам табелей, утверждённых HR.</p>
       <div class="filters"><label>Месяц <input type="month" id="monthly-accrual-month"></label><label id="monthly-accrual-territory-field" hidden>Территория <select id="monthly-accrual-territory"><option value="">Все территории</option></select></label><label>Ресторан <select id="monthly-accrual-restaurant"><option value="">Все рестораны</option></select></label><label>Сотрудник <input type="search" id="monthly-accrual-search" maxlength="200"></label><label>Сортировка <select id="monthly-accrual-sort"><option value="name">По имени</option><option value="amount">По начислению</option><option value="debt">По остатку</option></select></label></div>
-      <p id="monthly-accrual-status" role="status"></p><div class="tablebox"><table><thead><tr><th>Сотрудник</th><th>Ресторан</th><th>Период</th><th>Часы HR</th><th>Ставка</th><th>За часы</th><th>Доплаты</th><th>Начислено</th><th>Выплачено</th><th>Долг</th><th>Статус</th><th></th></tr></thead><tbody id="monthly-accrual-rows"></tbody></table></div></section>
+      <p id="monthly-accrual-status" role="status"></p><div class="tablebox" id="monthly-accrual-table" hidden><table><thead><tr><th>Сотрудник</th><th>Ресторан</th><th>Период</th><th>Часы HR</th><th>Ставка</th><th>За часы</th><th>Доплаты</th><th>Начислено</th><th>Выплачено</th><th>Долг</th><th>Статус</th><th></th></tr></thead><tbody id="monthly-accrual-rows"></tbody></table></div><div class="empty" id="monthly-accrual-empty" hidden><h3>Начисления не найдены</h3><p>Измените фильтры или проверьте наличие утверждённых табелей за выбранный месяц.</p></div></section>
       <dialog class="drawer" id="monthly-accrual-detail"><div class="panelhead"><h2 id="monthly-accrual-title"></h2><form method="dialog"><button>Закрыть</button></form></div><dl class="details" id="monthly-accrual-metrics"></dl><p class="sub">История операций доступна в реестрах выплат.</p><button type="button" id="monthly-accrual-registers">К реестрам</button></dialog>
     </div>
     <div id="period-accrual-panel" hidden>

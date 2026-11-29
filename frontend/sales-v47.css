@@ -173,3 +173,17 @@ dialog.v47-drawer::backdrop{background:#17233855}
 .v47-plan-summary .positive,.v47-channel-summary .positive{color:#16865d}
 .v47-plan-summary .negative,.v47-channel-summary .negative{color:#c92535}
 @media(max-width:850px){.executive-section-metrics.v47-channel-summary{grid-template-columns:minmax(0,1fr)}.v47-channel-card{padding:14px}}
+
+/* Consistent section title row, with only relevant filters visible. */
+.workspace[data-sales-view] .v47-overview-heading{display:block}
+.workspace[data-sales-view] .v47-page-head{justify-content:space-between}
+.workspace[data-sales-view] .content>.intro{margin-top:0}
+.workspace[data-sales-view] .content>.intro h2,.workspace[data-sales-view] .content>.intro p:first-of-type:not(.section-note){display:none}
+.workspace[data-sales-view] .content>.intro:not(:has(.section-note)):not(:has(button)){display:none}
+.workspace[data-sales-view="reports"] #sales-topbar-filters,.workspace[data-sales-view="imports"] #sales-topbar-filters{display:none!important}
+.workspace[data-sales-view="settings"] #sales-topbar-filters label:has(#restaurant-select){display:none!important}
+.workspace[data-sales-view="settings"] #sales-topbar-filters{justify-content:flex-start}
+.workspace[data-sales-view]:not([data-sales-view="overview"]) .content{padding-top:12px}
+#sales-mobile-filter-toggle[hidden]{display:none!important}
+@media(min-width:851px){.workspace[data-sales-view] .topbar{display:none!important}}
+@media(max-width:850px){.workspace[data-sales-view] .v47-page-head{flex-wrap:wrap;gap:10px}}

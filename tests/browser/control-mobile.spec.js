@@ -19,7 +19,12 @@ async function setup(page,{width=390,guest=false}={}){
         draft={answers:body.answers,revision:draft.revision+1};
         return route.fulfill({json:{revision:draft.revision}});
       }
-      if(key==='checks/complete'){completed=true;return route.fulfill({json:{score:100,violations:0}})}
+      if(key==='checks/complete'){
+        const body=route.request().postDataJSON();
+        if(body.revision!==draft.revision||JSON.stringify(body.answers)!==JSON.stringify(draft.answers))
+          return route.fulfill({status:409,json:{error:'draft_conflict'}});
+        completed=true;return route.fulfill({json:{score:100,violations:0}});
+      }
       if(key==='checks/photo')return route.fulfill({json:{id:1}});
       if(key==='checks/report')return route.fulfill({json:{completed_at:'2026-11-25T08:01:00Z',score:100,sections:[{title:'Кухня',questions:[{text:'Чистота',answer:'yes',critical:false}]}]}});
       if(key==='tasks/change'){submitted=true;return route.fulfill({json:{ok:true}})}
@@ -197,4 +202,23 @@ test('Mobile draft retry after network interruption',async({page})=>{
   await page.getByRole('button',{name:'Повторить сохранение черновика'}).click();
   await expect(page.locator('#checkForm')).toContainText('Черновик сохранён');
   expect(attempts).toBe(2);
+});
+
+test('Mobile refuses completion of a stale audit draft',async({page})=>{
+  await setup(page);
+  await page.getByRole('button',{name:'Открыть',exact:true}).click();
+  await page.locator('#checkForm select').selectOption('yes');
+  await expect(page.locator('#checkForm')).toContainText('Черновик сохранён');
+  let submitted=0;
+  await page.route('**/api/control/checks/complete',async route=>{
+    submitted++;
+    expect(route.request().postDataJSON().revision).toBe(1);
+    return route.fulfill({status:409,json:{error:'draft_conflict'}});
+  });
+  await page.getByRole('button',{name:'Завершить проверку'}).click();
+  await expect(page.locator('#checkForm')).toContainText('Черновик изменён в другой сессии');
+  await expect(page.locator('#checkForm select')).toHaveValue('yes');
+  await page.getByRole('button',{name:'Завершить проверку'}).click();
+  await expect(page.locator('#checkStatus')).toContainText('Дождитесь сохранения черновика или устраните конфликт');
+  expect(submitted).toBe(1);
 });

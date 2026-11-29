@@ -308,3 +308,13 @@ dialog.v47-drawer::backdrop{background:#17233855}
     margin:0 12px;padding:10px;gap:8px
   }
 }
+
+
+/* Territory bands and weighted totals in the restaurant passport. */
+.v47-analytics-panel .table .v47-passport-group th{
+  background:#f0f3f8;color:#526174;font-size:12px;text-align:left;padding-block:10px
+}
+.v47-analytics-panel .table .v47-passport-total th,
+.v47-analytics-panel .table .v47-passport-total td{
+  background:#f7f9fc;font-weight:650
+}

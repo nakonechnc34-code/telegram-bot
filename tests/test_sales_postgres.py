@@ -104,6 +104,10 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch):
             assert {r["key"] for r in data["executive_restaurants"]} == {"a", "empty"}
             rows = {r["key"]: r for r in data["executive_restaurants"]}
             assert rows["a"]["current"]["sales"] == 1000
+            assert rows["a"]["current"]["hall_checks"] == 8
+            assert rows["a"]["current"]["delivery_checks"] == 2
+            assert rows["a"]["current"]["hall_avg_check"] == 100
+            assert rows["a"]["previous"]["delivery_checks"] == 3
             assert rows["a"]["previous"]["sales"] == 800
             assert rows["empty"]["current"] is None
             assert data["turnover_chart"]["points"][16]["has_data"] is False

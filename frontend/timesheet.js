@@ -2893,6 +2893,8 @@ function renderWorkspaceSettings(data){
 }
 async function loadWorkspaceSettings(initial=false){
     const version=++workspaceVersion,session=sessionRevision;
+    workspaceSettings=null;
+    for(const id of ['workspace-general-form','workspace-options-form'])byId(id).hidden=true;
     try{
         const data=await api('/api/timesheet/workspace',{method:'GET'});
         if(version!==workspaceVersion||session!==sessionRevision||!token)return;
@@ -2913,7 +2915,14 @@ for(const [id,status] of [['workspace-general-form','workspace-general-status'],
             const data=await api('/api/timesheet/workspace',{body:JSON.stringify(body)});
             if(version!==workspaceVersion||session!==sessionRevision||!token)return;
             renderWorkspaceSettings(data);byId(status).textContent='Настройки сохранены';
-        }catch(error){if(version===workspaceVersion&&session===sessionRevision)byId(status).textContent=error.message;}
+        }catch(error){
+            if(version===workspaceVersion&&session===sessionRevision&&token){
+                if(error.status===409){
+                    await loadWorkspaceSettings();
+                    if(workspaceVersion===version+1&&session===sessionRevision&&token&&workspaceSettings)byId(status).textContent='Настройки изменены другим пользователем. Загружены актуальные значения; проверьте их перед сохранением.';
+                }else byId(status).textContent=error.message;
+            }
+        }
         finally{button.disabled=false;}
     });
 }

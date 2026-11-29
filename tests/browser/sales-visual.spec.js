@@ -28,6 +28,8 @@ for(const viewport of [{name:'desktop',width:1440,height:1000},{name:'tablet-lan
   test('Sales visual audit '+viewport.name,async ({page},testInfo)=>{
     test.setTimeout(90000);
     await page.setViewportSize({width:viewport.width,height:viewport.height});
+    // Capture settled visual states rather than a partially transparent entrance frame.
+    await page.emulateMedia({reducedMotion:'reduce'});
     // Freeze only Date; animations and network waits continue normally.
     await page.clock.setFixedTime(new Date('2026-11-28T13:00:00Z'));
     const errors=[];
@@ -113,6 +115,7 @@ for(const viewport of [{name:'desktop',width:1440,height:1000},{name:'tablet-lan
       await page.locator('.sales-report-catalog-row').nth(index).click();
       await expect(page.locator(ready)).toBeVisible();
       await page.evaluate(()=>window.scrollTo(0,0));
+      await expect(page.locator('#sales-page-content > .panel')).toHaveCSS('opacity','1');
       const screenshot=path.join(out,'report-'+name+'.png');
       await page.screenshot({path:screenshot,fullPage:true,animations:'disabled'});
       await testInfo.attach('report-'+name,{path:screenshot,contentType:'image/png'});

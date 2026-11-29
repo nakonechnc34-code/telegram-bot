@@ -583,7 +583,7 @@ async def check_report(request):
 @routes.post("/api/control/checks/operational")
 async def operational_report(request):
     """Read-only Operational 3.0 data contract, independent of the legacy report."""
-    from routes.control_operational import build_report
+    from routes.control_operational import build_report, compare_network, compare_repeats
     user = await control_user(request)
     if not user:
         return web.json_response({"error": "forbidden"}, status=403, headers=NO_STORE)
@@ -608,7 +608,9 @@ async def operational_report(request):
             if not row:
                 return web.json_response({"error": "not_found"}, status=404, headers=NO_STORE)
             photo_rows = await conn.fetch("SELECT id,question_key FROM control_check_photos WHERE check_id=$1", row["id"])
-            history = await conn.fetch("""SELECT c.completed_at,c.score FROM control_checks c
+            history = await conn.fetch("""SELECT c.completed_at,c.score,c.answers,
+                ARRAY(SELECT p.question_key FROM control_check_photos p WHERE p.check_id=c.id) AS photo_keys
+                FROM control_checks c
                 WHERE c.restaurant_key=$1 AND c.version_id=$2 AND
                 (c.completed_at,c.id)<=($3,$4) AND c.completed_at IS NOT NULL
                 AND ($5::bigint IS NULL OR c.guest_id=$5)
@@ -622,11 +624,28 @@ async def operational_report(request):
                           ORDER BY p.id DESC LIMIT 100) AS after_photo_ids
                     FROM control_tasks t WHERE t.check_id=$1 AND ($2::boolean OR t.assignee_id=$3)
                     ORDER BY t.id""", row["id"],task_manager(user) and not mobile_session(user),user["user_id"])
+            network_rows = None
+            if guest_id is None and scope is None:
+                # The cutoff is the audit time, not PDF download time. A later audit
+                # or a different template version must not change this comparison.
+                network_rows = await conn.fetch("""WITH latest AS (
+                    SELECT DISTINCT ON (c.restaurant_key) c.id,c.restaurant_key,c.score,c.answers
+                    FROM control_checks c WHERE c.version_id=$1
+                    AND c.completed_at >= $2::timestamptz-INTERVAL '90 days'
+                    AND (c.completed_at,c.id)<=($2,$3)
+                    ORDER BY c.restaurant_key,c.completed_at DESC,c.id DESC
+                )
+                SELECT latest.score,latest.answers,
+                    ARRAY(SELECT p.question_key FROM control_check_photos p
+                          WHERE p.check_id=latest.id) AS photo_keys FROM latest""",
+                    row["version_id"],row["completed_at"],row["id"])
             generated_at = await conn.fetchval("SELECT NOW()")
     definition = json.loads(row["definition"]) if isinstance(row["definition"],str) else row["definition"]
     answers = json.loads(row["answers"]) if isinstance(row["answers"],str) else row["answers"]
     sections = report_sections(definition,answers or {},{p["question_key"]:str(p["id"]) for p in photo_rows})
-    result = build_report(row,definition,sections,history,tasks,generated_at)
+    network = compare_network(row,definition,network_rows,report_sections) if network_rows is not None else None
+    repeats = compare_repeats(definition,sections,history,report_sections) if guest_id is None else None
+    result = build_report(row,definition,sections,history,tasks,generated_at,network,repeats)
     return web.json_response({"report":result},headers=NO_STORE)
 
 

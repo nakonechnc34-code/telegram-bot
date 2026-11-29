@@ -160,6 +160,24 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch, tmp_path):
             assert settings["turnover"]["methods"] == {"Cash":1199,"App":200}
             assert "Secret" not in settings["methods"]
             await call(sales.sales_order_type_settings, {"action":"save","mapping":{}}, status=403)
+            # Reject non-object bodies and invalid channel mappings without changing storage.
+            original_mapping = await conn.fetchval("SELECT mapping FROM sales_order_type_settings WHERE id=1")
+            for malformed in (None, [], "bad", 1, {"action":"unknown"},
+                              {"action":"save","mapping":{"Cash":"invalid"}},
+                              {"action":"save","mapping":{"":"Зал"}},
+                              {"action":"save","mapping":[]},
+                              {"date_from":"2026-11-29","date_to":"2026-11-28"}):
+                await call(sales.sales_order_type_settings, malformed, admin, 400)
+            assert await conn.fetchval("SELECT mapping FROM sales_order_type_settings WHERE id=1") == original_mapping
+            changed = {"Cash":"Доставка","App":"Зал"}
+            await call(sales.sales_order_type_settings, {"action":"save","mapping":changed}, admin)
+            settings = await call(sales.sales_order_type_settings, {"action":"get",**day})
+            assert settings["mapping"] == changed and settings["can_edit"] is False
+            changed_hall = await call(sales.sales_dashboard, {"period":"1d","channel":"hall"})
+            assert changed_hall["overview"]["total_sales"] == 200
+            changed_delivery = await call(sales.sales_dashboard, {"period":"1d","channel":"delivery"})
+            assert changed_delivery["overview"]["total_sales"] == 800
+            await call(sales.sales_order_type_settings, {"action":"save","mapping":{"Cash":"Зал","App":"Доставка"}}, admin)
             plans = await call(sales.sales_plans, {"action":"get",**day})
             assert all(r["plan"] is None for r in plans["restaurants"])
             await call(sales.sales_plans, {"action":"save","restaurant_key":"a","amount":"2000",**day}, status=403)
@@ -286,6 +304,94 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch, tmp_path):
             assert await conn.fetchval(
                 "SELECT SUM(total_amount) FROM sales_records WHERE restaurant_key='a' AND sale_date='2026-11-28'") == 1399
 
+        finally:
+            await conn.execute("RESET search_path")
+            await conn.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+            await conn.close()
+
+    asyncio.run(scenario())
+
+
+def test_sales_session_revocation_and_isolation_postgres(monkeypatch):
+    """Call the actual authorization wrapper using hashed sessions in PostgreSQL."""
+    import hashlib
+
+    class Request(dict):
+        app = None
+
+        def __init__(self, token=None, body=None):
+            super().__init__(body=body)
+            self.headers = {"Authorization": "Bearer " + token} if token else {}
+
+        async def json(self):
+            return self["body"]
+
+    async def scenario():
+        conn = await asyncpg.connect(DSN)
+        schema = "sales_auth_ci_" + uuid4().hex
+        token = "sales-test-" + uuid4().hex
+        admin_token = "admin-test-" + uuid4().hex
+        expired_token = "expired-test-" + uuid4().hex
+        unrelated_token = "control-test-" + uuid4().hex
+        digest = lambda value: hashlib.sha256(value.encode("utf-8")).hexdigest()
+        try:
+            await conn.execute(f'CREATE SCHEMA "{schema}"')
+            await conn.execute(f'SET search_path TO "{schema}"')
+            await conn.execute("""
+                CREATE TABLE users (
+                    user_id bigint PRIMARY KEY, full_name text,
+                    is_admin boolean NOT NULL, is_super_admin boolean NOT NULL,
+                    is_fired boolean NOT NULL DEFAULT false, permissions jsonb
+                );
+                INSERT INTO users VALUES
+                    (1,'Admin',true,true,false,'{}'),
+                    (2,'Manager',true,false,false,'{"sales_access":true}'),
+                    (3,'Employee',false,false,false,'{"sales_access":true}');
+                CREATE TABLE web_sessions (token text PRIMARY KEY, user_id bigint);
+            """)
+            migration = (ROOT / "database/005_sales_sessions.sql").read_text(encoding="utf-8")
+            await conn.execute(migration)
+            await conn.execute(migration)
+            await conn.execute("INSERT INTO web_sessions VALUES ($1,1)", unrelated_token)
+            await conn.execute("INSERT INTO sales_sessions(token_hash,user_id) VALUES ($1,2),($2,1)",
+                               digest(token),digest(admin_token))
+            await conn.execute("INSERT INTO sales_sessions(token_hash,user_id,expires_at) "
+                               "VALUES ($1,2,NOW()-INTERVAL '1 second')",digest(expired_token))
+
+            class Pool:
+                @asynccontextmanager
+                async def acquire(self):
+                    yield conn
+
+            monkeypatch.setattr(sales.db,"get_pool",lambda app:Pool())
+
+            async def me(value, status=200):
+                response = await sales.sales_me(Request(value))
+                assert response.status == status, response.text
+                return json.loads(response.text)
+
+            assert (await me(token))["layout_scope"] == "2"
+            assert (await me(admin_token))["layout_scope"] == "1"
+            for denied in (None, "short", expired_token, unrelated_token, digest(token)):
+                await me(denied,403)
+            await conn.execute("UPDATE users SET permissions='{}' WHERE user_id=2")
+            await me(token,403)
+            await conn.execute("UPDATE users SET permissions='{\"sales_access\":true}',is_fired=true WHERE user_id=2")
+            await me(token,403)
+            await conn.execute("UPDATE users SET is_fired=false,is_admin=false WHERE user_id=2")
+            await me(token,403)
+            await conn.execute("UPDATE users SET is_admin=true WHERE user_id=2")
+            await me(token)
+            # Even a regular employee with the flag cannot use Sales.
+            employee_token = "employee-test-" + uuid4().hex
+            await conn.execute("INSERT INTO sales_sessions(token_hash,user_id) VALUES($1,3)",digest(employee_token))
+            await me(employee_token,403)
+            response = await sales.sales_logout(Request(token))
+            assert response.status == 200
+            await me(token,403)
+            assert not await conn.fetchval("SELECT EXISTS(SELECT 1 FROM sales_sessions WHERE token_hash=$1)",digest(token))
+            await me(admin_token)
+            assert await conn.fetchval("SELECT COUNT(*) FROM web_sessions") == 1
         finally:
             await conn.execute("RESET search_path")
             await conn.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')

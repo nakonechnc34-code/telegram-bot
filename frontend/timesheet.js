@@ -1782,6 +1782,7 @@ function resetStaff() {
     byId('staff-card-title').textContent='';
     byId('staff-rate-link').hidden=true;
     byId('staff-rows').replaceChildren();
+    byId('staff-list-table').hidden=true;byId('staff-list-empty').hidden=true;
     byId('staff-card-details').replaceChildren();
     byId('staff-status').textContent = '';
     if (byId('staff-card').open) byId('staff-card').close();
@@ -1835,6 +1836,7 @@ function renderStaff() {
         if (!territoryMatches(employee.restaurant_key,'staff-territory') || (restaurant && employee.restaurant_key !== restaurant)) continue;
         if (search && ![employee.full_name,employee.personnel_number].join(' ').toLocaleLowerCase('ru').includes(search)) continue;
         const row = fillPaymentRow(body,[employee.full_name,employee.restaurant_name,staffTerritory(employee.restaurant_key),Number(employee.rate)>0?rub.format(employee.rate):'Не назначена',null]);
+        const name=document.createElement('strong');name.textContent=employee.full_name;row.cells[0].replaceChildren(name);
         if (employee.personnel_number) {
             const personnel = document.createElement('small');
             personnel.textContent = '№ '+employee.personnel_number;
@@ -1851,6 +1853,7 @@ function renderStaff() {
             const rate=document.createElement('button');rate.type='button';rate.textContent=staffPermissions.can_manage?'Изменить ставку':'Запросить ставку';rate.onclick=()=>editStaffRate(employee);row.cells[4].append(rate);
         }
     }
+    byId('staff-list-table').hidden=!body.rows.length;byId('staff-list-empty').hidden=!!body.rows.length;
     byId('staff-status').textContent = body.rows.length ? '' : 'Сотрудники не найдены';
 }
 async function loadStaff() {
@@ -1875,6 +1878,7 @@ async function loadStaff() {
             const rows=requests.value.requests||[];
             for(const q of rows){
                 const row=fillPaymentRow(byId('staff-request-rows'),[q.full_name,q.proposed_rate,q.reason,({pending:'На рассмотрении',approved:'Согласовано',rejected:'Отклонено'})[q.status]||q.status,null]);
+                const badge=document.createElement('span');badge.className='badge '+({pending:'warn',approved:'ok',rejected:'err'}[q.status]||'info');badge.textContent=row.cells[3].textContent;row.cells[3].replaceChildren(badge);
                 if(staffPermissions.can_manage&&q.status==='pending')for(const [decision,label] of [['approved','Согласовать'],['rejected','Отклонить']]){
                     const button=document.createElement('button');button.type='button';button.textContent=label;
                     button.onclick=()=>decideStaffRate(q,decision,label);row.cells[4].append(button);
@@ -2498,6 +2502,7 @@ function renderKinds(){
     for(const item of kindRows){
         if(!item.name.toLocaleLowerCase('ru').includes(search))continue;
         const row=fillPaymentRow(body,[item.name,item.active?'Активен':'Деактивирован',null]);
+        const badge=document.createElement('span');badge.className='badge '+(item.active?'ok':'warn');badge.textContent=row.cells[1].textContent;row.cells[1].replaceChildren(badge);
         const button=document.createElement('button');button.type='button';button.textContent='Редактировать';button.onclick=()=>openDirectory('kind',item);row.cells[2].replaceChildren(button);
     }
     byId('kind-status').textContent=body.rows.length?'':'Виды не найдены';
@@ -2654,6 +2659,8 @@ async function openPayments() {
         for(const company of companies.value.companies){
             for(const item of (company.history.length?company.history:[{}])){
                 const row=fillPaymentRow(byId('payment-company-rows'),[company.name+' · №'+company.id,company.active?'Активна':'Неактивна',item.coefficient,item.from,item.created_by,item.created_at,company.tax_id,null]);
+                const name=document.createElement('strong'),id=document.createElement('small');name.textContent=company.name;id.textContent='№'+company.id;row.cells[0].replaceChildren(name,id);
+                const badge=document.createElement('span');badge.className='badge '+(company.active?'ok':'warn');badge.textContent=row.cells[1].textContent;row.cells[1].replaceChildren(badge);
                 const edit=document.createElement('button');edit.type='button';edit.textContent='Карточка / редактировать';edit.onclick=()=>openDirectory('company',company);row.cells[7].replaceChildren(edit);
                 row.dataset.search=(company.name+' '+company.id+' '+(company.tax_id||'')).toLocaleLowerCase('ru');
                 row.dataset.state=company.active?'active':'inactive';

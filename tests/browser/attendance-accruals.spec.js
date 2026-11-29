@@ -61,6 +61,9 @@ for(const width of [1440,390]){
     await openAttendanceNavigation(page);
     await page.locator('aside nav [data-page="2"]').click();
     await expect(page.locator('#monthly-accrual-rows tr')).toHaveCount(2);
+    await expect(page.locator('#monthly-accrual-table')).toBeVisible();
+    await expect(page.locator('#monthly-accrual-empty')).toBeHidden();
+    await expect(page.locator('#monthly-accrual-rows tr').first().locator('td').nth(2)).toHaveText('11.2026');
     await expect(page.locator('#monthly-accrual-rows .badge.info')).toHaveCount(2);
     await expect(page.locator('#monthly-accrual-rows tr').first().locator('td').nth(1)).toContainText('Территория ТУ №10');
     await expect(page.locator('#monthly-accrual-rows tr').first().locator('td').nth(7)).toHaveCSS('white-space','nowrap');
@@ -81,6 +84,8 @@ for(const width of [1440,390]){
     await expect(page.locator('#monthly-accrual-detail')).toBeHidden();
     await expect(page.locator('#monthly-accrual-metrics')).toBeEmpty();
     await expect(page.locator('#monthly-accrual-status')).toHaveText('Начисления не найдены');
+    await expect(page.locator('#monthly-accrual-empty')).toBeVisible();
+    await expect(page.locator('#monthly-accrual-table')).toBeHidden();
     await expect(page.locator('#monthly-accrual-export')).toBeDisabled();
     expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
   });

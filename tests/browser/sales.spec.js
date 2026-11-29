@@ -568,3 +568,19 @@ test('V4.7 channel cards show scoped receipts and average checks without inventi
   await expect(delivery.locator('.v47-channel-mini strong').nth(1)).toHaveText('—');
   await expect(page.locator('#exec-analytics-result')).toContainText('Доставка ↓ / зал ↑');
 });
+
+test('Management pages expose only relevant filters and import history ignores analytics selection',async ({page})=>{
+  await openSales(page);
+  const requests=[];
+  await page.route('**/api/sales/dashboard',route=>{requests.push(route.request().postDataJSON());return route.fulfill({json:{success:true,data:{overview:{total_sales:0,has_data:false},imports:[]}}});});
+  await page.locator('#sales-sidebar [data-view="reports"]').click();
+  await expect(page.locator('#v47-page-title')).toHaveText('Отчёты');
+  await expect(page.locator('#sales-topbar-filters')).toBeHidden();
+  await page.locator('#sales-sidebar [data-view="imports"]').click();
+  await expect(page.getByText('История загрузок',{exact:true})).toBeVisible();
+  expect(requests.at(-1)).toMatchObject({restaurant_key:null,restaurant_keys:null,period:'1d',channel:'all'});
+  await expect(page.locator('#sales-topbar-filters')).toBeHidden();
+  await page.locator('#sales-sidebar [data-view="overview"]').click();
+  await expect(page.locator('#restaurant-select')).toBeVisible();
+  await expect(page.locator('#v47-page-title')).toHaveText('Обзор продаж');
+});

@@ -47,6 +47,16 @@ test('matching registry search, create, update, delete and history', async ({pag
   await registry.getByRole('button',{name:'Сохранить соответствие'}).click();
   const row = page.locator('#registry-rows tr').filter({hasText:'new'});
   await expect(row).toContainText('Активно');
+  await expect(row.locator('td').nth(3)).toHaveText('Test Beta · 042');
+  const listSearch = page.locator('#registry-list-search');
+  await listSearch.fill('042');
+  await expect(page.locator('#registry-rows tr:visible')).toHaveCount(1);
+  await expect(row).toBeVisible();
+  await listSearch.fill('missing');
+  await expect(page.locator('#registry-rows tr:visible')).toHaveCount(0);
+  await expect(page.locator('#registry-list-empty')).toBeVisible();
+  await listSearch.fill('');
+  await expect(page.locator('#registry-list-empty')).toBeHidden();
   await row.getByRole('button',{name:'Изменить'}).click();
   await target.selectOption('1');
   await registry.getByRole('button',{name:'Сохранить соответствие'}).click();

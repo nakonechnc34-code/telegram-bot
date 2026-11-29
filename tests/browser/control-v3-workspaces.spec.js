@@ -139,6 +139,7 @@ test('Mobile audit saves, restores, reports and submits correction '+mobileWidth
   if(key==='checks/complete'){expect(body.revision).toBe(revision);expect(body.answers).toEqual({'0:0':{value:'yes',comment:''},'0:1':{value:'7',comment:'Выше нормы'}});expect(photos).toEqual(['0:1']);completed=true;return{score:50,violations:1}}
   if(key==='checks/report')return{report:{id:7,definition,restaurant_name:check.restaurant_name,version:1,due_at:check.due_at,completed_at:'2090-01-01T11:00:00Z',score:50,summary:{earned:5,possible:10,passed:1,failed:1,excluded:0,evidence:0,unanswered:0,unknown:0},sections:[{title:'Кухня',earned:5,possible:10,score:50,failed:1,items:[{...definition.sections[0].questions[0],value:'yes',status:'passed'},{...definition.sections[0].questions[1],value:'7',comment:'Выше нормы',status:'failed',photo_id:'12'}]}]}};
   if(key==='checks/report/photo')return{__response:{contentType:'image/png',body:png}};
+  if(key==='checks/operational/pdf'){expect(body).toEqual({id:7});expect(req.headers().authorization).toBe('Bearer test');return{__response:{contentType:'application/pdf',body:'%PDF-1.4\n%%EOF'}};
   if(key==='tasks')return{user_id:2,tasks:[{id:21,assignee_id:2,status:taskStatus,description:'Температура холодильника',restaurant_key:'a',restaurant_name:'Тестовый ресторан',critical:true}]};
   if(key==='tasks/change'){if(body.action==='start')taskStatus='in_progress';else if(body.action==='submit'){expect(body.comment).toBe('Исправлено');expect(body.photo).toBeTruthy();taskStatus='review'}return{ok:true}}
   if(key==='tasks/evidence')return{before:null,after:[],history:[]};
@@ -174,6 +175,13 @@ test('Mobile audit saves, restores, reports and submits correction '+mobileWidth
  await expect(page.locator('.control-report')).toContainText('50%');
  await expect(page.locator('.control-report')).toContainText('Выше нормы');
  await expect(page.locator('.control-report')).toContainText('Нарушение');
+ await expect(page.getByRole('link',{name:'Открыть Operational 3.0'})).toHaveAttribute('href','/control/operational#id=7');
+ const download=page.waitForEvent('download');
+ await page.getByRole('button',{name:'Скачать PDF',exact:true}).click();
+ expect((await download).suggestedFilename()).toBe('WOKKER-Operational-7.pdf');
+ await page.getByRole('button',{name:'Поделиться ссылкой'}).click();
+ await expect(page.getByLabel('Защищённая ссылка')).toHaveValue('https://wokkeruser.ru/control/operational#id=7');
+ await expect(page.getByRole('button',{name:'Печать базового отчёта'})).toBeVisible();
  await fitsViewport(page);
  if(mobileWidth===390)await capture(page,'06-mobile-report');
  await page.locator('#navigation button[data-page=corrections]').click();

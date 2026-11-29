@@ -1,250 +1,416 @@
 <!doctype html>
 <html lang="ru">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Табель · Wokker</title>
-  <style>
-    body { margin: 0; font: 16px system-ui, sans-serif; color: #172033; background: #f4f6fa; }
-    main { max-width: 1050px; margin: auto; padding: 24px; }
-    header, .toolbar, form { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-    header { justify-content: space-between; }
-    section { background: white; padding: 16px; border: 1px solid #dce2ed; border-radius: 12px; margin-block: 16px; }
-    label { display: inline-flex; align-items: center; gap: 6px; }
-    input, select, button { font: inherit; padding: 6px 8px; max-width: 100%; }
-    button { cursor: pointer; }
-    table { width: 100%; border-collapse: collapse; }
-    th, td { text-align: left; padding: 10px; border-bottom: 1px solid #e6eaf1; }
-    .table { overflow: auto; }
-    dialog { max-width: min(90vw, 500px); border: 1px solid #c5cedd; border-radius: 12px; }
-    #edit-form label { flex: 1 1 100%; justify-content: space-between; }
-    [role="status"] { white-space: pre-line; }
-    #matrix-scroll{max-height:65vh;min-width:0;padding:0;overscroll-behavior-x:contain}
-    #matrix-scroll table{width:max-content;min-width:100%;border-collapse:separate;border-spacing:0}
-    #matrix-scroll th,#matrix-scroll td{text-align:center;min-width:48px;padding:6px}
-    #matrix-scroll th{position:sticky;top:0;background:#f4f6fa;z-index:2}
-    #matrix-scroll .employee-col{position:sticky;left:0;min-width:160px;max-width:220px;text-align:left;background:white;z-index:1}
-    #matrix-scroll th.employee-col{z-index:3;background:#f4f6fa}
-    #matrix-scroll .group-row td{background:#e6eaf1;font-weight:bold}
-    #matrix-scroll .cell-button{width:100%;min-height:36px;border:1px solid #dce2ed;border-radius:5px;background:white}
-    #matrix-scroll .weekend{color:#b91c1c}
-    [hidden]{display:none!important}
-    body{display:grid;grid-template-columns:240px minmax(0,1fr);min-height:100vh}
-    aside{background:#26354a;color:white;padding:24px 16px}
-    aside strong{display:block;font-size:21px;margin-bottom:24px}
-    nav{display:grid;gap:8px}
-    nav button{text-align:left;background:transparent;color:white;border:0;border-radius:8px;padding:12px}
-    nav button[aria-current="page"]{background:#b91c1c}
-    main{box-sizing:border-box;width:100%;max-width:1400px}
-    .home-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}
-    .home-grid button{background:white;border:1px solid #dce2ed;border-radius:10px;padding:20px;text-align:left;color:#26354a}
-    @media(max-width:700px){body{display:block}aside{padding:12px}aside strong{margin-bottom:12px}nav{grid-template-columns:repeat(2,minmax(0,1fr))}main{padding:12px}}
-    /* Workspace refresh */
-    :root{color-scheme:light;--ink:#182335;--muted:#64748b;--line:#e2e8f0;--accent:#b91c1c}
-    *{box-sizing:border-box}
-    body{font:14px/1.5 system-ui,sans-serif;background:#f5f7fa;grid-template-columns:224px minmax(0,1fr)}
-    aside{background:#172334;position:sticky;top:0;height:100dvh;padding:28px 14px;overflow:auto}
-    aside strong{font-size:18px;letter-spacing:.06em;padding:0 10px}
-    nav button{font-weight:550;color:#cbd5e1;transition:background .15s}
-    nav button:hover{background:#2b394d;color:white}
-    nav button[aria-current="page"]{background:#b91c1c;color:white}
-    main{max-width:none;margin:0;padding:32px;min-width:0}
-    header h1{font-size:28px;letter-spacing:-.035em;margin:0}
-    header a{color:var(--muted);text-decoration:none;font-weight:600}
-    section{border-color:var(--line);box-shadow:0 2px 8px #17233406;border-radius:14px}
-    .toolbar{gap:12px;padding:16px;align-items:end}
-    .toolbar label{display:grid;gap:5px;color:var(--muted);font-size:12px;font-weight:600}
-    input,select,button{border:1px solid #d5deea;border-radius:8px;background:white;color:var(--ink);padding:9px 12px}
-    button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid #b91c1c;outline-offset:2px}
-    #prev,#next{min-width:40px;font-size:17px;padding:6px}
-    #period-title{align-self:center;font-size:15px;color:var(--ink);white-space:nowrap}
-    #export{background:var(--accent);color:white;border-color:var(--accent);font-weight:600;margin-left:auto}
-    .matrix-legend{display:flex;gap:14px;flex-wrap:wrap;color:var(--muted);font-size:12px;margin:14px 0}
-    .matrix-legend b{color:var(--ink)}
-    #matrix-scroll{max-height:72vh;border-radius:14px;box-shadow:0 4px 16px #17233408}
-    #matrix-scroll th,#matrix-scroll td{padding:8px 10px;min-width:64px;border-bottom:1px solid #edf0f4;font-variant-numeric:tabular-nums}
-    #matrix-scroll th{background:#f0f3f8;font-size:12px;font-weight:700;color:#475569}
-    #matrix-scroll .employee-col{width:250px;min-width:250px;max-width:250px;padding:10px 14px;box-shadow:2px 0 5px #17233408}
-    #matrix-scroll th.employee-col{background:#f0f3f8}
-    .employee-name{display:block;font-weight:650;color:var(--ink);line-height:1.35}
-    .employee-position{display:block;color:var(--muted);font-size:11px;margin-top:3px}
-    #matrix-scroll .restaurant-row td{background:#26354a;color:white;border-bottom:0;padding-block:10px}
-    #matrix-scroll .restaurant-row .employee-col{font-weight:700}
-    #matrix-scroll .total-row td{background:#eef2f7;color:#334155;font-weight:700}
-    #matrix-scroll .cell-button{min-height:34px;border:1px solid transparent;background:#f6f8fb;color:#94a3b8;font-weight:600;border-radius:7px;padding:5px 8px}
-    #matrix-scroll .cell-button.has-hours{background:#e8f4ed;color:#166534}
-    #matrix-scroll .cell-button.has-status{background:#fff3dc;color:#92400e}
-    #matrix-scroll .cell-button:hover{border-color:#94a3b8;filter:brightness(.97)}
-    #matrix-scroll .employee-row:hover td{background:#fafbfd}
-    #matrix-scroll .hours-total{font-weight:700;color:#172334;background:#f8fafc}
-    #matrix-scroll .weekend{color:#b91c1c}
-    #status:empty{display:none}
-    dialog{padding:24px;box-shadow:0 20px 60px #17233433}
-    dialog::backdrop{background:#17233466}
-    @media(max-width:900px){body{display:block}aside{position:static;height:auto;padding:14px}nav{grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:4px}nav button{padding:9px}main{padding:16px}#matrix-scroll .employee-col{width:170px;min-width:170px;max-width:170px}#export{margin-left:0}}
-  #login-panel{grid-column:1/-1;width:min(420px,92vw);margin:10vh auto;padding:32px}#login-panel form{display:grid;gap:16px}#login-panel label{display:grid}#login-panel button{background:#b91c1c;color:white}body:has(#login-panel:not([hidden])){display:block}
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="Табели, согласования и выплаты WOKKER.">
+<title>WOKKER ТАБЕЛЬ 2.0</title>
+<style>
+:root{color-scheme:light;--bg:#f3f6fd;--surface:#fff;--soft:#eef3ff;--ink:#152442;--muted:#4e5e7b;--line:#d8e2f2;--control:#7b8dab;--primary:#234ec9;--on:#fff;--side:#fff;--r:20px;--small:11px;--gap:24px;--pad:26px;--heading:system-ui,sans-serif;--shadow:0 6px 20px #233e8010}
+[data-theme=hr]{--bg:#101a25;--surface:#172634;--soft:#213647;--ink:#f2fbff;--muted:#b4c7d7;--line:#354d60;--control:#8da5b7;--primary:#69e1b7;--on:#102721;--side:#13202c;--r:11px;--small:7px;--gap:16px;--pad:20px;--shadow:none;color-scheme:dark}
+[data-theme=premium]{--bg:#f5f1ea;--surface:#fffdf9;--soft:#efe8da;--ink:#27241e;--muted:#60574a;--line:#ded4c2;--control:#897963;--primary:#594020;--on:#fff;--side:#fbf7f0;--r:4px;--small:3px;--gap:28px;--pad:28px;--heading:Georgia,serif;--shadow:none}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 system-ui,sans-serif}button,input,select{font:inherit;color:inherit}button,select{cursor:pointer}button{min-height:44px;border:1px solid var(--line);border-radius:var(--small);padding:8px 14px;background:var(--surface);display:inline-flex;gap:8px;align-items:center;justify-content:center;font-weight:650;text-align:left}button:hover:not(:disabled){background:var(--soft)}button:disabled{opacity:.55;cursor:default}.primary,.primary:hover:not(:disabled){background:var(--primary);color:var(--on);border-color:var(--primary)}.primary:hover:not(:disabled){filter:brightness(.9)}.quiet{background:transparent;border-color:transparent}.danger{color:#a52530}[data-theme=hr] .danger{color:#ffabb3}:focus-visible{outline:3px solid var(--primary);outline-offset:3px}a{color:var(--primary)}.skip{position:fixed;z-index:5;left:12px;top:-100px;background:var(--surface);padding:10px}.skip:focus{top:12px}svg.icon{width:19px;height:19px;flex:none;stroke:currentColor;stroke-width:1.65;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.shell{min-height:100vh;display:grid;grid-template-columns:252px minmax(0,1fr)}aside{background:var(--side);border-right:1px solid var(--line);padding:25px 17px 18px;display:flex;flex-direction:column;gap:30px;position:sticky;top:0;height:100vh}.brand{display:flex;gap:12px;align-items:center;padding:0 7px;line-height:1.2}.brandmark{display:grid;place-items:center;width:45px;height:45px;border-radius:13px;background:var(--primary);color:var(--on)}.brandmark svg{width:26px;height:26px}.brand strong{font-size:20px;letter-spacing:.04em}.brand small{display:block;color:var(--muted);letter-spacing:.15em;font-weight:700;font-size:10px;margin-top:3px}nav{display:grid;gap:5px}nav button{justify-content:flex-start;width:100%;border-color:transparent;background:transparent}nav button[aria-current=page],.tabs button[aria-current=page]{background:var(--soft);color:var(--primary);border-color:var(--line)}.navcount{margin-left:auto}.identity{margin-top:auto;padding:14px 7px 0;border-top:1px solid var(--line);display:flex;gap:10px;align-items:center}.identity small{display:block;color:var(--muted)}.avatar,.tile{display:grid;place-items:center;background:var(--soft);color:var(--primary);width:40px;height:40px;border-radius:var(--small);flex:none}.top{min-height:72px;background:var(--surface);border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px clamp(16px,4vw,52px)}.crumb{display:flex;gap:8px;align-items:center;color:var(--muted)}.top label{display:flex;gap:8px;align-items:center;color:var(--muted)}main{max-width:1550px;margin:auto;padding:34px clamp(16px,4vw,52px) 48px;min-width:0}.eyebrow{color:var(--primary);font-size:12px;font-weight:800;letter-spacing:.13em;text-transform:uppercase;margin:0 0 6px}h1,h2,h3{font-family:var(--heading);line-height:1.16;margin:0;overflow-wrap:anywhere}h1{font-size:clamp(32px,4vw,50px);letter-spacing:-.045em}h2{font-size:24px;letter-spacing:-.025em}h3{font-size:17px}p{margin:0}.muted,.sub{color:var(--muted)}.sub{margin-top:10px}.header{margin-bottom:var(--gap)}.grid{display:grid;grid-template-columns:minmax(0,1.62fr) minmax(0,1fr);gap:var(--gap);align-items:start}.stack{display:grid;gap:var(--gap);min-width:0}.panel{min-width:0;background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:var(--pad);box-shadow:var(--shadow)}.panelhead,.row{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}.panelhead{margin-bottom:16px}.flex,.actions,.tabs,.badges{display:flex;gap:9px;align-items:center;flex-wrap:wrap;min-width:0}.tabs{margin-bottom:var(--gap)}.tabs button{flex:0 0 auto}.badge{border-radius:999px;padding:3px 9px;font-size:12px;font-weight:700;display:inline-flex;align-items:center;gap:5px;background:var(--soft);color:var(--ink)}.badge.ok{background:#dbf6e9;color:#185941}.badge.warn{background:#fff0d6;color:#794700}.badge.err{background:#ffe6e8;color:#902331}.badge.info{background:#e7eeff;color:#2246a0}.badge i{width:6px;height:6px;border-radius:50%;background:currentColor}.drop{background:var(--soft);border:1px dashed var(--control);border-radius:calc(var(--small) + 4px);min-height:300px;display:grid;place-content:center;justify-items:center;gap:9px;padding:20px;text-align:center;overflow-wrap:anywhere}.drop.over{outline:3px solid var(--primary);outline-offset:-3px}.drop .actions{justify-content:center}.sheetart{width:130px;height:79px;color:var(--primary)}.drop h3{font-size:22px}.drop .actions{margin-top:7px}.notice{display:flex;gap:10px;align-items:flex-start;background:var(--soft);border-radius:var(--small);padding:13px;color:var(--ink);margin-top:14px}.notice svg{margin-top:2px;color:var(--primary)}.steps{list-style:none;padding:0;margin:0;display:grid;gap:14px}.steps li{display:flex;align-items:center;gap:12px;color:var(--muted)}.stepnum{display:grid;place-items:center;width:31px;height:31px;border-radius:50%;background:var(--soft);font-weight:700;flex:none}.steps [aria-current=step]{color:var(--ink);font-weight:750}.steps [aria-current=step] .stepnum{background:var(--primary);color:var(--on)}.steps .done .stepnum{color:#185941;background:#dbf6e9}.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(140px,100%),1fr));gap:10px}.stat{border:1px solid var(--line);background:var(--surface);border-radius:var(--small);padding:13px;min-width:0}.stat strong{display:block;font-size:26px;line-height:1.2;font-variant-numeric:tabular-nums}.stat small{color:var(--muted)}.filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(145px,100%),1fr));gap:11px;margin:0 0 15px}.field{display:grid;gap:4px;color:var(--muted);font-size:13px}input:not([type=checkbox]),select{width:100%;min-height:44px;border:1px solid var(--control);border-radius:var(--small);padding:8px 11px;background:var(--surface);font-size:15px}input[type=checkbox]{width:19px;height:19px;accent-color:var(--primary);vertical-align:middle}.check{display:flex;gap:8px;align-items:center;min-height:44px}.tablebox{overflow:auto;max-width:100%;border:1px solid var(--line);border-radius:var(--small);margin-top:12px}table{border-collapse:collapse;width:100%;font-size:14px}th,td{text-align:left;padding:12px 13px;border-bottom:1px solid var(--line);vertical-align:middle}thead{background:var(--soft);color:var(--muted)}th{white-space:nowrap}td small{display:block;color:var(--muted)}tr:last-child td{border-bottom:0}td button{white-space:nowrap}.empty{text-align:center;display:grid;justify-items:center;gap:9px;padding:28px 12px;color:var(--muted)}.empty h3{color:var(--ink)}.file-name{overflow-wrap:anywhere}.recent{display:grid;gap:10px}.recent .row{border-top:1px solid var(--line);padding-top:10px}.recent .row button{margin-left:auto}.rules{padding-left:19px;color:var(--muted);margin:12px 0 0}.rules li+li{margin-top:7px}progress{width:min(100%,360px);height:14px;accent-color:var(--primary)}dialog{width:min(560px,calc(100% - 24px));max-height:calc(100% - 24px);overflow:auto;border:1px solid var(--line);border-radius:var(--r);color:var(--ink);background:var(--surface);padding:var(--pad);box-shadow:0 14px 70px #0609194a}dialog::backdrop{background:#121e3870}dialog.drawer{margin:0 0 0 auto;height:100%;max-height:100%;width:min(530px,100%);border-radius:var(--r) 0 0 var(--r)}dialog form,.formgrid{display:grid;gap:12px}dialog .actions{margin-top:10px}.details{display:grid;grid-template-columns:1fr 1fr;gap:10px}.details div{padding:10px;background:var(--soft);border-radius:var(--small)}dt{font-size:13px;color:var(--muted)}dd{margin:3px 0 0;overflow-wrap:anywhere}.toast{position:fixed;inset:auto 18px 18px auto;z-index:3;max-width:min(430px,calc(100% - 36px));padding:12px 14px;border:1px solid var(--line);border-radius:var(--small);background:var(--surface);box-shadow:0 10px 32px #0003;display:flex;gap:10px;align-items:center}.toast:empty{display:none}.toast svg{color:var(--primary)}[hidden]{display:none!important}
+@media(prefers-reduced-motion:no-preference){button{transition:background .15s,filter .15s}.toast,dialog[open]{animation:appear .2s ease-out}@keyframes appear{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}}
+@media(max-width:1100px){.shell{grid-template-columns:208px minmax(0,1fr)}.grid{grid-template-columns:minmax(0,1fr)}.grid>.stack:nth-child(2){grid-template-columns:repeat(auto-fit,minmax(min(245px,100%),1fr))}}
+@media(max-width:760px){.shell{display:block}aside{position:static;height:auto;border-right:0;border-bottom:1px solid var(--line);gap:13px;padding:12px 14px 8px}.brandmark{width:37px;height:37px}.brand strong{font-size:16px}.identity{display:none}nav{display:flex;flex-wrap:wrap;gap:3px}nav button{width:auto;font-size:13px;padding:6px 8px}.navcount{display:none}.top{min-height:53px;padding:5px 14px;flex-wrap:wrap}.top select{font-size:13px;min-height:44px}.crumb{font-size:13px}main{padding-top:22px}.panel{padding:16px}.drop{min-height:280px}.tabs button{flex:auto;font-size:13px}.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.toast{inset:auto 12px 12px auto}}
+:root{--bg:#f5f6f3;--surface:#fff;--soft:#f0f3ed;--ink:#192822;--muted:#52645b;--line:#dce4db;--control:#81938a;--primary:#12664e;--on:#fff;--side:#172a24;--r:10px;--small:7px;--gap:18px;--pad:20px;--heading:system-ui,sans-serif;--shadow:0 2px 5px #12362209;color-scheme:light}
+body{font-size:14px}.shell{grid-template-columns:223px minmax(0,1fr)}aside{color:#e9f3ed;border-color:#30483c;padding:25px 13px 16px;gap:23px;overflow:auto}.brand{padding:0 7px}.brandmark{background:#f5c882;color:#26392d;border-radius:8px}.brand small,.identity small{color:#a9c2b6}.identity{border-color:#3b5046}aside nav{gap:3px}aside nav button{color:#cde0d5;min-height:43px}aside nav button:hover:not(:disabled),aside nav button[aria-current=page]{background:#2e483d;color:#f0f9f3;border-color:#3e594d}aside nav .icon{color:#a9c8b7}.top{min-height:65px;padding-inline:clamp(14px,3vw,40px)}.top select{min-width:158px}.top .worktag{color:#755014;background:#f8e9ce;padding:3px 9px;border-radius:4px;font-weight:700;font-size:12px}main{max-width:1600px;padding:25px clamp(14px,3vw,40px) 50px}h1{font-size:clamp(27px,3vw,38px);letter-spacing:-.035em}h2{font-size:20px}.eyebrow{font-size:10px;letter-spacing:.15em}.header .sub{margin-top:6px}.panelhead{margin-bottom:13px}.panel{box-shadow:var(--shadow)}.paneflex{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(270px,1fr);gap:18px;align-items:start}.summaryband{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(165px,100%),1fr));background:#1e3a31;color:white;padding:8px 12px;border-radius:var(--r);gap:0}.summaryband div{padding:14px 12px;min-width:0}.summaryband div+div{border-left:1px solid #4f6a60}.summaryband small{display:block;color:#c3d7cb}.summaryband strong{font-size:clamp(22px,2.4vw,31px);font-variant-numeric:tabular-nums;display:block}.summaryband .accent{color:#fbd797}.headline{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;flex-wrap:wrap}.headline .header{margin-bottom:0}.major{display:grid;gap:18px}.queue{display:grid;gap:0}.queue .row{padding:11px 0;border-bottom:1px solid var(--line)}.queue .row:last-child{border:0}.queue .row strong{display:block}.queue .row small{color:var(--muted)}.meter{display:flex;height:13px;overflow:hidden;border-radius:4px;background:var(--soft);margin:14px 0 8px}.meter i{display:block;height:100%}.chart{display:grid;gap:11px}.chartrow{display:grid;grid-template-columns:minmax(110px,1fr) 2fr auto;align-items:center;gap:10px}.chartrow button{justify-content:flex-start}.chartrow .meter{margin:0}.tabs{gap:3px;align-items:stretch}.tabs button{background:transparent;border-color:transparent;flex:none}.tabs button[aria-current=page]{border-radius:0;border:0;border-bottom:3px solid var(--primary);background:#eaf2ea}.subtabs{border-bottom:1px solid var(--line);margin-bottom:8px}.shop{display:grid;gap:9px}.paygrid{display:grid;grid-template-columns:minmax(0,1.9fr) minmax(250px,1fr);gap:16px;align-items:start}.paytrail{display:grid;gap:10px}.paytrail dt{font-weight:700;color:var(--ink)}.paytrail dd{color:var(--muted);margin-bottom:12px}.numeric{font-variant-numeric:tabular-nums;white-space:nowrap}.mini{font-size:12px}.strongline{border-top:1px solid var(--line);padding-top:10px}.calendarwrap{max-height:490px}.calendarwrap th{position:sticky;top:0;background:#ebf1e9;z-index:1}.calendarwrap td:first-child,.calendarwrap th:first-child{position:sticky;left:0;background:var(--surface);z-index:1;min-width:180px;box-shadow:2px 0 0 var(--line)}.calendarwrap th:first-child{z-index:2;background:#ebf1e9}.calendarwrap td{padding:2px 6px;text-align:center}.calendarwrap td:first-child{text-align:left;padding:8px 10px}.calendarwrap td button{padding:4px 6px;min-width:37px;font-variant-numeric:tabular-nums}.calendarwrap .worked{background:#eaf4ed;color:#16543e}.calendarwrap .absence{background:#f7ecd8;color:#79520f}.calendarwrap .weekend{color:#8b4b25}.detail-card{border:1px solid var(--line);padding:14px;border-radius:var(--small)}.detail-card+ .detail-card{margin-top:8px}.flow{list-style:none;padding:0;margin:0;display:flex;gap:6px;flex-wrap:wrap}.flow li{border:1px solid var(--line);padding:6px 10px;border-radius:4px;color:var(--muted);font-size:12px}.flow .current{background:var(--soft);color:var(--primary);font-weight:800;border-color:var(--control)}.progressFill{background:var(--soft);border-radius:4px;height:17px;width:min(300px,90%);overflow:hidden}.progressFill::after{content:'';display:block;background:var(--line);width:65%;height:100%}.drop{min-height:245px}.settingsnav{display:grid;grid-template-columns:205px minmax(0,1fr);gap:15px;align-items:start}.settingsnav nav{margin:0;display:grid;padding:8px;background:var(--surface);border:1px solid var(--line);border-radius:var(--r)}.settingsnav nav button{font-size:13px;min-height:40px}.context{position:relative}.context summary{padding:7px 9px;cursor:pointer}.context[open] .actions{margin-top:4px}.dashboardnote{padding:13px;border-left:3px solid #b87624;background:#fcf3e5;color:#633e10}.pillcontrol{display:flex;gap:7px;align-items:center}.empty svg{color:var(--primary)}
+@media(prefers-reduced-motion:no-preference){.progressFill::after{animation:skeleton 1.2s ease-in-out infinite alternate}@keyframes skeleton{to{transform:translateX(55%)}}}
+@media(max-width:1150px){.shell{grid-template-columns:189px minmax(0,1fr)}.paygrid,.paneflex{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:850px){.settingsnav{grid-template-columns:minmax(0,1fr)}.settingsnav nav{display:flex;flex-wrap:wrap}.settingsnav nav button{width:auto}.shell{display:block}aside{height:auto;position:static;gap:11px;padding:11px 12px}aside nav{display:flex;gap:3px;flex-wrap:wrap}aside nav button{width:auto;min-height:42px;font-size:12px;padding:5px 8px}aside .identity{display:none}}
+@media(max-width:510px){.summaryband{grid-template-columns:1fr 1fr}.summaryband div:nth-child(odd){border-left:0}.summaryband div:nth-child(n+3){border-top:1px solid #4f6a60}.chartrow{grid-template-columns:1fr auto}.chartrow .meter{grid-column:1/-1;grid-row:2}.scrollwrap{overflow:auto}.top{padding-block:8px}.worktag{display:none}.settingsnav nav button{flex:auto}.details{grid-template-columns:1fr}.headline .header{width:100%}}
+@media print{aside,.top,.skip,#toast,dialog button,main button,.tabs,.filters{display:none!important}.shell{display:block}.panel{box-shadow:none}body:has(dialog[open]) .shell{display:none}dialog[open]{display:block;position:static;width:100%;max-height:none;overflow:visible;box-shadow:none;border:0}dialog::backdrop{background:none}}
+.subtabs button{width:auto;padding-inline:13px}.paygrid{grid-template-columns:minmax(0,1fr) minmax(235px,26%)}.paygrid>section:first-child th,.paygrid>section:first-child td{padding-inline:9px}.paygrid>section:last-child{position:sticky;top:16px}.field{min-width:0}.field input,.field select{min-width:0}.tablebox:focus-visible{outline-offset:0}.calendarwrap td button:focus-visible{outline-offset:-2px}.calendarwrap td:nth-child(2){white-space:nowrap}textarea{width:100%;min-height:72px;resize:vertical;padding:9px;font:inherit;color:var(--ink);border:1px solid var(--control);border-radius:var(--small);background:var(--surface)}.tablebox .cell-link{min-height:0;padding:0;justify-content:flex-start;border:0;background:none;color:var(--primary);text-decoration:underline;text-underline-offset:3px}.tablebox .cell-link:hover{background:none;text-decoration-thickness:2px}.paytrail dd{margin-top:3px}.nav-category{padding:6px 7px 0;color:#a9c2b6}
+@media(max-width:1150px){.paygrid{grid-template-columns:minmax(0,1fr)}.paygrid>section:last-child{position:static}}
+@media(max-width:850px){.nav-category,.settingsnav nav>div{display:none}.brandmark{width:35px;height:35px}}
+#mobileMenu{display:none}
+@media(max-width:850px){aside{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center}#mobileMenu{display:inline-flex;background:#294438;border-color:#506c5e;color:#f0f9f3}#nav{grid-column:1/-1}#mobileMenu[aria-expanded=false]+#nav{display:none}}
+.calendarwrap td button.manual-edit{box-shadow:inset 0 0 0 2px #b52e38}
 
-    #rates-panel section{min-width:0}
-    #rates-panel .table{max-width:100%;overscroll-behavior-x:contain}
-    #rates-panel td{overflow-wrap:anywhere}
-    #rates-panel td:last-child button{margin:3px;min-height:40px}
-    #rates-panel .toolbar{padding:0 0 16px}
-    #rates-panel .toolbar label{flex:1 1 180px;min-width:0}
-    dialog[data-rate-dialog]{width:min(480px,calc(100% - 24px));max-width:none;max-height:calc(100dvh - 24px);overflow:auto}
-    dialog[data-rate-dialog] form{display:grid;gap:16px}
-    dialog[data-rate-dialog] h2{margin:0;overflow-wrap:anywhere;font-size:20px}
-    dialog[data-rate-dialog] label{display:grid;gap:6px;min-width:0}
-    dialog[data-rate-dialog] input,dialog[data-rate-dialog] textarea{width:100%;font:inherit;border:1px solid #d5deea;border-radius:8px;padding:12px;min-height:44px}
-    dialog[data-rate-dialog] textarea{min-height:100px;resize:vertical}
-    dialog[data-rate-dialog] .toolbar{padding:0;justify-content:flex-end}
-    dialog[data-rate-dialog] button[type=submit]{background:var(--accent);color:white;border-color:var(--accent)}
-    @media(max-width:600px){
-      #rates-panel section{padding:12px}
-      #rates-panel .toolbar{display:grid;grid-template-columns:minmax(0,1fr)}
-      #rates-panel .toolbar input,#rates-panel .toolbar select,#rates-panel .toolbar button{width:100%;min-height:44px;font-size:16px}
-      #rates-panel table,#rates-panel tbody,#rates-panel tr,#rates-panel td{display:block;width:100%}
-      #rates-panel thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
-      #rates-panel tbody tr{border:1px solid var(--line);border-radius:10px;margin:8px 0;padding:10px}
-      #rates-panel td{display:grid;grid-template-columns:minmax(95px,36%) minmax(0,1fr);gap:8px;padding:6px 0;border:0}
-      #rates-panel td::before{content:attr(data-label);color:var(--muted);font-size:12px;font-weight:600}
-      #rates-panel td:last-child button{min-height:44px;grid-column:2;margin:0}
-      dialog[data-rate-dialog]{padding:16px}
-      dialog[data-rate-dialog] input,dialog[data-rate-dialog] textarea{font-size:16px}
-      dialog[data-rate-dialog] .toolbar button{flex:1;min-height:44px}
-    }
-    /* Цвета и компоненты рабочей области ТАБЕЛЬ 2.0. */
-    :root{--ink:#192822;--muted:#52645b;--line:#dce4db;--accent:#12664e;--surface:#fff;--soft:#f0f3ed;--side:#172a24}
-    body{background:#f5f6f3;color:var(--ink);grid-template-columns:223px minmax(0,1fr)}
-    aside{background:var(--side);border-right:1px solid #30483c;padding:25px 13px 16px}
-    aside .workspace-brand{display:flex;gap:12px;align-items:center;padding:0 7px;margin-bottom:23px}
-    aside strong{padding:0;font-size:18px;margin:0;line-height:1.2;color:#e9f3ed}
-    .workspace-brand small{display:block;color:#a9c2b6;letter-spacing:.15em;font-weight:700;font-size:10px;margin-top:3px}
-    .workspace-mark{display:grid;place-items:center;width:45px;height:45px;border-radius:8px;background:#f5c882;color:#26392d;flex:none}
-    .workspace-mark svg{width:25px;height:25px}
-    nav{gap:3px}
-    nav button{min-height:43px;color:#cde0d5;border:1px solid transparent}
-    nav button:hover,nav button[aria-current="page"]{background:#2e483d;color:#f0f9f3;border-color:#3e594d}
-    main{max-width:1600px;padding:25px clamp(14px,3vw,40px) 50px}
-    header h1{font-size:clamp(27px,3vw,38px)}
-    section{background:var(--surface);border-radius:10px;box-shadow:0 2px 5px #12362209}
-    .home-grid button{color:var(--ink);border-color:var(--line)}
-    .table thead,#matrix-scroll th,#matrix-scroll th.employee-col{background:#ebf1e9;color:var(--muted)}
-    #matrix-scroll .restaurant-row td{background:#1e3a31;color:#fff}
-    input,select,button{border-color:#81938a;border-radius:7px}
-    #login-panel button{background:var(--accent);border-color:var(--accent)}
-    button:focus-visible,input:focus-visible,select:focus-visible{outline-color:var(--accent)}
-    @media(max-width:1150px){body{grid-template-columns:189px minmax(0,1fr)}}
-    @media(max-width:900px){main{padding-top:20px}}
-    .workspace-grid{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(245px,1fr);gap:18px;align-items:start}
-    .workspace-tabs,.work-queue{display:flex;gap:8px;flex-wrap:wrap}
-    .workspace-tabs{margin-top:16px;border-bottom:1px solid var(--line)}
-    .workspace-tabs button{border-color:transparent;background:transparent;border-bottom:3px solid transparent;border-radius:0}
-    .workspace-tabs button[aria-current="true"]{border-bottom-color:var(--accent);background:var(--soft)}
-    .work-queue{display:grid}
-    .work-queue button{text-align:left}
-    .summary-band{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(160px,100%),1fr));gap:12px;background:#1e3a31;color:white;padding:14px 18px;border-radius:10px;margin:16px 0}
-    .summary-band small{display:block;color:#c3d7cb}
-    .summary-band strong{font-size:clamp(19px,2.4vw,30px);font-variant-numeric:tabular-nums}
-    .workspace-drop{border:1px dashed #81938a;border-radius:10px;background:var(--soft);min-height:210px;width:100%;display:grid;place-content:center;justify-items:center;text-align:center;padding:16px;overflow-wrap:anywhere}
-    .workspace-drop strong{font-size:21px}.workspace-drop input{width:min(100%,300px)}
-    .workspace-drop.over{outline:3px solid var(--accent)}
-    #attendance-steps{padding-left:26px}#attendance-steps li{padding:8px}#attendance-steps [aria-current]{background:var(--soft);font-weight:700}
-    .workspace-drawer{margin:0 0 0 auto;height:100dvh;max-height:100dvh;width:min(660px,100%);max-width:100%;border-radius:10px 0 0 10px;overflow:auto}
-    #matrix-scroll .cell-button.is-edited{border:2px solid #b42332}
-    .workspace-drawer .table{margin-block:12px}.workspace-drawer h2,.workspace-drawer h3{margin-top:14px}
-    .chart-row{display:grid;grid-template-columns:minmax(90px,1fr) minmax(50px,1.5fr) auto;gap:10px;align-items:center;margin-block:10px}
-    .chart-row progress{width:100%;accent-color:var(--accent)}
-    @media(max-width:850px){.workspace-grid{grid-template-columns:minmax(0,1fr)}.workspace-tabs button{flex:1 0 auto}.workspace-grid section{margin-block:8px}}
-  </style>
-  <script src="/timesheet.js" defer></script>
+#login-panel{max-width:420px;margin:8vh auto}
+#login-panel form{display:grid;gap:12px;margin-top:12px}
+#login-panel h1{font-size:28px}
+main>div:not([hidden]){display:grid;gap:var(--gap)}
+header .crumb strong{color:var(--ink)}
+#logout{flex:none}
+nav [data-page]{justify-content:flex-start}
+.toolbar{display:flex;gap:10px;flex-wrap:wrap;align-items:end;margin-block:10px}
+label:has(input:not([type=checkbox])),label:has(select),label:has(textarea){display:grid;gap:4px;color:var(--muted);min-width:0}
+.panel>h2{margin-bottom:13px}
+.panel h3:not(:first-child){margin-top:14px}
+.panel form,.panel [role=status]{margin-block:8px}
+.panel [role=status]:empty{display:none}
+details summary{cursor:pointer;font-weight:650;padding-block:10px}
+#matrix-scroll .employee-col{position:sticky;left:0;z-index:1;text-align:left;min-width:180px;background:var(--surface)}
+#matrix-scroll th.employee-col{z-index:2;background:#ebf1e9}
+.employee-name,.employee-position{display:block}
+.employee-position{color:var(--muted);font-size:12px}
+#matrix-scroll .restaurant-row .employee-col,#matrix-scroll .restaurant-row td{background:#eaf2ea;font-weight:750}
+#matrix-scroll .cell-button.is-edited{box-shadow:inset 0 0 0 2px #b52e38}
+#matrix-scroll .cell-button.has-hours{background:#eaf4ed;color:#16543e}
+#matrix-scroll .cell-button.has-status{background:#f7ecd8;color:#79520f}
+#matrix-scroll .cell-button{min-height:34px}
+.chart-row{display:grid;grid-template-columns:minmax(100px,1fr) 2fr auto;gap:10px;align-items:center}
+.chart-row strong{font-variant-numeric:tabular-nums}
+.chart-row progress{width:100%;accent-color:#538c75}
+.home-context{gap:8px}.home-context .sub{margin:0}
+#home-chart{display:grid;gap:12px;margin-top:12px}
+#home-chart button{white-space:normal;overflow-wrap:anywhere;min-width:0;text-align:left;justify-content:flex-start}
+@media(max-width:560px){
+  #nav{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px}
+  #nav button{width:100%;min-width:0;white-space:normal;text-align:left;padding:5px 8px}
+  #nav button span{min-width:0;overflow-wrap:anywhere}
+  #nav button .icon{flex-shrink:0}
+  .chart-row{grid-template-columns:minmax(0,1fr) auto;gap:5px 10px}
+  .chart-row progress{grid-column:1/-1;grid-row:2}
+  .home-context .primary{max-width:100%}
+}
+#attendance-drop [type=file]{width:min(240px,100%);font-size:13px}
+.matching-choice{display:flex;align-items:end;flex-wrap:wrap;gap:10px;margin-block:12px}
+.matching-choice select{width:min(420px,100%)}
+#payment-create .account-panel{grid-column:1;grid-row:1;min-width:0}
+#payment-create .register-controls{grid-column:2;grid-row:1;display:grid;gap:10px}
+@media(max-width:1150px){#payment-create .register-controls{grid-column:1;grid-row:2}}
+#settings-navigation [aria-current=true], .subtabs [aria-current=true]{background:var(--soft);color:var(--primary);border-color:var(--line)}
+#payment-create input[name^=amount]{min-width:100px}
+#payment-overview>.summaryband{margin-bottom:16px}
+#kol-result{min-width:0}#kol-result .summaryband{grid-template-columns:repeat(4,minmax(0,1fr))}#kol-result .summaryband strong{overflow-wrap:anywhere}#kol-result .kol-period{min-width:0;display:grid;gap:12px}#kol-result .kol-total td{font-weight:700;background:var(--soft)}#kol-result .dashboardnote{overflow-wrap:anywhere}
+@media(max-width:510px){#kol-result .summaryband{grid-template-columns:repeat(2,minmax(0,1fr))}}
+#staff-panel,#staff-panel .panel,#staff-panel .tablebox{min-width:0;max-width:100%;box-sizing:border-box}
+#staff-panel .tablebox{width:100%;overflow-x:auto}
+#staff-panel .filters>label,#staff-panel .filters input,#staff-panel .filters select{min-width:0;max-width:100%}
+#staff-panel>section+section{margin-top:16px}
+#staff-rows td:last-child{white-space:normal;min-width:150px}
+#staff-rows td:last-child button{margin:2px}
+#staff-rows small{display:block;color:var(--muted)}
+@media(max-width:560px){#staff-panel .filters{display:grid;grid-template-columns:minmax(0,1fr)}#staff-panel .filters input,#staff-panel .filters select{width:100%}}
+#reports-panel,#reports-hours,#report-preview,#report-print-area,#report-preview .tablebox{min-width:0;max-width:100%;box-sizing:border-box}
+#report-preview .tablebox{width:100%;overflow-x:auto}
+#reports-form>label,#reports-form input,#reports-form select{min-width:0;max-width:100%}
+@media(max-width:560px){#reports-form{display:grid;grid-template-columns:minmax(0,1fr)}#reports-form input,#reports-form select{width:100%}}
+@media print{
+ body.report-print *{visibility:hidden!important}
+ body.report-print #report-print-area,body.report-print #report-print-area *{visibility:visible!important}
+ body.report-print #report-print-area{position:absolute;left:0;top:0;width:100%;max-width:none;color:#000;background:#fff}
+ body.report-print #report-print-area .tablebox{overflow:visible}
+ body.report-print #report-print-area table{width:100%;min-width:0;font-size:10pt;border-collapse:collapse}
+ body.report-print #report-print-area th,body.report-print #report-print-area td{white-space:normal;color:#000;border:1px solid #bbb;padding:4px}
+ body.report-print #report-print-area thead{display:table-header-group}
+ body.report-print #report-print-area tr{break-inside:avoid}
+}
+#accruals-summary{grid-template-columns:repeat(3,minmax(0,1fr))}
+#accruals-panel,#monthly-accrual-panel,#period-accrual-panel,#accruals-panel .panel,#accruals-panel .tablebox,#payment-extras,#payment-extras .tablebox{min-width:0;max-width:100%;box-sizing:border-box}
+#accruals-panel .tablebox,#payment-extras .tablebox{width:100%;overflow-x:auto}
+#accruals-panel .filters>label,#accruals-panel .toolbar>label,#payment-extras .filters>label{min-width:0;max-width:100%}
+#accruals-panel input,#accruals-panel select,#payment-extras input,#payment-extras select,#payment-extra-editor input,#payment-extra-editor select{min-width:0;max-width:100%}
+#accruals-panel .summaryband strong{overflow-wrap:anywhere}
+@media(max-width:560px){
+  #accruals-panel .toolbar,#accruals-panel .filters,#payment-extras .filters{display:grid;grid-template-columns:minmax(0,1fr)}
+  #accruals-panel .toolbar input,#accruals-panel .filters input,#accruals-panel .filters select,#payment-extras .filters input,#payment-extras .filters select{width:100%}
+  #accruals-panel .actions>button{max-width:100%;white-space:normal}
+}
+@media(max-width:510px){#accruals-summary{grid-template-columns:minmax(0,1fr)}#accruals-summary>div{border-left:0}#accruals-summary>div+div{border-top:1px solid #4f6a60}}
+#settings-navigation{grid-area:1/1}
+#settings-content{min-width:0}
+#settings-matching,#matching-registry,#settings-registry-entries,#settings-registry-audit{min-width:0;max-width:100%}
+#matching-registry .tablebox{width:100%;min-width:0;overflow-x:auto}
+#registry-form{min-width:0;display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
+#registry-form label,#registry-form input,#registry-form select,#registry-list-search{min-width:0;max-width:100%;width:100%}
+#registry-form button{justify-self:start;max-width:100%;white-space:normal}
+#matching-registry td{overflow-wrap:anywhere}
+#attendance-steps{margin-top:12px} #attendance-drop{margin-top:12px} #upload-status{white-space:pre-line} #upload-status:empty{display:none}
+.badge:empty{display:none}
+#approval-cards .detail-card{display:grid;gap:12px;min-width:0}
+#approval-cards .detail-card h3{margin:0;overflow-wrap:anywhere}
+#approval-cards .detail-card .actions{justify-content:flex-end}
+#approval-cards .flow li,#approval-detail-flow .flow li{white-space:normal}
+#approval-cards .flow .complete,#approval-detail-flow .flow .complete{color:var(--primary);border-color:var(--line)}
+#approval-details{margin-top:12px}
+#approval-detail-flow{margin-block:12px}
+.matrix-controls{margin-block:12px}
+#matrix-scroll{margin-top:0}
+@media(max-width:560px){
+  .matrix-controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;align-items:end}
+  .matrix-controls>*{min-width:0;max-width:100%}
+  .matrix-controls label input,.matrix-controls label select{width:100%;min-width:0}
+  .matrix-controls #period-title,.matrix-controls #export{grid-column:1/-1}
+}
+@media(max-width:850px){#settings-navigation{grid-area:auto}}
+@media(max-width:560px){.toolbar>*{max-width:100%}main>div{min-width:0}.drop{min-height:225px}}
+/* Approved calendar composition and compact empty states. */
+#matrix-work-panel{min-width:0;max-width:100%}
+#matrix-heading-actions{justify-content:flex-end}
+.matrix-controls{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;align-items:end}
+.matrix-controls>*{min-width:0;max-width:100%}
+.matrix-controls input,.matrix-controls select{width:100%;min-width:0;max-width:100%}
+#matrix-day-field{grid-column:1/-1;max-width:240px}
+.matrix-period-row,.matrix-footer{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-block:8px}
+.matrix-period-row .matrix-legend{margin:0;gap:8px}
+#matrix-scroll{width:100%;max-width:100%;max-height:490px;overflow:auto}
+#matrix-scroll th:not(:first-child):not(:nth-child(2)){min-width:35px;padding:8px 4px;white-space:nowrap}
+#matrix-scroll td:not(:first-child):not(:nth-child(2)){padding:3px 4px}
+#matrix-scroll .cell-button{min-width:30px;min-height:32px;padding:3px 5px}
+#matrix-scroll .cell-button:not(.has-hours):not(.has-status):not(.is-edited){background:transparent;border-color:transparent}
+#matrix-restaurant-summary{flex:1}
+#rounding-form{display:grid;grid-template-columns:minmax(0,1fr);justify-items:start}
+#rounding-form label,#rounding-form select{width:100%;min-width:0}
+#rounding-history{margin-top:18px;border-top:1px solid var(--line);padding-top:16px}
+.empty-result:not(:empty){text-align:center;padding:24px 12px;color:var(--muted)}
+#report-initial{min-height:160px}
+@media(max-width:850px){.matrix-controls{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:560px){
+  .matrix-controls,#reports-form,#staff-panel .filters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  #reports-form>*,#staff-panel .filters>*{min-width:0;max-width:100%}
+  #reports-form button[type=submit]{grid-column:1/-1;justify-self:start}
+  #matrix-heading-actions{justify-content:flex-start;align-items:flex-start}
+  .matrix-period-row{align-items:flex-start}
+  .matrix-period-row .matrix-legend{width:100%;font-size:11px}
+  #matrix-scroll .employee-col{min-width:130px;max-width:150px;white-space:normal}
+  #matrix-scroll td:nth-child(2){min-width:45px}
+  #matrix-restaurant-summary{flex-basis:100%}
+}
+#registry-editor{margin-block:12px}#registry-editor summary{cursor:pointer;color:var(--primary);font-weight:600}
+.registry-actions{flex-wrap:wrap;margin-block:12px}#registry-form{margin-top:12px}
+#register-panel,#payment-register-slot,#register-standalone-slot,#upload-history-panel{min-width:0;max-width:100%}
+#register-panel .tablebox,#attendance-history-table{width:100%;overflow-x:auto}
+#register-panel .filters>label,#upload-history-panel .filters>label{min-width:0}
+#register-panel .filters input,#register-panel .filters select,#upload-history-panel .filters input,#upload-history-panel .filters select{min-width:0;max-width:100%}
+#payment-register-rows small{display:block;color:var(--muted)}
+@media(max-width:560px){#register-panel .filters,#upload-history-panel .filters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}#register-panel .filters input,#register-panel .filters select,#upload-history-panel .filters input,#upload-history-panel .filters select{width:100%}}
+/* Keep financial precision while matching the approved compact mobile panels. */
+@media(max-width:560px){
+  #home-finance,#payment-summary,#monthly-accrual-summary{grid-template-columns:repeat(2,minmax(0,1fr))}
+  #home-finance>div,#payment-summary>div,#monthly-accrual-summary>div{padding:10px 6px}
+  #home-finance strong,#payment-summary strong,#monthly-accrual-summary strong{font-size:clamp(14px,4.4vw,20px);overflow-wrap:anywhere;line-height:1.3}
+  #monthly-accrual-summary>div:last-child{grid-column:1/-1;border-left:0;border-top:1px solid #4f6a60}
+  #approval-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;align-items:end}
+  #approval-form>*{min-width:0;max-width:100%}
+  #approval-form input,#approval-form select{min-width:0;width:100%}
+  #approval-form button{justify-self:start}
+}
+#workspace-heading{display:flex;margin-bottom:var(--gap);align-items:flex-end}
+#workspace-heading .header{margin-bottom:0;min-width:0}
+#workspace-heading #home-month-label:empty{display:none}
+#attendance-history-rows td:first-child{font-weight:700;white-space:nowrap}
+#attendance-history-rows td:last-child{white-space:nowrap}
+#attendance-history-rows td:last-child button+button{margin-left:6px}
+#upload-history-panel .filters{align-items:end}
+@media(max-width:560px){
+  #workspace-heading{gap:10px;align-items:flex-start}
+  #workspace-heading>.actions{width:100%;justify-content:flex-start}
+}
+#accruals-panel [aria-pressed=true]{background:var(--soft);color:var(--primary);border-color:var(--primary)}
+#payment-overview>.summaryband{margin-bottom:0}
+#payment-create .register-controls{align-self:start;position:sticky;top:16px}
+#payment-create .register-controls dd{font-weight:700;font-variant-numeric:tabular-nums}
+#payment-account-rows td:nth-child(9){font-weight:700;color:var(--primary)}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+@media(max-width:1150px){#payment-create .register-controls{position:static}}
+#approval-form{display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) auto;gap:11px;align-items:end}
+#approval-form>*{min-width:0}
+#approval-form input,#approval-form select{min-width:0;width:100%}
+@media(max-width:850px){#approval-form{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:560px){
+  #monthly-accrual-panel .filters{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  #monthly-accrual-panel .filters>*{min-width:0}
+}
+#payment-account-rows td:nth-child(2),#payment-register-rows td:first-child{font-weight:700}
+#payment-account-rows .numeric,#payment-register-rows .numeric{white-space:nowrap}
+#payment-account-table,#register-list{max-width:100%;overflow:auto}
+#payment-account-rows .badge,#payment-register-rows .badge{white-space:normal}
+@media(max-width:560px){
+  #payment-create .filters,#register-panel .filters{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  #payment-create .filters>* ,#register-panel .filters>*{min-width:0}
+}
+#attendance-history-rows td:nth-child(2),#attendance-history-rows td:nth-child(4){font-variant-numeric:tabular-nums}
+#attendance-report-fields>div{min-width:0}
+#upload-recent .file-name{min-width:0}
+#upload-recent .file-name small{display:block;color:var(--muted)}
+@media(max-width:560px){
+  #upload-history-panel .filters label:first-child{grid-column:1/-1}
+  #refresh-attendance-history{grid-column:1/-1;justify-self:start}
+  #attendance-report-fields{grid-template-columns:repeat(2,minmax(0,1fr))}
+  #attendance-report-fields>div:first-child,#attendance-report-fields>div:nth-child(3){grid-column:1/-1}
+}
+#rounding-settings-card .formgrid,#workspace-general-form{max-width:560px}
+#rounding-history .tablebox{max-width:100%;overflow-x:auto}
+#settings-navigation>div{padding:5px 7px}
+@media(max-width:560px){
+  #settings-navigation{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}
+  #settings-navigation>div{display:block;grid-column:1/-1}
+  #settings-navigation button{width:100%;min-width:0;white-space:normal;text-align:left;overflow-wrap:anywhere}
+  #rounding-form select,#workspace-general-form input{width:100%;min-width:0}
+}
+#staff-rows td:first-child strong{display:block}
+#staff-rows td:nth-child(4),#staff-request-rows td:nth-child(2),#staff-history-rows td:nth-child(2),#staff-history-rows td:nth-child(3),#payment-company-rows td:nth-child(3){font-variant-numeric:tabular-nums;white-space:nowrap}
+#staff-rows td:last-child button+button,#staff-request-rows td:last-child button+button{margin-left:6px}
+#staff-card-details>div{min-width:0}
+#staff-card-details>div:last-child{grid-column:1/-1}
+#payment-company-form,#payment-coefficient-form{padding:12px;background:var(--soft);border-radius:var(--small);margin-bottom:14px}
+#payment-company-form>label,#payment-coefficient-form>label{min-width:0}
+@media(max-width:560px){
+  #payment-company-form,#payment-coefficient-form{display:grid;grid-template-columns:minmax(0,1fr)}
+  #payment-company-form input,#payment-coefficient-form input,#payment-coefficient-form select{width:100%;min-width:0}
+}
+#payment-company-history[data-mode=companies] :is(th,td):is(:nth-child(4),:nth-child(6)),#payment-company-history[data-mode=coefficients] :is(th,td):is(:nth-child(2),:nth-child(7)){display:none}
+#payment-company-history table{width:100%;min-width:0}
+#payment-company-history :is(th,td){padding:9px 10px}
+#payment-company-history td:first-child{min-width:140px;overflow-wrap:anywhere}
+#payment-company-history .tablebox{margin-top:0}
+#payment-company-history .filters{margin-bottom:0}
+@media(min-width:1200px){#payment-company-history td:first-child{width:28%}}
+
+#payment-company-history .tablebox{max-width:100%;overflow-x:auto}
+</style>
+<script src="/timesheet.js" defer></script>
 </head>
 <body>
-<section id="login-panel"><h1>WOKKER ТАБЕЛЬ</h1><p>Войдите в систему</p><form id="login-form"><label>Логин<input name="login" autocomplete="username" required></label><label>Пароль<input name="password" type="password" autocomplete="current-password" required></label><button type="submit">Войти</button><p id="login-error" role="status"></p></form></section>
-<aside hidden><div class="workspace-brand">
-  <span class="workspace-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M8 3v4m8-4v4M3 10h18m-13 5h2m4 0h2m-8 3h2"/></svg></span>
-  <strong>WOKKER<small>ТАБЕЛЬ 2.0</small></strong>
-</div><nav aria-label="Разделы"><button type="button" data-page="0">Главная</button><button type="button" data-page="1">Табели</button><button type="button" data-page="6">Загрузка табеля</button><button type="button" data-page="4">Согласование</button><button type="button" data-page="2">Начисления</button><button type="button" data-page="8">Выплаты</button><button type="button" data-page="9">Реестры</button><button type="button" data-page="3">Отчёты</button><button type="button" data-page="5">Настройки</button><button type="button" data-page="7">Ставки сотрудников</button></nav></aside>
-<main hidden>
-  <header><h1 id="page-title">Главная</h1><button id="logout" type="button">Выйти</button></header>
+<section class="panel" id="login-panel"><h1>WOKKER ТАБЕЛЬ</h1><p>Войдите в систему</p><form id="login-form"><label>Логин<input name="login" autocomplete="username" required></label><label>Пароль<input name="password" type="password" autocomplete="current-password" required></label><button type="submit">Войти</button><p id="login-error" role="status"></p></form></section>
+<a class="skip" href="#main">К содержанию</a>
+<div class="shell" id="attendance-shell" hidden>
+<aside hidden><div class="brand"><span class="brandmark"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6l4 12 5-8 5 8 4-12M5 6h2m10 0h2"/></svg></span>
+  <div><strong>WOKKER</strong><small>ТАБЕЛЬ</small></div></div>
+  <button type="button" id="mobileMenu" aria-expanded="false" aria-controls="nav"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>Разделы</button>
+  <nav id="nav" aria-label="Разделы"><div class="mini nav-category">Рабочее время</div><button type="button" data-page="0"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m3 10 9-7 9 7v10H3zm6 10v-6h6v6"/></svg><span>Главная</span></button><button type="button" data-page="1"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l4 4v14H6zM14 3v5h4M9 12h6m-6 4h6"/></svg><span>Табели</span></button><button type="button" data-page="6"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m-5 5 5-5 5 5M4 15v5h16v-5"/></svg><span>Загрузка табеля</span></button><button type="button" data-page="4"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4H5v17h14V4h-3M8 3h8v4H8zM8 14l3 3 5-6"/></svg><span>Согласование</span></button><div class="mini nav-category">Расчёты</div><button type="button" data-page="2"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l4 4v14H6zM14 3v5h4M9 12h6m-6 4h6"/></svg><span>Начисления</span></button><button type="button" data-page="8"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h16v14H3zM3 6l13-3v3m3 5h3v5h-6v-5z"/></svg><span>Выплаты</span></button><button type="button" data-page="9"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l4 4v14H6zM14 3v5h4M9 12h6m-6 4h6"/></svg><span>Реестры</span></button><button type="button" data-page="3"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3v17h17M8 16v-4m5 4V7m5 9v-6"/></svg><span>Отчёты</span></button><button type="button" data-page="11"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="4"/><path d="M2 20v-2a7 7 0 0 1 14 0v2m1-16a4 4 0 0 1 0 8m1 2c3 1 4 2 4 5"/></svg><span>Сотрудники</span></button><button type="button" data-page="12"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3v17h16M8 16l4-5 3 2 5-7"/></svg>КОЛ</button><div class="mini nav-category">Управление</div><button type="button" data-page="10"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg><span>История загрузок</span></button><button type="button" data-page="5"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="m9 3-1 3-3 1-2 4 2 2v3l4 3 3-1 3 1 4-3v-3l2-2-2-4-3-1-1-3z"/></svg><span>Настройки</span></button><button type="button" data-page="7"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="4"/><path d="M2 20v-2a7 7 0 0 1 14 0v2m1-16a4 4 0 0 1 0 8m1 2c3 1 4 2 4 5"/></svg><span>Ставки сотрудников</span></button></nav>
+<div class="identity"><span class="avatar" aria-hidden="true">W</span><div><strong>WOKKER</strong><small>Рабочее пространство</small></div></div></aside>
+<div>
+<header class="top"><div class="crumb"><span id="workspace-name">WOKKER · Табель 2.0</span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg><strong id="workspace-crumb">Главная</strong></div><button id="logout" type="button">Выйти</button></header>
+<main id="main" tabindex="-1" hidden>
+<div class="headline" id="workspace-heading"><div class="header"><p class="eyebrow">Рабочее пространство</p><h1 id="page-title">Главная</h1><p id="workspace-subtitle" class="sub"></p><p class="sub" id="home-month-label"></p></div><div class="actions" id="home-heading-actions" hidden><button class="primary" type="button" data-page="6">Загрузить табель</button></div><div class="actions" id="matrix-heading-actions" hidden><button class="primary" type="button" id="matrix-approval-link">К согласованию</button><button id="export" type="button">Скачать Excel</button></div><div class="actions" id="accrual-heading-actions" hidden><button type="button" id="monthly-accrual-export" disabled>Скачать Excel</button></div><div class="actions" id="approval-heading-actions" hidden><button type="button" data-page="1">К табелям</button></div></div>
+
+  <div id="staff-panel" hidden>
+    <section class="panel">
+      <div class="panelhead"><h2>Справочник сотрудников</h2></div>
+      <div class="filters">
+        <label>ФИО или табельный номер <input id="staff-search" type="search"></label>
+        <label id="staff-territory-field" hidden>Территория <select id="staff-territory"><option value="">Все территории</option></select></label><label>Ресторан <select id="staff-restaurant"><option value="">Все рестораны</option></select></label>
+      </div>
+      <p id="staff-status" role="status"></p>
+      <div class="tablebox" id="staff-list-table"><table><thead><tr><th>Сотрудник</th><th>Ресторан</th><th>Территория</th><th>Ставка в час</th><th>Действия</th></tr></thead><tbody id="staff-rows"></tbody></table></div><div class="empty" id="staff-list-empty" hidden><span class="tile" aria-hidden="true">⌕</span><h3>Сотрудники не найдены</h3><p>Измените поисковый запрос или фильтры.</p></div>
+    </section>
+    <section class="panel" id="staff-rate-requests" hidden><div class="panelhead"><h2>Запросы на изменение ставки</h2></div><p id="staff-request-status" role="status"></p><div class="empty" id="staff-request-empty" hidden><span class="tile" aria-hidden="true">✓</span><h3>Запросов пока нет</h3><p>ТУ может отправить запрос из карточки сотрудника.</p></div><div class="tablebox" id="staff-request-table" hidden><table><thead><tr><th>Сотрудник</th><th>Новая ставка</th><th>Причина</th><th>Статус</th><th>Решение</th></tr></thead><tbody id="staff-request-rows"></tbody></table></div></section>
+    <section class="panel" id="staff-rate-history" hidden><div class="panelhead"><h2>История ставок</h2></div><p id="staff-history-status" role="status"></p><div class="empty" id="staff-history-empty" hidden><span class="tile" aria-hidden="true">↺</span><h3>Изменений ставок пока нет</h3><p>Новое значение применяется при последующих утверждениях.</p></div><div class="tablebox" id="staff-history-table" hidden><table><thead><tr><th>Сотрудник</th><th>Было</th><th>Стало</th><th>Дата</th><th>Автор</th></tr></thead><tbody id="staff-history-rows"></tbody></table></div></section>
+    <dialog class="drawer" id="staff-card" aria-labelledby="staff-card-title">
+      <div class="panelhead"><h2 id="staff-card-title"></h2><form method="dialog"><button>Закрыть</button></form></div>
+      <dl class="details" id="staff-card-details"></dl>
+      <div class="actions"><button type="button" class="primary" id="staff-sheet-link">Открыть табель</button><button type="button" id="staff-rate-link" hidden>Ставки сотрудников</button></div>
+    </dialog>
+  </div>
+
   <div id="home-panel">
-    <div class="summary-band" aria-label="Показатели табеля">
-      <div><small>Сотрудников</small><strong id="home-employees">—</strong></div>
-      <div><small>Ресторанов</small><strong id="home-restaurants">—</strong></div>
-      <div><small>Отработано за период</small><strong id="home-hours">—</strong></div>
+    
+    <div id="home-finance" class="summaryband" hidden aria-label="Расчёты за рабочий период">
+      <div><small>Начислено</small><strong id="home-total"></strong></div>
+      <div><small>Выплачено</small><strong id="home-paid"></strong></div>
+      <div><small>Остаток задолженности</small><strong id="home-debt"></strong></div>
+      <div><small>Доступно к выплате</small><strong class="accent" id="home-available"></strong></div>
     </div>
-    <div class="workspace-grid">
-      <section><h2>Часы по ресторанам</h2><p id="home-period" role="status"></p><div id="home-chart"></div></section>
-      <section><h2>К работе</h2>
-        <div class="work-queue">
-          <button type="button" data-page="1">Открыть табели</button>
-          <button type="button" data-page="6">Загрузить табель</button>
-          <button type="button" data-page="4">К согласованию</button>
-          <button type="button" data-page="8">К выплатам</button>
-          <button type="button" data-page="9">К реестрам</button>
+    <div class="stats" aria-label="Показатели табеля">
+      <div class="stat"><strong id="home-employees">—</strong><small>Сотрудники</small></div>
+      <div class="stat"><strong id="home-restaurants">—</strong><small>Рестораны</small></div>
+      <div class="stat"><strong id="home-hours">—</strong><small id="home-hours-label">Часы за период</small></div>
+      <div class="stat" id="home-review-card" hidden><strong id="home-review">—</strong><small>На согласовании за месяц</small></div>
+      <div class="stat" id="home-approved-card" hidden><strong id="home-approved">—</strong><small>Утверждено за месяц</small></div>
+    </div>
+    <div class="grid">
+      <section class="panel"><h2>Отработано по ресторанам</h2><p id="home-period" role="status"></p><div id="home-chart"></div></section>
+      <section class="panel"><h2>Требует внимания</h2>
+        <div class="queue">
+          <div class="row"><div><strong>Табели в работе</strong><small id="home-approval-queue">Статусы за месяц</small></div><button class="quiet" id="home-approval-link" type="button">К согласованию</button></div>
+          <div class="row"><div><strong>Рабочее время</strong><small>Проверка смен и часов</small></div><button class="quiet" type="button" data-page="1">Открыть табели</button></div>
+          <div class="row"><div><strong>Дополнительные выплаты</strong><small>Заявки на согласовании</small></div><button class="quiet" id="home-supplement-link" type="button">К заявкам</button></div>
+          <div class="row"><div><strong>Реестры выплат</strong><small>Резервирование и история</small></div><button class="quiet" type="button" data-page="9">К реестрам</button></div>
         </div>
       </section>
     </div>
   </div>
   <div id="accruals-panel" hidden>
-    <section><h2>Начисления за период</h2><p>Расчёт по данным табеля. Начисления не являются подтверждением выплаты.</p>
+    <div class="actions"><button type="button" id="monthly-accrual-mode" aria-pressed="true">Начисления за месяц</button><button type="button" id="period-accrual-mode" aria-pressed="false">За часы · произвольный период</button></div>
+    <div id="monthly-accrual-panel" class="stack">
+      
+      <div class="summaryband" id="monthly-accrual-summary" hidden><div><small>За рабочие часы</small><strong id="monthly-earned">—</strong></div><div><small>Согласованные доплаты</small><strong id="monthly-extra">—</strong></div><div><small>Всего начислено</small><strong class="accent" id="monthly-total">—</strong></div></div>
+      <section class="panel"><div class="panelhead"><h2>Начисления сотрудников</h2></div><p class="sub">За часы — по снимкам табелей, утверждённых HR.</p>
+      <div class="filters"><label>Месяц <input type="month" id="monthly-accrual-month"></label><label id="monthly-accrual-territory-field" hidden>Территория <select id="monthly-accrual-territory"><option value="">Все территории</option></select></label><label>Ресторан <select id="monthly-accrual-restaurant"><option value="">Все рестораны</option></select></label><label>Сотрудник <input type="search" id="monthly-accrual-search" maxlength="200"></label><label>Сортировка <select id="monthly-accrual-sort"><option value="name">По имени</option><option value="amount">По начислению</option><option value="debt">По остатку</option></select></label></div>
+      <p id="monthly-accrual-status" role="status"></p><div class="tablebox"><table><thead><tr><th>Сотрудник</th><th>Ресторан</th><th>Период</th><th>Часы HR</th><th>Ставка</th><th>За часы</th><th>Доплаты</th><th>Начислено</th><th>Выплачено</th><th>Долг</th><th>Статус</th><th></th></tr></thead><tbody id="monthly-accrual-rows"></tbody></table></div></section>
+      <dialog class="drawer" id="monthly-accrual-detail"><div class="panelhead"><h2 id="monthly-accrual-title"></h2><form method="dialog"><button>Закрыть</button></form></div><dl class="details" id="monthly-accrual-metrics"></dl><p class="sub">История операций доступна в реестрах выплат.</p><button type="button" id="monthly-accrual-registers">К реестрам</button></dialog>
+    </div>
+    <div id="period-accrual-panel" hidden>
+    <div class="summaryband" id="accruals-summary" hidden aria-label="Итоги выбранных начислений"><div><small>Утверждённые часы</small><strong id="accruals-hours">—</strong></div><div><small>Строк в выборке</small><strong id="accruals-count">—</strong></div><div><small>За рабочие часы</small><strong class="accent" id="accruals-amount">—</strong></div></div>
+    <section class="panel"><h2>Начисления сотрудникам</h2><p>Расчёт по утверждённым HR снимкам табелей. Доплаты, резервы и фактические выплаты — в разделе «Выплаты».</p>
     <form id="accruals-form" class="toolbar"><label>С <input id="accruals-from" type="date" required></label><label>По <input id="accruals-to" type="date" required></label><button type="submit">Рассчитать</button><button type="button" id="accruals-export">Excel за весь период</button></form>
-    <label>Ресторан <select id="accruals-restaurant"><option value="">Все рестораны</option></select></label>
-    <label>Поиск сотрудника <input id="accruals-search" type="search"></label>
+    <div class="filters"><label>Ресторан <select id="accruals-restaurant"><option value="">Все рестораны</option></select></label>
+    <label>Поиск сотрудника <input id="accruals-search" type="search"></label><label>Сортировка <select id="accruals-sort"><option value="name">По имени</option><option value="amount">По начислению</option><option value="hours">По часам</option></select></label></div>
     <p id="accruals-status" role="status"></p><strong id="accruals-total"></strong></section>
-    <section class="table" style="overflow-x:auto"><table><thead><tr><th>Сотрудник</th><th>Должность</th><th>Ресторан</th><th>Часы</th><th>Ставка / оклад</th><th>Начислено</th></tr></thead><tbody id="accruals-rows"></tbody></table></section>
+    <section class="panel tablebox" style="overflow-x:auto"><table><thead><tr><th>Сотрудник</th><th>Должность</th><th>Ресторан</th><th>Часы HR</th><th>Ставка, ₽/ч</th><th>За часы</th></tr></thead><tbody id="accruals-rows"></tbody></table></section>
+    </div>
   </div>
   <p id="payment-status" role="status" hidden></p>
   <p id="payment-policy" role="status" hidden></p>
-  <div id="payment-panel" hidden><section id="payment-overview">
-    <h2>Подготовка выплат</h2>
-    <div id="payment-summary" class="summary-band" hidden>
-      <div><small>Начислено с доплатами</small><strong id="payment-total">—</strong></div>
-      <div><small>Выплачено</small><strong id="payment-paid">—</strong></div>
-      <div><small>Зарезервировано</small><strong id="payment-reserved">—</strong></div>
-      <div><small>Доступно к выплате</small><strong id="payment-available">—</strong></div>
+  <div id="payment-panel" hidden>
+    <nav class="tabs subtabs" aria-label="Разделы выплат">
+      <button type="button" data-pay-section="due" aria-current="page">К выплате</button>
+      <button type="button" data-pay-section="extras">Дополнительные выплаты</button>
+      <button type="button" data-pay-section="pending">На согласовании</button>
+      <button type="button" id="payment-register-link" data-pay-section="registers">Реестры выплат</button>
+      <button type="button" id="payment-history-link" data-pay-section="history">История выплат</button>
+    </nav>
+    <section class="stack" id="payment-overview">
+    <h2 class="sr-only">Подготовка выплат</h2>
+    <div id="payment-summary" class="summaryband" hidden>
+      <div><small>Начислено</small><strong id="payment-total">—</strong></div>
+      <div><small>Фактически выплачено</small><strong id="payment-paid">—</strong></div>
+      <div><small>В резерве</small><strong id="payment-reserved">—</strong></div>
+      <div><small>Доступно к выплате</small><strong class="accent" id="payment-available">—</strong></div>
     </div>
-    <form id="payment-create" hidden>
-      <div class="toolbar">
+    <form id="payment-create" class="paygrid" hidden>
+      <div class="panel register-controls"><div class="panelhead"><h2>Новый реестр</h2></div>
+        <dl class="paytrail"><div><dt>Выбрано сотрудников</dt><dd id="payment-picked">0</dd></div><div><dt>Запрошено к выплате</dt><dd id="payment-picked-total">0 ₽</dd></div></dl>
         <label>Компания <select name="company_id" required></select></label>
         <label>Дата выплаты <input name="planned_date" type="date" required></label>
-        <button type="submit">Создать черновик</button>
+        <p class="sub">Сначала проверьте суммы. Резервирование и утверждение HR выполняются отдельно.</p><button type="submit" class="primary">Предпросмотр реестра</button>
       </div>
-      <div class="table"><table><thead><tr><th>Сотрудник</th><th>Ресторан</th><th>Период</th><th>Начислено</th><th>Доплаты</th><th>Резерв</th><th>Выплачено</th><th>Доступно</th><th>Финансовая сверка</th><th>Запросить, ₽</th></tr></thead><tbody id="payment-account-rows"></tbody></table></div>
+      <div class="panel account-panel">
+        <div class="panelhead"><h2>Сотрудники к выплате</h2></div>
+        <div class="filters">
+          <label class="field">Расчётный период <input id="payment-account-month" type="month"></label>
+          <label class="field" id="payment-account-territory-field" hidden>Территория <select id="payment-account-territory"><option value="">Все территории</option></select></label>
+          <label class="field">Ресторан <select id="payment-account-restaurant"><option value="">Все</option></select></label>
+          <label class="field">Поиск сотрудника <input id="payment-account-search" type="search"></label>
+          <label class="field">Остаток <select id="payment-account-debt"><option value="">Все</option><option value="open">Доступен</option><option value="reserved">Есть резерв</option><option value="closed">Погашен</option></select></label>
+        </div>
+        <label class="check"><input id="payment-select-all" type="checkbox"> Выбрать всех в выборке</label>
+        <div class="tablebox" id="payment-account-table"><table><thead><tr><th>Выбор</th><th>Сотрудник</th><th>Ресторан</th><th>Период</th><th>Начислено</th><th>Доплаты</th><th>Резерв</th><th>Выплачено</th><th>Доступно</th><th>Финансовая сверка</th><th>Запросить, ₽</th></tr></thead><tbody id="payment-account-rows"></tbody></table></div><div class="empty" id="payment-account-empty" hidden><h3>Суммы к выплате не найдены</h3><p>Измените фильтры или проверьте наличие утверждённых табелей.</p></div></div>
     </form>
   </section>
-  <section><h2>Доплаты</h2>
-    <form id="payment-supplement" class="toolbar">
-      <label>Ключ ресторана <input name="restaurant_key" maxlength="255" required></label>
-      <label>ID сотрудника <input name="user_id" type="number" min="1" required></label>
-      <label>Период <input name="month" type="month" required></label>
+  <section class="panel" id="payment-extras" hidden><div class="panelhead"><h2 id="payment-extras-title">Доплаты</h2></div>
+    <div class="actions"><button type="button" class="primary" id="payment-extra-new" hidden>Добавить выплату</button></div>
+    <dialog class="drawer" id="payment-extra-editor"><div class="panelhead"><h2 id="payment-extra-editor-title">Добавить выплату</h2><form method="dialog"><button>Закрыть</button></form></div>
+    <form id="payment-supplement" class="stack">
+      <label>Ресторан <select name="restaurant_key" required></select></label>
+      <label>Сотрудник <select name="user_id" required></select></label>
+      <label>Расчётный период <input name="month" type="month" required></label>
+      <label>Вид выплаты <select name="kind_id" required></select></label>
       <label>Сумма, ₽ <input name="amount" inputmode="decimal" required></label>
-      <label>Обоснование <input name="reason" maxlength="1000" required></label>
-      <button type="submit">Отправить заявку ТУ</button>
-    </form>
-    <div class="table"><table><thead><tr><th>Заявка</th><th>Ресторан</th><th>ID сотрудника</th><th>Период</th><th>Сумма</th><th>Причина</th><th>Статус</th></tr></thead><tbody id="payment-supplement-rows"></tbody></table></div>
-    <form id="payment-supplement-decision" class="toolbar" hidden>
-      <label>Номер заявки <input name="id" type="number" min="1" required></label>
-      <label>Решение <select name="decision"><option value="approved">Согласовать</option><option value="rejected">Отклонить</option></select></label>
-      <label>Основание <input name="reason" maxlength="1000" required></label>
-      <button type="submit">Сохранить решение HR</button>
-    </form>
-  </section></div>
-  <div id="register-panel" hidden><section>
-    <h2>Реестры выплат</h2>
-    <div class="toolbar">
-      <label>Поиск по номеру <input id="register-search" type="search"></label>
-      <label>Статус <select id="register-state"><option value="">Все</option></select></label>
-      <label>Дата с <input id="register-from" type="date"></label>
-      <label>Дата по <input id="register-to" type="date"></label>
-      <button id="register-refresh" type="button">Обновить</button>
-    </div>
-    <div id="register-create-slot"></div>
-    <div id="register-list" class="table"><table><thead><tr><th>Реестр</th><th>Дата</th><th>Статус</th><th>Сумма</th></tr></thead><tbody id="payment-register-rows"></tbody></table></div>
-    <dialog id="payment-details" class="workspace-drawer" aria-labelledby="payment-register-title">
+      <label>Предполагаемая дата выплаты <input name="planned_date" type="date"></label>
+      <label>Обоснование выплаты <textarea name="reason" maxlength="1000" required></textarea></label>
+      <p class="sub">Автор и дата создания фиксируются автоматически.</p><p id="payment-extra-editor-status" role="status"></p>
+      <button type="submit" class="primary">Сохранить черновик</button>
+    </form></dialog>
+    <div class="filters"><label id="payment-extra-territory-field" hidden>Территория <select id="payment-extra-territory"><option value="">Все территории</option></select></label><label>Ресторан <select id="payment-extra-restaurant"><option value="">Все рестораны</option></select></label><label>Период <input id="payment-extra-month" type="month"></label><label>Сотрудник или номер заявки <input id="payment-extra-search" type="search"></label><label id="payment-extra-state-field">Статус <select id="payment-extra-state"><option value="">Все</option><option value="draft">Черновик</option><option value="returned">Возвращена на доработку</option><option value="pending">На согласовании HR</option><option value="approved">Согласована</option><option value="rejected">Отклонена</option></select></label></div>
+    <p id="payment-extra-empty" role="status" hidden></p>
+    <div class="tablebox"><table><thead><tr><th>Сотрудник</th><th>Ресторан</th><th>Период</th><th>Вид выплаты</th><th>Сумма</th><th>Статус</th><th>Автор</th><th></th></tr></thead><tbody id="payment-supplement-rows"></tbody></table></div>
+    <dialog class="drawer" id="payment-extra-detail"><div class="panelhead"><h2 id="payment-extra-title"></h2><form method="dialog"><button>Закрыть</button></form></div><dl class="details" id="payment-extra-fields"></dl>
+      <div id="payment-extra-actions" class="actions"></div><form id="payment-supplement-decision" class="stack" hidden><label>Комментарий <textarea name="reason" maxlength="1000"></textarea></label><p id="payment-extra-decision-status" role="status"></p><button type="submit" class="primary">Подтвердить решение</button></form>
+      <h3>История заявки</h3><div id="payment-extra-history"></div>
+    </dialog>
+  </section><div id="payment-register-slot"></div></div>
+    <dialog id="payment-preview" class="drawer" aria-labelledby="payment-preview-title"><div class="panelhead"><h2 id="payment-preview-title">Предварительный реестр</h2><form method="dialog"><button>Назад к суммам</button></form></div><p id="payment-preview-company"></p><p id="payment-preview-policy" class="dashboardnote"></p><div id="payment-preview-summary" class="summaryband"></div><div class="tablebox"><table><thead><tr><th>Сотрудник</th><th>Ресторан</th><th>Период</th><th>Запрошено</th><th>Ставка</th><th>Целые часы</th><th>Расчётная сумма</th><th>Остаток после резерва</th></tr></thead><tbody id="payment-preview-rows"></tbody></table></div><p id="payment-preview-status" role="status"></p><button type="button" class="primary" id="payment-preview-confirm">Подтвердить формирование черновика</button></dialog>
+    <dialog id="payment-details" class="drawer" aria-labelledby="payment-register-title">
       <button id="payment-close" type="button">Закрыть</button>
       <p id="payment-dialog-status" role="status"></p>
-      <h3 id="payment-register-title"></h3>
-      <div class="table"><table><thead><tr><th>Сотрудник</th><th>Ресторан</th><th>Период</th><th>Ставка</th><th>Целые часы</th><th>Сумма</th><th>Остаток на дату резерва</th></tr></thead><tbody id="payment-line-rows"></tbody></table></div>
+      <h3 id="payment-register-title"></h3><dl class="details" id="payment-register-meta"></dl><div class="actions"><label>Представление выплат <select id="payment-register-unit"><option value="all">Все показатели</option><option value="rubles">Выплаты в рублях</option><option value="hours">Выплаты часами</option></select></label></div>
+      <div class="tablebox"><table><thead><tr><th>Сотрудник</th><th>Ресторан</th><th>Период</th><th>Ставка</th><th>Целые часы</th><th>Сумма</th><th>Остаток на дату резерва</th></tr></thead><tbody id="payment-line-rows"></tbody></table></div>
       <p id="register-totals"></p><h3>История действий</h3><ul id="payment-events"></ul>
       <div class="toolbar" id="payment-actions"></div>
       <form id="payment-transition" class="toolbar" hidden>
@@ -255,13 +421,26 @@
         <button type="submit">Подтвердить</button>
       </form>
     </dialog>
+  <div id="register-standalone-slot"><div id="register-panel" hidden><section class="panel">
+    <div class="panelhead"><h2 id="register-list-title">Реестры и резервы</h2></div>
+    <div class="filters">
+      <label>Номер, компания или автор <input id="register-search" type="search"></label>
+      <label>Статус <select id="register-state"><option value="">Все</option></select></label>
+      <label>Месяц выплаты <input id="register-month" type="month"></label><label>Дата с <input id="register-from" type="date"></label>
+      <label>Дата по <input id="register-to" type="date"></label>
+      <label>Компания <select id="register-company"><option value="">Все</option></select></label><button id="register-refresh" type="button">Обновить</button>
+    </div>
+    <div id="register-list" class="tablebox"><table><thead><tr><th>Реестр</th><th>Дата выплаты</th><th>Компания</th><th>Сотрудников</th><th>Сумма</th><th>Статус</th><th>Автор</th><th>Подтвердил</th><th>Действия</th></tr></thead><tbody id="payment-register-rows"></tbody></table></div><div class="empty" id="register-empty" hidden><span class="tile" aria-hidden="true">▤</span><h3>Реестры не найдены</h3><p>Здесь появятся реестры после формирования выплаты.</p></div>
+    <details id="register-create-details" hidden><summary>Создать новый реестр</summary><div id="register-create-slot"></div></details>
+
+
   </section>
-  <section id="legacy-period-panel" hidden><h2>Расчётные периоды исторических выплат</h2>
+  <section class="panel" id="legacy-period-panel" hidden><h2>Расчётные периоды исторических выплат</h2>
     <p>Выберите выплату и укажите расчётный период по подтверждающему документу. Ресторан для КОЛ проверяется отдельно.</p>
     <button id="legacy-period-refresh" type="button">Показать выплаты</button>
     <button id="legacy-period-next" type="button" hidden>Следующие выплаты</button>
     <p id="legacy-period-status" role="status"></p>
-    <div class="table"><table><thead><tr><th>№</th><th>Сотрудник</th><th>Дата выплаты</th><th>Сумма</th><th>Подтверждение периода</th></tr></thead>
+    <div class="tablebox"><table><thead><tr><th>№</th><th>Сотрудник</th><th>Дата выплаты</th><th>Сумма</th><th>Подтверждение периода</th></tr></thead>
     <tbody id="legacy-period-rows"></tbody></table></div>
     <form id="legacy-period-form" class="toolbar" hidden>
       <label>Выплата № <input name="payment_id" readonly required></label>
@@ -272,17 +451,17 @@
     </form>
   </section>
   </div>
-  <div id="reports-panel" hidden><section><h2>Отчёты за период</h2><form id="reports-form" class="toolbar"><label>С <input name="date_from" type="date" required></label><label>По <input name="date_to" type="date" required></label><button type="submit">Скачать Excel</button></form><p id="reports-status" role="status"></p></section>
-  <section><h2>КОЛ</h2>
+  </div><div id="reports-panel" hidden><section class="panel" id="reports-hours"><h2>Сформировать отчёт</h2><p class="sub">Рабочее время и утверждённые начисления — разные отчёты. Остатки и выплаты формируются за полный месяц.</p><form id="reports-form" class="toolbar"><label>Месяц <input name="month" type="month"></label><label>С даты <input name="date_from" type="date" required></label><label>До даты <input name="date_to" type="date" required></label><label id="report-territory-field" hidden>Территория <select name="territory" id="report-territory"><option value="">Все территории</option></select></label><label>Ресторан <select name="restaurant" id="report-restaurant"><option value="">Все рестораны</option></select></label><label id="report-company-field" hidden>Компания (связанные счета) <select name="company"><option value="">Все компании</option></select></label><label>Сотрудник <input type="search" name="search" maxlength="200" placeholder="ФИО, табельный номер, ID"></label><label>Вид отчёта <select name="report_type"><option value="hours">Отработанное время</option><option value="accruals">Утверждённые начисления</option><option value="balances" hidden disabled>Остатки и выплаты</option></select></label><button class="primary" type="submit">Сформировать отчёт</button></form><p id="reports-status" role="status"></p><div class="empty" id="report-initial"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l4 4v14H6zM14 3v5h4M9 12h6m-6 4h6" fill="none" stroke="currentColor" stroke-width="1.5"/></svg><h3>Отчёт ещё не сформирован</h3><p>Выберите параметры и сформируйте отчёт.</p></div><section id="report-preview" class="panel" hidden><div id="report-print-area"><h2 id="report-title"></h2><p id="report-period"></p><p id="report-notice" class="sub"></p><div class="tablebox"><table><thead id="report-head"></thead><tbody id="report-rows"></tbody></table></div><p id="report-empty" class="sub" hidden>Данных по выборке нет</p></div><div class="actions"><button type="button" id="report-export" disabled>Скачать Excel</button><button type="button" id="report-print" disabled>Печать / PDF</button></div></section><div class="actions"><button type="button" class="quiet" data-page="12">КОЛ · фактические выплаты</button></div></section>
+  <section class="panel" id="reports-kol"><h2>КОЛ</h2><p class="sub">Фактически проведённые выплаты / товарооборот × 100%. Если данных недостаточно, показатель не рассчитывается.</p>
     <form id="kol-form" class="toolbar">
       <label>С <input name="date_from" type="date" required></label>
       <label>По <input name="date_to" type="date" required></label>
       <label>Ресторан <select name="restaurant_key"><option value="">Вся сеть</option></select></label>
       <label>Сравнить с <input name="comparison_from" type="date"></label>
       <label>По <input name="comparison_to" type="date"></label>
-      <button type="submit">Рассчитать КОЛ</button><button type="button" id="kol-export">Скачать Excel КОЛ</button>
+      <button class="primary" type="submit">Рассчитать КОЛ</button><button type="button" id="kol-export">Скачать Excel КОЛ</button>
     </form>
-    <p id="kol-status" role="status"></p><div id="kol-result"></div>
+    <p id="kol-status" role="status"></p><div id="kol-result" class="stack"></div>
 
     <details><summary>Планы КОЛ и сверка выплат</summary>
       <form id="kol-plan-form" class="toolbar">
@@ -296,7 +475,7 @@
         <button type="button" id="kol-payouts-refresh">Выплаты без ресторана</button>
         <button type="button" id="kol-payouts-next" hidden>Следующие выплаты</button>
       </div>
-      <div class="table" id="kol-payouts" hidden><table>
+      <div class="tablebox" id="kol-payouts" hidden><table>
         <thead><tr><th>№</th><th>Сотрудник</th><th>Дата выплаты</th><th>Выплачено, ₽</th><th>Действие</th></tr></thead>
         <tbody id="kol-payouts-rows"></tbody>
       </table></div>
@@ -310,77 +489,145 @@
       <ul id="kol-plan-result"></ul>
     </details>
   </section></div>
-  <div id="approval-panel" hidden><section><h2>Согласование табелей</h2>
-  <form id="approval-form" class="toolbar"><label>Ресторан <select id="approval-restaurant" required></select></label><label>Месяц <input id="approval-month" type="month" required></label><button type="submit">Показать</button></form>
-  <p id="approval-status" role="status"></p><div id="approval-actions"></div>
+  <div id="approval-panel" hidden><section class="panel"><div class="panelhead"><h2>Рестораны и периоды</h2></div>
+  <form id="approval-form" class="toolbar"><label>Расчётный период <input id="approval-month" type="month" required></label><label id="approval-territory-field" hidden>Территория <select id="approval-territory"><option value="">Все территории</option></select></label><label>Ресторан <select id="approval-restaurant"></select></label><button type="submit">Показать</button></form>
+  <p id="approval-overview-status" role="status" class="muted"></p><div id="approval-cards" class="shop" aria-label="Статусы ресторанов"></div>
+  <article class="detail-card" id="approval-details" hidden><div class="panelhead"><h3 id="approval-restaurant-name"></h3><span class="badge info" id="approval-badge"></span></div>
+  <div id="approval-detail-flow"></div><p id="approval-status" role="status"></p><div id="approval-actions" class="actions"></div>
   <label>Комментарий / причина возврата <textarea id="approval-comment" maxlength="2000"></textarea></label>
-  <h3>История действий</h3><div id="approval-history"></div></section></div>
-  <div id="rates-panel" hidden><section><h2>Ставки сотрудников</h2><p id="rates-status" role="status"></p><div class="toolbar"><label>Поиск <input id="rates-search" type="search" placeholder="ФИО сотрудника"></label><label>Ресторан <select id="rates-restaurant"><option value="">Все рестораны</option></select></label><button id="rates-refresh" type="button">Обновить</button></div><div class="table"><table><thead><tr><th>Сотрудник</th><th>Ресторан</th><th>Ставка, ₽/ч</th><th>Действие</th></tr></thead><tbody id="rates-rows"></tbody></table></div><h3>Запросы на изменение ставки</h3><div class="table"><table><thead><tr><th>Сотрудник</th><th>Новая ставка</th><th>Причина</th><th>Статус</th><th>Решение</th></tr></thead><tbody id="rate-request-rows"></tbody></table></div><h3>История изменений</h3><div class="table"><table><thead><tr><th>Сотрудник</th><th>Было</th><th>Стало</th><th>Дата</th><th>Автор</th></tr></thead><tbody id="rate-history-rows"></tbody></table></div></section></div><div id="future-panel" hidden>
-    <div class="workspace-tabs" aria-label="Настройки">
-      <button type="button" data-settings="work">Рабочее время</button>
-      <button type="button" data-settings="matching">Сопоставления</button>
+  <h3>История согласования</h3><div id="approval-history"></div></article></section></div>
+  <div id="rates-panel" hidden><section class="panel"><h2>Ставки сотрудников</h2><p id="rates-status" role="status"></p><div class="toolbar"><label>Поиск <input id="rates-search" type="search" placeholder="ФИО, табельный номер или ID"></label><label>Ресторан <select id="rates-restaurant"><option value="">Все рестораны</option></select></label><button id="rates-refresh" type="button">Обновить</button></div><div class="tablebox"><table><thead><tr><th>Сотрудник</th><th>Ресторан</th><th>Ставка, ₽/ч</th><th>Действие</th></tr></thead><tbody id="rates-rows"></tbody></table></div><h3>Запросы на изменение ставки</h3><div class="tablebox"><table><thead><tr><th>Сотрудник</th><th>Новая ставка</th><th>Причина</th><th>Статус</th><th>Решение</th></tr></thead><tbody id="rate-request-rows"></tbody></table></div><h3>История изменений</h3><div class="tablebox"><table><thead><tr><th>Сотрудник</th><th>Было</th><th>Стало</th><th>Дата</th><th>Автор</th></tr></thead><tbody id="rate-history-rows"></tbody></table></div></section></div><div id="future-panel" class="settingsnav" hidden>
+    <nav id="settings-navigation" class="tabs" aria-label="Разделы настроек">
+      <div class="mini muted">Рабочее пространство</div>
+      <button type="button" data-settings="general">Общие настройки</button>
+      <button type="button" data-page="7">Почасовые ставки</button>
+      <button type="button" data-settings="work">Округление рабочего времени</button>
+      <button type="button" data-settings="policy">Округление выплат</button>
+      <div class="mini muted">Импорт табеля</div>
+      <button type="button" data-settings="errors">Ошибки загрузки</button>
+      <button type="button" data-settings="employees">Сопоставления сотрудников</button>
+      <button type="button" data-settings="restaurants">Сопоставления ресторанов</button>
+      <button type="button" id="settings-archive">Архив исходных файлов</button>
+      <button type="button" data-settings="options">Параметры импорта</button>
+      <div class="mini muted">Журнал</div>
+      <button type="button" data-settings="audit">История сопоставлений</button>
+      <button type="button" data-settings="operations">Журнал операций</button>
+      <div class="mini muted">Выплаты</div>
       <button type="button" data-settings="companies">Компании выплат</button>
-      <button type="button" data-page="7">Ставки сотрудников</button>
-    </div>
-    <section id="settings-work"><h2>Округление рабочего времени</h2><p>Настройка применяется к расчётам рабочего времени. Утверждённые начисления сохраняются.</p><p id="rounding-status" role="status"></p><form id="rounding-form" hidden class="toolbar"><label>Интервал <select id="rounding-step"><option value="1">1 мин.</option><option value="5">5 мин.</option><option value="10">10 мин.</option><option value="15">15 мин.</option><option value="30">30 мин.</option><option value="60">60 мин.</option></select></label><button type="submit" disabled>Сохранить</button></form><div id="rounding-history" hidden><h3>История изменений</h3><div class="table"><table><thead><tr><th>Дата</th><th>Автор (ID)</th><th>Было</th><th>Стало</th></tr></thead><tbody id="rounding-rows"></tbody></table></div></div></section>  <div id="settings-companies" hidden><section id="payment-companies" hidden>
-    <h2>Компании выплат</h2>
-    <h3>Финансовая политика</h3>
+      <button type="button" data-settings="coefficients">Коэффициенты компаний</button>
+      <button type="button" data-settings="kinds">Виды дополнительных выплат</button>
+    </nav>
+    <div id="settings-content" class="stack">
+    <section class="panel" id="settings-general" hidden><div class="panelhead"><h2>Рабочее пространство</h2></div><form id="workspace-general-form" class="formgrid" hidden><label>Название рабочего пространства <input name="name" maxlength="65" required></label><label>Период на главной <input name="month" type="month"></label><p class="sub">Пустое поле — текущий месяц при входе.</p><div class="actions"><button type="submit" class="primary">Сохранить</button></div></form><p id="workspace-general-status" role="status"></p></section>
+    <section class="panel" id="settings-options" hidden><div class="panelhead"><h2>Правила проверки</h2></div><form id="workspace-options-form" class="stack" hidden><label class="check"><input name="suggestions" type="checkbox"> Предлагать соответствия по табельному номеру или названию ресторана</label><p class="sub">Подсказки не сохраняются автоматически. Проверка пересечений и защита утверждённых периодов действуют при каждой записи.</p><div class="actions"><button type="submit" class="primary">Сохранить параметры</button></div></form><p id="workspace-options-status" role="status"></p></section>
+    <section class="panel" id="settings-operations" hidden><div class="panelhead"><h2>Журнал операций</h2><button type="button" id="workspace-audit-refresh">Обновить</button></div><div class="filters"><label>Поиск по действию <input id="workspace-audit-search" type="search"></label><label>Раздел <select id="workspace-audit-category"><option value="">Все</option><option value="settings">Настройки</option><option value="import">Импорт</option><option value="matching">Сопоставления</option><option value="cells">Правки табеля</option><option value="approval">Согласование</option><option value="rates">Ставки</option><option value="payments">Выплаты</option></select></label></div><p id="workspace-audit-status" role="status"></p><div class="tablebox"><table><thead><tr><th>Дата и время</th><th>Автор (ID)</th><th>Операция</th><th>Подробности</th></tr></thead><tbody id="workspace-audit-rows"></tbody></table></div><p class="sub">Последние 500 сохранённых событий. Исторические удаления без сохранённого журнала не восстанавливаются.</p></section>
+    <section id="settings-kinds" class="panel" hidden><div class="panelhead"><h2>Виды дополнительных выплат</h2><button id="kind-add" type="button" class="primary" hidden>Добавить вид</button></div><label>Название вида <input type="search" id="kind-search"></label><p id="kind-status" role="status"></p><div class="tablebox"><table><thead><tr><th>Вид выплаты</th><th>Статус</th><th>Действия</th></tr></thead><tbody id="kind-rows"></tbody></table></div></section>
+    <dialog id="directory-editor" class="drawer"><div class="panelhead"><h2 id="directory-title"></h2><form method="dialog"><button>Закрыть</button></form></div><form id="directory-form" class="stack"><label>Название <input name="name" maxlength="150" required></label><div id="directory-company-fields"><label>ИНН <input name="tax_id" pattern="[0-9]{10}|[0-9]{12}" inputmode="numeric" maxlength="12"></label><label>Комментарий <textarea name="comment" maxlength="300"></textarea></label></div><label class="check"><input name="active" type="checkbox"> Активен</label><p id="directory-status" role="status"></p><button type="submit" class="primary">Сохранить</button></form></dialog>
+    <section id="settings-errors" class="panel" hidden>
+      <div class="panelhead"><h2>Строки на проверке</h2></div>
+      <div id="settings-errors-content"></div>
+    </section>
+    <div class="stack" id="settings-work"><section class="panel" id="rounding-settings-card"><div class="panelhead"><h2>Округление рабочего времени</h2></div><p>Настройка применяется к расчётам рабочего времени. Утверждённые начисления сохраняются.</p><p id="rounding-status" role="status"></p><form id="rounding-form" hidden class="formgrid"><label>Шаг округления <select id="rounding-step"><option value="1">1 мин.</option><option value="5">5 мин.</option><option value="10">10 мин.</option><option value="15">15 мин.</option><option value="30">30 мин.</option><option value="60">60 мин.</option></select></label><div class="actions"><button type="submit" class="primary" disabled>Сохранить шаг</button></div></form></section><section class="panel" id="rounding-history" hidden><div class="panelhead"><h2>История округления</h2></div><div class="empty" id="rounding-empty" hidden><h3>Изменений пока нет</h3><p>История появится после изменения шага.</p></div><div class="tablebox" id="rounding-table"><table><thead><tr><th>Дата</th><th>Автор (ID)</th><th>Было</th><th>Стало</th></tr></thead><tbody id="rounding-rows"></tbody></table></div></section></div>  <div id="settings-companies" hidden><section class="panel" id="payment-companies" hidden>
+    <div class="panelhead"><h2 id="settings-finance-title">Компании выплат</h2><button id="payment-company-add" type="button" class="primary" aria-expanded="false" aria-controls="payment-company-form" hidden>Добавить компанию</button><button id="payment-coefficient-add" type="button" class="primary" aria-expanded="false" aria-controls="payment-coefficient-form" hidden>Добавить версию</button></div>
+    <div id="settings-policy-fields">
     <p id="settings-payment-policy" role="status"></p>
     <p>Для проведения выплат требуется утверждённое правило расчёта.</p>
     <form id="payment-policy-form" class="toolbar" hidden>
       <label>Основание <input name="reason" maxlength="1000" required></label>
       <button type="submit">Приостановить проведение</button>
     </form>
-    <form id="payment-company-form" class="toolbar">
-      <label>Новая компания <input name="name" maxlength="150" required></label>
+    </div>
+    <form id="payment-company-form" class="toolbar" hidden>
+      <label>Новая компания <input name="name" maxlength="150" required></label><label>ИНН <input name="tax_id" pattern="[0-9]{10}|[0-9]{12}" inputmode="numeric" maxlength="12"></label><label>Комментарий <input name="comment" maxlength="300"></label>
       <label>Коэффициент <input name="coefficient" inputmode="decimal" required></label>
       <label>Действует с <input name="effective_from" type="date" required></label>
-      <button type="submit">Добавить компанию</button>
+      <button type="submit" class="primary">Сохранить компанию</button>
     </form>
-    <form id="payment-coefficient-form" class="toolbar">
+    <form id="payment-coefficient-form" class="toolbar" hidden>
       <label>Компания <select name="company_id" required></select></label>
       <label>Коэффициент <input name="coefficient" inputmode="decimal" required></label>
       <label>Действует с <input name="effective_from" type="date" required></label>
-      <button type="submit">Записать версию</button>
+      <button type="submit" class="primary">Сохранить версию</button>
     </form>
-    <ul id="payment-company-history"></ul>
+    <div id="payment-company-history" class="stack"><div class="filters"><label>Название, ИНН или ID компании <input id="payment-company-search" type="search" placeholder="Введите запрос"></label><label>Состояние <select id="payment-company-state"><option value="">Все</option><option value="active">Активные</option><option value="inactive">Неактивные</option></select></label></div><div class="tablebox"><table><thead><tr><th>Компания</th><th>Статус</th><th>Коэффициент</th><th>Действует с</th><th id="payment-company-author-heading">Изменил (ID)</th><th>Дата записи</th><th>ИНН</th><th>Действия</th></tr></thead><tbody id="payment-company-rows"></tbody></table></div><p id="payment-company-empty" class="muted" role="status" hidden>Нет данных по выбранным условиям.</p></div>
   </section></div>
-<div id="settings-matching" hidden><section id="matching-registry" hidden><h2>Постоянные соответствия</h2><form id="registry-form"><label>Тип <select name="kind"><option value="employees">Сотрудник</option><option value="restaurants">Ресторан</option></select></label><label>Значение в Excel <input name="source" required maxlength="200"></label><label>Поиск по ФИО, номеру или названию <input id="registry-search" type="search"></label><label>Назначение <select name="target" required></select></label><button type="submit">Сохранить соответствие</button></form><button id="registry-refresh" type="button">Обновить</button><p id="registry-status" role="status"></p><div class="table"><table><thead><tr><th>Тип</th><th>Источник</th><th>ID</th><th>Статус</th><th>Действия</th></tr></thead><tbody id="registry-rows"></tbody></table></div><h3>История изменений</h3><div class="table"><table><thead><tr><th>Тип</th><th>Источник</th><th>Было</th><th>Стало</th><th>Автор ID</th><th>Дата</th></tr></thead><tbody id="registry-history"></tbody></table></div></section></div></div>
+<div id="settings-matching" hidden><section class="panel" id="matching-registry" hidden><h2 id="settings-registry-title">Постоянные соответствия</h2><div id="settings-registry-entries"><p class="sub">Соответствия сохраняются по внутренним идентификаторам сотрудников и ресторанов.</p><div class="filters"><label class="field">Поиск сохранённых соответствий <input id="registry-list-search" type="search" placeholder="Номер, имя или название"></label></div><div class="actions registry-actions"><button type="button" class="primary" id="registry-add">Добавить соответствие</button><button type="button" id="registry-stale">Проверить устаревшие</button><button type="button" id="registry-audit-link">История изменений</button><button id="registry-refresh" type="button">Обновить</button></div><details id="registry-editor"><summary>Редактор соответствия</summary><form id="registry-form"><label>Тип <select name="kind"><option value="employees">Сотрудник</option><option value="restaurants">Ресторан</option></select></label><label>Значение в Excel <input name="source" required maxlength="200"></label><label>Поиск по ФИО, номеру или названию <input id="registry-search" type="search"></label><label>Назначение <select name="target" required></select></label><button type="submit">Сохранить соответствие</button></form></details><p id="registry-status" role="status"></p><div class="tablebox" id="registry-list-table"><table><thead><tr><th>Тип</th><th>Источник</th><th>ID</th><th>В системе</th><th>Статус</th><th>Действия</th></tr></thead><tbody id="registry-rows"></tbody></table></div><div id="registry-list-empty" class="empty" role="status" hidden><h3>Соответствия не найдены</h3><p>Добавьте соответствие или загрузите отчёт с неизвестными строками.</p></div></div><div id="settings-registry-audit"><h3>История изменений</h3><div class="tablebox"><table><thead><tr><th>Тип</th><th>Источник</th><th>Было</th><th>Стало</th><th>Автор ID</th><th>Дата</th></tr></thead><tbody id="registry-history"></tbody></table></div></div></section></div></div></div>
   <div id="timesheet-panel" hidden>
-  <section class="toolbar" aria-label="Дата и экспорт">
-    <label>Период <select id="period"><option value="week">Неделя</option><option value="month">Месяц</option></select></label><button id="prev" type="button" aria-label="Предыдущий период">←</button><label>Дата <input type="date" id="date" required></label><button id="next" type="button" aria-label="Следующий период">→</button><strong id="period-title"></strong><label>Ресторан <select id="restaurant-filter"><option value="">Все рестораны</option></select></label>
-    <label>Сотрудник или должность <input id="matrix-search" type="search"></label>
-    <button id="export" type="button">Скачать Excel</button>
-  </section>
+  <section class="panel" id="matrix-work-panel" aria-label="Рабочее время"><div class="panelhead"><h2>Рабочее время</h2></div>
+  <div class="toolbar matrix-controls">
+    <label>Расчётный период <input type="month" id="matrix-month" required></label>
+    <label id="matrix-territory-field" hidden>Территория <select id="matrix-territory"><option value="">Все территории</option></select></label>
+    <label>Ресторан <select id="restaurant-filter"><option value="">Все рестораны</option></select></label>
+    <label>Сотрудник <input id="matrix-search" type="search" placeholder="ФИО, номер или ID"></label>
+    <label>Представление <select id="period"><option value="month">Месяц</option><option value="week">Неделя</option></select></label>
+    <label id="matrix-day-field" hidden>Дата недели <input type="date" id="date" required></label>
+  </div>
+  <div class="matrix-period-row"><div class="actions"><button id="prev" type="button" aria-label="Предыдущий период">←</button><strong id="period-title"></strong><button id="next" type="button" aria-label="Следующий период">→</button></div><div class="matrix-legend"><span><b>О</b> — отпуск</span><span><b>Б</b> — больничный</span><span><b>Н</b> — неявка</span></div></div>
   <p id="status" role="status"></p>
-  <div class="matrix-legend"><span><b>В</b> — отпуск</span><span><b>Б</b> — больничный</span><span><b>Н</b> — неявка</span><span>Итог — фактически отработанные часы</span></div><section class="table" id="matrix-scroll">
-    <table>
-      <thead id="matrix-head"></thead>
-      <tbody id="employees"></tbody>
-    </table>
+  <div class="tablebox calendarwrap" id="matrix-scroll" tabindex="0">
+    <table><thead id="matrix-head"></thead><tbody id="employees"></tbody></table>
+  </div>
+  <div class="empty" id="matrix-empty" hidden><h3>Сотрудники не найдены</h3><p>Измените фильтры или выберите другой период.</p></div>
+  <div class="matrix-footer"><div id="matrix-restaurant-summary" class="actions"></div><button id="matrix-history-link" type="button" class="quiet">История табелей</button></div>
   </section>
-
   </div>
   <div id="upload-panel" hidden>
-  <div class="workspace-tabs" aria-label="Загрузка табеля">
-    <button type="button" data-upload="file">Загрузка файла</button>
-    <button type="button" data-upload="history">История загрузок</button>
-    <button type="button" id="upload-matching-link">Сопоставления</button>
+    <div id="upload-file-panel" class="grid">
+      <div class="stack">
+        <section class="panel">
+          <div class="panelhead"><h2 id="upload-card-title">Файл отчёта</h2><span class="badge info">Excel</span></div>
+          <form id="import-form">
+            <label class="field">Ресторан для строк без названия <select name="restaurant_key" id="import-restaurant"></select></label>
+            <div class="drop" id="attendance-drop">
+              <svg class="sheetart" viewBox="0 0 132 80" fill="none" aria-hidden="true"><rect x="28" y="16" width="72" height="50" rx="11" fill="currentColor" opacity=".12" transform="rotate(-12 64 41)"/><rect x="45" y="8" width="49" height="60" rx="9" fill="var(--surface)" stroke="currentColor" stroke-width="1.7"/><path d="M55 27h29v26H55zm0 8h29m-29 9h29M65 27v26m9-26v26" stroke="currentColor" stroke-width="1.3"/><circle cx="93" cy="59" r="13" fill="currentColor"/><path d="M93 65V53m-4 4 4-4 4 4" stroke="var(--on)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><path d="M22 53v10m-5-5h10m86-38v10m-5-5h10" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" opacity=".65"/></svg>
+              <h3>Перетащите Excel сюда</h3>
+              <p class="muted">Поддерживаются файлы .xlsx</p>
+              <div class="actions">
+                <button id="upload-pick" class="primary" type="button">Выбрать файл</button>
+                <button id="upload-verify" type="submit" hidden>Проверить файл</button>
+                <button id="upload-matching-link" type="button">Сопоставления</button>
+              </div>
+              <input type="file" name="file" accept=".xlsx" hidden>
+              <output id="attendance-file-name"></output>
+            </div>
+          </form>
+          <div class="drop" id="upload-processing" hidden role="status">
+            <svg class="sheetart" viewBox="0 0 132 80" fill="none" aria-hidden="true"><rect x="28" y="16" width="72" height="50" rx="11" fill="currentColor" opacity=".12" transform="rotate(-12 64 41)"/><rect x="45" y="8" width="49" height="60" rx="9" fill="var(--surface)" stroke="currentColor" stroke-width="1.7"/><path d="M55 27h29v26H55zm0 8h29m-29 9h29M65 27v26m9-26v26" stroke="currentColor" stroke-width="1.3"/><circle cx="93" cy="59" r="13" fill="currentColor"/><path d="M93 65V53m-4 4 4-4 4 4" stroke="var(--on)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><path d="M22 53v10m-5-5h10m86-38v10m-5-5h10" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" opacity=".65"/></svg>
+            <h3 id="upload-processing-title"></h3>
+            <div class="progressFill" aria-hidden="true"></div><progress aria-label="Обработка отчёта"></progress>
+          </div>
+          <div class="notice" id="upload-notice" hidden><p id="upload-status" role="status"></p></div>
+          <section class="stack" id="attendance-matching" hidden><h2>Ручное сопоставление</h2><p>Выберите сотрудника или ресторан из справочника. Сохранённое сопоставление применяется при следующей проверке и загрузках.</p><div id="matching-fields"></div></section><section id="attendance-preview" class="stack" hidden><p id="preview-summary"></p><div id="preview-metrics" class="stats"></div><p>Предпросмотр не сохраняет данные в табель.</p><button id="confirm-attendance" type="button" disabled>Сохранить проверенный отчёт</button><p>Отчёт сохраняется отдельно, без начисления зарплаты.</p><div class="tablebox"><table><thead><tr><th>Табельный номер</th><th>Дата</th><th>Ресторан</th><th>Смены / статус</th><th>Часы и минуты</th></tr></thead><tbody id="preview-rows"></tbody></table></div></section>
+          <div class="actions" id="upload-result-actions" hidden>
+            <button class="primary" type="button" data-page="10">Открыть отчёты</button>
+            <button id="upload-reset" type="button">Новая загрузка</button>
+          </div>
+        </section>
+        <section class="panel">
+          <div class="panelhead"><h2>Последние отчёты</h2><button class="quiet" type="button" data-upload="history">Вся история</button></div>
+          <div class="recent" id="upload-recent"></div>
+        </section>
+      </div>
+      <div class="stack">
+        <section class="panel">
+          <div class="panelhead"><h2>Этапы импорта</h2></div>
+          <ol class="steps" id="attendance-steps">
+            <li><span class="stepnum">1</span>Выбор файла</li>
+            <li><span class="stepnum">2</span>Анализ Excel</li>
+            <li><span class="stepnum">3</span>Проверка данных</li>
+            <li><span class="stepnum">4</span>Сохранение отчёта</li>
+            <li><span class="stepnum">5</span>Результат загрузки</li>
+          </ol>
+        </section>
+        <section class="panel">
+          <div class="panelhead"><h2>Сохранность данных</h2></div>
+          <ul class="rules"><li>Смены проходят предварительную проверку.</li><li>Строки с ошибками доступны в архиве для повторной обработки.</li><li>Утверждённые табели защищены от изменений.</li></ul>
+        </section>
+      </div>
+    </div>
+    <section class="panel" id="upload-history-panel"><div class="panelhead"><h2>Сохранённые отчёты</h2><button class="primary" type="button" data-upload="file">Новая загрузка</button></div><div class="filters"><label>Поиск по номеру, ресторану или дате <input id="attendance-history-search" type="search" placeholder="Введите запрос"></label><label>Ресторан <select id="attendance-history-restaurant"><option value="">Все рестораны</option></select></label><label>Расчётный месяц <input id="attendance-history-month" type="month"></label><button id="refresh-attendance-history" type="button">Обновить</button></div><p id="attendance-history-filter-status" role="status" hidden></p><p id="attendance-history-status" role="status"></p><div class="tablebox" id="attendance-history-table"><table><thead><tr><th>Отчёт</th><th>Загружен</th><th>Ресторан</th><th>Период</th><th>Записей</th><th>Отработано</th><th>Действия</th></tr></thead><tbody id="attendance-history-rows"></tbody></table></div><div class="empty" id="attendance-history-empty" hidden><h3>Отчёты не найдены</h3><p>Измените параметры поиска или загрузите новый отчёт.</p></div></section><dialog id="attendance-report-detail" class="drawer"><div class="panelhead"><h2 id="attendance-report-title"></h2><form method="dialog"><button>Закрыть</button></form></div><dl class="details" id="attendance-report-fields"></dl><p class="sub">Сводка сохранённых записей по ресторану. Исходный файл не доступен через этот отчёт.</p></dialog>
   </div>
-  <div id="upload-file-panel">
-  <div class="workspace-grid"><section><h2>Загрузка журнала явки iiko</h2>
-    <form id="import-form">
-      <label class="workspace-drop" id="attendance-drop"><strong>Перетащите файл Excel</strong>
-        <span>или выберите журнал явки в формате .xlsx</span>
-        <input type="file" name="file" accept=".xlsx" required>
-        <output id="attendance-file-name"></output>
-      </label>
-      <label>Ресторан <select name="restaurant_key" id="import-restaurant"></select></label>
-      <button type="submit">Предварительный просмотр</button>
-    </form>
-  </section><section><h2>Этапы загрузки</h2><ol id="attendance-steps"><li>Файл Excel</li><li>Предварительная проверка</li><li>Сохранение отчёта</li></ol></section></div>
-  <p id="upload-status" role="status" style="white-space:pre-wrap"></p><section id="attendance-matching" hidden><h2>Ручное сопоставление</h2><p>Введите табельный номер из админ-панели или выберите ресторан. Затем повторите проверку.</p><div id="matching-fields"></div></section><section id="attendance-preview" hidden><h2>Результат проверки</h2><p id="preview-summary"></p><p>Предпросмотр не сохраняет данные в табель.</p><button id="confirm-attendance" type="button" disabled>Сохранить проверенный отчёт</button><p>Отчёт сохраняется отдельно, без начисления зарплаты.</p><div class="table"><table><thead><tr><th>Табельный номер</th><th>Дата</th><th>Ресторан</th><th>Смены / статус</th><th>Часы и минуты</th></tr></thead><tbody id="preview-rows"></tbody></table></div></section></div><section id="upload-history-panel"><h2>История загрузок</h2><button id="refresh-attendance-history" type="button">Обновить</button><p id="attendance-history-status" role="status"></p><div class="table"><table><thead><tr><th>Отчёт</th><th>Загружен</th><th>Ресторан</th><th>Период</th><th>Записей</th><th>Отработано</th><th>Действия</th></tr></thead><tbody id="attendance-history-rows"></tbody></table></div></section></div>
-  <dialog id="editor" class="workspace-drawer">
+  <dialog id="editor" class="drawer">
     <h2 id="employee-name"></h2><p id="cell-edit-date"></p>
     <form id="edit-form">
       <label>Статус <select name="status"></select></label>
@@ -400,5 +647,6 @@
     </details>
   </dialog>
 </main>
+</div></div>
 </body>
 </html>

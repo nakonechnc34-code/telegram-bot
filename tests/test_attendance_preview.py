@@ -436,3 +436,89 @@ def test_partial_stage_rejects_missing_source():
         with pytest.raises(ValueError):
             _sync_stage_attendance({"user_id": 1}, [], partial=True)
         conn.assert_not_called()
+
+
+def test_saved_restaurant_alias_uses_id_and_never_guesses_between_conflicting_aliases():
+    from routes.timesheet import _merge_saved_attendance_mapping
+
+    report = [("2026-07-07", "00021", "08:00-12:00", "БЕЛАЯ  ДАЧА")]
+    entries = [{"kind": "restaurants", "source": "Белая Дача",
+                "target": ("restaurant_key", "city-a", "Белая Дача")}]
+    assert _merge_saved_attendance_mapping(report, entries, None)[0][-1] == (
+        "restaurant_key", "city-a", "БЕЛАЯ  ДАЧА")
+    entries.append({"kind": "restaurants", "source": "белая дача",
+                    "target": ("restaurant_key", "city-b", "белая дача")})
+    assert _merge_saved_attendance_mapping(report, entries, None) == report
+    exact = [(*report[0][:3], "белая дача")]
+    assert _merge_saved_attendance_mapping(exact, entries, None)[0][-1][1] == "city-b"
+
+
+def test_matrix_excel_exports_actual_days_absences_and_restaurant_filter():
+    from io import BytesIO
+    from openpyxl import load_workbook
+    from routes.timesheet import _timesheet_matrix_workbook
+
+    employee = {
+        "full_name":"=FORMULA()", "position":"Повар", "main_restaurant_key":"a",
+        "data_by_date":{"2026-06-01":{"h":4,"s":"work"},"2026-06-02":{"h":0,"s":"sick"}},
+        "imported_by_date":{"2026-06-01":{"b":{"minutes":150,"s":"work"}}},
+    }
+    contents = _timesheet_matrix_workbook([employee],"2026-06-01","2026-06-02","b","повар")
+    sheet = load_workbook(BytesIO(contents)).active
+    assert sheet.freeze_panes == "D2"
+    assert sheet["A2"].data_type == "s"
+    assert list(next(sheet.values))[3:] == ["2026-06-01","2026-06-02","Всего часов"]
+    assert list(sheet.values)[1][2:] == ("b",2.5,None,2.5)
+
+
+def test_matrix_excel_exact_employee_id_does_not_export_namesakes():
+    from io import BytesIO
+    from openpyxl import load_workbook
+    from routes.timesheet import _timesheet_matrix_workbook
+
+    employees = [
+        {"user_id": ident, "full_name": "Однофамилец", "position": "Повар",
+         "main_restaurant_key": "a", "imported_by_date": {},
+         "data_by_date": {"2026-06-01": {"h": hours, "s": "work"}}}
+        for ident, hours in [(12, 4), (123, 8)]
+    ]
+    sheet = load_workbook(BytesIO(_timesheet_matrix_workbook(
+        employees, "2026-06-01", "2026-06-01", "", "ID:12"))).active
+    assert sheet.max_row == 2
+    assert sheet["D2"].value == 4
+
+
+def test_matrix_excel_intersects_territory_with_restaurant_filter():
+    from io import BytesIO
+    from openpyxl import load_workbook
+    from routes.timesheet import _timesheet_matrix_workbook
+
+    employees = [
+        {"user_id": 1, "full_name": "Cook", "main_restaurant_key": "a",
+         "data_by_date": {}, "imported_by_date": {"2026-06-01": {
+             "a": {"minutes": 60, "s": "work"},
+             "b": {"minutes": 120, "s": "work"}}}}
+    ]
+    def rows(restaurant, allowed):
+        contents = _timesheet_matrix_workbook(employees, "2026-06-01", "2026-06-01",
+                                             restaurant, "", allowed)
+        return list(load_workbook(BytesIO(contents)).active.values)[1:]
+    assert [row[2] for row in rows("", {"a"})] == ["a"]
+    assert rows("b", {"a"}) == []
+    assert rows("", set()) == []
+
+def test_report_center_hours_scope_and_import_precedence():
+    from routes.timesheet import _report_hours_rows, _report_center_excel
+    from io import BytesIO
+    from openpyxl import load_workbook
+    employees=[{"user_id":1,"full_name":"=literal","main_restaurant_key":"a",
+        "data_by_date":{"2026-11-01":{"s":"work","h":10,"rk":"a"},"2026-11-02":{"s":"work","minutes":30,"rk":"a"}},
+        "imported_by_date":{"2026-11-01":{"a":{"s":"work","minutes":90},"b":{"s":"work","minutes":180}}}},
+        {"user_id":2,"full_name":"Outside","main_restaurant_key":"b","data_by_date":{"2026-11-01":{"s":"work","h":8}}}]
+    rows=_report_hours_rows(employees,{"a":"А"},lambda e:e["user_id"]==1)
+    assert rows==[["=literal","А",2]]
+    report={"title":"Отработанное время","period":"2026-11","headers":["Сотрудник","Ресторан","Часы"],
+            "numeric":[2],"rows":rows,"notice":""}
+    sheet=load_workbook(BytesIO(_report_center_excel(report))).active
+    assert sheet["A3"].data_type=="s" and sheet["A3"].value=="=literal"
+    assert sheet["C3"].value==2

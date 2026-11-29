@@ -18,6 +18,7 @@ for(const width of [1440,390]){
     await page.goto('/timesheet.html');
     await openAttendanceNavigation(page);
     await page.locator('aside nav [data-page="2"]').click();
+    await page.locator('#period-accrual-mode').click();
     await expect(page.locator('#accruals-hours')).toHaveText('18:15');
     await expect(page.locator('#accruals-amount')).toHaveText(/7\s300,03 ₽/);
     await page.locator('#accruals-sort').selectOption('amount');
@@ -34,6 +35,45 @@ for(const width of [1440,390]){
     await page.locator('#accruals-form button[type=submit]').click();
     await expect(page.locator('#accruals-status')).not.toHaveText('Загрузка…');
     await expect(page.locator('#accruals-summary')).toBeHidden();
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  });
+}
+
+for(const width of [1440,390]){
+  test('monthly financial accruals filters and export '+width,async({page})=>{
+    await page.setViewportSize({width,height:900});
+    await page.clock.setFixedTime(new Date('2026-11-29T09:00:00+03:00'));
+    await page.addInitScript(()=>sessionStorage.setItem('wokker_timesheet_token','test-token'));
+    const restaurants=[{key:'a',name:'А',territory_key:'10'},{key:'b',name:'Б',territory_key:'20'}];
+    const accounts=restaurants.map((r,i)=>({user_id:i+1,full_name:i?'Бета':'Альфа',restaurant_key:r.key,restaurant_name:r.name,territory_key:r.territory_key,month_start:'2026-11-01',worked_minutes:480,rate:'400',total_salary:'3200.00',extra:'100.01',paid:'1000.00',reserved:'0.00',debt:'2300.01',available:'2300.01'}));
+    const exports=[];
+    await page.route('**/api/timesheet/**',async route=>{
+      const url=new URL(route.request().url()),key=url.pathname.split('/').pop();
+      if(key==='accounts'&&url.searchParams.has('month')){
+        if(url.searchParams.get('format')==='xlsx'){exports.push(Object.fromEntries(url.searchParams));return route.fulfill({body:'xlsx'});}
+        const rows=accounts.filter(r=>r.month_start===url.searchParams.get('month')&&(!url.searchParams.get('territory')||r.territory_key===url.searchParams.get('territory')));
+        return route.fulfill({json:{accounts:rows}});
+      }
+      await route.fulfill({json:({restaurants:{restaurants},matrix:{employees:[]},accounts:{accounts},overview:{restaurants:[]}})[key]||{}});
+    });
+    await page.goto('/timesheet.html');
+    await expect(page.locator('#home-restaurants')).toHaveText('2');
+    await openAttendanceNavigation(page);
+    await page.locator('aside nav [data-page="2"]').click();
+    await expect(page.locator('#monthly-accrual-rows tr')).toHaveCount(2);
+    await expect(page.locator('#monthly-total')).toHaveText(/6\s600,02 ₽/);
+    await page.locator('#monthly-accrual-territory').selectOption('20');
+    await expect(page.locator('#monthly-accrual-rows tr')).toHaveCount(1);
+    await expect(page.locator('#monthly-total')).toHaveText(/3\s300,01 ₽/);
+    await page.locator('#monthly-accrual-rows button').click();
+    await expect(page.locator('#monthly-accrual-detail')).toBeVisible();
+    await expect(page.locator('#monthly-accrual-metrics')).toContainText('Зарезервировано');
+    await page.locator('#monthly-accrual-detail button').first().click();
+    const download=page.waitForEvent('download');await page.locator('#monthly-accrual-export').click();await download;
+    expect(exports[0].territory).toBe('20');
+    await page.locator('#monthly-accrual-month').fill('2026-10');
+    await expect(page.locator('#monthly-accrual-status')).toHaveText('Начисления не найдены');
+    await expect(page.locator('#monthly-accrual-export')).toBeDisabled();
     expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
   });
 }

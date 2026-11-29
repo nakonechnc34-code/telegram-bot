@@ -330,10 +330,11 @@ def supplements(actor=None):
         return cursor.fetchall()
 
 
-def recent_accounts():
+def recent_accounts(month=None):
     with get_conn() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
         cursor.execute("""
             SELECT s.restaurant_key,s.restaurant_name,s.month_start,s.user_id,s.full_name,s.rate,
+                s.worked_minutes,s.position,s.payment_type,COALESCE(r.territory_manager_id::text,'unassigned') AS territory_key,
                 s.total_salary, COALESCE(x.extra,0) AS extra, COALESCE(f.reserved,0) AS reserved,
                 (COALESCE(f.paid,0)+COALESCE(h.paid,0)) AS paid,
                 s.total_salary+COALESCE(x.extra,0)-(COALESCE(f.paid,0)+COALESCE(h.paid,0)) AS debt,
@@ -344,6 +345,7 @@ def recent_accounts():
                 ) AS needs_reconciliation
             FROM timesheet_accrual_snapshots s JOIN timesheet_approvals a
                 USING (restaurant_key,month_start,revision)
+            LEFT JOIN restaurants r ON r.key=s.restaurant_key
             LEFT JOIN LATERAL (
                 SELECT SUM(amount) extra FROM timesheet_payment_supplements
                 WHERE restaurant_key=s.restaurant_key AND month_start=s.month_start AND user_id=s.user_id AND state='approved'
@@ -358,8 +360,9 @@ def recent_accounts():
                 SELECT SUM(amount) paid FROM timesheet_legacy_payout_periods
                 WHERE restaurant_key=s.restaurant_key AND month_start=s.month_start AND user_id=s.user_id
             ) h ON TRUE
-            WHERE a.status='approved' ORDER BY s.month_start DESC,s.restaurant_name,s.full_name,s.user_id LIMIT 500
-        """)
+            WHERE a.status='approved' AND (%s::date IS NULL OR s.month_start=%s::date)
+            ORDER BY s.month_start DESC,s.restaurant_name,s.full_name,s.user_id
+        """ + (" LIMIT 500" if month is None else ""), (month,month))
         return cursor.fetchall()
 
 def legacy_period_queue(before):

@@ -21,7 +21,7 @@ const employees = [
   imported_by_date:{}
 }));
 const accounts = employees.filter(e=>e.restaurant_key==='r-3').map(e=>({
-  user_id:e.user_id,full_name:e.full_name,restaurant_key:e.restaurant_key,
+  user_id:e.user_id,full_name:e.full_name,restaurant_key:e.restaurant_key,worked_minutes:8640,rate:e.rate,
   restaurant_name:e.restaurant_name,month_start:'2026-11-01',
   total_salary:(144*e.rate).toFixed(2),extra:'0.00',reserved:'0.00',paid:'0.00',debt:(144*e.rate).toFixed(2),available:(144*e.rate).toFixed(2)
 }));

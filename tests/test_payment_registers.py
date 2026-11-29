@@ -33,11 +33,12 @@ def payout_database(monkeypatch):
             CREATE TABLE timesheet_approvals(restaurant_key TEXT,month_start DATE,revision INTEGER,status TEXT);
             CREATE TABLE timesheet_accrual_snapshots(restaurant_key TEXT,month_start DATE,revision INTEGER,user_id BIGINT,
               full_name TEXT,restaurant_name TEXT,rate NUMERIC,total_salary NUMERIC(18,2),
+              worked_minutes INTEGER DEFAULT 10410,position TEXT DEFAULT 'Cook',payment_type TEXT DEFAULT 'hourly',
               PRIMARY KEY(restaurant_key,month_start,revision,user_id));
             INSERT INTO restaurants VALUES ('a','Restaurant A',22),('b','Restaurant B',23);
             INSERT INTO users VALUES (7,'a',false,'Сотрудник');
             INSERT INTO timesheet_approvals VALUES ('a','2026-11-01',1,'approved');
-            INSERT INTO timesheet_accrual_snapshots VALUES ('a','2026-11-01',1,7,'=literal','Restaurant A',350,60725);
+            INSERT INTO timesheet_accrual_snapshots(restaurant_key,month_start,revision,user_id,full_name,restaurant_name,rate,total_salary) VALUES ('a','2026-11-01',1,7,'=literal','Restaurant A',350,60725);
         """)
         for _ in range(2):
             cur.execute(migration.read_text(encoding="utf-8"))
@@ -251,3 +252,17 @@ def test_cell_audit_tracks_committed_edits_and_restaurant_scope(payout_database)
     assert entries[1]["reason"] == "Исправлена смена"
     assert entries[1]["actor_name"] == "Сотрудник"
     assert timesheet._sync_cell_edit_history({"user_id":23},7,day,2**63-1)["entries"] == []
+
+def test_monthly_accounts_export_uses_exact_approved_snapshot(payout_database):
+    from routes.timesheet_payments import _monthly_accounts_excel
+    rows = register.recent_accounts(MONTH)
+    assert len(rows) == 1
+    assert rows[0]["worked_minutes"] == 10410
+    assert rows[0]["territory_key"] == "22"
+    assert register.recent_accounts(date(2026,10,1)) == []
+    book = load_workbook(BytesIO(_monthly_accounts_excel(rows)))
+    sheet = book.active
+    assert sheet["A2"].data_type == "s" and sheet["A2"].value == "=literal"
+    assert sheet["E2"].value == 173.5
+    assert sheet["I2"].value == 60725
+    assert sheet["L2"].value == 60725

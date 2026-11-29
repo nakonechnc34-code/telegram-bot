@@ -168,6 +168,16 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
     </div>
   </div>
   <div id="accruals-panel" hidden>
+    <div class="actions"><button type="button" id="monthly-accrual-mode" aria-pressed="true">Начисления за месяц</button><button type="button" id="period-accrual-mode" aria-pressed="false">За часы · произвольный период</button></div>
+    <div id="monthly-accrual-panel" class="stack">
+      <div class="actions"><button type="button" id="monthly-accrual-export" disabled>Скачать Excel</button></div>
+      <div class="summaryband" id="monthly-accrual-summary" hidden><div><small>За рабочие часы</small><strong id="monthly-earned">—</strong></div><div><small>Согласованные доплаты</small><strong id="monthly-extra">—</strong></div><div><small>Всего начислено</small><strong class="accent" id="monthly-total">—</strong></div></div>
+      <section class="panel"><div class="panelhead"><h2>Начисления сотрудников</h2></div><p class="sub">За часы — по снимкам табелей, утверждённых HR.</p>
+      <div class="filters"><label>Месяц <input type="month" id="monthly-accrual-month"></label><label id="monthly-accrual-territory-field" hidden>Территория <select id="monthly-accrual-territory"><option value="">Все территории</option></select></label><label>Ресторан <select id="monthly-accrual-restaurant"><option value="">Все рестораны</option></select></label><label>Сотрудник <input type="search" id="monthly-accrual-search" maxlength="200"></label><label>Сортировка <select id="monthly-accrual-sort"><option value="name">По имени</option><option value="amount">По начислению</option><option value="debt">По остатку</option></select></label></div>
+      <p id="monthly-accrual-status" role="status"></p><div class="tablebox"><table><thead><tr><th>Сотрудник</th><th>Ресторан</th><th>Период</th><th>Часы HR</th><th>Ставка</th><th>За часы</th><th>Доплаты</th><th>Начислено</th><th>Выплачено</th><th>Долг</th><th>Статус</th><th></th></tr></thead><tbody id="monthly-accrual-rows"></tbody></table></div></section>
+      <dialog class="drawer" id="monthly-accrual-detail"><div class="panelhead"><h2 id="monthly-accrual-title"></h2><form method="dialog"><button>Закрыть</button></form></div><dl class="details" id="monthly-accrual-metrics"></dl><p class="sub">История операций доступна в реестрах выплат.</p><button type="button" id="monthly-accrual-registers">К реестрам</button></dialog>
+    </div>
+    <div id="period-accrual-panel" hidden>
     <div class="summaryband" id="accruals-summary" hidden aria-label="Итоги выбранных начислений"><div><small>Утверждённые часы</small><strong id="accruals-hours">—</strong></div><div><small>Строк в выборке</small><strong id="accruals-count">—</strong></div><div><small>За рабочие часы</small><strong class="accent" id="accruals-amount">—</strong></div></div>
     <section class="panel"><h2>Начисления сотрудникам</h2><p>Расчёт по утверждённым HR снимкам табелей. Доплаты, резервы и фактические выплаты — в разделе «Выплаты».</p>
     <form id="accruals-form" class="toolbar"><label>С <input id="accruals-from" type="date" required></label><label>По <input id="accruals-to" type="date" required></label><button type="submit">Рассчитать</button><button type="button" id="accruals-export">Excel за весь период</button></form>
@@ -175,6 +185,7 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
     <label>Поиск сотрудника <input id="accruals-search" type="search"></label><label>Сортировка <select id="accruals-sort"><option value="name">По имени</option><option value="amount">По начислению</option><option value="hours">По часам</option></select></label></div>
     <p id="accruals-status" role="status"></p><strong id="accruals-total"></strong></section>
     <section class="panel tablebox" style="overflow-x:auto"><table><thead><tr><th>Сотрудник</th><th>Должность</th><th>Ресторан</th><th>Часы HR</th><th>Ставка, ₽/ч</th><th>За часы</th></tr></thead><tbody id="accruals-rows"></tbody></table></section>
+    </div>
   </div>
   <p id="payment-status" role="status" hidden></p>
   <p id="payment-policy" role="status" hidden></p>

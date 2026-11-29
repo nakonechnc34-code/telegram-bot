@@ -100,7 +100,56 @@ async def accounts(request):
     user, err = await _timesheet_user(request)
     if err or not _is_hr_or_super(user):
         return denied(err or 403)
-    return _json({"accounts": await _run(store.recent_accounts)})
+    if "month" not in request.query:
+        return _json({"accounts": await _run(store.recent_accounts)})
+    try:
+        month = _month(request.query["month"])
+        restaurant = request.query.get("restaurant", "")
+        territory = request.query.get("territory", "")
+        search = request.query.get("search", "").strip().casefold()
+        sort = request.query.get("sort", "name")
+        if len(restaurant)>255 or len(search)>200 or len(territory)>32 or sort not in ("name","amount","debt"):
+            raise ValueError
+        if territory and not re.fullmatch(r"(?:[0-9]{1,19}|unassigned)",territory):
+            raise ValueError
+    except (ValueError,TypeError):
+        return _bad_input()
+    rows = await _run(store.recent_accounts, month)
+    rows = [row for row in rows if (not restaurant or row["restaurant_key"]==restaurant)
+            and (not territory or row["territory_key"]==territory)
+            and (not search or search in row["full_name"].casefold() or search==str(row["user_id"]))]
+    rows.sort(key=lambda row: (-(row["total_salary"]+row["extra"]) if sort=="amount" else -row["debt"] if sort=="debt" else 0,
+                               row["full_name"].casefold(),row["restaurant_key"],row["user_id"]))
+    if request.query.get("format") == "xlsx":
+        return web.Response(body=await _run(_monthly_accounts_excel,rows),
+                            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                            headers={"Cache-Control":"no-store","Content-Disposition":f'attachment; filename="accruals-{month:%Y-%m}.xlsx"'})
+    return _json({"accounts": rows})
+
+
+def _monthly_accounts_excel(rows):
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "Начисления"
+    sheet.append(["Сотрудник","ID","Ресторан","Период","Часы HR","Ставка","За часы","Доплаты",
+                  "Начислено","Выплачено","Резерв","Долг","Доступно","Статус"])
+    for row in rows:
+        status = ("Требуется сверка" if row["needs_reconciliation"] or row["debt"]<0 else
+                  "Выплачено" if row["debt"]==0 else "Есть резерв" if row["reserved"]>0 else "Готово к выплате")
+        sheet.append([row["full_name"],str(row["user_id"]),row["restaurant_name"],str(row["month_start"]),
+                      row["worked_minutes"]/60,row["rate"],row["total_salary"],row["extra"],
+                      row["total_salary"]+row["extra"],row["paid"],row["reserved"],row["debt"],row["available"],status])
+        for column in (1,2,3,4,14):
+            sheet.cell(sheet.max_row,column).data_type="s"
+        for cell in sheet[sheet.max_row][4:13]:
+            cell.number_format="0.00"
+    sheet.freeze_panes="D2"
+    sheet.auto_filter.ref=sheet.dimensions
+    for cell in sheet[1]:
+        sheet.column_dimensions[cell.column_letter].width=24 if cell.column in (1,3,14) else 15
+    output=BytesIO()
+    book.save(output)
+    return output.getvalue()
 
 
 @routes.get(PREFIX + "/legacy-periods")

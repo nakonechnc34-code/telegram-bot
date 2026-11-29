@@ -263,6 +263,20 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
 @media(min-width:1200px){#payment-company-history td:first-child{width:28%}}
 
 #payment-company-history .tablebox{max-width:100%;overflow-x:auto}
+#home-panel .grid{grid-template-columns:minmax(0,1.25fr) minmax(0,1fr)}
+#home-chart .chart-row button{border-color:transparent;background:transparent;padding:4px 6px}
+#home-chart .chart-row button:hover{background:var(--soft)}
+#home-panel .queue .row{gap:8px}
+#home-panel .queue .row>div{min-width:0}
+#home-panel .queue .row button{flex-shrink:0}
+#matrix-scroll .employee-name{font-weight:650}
+#matrix-scroll .hours-total{font-variant-numeric:tabular-nums;font-weight:650;white-space:nowrap}
+#matrix-scroll .cell-button{font-variant-numeric:tabular-nums}
+@media(min-width:851px){
+  #matrix-scroll td:not(:first-child):not(:nth-child(2)){padding:3px 2px}
+  #matrix-scroll .cell-button{padding:3px 4px}
+}
+@media(max-width:850px){#home-panel .grid{grid-template-columns:minmax(0,1fr)}}
 </style>
 <script src="/timesheet.js" defer></script>
 </head>
@@ -320,8 +334,9 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
         <div class="queue">
           <div class="row"><div><strong>Табели в работе</strong><small id="home-approval-queue">Статусы за месяц</small></div><button class="quiet" id="home-approval-link" type="button">К согласованию</button></div>
           <div class="row"><div><strong>Рабочее время</strong><small>Проверка смен и часов</small></div><button class="quiet" type="button" data-page="1">Открыть табели</button></div>
-          <div class="row"><div><strong>Дополнительные выплаты</strong><small>Заявки на согласовании</small></div><button class="quiet" id="home-supplement-link" type="button">К заявкам</button></div>
-          <div class="row"><div><strong>Реестры выплат</strong><small>Резервирование и история</small></div><button class="quiet" type="button" data-page="9">К реестрам</button></div>
+          <div class="row" id="home-import-queue-row" hidden><div><strong>Ошибки импорта</strong><small id="home-import-queue"></small></div><button class="quiet" id="home-import-errors-link" type="button">К ошибкам</button></div>
+          <div class="row" id="home-supplement-queue-row" hidden><div><strong id="home-supplement-heading">Дополнительные выплаты</strong><small id="home-supplement-queue"></small></div><button class="quiet" id="home-supplement-link" type="button">К заявкам</button></div>
+          <div class="row" id="home-register-queue-row" hidden><div><strong>Реестры выплат</strong><small>Резервирование и история</small></div><button class="quiet" type="button" data-page="9">К реестрам</button></div>
         </div>
       </section>
     </div>

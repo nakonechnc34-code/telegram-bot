@@ -9,7 +9,7 @@ function btn(parent,title,fn,cls='primary'){const b=add(parent,'button',title,cl
 function message(text='',kind='error'){const node=$('status');node.textContent=text;node.dataset.kind=kind}
 function describe(e){return errors[e.message]||e.message||'Не удалось выполнить запрос.'}
 async function busy(button,fn){if(button.disabled)return;button.disabled=true;message();try{await fn()}catch(e){if(e.message!=='stale')message(describe(e))}finally{button.disabled=false}}
-async function api(path,body={}){const session=token;let r;try{r=await fetch('/api/control/'+path,{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+session},body:JSON.stringify(body),cache:'no-store'})}catch{throw Error('Нет соединения. Повторите попытку.')}if(session!==token)throw Error('stale');let data;try{data=await r.json()}catch{throw Error('Сервис временно недоступен.')}if(!r.ok){const e=Error(data.error||'Ошибка запроса');e.status=r.status;throw e}return data}
+async function api(path,body={}){const session=token;let r;try{r=await fetch('/api/control/'+path,{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+session},body:JSON.stringify(body),cache:'no-store'})}catch{const e=Error('Нет соединения. Повторите попытку.');e.uncertain=true;throw e}if(session!==token)throw Error('stale');let data;try{data=await r.json()}catch{const e=Error('Сервис временно недоступен.');e.uncertain=true;throw e}if(!r.ok){const e=Error(data.error||'Ошибка запроса');e.status=r.status;e.uncertain=r.status>=500;throw e}return data}
 function reset(){generation++;active=null;me=null;token='';sessionStorage.removeItem(key);$('workspace').hidden=true;$('navigation').hidden=true;$('logout').hidden=true;$('login').hidden=false;$('profile').textContent='';view.replaceChildren();$('loginPassword').value=''}
 function title(h,sub){view.replaceChildren();add(view,'h1',h);add(view,'p',sub,'muted')}
 function card(){return add(view,'article','','card')}
@@ -27,6 +27,18 @@ function valueOf(d,key){return d.answers[key]?.value}
 function setAnswer(d,key,value){if(value===null||value==='')delete d.answers[key];else d.answers[key]={value,comment:d.comments[key]||''};changed(d)}
 function draftStatus(d,text){if(active===d){const x=$('draftStatus');if(x)x.textContent=text}}
 function changed(d){d.change++;draftStatus(d,'Сохранение…');clearTimeout(d.timer);d.timer=setTimeout(()=>saveDraft(d).catch(e=>{if(active===d)draftStatus(d,describe(e))}),450)}
+// JSONB may return keys in a different order than the submitted JSON.
+function canonical(value){if(Array.isArray(value))return value.map(canonical);if(value&&typeof value==='object')return Object.fromEntries(Object.keys(value).sort().map(k=>[k,canonical(value[k])]));return value}
+function equalJSON(a,b){return JSON.stringify(canonical(a))===JSON.stringify(canonical(b))}
+async function recoverUncertainSave(d){
+ const attempt=d.uncertainSave;if(!attempt)return;
+ const remote=await api('checks/draft',{id:d.check.id});if(active!==d)throw Error('stale');
+ if(remote.revision===attempt.revision){d.uncertainSave=null;return}
+ if(remote.revision===attempt.revision+1&&equalJSON(remote.draft,attempt.snapshot)&&equalJSON([...remote.photo_keys].sort(),attempt.photos)){
+  d.revision=remote.revision;d.saved=attempt.version;d.uncertainSave=null;return
+ }
+ d.conflict=true;throw Error('draft_conflict')
+}
 async function saveDraft(d){
  clearTimeout(d.timer);
  if(active!==d)throw Error('stale');
@@ -37,14 +49,23 @@ async function saveDraft(d){
  if(d.saved===d.change)return;
  if(!navigator.onLine){draftStatus(d,'Нет сети. Изменения ожидают сохранения.');throw Error('Нет интернета. Не закрывайте приложение.');}
  const version=d.change,snapshot=JSON.parse(JSON.stringify({answers:d.answers,comments:d.comments,index:d.index}));
- const promise=(async()=>{try{const result=await api('checks/draft/save',{id:d.check.id,revision:d.revision,draft:snapshot});d.revision=result.revision;d.saved=version;draftStatus(d,d.saved===d.change?'Черновик сохранён':'Сохранение…')}catch(e){if(e.message==='draft_conflict')d.conflict=true;draftStatus(d,describe(e));throw e}})();
+ const promise=(async()=>{try{
+  await recoverUncertainSave(d);
+  if(d.saved===version){draftStatus(d,d.saved===d.change?'Черновик сохранён':'Сохранение…');return}
+  const attempt={revision:d.revision,version,snapshot,photos:Object.keys(d.photos).filter(k=>d.photos[k]).sort()};
+  let result;
+  try{result=await api('checks/draft/save',{id:d.check.id,revision:attempt.revision,draft:snapshot})}
+  catch(e){if(e.uncertain)d.uncertainSave=attempt;
+   throw e}
+  d.uncertainSave=null;d.revision=result.revision;d.saved=version;draftStatus(d,d.saved===d.change?'Черновик сохранён':'Сохранение…')
+ }catch(e){if(e.message==='draft_conflict')d.conflict=true;draftStatus(d,describe(e));throw e}})();
  d.saving=promise;try{await promise}finally{d.saving=null}
  if(d.saved!==d.change)return saveDraft(d)
 }
 async function start(c){if(c.definition.sections.some(s=>s.questions.some(q=>!supported(q)))){message('Этот шаблон пока невозможно пройти. Обратитесь к администратору.');return}
  const g=++generation,result=await api('checks/draft',{id:c.id});if(!current(g))return;
  const draft=result.draft||{answers:{},comments:{},index:0};const photos=Object.fromEntries(result.photo_keys.map(k=>[k,true]));
- active={check:c,questions:c.definition.sections.flatMap((s,i)=>s.questions.map((q,j)=>({q,key:i+':'+j,section:s.title}))),answers:draft.answers,comments:draft.comments,photos,index:draft.index,revision:result.revision,change:0,saved:0,timer:null,saving:null,operation:null,conflict:false};
+ active={check:c,questions:c.definition.sections.flatMap((s,i)=>s.questions.map((q,j)=>({q,key:i+':'+j,section:s.title}))),answers:draft.answers,comments:draft.comments,photos,index:draft.index,revision:result.revision,change:0,saved:0,timer:null,saving:null,operation:null,conflict:false,uncertainSave:null};
  // A successful photo upload can outlive a network interruption before the next draft save.
  for(const item of active.questions)if(item.q.type==='photo'&&photos[item.key]&&!active.answers[item.key])setAnswer(active,item.key,'photo');
  renderQuestion()

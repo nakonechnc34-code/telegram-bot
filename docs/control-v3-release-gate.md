@@ -15,3 +15,6 @@ Evidence for 6fcb3900ca368a71ae7c471b3a07f6aa07fbbad7:
 5. Explicit user approval of merge, including automatic deployment risk. Keep PR draft and do not merge/deploy until these gates are resolved or user explicitly accepts documented limitations.
 
 Settings display current capabilities and rating weights; account permissions are managed in the existing admin system. Academy remains deferred. Desktop/mobile distinction is server session kind, not physical hardware identification. No live production verification claimed.
+
+## Follow-up verification
+Integration commit ab73495c includes current main c2ac2669 (no behind commits). Its four non-browser workflows completed successfully: quality (730 passed, 34 skipped), isolated PostgreSQL lifecycle, Sales PostgreSQL, Attendance PostgreSQL and Compose. Browser run 46272398293 was not complete at the time of this change. Added three browser scenarios for offline reconnect, lost acknowledgement reconciliation, and conflicting remote edits. Pending changes remain in memory; no durable offline storage is claimed. New commit must pass CI before acceptance.

@@ -5,7 +5,7 @@ const captures=path.resolve(__dirname,'control-visual-review');
 async function capture(page,name){fs.mkdirSync(captures,{recursive:true});await page.screenshot({path:path.join(captures,name+'.png'),fullPage:true,animations:'disabled'})}
 async function mount(page,handler){await page.route('http://control-v3.test/**',async route=>{
  const pathname=new URL(route.request().url()).pathname;
- if(pathname.startsWith('/api/control/')){const result=await handler(pathname.slice(13),route.request());return route.fulfill(result&&result.__response?result.__response:{json:result});}
+ if(pathname.startsWith('/api/control/')){const result=await handler(pathname.slice(13),route.request());if(result?.__abort)return route.abort('failed');return route.fulfill(result&&result.__response?result.__response:{json:result});}
  const name=pathname==='/control'?'control.html':pathname==='/control/mobile'?'control-mobile-v3.html':pathname.slice(1);
  return route.fulfill({body:fs.readFileSync(path.join(root,name)),contentType:name.endsWith('.css')?'text/css':name.endsWith('.js')?'application/javascript':'text/html'});
 });}
@@ -219,3 +219,38 @@ test('Desktop settings displays server capabilities without editing accounts',as
  await expect(page.locator('#controlSettingsPanel')).toBeHidden();
  expect(calls).toContain('settings');
 });
+
+for(const scenario of ['offline','lost-ack','conflict']){
+test('Mobile draft reconnect: '+scenario,async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const check={id:88,restaurant_name:'Ресторан А',restaurant_key:'a',due_at:'2090-01-01T12:00:00Z',completed_at:null,can_complete:true,definition:{title:'Контроль',sections:[{title:'Кухня',questions:[{text:'Температура',type:'temperature',lower:0,upper:5,weight:1,required:true}]}]}};
+ let draft=null,revision=0,writes=0,loseAck=scenario!=='offline';
+ await mount(page,(key,req)=>{const body=req.postDataJSON();
+ if(key==='me')return{full_name:'Тест',client_kind:'mobile',can_assign:false};
+ if(key==='checks')return{checks:[check]};
+ if(key==='checks/draft')return{draft,revision,photo_keys:[]};
+ if(key==='checks/draft/save'){if(body.revision!==revision)return{__response:{status:409,json:{error:'draft_conflict'}}};writes++;draft=body.draft;revision++;
+ if(loseAck){loseAck=false;if(scenario==='conflict')draft={...draft,answers:{'0:0':{value:'9',comment:''}}};return{__abort:true}}return{revision}}
+ return{};
+ });
+ await page.addInitScript(()=>sessionStorage.setItem('wokker_control_mobile_token','test'));
+ await page.goto('http://control-v3.test/control/mobile');
+ await page.getByRole('button',{name:'Начать проверку'}).click();
+ const value=page.getByLabel('Температура, °C',{exact:true});await expect(value).toBeVisible();
+ if(scenario==='offline'){await page.evaluate(()=>{Object.defineProperty(navigator,'onLine',{configurable:true,get:()=>false});window.dispatchEvent(new Event('offline'))});await expect(page.locator('#connectionNotice')).toBeVisible()}
+ await value.fill('3');
+ await page.getByRole('button',{name:'Сохранить сейчас'}).click();
+ if(scenario==='offline'){await expect(page.locator('#draftStatus')).toContainText('Нет интернета');expect(writes).toBe(0)}
+ else{await expect(page.locator('#draftStatus')).toContainText('Нет соединения');expect(writes).toBe(1)}
+ if(scenario==='conflict'){
+ await page.getByRole('button',{name:'Сохранить сейчас'}).click();
+ await expect(page.locator('#draftStatus')).toContainText('Черновик изменён');
+ expect(writes).toBe(1);expect(draft.answers['0:0'].value).toBe('9');await expect(value).toHaveValue('3');return;
+ }
+ if(scenario==='offline')await page.evaluate(()=>{Object.defineProperty(navigator,'onLine',{configurable:true,get:()=>true});window.dispatchEvent(new Event('online'))});
+ else await page.getByRole('button',{name:'Сохранить сейчас'}).click();
+ await expect(page.locator('#draftStatus')).toHaveText('Черновик сохранён');
+ expect(writes).toBe(1);expect(revision).toBe(1);expect(draft.answers['0:0'].value).toBe('3');
+ await page.reload();await page.getByRole('button',{name:'Начать проверку'}).click();await expect(page.getByLabel('Температура, °C',{exact:true})).toHaveValue('3');
+});
+}

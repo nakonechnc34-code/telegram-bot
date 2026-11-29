@@ -83,6 +83,64 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch, tmp_path):
                 assert response.status == status, response.text
                 return json.loads(response.text).get("data")
 
+            # Compare actual report queries to the same fixed-clock fixture as the dashboard.
+            days = {"current":"2026-11-28","previous":"2026-11-21"}
+            async def hourly(cutoff, user=manager):
+                result = await call(sales.sales_hourly_comparison, {**days,"cutoff":cutoff}, user)
+                return {row["key"]:row for row in result}
+
+            compared = await hourly(16)
+            assert set(compared) == {"a","empty"}
+            assert compared["a"]["current"] == {"hall":800,"delivery":200,"other":0,"total":1000}
+            assert compared["a"]["previous"] == {"hall":500,"delivery":300,"other":0,"total":800}
+            assert compared["empty"]["current"] is None
+            assert compared["empty"]["previous"] is None
+            for cutoff in (0,10):
+                early = await hourly(cutoff)
+                assert early["a"]["current"] is None and early["a"]["previous"] is None
+            assert (await hourly(11))["a"]["current"]["total"] == 200
+            assert (await hourly(17))["a"]["current"]["total"] == 1300
+            assert (await hourly(24))["a"]["previous"]["total"] == 1700
+            network = await hourly(16,admin)
+            assert set(network) == {"a","b","empty"}
+            assert network["b"]["current"]["other"] == 9999
+            assert network["b"]["previous"] is None
+            for invalid in (-1,25,True,"16"):
+                await call(sales.sales_hourly_comparison,{**days,"cutoff":invalid},status=400)
+
+            async def period_report(handler, day, user=manager):
+                data = await call(handler, {"date_from":day,"date_to":day},user)
+                return {row["key"]:row for row in data}
+
+            current_report = await period_report(sales.sales_order_type_report,"2026-11-28")
+            prior_report = await period_report(sales.sales_order_type_report,"2026-11-21")
+            assert set(current_report) == {"a","empty"}
+            assert current_report["a"]["metrics"] == {
+                "total":{"sales":1399,"checks":None},
+                "hall":{"sales":1199,"checks":None},
+                "delivery":{"sales":200,"checks":2},
+            }
+            assert prior_report["a"]["metrics"] == {
+                "total":{"sales":1700,"checks":17},
+                "hall":{"sales":1400,"checks":14},
+                "delivery":{"sales":300,"checks":3},
+            }
+            assert current_report["empty"]["metrics"] is None
+            turnover = await period_report(sales.sales_restaurant_turnover,"2026-11-28")
+            assert turnover["a"]["turnover"] == {"total":1399,"hall":1199,"delivery":200}
+            assert turnover["empty"]["turnover"] is None
+            assert set(await period_report(sales.sales_order_type_report,"2026-11-28",admin)) == {"a","b","empty"}
+            average = await sales.sales_hourly_average.__wrapped__(Request(body={"restaurant_key":"a"},admin=manager))
+            assert average.status == 200, average.text
+            result = json.loads(average.text)
+            saturday = result["days"][5]
+            assert saturday["dates"] == ["2026-11-07","2026-11-14","2026-11-21"]
+            assert saturday["available"] == ["2026-11-21"]
+            assert saturday["hours"][15] == 500
+            assert saturday["hours"][16] == 900
+            assert result["days"][0]["hours"] == [None]*24
+            await call(sales.sales_hourly_average,{"restaurant_key":"b"},status=403)
+
             directory = await call(sales.sales_restaurants, {})
             assert {r["key"] for r in directory} == {"a", "empty"}
             a = next(r for r in directory if r["key"] == "a")

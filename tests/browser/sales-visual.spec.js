@@ -114,6 +114,8 @@ for(const viewport of [{name:'desktop',width:1440,height:1000},{name:'tablet-lan
     for(const [index,[name,ready,back]] of reports.entries()){
       await page.locator('.sales-report-catalog-row').nth(index).click();
       await expect(page.locator(ready)).toBeVisible();
+      const title=await page.locator('#v47-page-title').textContent();
+      await expect(page.getByRole('heading',{name:title,exact:true})).toHaveCount(1);
       await page.evaluate(()=>window.scrollTo(0,0));
       await expect(page.locator('#sales-page-content > .panel')).toHaveCSS('opacity','1');
       const screenshot=path.join(out,'report-'+name+'.png');

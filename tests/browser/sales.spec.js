@@ -132,7 +132,7 @@ test('Executive restaurant analytics show real API metrics and distinguish missi
   await nav.getByRole('button',{name:'Рестораны',exact:true}).click();
   await expect(result.getByRole('row').filter({hasText:'Ресторан А'})).toContainText(/1\s?200/);
   await expect(page.locator('#exec-compare-result')).toContainText('Средний чек');
-  await expect(page.getByRole('heading',{name:'Паспорт эффективности'})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Паспорт эффективности',level:3})).toBeVisible();
   await expect(page.getByRole('heading',{name:'Сравнение среднего чека'})).toBeVisible();
   await expect(page.locator('.v47-analytics-visual .v47-meter')).toHaveCount(1);
   await result.getByRole('button',{name:'Ресторан А →',exact:true}).click();
@@ -779,4 +779,23 @@ test('V4.7 factor and channel pages prioritize their analytical tables',async ({
   await page.locator('#sales-sidebar [data-view="deviations"]').click();
   await expect(result).toContainText('Территория А');
   await expect(result).toContainText('Доставка');
+});
+
+
+test('V4.7 analytics share the reference filter surface and section headings',async ({page})=>{
+  await openSales(page);
+  const title=page.locator('#v47-page-title');
+  const toolbar=page.locator('#sales-topbar-filters');
+  for(const [section,name] of [['restaurants','Паспорт эффективности'],['plans','Выполнение плана'],['factors','Факторы изменения ТО'],['channels','Эффективность каналов'],['deviations','Контроль отклонений']]){
+    await page.locator('#sales-sidebar [data-view="'+section+'"]').click();
+    await expect(title).toHaveText(name);
+    await expect(toolbar).toHaveCSS('background-color','rgb(255, 255, 255)');
+    await expect(toolbar).toHaveCSS('border-radius','12px');
+    await expect(toolbar).toHaveCSS('justify-content','flex-start');
+    await expect(page.locator('#period-select')).toBeVisible();
+    await expect(page.locator('#restaurant-select')).toBeVisible();
+    await expect(page.locator('#sales-territory-select')).toBeVisible();
+    if(section==='plans')await expect(page.locator('#sales-channel-select')).toBeHidden();
+    else await expect(page.locator('#sales-channel-select')).toBeVisible();
+  }
 });

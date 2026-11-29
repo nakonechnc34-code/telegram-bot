@@ -325,6 +325,18 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
 #report-preview>.actions{margin-top:14px}
 #report-initial{margin-top:16px}
 @media(max-width:560px){#report-preview>.actions>button,#report-generate{width:100%;white-space:normal}}
+#monthly-accrual-table,#payment-account-table,#register-list{scrollbar-width:thin}
+#monthly-accrual-table table,#payment-account-table table,#register-list table{font-size:13px;border-collapse:separate;border-spacing:0}
+#monthly-accrual-table th,#payment-account-table th,#register-list th{white-space:normal;line-height:1.3}
+#monthly-accrual-table td:first-child,#monthly-accrual-table th:first-child,#register-list td:first-child,#register-list th:first-child{position:sticky;left:0;z-index:1;min-width:120px;box-shadow:1px 0 0 var(--line);background:var(--surface)}
+#monthly-accrual-table th:first-child,#register-list th:first-child{background:var(--soft)}
+#monthly-accrual-table td:first-child,#payment-account-table td:nth-child(2){overflow-wrap:anywhere;max-width:180px}
+#payment-account-table td:nth-child(10){min-width:120px;max-width:180px;overflow-wrap:anywhere}
+#payment-create #payment-account-table input[name^=amount]{width:116px;min-width:100px}
+@media(max-width:560px){
+  #monthly-accrual-table td:first-child,#monthly-accrual-table th:first-child,#register-list td:first-child,#register-list th:first-child{min-width:100px;max-width:130px}
+  #monthly-accrual-table th,#monthly-accrual-table td,#payment-account-table th,#payment-account-table td,#register-list th,#register-list td{padding:9px 7px}
+}
 </style>
 <script src="/timesheet.js" defer></script>
 </head>
@@ -396,7 +408,7 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
       <div class="summaryband" id="monthly-accrual-summary" hidden><div><small>За рабочие часы</small><strong id="monthly-earned">—</strong></div><div><small>Согласованные доплаты</small><strong id="monthly-extra">—</strong></div><div><small>Всего начислено</small><strong class="accent" id="monthly-total">—</strong></div></div>
       <section class="panel"><div class="panelhead"><h2>Начисления сотрудников</h2></div><p class="sub">За часы — по снимкам табелей, утверждённых HR.</p>
       <div class="filters"><label>Месяц <input type="month" id="monthly-accrual-month"></label><label id="monthly-accrual-territory-field" hidden>Территория <select id="monthly-accrual-territory"><option value="">Все территории</option></select></label><label>Ресторан <select id="monthly-accrual-restaurant"><option value="">Все рестораны</option></select></label><label>Сотрудник <input type="search" id="monthly-accrual-search" maxlength="200"></label><label>Сортировка <select id="monthly-accrual-sort"><option value="name">По имени</option><option value="amount">По начислению</option><option value="debt">По остатку</option></select></label></div>
-      <p id="monthly-accrual-status" role="status"></p><div class="tablebox" id="monthly-accrual-table" hidden><table><thead><tr><th>Сотрудник</th><th>Ресторан</th><th>Период</th><th>Часы HR</th><th>Ставка</th><th>За часы</th><th>Доплаты</th><th>Начислено</th><th>Выплачено</th><th>Долг</th><th>Статус</th><th></th></tr></thead><tbody id="monthly-accrual-rows"></tbody></table></div><div class="empty" id="monthly-accrual-empty" hidden><h3>Начисления не найдены</h3><p>Измените фильтры или проверьте наличие утверждённых табелей за выбранный месяц.</p></div></section>
+      <p id="monthly-accrual-status" role="status"></p><div class="tablebox" id="monthly-accrual-table" role="region" aria-label="Начисления сотрудников" tabindex="0" hidden><table><thead><tr><th>Сотрудник</th><th>Ресторан</th><th>Период</th><th>Часы HR</th><th>Ставка</th><th>За часы</th><th>Доплаты</th><th>Начислено</th><th>Выплачено</th><th>Долг</th><th>Статус</th><th></th></tr></thead><tbody id="monthly-accrual-rows"></tbody></table></div><div class="empty" id="monthly-accrual-empty" hidden><h3>Начисления не найдены</h3><p>Измените фильтры или проверьте наличие утверждённых табелей за выбранный месяц.</p></div></section>
       <dialog class="drawer" id="monthly-accrual-detail"><div class="panelhead"><h2 id="monthly-accrual-title"></h2><form method="dialog"><button>Закрыть</button></form></div><dl class="details" id="monthly-accrual-metrics"></dl><p class="sub">История операций доступна в реестрах выплат.</p><button type="button" id="monthly-accrual-registers">К реестрам</button></dialog>
     </div>
     <div id="period-accrual-panel" hidden>
@@ -444,7 +456,7 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
           <label class="field">Остаток <select id="payment-account-debt"><option value="">Все</option><option value="open">Доступен</option><option value="reserved">Есть резерв</option><option value="closed">Погашен</option></select></label>
         </div>
         <label class="check"><input id="payment-select-all" type="checkbox"> Выбрать всех в выборке</label>
-        <div class="tablebox" id="payment-account-table"><table><thead><tr><th>Выбор</th><th>Сотрудник</th><th>Ресторан</th><th>Период</th><th>Начислено</th><th>Доплаты</th><th>Резерв</th><th>Выплачено</th><th>Доступно</th><th>Финансовая сверка</th><th>Запросить, ₽</th></tr></thead><tbody id="payment-account-rows"></tbody></table></div><div class="empty" id="payment-account-empty" hidden><h3>Суммы к выплате не найдены</h3><p>Измените фильтры или проверьте наличие утверждённых табелей.</p></div></div>
+        <div class="tablebox" id="payment-account-table" role="region" aria-label="Сотрудники к выплате" tabindex="0"><table><thead><tr><th>Выбор</th><th>Сотрудник</th><th>Ресторан</th><th>Период</th><th>Начислено</th><th>Доплаты</th><th>Резерв</th><th>Выплачено</th><th>Доступно</th><th>Финансовая сверка</th><th>Запросить, ₽</th></tr></thead><tbody id="payment-account-rows"></tbody></table></div><div class="empty" id="payment-account-empty" hidden><h3>Суммы к выплате не найдены</h3><p>Измените фильтры или проверьте наличие утверждённых табелей.</p></div></div>
     </form>
   </section>
   <section class="panel" id="payment-extras" hidden><div class="panelhead"><h2 id="payment-extras-title">Доплаты</h2></div>
@@ -494,7 +506,7 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
       <label>Дата по <input id="register-to" type="date"></label>
       <label>Компания <select id="register-company"><option value="">Все</option></select></label><button id="register-refresh" type="button">Обновить</button>
     </div>
-    <div id="register-list" class="tablebox"><table><thead><tr><th>Реестр</th><th>Дата выплаты</th><th>Компания</th><th>Сотрудников</th><th>Сумма</th><th>Статус</th><th>Автор</th><th>Подтвердил</th><th>Действия</th></tr></thead><tbody id="payment-register-rows"></tbody></table></div><div class="empty" id="register-empty" hidden><span class="tile" aria-hidden="true">▤</span><h3>Реестры не найдены</h3><p>Здесь появятся реестры после формирования выплаты.</p></div>
+    <div id="register-list" class="tablebox" role="region" aria-label="Реестры выплат" tabindex="0"><table><thead><tr><th>Реестр</th><th>Дата выплаты</th><th>Компания</th><th>Сотрудников</th><th>Сумма</th><th>Статус</th><th>Автор</th><th>Подтвердил</th><th>Действия</th></tr></thead><tbody id="payment-register-rows"></tbody></table></div><div class="empty" id="register-empty" hidden><span class="tile" aria-hidden="true">▤</span><h3>Реестры не найдены</h3><p>Здесь появятся реестры после формирования выплаты.</p></div>
     <details id="register-create-details" hidden><summary>Создать новый реестр</summary><div id="register-create-slot"></div></details>
 
 

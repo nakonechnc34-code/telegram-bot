@@ -62,7 +62,7 @@ def prepare_evidence(evidence):
             if len(raw)>5*1024*1024:
                 continue
             with Image.open(BytesIO(raw)) as im:
-                if im.format not in ("JPEG","PNG","WEBP") or im.width*im.height>24_000_000:
+                if im.format not in ("JPEG","PNG") or im.width*im.height>20_000_000 or getattr(im,"n_frames",1)!=1:
                     continue
                 im=ImageOps.exif_transpose(im)
                 im.thumbnail((1200,1200))
@@ -76,7 +76,7 @@ def prepare_evidence(evidence):
                 out=BytesIO()
                 rgb.save(out,format="JPEG",quality=82,optimize=True)
                 result[key]=ImageReader(BytesIO(out.getvalue()))
-        except (OSError,ValueError,TypeError,Image.DecompressionBombError):
+        except (OSError,ValueError,TypeError,SyntaxError,Image.DecompressionBombError):
             continue
     return result
 

@@ -45,6 +45,7 @@ for(const width of [390,1440])test('QR report requires login and offers protecte
  expect(calls[1].body).toEqual({id:42});
  expect(calls[1].auth).toBe('Bearer '+token);
  expect(page.url()).not.toContain(token);
+ await expect(page.getByRole('link',{name:'Вернуться в CONTROL'})).toHaveAttribute('href',width===390?'/control/mobile':'/control');
  await page.getByRole('button',{name:'Фото до',exact:true}).click();
  await expect(page.getByAltText('Фото до')).toBeVisible();
  await expect(page.getByAltText('Фото до')).toHaveAttribute('src',/^data:image\/png/);

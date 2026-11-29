@@ -362,3 +362,23 @@ test('payment history does not leave a confirmed-only filter in the register wor
   await expect(confirmed).toHaveCount(0);
   await expect(state).toHaveValue('draft');
 });
+
+
+test('register operation retry keys are scoped to the register',async({page})=>{
+  await page.addInitScript(()=>sessionStorage.setItem('wokker_timesheet_token','test-token'));
+  await page.route('**/api/timesheet/**',async route=>{
+    const key=new URL(route.request().url()).pathname.split('/').pop();
+    await route.fulfill({json:({restaurants:{restaurants:[]},matrix:{employees:[]},accounts:{accounts:[]},overview:{restaurants:[]}})[key]||{}});
+  });
+  await page.goto('/timesheet.html');
+  await expect(page.locator('#home-employees')).toHaveText('0');
+  const keys=await page.evaluate(()=>{
+    const form=document.getElementById('payment-transition');
+    const body={action:'cancel',reason:'Test'};
+    const key=scope=>rememberPaymentRequest(form,body,'operation_id',scope).operation_id;
+    return [key('/registers/27/transition'),key('/registers/27/transition'),key('/registers/28/transition'),key('/registers/28/transition')];
+  });
+  expect(keys[0]).toBe(keys[1]);
+  expect(keys[2]).toBe(keys[3]);
+  expect(keys[0]).not.toBe(keys[2]);
+});

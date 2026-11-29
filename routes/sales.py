@@ -33,7 +33,7 @@ routes = web.RouteTableDef()
 
 def _sales_allowed(user):
     """Superadmins have implicit Sales access; other admins require an explicit grant."""
-    if not user or user.get("is_fired"):
+    if not user or user.get("is_fired") or (user.get("position") or "").strip().casefold()=="тайный гость":
         return False
     if user.get("is_super_admin"):
         return True
@@ -165,6 +165,16 @@ async def _sales_restaurant_scope(request, conn=None):
         rows = await conn.fetch("SELECT key, name FROM restaurants")
     return [r["key"] for r in rows if not _is_sales_office(r["name"])
             and (allowed is None or r["key"] in allowed)]
+
+
+# Imported employee names are not reliable identifiers. Suppress exact historical
+# names and logins without exposing the identity registry to Sales clients.
+_SALES_EMPLOYEE_NAME = """CASE WHEN EXISTS (
+    SELECT 1 FROM control_guest_identity_history g
+    WHERE lower(btrim(sr.employee_name)) IN (
+        NULLIF(lower(btrim(g.full_name)), ''), NULLIF(lower(btrim(g.login)), '')
+    )
+) THEN NULL ELSE sr.employee_name END AS employee_name"""
 
 
 def _where(conditions, params):
@@ -598,7 +608,7 @@ async def delete_sales_import(request: web.Request) -> web.Response:
     user = request["admin"]
     body = await request.json()
     import_id = body.get("import_id")
-    if type(import_id) is not int or import_id <= 0:
+    if type(import_id) is not int or not 0 < import_id < 2**31:
         return web.json_response({"error": "Некорректный идентификатор отчёта"}, status=400)
 
     allowed = await _sales_restaurant_scope(request)
@@ -652,7 +662,7 @@ async def sales_hourly_comparison(request: web.Request) -> web.Response:
     allowed = await _sales_restaurant_scope(request)
     async with db.get_pool(request.app).acquire() as conn:
         restaurants = await conn.fetch(
-            "SELECT r.key, r.name, r.territory_manager_id, u.full_name AS territory_manager_name "
+            "SELECT r.key, r.name, CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL ELSE r.territory_manager_id END AS territory_manager_id, CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL ELSE u.full_name END AS territory_manager_name "
             "FROM restaurants r LEFT JOIN users u ON u.user_id = r.territory_manager_id" +
             (" WHERE r.key = ANY($1)" if allowed is not None else "") +
             " ORDER BY r.sort NULLS FIRST, r.name", *([allowed] if allowed is not None else []))
@@ -738,7 +748,7 @@ async def sales_restaurant_turnover(request: web.Request) -> web.Response:
     allowed = await _sales_restaurant_scope(request)
     async with db.get_pool(request.app).acquire() as conn:
         restaurants = await conn.fetch(
-            "SELECT r.key, r.name, r.territory_manager_id, u.full_name AS territory_manager_name "
+            "SELECT r.key, r.name, CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL ELSE r.territory_manager_id END AS territory_manager_id, CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL ELSE u.full_name END AS territory_manager_name "
             "FROM restaurants r LEFT JOIN users u ON u.user_id = r.territory_manager_id" +
             (" WHERE r.key = ANY($1)" if allowed is not None else "") +
             " ORDER BY r.sort NULLS FIRST, r.name", *([allowed] if allowed is not None else []))
@@ -777,7 +787,7 @@ async def sales_order_type_report(request: web.Request) -> web.Response:
     allowed = await _sales_restaurant_scope(request)
     async with db.get_pool(request.app).acquire() as conn:
         restaurants = await conn.fetch(
-            "SELECT r.key, r.name, r.territory_manager_id, u.full_name AS territory_manager_name "
+            "SELECT r.key, r.name, CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL ELSE r.territory_manager_id END AS territory_manager_id, CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL ELSE u.full_name END AS territory_manager_name "
             "FROM restaurants r LEFT JOIN users u ON u.user_id = r.territory_manager_id" +
             (" WHERE r.key = ANY($1)" if allowed is not None else "") +
             " ORDER BY r.sort NULLS FIRST, r.name", *([allowed] if allowed is not None else []))
@@ -1119,10 +1129,17 @@ async def sales_dashboard(request: web.Request) -> web.Response:
             if allowed is not None else "TRUE"
         )
         imports = await conn.fetch(f"""
-            SELECT si.*, u.full_name uploader_name,
+            SELECT si.id, si.restaurant_key, si.upload_date, si.rows_count, si.status,
+                   CASE WHEN g.private_identity THEN 'Отчёт' ELSE si.filename END AS filename,
+                   CASE WHEN g.private_identity THEN NULL ELSE si.error_message END AS error_message,
+                   CASE WHEN g.private_identity THEN NULL ELSE u.full_name END AS uploader_name,
                    {deletion_scope} AS can_delete
             FROM sales_imports si
             LEFT JOIN users u ON u.user_id = si.uploaded_by
+            CROSS JOIN LATERAL (
+                SELECT EXISTS (SELECT 1 FROM control_guest_identity_history h WHERE h.user_id=si.uploaded_by)
+                    OR lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' AS private_identity
+            ) g
             {import_filter} ORDER BY si.upload_date DESC LIMIT 20""",
             *([scoped_keys, allowed] if scoped_keys is not None and allowed is not None else ([scoped_keys] if scoped_keys is not None else [])))
 
@@ -1239,7 +1256,11 @@ async def sales_records(request: web.Request) -> web.Response:
     async with pool.acquire() as conn:
         total = await conn.fetchval(f"SELECT COUNT(*) FROM sales_records sr {w}", *params)
         rows = await conn.fetch(
-            f"SELECT sr.*, r.name restaurant_name FROM sales_records sr "
+            f"SELECT sr.id, sr.restaurant_key, sr.sale_date, sr.category, sr.subcategory, "
+            f"sr.product_name, sr.sku, sr.quantity, sr.unit_price, sr.total_amount, "
+            f"sr.cost_amount, sr.profit_amount, sr.profit_margin, sr.payment_method, "
+            f"sr.shift_number, sr.discount_amount, {_SALES_EMPLOYEE_NAME}, "
+            f"r.name restaurant_name FROM sales_records sr "
             f"LEFT JOIN restaurants r ON r.key = sr.restaurant_key {w} "
             f"ORDER BY sr.sale_date DESC, sr.id DESC LIMIT ${idx} OFFSET ${idx+1}",
             *params, limit, (page - 1) * limit)
@@ -1316,7 +1337,7 @@ async def export_sales(request: web.Request) -> web.Response:
         rows = await conn.fetch(
             f"SELECT sr.sale_date, sr.restaurant_key, r.name restaurant_name, sr.category, "
             f"sr.product_name, sr.quantity, sr.unit_price, sr.total_amount, sr.cost_amount, "
-            f"sr.profit_amount, sr.payment_method, sr.employee_name "
+            f"sr.profit_amount, sr.payment_method, {_SALES_EMPLOYEE_NAME} "
             f"FROM sales_records sr LEFT JOIN restaurants r ON r.key = sr.restaurant_key {w} "
             f"ORDER BY sr.sale_date DESC", *params)
 
@@ -1331,6 +1352,10 @@ async def export_sales(request: web.Request) -> web.Response:
             ws.append([r["sale_date"], r["restaurant_name"], r["restaurant_key"], r["category"],
                        r["product_name"], r["quantity"], r["unit_price"], r["total_amount"],
                        r["cost_amount"], r["profit_amount"], r["payment_method"], r["employee_name"]])
+            # Never interpret imported text as an executable spreadsheet formula.
+            for cell in ws[ws.max_row]:
+                if isinstance(cell.value, str):
+                    cell.data_type = "s"
         for col in ws.columns:
             width = max((len(str(c.value)) for c in col if c.value), default=0) + 4
             ws.column_dimensions[col[0].column_letter].width = min(width, 40)

@@ -25,6 +25,9 @@ from utils.auth_helpers import _extract_token
 
 routes = web.RouteTableDef()
 
+def _private_guest(user):
+    return (user.get("position") or "").strip().casefold() == "тайный гость"
+
 def _session_hash(token):
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
@@ -35,7 +38,7 @@ def _sync_timesheet_session(token):
             return cur.fetchone()
 
 def _timesheet_role_allowed(user):
-    return not user.get('is_fired') and (_is_hr_or_super(user) or _is_tu(user))
+    return not user.get('is_fired') and not _private_guest(user) and (_is_hr_or_super(user) or _is_tu(user))
 
 async def _timesheet_user(request):
     token = await _extract_token(request, allow_query=False)
@@ -139,6 +142,8 @@ def _restaurant_in_scope(user, key, territory_keys):
 
 
 def _check_can_edit_user(editor_user, target_uid):
+    if _private_guest(editor_user):
+        return False
     if _is_hr_or_super(editor_user):
         return True
     if editor_user["user_id"] == target_uid:
@@ -150,9 +155,9 @@ def _check_can_edit_user(editor_user, target_uid):
         return False
     with get_conn() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            cur.execute("SELECT restaurant_key FROM users WHERE user_id = %s", (target_uid,))
+            cur.execute("SELECT restaurant_key, position FROM users WHERE user_id = %s", (target_uid,))
             target = cur.fetchone()
-            if not target:
+            if not target or _private_guest(target):
                 return False
             if is_us:
                 return _restaurant_in_scope(editor_user, target["restaurant_key"], ())
@@ -254,6 +259,8 @@ def _sync_timesheet_matrix(user_id, date_from, date_to, include_imports=False, i
                   AND u.login IS NOT NULL
                   """
             params = []
+            if not is_hr_or_super:
+                query += " AND lower(btrim(COALESCE(u.position, ''))) <> 'тайный гость'"
             if is_us:
                 query += " AND u.restaurant_key = %s"
                 params.append(u.get("restaurant_key"))
@@ -546,7 +553,8 @@ def _sync_import_attendance(user, rows, default_rest_key=None):
                 SELECT user_id, login, personnel_number, restaurant_key
                 FROM users
                 WHERE personnel_number IS NOT NULL AND personnel_number != '' AND COALESCE(is_fired, FALSE) = FALSE
-            """)
+                  AND (%s OR lower(btrim(COALESCE(position, ''))) <> 'тайный гость')
+            """, (_is_hr_or_super(user),))
             users_map = {str(u["personnel_number"]).strip(): u for u in cur.fetchall()}
 
             cur.execute("SELECT key, name, territory_manager_id FROM restaurants")
@@ -1581,6 +1589,8 @@ def _sync_reports(user_id, date_from, date_to, only_me=False):
                 WHERE COALESCE(u.is_fired, FALSE) = FALSE AND u.login IS NOT NULL"""
             
             params = [date_from, date_to]
+            if not is_hr_or_super:
+                base += " AND lower(btrim(COALESCE(u.position, ''))) <> 'тайный гость'"
             
             if only_me:
                 base += " AND u.user_id = %s"
@@ -2072,6 +2082,8 @@ async def handle_employee_payment_summary(request):
     user, err = await get_auth_user(request)
     if err:
         return denied(err)
+    if _private_guest(user):
+        return web.json_response({"error": "forbidden"}, status=403)
     try:
         body = await request.json()
     except (ValueError, TypeError):
@@ -2336,7 +2348,7 @@ async def handle_approval_status(request):
 
 # Individual hourly rates: HR and super administrators may write.
 def _can_set_individual_rate(user):
-    return bool(user and not user.get("is_fired") and _is_hr_or_super(user))
+    return bool(user and not user.get("is_fired") and not _private_guest(user) and _is_hr_or_super(user))
 
 
 def _sync_set_individual_rate(actor, target, rate):
@@ -2396,13 +2408,13 @@ def _sync_create_rate_request(actor, target, rate, reason):
             cur.execute("SELECT pg_advisory_xact_lock(814726, 2)")
             cur.execute("SELECT * FROM users WHERE user_id=%s FOR UPDATE", (actor,))
             user = cur.fetchone()
-            if not user or user.get("is_fired") or not (_is_tu(user) or user.get("is_super_admin")):
+            if not user or user.get("is_fired") or _private_guest(user) or not (_is_tu(user) or user.get("is_super_admin")):
                 return 403
-            cur.execute("""SELECT u.user_id,r.territory_manager_id FROM users u
+            cur.execute("""SELECT u.user_id,u.position,r.territory_manager_id FROM users u
                 LEFT JOIN restaurants r ON r.key=u.restaurant_key
                 WHERE u.user_id=%s AND NOT COALESCE(u.is_fired,FALSE) FOR UPDATE OF u""", (target,))
             employee = cur.fetchone()
-            if not employee or (not user.get("is_super_admin") and employee["territory_manager_id"] != actor):
+            if not employee or (not user.get("is_super_admin") and (_private_guest(employee) or employee["territory_manager_id"] != actor)):
                 return 404
             cur.execute("""INSERT INTO timesheet_rate_requests(user_id,requested_by,proposed_rate,reason)
                 VALUES (%s,%s,%s,%s) ON CONFLICT (user_id) WHERE status='pending'
@@ -2502,7 +2514,7 @@ def _sync_rate_records(actor, kind):
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("SELECT * FROM users WHERE user_id=%s", (actor,))
             user = cur.fetchone()
-            if not user or user.get("is_fired") or not (_can_set_individual_rate(user) or _is_tu(user)):
+            if not user or user.get("is_fired") or _private_guest(user) or not (_can_set_individual_rate(user) or _is_tu(user)):
                 return None
             if kind == "requests":
                 sql = """SELECT q.id,q.user_id,u.full_name,u.restaurant_key,
@@ -2523,7 +2535,11 @@ def _sync_rate_records(actor, kind):
                 order = " ORDER BY h.id DESC"
             params = []
             if not _can_set_individual_rate(user):
-                sql += " WHERE r.territory_manager_id=%s"
+                sql += """ WHERE r.territory_manager_id=%s
+                    AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=u.user_id)
+                    AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id = """ + (
+                        "q.requested_by OR g.user_id=q.decided_by)" if kind == "requests" else "h.actor_id)"
+                    )
                 params.append(actor)
             cur.execute(sql + order + " LIMIT 500", params)
             return [dict(row) for row in cur.fetchall()]
@@ -2548,7 +2564,7 @@ def _sync_rate_employees(actor):
             cur.execute("SELECT * FROM users WHERE user_id=%s", (actor,))
             user = cur.fetchone()
             manage = _can_set_individual_rate(user)
-            if not user or user.get("is_fired") or not (manage or _is_tu(user)):
+            if not user or user.get("is_fired") or _private_guest(user) or not (manage or _is_tu(user)):
                 return None
             sql = """SELECT u.user_id,u.full_name,u.position,u.restaurant_key,u.personnel_number,
                 r.name AS restaurant_name,u.payment_type,
@@ -2559,7 +2575,7 @@ def _sync_rate_employees(actor):
                 WHERE NOT COALESCE(u.is_fired,FALSE) AND u.login IS NOT NULL"""
             params = []
             if not manage:
-                sql += " AND r.territory_manager_id=%s"
+                sql += " AND r.territory_manager_id=%s AND lower(btrim(COALESCE(u.position, ''))) <> 'тайный гость'"
                 params.append(actor)
             cur.execute(sql+" ORDER BY r.name,u.full_name,u.user_id",params)
             return {"employees":[dict(row) for row in cur.fetchall()],

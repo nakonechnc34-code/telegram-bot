@@ -72,3 +72,41 @@ test('restricted admin cannot see administrator navigation', async ({ page }) =>
   await expect(page.locator('#app')).toBeVisible();
   await expect(page.locator('#nav-admins')).toBeHidden();
 });
+
+test('Workspace search routes through existing navigation and closes', async ({ page }) => {
+  await login(page);
+  await page.keyboard.press('Control+k');
+  const dialog = page.getByRole('dialog', { name: 'Поиск разделов' });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('searchbox').fill('Сотрудники');
+  await expect(dialog.getByRole('button', { name: 'Сотрудники', exact: true })).toBeVisible();
+  await dialog.getByRole('searchbox').press('Enter');
+  await expect(dialog).not.toBeVisible();
+  await expect(page.locator('#users-search')).toBeVisible();
+  await expect(page.locator('#page-content')).toHaveAttribute('data-page', 'users');
+});
+
+test('Workspace search cannot expose hidden administrator navigation', async ({ page }) => {
+  await mockBackend(page);
+  await page.route('**/api/admin/me', route => route.fulfill({
+    json: { profile: { ...admin, is_super_admin: false, is_hr: false, position: 'Менеджер' } },
+  }));
+  await page.goto('/admin.html');
+  await page.locator('#login-login').fill('abc12');
+  await page.locator('#login-password').fill('test-password');
+  await page.locator('#login-btn').click();
+  await expect(page.locator('#app')).toBeVisible();
+  await page.locator('#workspace-search').click();
+  const dialog = page.getByRole('dialog', { name: 'Поиск разделов' });
+  await dialog.getByRole('searchbox').fill('Администраторы');
+  await expect(dialog.getByText('Раздел не найден')).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Администраторы', exact: true })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(dialog).not.toBeVisible();
+});
+
+test('Workspace navigation does not open on login screen', async ({ page }) => {
+  await page.goto('/admin.html');
+  await page.keyboard.press('Control+k');
+  await expect(page.getByRole('dialog', { name: 'Поиск разделов' })).not.toBeVisible();
+});

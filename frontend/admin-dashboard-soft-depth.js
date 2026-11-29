@@ -4,8 +4,8 @@
   const dashboardMarkup = () => `
     <section class="sd-dashboard" aria-label="Обзор системы">
       <header class="sd-intro">
-        <div><div class="sd-eyebrow">WOKKER CONTROL · ОБЗОР</div>
-          <h3>Всё важное — на одном экране</h3>
+        <div><div class="sd-eyebrow">WOKKER WORKSPACE · ОБЗОР</div>
+          <h3>Рабочее пространство</h3>
           <p>Сотрудники, документы и задачи, требующие внимания.</p></div>
         <button class="sd-refresh" type="button" id="sd-refresh">↻ Обновить</button>
       </header>
@@ -75,3 +75,65 @@
   };
   PAGE_LOADERS.dashboard = loadSoftDepthDashboard;
 })();
+
+/* Search only existing visible navigation, never server records or simulated roles. */
+document.addEventListener('DOMContentLoaded', () => {
+    const trigger = document.getElementById('workspace-search');
+    const app = document.getElementById('app');
+    if (!trigger || !app || typeof HTMLDialogElement === 'undefined') return;
+    const dialog = document.createElement('dialog');
+    dialog.className = 'workspace-dialog';
+    dialog.setAttribute('aria-label', 'Поиск разделов');
+    dialog.innerHTML = '<div class="workspace-dialog__header"><input class="form-input" type="search" aria-label="Название раздела" placeholder="Введите название раздела"><button type="button" class="btn btn--ghost">Закрыть</button></div><div class="workspace-dialog__list"></div><div class="workspace-dialog__hint">Enter — открыть первый результат · Esc — закрыть</div>';
+    app.appendChild(dialog);
+    const input = dialog.querySelector('input');
+    const list = dialog.querySelector('.workspace-dialog__list');
+    const visibleNav = () => [...app.querySelectorAll('#nav .nav-item')].filter(el => !el.disabled && !el.hidden && getComputedStyle(el).display !== 'none' && getComputedStyle(el).visibility !== 'hidden');
+    const authenticatedUI = () => getComputedStyle(app).display !== 'none' && !!ME && !!getToken();
+    const render = () => {
+        list.replaceChildren();
+        const q = input.value.trim().toLocaleLowerCase('ru');
+        for (const nav of visibleNav()) {
+            const title = PAGE_TITLES[nav.dataset.page];
+            if (!title || !title.toLocaleLowerCase('ru').includes(q)) continue;
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'workspace-dialog__result';
+            button.textContent = title;
+            button.addEventListener('click', () => {
+                if (!authenticatedUI() || !visibleNav().includes(nav)) return dialog.close();
+                dialog.close();
+                nav.click();
+            });
+            list.append(button);
+        }
+        if (!list.childElementCount) {
+            const empty = document.createElement('p');
+            empty.className = 'sd-empty';
+            empty.textContent = 'Раздел не найден';
+            list.append(empty);
+        }
+    };
+    const open = () => {
+        if (!authenticatedUI() || dialog.open || document.getElementById('modal-overlay').classList.contains('show')) return;
+        input.value = '';
+        render();
+        dialog.showModal();
+        input.focus();
+    };
+    trigger.addEventListener('click', open);
+    dialog.querySelector('.workspace-dialog__header button').addEventListener('click', () => dialog.close());
+    input.addEventListener('input', render);
+    input.addEventListener('keydown', e => {
+        if (e.key === 'Enter') { e.preventDefault(); list.querySelector('button')?.click(); }
+        if (e.key === 'ArrowDown') { e.preventDefault(); list.querySelector('button')?.focus(); }
+    });
+    document.addEventListener('keydown', e => {
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k' && authenticatedUI() && !document.getElementById('modal-overlay').classList.contains('show')) {
+            e.preventDefault(); open();
+        }
+    });
+    new MutationObserver(() => {
+        if (!authenticatedUI() && dialog.open) dialog.close();
+    }).observe(app, { attributes:true, attributeFilter:['style'] });
+});

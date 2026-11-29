@@ -386,3 +386,33 @@ jobs:
           assert 'uploaded_by' not in rows['930001'] and 'file_path' not in rows['930001'], rows
           print('Sales historical uploader privacy verified')
           PY
+
+      - name: Verify Sales employee name redaction
+        run: |
+          python - <<'PY'
+          import ast
+          import csv
+          import io
+          import subprocess
+          from pathlib import Path
+          tree = ast.parse(Path('routes/sales.py').read_text())
+          assignment = next(n for n in tree.body if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == '_SALES_EMPLOYEE_NAME' for t in n.targets))
+          expr = ast.literal_eval(assignment.value)
+          fixture = """
+          BEGIN;
+          INSERT INTO restaurants(key,name) VALUES ('sales-name-ci','Sales name fixture');
+          INSERT INTO users(user_id,full_name,position,login) VALUES (940001,'Private Guest','Тайный гость','private-guest-ci');
+          INSERT INTO sales_imports(id,restaurant_key,filename,file_path) VALUES (940001,'sales-name-ci','fixture.xlsx','fixture');
+          INSERT INTO sales_records(id,import_id,restaurant_key,sale_date,employee_name)
+          VALUES (940001,940001,'sales-name-ci',CURRENT_DATE,' PRIVATE GUEST '),
+                 (940002,940001,'sales-name-ci',CURRENT_DATE,'private-guest-ci'),
+                 (940003,940001,'sales-name-ci',CURRENT_DATE,'Ordinary employee');
+          UPDATE users SET position='УС',full_name='Changed Guest' WHERE user_id=940001;
+          """
+          query = "SELECT sr.id, " + expr + " FROM sales_records sr WHERE sr.import_id=940001 ORDER BY sr.id;"
+          result = subprocess.run(['psql','-X','--csv','-q','-h','localhost','-U','ci','-d','control_ci','-v','ON_ERROR_STOP=1'],input=fixture+query+'ROLLBACK;',text=True,capture_output=True)
+          assert result.returncode == 0, result.stderr
+          rows = list(csv.DictReader(io.StringIO(result.stdout)))
+          assert [r['employee_name'] for r in rows] == ['', '', 'Ordinary employee'], rows
+          print('Sales employee name redaction verified')
+          PY

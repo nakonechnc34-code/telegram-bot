@@ -146,3 +146,119 @@ def test_audit_correction_lifecycle():
             await tx.rollback()
             await conn.close()
     asyncio.run(run())
+
+
+def test_guest_onboarding_and_access_revocation(monkeypatch):
+    """Real employee create/update handlers and CONTROL login/assignment on disposable PostgreSQL."""
+    dsn = os.getenv("CONTROL_TEST_DSN")
+    if not dsn:
+        pytest.skip("CONTROL_TEST_DSN is not configured")
+    import psycopg2
+    from contextlib import contextmanager
+    from routes import users, auth
+    from app import _json_dumps
+    from aiohttp import web
+
+    @contextmanager
+    def connection():
+        conn = psycopg2.connect(dsn)
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
+
+    monkeypatch.setattr(users, "get_conn", connection)
+    monkeypatch.setattr(auth, "get_conn", connection)
+    monkeypatch.setenv("CONTROL_GUEST_ALIAS_SECRET", "guest-onboarding-ci-only")
+    admin_id = 982001
+    manager_id = 982002
+    admin = {"user_id":admin_id,"is_super_admin":True,"is_admin":True}
+    monkeypatch.setattr(users, "get_admin_user", AsyncMock(return_value=(admin, None)))
+    monkeypatch.setattr(control, "get_client_ip", lambda request: "192.0.2.55")
+    monkeypatch.setattr(auth, "get_client_ip", lambda request: "192.0.2.56")
+
+    async def run():
+        pool = await asyncpg.create_pool(dsn, min_size=1, max_size=3)
+        uid = None
+        tid = None
+        cid = None
+        token_admin = "f"*64
+        token_manager = "g"*64
+        password = "CI-only-guest-password"
+        def req(path, body, token=""):
+            return SimpleNamespace(app={},path=path,remote="192.0.2.55",
+                headers={"Authorization":"Bearer "+token},json=AsyncMock(return_value=body))
+        async def call(handler, path, body, token="", status=200):
+            result = await handler(req(path,body,token))
+            assert result.status == status, (path,result.status,result.text)
+            return json.loads(result.text)
+
+        try:
+            await pool.execute("INSERT INTO restaurants(key,name) VALUES ('guest-onboard-ci','Guest onboarding CI')")
+            await pool.execute("""INSERT INTO users(user_id,full_name,login,position,restaurant_key,is_admin,is_super_admin,permissions)
+                VALUES (982001,'CI administrator','guest-ci-admin','Администратор','guest-onboard-ci',true,true,'{}'),
+                (982002,'CI manager','guest-ci-manager','УС','guest-onboard-ci',true,false,
+                 '{"control_access":true,"control_manage":true}')""")
+            for token, actor in [(token_admin,admin_id),(token_manager,manager_id)]:
+                await pool.execute("INSERT INTO control_sessions(token_hash,user_id,client_kind) VALUES($1,$2,'mobile')",
+                    hashlib.sha256(token.encode()).hexdigest(),actor)
+            with patch.object(control.db,"get_pool",return_value=pool):
+                created = await call(users.handle_admin_user_create,"/api/admin/user/create",
+                    {"full_name":"CI Guest Onboarding","password":password,"position":"Тайный гость","restaurant_key":"guest-onboard-ci"})
+                uid = created["user"]["user_id"]
+                login = created["user"]["login"]
+                row = await pool.fetchrow("SELECT permissions,is_admin,is_super_admin FROM users WHERE user_id=$1",uid)
+                assert json.loads(row["permissions"]) == {"control_access":True}
+                assert not row["is_admin"] and not row["is_super_admin"]
+                named = await call(control.list_guests,"/api/control/guests",{},token_admin)
+                assert {"id":str(uid),"name":"CI Guest Onboarding"} in named["guests"]
+                anonymous = await call(control.list_guests,"/api/control/guests",{},token_manager)
+                alias = control.guest_alias(uid)
+                assert {"id":alias,"name":"Тайный гость "+alias[:10]} in anonymous["guests"]
+                assert all(g["name"]!="CI Guest Onboarding" and g["id"]!=str(uid) for g in anonymous["guests"])
+                credentials = {"login":login,"password":password}
+                access = await call(control.login,"/api/control/mobile/login",credentials)
+                guest_token = access["token"]
+                assert access["client_kind"]=="mobile"
+                await call(auth.handle_auth_login_staff,"/api/auth/login",credentials,status=403)
+                await call(auth.handle_auth_login_admin,"/api/admin/login",credentials,status=403)
+                await call(control.list_guests,"/api/control/guests",{},guest_token,status=403)
+                tid = await pool.fetchval("INSERT INTO control_templates(title,created_by) VALUES ('Guest CI',$1) RETURNING id",admin_id)
+                definition={"title":"Guest CI","category":"mystery_guest","sections":[{"title":"Guest","questions":[
+                    {"text":"Service","type":"yes_no_na","weight":1,"required":True}]}]}
+                await pool.execute("INSERT INTO control_template_versions(template_id,version,definition) VALUES($1,1,$2::jsonb)",tid,json.dumps(definition))
+                assignment={"restaurant_key":"guest-onboard-ci","template_id":tid,"version":1,"due_at":"2090-04-01T12:00:00+03:00","guest_id":alias}
+                assigned=await call(control.assign_check,"/api/control/checks/assign",assignment,token_manager,201)
+                cid=assigned["id"]
+                checks=await call(control.list_checks,"/api/control/checks",{},guest_token)
+                assert [c["id"] for c in checks["checks"]]==[cid]
+                # Simulate the already-created employee without permission; only explicit restoration is allowed.
+                await call(users.handle_admin_user_update,"/api/admin/user/update",{"user_id":uid,"updates":{"guest_control_access":False}})
+                assert await pool.fetchval("SELECT count(*) FROM control_sessions WHERE user_id=$1",uid)==0
+                await call(control.list_checks,"/api/control/checks",{},guest_token,status=403)
+                await call(control.login,"/api/control/mobile/login",credentials,status=401)
+                hidden=await call(control.list_guests,"/api/control/guests",{},token_admin)
+                assert all(g["id"]!=str(uid) for g in hidden["guests"])
+                await call(control.assign_check,"/api/control/checks/assign",{**assignment,"due_at":"2090-04-02T12:00:00+03:00"},token_manager,400)
+                await call(users.handle_admin_user_update,"/api/admin/user/update",{"user_id":uid,"updates":{"guest_control_access":True}})
+                assert await pool.fetchval("SELECT permissions->>'control_access' FROM users WHERE user_id=$1",uid)=="true"
+                await call(control.login,"/api/control/mobile/login",credentials)
+                restored=await call(control.list_guests,"/api/control/guests",{},token_admin)
+                assert any(g["id"]==str(uid) for g in restored["guests"])
+                print("Guest onboarding: real create, anonymous assignment, CONTROL-only login, revocation and restoration verified")
+        finally:
+            if cid is not None:
+                await pool.execute("DELETE FROM control_checks WHERE id=$1",cid)
+            if tid is not None:
+                await pool.execute("DELETE FROM control_template_versions WHERE template_id=$1",tid)
+                await pool.execute("DELETE FROM control_templates WHERE id=$1",tid)
+            await pool.execute("DELETE FROM admin_audit WHERE admin_id=$1",admin_id)
+            if uid is not None:
+                await pool.execute("DELETE FROM users WHERE user_id=$1",uid)
+                await pool.execute("DELETE FROM control_guest_identity_history WHERE user_id=$1",uid)
+            await pool.execute("DELETE FROM users WHERE user_id IN (982001,982002)")
+            await pool.execute("DELETE FROM restaurants WHERE key='guest-onboard-ci'")
+            await pool.close()
+
+    asyncio.run(run())

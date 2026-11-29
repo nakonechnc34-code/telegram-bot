@@ -13,6 +13,7 @@ async function setup(page,{width=390,guest=false}={}){
       calls.push(key);
       const check={id:'101',definition:{title:'Контроль кухни',sections:[{title:'Кухня',questions:[{text:'Чистота',required:true}]}]},restaurant_key:'a',due_at:'2026-11-25T08:00:00Z',completed_at:completed?'2026-11-25T08:01:00Z':null,score:completed?100:null};
       if(key==='checks/complete'){completed=true;return route.fulfill({json:{score:100,violations:0}})}
+      if(key==='checks/report')return route.fulfill({json:{completed_at:'2026-11-25T08:01:00Z',score:100,sections:[{title:'Кухня',questions:[{text:'Чистота',answer:'yes',critical:false}]}]}});
       if(key==='tasks/change'){submitted=true;return route.fulfill({json:{ok:true}})}
       const data=key==='me'?{full_name:guest?'Тайный гость':'Test',template_editor:!guest,mystery_guest:guest}:
         key==='checks'?{checks:[check]}:
@@ -21,7 +22,7 @@ async function setup(page,{width=390,guest=false}={}){
         key==='restaurants'?{restaurants:[{key:'a',name:'Ресторан A'}]}:
         key==='templates'?{templates:[{id:1,version:1,title:'Контроль кухни'}]}:
         key==='guests'?{guests:[]}:
-        key==='tasks'?{tasks:[{id:'202',status:submitted?'review':'in_progress',description:'Устранить нарушение',restaurant_key:'a',assignee_id:'7'}],manager:false,user_id:'7'}:
+        key==='tasks'?{tasks:[{id:'202',status:submitted?'review':'in_progress',description:'Устранить нарушение',restaurant_key:'a',assignee_id:'7'}],manager:true,user_id:'7'}:
         null;
       return data?route.fulfill({json:data}):route.fulfill({status:403,json:{error:'Нет доступа'}});
     }
@@ -61,11 +62,24 @@ test('Mobile completes audit and displays result',async({page})=>{
   await expect(page.locator('#checkStatus')).toContainText('100%');
   await expect(page.locator('#checkList')).toContainText('100%');
   expect(calls).toContain('checks/complete');
+  await page.getByRole('button',{name:'Результат',exact:true}).click();
+  await expect(page.locator('.check-report')).toContainText('Оценка: 100%');
+  await expect(page.locator('.check-report .report-answer')).toContainText('Чистота');
+  await expect(page.locator('.check-report .report-answer')).toContainText('Да');
+  await expect(page.locator('.check-report')).toContainText('Нарушения: 0');
+  await page.getByRole('button',{name:'Закрыть результат'}).click();
+  await expect(page.locator('#checkForm')).toBeHidden();
+  expect(calls).toContain('checks/report');
 });
 test('Mobile submits correction photo',async({page})=>{
   const calls=await setup(page);
   await page.locator('.mobile-nav [data-target="tasks"]').click();
   await expect(page.locator('#tasksPanel')).toBeVisible();
+  await expect(page.locator('.desktop-task-management')).toBeHidden();
+  await page.setViewportSize({width:1280,height:844});
+  await expect(page.locator('.desktop-task-management')).toBeVisible();
+  await page.setViewportSize({width:390,height:844});
+  await expect(page.locator('.desktop-task-management')).toBeHidden();
   await page.locator('#taskBoard input[type=file]').setInputFiles({name:'correction.jpg',mimeType:'image/jpeg',buffer:Buffer.from([255,216,255,217])});
   await page.getByRole('button',{name:'На проверку',exact:true}).click();
   await expect(page.locator('#taskBoard')).toContainText('Устранить нарушение');

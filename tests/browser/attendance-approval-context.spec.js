@@ -13,7 +13,7 @@ for(const width of [1440,390]){
         requests.push(route.request().postDataJSON());
         return route.fulfill({json:{status:current,revision:1,history:[],can_review:true,can_approve:true}});
       }
-      const data={restaurants:{restaurants},matrix:{employees:[]},accounts:{accounts:[]},overview:{restaurants:[{...restaurants[0],status:'draft'},{...restaurants[1],status:current}]}};
+      const data={restaurants:{restaurants},matrix:{employees:[{user_id:1,full_name:'Test Cook',main_restaurant_key:'b',data_by_date:{},imported_by_date:{}}]},accounts:{accounts:[]},overview:{restaurants:[{...restaurants[0],status:'draft'},{...restaurants[1],status:current}]}};
       await route.fulfill({json:data[key]||{}});
     });
     await page.goto('/timesheet.html');
@@ -23,6 +23,9 @@ for(const width of [1440,390]){
     await page.locator('#matrix-month').fill('2026-10');
     await page.locator('#matrix-month').dispatchEvent('change');
     await page.locator('#restaurant-filter').selectOption('b');
+    await expect(page.locator('#matrix-restaurant-summary')).toContainText('Ресторан Б');
+    await expect(page.locator('#matrix-restaurant-summary')).toContainText('На согласовании HR');
+    await expect(page.locator('#matrix-restaurant-summary')).not.toContainText('Ресторан А');
     await page.locator('#matrix-approval-link').click();
     await expect(page.locator('#approval-month')).toHaveValue('2026-10');
     await expect(page.locator('#approval-restaurant')).toHaveValue('b');

@@ -60,6 +60,9 @@ def test_pdf_renderer_paginates_long_comments_and_checklists(tmp_path):
     if shutil.which("pdftotext"):
         text=subprocess.check_output(["pdftotext",str(sample),"-"],text=True)
         assert "Проверка контрольного пункта 60" in text
-        assert text.count("Длинный комментарий") == 180
+        # Count both ends of each phrase independently: line breaks may separate words.
+        assert text.count("Длинный") == 180
+        assert text.count("комментарий для") + text.count("комментарий\nдля") <= 180
+        assert text.count("переноса.") == 180
         assert "Подтверждение проверки" in text
         assert text.count("OPERATIONAL 3.0 /")>6

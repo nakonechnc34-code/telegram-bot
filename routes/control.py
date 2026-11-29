@@ -651,6 +651,20 @@ async def locked_check_draft(conn, cid, scope, user):
         FOR UPDATE OF c""", cid, scope, user["user_id"] if is_mystery_guest(user) else None)
 
 
+async def private_check_draft(conn, cid, uid):
+    row = await conn.fetchrow("""SELECT answers,draft_payload FROM control_check_drafts
+        WHERE check_id=$1 AND user_id=$2""", cid, uid)
+    if not row:
+        return None
+    payload = row["draft_payload"]
+    if payload is not None:
+        return json.loads(payload) if isinstance(payload,str) else payload
+    # CONTROL 2.0 stored only yes/no/NA values, separately for every employee.
+    answers = json.loads(row["answers"]) if isinstance(row["answers"],str) else row["answers"]
+    return {"answers": {key: {"value": value, "comment": ""} for key,value in answers.items()
+                        if value in ("yes","no","na")}, "comments": {}, "index": 0}
+
+
 @routes.post("/api/control/checks/draft")
 @routes.post("/api/control/checks/draft/save")
 async def check_draft(request):
@@ -684,11 +698,14 @@ async def check_draft(request):
                 except ValueError as exc:
                     return web.json_response({"error": str(exc)}, status=400, headers=NO_STORE)
                 revision = await conn.fetchval("""UPDATE control_checks
-                    SET draft_payload=$1::jsonb,draft_revision=draft_revision+1 WHERE id=$2
-                    RETURNING draft_revision""", json.dumps(draft, ensure_ascii=False), row["id"])
+                    SET draft_revision=draft_revision+1 WHERE id=$1
+                    RETURNING draft_revision""", row["id"])
+                await conn.execute("""INSERT INTO control_check_drafts(check_id,user_id,answers,revision,draft_payload)
+                    VALUES($1,$2,\'{}\'::jsonb,$3,$4::jsonb) ON CONFLICT(check_id,user_id) DO UPDATE SET
+                    revision=EXCLUDED.revision,draft_payload=EXCLUDED.draft_payload,updated_at=NOW()""",
+                    row["id"],user["user_id"],revision,json.dumps(draft,ensure_ascii=False))
                 return web.json_response({"revision": revision}, headers=NO_STORE)
-            payload = row["draft_payload"]
-            draft = json.loads(payload) if isinstance(payload, str) else payload
+            draft = await private_check_draft(conn,row["id"],user["user_id"])
             photos = await conn.fetch("SELECT question_key FROM control_check_photos WHERE check_id=$1", row["id"])
             return web.json_response({"revision": revision, "draft": draft,
                                       "photo_keys": [p["question_key"] for p in photos]}, headers=NO_STORE)
@@ -716,6 +733,10 @@ async def complete_check(request):
                 return web.json_response({"error":"already_completed"},status=409,headers=NO_STORE)
             if mobile_session(user) or row.get("draft_revision", 0):
                 if not valid_draft_revision(body.get("revision")) or body["revision"] != row.get("draft_revision", 0):
+                    return web.json_response({"error":"draft_conflict"},status=409,headers=NO_STORE)
+            if mobile_session(user) or row.get("draft_revision",0):
+                saved = await private_check_draft(conn,row["id"],user["user_id"])
+                if body.get("answers") != (saved["answers"] if saved else {}):
                     return web.json_response({"error":"draft_conflict"},status=409,headers=NO_STORE)
             definition=json.loads(row["definition"]) if isinstance(row["definition"],str) else row["definition"]
             try:

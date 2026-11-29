@@ -74,6 +74,9 @@ def test_audit_correction_lifecycle():
                 await call(control.check_draft,"checks/draft/save",tokens["mobile"],payload,409)
                 restored = await call(control.check_draft,"checks/draft",tokens["worker"],{"id":cid})
                 assert restored["draft"]["answers"] == answers
+                other = await call(control.check_draft,"checks/draft",tokens["mobile"],{"id":cid})
+                assert other["revision"] == 1 and other["draft"] is None
+                await call(control.complete_check,"checks/complete",tokens["mobile"],{"id":cid,"revision":1,"answers":answers},409)
                 await call(control.complete_check,"checks/complete",tokens["worker"],{"id":cid,"revision":1,"answers":answers},400)
                 p = await call(control.upload_check_photo,"checks/photo",tokens["worker"],
                                {"id":cid,"revision":1,"question_key":"0:0","photo":photo})
@@ -108,6 +111,7 @@ def test_audit_correction_lifecycle():
                 await call(control.task_evidence,"tasks/evidence",tokens["guest"],{"id":tid},403)
                 assert await conn.fetchval("SELECT status FROM control_tasks WHERE id=$1",tid) == "closed"
                 assert await conn.fetchval("SELECT draft_payload IS NULL FROM control_checks WHERE id=$1",cid)
+                assert await conn.fetchval("SELECT count(*) FROM control_check_drafts WHERE check_id=$1",cid)==0
         finally:
             await tx.rollback()
             await conn.close()

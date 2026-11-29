@@ -32,7 +32,7 @@ jobs:
       - name: Compile Python source
         run: python -m compileall -q app.py config.py db.py routes utils middleware tests
       - name: Run tests
-        run: python -m pytest tests/ -q
+        run: python -m pytest tests/ -q -rs
       - name: Check shell script syntax
         run: bash -n scripts/backup_postgres.sh scripts/verify_restore_postgres.sh
 

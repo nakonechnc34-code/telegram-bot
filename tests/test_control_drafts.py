@@ -34,6 +34,7 @@ def setup(monkeypatch):
     conn.fetchrow = AsyncMock(return_value={"id": 42, "completed_at": None, "draft_payload": DRAFT,
                                           "draft_revision": 5, "definition": DEF})
     conn.fetchval = AsyncMock(return_value=6)
+    conn.execute = AsyncMock()
     conn.fetch = AsyncMock(return_value=[{"question_key": "0:0"}])
     monkeypatch.setattr(control.db, "get_pool", lambda app: pool)
     return conn
@@ -44,11 +45,12 @@ def request(path, body):
 
 
 def test_restore_is_scoped_and_includes_photos(setup):
+    setup.fetchrow.side_effect = [setup.fetchrow.return_value, {"answers": {}, "draft_payload": DRAFT}]
     r = asyncio.run(control.check_draft(request("", {"id": 42})))
     assert r.status == 200
     assert json.loads(r.text) == {"revision": 5, "draft": DRAFT, "photo_keys": ["0:0"]}
-    assert setup.fetchrow.call_args.args[1:] == (42, [], 123)
-    assert "FOR UPDATE OF c" in setup.fetchrow.call_args.args[0]
+    assert setup.fetchrow.call_args_list[0].args[1:] == (42, [], 123)
+    assert "FOR UPDATE OF c" in setup.fetchrow.call_args_list[0].args[0]
 
 
 def test_compare_and_swap_rejects_stale_revision(setup):
@@ -68,3 +70,10 @@ def test_missing_or_completed_check_cannot_be_saved(setup, row, status):
     setup.fetchrow.return_value = row
     assert asyncio.run(control.check_draft(request("/save", {"id": 42, "revision": 5, "draft": DRAFT}))).status == status
     setup.fetchval.assert_not_called()
+
+
+def test_legacy_draft_is_converted_without_sharing_other_users(setup):
+    setup.fetchrow.side_effect = [setup.fetchrow.return_value, {"answers": '{"0:0":"yes"}', "draft_payload": None}]
+    response = asyncio.run(control.check_draft(request("", {"id": 42})))
+    assert json.loads(response.text)["draft"] == {"answers":{"0:0":{"value":"yes","comment":""}},"comments":{},"index":0}
+    assert setup.fetchrow.call_args_list[1].args[1:] == (42,123)

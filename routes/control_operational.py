@@ -2,6 +2,13 @@
 from collections import Counter
 
 
+def report_url(check_id):
+    """Canonical HTTPS link, never derived from Host, proxy headers or credentials."""
+    if type(check_id) is not int or not 0 < check_id < 2**63:
+        raise ValueError("invalid check id")
+    return f"https://wokkeruser.ru/control/operational#id={check_id}"
+
+
 def _iso(value):
     return value.isoformat() if value is not None else None
 
@@ -129,7 +136,7 @@ def build_report(row, definition, sections, history, tasks, generated_at,
         messages.append("Часть сведений об устранении недоступна или отсутствует.")
     return {
         "schema_version": "operational-3.0",
-        "id": str(row["id"]), "restaurant_name": row["restaurant_name"],
+        "id": str(row["id"]), "online_url": report_url(row["id"]), "restaurant_name": row["restaurant_name"],
         "title": definition["title"], "template_version": row["version"],
         "completed_at": _iso(row["completed_at"]), "generated_at": _iso(generated_at),
         "due_at": _iso(row["due_at"]), "score": score, "previous_score": previous,

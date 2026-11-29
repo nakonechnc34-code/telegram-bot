@@ -174,11 +174,11 @@ test('Personal workspaces retain separate card orders and survive reload',async 
   await openSales(page);
   const first=page.locator('.sales-v2-kpis > article').first();
   const select=page.locator('#executive-profile-select');
+  await page.getByRole('button',{name:'Настроить дашборд',exact:true}).click();
   await select.selectOption('operations');
   await expect(first).toHaveAttribute('data-executive-card','change');
   await select.selectOption('personal');
   await expect(first).toHaveAttribute('data-executive-card','sales');
-  await page.getByRole('button',{name:'Настроить дашборд',exact:true}).click();
   await page.getByRole('textbox',{name:'Название рабочего пространства'}).fill('Моя аналитика');
   await page.getByRole('button',{name:'Создать пространство',exact:true}).click();
   for(let i=0;i<5;i++) await page.getByRole('button',{name:'Выше: Средний чек',exact:true}).click();
@@ -186,8 +186,10 @@ test('Personal workspaces retain separate card orders and survive reload',async 
   await expect(first).toHaveAttribute('data-executive-card','average');
   await page.reload();
   await expect(first).toHaveAttribute('data-executive-card','average');
+  await page.getByRole('button',{name:'Настроить дашборд',exact:true}).click();
   await expect(select.locator('option:checked')).toHaveText('Моя аналитика');
   await select.selectOption('personal');
+  await page.getByRole('button',{name:'Готово',exact:true}).click();
   await expect(first).toHaveAttribute('data-executive-card','sales');
 });
 
@@ -524,4 +526,22 @@ test('V4.7 chart switches to real receipts and discounts without fabricating una
   await canvas.focus();await canvas.press('Home');
   await expect(reading).toContainText(/Скидки: 0/);
   await expect(reading).toContainText(/Сравнение · Скидки: 25/);
+});
+
+test('V4.7 title controls, single restaurant filter and Moscow cutoff stay visible and consistent',async ({page})=>{
+  await openSales(page);
+  await page.route('**/api/sales/dashboard',route=>route.fulfill({json:{success:true,data:{overview:{total_sales:1500,has_data:true,cutoff_hour:16},imports:[],turnover_chart:{granularity:'hour',cutoff_hour:16,previous_has_data:true,points:Array.from({length:24},(_,i)=>({label:String(i).padStart(2,'0')+':00',total:i>=10&&i<16?250:0,has_data:i>=10&&i<16,previous:{total:i>=10&&i<16?200:0},previous_has_data:i>=10&&i<16}))}}}}));
+  await page.reload();
+  await expect(page.locator('#restaurant-select')).toBeVisible();
+  await expect(page.locator('.v47-page-actions #executive-customize')).toBeVisible();
+  await expect(page.locator('#executive-profile-select')).toBeHidden();
+  const canvas=page.locator('#sales-turnover-chart'),reading=page.locator('#executive-chart-reading');
+  await canvas.focus();await canvas.press('End');
+  await expect(reading).toContainText('15:00');
+  await expect(reading).toContainText(/1\s?500/);
+  await canvas.press('Home');await expect(reading).toContainText('10:00');
+  await page.locator('[data-sales-chart-series="total"]').uncheck();
+  await expect(reading).toHaveText('Выберите показатель графика.');
+  await page.locator('[data-sales-chart-series="total"]').check();
+  await expect(reading).toContainText('15:00');
 });

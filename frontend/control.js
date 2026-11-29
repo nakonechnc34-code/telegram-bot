@@ -152,14 +152,15 @@ function renderControlRating(out,data){const h=document.createElement('h3');h.te
 
 function renderTerritoryAnalytics(out,data){const h=document.createElement('h3');h.textContent='Аналитика по ТУ';out.append(h);for(const t of data.territories){const box=document.createElement('fieldset');const title=document.createElement('legend');title.textContent=t.name;box.append(title);const p=document.createElement('p');p.textContent='Ресторанов: '+t.restaurants+' · Средняя оценка: '+(t.average_score===null?'Нет оценок':t.average_score+'%')+' · Проверок: '+t.completed+' · Задач: '+t.tasks_created+' · Критических: '+t.critical_tasks+' · Просрочено сейчас: '+t.overdue_now;box.append(p);for(const r of data.restaurants.filter(r=>r.territory_manager_id===t.manager_id)){action(box,r.name+' — '+(r.average_score===null?'нет оценок':r.average_score+'%'),()=>{$('analyticsRest').value=r.restaurant_key;refreshAnalytics()})}out.append(box)}}
 
+let desktopReportGeneration=0;
 async function showDesktopReport(c){
-    const target=$('checkForm'), session=token;target.replaceChildren();target.hidden=false;target.textContent='Загрузка отчёта…';
-    try{const {report}=await api('checks/report',{id:c.id});if(session!==token||$('checksPanel').hidden)return;target.replaceChildren();
-        const h=document.createElement('h2');h.textContent=report.definition.title+' · '+report.restaurant_name;target.append(h);
-        const summary=document.createElement('p');summary.textContent=(report.score===null?'Без оценки':report.score+'%')+' · Версия '+report.version+' · '+new Date(report.completed_at).toLocaleString('ru-RU',{timeZone:'Europe/Moscow'});target.append(summary);
-        for(const [i,section] of report.definition.sections.entries()){const title=document.createElement('h3');title.textContent=section.title;target.append(title);for(const [j,q] of section.questions.entries()){const row=document.createElement('p');row.className='desktop-report-row';const raw=report.answers?.[i+':'+j],v=raw&&typeof raw==='object'?raw.value:raw;const answer=q.type==='yes_no_na'?({yes:'Да',no:'Нет',na:'Не применимо'}[v]||'Нет ответа'):v==null?'Нет ответа':q.type==='photo'?'Фото приложено':String(v)+(q.type==='temperature'?' °C':'');row.textContent=q.text+' — '+answer;target.append(row);if(raw&&typeof raw==='object'&&raw.comment){const p=document.createElement('p');p.className='muted';p.textContent='Комментарий: '+raw.comment;target.append(p)}}}
-    }catch(e){if(session===token)target.textContent=e.message}
+ const target=$('checkForm'), session=token, generation=++desktopReportGeneration;
+ const current=()=>session===token&&generation===desktopReportGeneration&&!$('checksPanel').hidden&&!target.hidden;
+ target.replaceChildren();target.hidden=false;target.textContent='Загрузка отчёта…';
+ try{const {report}=await api('checks/report',{id:c.id});if(!current())return;target.replaceChildren();ControlReport.render(target,report,{token:session,current,onError:e=>{$('checkStatus').textContent=e.message}})}
+ catch(e){if(current())target.textContent=e.message}
 }
+
 (()=>{if(!desktopWorkspace())return;
 const root=$('app'), panel=$('desktopOverview'), title=$('title'), directory=document.querySelector('.restaurant-directory'), legacy=document.querySelector('.legacy-placeholder');
 let generation=0, profile=null, queued=false,lastView='';

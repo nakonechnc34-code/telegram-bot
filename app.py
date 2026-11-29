@@ -603,6 +603,15 @@ app.router.add_get("/control/mobile/", handle_control_mobile_page)
 app.router.add_get("/control-mobile-v3.css", handle_control_mobile_v3_css)
 app.router.add_get("/control-mobile-v3.js", handle_control_mobile_v3_js)
 
+async def handle_control_report_js(request):
+    return await _send_static_file("control-report-v3.js", "application/javascript")
+
+async def handle_control_report_css(request):
+    return await _send_static_file("control-report-v3.css", "text/css")
+
+app.router.add_get("/control-report-v3.js", handle_control_report_js)
+app.router.add_get("/control-report-v3.css", handle_control_report_css)
+
 app.router.add_get("/sales", handle_sales_page)
 app.router.add_get("/sales/", handle_sales_page)
 app.router.add_get("/sales.css", handle_sales_css)

@@ -44,7 +44,7 @@ def token_hash(request):
 
 MOBILE_PATHS = frozenset({
     "/api/control/me", "/api/control/checks", "/api/control/checks/complete",
-    "/api/control/checks/photo", "/api/control/checks/report",
+    "/api/control/checks/photo", "/api/control/checks/report", "/api/control/checks/report/photo",
     "/api/control/assignment-catalog", "/api/control/guests", "/api/control/checks/assign",
     "/api/control/tasks", "/api/control/tasks/change",
     "/api/control/checks/draft", "/api/control/checks/draft/save",
@@ -70,7 +70,7 @@ async def control_user(request):
         return None
     if is_mystery_guest(user) and request.path not in (
         "/api/control/me","/api/control/checks","/api/control/checks/complete","/api/control/checks/photo",
-        "/api/control/checks/report", "/api/control/checks/draft", "/api/control/checks/draft/save"
+        "/api/control/checks/report", "/api/control/checks/report/photo", "/api/control/checks/draft", "/api/control/checks/draft/save"
     ):
         return None
     return user
@@ -458,6 +458,53 @@ async def list_checks(request):
         items.append(item)
     return web.json_response({"checks":items},headers=NO_STORE)
 
+def report_sections(definition, answers, photos):
+    """Describe the frozen template and answers; never overwrite the persisted total."""
+    sections = []
+    for i, section in enumerate(definition["sections"]):
+        earned = possible = passed = failed = excluded = evidence = unanswered = unknown = 0
+        items = []
+        for j, q in enumerate(section["questions"]):
+            key = f"{i}:{j}"
+            raw = answers.get(key)
+            value = raw.get("value") if isinstance(raw, dict) else raw
+            comment = raw.get("comment", "") if isinstance(raw, dict) else ""
+            weight = q.get("weight", 0)
+            status = "unknown"
+            if raw is None:
+                status = "unanswered"
+                unanswered += 1
+            else:
+                try:
+                    score, violations = score_check({"sections": [{"questions": [q]}]},
+                        {"0:0": raw}, {"0:0"} if key in photos else set())
+                    if q["type"] == "yes_no_na" and value == "na":
+                        status = "excluded"
+                        excluded += 1
+                    elif q["type"] in ("text", "photo"):
+                        status = "evidence"
+                        evidence += 1
+                    else:
+                        status = "failed" if violations else "passed"
+                        possible += weight
+                        if violations:
+                            failed += 1
+                        else:
+                            passed += 1
+                            earned += weight
+                except (ValueError, KeyError, TypeError):
+                    unknown += 1
+            items.append({"key": key, "text": q["text"], "type": q["type"], "weight": weight,
+                          "critical": bool(q.get("critical")), "value": value, "comment": comment,
+                          "status": status, "photo_id": photos.get(key),
+                          "lower": q.get("lower"), "upper": q.get("upper")})
+        sections.append({"title": section["title"], "earned": earned, "possible": possible,
+                         "score": round(100 * earned / possible, 2) if possible and not unknown else None,
+                         "passed": passed, "failed": failed, "excluded": excluded,
+                         "evidence": evidence, "unanswered": unanswered, "unknown": unknown, "items": items})
+    return sections
+
+
 @routes.post("/api/control/checks/report")
 async def check_report(request):
     user = await control_user(request)
@@ -472,21 +519,53 @@ async def check_report(request):
     scope = await restaurant_scope(user)
     guest_id = user["user_id"] if is_mystery_guest(user) else None
     async with db.get_pool(request.app).acquire() as conn:
-        row = await conn.fetchrow("""SELECT c.id,r.name AS restaurant_name,c.completed_at,c.score,c.answers,
+        row = await conn.fetchrow("""SELECT c.id,r.name AS restaurant_name,c.due_at,c.completed_at,c.score,c.answers,
             v.definition,v.version FROM control_checks c JOIN control_template_versions v ON v.id=c.version_id
             JOIN restaurants r ON r.key=c.restaurant_key
             WHERE c.id=$1 AND c.completed_at IS NOT NULL AND
             (CASE WHEN $3::bigint IS NOT NULL THEN c.guest_id=$3 AND v.definition->>'category'='mystery_guest'
              ELSE ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) END)""", body["id"], scope, guest_id)
-    if not row:
-        return web.json_response({"error": "not_found"}, status=404, headers=NO_STORE)
+        if not row:
+            return web.json_response({"error": "not_found"}, status=404, headers=NO_STORE)
+        photo_rows = await conn.fetch("SELECT id,question_key FROM control_check_photos WHERE check_id=$1", row["id"])
     result = dict(row)
     for key in ("definition", "answers"):
         if isinstance(result[key], str):
             result[key] = json.loads(result[key])
     result["completed_at"] = result["completed_at"].isoformat()
+    result["due_at"] = result["due_at"].isoformat()
     result["score"] = float(result["score"]) if result["score"] is not None else None
+    result["sections"] = report_sections(result["definition"], result["answers"] or {},
+                                        {p["question_key"]: str(p["id"]) for p in photo_rows})
+    result["summary"] = {key: sum(section[key] for section in result["sections"])
+                         for key in ("earned", "possible", "passed", "failed", "excluded", "evidence", "unanswered", "unknown")}
     return web.json_response({"report": result}, headers=NO_STORE)
+
+
+@routes.post("/api/control/checks/report/photo")
+async def report_photo(request):
+    user = await control_user(request)
+    if not user:
+        return web.Response(status=403, headers=NO_STORE)
+    try:
+        body = await request.json()
+        cid = body["id"]
+        raw = body["photo_id"]
+        if not valid_control_id(cid) or not isinstance(raw, str) or not raw.isascii() or not raw.isdecimal() or len(raw) > 19 or not valid_control_id(int(raw)):
+            raise ValueError()
+    except (ValueError, TypeError, KeyError):
+        return web.Response(status=400, headers=NO_STORE)
+    scope = await restaurant_scope(user)
+    guest_id = user["user_id"] if is_mystery_guest(user) else None
+    async with db.get_pool(request.app).acquire() as conn:
+        row = await conn.fetchrow("""SELECT p.content FROM control_check_photos p
+            JOIN control_checks c ON c.id=p.check_id JOIN control_template_versions v ON v.id=c.version_id
+            WHERE c.id=$1 AND p.id=$2 AND c.completed_at IS NOT NULL AND
+            (CASE WHEN $4::bigint IS NOT NULL THEN c.guest_id=$4 AND v.definition->>'category'='mystery_guest'
+             ELSE ($3::text[] IS NULL OR c.restaurant_key=ANY($3)) END)""", cid, int(raw), scope, guest_id)
+    if not row:
+        return web.Response(status=404, headers=NO_STORE)
+    return await safe_photo_response(row["content"])
 
 
 def valid_draft_revision(value):

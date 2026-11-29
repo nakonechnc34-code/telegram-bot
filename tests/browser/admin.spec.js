@@ -111,7 +111,7 @@ test('Workspace navigation does not open on login screen', async ({ page }) => {
   await expect(page.getByRole('dialog', { name: 'Поиск разделов' })).not.toBeVisible();
 });
 
-const workspacePermissions = [{"key":"users_create","label":"Добавлять сотрудников"},{"key":"users_edit","label":"Редактировать сотрудников"},{"key":"users_fire","label":"Увольнять сотрудников"},{"key":"citizenships_edit","label":"Управлять гражданствами"},{"key":"medbook_edit","label":"Заполнять медкнижки"},{"key":"medbook_doctors_manage","label":"Врачи: добавление и сроки"},{"key":"medbook_tests_manage","label":"Анализы: добавление и сроки"},{"key":"medbook_vaccines_manage","label":"Прививки: добавление и сроки"},{"key":"restaurant_tu","label":"Менять ТУ у ресторанов"},{"key":"restaurant_create","label":"Добавлять рестораны"},{"key":"restaurant_edit","label":"Редактировать рестораны"},{"key":"standards_edit","label":"Предлагать стандарты"},{"key":"checklist_create","label":"Создавать чек-листы"},{"key":"checklist_edit","label":"Редактировать чек-листы"},{"key":"news_write","label":"Писать новости"},{"key":"news_edit","label":"Редактировать новости"},{"key":"news_suggest","label":"Предлагать новости"},{"key":"faq_edit","label":"Редактировать FAQ"},{"key":"positions_edit","label":"Управлять должностями"},{"key":"questions_reply","label":"Отвечать на вопросы"},{"key":"certification_edit","label":"Управлять вопросами сертификации"},{"key":"academy_edit","label":"Управлять Академией"},{"key":"timesheet_access","label":"Доступ к Табелю"},{"key":"sales_access","label":"Доступ к WOKKER Sales"}];
+const workspacePermissions = [{"key":"users_create","label":"Добавлять сотрудников"},{"key":"users_edit","label":"Редактировать сотрудников"},{"key":"users_fire","label":"Увольнять сотрудников"},{"key":"citizenships_edit","label":"Управлять гражданствами"},{"key":"medbook_edit","label":"Заполнять медкнижки"},{"key":"medbook_doctors_manage","label":"Врачи: добавление и сроки"},{"key":"medbook_tests_manage","label":"Анализы: добавление и сроки"},{"key":"medbook_vaccines_manage","label":"Прививки: добавление и сроки"},{"key":"restaurant_tu","label":"Менять ТУ у ресторанов"},{"key":"restaurant_create","label":"Добавлять рестораны"},{"key":"restaurant_edit","label":"Редактировать рестораны"},{"key":"standards_edit","label":"Предлагать стандарты"},{"key":"checklist_create","label":"Создавать чек-листы"},{"key":"checklist_edit","label":"Редактировать чек-листы"},{"key":"news_write","label":"Писать новости"},{"key":"news_edit","label":"Редактировать новости"},{"key":"news_suggest","label":"Предлагать новости"},{"key":"faq_edit","label":"Редактировать FAQ"},{"key":"positions_edit","label":"Управлять должностями"},{"key":"questions_reply","label":"Отвечать на вопросы"},{"key":"certification_edit","label":"Управлять вопросами сертификации"},{"key":"academy_edit","label":"Управлять Академией"},{"key":"timesheet_access","label":"Доступ к Табелю"},{"key":"sales_access","label":"Доступ к WOKKER Sales"},{"key":"control_access","label":"Доступ к WOKKER CONTROL"},{"key":"control_view_all","label":"CONTROL: просмотр всех ресторанов"},{"key":"control_manage","label":"CONTROL: управление в пределах своих ресторанов"}];
 test('permission editor keeps hidden selections and submits existing server keys only', async ({ page }) => {
   await login(page);
   await page.route('**/api/admin/admins', route => route.fulfill({ json: { admins: [
@@ -124,16 +124,16 @@ test('permission editor keeps hidden selections and submits existing server keys
   await page.locator('.nav-item[data-page="admins"]').click();
   await expect(page.getByRole('button',{name:'Права',exact:true})).toHaveCount(1);
   await page.getByRole('button',{name:'Права',exact:true}).click();
-  await expect(page.locator('.perm-checkbox')).toHaveCount(24);
-  await expect(page.locator('#perm-count')).toHaveText('Назначено 2 из 24');
+  await expect(page.locator('.perm-checkbox')).toHaveCount(27);
+  await expect(page.locator('#perm-count')).toHaveText('Назначено 2 из 27');
   await expect(page.locator('#perm-save')).toBeDisabled();
   await page.locator('#perm-search').fill('доступ к wokker sales');
   await page.locator('.perm-checkbox[value="sales_access"]').check();
-  await expect(page.locator('#perm-count')).toHaveText('Назначено 3 из 24');
+  await expect(page.locator('#perm-count')).toHaveText('Назначено 3 из 27');
   await page.locator('#perm-search').clear();
   await page.locator('#perm-assigned').check();
   await page.locator('.perm-checkbox[value="users_create"]').uncheck();
-  await expect(page.locator('#perm-count')).toHaveText('Назначено 2 из 24');
+  await expect(page.locator('#perm-count')).toHaveText('Назначено 2 из 27');
   page.once('dialog', d=>d.accept());
   await page.locator('#perm-save').click();
   await expect.poll(()=>saved).toEqual({user_id:17,permissions:{news_write:true,sales_access:true}});
@@ -370,7 +370,7 @@ test('workspace matrix distinguishes HR inherited rights from explicit Sales acc
     await page.route('**/api/admin/permissions-list',route=>route.fulfill({json:{permissions:workspacePermissions}}));
     await page.locator('.nav-item[data-page="admins"]').click();
     await page.locator('#workspace-permission-matrix').click();
-    await expect(page.locator('.workspace-matrix tbody tr')).toHaveCount(24);
+    await expect(page.locator('.workspace-matrix tbody tr')).toHaveCount(27);
     await expect(page.locator('[data-wk-perm="sales_access"] td')).toHaveText(['По роли','Нет','Назначено']);
     await expect(page.locator('[data-wk-perm="timesheet_access"] td')).toHaveText(['По роли','По роли','Нет']);
     await page.locator('#wk-matrix-filter').fill('sales_access');
@@ -382,7 +382,7 @@ test('workspace platform launcher uses independent URLs without transferring tok
     const dialog=page.getByRole('dialog',{name:'Платформы WOKKER'});
     await expect(dialog.getByRole('link',{name:/WOKKER Sales/})).toHaveAttribute('href','/sales');
     await expect(dialog.getByRole('link',{name:/WOKKER Табель/})).toHaveAttribute('href','/timesheet');
-    await expect(dialog.getByRole('link',{name:/WOKKER Control/})).toHaveCount(0);
+    await expect(dialog.getByRole('link',{name:/WOKKER Control/})).toHaveAttribute('href','/control');
     await expect(dialog.getByRole('link',{name:/WOKKER Sales/})).toHaveAttribute('rel','noopener noreferrer');
 });
 test('workspace platform launcher does not inherit Sales access for HR',async({page})=>{
@@ -461,4 +461,16 @@ test('workspace audit filters operate on returned entries',async({page})=>{
     await expect(page.locator('#wk-audit-count')).toContainText('0 из 2');
     await page.locator('#wk-audit-reset').click();
     await expect(page.locator('#wk-audit-count')).toContainText('2 из 2');
+});
+
+test('workspace Control permissions require explicit access for ordinary administrators',async({page})=>{
+    await login(page);
+    const results=await page.evaluate(()=>{
+        const hr={position:'HR',permissions:{}};
+        const tu={position:'Территориальный управляющий',permissions:{control_access:true}};
+        const us={position:'Управляющий сменой',permissions:{control_access:true,control_view_all:true}};
+        const keys=['control_access','control_view_all','control_manage'];
+        return [hr,tu,us].map(u=>keys.map(k=>workspacePermissionCell(u,k)));
+    });
+    expect(results).toEqual([['none','none','none'],['direct','role','role'],['direct','none','none']]);
 });

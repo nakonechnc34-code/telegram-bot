@@ -2218,12 +2218,32 @@ function workspaceExplicitPermission(user,key) {
     const v=p?.[key];
     return v===true||v===1||v==='1'||(typeof v==='string'&&v.toLowerCase()==='true');
 }
+function workspaceControlPermission(user,key) {
+    let p=user.permissions;
+    if(typeof p==='string'){try{p=JSON.parse(p);}catch(_){p={};}}
+    const superAdmin=!!user.is_super_admin;
+    const pos=String(user.position||'').trim().toLocaleLowerCase('ru');
+    const guest=pos==='тайный гость'&&!superAdmin;
+    const hr=pos==='hr';
+    const tu=!hr&&!superAdmin&&pos.includes('территориальный');
+    const us=['ус','управляющий смены','управляющий сменой','управляющий сменой ресторана'].includes(pos);
+    // The directory contains active admins; the current profile is also admin-authenticated.
+    const allowed=superAdmin||p?.control_access===true;
+    if(!allowed)return 'none';
+    if(key==='control_access')return superAdmin?'role':'direct';
+    if(guest)return 'none';
+    if(key==='control_view_all')return us&&!superAdmin?'none':superAdmin||tu?'role':p?.control_view_all===true?'direct':'none';
+    if(key==='control_manage')return superAdmin||tu?'role':p?.control_manage===true?'direct':'none';
+    return 'none';
+}
 function workspacePermissionCell(user,key) {
+    if(['control_access','control_view_all','control_manage'].includes(key))return workspaceControlPermission(user,key);
     const superAdmin=!!user.is_super_admin;
     const hr=String(user.position||'').trim().toUpperCase()==='HR';
     const tu=String(user.position||'').toLocaleLowerCase('ru').includes('территориальный');
     const explicit=workspaceExplicitPermission(user,key);
     // Sales and Timesheet are separate systems with their own role checks.
+    if(['sales_access','timesheet_access'].includes(key)&&String(user.position||'').trim().toLocaleLowerCase('ru')==='тайный гость')return 'none';
     if(key==='sales_access'){
         let p=user.permissions;
         if(typeof p==='string'){try{p=JSON.parse(p);}catch(_){p={};}}
@@ -2281,7 +2301,8 @@ async function openEditPermissions(uid) {
         ['Новости и стандарты', ['news_write','news_edit','news_suggest','standards_edit']],
         ['Коммуникации и обучение', ['faq_edit','questions_reply','certification_edit','academy_edit']],
         ['Чек-листы', ['checklist_create','checklist_edit']],
-        ['Доступ к платформам', ['timesheet_access','sales_access']]
+        ['Доступ к платформам', ['timesheet_access','sales_access']],
+        ['WOKKER CONTROL', ['control_access','control_view_all','control_manage']]
     ];
     const known = new Set(groups.flatMap(g => g[1]));
     groups.push(['Другие разрешения', permsList.filter(p => !known.has(p.key)).map(p => p.key)]);

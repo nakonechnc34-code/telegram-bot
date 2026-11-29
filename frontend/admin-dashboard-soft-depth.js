@@ -395,14 +395,15 @@ document.addEventListener('DOMContentLoaded',()=>{
         const p=ME.permissions;
         let perms=p;
         if(typeof p==='string'){try{perms=JSON.parse(p);}catch(_){perms={};}}
-        const sales=!!ME.is_super_admin||perms?.sales_access===true;
+        const sales=workspacePermissionCell(ME,'sales_access')!=='none';
         const tab=workspacePermissionCell(ME,'timesheet_access')!=='none';
+        const control=workspaceControlPermission(ME,'control_access')!=='none';
         const entries=[
             ['WOKKER Admin','Текущее рабочее пространство',null],
             ['WOKKER Sales',sales?'Отдельный вход по логину и паролю':'Нет назначенного доступа',sales?'/sales':null],
             ['WOKKER Табель',tab?'Отдельная сессия Табеля':'Нет доступа по текущим правилам',tab?'/timesheet':null],
             ['WOKKER Academy','Вход через учётную запись сотрудника','/academy'],
-            ['WOKKER Control','Не подключён к этой версии',null]
+            ['WOKKER Control',control?'Отдельная сессия CONTROL':'Нет назначенного доступа',control?'/control':null]
         ];
         for(const [name,detail,url] of entries){
             const item=document.createElement(url?'a':'div');

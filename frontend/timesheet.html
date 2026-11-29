@@ -337,6 +337,18 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
   #monthly-accrual-table td:first-child,#monthly-accrual-table th:first-child,#register-list td:first-child,#register-list th:first-child{min-width:100px;max-width:130px}
   #monthly-accrual-table th,#monthly-accrual-table td,#payment-account-table th,#payment-account-table td,#register-list th,#register-list td{padding:9px 7px}
 }
+#monthly-accrual-detail .panelhead{display:flex;flex-wrap:nowrap;align-items:flex-start;gap:12px}
+#monthly-accrual-detail .panelhead h2{min-width:0;overflow-wrap:anywhere;margin:0}
+#monthly-accrual-detail .panelhead form{flex-shrink:0;margin:0}
+#monthly-accrual-detail .panelhead button{font-size:22px;min-width:44px;padding:4px 10px}
+#monthly-accrual-context{margin:0 0 12px;overflow-wrap:anywhere}
+#monthly-accrual-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:0 0 18px}
+#monthly-accrual-metrics>div{display:flex;flex-direction:column-reverse;justify-content:center;min-width:0;gap:3px;background:var(--surface);border:1px solid var(--line);border-radius:var(--small);padding:10px}
+#monthly-accrual-metrics dd{font-size:clamp(16px,2vw,24px);font-weight:750;line-height:1.2;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;margin:0}
+#monthly-accrual-metrics dt{font-size:12px;line-height:1.4}
+#monthly-accrual-metrics>div:last-child{grid-column:1/-1}
+#monthly-accrual-metrics>div:last-child dd{font-size:14px}
+@media(max-width:560px){#monthly-accrual-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
 </style>
 <script src="/timesheet.js" defer></script>
 </head>
@@ -409,7 +421,7 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
       <section class="panel"><div class="panelhead"><h2>Начисления сотрудников</h2></div><p class="sub">За часы — по снимкам табелей, утверждённых HR.</p>
       <div class="filters"><label>Месяц <input type="month" id="monthly-accrual-month"></label><label id="monthly-accrual-territory-field" hidden>Территория <select id="monthly-accrual-territory"><option value="">Все территории</option></select></label><label>Ресторан <select id="monthly-accrual-restaurant"><option value="">Все рестораны</option></select></label><label>Сотрудник <input type="search" id="monthly-accrual-search" maxlength="200"></label><label>Сортировка <select id="monthly-accrual-sort"><option value="name">По имени</option><option value="amount">По начислению</option><option value="debt">По остатку</option></select></label></div>
       <p id="monthly-accrual-status" role="status"></p><div class="tablebox" id="monthly-accrual-table" role="region" aria-label="Начисления сотрудников" tabindex="0" hidden><table><thead><tr><th>Сотрудник</th><th>Ресторан</th><th>Период</th><th>Часы HR</th><th>Ставка</th><th>За часы</th><th>Доплаты</th><th>Начислено</th><th>Выплачено</th><th>Долг</th><th>Статус</th><th></th></tr></thead><tbody id="monthly-accrual-rows"></tbody></table></div><div class="empty" id="monthly-accrual-empty" hidden><h3>Начисления не найдены</h3><p>Измените фильтры или проверьте наличие утверждённых табелей за выбранный месяц.</p></div></section>
-      <dialog class="drawer" id="monthly-accrual-detail"><div class="panelhead"><h2 id="monthly-accrual-title"></h2><form method="dialog"><button>Закрыть</button></form></div><dl class="details" id="monthly-accrual-metrics"></dl><p class="sub">История операций доступна в реестрах выплат.</p><button type="button" id="monthly-accrual-registers">К реестрам</button></dialog>
+      <dialog class="drawer" id="monthly-accrual-detail" aria-labelledby="monthly-accrual-title"><div class="panelhead"><h2 id="monthly-accrual-title"></h2><form method="dialog"><button aria-label="Закрыть">×</button></form></div><p class="sub" id="monthly-accrual-context"></p><dl class="details" id="monthly-accrual-metrics"></dl><section class="strongline"><h3>Движение по выплатам</h3><p class="sub">История операций доступна в реестрах выплат.</p><button type="button" id="monthly-accrual-registers">К реестрам</button></section></dialog>
     </div>
     <div id="period-accrual-panel" hidden>
     <div class="summaryband" id="accruals-summary" hidden aria-label="Итоги выбранных начислений"><div><small>Утверждённые часы</small><strong id="accruals-hours">—</strong></div><div><small>Строк в выборке</small><strong id="accruals-count">—</strong></div><div><small>За рабочие часы</small><strong class="accent" id="accruals-amount">—</strong></div></div>

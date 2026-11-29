@@ -7,7 +7,7 @@
         <div><div class="sd-eyebrow">WOKKER WORKSPACE · ОБЗОР</div>
           <h3>Рабочее пространство</h3>
           <p>Сотрудники, документы и задачи, требующие внимания.</p></div>
-        <button class="sd-refresh" type="button" id="sd-refresh">↻ Обновить</button>
+        <div class="workspace-overview-actions"><button type="button" class="btn btn--ghost" id="wk-overview-settings">Настроить обзор</button><button class="sd-refresh" type="button" id="sd-refresh">↻ Обновить</button></div>
       </header>
       <div class="sd-metrics" aria-label="Ключевые показатели">
         <article class="sd-metric"><div class="sd-metric__head"><span class="sd-metric__label">Активные сотрудники</span><span class="sd-metric__icon" aria-hidden="true">♙</span></div><strong class="sd-metric__value" id="stat-active">—</strong></article>
@@ -16,6 +16,23 @@
         <article class="sd-metric"><div class="sd-metric__head"><span class="sd-metric__label">Открытые вопросы</span><span class="sd-metric__icon" aria-hidden="true">?</span></div><strong class="sd-metric__value" id="stat-questions">—</strong></article>
       </div>
       <div id="sd-error" role="alert" hidden></div>
+      <div class="workspace-review-grid">
+        <section class="sd-panel workspace-attention" aria-label="В центре внимания">
+          <div class="sd-panel__head"><div><h4>В центре внимания</h4><p class="workspace-panel-sub">Задачи, требующие внимания</p></div></div>
+          <div class="workspace-attention-tabs" role="group" aria-label="Категории задач">
+            <button type="button" data-attention="all" aria-pressed="true">Все</button>
+            <button type="button" data-attention="medbooks" aria-pressed="false">Документы</button>
+            <button type="button" data-attention="news" aria-pressed="false">Модерация</button>
+            <button type="button" data-attention="questions" aria-pressed="false">Вопросы</button>
+          </div>
+          <div id="wk-attention-list" aria-live="polite"><div class="sd-empty">Загрузка…</div></div>
+        </section>
+        <section class="sd-panel workspace-doc-summary" aria-label="Контроль документов">
+          <div class="sd-panel__head"><div><h4>Контроль документов</h4><p class="workspace-panel-sub">Состояние медицинских книжек</p></div></div>
+          <strong id="wk-doc-alerts">—</strong><p class="workspace-panel-sub" id="wk-doc-caption">Требуют внимания</p>
+          <button type="button" class="sd-link" data-sd-page="medbooks">Открыть реестр →</button>
+        </section>
+      </div>
       <section class="workspace-quick" data-workspace-block="quick" aria-label="Быстрые переходы"><strong>Быстрые переходы</strong>
         <button type="button" data-sd-page="users">Сотрудники →</button>
         <button type="button" data-sd-page="medbooks">Медкнижки →</button>
@@ -44,6 +61,16 @@
     root.innerHTML = dashboardMarkup();
     const current = root.querySelector('.sd-dashboard');
     current.querySelector('#sd-refresh').addEventListener('click', () => { clearCache(); navigate('dashboard'); });
+    current.querySelector('#wk-overview-settings').addEventListener('click', () => $('workspace-settings')?.click());
+    const sessionToken = getToken();
+    const active = () => current.isConnected && sessionToken === getToken() && !!ME;
+    const mayReadMed = hasPerm('medbook_edit') || String(ME?.position || '').toLocaleLowerCase('ru').includes('территориальный');
+    const medPanel = current.querySelector('.workspace-doc-summary');
+    if (!mayReadMed) {
+      medPanel.hidden = true;
+      current.querySelector('[data-attention="medbooks"]').hidden = true;
+      current.querySelector('.workspace-review-grid').classList.add('workspace-review-single');
+    }
     current.querySelectorAll('[data-sd-page]').forEach(button => {
       const nav = [...document.querySelectorAll('#nav .nav-item')].find(el => el.dataset.page === button.dataset.sdPage);
       if (!nav || nav.hidden || getComputedStyle(nav).display === 'none') { button.hidden = true; return; }
@@ -53,18 +80,51 @@
     });
     try {
       const data = await cachedApi('/api/admin/dashboard/summary', {}, 10000);
-      if (!current.isConnected) return;
+      if (!active()) return;
       const stats = data.stats || {};
       const values = {
         'stat-active': stats.active || 0,
         'stat-pending': (stats.news_pending || 0) + (stats.standards_pending || 0),
-        'stat-medbooks': stats.medbooks_alert || 0,
+        'stat-medbooks': mayReadMed ? (stats.medbooks_alert ?? '—') : '—',
         'stat-questions': stats.questions_open || 0
       };
       for (const [id, value] of Object.entries(values)) {
         const el = current.querySelector('#' + id);
         if (el) el.textContent = String(value);
       }
+      const tasks = [];
+      if (mayReadMed) {
+        current.querySelector('#wk-doc-alerts').textContent = String(stats.medbooks_alert ?? '—');
+        if (stats.medbooks_alert > 0) tasks.push({kind:'medbooks',title:'Медицинские книжки',detail:'Требуют внимания: ' + stats.medbooks_alert});
+      }
+      if (stats.news_pending > 0) tasks.push({kind:'news',title:'Новости',detail:'На модерации: ' + stats.news_pending});
+      if (stats.standards_pending > 0) tasks.push({kind:'standards',title:'Стандарты',detail:'На модерации: ' + stats.standards_pending});
+      if (stats.questions_open > 0) tasks.push({kind:'questions',title:'Открытые вопросы',detail:'Ожидают ответа: ' + stats.questions_open});
+      // Counts only here: do not introduce new personal or medical fields in the overview.
+      const list = current.querySelector('#wk-attention-list');
+      const renderAttention = (kind) => {
+        if (!active()) return;
+        current.querySelectorAll('[data-attention]').forEach(btn=>btn.setAttribute('aria-pressed',String(btn.dataset.attention===kind)));
+        list.replaceChildren();
+        const filtered = tasks.filter(task=>kind==='all'||task.kind===kind||(kind==='news'&&task.kind==='standards'));
+        for (const task of filtered) {
+          const nav = [...document.querySelectorAll('#nav .nav-item')].find(el=>el.dataset.page===task.kind);
+          if (!nav || nav.hidden || getComputedStyle(nav).display==='none') continue;
+          const btn = document.createElement('button');
+          btn.type = 'button'; btn.className = 'workspace-attention-row';
+          const title = document.createElement('strong'); title.textContent=task.title;
+          const detail = document.createElement('span'); detail.textContent=task.detail;
+          const arrow = document.createElement('span'); arrow.textContent='→'; arrow.setAttribute('aria-hidden','true');
+          const body = document.createElement('div'); body.append(title,detail); btn.append(body,arrow);
+          btn.addEventListener('click',()=>{if(active()&&!nav.hidden&&getComputedStyle(nav).display!=='none')nav.click();});
+          list.append(btn);
+        }
+        if (!list.childElementCount) {
+          const empty=document.createElement('div');empty.className='sd-empty';empty.textContent='Нет задач по выбранной категории';list.append(empty);
+        }
+      };
+      current.querySelectorAll('[data-attention]').forEach(btn=>btn.addEventListener('click',()=>renderAttention(btn.dataset.attention)));
+      renderAttention('all');
       const questions = (data.questions || []).slice(0, 5);
       const users = (data.users || []).slice(0, 5);
       current.querySelector('#dash-questions').innerHTML = questions.length
@@ -79,6 +139,7 @@
       error.hidden = false;
       error.className = 'sd-error';
       error.textContent = 'Не удалось загрузить показатели. Попробуйте обновить страницу.';
+      current.querySelector('#wk-attention-list').innerHTML = '<div class="sd-empty">Данные недоступны</div>';
       current.querySelector('#dash-questions').innerHTML = '<div class="sd-empty">Данные недоступны</div>';
       current.querySelector('#dash-new-users').innerHTML = '<div class="sd-empty">Данные недоступны</div>';
       console.error('Soft Depth dashboard:', e);

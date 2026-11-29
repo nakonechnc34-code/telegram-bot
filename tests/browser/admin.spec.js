@@ -294,3 +294,15 @@ test('workspace session rejection clears old sensitive modal and page content',a
     await expect(page.locator('#modal-body')).toBeEmpty();
     await expect(page.locator('#page-content')).toBeEmpty();
 });
+
+test('overview priority tabs use summary counts and existing navigation',async({page})=>{
+    await login(page);
+    await page.route('**/api/admin/dashboard/summary',route=>route.fulfill({json:{stats:{active:16,medbooks_alert:7,news_pending:2,standards_pending:1,questions_open:3},questions:[],users:[]}}));
+    await page.locator('#sd-refresh').click();
+    await expect(page.locator('#wk-doc-alerts')).toHaveText('7');
+    await page.locator('[data-attention="news"]').click();
+    await expect(page.locator('#wk-attention-list')).toContainText('На модерации: 2');
+    await expect(page.locator('#wk-attention-list')).not.toContainText('Медицинские книжки');
+    await page.locator('#wk-attention-list').getByRole('button',{name:/Новости/}).click();
+    await expect(page.locator('#page-content')).toHaveAttribute('data-page','news');
+});

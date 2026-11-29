@@ -534,7 +534,7 @@ test('V4.7 title controls, single restaurant filter and Moscow cutoff stay visib
   await page.reload();
   await expect(page.locator('#restaurant-select')).toBeVisible();
   await expect(page.locator('.v47-page-actions #executive-customize')).toBeVisible();
-  await expect(page.locator('#executive-profile-select')).toBeHidden();
+  await expect(page.locator('.v47-page-actions #executive-profile-select')).toBeVisible();
   const canvas=page.locator('#sales-turnover-chart'),reading=page.locator('#executive-chart-reading');
   await canvas.focus();await canvas.press('End');
   await expect(reading).toContainText('15:00');

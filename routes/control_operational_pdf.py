@@ -384,7 +384,7 @@ class Layout:
                 tw=CW-154
                 blocks=[(title,10,"OpS",DARK),(response,9,"OpR",MUTED),(comment,9,"OpR",MUTED)]
                 text_h=sum(self.paragraph(value,tw,sz,font,color).wrap(tw,H)[1]+4 for value,sz,font,color in blocks if value)
-                h=max(35,text_h+12)+(92 if item["photo_id"] else 0)
+                h=max(35,text_h+12)+(56 if item["photo_id"] else 0)
                 if h>500:
                     # Preserve long text through the existing paragraph paginator.
                     self.ensure(62)
@@ -410,7 +410,7 @@ class Layout:
                         yy+=self.para(M+9,yy,value,tw,sz,font,color)+4
                 self.text(W-M-9,y+8,label,8,"OpB",col,"right")
                 if item["photo_id"]:
-                    self.photo(M+9,yy+2,112,78,"before",item["photo_id"])
+                    self.photo(M+9,yy+2,80,48,"before",item["photo_id"])
                 self.line(M,y+h,W-M,y+h)
                 self.y+=h+4
         self.flow("Оценка учитывает веса оценённых вопросов. Не применимые и информационные пункты исключаются.",size=9,color=MUTED)
@@ -438,10 +438,10 @@ class Layout:
             th=self.paragraph(title,CW-28,11,"OpB").wrap(CW-28,H)[1]
             after=t["after_photo_ids"] if t else []
             info=status+" · Срок: "+date(t["due_at"] if t else None)
-            h=th+158
+            h=th+130
             if h>540:
                 self.flow(title,font="OpB")
-                title="Фотоподтверждение";th=15;h=173
+                title="Фотоподтверждение";th=15;h=145
             self.ensure(h+10)
             y=self.y
             self.rect(M,y,CW,h,"#FFF1F2" if overdue else WHITE,LINE)
@@ -458,9 +458,9 @@ class Layout:
                 ("after","ПОСЛЕ · последнее подтверждение",after[0] if after else None))):
                 xx=M+14+i*(colw+10)
                 self.text(xx,yy,label,8,"OpS",MUTED)
-                self.photo(xx,yy+15,colw,83,kind,pid)
+                self.photo(xx,yy+15,colw,57,kind,pid)
             if len(after)>1:
-                self.text(W-M-14,yy+102,"Ещё фото: "+str(len(after)-1),8,color=MUTED,align="right")
+                self.text(W-M-14,yy+74,"Ещё фото: "+str(len(after)-1),8,color=MUTED,align="right")
             self.y+=h+10
         if not self.r["violations"]:self.flow("Корректирующие задачи не требуются.")
 

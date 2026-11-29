@@ -39,6 +39,11 @@ for (const viewport of [{width:1440,height:900},{width:390,height:844}]) {
     } finally { releaseStage(); }
     await expect(page.locator('#upload-result-actions')).toBeVisible();
     await expect(page.locator('#upload-recent')).toContainText('Отчёт №42');
+    await expect(page.locator('#upload-recent')).toContainText('2026-11-16');
+    await page.locator('#upload-recent').getByRole('button',{name:'Открыть отчёт №42 — A'}).click();
+    await expect(page.locator('#attendance-report-detail')).toBeVisible();
+    await expect(page.locator('#attendance-report-title')).toHaveText('Отчёт №42');
+    await page.locator('#attendance-report-detail button').click();
     await page.locator('[data-upload=history]').click();
     await expect(page.locator('#attendance-history-rows')).toContainText('№42');
     await page.locator('#attendance-history-rows button').filter({hasText:'Подробнее'}).click();

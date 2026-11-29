@@ -1,8 +1,17 @@
 (()=>{'use strict';
 const $=id=>document.getElementById(id);
-const raw=new URLSearchParams(location.hash.slice(1)).get('id');
-const id=raw&&/^[1-9][0-9]{0,15}$/.test(raw)?Number(raw):0;
-const valid=Number.isSafeInteger(id)&&id>0;
+const raw=/^#id=([1-9][0-9]{0,18})$/.exec(location.hash)?.[1];
+const validId=value=>typeof value==='string'&&/^[1-9][0-9]{0,18}$/.test(value)&&BigInt(value)<(1n<<63n);
+const id=raw||'';
+const valid=validId(id);
+function encodeBody(body){
+ // PostgreSQL bigint IDs must not be rounded through JavaScript Number.
+ if(!Object.hasOwn(body,'id'))return JSON.stringify(body);
+ const {id:identifier,...rest}=body;
+ if(!validId(identifier))throw Error('Некорректный идентификатор.');
+ const json=JSON.stringify(rest);
+ return '{"id":'+identifier+(json==='{}'?'}':','+json.slice(1));
+}
 const desktopKey='wokker_control_token',mobileKey='wokker_control_mobile_token';
 const mobile=matchMedia('(max-width: 650px)').matches;
 let key=mobile?mobileKey:desktopKey;
@@ -20,17 +29,17 @@ async function request(path,body,kind='json',authenticate=true){
  const epoch=generation,session=token;
  const headers={'Content-Type':'application/json'};
  if(authenticate)headers.Authorization='Bearer '+session;
- const r=await fetch('/api/control/'+path,{method:'POST',headers,body:JSON.stringify(body),cache:'no-store',credentials:'same-origin',signal:controller.signal});
+ const r=await fetch('/api/control/'+path,{method:'POST',headers,body:encodeBody(body),cache:'no-store',credentials:'same-origin',signal:controller.signal});
  if(epoch!==generation||session!==token)throw Error('stale');
  if(!r.ok){const e=Error(r.status===404?'Отчёт недоступен.':r.status===413?'Отчёт превышает допустимый объём фотографий.':r.status===401||r.status===403?'Доступ запрещён. Войдите повторно.':'Не удалось выполнить запрос.');e.status=r.status;throw e}
  if(kind==='json')return r.json();
  const blob=await r.blob();
- if(kind==='pdf'&&blob.type!=='application/pdf'||kind==='photo'&&!['image/png','image/jpeg'].includes(blob.type))throw Error('Неверный формат ответа.');
+ if((kind==='pdf'&&blob.type!=='application/pdf')||(kind==='photo'&&!['image/png','image/jpeg'].includes(blob.type)))throw Error('Неверный формат ответа.');
  return blob;
 }
 function handle(e){if(e.name==='AbortError'||e.message==='stale')return;if(e.status===401||e.status===403){loginNeeded(e.message);return}status(e.message||'Нет соединения.',true)}
 function action(parent,label,fn){const b=add(parent,'button',label);b.type='button';b.onclick=async()=>{if(b.disabled)return;b.disabled=true;const epoch=generation;try{await fn()}catch(e){if(epoch===generation)handle(e)}finally{b.disabled=false}};return b}
-function photo(parent,label,path,body){if(!body.photo_id)return;const box=add(parent,'div');action(box,label,async()=>{const epoch=generation;const blob=await request(path,body,'photo');if(epoch!==generation||!box.isConnected)return;const url=URL.createObjectURL(blob);urls.push(url);const img=add(box,'img','','photo');img.src=url;img.alt=label;box.querySelector('button').remove()})}
+function photo(parent,label,path,body){if(!body.photo_id)return;const box=add(parent,'div');action(box,label,async()=>{const epoch=generation;const blob=await request(path,body,'photo');if(epoch!==generation||!box.isConnected)return;const src=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(Error('Не удалось открыть фото.'));reader.readAsDataURL(blob)});if(epoch!==generation||!box.isConnected)return;const img=add(box,'img','','photo');img.src=src;img.alt=label;box.querySelector('button').remove()})}
 function render(r){
  const root=$('report');root.replaceChildren();
  const cover=add(root,'section');add(cover,'h2',r.title);add(cover,'p',r.restaurant_name+' · '+date(r.completed_at),'muted');
@@ -41,7 +50,7 @@ function render(r){
  const network=r.network_comparison;add(history,'p',network?'Рейтинг: '+(network.rank??'—')+' из '+network.scored_restaurants+' · Среднее: '+score(network.average_score):'Сравнение с сетью недоступно.');
  const violations=add(root,'section');add(violations,'h2','Нарушения и устранение');
  if(!r.violations.length)add(violations,'p','Нарушений не выявлено.');
- for(const v of r.violations){const box=add(violations,'div','','violation');add(box,'strong',v.text+(v.critical?' · Критическое':''));if(v.comment)add(box,'p',v.comment);const t=v.correction;add(box,'p',t?(labels[t.status]||'Нет данных')+' · Срок: '+date(t.due_at)+(t.overdue?' · Просрочено':''):'Сведения об исправлении недоступны.',t?.overdue?'overdue':'muted');if(v.repeat?.previous_failed)add(box,'p','Повтор: '+v.repeat.consecutive+' подряд');const e=add(box,'div','','evidence');photo(e,'Фото до','checks/report/photo',{id,photo_id:v.before_photo_id});if(t?.after_photo_ids?.length)photo(e,'Последнее фото после','tasks/evidence/photo',{id:Number(t.id),kind:'after',photo_id:t.after_photo_ids[0]})}
+ for(const v of r.violations){const box=add(violations,'div','','violation');add(box,'strong',v.text+(v.critical?' · Критическое':''));if(v.comment)add(box,'p',v.comment);const t=v.correction;add(box,'p',t?(labels[t.status]||'Нет данных')+' · Срок: '+date(t.due_at)+(t.overdue?' · Просрочено':''):'Сведения об исправлении недоступны.',t?.overdue?'overdue':'muted');if(v.repeat?.previous_failed)add(box,'p','Повтор: '+v.repeat.consecutive+' подряд');const e=add(box,'div','','evidence');photo(e,'Фото до','checks/report/photo',{id,photo_id:v.before_photo_id});if(t?.after_photo_ids?.length)photo(e,'Последнее фото после','tasks/evidence/photo',{id:t.id,kind:'after',photo_id:t.after_photo_ids[0]})}
  const detail=add(root,'section');add(detail,'h2','Полный чек-лист');
  for(const s of r.sections){add(detail,'h3',s.title+' · '+score(s.score));for(const q of s.items){const box=add(detail,'div','','question');add(box,'strong',q.text);add(box,'p',labels[q.status]||'Нет оценки',q.status==='failed'?'failed':q.status==='passed'?'passed':'muted');if(q.value!=null)add(box,'p','Ответ: '+({yes:'Да',no:'Нет',na:'Не применимо',photo:'Фото'}[q.value]||String(q.value)));if(q.comment)add(box,'p',q.comment);photo(box,'Показать фото','checks/report/photo',{id,photo_id:q.photo_id})}}
  add(root,'p','Аудитор: личность скрыта · Сформировано '+date(r.generated_at),'muted');

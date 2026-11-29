@@ -65,6 +65,12 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
 #payment-overview>.summaryband{margin-bottom:16px}
 #settings-navigation{grid-area:1/1}
 #settings-content{min-width:0}
+#settings-matching,#matching-registry,#settings-registry-entries,#settings-registry-audit{min-width:0;max-width:100%}
+#matching-registry .tablebox{width:100%;min-width:0;overflow-x:auto}
+#registry-form{min-width:0;display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
+#registry-form label,#registry-form input,#registry-form select,#registry-list-search{min-width:0;max-width:100%;width:100%}
+#registry-form button{justify-self:start;max-width:100%;white-space:normal}
+#matching-registry td{overflow-wrap:anywhere}
 #attendance-steps{margin-top:12px} #attendance-drop{margin-top:12px} #upload-status{white-space:pre-line} #upload-status:empty{display:none}
 .badge:empty{display:none}
 @media(max-width:850px){#settings-navigation{grid-area:auto}}

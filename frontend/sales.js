@@ -324,7 +324,7 @@
     }
     function renderRestaurantTurnoverReport(){
         const today=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
-        DOM.content.innerHTML='<section class="panel"><button type="button" class="btn sales-report-back" id="turnover-back">← К списку отчётов</button><h2>Товарооборот по ресторанам</h2><div class="hourly-report-filters"><label>С даты <input type="date" class="form-input" id="turnover-from" value="'+today+'"></label><label>По дату <input type="date" class="form-input" id="turnover-to" value="'+today+'"></label><button class="btn btn-primary" id="turnover-load">Сформировать</button></div><div id="turnover-result" aria-live="polite"></div></section>';
+        DOM.content.innerHTML='<section class="panel"><button type="button" class="btn sales-report-back" id="turnover-back">← К списку отчётов</button><div class="hourly-report-filters"><label>С даты <input type="date" class="form-input" id="turnover-from" value="'+today+'"></label><label>По дату <input type="date" class="form-input" id="turnover-to" value="'+today+'"></label><button class="btn btn-primary" id="turnover-load">Сформировать</button></div><div id="turnover-result" aria-live="polite"></div></section>';
         document.getElementById('turnover-back').addEventListener('click',renderReportCatalog);
         const result=document.getElementById('turnover-result');
         let request=0;
@@ -349,7 +349,7 @@
 
     function renderOrderTypeReport(){
         const today=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
-        DOM.content.innerHTML='<section class="panel"><button type="button" class="btn sales-report-back" id="order-type-back">← К списку отчётов</button><h2>По типу заказа</h2><div class="hourly-report-filters"><label>С даты <input type="date" class="form-input" id="order-type-from" value="'+today+'"></label><label>По дату <input type="date" class="form-input" id="order-type-to" value="'+today+'"></label><button class="btn btn-primary" id="order-type-load">Сформировать</button></div><div id="order-type-result" aria-live="polite"></div></section>';
+        DOM.content.innerHTML='<section class="panel"><button type="button" class="btn sales-report-back" id="order-type-back">← К списку отчётов</button><div class="hourly-report-filters"><label>С даты <input type="date" class="form-input" id="order-type-from" value="'+today+'"></label><label>По дату <input type="date" class="form-input" id="order-type-to" value="'+today+'"></label><button class="btn btn-primary" id="order-type-load">Сформировать</button></div><div id="order-type-result" aria-live="polite"></div></section>';
         document.getElementById('order-type-back').addEventListener('click',renderReportCatalog);
         const result=document.getElementById('order-type-result');
         let request=0;
@@ -384,7 +384,7 @@
     }
 
     function renderHourlyAverage(){
-        DOM.content.innerHTML='<section class="panel"><button type="button" class="btn sales-report-back" id="avg-back">← К списку отчётов</button><h2>Почасовая выручка</h2><div class="hourly-report-filters"><label>Ресторан <select class="form-input" id="avg-rest" disabled></select></label><button class="btn btn-primary" id="avg-load">Обновить</button></div><div id="avg-result" aria-live="polite"></div></section>';
+        DOM.content.innerHTML='<section class="panel"><button type="button" class="btn sales-report-back" id="avg-back">← К списку отчётов</button><div class="hourly-report-filters"><label>Ресторан <select class="form-input" id="avg-rest" disabled></select></label><button class="btn btn-primary" id="avg-load">Обновить</button></div><div id="avg-result" aria-live="polite"></div></section>';
         const select=document.getElementById('avg-rest'),result=document.getElementById('avg-result');
         select.replaceChildren(...state.restaurants.map(r=>new Option(r.name,r.key)));
         restoreReportFilters();
@@ -417,7 +417,7 @@
             else {const m=d.getUTCMonth();d.setUTCFullYear(d.getUTCFullYear()-1);if(d.getUTCMonth()!==m)d.setUTCDate(0);}
             return d.toISOString().slice(0,10);
         };
-        DOM.content.innerHTML='<section class="panel"><button type="button" class="btn sales-report-back" id="growth-back">← К списку отчётов</button><h2>SSSG и SSTG</h2><div class="hourly-report-filters"><label>Режим <select class="form-input" id="growth-mode"><option value="year">Прошлый год</option><option value="week">Прошлая неделя</option><option value="custom">Свой период</option></select></label><label>Текущий с <input type="date" class="form-input" id="growth-from" value="'+today+'"></label><label>Текущий по <input type="date" class="form-input" id="growth-to" value="'+today+'"></label><label>Сравнение с <input type="date" class="form-input" id="growth-prior-from"></label><label>Сравнение по <input type="date" class="form-input" id="growth-prior-to"></label><button class="btn btn-primary" id="growth-load">Сформировать</button></div><div id="growth-result" aria-live="polite"></div></section>';
+        DOM.content.innerHTML='<section class="panel"><button type="button" class="btn sales-report-back" id="growth-back">← К списку отчётов</button><div class="hourly-report-filters"><label>Режим <select class="form-input" id="growth-mode"><option value="year">Прошлый год</option><option value="week">Прошлая неделя</option><option value="custom">Свой период</option></select></label><label>Текущий с <input type="date" class="form-input" id="growth-from" value="'+today+'"></label><label>Текущий по <input type="date" class="form-input" id="growth-to" value="'+today+'"></label><label>Сравнение с <input type="date" class="form-input" id="growth-prior-from"></label><label>Сравнение по <input type="date" class="form-input" id="growth-prior-to"></label><button class="btn btn-primary" id="growth-load">Сформировать</button></div><div id="growth-result" aria-live="polite"></div></section>';
         const el=id=>document.getElementById('growth-'+id);
         const result=el('result');
         let request=0;
@@ -466,7 +466,7 @@
         const now=new Date(), today=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).format(now);
         const priorDate=new Date(today+'T12:00:00Z');priorDate.setUTCDate(priorDate.getUTCDate()-7);
         const hour=Number(new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Moscow',hour:'2-digit',hourCycle:'h23'}).format(now));
-        DOM.content.innerHTML='<section class="panel sales-hourly-report"><button type="button" class="btn sales-report-back" id="sales-report-back">← К списку отчётов</button><h2>Сравнение ежечастно</h2><p>Накопленный ТО до выбранного часа (МСК). Сравниваются одинаковые часы обеих дат.</p><div class="hourly-report-filters"><label>Предыдущая дата <input class="form-input" type="date" id="hourly-prior" value="'+priorDate.toISOString().slice(0,10)+'"></label><label>Текущая дата <input class="form-input" type="date" id="hourly-current" value="'+today+'"></label><label>До времени <select class="form-input" id="hourly-cutoff">'+Array.from({length:25},(_,h)=>'<option value="'+h+'" '+(h===hour?'selected':'')+'>'+String(h).padStart(2,'0')+':00</option>').join('')+'</select></label><button class="btn btn-primary" id="hourly-refresh">Сформировать</button></div><div id="hourly-result" aria-live="polite"></div></section>';
+        DOM.content.innerHTML='<section class="panel sales-hourly-report"><button type="button" class="btn sales-report-back" id="sales-report-back">← К списку отчётов</button><p>Накопленный ТО до выбранного часа (МСК). Сравниваются одинаковые часы обеих дат.</p><div class="hourly-report-filters"><label>Предыдущая дата <input class="form-input" type="date" id="hourly-prior" value="'+priorDate.toISOString().slice(0,10)+'"></label><label>Текущая дата <input class="form-input" type="date" id="hourly-current" value="'+today+'"></label><label>До времени <select class="form-input" id="hourly-cutoff">'+Array.from({length:25},(_,h)=>'<option value="'+h+'" '+(h===hour?'selected':'')+'>'+String(h).padStart(2,'0')+':00</option>').join('')+'</select></label><button class="btn btn-primary" id="hourly-refresh">Сформировать</button></div><div id="hourly-result" aria-live="polite"></div></section>';
         document.getElementById('sales-report-back').addEventListener('click',renderReportCatalog);
         const result=document.getElementById('hourly-result');
         let request=0;

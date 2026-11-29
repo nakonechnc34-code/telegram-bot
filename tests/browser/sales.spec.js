@@ -620,7 +620,9 @@ test('V4.7 report catalog keeps responsive cards and independent accessible acti
   await expect(favorite).toBeFocused();
   await expect(catalog).toBeVisible();
   await cards.nth(1).locator('.sales-report-catalog-row').click();
-  await expect(page.getByRole('heading',{name:'Товарооборот по ресторанам',exact:true})).toBeVisible();
+  await expect(page.locator('#v47-page-title')).toHaveText('Товарооборот по ресторанам');
+  await expect(page.locator('#turnover-from')).toBeVisible();
+  await expect(page.locator('#turnover-to')).toBeVisible();
   await page.locator('#turnover-back').click();
   await expect(favorite).toHaveAttribute('aria-pressed','true');
 });

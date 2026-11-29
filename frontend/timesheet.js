@@ -1507,6 +1507,8 @@ function resetMatchingRegistry() {
     partialList.replaceChildren();
     byId('registry-form').reset();
     byId('registry-rows').replaceChildren();
+    byId('registry-list-search').value = '';
+    byId('registry-list-empty').hidden = true;
     byId('registry-history').replaceChildren();
     byId('registry-status').textContent = '';
 }
@@ -1543,8 +1545,11 @@ function renderMatchingRegistry(data) {
     for (const entry of data.entries) {
         if (['employees','restaurants'].includes(settingsSection) && entry.kind !== settingsSection) continue;
         const row = rows.insertRow();
-        for (const value of [kindLabel(entry.kind), entry.source, entry.target, entry.stale ? 'Устарело — требуется замена' : 'Активно'])
-            row.insertCell().textContent = value;
+        const target = registryDirectory[entry.kind]?.find(item => String(item.id) === String(entry.target));
+        const targetLabel = target ? (entry.kind === 'employees' ? [target.full_name, target.personnel_number].filter(Boolean).join(' · ') : target.name) : '—';
+        const values = [kindLabel(entry.kind), entry.source, entry.target, targetLabel, entry.stale ? 'Устарело — требуется замена' : 'Активно'];
+        row.dataset.search = values.join(' ');
+        for (const value of values) row.insertCell().textContent = value;
         const actions = row.insertCell();
         const edit = document.createElement('button');
         edit.type = 'button'; edit.textContent = 'Изменить';
@@ -1557,6 +1562,7 @@ function renderMatchingRegistry(data) {
         };
         actions.append(edit, remove);
     }
+    filterRegistryRows();
     const history = byId('registry-history');
     history.replaceChildren();
     for (const entry of data.history) {
@@ -1599,6 +1605,16 @@ async function changeMatchingRegistry(method, values) {
         if (version === registryVersion) status.textContent = values.source + ' · ' + error.message;
     } finally { registryBusy = false; }
 }
+function filterRegistryRows() {
+    const query = byId('registry-list-search').value.trim().toLocaleLowerCase('ru');
+    let visible = 0;
+    for (const row of byId('registry-rows').rows) {
+        row.hidden = !row.dataset.search.toLocaleLowerCase('ru').includes(query);
+        if (!row.hidden) visible++;
+    }
+    byId('registry-list-empty').hidden = visible > 0;
+}
+byId('registry-list-search').addEventListener('input', filterRegistryRows);
 byId('registry-search').addEventListener('input', () => updateRegistryChoices());
 byId('registry-form').elements.kind.addEventListener('change', () => {
     byId('registry-search').value = '';

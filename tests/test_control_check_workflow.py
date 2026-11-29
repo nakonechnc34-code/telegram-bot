@@ -50,6 +50,8 @@ def test_guest_check_creates_corrective_task_only_with_required_evidence(setup_c
             "required": True, "critical": True, "text": "Clean equipment",
             "photo_required": photo_required}]}]
     }}
+    check_row = conn.fetchrow.return_value
+    conn.fetchrow.side_effect = [check_row,None,check_row,None]
     response = asyncio.run(control.complete_check(request))
     if photo_required:
         assert response.status == 400
@@ -144,3 +146,32 @@ def test_draft_read_and_denial(setup_check):
     assert asyncio.run(control.check_draft(request)).status == 404
     conn.fetchrow.side_effect = [{"completed_at":"done"}]
     assert asyncio.run(control.check_draft(request)).status == 409
+
+
+@pytest.mark.parametrize("submitted_revision,submitted_answer",[(1,"no"),(2,"yes"),(None,"no")])
+def test_completion_rejects_stale_or_mismatched_draft(setup_check,submitted_revision,submitted_answer):
+    conn, request = setup_check
+    body = {"id":42,"answers":{"0:0":submitted_answer}}
+    if submitted_revision is not None:
+        body["revision"] = submitted_revision
+    request.json.return_value = body
+    conn.fetchrow.side_effect = [
+        {"id":42,"completed_at":None},
+        {"revision":2,"answers":'{"0:0":"no"}'},
+    ]
+    response = asyncio.run(control.complete_check(request))
+    assert response.status == 409
+    assert json.loads(response.text) == {"error":"draft_conflict"}
+    conn.execute.assert_not_called()
+
+
+def test_completion_accepts_matching_draft(setup_check):
+    conn, request = setup_check
+    request.json.return_value = {"id":42,"answers":{"0:0":"no"},"revision":2}
+    conn.fetchrow.side_effect = [
+        {"id":42,"completed_at":None,"definition":{"sections":[{"questions":[
+            {"type":"yes_no_na","weight":1,"required":True,"text":"Clean","critical":True}]}]}},
+        {"revision":2,"answers":'{"0:0":"no"}'},
+    ]
+    assert asyncio.run(control.complete_check(request)).status == 200
+    assert conn.execute.await_count == 3

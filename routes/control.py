@@ -47,6 +47,7 @@ MOBILE_PATHS = frozenset({
     "/api/control/checks/photo", "/api/control/checks/report",
     "/api/control/assignment-catalog", "/api/control/guests", "/api/control/checks/assign",
     "/api/control/tasks", "/api/control/tasks/change",
+    "/api/control/checks/draft", "/api/control/checks/draft/save",
 })
 
 
@@ -69,7 +70,7 @@ async def control_user(request):
         return None
     if is_mystery_guest(user) and request.path not in (
         "/api/control/me","/api/control/checks","/api/control/checks/complete","/api/control/checks/photo",
-        "/api/control/checks/report"
+        "/api/control/checks/report", "/api/control/checks/draft", "/api/control/checks/draft/save"
     ):
         return None
     return user
@@ -488,6 +489,94 @@ async def check_report(request):
     return web.json_response({"report": result}, headers=NO_STORE)
 
 
+def valid_draft_revision(value):
+    return type(value) is int and 0 <= value < 2**53 - 1
+
+
+def validate_check_draft(definition, draft):
+    if not isinstance(draft, dict) or set(draft) != {"answers", "comments", "index"}:
+        raise ValueError("invalid_draft")
+    questions = {f"{i}:{j}": q for i, section in enumerate(definition["sections"])
+                 for j, q in enumerate(section["questions"])}
+    answers, comments, index = draft["answers"], draft["comments"], draft["index"]
+    if not isinstance(answers, dict) or not isinstance(comments, dict):
+        raise ValueError("invalid_draft")
+    if set(answers) - questions.keys() or set(comments) - questions.keys():
+        raise ValueError("unknown_question")
+    if type(index) is not int or not 0 <= index < len(questions):
+        raise ValueError("invalid_draft")
+    for key, comment in comments.items():
+        if not isinstance(comment, str) or len(comment) > 4000:
+            raise ValueError("invalid_comment")
+    for key, answer in answers.items():
+        if not isinstance(answer, dict) or set(answer) != {"value", "comment"}:
+            raise ValueError("invalid_draft")
+        if answer["comment"] != comments.get(key, ""):
+            raise ValueError("invalid_comment")
+        value = answer["value"]
+        kind = questions[key]["type"]
+        # Incomplete text/numeric input is allowed in a draft, not in a final report.
+        if not isinstance(value, str) or len(value) > (64 if kind in ("number", "temperature") else 4000):
+            raise ValueError("invalid_draft")
+        if kind == "yes_no_na" and value not in ("yes", "no", "na"):
+            raise ValueError("invalid_draft")
+        if kind == "photo" and value != "photo":
+            raise ValueError("invalid_draft")
+    return draft
+
+
+async def locked_check_draft(conn, cid, scope, user):
+    return await conn.fetchrow("""SELECT c.id,c.completed_at,c.draft_payload,c.draft_revision,v.definition
+        FROM control_checks c JOIN control_template_versions v ON v.id=c.version_id
+        WHERE c.id=$1 AND (CASE WHEN $3::bigint IS NOT NULL
+            THEN c.guest_id=$3 AND v.definition->>'category'='mystery_guest'
+            ELSE c.guest_id IS NULL AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) END)
+        FOR UPDATE OF c""", cid, scope, user["user_id"] if is_mystery_guest(user) else None)
+
+
+@routes.post("/api/control/checks/draft")
+@routes.post("/api/control/checks/draft/save")
+async def check_draft(request):
+    user = await control_user(request)
+    if not user:
+        return web.json_response({"error": "Доступ запрещён"}, status=403, headers=NO_STORE)
+    save = request.path.endswith("/save")
+    try:
+        body = await request.json()
+        if not isinstance(body, dict) or not valid_control_id(body.get("id")):
+            raise ValueError("invalid_id")
+        if save and not valid_draft_revision(body.get("revision")):
+            raise ValueError("invalid_revision")
+    except (ValueError, TypeError) as exc:
+        return web.json_response({"error": str(exc)}, status=400, headers=NO_STORE)
+    scope = await restaurant_scope(user)
+    async with db.get_pool(request.app).acquire() as conn:
+        async with conn.transaction():
+            row = await locked_check_draft(conn, body["id"], scope, user)
+            if not row:
+                return web.json_response({"error": "not_found"}, status=404, headers=NO_STORE)
+            if row["completed_at"]:
+                return web.json_response({"error": "already_completed"}, status=409, headers=NO_STORE)
+            revision = row["draft_revision"]
+            if save:
+                if body["revision"] != revision:
+                    return web.json_response({"error": "draft_conflict"}, status=409, headers=NO_STORE)
+                definition = json.loads(row["definition"]) if isinstance(row["definition"], str) else row["definition"]
+                try:
+                    draft = validate_check_draft(definition, body.get("draft"))
+                except ValueError as exc:
+                    return web.json_response({"error": str(exc)}, status=400, headers=NO_STORE)
+                revision = await conn.fetchval("""UPDATE control_checks
+                    SET draft_payload=$1::jsonb,draft_revision=draft_revision+1 WHERE id=$2
+                    RETURNING draft_revision""", json.dumps(draft, ensure_ascii=False), row["id"])
+                return web.json_response({"revision": revision}, headers=NO_STORE)
+            payload = row["draft_payload"]
+            draft = json.loads(payload) if isinstance(payload, str) else payload
+            photos = await conn.fetch("SELECT question_key FROM control_check_photos WHERE check_id=$1", row["id"])
+            return web.json_response({"revision": revision, "draft": draft,
+                                      "photo_keys": [p["question_key"] for p in photos]}, headers=NO_STORE)
+
+
 @routes.post("/api/control/checks/complete")
 async def complete_check(request):
     user = await control_user(request)
@@ -508,13 +597,16 @@ async def complete_check(request):
                 return web.json_response({"error":"not_found"},status=404,headers=NO_STORE)
             if row["completed_at"]:
                 return web.json_response({"error":"already_completed"},status=409,headers=NO_STORE)
+            if mobile_session(user) or row.get("draft_revision", 0):
+                if not valid_draft_revision(body.get("revision")) or body["revision"] != row.get("draft_revision", 0):
+                    return web.json_response({"error":"draft_conflict"},status=409,headers=NO_STORE)
             definition=json.loads(row["definition"]) if isinstance(row["definition"],str) else row["definition"]
             try:
                 photos=await conn.fetch("SELECT question_key FROM control_check_photos WHERE check_id=$1",row["id"])
                 score,violations=score_check(definition,body.get("answers"),{p["question_key"] for p in photos})
             except ValueError as exc:
                 return web.json_response({"error":str(exc)},status=400,headers=NO_STORE)
-            await conn.execute("UPDATE control_checks SET completed_at=NOW(),completed_by=$1,answers=$2::jsonb,score=$3 WHERE id=$4",user["user_id"],json.dumps(body["answers"]),score,row["id"])
+            await conn.execute("UPDATE control_checks SET completed_at=NOW(),completed_by=$1,answers=$2::jsonb,score=$3,draft_payload=NULL WHERE id=$4",user["user_id"],json.dumps(body["answers"]),score,row["id"])
             for key,q in violations:
                 if q.get("create_task") or q.get("critical"):
                     await conn.execute("INSERT INTO control_tasks(check_id,question_key,description,critical) VALUES($1,$2,$3,$4)",row["id"],key,q["text"],bool(q.get("critical")))
@@ -1061,7 +1153,7 @@ async def upload_check_photo(request):
     scope=await restaurant_scope(user)
     async with db.get_pool(request.app).acquire() as conn:
         async with conn.transaction():
-            row=await conn.fetchrow("""SELECT c.completed_at,v.definition FROM control_checks c
+            row=await conn.fetchrow("""SELECT c.completed_at,c.draft_revision,v.definition FROM control_checks c
                 JOIN control_template_versions v ON v.id=c.version_id WHERE c.id=$1
                 AND (CASE WHEN $3::bigint IS NOT NULL THEN c.guest_id=$3 AND v.definition->>'category'='mystery_guest' ELSE c.guest_id IS NULL AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) END) FOR UPDATE OF c""",cid,scope,user['user_id'] if is_mystery_guest(user) else None)
             if not row:
@@ -1069,6 +1161,9 @@ async def upload_check_photo(request):
             if row["completed_at"]:
                 return web.json_response({"error":"already_completed"},status=409,headers=NO_STORE)
             definition=json.loads(row["definition"]) if isinstance(row["definition"],str) else row["definition"]
+            if mobile_session(user) or row.get("draft_revision", 0):
+                if not valid_draft_revision(body.get("revision")) or body["revision"] != row.get("draft_revision", 0):
+                    return web.json_response({"error":"draft_conflict"},status=409,headers=NO_STORE)
             keys={f"{i}:{j}" for i,sec in enumerate(definition["sections"]) for j,q in enumerate(sec["questions"])}
             if key not in keys:
                 return web.json_response({"error":"unknown_question"},status=400,headers=NO_STORE)
@@ -1076,6 +1171,9 @@ async def upload_check_photo(request):
                 VALUES($1,$2,$3,$4,$5) ON CONFLICT(check_id,question_key) DO UPDATE SET
                 uploaded_by=EXCLUDED.uploaded_by,content_type=EXCLUDED.content_type,content=EXCLUDED.content,created_at=NOW()
                 RETURNING id""",cid,key,user["user_id"],mime,data)
+            if mobile_session(user) or row.get("draft_revision", 0):
+                revision=await conn.fetchval("UPDATE control_checks SET draft_revision=draft_revision+1 WHERE id=$1 RETURNING draft_revision",cid)
+                return web.json_response({"id":pid,"revision":revision},headers=NO_STORE)
     return web.json_response({"id":pid},headers=NO_STORE)
 
 @routes.post("/api/control/checks/photos")

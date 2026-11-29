@@ -29,6 +29,13 @@ for(const role of ['HR','TU','super']){
   await expect(dialog).toBeVisible();
   await dialog.locator('input[type=number]').fill('450.50');
   if(role==='TU')await dialog.locator('textarea').fill('Повышение квалификации');
+  await page.evaluate(()=>loadRates());
+  await dialog.getByRole('button',{name:'Подтвердить'}).click();
+  await expect(page.locator('#rates-status')).toHaveText('Данные обновились. Откройте форму повторно.');
+  expect(writes).toHaveLength(0);
+  await row.getByRole('button',{name:role==='TU'?'Запросить':'Изменить',exact:true}).click();
+  await dialog.locator('input[type=number]').fill('450.50');
+  if(role==='TU')await dialog.locator('textarea').fill('Повышение квалификации');
   await dialog.getByRole('button',{name:'Подтвердить'}).click();
   await expect.poll(()=>writes.length).toBe(1);
   expect(writes[0]).toEqual(role==='TU'?{user_id:12,proposed_rate:'450.50',reason:'Повышение квалификации'}:{user_id:12,hourly_rate:'450.50'});

@@ -49,13 +49,47 @@ async function showCheckReport(c) {
   action(panel,'Закрыть результат',()=>{form.replaceChildren();form.hidden=true});
  }catch(e){if(current())status.textContent=e.message}
 }
-function openCheck(c) {
+async function openCheck(c) {
  const form=$('checkForm'), session=token;
  form.replaceChildren();form.hidden=false;
  const answers={},pending=new Set(),failed=new Set();
  const marker=document.createElement('span');marker.hidden=true;form.append(marker);
- let submitting=false;
+ let submitting=false,revision=0,dirty=false,saving=false,conflict=false;
  const current=()=>session===token&&marker.isConnected&&!form.hidden&&!$('checksPanel').hidden;
+ const draftStatus=document.createElement('p');draftStatus.setAttribute('role','status');draftStatus.textContent='Загрузка черновика…';form.append(draftStatus);
+ const retryDraft=document.createElement('button');retryDraft.type='button';retryDraft.textContent='Повторить сохранение черновика';retryDraft.hidden=true;form.append(retryDraft);
+ try{
+  const draft=await api('checks/draft',{id:c.id});
+  if(!current())return;
+  Object.assign(answers,draft.answers);revision=draft.revision;
+  draftStatus.textContent=revision?'Черновик восстановлен':'Ответы сохраняются автоматически';
+ }catch(e){if(current()){draftStatus.textContent='Черновик недоступен: '+e.message;action(form,'Повторить загрузку черновика',()=>openCheck(c))}return}
+ async function saveDraft(){
+  if(!current()||saving||conflict||!dirty)return;
+  saving=true;retryDraft.hidden=true;draftStatus.textContent='Сохранение черновика…';
+  let snapshot;
+  try{
+   while(dirty&&current()){
+    dirty=false;snapshot={...answers};
+    const result=await api('checks/draft',{id:c.id,answers:snapshot,revision});
+    if(!current())return;
+    revision=result.revision;
+   }
+   if(current())draftStatus.textContent='Черновик сохранён';
+  }catch(e){
+   if(current()){
+    dirty=true;
+    if(e.status===409){
+     conflict=true;
+     draftStatus.textContent='Черновик изменён в другой сессии или предыдущая отправка уже сохранена. Откройте проверку заново, чтобы сверить ответы.';
+    }else{
+     draftStatus.textContent='Черновик не сохранён. Не закрывайте страницу; повторите сохранение.';
+     retryDraft.hidden=false;
+    }
+   }
+  }finally{saving=false}
+ }
+ retryDraft.onclick=saveDraft;
  for(const [i,sec] of c.definition.sections.entries()){
   const h=document.createElement('h3');h.textContent=sec.title;form.append(h);
   for(const [j,q] of sec.questions.entries()){
@@ -64,7 +98,8 @@ function openCheck(c) {
    const select=document.createElement('select');
    options(select,[['','Выберите ответ'],['yes','Да'],['no','Нет'],...(!q.critical?[['na','Не применимо']]:[])]);
    select.required=!!(q.required||q.critical);
-   select.onchange=()=>{if(select.value)answers[key]=select.value;else delete answers[key]};
+   select.value=answers[key]||'';
+   select.onchange=()=>{if(select.value)answers[key]=select.value;else delete answers[key];dirty=true;saveDraft()};
    label.append(select);form.append(label);
    const photo=document.createElement('input');photo.type='file';photo.accept='image/jpeg,image/png';
    const note=document.createElement('p');note.setAttribute('role','status');
@@ -93,6 +128,7 @@ function openCheck(c) {
  const b=document.createElement('button');b.textContent='Завершить проверку';form.append(b);
  form.onsubmit=async e=>{
   e.preventDefault();if(!current()||submitting)return;
+  if(conflict||saving||dirty){$('checkStatus').textContent='Дождитесь сохранения черновика или устраните конфликт';return}
   if(pending.size){$('checkStatus').textContent='Дождитесь загрузки фотографий';return}
   if(failed.size){$('checkStatus').textContent='Не все фотографии сохранены. Повторите загрузку или выберите другое фото.';return}
   submitting=true;b.disabled=true;

@@ -12,7 +12,9 @@ import uuid
 import secrets
 import hashlib
 import logging
+import math
 from datetime import datetime, date, timedelta
+from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
 from functools import wraps
 
@@ -126,7 +128,7 @@ async def sales_logout(request: web.Request) -> web.Response:
 @sales_required
 async def sales_me(request: web.Request) -> web.Response:
     user = request["user"]
-    return web.json_response({"success": True, "full_name": user.get("full_name") or ""}, headers={"Cache-Control": "no-store"})
+    return web.json_response({"success": True, "full_name": user.get("full_name") or "", "layout_scope": str(user["user_id"])}, headers={"Cache-Control": "no-store"})
 
 
 def _to_date(val):
@@ -185,8 +187,9 @@ def _where(conditions, params):
 
 def _optional_metric(value):
     try:
-        return float(str(value).replace(" ", "").replace(",", ".")) if value is not None else None
-    except (ValueError, TypeError):
+        number = float(str(value).replace(" ", "").replace("\u00a0", "").replace("\u202f", "").replace(",", ".")) if value is not None and not isinstance(value, bool) else None
+        return number if number is not None and math.isfinite(number) else None
+    except (ValueError, TypeError, OverflowError):
         return None
 
 
@@ -205,10 +208,15 @@ def _parse_iiko_daily(ws) -> list[dict]:
     def col(*names): return next((i for i, h in enumerate(headers) if any(n in h for n in names)), -1)
 
     i_date, i_rest, i_pay = col("учетный день", "дата"), col("торговое предприятие", "ресторан"), col("тип оплаты", "оплата")
-    i_sum, i_chk = col("сумма со скидкой", "сумма"), col("чеков", "кол-во")
+    i_sum = col("сумма со скидкой")
+    if i_sum == -1:
+        i_sum = next((i for i, h in enumerate(headers) if h == "сумма" or h.startswith("сумма,") or h.startswith("сумма продажи")), -1)
+    i_chk = col("чеков", "количество чеков")
+    if i_chk == -1:
+        i_chk = col("кол-во чеков")
     i_hour = col("час открытия")
     i_guests = col("количество гостей", "гостей")
-    i_discount = col("сумма скидки", "скидка")
+    i_discount = next((i for i, h in enumerate(headers) if "со скидкой" not in h and ("сумма скидки" in h or h in ("скидка", "скидки")) and "%" not in h), -1)
 
     if i_sum == -1 or i_pay == -1 or i_rest == -1 or i_date == -1:
         return []
@@ -223,7 +231,10 @@ def _parse_iiko_daily(ws) -> list[dict]:
         if raw_rest and "всего" in str(raw_rest).lower(): continue
         if raw_date and "всего" in str(raw_date).lower(): continue
 
-        cur_date = _to_date(raw_date) or cur_date
+        parsed_date = _to_date(raw_date)
+        if parsed_date is not None and parsed_date != cur_date:
+            cur_hour = None
+        cur_date = parsed_date or cur_date
         if raw_rest:
             cur_rest = str(raw_rest).strip()
             cur_hour = None
@@ -234,22 +245,23 @@ def _parse_iiko_daily(ws) -> list[dict]:
                 cur_hour = None
                 continue
             try:
-                hour = int(float(hour_text.split(':')[0].replace(',', '.')))
-                cur_hour = hour if 0 <= hour <= 23 else None
-            except (ValueError, TypeError):
+                hour = _optional_metric(hour_text.split(':')[0])
+                cur_hour = int(hour) if hour is not None and hour.is_integer() and 0 <= hour <= 23 else None
+            except (ValueError, TypeError, OverflowError):
                 cur_hour = None
 
         if raw_pay is None or raw_sum is None or cur_date is None: continue
         if "всего" in str(raw_pay).lower(): continue
-        try: total = float(str(raw_sum).replace(",", ".").strip())
-        except (ValueError, TypeError): continue
-        try: checks = int(float(str(raw_chk).replace(",", "."))) if raw_chk else 0
-        except (ValueError, TypeError): checks = 0
+        total = _optional_metric(raw_sum)
+        if total is None:
+            continue
+        count = _optional_metric(raw_chk)
+        checks = int(count) if count is not None and count.is_integer() and 0 <= count <= 2147483647 else None
 
         records.append({
             "sale_date": cur_date, "payment_method": str(raw_pay).strip(),
-            "total_amount": total, "quantity": checks,
-            "check_count": checks if i_chk >= 0 and raw_chk is not None else None,
+            "total_amount": total, "quantity": checks if checks is not None else 0,
+            "check_count": checks,
             "guest_count": _optional_metric(get(i_guests)),
             "reported_discount": _optional_metric(get(i_discount)),
             "category": None, "product_name": None,
@@ -565,12 +577,27 @@ async def _order_type_mapping(conn):
 @sales_required
 async def sales_order_type_settings(request: web.Request) -> web.Response:
     user = request["admin"]
-    body = await request.json()
+    try:
+        body = await request.json()
+    except (ValueError, TypeError):
+        return web.json_response({"error": "Некорректный запрос"}, status=400)
+    if not isinstance(body, dict):
+        return web.json_response({"error": "Некорректный запрос"}, status=400)
     action = body.get("action", "get")
     if action not in ("get", "save"):
         return web.json_response({"error": "Неизвестное действие"}, status=400)
     if action == "save" and not user.get("is_super_admin"):
         return web.json_response({"error": "Редактирование доступно администратору сети"}, status=403)
+    # Optional period for turnover preview; legacy callers retain their response.
+    start = end = None
+    if "date_from" in body or "date_to" in body:
+        try:
+            start = date.fromisoformat(body["date_from"])
+            end = date.fromisoformat(body["date_to"])
+            if not 0 <= (end - start).days <= 366:
+                raise ValueError()
+        except (ValueError, TypeError, KeyError):
+            return web.json_response({"error": "Выберите период от 1 до 367 дней"}, status=400)
     pool = db.get_pool(request.app)
     async with pool.acquire() as conn:
         if action == "save":
@@ -595,9 +622,26 @@ async def sales_order_type_settings(request: web.Request) -> web.Response:
             rows = await conn.fetch("SELECT DISTINCT payment_method FROM sales_records WHERE payment_method IS NOT NULL ORDER BY payment_method")
         else:
             rows = await conn.fetch("SELECT DISTINCT payment_method FROM sales_records WHERE restaurant_key = ANY($1) AND payment_method IS NOT NULL ORDER BY payment_method", allowed)
+        turnover = None
+        if start is not None:
+            # Always intersect with the same Sales-only scope used to discover methods.
+            scoped = " AND restaurant_key = ANY($3::text[])" if allowed is not None else ""
+            args = [start, end] + ([allowed] if allowed is not None else [])
+            amounts = await conn.fetch(
+                "SELECT payment_method, SUM(total_amount) AS sales FROM sales_records "
+                "WHERE sale_date BETWEEN $1 AND $2" + scoped + " GROUP BY payment_method", *args)
+            turnover = {
+                "methods": {row["payment_method"]: float(row["sales"] or 0)
+                            for row in amounts if row["payment_method"] is not None},
+                "unidentified_sales": sum(float(row["sales"] or 0) for row in amounts
+                                          if row["payment_method"] is None),
+                "has_data": bool(amounts),
+                "date_from": str(start), "date_to": str(end),
+            }
     methods = sorted(set(mapping) | {r["payment_method"] for r in rows})
     return web.json_response({"success": True, "data": {
         "mapping": mapping, "methods": methods, "can_edit": bool(user.get("is_super_admin")),
+        "turnover": turnover,
     }})
 
 
@@ -669,13 +713,13 @@ async def sales_hourly_comparison(request: web.Request) -> web.Response:
         keys = [r["key"] for r in restaurants]
         rows = await conn.fetch("""
             SELECT restaurant_key, sale_date, payment_method,
-                   SUM(CASE WHEN hour < $3 THEN total_amount ELSE 0 END) AS sales
+                   SUM(total_amount) AS sales
             FROM (
                 SELECT restaurant_key, sale_date, payment_method, total_amount,
                        CASE WHEN (extra_data::jsonb->>'opening_hour') ~ '^(?:[0-9]|1[0-9]|2[0-3])$'
                             THEN (extra_data::jsonb->>'opening_hour')::int END AS hour
                 FROM sales_records WHERE sale_date IN ($1, $2) AND restaurant_key = ANY($4::text[])
-            ) records WHERE hour IS NOT NULL
+            ) records WHERE hour IS NOT NULL AND hour < $3
             GROUP BY 1, 2, 3
         """, current, previous, cutoff, keys)
         mapping = await _order_type_mapping(conn)
@@ -820,20 +864,169 @@ async def sales_order_type_report(request: web.Request) -> web.Response:
         for r in restaurants]})
 
 
+
+def _executive_restaurant_metrics(rows, mapping):
+    """Aggregate real turnover and propagate incomplete check/discount coverage."""
+    result = {}
+    for row in rows:
+        item = result.setdefault(row["restaurant_key"], {
+            "sales": 0.0, "hall": 0.0, "delivery": 0.0, "other": 0.0,
+            "checks": 0.0, "discounts": 0.0,
+            "hall_checks": 0.0, "delivery_checks": 0.0, "other_checks": 0.0,
+        })
+        amount = float(row["sales"] or 0)
+        channel = {"Зал": "hall", "Доставка": "delivery"}.get(
+            mapping.get(row["payment_method"] or ""), "other")
+        item["sales"] += amount
+        item[channel] += amount
+        channel_checks = channel + "_checks"
+        if row["check_rows"] != row["row_count"] or row["checks"] is None:
+            item[channel_checks] = None
+        elif item[channel_checks] is not None:
+            item[channel_checks] += float(row["checks"])
+        for metric, coverage in (("checks", "check_rows"), ("discounts", "discount_rows")):
+            if row[coverage] != row["row_count"] or row[metric] is None:
+                item[metric] = None
+            elif item[metric] is not None:
+                item[metric] += float(row[metric])
+    for item in result.values():
+        item["avg_check"] = item["sales"] / item["checks"] if item["checks"] else None
+        for channel in ("hall", "delivery", "other"):
+            checks = item[channel + "_checks"]
+            item[channel + "_avg_check"] = item[channel] / checks if checks else None
+        gross = item["sales"] + item["discounts"] if item["discounts"] is not None else None
+        item["discount_share"] = 100 * item["discounts"] / gross if gross and gross > 0 else None
+    return result
+
+
+def _parse_sales_plan_amount(value):
+    """Validate a nonnegative amount without silently rounding."""
+    if type(value) not in (str, int, float):
+        raise ValueError("Некорректная сумма плана")
+    raw = str(value)
+    if len(raw) > 32 or not raw or any(c not in "0123456789." for c in raw):
+        raise ValueError("Некорректная сумма плана")
+    try:
+        amount = Decimal(raw)
+    except (InvalidOperation, ValueError):
+        raise ValueError("Некорректная сумма плана") from None
+    if not amount.is_finite() or amount < 0 or amount > Decimal("999999999999.99"):
+        raise ValueError("Некорректная сумма плана")
+    if amount.as_tuple().exponent < -2:
+        raise ValueError("Допустимо не более двух знаков после запятой")
+    return amount
+
+
+@routes.post("/api/sales/plans")
+@sales_required
+async def sales_plans(request: web.Request) -> web.Response:
+    user = request["admin"]
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise ValueError()
+        action = body.get("action", "get")
+        start = date.fromisoformat(body["date_from"])
+        end = date.fromisoformat(body["date_to"])
+        if action not in ("get", "save") or not 0 <= (end-start).days <= 366 or (action == "save" and start != end):
+            raise ValueError()
+    except (KeyError, ValueError, TypeError):
+        return web.json_response({"error": "Выберите период до 367 дней; план сохраняется за один день"}, status=400)
+    if action == "save" and not user.get("is_super_admin"):
+        return web.json_response({"error": "Редактирование планов доступно супер-администратору"}, status=403)
+    allowed = await _sales_restaurant_scope(request)
+    key = body.get("restaurant_key")
+    selected = body.get("restaurant_keys")
+    if key is not None and (not isinstance(key, str) or not key):
+        return web.json_response({"error": "Некорректный ресторан"}, status=400)
+    if selected is not None and (not isinstance(selected, list) or len(selected) > 5000 or any(not isinstance(k, str) or not k for k in selected)):
+        return web.json_response({"error": "Некорректный список ресторанов"}, status=400)
+    if allowed is not None and ((key and key not in allowed) or (selected is not None and any(k not in allowed for k in selected))):
+        return web.json_response({"error": "Forbidden"}, status=403)
+    scoped = [key] if key else list(dict.fromkeys(selected)) if selected is not None else allowed
+    days = (end-start).days+1
+    try:
+        async with db.get_pool(request.app).acquire() as conn:
+            if action == "save":
+                if not key:
+                    return web.json_response({"error": "Выберите ресторан"}, status=400)
+                if not await conn.fetchval("SELECT EXISTS(SELECT 1 FROM restaurants WHERE key=$1)", key):
+                    return web.json_response({"error": "Ресторан не найден"}, status=404)
+                try:
+                    amount = _parse_sales_plan_amount(body.get("amount"))
+                except ValueError as exc:
+                    return web.json_response({"error": str(exc)}, status=400)
+                await conn.execute("""
+                    INSERT INTO sales_daily_plans (restaurant_key,plan_date,amount,updated_by)
+                    VALUES ($1,$2,$3,$4)
+                    ON CONFLICT (restaurant_key,plan_date) DO UPDATE
+                    SET amount=EXCLUDED.amount, updated_by=EXCLUDED.updated_by, updated_at=NOW()
+                """, key, start, amount, user["user_id"])
+            rows = await conn.fetch("""
+                WITH plans AS (
+                    SELECT restaurant_key, SUM(amount) AS plan, COUNT(*) AS plan_days
+                    FROM sales_daily_plans WHERE plan_date BETWEEN $1 AND $2
+                      AND ($3::text[] IS NULL OR restaurant_key=ANY($3::text[]))
+                    GROUP BY restaurant_key
+                ), actual AS (
+                    SELECT restaurant_key, SUM(total_amount) AS actual, COUNT(DISTINCT sale_date) AS actual_days
+                    FROM sales_records WHERE sale_date BETWEEN $1 AND $2
+                      AND ($3::text[] IS NULL OR restaurant_key=ANY($3::text[]))
+                    GROUP BY restaurant_key
+                )
+                SELECT r.key,r.name,p.plan,p.plan_days,a.actual,a.actual_days
+                FROM restaurants r LEFT JOIN plans p ON p.restaurant_key=r.key
+                LEFT JOIN actual a ON a.restaurant_key=r.key
+                WHERE ($3::text[] IS NULL OR r.key=ANY($3::text[]))
+                ORDER BY r.name
+            """, start, end, scoped)
+    except UndefinedTableError:
+        return web.json_response({"error": "Требуется миграция планов Sales"}, status=503)
+    return web.json_response({"success": True, "data": {
+        "date_from": str(start), "date_to": str(end), "days": days,
+        "can_edit": bool(user.get("is_super_admin")),
+        "restaurants": [{"key": row["key"], "name": row["name"],
+            "plan": float(row["plan"]) if row["plan"] is not None else None,
+            "plan_days": int(row["plan_days"] or 0),
+            "actual": float(row["actual"]) if row["actual"] is not None else None,
+            "actual_days": int(row["actual_days"] or 0)} for row in rows],
+    }}, headers={"Cache-Control": "no-store"})
+
+
+def _sales_completed_hour_condition(cutoff):
+    """Server-derived integer hour, never interpolate unvalidated request text."""
+    if type(cutoff) is not int or not 0 <= cutoff <= 24:
+        raise ValueError("Invalid cutoff")
+    return (
+        "CASE WHEN (sr.extra_data::jsonb->>'opening_hour') "
+        "~ '^(?:[0-9]|1[0-9]|2[0-3])$' "
+        "THEN (sr.extra_data::jsonb->>'opening_hour')::int END "
+        f"< {cutoff}"
+    )
+
+
 @routes.post("/api/sales/dashboard")
 @sales_required
 async def sales_dashboard(request: web.Request) -> web.Response:
     user = request['admin']
     body = await request.json()
+    if not isinstance(body, dict):
+        return web.json_response({"error": "Некорректный запрос"}, status=400)
+    channel = body.get("channel", "all")
+    if channel not in ("all", "hall", "delivery", "other"):
+        return web.json_response({"error": "Некорректный канал продаж"}, status=400)
+    now_moscow = datetime.now(ZoneInfo("Europe/Moscow"))
     period = body.get("period", "1d")
     key = body.get("restaurant_key")
+    if key is not None and (not isinstance(key, str) or not key):
+        return web.json_response({"error": "Некорректный ресторан"}, status=400)
     allowed = await _sales_restaurant_scope(request)
     if allowed is not None and key and key not in allowed:
         return web.json_response({"error": "Forbidden"}, status=403)
     # None means all restaurants (unrestricted admin). An empty list means no
     # restaurants. Never silently replace "all" with the TU's first restaurant.
     scoped_keys = [key] if key else allowed
-    if "restaurant_keys" in body and body["restaurant_keys"] is not None:
+    if not key and "restaurant_keys" in body and body["restaurant_keys"] is not None:
         selected = body["restaurant_keys"]
         if not isinstance(selected, list) or any(not isinstance(k, str) or not k for k in selected):
             return web.json_response({"error": "Некорректный список ресторанов"}, status=400)
@@ -851,7 +1044,7 @@ async def sales_dashboard(request: web.Request) -> web.Response:
         days = (date_to - date_from).days + 1
     else:
         days = {"1d": 1, "7d": 7, "30d": 30, "90d": 90, "365d": 365}.get(period, 30)
-        date_to = datetime.now(ZoneInfo("Europe/Moscow")).date()
+        date_to = now_moscow.date()
         date_from = date_to - timedelta(days=days - 1)
     end_exclusive = date_to + timedelta(days=1)
     conditions = ["sr.sale_date >= $1", "sr.sale_date < $2"]
@@ -859,19 +1052,35 @@ async def sales_dashboard(request: web.Request) -> web.Response:
     if scoped_keys is not None:
         conditions.append("sr.restaurant_key = ANY($3)")
         params.append(scoped_keys)
-    w, _ = _where(conditions, params)
-
+    cutoff = now_moscow.hour if days == 1 and date_from == now_moscow.date() else None
+    if cutoff is not None:
+        conditions.append(_sales_completed_hour_condition(cutoff))
+    summary_params = list(params)
     pool = db.get_pool(request.app)
     async with pool.acquire() as conn:
+        order_mapping = await _order_type_mapping(conn)
+        channel_methods = None
+        channel_condition = None
+        if channel != "all":
+            categories = {"hall": ("Зал",), "delivery": ("Доставка",), "other": ("Зал", "Доставка")}
+            channel_methods = [method for method, category in order_mapping.items() if category in categories[channel]]
+            def method_filter(index):
+                predicate = f"COALESCE(sr.payment_method, '') = ANY(${index}::text[])"
+                return f"NOT ({predicate})" if channel == "other" else predicate
+            channel_condition = method_filter(len(params) + 1)
+            conditions.append(channel_condition)
+            params.append(channel_methods)
+        w, _ = _where(conditions, params)
         row = await conn.fetchrow(
             f"SELECT COALESCE(SUM(sr.total_amount), 0) AS s, COALESCE(SUM(sr.cost_amount), 0) AS c, "
-            f"COALESCE(SUM(sr.profit_amount), 0) AS p, COALESCE(SUM(sr.quantity), 0) AS i "
+            f"COALESCE(SUM(sr.profit_amount), 0) AS p, COALESCE(SUM(sr.quantity), 0) AS i, COUNT(*) AS row_count "
             f"FROM sales_records sr {w}", *params)
         ts, tc, tp, ti = float(row["s"]), float(row["c"]), float(row["p"]), int(row["i"])
         overview = {
             "total_sales": ts, "total_cost": tc, "total_profit": tp,
             "avg_margin": round(tp * 100 / ts, 2) if ts else 0,
             "total_items_sold": ti, "period_days": days,
+            "has_data": bool(row["row_count"]), "cutoff_hour": cutoff, "channel": channel,
         }
         async def period_metrics(where, args, sales):
             metrics = await conn.fetchrow(
@@ -902,6 +1111,10 @@ async def sales_dashboard(request: web.Request) -> web.Response:
         # Restrict both the LEFT JOIN and restaurant rows to the same scope.
         rest_filter = "WHERE r.key = ANY($3)" if scoped_keys is not None else ""
         join_filter = "AND sr.restaurant_key = ANY($3)" if scoped_keys is not None else ""
+        if cutoff is not None:
+            join_filter += " AND " + _sales_completed_hour_condition(cutoff)
+        if channel_condition is not None:
+            join_filter += " AND " + channel_condition
         by_rest = await conn.fetch(f"""
             SELECT r.name, r.key, COALESCE(SUM(sr.total_amount),0) total,
                    COALESCE(SUM(sr.profit_amount),0) profit
@@ -934,10 +1147,16 @@ async def sales_dashboard(request: web.Request) -> web.Response:
             "sr.sale_date >= $1",
             "sr.sale_date < $2",
         ]
-        previous_params = [previous_from, date_from]
+        legacy_previous_from = date_from - timedelta(days=7) if days == 1 else previous_from
+        previous_params = [legacy_previous_from, legacy_previous_from + timedelta(days=days)]
         if scoped_keys is not None:
             previous_conditions.append("sr.restaurant_key = ANY($3)")
             previous_params.append(scoped_keys)
+        if cutoff is not None:
+            previous_conditions.append(_sales_completed_hour_condition(cutoff))
+        if channel_condition is not None:
+            previous_conditions.append(channel_condition)
+            previous_params.append(channel_methods)
         previous_where, _ = _where(previous_conditions, previous_params)
         previous_rows = await conn.fetch(
             f"""SELECT sr.payment_method method, SUM(sr.total_amount) sales
@@ -965,22 +1184,21 @@ async def sales_dashboard(request: web.Request) -> web.Response:
         compare_args = [comparison_day, last_week_day, cutoff_hour]
         if scoped_keys is not None:
             compare_args.append(scoped_keys)
+        if channel_condition is not None:
+            compare_filter += " AND " + method_filter(len(compare_args) + 1)
+            compare_args.append(channel_methods)
         compare_rows = await conn.fetch(f"""
             SELECT sr.sale_date, (sr.extra_data::jsonb->>'opening_hour')::int AS opening_hour,
                    sr.payment_method AS method, SUM(sr.total_amount) AS sales
             FROM sales_records sr
             WHERE sr.sale_date IN ($1, $2)
-              AND sr.extra_data IS NOT NULL
-              AND (sr.extra_data::jsonb->>'opening_hour') ~ '^(?:[0-9]|1[0-9]|2[0-3])$'
-              AND (sr.extra_data::jsonb->>'opening_hour')::int < $3
+              AND CASE WHEN (sr.extra_data::jsonb->>'opening_hour') ~ '^(?:[0-9]|1[0-9]|2[0-3])$'
+                       THEN (sr.extra_data::jsonb->>'opening_hour')::int < $3
+                       ELSE FALSE END
               {compare_filter}
             GROUP BY 1, 2, 3 ORDER BY 1, 2
         """, *compare_args)
-        comparison_days_present = await conn.fetch(
-            "SELECT DISTINCT sale_date FROM sales_records WHERE sale_date IN ($1, $2)"
-            + (" AND restaurant_key = ANY($3)" if scoped_keys is not None else ""),
-            *([comparison_day, last_week_day, scoped_keys]
-              if scoped_keys is not None else [comparison_day, last_week_day]))
+        comparison_days_present = compare_rows
         # Time-series for the leading chart. Both windows use the same restaurant scope.
         # Today compares with the same weekday last week; longer periods compare
         # with the immediately preceding period of equal length.
@@ -989,6 +1207,8 @@ async def sales_dashboard(request: web.Request) -> web.Response:
         chart_previous_params = [chart_previous_from, chart_previous_to]
         if scoped_keys is not None:
             chart_previous_params.append(scoped_keys)
+        if channel_condition is not None:
+            chart_previous_params.append(channel_methods)
         chart_previous_where, _ = _where(previous_conditions, chart_previous_params)
         chart_current = await conn.fetch(
             f"""SELECT sr.sale_date AS day, sr.payment_method AS method,
@@ -996,7 +1216,15 @@ async def sales_dashboard(request: web.Request) -> web.Response:
                              AND (sr.extra_data::jsonb->>'opening_hour') ~ '^(?:[0-9]|1[0-9]|2[0-3])$'
                             THEN (sr.extra_data::jsonb->>'opening_hour')::int
                             ELSE NULL END AS hour,
-                       SUM(sr.total_amount) AS sales
+                       SUM(sr.total_amount) AS sales, COUNT(*) AS row_count,
+                       COUNT(CASE WHEN sr.extra_data::jsonb ? 'check_count'
+                                  THEN (sr.extra_data::jsonb->>'check_count')::numeric
+                                  WHEN sr.extra_data::jsonb ? 'source_restaurant' THEN sr.quantity END) AS check_rows,
+                       SUM(CASE WHEN sr.extra_data::jsonb ? 'check_count'
+                                THEN (sr.extra_data::jsonb->>'check_count')::numeric
+                                WHEN sr.extra_data::jsonb ? 'source_restaurant' THEN sr.quantity END) AS checks,
+                       COUNT(sr.extra_data::jsonb->>'reported_discount') AS discount_rows,
+                       SUM((sr.extra_data::jsonb->>'reported_discount')::numeric) AS discounts
                 FROM sales_records sr {w}
                 GROUP BY 1, 2, 3""", *params)
         chart_previous = await conn.fetch(
@@ -1005,20 +1233,58 @@ async def sales_dashboard(request: web.Request) -> web.Response:
                              AND (sr.extra_data::jsonb->>'opening_hour') ~ '^(?:[0-9]|1[0-9]|2[0-3])$'
                             THEN (sr.extra_data::jsonb->>'opening_hour')::int
                             ELSE NULL END AS hour,
-                       SUM(sr.total_amount) AS sales
+                       SUM(sr.total_amount) AS sales, COUNT(*) AS row_count,
+                       COUNT(CASE WHEN sr.extra_data::jsonb ? 'check_count'
+                                  THEN (sr.extra_data::jsonb->>'check_count')::numeric
+                                  WHEN sr.extra_data::jsonb ? 'source_restaurant' THEN sr.quantity END) AS check_rows,
+                       SUM(CASE WHEN sr.extra_data::jsonb ? 'check_count'
+                                THEN (sr.extra_data::jsonb->>'check_count')::numeric
+                                WHEN sr.extra_data::jsonb ? 'source_restaurant' THEN sr.quantity END) AS checks,
+                       COUNT(sr.extra_data::jsonb->>'reported_discount') AS discount_rows,
+                       SUM((sr.extra_data::jsonb->>'reported_discount')::numeric) AS discounts
                 FROM sales_records sr {chart_previous_where}
                 GROUP BY 1, 2, 3""", *chart_previous_params)
-        order_mapping = await _order_type_mapping(conn)
         prior_sales = sum(float(item["sales"] or 0) for item in chart_previous)
         prior_delivery = sum(float(item["sales"] or 0) for item in chart_previous
                              if order_mapping.get(item["method"] or "") == "Доставка")
+        prior_hall = sum(float(item["sales"] or 0) for item in chart_previous
+                         if order_mapping.get(item["method"] or "") == "Зал")
         overview["previous_metrics"] = {
             **await period_metrics(chart_previous_where, chart_previous_params, prior_sales),
             "total_sales": prior_sales if chart_previous else None,
             "delivery_share": 100 * prior_delivery / prior_sales if prior_sales > 0 else None,
+            "delivery_sales": prior_delivery if chart_previous else None,
+            "hall_sales": prior_hall if chart_previous else None,
             "date_from": str(chart_previous_from),
             "date_to": str(chart_previous_to - timedelta(days=1)),
+            "cutoff_hour": cutoff,
         }
+
+        # Executive analytics uses exactly the same scope and comparison windows as KPIs.
+        async def executive_metrics(where, args):
+            rows = await conn.fetch(f"""
+                SELECT sr.restaurant_key, sr.payment_method, COUNT(*) AS row_count,
+                       SUM(sr.total_amount) AS sales,
+                       COUNT(CASE WHEN sr.extra_data::jsonb ? 'check_count'
+                                  THEN (sr.extra_data::jsonb->>'check_count')::numeric
+                                  WHEN sr.extra_data::jsonb ? 'source_restaurant' THEN sr.quantity END) AS check_rows,
+                       SUM(CASE WHEN sr.extra_data::jsonb ? 'check_count'
+                                THEN (sr.extra_data::jsonb->>'check_count')::numeric
+                                WHEN sr.extra_data::jsonb ? 'source_restaurant' THEN sr.quantity END) AS checks,
+                       COUNT(sr.extra_data::jsonb->>'reported_discount') AS discount_rows,
+                       SUM((sr.extra_data::jsonb->>'reported_discount')::numeric) AS discounts
+                FROM sales_records sr {where} GROUP BY 1, 2
+            """, *args)
+            return _executive_restaurant_metrics(rows, order_mapping)
+
+        executive_current = await executive_metrics(w, params)
+        executive_previous = await executive_metrics(chart_previous_where, chart_previous_params)
+        executive_restaurants = [
+            {"key": r["key"], "name": r["name"],
+             "current": executive_current.get(r["key"]),
+             "previous": executive_previous.get(r["key"])}
+            for r in by_rest
+        ]
 
         def chart_points(rows, start):
             points = {}
@@ -1031,6 +1297,13 @@ async def sales_dashboard(request: web.Request) -> web.Response:
                 point = points.setdefault(idx, {"total": 0.0, "hall": 0.0, "delivery": 0.0})
                 amount = float(item["sales"] or 0)
                 point["total"] += amount
+                for field, coverage in (("checks", "check_rows"), ("discounts", "discount_rows")):
+                    if field not in point:
+                        point[field] = 0.0
+                    if item[field] is None or item[coverage] != item["row_count"]:
+                        point[field] = None
+                    elif point[field] is not None:
+                        point[field] += float(item[field])
                 if category == "Зал":
                     point["hall"] += amount
                 elif category == "Доставка":
@@ -1042,8 +1315,9 @@ async def sales_dashboard(request: web.Request) -> web.Response:
         chart_length = 24 if days == 1 else days
         chart_series = {
             "granularity": "hour" if days == 1 else "day",
-            "comparison_label": "Тот же день прошлой недели" if days == 1 else "Предыдущий аналогичный период",
-            "previous_has_data": bool(chart_previous),
+            "comparison_label": (f"Прошлая неделя до {cutoff:02d}:00" if cutoff is not None else "Тот же день прошлой недели" if days == 1 else "Предыдущий аналогичный период"),
+            "previous_has_data": bool(chart_previous_points),
+            "cutoff_hour": cutoff,
             "points": [
                 {
                     "label": f"{i:02d}:00" if days == 1 else str(date_from + timedelta(days=i)),
@@ -1146,7 +1420,7 @@ async def sales_dashboard(request: web.Request) -> web.Response:
         summary_filter = "AND restaurant_key = ANY($3)" if scoped_keys is not None else ""
         summaries = await conn.fetch(
             f"SELECT * FROM sales_daily_summary WHERE summary_date >= $1 AND summary_date < $2 {summary_filter} "
-            f"ORDER BY summary_date DESC LIMIT 30", *params)
+            f"ORDER BY summary_date DESC LIMIT 30", *summary_params) if channel == "all" else []
 
     return web.json_response({"success": True, "data": {
         "overview": overview,
@@ -1160,6 +1434,7 @@ async def sales_dashboard(request: web.Request) -> web.Response:
         "hourly_revenue": [{"hour": int(r["opening_hour"]), "sales": float(r["sales"] or 0),
                             "checks": int(r["checks"] or 0)} for r in hourly],
         "restaurant_channels": restaurant_channels,
+        "executive_restaurants": executive_restaurants,
         "turnover_chart": chart_series,
         "by_restaurant": [{"key": r["key"], "name": r["name"],
                            "total_sales": float(r["total"] or 0), "profit": float(r["profit"] or 0)} for r in by_rest],
@@ -1292,20 +1567,22 @@ async def sales_restaurants(request: web.Request) -> web.Response:
     async with pool.acquire() as conn:
         if allowed is not None:
             rows = await conn.fetch("""
-                SELECT r.key, r.name, r.address,
+                SELECT r.key, r.name, r.address, CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL ELSE r.territory_manager_id END AS territory_manager_id, CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL ELSE u.full_name END AS territory_manager_name,
                   (SELECT COUNT(*) FROM sales_records sr WHERE sr.restaurant_key = r.key) total_records,
                   (SELECT COALESCE(SUM(total_amount),0) FROM sales_records sr WHERE sr.restaurant_key = r.key) total_sales,
                   (SELECT MAX(sale_date) FROM sales_records sr WHERE sr.restaurant_key = r.key) last_sale_date
-                FROM restaurants r WHERE r.key = ANY($1) ORDER BY r.sort NULLS FIRST, r.name""", allowed)
+                FROM restaurants r LEFT JOIN users u ON u.user_id = r.territory_manager_id WHERE r.key = ANY($1) ORDER BY r.sort NULLS FIRST, r.name""", allowed)
         else:
             rows = await conn.fetch("""
-                SELECT r.key, r.name, r.address,
+                SELECT r.key, r.name, r.address, CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL ELSE r.territory_manager_id END AS territory_manager_id, CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL ELSE u.full_name END AS territory_manager_name,
                   (SELECT COUNT(*) FROM sales_records sr WHERE sr.restaurant_key = r.key) total_records,
                   (SELECT COALESCE(SUM(total_amount),0) FROM sales_records sr WHERE sr.restaurant_key = r.key) total_sales,
                   (SELECT MAX(sale_date) FROM sales_records sr WHERE sr.restaurant_key = r.key) last_sale_date
-                FROM restaurants r ORDER BY r.sort NULLS FIRST, r.name""")
+                FROM restaurants r LEFT JOIN users u ON u.user_id = r.territory_manager_id ORDER BY r.sort NULLS FIRST, r.name""")
     return web.json_response({"success": True, "data": [
         {"key": r["key"], "name": r["name"], "address": r["address"],
+         "territory_manager_id": str(r["territory_manager_id"]) if r["territory_manager_id"] is not None else None,
+         "territory_manager_name": r["territory_manager_name"],
          "total_records": int(r["total_records"] or 0), "total_sales": float(r["total_sales"] or 0),
          "last_sale_date": str(r["last_sale_date"]) if r["last_sale_date"] else None} for r in rows]})
 
@@ -1352,7 +1629,7 @@ async def export_sales(request: web.Request) -> web.Response:
             ws.append([r["sale_date"], r["restaurant_name"], r["restaurant_key"], r["category"],
                        r["product_name"], r["quantity"], r["unit_price"], r["total_amount"],
                        r["cost_amount"], r["profit_amount"], r["payment_method"], r["employee_name"]])
-            # Never interpret imported text as an executable spreadsheet formula.
+            # Imported text must remain literal, never an executable XLSX formula.
             for cell in ws[ws.max_row]:
                 if isinstance(cell.value, str):
                     cell.data_type = "s"

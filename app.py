@@ -180,6 +180,7 @@ def run_migrations():
                 cur.execute((migrations / "017_control_notifications.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "018_control_guest_identity_history.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "019_control_query_indexes.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "023_sales_daily_plans.sql").read_text(encoding="utf-8"))
                 cur.execute("SELECT 1 FROM users LIMIT 1")
                 if cur.fetchone() is None:
                     if not config.LOGIN_RE.fullmatch(config.ADMIN_LOGIN):
@@ -425,6 +426,10 @@ async def _send_static_file(name, content_type):
     return web.Response(**kwargs)
 
 
+async def handle_sales_v47_css(request):
+    return await _send_static_file("sales-v47.css", "text/css")
+
+
 async def handle_timesheet_js(request):
     return await _send_static_file("timesheet.js", "application/javascript")
 
@@ -584,6 +589,7 @@ app.router.add_get("/control/", handle_control_page)
 app.router.add_get("/sales", handle_sales_page)
 app.router.add_get("/sales/", handle_sales_page)
 app.router.add_get("/sales.css", handle_sales_css)
+app.router.add_get("/sales-v47.css", handle_sales_v47_css)
 app.router.add_get("/sales.js", handle_sales_js)
 app.router.add_get("/favicon.ico", handle_favicon)
 app.router.add_get("/api/health", handle_health)

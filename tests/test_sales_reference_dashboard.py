@@ -4,7 +4,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 HTML = (ROOT / "frontend/sales.html").read_text(encoding="utf-8")
 JS = (ROOT / "frontend/sales.js").read_text(encoding="utf-8")
-CSS = (ROOT / "frontend/sales.css").read_text(encoding="utf-8")
+CSS = (ROOT / "frontend/sales.css").read_text(encoding="utf-8") + (ROOT / "frontend/sales-v47.css").read_text(encoding="utf-8")
 API = (ROOT / "routes/sales.py").read_text(encoding="utf-8")
 
 
@@ -16,14 +16,15 @@ def test_dashboard_period_presets_supported_by_api():
 
 
 def test_reference_dashboard_layout():
-    for item in ("sales-v2-dashboard", "sales-v2-kpis", "sales-leading-chart",
-                 "sales-v2-restaurant-panel", "rest-restaurant-check",
-                 "sales-v2-presets"):
-        assert item in JS
-        assert item in CSS
-    for label in ("ТОВАРООБОРОТ", "Средний чек", "Чеки", "Гости", "Доля доставки"):
-        assert label in JS
-
+    for widget in ("trend", "structure", "ranking", "insights"):
+        assert f'data-widget="{widget}"' in JS
+    for label in ("Обзор продаж", "Структура продаж", "Эффективность ресторанов", "WOKKER Insights"):
+        assert label in HTML + JS
+    assert 'href="/sales-v47.css"' in HTML
+    assert 'id="v47-multi-host"' in HTML
+    assert 'class="v47-period-presets' in HTML
+    assert 'grid-template-columns:repeat(12,minmax(0,1fr))' in CSS
+    assert "const executiveCardIds=['sales','change','hall','delivery','checks','average','discounts']" in JS
 
 def test_unavailable_metrics_not_fabricated():
     # The dashboard must not manufacture receipt counts, average receipt or discounts
@@ -31,11 +32,14 @@ def test_unavailable_metrics_not_fabricated():
     overview = JS.split("function renderDashboard(data)", 1)[1].split(
         "async function loadOrderTypeSettings()", 1
     )[0]
-    assert "kpi('₽','Продажи'" in overview
-    assert "kpi('%','Доля доставки',total>0?" in overview
-    assert "kpi('▤','Средний чек',o.avg_check==null?'—'" in overview
-    assert "kpi('▣','Чеки',o.checks==null?'—'" in overview
-    assert "kpi('%','Скидки',o.discounts==null?'—'" in overview
+    assert "kpi('sales','₽','Чистый товарооборот',total==null?'—':money(total)" in overview
+    assert "kpi('delivery','₽','Доставка',total==null?'—':money(deliveryAmount)" in overview
+    assert "kpi('average','▤','Средний чек',o.avg_check==null?'—'" in overview
+    assert "kpi('checks','▣','Количество чеков',o.checks==null?'—'" in overview
+    assert "kpi('discounts','%','Скидки',o.discounts==null?'—'" in overview
+    assert "total==null||prior.total_sales==null?'—':money(total-prior.total_sales)" in overview
+    assert "const deliveryShare=total>0?" in overview
+    assert "raw===''||!Number.isFinite(target)||prev==null" in JS
     assert overview.index("sales-compact-kpis") < overview.index("sales-chart-filter-layout")
     assert 'metrics[coverage] == metrics["rows_count"]' in API
     assert 'sales / result["checks"] if result["checks"] else None' in API
@@ -53,22 +57,15 @@ def test_restaurant_turnover_api_still_provides_channel_split():
     assert 'restaurant_channels.setdefault(' in API
 
 
-def test_turnover_chart_defaults_to_today_and_ends_dashboard():
-    html = (ROOT / "frontend/sales.html").read_text(encoding="utf-8")
-    assert '<option value="1d" selected>Сегодня</option>' in html
+def test_turnover_chart_defaults_to_today_and_preserves_four_widgets():
+    assert '<option value="1d" selected>Сегодня</option>' in HTML
     assert "period: '1d'" in JS
-    assert "sales-leading-chart" in JS
-    dashboard = JS.split("'<div class=\"sales-v2-dashboard\">", 1)[1].split(
-        "DOM.content.querySelectorAll('[data-rest-period]')", 1
-    )[0]
-    assert dashboard.strip().endswith("'</div></div>';")
-    for token in ("restaurantTurnoverPanel", "sales-v3-context-strip",
-                  "sales-v4-secondary-stats", "sales-v4-layout", "sales-v4-insights"):
-        assert token not in dashboard
+    assert '<option value="cumulative" selected>Накопительно</option>' in JS
+    assert "widgets.structure+widgets.ranking+widgets.insights" in JS
     for key in ("total", "hall", "delivery", "previous"):
         assert f'data-sales-chart-series="{key}"' in JS
     assert "turnoverChart.granularity==='hour'" in JS
-
+    assert "ctx.fillRect(" in JS
 
 def test_turnover_chart_uses_scoped_current_and_comparison_periods():
     assert '"turnover_chart": chart_series' in API
@@ -93,7 +90,7 @@ def test_dashboard_heading_uses_selected_dates_not_only_imported_dates():
 def test_kpi_comparison_uses_same_scoped_window_as_chart():
     assert "period_metrics(chart_previous_where, chart_previous_params, prior_sales)" in API
     assert 'overview["previous_metrics"]' in API
-    for field in ("total_sales", "avg_check", "checks", "discounts", "delivery_share"):
+    for field in ("total_sales", "avg_check", "checks", "discounts", "delivery_sales", "hall_sales"):
         assert "prior." + field in JS
     assert "previous==null?'Нет данных'" in JS
 
@@ -102,7 +99,7 @@ def test_turnover_comparison_follows_selected_channels():
     assert "channels.forEach(key=>" in JS
     assert "const priorKey='previous_'+key" in JS
     assert "(p.previous||{})[key]" in JS
-    assert "color:series[key].color" in JS
+    assert "color:key==='total'?'#8da4c4':series[key].color" in JS
     assert "ctx.setLineDash(item.previous?[6,4]:[])" in JS
 
 
@@ -124,3 +121,33 @@ def test_sales_office_scope_preserves_existing_permissions():
     for permissions, expected in [(None, ["a", "b"]), (["office", "a"], ["a"]), (["office"], []), ([], [])]:
         request = Request(admin={"allowed": permissions})
         assert asyncio.run(ns["_sales_restaurant_scope"](request, Connection())) == expected
+
+
+def test_today_comparison_uses_same_completed_moscow_hours():
+    import pytest
+    from routes.sales import _sales_completed_hour_condition
+    for cutoff in (0, 16, 23, 24):
+        condition = _sales_completed_hour_condition(cutoff)
+        assert condition.endswith(f"< {cutoff}")
+        assert "CASE WHEN" in condition
+        assert "opening_hour" in condition
+    for invalid in (-1, 25, True, "16", 1.5):
+        with pytest.raises(ValueError):
+            _sales_completed_hour_condition(invalid)
+    assert 'cutoff = now_moscow.hour if days == 1 and date_from == now_moscow.date() else None' in API
+    assert 'conditions.append(_sales_completed_hour_condition(cutoff))' in API
+    assert 'previous_conditions.append(_sales_completed_hour_condition(cutoff))' in API
+    assert 'join_filter += " AND " + _sales_completed_hour_condition(cutoff)' in API
+    assert 'legacy_previous_from = date_from - timedelta(days=7) if days == 1 else previous_from' in API
+
+
+def test_sales_routes_have_no_duplicate_registrations():
+    import ast
+    tree = ast.parse(API)
+    paths = []
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for decorator in node.decorator_list:
+                if isinstance(decorator, ast.Call) and isinstance(decorator.func, ast.Attribute) and isinstance(decorator.func.value, ast.Name) and decorator.func.value.id == "routes":
+                    paths.append((decorator.func.attr, decorator.args[0].value))
+    assert len(paths) == len(set(paths))

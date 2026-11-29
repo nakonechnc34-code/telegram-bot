@@ -350,30 +350,73 @@ class Layout:
             self.y+=height+12
         if not self.r["violations"]:self.flow("Нарушений не выявлено.")
 
+    def section_band(self,sec):
+        label=sec["title"]
+        width=CW-160
+        hh=self.paragraph(label,width-20,11,"OpB").wrap(width-20,H)[1]
+        height=max(29,hh+14)
+        if height>200:
+            self.flow(label,size=13,font="OpB")
+            self.flow(number(sec["score"]),font="OpB")
+            return
+        self.ensure(height+45)
+        self.rect(M,self.y,CW,height,LIGHT,r=4)
+        self.para(M+9,self.y+7,label,width-20,11,"OpB")
+        v=sec["score"]
+        color=GREEN if v is not None and v>=90 else AMBER if v is not None and v>=70 else RED if v is not None else MUTED
+        self.text(W-M-9,self.y+8,f"{sec['passed']} из {sec['passed']+sec['failed']} · "+number(v),10,"OpB",color,"right")
+        self.y+=height+4
+
     def details(self):
         self.start(3,"Полные результаты","Все пункты чек-листа")
         for sec in self.r["sections"]:
-            self.ensure(70)
-            self.flow(sec["title"]+" · "+number(sec["score"]),size=13,font="OpB")
+            self.section_band(sec)
             for item in sec["items"]:
                 label,col=STATUS.get(item["status"],STATUS["unknown"])
-                self.ensure(62)
-                self.flow(key_label(item["key"])+" · "+item["text"],font="OpS")
-                self.flow(label,size=9,font="OpB",color=col)
-                if item["type"] not in ("yes_no_na","photo") and item["value"] is not None:
-                    self.flow("Ответ: "+str(item["value"]),size=9)
-                if item["comment"]:self.flow(item["comment"],size=9,color=MUTED)
+                title=key_label(item["key"])+" · "+item["text"]
+                response="Ответ: "+str(item["value"]) if item["type"] not in ("yes_no_na","photo") and item["value"] is not None else ""
+                comment=item["comment"] or ""
+                tw=CW-154
+                blocks=[(title,10,"OpS",DARK),(response,9,"OpR",MUTED),(comment,9,"OpR",MUTED)]
+                text_h=sum(self.paragraph(value,tw,sz,font,color).wrap(tw,H)[1]+4 for value,sz,font,color in blocks if value)
+                h=max(35,text_h+12)+(92 if item["photo_id"] else 0)
+                if h>500:
+                    # Preserve long text through the existing paragraph paginator.
+                    self.ensure(62)
+                    self.flow(title,font="OpS")
+                    self.flow(label,size=9,font="OpB",color=col)
+                    if response:self.flow(response,size=9)
+                    if comment:self.flow(comment,size=9,color=MUTED)
+                    if item["photo_id"]:
+                        self.ensure(98)
+                        self.photo(M,self.y,132,90,"before",item["photo_id"])
+                        self.y+=100
+                    self.line(M,self.y,W-M,self.y);self.y+=9
+                    continue
+                if self.y+h>785:
+                    self.start(self.chapter,self.heading,"Продолжение")
+                    self.section_band(sec)
+                y=self.y
+                if item["status"]=="failed":
+                    self.rect(M,y,CW,h,"#FFF1F2",r=3)
+                yy=y+6
+                for value,sz,font,color in blocks:
+                    if value:
+                        yy+=self.para(M+9,yy,value,tw,sz,font,color)+4
+                self.text(W-M-9,y+8,label,8,"OpB",col,"right")
                 if item["photo_id"]:
-                    self.ensure(98)
-                    self.photo(M,self.y,132,90,"before",item["photo_id"])
-                    self.y+=100
-                self.line(M,self.y,W-M,self.y);self.y+=9
+                    self.photo(M+9,yy+2,112,78,"before",item["photo_id"])
+                self.line(M,y+h,W-M,y+h)
+                self.y+=h+4
         self.flow("Оценка учитывает веса оценённых вопросов. Не применимые и информационные пункты исключаются.",size=9,color=MUTED)
 
     def corrections(self):
         self.start(4,"Контроль устранения","Фото до / после · статусы · сроки")
         c=self.r["corrections"]
-        self.flow(f"Данные на момент формирования · нет доступных сведений: {c['unavailable']}",size=9,color=MUTED)
+        self.ensure(42)
+        self.rect(M,self.y,CW,34,"#FFF3E0",r=5)
+        self.para(M+10,self.y+8,f"Данные на момент формирования · нет доступных сведений: {c['unavailable']}",CW-20,9,color=AMBER)
+        self.y+=45
         self.ensure(92)
         w=(CW-27)/4
         stats=c["statuses"]
@@ -418,11 +461,28 @@ class Layout:
 
     def confirmation(self):
         self.start(5,"Подтверждение проверки","Идентификация отчёта и защищённая онлайн-версия")
-        self.flow("РЕСТОРАН",size=9,font="OpS",color=MUTED)
-        self.flow(self.r["restaurant_name"],size=20,font="OpB")
-        self.flow(date(self.r["completed_at"]))
-        self.flow("Аудитор: личность скрыта")
-        self.flow("Отчёт WC-"+self.r["id"]+" · Сформирован "+date(self.r["generated_at"]))
+        half=(CW-30)/2
+        name=self.r["restaurant_name"]
+        nh=self.paragraph(name,half,18,"OpB").wrap(half,H)[1]
+        if nh>160:
+            self.flow("РЕСТОРАН",size=9,font="OpS",color=MUTED)
+            self.flow(name,size=20,font="OpB")
+            self.flow(date(self.r["completed_at"]))
+            self.flow("Аудитор: личность скрыта")
+        else:
+            height=max(108,nh+70)
+            self.ensure(height+15)
+            y=self.y
+            self.rect(M,y,CW,height,LIGHT)
+            self.text(M+12,y+11,"РЕСТОРАН",8,"OpS",MUTED)
+            yy=y+28+self.para(M+12,y+28,name,half,18,"OpB")
+            self.para(M+12,yy+7,date(self.r["completed_at"]),half,10,color=MUTED)
+            xx=M+half+20
+            self.text(xx,y+11,"АУДИТОР",8,"OpS",MUTED)
+            self.para(xx,y+28,"Аудитор: личность скрыта",half,12,"OpB")
+            self.para(xx,y+67,"Подтверждённая проверка",half,9,color=MUTED)
+            self.y+=height+12
+        self.flow("Отчёт WC-"+self.r["id"]+" · Сформирован "+date(self.r["generated_at"]),size=9,color=MUTED)
         self.y+=12
         self.flow("Защищённая онлайн-версия",size=15,font="OpB")
         self.ensure(155)
@@ -444,10 +504,19 @@ class Layout:
         self.c.linkURL(url,(M+12,H-y-126,W-M-12,H-y-12),relative=0,thickness=0)
         self.y+=155
         self.flow("Статусы корректирующих задач",size=15,font="OpB")
-        for label in ("Новая — ожидает начала выполнения","В работе — нарушение устраняется",
-                      "На проверке — ожидает подтверждения","Закрыта — устранение подтверждено",
-                      "Просрочено — срок истёк, задача не закрыта"):
-            self.flow(label,color=MUTED)
+        for title,description,color in (
+            ("Новая","Ожидает начала выполнения",MUTED),
+            ("В работе","Нарушение устраняется","#326CCA"),
+            ("На проверке","Ожидает подтверждения",AMBER),
+            ("Закрыта","Устранение подтверждено",GREEN),
+            ("Просрочено","Срок истёк, задача не закрыта",RED)):
+            self.ensure(28)
+            y=self.y
+            self.rect(M,y+3,4,19,color,r=2)
+            self.text(M+12,y+6,title,9,"OpB",color)
+            self.para(M+143,y+6,description,CW-151,9,color=MUTED)
+            self.line(M,y+27,W-M,y+27)
+            self.y+=29
         self.flow("Первоначальный результат аудита не изменяется. Сведения об исправлениях актуальны на момент формирования.",size=9,color=MUTED)
 
     def run(self):

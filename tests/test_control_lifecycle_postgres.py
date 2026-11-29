@@ -325,6 +325,11 @@ def test_operational_network_as_of_audit_and_scope():
                     actor,"operational-ci-"+str(actor),key,superuser)
                 await pool.execute("INSERT INTO control_sessions(token_hash,user_id,client_kind) VALUES($1,$2,'desktop')",
                     hashlib.sha256(token.encode()).hexdigest(),actor)
+            token_hr="op-hr-"*9
+            await pool.execute("""INSERT INTO users(user_id,full_name,login,position,restaurant_key,is_admin,permissions)
+                VALUES($1,'CI HR','operational-ci-hr','HR',$2,true,'{"control_access":true}')""",uid+3,rest[1])
+            await pool.execute("INSERT INTO control_sessions(token_hash,user_id,client_kind) VALUES($1,$2,'mobile')",
+                hashlib.sha256(token_hr.encode()).hexdigest(),uid+3)
             template=await pool.fetchval("INSERT INTO control_templates(title,created_by) VALUES ('Operational CI',$1) RETURNING id",uid)
             v1=await pool.fetchval("INSERT INTO control_template_versions(template_id,version,definition) VALUES($1,1,$2::jsonb) RETURNING id",template,json.dumps(definition))
             v2=await pool.fetchval("INSERT INTO control_template_versions(template_id,version,definition) VALUES($1,2,$2::jsonb) RETURNING id",template,json.dumps(definition))
@@ -374,6 +379,20 @@ def test_operational_network_as_of_audit_and_scope():
                 assert scoped["network_comparison"] is None
                 assert scoped["repeat_analysis"]["repeat_count"]==1
                 await report(token_foreign,cid,404)
+                hr=await report(token_hr,cid)
+                assert hr["network_comparison"]["rank"]==2
+                assert hr["violations"][0]["correction"]["status"]=="review"
+                assert hr["auditor_identity"]=="hidden"
+                hr_user={"user_id":uid+3,"position":"HR","is_admin":True,"restaurant_key":rest[1],"permissions":{"control_access":True},"control_client_kind":"mobile"}
+                assert await control.restaurant_scope(hr_user)==[rest[1]]
+                assert not control.task_manager(hr_user)
+                assert await control.completed_report_scope(hr_user) is None
+                assert control.completed_report_task_view(hr_user)
+                for handler,endpoint,body in [(control.check_report,"checks/report",{"id":cid}),
+                    (control.report_photo,"checks/report/photo",{"id":cid,"photo_id":str(await pool.fetchval("SELECT id FROM control_check_photos WHERE check_id=$1",cid))}),
+                    (control.task_evidence_photo,"tasks/evidence/photo",{"id":task,"kind":"after","photo_id":str(await pool.fetchval("SELECT id FROM control_task_photos WHERE task_id=$1",task))})]:
+                    request=SimpleNamespace(app={},path="/api/control/"+endpoint,headers={"Authorization":"Bearer "+token_hr},json=AsyncMock(return_value=body))
+                    assert (await handler(request)).status==200
                 # Spy on renderer inputs while preserving actual PDF generation.
                 from routes import control_operational_pdf
                 real_renderer=control_operational_pdf.render_operational_pdf
@@ -382,6 +401,8 @@ def test_operational_network_as_of_audit_and_scope():
                     seen.append(evidence)
                     return real_renderer(report,evidence)
                 with patch.object(control_operational_pdf,"render_operational_pdf",side_effect=render):
+                    await pdf(token_hr,cid)
+                    assert set(seen[-1].values())=={before,after}
                     await pdf(token_admin,cid,photo_ids=[999999])
                     assert set(k[0] for k in seen[-1])=={"before","after"}
                     assert set(seen[-1].values())=={before,after}
@@ -394,6 +415,9 @@ def test_operational_network_as_of_audit_and_scope():
                     await pdf(token_foreign,cid,404)
                     await pdf("",cid,403)
                     assert len(seen)==n
+                await pool.execute("UPDATE users SET permissions='{}'::jsonb WHERE user_id=$1",uid+3)
+                await report(token_hr,cid,403)
+                await pdf(token_hr,cid,403)
                 print("Operational PDF: scoped before and after evidence and unauthorized downloads verified")
                 print("Operational network: 90-day cutoff, latest per site, version isolation, unscored and scoped access verified")
         finally:
@@ -402,7 +426,7 @@ def test_operational_network_as_of_audit_and_scope():
                 await pool.execute("DELETE FROM control_checks WHERE version_id IN (SELECT id FROM control_template_versions WHERE template_id=$1)",template)
                 await pool.execute("DELETE FROM control_template_versions WHERE template_id=$1",template)
                 await pool.execute("DELETE FROM control_templates WHERE id=$1",template)
-            await pool.execute("DELETE FROM users WHERE user_id=ANY($1::bigint[])",[uid,uid+1,uid+2])
+            await pool.execute("DELETE FROM users WHERE user_id=ANY($1::bigint[])",[uid,uid+1,uid+2,uid+3])
             await pool.execute("DELETE FROM restaurants WHERE key=ANY($1::text[])",rest)
             await pool.close()
     asyncio.run(run())

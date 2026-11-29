@@ -446,6 +446,10 @@ def test_approval_snapshot_cycle_postgres(monkeypatch):
             cur.execute("DELETE FROM timesheet_rate_history WHERE user_id=95")
             cur.execute("DELETE FROM timesheet_rate_requests WHERE user_id=95")
             cur.execute("DELETE FROM users WHERE user_id=95")
+        assert timesheet._sync_timesheet_restaurants({"user_id": 10, "position": "Территориальный управляющий"}) == [
+            {"key": "a", "name": "A", "territory_key": "10"}]
+        assert {row["key"]: row["territory_key"] for row in timesheet._sync_timesheet_restaurants(
+            {"user_id": 30, "is_super_admin": True})} == {"a": "10", "b": "20"}
         assert {row["user_id"] for row in timesheet._sync_rate_employees(10)["employees"]} == {1}
         assert timesheet._sync_rate_employees(20)["employees"] == []
         assert timesheet._sync_rate_employees(1) is None

@@ -108,6 +108,26 @@ const period = byId('period');
 const restaurantFilter = byId('restaurant-filter');
 let employeesData = [];
 let restaurantNames = new Map();
+let restaurantTerritories = new Map();
+const territoryPairs = [['matrix-territory','restaurant-filter'],['staff-territory','staff-restaurant'],['approval-territory','approval-restaurant']];
+function territoryMatches(key,id){
+    const value=byId(id).value;
+    return !value || restaurantTerritories.get(key)===value;
+}
+function refreshTerritoryRestaurants(territoryId,restaurantId){
+    const picker=byId(restaurantId),previous=picker.value;
+    picker.replaceChildren(new Option('Все рестораны',''),...[...restaurantNames].filter(([key])=>key&&territoryMatches(key,territoryId)).map(([key,name])=>new Option(name,key)));
+    if([...picker.options].some(o=>o.value===previous))picker.value=previous;
+}
+function initTerritories(restaurants){
+    restaurantTerritories=new Map(restaurants.filter(r=>typeof r.territory_key==='string').map(r=>[r.key,r.territory_key]));
+    const territories=[...new Set(restaurantTerritories.values())].sort((a,b)=>a.localeCompare(b,'ru',{numeric:true}));
+    for(const [id,restaurant] of territoryPairs){
+        byId(id).replaceChildren(new Option('Все территории',''),...territories.map(key=>new Option(key==='unassigned'?'Без территории':'Территория ТУ №'+key,key)));
+        byId(id+'-field').hidden=territories.length<2;
+        refreshTerritoryRestaurants(id,restaurant);
+    }
+}
 let loadedRange = null;
 function iso(d){return d.toISOString().slice(0,10);}
 function periodDates(){
@@ -146,7 +166,7 @@ function renderMatrix(){
         const keys=new Set([home]);
         for(const date of dates){const cell=employee.data_by_date?.[date];if(cell?.rk)keys.add(cell.rk);if(cell?.edit?.restaurant)keys.add(cell.edit.restaurant);for(const key of Object.keys(employee.imported_by_date?.[date]||{}))keys.add(key);}
         for(const key of keys){
-            if(restaurantFilter.value&&key!==restaurantFilter.value)continue;
+            if(!territoryMatches(key,'matrix-territory')||(restaurantFilter.value&&key!==restaurantFilter.value))continue;
             if(key&&!restaurantNames.has(key))continue;
             if(!groups.has(key))groups.set(key,[]);
             groups.get(key).push(employee);
@@ -220,6 +240,8 @@ function renderHomeOverview(dates,employees) {
         name.type = 'button';
         name.textContent = restaurantNames.get(key) || 'Без ресторана';
         name.onclick = () => {
+            byId('matrix-territory').value='';
+            refreshTerritoryRestaurants('matrix-territory','restaurant-filter');
             restaurantFilter.value = restaurantNames.has(key) ? key : '';
             renderMatrix();
             showPage(1);
@@ -252,6 +274,7 @@ async function loadDay(){
 dateInput.addEventListener('change',loadDay);
 period.addEventListener('change',loadDay);
 restaurantFilter.addEventListener('change',renderMatrix);
+byId('matrix-territory').addEventListener('change',()=>{refreshTerritoryRestaurants('matrix-territory','restaurant-filter');renderMatrix();});
 byId('matrix-search').addEventListener('input',renderMatrix);
 function shiftPeriod(delta){
     const d=new Date(dateInput.value+'T12:00:00Z');
@@ -710,7 +733,7 @@ byId('export').addEventListener('click', async () => {
     try {
         const dates=periodDates();
         const params = new URLSearchParams({ date_from: dates[0], date_to: dates[dates.length-1], format:'matrix',
-            restaurant:restaurantFilter.value, search:byId('matrix-search').value });
+            restaurant:restaurantFilter.value, search:byId('matrix-search').value, territory:byId('matrix-territory').value });
         const file = await api('/api/timesheet/export_excel?' + params, { method: 'GET', binary: true });
         const url = URL.createObjectURL(file);
         const link = document.createElement('a');
@@ -734,6 +757,8 @@ function clearSession(){
     byId('staff-search').value='';
     byId('staff-restaurant').replaceChildren(new Option('Все рестораны',''));
     byId('matrix-search').value='';
+    restaurantNames=new Map();
+    initTerritories([]);
     resetApproval();
     byId('home-finance').hidden = true;
     resetPayments();
@@ -787,7 +812,7 @@ async function startTimesheet(){
         byId('edit-restaurant').replaceChildren();
         byId('import-restaurant').replaceChildren();
         restaurantNames=new Map(restaurants.map(r=>[r.key,r.name]));
-        for(const r of restaurants)restaurantFilter.add(new Option(r.name,r.key));
+        initTerritories(restaurants);
         fillRestaurants(byId('edit-restaurant'),restaurants);
         fillRestaurants(byId('import-restaurant'),restaurants);
         byId('login-panel').hidden=true;
@@ -1177,7 +1202,7 @@ async function loadApprovalOverview() {
         const response = await api('/api/timesheet/approval/overview?' + new URLSearchParams({month:month+'-01'}),{method:'GET'});
         if (version !== approvalOverviewVersion || byId('approval-panel').hidden) return;
         for (const item of response.restaurants || []) {
-            if (selected && selected !== item.key) continue;
+            if (!territoryMatches(item.key,'approval-territory') || (selected && selected !== item.key)) continue;
             const card = document.createElement('article');
             card.className = 'detail-card';
             const title = document.createElement('h3'), badge = document.createElement('span');
@@ -1262,14 +1287,12 @@ async function loadApproval(){
     }catch(e){if(version===approvalVersion)status.textContent=e.message;}
 }
 function openApproval(){
-    const select=byId('approval-restaurant'), previous=select.value;
-    select.replaceChildren(new Option('Выберите ресторан',''));
-    for(const [key,name] of restaurantNames)if(key)select.add(new Option(name,key));
-    select.value=previous;
+    refreshTerritoryRestaurants('approval-territory','approval-restaurant');
     if(!byId('approval-month').value)byId('approval-month').value=iso(new Date()).slice(0,7);
     loadApproval();
 }
 byId('approval-form').addEventListener('submit',e=>{e.preventDefault();loadApproval();});
+byId('approval-territory').addEventListener('change',()=>{refreshTerritoryRestaurants('approval-territory','approval-restaurant');byId('approval-comment').value='';loadApproval();});
 for(const id of ['approval-restaurant','approval-month'])byId(id).addEventListener('change',()=>{byId('approval-comment').value='';loadApproval();});
 
 let roundingVersion = 0, roundingRevision = null;
@@ -1537,7 +1560,7 @@ function renderStaff() {
     const body = byId('staff-rows');
     body.replaceChildren();
     for (const employee of staffEmployees) {
-        if (restaurant && employee.restaurant_key !== restaurant) continue;
+        if (!territoryMatches(employee.restaurant_key,'staff-territory') || (restaurant && employee.restaurant_key !== restaurant)) continue;
         if (search && ![employee.full_name,employee.personnel_number].join(' ').toLocaleLowerCase('ru').includes(search)) continue;
         const row = fillPaymentRow(body,[employee.full_name,employee.restaurant_name,employee.position,employee.rate,null]);
         if (employee.personnel_number) {
@@ -1557,9 +1580,7 @@ function renderStaff() {
 async function loadStaff() {
     resetStaff();
     const version = staffVersion;
-    const picker = byId('staff-restaurant'), previous = picker.value;
-    picker.replaceChildren(new Option('Все рестораны',''),...[...restaurantNames].map(([key,name]) => new Option(name,key)));
-    picker.value = previous;
+    refreshTerritoryRestaurants('staff-territory','staff-restaurant');
     byId('staff-status').textContent = 'Загрузка…';
     try {
         const result = await api('/api/timesheet/rate-employees',{method:'GET'});
@@ -1575,6 +1596,8 @@ byId('staff-sheet-link').addEventListener('click',()=>{
     if(!token||!staffSelection)return;
     const id=staffSelection.user_id;
     byId('staff-card').close();
+    byId('matrix-territory').value='';
+    refreshTerritoryRestaurants('matrix-territory','restaurant-filter');
     restaurantFilter.value='';
     byId('matrix-search').value='ID:'+id;
     showPage(1);
@@ -1590,6 +1613,7 @@ byId('staff-rate-link').addEventListener('click',()=>{
 });
 byId('staff-search').addEventListener('input',renderStaff);
 byId('staff-restaurant').addEventListener('change',renderStaff);
+byId('staff-territory').addEventListener('change',()=>{refreshTerritoryRestaurants('staff-territory','staff-restaurant');renderStaff();});
 let homeMonthVersion = 0;
 async function loadHomeMonth() {
     const session = token, version = ++homeMonthVersion;
@@ -1628,9 +1652,9 @@ byId('matrix-approval-link').addEventListener('click',()=>{
     const month = dateInput.value.slice(0,7);
     if (month) byId('approval-month').value=month;
     const key = restaurantFilter.value;
-    const select=byId('approval-restaurant');
-    select.replaceChildren(new Option('Все рестораны',''),...[...restaurantNames].map(([key,name])=>new Option(name,key)));
-    select.value=key;
+    byId('approval-territory').value=byId('matrix-territory').value;
+    refreshTerritoryRestaurants('approval-territory','approval-restaurant');
+    byId('approval-restaurant').value=key;
     byId('approval-comment').value='';
     showPage(4);
 });

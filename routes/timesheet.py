@@ -216,26 +216,31 @@ async def handle_timesheet_rounding(request):
     return web.json_response(result, headers={"Cache-Control": "no-store"})
 
 
+def _sync_timesheet_restaurants(user):
+    with get_conn() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            if _is_hr_or_super(user):
+                cur.execute("SELECT key, name, territory_manager_id FROM restaurants ORDER BY name")
+            elif _is_tu(user):
+                cur.execute("SELECT key, name, territory_manager_id FROM restaurants WHERE territory_manager_id = %s ORDER BY name", (user["user_id"],))
+            else:
+                cur.execute("SELECT key, name FROM restaurants WHERE key = %s", (user.get("restaurant_key"),))
+            return [
+                {"key": row["key"], "name": row["name"],
+                 **({"territory_key": str(row["territory_manager_id"]) if row["territory_manager_id"] is not None else "unassigned"}
+                    if "territory_manager_id" in row else {})}
+                for row in cur.fetchall()
+            ]
+
+
 @routes.post('/api/timesheet/restaurants')
 async def handle_timesheet_restaurants(request):
     user, err = await _timesheet_user(request)
     if err:
         return denied(err)
     _require_timesheet_access(user)
-
-    def _sync():
-        with get_conn() as conn:
-            with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                if _is_hr_or_super(user):
-                    cur.execute("SELECT key, name FROM restaurants ORDER BY name")
-                elif _is_tu(user):
-                    cur.execute("SELECT key, name FROM restaurants WHERE territory_manager_id = %s ORDER BY name", (user["user_id"],))
-                else:
-                    cur.execute("SELECT key, name FROM restaurants WHERE key = %s", (user.get("restaurant_key"),))
-                return [dict(r) for r in cur.fetchall()]
-
-    rests = await _run(_sync)
-    return web.json_response({"restaurants": rests})
+    rests = await _run(_sync_timesheet_restaurants, user)
+    return web.json_response({"restaurants": rests}, headers={"Cache-Control": "no-store"})
 
 
 def _sync_timesheet_matrix(user_id, date_from, date_to, include_imports=False, include_edits=False):
@@ -1660,7 +1665,7 @@ async def handle_timesheet_accruals(request):
     ]}, headers={"Cache-Control": "no-store"})
 
 
-def _timesheet_matrix_workbook(employees, start, end, restaurant="", search=""):
+def _timesheet_matrix_workbook(employees, start, end, restaurant="", search="", allowed_restaurants=None):
     from datetime import timedelta
     first, last = date.fromisoformat(start), date.fromisoformat(end)
     days = [(first + timedelta(days=offset)).isoformat() for offset in range((last-first).days+1)]
@@ -1685,7 +1690,7 @@ def _timesheet_matrix_workbook(employees, start, end, restaurant="", search=""):
                 manual = employee["data_by_date"].get(day)
                 cells = {(manual.get("rk") or home): manual} if manual else {}
             for location, cell in cells.items():
-                if location and (not restaurant or location == restaurant):
+                if location and (not restaurant or location == restaurant) and (allowed_restaurants is None or location in allowed_restaurants):
                     locations.setdefault(location,{})[day] = cell
         for location, cells in sorted(locations.items()):
             minutes = sum(c.get("minutes",round(c.get("h",0)*60)) for c in cells.values() if c.get("s") == "work")
@@ -1739,10 +1744,13 @@ async def handle_timesheet_export_excel(request):
             return denied(403)
         restaurant = request.query.get("restaurant","")
         search = request.query.get("search","").strip()
-        if len(restaurant)>255 or len(search)>200:
+        territory = request.query.get("territory", "")
+        if len(restaurant)>255 or len(search)>200 or (territory and not re.fullmatch(r"(?:[0-9]{1,19}|unassigned)", territory)):
             return web.json_response({"error":"Некорректный фильтр табеля"},status=400)
+        visible = await _run(_sync_timesheet_restaurants, user)
+        allowed = {r["key"] for r in visible if not territory or r.get("territory_key") == territory}
         employees = await _run(_sync_timesheet_matrix,user["user_id"],date_from,date_to,True)
-        contents = await _run(_timesheet_matrix_workbook,employees,date_from,date_to,restaurant,search)
+        contents = await _run(_timesheet_matrix_workbook,employees,date_from,date_to,restaurant,search,allowed)
         return web.Response(body=contents,headers={
             "Content-Type":"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             "Content-Disposition":"attachment; filename=timesheet.xlsx","Cache-Control":"no-store"

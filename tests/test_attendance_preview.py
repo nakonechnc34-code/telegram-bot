@@ -486,3 +486,23 @@ def test_matrix_excel_exact_employee_id_does_not_export_namesakes():
         employees, "2026-06-01", "2026-06-01", "", "ID:12"))).active
     assert sheet.max_row == 2
     assert sheet["D2"].value == 4
+
+
+def test_matrix_excel_intersects_territory_with_restaurant_filter():
+    from io import BytesIO
+    from openpyxl import load_workbook
+    from routes.timesheet import _timesheet_matrix_workbook
+
+    employees = [
+        {"user_id": 1, "full_name": "Cook", "main_restaurant_key": "a",
+         "data_by_date": {}, "imported_by_date": {"2026-06-01": {
+             "a": {"minutes": 60, "s": "work"},
+             "b": {"minutes": 120, "s": "work"}}}}
+    ]
+    def rows(restaurant, allowed):
+        contents = _timesheet_matrix_workbook(employees, "2026-06-01", "2026-06-01",
+                                             restaurant, "", allowed)
+        return list(load_workbook(BytesIO(contents)).active.values)[1:]
+    assert [row[2] for row in rows("", {"a"})] == ["a"]
+    assert rows("b", {"a"}) == []
+    assert rows("", set()) == []

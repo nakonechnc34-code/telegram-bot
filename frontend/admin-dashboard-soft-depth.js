@@ -174,7 +174,7 @@
   PAGE_LOADERS.dashboard = loadSoftDepthDashboard;
 })();
 
-/* Search only existing visible navigation, never server records or simulated roles. */
+/* Search existing navigation; directory modes use the existing server-backed page loaders. */
 document.addEventListener('DOMContentLoaded', () => {
     const trigger = document.getElementById('workspace-search');
     const app = document.getElementById('app');
@@ -182,15 +182,49 @@ document.addEventListener('DOMContentLoaded', () => {
     const dialog = document.createElement('dialog');
     dialog.className = 'workspace-dialog';
     dialog.setAttribute('aria-label', 'Поиск разделов');
-    dialog.innerHTML = '<div class="workspace-dialog__header"><input class="form-input" type="search" aria-label="Название раздела" placeholder="Введите название раздела"><button type="button" class="btn btn--ghost">Закрыть</button></div><div class="workspace-dialog__list"></div><div class="workspace-dialog__hint">Enter — открыть первый результат · Esc — закрыть</div>';
+    dialog.innerHTML = '<div class="workspace-dialog__header"><input class="form-input" type="search" aria-label="Название раздела" placeholder="Введите название раздела"><button type="button" class="btn btn--ghost">Закрыть</button></div><div class="workspace-search-modes" role="group" aria-label="Область поиска"><button type="button" data-wk-search-mode="sections" aria-pressed="true">Разделы</button><button type="button" data-wk-search-mode="users" aria-pressed="false">Сотрудники</button><button type="button" data-wk-search-mode="restaurants" aria-pressed="false">Рестораны</button></div><div class="workspace-dialog__list"></div><div class="workspace-dialog__hint">Enter — открыть первый результат · Esc — закрыть</div>';
     app.appendChild(dialog);
     const input = dialog.querySelector('input');
     const list = dialog.querySelector('.workspace-dialog__list');
     const visibleNav = () => [...app.querySelectorAll('#nav .nav-item')].filter(el => !el.disabled && !el.hidden && getComputedStyle(el).display !== 'none' && getComputedStyle(el).visibility !== 'hidden');
     const authenticatedUI = () => getComputedStyle(app).display !== 'none' && !!ME && !!getToken();
+    let mode = 'sections';
+    let ticket = 0;
+    const navFor = page => visibleNav().find(el=>el.dataset.page===page);
+    const canSearchDirectory = () => isSuperAdmin() || isHR() || String(ME?.position||'').toLocaleLowerCase('ru').includes('территориальный');
     const render = () => {
+        ticket++;
         list.replaceChildren();
         const q = input.value.trim().toLocaleLowerCase('ru');
+        if (mode !== 'sections') {
+            const nav = navFor(mode);
+            if (!canSearchDirectory() || !nav) return;
+            if (q.length < 2) {
+                const p=document.createElement('p');p.className='sd-empty';p.textContent='Введите не менее двух символов';list.append(p);return;
+            }
+            const query = input.value.trim().slice(0,100);
+            const button=document.createElement('button');button.type='button';button.className='workspace-dialog__result';
+            button.textContent=mode==='users'?'Найти сотрудников: '+query:'Найти рестораны: '+query;
+            button.addEventListener('click',async()=>{
+                if(!authenticatedUI()||!canSearchDirectory()||!navFor(mode)||!dialog.open)return;
+                const currentMode=mode,token=getToken(),request=++ticket;
+                if(currentMode==='users'){dialog.close();navigate('users',{search:query});closeSidebar();return;}
+                button.disabled=true;button.textContent='Поиск…';
+                try {
+                    const data=await api('/api/admin/restaurants',{});
+                    if(!dialog.open||request!==ticket||getToken()!==token||!authenticatedUI())return;
+                    list.replaceChildren();
+                    const matches=(data.restaurants||[]).filter(r=>[r.name,r.key,r.address].some(v=>String(v||'').toLocaleLowerCase('ru').includes(query.toLocaleLowerCase('ru')))).slice(0,20);
+                    for(const r of matches){
+                        const result=document.createElement('button');result.type='button';result.className='workspace-dialog__result';result.textContent=r.name||r.key;
+                        result.addEventListener('click',()=>{if(dialog.open&&getToken()===token&&canSearchDirectory()&&navFor('restaurants')){dialog.close();navigate('restaurants',{restaurantKey:r.key});closeSidebar();}});
+                        list.append(result);
+                    }
+                    if(!matches.length){const p=document.createElement('p');p.className='sd-empty';p.textContent='Рестораны не найдены';list.append(p);}
+                }catch(e){if(dialog.open&&request===ticket&&getToken()===token){list.textContent='Не удалось выполнить поиск';}}
+            });
+            list.append(button);return;
+        }
         for (const nav of visibleNav()) {
             const title = PAGE_TITLES[nav.dataset.page];
             if (!title || !title.toLocaleLowerCase('ru').includes(q)) continue;
@@ -215,6 +249,12 @@ document.addEventListener('DOMContentLoaded', () => {
     const open = () => {
         if (!authenticatedUI() || document.querySelector('dialog[open]') || document.getElementById('modal-overlay').classList.contains('show')) return;
         input.value = '';
+        mode='sections';
+        for(const button of dialog.querySelectorAll('[data-wk-search-mode]')){
+            button.hidden=button.dataset.wkSearchMode!=='sections'&&(!canSearchDirectory()||!navFor(button.dataset.wkSearchMode));
+            button.setAttribute('aria-pressed',String(button.dataset.wkSearchMode===mode));
+        }
+        input.placeholder='Введите название раздела';
         render();
         dialog.showModal();
         input.focus();
@@ -222,6 +262,14 @@ document.addEventListener('DOMContentLoaded', () => {
     trigger.addEventListener('click', open);
     dialog.querySelector('.workspace-dialog__header button').addEventListener('click', () => dialog.close());
     input.addEventListener('input', render);
+    dialog.querySelectorAll('[data-wk-search-mode]').forEach(button=>button.addEventListener('click',()=>{
+        if(button.hidden||!authenticatedUI())return;
+        mode=button.dataset.wkSearchMode;
+        dialog.querySelectorAll('[data-wk-search-mode]').forEach(b=>b.setAttribute('aria-pressed',String(b===button)));
+        input.placeholder=mode==='sections'?'Введите название раздела':mode==='users'?'ФИО, логин, табельный номер':'Название, ключ или адрес';
+        render();input.focus();
+    }));
+    dialog.addEventListener('close',()=>{ticket++;list.replaceChildren();input.value='';});
     // Search fields may consume the browser's default Escape action.
     dialog.addEventListener('keydown', e => {
         if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); dialog.close(); }

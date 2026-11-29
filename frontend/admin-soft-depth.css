@@ -462,3 +462,24 @@ html[data-workspace-theme="dark"] :focus-visible{outline:2px solid #B3C5FF;outli
 .workspace-doc-legend strong{color:var(--text-main)}
 .workspace-doc-legend i{width:7px;height:7px;border-radius:50%}
 .wk-dot-ok{background:#18845d}.wk-dot-exp{background:#d99a2e}.wk-dot-inv{background:#cb5463}
+
+/* 10.9 — editor preview and explicit search modes. */
+.modal.workspace-material-wide{width:min(1120px,96vw);max-width:1120px}
+.workspace-material-layout{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:22px;align-items:start}
+.workspace-material-form{min-width:0}
+.workspace-material-preview{min-width:0;position:sticky;top:0;padding:16px;border:1px solid var(--border);border-radius:10px;background:var(--bg-body)}
+.workspace-material-preview header{display:flex;flex-direction:column;gap:4px;margin-bottom:12px;color:var(--text-main)}
+.workspace-material-preview header span,.workspace-preview-note{font-size:12px;color:var(--text-sec)}
+.workspace-preview-card{padding:18px;border:1px solid var(--border);border-radius:8px;background:var(--bg-card);overflow-wrap:anywhere}
+.workspace-preview-card h3{margin:8px 0 12px;font-size:20px;color:var(--text-main)}
+#wk-preview-meta,#wk-preview-attachment{font-size:12px;color:var(--text-sec)}
+#wk-preview-content{overflow-x:auto;color:var(--text-main)}
+#wk-preview-content p{white-space:pre-wrap;font-size:14px;line-height:1.55}
+#wk-preview-content table{border-collapse:collapse;font-size:12px;width:100%}
+#wk-preview-content :is(td,th){border:1px solid var(--border);padding:7px;min-width:65px;text-align:left}
+#wk-preview-content th{background:var(--primary-bg)}
+.workspace-search-modes{display:flex;gap:6px;padding:8px 12px;border-bottom:1px solid var(--border)}
+.workspace-search-modes button{border:0;border-radius:6px;padding:7px 10px;background:transparent;color:var(--text-sec);font:inherit;font-size:12px;cursor:pointer}
+.workspace-search-modes button[aria-pressed="true"]{background:var(--primary-bg);color:var(--primary)}
+.workspace-search-modes button[hidden]{display:none}
+@media(max-width:850px){.workspace-material-layout{grid-template-columns:minmax(0,1fr)}.workspace-material-preview{position:static}}

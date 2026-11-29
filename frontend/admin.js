@@ -393,7 +393,7 @@ async function loadUsers(options = {}) {
         </div>`;
 
     let currentTab = 'active';
-    let currentSearch = '';
+    let currentSearch = typeof options?.search === 'string' ? options.search.slice(0,100) : '';
     const table = $('users-table');
     const sessionToken = getToken();
     let requestId = 0;
@@ -413,6 +413,7 @@ async function loadUsers(options = {}) {
     });
 
     const searchInput = $('users-search');
+    searchInput.value = currentSearch;
     let timer = null;
     searchInput.addEventListener('input', () => {
         currentSearch = searchInput.value;
@@ -1071,11 +1072,78 @@ async function loadNews() {
                     if (n.status==='pending' && canPublish()) acts += `<button class="btn btn--sm btn--outline-danger" style="margin-left:8px;" onclick="rejectNews(${n.id})">Отклонить</button>`;
                     if (canEdit) acts += `<button class="btn btn--sm btn--outline" style="margin-left:8px;" onclick="openNewsEdit(${n.id})">Изменить</button>`;
                     if (canEdit && n.status !== 'pending') acts += `<button class="btn btn--sm btn--outline-danger" style="margin-left:8px;" onclick="deleteNews(${n.id})">Удалить</button>`;
-                    return `<tr><td style="text-align:center;">${n.image_url ? `<img src="${getFileUrl(n.image_url)}" style="width:48px;height:48px;object-fit:cover;border-radius:6px;box-shadow:var(--shadow-sm);">` : '<span style="color:var(--text-sec);">—</span>'}</td>
+                    return `<tr><td style="text-align:center;">${n.image_url ? `<img src="${esc(getFileUrl(n.image_url))}" style="width:48px;height:48px;object-fit:cover;border-radius:6px;box-shadow:var(--shadow-sm);">` : '<span style="color:var(--text-sec);">—</span>'}</td>
                         <td style="font-weight:600;">${esc(n.title||'—')}</td><td>${esc(n.proposed_by||'—')}</td><td style="color:var(--text-sec);">${fmtDate(n.created_at)}</td><td><span class="tag ${st}">${tx}</span></td><td>${acts}</td></tr>`;
                 }).join('') || '<tr><td colspan="6" style="text-align:center;padding:40px;">Нет новостей</td></tr>'}</tbody></table>
             </div>
         </div>`;
+}
+
+
+function bindWorkspaceMaterialPreview(kind) {
+    const body = $('modal-body');
+    const box = $('modal-box');
+    const standard = kind === 'standard';
+    const title = standard ? $('std-title') : ($('n-title') || $('edit-n-title'));
+    if (!title || !body || !box) return;
+    const form = document.createElement('section');
+    form.className = 'workspace-material-form';
+    while (body.firstChild) form.append(body.firstChild);
+    const panel = document.createElement('aside');
+    panel.className = 'workspace-material-preview';
+    panel.setAttribute('aria-label','Предпросмотр материала');
+    panel.innerHTML = '<header><strong>Предпросмотр</strong><span>Черновик · не опубликован</span></header><div class="workspace-preview-card"><p id="wk-preview-meta"></p><h3 id="wk-preview-title"></h3><div id="wk-preview-content"></div><p id="wk-preview-attachment"></p></div><p class="workspace-preview-note">Предпросмотр содержания. Итоговое форматирование может отличаться.</p>';
+    const layout = document.createElement('div');
+    layout.className = 'workspace-material-layout';
+    layout.append(form,panel);body.append(layout);
+    box.classList.add('workspace-material-wide');
+    const field = id => form.querySelector('#'+id);
+    const out = id => panel.querySelector('#'+id);
+    const update = () => {
+        if (!layout.isConnected) return;
+        out('wk-preview-title').textContent = title.value.trim() || 'Заголовок материала';
+        const content = out('wk-preview-content');
+        content.replaceChildren();
+        const level = field('n-level') || field('edit-n-level');
+        const intent = field('n-intent');
+        const label = el => el?.selectedOptions?.[0]?.textContent || '';
+        out('wk-preview-meta').textContent = standard
+            ? [field('std-number')?.value,label(field('std-group'))].filter(Boolean).join(' · ')
+            : [label(level),label(intent),intent?.value==='schedule'?field('n-publish-at')?.value:''].filter(Boolean).join(' · ');
+        if (standard && field('std-content-type')?.value === 'table') {
+            const table = document.createElement('table');
+            const head = table.createTHead().insertRow();
+            const headers = [...form.querySelectorAll('#table-editor-container thead input')];
+            for (const input of headers) {const th=document.createElement('th');th.textContent=input.value;head.append(th);}
+            const tbody = table.createTBody();
+            const rows = [...form.querySelectorAll('#table-editor-rows tr')];
+            for (const row of rows.slice(0,30)) {
+                const tr=tbody.insertRow();
+                for (const input of row.querySelectorAll('input')) tr.insertCell().textContent=input.value;
+            }
+            if (headers.length) content.append(table);
+            if (rows.length>30) {const p=document.createElement('p');p.textContent='Предпросмотр первых 30 строк';content.append(p);}
+        } else {
+            const text = standard ? field('std-body')?.innerText : (field('n-body')||field('edit-n-body'))?.value;
+            const p=document.createElement('p');p.textContent=text?.trim()||'Здесь появится текст материала';content.append(p);
+        }
+        const imageBox=standard?field('std-image-preview-box'):(field('n-image-preview-box')||field('n-image-preview-box-edit'));
+        const hasImage=imageBox && imageBox.style.display!=='none' && !!imageBox.querySelector('img')?.getAttribute('src');
+        const fileBox=field('std-file-preview-box');
+        const fileName=fileBox&&fileBox.style.display!=='none'?field('std-file-name')?.textContent:'';
+        out('wk-preview-attachment').textContent=[hasImage?'Фото прикреплено':'',fileName?'Файл: '+fileName:''].filter(Boolean).join(' · ');
+    };
+    form.addEventListener('input',update);form.addEventListener('change',update);
+    // Observe only the form: DOCX import, attachments and table row mutations also refresh the preview.
+    const observer=new MutationObserver(update);
+    observer.observe(form,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['style','src']});
+    const cleanup=new MutationObserver(()=>{
+        if(!layout.isConnected||!$('modal-overlay').classList.contains('show')){
+            observer.disconnect();cleanup.disconnect();
+        }
+    });
+    cleanup.observe(body,{childList:true});cleanup.observe($('modal-overlay'),{attributes:true,attributeFilter:['class']});
+    update();
 }
 
 async function openAddNews() {
@@ -1100,6 +1168,7 @@ async function openAddNews() {
         <div class="form-hint" id="news-error"></div>
     `, `<button class="btn btn--ghost" onclick="closeModal()">Отмена</button><button class="btn btn--primary" id="create-news-btn">${canPublishFlag ? 'Создать' : 'Предложить'}</button>`);
 
+    bindWorkspaceMaterialPreview('news');
     $('n-image-btn').addEventListener('click', () => $('n-image-file').click());
     $('n-image-file').addEventListener('change', async (e) => {
         const file = e.target.files[0];
@@ -1161,7 +1230,7 @@ async function openNewsEdit(id) {
             <input type="file" id="n-image-file-edit" accept="image/*" style="display:none;">
             <button type="button" class="btn btn--ghost" id="n-image-btn-edit" style="width:100%;padding:24px;border:2px dashed var(--border);border-radius:8px;">${n.image_url ? 'Заменить фото' : 'Прикрепить фото'}</button>
             <div id="n-image-preview-box-edit" style="display:${n.image_url ? 'block' : 'none'};margin-top:16px;text-align:center;">
-                <img id="n-image-preview-edit" src="${getFileUrl(n.image_url)}" style="max-width:100%;max-height:150px;border-radius:8px;object-fit:contain;box-shadow:var(--shadow-sm);">
+                <img id="n-image-preview-edit" src="${esc(getFileUrl(n.image_url))}" style="max-width:100%;max-height:150px;border-radius:8px;object-fit:contain;box-shadow:var(--shadow-sm);">
             </div>
         </div>
         <div class="form-group"><label>Заголовок</label><input class="form-input" id="edit-n-title" value="${esc(n.title)}"></div>
@@ -1170,6 +1239,7 @@ async function openNewsEdit(id) {
         <div class="form-hint" id="edit-news-error"></div>
     `, `<button class="btn btn--ghost" onclick="closeModal()">Отмена</button><button class="btn btn--primary" id="save-news-btn">Сохранить</button>`);
 
+    bindWorkspaceMaterialPreview('news');
     $('n-image-btn-edit').addEventListener('click', () => $('n-image-file-edit').click());
     $('n-image-file-edit').addEventListener('change', async (e) => {
         const file = e.target.files[0];
@@ -1386,6 +1456,7 @@ async function openAddStandard() {
     bindTablePasteHandler();
     bindStandardRichPaste();
     bindStandardDocxImport();
+    bindWorkspaceMaterialPreview('standard');
 
     $('std-image-btn').addEventListener('click', () => $('std-image-file').click());
     $('std-image-file').addEventListener('change', async (e) => {
@@ -1469,7 +1540,7 @@ async function openStdEdit(sid) {
                 <input type="file" id="std-image-file" accept="image/*" style="display:none;">
                 <button type="button" class="btn btn--ghost" id="std-image-btn" style="width:100%;padding:16px;border:2px dashed var(--border);border-radius:8px;">${std.image_url ? 'Заменить фото' : 'Прикрепить фото'}</button>
                 <div id="std-image-preview-box" style="display:${std.image_url ? 'block' : 'none'};margin-top:12px;text-align:center;">
-                    <img id="std-image-preview" src="${getFileUrl(std.image_url)}" style="max-width:100%;max-height:100px;border-radius:8px;box-shadow:var(--shadow-sm);">
+                    <img id="std-image-preview" src="${esc(getFileUrl(std.image_url))}" style="max-width:100%;max-height:100px;border-radius:8px;box-shadow:var(--shadow-sm);">
                 </div>
             </div>
             <div class="form-group">
@@ -1510,6 +1581,7 @@ async function openStdEdit(sid) {
     bindTablePasteHandler();
     bindStandardRichPaste();
     bindStandardDocxImport();
+    bindWorkspaceMaterialPreview('standard');
 
     $('std-image-btn').addEventListener('click', () => $('std-image-file').click());
     $('std-image-file').addEventListener('change', async (e) => {

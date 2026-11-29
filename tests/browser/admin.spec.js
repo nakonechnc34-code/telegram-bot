@@ -321,3 +321,41 @@ test('overview document distribution is based on server counts, including empty 
     await expect(page.locator('#wk-doc-valid-total')).toHaveText('0 из 0');
     await expect(page.locator('#wk-doc-percent')).toHaveText('—');
 });
+
+test('workspace news preview is inert and retains the original save payload',async({page})=>{
+    await login(page);
+    let payload;
+    await page.route('**/api/admin/news/add',route=>{payload=route.request().postDataJSON();return route.fulfill({json:{ok:true}});});
+    await page.locator('.nav-item[data-page="news"]').click();
+    await page.getByRole('button',{name:'Создать',exact:true}).click();
+    await page.locator('#n-title').fill('Тест новости');
+    await page.locator('#n-body').fill('<img src=x onerror=alert(1)>');
+    await expect(page.locator('#wk-preview-title')).toHaveText('Тест новости');
+    await expect(page.locator('#wk-preview-content')).toContainText('<img src=x onerror=alert(1)>');
+    await expect(page.locator('#wk-preview-content img')).toHaveCount(0);
+    await page.locator('#create-news-btn').click();
+    await expect.poll(()=>payload?.title).toBe('Тест новости');
+    expect(payload.body).toBe('<img src=x onerror=alert(1)>');
+});
+test('workspace standard table preview follows pasted data and cell edits',async({page})=>{
+    await login(page);
+    await page.locator('.nav-item[data-page="standards"]').click();
+    await page.getByRole('button',{name:'Создать',exact:true}).click();
+    await page.locator('#std-title').fill('Тест стандарта');
+    await page.locator('#std-content-type').selectOption('table');
+    await page.locator('#paste-table-area').fill('Продукт\tВес\nРис\t100');
+    await expect(page.locator('#wk-preview-content table')).toContainText('Рис');
+    await page.locator('#table-editor-rows tr input').last().fill('150');
+    await expect(page.locator('#wk-preview-content table')).toContainText('150');
+});
+test('workspace employee directory search forwards query to existing server list',async({page})=>{
+    await login(page);
+    let search;
+    await page.route('**/api/admin/users',route=>{search=route.request().postDataJSON();return route.fulfill({json:{users:[]}});});
+    await page.keyboard.press('Control+k');
+    await page.locator('[data-wk-search-mode="users"]').click();
+    await page.getByRole('searchbox').fill('Иванов');
+    await page.getByRole('button',{name:'Найти сотрудников: Иванов'}).click();
+    await expect(page.locator('#users-search')).toHaveValue('Иванов');
+    await expect.poll(()=>search?.search).toBe('Иванов');
+});

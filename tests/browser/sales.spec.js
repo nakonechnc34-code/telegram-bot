@@ -553,3 +553,18 @@ test('V4.7 title controls, single restaurant filter and Moscow cutoff stay visib
   await page.locator('[data-sales-chart-series="total"]').check();
   await expect(reading).toContainText('15:00');
 });
+
+test('V4.7 channel cards show scoped receipts and average checks without inventing unknown values',async ({page})=>{
+  await openSales(page);
+  await page.route('**/api/sales/dashboard',route=>route.fulfill({json:{success:true,data:{overview:{channel:'all'},imports:[],executive_restaurants:[
+    {key:'a',name:'Альфа',current:{sales:1000,hall:800,delivery:200,other:0,hall_checks:8,delivery_checks:null},previous:{sales:800,hall:500,delivery:300,other:0,hall_checks:5,delivery_checks:3}}
+  ]}}}));
+  await page.locator('#sales-sidebar [data-view="channels"]').click();
+  const hall=page.locator('.v47-channel-card').filter({has:page.getByRole('heading',{name:'Зал',exact:true})});
+  const delivery=page.locator('.v47-channel-card').filter({has:page.getByRole('heading',{name:'Доставка',exact:true})});
+  await expect(hall.locator('.v47-channel-mini strong').nth(0)).toHaveText('8');
+  await expect(hall.locator('.v47-channel-mini strong').nth(1)).toContainText('100');
+  await expect(delivery.locator('.v47-channel-mini strong').nth(0)).toHaveText('—');
+  await expect(delivery.locator('.v47-channel-mini strong').nth(1)).toHaveText('—');
+  await expect(page.locator('#exec-analytics-result')).toContainText('Доставка ↓ / зал ↑');
+});

@@ -183,7 +183,11 @@
     }
     const executiveChannelViews=new Set(['overview','restaurants','channels','factors','deviations','discounts']);
     const executiveChannelLabels={all:'Все каналы',hall:'Зал',delivery:'Доставка',other:'Не распределено'};
-    function syncExecutiveChannelFilter(){DOM.workspace.dataset.salesView=state.view;if(state.view!=='overview'){document.querySelector('.v47-page-actions .v47-workspace-select')?.remove();document.querySelector('.v47-page-actions #executive-customize')?.remove();}document.getElementById('sales-channel-field').hidden=!executiveChannelViews.has(state.view);document.getElementById('sales-territory-field').hidden=!(executiveChannelViews.has(state.view)||state.view==='plans');}
+    function syncExecutiveChannelFilter(){DOM.workspace.dataset.salesView=state.view;
+        const headings={overview:['Обзор продаж','Оперативная аналитика товарооборота сети'],restaurants:['Рестораны','Эффективность ресторанов и сравнение показателей'],plans:['План и факт','Дневные планы и фактические продажи из iiko'],factors:['Факторы роста','Вклад количества чеков и среднего чека'],channels:['Каналы продаж','Сравнение зала и доставки'],deviations:['Отклонения','Контроль отрицательной динамики'],reports:['Отчёты','Быстрый доступ к рабочей аналитике'],imports:['Импорт iiko','Загрузка отчётов и история обработки'],settings:['Настройки','Распределение способов оплаты по каналам'],discounts:['Скидки','Сумма и доля скидок']};
+        const heading=headings[state.view];if(heading){document.getElementById('v47-page-title').textContent=heading[0];document.getElementById('v47-page-subtitle').textContent=heading[1];}
+        document.getElementById('sales-mobile-filter-toggle').hidden=['reports','imports'].includes(state.view);
+        if(state.view!=='overview'){document.querySelector('.v47-page-actions .v47-workspace-select')?.remove();document.querySelector('.v47-page-actions #executive-customize')?.remove();}document.getElementById('sales-channel-field').hidden=!executiveChannelViews.has(state.view);document.getElementById('sales-territory-field').hidden=!(executiveChannelViews.has(state.view)||state.view==='plans');}
     async function loadDashboard() {
         syncExecutiveChannelFilter();
         if(state.view==='reports' && state.reportIndex!==null)return;
@@ -194,9 +198,10 @@
         DOM.content.innerHTML = '<div class="loading">Загрузка аналитики…</div>';
         const requestId = ++state.dashboardRequest;
         state.dashboardData=null;
-        const restaurantKey = DOM.restaurantSelect.value || null;
-        const period = DOM.periodSelect.value;
-        if (period !== 'custom') dashboardDateRange();
+        const importHistory=state.view==='imports';
+        const restaurantKey = importHistory?null:DOM.restaurantSelect.value || null;
+        const period = importHistory?'1d':DOM.periodSelect.value;
+        if (!importHistory&&period !== 'custom') dashboardDateRange();
         if (period === 'custom' && (!DOM.dateFrom.value || !DOM.dateTo.value)) {
             DOM.content.innerHTML = '<div class="loading">Выберите начало и конец периода</div>';
             return;
@@ -209,7 +214,7 @@
         try {
             const res = await apiFetch('/api/sales/dashboard', {
                 method: 'POST',
-                body: JSON.stringify({ restaurant_key: restaurantKey, restaurant_keys: effectiveRestaurantKeys(), period, date_from: DOM.dateFrom.value, date_to: DOM.dateTo.value, channel: executiveChannelViews.has(state.view)?DOM.channelSelect.value:'all' }),
+                body: JSON.stringify({ restaurant_key: restaurantKey, restaurant_keys: importHistory?null:effectiveRestaurantKeys(), period, date_from: DOM.dateFrom.value, date_to: DOM.dateTo.value, channel: executiveChannelViews.has(state.view)?DOM.channelSelect.value:'all' }),
             });
 
             if (requestId !== state.dashboardRequest) return;
@@ -293,15 +298,18 @@
         if(!Number.isInteger(index)||!salesReportCatalog[index])return;
         ++state.dashboardRequest;
         state.reportIndex=index;
+        document.getElementById('v47-page-title').textContent=salesReportCatalog[index].name;
+        document.getElementById('v47-page-subtitle').textContent=salesReportCatalog[index].description;
         const prefs=executiveReportPrefs();prefs.recent=[index,...prefs.recent.filter(i=>i!==index)].slice(0,5);executiveSaveReportPrefs(prefs);
         salesReportCatalog[index].open();
         saveReportState();
     }
     function renderReportCatalog(){
         state.reportIndex=null;
+        syncExecutiveChannelFilter();
         sessionStorage.removeItem('wokker_sales_report');
         const prefs=executiveReportPrefs();
-        const shortcuts=(title,ids)=>'<section class="panel executive-report-shortcuts"><h3>'+title+'</h3><div>'+ (ids.length?ids.map(i=>'<button type="button" class="btn btn-secondary" data-report-index="'+i+'">'+esc(salesReportCatalog[i].name)+'</button>').join(''):'<p class="section-note">Пока нет отчётов</p>')+'</div></section>';
+        const shortcuts=(title,ids)=>ids.length?'<section class="panel executive-report-shortcuts"><h3>'+title+'</h3><div>'+ (ids.length?ids.map(i=>'<button type="button" class="btn btn-secondary" data-report-index="'+i+'">'+esc(salesReportCatalog[i].name)+'</button>').join(''):'<p class="section-note">Пока нет отчётов</p>')+'</div></section>':'';
         DOM.content.innerHTML='<div class="intro"><div><h2>Отчёты</h2><p>Быстрый доступ к рабочей аналитике.</p></div></div>'+
           shortcuts('Избранные отчёты',prefs.favorites)+shortcuts('Недавно открытые',prefs.recent)+
           '<section class="panel sales-report-catalog"><h2>Список отчётов</h2><p class="section-note">Выберите отчёт для просмотра и анализа.</p><div class="sales-report-catalog-list"><div class="sales-report-catalog-header"><span>№</span><span>Наименование</span><span>Описание</span><span></span></div>'+

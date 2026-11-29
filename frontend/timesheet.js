@@ -851,6 +851,7 @@ function clearSession(){
     for (const id of ['home-review-card','home-approved-card']) byId(id).hidden = true;
     byId('home-month-label').textContent = '';
     byId('home-approval-queue').textContent = 'Статусы за месяц';
+    resetHomeQueue();
     byId('home-chart').replaceChildren();
     byId('home-period').textContent = '';
     byId('import-form').reset();
@@ -1958,9 +1959,12 @@ async function loadHomeMonth() {
     byId('home-finance').hidden = true;
     for (const id of ['home-review-card','home-approved-card']) byId(id).hidden = true;
     byId('home-approval-queue').textContent = 'Загрузка статусов…';
-    const [finance,approval] = await Promise.allSettled([
+    resetHomeQueue();
+    const [finance,approval,archive,supplements] = await Promise.allSettled([
         api('/api/timesheet/payment-registers/accounts',{method:'GET'}),
-        api('/api/timesheet/approval/overview?' + new URLSearchParams({month:month+'-01'}),{method:'GET'})
+        api('/api/timesheet/approval/overview?' + new URLSearchParams({month:month+'-01'}),{method:'GET'}),
+        api('/api/timesheet/import_attendance/partial_reports',{method:'GET'}),
+        api('/api/timesheet/payment-registers/supplements',{method:'GET'})
     ]);
     if (version !== homeMonthVersion || session !== token || !token || month !== dateInput.value.slice(0,7)) return;
     if (finance.status === 'fulfilled' && Array.isArray(finance.value.accounts)) {
@@ -1971,6 +1975,17 @@ async function loadHomeMonth() {
         }
         byId('home-finance').hidden = false;
     }
+    if(archive.status==='fulfilled'&&Array.isArray(archive.value.records)){
+        const unresolved=archive.value.records.filter(report=>!report.resolved_at).length;
+        byId('home-import-queue').textContent='Отчётов к обработке в списке: '+unresolved;
+        byId('home-import-queue-row').hidden=false;
+    }
+    if(supplements.status==='fulfilled'&&Array.isArray(supplements.value.supplements)&&(supplements.value.can_create===true||supplements.value.can_decide===true)){
+        byId('home-supplement-heading').textContent=supplements.value.can_decide?'Дополнительные выплаты':'Мои заявки на доплаты';
+        byId('home-supplement-queue').textContent='На согласовании: '+supplements.value.supplements.filter(item=>item.state==='pending').length;
+        byId('home-supplement-queue-row').hidden=false;
+    }
+    byId('home-register-queue-row').hidden=byId('home-finance').hidden;
     const statuses = approval.status === 'fulfilled' ? approval.value.restaurants : null;
     if (Array.isArray(statuses) && statuses.length) {
         const reviewed = statuses.filter(r=>['tu_approved','pending'].includes(r.status)).length;
@@ -1997,8 +2012,20 @@ byId('home-approval-link').addEventListener('click',()=>{
     byId('approval-month').value = dateInput.value.slice(0,7);
     showPage(4);
 });
+function resetHomeQueue(){
+    for(const id of ['home-import-queue-row','home-supplement-queue-row','home-register-queue-row'])byId(id).hidden=true;
+    for(const id of ['home-import-queue','home-supplement-queue'])byId(id).textContent='';
+}
+byId('home-import-errors-link').addEventListener('click',()=>{
+    showPage(5);
+    setWorkspaceTab('settings','errors');
+    loadMatchingRegistry();
+});
 byId('home-supplement-link').addEventListener('click',()=>{
     showPage(8);
+    for(const id of ['payment-extra-month','payment-extra-search','payment-extra-state','payment-extra-territory'])byId(id).value='';
+    refreshTerritoryRestaurants('payment-extra-territory','payment-extra-restaurant');
+    byId('payment-extra-restaurant').value='';
     renderPaymentSection('pending');
 });
 

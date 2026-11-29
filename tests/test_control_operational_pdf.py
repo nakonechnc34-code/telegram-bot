@@ -202,11 +202,9 @@ def test_pdf_reference_density_review(tmp_path):
     path.write_bytes(pdf)
     if shutil.which("pdftotext"):
         txt=subprocess.check_output(["pdftotext","-layout",str(path),"-"],text=True)
-        for label in ("2 повторных","17 из","18 в чек-листе","1 из 16","59,6%","Подтверждение проверки","Закрыта"):
-            # Assessed count and total are displayed as separate metric lines.
-            if label=="17 из":
-                continue
+        for label in ("2 повторных","18 в чек-листе","1 из 16","59,6%","Подтверждение проверки","Закрыта"):
             assert label in txt
+        assert data["summary"]["passed"]+data["summary"]["failed"]==17
         assert "Контрольный пункт 3.3." in txt
         assert txt.count("OPERATIONAL 3.0 /")>=7
     folder=Path("artifacts/operational-report")

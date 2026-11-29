@@ -10,7 +10,7 @@ for (const width of [1440,1024,768,390]) {
     const register = {id:27,planned_date:'2026-11-28',state:'confirmed',amount:'4200.00',
       lines:[{user_id:42,employee_name:'Работник',restaurant_key:'a',month_start:'2026-11-01',
         hourly_rate:'350.00',whole_hours:12,amount:'4200.00',debt_after:'75.00'}],
-      events:[{occurred_at:'2026-11-28',action:'confirm',actor_id:1}]};
+      events:[{occurred_at:'2026-11-28',action:'confirm',actor_id:1,note:'Перечисление подтверждено'}]};
     await page.route('**/api/timesheet/**',async route => {
       const path = new URL(route.request().url()).pathname;
       if (path.endsWith('/restaurants')) return route.fulfill({json:{restaurants:[{key:'a',name:'А'}]}});
@@ -53,6 +53,20 @@ for (const width of [1440,1024,768,390]) {
     const drawer = page.getByRole('dialog',{name:/Реестр №27/});
     await expect(drawer).toBeVisible();
     await expect(drawer).toContainText('Часы выплаты: 12');
+    await expect(drawer.locator('#payment-register-meta > div').filter({has:page.locator('dt',{hasText:'Плановая дата'})}).locator('dd')).toHaveText('28.11.2026');
+    await expect(drawer.locator('#payment-line-rows tr td').nth(2)).toHaveText('11.2026');
+    await expect(drawer.locator('#payment-line-rows tr td').nth(5)).toHaveText(/4\s200,00 ₽/);
+    await expect(drawer.locator('#payment-events li')).toHaveCount(1);
+    await expect(drawer.locator('#payment-events')).toContainText('28.11.2026');
+    await expect(drawer.locator('#payment-events')).toContainText('Перечисление подтверждено');
+    await expect(drawer.locator('#payment-events-empty')).toBeHidden();
+    await drawer.locator('#payment-register-unit').selectOption('rubles');
+    await expect(drawer.locator('#payment-line-rows tr td').nth(4)).toBeHidden();
+    await expect(drawer.locator('#payment-line-rows tr td').nth(5)).toBeVisible();
+    await drawer.locator('#payment-register-unit').selectOption('hours');
+    await expect(drawer.locator('#payment-line-rows tr td').nth(4)).toBeVisible();
+    await expect(drawer.locator('#payment-line-rows tr td').nth(5)).toBeHidden();
+    await drawer.locator('#payment-register-unit').selectOption('all');
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     const download = page.waitForEvent('download');
     await drawer.getByRole('button',{name:'Скачать «Выплаты часами»'}).click();

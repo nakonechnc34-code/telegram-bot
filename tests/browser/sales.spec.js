@@ -799,3 +799,34 @@ test('V4.7 analytics share the reference filter surface and section headings',as
     else await expect(page.locator('#sales-channel-select')).toBeVisible();
   }
 });
+
+
+test('V4.7 passport groups restaurants by territory and calculates weighted totals',async ({page})=>{
+  await openSales(page);
+  const restaurant=(key,name,id,territory,current,previous)=>({key,name,territory_manager_id:id,territory_manager_name:territory,current,previous});
+  const m=(sales,checks)=>({sales,checks,avg_check:sales/checks});
+  const rows=[
+    restaurant('a','Альфа','1','Север',m(1000,10),m(600,6)),
+    restaurant('b','Бета','1','Север',m(500,2),m(400,4)),
+    restaurant('c','Гамма','2','Юг',m(500,8),m(500,10))
+  ];
+  await page.route('**/api/sales/dashboard',route=>route.fulfill({json:{success:true,data:{overview:{channel:'all'},imports:[],executive_restaurants:rows}}}));
+  await page.locator('#sales-sidebar [data-view="restaurants"]').click();
+  const result=page.locator('#exec-analytics-result');
+  await expect(result.locator('.v47-passport-group')).toHaveText(['Север · 2','Юг · 1']);
+  const totals=result.locator('.v47-passport-total');
+  await expect(totals).toHaveCount(3);
+  await expect(totals.first().locator('td').nth(0)).toContainText(/2\s?000/);
+  await expect(totals.first().locator('td').nth(1)).toHaveText('20');
+  await expect(totals.first().locator('td').nth(2)).toContainText('100');
+  await expect(totals.nth(1).locator('td').nth(2)).toContainText('125');
+  await expect(totals.nth(1).locator('td').nth(5)).toHaveText('75.0%');
+  await expect(result.locator('.v47-passport-link')).toHaveCount(3);
+  await result.getByRole('button',{name:'Бета →',exact:true}).click();
+  await expect(page.getByRole('dialog',{name:'Бета',exact:true})).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.locator('#exec-rest-search').fill('Гамма');
+  await expect(result.locator('.v47-passport-group')).toHaveText(['Юг · 1']);
+  await expect(result.locator('.v47-passport-link')).toHaveCount(1);
+  await expect(totals.first().locator('td').nth(5)).toHaveText('100.0%');
+});

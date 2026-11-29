@@ -191,6 +191,16 @@ for(const viewport of [{width:1440,height:900},{width:390,height:844}]) {
           await button.click();
           await expect(form).toBeHidden();
           await expect(button).toHaveAttribute('aria-expanded','false');
+          if(workingTab==='coefficients'){
+            await page.locator('#payment-company-rows tr').last().getByRole('button',{name:'Добавить версию'}).click();
+            await expect(form.locator('[name=company_id]')).toHaveValue('2');
+            await button.click();
+            await expect(form).toBeHidden();
+          }
+          if(viewport.width===1440){
+            const table=page.locator('#payment-company-history .tablebox');
+            expect(await table.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(1);
+          }
         }
         if(workingTab==='kinds')await expect(page.locator('#kind-rows tr')).toHaveCount(5);
         if(workingTab==='options')await expect(page.locator('#workspace-options-form [name=suggestions]')).toBeChecked();

@@ -1879,47 +1879,92 @@ async function loadAdmins() {
 }
 
 async function openEditPermissions(uid) {
-    const meta = _adminPermsMap[uid] || { name: '', permissions: {} };
-    const name = meta.name;
+    if (!isSuperAdmin() || !_adminPermsMap[uid]) return;
+    const meta = _adminPermsMap[uid];
     const activePerms = meta.permissions || {};
-
-    let permsList = [];
+    const sessionToken = getToken();
+    const sameSession = () => isSuperAdmin() && !!sessionToken && getToken() === sessionToken;
+    const onAdminsPage = () => $('page-content').dataset.page === 'admins';
+    let permsList;
     try {
         const data = await api('/api/admin/permissions-list', {});
-        permsList = data.permissions || [];
+        if (!sameSession() || !onAdminsPage()) return;
+        if (!Array.isArray(data.permissions) || !data.permissions.length) throw new Error('Список разрешений пуст');
+        permsList = data.permissions;
     } catch (e) { toast('Ошибка загрузки списка прав', 'error'); return; }
-
-    let html = `<div class="form-group">
-        <label style="margin-bottom:16px; display:block; font-size:15px;">Права для: <strong>${esc(name)}</strong></label>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">`;
-
-    permsList.forEach(p => {
-        const checked = activePerms[p.key] ? 'checked' : '';
-        html += `<label style="display:flex;align-items:flex-start;gap:8px;font-size:13px;cursor:pointer;line-height:1.3;padding:8px; border:1px solid var(--border); border-radius:6px; background:#f8fafc;">
-            <input type="checkbox" class="perm-checkbox" value="${esc(p.key)}" ${checked} style="margin-top:2px;">
-            <span>${esc(p.label)}</span>
-        </label>`;
-    });
-
-    html += `</div></div><div class="form-hint error" id="perm-error"></div>`;
-
-    openModal('Настройка прав администратора', html, `<button class="btn btn--ghost" onclick="closeModal()">Отмена</button><button class="btn btn--primary" id="perm-save">Сохранить</button>`);
-
-    $('perm-save').addEventListener('click', async () => {
-        const errEl = $('perm-error'); errEl.textContent = '';
-        const newPerms = {};
-        document.querySelectorAll('.perm-checkbox:checked').forEach(cb => {
-            newPerms[cb.value] = true;
-        });
-
+    // Categories are presentation only. The server remains the source of permission keys.
+    const groups = [
+        ['Сотрудники', ['users_create','users_edit','users_fire']],
+        ['Медицинские книжки', ['medbook_edit','medbook_doctors_manage','medbook_tests_manage','medbook_vaccines_manage']],
+        ['Рестораны и справочники', ['restaurant_tu','restaurant_create','restaurant_edit','positions_edit','citizenships_edit']],
+        ['Новости и стандарты', ['news_write','news_edit','news_suggest','standards_edit']],
+        ['Коммуникации и обучение', ['faq_edit','questions_reply','certification_edit','academy_edit']],
+        ['Чек-листы', ['checklist_create','checklist_edit']],
+        ['Доступ к платформам', ['timesheet_access','sales_access']]
+    ];
+    const known = new Set(groups.flatMap(g => g[1]));
+    groups.push(['Другие разрешения', permsList.filter(p => !known.has(p.key)).map(p => p.key)]);
+    const before = new Set(permsList.filter(p => activePerms[p.key]).map(p => p.key));
+    const escape = esc;
+    const sections = groups.map(([title, keys]) => {
+        const list = permsList.filter(p => keys.includes(p.key));
+        if (!list.length) return '';
+        return `<fieldset class="workspace-perm-group"><legend>${escape(title)}</legend>
+            <div class="workspace-perm-grid">${list.map(p => `<label class="workspace-perm-item"><input type="checkbox" class="perm-checkbox" value="${escape(p.key)}" ${before.has(p.key) ? 'checked' : ''}><span>${escape(p.label)}</span></label>`).join('')}</div></fieldset>`;
+    }).join('');
+    openModal('Настройка прав администратора', `
+        <div class="workspace-perm-heading"><div><strong>${escape(meta.name)}</strong><p>Индивидуальные разрешения. Полномочия, наследуемые по роли, могут действовать независимо от этого списка.</p></div><output id="perm-count" aria-live="polite"></output></div>
+        <div class="workspace-perm-toolbar"><input class="form-input" id="perm-search" type="search" placeholder="Поиск разрешений" aria-label="Поиск разрешений"><label><input id="perm-assigned" type="checkbox"> Только назначенные</label></div>
+        <div id="perm-groups">${sections}</div><p id="perm-empty" hidden>Разрешения не найдены</p><div class="form-hint error" id="perm-error" role="alert"></div>
+        `, `<button class="btn btn--ghost" id="perm-cancel">Отмена</button><button class="btn btn--primary" id="perm-save">Сохранить</button>`, {wide:true});
+    const body = $('modal-body'), save = $('perm-save'), cancel = $('perm-cancel');
+    const boxes = [...body.querySelectorAll('.perm-checkbox')];
+    const selection = () => new Set(boxes.filter(c => c.checked).map(c => c.value));
+    const update = () => {
+        const chosen = selection();
+        $('perm-count').textContent = 'Назначено ' + chosen.size + ' из ' + boxes.length;
+        const q = $('perm-search').value.trim().toLocaleLowerCase('ru');
+        for (const box of boxes) {
+            const item = box.closest('label');
+            item.hidden = ($('perm-assigned').checked && !box.checked) || !(item.textContent + ' ' + box.value).toLocaleLowerCase('ru').includes(q);
+        }
+        let visible = 0;
+        for (const group of body.querySelectorAll('.workspace-perm-group')) {
+            group.hidden = !group.querySelector('.workspace-perm-item:not([hidden])');
+            if (!group.hidden) visible++;
+        }
+        $('perm-empty').hidden = visible > 0;
+        save.disabled = chosen.size === before.size && [...chosen].every(k => before.has(k));
+    };
+    $('perm-search').addEventListener('input', update);
+    $('perm-assigned').addEventListener('change', update);
+    boxes.forEach(box => box.addEventListener('change', update));
+    cancel.addEventListener('click', () => closeModal());
+    update();
+    save.addEventListener('click', async () => {
+        if (!sameSession() || !onAdminsPage() || save.disabled) return;
+        const chosen = selection();
+        const added = [...chosen].filter(k => !before.has(k)).length;
+        const removed = [...before].filter(k => !chosen.has(k)).length;
+        if (!window.confirm('Изменить права? Добавлено: ' + added + ', отозвано: ' + removed + '.')) return;
+        const errEl = $('perm-error');
+        errEl.textContent = '';
+        save.disabled = true; cancel.disabled = true;
+        boxes.forEach(box => { box.disabled = true; });
         try {
-            await api('/api/admin/set-permissions', { user_id: uid, permissions: newPerms });
+            await api('/api/admin/set-permissions', { user_id: uid, permissions: Object.fromEntries([...chosen].map(k => [k,true])) });
             clearCache();
+            if (!sameSession() || !onAdminsPage()) return;
             toast('Права обновлены', 'success');
-            closeModal();
-            loadAdmins();
+            if (save.isConnected) closeModal();
+            await loadAdmins();
         } catch (e) {
-            errEl.textContent = 'Ошибка: ' + e.message;
+            if (errEl.isConnected) errEl.textContent = 'Ошибка: ' + e.message;
+        } finally {
+            if (save.isConnected && $('modal-overlay').classList.contains('show')) {
+                boxes.forEach(box => { box.disabled = false; });
+                cancel.disabled = false; update();
+            }
         }
     });
 }

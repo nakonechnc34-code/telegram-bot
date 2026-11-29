@@ -16,6 +16,13 @@
         <article class="sd-metric"><div class="sd-metric__head"><span class="sd-metric__label">Открытые вопросы</span><span class="sd-metric__icon" aria-hidden="true">?</span></div><strong class="sd-metric__value" id="stat-questions">—</strong></article>
       </div>
       <div id="sd-error" role="alert" hidden></div>
+      <section class="workspace-quick" aria-label="Быстрые переходы"><strong>Быстрые переходы</strong>
+        <button type="button" data-sd-page="users">Сотрудники →</button>
+        <button type="button" data-sd-page="medbooks">Медкнижки →</button>
+        <button type="button" data-sd-page="restaurants">Рестораны →</button>
+        <button type="button" data-sd-page="admins">Права доступа →</button>
+        <button type="button" data-sd-page="audit">История →</button>
+      </section>
       <div class="sd-panels">
         <section class="sd-panel" aria-label="Открытые вопросы">
           <div class="sd-panel__head"><h4>Открытые вопросы</h4><button class="sd-link" type="button" data-sd-page="questions">Все вопросы →</button></div>
@@ -38,7 +45,11 @@
     const current = root.querySelector('.sd-dashboard');
     current.querySelector('#sd-refresh').addEventListener('click', () => { clearCache(); navigate('dashboard'); });
     current.querySelectorAll('[data-sd-page]').forEach(button => {
-      button.addEventListener('click', () => navigate(button.dataset.sdPage));
+      const nav = [...document.querySelectorAll('#nav .nav-item')].find(el => el.dataset.page === button.dataset.sdPage);
+      if (!nav || nav.hidden || getComputedStyle(nav).display === 'none') { button.hidden = true; return; }
+      button.addEventListener('click', () => {
+        if (getToken() && !nav.hidden && getComputedStyle(nav).display !== 'none') nav.click();
+      });
     });
     try {
       const data = await cachedApi('/api/admin/dashboard/summary', {}, 10000);

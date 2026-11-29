@@ -291,3 +291,26 @@ body { background:var(--bg-body); font-family:system-ui,-apple-system,"Segoe UI"
 @media(max-width:768px) { #app .main { margin-left:0; padding:16px; } #app .topbar { margin:-16px -16px 16px; padding:0 16px; } #app .topbar-search { display:none; } #app .sd-metric:nth-child(2) { border-right:0; } #app .sd-metric:nth-child(-n+2) { border-bottom:1px solid var(--border); } }
 @media(max-width:370px) { #app .sd-metric { border-right:0; border-bottom:1px solid var(--border); } #app .sd-metric:last-child { border-bottom:0; } }
 @media(prefers-reduced-motion:no-preference) { .workspace-dialog[open] { animation:workspace-enter .16s ease-out; } @keyframes workspace-enter { from{opacity:0;transform:translateY(-5px)} to{opacity:1;transform:translateY(0)} } }
+
+/* Workspace 10.2: permission editor. */
+.workspace-perm-heading{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;padding:0 0 16px}
+.workspace-perm-heading strong{font-size:17px}
+.workspace-perm-heading p{font-size:12px;color:var(--text-sec);margin:5px 0 0;max-width:460px}
+#perm-count{white-space:nowrap;font-size:12px;font-weight:650;color:var(--primary);background:var(--primary-bg);border-radius:6px;padding:7px 10px}
+.workspace-perm-toolbar{display:flex;align-items:center;gap:15px;flex-wrap:wrap;margin-bottom:16px}
+.workspace-perm-toolbar .form-input{flex:1;min-width:170px}
+.workspace-perm-toolbar label{font-size:13px;display:flex;align-items:center;gap:7px}
+.workspace-perm-group{border:1px solid var(--border);padding:11px 12px 12px;margin:0 0 12px;border-radius:8px;min-width:0}
+.workspace-perm-group legend{padding:0 6px;font-size:13px;font-weight:700;color:var(--text-main)}
+.workspace-perm-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
+.workspace-perm-item{display:flex;align-items:flex-start;gap:9px;padding:9px;font-size:13px;line-height:1.35;border:1px solid var(--border);border-radius:6px;cursor:pointer;background:#fff}
+.workspace-perm-item:has(input:checked){background:var(--primary-bg);border-color:#A8B9EF}
+.workspace-perm-item input{accent-color:var(--primary);margin-top:2px;flex:none}
+.workspace-perm-item[hidden],.workspace-perm-group[hidden]{display:none}
+#perm-empty{padding:14px;color:var(--text-sec)}
+.modal:has(#perm-groups){max-width:790px}
+@media(max-width:600px){.workspace-perm-grid{grid-template-columns:1fr}.workspace-perm-heading{flex-wrap:wrap}}
+.workspace-quick{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:14px 18px;background:white;border:1px solid var(--border);border-radius:10px}
+.workspace-quick strong{font-size:13px;margin-right:5px}
+.workspace-quick button{background:#F5F7FA;border:1px solid var(--border);border-radius:6px;padding:8px 11px;color:var(--text-main);font:inherit;font-size:12px;cursor:pointer}
+.workspace-quick button:hover{background:var(--primary-bg);color:var(--primary-hov)}

@@ -110,3 +110,44 @@ test('Workspace navigation does not open on login screen', async ({ page }) => {
   await page.keyboard.press('Control+k');
   await expect(page.getByRole('dialog', { name: 'Поиск разделов' })).not.toBeVisible();
 });
+
+const workspacePermissions = [{"key":"users_create","label":"Добавлять сотрудников"},{"key":"users_edit","label":"Редактировать сотрудников"},{"key":"users_fire","label":"Увольнять сотрудников"},{"key":"citizenships_edit","label":"Управлять гражданствами"},{"key":"medbook_edit","label":"Заполнять медкнижки"},{"key":"medbook_doctors_manage","label":"Врачи: добавление и сроки"},{"key":"medbook_tests_manage","label":"Анализы: добавление и сроки"},{"key":"medbook_vaccines_manage","label":"Прививки: добавление и сроки"},{"key":"restaurant_tu","label":"Менять ТУ у ресторанов"},{"key":"restaurant_create","label":"Добавлять рестораны"},{"key":"restaurant_edit","label":"Редактировать рестораны"},{"key":"standards_edit","label":"Предлагать стандарты"},{"key":"checklist_create","label":"Создавать чек-листы"},{"key":"checklist_edit","label":"Редактировать чек-листы"},{"key":"news_write","label":"Писать новости"},{"key":"news_edit","label":"Редактировать новости"},{"key":"news_suggest","label":"Предлагать новости"},{"key":"faq_edit","label":"Редактировать FAQ"},{"key":"positions_edit","label":"Управлять должностями"},{"key":"questions_reply","label":"Отвечать на вопросы"},{"key":"certification_edit","label":"Управлять вопросами сертификации"},{"key":"academy_edit","label":"Управлять Академией"},{"key":"timesheet_access","label":"Доступ к Табелю"},{"key":"sales_access","label":"Доступ к WOKKER Sales"}];
+test('permission editor keeps hidden selections and submits existing server keys only', async ({ page }) => {
+  await login(page);
+  await page.route('**/api/admin/admins', route => route.fulfill({ json: { admins: [
+    { user_id: 17, full_name:'Тестовый менеджер', login:'def34', is_super_admin:false, permissions:{users_create:true,news_write:true} },
+    { user_id: 1, full_name:'Супер', login:'abc12', is_super_admin:true, permissions:{} }
+  ] }}));
+  await page.route('**/api/admin/permissions-list', route => route.fulfill({json:{permissions:workspacePermissions}}));
+  let saved;
+  await page.route('**/api/admin/set-permissions', route => { saved=route.request().postDataJSON(); return route.fulfill({json:{ok:true}}); });
+  await page.locator('.nav-item[data-page="admins"]').click();
+  await expect(page.getByRole('button',{name:'Права',exact:true})).toHaveCount(1);
+  await page.getByRole('button',{name:'Права',exact:true}).click();
+  await expect(page.locator('.perm-checkbox')).toHaveCount(24);
+  await expect(page.locator('#perm-count')).toHaveText('Назначено 2 из 24');
+  await expect(page.locator('#perm-save')).toBeDisabled();
+  await page.locator('#perm-search').fill('доступ к wokker sales');
+  await page.locator('.perm-checkbox[value="sales_access"]').check();
+  await expect(page.locator('#perm-count')).toHaveText('Назначено 3 из 24');
+  await page.locator('#perm-search').clear();
+  await page.locator('#perm-assigned').check();
+  await page.locator('.perm-checkbox[value="users_create"]').uncheck();
+  await expect(page.locator('#perm-count')).toHaveText('Назначено 2 из 24');
+  page.once('dialog', d=>d.accept());
+  await page.locator('#perm-save').click();
+  await expect.poll(()=>saved).toEqual({user_id:17,permissions:{news_write:true,sales_access:true}});
+  await expect(page.locator('#modal-overlay')).not.toBeVisible();
+});
+test('dashboard quick links respect existing hidden administrator navigation', async ({page}) => {
+  await mockBackend(page);
+  await page.route('**/api/admin/me', route=>route.fulfill({json:{profile:{...admin,is_super_admin:false,is_hr:false,position:'Менеджер'}}}));
+  await page.goto('/admin.html');
+  await page.locator('#login-login').fill('abc12');
+  await page.locator('#login-password').fill('test-password');
+  await page.locator('#login-btn').click();
+  await expect(page.locator('.workspace-quick')).toBeVisible();
+  await expect(page.locator('.workspace-quick [data-sd-page="admins"]')).toBeHidden();
+  await page.locator('.workspace-quick [data-sd-page="users"]').click();
+  await expect(page.locator('#users-search')).toBeVisible();
+});

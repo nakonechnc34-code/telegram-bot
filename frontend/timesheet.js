@@ -1747,6 +1747,7 @@ function setWorkspaceTab(kind, value) {
     });
 }
 function closeFinanceForms(){
+    byId('payment-company-history').querySelector('.tablebox').scrollLeft=0;
     for(const kind of ['company','coefficient']){
         byId('payment-'+kind+'-form').hidden=true;
         const button=byId('payment-'+kind+'-add');button.setAttribute('aria-expanded','false');
@@ -2563,9 +2564,15 @@ byId('directory-form').addEventListener('submit',async e=>{
     }catch(error){if(revision===sessionRevision&&directorySelection===selection)byId('directory-status').textContent=error.message;}
     finally{button.disabled=false;}
 });
+function formatDirectoryCoefficient(value){
+    if(value==null||value==='')return '—';
+    const text=String(value),match=/^(\d+)(?:\.(\d+))?$/.exec(text);
+    return match?match[1]+','+(match[2]||'').replace(/0+$/,'').padEnd(2,'0'):text;
+}
 function renderCompanyDirectory(){
     const body=byId('payment-company-rows'),history=settingsSection==='coefficients';
     body.replaceChildren();
+    byId('payment-company-history').querySelector('.tablebox').scrollLeft=0;
     byId('payment-company-history').dataset.mode=history?'coefficients':'companies';
     byId('payment-company-author-heading').textContent=history?'Автор (ID)':'Изменил (ID)';
     const date=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
@@ -2573,7 +2580,7 @@ function renderCompanyDirectory(){
         const versions=[...(company.history||[])].sort((a,b)=>String(b.from).localeCompare(String(a.from)));
         const current=versions.find(item=>item.from&&item.from<=date);
         for(const item of history?versions:[current||{}]){
-            const row=fillPaymentRow(body,[company.name,company.active?'Активна':'Неактивна',item.coefficient,item.from,history?item.created_by:company.updated_by??company.created_by,item.created_at,company.tax_id,null]);
+            const row=fillPaymentRow(body,[company.name,company.active?'Активна':'Неактивна',formatDirectoryCoefficient(item.coefficient),item.from?attendanceHistoryDate(item.from):null,history?item.created_by:company.updated_by??company.created_by,item.created_at?attendanceHistoryDate(item.created_at):null,company.tax_id,null]);
             const name=document.createElement('strong'),id=document.createElement('small');name.textContent=company.name;id.textContent='№'+company.id;row.cells[0].replaceChildren(name,id);
             const badge=document.createElement('span');badge.className='badge '+(company.active?'ok':'warn');badge.textContent=row.cells[1].textContent;row.cells[1].replaceChildren(badge);
             const edit=document.createElement('button');edit.type='button';

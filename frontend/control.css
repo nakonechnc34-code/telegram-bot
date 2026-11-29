@@ -17,3 +17,11 @@ select,textarea{font:inherit;max-width:100%;padding:10px;border:1px solid #aaa;b
   .layout main > section:not(#checksPanel):not(#tasksPanel){display:none!important}
   .mobile-nav [data-target="tasks"] span{white-space:nowrap}
 }
+
+.check-report{display:grid;gap:10px}
+.check-report h2,.check-report h3,.check-report p{margin:4px 0}
+.report-answer{display:grid;gap:6px;border:1px solid #e5e7eb;border-radius:10px;padding:12px}
+.report-answer[data-answer="no"]{border-left:4px solid #d71920}
+.report-answer[data-answer="yes"]{border-left:4px solid #18864b}
+.report-answer span{font-size:14px}
+@media(max-width:650px){.desktop-task-management{display:none!important}}

@@ -20,8 +20,8 @@ for(const width of [1440,390]){
     await expect(page.locator('#home-restaurants')).toHaveText('2');
     await openAttendanceNavigation(page);
     await page.locator('aside nav [data-page="1"]').click();
-    await page.locator('#date').fill('2026-10-15');
-    await page.locator('#date').dispatchEvent('change');
+    await page.locator('#matrix-month').fill('2026-10');
+    await page.locator('#matrix-month').dispatchEvent('change');
     await page.locator('#restaurant-filter').selectOption('b');
     await page.locator('#matrix-approval-link').click();
     await expect(page.locator('#approval-month')).toHaveValue('2026-10');

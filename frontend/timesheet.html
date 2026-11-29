@@ -138,6 +138,38 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
 }
 @media(max-width:850px){#settings-navigation{grid-area:auto}}
 @media(max-width:560px){.toolbar>*{max-width:100%}main>div{min-width:0}.drop{min-height:225px}}
+/* Approved calendar composition and compact empty states. */
+#matrix-work-panel{min-width:0;max-width:100%;margin-top:12px}
+#matrix-heading-actions{justify-content:flex-end}
+.matrix-controls{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;align-items:end}
+.matrix-controls>*{min-width:0;max-width:100%}
+.matrix-controls input,.matrix-controls select{width:100%;min-width:0;max-width:100%}
+#matrix-day-field{grid-column:1/-1;max-width:240px}
+.matrix-period-row,.matrix-footer{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-block:8px}
+.matrix-period-row .matrix-legend{margin:0;gap:8px}
+#matrix-scroll{width:100%;max-width:100%;max-height:490px;overflow:auto}
+#matrix-scroll th:not(:first-child):not(:nth-child(2)){min-width:35px;padding:8px 4px;white-space:nowrap}
+#matrix-scroll td:not(:first-child):not(:nth-child(2)){padding:3px 4px}
+#matrix-scroll .cell-button{min-width:30px;min-height:32px;padding:3px 5px}
+#matrix-scroll .cell-button:not(.has-hours):not(.has-status):not(.is-edited){background:transparent;border-color:transparent}
+#matrix-restaurant-summary{flex:1}
+#rounding-form{display:grid;grid-template-columns:minmax(0,1fr);justify-items:start}
+#rounding-form label,#rounding-form select{width:100%;min-width:0}
+#rounding-history{margin-top:18px;border-top:1px solid var(--line);padding-top:16px}
+.empty-result:not(:empty){text-align:center;padding:24px 12px;color:var(--muted)}
+#report-initial{min-height:160px}
+@media(max-width:850px){.matrix-controls{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:560px){
+  .matrix-controls,#reports-form,#staff-panel .filters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  #reports-form>*,#staff-panel .filters>*{min-width:0;max-width:100%}
+  #reports-form button[type=submit]{grid-column:1/-1;justify-self:start}
+  #matrix-heading-actions{justify-content:flex-start;align-items:flex-start}
+  .matrix-period-row{align-items:flex-start}
+  .matrix-period-row .matrix-legend{width:100%;font-size:11px}
+  #matrix-scroll .employee-col{min-width:130px;max-width:150px;white-space:normal}
+  #matrix-scroll td:nth-child(2){min-width:45px}
+  #matrix-restaurant-summary{flex-basis:100%}
+}
 </style>
 <script src="/timesheet.js" defer></script>
 </head>
@@ -165,8 +197,8 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
       <p id="staff-status" role="status"></p>
       <div class="tablebox"><table><thead><tr><th>Сотрудник</th><th>Ресторан</th><th>Территория</th><th>Ставка в час</th><th>Действия</th></tr></thead><tbody id="staff-rows"></tbody></table></div>
     </section>
-    <section class="panel" id="staff-rate-requests" hidden><div class="panelhead"><h2>Запросы на изменение ставки</h2></div><p id="staff-request-status" role="status"></p><div class="tablebox"><table><thead><tr><th>Сотрудник</th><th>Новая ставка</th><th>Причина</th><th>Статус</th><th>Решение</th></tr></thead><tbody id="staff-request-rows"></tbody></table></div></section>
-    <section class="panel" id="staff-rate-history" hidden><div class="panelhead"><h2>История ставок</h2></div><p id="staff-history-status" role="status"></p><div class="tablebox"><table><thead><tr><th>Сотрудник</th><th>Было</th><th>Стало</th><th>Дата</th><th>Автор</th></tr></thead><tbody id="staff-history-rows"></tbody></table></div></section>
+    <section class="panel" id="staff-rate-requests" hidden><div class="panelhead"><h2>Запросы на изменение ставки</h2></div><p id="staff-request-status" class="empty-result" role="status"></p><div class="tablebox" id="staff-request-table" hidden><table><thead><tr><th>Сотрудник</th><th>Новая ставка</th><th>Причина</th><th>Статус</th><th>Решение</th></tr></thead><tbody id="staff-request-rows"></tbody></table></div></section>
+    <section class="panel" id="staff-rate-history" hidden><div class="panelhead"><h2>История ставок</h2></div><p id="staff-history-status" class="empty-result" role="status"></p><div class="tablebox" id="staff-history-table" hidden><table><thead><tr><th>Сотрудник</th><th>Было</th><th>Стало</th><th>Дата</th><th>Автор</th></tr></thead><tbody id="staff-history-rows"></tbody></table></div></section>
     <dialog class="drawer" id="staff-card" aria-labelledby="staff-card-title">
       <div class="panelhead"><h2 id="staff-card-title"></h2><form method="dialog"><button>Закрыть</button></form></div>
       <dl class="details" id="staff-card-details"></dl>
@@ -327,7 +359,7 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
     </form>
   </section>
   </div>
-  <div id="reports-panel" hidden><section class="panel" id="reports-hours"><h2>Сформировать отчёт</h2><p class="sub">Рабочее время и утверждённые начисления — разные отчёты. Остатки и выплаты формируются за полный месяц.</p><form id="reports-form" class="toolbar"><label>Месяц <input name="month" type="month"></label><label>С даты <input name="date_from" type="date" required></label><label>До даты <input name="date_to" type="date" required></label><label id="report-territory-field" hidden>Территория <select name="territory" id="report-territory"><option value="">Все территории</option></select></label><label>Ресторан <select name="restaurant" id="report-restaurant"><option value="">Все рестораны</option></select></label><label id="report-company-field" hidden>Компания (связанные счета) <select name="company"><option value="">Все компании</option></select></label><label>Сотрудник <input type="search" name="search" maxlength="200" placeholder="ФИО, табельный номер, ID"></label><label>Вид отчёта <select name="report_type"><option value="hours">Отработанное время</option><option value="accruals">Утверждённые начисления</option><option value="balances" hidden disabled>Остатки и выплаты</option></select></label><button class="primary" type="submit">Сформировать отчёт</button></form><p id="reports-status" role="status"></p><section id="report-preview" class="panel" hidden><div id="report-print-area"><h2 id="report-title"></h2><p id="report-period"></p><p id="report-notice" class="sub"></p><div class="tablebox"><table><thead id="report-head"></thead><tbody id="report-rows"></tbody></table></div><p id="report-empty" class="sub" hidden>Данных по выборке нет</p></div><div class="actions"><button type="button" id="report-export" disabled>Скачать Excel</button><button type="button" id="report-print" disabled>Печать / PDF</button></div></section><div class="actions"><button type="button" class="quiet" data-page="12">КОЛ · фактические выплаты</button></div></section>
+  <div id="reports-panel" hidden><section class="panel" id="reports-hours"><h2>Сформировать отчёт</h2><p class="sub">Рабочее время и утверждённые начисления — разные отчёты. Остатки и выплаты формируются за полный месяц.</p><form id="reports-form" class="toolbar"><label>Месяц <input name="month" type="month"></label><label>С даты <input name="date_from" type="date" required></label><label>До даты <input name="date_to" type="date" required></label><label id="report-territory-field" hidden>Территория <select name="territory" id="report-territory"><option value="">Все территории</option></select></label><label>Ресторан <select name="restaurant" id="report-restaurant"><option value="">Все рестораны</option></select></label><label id="report-company-field" hidden>Компания (связанные счета) <select name="company"><option value="">Все компании</option></select></label><label>Сотрудник <input type="search" name="search" maxlength="200" placeholder="ФИО, табельный номер, ID"></label><label>Вид отчёта <select name="report_type"><option value="hours">Отработанное время</option><option value="accruals">Утверждённые начисления</option><option value="balances" hidden disabled>Остатки и выплаты</option></select></label><button class="primary" type="submit">Сформировать отчёт</button></form><p id="reports-status" role="status"></p><div class="empty" id="report-initial"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l4 4v14H6zM14 3v5h4M9 12h6m-6 4h6" fill="none" stroke="currentColor" stroke-width="1.5"/></svg><h3>Отчёт ещё не сформирован</h3><p>Выберите параметры и сформируйте отчёт.</p></div><section id="report-preview" class="panel" hidden><div id="report-print-area"><h2 id="report-title"></h2><p id="report-period"></p><p id="report-notice" class="sub"></p><div class="tablebox"><table><thead id="report-head"></thead><tbody id="report-rows"></tbody></table></div><p id="report-empty" class="sub" hidden>Данных по выборке нет</p></div><div class="actions"><button type="button" id="report-export" disabled>Скачать Excel</button><button type="button" id="report-print" disabled>Печать / PDF</button></div></section><div class="actions"><button type="button" class="quiet" data-page="12">КОЛ · фактические выплаты</button></div></section>
   <section class="panel" id="reports-kol"><h2>КОЛ</h2><p class="sub">Фактически проведённые выплаты / товарооборот × 100%. Если данных недостаточно, показатель не рассчитывается.</p>
     <form id="kol-form" class="toolbar">
       <label>С <input name="date_from" type="date" required></label>
@@ -403,7 +435,7 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
       <div class="panelhead"><h2>Строки на проверке</h2></div>
       <div id="settings-errors-content"></div>
     </section>
-    <section class="panel" id="settings-work"><h2>Округление рабочего времени</h2><p>Настройка применяется к расчётам рабочего времени. Утверждённые начисления сохраняются.</p><p id="rounding-status" role="status"></p><form id="rounding-form" hidden class="toolbar"><label>Интервал <select id="rounding-step"><option value="1">1 мин.</option><option value="5">5 мин.</option><option value="10">10 мин.</option><option value="15">15 мин.</option><option value="30">30 мин.</option><option value="60">60 мин.</option></select></label><button type="submit" disabled>Сохранить</button></form><div id="rounding-history" hidden><h3>История изменений</h3><div class="tablebox"><table><thead><tr><th>Дата</th><th>Автор (ID)</th><th>Было</th><th>Стало</th></tr></thead><tbody id="rounding-rows"></tbody></table></div></div></section>  <div id="settings-companies" hidden><section class="panel" id="payment-companies" hidden>
+    <section class="panel" id="settings-work"><h2>Округление рабочего времени</h2><p>Настройка применяется к расчётам рабочего времени. Утверждённые начисления сохраняются.</p><p id="rounding-status" role="status"></p><form id="rounding-form" hidden class="toolbar"><label>Интервал <select id="rounding-step"><option value="1">1 мин.</option><option value="5">5 мин.</option><option value="10">10 мин.</option><option value="15">15 мин.</option><option value="30">30 мин.</option><option value="60">60 мин.</option></select></label><button type="submit" class="primary" disabled>Сохранить шаг</button></form><div id="rounding-history" hidden><h3>История округления</h3><div class="empty" id="rounding-empty" hidden><h3>Изменений пока нет</h3><p>История появится после изменения шага.</p></div><div class="tablebox" id="rounding-table"><table><thead><tr><th>Дата</th><th>Автор (ID)</th><th>Было</th><th>Стало</th></tr></thead><tbody id="rounding-rows"></tbody></table></div></div></section>  <div id="settings-companies" hidden><section class="panel" id="payment-companies" hidden>
     <div class="panelhead"><h2 id="settings-finance-title">Компании выплат</h2></div>
     <div id="settings-policy-fields">
     <p id="settings-payment-policy" role="status"></p>
@@ -428,19 +460,24 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
     <div id="payment-company-history" class="stack"><div class="filters"><label>Название, ИНН или ID компании <input id="payment-company-search" type="search"></label><label>Состояние <select id="payment-company-state"><option value="">Все</option><option value="active">Активные</option><option value="inactive">Неактивные</option></select></label></div><div class="tablebox"><table><thead><tr><th>Компания</th><th>Статус</th><th>Коэффициент</th><th>Действует с</th><th>Автор (ID)</th><th>Дата записи</th><th>ИНН</th><th>Действия</th></tr></thead><tbody id="payment-company-rows"></tbody></table></div><p id="payment-company-empty" class="muted" role="status" hidden>Нет данных по выбранным условиям.</p></div>
   </section></div>
 <div id="settings-matching" hidden><section class="panel" id="matching-registry" hidden><h2 id="settings-registry-title">Постоянные соответствия</h2><div id="settings-registry-entries"><p class="sub">Соответствия сохраняются по внутренним идентификаторам сотрудников и ресторанов.</p><div class="filters"><label class="field">Поиск сохранённых соответствий <input id="registry-list-search" type="search" placeholder="Номер, имя или название"></label></div><form id="registry-form"><label>Тип <select name="kind"><option value="employees">Сотрудник</option><option value="restaurants">Ресторан</option></select></label><label>Значение в Excel <input name="source" required maxlength="200"></label><label>Поиск по ФИО, номеру или названию <input id="registry-search" type="search"></label><label>Назначение <select name="target" required></select></label><button type="submit">Сохранить соответствие</button></form><button id="registry-refresh" type="button">Обновить</button><p id="registry-status" role="status"></p><div class="tablebox"><table><thead><tr><th>Тип</th><th>Источник</th><th>ID</th><th>В системе</th><th>Статус</th><th>Действия</th></tr></thead><tbody id="registry-rows"></tbody></table></div><p id="registry-list-empty" class="muted" role="status" hidden>Соответствия не найдены.</p></div><div id="settings-registry-audit"><h3>История изменений</h3><div class="tablebox"><table><thead><tr><th>Тип</th><th>Источник</th><th>Было</th><th>Стало</th><th>Автор ID</th><th>Дата</th></tr></thead><tbody id="registry-history"></tbody></table></div></div></section></div></div></div>
-  <div id="timesheet-panel" hidden><div class="actions"><button class="primary" type="button" id="matrix-approval-link">К согласованию</button><button id="export" type="button">Скачать Excel</button></div>
-  <section class="panel" aria-label="Дата и экспорт"><div class="panelhead"><h2>Рабочее время</h2></div><div class="toolbar matrix-controls">
-    <label>Представление <select id="period"><option value="month">Месяц</option><option value="week">Неделя</option></select></label><button id="prev" type="button" aria-label="Предыдущий период">←</button><label>Дата <input type="date" id="date" required></label><button id="next" type="button" aria-label="Следующий период">→</button><strong id="period-title"></strong><label id="matrix-territory-field" hidden>Территория <select id="matrix-territory"><option value="">Все территории</option></select></label><label>Ресторан <select id="restaurant-filter"><option value="">Все рестораны</option></select></label>
-    <label>Сотрудник, должность или ID <input id="matrix-search" type="search"></label>
-  </div></section>
+  <div id="timesheet-panel" hidden><div class="actions" id="matrix-heading-actions"><button class="primary" type="button" id="matrix-approval-link">К согласованию</button><button id="export" type="button">Скачать Excel</button></div>
+  <section class="panel" id="matrix-work-panel" aria-label="Рабочее время"><div class="panelhead"><h2>Рабочее время</h2></div>
+  <div class="toolbar matrix-controls">
+    <label>Расчётный период <input type="month" id="matrix-month" required></label>
+    <label id="matrix-territory-field" hidden>Территория <select id="matrix-territory"><option value="">Все территории</option></select></label>
+    <label>Ресторан <select id="restaurant-filter"><option value="">Все рестораны</option></select></label>
+    <label>Сотрудник <input id="matrix-search" type="search" placeholder="ФИО, номер или ID"></label>
+    <label>Представление <select id="period"><option value="month">Месяц</option><option value="week">Неделя</option></select></label>
+    <label id="matrix-day-field" hidden>Дата недели <input type="date" id="date" required></label>
+  </div>
+  <div class="matrix-period-row"><div class="actions"><button id="prev" type="button" aria-label="Предыдущий период">←</button><strong id="period-title"></strong><button id="next" type="button" aria-label="Следующий период">→</button></div><div class="matrix-legend"><span><b>О</b> — отпуск</span><span><b>Б</b> — больничный</span><span><b>Н</b> — неявка</span></div></div>
   <p id="status" role="status"></p>
-  <div class="matrix-legend"><span><b>О</b> — отпуск</span><span><b>Б</b> — больничный</span><span><b>Н</b> — неявка</span><span>Итог — фактически отработанные часы</span></div><section class="panel tablebox calendarwrap" id="matrix-scroll" tabindex="0">
-    <table>
-      <thead id="matrix-head"></thead>
-      <tbody id="employees"></tbody>
-    </table>
+  <div class="tablebox calendarwrap" id="matrix-scroll" tabindex="0">
+    <table><thead id="matrix-head"></thead><tbody id="employees"></tbody></table>
+  </div>
+  <div class="empty" id="matrix-empty" hidden><h3>Сотрудники не найдены</h3><p>Измените фильтры или выберите другой период.</p></div>
+  <div class="matrix-footer"><div id="matrix-restaurant-summary" class="actions"></div><button id="matrix-history-link" type="button" class="quiet">История табелей</button></div>
   </section>
-
   </div>
   <div id="upload-panel" hidden>
     <div id="upload-file-panel" class="grid">

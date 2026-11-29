@@ -87,6 +87,7 @@ for(const viewport of [{width:1440,height:900},{width:390,height:844}]) {
       await expect(page.locator('#home-employees')).toHaveText('7');
       await expect(page.locator('#period')).toHaveValue('month');
       await expect(page.locator('#matrix-head th')).toHaveCount(32);
+      await expect(page.locator('#matrix-month')).toHaveValue('2026-11');
       await reference.goto(workingOrigin+'/attendance-reference.html');
       await reference.locator('#role').selectOption('hr');
       for(const [name,index,refPage,panel] of screens){
@@ -94,6 +95,10 @@ for(const viewport of [{width:1440,height:900},{width:390,height:844}]) {
         await page.locator('aside nav [data-page="'+index+'"]').click();
         if(viewport.width<=850)await expect(page.locator('#nav')).toBeHidden();
         await reference.locator('#nav [data-value="'+refPage+'"]').evaluate(el=>el.click());
+        if(name==='02-timesheets'){
+          await expect(page.locator('#employees .restaurant-row')).toHaveCount(0);
+          await expect(page.locator('#matrix-restaurant-summary')).toContainText('Утверждён HR');
+        }
         if(name==='07-registers')await reference.locator('[data-action="pay-tab"][data-value="registers"]').evaluate(el=>el.click());
         if(name==='10-settings')await reference.locator('[data-action="tab"][data-value="rounding"]').evaluate(el=>el.click());
         if(name==='11-matching'){

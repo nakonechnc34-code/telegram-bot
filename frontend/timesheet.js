@@ -129,6 +129,7 @@ function initTerritories(restaurants){
     }
 }
 let loadedRange = null;
+let matrixApprovalVersion=0,matrixApprovalMonth='',matrixApprovalRows=[],matrixRestaurantTotals=new Map();
 function iso(d){return d.toISOString().slice(0,10);}
 function periodDates(){
     const anchor = new Date(dateInput.value+'T12:00:00Z');
@@ -157,7 +158,7 @@ function renderMatrix(){
     function th(text,cls=''){const el=document.createElement('th');el.textContent=text;el.className=cls;header.append(el);}
     th('Сотрудник','employee-col');
     th('Всего');
-    for(const date of dates){const d=new Date(date+'T12:00:00Z');th(date.slice(8)+'.'+date.slice(5,7)+' '+['Вс','Пн','Вт','Ср','Чт','Пт','Сб'][d.getUTCDay()],d.getUTCDay()%6===0?'weekend':'');}
+    for(const date of dates){const d=new Date(date+'T12:00:00Z');th(String(d.getUTCDate()),d.getUTCDay()%6===0?'weekend':'');header.lastElementChild.title=date;header.lastElementChild.setAttribute('aria-label',date);}
     const groups=new Map();
     const search = byId('matrix-search').value.trim().toLocaleLowerCase('ru');
     for(const employee of employeesData){
@@ -172,9 +173,8 @@ function renderMatrix(){
             groups.get(key).push(employee);
         }
     }
-    const totalRow=(name,hours)=>{const row=table.insertRow();row.className=hours===''?'group-row restaurant-row':'group-row total-row';const label=row.insertCell();label.className='employee-col';label.textContent=name;row.insertCell().textContent=hours===''?'':`${Math.floor(hours/60)}:${String(hours%60).padStart(2,'0')}`;row.insertCell().colSpan=dates.length;};
+    matrixRestaurantTotals=new Map();
     for(const [key,employees] of groups){
-        totalRow(restaurantNames.get(key)||'Без ресторана','');
         let total=0;
         for(const employee of employees){
             const row=table.insertRow(),name=row.insertCell();name.className='employee-col';row.className='employee-row';
@@ -204,9 +204,31 @@ function renderMatrix(){
             }
             totalCell.textContent=`${Math.floor(hours/60)}:${String(hours%60).padStart(2,'0')}`;total+=hours;
         }
-        totalRow('Итого по ресторану',total);
+        matrixRestaurantTotals.set(key,total);
     }
+    scroll.hidden=!table.rows.length;
+    byId('matrix-empty').hidden=!!table.rows.length;
+    renderMatrixRestaurantSummary();
     scroll.scrollLeft=left;scroll.scrollTop=top;
+}
+function renderMatrixRestaurantSummary(){
+    const node=byId('matrix-restaurant-summary');node.replaceChildren();
+    for(const [key,minutes] of matrixRestaurantTotals){
+        const item=matrixApprovalMonth===dateInput.value.slice(0,7)?matrixApprovalRows.find(r=>r.key===key):null;
+        const badge=document.createElement('span');badge.className='badge '+({approved:'ok',pending:'warn',returned:'err'}[item?.status]||'info');
+        badge.textContent=(restaurantNames.get(key)||'Без ресторана')+' · '+accrualHours(minutes/60)+(item?' · '+(approvalLabels[item.status]||item.status):'');
+        node.append(badge);
+    }
+}
+async function loadMatrixApprovalStatuses(){
+    const version=++matrixApprovalVersion,session=sessionRevision,month=dateInput.value.slice(0,7);
+    matrixApprovalRows=[];matrixApprovalMonth='';renderMatrixRestaurantSummary();
+    if(!token||!month||byId('timesheet-panel').hidden)return;
+    try{
+        const data=await api('/api/timesheet/approval/overview?'+new URLSearchParams({month:month+'-01'}),{method:'GET'});
+        if(version!==matrixApprovalVersion||session!==sessionRevision||month!==dateInput.value.slice(0,7)||!token||byId('timesheet-panel').hidden)return;
+        matrixApprovalRows=data.restaurants||[];matrixApprovalMonth=month;renderMatrixRestaurantSummary();
+    }catch(error){/* Calendar is usable without approval overview. */}
 }
 function renderHomeOverview(dates,employees) {
     const byRestaurant = new Map([...restaurantNames.keys()].map(key=>[key,0]));
@@ -261,17 +283,22 @@ async function loadDay(){
     const version=++loadVersion;
     if(!dateInput.value)return;
     const dates=periodDates();
+    byId('matrix-month').value=dateInput.value.slice(0,7);
+    byId('matrix-day-field').hidden=period.value!=='week';
     const formatDate=d=>d.split('-').reverse().join('.');
-    byId('period-title').textContent=formatDate(dates[0])+' — '+formatDate(dates[dates.length-1]);
+    byId('period-title').textContent=period.value==='month'?new Date(dates[0]+'T12:00:00Z').toLocaleDateString('ru-RU',{month:'long',year:'numeric',timeZone:'UTC'}):formatDate(dates[0])+' — '+formatDate(dates[dates.length-1]);
     statusLine.textContent='Загрузка…';
     try{
         const {employees}=await api('/api/timesheet/matrix',{body:JSON.stringify({date_from:dates[0],date_to:dates[dates.length-1],period:period.value,include_edits:true})});
         if(version!==loadVersion)return;
         employeesData=employees;loadedRange=dates;renderMatrix();renderHomeOverview(dates,employees);
+        if(!byId('timesheet-panel').hidden)loadMatrixApprovalStatuses();
         statusLine.textContent=employees.length?'':'Нет доступных сотрудников';
     }catch(error){if(version===loadVersion){table.replaceChildren();loadedRange=null;statusLine.textContent=error.message;}}
 }
 dateInput.addEventListener('change',loadDay);
+byId('matrix-month').addEventListener('change',()=>{if(byId('matrix-month').value){dateInput.value=byId('matrix-month').value+'-01';loadDay();}});
+byId('matrix-history-link').addEventListener('click',()=>byId('matrix-approval-link').click());
 period.addEventListener('change',loadDay);
 restaurantFilter.addEventListener('change',renderMatrix);
 byId('matrix-territory').addEventListener('change',()=>{refreshTerritoryRestaurants('matrix-territory','restaurant-filter');renderMatrix();});
@@ -766,6 +793,7 @@ function clearSession(){
     sessionRevision++;
     resetWorkspaceSettings();
     resetReportCenter();
+    matrixApprovalVersion++;matrixApprovalRows=[];matrixApprovalMonth='';matrixRestaurantTotals.clear();byId('matrix-restaurant-summary').replaceChildren();
     resetStaff();
     byId('staff-search').value='';
     byId('staff-restaurant').replaceChildren(new Option('Все рестораны',''));
@@ -1021,7 +1049,7 @@ byId('accruals-export').addEventListener('click',()=>exportAccrualPeriod(byId('a
 let reportVersion=0,reportCompaniesVersion=0,generatedReport=null;
 const reportForm=byId('reports-form');
 function invalidateReport(message=''){
-    reportVersion++;generatedReport=null;byId('report-preview').hidden=true;
+    reportVersion++;generatedReport=null;byId('report-preview').hidden=true;byId('report-initial').hidden=false;
     for(const id of ['report-title','report-period','report-notice','report-head','report-rows'])byId(id).replaceChildren();
     byId('report-export').disabled=byId('report-print').disabled=true;
     byId('reports-status').textContent=message;
@@ -1068,7 +1096,7 @@ function renderReport(result){
     const head=byId('report-head').insertRow();
     for(const label of result.headers){const th=document.createElement('th');th.textContent=label;head.append(th);}
     for(const values of result.rows)fillPaymentRow(byId('report-rows'),values.map((value,i)=>result.numeric.includes(i)?Number(value).toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2}):value));
-    byId('report-empty').hidden=!!result.rows.length;byId('report-preview').hidden=false;
+    byId('report-empty').hidden=!!result.rows.length;byId('report-preview').hidden=false;byId('report-initial').hidden=true;
     byId('report-export').disabled=byId('report-print').disabled=!result.rows.length;
 }
 reportForm.addEventListener('submit',async e=>{
@@ -1482,6 +1510,7 @@ function renderRounding(data){
     byId('rounding-form').hidden=false;
     byId('rounding-form').querySelector('button').disabled=false;
     byId('rounding-history').hidden=false;
+    byId('rounding-empty').hidden=!!data.history.length;byId('rounding-table').hidden=!data.history.length;
 }
 async function loadRounding(){
     resetRounding();
@@ -1694,7 +1723,7 @@ function resetStaff() {
     staffVersion++;
     staffEmployees = [];
     staffPermissions = {};staffSelection=null;
-    for(const id of ['staff-rate-requests','staff-rate-history'])byId(id).hidden=true;
+    for(const id of ['staff-rate-requests','staff-rate-history','staff-request-table','staff-history-table'])byId(id).hidden=true;
     for(const id of ['staff-request-rows','staff-history-rows','staff-request-status','staff-history-status'])byId(id).replaceChildren();
     byId('staff-card-title').textContent='';
     byId('staff-rate-link').hidden=true;
@@ -1797,12 +1826,14 @@ async function loadStaff() {
                     button.onclick=()=>decideStaffRate(q,decision,label);row.cells[4].append(button);
                 }
             }
+            byId('staff-request-table').hidden=!rows.length;
             byId('staff-request-status').textContent=rows.length?'':'Запросов пока нет';
         }else byId('staff-request-status').textContent=requests.reason.message;
         if(staffPermissions.can_manage){
             if(history?.status==='fulfilled'){
                 const rows=history.value.history||[];
                 for(const row of rows)fillPaymentRow(byId('staff-history-rows'),[row.full_name,row.previous_rate,row.new_rate,row.created_at,row.actor_id]);
+                byId('staff-history-table').hidden=!rows.length;
                 byId('staff-history-status').textContent=rows.length?'':'Изменений ставок пока нет';
             }else byId('staff-history-status').textContent=history?.reason?.message||'История недоступна';
         }
@@ -1900,6 +1931,7 @@ function showPage(index) {
     if (index === 0 && token) loadHomeMonth();
     byId('home-panel').hidden = index !== 0;
     byId('timesheet-panel').hidden = index !== 1;
+    if(index===1&&token)loadMatrixApprovalStatuses();else matrixApprovalVersion++;
     byId('future-panel').hidden = index !== 5;
     byId('payment-panel').hidden = index !== 8;
     byId('register-panel').hidden = index !== 9;

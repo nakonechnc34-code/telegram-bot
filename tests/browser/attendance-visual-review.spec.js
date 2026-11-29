@@ -39,7 +39,12 @@ const fixtures = {
   'rate-requests':{requests:[]},'rate-history':{history:[]},
   'payment-registers':{policy:null,can_approve:true,registers:[]},
   'report-center':{title:'Отработанное время',period:'2026-11-01 — 2026-11-30',headers:['Сотрудник','Ресторан','Часы'],numeric:[2],rows:employees.map(e=>[e.full_name,e.restaurant_name,144]),notice:'',fingerprint:'fixture'},
-  accounts:{accounts},companies:{companies:[{id:1,name:'Учебная компания',active:true,history:[]}]},
+  workspace:{name:'WOKKER',default_month:'2026-11-01',suggestions:true,revision:0,can_manage:true},
+  accounts:{accounts},companies:{companies:[
+    {id:1,name:'ООО «Городская кухня»',active:true,history:[{coefficient:'1.00',from:'2026-10-01',created_by:1,created_at:'2026-10-01T08:00:00Z'}]},
+    {id:2,name:'ООО «Ресторанный союз»',active:true,history:[{coefficient:'1.08',from:'2026-10-01',created_by:1,created_at:'2026-10-01T08:00:00Z'}]}
+  ]},
+  'supplement-kinds':{kinds:['Премия','Дополнительное вознаграждение','Компенсация','Доплата','Прочая выплата'].map((name,i)=>({id:'kind-'+i,name,active:true,revision:0}))},
   supplements:{supplements:[]},
   history:{records:[{id:42,restaurant_key:'r-2',date_from:'2026-10-31',date_to:'2026-10-31',created_at:'2026-11-02T08:30:00Z',record_count:1,total_minutes:360}]},partial_reports:{records:[]},
   matching:{entries:[{kind:'employees',source:'0101',target:'1',stale:false}],
@@ -63,7 +68,7 @@ const screens = [
 
 for(const viewport of [{width:1440,height:900},{width:390,height:844}]) {
   test('attendance visual evidence '+viewport.width,async({page,browser},testInfo)=>{
-    test.setTimeout(90000);
+    test.setTimeout(120000);
     const html = fs.readFileSync(referencePath);
     const actualBlob = crypto.createHash('sha1').update('blob '+html.length+'\0').update(html).digest('hex');
     expect(actualBlob).toBe(referenceBlob);
@@ -152,6 +157,32 @@ for(const viewport of [{width:1440,height:900},{width:390,height:844}]) {
         await page.waitForLoadState('networkidle');
         await expect(page.locator('#'+panel)).toBeVisible();
         await expect(reference.locator('#main')).toBeVisible();
+        await page.evaluate(()=>window.scrollTo(0,0));
+        await reference.evaluate(()=>window.scrollTo(0,0));
+        await page.screenshot({path:testInfo.outputPath('visual',name+'-working.png'),fullPage:true,animations:'disabled'});
+        await reference.screenshot({path:testInfo.outputPath('visual',name+'-reference.png'),fullPage:true,animations:'disabled'});
+        expect.soft(await page.evaluate(()=>document.documentElement.scrollWidth),name+' working overflow').toBeLessThanOrEqual(viewport.width);
+        expect.soft(await reference.evaluate(()=>document.documentElement.scrollWidth),name+' reference overflow').toBeLessThanOrEqual(viewport.width);
+      }
+      // Compare settings subsections that were not covered by the original review.
+      await openAttendanceNavigation(page);
+      await page.locator('aside nav [data-page="5"]').click();
+      await reference.locator('#nav [data-value="settings"]').evaluate(el=>el.click());
+      for(const [name,workingTab,referenceTab,ready] of [
+        ['14-general','general','general','#workspace-general-form'],
+        ['15-companies','companies','companies','#payment-company-rows tr'],
+        ['16-coefficients','coefficients','coefficients','#payment-company-rows tr'],
+        ['17-kinds','kinds','kinds','#kind-rows tr'],
+        ['18-import-options','options','options','#workspace-options-form']
+      ]){
+        await page.locator('[data-settings="'+workingTab+'"]').click();
+        await reference.locator('[data-action="tab"][data-value="'+referenceTab+'"]').evaluate(el=>el.click());
+        await expect(page.locator(ready).first()).toBeVisible();
+        if(workingTab==='general')await expect(page.locator('#workspace-general-form [name=name]')).toHaveValue('WOKKER');
+        if(workingTab==='companies'||workingTab==='coefficients')await expect(page.locator('#payment-company-rows tr')).toHaveCount(2);
+        if(workingTab==='kinds')await expect(page.locator('#kind-rows tr')).toHaveCount(5);
+        if(workingTab==='options')await expect(page.locator('#workspace-options-form [name=suggestions]')).toBeChecked();
+        await page.waitForLoadState('networkidle');
         await page.evaluate(()=>window.scrollTo(0,0));
         await reference.evaluate(()=>window.scrollTo(0,0));
         await page.screenshot({path:testInfo.outputPath('visual',name+'-working.png'),fullPage:true,animations:'disabled'});

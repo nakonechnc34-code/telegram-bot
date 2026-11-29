@@ -829,7 +829,7 @@
         const table=(cols,body)=>'<div class="table-wrap executive-table"><table class="table">'+head(cols)+'<tbody>'+body+'</tbody></table></div>';
         const tr=(r,cells)=>'<tr><th scope="row">'+esc(r.name)+'</th>'+cells.map(c=>'<td>'+c+'</td>').join('')+'</tr>';
         DOM.content.innerHTML='<div class="intro"><div><h2>'+titles[view]+'</h2><p>'+subtitles[view]+'</p><p class="section-note">Период: '+esc(period)+' · Сравнение: '+esc(comparison)+' · '+esc(executiveChannelLabels[data.overview?.channel||'all']||'Все каналы')+'</p></div></div>'+
-          (view==='restaurants'?'<section class="panel"><h3>Сравнение ресторанов</h3><div class="executive-compare-controls"><label>Ресторан A<select id="exec-compare-a" class="form-input"></select></label><label>Ресторан B<select id="exec-compare-b" class="form-input"></select></label></div><div id="exec-compare-result"></div></section>':'')+
+          (view==='restaurants'?'<section class="panel v47-restaurant-compare"><h3>Сравнение ресторанов</h3><div class="executive-compare-controls"><label>Ресторан A<select id="exec-compare-a" class="form-input"></select></label><label>Ресторан B<select id="exec-compare-b" class="form-input"></select></label></div><div id="exec-compare-result"></div></section>':'')+
           '<section class="panel"><div class="executive-compare-controls"><label>Поиск ресторана<input id="exec-rest-search" type="search" class="form-input" placeholder="Название"></label>'+(view==='deviations'?'<label>Порог падения<select id="exec-threshold" class="form-input"><option value="0">Любое</option><option value="5">От 5%</option><option value="10">От 10%</option><option value="15">От 15%</option></select></label>':'')+'</div><div id="exec-analytics-result"></div></section>';
         if(view==='factors'||view==='discounts'){
             const b=document.createElement('button');b.type='button';b.className='btn btn-secondary';b.id='v47-discount-detail';b.textContent=view==='factors'?'Скидки':'К факторам роста';
@@ -881,7 +881,11 @@
             visual.innerHTML='<h3>'+title+'</h3><p class="section-note">'+esc(note)+'</p><div class="v47-analysis-bars">'+(entries.map(e=>'<div class="v47-analysis-bar"><div><b>'+esc(e.name)+'</b><strong>'+ (view==='factors'?change(e.value):val(e.value))+'</strong></div>'+(e.value==null?'<span class="section-note">Нет данных</span>':'<div class="v47-meter" aria-hidden="true"><i class="'+(e.color|| (e.value<0?'negative':'positive'))+'" style="width:'+Math.min(100,100*Math.abs(e.value)/max)+'%"></i></div>')+'</div>').join('')||'<p class="section-note">Нет данных для выбранных условий</p>')+'</div>';
         };
         const summary=document.createElement('section');summary.className='panel executive-territory-summary';
-        result.closest('section').before(summary);
+        if(view==='restaurants'){
+            // V4.7: KPI → passport → average-check chart. Keep additional tools below.
+            visual.after(summary);
+            summary.after(DOM.content.querySelector('.v47-restaurant-compare'));
+        }else result.closest('section').before(summary);
         function renderTerritorySummary(filtered){
             if(view==='deviations'){summary.hidden=true;return;}
             summary.hidden=false;
@@ -1016,9 +1020,9 @@
         } else if(view==='reports') {
             renderReportCatalog();
         } else if(view==='imports') {
-            DOM.content.innerHTML=intro('Импорт iiko','Загружайте XLSX/CSV из iiko и контролируйте историю обработки.')+ '<div class="sales-section-stats"><div><span>Загрузок в истории</span><strong>'+imports.length+'</strong></div><div><span>Форматы</span><strong>XLSX / CSV</strong></div><div><span>Повторная загрузка</span><strong>Замена данных</strong></div></div>'+
-            '<section class="panel sales-import-hero"><div class="sales-import-hero-mark" aria-hidden="true">⇧</div><h3>Новый отчёт</h3><p class="section-note">Выберите ресторан и загрузите файл до 10 МБ. Данные за совпадающие даты и рестораны будут заменены, а не сложены.</p><button class="btn btn-primary" id="import-from-panel">＋ Загрузить файл iiko</button></section>'+
-            table('История загрузок',['Файл','Ресторан','Строк','Дата','Статус','Действия'],importRows(imports),'Загрузок пока нет');
+            DOM.content.innerHTML='<div class="intro v47-import-actions"><div><p class="section-note">XLSX / CSV до 10 МБ · повторная загрузка заменяет продажи за совпадающие даты и рестораны.</p></div><button type="button" class="btn btn-primary" id="import-from-panel">＋ Загрузить файл iiko</button></div>'+
+            table('История загрузок',['Файл','Ресторан','Строк','Дата','Статус','Действия'],importRows(imports),'Загрузок пока нет')+
+            '<div class="sales-section-stats"><div><span>Загрузок в истории</span><strong>'+imports.length+'</strong></div><div><span>Форматы</span><strong>XLSX / CSV</strong></div><div><span>Повторная загрузка</span><strong>Замена данных</strong></div></div>';
             document.getElementById('import-from-panel').addEventListener('click',openUploadModal);
             DOM.content.querySelectorAll('.sales-delete-import').forEach(button => button.addEventListener('click', () => deleteImport(Number(button.dataset.importId))));
         } else if(view==='products') {

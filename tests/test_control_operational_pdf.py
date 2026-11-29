@@ -38,7 +38,7 @@ def test_pdf_renderer_creates_a4_with_cyrillic_and_explicit_missing_data(tmp_pat
         extracted=subprocess.check_output(["pdftotext","-layout",str(sample),"-"],text=True)
         for label in ("Гостевой визит","Динамика и сравнение","Нарушения","Полные результаты",
                       "Контроль устранения","Подтверждение проверки","Просрочено",
-                      "Нет данных","QR-код недоступен","Аудитор: личность скрыта"):
+                      "Нет данных","Откройте онлайн-версию отчёта","Аудитор: личность скрыта"):
             assert label in extracted
         assert "<без HTML>" in extracted
         assert "OPERATIONAL 3.0 / 06 из 06" in extracted
@@ -128,3 +128,29 @@ def test_pdf_embeds_only_referenced_evidence_and_removes_metadata(tmp_path):
     (folder/"synthetic-evidence.pdf").write_bytes(pdf)
     if shutil.which("pdftoppm"):
         subprocess.run(["pdftoppm","-r","110","-png",str(path),str(folder/"evidence")],check=True)
+
+
+def test_pdf_qr_decodes_to_canonical_credential_free_report(tmp_path):
+    from routes.control_operational import report_url
+    import pytest
+    assert report_url(42)=="https://wokkeruser.ru/control/operational#id=42"
+    for value in (0,-1,True,"42",2**63):
+        with pytest.raises(ValueError):
+            report_url(value)
+    data=fixture()
+    data["online_url"]="https://invalid.example/attacker?token=secret"
+    pdf=render_operational_pdf(data)
+    path=tmp_path/"qr.pdf"
+    path.write_bytes(pdf)
+    assert b"invalid.example" not in pdf and b"token=secret" not in pdf
+    assert b"https://wokkeruser.ru/control/operational#id=42" in pdf
+    if not shutil.which("zbarimg") or not shutil.which("pdftoppm"):
+        pytest.skip("QR raster decoder tools unavailable")
+    prefix=tmp_path/"qrpage"
+    subprocess.run(["pdftoppm","-r","200","-png",str(path),str(prefix)],check=True)
+    decoded=[]
+    for page in sorted(tmp_path.glob("qrpage-*.png")):
+        result=subprocess.run(["zbarimg","--quiet","--raw",str(page)],capture_output=True,text=True)
+        if result.returncode==0:
+            decoded.extend(result.stdout.splitlines())
+    assert decoded==[report_url(42)]

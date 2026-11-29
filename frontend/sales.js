@@ -8,6 +8,7 @@
         restaurants: [],
         dashboardData: null,
         uploadFile: null,
+        uploadPending: false,
         detailPage: 1,
         view: 'overview',
         reportIndex: null,
@@ -23,6 +24,8 @@
         DOM.content = document.getElementById('sales-page-content');
         DOM.restaurantSelect = document.getElementById('restaurant-select');
         DOM.periodSelect = document.getElementById('period-select');
+        DOM.channelSelect = document.getElementById('sales-channel-select');
+        DOM.territorySelect = document.getElementById('sales-territory-select');
         DOM.dateFrom = document.getElementById('sales-date-from');
         DOM.dateTo = document.getElementById('sales-date-to');
         DOM.adminAvatar = document.getElementById('sales-topbar-avatar');
@@ -51,6 +54,33 @@
         sessionStorage.removeItem('wokker_sales_report');
         state.reportIndex = null;
         state.token = null;
+        executiveCardValues.clear();
+        executiveReviewedAlerts.clear();
+        document.getElementById('executive-search-dialog')?.close();
+        document.querySelectorAll('.executive-metric-dialog[open]').forEach(dialog=>dialog.close());
+        executiveChartCleanup?.();
+        state.dashboardData=null;
+        state.selectedRestaurants=null;
+        executiveLayoutScope='legacy';
+        ++state.dashboardRequest;
+        state.view='overview';
+        DOM.content.replaceChildren();
+        document.querySelectorAll('.side-nav [data-view]').forEach(button=>{
+            const active=button.dataset.view==='overview';
+            button.classList.toggle('active',active);
+            if(active)button.setAttribute('aria-current','page');
+            else button.removeAttribute('aria-current');
+        });
+        document.getElementById('view-title').textContent='Обзор';
+        DOM.restaurantSelect.value='';
+        DOM.periodSelect.value='1d';
+        document.querySelectorAll('[data-rest-period]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.restPeriod==='1d')));
+        document.getElementById('v47-multi-host').replaceChildren();
+        DOM.channelSelect.value='all';
+        DOM.territorySelect.value='all';
+        state.restaurants=[];
+        syncTerritoryOptions();
+        syncExecutiveChannelFilter();
         setSalesMenuOpen(false, false);
         document.getElementById('sales-app-shell').hidden = true;
         document.getElementById('sales-login-screen').hidden = false;
@@ -124,20 +154,55 @@
             const res = await apiFetch('/api/sales/restaurants', { method: 'POST', body: JSON.stringify({}) });
             if (res.success && res.data) {
                 state.restaurants = res.data;
-                const options = '<option value="">Все рестораны</option>' + state.restaurants.map(r => `<option value="${esc(r.key)}">${esc(r.name)}</option>`).join('');
-                DOM.restaurantSelect.innerHTML = options;
+                syncTerritoryOptions();
                 DOM.uploadRestaurant.innerHTML = '<option value="">Выберите ресторан</option>' + state.restaurants.map(r => `<option value="${esc(r.key)}">${esc(r.name)}</option>`).join('');
             }
         } catch (e) { console.error(e); }
     }
 
+    function territoryKey(r){return r.territory_manager_id==null?'unassigned':String(r.territory_manager_id);}
+    function territoryName(r){return r.territory_manager_name||'Без территории';}
+    function availableRestaurants(){const value=DOM.territorySelect.value;return !value||value==='all'?state.restaurants:state.restaurants.filter(r=>territoryKey(r)===value);}
+    function effectiveRestaurantKeys(){
+        const available=availableRestaurants().map(r=>r.key);
+        if(state.selectedRestaurants!==null)return state.selectedRestaurants.filter(k=>available.includes(k));
+        return DOM.territorySelect.value==='all'||!DOM.territorySelect.value?null:available;
+    }
+    function syncRestaurantOptions(){
+        const previous=DOM.restaurantSelect.value;
+        DOM.restaurantSelect.replaceChildren(new Option('Все рестораны',''));
+        availableRestaurants().forEach(r=>DOM.restaurantSelect.add(new Option(r.name,r.key)));
+        if(availableRestaurants().some(r=>r.key===previous))DOM.restaurantSelect.value=previous;
+    }
+    function syncTerritoryOptions(){
+        const previous=DOM.territorySelect.value;
+        const groups=new Map(state.restaurants.map(r=>[territoryKey(r),territoryName(r)]));
+        DOM.territorySelect.replaceChildren(new Option('Все территории','all'));
+        [...groups].sort((a,b)=>a[1].localeCompare(b[1],'ru')).forEach(([key,name])=>DOM.territorySelect.add(new Option(name,key)));
+        DOM.territorySelect.value=groups.has(previous)?previous:'all';
+        syncRestaurantOptions();
+    }
+    const executiveChannelViews=new Set(['overview','restaurants','channels','factors','deviations','discounts']);
+    const executiveChannelLabels={all:'Все каналы',hall:'Зал',delivery:'Доставка',other:'Не распределено'};
+    function syncExecutiveChannelFilter(){DOM.workspace.dataset.salesView=state.view;
+        const headings={overview:['Обзор продаж','Оперативная аналитика товарооборота сети'],restaurants:['Паспорт эффективности','Сравнение ресторанов по чекам, среднему чеку и вкладу в территорию'],plans:['Выполнение плана','Цели продаж и отклонения по ресторанам'],factors:['Факторы изменения ТО','Разложение изменения выручки на количество чеков и средний чек'],channels:['Эффективность каналов','Зал и доставка: вклад в изменение продаж'],deviations:['Контроль отклонений','Приоритеты для территориального управляющего'],reports:['Отчёты','Быстрый доступ к рабочей аналитике'],imports:['Импорт iiko','Загрузка отчётов и история обработки'],settings:['Настройки','Распределение способов оплаты по каналам'],discounts:['Скидки','Сумма и доля скидок']};
+        const heading=headings[state.view];if(heading){document.getElementById('v47-page-title').textContent=heading[0];document.getElementById('v47-page-subtitle').textContent=heading[1];}
+        document.getElementById('sales-mobile-filter-toggle').hidden=['reports','imports'].includes(state.view);
+        if(state.view!=='overview'){document.querySelector('.v47-page-actions .v47-workspace-select')?.remove();document.querySelector('.v47-page-actions #executive-customize')?.remove();}document.getElementById('sales-channel-field').hidden=!executiveChannelViews.has(state.view);document.getElementById('sales-territory-field').hidden=!(executiveChannelViews.has(state.view)||state.view==='plans');}
     async function loadDashboard() {
+        syncExecutiveChannelFilter();
         if(state.view==='reports' && state.reportIndex!==null)return;
+        if(state.view==='settings'){await loadOrderTypeSettings();return;}
+        if(state.view==='plans'){await renderExecutivePlans();return;}
+        executiveChartCleanup?.();
+        document.getElementById('v47-multi-host').replaceChildren();
         DOM.content.innerHTML = '<div class="loading">Загрузка аналитики…</div>';
         const requestId = ++state.dashboardRequest;
-        const restaurantKey = DOM.restaurantSelect.value || null;
-        const period = DOM.periodSelect.value;
-        if (period !== 'custom') dashboardDateRange();
+        state.dashboardData=null;
+        const importHistory=state.view==='imports';
+        const restaurantKey = importHistory?null:DOM.restaurantSelect.value || null;
+        const period = importHistory?'1d':DOM.periodSelect.value;
+        if (!importHistory&&period !== 'custom') dashboardDateRange();
         if (period === 'custom' && (!DOM.dateFrom.value || !DOM.dateTo.value)) {
             DOM.content.innerHTML = '<div class="loading">Выберите начало и конец периода</div>';
             return;
@@ -150,7 +215,7 @@
         try {
             const res = await apiFetch('/api/sales/dashboard', {
                 method: 'POST',
-                body: JSON.stringify({ restaurant_key: restaurantKey, restaurant_keys: state.selectedRestaurants, period, date_from: DOM.dateFrom.value, date_to: DOM.dateTo.value }),
+                body: JSON.stringify({ restaurant_key: restaurantKey, restaurant_keys: importHistory?null:effectiveRestaurantKeys(), period, date_from: DOM.dateFrom.value, date_to: DOM.dateTo.value, channel: executiveChannelViews.has(state.view)?DOM.channelSelect.value:'all' }),
             });
 
             if (requestId !== state.dashboardRequest) return;
@@ -189,22 +254,77 @@
             if(typeof value==='string'&&(el.tagName!=='SELECT'||Array.from(el.options).some(o=>o.value===value)))el.value=value;
         }
     }
+    // Persist only report identifiers, never report contents or filter data.
+    function executiveReportPrefs(){
+        let raw={};
+        try{raw=JSON.parse(localStorage.getItem('wokker-sales-report-prefs-v1:'+executiveLayoutScope))||{};}catch(_){}
+        const clean=items=>Array.isArray(items)?[...new Set(items.filter(i=>Number.isInteger(i)&&i>=0&&i<salesReportCatalog.length))]:[];
+        return {favorites:clean(raw.favorites),recent:clean(raw.recent).slice(0,5)};
+    }
+    function executiveSaveReportPrefs(prefs){
+        try{localStorage.setItem('wokker-sales-report-prefs-v1:'+executiveLayoutScope,JSON.stringify(prefs));}catch(_){showToast('Не удалось сохранить настройки отчётов','error');}
+    }
+    function executiveVisitReport(index){
+        if(state.view!=='reports')document.querySelector('.side-nav [data-view="reports"]').click();
+        openReport(index);
+    }
+    function executiveQuickSearch(){
+        if(!state.token||document.getElementById('sales-app-shell').hidden)return;
+        if(document.getElementById('executive-search-dialog'))return;
+        const previousFocus=document.activeElement;
+        const dialog=document.createElement('dialog');
+        dialog.id='executive-search-dialog';dialog.className='executive-search-dialog';
+        dialog.setAttribute('aria-labelledby','executive-search-title');
+        dialog.innerHTML='<div class="executive-search-heading"><h2 id="executive-search-title">Быстрый поиск</h2><button type="button" class="btn btn-secondary" aria-label="Закрыть поиск">Esc</button></div><label class="executive-search-label">Раздел или отчёт<input type="search" class="form-input" placeholder="Например, почасовая выручка" autocomplete="off"></label><div class="executive-search-results"></div>';
+        document.body.append(dialog);
+        const input=dialog.querySelector('input'), results=dialog.querySelector('.executive-search-results');
+        const entries=[...Array.from(document.querySelectorAll('.side-nav [data-view]:not([hidden])')).map(b=>({name:b.textContent.trim(),type:'Раздел',description:'',run:()=>b.click()})),...salesReportCatalog.map((r,i)=>({name:r.name,description:r.description,type:'Отчёт',run:()=>executiveVisitReport(i)}))];
+        let current=0;
+        const buttons=()=>Array.from(results.querySelectorAll('button'));
+        const select=i=>{const list=buttons();if(!list.length)return;current=(i+list.length)%list.length;list.forEach((b,j)=>b.classList.toggle('is-current',j===current));list[current].scrollIntoView({block:'nearest'});};
+        const render=()=>{
+            const term=input.value.trim().toLocaleLowerCase('ru');results.replaceChildren();current=0;
+            const filtered=entries.filter(e=>(e.name+' '+e.description+' '+e.type).toLocaleLowerCase('ru').includes(term));
+            filtered.forEach(e=>{const b=document.createElement('button');b.type='button';b.className='executive-search-result';const name=document.createElement('strong'), type=document.createElement('small');name.textContent=e.name;type.textContent=e.type;b.append(name,type);b.onclick=()=>{dialog.close();e.run();};results.append(b);});
+            if(!filtered.length){const p=document.createElement('p');p.textContent='Ничего не найдено';results.append(p);}else select(0);
+        };
+        dialog.querySelector('.executive-search-heading button').onclick=()=>dialog.close();
+        dialog.addEventListener('close',()=>{dialog.remove();if(previousFocus?.isConnected)previousFocus.focus();},{once:true});
+        dialog.addEventListener('click',e=>{if(e.target===dialog){const rect=dialog.getBoundingClientRect();if(e.clientX<rect.left||e.clientX>rect.right||e.clientY<rect.top||e.clientY>rect.bottom)dialog.close();}});
+        input.addEventListener('input',render);
+        input.addEventListener('keydown',e=>{if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();select(current+(e.key==='ArrowDown'?1:-1));}else if(e.key==='Enter'){e.preventDefault();buttons()[current]?.click();}});
+        dialog.showModal();render();input.focus();
+    }
     function openReport(index){
         if(!Number.isInteger(index)||!salesReportCatalog[index])return;
         ++state.dashboardRequest;
         state.reportIndex=index;
+        document.getElementById('v47-page-title').textContent=salesReportCatalog[index].name;
+        document.getElementById('v47-page-subtitle').textContent=salesReportCatalog[index].description;
+        const prefs=executiveReportPrefs();prefs.recent=[index,...prefs.recent.filter(i=>i!==index)].slice(0,5);executiveSaveReportPrefs(prefs);
         salesReportCatalog[index].open();
         saveReportState();
     }
     function renderReportCatalog(){
-        state.reportIndex = null;
+        state.reportIndex=null;
+        syncExecutiveChannelFilter();
         sessionStorage.removeItem('wokker_sales_report');
-        DOM.content.innerHTML='<section class="panel sales-report-catalog"><h2>Список отчётов</h2><p class="section-note">Выберите отчёт для просмотра и анализа.</p><div class="sales-report-catalog-list"><div class="sales-report-catalog-header"><span>№</span><span>Наименование</span><span>Описание</span><span></span></div>'+salesReportCatalog.map((report,i)=>'<button type="button" class="sales-report-catalog-row" data-report-index="'+i+'"><span class="sales-report-number">'+(i+1)+'</span><strong>'+esc(report.name)+'</strong><span class="sales-report-description">'+esc(report.description)+'</span><span aria-hidden="true" class="sales-report-arrow">›</span></button>').join('')+'</div></section>';
+        const prefs=executiveReportPrefs();
+        const shortcuts=(title,ids)=>ids.length?'<section class="panel executive-report-shortcuts"><h3>'+title+'</h3><div>'+ (ids.length?ids.map(i=>'<button type="button" class="btn btn-secondary" data-report-index="'+i+'">'+esc(salesReportCatalog[i].name)+'</button>').join(''):'<p class="section-note">Пока нет отчётов</p>')+'</div></section>':'';
+        DOM.content.innerHTML='<div class="intro"><div><h2>Отчёты</h2><p>Быстрый доступ к рабочей аналитике.</p></div></div>'+
+          shortcuts('Избранные отчёты',prefs.favorites)+shortcuts('Недавно открытые',prefs.recent)+
+          '<section class="panel sales-report-catalog"><h2>Список отчётов</h2><p class="section-note">Выберите отчёт для просмотра и анализа.</p><div class="sales-report-catalog-list"><div class="sales-report-catalog-header"><span>№</span><span>Наименование</span><span>Описание</span><span></span></div>'+
+          salesReportCatalog.map((report,i)=>'<div class="executive-report-row"><button type="button" class="sales-report-catalog-row" data-report-index="'+i+'"><span class="sales-report-number">'+(i+1)+'</span><strong>'+esc(report.name)+'</strong><span class="sales-report-description">'+esc(report.description)+'</span><span aria-hidden="true" class="sales-report-arrow">›</span></button><button type="button" class="executive-report-star" aria-pressed="'+prefs.favorites.includes(i)+'" data-favorite-index="'+i+'" aria-label="'+esc((prefs.favorites.includes(i)?'Убрать из избранного: ':'В избранное: ')+report.name)+'">'+(prefs.favorites.includes(i)?'★':'☆')+'</button></div>').join('')+'</div></section>';
         DOM.content.querySelectorAll('[data-report-index]').forEach(button=>button.addEventListener('click',()=>openReport(Number(button.dataset.reportIndex))));
+        DOM.content.querySelectorAll('[data-favorite-index]').forEach(button=>button.addEventListener('click',()=>{
+            const i=Number(button.dataset.favoriteIndex),config=executiveReportPrefs();
+            config.favorites=config.favorites.includes(i)?config.favorites.filter(n=>n!==i):[...config.favorites,i];
+            executiveSaveReportPrefs(config);renderReportCatalog();DOM.content.querySelector('[data-favorite-index="'+i+'"]')?.focus();
+        }));
     }
     function renderRestaurantTurnoverReport(){
         const today=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
-        DOM.content.innerHTML='<section class="panel"><button type="button" class="btn sales-report-back" id="turnover-back">← К списку отчётов</button><h2>Товарооборот по ресторанам</h2><div class="hourly-report-filters"><label>С даты <input type="date" class="form-input" id="turnover-from" value="'+today+'"></label><label>По дату <input type="date" class="form-input" id="turnover-to" value="'+today+'"></label><button class="btn btn-primary" id="turnover-load">Сформировать</button></div><div id="turnover-result" aria-live="polite"></div></section>';
+        DOM.content.innerHTML='<section class="panel"><button type="button" class="btn sales-report-back" id="turnover-back">← К списку отчётов</button><div class="hourly-report-filters"><label>С даты <input type="date" class="form-input" id="turnover-from" value="'+today+'"></label><label>По дату <input type="date" class="form-input" id="turnover-to" value="'+today+'"></label><button class="btn btn-primary" id="turnover-load">Сформировать</button></div><div id="turnover-result" aria-live="polite"></div></section>';
         document.getElementById('turnover-back').addEventListener('click',renderReportCatalog);
         const result=document.getElementById('turnover-result');
         let request=0;
@@ -229,7 +349,7 @@
 
     function renderOrderTypeReport(){
         const today=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
-        DOM.content.innerHTML='<section class="panel"><button type="button" class="btn sales-report-back" id="order-type-back">← К списку отчётов</button><h2>По типу заказа</h2><div class="hourly-report-filters"><label>С даты <input type="date" class="form-input" id="order-type-from" value="'+today+'"></label><label>По дату <input type="date" class="form-input" id="order-type-to" value="'+today+'"></label><button class="btn btn-primary" id="order-type-load">Сформировать</button></div><div id="order-type-result" aria-live="polite"></div></section>';
+        DOM.content.innerHTML='<section class="panel"><button type="button" class="btn sales-report-back" id="order-type-back">← К списку отчётов</button><div class="hourly-report-filters"><label>С даты <input type="date" class="form-input" id="order-type-from" value="'+today+'"></label><label>По дату <input type="date" class="form-input" id="order-type-to" value="'+today+'"></label><button class="btn btn-primary" id="order-type-load">Сформировать</button></div><div id="order-type-result" aria-live="polite"></div></section>';
         document.getElementById('order-type-back').addEventListener('click',renderReportCatalog);
         const result=document.getElementById('order-type-result');
         let request=0;
@@ -264,7 +384,7 @@
     }
 
     function renderHourlyAverage(){
-        DOM.content.innerHTML='<section class="panel"><button type="button" class="btn sales-report-back" id="avg-back">← К списку отчётов</button><h2>Почасовая выручка</h2><div class="hourly-report-filters"><label>Ресторан <select class="form-input" id="avg-rest" disabled></select></label><button class="btn btn-primary" id="avg-load">Обновить</button></div><div id="avg-result" aria-live="polite"></div></section>';
+        DOM.content.innerHTML='<section class="panel"><button type="button" class="btn sales-report-back" id="avg-back">← К списку отчётов</button><div class="hourly-report-filters"><label>Ресторан <select class="form-input" id="avg-rest" disabled></select></label><button class="btn btn-primary" id="avg-load">Обновить</button></div><div id="avg-result" aria-live="polite"></div></section>';
         const select=document.getElementById('avg-rest'),result=document.getElementById('avg-result');
         select.replaceChildren(...state.restaurants.map(r=>new Option(r.name,r.key)));
         restoreReportFilters();
@@ -297,7 +417,7 @@
             else {const m=d.getUTCMonth();d.setUTCFullYear(d.getUTCFullYear()-1);if(d.getUTCMonth()!==m)d.setUTCDate(0);}
             return d.toISOString().slice(0,10);
         };
-        DOM.content.innerHTML='<section class="panel"><button type="button" class="btn sales-report-back" id="growth-back">← К списку отчётов</button><h2>SSSG и SSTG</h2><div class="hourly-report-filters"><label>Режим <select class="form-input" id="growth-mode"><option value="year">Прошлый год</option><option value="week">Прошлая неделя</option><option value="custom">Свой период</option></select></label><label>Текущий с <input type="date" class="form-input" id="growth-from" value="'+today+'"></label><label>Текущий по <input type="date" class="form-input" id="growth-to" value="'+today+'"></label><label>Сравнение с <input type="date" class="form-input" id="growth-prior-from"></label><label>Сравнение по <input type="date" class="form-input" id="growth-prior-to"></label><button class="btn btn-primary" id="growth-load">Сформировать</button></div><div id="growth-result" aria-live="polite"></div></section>';
+        DOM.content.innerHTML='<section class="panel"><button type="button" class="btn sales-report-back" id="growth-back">← К списку отчётов</button><div class="hourly-report-filters"><label>Режим <select class="form-input" id="growth-mode"><option value="year">Прошлый год</option><option value="week">Прошлая неделя</option><option value="custom">Свой период</option></select></label><label>Текущий с <input type="date" class="form-input" id="growth-from" value="'+today+'"></label><label>Текущий по <input type="date" class="form-input" id="growth-to" value="'+today+'"></label><label>Сравнение с <input type="date" class="form-input" id="growth-prior-from"></label><label>Сравнение по <input type="date" class="form-input" id="growth-prior-to"></label><button class="btn btn-primary" id="growth-load">Сформировать</button></div><div id="growth-result" aria-live="polite"></div></section>';
         const el=id=>document.getElementById('growth-'+id);
         const result=el('result');
         let request=0;
@@ -346,7 +466,7 @@
         const now=new Date(), today=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).format(now);
         const priorDate=new Date(today+'T12:00:00Z');priorDate.setUTCDate(priorDate.getUTCDate()-7);
         const hour=Number(new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Moscow',hour:'2-digit',hourCycle:'h23'}).format(now));
-        DOM.content.innerHTML='<section class="panel sales-hourly-report"><button type="button" class="btn sales-report-back" id="sales-report-back">← К списку отчётов</button><h2>Сравнение ежечастно</h2><p>Накопленный ТО до выбранного часа (МСК). Сравниваются одинаковые часы обеих дат.</p><div class="hourly-report-filters"><label>Предыдущая дата <input class="form-input" type="date" id="hourly-prior" value="'+priorDate.toISOString().slice(0,10)+'"></label><label>Текущая дата <input class="form-input" type="date" id="hourly-current" value="'+today+'"></label><label>До времени <select class="form-input" id="hourly-cutoff">'+Array.from({length:25},(_,h)=>'<option value="'+h+'" '+(h===hour?'selected':'')+'>'+String(h).padStart(2,'0')+':00</option>').join('')+'</select></label><button class="btn btn-primary" id="hourly-refresh">Сформировать</button></div><div id="hourly-result" aria-live="polite"></div></section>';
+        DOM.content.innerHTML='<section class="panel sales-hourly-report"><button type="button" class="btn sales-report-back" id="sales-report-back">← К списку отчётов</button><p>Накопленный ТО до выбранного часа (МСК). Сравниваются одинаковые часы обеих дат.</p><div class="hourly-report-filters"><label>Предыдущая дата <input class="form-input" type="date" id="hourly-prior" value="'+priorDate.toISOString().slice(0,10)+'"></label><label>Текущая дата <input class="form-input" type="date" id="hourly-current" value="'+today+'"></label><label>До времени <select class="form-input" id="hourly-cutoff">'+Array.from({length:25},(_,h)=>'<option value="'+h+'" '+(h===hour?'selected':'')+'>'+String(h).padStart(2,'0')+':00</option>').join('')+'</select></label><button class="btn btn-primary" id="hourly-refresh">Сформировать</button></div><div id="hourly-result" aria-live="polite"></div></section>';
         document.getElementById('sales-report-back').addEventListener('click',renderReportCatalog);
         const result=document.getElementById('hourly-result');
         let request=0;
@@ -449,24 +569,486 @@
         DOM.dateTo.value=today;
     }
 
+    // Store only non-sensitive layout preferences, never financial values or tokens.
+    const executiveCardIds=['sales','change','hall','delivery','checks','average','discounts'];
+    const executiveCardValues=new Map();
+    let executiveLayoutScope='legacy';
+    const executivePresetLayouts={
+        network:{name:'Управление сетью',order:[...executiveCardIds],hidden:[]},
+        operations:{name:'Оперативный контроль',order:['change','sales','hall','delivery','checks','average','discounts'],hidden:['discounts']},
+        finance:{name:'Финансовая аналитика',order:['sales','discounts','average','checks','change','hall','delivery'],hidden:['delivery']},
+        personal:{name:'Мой дашборд',order:[...executiveCardIds],hidden:[]}
+    };
+    const executiveWidgetIds=['trend','structure','ranking','insights'];
+    const executiveWidgetNames={trend:'Динамика товарооборота',structure:'Структура продаж',ranking:'Эффективность ресторанов',insights:'WOKKER Insights'};
+    function normalizeExecutiveLayout(saved){
+        saved=saved&&typeof saved==='object'?saved:{};
+        const order=Array.isArray(saved.order)?[...new Set(saved.order.filter(k=>executiveCardIds.includes(k)))]:[];
+        const hidden=Array.isArray(saved.hidden)?[...new Set(saved.hidden.filter(k=>executiveCardIds.includes(k)))].slice(0,executiveCardIds.length-1):[];
+        const widgets=Array.isArray(saved.widgets)?[...new Set(saved.widgets.filter(k=>executiveWidgetIds.includes(k)))]:[];
+        const validWidgets=key=>Array.isArray(saved[key])?[...new Set(saved[key].filter(k=>executiveWidgetIds.includes(k)))]:[];
+        return {widgets:[...widgets,...executiveWidgetIds.filter(k=>!widgets.includes(k))],hiddenWidgets:validWidgets('hiddenWidgets').slice(0,3),wideWidgets:validWidgets('wideWidgets'),compact:!!saved.compact,order:[...order,...executiveCardIds.filter(k=>!order.includes(k))],hidden,chartSize:['compact','standard','large'].includes(saved.chartSize)?saved.chartSize:'standard',chartWidth:['normal','wide'].includes(saved.chartWidth)?saved.chartWidth:'normal'};
+    }
+    function executiveProfileKey(){return 'wokker-sales-executive-profiles-v1:'+executiveLayoutScope;}
+    function executiveProfiles(){
+        let saved={};
+        try{saved=JSON.parse(localStorage.getItem(executiveProfileKey()))||{};}catch(_){}
+        const profiles=Object.fromEntries(Object.entries(executivePresetLayouts).map(([id,p])=>[id,{name:p.name,...normalizeExecutiveLayout(saved.profiles?.[id]||p)}]));
+        if(saved.profiles&&typeof saved.profiles==='object')Object.entries(saved.profiles).slice(0,24).forEach(([id,p])=>{
+            if(/^custom-[a-z0-9-]{1,60}$/.test(id)&&typeof p?.name==='string'&&p.name.trim())profiles[id]={name:p.name.slice(0,60),...normalizeExecutiveLayout(p)};
+        });
+        const active=Object.prototype.hasOwnProperty.call(profiles,saved.active)?saved.active:'personal';
+        return {active,profiles};
+    }
+    function executiveWriteProfiles(config){try{localStorage.setItem(executiveProfileKey(),JSON.stringify(config));}catch(_){showToast('Не удалось сохранить расположение в браузере','error');}}
+    function executiveLayout(){const config=executiveProfiles();return normalizeExecutiveLayout(config.profiles[config.active]);}
+    function executiveSave(layout){const config=executiveProfiles();config.profiles[config.active]={...config.profiles[config.active],...normalizeExecutiveLayout(layout)};executiveWriteProfiles(config);}
+    function executiveMetricDetail(id,title){
+        const data=state.dashboardData;
+        if(!data)return;
+        const metrics={sales:'sales',average:'avg_check',checks:'checks',discounts:'discounts',delivery:'delivery',hall:'hall',change:'sales'};
+        const metric=metrics[id];if(!metric)return;
+        if(document.querySelector('.executive-metric-dialog[open]'))return;
+        const dialog=document.createElement('dialog');dialog.className='executive-search-dialog executive-metric-dialog v47-drawer';dialog.setAttribute('aria-label',title+' по ресторанам');
+        const top=document.createElement('div');top.className='executive-search-heading';
+        const heading=document.createElement('h2');heading.textContent=title+' по ресторанам';
+        const close=document.createElement('button');close.type='button';close.className='btn btn-secondary';close.textContent='Закрыть';close.onclick=()=>dialog.close();top.append(heading,close);dialog.append(top);
+        const period=document.createElement('p');period.className='section-note executive-metric-period';const previous=data.overview?.previous_metrics||{};period.textContent='Канал: '+(executiveChannelLabels[data.overview?.channel||'all']||'Все каналы')+' · Период: '+formatDate(DOM.dateFrom.value)+' — '+formatDate(DOM.dateTo.value)+(previous.date_from?' · Сравнение: '+formatDate(previous.date_from)+' — '+formatDate(previous.date_to):'')+(data.overview?.cutoff_hour==null?'':' · До '+String(data.overview.cutoff_hour).padStart(2,'0')+':00 МСК');dialog.append(period);
+        const wrap=document.createElement('div');wrap.className='table-wrap executive-table';
+        const table=document.createElement('table');table.className='table';
+        const discountDetail=id==='discounts';
+        table.innerHTML='<thead><tr><th>Ресторан</th><th>Текущий период</th><th>Сравнение</th><th>Изменение</th>'+(discountDetail?'<th>Доля скидок</th><th>Прошлая доля</th><th>Изм., п.п.</th>':'')+'</tr></thead><tbody></tbody>';
+        const body=table.querySelector('tbody'), format=v=>v==null?'—':metric==='checks'?formatNumber(v):money(v);
+        const rows=(data.executive_restaurants||[]).filter(r=>r.current||r.previous);
+        rows.sort((a,b)=>(b.current?.[discountDetail?'discount_share':metric]??-Infinity)-(a.current?.[discountDetail?'discount_share':metric]??-Infinity));
+        rows.forEach(r=>{const c=r.current?.[metric],p=r.previous?.[metric];const tr=document.createElement('tr');const values=[r.name,format(c),format(p),format(c==null||p==null?null:c-p)];if(discountDetail){const cs=r.current?.discount_share,ps=r.previous?.discount_share;values.push(cs==null?'—':cs.toFixed(1)+'%',ps==null?'—':ps.toFixed(1)+'%',cs==null||ps==null?'—':((cs-ps)>0?'+':'')+(cs-ps).toFixed(1));}values.forEach((value,i)=>{const td=document.createElement(i===0?'th':'td');if(i===0)td.scope='row';td.textContent=value;tr.append(td);});body.append(tr);});
+        if(!rows.length){const tr=document.createElement('tr'),td=document.createElement('td');td.colSpan=discountDetail?7:4;td.textContent='Нет данных за выбранный период';tr.append(td);body.append(tr);}
+        wrap.append(table);dialog.append(wrap);
+        const exportButton=document.createElement('button');exportButton.className='btn btn-secondary';exportButton.type='button';exportButton.textContent='Экспорт CSV';exportButton.onclick=()=>executiveExportTable(table,'sales-kpi-'+id+'.csv');dialog.append(exportButton);
+        const focus=document.activeElement;dialog.addEventListener('close',()=>{dialog.remove();if(focus?.isConnected)focus.focus();},{once:true});document.body.append(dialog);dialog.showModal();
+    }
+
+    function executiveCards(){
+        const grid=DOM.content.querySelector('.sales-v2-kpis');
+        if(!grid)return;
+        const layout=executiveLayout(), cards=new Map(Array.from(grid.children).map(c=>[c.dataset.executiveCard,c]));
+        const widgetGrid=DOM.content.querySelector('.sales-chart-filter-layout'),widgets=new Map(Array.from(widgetGrid.querySelectorAll('[data-widget]')).map(w=>[w.dataset.widget,w]));
+        const bar=document.createElement('div');bar.className='executive-layout-toolbar';
+        bar.innerHTML='<div class="executive-profile-bar"><label>Рабочее пространство <select class="form-input" id="executive-profile-select"></select></label><button type="button" class="btn btn-secondary" id="executive-customize" aria-expanded="false">Настроить дашборд</button></div><div class="executive-layout-options" hidden></div>';
+        grid.before(bar);
+        const toggle=bar.querySelector('#executive-customize'), options=bar.querySelector('.executive-layout-options'), profileSelect=bar.querySelector('#executive-profile-select');
+        const actions=document.querySelector('.v47-page-actions');actions.querySelector('#executive-customize')?.remove();actions.querySelector('.v47-workspace-select')?.remove();
+        const profileControl=profileSelect.closest('label');profileControl.className='v47-workspace-select';profileControl.replaceChildren(profileSelect);profileSelect.setAttribute('aria-label','Рабочее пространство');actions.prepend(profileControl,toggle);
+        bar.querySelector('.executive-profile-bar')?.remove();
+        const fillProfiles=()=>{const config=executiveProfiles();profileSelect.replaceChildren();Object.entries(config.profiles).forEach(([id,p])=>{const op=document.createElement('option');op.value=id;op.textContent=p.name;profileSelect.append(op);});profileSelect.value=config.active;};
+        fillProfiles();
+        const switchProfile=id=>{const config=executiveProfiles();if(!Object.prototype.hasOwnProperty.call(config.profiles,id))return;config.active=id;executiveWriteProfiles(config);Object.assign(layout,normalizeExecutiveLayout(config.profiles[id]));apply();if(editing)refresh();};
+        profileSelect.onchange=()=>{if(editing)executiveSave(layout);switchProfile(profileSelect.value);};
+
+        let editing=false, dragged=null;
+        const apply=()=>{layout.order.forEach(id=>{const c=cards.get(id);if(c){grid.append(c);c.hidden=!editing&&layout.hidden.includes(id);c.draggable=editing;c.classList.toggle('executive-editable',editing);const detail=c.querySelector('.executive-metric-open');if(detail)detail.disabled=editing;}});const chart=DOM.content.querySelector('.sales-chart-filter-layout');if(chart){chart.dataset.chartSize=layout.chartSize;chart.dataset.chartWidth=layout.chartWidth;layout.widgets.forEach(id=>{const w=widgets.get(id);if(w){chart.append(w);w.hidden=!editing&&layout.hiddenWidgets.includes(id);w.classList.toggle('v47-wide',layout.wideWidgets.includes(id));w.classList.toggle('v47-editing',editing);w.draggable=editing;}});}grid.closest('.v47-overview').classList.toggle('v47-compact',layout.compact);};
+        const refresh=()=>{
+            options.replaceChildren();
+            layout.order.forEach(id=>{
+                const card=cards.get(id);if(!card)return;
+                const line=document.createElement('div');line.className='executive-layout-option';
+                const label=document.createElement('label'), check=document.createElement('input');check.type='checkbox';check.checked=!layout.hidden.includes(id);
+                label.append(check,document.createTextNode(card.querySelector('.sales-v2-kpi-heading span:last-child').textContent));
+                check.onchange=()=>{layout.hidden=layout.hidden.filter(k=>k!==id);if(!check.checked){if(layout.hidden.length>=cards.size-1){check.checked=true;return;}layout.hidden.push(id);}apply();};
+                line.append(label);
+                [-1,1].forEach(step=>{const b=document.createElement('button');b.type='button';b.className='btn btn-secondary';b.textContent=step<0?'↑':'↓';b.setAttribute('aria-label',(step<0?'Выше: ':'Ниже: ')+label.textContent);const i=layout.order.indexOf(id);b.disabled=i+step<0||i+step>=layout.order.length;b.onclick=()=>{const j=layout.order.indexOf(id);[layout.order[j],layout.order[j+step]]=[layout.order[j+step],layout.order[j]];apply();refresh();};line.append(b);});
+                options.append(line);
+            });
+            const widgetTitle=document.createElement('h3');widgetTitle.textContent='Аналитические блоки';options.append(widgetTitle);
+            layout.widgets.forEach(id=>{
+                const line=document.createElement('div');line.className='executive-layout-option v47-widget-option';
+                const label=document.createElement('label'),check=document.createElement('input');check.type='checkbox';check.checked=!layout.hiddenWidgets.includes(id);label.append(check,document.createTextNode(executiveWidgetNames[id]));
+                check.onchange=()=>{layout.hiddenWidgets=layout.hiddenWidgets.filter(k=>k!==id);if(!check.checked){if(layout.hiddenWidgets.length>=widgets.size-1){check.checked=true;return;}layout.hiddenWidgets.push(id);}apply();};
+                line.append(label);
+                [-1,1].forEach(step=>{const b=document.createElement('button');b.type='button';b.className='btn btn-secondary';b.textContent=step<0?'↑':'↓';b.setAttribute('aria-label',(step<0?'Выше: ':'Ниже: ')+executiveWidgetNames[id]);const i=layout.widgets.indexOf(id);b.disabled=i+step<0||i+step>=layout.widgets.length;b.onclick=()=>{const j=layout.widgets.indexOf(id);[layout.widgets[j],layout.widgets[j+step]]=[layout.widgets[j+step],layout.widgets[j]];apply();refresh();};line.append(b);});
+                const wide=document.createElement('button');wide.type='button';wide.className='btn btn-secondary';wide.textContent='↔';wide.setAttribute('aria-label','На всю ширину: '+executiveWidgetNames[id]);wide.setAttribute('aria-pressed',String(layout.wideWidgets.includes(id)));wide.onclick=()=>{layout.wideWidgets=layout.wideWidgets.includes(id)?layout.wideWidgets.filter(k=>k!==id):[...layout.wideWidgets,id];apply();refresh();};line.append(wide);options.append(line);
+            });
+            const density=document.createElement('label'),dense=document.createElement('input');dense.type='checkbox';dense.checked=layout.compact;density.append(dense,document.createTextNode('Компактная плотность'));dense.onchange=()=>{layout.compact=dense.checked;apply();};options.append(density);
+            const reset=document.createElement('button');reset.type='button';reset.className='btn btn-secondary';reset.textContent='Сбросить расположение';reset.onclick=()=>{Object.assign(layout,normalizeExecutiveLayout({}));apply();refresh();};options.append(reset);
+            const profileTools=document.createElement('div');profileTools.className='executive-profile-tools';
+            const name=document.createElement('input');name.type='text';name.maxLength=60;name.placeholder='Название нового пространства';name.className='form-input';name.setAttribute('aria-label','Название рабочего пространства');
+            const create=document.createElement('button');create.type='button';create.className='btn btn-secondary';create.textContent='Создать пространство';
+            create.onclick=()=>{const title=name.value.trim();if(!title){name.focus();return;}const config=executiveProfiles();if(Object.keys(config.profiles).length>=20){showToast('Достигнут лимит рабочих пространств','error');return;}const id='custom-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,8);config.profiles[config.active]={...config.profiles[config.active],...normalizeExecutiveLayout(layout)};config.profiles[id]={name:title,...normalizeExecutiveLayout(layout)};config.active=id;executiveWriteProfiles(config);fillProfiles();refresh();};
+            profileTools.append(name,create);
+            const active=executiveProfiles().active;
+            if(active.startsWith('custom-')){const remove=document.createElement('button');remove.type='button';remove.className='btn btn-secondary';remove.textContent='Удалить пространство';remove.onclick=()=>{const config=executiveProfiles();delete config.profiles[config.active];config.active='personal';executiveWriteProfiles(config);fillProfiles();Object.assign(layout,normalizeExecutiveLayout(config.profiles.personal));apply();refresh();};profileTools.append(remove);}
+            const sizes=document.createElement('div');sizes.className='executive-profile-tools';
+            const sizeControls=[['chartSize','Высота графика',[['compact','Компактная'],['standard','Стандартная'],['large','Увеличенная']]],['chartWidth','Ширина графика',[['normal','С фильтром сбоку'],['wide','На всю ширину']]]];
+            sizeControls.forEach(([key,title,values])=>{const label=document.createElement('label'),select=document.createElement('select');label.textContent=title;select.className='form-input';select.setAttribute('aria-label',title);values.forEach(([value,text])=>{const o=document.createElement('option');o.value=value;o.textContent=text;select.append(o);});select.value=layout[key];select.onchange=()=>{layout[key]=select.value;apply();};label.append(select);sizes.append(label);});
+            options.append(sizes,profileTools);
+        };
+        toggle.onclick=()=>{editing=!editing;toggle.textContent=editing?'Готово':'Настроить дашборд';toggle.setAttribute('aria-expanded',String(editing));options.hidden=!editing;bar.hidden=!editing;if(editing)refresh();else executiveSave(layout);apply();};
+        let draggedWidget=null;
+        widgets.forEach((w,id)=>{
+            w.addEventListener('dragstart',e=>{if(!editing){e.preventDefault();return;}draggedWidget=id;e.dataTransfer.setData('text/plain',id);e.dataTransfer.effectAllowed='move';});
+            w.addEventListener('dragover',e=>{if(editing&&draggedWidget)e.preventDefault();});
+            w.addEventListener('drop',e=>{if(!editing||!draggedWidget)return;e.preventDefault();const from=layout.widgets.indexOf(draggedWidget),to=layout.widgets.indexOf(id);layout.widgets.splice(from,1);layout.widgets.splice(to,0,draggedWidget);draggedWidget=null;apply();refresh();});
+            w.addEventListener('dragend',()=>{draggedWidget=null;});
+        });
+        cards.forEach((card,id)=>{
+            const title=card.querySelector('.sales-v2-kpi-heading span:last-child').textContent;
+            const detail=document.createElement('button');detail.type='button';detail.className='executive-metric-open v47-card-hit';detail.textContent='По ресторанам';detail.setAttribute('aria-label',title+' по ресторанам');detail.onclick=()=>{if(!editing)executiveMetricDetail(id,title);};
+            card.append(detail);
+            card.addEventListener('dragstart',e=>{if(!editing){e.preventDefault();return;}dragged=id;e.dataTransfer.setData('text/plain',id);e.dataTransfer.effectAllowed='move';});
+            card.addEventListener('dragover',e=>{if(editing&&dragged)e.preventDefault();});
+            card.addEventListener('drop',e=>{if(!editing||!dragged)return;e.preventDefault();const from=layout.order.indexOf(dragged),to=layout.order.indexOf(id);layout.order.splice(from,1);layout.order.splice(to,0,dragged);dragged=null;apply();refresh();});
+            card.addEventListener('dragend',()=>{dragged=null;});
+            const value=card.querySelector('strong'), target=Number(card.dataset.executiveValue), raw=card.dataset.executiveValue;
+            const prev=executiveCardValues.get(id);executiveCardValues.set(id,raw===''?null:target);
+            if(raw===''||!Number.isFinite(target)||prev==null||prev===target||matchMedia('(prefers-reduced-motion: reduce)').matches)return;
+            const final=value.textContent, fmt=card.dataset.executiveFormat;
+            const format=n=>fmt==='percent'?n.toFixed(1)+'%':fmt==='number'?formatNumber(Math.round(n)):money(n);
+            const start=performance.now();
+            function tick(now){if(!value.isConnected)return;const t=Math.min(1,(now-start)/340);value.textContent=t===1?final:format(prev+(target-prev)*(1-Math.pow(1-t,3)));if(t<1)requestAnimationFrame(tick);}
+            requestAnimationFrame(tick);
+        });
+        bar.hidden=true;apply();
+    }
+
+    async function renderExecutivePlans(){
+        const requestId=++state.dashboardRequest;
+        dashboardDateRange();
+        const from=DOM.dateFrom.value,to=DOM.dateTo.value;
+        DOM.content.innerHTML='<div class="intro"><div><h2>План-факт</h2><p>Дневные планы и фактические продажи из отчётов iiko.</p></div></div><section class="panel"><div class="loading">Загрузка планов…</div></section>';
+        if(!from||!to||from>to){DOM.content.querySelector('.loading').textContent='Выберите корректный период.';return;}
+        const params={action:'get',date_from:from,date_to:to,restaurant_key:DOM.restaurantSelect.value||null,restaurant_keys:effectiveRestaurantKeys()};
+        try{
+            const res=await apiFetch('/api/sales/plans',{method:'POST',body:JSON.stringify(params)});
+            if(state.view!=='plans'||requestId!==state.dashboardRequest)return;
+            const data=res.data||{}, rows=data.restaurants||[], days=data.days;
+            const value=n=>n==null?'—':money(n);
+            const complete=r=>r.plan_days===days&&r.plan!=null;
+            const pct=r=>complete(r)&&r.actual!=null&&r.plan>0?r.actual/r.plan*100:null;
+            const diff=r=>complete(r)&&r.actual!=null?r.actual-r.plan:null;
+            const planAll=rows.length&&rows.every(complete)?rows.reduce((n,r)=>n+r.plan,0):null;
+            const actualAll=rows.some(r=>r.actual!=null)?rows.reduce((n,r)=>n+(r.actual??0),0):null;
+            const coverage=rows.reduce((n,r)=>n+r.actual_days,0);
+            const possible=rows.length*days;
+            const tile=(title,v,note='',tone='')=>'<article class="panel executive-section-metric"><span>'+title+'</span><strong class="'+tone+'">'+v+'</strong><small>'+note+'</small></article>';
+            const fullFact=possible>0&&coverage===possible;
+            const totalPercent=planAll>0&&actualAll!=null?actualAll/planAll*100:null;
+            const totalDifference=planAll!=null&&actualAll!=null?actualAll-planAll:null;
+            const tone=d=>d==null?'':d<0?'negative':d>0?'positive':'';
+            const factNote=fullFact?'Все каналы · все ресторан-дни':'Загружено '+coverage+' / '+possible+' ресторан-дней';
+            const bars=rows.map(r=>{const p=pct(r),d=diff(r);return '<div class="v47-analysis-bar"><div><b>'+esc(r.name)+'</b><strong class="'+tone(d)+'">'+(p==null?'—':p.toFixed(1)+'%')+'</strong></div>'+(p==null?'<p class="section-note">'+(!complete(r)?'Нет полного плана':'Нет данных факта или план равен нулю')+'</p>':'<div class="v47-meter" aria-hidden="true"><i class="'+tone(d)+'" style="width:'+Math.max(0,Math.min(100,p))+'%"></i></div>')+'<div class="v47-plan-bar-note"><span>'+value(r.actual)+' / '+value(r.plan)+'</span><span>'+value(d)+'</span></div></div>';}).join('');
+            DOM.content.innerHTML='<div class="intro"><div><h2>План-факт</h2><p>'+esc(formatDate(from)+' — '+formatDate(to))+' · Факт по загруженным отчётам iiko</p></div></div>'+
+                '<section class="executive-section-metrics v47-plan-summary">'+tile('План',value(planAll),'План выбранного периода')+tile('Факт',value(actualAll),factNote)+tile('Выполнение',totalPercent==null?'—':totalPercent.toFixed(1)+'%',fullFact?'От установленного плана':'По загруженному факту',tone(totalDifference))+tile('Отклонение',value(totalDifference),'Факт минус план',tone(totalDifference))+'</section>'+
+                '<section class="panel v47-analytics-visual"><h3>Выполнение по ресторанам</h3><p class="section-note">'+esc(factNote)+'. Процент сопоставляет загруженный факт с полным планом периода, в том числе в течение текущего дня. Неполный план не считается полным.</p><div class="v47-analysis-bars">'+(bars||'<p class="section-note">Нет ресторанов для выбранных условий</p>')+'</div></section>'+
+                '<section class="panel"><h3>Плановые показатели</h3><div class="table-wrap executive-table"><table class="table" id="exec-plan-table"><thead><tr><th>Ресторан</th><th>План</th><th>Факт</th><th>Выполнение</th><th>Отклонение</th><th>Дни плана / факта</th></tr></thead><tbody>'+rows.map(r=>{
+                    const p=pct(r),d=diff(r);
+                    return '<tr><th scope="row">'+esc(r.name)+'</th><td>'+value(r.plan)+(r.plan!=null&&!complete(r)?' <small>(часть)</small>':'')+'</td><td>'+value(r.actual)+'</td><td>'+(p==null?'—':'<div class="exec-plan-progress"><strong>'+p.toFixed(1)+'%</strong><span><i style="width:'+Math.max(0,Math.min(p,100))+'%"></i></span></div>')+'</td><td class="'+(d==null?'':d<0?'negative':'positive')+'">'+value(d)+'</td><td>'+r.plan_days+'/'+days+' · '+r.actual_days+'/'+days+'</td></tr>';
+                }).join('')+'</tbody></table></div></section>'+
+                (data.can_edit&&from===to?'<section class="panel"><h3>Установить дневной план</h3><form id="exec-plan-form" class="executive-compare-controls"><label>Ресторан<select class="form-input" id="exec-plan-restaurant" required></select></label><label>План, ₽<input class="form-input" id="exec-plan-amount" type="number" min="0" max="999999999999.99" step="0.01" required></label><button class="btn btn-primary" type="submit">Сохранить план</button></form></section>':data.can_edit?'<section class="panel"><p>Для редактирования плана выберите один день в фильтре.</p></section>':'<section class="panel"><p>Планы редактирует супер-администратор.</p></section>');
+            const form=document.getElementById('exec-plan-form');
+            if(form){
+                const select=document.getElementById('exec-plan-restaurant'), amount=document.getElementById('exec-plan-amount');
+                rows.forEach(r=>{const option=document.createElement('option');option.value=r.key;option.textContent=r.name;select.append(option);});
+                const prefill=()=>{amount.value=rows.find(r=>r.key===select.value)?.plan??'';};select.onchange=prefill;prefill();
+                form.addEventListener('submit',async e=>{e.preventDefault();const button=form.querySelector('button');button.disabled=true;try{
+                    await apiFetch('/api/sales/plans',{method:'POST',body:JSON.stringify({action:'save',date_from:from,date_to:to,restaurant_key:select.value,amount:amount.value})});
+                    showToast('План сохранён');if(state.view==='plans'&&requestId===state.dashboardRequest)await renderExecutivePlans();
+                }catch(e){showToast(e.message,'error');}finally{button.disabled=false;}});
+            }
+
+        }catch(e){if(state.view==='plans'&&requestId===state.dashboardRequest)DOM.content.innerHTML='<section class="panel"><p role="alert">'+esc(e.message)+'</p><button class="btn btn-secondary" id="exec-plan-retry">Повторить</button></section>',document.getElementById('exec-plan-retry').onclick=renderExecutivePlans;}
+    }
+
+    function executiveDownloadCSV(rows,filename){
+        const csv=rows.map(row=>row.map(cell=>{
+            let value=String(cell??'').trim();
+            // Spreadsheet formula protection, including leading control characters.
+            if(/^[=+@-]/.test(value)&&!/^[+-]?[\d\s,.]+(?:\s?[₽%])?$/.test(value))value="'"+value;
+            return '"'+value.replace(/"/g,'""')+'"';
+        }).join(';')).join('\r\n');
+        const url=URL.createObjectURL(new Blob(['\ufeff',csv],{type:'text/csv;charset=utf-8'}));
+        const link=document.createElement('a');link.href=url;link.download=filename;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+    }
+    function executiveTableRows(table){
+        return Array.from(table.querySelectorAll('tr:not([hidden])')).map(row=>Array.from(row.cells).filter(cell=>!cell.querySelector('button')||cell.querySelector('select,.exec-alert-state,.v47-passport-link')).map(cell=>cell.querySelector('select')?.selectedOptions[0]?.textContent??cell.querySelector('.exec-alert-state')?.textContent??cell.querySelector('.v47-passport-link')?.textContent.replace(/ →$/,'')??cell.textContent.trim()));
+    }
+    function executiveExportTable(table,filename){executiveDownloadCSV(executiveTableRows(table),filename);}
+    function executiveExportPage(){
+        const filename='sales-'+state.view+'.csv';
+        if(state.view==='plans'){const table=document.getElementById('exec-plan-table');if(table){executiveExportTable(table,filename);return;}}
+        if(state.view==='overview'){
+            const cards=Array.from(DOM.content.querySelectorAll('.sales-v2-kpi:not([hidden])'));
+            if(!cards.length){showToast('Дождитесь загрузки данных','error');return;}
+            const rows=[['Канал продаж',executiveChannelLabels[state.dashboardData?.overview?.channel||'all']||'Все каналы'],['Показатель','Значение','Предыдущий период'],...cards.map(card=>[card.querySelector('.sales-v2-kpi-heading span:last-child').textContent,(card.dataset.executiveValue===''?'—':card.dataset.executiveFormat==='number'?formatNumber(Number(card.dataset.executiveValue)):card.dataset.executiveFormat==='percent'?Number(card.dataset.executiveValue).toFixed(1)+'%':money(Number(card.dataset.executiveValue))),card.querySelector('.sales-kpi-comparison b')?.textContent||'—'])];
+            const originalChart=state.dashboardData?.turnover_chart?executiveChartWindow(state.dashboardData.turnover_chart):null;
+            const mode=document.getElementById('exec-chart-mode')?.value||'interval';
+            const metric=document.getElementById('v47-chart-metric')?.value||'sales';
+            const chart=originalChart?executiveChartData(originalChart,mode,metric):null;
+            if(chart)chart.points=chart.points.slice(Number(document.getElementById('v47-chart-zoom')?.value)||0);
+            if(chart?.points?.length){
+                rows.push([],['Режим графика',mode==='cumulative'?'Накопительный по загруженным интервалам':'За каждый интервал']);
+                if(metric==='sales'){
+                    rows.push([],['Период','ТО','Зал','Доставка','ТО сравнения','Зал сравнения','Доставка сравнения']);
+                    chart.points.forEach(p=>rows.push([p.label,...['total','hall','delivery'].map(k=>p.has_data===false?'':p[k]??''),...['total','hall','delivery'].map(k=>p.previous_has_data===false?'':p.previous?.[k]??'')]));
+                }else{const label=metric==='checks'?'Чеки':'Скидки';rows.push([],['Период',label,label+' сравнения']);chart.points.forEach(p=>rows.push([p.label,p.has_data===false?'':p.total??'',p.previous_has_data===false?'':p.previous?.total??'']));}
+            }
+            const ranking=DOM.content.querySelector('.v47-ranking:not([hidden]) table');if(ranking){rows.push([],['Эффективность ресторанов'],...Array.from(ranking.rows).map(row=>Array.from(row.cells).map(cell=>cell.textContent.trim())));}
+            executiveDownloadCSV(rows,filename);return;
+        }
+        if(state.view==='reports'&&state.reportIndex===null){
+            executiveDownloadCSV([['Отчёт','Описание'],...salesReportCatalog.map(r=>[r.name,r.description])],filename);return;
+        }
+        const tables=Array.from(DOM.content.querySelectorAll('table')).filter(t=>!t.closest('.hourly-mobile-results,[hidden]'));
+        if(!tables.length){showToast('Нет загруженных данных для экспорта','error');return;}
+        const rows=[];
+        tables.forEach((table,i)=>{if(i)rows.push([]);rows.push(...executiveTableRows(table));});
+        executiveDownloadCSV(rows,filename);
+    }
+
+    const executiveReviewedAlerts=new Set();
+    function renderExecutiveAnalytics(data,view){
+        const all=data.executive_restaurants||[];
+        const rows=all;
+        const val=(v,format=money)=>v==null?'—':format(v);
+        const percent=v=>Number(v).toFixed(1)+'%';
+        const delta=(c,p)=>c==null||p==null?null:c-p;
+        const growth=(c,p)=>c==null||p==null||p<=0?null:(c/p-1)*100;
+        const signed=(v,format=money)=>v==null?'—':(v>0?'+':'')+format(v);
+        const change=(v,format=money)=>'<span class="'+(v==null?'':v<0?'negative':v>0?'positive':'')+'">'+esc(signed(v,format))+'</span>';
+        const factor=r=>{
+            const c=r.current,p=r.previous;
+            if(!c||!p||c.checks==null||p.checks==null||c.avg_check==null||p.avg_check==null)return [null,null];
+            return [(c.checks-p.checks)*p.avg_check,c.checks*(c.avg_check-p.avg_check)];
+        };
+        const alertLabels={sales:'Общий ТО',hall:'Зал',delivery:'Доставка'};
+        const titles={restaurants:'Рестораны',channels:'Каналы продаж',factors:'Факторы роста',deviations:'Отклонения',discounts:'Скидки'};
+        const subtitles={restaurants:'Показатели ресторанов и сравнение двух точек.',channels:'Вклад зала, доставки и нераспределённых продаж в изменение ТО.',factors:'Изменение ТО за счёт количества чеков и среднего чека.',deviations:'Рестораны с отрицательной динамикой относительно периода сравнения.',discounts:'Сумма и доля скидок от товарооборота до скидок.'};
+        const prior=data.overview?.previous_metrics||{};
+        const period=DOM.dateFrom.value+' — '+DOM.dateTo.value;
+        const comparison=prior.date_from&&prior.date_to?prior.date_from+' — '+prior.date_to:'Нет периода сравнения';
+        const head=cols=>'<thead><tr>'+cols.map(c=>'<th scope="col">'+esc(c)+'</th>').join('')+'</tr></thead>';
+        const table=(cols,body)=>'<div class="table-wrap executive-table"><table class="table">'+head(cols)+'<tbody>'+body+'</tbody></table></div>';
+        const tr=(r,cells)=>'<tr><th scope="row">'+esc(r.name)+'</th>'+cells.map(c=>'<td>'+c+'</td>').join('')+'</tr>';
+        DOM.content.innerHTML='<div class="intro"><div><h2>'+titles[view]+'</h2><p>'+subtitles[view]+'</p><p class="section-note">Период: '+esc(period)+' · Сравнение: '+esc(comparison)+' · '+esc(executiveChannelLabels[data.overview?.channel||'all']||'Все каналы')+'</p></div></div>'+
+          (view==='restaurants'?'<section class="panel v47-restaurant-compare"><h3>Сравнение ресторанов</h3><div class="executive-compare-controls"><label>Ресторан A<select id="exec-compare-a" class="form-input"></select></label><label>Ресторан B<select id="exec-compare-b" class="form-input"></select></label></div><div id="exec-compare-result"></div></section>':'')+
+          '<section class="panel"><div class="executive-compare-controls"><label>Поиск ресторана<input id="exec-rest-search" type="search" class="form-input" placeholder="Название"></label>'+(view==='deviations'?'<label>Порог падения<select id="exec-threshold" class="form-input"><option value="0">Любое</option><option value="5">От 5%</option><option value="10">От 10%</option><option value="15">От 15%</option></select></label>':'')+'</div><div id="exec-analytics-result"></div></section>';
+        if(view==='factors'||view==='discounts'){
+            const b=document.createElement('button');b.type='button';b.className='btn btn-secondary';b.id='v47-discount-detail';b.textContent=view==='factors'?'Скидки':'К факторам роста';
+            b.onclick=()=>{if(view==='discounts'){document.querySelector('.side-nav [data-view="factors"]').click();return;}state.view='discounts';document.getElementById('view-title').textContent='Скидки';loadDashboard();};
+            DOM.content.querySelector('.intro').append(b);
+        }
+        const result=document.getElementById('exec-analytics-result');
+        const mainPanel=result.closest('section');mainPanel.classList.add('v47-analytics-panel');
+        const panelHeading=document.createElement('h3');panelHeading.textContent=({restaurants:'Паспорт эффективности',channels:'Вклад каналов по ресторанам',factors:'Факторы по ресторанам',deviations:'Очередь внимания',discounts:'Скидки по ресторанам'})[view];mainPanel.prepend(panelHeading);
+        const visual=document.createElement('section');visual.className='panel v47-analytics-visual';if(view==='factors')mainPanel.before(visual);else mainPanel.after(visual);
+        const cards=document.createElement('section');cards.className='executive-section-metrics';cards.setAttribute('aria-label','Сводные показатели');DOM.content.querySelector('.intro').after(cards);
+        const tile=(title,value,note='')=>'<article class="panel executive-section-metric"><span>'+esc(title)+'</span><strong>'+esc(value)+'</strong><small>'+esc(note)+'</small></article>';
+        const aggregate=(list,side,field)=>{const values=list.map(r=>r[side]?.[field]);return values.length&&values.every(v=>v!=null)?values.reduce((n,v)=>n+Number(v),0):null;};
+        const ratio=(n,d)=>n!=null&&d!=null&&d>0?n/d:null;
+        function renderSectionMetrics(list,alerts=[]){
+            const n=aggregate(list,'current','sales'),p=aggregate(list,'previous','sales'),c=aggregate(list,'current','checks'),pc=aggregate(list,'previous','checks'),d=aggregate(list,'current','discounts');
+            const avg=ratio(n,c),oldAvg=ratio(p,pc);let html='';
+            if(view==='deviations')html=tile('Отклонений',String(alerts.length))+tile('Ресторанов',String(new Set(alerts.map(x=>x.r.key)).size))+tile('Проверено',String(alerts.filter(x=>executiveReviewedAlerts.has(x.id)).length),'Только в текущем сеансе')+tile('Порог',document.getElementById('exec-threshold').value+'%','Сигналы не суммируются');
+            else if(view==='factors'){const f=factor({current:{checks:c,avg_check:avg},previous:{checks:pc,avg_check:oldAvg}});html=tile('Изменение ТО',val(delta(n,p)), 'Факт минус сравнение')+tile('Эффект чеков',val(f[0]),'При прежнем среднем чеке')+tile('Эффект среднего чека',val(f[1]),'При текущем числе чеков')+tile('Средний чек',val(avg),'Было '+val(oldAvg));}
+            else if(view==='channels'){
+                const channelCard=(k,label)=>{
+                    const now=aggregate(list,'current',k),before=aggregate(list,'previous',k),checks=aggregate(list,'current',k+'_checks'),oldChecks=aggregate(list,'previous',k+'_checks');
+                    const average=ratio(now,checks),oldAverage=ratio(before,oldChecks);
+                    return '<article class="panel v47-channel-card"><h3>'+label+'</h3><div class="v47-channel-value"><strong>'+val(now)+'</strong>'+change(growth(now,before),percent)+'</div><p class="section-note">Было '+val(before)+'</p><div class="v47-channel-mini"><div><span>Чеки</span><strong>'+val(checks,formatNumber)+'</strong><small>Было '+val(oldChecks,formatNumber)+' · '+change(growth(checks,oldChecks),percent)+'</small></div><div><span>Средний чек</span><strong>'+val(average)+'</strong><small>Было '+val(oldAverage)+' · '+change(growth(average,oldAverage),percent)+'</small></div></div></article>';
+                };
+                html=channelCard('hall','Зал')+channelCard('delivery','Доставка');
+                const other=aggregate(list,'current','other'),oldOther=aggregate(list,'previous','other');
+                if(other!==0||oldOther!==0)html+='<article class="panel v47-channel-other"><span>Не распределено</span><strong>'+val(other)+'</strong><small>Было '+val(oldOther)+' · '+change(delta(other,oldOther))+'</small></article>';
+                cards.classList.add('v47-channel-summary');
+            }
+            else if(view==='discounts')html=tile('Скидки',val(d))+tile('Доля скидок',val(n!=null&&d!=null&&n+d>0?100*d/(n+d):null,percent),'От ТО до скидок')+tile('Прошлые скидки',val(aggregate(list,'previous','discounts')))+tile('Чистый ТО',val(n));
+            else{const leader=[...list].filter(r=>r.current?.avg_check!=null).sort((a,b)=>b.current.avg_check-a.current.avg_check)[0];html=tile('Чеки',val(c,formatNumber),'Было '+val(pc,formatNumber))+tile('Средний чек',val(avg),'Было '+val(oldAvg))+tile('Лидер по среднему чеку',leader?.name||'—',leader?val(leader.current.avg_check):'Нет данных')+tile('Ресторанов в выборке',String(list.length),'По выбранным фильтрам');}
+            cards.innerHTML=html;
+        }
+        const renderVisual=list=>{
+            visual.hidden=!['restaurants','factors'].includes(view);
+            if(visual.hidden)return;
+            let entries=[],title='',note='';
+            if(view==='restaurants'){
+                title='Сравнение среднего чека';note='Текущий период · по каждому ресторану';
+                entries=[...list].sort((a,b)=>(b.current?.avg_check??-Infinity)-(a.current?.avg_check??-Infinity)).map(r=>({name:r.name,value:r.current?.avg_check,color:'blue'}));
+            }else{
+                title='Из чего сложилось изменение';const n=aggregate(list,'current','sales'),p=aggregate(list,'previous','sales'),c=aggregate(list,'current','checks'),pc=aggregate(list,'previous','checks');
+                const effects=factor({current:{checks:c,avg_check:ratio(n,c)},previous:{checks:pc,avg_check:ratio(p,pc)}});
+                note='Прошлый ТО '+val(p)+' → текущий ТО '+val(n)+'. Два эффекта в сумме равны изменению при полной сопоставимости данных.';
+                entries=[{name:'Количество чеков',value:effects[0]},{name:'Средний чек',value:effects[1]}];
+            }
+            const max=Math.max(1,...entries.map(e=>Math.abs(e.value??0)));
+            visual.innerHTML='<h3>'+title+'</h3><p class="section-note">'+esc(note)+'</p><div class="v47-analysis-bars">'+(entries.map(e=>'<div class="v47-analysis-bar"><div><b>'+esc(e.name)+'</b><strong>'+ (view==='factors'?change(e.value):val(e.value))+'</strong></div>'+(e.value==null?'<span class="section-note">Нет данных</span>':'<div class="v47-meter" aria-hidden="true"><i class="'+(e.color|| (e.value<0?'negative':'positive'))+'" style="width:'+Math.min(100,100*Math.abs(e.value)/max)+'%"></i></div>')+'</div>').join('')||'<p class="section-note">Нет данных для выбранных условий</p>')+'</div>';
+        };
+        const summary=document.createElement('section');summary.className='panel executive-territory-summary';
+        if(view==='restaurants'){
+            // V4.7: KPI → passport → average-check chart. Keep additional tools below.
+            visual.after(summary);
+            summary.after(DOM.content.querySelector('.v47-restaurant-compare'));
+        }else if(view==='factors'||view==='channels'){
+            // The approved analytical table follows the primary KPIs/visual.
+            mainPanel.after(summary);
+        }else result.closest('section').before(summary);
+        function renderTerritorySummary(filtered){
+            if(view==='deviations'){summary.hidden=true;return;}
+            summary.hidden=false;
+            const directory=new Map(state.restaurants.map(r=>[r.key,r]));
+            const groups=new Map();
+            filtered.forEach(r=>{const rest=directory.get(r.key)||r,k=territoryKey(rest);if(!groups.has(k))groups.set(k,{name:territoryName(rest),rows:[]});groups.get(k).rows.push(r);});
+            // Only compare like-for-like covered restaurants; disclose incomplete totals.
+            function aggregate(list,side,field){
+                const values=list.map(r=>r[side]?.[field]);
+                return values.length&&values.every(v=>v!=null)?values.reduce((n,v)=>n+Number(v),0):null;
+            }
+            const groupRow=(name,list)=>{
+                const current=aggregate(list,'current','sales'),previous=aggregate(list,'previous','sales');
+                const checks=aggregate(list,'current','checks'),discounts=aggregate(list,'current','discounts');
+                return tr({name},[String(list.length),val(current),val(previous),change(delta(current,previous)),change(growth(current,previous),percent),val(checks,formatNumber),val(current!=null&&checks>0?current/checks:null),val(discounts)]);
+            };
+            const list=[...groups.values()].sort((a,b)=>a.name.localeCompare(b.name,'ru'));
+            summary.innerHTML='<h3>Сводка по территориям</h3><p class="section-note">Итоги по отфильтрованным ресторанам. Прочерк — отсутствуют данные хотя бы одной точки.</p>'+table(['Территория','Ресторанов','ТО','Прошлый ТО','Изм., ₽','Изм., %','Чеки','Средний чек','Скидки'],filtered.length?groupRow('Итого по выборке',filtered)+list.map(g=>groupRow(g.name,g.rows)).join(''):'<tr><td colspan="9">Нет данных для выбранных условий</td></tr>');
+        }
+        const render=()=>{
+            const term=document.getElementById('exec-rest-search').value.toLocaleLowerCase('ru').trim();
+            let filtered=rows.filter(r=>r.name.toLocaleLowerCase('ru').includes(term));
+            const threshold=Number(document.getElementById('exec-threshold')?.value||0);
+            const alerts=view==='deviations'?filtered.flatMap(r=>Object.entries(alertLabels).flatMap(([metric,label])=>{if(data.overview?.channel&&data.overview.channel!=='all'&&metric!=='sales'&&metric!==data.overview.channel)return [];const c=r.current?.[metric],p=r.previous?.[metric],g=growth(c,p);if(g==null||g>=0||g>-threshold)return [];return [{r,label,c,p,g,id:JSON.stringify([period,comparison,data.overview?.channel||'all',data.overview?.cutoff_hour,r.key,metric,c,p])}];})).sort((a,b)=>(a.c-a.p)-(b.c-b.p)):[];
+            filtered.sort((a,b)=>view==='discounts'?(b.current?.discount_share??-Infinity)-(a.current?.discount_share??-Infinity):view==='deviations'?(delta(a.current?.sales,a.previous?.sales)??Infinity)-(delta(b.current?.sales,b.previous?.sales)??Infinity):(b.current?.sales??-Infinity)-(a.current?.sales??-Infinity));
+            let cols,body;
+            if(view==='deviations'){cols=['Ресторан','Территория','Показатель','Текущий ТО','Прошлый ТО','Изменение, ₽','Изменение, %','Статус'];body=alerts.map((x,i)=>tr(x.r,[esc(territoryName(state.restaurants.find(r=>r.key===x.r.key)||x.r)),x.label,val(x.c),val(x.p),change(delta(x.c,x.p)),change(x.g,percent),'<span class="exec-alert-state">'+(executiveReviewedAlerts.has(x.id)?'Проверено':'Требует внимания')+'</span> <button type="button" class="btn btn-secondary exec-alert-action" data-alert-index="'+i+'" aria-pressed="'+executiveReviewedAlerts.has(x.id)+'">'+(executiveReviewedAlerts.has(x.id)?'Отменить отметку':'Отметить')+'</button>']));}
+            else if(view==='channels'){cols=['Ресторан','Зал ТО','Δ зал %','Δ зал ₽','Доставка ТО','Δ доставка %','Δ доставка ₽','Сигнал'];body=filtered.map(r=>{const h=delta(r.current?.hall,r.previous?.hall),d=delta(r.current?.delivery,r.previous?.delivery);const signal=h==null||d==null?'—':h<0&&d>0?'Зал ↓ / доставка ↑':d<0&&h>0?'Доставка ↓ / зал ↑':h<0&&d<0?'Оба канала ↓':'—';return tr(r,[val(r.current?.hall),change(growth(r.current?.hall,r.previous?.hall),percent),change(h),val(r.current?.delivery),change(growth(r.current?.delivery,r.previous?.delivery),percent),change(d),esc(signal)]);});}
+            else if(view==='factors'){cols=['Ресторан','Δ ТО, %','Δ чеков, %','Δ ср. чека, %','Эффект чеков, ₽','Эффект ср. чека, ₽','Итого Δ, ₽'];body=filtered.map(r=>{const f=factor(r),c=r.current,p=r.previous;return tr(r,[change(growth(c?.sales,p?.sales),percent),change(growth(c?.checks,p?.checks),percent),change(growth(c?.avg_check,p?.avg_check),percent),change(f[0]),change(f[1]),change(delta(c?.sales,p?.sales))]);});}
+            else if(view==='discounts'){cols=['Ресторан','Чистый ТО','Скидки','Доля скидок','Прошлая доля','Изменение, п.п.'];body=filtered.map(r=>tr(r,[val(r.current?.sales),val(r.current?.discounts),val(r.current?.discount_share,percent),val(r.previous?.discount_share,percent),val(delta(r.current?.discount_share,r.previous?.discount_share),v=>(v>0?'+':'')+v.toFixed(1))]));}
+            else{
+                const total=aggregate(filtered,'current','sales');
+                cols=['Ресторан','ТО','Чеки','Средний чек','Δ чеков','Δ среднего чека','Доля ТО'];
+                const cells=(list)=>{
+                    const n=aggregate(list,'current','sales'),p=aggregate(list,'previous','sales');
+                    const c=aggregate(list,'current','checks'),pc=aggregate(list,'previous','checks');
+                    const average=ratio(n,c),previousAverage=ratio(p,pc);
+                    return [val(n),val(c,formatNumber),val(average),change(growth(c,pc),percent),change(growth(average,previousAverage),percent),val(total>0&&n!=null?100*n/total:null,percent)];
+                };
+                const groups=new Map();
+                const directory=new Map(state.restaurants.map(r=>[r.key,r]));
+                for(const r of filtered){
+                    const rest=directory.get(r.key)||r,key=territoryKey(rest);
+                    if(!groups.has(key))groups.set(key,{name:territoryName(rest),rows:[]});
+                    groups.get(key).rows.push(r);
+                }
+                const restaurantRow=r=>'<tr data-passport-key="'+esc(r.key)+'"><th scope="row">'+esc(r.name)+'</th>'+cells([r]).map(c=>'<td>'+c+'</td>').join('')+'</tr>';
+                const subtotal=(name,list)=>'<tr class="v47-passport-total"><th scope="row">'+esc(name)+'</th>'+cells(list).map(c=>'<td>'+c+'</td>').join('')+'</tr>';
+                body=filtered.length?[subtotal('Итого компания (выборка)',filtered),...Array.from(groups.values()).sort((a,b)=>a.name.localeCompare(b.name,'ru')).flatMap(g=>[
+                    '<tr class="v47-passport-group"><th colspan="7">'+esc(g.name)+' · '+g.rows.length+'</th></tr>',
+                    ...g.rows.map(restaurantRow),
+                    subtotal('Итого по территории',g.rows)
+                ])]:[];
+            }
+            result.innerHTML=table(cols,body.join('')||'<tr><td colspan="'+cols.length+'">Нет данных для выбранных условий</td></tr>');
+            renderTerritorySummary(filtered);
+            renderSectionMetrics(filtered,alerts);
+            renderVisual(filtered);
+            if(view==='restaurants')result.querySelectorAll('tr[data-passport-key]').forEach(row=>{const r=filtered.find(r=>String(r.key)===row.dataset.passportKey);if(!r)return;const button=document.createElement('button');button.type='button';button.className='v47-passport-link';button.textContent=r.name+' →';button.onclick=()=>executiveRestaurantDetail(r);row.querySelector('th').replaceChildren(button);});
+            if(view==='deviations')result.querySelectorAll('[data-alert-index]').forEach(button=>button.onclick=()=>{const x=alerts[Number(button.dataset.alertIndex)];if(!x)return;if(executiveReviewedAlerts.has(x.id))executiveReviewedAlerts.delete(x.id);else executiveReviewedAlerts.add(x.id);const index=button.dataset.alertIndex;render();result.querySelector('[data-alert-index="'+index+'"]')?.focus();});
+        };
+        document.getElementById('exec-rest-search').addEventListener('input',render);
+        document.getElementById('exec-threshold')?.addEventListener('change',render);
+        if(view==='restaurants'){
+            const a=document.getElementById('exec-compare-a'),b=document.getElementById('exec-compare-b');
+            [a,b].forEach(select=>{all.forEach(r=>{const op=document.createElement('option');op.value=r.key;op.textContent=r.name;select.append(op);});});
+            if(b.options.length>1)b.selectedIndex=1;
+            const compare=()=>{
+                const left=all.find(r=>r.key===a.value),right=all.find(r=>r.key===b.value);
+                const el=document.getElementById('exec-compare-result');
+                if(!left||!right||left.key===right.key){el.textContent='Выберите два разных ресторана.';return;}
+                const metrics=[['Товарооборот','sales',money],['Чеки','checks',formatNumber],['Средний чек','avg_check',money],['Скидки','discounts',money],['Доля скидок','discount_share',percent],['Зал','hall',money],['Доставка','delivery',money]];
+                el.innerHTML=table(['Показатель',left.name,right.name],metrics.map(([label,key,fmt])=>'<tr><th scope="row">'+label+'</th><td>'+val(left.current?.[key],fmt)+'</td><td>'+val(right.current?.[key],fmt)+'</td></tr>').join(''));
+            };
+            a.addEventListener('change',compare);b.addEventListener('change',compare);compare();
+        }
+        render();
+    }
+
+
+    // V4.7 overview widgets: the approved information architecture, backed by API data.
+    function executiveOverviewWidgets(data){
+        const o=data.overview||{},p=o.previous_metrics||{},rows=data.executive_restaurants||[];
+        const n=o.has_data===false?null:o.total_sales??null,base=p.total_sales??null;
+        const val=v=>v==null?'—':money(v), diff=(a,b)=>a==null||b==null?null:a-b;
+        const pct=(a,b)=>a==null||b==null||b<=0?null:(a/b-1)*100;
+        const sign=(v,fmt=money)=>v==null?'—':(v>0?'+':'')+fmt(v);
+        const tone=v=>v==null||v===0?'':v>0?'positive':'negative';
+        const trend=(a,b)=>{const v=pct(a,b);return '<span class="'+tone(v)+'">'+(v==null?'—':(v>0?'↗ ':v<0?'↘ ':'')+sign(v,x=>x.toFixed(1)+'%'))+'</span>';};
+        const header=(title,note)=>'<div class="v47-panelhead"><div><h3>'+title+'</h3><p>'+note+'</p></div></div>';
+        const channels=[['Зал','hall','#c92535',p.hall_sales],['Доставка','delivery','#8da4c4',p.delivery_sales],['Не распределено','other','#a6afb9',null]].map(([label,key,color,prior])=>{
+            const item=(data.by_order_type||[]).find(x=>x.type===label);
+            const value=n==null?null:Number(item?.sales??0);
+            return {label,key,color,value,prior,share:n>0&&value!=null?100*value/n:null};
+        });
+        const valid=n>0&&channels.every(c=>c.value>=0)&&Math.abs(channels.reduce((a,c)=>a+c.value,0)-n)<.01;
+        let offset=0;const segments=channels.filter(c=>c.share>0).map(c=>{const start=offset;offset+=c.share;return c.color+' '+start+'% '+offset+'%';});
+        const ring=valid?'conic-gradient('+segments.join(',')+')':'#e5e9ef';
+        const channelList=channels.filter(c=>c.key!=='other'||c.value!==0).map(c=>'<button type="button" class="v47-channel-row" data-v47-channel="'+c.key+'"><span><i style="background:'+c.color+'"></i>'+c.label+' · '+(valid?c.share.toFixed(1)+'%':'—')+'</span><strong>'+val(c.value)+'</strong>'+trend(c.value,c.prior)+'</button>').join('');
+        const leader=valid?[...channels].sort((a,b)=>b.value-a.value)[0]:null;
+        const structure='<section class="sales-v2-panel v47-widget v47-structure" data-widget="structure">'+header('Структура продаж','Доля каналов в товарообороте')+'<div class="v47-donut-wrap"><div class="v47-donut" style="background:'+ring+'" aria-hidden="true"><div><b>'+(valid?'100%':'—')+'</b><small>Выручка</small></div></div><div class="v47-channel-list">'+channelList+'</div></div><div class="v47-insight-note"><b>'+(leader?leader.label+' — основной канал':'Структура недоступна')+'</b><p>'+(valid?'Сравнение по выбранным ресторанам и периоду.':'Нет положительного полного ТО для расчёта долей.')+'</p></div></section>';
+        const cols=[['name','Ресторан'],['sales','ТО, ₽'],['previous','Прошлый, ₽'],['delta','Разница, ₽'],['growth','Динамика']];
+        const ranking='<section class="sales-v2-panel v47-widget v47-ranking" data-widget="ranking">'+header('Эффективность ресторанов','Нажмите на строку для детализации · сортировка по заголовкам')+'<div class="table-wrap"><table class="table v47-ranking-table"><thead><tr>'+cols.map(([key,label])=>'<th scope="col" data-sort-header="'+key+'"><button type="button" data-v47-sort="'+key+'">'+label+'</button></th>').join('')+'</tr></thead><tbody id="v47-ranking-body"></tbody><tfoot><tr><th>Итого</th><td>'+val(n)+'</td><td>'+val(base)+'</td><td class="'+tone(diff(n,base))+'">'+sign(diff(n,base))+'</td><td>'+trend(n,base)+'</td></tr></tfoot></table></div></section>';
+        const comparable=rows.filter(r=>r.current?.sales!=null&&r.previous?.sales!=null);
+        const losses=comparable.filter(r=>r.current.sales<r.previous.sales).sort((a,b)=>(a.current.sales-a.previous.sales)-(b.current.sales-b.previous.sales));
+        const worst=losses[0],change=diff(n,base),g=pct(n,base);
+        const item=(symbol,title,description,kind='')=>'<div class="v47-insight-item"><span class="v47-insight-icon '+kind+'" aria-hidden="true">'+symbol+'</span><div><h4>'+title+'</h4><p>'+description+'</p></div></div>';
+        const insights='<section class="sales-v2-panel v47-widget v47-insights" data-widget="insights">'+header('WOKKER Insights','Автоматические выводы')+
+            item('↗',change==null?'Недостаточно данных':change>0?'Положительная динамика':change<0?'Снижение товарооборота':'Без изменений',change==null?'Нет данных для сравнения.':'Изменение ТО: '+sign(change)+(g==null?'':' ('+sign(g,x=>x.toFixed(1)+'%')+')')+'.',change<0?'warn':'')+
+            item('◎',worst?'Требуют внимания':'Контроль ресторанов',worst?esc(worst.name)+': '+sign(diff(worst.current.sales,worst.previous.sales))+'. Сопоставимых точек: '+comparable.length+'.':comparable.length?'Снижение среди сопоставимых точек не выявлено.':'Нет сопоставимых данных.',worst?'warn':'')+
+            item('◷','Структура выручки',valid?channels.filter(c=>c.share>0).map(c=>c.label+' '+c.share.toFixed(1)+'%').join(' · '):'Доли каналов не рассчитаны.','neutral')+'</section>';
+        return {structure,ranking,insights};
+    }
+    function bindExecutiveOverviewWidgets(data){
+        const root=DOM.content,rows=data.executive_restaurants||[],body=root.querySelector('#v47-ranking-body');
+        let sort='sales',descending=true;
+        const metric=(r,k)=>k==='name'?r.name:k==='sales'?r.current?.sales:k==='previous'?r.previous?.sales:k==='delta'?r.current?.sales==null||r.previous?.sales==null?null:r.current.sales-r.previous.sales:r.current?.sales==null||!(r.previous?.sales>0)?null:(r.current.sales/r.previous.sales-1)*100;
+        const signed=(n,fmt=money)=>n==null?'—':(n>0?'+':'')+fmt(n);
+        const tone=v=>v==null||v===0?'':v>0?'positive':'negative';
+        const render=()=>{
+            const ordered=[...rows].sort((a,b)=>{const x=metric(a,sort),y=metric(b,sort);if(x==null)return y==null?0:1;if(y==null)return -1;return (typeof x==='string'?x.localeCompare(y,'ru'):x-y)*(descending?-1:1);});
+            body.innerHTML=ordered.map((r,i)=>{const c=r.current?.sales,p=r.previous?.sales,d=metric(r,'delta'),g=metric(r,'growth');return '<tr><th scope="row"><button type="button" class="v47-restaurant-link" data-v47-rest="'+i+'"><span>'+String(i+1).padStart(2,'0')+'</span> '+esc(r.name)+'</button></th><td>'+(c==null?'—':money(c))+'</td><td>'+(p==null?'—':money(p))+'</td><td class="'+tone(d)+'">'+signed(d)+'</td><td class="'+tone(g)+'">'+signed(g,n=>n.toFixed(1)+'%')+'</td></tr>';}).join('')||'<tr><td colspan="5">Нет данных за выбранный период</td></tr>';
+            root.querySelectorAll('[data-sort-header]').forEach(h=>{const active=h.dataset.sortHeader===sort;h.setAttribute('aria-sort',active?(descending?'descending':'ascending'):'none');});
+            body.querySelectorAll('[data-v47-rest]').forEach(b=>b.onclick=()=>executiveRestaurantDetail(ordered[Number(b.dataset.v47Rest)]));
+        };
+        root.querySelectorAll('[data-v47-sort]').forEach(b=>b.onclick=()=>{const key=b.dataset.v47Sort;descending=sort===key?!descending:key!=='name';sort=key;render();});
+        root.querySelectorAll('[data-v47-channel]').forEach(b=>b.onclick=()=>{const channel=b.dataset.v47Channel;DOM.channelSelect.value=DOM.channelSelect.value===channel?'all':channel;loadDashboard();});
+        render();
+    }
+    function executiveRestaurantDetail(row){
+        if(!row)return;
+        const dialog=document.createElement('dialog');dialog.className='executive-metric-dialog v47-drawer';dialog.setAttribute('aria-label',row.name);
+        const title=document.createElement('h2');title.textContent=row.name;dialog.append(title);
+        const close=document.createElement('button');close.type='button';close.className='btn btn-secondary';close.textContent='Закрыть';close.onclick=()=>dialog.close();dialog.append(close);
+        const table=document.createElement('table');table.className='table';table.innerHTML='<thead><tr><th>Показатель</th><th>Текущий период</th><th>Сравнение</th></tr></thead><tbody></tbody>';
+        for(const [label,k,fmt] of [['Товарооборот','sales',money],['Зал','hall',money],['Доставка','delivery',money],['Чеки','checks',formatNumber],['Средний чек','avg_check',money],['Скидки','discounts',money]]){const tr=document.createElement('tr');for(const v of [label,row.current?.[k]==null?'—':fmt(row.current[k]),row.previous?.[k]==null?'—':fmt(row.previous[k])]){const td=document.createElement('td');td.textContent=v;tr.append(td);}table.tBodies[0].append(tr);}
+        const wrap=document.createElement('div');wrap.className='table-wrap';wrap.append(table);dialog.append(wrap);
+        const open=document.createElement('button');open.type='button';open.className='btn btn-primary';open.textContent='Открыть аналитику ресторана';open.onclick=()=>{dialog.close();DOM.restaurantSelect.value=row.key;state.selectedRestaurants=[row.key];loadDashboard();};dialog.append(open);
+        const origin=document.activeElement;dialog.addEventListener('close',()=>{dialog.remove();if(origin?.isConnected)origin.focus();},{once:true});document.body.append(dialog);dialog.showModal();
+    }
+
     function renderDashboard(data) {
         const {overview:o, daily_trend:trend=[], by_restaurant:restaurants=[], by_order_type:orderTypes=[], previous_total_sales:previousSales=0, imports=[]} = data;
-        const turnoverChart=data.turnover_chart||{points:[],granularity:'day',previous_has_data:false};
+        const turnoverChart=executiveChartWindow(data.turnover_chart||{points:[],granularity:'day',previous_has_data:false});
         const view=state.view;
         const intro = (title,subtitle,tag='ДАННЫЕ ИЗ ОТЧЁТОВ') => '<div class="intro"><div><h2>'+title+'</h2><p>'+subtitle+'</p></div><span class="eyebrow-tag">'+tag+'</span></div>';
         const table=(title,heads,rows,empty='Нет данных за выбранный период')=>'<section class="table-wrap"><div class="table-title">'+title+'</div><table class="table"><thead><tr>'+heads.map(h=>'<th>'+h+'</th>').join('')+'</tr></thead><tbody>'+(rows||'<tr><td colspan="'+heads.length+'" class="text-center">'+empty+'</td></tr>')+'</tbody></table></section>';
         if(view==='settings') {
             DOM.content.innerHTML=intro('Настройки типов заказа','Управляйте распределением продаж по каналам. Изменения применяются к аналитике.')+'<section class="panel sales-workflow-card"><div class="sales-workflow-icon" aria-hidden="true">⚙</div><div><h3>Классификация заказов</h3><p class="section-note">Назначьте каждому способу оплаты тип заказа: Зал, Доставка или Не распределено.</p></div></section><section class="panel"><div class="loading">Загрузка настроек…</div></section>';
             loadOrderTypeSettings();
-        } else if(view==='restaurants') {
-            DOM.content.innerHTML=intro('ТО ресторанов','Сравнение ресторанов по товарообороту.')+
-            table('Рейтинг ресторанов',['№','Ресторан','ТО'],restRows(restaurants));
+        } else if(view==='plans') {
+            renderExecutivePlans();
+        } else if(['restaurants','channels','factors','deviations','discounts'].includes(view)) {
+            renderExecutiveAnalytics(data,view);
         } else if(view==='reports') {
             renderReportCatalog();
         } else if(view==='imports') {
-            DOM.content.innerHTML=intro('Импорт iiko','Загружайте XLSX/CSV из iiko и контролируйте историю обработки.')+ '<div class="sales-section-stats"><div><span>Загрузок в истории</span><strong>'+imports.length+'</strong></div><div><span>Форматы</span><strong>XLSX / CSV</strong></div><div><span>Повторная загрузка</span><strong>Замена данных</strong></div></div>'+
-            '<section class="panel sales-import-hero"><div class="sales-import-hero-mark" aria-hidden="true">⇧</div><h3>Новый отчёт</h3><p class="section-note">Выберите ресторан и загрузите файл до 10 МБ. Данные за совпадающие даты и рестораны будут заменены, а не сложены.</p><button class="btn btn-primary" id="import-from-panel">＋ Загрузить файл iiko</button></section>'+
-            table('История загрузок',['Файл','Ресторан','Строк','Дата','Статус','Действия'],importRows(imports),'Загрузок пока нет');
+            DOM.content.innerHTML='<div class="intro v47-import-actions"><div><p class="section-note">XLSX / CSV до 10 МБ · повторная загрузка заменяет продажи за совпадающие даты и рестораны.</p></div><button type="button" class="btn btn-primary" id="import-from-panel">＋ Загрузить файл iiko</button></div>'+
+            table('История загрузок',['Файл','Ресторан','Строк','Дата','Статус','Действия'],importRows(imports),'Загрузок пока нет')+
+            '<div class="sales-section-stats"><div><span>Загрузок в истории</span><strong>'+imports.length+'</strong></div><div><span>Форматы</span><strong>XLSX / CSV</strong></div><div><span>Повторная загрузка</span><strong>Замена данных</strong></div></div>';
             document.getElementById('import-from-panel').addEventListener('click',openUploadModal);
             DOM.content.querySelectorAll('.sales-delete-import').forEach(button => button.addEventListener('click', () => deleteImport(Number(button.dataset.importId))));
         } else if(view==='products') {
@@ -481,7 +1063,7 @@
         } else {
             const growth=(current,previous)=>previous>0?((current-previous)*100/previous):null;
             const growthClass=(current,previous)=>{const n=growth(current,previous);return n===null?'':n<0?'negative':'positive';};
-            const total=o.total_sales||0;
+            const total=o.has_data===false?null:(o.total_sales??null);
             const previous=previousSales||0;
             const signedChange = (current,prior) => {
                 const n=growth(current,prior);
@@ -489,7 +1071,7 @@
             };
             const prior=o.previous_metrics||{};
             const comparison=(current,previous,format,share=false)=>{
-                const dates=prior.date_from&&prior.date_to?formatDate(prior.date_from)+(prior.date_from===prior.date_to?'':' — '+formatDate(prior.date_to)):'Аналогичный период';
+                const dates=(prior.date_from&&prior.date_to?formatDate(prior.date_from)+(prior.date_from===prior.date_to?'':' — '+formatDate(prior.date_to)):'Аналогичный период')+(prior.cutoff_hour==null?'':' до '+String(prior.cutoff_hour).padStart(2,'0')+':00');
                 let delta='';
                 if(current!=null&&previous!=null){
                     if(share){const d=current-previous;delta='<span class="sales-kpi-delta '+(d>0?'up':d<0?'down':'')+'">'+(d>0?'+':'')+d.toFixed(1)+' п.п.</span>';}
@@ -497,77 +1079,125 @@
                 }
                 return '<div class="sales-kpi-comparison"><small>'+esc(dates)+'</small><div><b>'+(previous==null?'Нет данных':format(previous))+'</b>'+delta+'</div></div>';
             };
-            const kpi=(icon,title,value,subtitle,change)=>'<article class="sales-v2-kpi"><div class="sales-v2-kpi-heading"><span class="sales-v2-icon" aria-hidden="true">'+icon+'</span><span>'+title+'</span></div><strong>'+value+'</strong><div class="sales-v2-kpi-footer"><span>'+subtitle+'</span></div>'+change+'</article>';
-            const deliveryShare=total>0?100*orderTypes.filter(r=>r.type==='Доставка').reduce((n,r)=>n+Number(r.sales||0),0)/total:null;
+            const kpi=(id,icon,title,value,subtitle,change,raw,fmt='money')=>'<article class="sales-v2-kpi" data-executive-card="'+id+'" data-executive-value="'+(raw==null?'':Number(raw))+'" data-executive-format="'+fmt+'"><div class="sales-v2-kpi-heading"><span class="sales-v2-icon" aria-hidden="true">'+icon+'</span><span>'+title+'</span></div><strong>'+value+'</strong><div class="sales-v2-kpi-footer"><span>'+subtitle+'</span></div>'+change+'</article>';
+                        const deliveryAmount=orderTypes.filter(r=>r.type==='Доставка').reduce((n,r)=>n+Number(r.sales||0),0);
+            const deliveryShare=total>0?100*deliveryAmount/total:null;
+            const hallShare=total>0?100*Number(orderTypes.find(r=>r.type==='Зал')?.sales||0)/total:null;
 
-            const availableDates=DOM.dateFrom.value&&DOM.dateTo.value?formatDate(DOM.dateFrom.value)+' — '+formatDate(DOM.dateTo.value):(trend.length?formatDate(trend[0].date)+' — '+formatDate(trend[trend.length-1].date):'Нет загруженных данных');
-            const selectedRestaurants=state.selectedRestaurants===null?state.restaurants.map(r=>r.key):state.selectedRestaurants;
-            const options=state.restaurants.map(r=>'<label class="rest-restaurant-option"><input type="checkbox" class="rest-restaurant-check" value="'+esc(r.key)+'" '+(selectedRestaurants.includes(r.key)?'checked':'')+'><span>'+esc(r.name)+'</span></label>').join('');
+            const availableDates=DOM.dateFrom.value&&DOM.dateTo.value?formatDate(DOM.dateFrom.value)+(DOM.dateFrom.value===DOM.dateTo.value?'':' — '+formatDate(DOM.dateTo.value)):(trend.length?formatDate(trend[0].date)+' — '+formatDate(trend[trend.length-1].date):'Нет загруженных данных');
+            const available=availableRestaurants();
+            const selectedRestaurants=DOM.restaurantSelect.value?[DOM.restaurantSelect.value]:effectiveRestaurantKeys()??available.map(r=>r.key);
+            const widgets=executiveOverviewWidgets(data);
+            const options=available.map(r=>'<label class="rest-restaurant-option"><input type="checkbox" class="rest-restaurant-check" value="'+esc(r.key)+'" '+(selectedRestaurants.includes(r.key)?'checked':'')+'><span>'+esc(r.name)+'</span></label>').join('');
             DOM.content.innerHTML=
-                '<div class="sales-v2-dashboard">'+
-                '<div class="sales-v2-heading"><div><div class="sales-v2-eyebrow">WOKKER SALES <span class="sales-v3-slash">/</span> КОМАНДНЫЙ ЦЕНТР</div><h2>Пульс продаж<span class="sales-v3-heading-period"> · обзор</span></h2><p>Контроль товарооборота, динамики и эффективности ресторанов · '+esc(availableDates)+'</p></div><div class="sales-v2-status"><span class="sales-v2-status-dot"></span> Источник: iiko</div></div>'+ 
-                '<div class="sales-v2-toolbar"><div class="sales-v2-presets">'+[['1d','Сегодня'],['7d','7 дней'],['30d','30 дней'],['90d','90 дней'],['365d','Год']].map(p=>'<button type="button" class="rest-period '+(DOM.periodSelect.value===p[0]?'selected':'')+'" data-rest-period="'+p[0]+'">'+p[1]+'</button>').join('')+'</div><div class="sales-v2-date-range"><label>С даты <input type="date" id="sales-inline-date-from" value="'+esc(DOM.dateFrom.value||'')+'"></label><label>По дату <input type="date" id="sales-inline-date-to" value="'+esc(DOM.dateTo.value||'')+'"></label></div></div>'+
+                '<div class="sales-v2-dashboard v47-overview">'+
+                 
+                '<div class="executive-comparison-note v47-comparison"><strong>Текущий период: '+esc(availableDates)+(o.cutoff_hour==null?'':' · до '+String(o.cutoff_hour).padStart(2,'0')+':00 МСК')+'</strong><span>Сравнение: '+esc(prior.date_from?formatDate(prior.date_from)+(prior.date_to&&prior.date_to!==prior.date_from?' — '+formatDate(prior.date_to):''):'Нет данных о периоде сравнения')+(o.cutoff_hour==null?'':' · до '+String(o.cutoff_hour).padStart(2,'0')+':00 МСК')+'</span></div>'+
                 '<div class="sales-v2-kpis sales-v4-kpis sales-compact-kpis">'+
-                  kpi('₽','Продажи',money(total),'к предыдущему периоду',comparison(total,prior.total_sales,money))+
-                  kpi('▤','Средний чек',o.avg_check==null?'—':money(o.avg_check),o.sales_per_guest==null?'На гостя: нет данных':'На гостя: '+money(o.sales_per_guest),comparison(o.avg_check,prior.avg_check,money))+
-                  kpi('▣','Чеки',o.checks==null?'—':formatNumber(o.checks),o.guests==null?'Гости: нет данных':'Гости: '+formatNumber(o.guests),comparison(o.checks,prior.checks,formatNumber))+
-                  kpi('%','Скидки',o.discounts==null?'—':money(o.discounts),o.discounts==null?'Нет данных в отчёте':'За выбранный период',comparison(o.discounts,prior.discounts,money))+
-                  kpi('%','Доля доставки',total>0?(100*orderTypes.filter(r=>r.type==='Доставка').reduce((n,r)=>n+Number(r.sales||0),0)/total).toFixed(1)+'%':'—','За выбранный период',comparison(deliveryShare,prior.delivery_share,v=>v.toFixed(1)+'%',true))+
+                  kpi('sales','₽','Чистый товарооборот',total==null?'—':money(total),'к предыдущему периоду',comparison(total,prior.total_sales,money),total)+
+                  kpi('change','↗','Изменение ТО',total==null||prior.total_sales==null?'—':money(total-prior.total_sales),'Было '+(prior.total_sales==null?'—':money(prior.total_sales)),'',total==null||prior.total_sales==null?null:total-prior.total_sales)+
+                  kpi('hall','₽','Продажи в зале',total==null?'—':money(orderTypes.find(r=>r.type==='Зал')?.sales||0),hallShare==null?'Доля зала: —':hallShare.toFixed(1)+'% от товарооборота',comparison(total==null?null:(orderTypes.find(r=>r.type==='Зал')?.sales||0),prior.hall_sales,money),total==null?null:(orderTypes.find(r=>r.type==='Зал')?.sales||0))+
+                  kpi('delivery','₽','Доставка',total==null?'—':money(deliveryAmount),deliveryShare==null?'Доля доставки: —':'Доля доставки: '+deliveryShare.toFixed(1)+'%',comparison(total==null?null:deliveryAmount,prior.delivery_sales,money),total==null?null:deliveryAmount)+
+                  kpi('checks','▣','Количество чеков',o.checks==null?'—':formatNumber(o.checks),'',comparison(o.checks,prior.checks,formatNumber),o.checks,'number')+
+                  kpi('average','▤','Средний чек',o.avg_check==null?'—':money(o.avg_check),'',comparison(o.avg_check,prior.avg_check,money),o.avg_check)+
+                  kpi('discounts','%','Скидки',o.discounts==null?'—':money(o.discounts),o.discounts==null||total==null||total+o.discounts<=0?'Нет данных о доле':(100*o.discounts/(total+o.discounts)).toFixed(1)+'% от ТО до скидок',comparison(o.discounts,prior.discounts,money),o.discounts)+
                 '</div>'+
                 '<div class="sales-chart-filter-layout">'+
-                '<section class="sales-v2-panel sales-leading-chart"><div class="sales-v2-panel-head"><div><div class="sales-v2-eyebrow">ТОВАРООБОРОТ</div><h3>'+(turnoverChart.granularity==='hour'?'Почасовой ТО':'ТО по дням')+'</h3></div><span class="sales-v2-muted">'+esc(availableDates)+'</span></div>'+
-                '<div class="sales-chart-switches"><label><input type="checkbox" data-sales-chart-series="total" checked> Общий ТО</label><label><input type="checkbox" data-sales-chart-series="hall"> Зал</label><label><input type="checkbox" data-sales-chart-series="delivery"> Доставка</label><label><input type="checkbox" data-sales-chart-series="previous" '+(turnoverChart.previous_has_data?'':'disabled')+'> '+esc(turnoverChart.comparison_label||'Аналогичный период')+'</label></div>'+
-                '<div class="rest-graph-area sales-leading-chart-area"><canvas id="sales-turnover-chart" role="img" aria-label="График товарооборота"></canvas></div>'+
+                '<section class="sales-v2-panel sales-leading-chart v47-widget" data-widget="trend"><div class="v47-panelhead"><div><h3>Динамика товарооборота</h3><p>'+esc(availableDates)+'</p></div></div>'+
+                '<div class="executive-chart-mode v47-chart-tools"><div class="v47-chart-segments" role="group" aria-label="Показатель графика"><span>Показатель:</span><button type="button" data-v47-metric="sales" aria-pressed="true">ТО</button><button type="button" data-v47-metric="checks" aria-pressed="false">Чеки</button><button type="button" data-v47-metric="discounts" aria-pressed="false">Скидки</button></div><div class="v47-chart-segments v47-chart-mode-segments" role="group" aria-label="Режим графика"><button type="button" data-v47-mode="cumulative" aria-pressed="true">Накопительно</button><button type="button" data-v47-mode="interval" aria-pressed="false">'+(turnoverChart.granularity==='hour'?'По часам':'По дням')+'</button></div><select hidden aria-label="Показатель графика" id="v47-chart-metric"><option value="sales">Товарооборот</option><option value="checks">Чеки</option><option value="discounts">Скидки</option></select><select hidden aria-label="Режим графика" id="exec-chart-mode"><option value="cumulative" selected>Накопительно</option><option value="interval">'+(turnoverChart.granularity==='hour'?'По часам':'По дням')+'</option></select></div><span id="exec-chart-mode-note" class="sales-v2-muted v47-sr-only"></span>'+
+                '<div class="sales-chart-switches"><label><input type="checkbox" data-sales-chart-series="total" checked> Общий ТО</label><label><input type="checkbox" data-sales-chart-series="hall"> Зал</label><label><input type="checkbox" data-sales-chart-series="delivery"> Доставка</label><label><input type="checkbox" data-sales-chart-series="previous" '+(turnoverChart.previous_has_data?'checked':'disabled')+'> '+esc(turnoverChart.comparison_label||'Аналогичный период')+'</label></div>'+
+                '<div class="rest-graph-area sales-leading-chart-area"><canvas id="sales-turnover-chart" tabindex="0" role="img" aria-label="График товарооборота. Стрелки влево и вправо для просмотра значений" aria-describedby="executive-chart-reading"></canvas><div class="executive-chart-tooltip" id="executive-chart-tooltip" hidden></div></div>'+
+                '<div class="v47-chart-scale"><label for="v47-chart-zoom">Масштаб</label><input id="v47-chart-zoom" type="range" min="0" max="'+Math.max(0,turnoverChart.points.length-3)+'" value="0"><button type="button" class="btn btn-secondary" id="v47-chart-reset">Весь период</button></div>'+
+                '<div class="executive-chart-reading" id="executive-chart-reading" aria-live="polite">Наведите на график или используйте стрелки на клавиатуре.</div>'+
                 '<p class="sales-v2-muted">Для сравнения используются фактически загруженные данные iiko. Зал и доставка определяются настройками типов заказов.</p></section>'+
-                '<section class="sales-v2-panel sales-v2-restaurant-panel"><div class="sales-v2-panel-head"><div><div class="sales-v2-eyebrow">ФИЛЬТР</div><h3>Рестораны</h3></div></div><p class="sales-v2-muted">Выбрано '+selectedRestaurants.length+' из '+state.restaurants.length+'</p><input id="rest-search" type="search" placeholder="Найти ресторан…" aria-label="Поиск по ресторанам"><div class="rest-restaurant-list"><label class="rest-restaurant-option"><input type="checkbox" id="rest-all" '+(selectedRestaurants.length===state.restaurants.length?'checked':'')+'> Все рестораны</label>'+options+'</div></section>'+
-                '</div></div>';
-            DOM.content.querySelectorAll('[data-rest-period]').forEach(button=>button.addEventListener('click',()=>{DOM.periodSelect.value=button.dataset.restPeriod;DOM.periodSelect.dispatchEvent(new Event('change'));}));
-            const inlineFrom=document.getElementById('sales-inline-date-from');
-            const inlineTo=document.getElementById('sales-inline-date-to');
-            const applyInlineDates=()=>{
-                if(!inlineFrom.value||!inlineTo.value)return;
-                if(inlineFrom.value>inlineTo.value){showToast('Дата начала должна быть не позднее даты окончания','error');return;}
-                DOM.dateFrom.value=inlineFrom.value;
-                DOM.dateTo.value=inlineTo.value;
-                DOM.periodSelect.value='custom';
-                DOM.periodSelect.dispatchEvent(new Event('change'));
-            };
-            inlineFrom.addEventListener('change',applyInlineDates);
-            inlineTo.addEventListener('change',applyInlineDates);
+                widgets.structure+widgets.ranking+widgets.insights+'</div>'+
+                '<details class="v47-multi-filter sales-v2-restaurant-panel" id="v47-multi-select"><summary>Выбор нескольких ресторанов</summary><div class="v47-multi-body"><p class="sales-v2-muted"><span id="exec-rest-count">Выбрано '+selectedRestaurants.length+' из '+available.length+'</span></p><input id="rest-search" type="search" placeholder="Найти ресторан…" aria-label="Поиск по ресторанам"><div class="rest-restaurant-list"><label class="rest-restaurant-option"><input type="checkbox" id="rest-all" '+(selectedRestaurants.length===available.length?'checked':'')+'> Все рестораны</label>'+options+'</div><div class="executive-filter-actions"><button type="button" class="btn btn-primary" id="exec-rest-apply" disabled>Применить</button><button type="button" class="btn btn-secondary" id="exec-rest-reset" disabled>Отменить</button></div></div></details>'+
+                '</div>';
+            bindExecutiveOverviewWidgets(data);
+            const multi=document.getElementById('v47-multi-select');document.getElementById('v47-multi-host').replaceChildren(multi);
             const search=document.getElementById('rest-search');
-            search.addEventListener('input',()=>{const term=search.value.toLocaleLowerCase('ru');DOM.content.querySelectorAll('.rest-restaurant-check').forEach(input=>{input.closest('label').hidden=!input.closest('label').textContent.toLocaleLowerCase('ru').includes(term);});});
-            document.getElementById('rest-all').addEventListener('change',e=>{state.selectedRestaurants=e.target.checked?null:[];DOM.restaurantSelect.value='';loadDashboard();});
-            DOM.content.querySelectorAll('.rest-restaurant-check').forEach(input=>input.addEventListener('change',()=>{const keys=Array.from(DOM.content.querySelectorAll('.rest-restaurant-check:checked')).map(el=>el.value);state.selectedRestaurants=keys.length===state.restaurants.length?null:keys;DOM.restaurantSelect.value='';loadDashboard();}));
+            search.addEventListener('input',()=>{const term=search.value.toLocaleLowerCase('ru');multi.querySelectorAll('.rest-restaurant-check').forEach(input=>{input.closest('label').hidden=!input.closest('label').textContent.toLocaleLowerCase('ru').includes(term);});});
+            const restaurantChecks=Array.from(multi.querySelectorAll('.rest-restaurant-check'));
+            const allCheck=document.getElementById('rest-all'),applyRestaurants=document.getElementById('exec-rest-apply'),resetRestaurants=document.getElementById('exec-rest-reset');
+            const selectedKeys=()=>restaurantChecks.filter(input=>input.checked).map(input=>input.value);
+            const refreshSelection=()=>{
+                const keys=selectedKeys(),changed=keys.length!==selectedRestaurants.length||keys.some(k=>!selectedRestaurants.includes(k));
+                allCheck.checked=restaurantChecks.length>0&&keys.length===restaurantChecks.length;
+                allCheck.indeterminate=keys.length>0&&keys.length<restaurantChecks.length;
+                document.getElementById('exec-rest-count').textContent='Выбрано '+keys.length+' из '+restaurantChecks.length;
+                applyRestaurants.disabled=resetRestaurants.disabled=!changed;
+            };
+            allCheck.addEventListener('change',()=>{restaurantChecks.forEach(input=>{input.checked=allCheck.checked;});refreshSelection();});
+            restaurantChecks.forEach(input=>input.addEventListener('change',refreshSelection));
+            resetRestaurants.addEventListener('click',()=>{restaurantChecks.forEach(input=>{input.checked=selectedRestaurants.includes(input.value);});refreshSelection();});
+            applyRestaurants.addEventListener('click',()=>{const keys=selectedKeys();state.selectedRestaurants=keys.length===available.length?null:keys;DOM.restaurantSelect.value='';loadDashboard();});
+            refreshSelection();
+            executiveCards();
             const chartControls=Array.from(DOM.content.querySelectorAll('[data-sales-chart-series]'));
-            const drawLeadingChart=()=>renderTurnoverChart(turnoverChart,chartControls.filter(el=>el.checked).map(el=>el.dataset.salesChartSeries));
+            const mode=document.getElementById('exec-chart-mode');
+            const zoom=document.getElementById('v47-chart-zoom');
+            const metric=document.getElementById('v47-chart-metric');
+            const chartButtons=(attribute,select)=>{const buttons=[...DOM.content.querySelectorAll('['+attribute+']')];const sync=()=>buttons.forEach(b=>b.setAttribute('aria-pressed',String(b.getAttribute(attribute)===select.value)));buttons.forEach(b=>b.onclick=()=>{select.value=b.getAttribute(attribute);select.dispatchEvent(new Event('change'));});select.addEventListener('change',sync);sync();};
+            chartButtons('data-v47-metric',metric);chartButtons('data-v47-mode',mode);
+            const getChart=()=>{const chart=executiveChartData(turnoverChart,mode.value,metric.value);return {...chart,points:chart.points.slice(Number(zoom.value)||0)};};
+            const drawLeadingChart=()=>{document.getElementById('exec-chart-mode-note').textContent=mode.value==='cumulative'?'Накопление по загруженным интервалам; пропуски не заменяются нулями.':'';renderTurnoverChart(getChart(),chartControls.filter(el=>el.checked&&!el.disabled).map(el=>el.dataset.salesChartSeries),mode.value);};
+            zoom.addEventListener('input',()=>{drawLeadingChart();zoom.dispatchEvent(new Event('change'));});
+            document.getElementById('v47-chart-reset').onclick=()=>{zoom.value='0';zoom.dispatchEvent(new Event('change'));};
+            metric.addEventListener('change',()=>{chartControls.forEach(c=>{const key=c.dataset.salesChartSeries;if(key==='hall'||key==='delivery'){c.disabled=metric.value!=='sales';c.closest('label').hidden=c.disabled;}if(key==='total'){c.checked=true;c.parentElement.lastChild.textContent=metric.value==='checks'?' Чеки':metric.value==='discounts'?' Скидки':' Общий ТО';}});drawLeadingChart();});
+            mode.addEventListener('change',drawLeadingChart);
             chartControls.forEach(el=>el.addEventListener('change',drawLeadingChart));
+            bindExecutiveChart(turnoverChart,[...chartControls,mode,zoom,metric],drawLeadingChart,getChart);
             requestAnimationFrame(drawLeadingChart);
         }
     }
 
     async function loadOrderTypeSettings() {
+        const requestId=++state.dashboardRequest;
+        DOM.content.innerHTML='<section class="panel"><div class="loading">Загрузка настроек…</div></section>';
         try {
-            const res=await apiFetch('/api/sales/order-type-settings',{method:'POST',body:JSON.stringify({action:'get'})});
-            if(state.view!=='settings')return;
-            const d=res.data||{}, mapping=d.mapping||{}, methods=d.methods||[];
-            DOM.content.innerHTML='<div class="intro"><div><h2>Типы заказов</h2><p>Каждый способ оплаты из отчёта iiko относится к Залу, Доставке или нераспределённым. Изменения применяются к ранее загруженным данным.</p></div></div>'+
-                '<section class="panel"><h3>Распределение способов оплаты</h3><p class="section-note">Неизвестные способы оплаты остаются нераспределёнными, пока администратор не назначит тип.</p>'+
-                '<div class="table-wrap"><table class="table"><thead><tr><th>Способ оплаты iiko</th><th>Тип заказа</th></tr></thead><tbody>'+
-                methods.map((m,i)=>'<tr><td>'+esc(m)+'</td><td><select class="form-input order-type-select" data-method="'+esc(m)+'" '+(d.can_edit?'':'disabled')+'>'+
-                    ['Зал','Доставка','Не распределено'].map(t=>'<option value="'+t+'" '+((mapping[m]||'Не распределено')===t?'selected':'')+'>'+t+'</option>').join('')+'</select></td></tr>').join('')+
+            dashboardDateRange();
+            const from=DOM.dateFrom.value,to=DOM.dateTo.value;
+            if(!from||!to||from>to){DOM.content.innerHTML='<section class="panel">Выберите корректный период в фильтрах.</section>';return;}
+            const res=await apiFetch('/api/sales/order-type-settings',{method:'POST',body:JSON.stringify({action:'get',date_from:from,date_to:to})});
+            if(state.view!=='settings'||requestId!==state.dashboardRequest)return;
+            const d=res.data||{}, mapping=d.mapping||{}, methods=d.methods||[], turnover=d.turnover||{}, amounts=turnover.methods||{};
+            const channels=['Зал','Доставка','Не распределено'];
+            const hasAmount=m=>Object.prototype.hasOwnProperty.call(amounts,m);
+            DOM.content.innerHTML='<div class="intro"><div><h2>Типы заказов</h2><p>Назначьте канал каждому способу оплаты iiko. Изменения применяются к ранее загруженным данным.</p></div></div>'+
+                '<section class="panel"><h3>Товарооборот по каналам</h3><p class="section-note">'+esc(formatDate(from)+' — '+formatDate(to))+' · Все доступные рестораны. Предварительный расчёт до сохранения.</p><div class="executive-channel-summary" id="executive-channel-summary" aria-live="polite"></div></section>'+
+                '<section class="panel"><h3>Распределение способов оплаты</h3><p class="section-note">Неизвестные способы оплаты остаются нераспределёнными. «—» означает отсутствие записей за период.</p>'+
+                '<label class="executive-method-search">Поиск способа оплаты<input class="form-input" type="search" id="executive-method-search" placeholder="Например, Наличные"></label>'+
+                '<div class="table-wrap"><table class="table"><thead><tr><th>Способ оплаты iiko</th><th>Товарооборот</th><th>Канал продаж</th></tr></thead><tbody>'+
+                methods.map(m=>'<tr data-payment-row><td>'+esc(m)+'</td><td class="executive-amount">'+(hasAmount(m)?money(amounts[m]):'—')+'</td><td><select class="form-input order-type-select" data-method="'+esc(m)+'" '+(d.can_edit?'':'disabled')+'>'+
+                    channels.map(t=>'<option value="'+t+'" '+((mapping[m]||'Не распределено')===t?'selected':'')+'>'+t+'</option>').join('')+'</select></td></tr>').join('')+
+                (turnover.unidentified_sales?'<tr><td>Способ оплаты не указан</td><td class="executive-amount">'+money(turnover.unidentified_sales)+'</td><td>Не распределено</td></tr>':'')+
                 '</tbody></table></div>'+(d.can_edit?'<button class="btn btn-primary" id="save-order-types">Сохранить настройки</button>':'<p class="section-note">Редактирование доступно администратору сети.</p>')+'</section>';
+            const selects=Array.from(DOM.content.querySelectorAll('.order-type-select'));
+            const preview=()=>{
+                const totals=Object.fromEntries(channels.map(c=>[c,0]));
+                totals['Не распределено']=Number(turnover.unidentified_sales||0);
+                selects.forEach(select=>{if(hasAmount(select.dataset.method))totals[select.value]+=Number(amounts[select.dataset.method]);});
+                document.getElementById('executive-channel-summary').innerHTML=channels.map(c=>'<div class="executive-channel-tile"><span>'+c+'</span><strong>'+(turnover.has_data?money(totals[c]):'—')+'</strong></div>').join('');
+            };
+            preview();
+            selects.forEach(select=>select.addEventListener('change',preview));
+            document.getElementById('executive-method-search').addEventListener('input',e=>{
+                const term=e.target.value.toLocaleLowerCase('ru').trim();
+                DOM.content.querySelectorAll('[data-payment-row]').forEach(row=>{row.hidden=!row.cells[0].textContent.toLocaleLowerCase('ru').includes(term);});
+            });
             if(d.can_edit)document.getElementById('save-order-types').addEventListener('click',async()=>{
-                const updated={};
-                document.querySelectorAll('.order-type-select').forEach(select=>{updated[select.dataset.method]=select.value;});
+                const updated=Object.fromEntries(selects.map(select=>[select.dataset.method,select.value]));
                 const btn=document.getElementById('save-order-types');btn.disabled=true;
+                selects.forEach(select=>select.disabled=true);
                 try{
                     await apiFetch('/api/sales/order-type-settings',{method:'POST',body:JSON.stringify({action:'save',mapping:updated})});
                     state.dashboardData=null;
                     showToast('Настройки типов заказа сохранены');
+                    if(state.view==='settings'&&requestId===state.dashboardRequest)await loadOrderTypeSettings();
                 }catch(e){showToast('Ошибка сохранения: '+e.message,'error');}
-                finally{btn.disabled=false;}
+                finally{btn.disabled=false;selects.forEach(select=>select.disabled=false);}
             });
-        }catch(e){if(state.view==='settings')DOM.content.innerHTML='<section class="panel"><div class="empty-state">Не удалось загрузить настройки: '+esc(e.message)+'</div></section>';}
+        }catch(e){if(state.view==='settings'&&requestId===state.dashboardRequest)DOM.content.innerHTML='<section class="panel"><div class="empty-state">Не удалось загрузить настройки: '+esc(e.message)+'</div></section>';}
     }
 
     async function loadProducts() {
@@ -609,7 +1239,77 @@
         }catch(e){if(state.view==='records'&&requestId===state.recordsRequest)target.innerHTML='<div class="empty-state"><strong>Ошибка загрузки</strong>'+esc(e.message)+'</div>';}
     }
 
-    function renderTurnoverChart(chart, selected) {
+    // One observer per dashboard; release it when leaving or replacing the chart.
+    let executiveChartCleanup=null;
+    function executiveChartWindow(chart){
+        if(chart.granularity!=='hour'||!Number.isInteger(chart.cutoff_hour))return chart;
+        const points=(chart.points||[]).filter(p=>{const h=Number(String(p.label).split(':')[0]);return Number.isInteger(h)&&h<chart.cutoff_hour;});
+        const first=points.findIndex(p=>p.has_data===true||p.previous_has_data===true);
+        return {...chart,points:first<0?points:points.slice(first)};
+    }
+    function executiveChartData(chart,mode,metric='sales'){
+        if(metric!=='sales'){chart={...chart,metric,points:(chart.points||[]).map(p=>({...p,total:p[metric]??null,hall:null,delivery:null,previous:{total:p.previous?.[metric]??null,hall:null,delivery:null}}))};}
+        if(mode!=='cumulative')return chart;
+        const keys=['total','hall','delivery'],current={total:0,hall:0,delivery:0},previous={total:0,hall:0,delivery:0};
+        const accumulate=(source,present,totals)=>{
+            const result={};
+            for(const k of keys){
+                const n=source?.[k];
+                if(present===false||n==null||!Number.isFinite(Number(n)))result[k]=null;
+                else{totals[k]+=Number(n);result[k]=totals[k];}
+            }
+            return result;
+        };
+        return {...chart,points:(chart.points||[]).map(p=>({...p,...accumulate(p,p.has_data,current),previous:accumulate(p.previous,p.previous_has_data,previous)}))};
+    }
+
+    function bindExecutiveChart(chart,controls,draw,getChart=()=>chart){
+        executiveChartCleanup?.();
+        const canvas=document.getElementById('sales-turnover-chart'),tooltip=document.getElementById('executive-chart-tooltip'),reading=document.getElementById('executive-chart-reading');
+        if(!canvas||!tooltip||!reading)return;
+        const parent=canvas.parentElement;
+        let active=-1,frame=0;
+        const names={total:'Общий ТО',hall:'Зал',delivery:'Доставка'};
+        const selected=()=>controls.filter(c=>c.checked&&!c.disabled).map(c=>c.dataset.salesChartSeries);
+        const clear=()=>{active=-1;tooltip.hidden=true;const pts=getChart().points||[];const last=pts.findLastIndex(p=>p.has_data!==false&&p.total!=null||p.previous_has_data!==false&&p.previous?.total!=null);if(last>=0){inspect(last,false);active=-1;}else reading.textContent='Нет данных за выбранный период.';};
+        const inspect=(index,showTooltip=true)=>{
+            const points=getChart().points||[];
+            if(!points.length){clear();return;}
+            active=Math.max(0,Math.min(index,points.length-1));
+            const point=points[active],keys=selected(),lines=[];
+            const metric=getChart().metric||'sales';
+            const format=(source,key,available)=>available===false||source?.[key]==null?'Нет данных':metric==='checks'?formatNumber(source[key]):money(source[key]);
+            keys.filter(k=>Object.hasOwn(names,k)).forEach(k=>{
+                const label=k==='total'&&metric!=='sales'?(metric==='checks'?'Чеки':'Скидки'):names[k];
+                lines.push(label+': '+format(point,k,point.has_data));
+                if(keys.includes('previous'))lines.push('Сравнение · '+label+': '+format(point.previous,k,point.previous_has_data));
+            });
+            if(!lines.length){active=-1;tooltip.hidden=true;reading.textContent='Выберите показатель графика.';return;}
+            const label=String(point.label||'');
+            tooltip.replaceChildren();
+            const title=document.createElement('strong');title.textContent=label;tooltip.append(title);
+            lines.forEach(line=>{const el=document.createElement('span');el.textContent=line;tooltip.append(el);});
+            tooltip.hidden=!showTooltip;
+            const width=parent.clientWidth,plot=Math.max(1,width-85);
+            const x=65+(points.length===1?plot/2:plot*active/(points.length-1));
+            tooltip.style.left=Math.max(0,Math.min(x+10,width-tooltip.offsetWidth))+'px';
+            const field=keys.find(k=>Object.hasOwn(names,k))||'total';
+            const current=point.has_data===false?null:point[field],prior=point.previous_has_data===false?null:point.previous?.[field];
+            const delta=current!=null&&prior!=null?current-prior:null,change=delta!=null&&prior>0?100*delta/prior:null;
+            const fmt=v=>v==null?'—':metric==='checks'?formatNumber(v):money(v);
+            reading.replaceChildren();[[label+' · текущий',fmt(current)],[label+' · база',fmt(prior)],['Разница',delta==null?'—':(delta>0?'+':'')+fmt(delta)],['Динамика',change==null?'—':(change>0?'+':'')+change.toFixed(1)+'%']].forEach(([name,value],i)=>{const div=document.createElement('div'),small=document.createElement('small'),strong=document.createElement('strong');small.textContent=name;strong.textContent=value;if(i>1&&delta!=null)strong.className=delta>0?'positive':delta<0?'negative':'';div.append(small,strong);reading.append(div);});
+            const accessible=document.createElement('span');accessible.className='v47-sr-only';accessible.textContent=label+' · '+lines.join(' · ');reading.append(accessible);
+        };
+        const position=e=>{const points=getChart().points||[];const rect=canvas.getBoundingClientRect();const plot=Math.max(1,rect.width-85);inspect(Math.round((e.clientX-rect.left-65)/plot*(points.length-1)));};
+        const key=e=>{const points=getChart().points||[];if(!['ArrowLeft','ArrowRight','Home','End','Escape'].includes(e.key))return;e.preventDefault();if(e.key==='Escape'){clear();return;}inspect(e.key==='Home'?0:e.key==='End'?points.length-1:active<0?0:active+(e.key==='ArrowRight'?1:-1));};
+        const redraw=()=>{cancelAnimationFrame(frame);frame=requestAnimationFrame(()=>{if(!canvas.isConnected){executiveChartCleanup?.();return;}draw();if(active>=0)inspect(active);else clear();});};
+        canvas.addEventListener('pointermove',position);canvas.addEventListener('pointerdown',position);canvas.addEventListener('pointerleave',clear);canvas.addEventListener('keydown',key);canvas.addEventListener('blur',clear);
+        controls.forEach(c=>c.addEventListener('change',redraw));
+        const observer=new ResizeObserver(redraw);observer.observe(parent);clear();
+        executiveChartCleanup=()=>{observer.disconnect();cancelAnimationFrame(frame);controls.forEach(c=>c.removeEventListener('change',redraw));executiveChartCleanup=null;};
+    }
+
+    function renderTurnoverChart(chart, selected, mode='interval') {
         const canvas=document.getElementById('sales-turnover-chart');
         if(!canvas)return;
         const points=chart.points||[], parent=canvas.parentElement;
@@ -629,28 +1329,30 @@
         if(selected.includes('previous')&&chart.previous_has_data){
             channels.forEach(key=>{
                 const priorKey='previous_'+key;
-                series[priorKey]={color:series[key].color,value:p=>Number((p.previous||{})[key]||0),previous:true};
+                series[priorKey]={color:key==='total'?'#8da4c4':series[key].color,value:p=>Number((p.previous||{})[key]||0),previous:true};
                 visible.push(priorKey);
             });
         }
-        const hasData=(p,key)=>series[key].previous?p.previous_has_data!==false:p.has_data!==false;
+        const hasData=(p,key)=>{const prior=series[key].previous;const field=prior?key.slice(9):key;const source=prior?p.previous:p;return (prior?p.previous_has_data:p.has_data)!==false&&source?.[field]!=null&&Number.isFinite(Number(source[field]));};
         const pad={left:65,right:20,top:20,bottom:44}, width=Math.max(1,W-pad.left-pad.right), height=Math.max(1,H-pad.top-pad.bottom);
         const amounts=points.flatMap(p=>visible.filter(key=>hasData(p,key)).map(key=>series[key].value(p)));
-        const max=Math.max(1,...amounts);
+        const min=Math.min(0,...amounts),max=Math.max(1,...amounts)*1.12,range=max-min;
         ctx.clearRect(0,0,W,H);ctx.font='11px sans-serif';
         for(let i=0;i<=4;i++){
             const y=pad.top+height*i/4;
-            ctx.strokeStyle='#e5e7eb';ctx.beginPath();ctx.moveTo(pad.left,y);ctx.lineTo(W-pad.right,y);ctx.stroke();
-            ctx.fillStyle='#6b7280';ctx.textAlign='right';ctx.fillText(formatNumber(max*(4-i)/4),pad.left-8,y+4);
+            ctx.strokeStyle='#e1e7ef';ctx.setLineDash([3,4]);ctx.beginPath();ctx.moveTo(pad.left,y);ctx.lineTo(W-pad.right,y);ctx.stroke();ctx.setLineDash([]);
+            ctx.fillStyle='#6b7280';ctx.textAlign='right';const v=max-range*i/4;ctx.fillText(Math.abs(v)>=1e6?(v/1e6).toFixed(1)+' млн':Math.abs(v)>=1000?(v/1000).toFixed(Math.abs(v)<10000?1:0)+' тыс.':formatNumber(v),pad.left-8,y+4);
         }
-        visible.forEach(key=>{
+        visible.forEach((key,seriesIndex)=>{
             const item=series[key];ctx.strokeStyle=item.color;ctx.lineWidth=2.5;
+            if(mode==='interval'){const bw=Math.max(1,Math.min(18,width/Math.max(1,points.length)/Math.max(1,visible.length+1))),zero=pad.top+height*max/range;ctx.fillStyle=item.color;points.forEach((p,i)=>{if(!hasData(p,key))return;const x=pad.left+(points.length===1?width/2:width*i/(points.length-1))+(seriesIndex-(visible.length-1)/2)*bw,y=pad.top+height*(max-item.value(p))/range;ctx.fillRect(x-bw/2,Math.min(y,zero),bw-0.5,Math.abs(zero-y));});return;}
+            if(key==='total'&&mode==='cumulative'){const gradient=ctx.createLinearGradient(0,pad.top,0,pad.top+height);gradient.addColorStop(0,'#c9253524');gradient.addColorStop(1,'#c9253500');let segment=[];const fill=()=>{if(segment.length<2){segment=[];return;}ctx.beginPath();segment.forEach(([x,y],i)=>i?ctx.lineTo(x,y):ctx.moveTo(x,y));const zero=pad.top+height*max/range;ctx.lineTo(segment.at(-1)[0],zero);ctx.lineTo(segment[0][0],zero);ctx.closePath();ctx.fillStyle=gradient;ctx.fill();segment=[];};points.forEach((p,i)=>{if(!hasData(p,key)){fill();return;}segment.push([pad.left+(points.length===1?width/2:width*i/(points.length-1)),pad.top+height*(max-item.value(p))/range]);});fill();}
             ctx.setLineDash(item.previous?[6,4]:[]);
             ctx.beginPath();let drawing=false;
             points.forEach((p,i)=>{
                 if(!hasData(p,key)){drawing=false;return;}
                 const x=pad.left+(points.length===1?width/2:width*i/(points.length-1));
-                const y=pad.top+height*(1-item.value(p)/max);
+                const y=pad.top+height*(max-item.value(p))/range;
                 if(!drawing)ctx.moveTo(x,y);else ctx.lineTo(x,y);
                 drawing=true;
             });
@@ -659,7 +1361,7 @@
                 points.forEach((p,i)=>{
                     if(!hasData(p,key))return;
                     const x=pad.left+(points.length===1?width/2:width*i/(points.length-1));
-                    const y=pad.top+height*(1-item.value(p)/max);
+                    const y=pad.top+height*(max-item.value(p))/range;
                     ctx.beginPath();ctx.arc(x,y,3,0,Math.PI*2);ctx.fillStyle=item.color;ctx.fill();
                 });
             }
@@ -677,40 +1379,58 @@
     }
 
     // --- MODALS ---
+    function syncUploadControls() {
+        const busy = state.uploadPending;
+        DOM.btnUpload.disabled = busy || !state.uploadFile || !DOM.uploadRestaurant.value;
+        DOM.btnUpload.textContent = busy ? 'Загрузка…' : 'Загрузить';
+        DOM.uploadRestaurant.disabled = busy;
+        DOM.fileInput.disabled = busy;
+        DOM.fileDropZone.setAttribute('aria-disabled', String(busy));
+        DOM.uploadModal.setAttribute('aria-busy', String(busy));
+        document.getElementById('close-upload-modal').disabled = busy;
+        document.getElementById('btn-cancel-upload').disabled = busy;
+    }
+
     function openUploadModal() {
+        if (state.uploadPending) return;
         state.uploadFile = null;
         DOM.fileInfo.textContent = '';
         DOM.fileInput.value = '';
-        DOM.btnUpload.disabled = true;
+        syncUploadControls();
         DOM.uploadModal.classList.add('active');
     }
 
     function closeUploadModal() {
+        if (state.uploadPending) return;
         DOM.uploadModal.classList.remove('active');
         state.uploadFile = null;
+        syncUploadControls();
     }
 
     function handleFileSelect(file) {
-        if (!file) return;
-        if (!/\.(xlsx|csv)$/i.test(file.name) || file.size > 10 * 1024 * 1024) {
+        if (state.uploadPending || !file) return;
+        if (!/\.(xlsx|csv)$/i.test(file.name) || !file.size || file.size > 10 * 1024 * 1024) {
             state.uploadFile = null;
-            DOM.btnUpload.disabled = true;
-            showToast('Допустимы файлы XLSX/CSV до 10 МБ', 'error');
+            DOM.fileInfo.textContent = '';
+            DOM.fileInput.value = '';
+            syncUploadControls();
+            showToast('Выберите непустой файл XLSX/CSV до 10 МБ', 'error');
             return;
         }
         state.uploadFile = file;
         DOM.fileInfo.textContent = `✅ ${file.name} (${(file.size / 1024).toFixed(1)} КБ)`;
-        DOM.btnUpload.disabled = !DOM.uploadRestaurant.value;
+        syncUploadControls();
     }
 
     async function uploadFile() {
-        if (!state.uploadFile || !DOM.uploadRestaurant.value) return;
+        if (state.uploadPending || !state.uploadFile || !DOM.uploadRestaurant.value) return;
         const formData = new FormData();
         formData.append('file', state.uploadFile);
         formData.append('restaurant_key', DOM.uploadRestaurant.value);
 
-        DOM.btnUpload.disabled = true;
-        DOM.btnUpload.textContent = 'Загрузка…';
+        state.uploadPending = true;
+        syncUploadControls();
+        let uploaded = false;
 
         try {
             const res = await fetch('/api/sales/upload', {
@@ -721,16 +1441,19 @@
             const data = await res.json();
             if (data.success) {
                 showToast('Файл успешно загружен');
-                closeUploadModal();
-                loadDashboard();
+                uploaded = true;
             } else {
                 showToast(data.error || 'Ошибка загрузки', 'error');
             }
         } catch (e) {
             showToast('Ошибка сети: ' + e.message, 'error');
         } finally {
-            DOM.btnUpload.disabled = false;
-            DOM.btnUpload.textContent = 'Загрузить';
+            state.uploadPending = false;
+            syncUploadControls();
+            if (uploaded) {
+                closeUploadModal();
+                await loadDashboard();
+            }
         }
     }
 
@@ -792,7 +1515,9 @@
         const navLinks = document.querySelectorAll('.side-nav [data-view]:not([hidden])');
         navLinks.forEach(button => button.addEventListener('click', () => {
             ++state.dashboardRequest;
+            executiveChartCleanup?.();
             state.view = button.dataset.view;
+            syncExecutiveChannelFilter();
             state.reportIndex = null;
             sessionStorage.removeItem('wokker_sales_report');
             ++state.recordsRequest;
@@ -805,10 +1530,14 @@
             });
             document.getElementById('view-title').textContent = button.textContent.trim();
             setSalesMenuOpen(false);
-            if(state.view==='settings') renderDashboard(state.dashboardData||{overview:{},daily_trend:[],by_restaurant:[],imports:[]});
-            else if(state.dashboardData) renderDashboard(state.dashboardData); else loadDashboard();
+            if(state.view==='reports')renderReportCatalog();
+            else loadDashboard();
         }));
 
+        document.getElementById('executive-search-trigger').addEventListener('click',executiveQuickSearch);
+        document.addEventListener('keydown',e=>{
+            if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'&&state.token&&!document.getElementById('sales-app-shell').hidden){e.preventDefault();executiveQuickSearch();}
+        });
         DOM.content.addEventListener('change',saveReportState);
         DOM.menuToggle.addEventListener('click', () => setSalesMenuOpen(true));
         DOM.sidebarClose.addEventListener('click', () => setSalesMenuOpen(false));
@@ -834,10 +1563,14 @@
             document.getElementById('custom-to-field').hidden = !custom;
             loadDashboard();
         }
-        DOM.periodSelect.addEventListener('change', updateDateControls);
+        const updatePresetButtons=()=>document.querySelectorAll('[data-rest-period]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.restPeriod===DOM.periodSelect.value)));
+        document.querySelectorAll('[data-rest-period]').forEach(b=>b.addEventListener('click',()=>{DOM.periodSelect.value=b.dataset.restPeriod;DOM.periodSelect.dispatchEvent(new Event('change'));}));
+        DOM.periodSelect.addEventListener('change',()=>{updatePresetButtons();updateDateControls();});updatePresetButtons();
         DOM.dateFrom.addEventListener('change', () => { if (DOM.periodSelect.value === 'custom') loadDashboard(); });
         DOM.dateTo.addEventListener('change', () => { if (DOM.periodSelect.value === 'custom') loadDashboard(); });
-        DOM.restaurantSelect.addEventListener('change', loadDashboard);
+        DOM.restaurantSelect.addEventListener('change',()=>{state.selectedRestaurants=null;loadDashboard();});
+        DOM.channelSelect.addEventListener('change',loadDashboard);
+        DOM.territorySelect.addEventListener('change',()=>{state.selectedRestaurants=null;DOM.restaurantSelect.value='';syncRestaurantOptions();loadDashboard();});
 
         // Одна кнопка загрузки отчёта iiko
         document.getElementById('btn-import-iiko').addEventListener('click', openUploadModal);
@@ -846,16 +1579,16 @@
         document.getElementById('btn-cancel-upload').addEventListener('click', closeUploadModal);
         DOM.uploadModal.addEventListener('click', (e) => { if (e.target === DOM.uploadModal) closeUploadModal(); });
 
-        DOM.fileDropZone.addEventListener('click', () => DOM.fileInput.click());
+        DOM.fileDropZone.addEventListener('click', () => { if (!state.uploadPending) DOM.fileInput.click(); });
         DOM.fileDropZone.addEventListener('dragover', (e) => { e.preventDefault(); DOM.fileDropZone.classList.add('dragover'); });
         DOM.fileDropZone.addEventListener('dragleave', () => DOM.fileDropZone.classList.remove('dragover'));
         DOM.fileDropZone.addEventListener('drop', (e) => { e.preventDefault(); DOM.fileDropZone.classList.remove('dragover'); handleFileSelect(e.dataTransfer.files[0]); });
         DOM.fileInput.addEventListener('change', () => handleFileSelect(DOM.fileInput.files[0]));
 
-        DOM.uploadRestaurant.addEventListener('change', () => { DOM.btnUpload.disabled = !DOM.uploadRestaurant.value || !state.uploadFile; });
+        DOM.uploadRestaurant.addEventListener('change', syncUploadControls);
         DOM.btnUpload.addEventListener('click', uploadFile);
 
-        DOM.btnDownloadTemplate.addEventListener('click', () => window.open('/api/sales/template?webToken=' + encodeURIComponent(getToken() || ''), '_blank'));
+        DOM.btnDownloadTemplate.addEventListener('click',async()=>{try{const file=await apiFetch('/api/sales/template',{method:'GET'},'blob');const url=URL.createObjectURL(file);const link=document.createElement('a');link.href=url;link.download='sales_template.xlsx';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}catch(error){showToast(error.message,'error');}});
 
         document.getElementById('btn-detail').addEventListener('click', () => {
             state.detailPage = 1;
@@ -865,27 +1598,7 @@
         document.getElementById('close-detail-modal').addEventListener('click', () => DOM.detailModal.classList.remove('active'));
         DOM.detailModal.addEventListener('click', (e) => { if (e.target === DOM.detailModal) DOM.detailModal.classList.remove('active'); });
         DOM.btnSearchDetail.addEventListener('click', () => loadRecords(1));
-        document.getElementById('btn-export').addEventListener('click', async () => {
-            try {
-                const file = await apiFetch('/api/sales/export', {
-                    method: 'POST',
-                    body: JSON.stringify({
-                        restaurant_key: DOM.restaurantSelect.value,
-                        period: DOM.periodSelect.value,
-                        date_from: DOM.dateFrom.value,
-                        date_to: DOM.dateTo.value
-                    })
-                }, 'blob');
-                const url = URL.createObjectURL(file);
-                const link = document.createElement('a');
-                link.href = url;
-                link.download = 'sales.xlsx';
-                link.click();
-                setTimeout(() => URL.revokeObjectURL(url), 1000);
-            } catch (error) {
-                showToast(error.message, 'error');
-            }
-        });
+        document.getElementById('btn-export').addEventListener('click',executiveExportPage);
     }
 
     async function startSales() {
@@ -893,6 +1606,7 @@
         if (!state.token) { showSalesLogin(); return; }
         try {
             const meRes = await apiFetch('/api/sales/me', {method:'POST',body:'{}'});
+            executiveLayoutScope=typeof meRes.layout_scope==='string'&&/^[0-9]+$/.test(meRes.layout_scope)?meRes.layout_scope:'legacy';
             DOM.adminAvatar.textContent = (meRes.full_name || 'W').charAt(0).toUpperCase();
         } catch (_) { showSalesLogin('Войдите по логину и паролю'); return; }
         showSalesApp();
@@ -901,6 +1615,7 @@
         try{saved=JSON.parse(sessionStorage.getItem('wokker_sales_report'));}catch(_){}
         if(saved&&Number.isInteger(saved.index)&&salesReportCatalog[saved.index]){
             state.view='reports';
+            syncExecutiveChannelFilter();
             document.querySelectorAll('.side-nav [data-view]').forEach(button=>{
                 const active=button.dataset.view==='reports';
                 button.classList.toggle('active',active);

@@ -7,7 +7,7 @@ JS = (ROOT / "frontend/sales.js").read_text(encoding="utf-8")
 
 
 def test_three_primary_sales_sections():
-    for view, title in (("overview", "Дашборд"), ("reports", "Отчёты"),
+    for view, title in (("overview", "Обзор"), ("reports", "Отчёты"),
                         ("imports", "Импорт iiko"), ("settings", "Настройки")):
         assert f'data-view="{view}"' in HTML
         assert f"<span>{title}</span>" in HTML

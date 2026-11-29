@@ -630,3 +630,202 @@ button:focus-visible,input:focus-visible,select:focus-visible,[tabindex]:focus-v
 .workspace, #sales-page-content, #sales-page-content .panel { min-width: 0; max-width: 100%; }
 .turnover-report-scroll, .hourly-report-scroll, .table-wrap { max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; }
 @media (max-width: 850px) { .hourly-report-filters input, .hourly-report-filters select { font-size: 16px; min-width: 0; max-width: 100%; } }
+
+/* Executive V4.7: functional motion and restrained financial typography. */
+:root{--exec-ink:#172338;--exec-muted:#66748a;--exec-line:#e1e6ed;--exec-red:#c92535;--exec-ease:cubic-bezier(.2,0,0,1)}
+body{background:#f3f5f8;font-family:Inter,"Segoe UI",system-ui,Arial,sans-serif;font-variant-numeric:tabular-nums}
+.sales-v2-dashboard,.sales-v2-panel,.sales-v2-kpi,.panel,.table-wrap{color:var(--exec-ink)}
+.sales-v2-panel,.sales-v2-kpi,.panel{border:1px solid var(--exec-line);border-radius:10px;box-shadow:0 2px 6px #17233805;background:#fff}
+.sales-v2-kpi{transition:border-color 160ms var(--exec-ease),box-shadow 160ms var(--exec-ease);transform:none}
+.sales-v2-kpi:hover{transform:none;border-color:#aab8ca;box-shadow:0 3px 12px #1723380a}
+.sales-v2-kpi>strong{font-variant-numeric:tabular-nums lining-nums;letter-spacing:-.045em;font-weight:700;color:var(--exec-ink)}
+.sales-v2-kpi-heading,.sales-v2-muted{color:var(--exec-muted)}
+.btn,.rest-period,.nav-link,.modal-close{transition:background-color 160ms var(--exec-ease),color 160ms var(--exec-ease),border-color 160ms var(--exec-ease);box-shadow:none}
+.btn:hover,.btn:active,.nav-link:hover,.rest-period:hover{transform:none}
+.btn{border-radius:7px;min-height:36px;font-weight:600}
+.btn-primary{background:var(--exec-red);border-color:var(--exec-red);color:#fff}
+.btn-secondary{background:#fff;border:1px solid #d5dde7;color:#344359}
+.btn-secondary:hover{background:#f5f7fa;border-color:#aab8ca}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid #315b90;outline-offset:3px}
+.workspace-context{display:none}
+.sales-v2-heading{margin-top:0}
+.sales-v2-kpi-heading .sales-v2-icon{background:#f1f4f8;color:#526174;box-shadow:none}
+.sales-v2-kpi-heading svg{width:18px;height:18px;display:block}
+@media(min-width:851px){.topbar .eyebrow,.topbar .page-title{display:none}.topbar{min-height:0;padding-block:10px}.content{padding-top:16px}}
+@media(prefers-reduced-motion:reduce){.sales-v2-kpi,.btn,.nav-link,.rest-period,.modal,.modal-overlay{animation:none!important;transition:none!important}}
+
+/* Executive dashboard personalization: accessible, no decorative motion. */
+.executive-layout-toolbar{display:flex;flex-direction:column;align-items:flex-end;gap:12px;margin:12px 0}
+.executive-layout-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:8px;width:100%;background:#fff;border:1px solid #e1e6ed;border-radius:10px;padding:12px}
+.executive-layout-options[hidden],.sales-v2-kpi[hidden]{display:none!important}
+.executive-layout-option{display:flex;align-items:center;gap:6px;border:1px solid #e1e6ed;border-radius:7px;padding:8px}
+.executive-layout-option label{display:flex;align-items:center;gap:8px;flex:1;font-size:13px}
+.executive-layout-option .btn{min-width:32px;padding:4px 8px}
+.executive-editable{cursor:grab;border-style:dashed!important}
+.executive-editable:active{cursor:grabbing}
+
+/* Executive channel settings: monetary columns and live classification preview. */
+.executive-channel-summary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:12px 0}
+.executive-channel-tile{border:1px solid #e1e6ed;border-radius:8px;padding:14px;min-width:0;background:#f8fafc;display:grid;gap:6px}
+.executive-channel-tile span{font-size:12px;color:#526174}
+.executive-channel-tile strong{font-size:clamp(16px,2vw,24px);font-variant-numeric:tabular-nums;overflow-wrap:anywhere;letter-spacing:-.025em}
+.executive-method-search{display:grid;gap:6px;max-width:420px;margin:12px 0;font-size:12px;color:#526174}
+.executive-amount{text-align:right!important;white-space:nowrap;font-variant-numeric:tabular-nums;font-weight:600}
+[data-payment-row][hidden]{display:none!important}
+#save-order-types{margin-top:16px}
+@media(max-width:600px){.executive-channel-summary{grid-template-columns:1fr}}
+
+/* Executive analysis — consistent tabular hierarchy and accessible comparisons. */
+.executive-compare-controls{display:flex;flex-wrap:wrap;gap:14px;margin:12px 0 18px;align-items:end}
+.executive-compare-controls label{display:grid;gap:6px;min-width:0;flex:1 1 220px;font-size:12px;font-weight:600;color:#526174}
+.executive-compare-controls input,.executive-compare-controls select{width:100%;min-width:0}
+.executive-table{margin:12px 0;max-width:100%;overflow-x:auto;border:1px solid #e1e6ed;border-radius:8px}
+.executive-table .table th,.executive-table .table td{padding:10px 12px;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.executive-table .table th:first-child{text-align:left;white-space:normal;min-width:155px}
+.executive-table .table thead th{background:#f1f4f8;color:#526174;font-size:12px}
+.executive-table .table tbody th{font-weight:600;color:#172338}
+.executive-table .positive{color:#10774e;font-weight:600}
+.executive-table .negative{color:#c92535;font-weight:600}
+.executive-table .table tbody tr:hover{background:#f8fafc}
+@media(max-width:600px){.executive-compare-controls label{flex-basis:100%}.executive-table .table th,.executive-table .table td{padding:8px;font-size:12px}}
+
+/* Plan-fact: precise restrained progress bar, numeric alignment. */
+.exec-plan-progress{display:grid;gap:6px;min-width:100px;justify-items:end}
+.exec-plan-progress>span{display:block;width:100%;height:5px;border-radius:3px;background:#e4e9f0;overflow:hidden}
+.exec-plan-progress i{height:100%;display:block;background:#10774e;transition:width 340ms cubic-bezier(.2,0,0,1)}
+@media(prefers-reduced-motion:reduce){.exec-plan-progress i{transition:none}}
+
+/* Personal workspaces — compact and consistent with the V4.7 toolbar. */
+.executive-profile-bar{display:flex;align-items:end;justify-content:flex-end;gap:12px;flex-wrap:wrap;width:100%}
+.executive-profile-bar label{display:grid;gap:5px;font-size:12px;color:#526174;min-width:0}
+.executive-profile-bar select{min-width:0;width:230px;max-width:100%}
+.executive-profile-tools{grid-column:1/-1;display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding-top:10px;border-top:1px solid #e1e6ed}
+.executive-profile-tools input{flex:1 1 200px;min-width:0}
+@media(max-width:600px){.executive-profile-bar{justify-content:stretch}.executive-profile-bar label{flex:1 1 180px}.executive-profile-bar select{width:100%}}
+
+/* Executive command palette and report shortcuts */
+.executive-search-trigger{display:flex;align-items:center;gap:8px;margin:12px 0;padding:10px 9px;width:100%;border:1px solid #e1e6ed;border-radius:8px;background:#fff;color:#526174;cursor:pointer;text-align:left;font:inherit}
+.executive-search-trigger span{flex:1}
+.executive-search-trigger kbd{font-size:10px;color:#66748a;background:#f1f4f8;border-radius:4px;padding:2px 4px;white-space:nowrap}
+.executive-search-dialog{border:1px solid #e1e6ed;border-radius:14px;padding:20px;width:min(560px,calc(100% - 24px));max-height:80vh;color:#172338;box-shadow:0 12px 60px #17233826;background:#fff}
+.executive-search-dialog::backdrop{background:#17233866}
+.executive-search-heading{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px}
+.executive-search-heading h2{margin:0;font-size:19px}
+.executive-search-label{display:grid;gap:6px;color:#526174;font-size:12px}
+.executive-search-results{display:grid;gap:4px;max-height:45vh;overflow-y:auto;margin-top:12px}
+.executive-search-result{display:flex;justify-content:space-between;align-items:center;gap:12px;text-align:left;width:100%;padding:12px;border:1px solid transparent;border-radius:7px;background:#fff;color:#172338;font:inherit}
+.executive-search-result:hover,.executive-search-result.is-current{background:#f3f5f8;border-color:#e1e6ed}
+.executive-search-result small{color:#66748a}
+.executive-report-shortcuts>div{display:flex;gap:8px;flex-wrap:wrap}
+.executive-report-row{display:flex;align-items:center;border-top:1px solid #e1e6ed}
+.executive-report-row .sales-report-catalog-row{border:0;min-width:0;flex:1}
+.executive-report-star{background:transparent;color:#66748a;border:0;padding:10px;font-size:22px;min-width:40px}
+.executive-report-star[aria-pressed=true]{color:#a46b11}
+.executive-report-star:hover{background:#f3f5f8}
+
+/* Executive V4.7 chart sizing and interactive readout. */
+.sales-chart-filter-layout[data-chart-width="wide"]{grid-template-columns:minmax(0,1fr)}
+.sales-chart-filter-layout[data-chart-width="wide"]>.sales-v2-restaurant-panel{grid-row:auto}
+.sales-chart-filter-layout[data-chart-size="compact"] .sales-leading-chart-area{height:250px;min-height:0}
+.sales-chart-filter-layout[data-chart-size="standard"] .sales-leading-chart-area{height:320px;min-height:0}
+.sales-chart-filter-layout[data-chart-size="large"] .sales-leading-chart-area{height:460px;min-height:0}
+.sales-leading-chart-area{min-width:0;position:relative;overflow:hidden}
+.sales-leading-chart-area canvas{display:block;touch-action:pan-y;cursor:crosshair}
+.executive-chart-tooltip{position:absolute;top:14px;max-width:calc(100% - 8px);display:grid;gap:4px;padding:10px 12px;border:1px solid #d5dce5;background:#fff;color:#172338;border-radius:8px;box-shadow:0 6px 20px #17233812;pointer-events:none;z-index:2;font-size:12px;font-variant-numeric:tabular-nums}
+.executive-chart-tooltip[hidden]{display:none}
+.executive-chart-tooltip strong{font-size:13px}
+.executive-chart-reading{font-size:12px;color:#526174;min-height:34px;padding:8px 0;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.executive-profile-tools label{display:grid;gap:5px;flex:1 1 200px;min-width:0;font-size:12px;color:#526174}
+@media(max-width:650px){.sales-chart-filter-layout[data-chart-size="standard"] .sales-leading-chart-area{height:260px}.sales-chart-filter-layout[data-chart-size="large"] .sales-leading-chart-area{height:350px}.sales-chart-filter-layout[data-chart-size="compact"] .sales-leading-chart-area{height:210px}}
+
+/* Upload is available from the dedicated import panel only. */
+#btn-import-iiko[hidden]{display:none!important}
+
+/* Functional section controls, independent of the retired service header. */
+.executive-section-toolbar{display:flex;align-items:end;justify-content:flex-end;flex-wrap:wrap;gap:8px 12px;max-width:1640px;margin:0 auto;padding:16px 32px 0}
+.executive-section-toolbar .filter-field{font-size:12px;color:#526174;min-width:0}
+.executive-section-toolbar .filter-field[hidden],.executive-section-toolbar [hidden]{display:none!important}
+.executive-section-toolbar .topbar-select{min-width:0;max-width:100%;padding:8px 10px}
+.executive-section-toolbar .avatar{display:none}
+.workspace:has(.sales-v2-dashboard) .executive-section-toolbar .filter-field:not(.executive-channel-filter):not(.executive-territory-filter){display:none}
+@media(max-width:850px){.executive-section-toolbar{padding:4px 12px 0;justify-content:flex-start}.executive-section-toolbar .filter-field{flex:1 1 130px}.executive-section-toolbar .topbar-select{width:100%}.workspace:has(.sales-v2-dashboard) .executive-section-toolbar{justify-content:flex-end}}
+
+/* Executive V4.7: financial hierarchy follows the metric, not its position. */
+.sales-v2-heading h2{font-size:clamp(23px,2.4vw,32px);font-weight:720;letter-spacing:-.045em;color:#172338}
+.sales-compact-kpis{grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.sales-compact-kpis .sales-v2-kpi:nth-child(n){display:flex;flex-direction:column;min-width:0;min-height:174px;padding:15px 16px;border:1px solid #e1e6ed;border-radius:10px;background:#fff;box-shadow:0 1px 2px #17233808,0 4px 14px #17233804;color:#172338;transition:border-color 160ms ease,box-shadow 160ms ease}
+.sales-compact-kpis .sales-v2-kpi:nth-child(n):hover{border-color:#aab9cc;box-shadow:0 2px 8px #1723380d}
+.sales-compact-kpis .sales-v2-kpi[data-executive-card="sales"]{grid-column:span 2;border-top:3px solid #c92535}
+.sales-compact-kpis .sales-v2-kpi:nth-child(n) strong{font-size:clamp(18px,2vw,26px);font-variant-numeric:tabular-nums lining-nums;letter-spacing:-.035em;margin-top:12px;line-height:1.2;color:#172338;overflow-wrap:anywhere}
+.sales-compact-kpis .sales-v2-kpi[data-executive-card="sales"] strong{font-size:clamp(25px,2.7vw,36px)}
+.sales-compact-kpis .sales-v2-kpi:nth-child(n) .sales-v2-kpi-heading{font-size:12px;font-weight:650;color:#526174;line-height:1.35}
+.sales-compact-kpis .sales-v2-kpi:nth-child(n) .sales-v2-icon{width:28px;height:28px;flex:none;border-radius:7px;background:#f1f4f8;color:#526174;font-size:15px}
+.sales-compact-kpis .sales-v2-kpi[data-executive-card="sales"] .sales-v2-icon{background:#fff0f1;color:#c92535}
+.sales-compact-kpis .sales-v2-kpi:nth-child(n) .sales-v2-kpi-footer{margin:5px 0 0;color:#66748a}
+.executive-metric-open{display:inline-flex;align-self:flex-end;margin-top:auto;padding:8px 0 0;border:0;background:transparent;color:#315b90;font-size:11px;font-weight:650;line-height:1.5;text-align:right}
+.executive-metric-open:hover{text-decoration:underline}
+.executive-metric-open:disabled{opacity:.4;text-decoration:none}
+.executive-metric-dialog{width:min(920px,calc(100% - 24px))}
+.executive-metric-dialog .executive-table{max-height:55vh;overflow:auto}
+.executive-metric-dialog .executive-table thead th{position:sticky;top:0;z-index:1}
+.executive-metric-period,.executive-comparison-note{font-size:12px;color:#526174;font-variant-numeric:tabular-nums}
+.executive-comparison-note{padding:9px 12px;border-left:2px solid #aab9cc;background:#f7f9fc;margin:0}
+.sales-compact-kpis .sales-v2-kpi[hidden]{display:none!important}
+@media(max-width:1100px){.sales-compact-kpis{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:760px){.sales-compact-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.sales-compact-kpis .sales-v2-kpi[data-executive-card="sales"]{grid-column:1/-1}.sales-compact-kpis .sales-v2-kpi:nth-child(n){padding:12px;min-height:154px}}
+@media(max-width:380px){.sales-compact-kpis{grid-template-columns:minmax(0,1fr)}.sales-compact-kpis .sales-v2-kpi[data-executive-card="sales"]{grid-column:auto}}
+@media(prefers-reduced-motion:reduce){.sales-compact-kpis .sales-v2-kpi:nth-child(n){transition:none}}
+
+/* Batch selection keeps the restaurant search usable while changing several filters. */
+.executive-filter-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;padding-top:12px;border-top:1px solid #e1e6ed}
+.executive-filter-actions .btn{flex:1;padding:8px 10px;font-size:12px}
+.rest-restaurant-option[hidden]{display:none!important}
+
+.executive-chart-mode{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:8px 0}
+.executive-chart-mode label{display:flex;align-items:center;gap:8px;font-size:12px;color:#526174}
+.executive-chart-mode select{padding:7px 10px;font-size:12px}
+.executive-chart-mode-note{font-size:12px;color:#526174}
+
+/* Consistent executive summary hierarchy across analytics sections. */
+.executive-section-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:12px 0}
+.executive-section-metric{display:flex;flex-direction:column;gap:7px;min-width:0;padding:16px;border:1px solid #e1e6ed;border-radius:10px;background:#fff}
+.executive-section-metric>span{font-size:12px;color:#526174;font-weight:650}
+.executive-section-metric>strong{font-size:clamp(20px,2.4vw,30px);letter-spacing:-.04em;font-variant-numeric:tabular-nums;color:#172338;overflow-wrap:anywhere}
+.executive-section-metric>small{font-size:11px;color:#66748a}
+.exec-alert-state{display:block;color:#526174;font-size:12px;margin-bottom:5px}
+.exec-alert-action[aria-pressed=true]{border-color:#b4c9bd;color:#176044}
+@media(max-width:850px){.executive-section-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:380px){.executive-section-metrics{grid-template-columns:minmax(0,1fr)}}
+
+/* Visual audit: compact page rhythm, title first, and graph before the long filter on mobile. */
+.sales-v2-dashboard{gap:14px}
+.sales-v2-toolbar{order:0;background:#fff;border:1px solid #e1e6ed;border-radius:10px;padding:8px 12px;box-shadow:none}
+.sales-v2-heading{padding:0 0 2px;gap:12px}
+.sales-v2-heading h2{margin:4px 0;letter-spacing:-.04em}
+.sales-v2-heading p{color:#526174}
+.sales-v2-toolbar .rest-period.selected{box-shadow:none}
+.executive-layout-toolbar{margin:0;gap:8px}
+.executive-profile-bar{gap:8px}
+.sales-compact-kpis .sales-v2-kpi:nth-child(n){min-height:152px;padding:13px 15px}
+.sales-compact-kpis .sales-v2-kpi:nth-child(n) strong{margin-top:8px}
+.sales-compact-kpis .sales-kpi-comparison{margin-top:8px;padding-top:7px}
+.sales-chart-filter-layout{gap:12px}
+.sales-v2-panel{padding:18px}
+.executive-section-toolbar{padding-top:10px;gap:8px}
+@media(max-width:850px){
+  .sales-v2-dashboard{gap:12px}
+  .sales-v2-heading{flex-direction:row;align-items:flex-start;gap:6px}
+  .sales-v2-heading p{font-size:12px}
+  .sales-v2-heading .sales-v2-status{padding:5px 9px}
+  .sales-v2-toolbar{padding:8px;gap:8px}
+  .sales-v2-toolbar .rest-period{padding:7px 8px;min-height:34px}
+  .sales-chart-filter-layout>.sales-v2-restaurant-panel{grid-row:auto}
+  .sales-chart-filter-layout>.sales-leading-chart{grid-row:1}
+  .executive-profile-bar{flex-wrap:nowrap;align-items:end}
+  .executive-profile-bar label{flex:1;min-width:0}
+  .executive-profile-bar .btn{font-size:12px;white-space:normal;max-width:45%;padding:8px 10px}
+  .sales-compact-kpis .sales-v2-kpi:nth-child(n){min-height:138px;padding:11px}
+  .sales-v2-panel{padding:14px}
+  .executive-section-toolbar{padding-top:4px}
+  .table-wrap{border-radius:8px}
+}

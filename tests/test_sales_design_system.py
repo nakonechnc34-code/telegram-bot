@@ -13,7 +13,11 @@ def test_all_sales_sections_share_one_workspace():
     assert 'id="sales-page-content"' in HTML
     assert "sales-section-stats" in JS
     assert "sales-workflow-card" in JS
-    assert "sales-import-hero" in JS
+    imports = JS.split("} else if(view==='imports') {", 1)[1].split("} else if(view==='products') {", 1)[0]
+    assert "v47-import-actions" in imports
+    assert "import-from-panel" in imports
+    assert imports.index("История загрузок") < imports.index("sales-section-stats")
+    assert "sales-import-hero" not in imports
 
 
 def test_separate_sales_login_and_authorized_api_unchanged():

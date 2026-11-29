@@ -1,6 +1,6 @@
 
 const $=id=>document.getElementById(id);let token=sessionStorage.getItem('wokker_control_token')||'';
-async function api(path,body={}){const session=token;const r=await fetch('/api/control/'+path,{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+token},body:JSON.stringify(body)});const data=await r.json();if(session!==token)throw new Error('Сессия завершена');if(!r.ok){const e=new Error(data.error||'Ошибка запроса');e.status=r.status;throw e}return data}
+async function api(path,body={}){const session=token;let r,data;try{r=await fetch('/api/control/'+path,{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+session},body:JSON.stringify(body)});data=await r.json()}catch(e){if(session!==token)throw new Error('Сессия завершена');throw new Error('Не удалось получить подтверждение от сервера. Проверьте соединение и повторите действие.')};if(session!==token)throw new Error('Сессия завершена');if(!r.ok){const e=new Error(data.error||'Ошибка запроса');e.status=r.status;throw e}return data}
 function clear(){$("analyticsPanel").hidden=true;$("analyticsResults").replaceChildren();$("analyticsRest").replaceChildren();$("analyticsStatus").textContent="";draft={title:"",sections:[]};savedTemplates=[];for(const id of ["templateList","sections","assignRest","assignTemplate","assignGuest"])$(id).replaceChildren();for(const id of ["templateTitle","assignDue","password"])$(id).value="";$("assignment").hidden=true;for(const id of ["builderStatus","checkStatus","taskStatus","haccpStatus","scheduleStatus","academyStatus","documentsStatus","status"])$(id).textContent="";$("documentsPanel").hidden=true;for(const id of ["documentsEditor","documentsList","documentsRead"])$(id).replaceChildren();$("academyPanel").hidden=true;$("academyResults").replaceChildren();$("academyRest").replaceChildren();$("schedulePanel").hidden=true;$("scheduleCreate").replaceChildren();$("scheduleList").replaceChildren();$("haccpPanel").hidden=true;for(const id of ["haccpCreate","haccpList","haccpHistory"])$(id).replaceChildren();$("tasksPanel").hidden=true;$("taskBoard").replaceChildren();$('checksPanel').hidden=true;$('checkForm').replaceChildren();$('checkForm').hidden=true;$('checkList').replaceChildren();$('builder').hidden=true;token='';sessionStorage.removeItem('wokker_control_token');$('app').hidden=true;$('login').hidden=false;$('list').replaceChildren();$('who').textContent=''}
 async function load(){try{const me=await api('me');for(const b of document.querySelectorAll('aside button')){if(!['documents','academyStats'].includes(b.id))b.hidden=!!me.mystery_guest&&!['checks','logout'].includes(b.id)}$('templates').hidden=!me.template_editor||me.mystery_guest;if(me.mystery_guest){$('who').textContent=me.full_name||'';$('login').hidden=true;$('app').hidden=false;for(const sec of document.querySelectorAll('main > section'))sec.hidden=true;$('checks').textContent='Мои задания и чек-листы';await openChecks();return}$('checks').textContent='Проверки';for(const sec of document.querySelectorAll('main > section:not([id])'))sec.hidden=false;const data=await api('restaurants');$('who').textContent=me.full_name||'';$('list').replaceChildren();for(const r of data.restaurants){const li=document.createElement('li');li.textContent=r.name;$('list').append(li)}$('status').textContent='Доступно: '+data.restaurants.length;$('login').hidden=true;$('app').hidden=false}catch(e){clear();$('error').textContent=e.message}}
 $('form').addEventListener('submit',async e=>{e.preventDefault();$('error').textContent='';const btn=e.target.querySelector('button');btn.disabled=true;try{const d=await api('login',{login:$('username').value,password:$('password').value});token=d.token;sessionStorage.setItem('wokker_control_token',token);await load()}catch(e){$('error').textContent=e.message}finally{$('password').value='';btn.disabled=false}});
@@ -49,7 +49,64 @@ async function showCheckReport(c) {
   action(panel,'Закрыть результат',()=>{form.replaceChildren();form.hidden=true});
  }catch(e){if(current())status.textContent=e.message}
 }
-function openCheck(c){const form=$('checkForm');form.replaceChildren();form.hidden=false;const answers={};const pending=new Set();for(const [i,sec] of c.definition.sections.entries()){const h=document.createElement('h3');h.textContent=sec.title;form.append(h);for(const [j,q] of sec.questions.entries()){const label=document.createElement('label');label.textContent=q.text;const select=document.createElement('select');options(select,[['','Выберите ответ'],['yes','Да'],['no','Нет'],...(!q.critical?[['na','Не применимо']]:[])]);select.required=!!(q.required||q.critical);select.onchange=()=>{if(select.value)answers[i+':'+j]=select.value;else delete answers[i+':'+j]};label.append(select);form.append(label);const photo=document.createElement('input');photo.type='file';photo.accept='image/jpeg,image/png';const note=document.createElement('p');note.textContent=q.photo_required?'Фото обязательно для ответа Да или Нет':'Фото по необходимости';form.append(note,photo);photo.onchange=async()=>{const file=photo.files[0];if(!file)return;if(file.size>5*1024*1024||!['image/jpeg','image/png'].includes(file.type)){note.textContent='Выберите JPG или PNG до 5 МБ';return}pending.add(photo);photo.disabled=true;const session=token;try{const encoded=await fileBase64(file);if(session!==token)throw new Error('Сессия завершена');await api('checks/photo',{id:c.id,question_key:i+':'+j,photo:encoded});note.textContent='Фото сохранено'}catch(e){note.textContent=e.message}finally{pending.delete(photo);photo.disabled=false}}}}const b=document.createElement('button');b.textContent='Завершить проверку';form.append(b);form.onsubmit=async e=>{e.preventDefault();if(pending.size){$('checkStatus').textContent='Дождитесь загрузки фотографий';return}b.disabled=true;try{const result=await api('checks/complete',{id:c.id,answers});await openChecks();$('checkStatus').textContent='Проверка сохранена. Оценка: '+(result.score===null?'без оценки':result.score+'%')+'; нарушения: '+result.violations}catch(e){$('checkStatus').textContent=e.message}finally{b.disabled=false}}}
+function openCheck(c) {
+ const form=$('checkForm'), session=token;
+ form.replaceChildren();form.hidden=false;
+ const answers={},pending=new Set(),failed=new Set();
+ const marker=document.createElement('span');marker.hidden=true;form.append(marker);
+ let submitting=false;
+ const current=()=>session===token&&marker.isConnected&&!form.hidden&&!$('checksPanel').hidden;
+ for(const [i,sec] of c.definition.sections.entries()){
+  const h=document.createElement('h3');h.textContent=sec.title;form.append(h);
+  for(const [j,q] of sec.questions.entries()){
+   const key=i+':'+j;
+   const label=document.createElement('label');label.textContent=q.text;
+   const select=document.createElement('select');
+   options(select,[['','Выберите ответ'],['yes','Да'],['no','Нет'],...(!q.critical?[['na','Не применимо']]:[])]);
+   select.required=!!(q.required||q.critical);
+   select.onchange=()=>{if(select.value)answers[key]=select.value;else delete answers[key]};
+   label.append(select);form.append(label);
+   const photo=document.createElement('input');photo.type='file';photo.accept='image/jpeg,image/png';
+   const note=document.createElement('p');note.setAttribute('role','status');
+   note.textContent=q.photo_required?'Фото обязательно для ответа Да или Нет':'Фото по необходимости';
+   const retry=document.createElement('button');retry.type='button';retry.textContent='Повторить загрузку фото';retry.hidden=true;
+   form.append(note,photo,retry);
+   async function upload(){
+    if(!current()||submitting||pending.has(photo))return;
+    const file=photo.files[0];if(!file)return;
+    failed.add(photo);
+    if(file.size>5*1024*1024||!['image/jpeg','image/png'].includes(file.type)){
+     note.textContent='Выберите JPG или PNG до 5 МБ';retry.hidden=true;return;
+    }
+    pending.add(photo);photo.disabled=true;retry.hidden=true;note.textContent='Загрузка фото…';
+    try{
+     const encoded=await fileBase64(file);if(!current())return;
+     await api('checks/photo',{id:c.id,question_key:key,photo:encoded});
+     if(!current())return;
+     failed.delete(photo);note.textContent='Фото сохранено';
+    }catch(e){if(current()){note.textContent=e.message;retry.hidden=false}}
+    finally{pending.delete(photo);photo.disabled=false}
+   }
+   photo.onchange=upload;retry.onclick=upload;
+  }
+ }
+ const b=document.createElement('button');b.textContent='Завершить проверку';form.append(b);
+ form.onsubmit=async e=>{
+  e.preventDefault();if(!current()||submitting)return;
+  if(pending.size){$('checkStatus').textContent='Дождитесь загрузки фотографий';return}
+  if(failed.size){$('checkStatus').textContent='Не все фотографии сохранены. Повторите загрузку или выберите другое фото.';return}
+  submitting=true;b.disabled=true;
+  const inputs=[...form.querySelectorAll('select,input,button')].filter(el=>el!==b&&!el.disabled);
+  for(const el of inputs)el.disabled=true;
+  try{
+   const result=await api('checks/complete',{id:c.id,answers});
+   if(!current())return;
+   await openChecks();
+   if(session===token)$('checkStatus').textContent='Проверка сохранена. Оценка: '+(result.score===null?'без оценки':result.score+'%')+'; нарушения: '+result.violations;
+  }catch(e){if(current())$('checkStatus').textContent=e.status===409?'Проверка уже завершена. Откройте список проверок и посмотрите результат.':e.message}
+  finally{submitting=false;b.disabled=false;for(const el of inputs)el.disabled=false}
+ };
+}
 $('checks').onclick=openChecks;
 $('assignCheck').onclick=async()=>{try{const [id,version]=$('assignTemplate').value.split(':').map(Number);await api('checks/assign',{restaurant_key:$('assignRest').value,template_id:id,version,guest_id:$('assignGuest').value||null,due_at:new Date($('assignDue').value).toISOString()});await openChecks();$('checkStatus').textContent='Проверка назначена'}catch(e){$('checkStatus').textContent=e.message}};
 

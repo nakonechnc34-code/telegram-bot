@@ -28,6 +28,8 @@ for(const viewport of [{name:'desktop',width:1440,height:1000},{name:'tablet-lan
   test('Sales visual audit '+viewport.name,async ({page},testInfo)=>{
     test.setTimeout(90000);
     await page.setViewportSize({width:viewport.width,height:viewport.height});
+    // Freeze only Date; animations and network waits continue normally.
+    await page.clock.setFixedTime(new Date('2026-11-28T13:00:00Z'));
     const errors=[];
     page.on('pageerror',error=>errors.push(error.message));
     await page.addInitScript(()=>sessionStorage.setItem('wokker_sales_token','synthetic-test-only'));

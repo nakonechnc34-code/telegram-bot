@@ -96,6 +96,16 @@ for(const viewport of [{width:1440,height:900},{width:390,height:844}]) {
         await page.locator('aside nav [data-page="'+index+'"]').click();
         if(viewport.width<=850)await expect(page.locator('#nav')).toBeHidden();
         await reference.locator('#nav [data-value="'+refPage+'"]').evaluate(el=>el.click());
+        await expect(page.locator('#workspace-heading')).toHaveCSS('display','flex');
+        if(viewport.width===1440){
+          const actionId={'01-home':'home-heading-actions','02-timesheets':'matrix-heading-actions','03-approval':'approval-heading-actions','04-accruals':'accrual-heading-actions'}[name];
+          if(actionId){
+            const heading=await page.locator('#workspace-heading .header').boundingBox();
+            const action=await page.locator('#'+actionId).boundingBox();
+            expect(action.x).toBeGreaterThanOrEqual(heading.x+heading.width);
+            expect(action.y).toBeLessThan(heading.y+heading.height);
+          }
+        }
         await expect(page.locator('#home-heading-actions')).toHaveCount(1);
         await expect(page.locator('#matrix-heading-actions')).toHaveCount(1);
         if(name==='01-home'){

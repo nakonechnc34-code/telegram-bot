@@ -539,3 +539,25 @@ html[data-workspace-theme="dark"] #app #page-content .btn--outline {
 html[data-workspace-theme="dark"] #app #page-content .btn--outline:hover {
     background:#344B71;color:#FFF;border-color:var(--primary)
 }
+
+/* 10.17 — align dashboard hierarchy and keep account controls in view. */
+#app .sidebar {overflow:hidden;min-height:0}
+#app .sidebar-logo,#app .sidebar-footer {flex-shrink:0}
+#app .sidebar #nav {flex:1 1 auto;min-height:0;overflow-y:auto;scrollbar-width:thin;scrollbar-color:#394b63 transparent}
+#app .sidebar-footer {padding-top:10px}
+#app .sidebar-footer .who {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#app .sidebar-footer button {margin-bottom:5px}
+#app .sidebar-footer .login-line,#app .sidebar-footer .badge-role{margin-bottom:6px}
+#app .sd-intro {padding-bottom:0;column-gap:18px;row-gap:16px}
+#app .sd-intro::before {bottom:auto;height:82px}
+.workspace-overview-role{display:flex;flex:0 0 calc(100% + 48px);margin:0 -24px;min-width:0;justify-content:space-between;align-items:center;gap:12px;padding:12px 24px;border-top:1px solid var(--border);flex-wrap:wrap}
+.workspace-overview-role strong{font-size:13px;font-weight:650;color:var(--text-main)}
+#app .workspace-overview-role p{font-size:12px;margin:3px 0 0;color:var(--text-sec)}
+.workspace-role-links{display:flex;flex-wrap:wrap;gap:12px}
+.workspace-role-links .sd-link{font-size:12px}
+.workspace-metric-link{display:flex;align-items:center;justify-content:space-between;width:100%;margin-top:8px;padding:0;border:0;background:transparent;color:var(--text-sec);font:inherit;font-size:12px;text-align:left;cursor:pointer}
+.workspace-metric-link:hover{color:var(--primary)}
+#app .sd-dashboard [hidden]{display:none!important}
+#app .sd-metric__value{font-size:30px}
+#app .sd-metric__label{font-weight:600}
+@media(max-width:720px){.workspace-overview-role{flex-basis:100%;margin:0;padding:12px 0}.workspace-role-links{gap:6px}}

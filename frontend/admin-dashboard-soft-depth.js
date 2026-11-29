@@ -7,13 +7,14 @@
         <div><div class="sd-eyebrow">WOKKER WORKSPACE · ОБЗОР</div>
           <h3>Рабочее пространство</h3>
           <p>Сотрудники, документы и задачи, требующие внимания.</p></div>
-        <div class="workspace-overview-actions"><button type="button" class="btn btn--ghost" id="wk-overview-settings">Настроить обзор</button><button class="sd-refresh" type="button" id="sd-refresh">↻ Обновить</button></div>
+        <div class="workspace-overview-actions"><button type="button" class="btn btn--ghost" id="wk-overview-settings">Настроить обзор</button><button class="btn btn--primary" type="button" id="wk-overview-new-user" hidden>＋ Новый сотрудник</button><button class="sd-refresh" type="button" id="sd-refresh">↻ Обновить</button></div>
+        <div class="workspace-overview-role"><div><strong id="wk-overview-role"></strong><p id="wk-overview-scope"></p></div><div class="workspace-role-links"><button class="sd-link" type="button" data-sd-page="admins">Администраторы</button><button class="sd-link" type="button" data-sd-page="restaurants">Рестораны</button><button class="sd-link" type="button" data-sd-page="audit">История</button></div></div>
       </header>
       <div class="sd-metrics" aria-label="Ключевые показатели">
-        <article class="sd-metric"><div class="sd-metric__head"><span class="sd-metric__label">Активные сотрудники</span><span class="sd-metric__icon" aria-hidden="true">♙</span></div><strong class="sd-metric__value" id="stat-active">—</strong></article>
-        <article class="sd-metric sd-metric--accent"><div class="sd-metric__head"><span class="sd-metric__label">На модерации</span><span class="sd-metric__icon" aria-hidden="true">◷</span></div><strong class="sd-metric__value" id="stat-pending">—</strong></article>
-        <article class="sd-metric"><div class="sd-metric__head"><span class="sd-metric__label">Медкнижки: требуют внимания</span><span class="sd-metric__icon" aria-hidden="true">▤</span></div><strong class="sd-metric__value" id="stat-medbooks">—</strong></article>
-        <article class="sd-metric"><div class="sd-metric__head"><span class="sd-metric__label">Открытые вопросы</span><span class="sd-metric__icon" aria-hidden="true">?</span></div><strong class="sd-metric__value" id="stat-questions">—</strong></article>
+        <article class="sd-metric"><div class="sd-metric__head"><span class="sd-metric__label">Сотрудники</span><span class="sd-metric__icon" aria-hidden="true">♙</span></div><strong class="sd-metric__value" id="stat-active">—</strong><button class="workspace-metric-link" type="button" data-sd-page="users">Реестр сотрудников <span>→</span></button></article>
+        <article class="sd-metric"><div class="sd-metric__head"><span class="sd-metric__label">Документы</span><span class="sd-metric__icon" aria-hidden="true">▤</span></div><strong class="sd-metric__value" id="stat-medbooks">—</strong><button class="workspace-metric-link" id="wk-metric-med" type="button" data-sd-page="medbooks">Требуют внимания <span>→</span></button></article>
+        <article class="sd-metric sd-metric--accent"><div class="sd-metric__head"><span class="sd-metric__label">Модерация</span><span class="sd-metric__icon" aria-hidden="true">◷</span></div><strong class="sd-metric__value" id="stat-pending">—</strong><button class="workspace-metric-link" type="button" id="wk-metric-moderation">Новости и стандарты <span>→</span></button></article>
+        <article class="sd-metric"><div class="sd-metric__head"><span class="sd-metric__label">Вопросы</span><span class="sd-metric__icon" aria-hidden="true">?</span></div><strong class="sd-metric__value" id="stat-questions">—</strong><button class="workspace-metric-link" type="button" data-sd-page="questions">Открытые вопросы <span>→</span></button></article>
       </div>
       <div id="sd-error" role="alert" hidden></div>
       <div class="workspace-review-grid">
@@ -73,9 +74,17 @@
     const sessionToken = getToken();
     const active = () => current.isConnected && sessionToken === getToken() && !!ME;
     const mayReadMed = hasPerm('medbook_edit') || String(ME?.position || '').toLocaleLowerCase('ru').includes('территориальный');
+    const role=isSuperAdmin()?'Суперадминистратор':isHR()?'HR':String(ME.position||'').trim()||'Администратор';
+    current.querySelector('#wk-overview-role').textContent=role;
+    current.querySelector('#wk-overview-scope').textContent='Данные и действия в пределах серверных полномочий';
+    const newUser=current.querySelector('#wk-overview-new-user');
+    newUser.hidden=!hasPerm('users_create');
+    newUser.addEventListener('click',()=>{if(active()&&hasPerm('users_create')){navigate('users');openAddUser();}});
+    current.querySelector('#wk-metric-moderation').addEventListener('click',()=>{if(active())current.querySelector('[data-attention="news"]').click();});
     const medPanel = current.querySelector('.workspace-doc-summary');
     if (!mayReadMed) {
       medPanel.hidden = true;
+      current.querySelector('#wk-metric-med').hidden=true;
       current.querySelector('[data-attention="medbooks"]').hidden = true;
       current.querySelector('.workspace-review-grid').classList.add('workspace-review-single');
     }
@@ -83,7 +92,7 @@
       const nav = [...document.querySelectorAll('#nav .nav-item')].find(el => el.dataset.page === button.dataset.sdPage);
       if (!nav || nav.hidden || getComputedStyle(nav).display === 'none') { button.hidden = true; return; }
       button.addEventListener('click', () => {
-        if (getToken() && !nav.hidden && getComputedStyle(nav).display !== 'none') nav.click();
+        if (active() && !nav.hidden && getComputedStyle(nav).display !== 'none') nav.click();
       });
     });
     try {
@@ -121,7 +130,12 @@
             current.querySelector('.workspace-doc-fallback').hidden = true;
           }
         }
-        if (stats.medbooks_alert > 0) tasks.push({kind:'medbooks',title:'Медицинские книжки',detail:'Требуют внимания: ' + stats.medbooks_alert});
+        if (stats.medbooks_alert > 0) {
+          if (breakdown && Number.isSafeInteger(breakdown.invalid) && Number.isSafeInteger(breakdown.expiring) && breakdown.invalid>=0 && breakdown.expiring>=0 && breakdown.invalid+breakdown.expiring===stats.medbooks_alert) {
+            if(breakdown.invalid)tasks.push({kind:'medbooks',status:'invalid',title:'Недействительные медкнижки',detail:'Требуют внимания: '+breakdown.invalid});
+            if(breakdown.expiring)tasks.push({kind:'medbooks',status:'expiring',title:'Истекающие медкнижки',detail:'Скоро истекают: '+breakdown.expiring});
+          }else tasks.push({kind:'medbooks',title:'Медицинские книжки',detail:'Требуют внимания: '+stats.medbooks_alert});
+        }
       }
       if (stats.news_pending > 0) tasks.push({kind:'news',title:'Новости',detail:'На модерации: ' + stats.news_pending});
       if (stats.standards_pending > 0) tasks.push({kind:'standards',title:'Стандарты',detail:'На модерации: ' + stats.standards_pending});
@@ -142,7 +156,9 @@
           const detail = document.createElement('span'); detail.textContent=task.detail;
           const arrow = document.createElement('span'); arrow.textContent='→'; arrow.setAttribute('aria-hidden','true');
           const body = document.createElement('div'); body.append(title,detail); btn.append(body,arrow);
-          btn.addEventListener('click',()=>{if(active()&&!nav.hidden&&getComputedStyle(nav).display!=='none')nav.click();});
+          btn.addEventListener('click',()=>{if(active()&&!nav.hidden&&getComputedStyle(nav).display!=='none'){
+            if(task.status){navigate('medbooks',{status:task.status});closeSidebar();}else nav.click();
+          }});
           list.append(btn);
         }
         if (!list.childElementCount) {

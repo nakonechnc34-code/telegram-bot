@@ -503,3 +503,17 @@ test('workspace batch conflict requires refresh and does not retry',async({page}
     await expect(page.locator('[data-wk-batch-action="reject"]')).toBeDisabled();
     expect(calls).toBe(1);
 });
+
+test('workspace overview opens the exact medical status and keeps account exit visible',async({page})=>{
+    await login(page);
+    await page.route('**/api/admin/dashboard/summary',route=>route.fulfill({json:{stats:{active:3,medbooks_alert:2,news_pending:0,standards_pending:0,questions_open:0},medbook_breakdown:{ok:1,expiring:1,invalid:1},questions:[],users:[]}}));
+    await page.route('**/api/admin/medbooks',route=>route.fulfill({json:{users:workspaceMedUsers,doctors:[],tests:[],vaccines:[]}}));
+    await page.locator('#sd-refresh').click();
+    await expect(page.locator('#wk-overview-role')).toHaveText('Суперадминистратор');
+    await expect(page.locator('#wk-overview-new-user')).toBeVisible();
+    await page.getByRole('button',{name:/Недействительные медкнижки/}).click();
+    await expect(page.locator('[data-med-status="invalid"]')).toHaveAttribute('aria-pressed','true');
+    await expect(page.locator('#med-count')).toHaveText('Показано 1 из 3');
+    const exit=await page.locator('#logout-btn').boundingBox();
+    expect(exit.y+exit.height).toBeLessThanOrEqual(await page.evaluate(()=>innerHeight));
+});

@@ -734,9 +734,10 @@ async function loadMedbooks(options = {}) {
     }
     if (!marker.isConnected || token !== getToken()) return;
     let selectedUid = options?.userId == null ? null : String(options.userId);
-    if (selectedUid !== null) _medTab = 'staff';
+    const requestedStatus=['ok','invalid','expiring'].includes(options?.status)?options.status:'all';
+    if (selectedUid !== null || requestedStatus!=='all') _medTab = 'staff';
     _medTab = _medTab || 'staff';
-    let statusFilter = 'all', search = '', restaurantFilter = '', priority = false;
+    let statusFilter = requestedStatus, search = '', restaurantFilter = '', priority = false;
     const canEdit = hasPerm('medbook_edit');
 
     $('page-content').innerHTML = `
@@ -834,7 +835,7 @@ async function loadMedbooks(options = {}) {
                 statusFilter=saved.status;priority=saved.priority;$('med-priority').checked=priority;renderRows();
             });
             $('wk-med-view-reset').addEventListener('click',()=>workspaceSaveView('med',null));
-            $('med-refresh').addEventListener('click',()=>navigate('medbooks',selectedUid===null?undefined:{userId:selectedUid}));
+            $('med-refresh').addEventListener('click',()=>navigate('medbooks',{userId:selectedUid,status:statusFilter}));
             renderRows();
         } else {
             const typeMap = { doctors: 'doctor', tests: 'test', vaccines: 'vaccine' };

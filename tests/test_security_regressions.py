@@ -632,8 +632,8 @@ def test_workspace_dashboard_medbook_breakdown_uses_authorized_population(monkey
     monkeypatch.setattr(users, "get_admin_user", AsyncMock(return_value=(admin, None)))
     cursor = mock_cursor(users, monkeypatch)
     cursor.fetchone.side_effect = [{"active": 100}, {"cnt": 0}, {"cnt": 0}, {"cnt": 0}]
-    employees = [{"full_name": "A", "medbook": None}, {"full_name": "B", "medbook": {}},
-                 {"full_name": "C", "medbook": {}}]
+    employees = [{"user_id": 11, "full_name": "A", "medbook": None}, {"user_id": 12, "full_name": "B", "medbook": {}},
+                 {"user_id": 13, "full_name": "C", "medbook": {}}]
     cursor.fetchall.side_effect = [[], [], []] + ([employees] if authorized else [])
     refs = Mock(return_value=([], [], []))
     statuses = Mock(side_effect=["invalid", "expiring", "ok"])
@@ -649,6 +649,7 @@ def test_workspace_dashboard_medbook_breakdown_uses_authorized_population(monkey
         return
     assert data["medbook_breakdown"] == {"ok": 1, "expiring": 1, "invalid": 1}
     assert data["stats"]["medbooks_alert"] == 2
+    assert data["medbook_alerts"] == [{"user_id": 11, "full_name": "A", "status": "invalid"}, {"user_id": 12, "full_name": "B", "status": "expiring"}]
     assert statuses.call_args_list[0].args[0] == {}
     query, params = cursor.execute.call_args.args
     assert "medbook IS NOT NULL" not in query

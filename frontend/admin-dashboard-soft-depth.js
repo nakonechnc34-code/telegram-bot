@@ -17,18 +17,30 @@
         <article class="sd-metric"><div class="sd-metric__head"><span class="sd-metric__label">Вопросы</span><span class="sd-metric__icon" aria-hidden="true">?</span></div><strong class="sd-metric__value" id="stat-questions">—</strong><button class="workspace-metric-link" type="button" data-sd-page="questions">Открытые вопросы <span>→</span></button></article>
       </div>
       <div id="sd-error" role="alert" hidden></div>
-      <div class="workspace-review-grid">
-        <section class="sd-panel workspace-attention" aria-label="В центре внимания">
-          <div class="sd-panel__head"><div><h4>В центре внимания</h4><p class="workspace-panel-sub">Задачи, требующие внимания</p></div></div>
+      <div class="workspace-overview-columns">
+        <div class="workspace-overview-column">
+          <section class="sd-panel workspace-attention" aria-label="В центре внимания">
+          <div class="sd-panel__head"><div><h4>В центре внимания</h4><p class="workspace-panel-sub" id="wk-attention-caption">Задачи, требующие внимания</p></div></div>
           <div class="workspace-attention-tabs" role="group" aria-label="Категории задач">
             <button type="button" data-attention="all" aria-pressed="true">Все</button>
+            <button type="button" data-attention="critical" aria-pressed="false">Критические</button>
             <button type="button" data-attention="medbooks" aria-pressed="false">Документы</button>
             <button type="button" data-attention="news" aria-pressed="false">Модерация</button>
             <button type="button" data-attention="questions" aria-pressed="false">Вопросы</button>
           </div>
-          <div id="wk-attention-list" aria-live="polite"><div class="sd-empty">Загрузка…</div></div>
+          <div id="wk-attention-list" aria-live="polite"><div class="sd-empty">Загрузка…</div></div><div class="workspace-attention-footer" hidden><span id="wk-attention-count"></span><button type="button" class="sd-link" id="wk-attention-more">Показать ещё</button></div>
         </section>
-        <section class="sd-panel workspace-doc-summary" aria-label="Контроль документов">
+          <div class="workspace-network-grid workspace-network-single" id="wk-network-grid" hidden><section class="sd-panel" id="wk-network-panel" aria-label="Рестораны" hidden>
+          <div class="sd-panel__head"><div><h4>Рестораны</h4><p class="workspace-panel-sub" id="wk-network-caption">Доступная выборка</p></div><button class="sd-link" type="button" data-sd-page="restaurants">Все рестораны →</button></div>
+          <div id="wk-network-rows" aria-live="polite"><div class="sd-empty">Загрузка…</div></div>
+        </section></div>
+          <section class="sd-panel" data-workspace-block="questions" aria-label="Открытые вопросы">
+          <div class="sd-panel__head"><h4>Открытые вопросы</h4><button class="sd-link" type="button" data-sd-page="questions">Все вопросы →</button></div>
+          <div id="dash-questions" aria-live="polite"><div class="sd-empty">Загрузка…</div></div>
+        </section>
+        </div>
+        <div class="workspace-overview-column">
+          <section class="sd-panel workspace-doc-summary" aria-label="Контроль документов">
           <div class="sd-panel__head"><div><h4>Контроль документов</h4><p class="workspace-panel-sub">Состояние медицинских книжек</p></div></div>
           <div class="workspace-doc-fallback"><strong id="wk-doc-alerts">—</strong><p class="workspace-panel-sub" id="wk-doc-caption">Требуют внимания</p></div>
           <div id="wk-doc-chart" hidden>
@@ -41,33 +53,22 @@
           </div>
           <button type="button" class="sd-link" data-sd-page="medbooks">Открыть реестр →</button>
         </section>
-      </div>
-      <div class="workspace-network-grid" id="wk-network-grid" hidden>
-        <section class="sd-panel" id="wk-network-panel" aria-label="Рестораны" hidden>
-          <div class="sd-panel__head"><div><h4>Рестораны</h4><p class="workspace-panel-sub" id="wk-network-caption">Доступная выборка</p></div><button class="sd-link" type="button" data-sd-page="restaurants">Все рестораны →</button></div>
-          <div id="wk-network-rows" aria-live="polite"><div class="sd-empty">Загрузка…</div></div>
-        </section>
-        <section class="sd-panel" id="wk-recent-panel" aria-label="Последние действия" hidden>
-          <div class="sd-panel__head"><div><h4>Последние действия</h4><p class="workspace-panel-sub">Журнал административных операций</p></div><button class="sd-link" type="button" data-sd-page="audit">Вся история →</button></div>
-          <div id="wk-recent-rows" aria-live="polite"><div class="sd-empty">Загрузка…</div></div>
-        </section>
-      </div>
-      <section class="workspace-quick" data-workspace-block="quick" aria-label="Быстрые переходы"><strong>Быстрые переходы</strong>
+          <section class="workspace-quick" data-workspace-block="quick" aria-label="Быстрые переходы"><strong>Быстрые переходы</strong>
         <button type="button" data-sd-page="users">Сотрудники →</button>
         <button type="button" data-sd-page="medbooks">Медкнижки →</button>
         <button type="button" data-sd-page="restaurants">Рестораны →</button>
         <button type="button" data-sd-page="admins">Права доступа →</button>
         <button type="button" data-sd-page="audit">История →</button>
       </section>
-      <div class="sd-panels">
-        <section class="sd-panel" data-workspace-block="questions" aria-label="Открытые вопросы">
-          <div class="sd-panel__head"><h4>Открытые вопросы</h4><button class="sd-link" type="button" data-sd-page="questions">Все вопросы →</button></div>
-          <div id="dash-questions" aria-live="polite"><div class="sd-empty">Загрузка…</div></div>
+          <section class="sd-panel" id="wk-recent-panel" aria-label="Последние действия" hidden>
+          <div class="sd-panel__head"><div><h4>Последние действия</h4><p class="workspace-panel-sub">Журнал административных операций</p></div><button class="sd-link" type="button" data-sd-page="audit">Вся история →</button></div>
+          <div id="wk-recent-rows" aria-live="polite"><div class="sd-empty">Загрузка…</div></div>
         </section>
-        <section class="sd-panel" data-workspace-block="employees" aria-label="Новые сотрудники">
+          <section class="sd-panel" data-workspace-block="employees" aria-label="Новые сотрудники">
           <div class="sd-panel__head"><h4>Новые сотрудники</h4><button class="sd-link" type="button" data-sd-page="users">Все сотрудники →</button></div>
           <div id="dash-new-users" aria-live="polite"><div class="sd-empty">Загрузка…</div></div>
         </section>
+        </div>
       </div>
     </section>`;
   function row(title, detail, marker) {
@@ -96,7 +97,7 @@
       medPanel.hidden = true;
       current.querySelector('#wk-metric-med').hidden=true;
       current.querySelector('[data-attention="medbooks"]').hidden = true;
-      current.querySelector('.workspace-review-grid').classList.add('workspace-review-single');
+      current.querySelector('[data-attention="critical"]').hidden = true;
     }
     current.querySelectorAll('[data-sd-page]').forEach(button => {
       const nav = [...document.querySelectorAll('#nav .nav-item')].find(el => el.dataset.page === button.dataset.sdPage);
@@ -114,8 +115,7 @@
     const networkAllowed=!!visibleNav('restaurants')&&(highRole||territorial);
     const auditAllowed=!!visibleNav('audit')&&highRole;
     network.hidden=!networkAllowed;recent.hidden=!auditAllowed;
-    networkGrid.hidden=!networkAllowed&&!auditAllowed;
-    networkGrid.classList.toggle('workspace-network-single',networkAllowed!==auditAllowed);
+    networkGrid.hidden=!networkAllowed;
     const loadPanel=async (allowed,target,path,render)=>{
       if(!allowed)return;
       try{
@@ -183,22 +183,41 @@
         }
         if (stats.medbooks_alert > 0) {
           if (breakdown && Number.isSafeInteger(breakdown.invalid) && Number.isSafeInteger(breakdown.expiring) && breakdown.invalid>=0 && breakdown.expiring>=0 && breakdown.invalid+breakdown.expiring===stats.medbooks_alert) {
-            if(breakdown.invalid)tasks.push({kind:'medbooks',status:'invalid',title:'Недействительные медкнижки',detail:'Требуют внимания: '+breakdown.invalid});
-            if(breakdown.expiring)tasks.push({kind:'medbooks',status:'expiring',title:'Истекающие медкнижки',detail:'Скоро истекают: '+breakdown.expiring});
+            const records=Array.isArray(data.medbook_alerts)?data.medbook_alerts:[];
+            const seen=new Set();
+            for(const status of ['invalid','expiring']){
+              let shown=0;
+              for(const item of records){
+                const id=String(item.user_id??'');
+                if(item.status!==status||!/^[1-9][0-9]*$/.test(id)||seen.has(id)||!item.full_name||shown>=breakdown[status])continue;
+                seen.add(id);shown++;
+                tasks.push({kind:'medbooks',status,userId:id,title:String(item.full_name),detail:status==='invalid'?'Недействительная медкнижка':'Медкнижка скоро истекает'});
+              }
+              const remaining=breakdown[status]-shown;
+              if(remaining>0)tasks.push({kind:'medbooks',status,title:status==='invalid'?'Недействительные медкнижки':'Истекающие медкнижки',detail:(status==='invalid'?'Требуют внимания: ':'Скоро истекают: ')+remaining});
+            }
           }else tasks.push({kind:'medbooks',title:'Медицинские книжки',detail:'Требуют внимания: '+stats.medbooks_alert});
         }
       }
       if (stats.news_pending > 0) tasks.push({kind:'news',title:'Новости',detail:'На модерации: ' + stats.news_pending+(highRole&&Array.isArray(data.news)&&data.news.length?' · '+data.news.slice(0,2).map(n=>String(n.title||'').slice(0,80)).filter(Boolean).join(' / '):'')});
       if (stats.standards_pending > 0) tasks.push({kind:'standards',title:'Стандарты',detail:'На модерации: ' + stats.standards_pending});
       if (stats.questions_open > 0) tasks.push({kind:'questions',title:'Открытые вопросы',detail:'Ожидают ответа: ' + stats.questions_open});
-      // Counts only here: do not introduce new personal or medical fields in the overview.
+      // Individual alerts come exclusively from the scoped server summary.
       const list = current.querySelector('#wk-attention-list');
+      const footer=current.querySelector('.workspace-attention-footer');
+      const more=current.querySelector('#wk-attention-more');
+      let category='all',expanded=false;
       const renderAttention = (kind) => {
+        category=kind;
         if (!active()) return;
         current.querySelectorAll('[data-attention]').forEach(btn=>btn.setAttribute('aria-pressed',String(btn.dataset.attention===kind)));
         list.replaceChildren();
-        const filtered = tasks.filter(task=>kind==='all'||task.kind===kind||(kind==='news'&&task.kind==='standards'));
-        for (const task of filtered) {
+        const filtered = tasks.filter(task=>(kind==='all'||task.kind===kind||(kind==='news'&&task.kind==='standards')||(kind==='critical'&&task.status==='invalid'))&&visibleNav(task.kind));
+        const count=expanded?filtered.length:Math.min(4,filtered.length);
+        footer.hidden=filtered.length<=4;
+        current.querySelector('#wk-attention-count').textContent='Показано '+count+' из '+filtered.length+' позиций';
+        more.textContent=expanded?'Свернуть':'Показать ещё';
+        for (const task of filtered.slice(0,count)) {
           const nav = [...document.querySelectorAll('#nav .nav-item')].find(el=>el.dataset.page===task.kind);
           if (!nav || nav.hidden || getComputedStyle(nav).display==='none') continue;
           const btn = document.createElement('button');
@@ -206,9 +225,14 @@
           const title = document.createElement('strong'); title.textContent=task.title;
           const detail = document.createElement('span'); detail.textContent=task.detail;
           const arrow = document.createElement('span'); arrow.textContent='→'; arrow.setAttribute('aria-hidden','true');
-          const body = document.createElement('div'); body.append(title,detail); btn.append(body,arrow);
+          const body = document.createElement('div'); body.append(title,detail);
+          const mark=document.createElement('span');mark.className='workspace-attention-mark';mark.setAttribute('aria-hidden','true');
+          mark.textContent=task.kind==='medbooks'?'▤':task.kind==='questions'?'?':'◷';
+          mark.classList.toggle('wk-alert-critical',task.status==='invalid');
+          mark.classList.toggle('wk-alert-warning',task.status==='expiring');
+          btn.append(mark,body,arrow);
           btn.addEventListener('click',()=>{if(active()&&!nav.hidden&&getComputedStyle(nav).display!=='none'){
-            if(task.status){navigate('medbooks',{status:task.status});closeSidebar();}else nav.click();
+            if(task.status){navigate('medbooks',task.userId?{userId:task.userId}:{status:task.status});closeSidebar();}else nav.click();
           }});
           list.append(btn);
         }
@@ -216,7 +240,10 @@
           const empty=document.createElement('div');empty.className='sd-empty';empty.textContent='Нет задач по выбранной категории';list.append(empty);
         }
       };
-      current.querySelectorAll('[data-attention]').forEach(btn=>btn.addEventListener('click',()=>renderAttention(btn.dataset.attention)));
+      const taskTotal=[stats.news_pending,stats.standards_pending,stats.questions_open,mayReadMed?stats.medbooks_alert:0].reduce((sum,n)=>sum+(Number.isSafeInteger(n)&&n>=0?n:0),0);
+      current.querySelector('#wk-attention-caption').textContent='Всего по показателям: '+taskTotal+(mayReadMed&&Number.isSafeInteger(data.medbook_breakdown?.invalid)?' · Недействительные медкнижки: '+data.medbook_breakdown.invalid:'');
+      current.querySelectorAll('[data-attention]').forEach(btn=>btn.addEventListener('click',()=>{expanded=false;renderAttention(btn.dataset.attention);}));
+      more.addEventListener('click',()=>{expanded=!expanded;renderAttention(category);});
       renderAttention('all');
       const questions = (data.questions || []).slice(0, 5);
       const users = (data.users || []).slice(0, 5);

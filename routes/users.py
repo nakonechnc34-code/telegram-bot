@@ -504,7 +504,7 @@ async def handle_admin_dashboard_summary(request):
                 if _can_read_medbooks(user):
                     doctors, tests, vaccines = _sync_get_medbook_refs()
                     mb_breakdown = {"ok": 0, "expiring": 0, "invalid": 0}
-                    query = ("SELECT full_name, medbook FROM users WHERE login IS NOT NULL "
+                    query = ("SELECT user_id, full_name, medbook FROM users WHERE login IS NOT NULL "
                              "AND COALESCE(is_fired, FALSE) = FALSE AND COALESCE(is_admin, FALSE) = FALSE "
                              "AND COALESCE(is_super_admin, FALSE) = FALSE")
                     query += guest_filter
@@ -513,14 +513,16 @@ async def handle_admin_dashboard_summary(request):
                         query += (" AND restaurant_key IN "
                                   "(SELECT key FROM restaurants WHERE territory_manager_id = %s)")
                         params = (user["user_id"],)
-                    cur.execute(query, params)
+                    cur.execute(query + " ORDER BY user_id", params)
+                    prioritized = {"invalid": [], "expiring": []}
                     for employee in cur.fetchall():
                         status = compute_medbook_status(employee["medbook"] or {}, doctors, tests, vaccines)
                         mb_breakdown[status] += 1
-                        if status in ("invalid", "expiring"):
+                        if status in prioritized:
                             total_mb_alerts += 1
-                            if len(mb_alerts) < 5:
-                                mb_alerts.append({"full_name": employee["full_name"], "status": status})
+                            if len(prioritized[status]) < 5:
+                                prioritized[status].append({"user_id": employee["user_id"], "full_name": employee["full_name"], "status": status})
+                    mb_alerts = (prioritized["invalid"] + prioritized["expiring"])[:5]
 
                 stats["medbooks_alert"] = total_mb_alerts
 

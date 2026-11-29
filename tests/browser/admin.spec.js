@@ -552,3 +552,26 @@ test('workspace restricted overview does not request optional network or audit d
     await expect(page.locator('#wk-network-grid')).toBeHidden();
     expect(extra).toBe(0);
 });
+
+test('workspace critical queue opens the scoped employee record and caps visible tasks',async({page})=>{
+    await login(page);
+    await page.route('**/api/admin/dashboard/summary',route=>route.fulfill({json:{
+      stats:{active:3,medbooks_alert:2,news_pending:1,standards_pending:1,questions_open:1},
+      medbook_breakdown:{ok:1,expiring:1,invalid:1},
+      medbook_alerts:[{user_id:11,full_name:'Тест Первый',status:'invalid'},{user_id:12,full_name:'Тест Второй',status:'expiring'}],questions:[],users:[]
+    }}));
+    await page.route('**/api/admin/medbooks',route=>route.fulfill({json:{users:[
+      {user_id:11,full_name:'Тест Первый',position:'Повар',medbook_status:'invalid'},
+      {user_id:12,full_name:'Тест Второй',position:'Повар',medbook_status:'expiring'}
+    ],doctors:[],tests:[],vaccines:[]}}));
+    await page.locator('#sd-refresh').click();
+    await expect(page.locator('#wk-attention-list button')).toHaveCount(4);
+    await page.locator('#wk-attention-more').click();
+    await expect(page.locator('#wk-attention-list button')).toHaveCount(5);
+    await page.locator('[data-attention="critical"]').click();
+    await expect(page.locator('#wk-attention-list button')).toHaveCount(1);
+    await page.locator('#wk-attention-list').getByRole('button',{name:/Тест Первый/}).click();
+    await expect(page.locator('#page-content')).toHaveAttribute('data-page','medbooks');
+    await expect(page.locator('#med-count')).toHaveText('Показано 1 из 2');
+    await expect(page.locator('#page-content table')).not.toContainText('Тест Второй');
+});

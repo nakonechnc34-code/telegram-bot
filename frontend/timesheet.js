@@ -1596,11 +1596,16 @@ function rateDialog(title, fields){
 function rateButton(cell,label,action){
     const b=document.createElement('button');b.type='button';b.textContent=label;
     b.addEventListener('click',async()=>{
-        const version=ratesVersion;b.disabled=true;
-        try{await action();if(version===ratesVersion&&token)await loadRates();}
+        const version=ratesVersion,revision=sessionRevision;b.disabled=true;
+        try{await action(version,revision);if(version===ratesVersion&&revision===sessionRevision&&token)await loadRates();}
         catch(e){if(version===ratesVersion)byId('rates-status').textContent=e.message;}
         finally{b.disabled=false;}
     });cell.append(b);
+}
+function rateFormCurrent(version,revision){
+    if(!token||revision!==sessionRevision||byId('rates-panel').hidden)return false;
+    if(version!==ratesVersion){byId('rates-status').textContent='Данные обновились. Откройте форму повторно.';return false;}
+    return true;
 }
 function labelRateCells(row,labels){Array.from(row.cells).forEach((cell,i)=>{cell.dataset.label=labels[i];});}
 function renderRateEmployees(){
@@ -1614,15 +1619,15 @@ function renderRateEmployees(){
         for(const value of [e.full_name+(e.payment_type==='fixed'?' · Оклад':''),e.restaurant_name,e.rate])row.insertCell().textContent=value??'—';
         const actions=row.insertCell();
         labelRateCells(row,['Сотрудник','Ресторан','Ставка, ₽/ч','Действие']);
-        if(ratesData.can_manage)rateButton(actions,'Изменить',async()=>{
+        if(ratesData.can_manage)rateButton(actions,'Изменить',async(version,revision)=>{
             const values=await rateDialog('Изменение ставки — '+e.full_name,[{key:'rate',label:'Новая ставка, ₽/ч',value:e.rate,required:true}]);
-            if(!values||!token||byId('rates-panel').hidden)return;
+            if(!values||!rateFormCurrent(version,revision))return;
             const rate=values.rate;
             await api('/api/timesheet/individual-rate',{body:JSON.stringify({user_id:e.user_id,hourly_rate:rate.trim().replace(',','.')})});
         });
-        if(ratesData.can_request)rateButton(actions,'Запросить',async()=>{
+        if(ratesData.can_request)rateButton(actions,'Запросить',async(version,revision)=>{
             const values=await rateDialog('Запрос изменения — '+e.full_name,[{key:'rate',label:'Предлагаемая ставка, ₽/ч',value:e.rate,required:true},{key:'reason',label:'Причина изменения',multiline:true,required:true}]);
-            if(!values||!token||byId('rates-panel').hidden)return;
+            if(!values||!rateFormCurrent(version,revision))return;
             const {rate,reason}=values;
             await api('/api/timesheet/rate-requests',{body:JSON.stringify({user_id:e.user_id,proposed_rate:rate.trim().replace(',','.'),reason})});
         });
@@ -1649,9 +1654,9 @@ async function loadRates(){
             const actions=row.insertCell();
             labelRateCells(row,['Сотрудник','Новая ставка','Причина','Статус','Решение']);
             if(data.can_manage&&q.status==='pending')for(const [decision,label] of [['approved','Согласовать'],['rejected','Отклонить']]){
-                rateButton(actions,label,async()=>{
+                rateButton(actions,label,async(version,revision)=>{
                     const values=await rateDialog(label+' — '+q.full_name,[{key:'comment',label:decision==='rejected'?'Причина отклонения':'Комментарий (необязательно)',multiline:true,required:decision==='rejected'}]);
-                    if(!values||!token||byId('rates-panel').hidden)return;
+                    if(!values||!rateFormCurrent(version,revision))return;
                     const comment=values.comment;
                     await api('/api/timesheet/rate-requests/'+encodeURIComponent(q.id)+'/decision',{body:JSON.stringify({decision,comment})});
                 });

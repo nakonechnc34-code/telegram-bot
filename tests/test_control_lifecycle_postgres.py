@@ -233,10 +233,30 @@ def test_guest_onboarding_and_access_revocation(monkeypatch):
                 cid=assigned["id"]
                 checks=await call(control.list_checks,"/api/control/checks",{},guest_token)
                 assert [c["id"] for c in checks["checks"]]==[cid]
+                # No report before completion; a guest sees only their own completed audit.
+                await call(control.operational_report,"/api/control/checks/operational",{"id":cid},guest_token,404)
+                answers={"0:0":{"value":"yes","comment":""}}
+                saved=await call(control.check_draft,"/api/control/checks/draft/save",
+                    {"id":cid,"revision":0,"draft":{"answers":answers,"comments":{},"index":0}},guest_token)
+                await call(control.complete_check,"/api/control/checks/complete",
+                    {"id":cid,"revision":saved["revision"],"answers":answers},guest_token)
+                report=(await call(control.operational_report,"/api/control/checks/operational",
+                    {"id":cid},guest_token))["report"]
+                assert report["schema_version"]=="operational-3.0"
+                assert report["score"]==100 and report["summary"]["passed"]==1
+                assert len(report["history"])==1 and report["delta_pp"] is None
+                assert report["auditor_identity"]=="hidden"
+                assert "guest_id" not in report and "completed_by" not in report
+                manager_report=(await call(control.operational_report,"/api/control/checks/operational",
+                    {"id":cid},token_manager))["report"]
+                assert manager_report["score"]==100
+                assert manager_report["restaurant_name"]=="Guest onboarding CI"
+
                 # Simulate the already-created employee without permission; only explicit restoration is allowed.
                 await call(users.handle_admin_user_update,"/api/admin/user/update",{"user_id":uid,"updates":{"guest_control_access":False}})
                 assert await pool.fetchval("SELECT count(*) FROM control_sessions WHERE user_id=$1",uid)==0
                 await call(control.list_checks,"/api/control/checks",{},guest_token,status=403)
+                await call(control.operational_report,"/api/control/checks/operational",{"id":cid},guest_token,status=403)
                 await call(control.login,"/api/control/mobile/login",credentials,status=401)
                 hidden=await call(control.list_guests,"/api/control/guests",{},token_admin)
                 assert all(g["id"]!=str(uid) for g in hidden["guests"])

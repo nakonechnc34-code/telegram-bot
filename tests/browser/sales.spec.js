@@ -752,3 +752,31 @@ test('V4.7 prioritizes restaurant passport and import history without removing t
   await action.locator('#import-from-panel').click();
   await expect(page.locator('#upload-modal')).toHaveClass(/active/);
 });
+
+
+test('V4.7 factor and channel pages prioritize their analytical tables',async ({page})=>{
+  await openSales(page);
+  await page.route('**/api/sales/dashboard',route=>route.fulfill({json:{success:true,data:{overview:{channel:'all'},imports:[],executive_restaurants:[
+    {key:'a',name:'Альфа',territory_manager_name:'Территория А',current:{sales:1200,checks:12,avg_check:100,hall:800,delivery:400},previous:{sales:800,checks:10,avg_check:80,hall:300,delivery:500}}
+  ]}}}));
+  const content=page.locator('#sales-page-content');
+  await page.locator('#sales-sidebar [data-view="factors"]').click();
+  await expect(content.locator('.v47-analytics-visual + .v47-analytics-panel')).toBeVisible();
+  await expect(content.locator('.v47-analytics-panel + .executive-territory-summary')).toBeVisible();
+  const result=page.locator('#exec-analytics-result');
+  await expect(result.locator('thead th')).toHaveText(['Ресторан','Δ ТО, %','Δ чеков, %','Δ ср. чека, %','Эффект чеков, ₽','Эффект ср. чека, ₽','Итого Δ, ₽']);
+  const cells=result.locator('tbody td');
+  await expect(cells.nth(0)).toHaveText('+50.0%');
+  await expect(cells.nth(1)).toHaveText('+20.0%');
+  await expect(cells.nth(2)).toHaveText('+25.0%');
+  await expect(cells.nth(3)).toContainText('160');
+  await expect(cells.nth(4)).toContainText('240');
+  await expect(cells.nth(5)).toContainText('400');
+  await page.locator('#sales-sidebar [data-view="channels"]').click();
+  await expect(content.locator('.v47-channel-summary')).toBeVisible();
+  await expect(content.locator('.v47-analytics-panel + .executive-territory-summary')).toBeVisible();
+  await expect(result).toContainText('Доставка ↓ / зал ↑');
+  await page.locator('#sales-sidebar [data-view="deviations"]').click();
+  await expect(result).toContainText('Территория А');
+  await expect(result).toContainText('Доставка');
+});

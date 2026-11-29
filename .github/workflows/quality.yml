@@ -32,7 +32,7 @@ jobs:
       - name: Compile Python source
         run: python -m compileall -q app.py config.py db.py routes utils middleware tests
       - name: Run tests
-        run: python -m pytest tests/ -q
+        run: python -m pytest tests/ -q -rs
       - name: Check shell script syntax
         run: bash -n scripts/backup_postgres.sh scripts/verify_restore_postgres.sh
 
@@ -352,6 +352,17 @@ jobs:
                       assert (await draft(960002,960005,answers={'0:0':'yes'},revision=0)).status==409
                       assert (await draft(960002,960005,answers={'0:0':'na'},revision=1)).status==400
                       assert (await draft(960002,960003)).status==409
+                      async def complete(uid,cid,**fields):
+                          async def body():
+                              return {'id':cid,**fields}
+                          req=SimpleNamespace(app={},path='/api/control/checks/complete',
+                              headers={'Authorization':'Bearer '+str(uid)*8},json=body)
+                          return await control.complete_check(req)
+                      stale=await complete(960002,960005,answers={'0:0':'yes','0:1':'yes'},revision=0)
+                      assert stale.status==409 and json.loads(stale.text)['error']=='draft_conflict'
+                      wrong=await complete(960002,960005,answers={'0:0':'yes'},revision=1)
+                      assert wrong.status==409 and json.loads(wrong.text)['error']=='draft_conflict'
+                      assert await conn.fetchval("SELECT completed_at FROM control_checks WHERE id=960005") is None
                       print('Private audit draft persistence and revision conflicts verified')
                       for uid,cid,status in [
                           (960001,960001,200),(960001,960002,404),(960001,960003,200),

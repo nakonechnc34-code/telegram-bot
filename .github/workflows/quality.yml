@@ -275,6 +275,92 @@ jobs:
           print('Live session and restaurant scope verified')
           PY
 
+      - name: Verify completed CONTROL report access on PostgreSQL
+        env:
+          DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/control_ci
+          ADMIN_PASSWORD: ci-only-placeholder-not-used-for-login
+        run: |
+          python - <<'PY'
+          import asyncio
+          import hashlib
+          import json
+          import os
+          from contextlib import asynccontextmanager
+          from types import SimpleNamespace
+          from unittest.mock import patch
+          import asyncpg
+          from routes import control
+
+          async def main():
+              conn = await asyncpg.connect(os.environ['DATABASE_URL'])
+              tx = conn.transaction()
+              await tx.start()
+              @asynccontextmanager
+              async def acquire():
+                  yield conn
+              async def report(token, cid):
+                  async def body():
+                      return {'id': cid}
+                  req = SimpleNamespace(app={}, path='/api/control/checks/report',
+                      headers={'Authorization':'Bearer '+token}, json=body)
+                  return await control.check_report(req)
+              try:
+                  await conn.execute("INSERT INTO restaurants(key,name) VALUES ('report-ci-a','A'),('report-ci-b','B')")
+                  for uid, name, role, rest, admin in [
+                      (960001,'Report manager','УС','report-ci-a',False),
+                      (960002,'Private guest A','Тайный гость',None,False),
+                      (960003,'Private guest B','Тайный гость',None,False),
+                      (960004,'Report super','',None,True)]:
+                      await conn.execute("""INSERT INTO users(user_id,full_name,position,restaurant_key,is_super_admin,permissions)
+                          VALUES($1,$2,$3,$4,$5,$6::jsonb)""",uid,name,role,rest,admin,
+                          json.dumps({'control_access':True,'control_view_all':True}))
+                      token = str(uid)*8
+                      await conn.execute("INSERT INTO control_sessions(token_hash,user_id) VALUES($1,$2)",
+                          hashlib.sha256(token.encode()).hexdigest(),uid)
+                  await conn.execute("INSERT INTO control_templates(id,title,created_by) VALUES(960001,'Report',960004)")
+                  for vid,category in [(960001,'audit'),(960002,'mystery_guest')]:
+                      definition = {'title':'Report','category':category,'sections':[{'title':'Kitchen','questions':[
+                          {'text':'Clean','critical':True,'type':'yes_no_na','weight':1},
+                          {'text':'Safe','type':'yes_no_na','weight':1}]}]}
+                      await conn.execute("""INSERT INTO control_template_versions(id,template_id,version,definition)
+                          VALUES($1,960001,$2,$3::jsonb)""",vid,vid-960000,json.dumps(definition))
+                  for cid,rest,version,guest,done in [
+                      (960001,'report-ci-a',960001,None,True),
+                      (960002,'report-ci-b',960001,None,True),
+                      (960003,'report-ci-a',960002,960002,True),
+                      (960004,'report-ci-a',960002,960003,True),
+                      (960005,'report-ci-a',960002,960002,False)]:
+                      await conn.execute("""INSERT INTO control_checks(id,restaurant_key,version_id,assigned_by,due_at,
+                          guest_id,completed_by,completed_at,answers,score)
+                          VALUES($1,$2,$3,960004,NOW()+$1::bigint*INTERVAL '1 second',$4,
+                          CASE WHEN $5::boolean THEN COALESCE($4,960004) END,
+                          CASE WHEN $5 THEN NOW() END,CASE WHEN $5 THEN $6::jsonb END,
+                          CASE WHEN $5 THEN 50 END)""",cid,rest,version,guest,done,json.dumps({'0:0':'no','0:1':'yes'}))
+                  with patch.object(control.db,'get_pool',return_value=SimpleNamespace(acquire=acquire)):
+                      for uid,cid,status in [
+                          (960001,960001,200),(960001,960002,404),(960001,960003,200),
+                          (960002,960003,200),(960002,960004,404),(960002,960001,404),
+                          (960002,960005,404),(960004,960002,200),(960004,960005,404)]:
+                          response=await report(str(uid)*8,cid)
+                          assert response.status==status,(uid,cid,response.status,status)
+                          assert response.headers['Cache-Control']=='no-store'
+                          if status==200:
+                              data=json.loads(response.text)
+                              assert set(data)=={'completed_at','score','sections'}
+                              assert data['score']==50
+                              assert [q['answer'] for q in data['sections'][0]['questions']]==['no','yes']
+                              assert 'Private guest' not in response.text
+                      await conn.execute("UPDATE users SET permissions='{}' WHERE user_id=960002")
+                      assert (await report(str(960002)*8,960003)).status==403
+                      await conn.execute("UPDATE control_sessions SET expires_at=NOW()-INTERVAL '1 second' WHERE user_id=960001")
+                      assert (await report(str(960001)*8,960001)).status==403
+                  print('Completed report: real session, restaurant scope, guest ownership, revocation and no-store verified')
+              finally:
+                  await tx.rollback()
+                  await conn.close()
+          asyncio.run(main())
+          PY
+
       - name: Benchmark CONTROL analytics on synthetic network data
         run: |
           python - <<'PY'

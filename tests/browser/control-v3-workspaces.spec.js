@@ -177,3 +177,27 @@ test('Guest mobile navigation has only own checks and reports',async({page})=>{
  expect(calls.every(x=>['me','checks'].includes(x))).toBe(true);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
 });
+
+test('Desktop notifications and conditional guest selection use scoped existing APIs',async({page})=>{
+ await page.setViewportSize({width:1440,height:960});
+ const restaurant={key:'a',name:'Тестовый ресторан'}, calls=[];let read=false;
+ await mount(page,(key,req)=>{calls.push(key);if(key==='me')return{full_name:'Тест',position:'ТУ',can_assign:true,template_editor:true};if(key==='restaurants')return{restaurants:[restaurant]};if(key==='notifications')return{unread:read?0:1,notifications:[{id:'4',event_kind:'task_overdue',restaurant_name:restaurant.name,created_at:'2026-11-29T10:00:00Z',read_at:read?'2026-11-29T11:00:00Z':null}]};if(key==='notifications/read'){read=true;return{updated:1,unread:0}}if(key==='analytics')return{summary:{average_score:null,completed:0,tasks_created:0,critical_tasks:0,overdue_now:0},restaurants:[]};if(key==='analytics/trends')return{current:{average_score:null},previous:{average_score:null},daily:[]};if(key==='checks')return{checks:[]};if(key==='assignment-catalog')return{restaurants:[restaurant],templates:[{id:1,title:'Аудит',category:'audit',version:1,question_count:2},{id:2,title:'Тайный гость',category:'mystery_guest',version:1,question_count:3}]};if(key==='guests')return{guests:[{id:'anon',name:'Тайный гость 1'}]};return{}});
+ await page.addInitScript(()=>sessionStorage.setItem('wokker_control_token','test'));
+ await page.goto('http://control-v3.test/control');
+ await expect(page.locator('#desktopUnread')).toHaveText('1');
+ await page.getByRole('button',{name:'Уведомления',exact:true}).click();
+ await expect(page.locator('#desktopNotificationList')).toContainText('Просрочена задача');
+ await page.locator('#desktopReadAll').click();
+ await expect(page.locator('#desktopUnread')).toBeHidden();
+ await page.keyboard.press('Escape');
+ await expect(page.locator('#desktopNotifications')).toBeHidden();
+ await page.locator('#desktopAssign').click();
+ await expect(page.locator('#assignment')).toBeVisible();
+ await expect(page.locator('#assignGuestField')).toBeHidden();
+ expect(calls).not.toContain('guests');
+ await page.locator('#assignTemplate').selectOption('2:1');
+ await expect(page.locator('#assignGuest')).toContainText('Тайный гость 1');
+ await page.locator('#assignTemplate').selectOption('1:1');
+ await expect(page.locator('#assignGuestField')).toBeHidden();
+ await capture(page,'08-desktop-assignment');
+});

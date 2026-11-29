@@ -216,6 +216,98 @@ async def handle_timesheet_rounding(request):
     return web.json_response(result, headers={"Cache-Control": "no-store"})
 
 
+def _sync_workspace_settings(user, change=None):
+    with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        if change is not None:
+            cur.execute("SELECT pg_advisory_xact_lock(814726,2)")
+        cur.execute("SELECT name,default_month::text,suggestions,revision FROM timesheet_workspace_settings WHERE singleton=TRUE"
+                    + (" FOR UPDATE" if change is not None else ""))
+        current=dict(cur.fetchone())
+        if change is not None:
+            if current["revision"]!=change["revision"]:
+                return None
+            if any(current[key]!=change[key] for key in ("name","default_month","suggestions")):
+                cur.execute("""UPDATE timesheet_workspace_settings SET name=%s,default_month=%s,suggestions=%s,
+                    revision=revision+1 WHERE singleton=TRUE RETURNING name,default_month::text,suggestions,revision""",
+                    (change["name"],change["default_month"],change["suggestions"]))
+                updated=dict(cur.fetchone())
+                cur.execute("""INSERT INTO timesheet_workspace_history(revision,actor_id,before_data,after_data)
+                    VALUES(%s,%s,%s::jsonb,%s::jsonb)""",(updated["revision"],user["user_id"],json.dumps(current),json.dumps(updated)))
+                current=updated
+        return {**current,"can_manage":bool(_is_hr_or_super(user))}
+
+
+@routes.get('/api/timesheet/workspace')
+@routes.post('/api/timesheet/workspace')
+async def handle_workspace_settings(request):
+    user,err=await _timesheet_user(request)
+    if err:
+        return denied(err)
+    change=None
+    if request.method=="POST":
+        if not _is_hr_or_super(user):
+            return denied(403)
+        try:
+            change=await request.json()
+            if not isinstance(change,dict) or not isinstance(change.get("name"),str):
+                raise ValueError
+            change["name"]=change["name"].strip()
+            if not 1<=len(change["name"])<=65 or type(change.get("suggestions")) is not bool or type(change.get("revision")) is not int or not 0<=change["revision"]<2147483647:
+                raise ValueError
+            month=change.get("default_month")
+            if month is not None and (not isinstance(month,str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-01",month) or date.fromisoformat(month).day!=1):
+                raise ValueError
+        except (ValueError,TypeError):
+            return web.json_response({"error":"Некорректные настройки рабочего пространства"},status=400)
+    result=await _run(_sync_workspace_settings,user,change)
+    if result is None:
+        return web.json_response({"error":"Настройки уже изменены. Обновите страницу."},status=409)
+    return web.json_response(result,headers={"Cache-Control":"no-store"})
+
+
+def _sync_workspace_audit():
+    with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("""
+            SELECT created_at::text,actor_id,category,action,detail FROM (
+                SELECT created_at,actor_id,'settings' AS category,'Рабочее пространство' AS action,
+                    concat(before_data->>'name',' → ',after_data->>'name',
+                           ' · Период: ',COALESCE(after_data->>'default_month','текущий'),
+                           ' · Подсказки: ',after_data->>'suggestions') AS detail
+                FROM timesheet_workspace_history
+                UNION ALL SELECT created_at,actor_id,'settings','Округление времени',
+                    concat(previous_step,' → ',new_step,' мин.') FROM timesheet_rounding_history
+                UNION ALL SELECT created_at,actor_id,'matching','Сопоставление',
+                    concat(kind,' · ',source,' · ',previous_target,' → ',new_target) FROM attendance_matching_history
+                UNION ALL SELECT created_at,uploaded_by,'import','Загрузка табеля',
+                    concat('№',id,' · ',date_from,' — ',date_to) FROM attendance_imports
+                UNION ALL SELECT created_at,uploaded_by,'import','Архив частичного импорта',
+                    concat('№',id) FROM attendance_partial_reports
+                UNION ALL SELECT created_at,actor_id,'approval','Согласование',
+                    concat(restaurant_key,' · ',month_start,' · ',previous_status,' → ',new_status) FROM timesheet_approval_history
+                UNION ALL SELECT created_at,actor_id,'rates','Изменение ставки',
+                    concat('ID ',user_id,' · ',previous_rate,' → ',new_rate) FROM timesheet_rate_history
+                UNION ALL SELECT created_at,actor_id,'cells','Правка табеля',
+                    concat('ID ',user_id,' · ',work_date,' · ',old_restaurant,' → ',new_restaurant) FROM timesheet_cell_edits
+                UNION ALL SELECT occurred_at,actor_id,'payments','Реестр выплат',
+                    concat('№',register_id,' · ',action) FROM timesheet_payment_events
+                UNION ALL SELECT created_at,actor_id,'payments','Дополнительная выплата',
+                    concat('№',supplement_id,' · ',action) FROM timesheet_supplement_events
+                UNION ALL SELECT created_at,actor_id,'settings','Финансовый справочник',
+                    concat(kind,' · ',target_id,' · ',action) FROM timesheet_directory_events
+            ) events ORDER BY created_at DESC,category,detail LIMIT 500
+        """)
+        return [dict(row) for row in cur.fetchall()]
+
+
+@routes.get('/api/timesheet/workspace/audit')
+async def handle_workspace_audit(request):
+    user,err=await _timesheet_user(request)
+    if err or not _is_hr_or_super(user):
+        return denied(err or 403)
+    rows=await _run(_sync_workspace_audit)
+    return web.json_response({"events":rows},headers={"Cache-Control":"no-store"})
+
+
 def _sync_timesheet_restaurants(user):
     with get_conn() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:

@@ -957,3 +957,33 @@ def test_partial_archive_recovery_postgres(monkeypatch):
         with conn, conn.cursor() as cur:
             cur.execute("DROP SCHEMA IF EXISTS attendance_partial_test CASCADE")
         conn.close()
+
+def test_workspace_settings_postgres(monkeypatch):
+    from contextlib import nullcontext
+    from pathlib import Path
+    from routes import timesheet
+    dsn=os.getenv("ATTENDANCE_TEST_DSN")
+    if not dsn:
+        pytest.skip("ATTENDANCE_TEST_DSN not configured")
+    conn=psycopg2.connect(dsn)
+    try:
+        with conn.cursor() as cur:
+            cur.execute("CREATE SCHEMA workspace_settings_test; SET LOCAL search_path TO workspace_settings_test")
+            migration=(Path(__file__).resolve().parents[1]/"database"/"027_timesheet_workspace_settings.sql").read_text(encoding="utf-8")
+            cur.execute(migration)
+            cur.execute(migration)
+        monkeypatch.setattr(timesheet,"get_conn",lambda:nullcontext(conn))
+        hr={"user_id":30,"is_super_admin":True}
+        initial=timesheet._sync_workspace_settings(hr)
+        assert initial["revision"]==0 and initial["suggestions"] is True
+        change={"name":"WOKKER Test","default_month":"2026-10-01","suggestions":False,"revision":0}
+        updated=timesheet._sync_workspace_settings(hr,change)
+        assert updated["revision"]==1 and updated["default_month"]=="2026-10-01"
+        assert timesheet._sync_workspace_settings(hr,change) is None
+        assert timesheet._sync_workspace_settings({"user_id":10,"position":"Территориальный управляющий"})["can_manage"] is False
+        with conn.cursor() as cur:
+            cur.execute("SELECT count(*) FROM timesheet_workspace_history")
+            assert cur.fetchone()[0]==1
+    finally:
+        conn.rollback()
+        conn.close()

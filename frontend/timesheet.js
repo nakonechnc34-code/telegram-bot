@@ -523,6 +523,17 @@ async function renderAttendanceMatching(matching) {
                 const name = employee ? [target.full_name,target.personnel_number].filter(Boolean).join(' · ') : target.name;
                 select.add(new Option(name + ' (' + target.id + ')', target.id));
             }
+            if(workspaceSettings?.suggestions===true){
+                const normalize=value=>String(value??'').trim().toLocaleLowerCase('ru').replace(/ё/g,'е').replace(/\s+/g,' ');
+                const number=value=>normalize(value).replace(/^0+(?=\d)/,'');
+                const candidates=directory[kind].filter(target=>employee?number(target.personnel_number)===number(source):
+                    normalize(source).length>=3&&(normalize(target.name).includes(normalize(source))||normalize(source).includes(normalize(target.name))));
+                if(candidates.length){
+                    const hint=document.createElement('p');hint.className='sub';
+                    hint.textContent='Возможные соответствия: '+candidates.slice(0,5).map(t=>employee?t.full_name:t.name).join(' · ');
+                    item.append(hint);
+                }
+            }
             const save = document.createElement('button');
             save.type = 'button';
             save.textContent = 'Сохранить сопоставление';
@@ -753,6 +764,7 @@ for (const [key, label] of Object.entries(labels)) editForm.elements.status.add(
 function clearSession(){
     byId('mobileMenu').setAttribute('aria-expanded','false');
     sessionRevision++;
+    resetWorkspaceSettings();
     resetStaff();
     byId('staff-search').value='';
     byId('staff-restaurant').replaceChildren(new Option('Все рестораны',''));
@@ -820,6 +832,8 @@ async function startTimesheet(){
         byId('attendance-shell').hidden=false;
         document.querySelector('aside').hidden=false;
         document.querySelector('main').hidden=false;
+        await loadWorkspaceSettings(true);
+        if(!token||revision!==sessionRevision)return;
         await loadDay();
         if (token && revision===sessionRevision) loadHomeMonth();
     }catch(error){if(revision===sessionRevision){clearSession();byId('login-error').textContent=error.message;}}
@@ -1541,9 +1555,12 @@ function setWorkspaceTab(kind, value) {
         byId('attendance-history-status').before(partialPanel);
     } else {
         settingsSection = value;
+        for(const section of ['general','options','operations'])byId('settings-'+section).hidden=value!==section;
+        if(['general','options'].includes(value)&&token)loadWorkspaceSettings();
+        if(value==='operations'&&token)loadWorkspaceAudit();
         byId('settings-kinds').hidden=value!=='kinds';
         if(value==='kinds'&&token)loadKinds();
-        byId('settings-work').hidden = value !== 'work';
+        byId('settings-work').hidden = !['work','options'].includes(value);
         byId('settings-errors').hidden = value !== 'errors';
         byId('settings-matching').hidden = !registrySections.includes(value);
         byId('settings-companies').hidden = !financeSections.includes(value);
@@ -1814,6 +1831,9 @@ function showPage(index) {
     byId('payment-status').hidden = ![5,8,9].includes(index);
     if ([5,8,9].includes(index) && token) openPayments();
     if (index === 5 && token && settingsSection === 'policy') loadPaymentPolicy();
+    if(index===5&&token&&['general','options'].includes(settingsSection))loadWorkspaceSettings();
+    if(index===5&&token&&settingsSection==='operations')loadWorkspaceAudit();
+    if(index!==5)resetWorkspaceAudit();
     if(index===5&&token&&settingsSection==='kinds')loadKinds();
     if(index!==5)resetDirectories();
     if (index === 9) {
@@ -2694,6 +2714,73 @@ for (const [id,path] of [['payment-company-form','companies'],['payment-coeffici
         savePayment(form,paymentApi+suffix,body);
     });
 }
+
+let workspaceSettings=null,workspaceVersion=0,workspaceAuditVersion=0,workspaceAuditRows=[];
+function resetWorkspaceAudit(){
+    workspaceAuditVersion++;workspaceAuditRows=[];byId('workspace-audit-rows').replaceChildren();byId('workspace-audit-status').textContent='';
+    byId('workspace-audit-search').value='';byId('workspace-audit-category').value='';
+}
+function resetWorkspaceSettings(){
+    workspaceVersion++;workspaceSettings=null;byId('workspace-name').textContent='WOKKER · Табель 2.0';
+    for(const id of ['workspace-general-form','workspace-options-form']){byId(id).reset();byId(id).hidden=true;}
+    for(const id of ['workspace-general-status','workspace-options-status'])byId(id).textContent='';
+    resetWorkspaceAudit();
+}
+function renderWorkspaceSettings(data){
+    workspaceSettings=data;byId('workspace-name').textContent=data.name;
+    const general=byId('workspace-general-form'),options=byId('workspace-options-form');
+    general.elements.name.value=data.name;general.elements.month.value=data.default_month?.slice(0,7)||'';
+    options.elements.suggestions.checked=data.suggestions===true;
+    general.hidden=options.hidden=data.can_manage!==true;
+    for(const id of ['workspace-general-status','workspace-options-status'])byId(id).textContent=data.can_manage?'':'Настройки доступны HR и супер-администратору.';
+}
+async function loadWorkspaceSettings(initial=false){
+    const version=++workspaceVersion,session=sessionRevision;
+    try{
+        const data=await api('/api/timesheet/workspace',{method:'GET'});
+        if(version!==workspaceVersion||session!==sessionRevision||!token)return;
+        if(typeof data.name!=='string'||typeof data.suggestions!=='boolean'||!Number.isInteger(data.revision))throw Error('Настройки недоступны');
+        renderWorkspaceSettings(data);
+        if(initial&&data.default_month)dateInput.value=data.default_month;
+    }catch(error){if(version===workspaceVersion&&session===sessionRevision&&token&&!initial)for(const id of ['workspace-general-status','workspace-options-status'])byId(id).textContent=error.message;}
+}
+for(const [id,status] of [['workspace-general-form','workspace-general-status'],['workspace-options-form','workspace-options-status']]){
+    byId(id).addEventListener('submit',async e=>{
+        e.preventDefault();const current=workspaceSettings,session=sessionRevision,version=workspaceVersion,button=e.submitter;
+        if(!current?.can_manage||!token)return;
+        const body={name:current.name,default_month:current.default_month,suggestions:current.suggestions,revision:current.revision};
+        if(id==='workspace-general-form'){body.name=e.currentTarget.elements.name.value;body.default_month=e.currentTarget.elements.month.value?e.currentTarget.elements.month.value+'-01':null;}
+        else body.suggestions=e.currentTarget.elements.suggestions.checked;
+        button.disabled=true;
+        try{
+            const data=await api('/api/timesheet/workspace',{body:JSON.stringify(body)});
+            if(version!==workspaceVersion||session!==sessionRevision||!token)return;
+            renderWorkspaceSettings(data);byId(status).textContent='Настройки сохранены';
+        }catch(error){if(version===workspaceVersion&&session===sessionRevision)byId(status).textContent=error.message;}
+        finally{button.disabled=false;}
+    });
+}
+function renderWorkspaceAudit(){
+    const body=byId('workspace-audit-rows');body.replaceChildren();
+    const search=byId('workspace-audit-search').value.trim().toLocaleLowerCase('ru'),category=byId('workspace-audit-category').value;
+    for(const row of workspaceAuditRows){
+        if(category&&row.category!==category||search&&![row.action,row.detail,row.actor_id].join(' ').toLocaleLowerCase('ru').includes(search))continue;
+        fillPaymentRow(body,[row.created_at,row.actor_id,row.action,row.detail]);
+    }
+    byId('workspace-audit-status').textContent=body.rows.length?'':'Операции не найдены';
+}
+async function loadWorkspaceAudit(){
+    const version=++workspaceAuditVersion;
+    workspaceAuditRows=[];byId('workspace-audit-rows').replaceChildren();byId('workspace-audit-status').textContent='Загрузка…';
+    try{
+        const data=await api('/api/timesheet/workspace/audit',{method:'GET'});
+        if(version!==workspaceAuditVersion||!token)return;
+        workspaceAuditRows=data.events||[];renderWorkspaceAudit();
+    }catch(error){if(version===workspaceAuditVersion&&token)byId('workspace-audit-status').textContent=error.message;}
+}
+byId('workspace-audit-refresh').addEventListener('click',loadWorkspaceAudit);
+byId('workspace-audit-search').addEventListener('input',renderWorkspaceAudit);
+byId('workspace-audit-category').addEventListener('change',renderWorkspaceAudit);
 
 showPage(0);
 startTimesheet();

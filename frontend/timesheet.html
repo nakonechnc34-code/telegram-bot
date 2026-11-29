@@ -215,6 +215,14 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
   #monthly-accrual-panel .filters{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
   #monthly-accrual-panel .filters>*{min-width:0}
 }
+#payment-account-rows td:nth-child(2),#payment-register-rows td:first-child{font-weight:700}
+#payment-account-rows .numeric,#payment-register-rows .numeric{white-space:nowrap}
+#payment-account-table,#register-list{max-width:100%;overflow:auto}
+#payment-account-rows .badge,#payment-register-rows .badge{white-space:normal}
+@media(max-width:560px){
+  #payment-create .filters,#register-panel .filters{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  #payment-create .filters>* ,#register-panel .filters>*{min-width:0}
+}
 </style>
 <script src="/timesheet.js" defer></script>
 </head>
@@ -333,7 +341,7 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
           <label class="field">Остаток <select id="payment-account-debt"><option value="">Все</option><option value="open">Доступен</option><option value="reserved">Есть резерв</option><option value="closed">Погашен</option></select></label>
         </div>
         <label class="check"><input id="payment-select-all" type="checkbox"> Выбрать всех в выборке</label>
-        <div class="tablebox"><table><thead><tr><th>Выбор</th><th>Сотрудник</th><th>Ресторан</th><th>Период</th><th>Начислено</th><th>Доплаты</th><th>Резерв</th><th>Выплачено</th><th>Доступно</th><th>Финансовая сверка</th><th>Запросить, ₽</th></tr></thead><tbody id="payment-account-rows"></tbody></table></div></div>
+        <div class="tablebox" id="payment-account-table"><table><thead><tr><th>Выбор</th><th>Сотрудник</th><th>Ресторан</th><th>Период</th><th>Начислено</th><th>Доплаты</th><th>Резерв</th><th>Выплачено</th><th>Доступно</th><th>Финансовая сверка</th><th>Запросить, ₽</th></tr></thead><tbody id="payment-account-rows"></tbody></table></div><div class="empty" id="payment-account-empty" hidden><h3>Суммы к выплате не найдены</h3><p>Измените фильтры или проверьте наличие утверждённых табелей.</p></div></div>
     </form>
   </section>
   <section class="panel" id="payment-extras" hidden><div class="panelhead"><h2 id="payment-extras-title">Доплаты</h2></div>

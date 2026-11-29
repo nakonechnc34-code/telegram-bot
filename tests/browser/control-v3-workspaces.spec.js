@@ -2,10 +2,15 @@ const {test,expect}=require('@playwright/test');
 const fs=require('node:fs');const path=require('node:path');
 const root=path.resolve(__dirname,'../../frontend');
 const captures=path.resolve(__dirname,'control-visual-review');
+async function fitsViewport(page){
+ const width=page.viewportSize().width;
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+}
 async function capture(page,name){
  fs.mkdirSync(captures,{recursive:true});
  // Review the actual viewport, not a stitched full page with fixed navigation in its middle.
  const viewport=page.viewportSize();
+ await fitsViewport(page);
  const original=await page.evaluate(()=>window.scrollY);
  await page.evaluate(()=>window.scrollTo(0,0));
  await page.screenshot({path:path.join(captures,name+'.png'),animations:'disabled'});
@@ -113,8 +118,9 @@ test('Desktop analytics shows correction cohorts and recurring tasks for chosen 
  await expect.poll(()=>calls.filter(x=>x[0]==='analytics/corrections').at(-1)?.[1]).toEqual({start:'2026-11-01',end:'2026-11-07',restaurant_key:'a'});
 });
 
-test('Mobile audit saves, restores, requires evidence, reports and submits correction',async({page})=>{
- await page.setViewportSize({width:390,height:844});
+for(const mobileWidth of [320,390,430]){
+test('Mobile audit saves, restores, reports and submits correction '+mobileWidth,async({page})=>{
+ await page.setViewportSize({width:mobileWidth,height:844});
  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0uUAAAAASUVORK5CYII=','base64');
  const definition={title:'Аудит кухни',sections:[{title:'Кухня',questions:[
   {text:'Маркировка',type:'yes_no_na',weight:5,required:true},
@@ -141,7 +147,8 @@ test('Mobile audit saves, restores, requires evidence, reports and submits corre
  await page.addInitScript(()=>sessionStorage.setItem('wokker_control_mobile_token','test'));
  await page.goto('http://control-v3.test/control/mobile');
  await expect(page.getByRole('button',{name:'Начать проверку'})).toBeVisible();
- await capture(page,'04-mobile-checks');
+ await fitsViewport(page);
+ if(mobileWidth===390)await capture(page,'04-mobile-checks');
  await page.getByRole('button',{name:'Начать проверку'}).click();
  await page.getByRole('button',{name:'Да',exact:true}).click();
  await page.getByRole('button',{name:'Следующий вопрос'}).click();
@@ -154,7 +161,8 @@ test('Mobile audit saves, restores, requires evidence, reports and submits corre
  await page.getByRole('button',{name:'Начать проверку'}).click();
  await expect(page.getByLabel('Температура, °C',{exact:true})).toHaveValue('7');
  await expect(page.getByLabel('Комментарий (обязательно)',{exact:true})).toHaveValue('Выше нормы');
- await capture(page,'05-mobile-audit');
+ await fitsViewport(page);
+ if(mobileWidth===390)await capture(page,'05-mobile-audit');
  await page.getByRole('button',{name:'Завершить проверку'}).click();
  await expect(page.locator('#status')).toContainText('Заполните обязательные поля');
  expect(completed).toBe(false);
@@ -166,7 +174,8 @@ test('Mobile audit saves, restores, requires evidence, reports and submits corre
  await expect(page.locator('.control-report')).toContainText('50%');
  await expect(page.locator('.control-report')).toContainText('Выше нормы');
  await expect(page.locator('.control-report')).toContainText('Нарушение');
- await capture(page,'06-mobile-report');
+ await fitsViewport(page);
+ if(mobileWidth===390)await capture(page,'06-mobile-report');
  await page.locator('#navigation button[data-page=corrections]').click();
  await page.getByRole('button',{name:'Взять в работу'}).click();
  await page.getByLabel('Что исправлено?',{exact:true}).fill('Исправлено');
@@ -175,11 +184,13 @@ test('Mobile audit saves, restores, requires evidence, reports and submits corre
  await expect(page.locator('#view')).toContainText('Ожидает подтверждения на сайте');
  await expect(page.locator('#status')).toHaveAttribute('data-kind','success');
  await expect(page.locator('.correction-mobile-card')).toContainText('Тестовый ресторан');
- await capture(page,'07-mobile-corrections');
+ await fitsViewport(page);
+ if(mobileWidth===390)await capture(page,'07-mobile-corrections');
  expect(requests.filter(x=>x[0]==='checks/complete')).toHaveLength(1);
  expect(requests.some(x=>x[0]==='templates/save'||x[0]==='analytics')).toBe(false);
- expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+ await fitsViewport(page);
 });
+}
 
 test('Guest mobile navigation has only own checks and reports',async({page})=>{
  await page.setViewportSize({width:320,height:700});
@@ -273,8 +284,9 @@ test('Mobile draft reconnect: '+scenario,async({page})=>{
 });
 }
 
-test('Capture remaining desktop management sections with scoped fixture data',async({page})=>{
- await page.setViewportSize({width:1440,height:960});
+for(const desktopWidth of [768,1024,1440]){
+test('Desktop management sections fit viewport '+desktopWidth,async({page})=>{
+ await page.setViewportSize({width:desktopWidth,height:960});
  const restaurant={key:'a',name:'Тестовый ресторан'};
  await mount(page,key=>{
   if(key==='me')return{full_name:'Тест',position:'ТУ',template_editor:true,can_assign:true};
@@ -291,6 +303,9 @@ test('Capture remaining desktop management sections with scoped fixture data',as
  await page.addInitScript(()=>sessionStorage.setItem('wokker_control_token','test'));
  await page.goto('http://control-v3.test/control');
  await expect(page.locator('#desktopOverview')).toBeVisible();
+ await fitsViewport(page);
+ await expect(page.locator('aside')).toBeVisible();
+ if(desktopWidth===768)await capture(page,'15-compact-desktop-overview');
  for(const [button,panel,content,name] of [
   ['schedule','schedulePanel','Аудит кухни','11-desktop-schedule'],
   ['haccp','haccpPanel','Холодильник','12-desktop-haccp'],
@@ -302,11 +317,14 @@ test('Capture remaining desktop management sections with scoped fixture data',as
   if(button==='schedule'){await expect(page.locator('#scheduleCreate').getByLabel('Ресторан',{exact:true})).toBeVisible();await expect(page.locator('#scheduleCreate').getByLabel('Периодичность',{exact:true})).toBeVisible()}
   if(button==='haccp'){await expect(page.locator('#haccpCreate').getByLabel('Тип точки контроля',{exact:true})).toBeVisible()}
   await page.evaluate(()=>window.scrollTo(0,0));
-  await capture(page,name);
+  await fitsViewport(page);
+  if(desktopWidth===1440)await capture(page,name);
  }
  await page.locator('#rests').click();
  await expect(page.locator('#title')).toHaveText('Рестораны');
  await expect(page.locator('.restaurant-directory')).toContainText(restaurant.name);
  await page.evaluate(()=>window.scrollTo(0,0));
- await capture(page,'14-desktop-restaurants');
+ await fitsViewport(page);
+ if(desktopWidth===1440)await capture(page,'14-desktop-restaurants');
 });
+}

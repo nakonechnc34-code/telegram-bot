@@ -533,7 +533,7 @@ def supplements(actor=None):
         return cursor.fetchall()
 
 
-def recent_accounts(month=None):
+def recent_accounts(month=None,company=None):
     with get_conn() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
         cursor.execute("""
             SELECT s.restaurant_key,s.restaurant_name,s.month_start,s.user_id,s.full_name,s.rate,
@@ -564,8 +564,14 @@ def recent_accounts(month=None):
                 WHERE restaurant_key=s.restaurant_key AND month_start=s.month_start AND user_id=s.user_id
             ) h ON TRUE
             WHERE a.status='approved' AND (%s::date IS NULL OR s.month_start=%s::date)
+              AND (%s::bigint IS NULL OR EXISTS (
+                  SELECT 1 FROM timesheet_payment_register_lines l
+                  JOIN timesheet_payment_registers reg ON reg.id=l.register_id
+                  WHERE l.restaurant_key=s.restaurant_key AND l.month_start=s.month_start
+                    AND l.user_id=s.user_id AND reg.company_id=%s AND reg.state IN ('reserved','approved','confirmed')
+              ))
             ORDER BY s.month_start DESC,s.restaurant_name,s.full_name,s.user_id
-        """ + (" LIMIT 500" if month is None else ""), (month,month))
+        """ + (" LIMIT 500" if month is None else ""), (month,month,company,company))
         return cursor.fetchall()
 
 def legacy_period_queue(before):

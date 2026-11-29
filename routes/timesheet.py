@@ -1585,7 +1585,7 @@ _EFFECTIVE_ATTENDANCE_SQL = """
 """
 
 
-def _sync_approved_reports(user_id, date_from, date_to, only_me=False):
+def _sync_approved_reports(user_id, date_from, date_to, only_me=False, identity=False):
     """Return approved monthly totals or immutable daily detail, never draft calculations."""
     with get_conn() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
@@ -1621,10 +1621,146 @@ def _sync_approved_reports(user_id, date_from, date_to, only_me=False):
                 params.append(user_id)
             elif not _is_hr_or_super(user):
                 return []
+            if identity:
+                sql=sql.replace("SELECT s.full_name,s.position,s.restaurant_name,", "SELECT s.user_id,s.restaurant_key,s.full_name,s.position,s.restaurant_name,",1)
             sql += """ GROUP BY s.user_id,s.restaurant_key,s.full_name,s.position,s.restaurant_name,s.rate,s.payment_type
                        ORDER BY s.restaurant_name,s.full_name"""
             cur.execute(sql,params)
             return [dict(row) for row in cur.fetchall()]
+
+
+def _report_hours_rows(employees, allowed, matches):
+    from decimal import Decimal
+    rows=[]
+    for employee in employees:
+        if not matches(employee):
+            continue
+        totals={}
+        home=employee.get("main_restaurant_key")
+        imported=employee.get("imported_by_date",{})
+        manual=employee.get("data_by_date",{})
+        for day in set(imported)|set(manual):
+            cells=imported.get(day) or {}
+            if not cells and day in manual:
+                cell=manual[day]
+                cells={cell.get("rk") or home:cell}
+            for location,cell in cells.items():
+                if location in allowed and cell.get("s")=="work":
+                    totals[location]=totals.get(location,0)+cell.get("minutes",round(cell.get("h",0)*60))
+        for location,minutes in sorted(totals.items()):
+            rows.append([employee["full_name"],allowed[location],Decimal(minutes)/60])
+    return rows
+
+
+def _sync_report_center(user,kind,start,end,restaurant,territory,search,company):
+    from decimal import Decimal
+    visible=_sync_timesheet_restaurants(user)
+    allowed={r["key"]:r["name"] for r in visible
+             if (not restaurant or r["key"]==restaurant) and (not territory or r.get("territory_key")==territory)}
+    with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("""SELECT u.user_id,u.personnel_number,
+            (lower(btrim(COALESCE(u.position,'')))='тайный гость' OR
+             EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=u.user_id)) AS private
+            FROM users u""")
+        directory={row["user_id"]:row for row in cur.fetchall()}
+    def matches(row):
+        uid=row["user_id"]
+        employee=directory.get(uid,{})
+        if not _is_hr_or_super(user) and (not employee or employee.get("private")):
+            return False
+        return not search or search.casefold() in " ".join(
+            str(value or "") for value in (row.get("full_name"),employee.get("personnel_number"),uid)).casefold()
+    notice=""
+    if kind=="hours":
+        employees=_sync_timesheet_matrix(user["user_id"],start,end,True)
+        rows=_report_hours_rows(employees,allowed,matches)
+        headers=["Сотрудник","Ресторан","Часы"]
+        numeric=[2]
+        title="Отработанное время"
+    elif kind=="accruals":
+        entries=_sync_approved_reports(user["user_id"],start,end,False,True)
+        rows=[[r["full_name"],r["restaurant_name"],r["total_hours"],r["rate"],r["total_salary"]]
+              for r in entries if r["restaurant_key"] in allowed and matches(r)]
+        headers=["Сотрудник","Ресторан","Часы HR","Ставка","Начислено"]
+        numeric=[2,3,4]
+        title="Утверждённые начисления"
+        missing=_sync_legacy_partial_months(user["user_id"],start,end)
+        if missing:
+            notice="В доступном контуре отсутствует часть исторической детализации: "+", ".join(missing)
+    else:
+        from utils import payment_registers
+        entries=payment_registers.recent_accounts(date.fromisoformat(start),company)
+        rows=[[r["full_name"],r["restaurant_name"],r["total_salary"]+r["extra"],r["paid"],r["reserved"],r["debt"],r["available"],
+               "Требуется сверка" if r["needs_reconciliation"] else "—"]
+              for r in entries if r["restaurant_key"] in allowed and matches(r)]
+        headers=["Сотрудник","Ресторан","Начислено","Выплачено","Резерв","Долг","Доступно","Сверка"]
+        numeric=[2,3,4,5,6]
+        title="Остатки и выплаты"
+        if company:
+            notice="Отобраны счета, связанные с выбранной компанией через реестры. Суммы показывают полный месячный счёт, а не долю компании."
+    rows.sort(key=lambda row:(row[0].casefold(),row[1]))
+    report={"title":title,"period":start+" — "+end,"headers":headers,"rows":rows,"numeric":numeric,"notice":notice}
+    report["fingerprint"]=hashlib.sha256(json.dumps(report,default=str,ensure_ascii=False,sort_keys=True).encode()).hexdigest()
+    return report
+
+
+def _report_center_excel(report):
+    workbook=Workbook()
+    sheet=workbook.active
+    sheet.title="Отчёт"
+    sheet.append([report["title"],report["period"]])
+    sheet.append(report["headers"])
+    for values in report["rows"]:
+        sheet.append(values)
+        for i,cell in enumerate(sheet[sheet.max_row]):
+            if i not in report["numeric"]:
+                cell.data_type="s"
+            else:
+                cell.number_format="0.00"
+    sheet.freeze_panes="C3"
+    sheet.auto_filter.ref=f"A2:{sheet.cell(2,len(report['headers'])).column_letter}{sheet.max_row}"
+    for cell in sheet[2]:
+        sheet.column_dimensions[cell.column_letter].width=30 if cell.column<=2 else 18
+        cell.font=Font(bold=True)
+    if report["notice"]:
+        workbook.create_sheet("Примечание").append([report["notice"]])
+    output=io.BytesIO()
+    workbook.save(output)
+    return output.getvalue()
+
+
+@routes.get('/api/timesheet/report-center')
+async def handle_report_center(request):
+    user,err=await _timesheet_user(request)
+    if err:
+        return denied(err)
+    kind=request.query.get("kind","hours")
+    if kind=="balances" and not _is_hr_or_super(user):
+        return denied(403)
+    try:
+        start,end=_date_range({"date_from":request.query["date_from"],"date_to":request.query["date_to"]})
+        first,last=date.fromisoformat(start),date.fromisoformat(end)
+        restaurant=request.query.get("restaurant","")
+        territory=request.query.get("territory","")
+        search=request.query.get("search","").strip()
+        company=request.query.get("company","")
+        company=_positive_id(company) if company else None
+        if kind not in ("hours","accruals","balances") or (last-first).days>366 or len(restaurant)>255 or len(search)>200 or (territory and not re.fullmatch(r"[0-9]{1,19}|unassigned",territory)):
+            raise ValueError
+        if company and kind!="balances":
+            raise ValueError
+        if kind=="balances" and (first.day!=1 or first.year!=last.year or first.month!=last.month or last.day!=calendar.monthrange(first.year,first.month)[1]):
+            raise ValueError
+    except (KeyError,ValueError,TypeError,OverflowError):
+        return web.json_response({"error":"Проверьте период и фильтры. Остатки формируются за полный месяц."},status=400)
+    report=await _run(_sync_report_center,user,kind,start,end,restaurant,territory,search,company)
+    if request.query.get("format")=="xlsx":
+        if request.query.get("fingerprint")!=report["fingerprint"]:
+            return web.json_response({"error":"Данные изменились. Сформируйте отчёт повторно."},status=409)
+        return web.Response(body=await _run(_report_center_excel,report),
+                            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                            headers={"Cache-Control":"no-store","Content-Disposition":'attachment; filename="attendance-report.xlsx"'})
+    return web.json_response(report,dumps=lambda data:json.dumps(data,default=str),headers={"Cache-Control":"no-store"})
 
 
 def _sync_legacy_partial_months(user_id, date_from, date_to, only_me=False):

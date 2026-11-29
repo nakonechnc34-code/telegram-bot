@@ -39,12 +39,7 @@ for(const width of [1440,390]){
     await openAttendanceNavigation(page);
     await page.locator('aside nav [data-page="3"]').click();
     const report=page.locator('#reports-form');
-    const download=page.waitForEvent('download');
-    await report.getByRole('button',{name:'Скачать Excel'}).click();
-    expect((await download).suggestedFilename()).toMatch(/^timesheet-/);
-    await report.locator('[name=report_type]').selectOption('accruals');
-    const second=page.waitForEvent('download');
-    await report.getByRole('button',{name:'Скачать Excel'}).click();
-    expect((await second).suggestedFilename()).toMatch(/^accruals-/);
+    await expect(report.getByRole('button',{name:'Сформировать отчёт'})).toBeVisible();
+    await expect(page.locator('#report-preview')).toBeHidden();
   });
 }

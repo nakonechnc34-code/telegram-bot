@@ -34,6 +34,7 @@ const fixtures = {
   'rate-employees':{employees,can_manage:true,can_request:false},
   'rate-requests':{requests:[]},'rate-history':{history:[]},
   'payment-registers':{policy:null,can_approve:true,registers:[]},
+  'report-center':{title:'Отработанное время',period:'2026-11-01 — 2026-11-30',headers:['Сотрудник','Ресторан','Часы'],numeric:[2],rows:employees.map(e=>[e.full_name,e.restaurant_name,144]),notice:'',fingerprint:'fixture'},
   accounts:{accounts},companies:{companies:[{id:1,name:'Учебная компания',active:true,history:[]}]},
   supplements:{supplements:[]},
   history:{records:[{id:42,restaurant_key:'r-3',date_from:'2026-11-25',date_to:'2026-11-25',created_at:'2026-11-26',record_count:2,total_minutes:960}]},partial_reports:{records:[]},

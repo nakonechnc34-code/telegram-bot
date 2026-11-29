@@ -506,3 +506,19 @@ def test_matrix_excel_intersects_territory_with_restaurant_filter():
     assert [row[2] for row in rows("", {"a"})] == ["a"]
     assert rows("b", {"a"}) == []
     assert rows("", set()) == []
+
+def test_report_center_hours_scope_and_import_precedence():
+    from routes.timesheet import _report_hours_rows, _report_center_excel
+    from io import BytesIO
+    from openpyxl import load_workbook
+    employees=[{"user_id":1,"full_name":"=literal","main_restaurant_key":"a",
+        "data_by_date":{"2026-11-01":{"s":"work","h":10,"rk":"a"},"2026-11-02":{"s":"work","minutes":30,"rk":"a"}},
+        "imported_by_date":{"2026-11-01":{"a":{"s":"work","minutes":90},"b":{"s":"work","minutes":180}}}},
+        {"user_id":2,"full_name":"Outside","main_restaurant_key":"b","data_by_date":{"2026-11-01":{"s":"work","h":8}}}]
+    rows=_report_hours_rows(employees,{"a":"А"},lambda e:e["user_id"]==1)
+    assert rows==[["=literal","А",2]]
+    report={"title":"Отработанное время","period":"2026-11","headers":["Сотрудник","Ресторан","Часы"],
+            "numeric":[2],"rows":rows,"notice":""}
+    sheet=load_workbook(BytesIO(_report_center_excel(report))).active
+    assert sheet["A3"].data_type=="s" and sheet["A3"].value=="=literal"
+    assert sheet["C3"].value==2

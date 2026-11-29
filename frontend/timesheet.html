@@ -85,6 +85,20 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
 #staff-rows td:last-child button{margin:2px}
 #staff-rows small{display:block;color:var(--muted)}
 @media(max-width:560px){#staff-panel .filters{display:grid;grid-template-columns:minmax(0,1fr)}#staff-panel .filters input,#staff-panel .filters select{width:100%}}
+#reports-panel,#reports-hours,#report-preview,#report-print-area,#report-preview .tablebox{min-width:0;max-width:100%;box-sizing:border-box}
+#report-preview .tablebox{width:100%;overflow-x:auto}
+#reports-form>label,#reports-form input,#reports-form select{min-width:0;max-width:100%}
+@media(max-width:560px){#reports-form{display:grid;grid-template-columns:minmax(0,1fr)}#reports-form input,#reports-form select{width:100%}}
+@media print{
+ body.report-print *{visibility:hidden!important}
+ body.report-print #report-print-area,body.report-print #report-print-area *{visibility:visible!important}
+ body.report-print #report-print-area{position:absolute;left:0;top:0;width:100%;max-width:none;color:#000;background:#fff}
+ body.report-print #report-print-area .tablebox{overflow:visible}
+ body.report-print #report-print-area table{width:100%;min-width:0;font-size:10pt;border-collapse:collapse}
+ body.report-print #report-print-area th,body.report-print #report-print-area td{white-space:normal;color:#000;border:1px solid #bbb;padding:4px}
+ body.report-print #report-print-area thead{display:table-header-group}
+ body.report-print #report-print-area tr{break-inside:avoid}
+}
 #accruals-summary{grid-template-columns:repeat(3,minmax(0,1fr))}
 #accruals-panel,#monthly-accrual-panel,#period-accrual-panel,#accruals-panel .panel,#accruals-panel .tablebox,#payment-extras,#payment-extras .tablebox{min-width:0;max-width:100%;box-sizing:border-box}
 #accruals-panel .tablebox,#payment-extras .tablebox{width:100%;overflow-x:auto}
@@ -313,7 +327,7 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
     </form>
   </section>
   </div>
-  <div id="reports-panel" hidden><section class="panel" id="reports-hours"><h2>Сформировать отчёт</h2><p class="sub">Отработанное время и утверждённые начисления — разные отчёты.</p><form id="reports-form" class="toolbar"><label>Вид отчёта <select name="report_type"><option value="hours">Отработанное время</option><option value="accruals">Утверждённые начисления</option></select></label><label>С <input name="date_from" type="date" required></label><label>По <input name="date_to" type="date" required></label><button class="primary" type="submit">Скачать Excel</button></form><p id="reports-status" role="status"></p><div class="actions"><button type="button" class="quiet" data-page="12">КОЛ · фактические выплаты</button></div></section>
+  <div id="reports-panel" hidden><section class="panel" id="reports-hours"><h2>Сформировать отчёт</h2><p class="sub">Рабочее время и утверждённые начисления — разные отчёты. Остатки и выплаты формируются за полный месяц.</p><form id="reports-form" class="toolbar"><label>Месяц <input name="month" type="month"></label><label>С даты <input name="date_from" type="date" required></label><label>До даты <input name="date_to" type="date" required></label><label id="report-territory-field" hidden>Территория <select name="territory" id="report-territory"><option value="">Все территории</option></select></label><label>Ресторан <select name="restaurant" id="report-restaurant"><option value="">Все рестораны</option></select></label><label id="report-company-field" hidden>Компания (связанные счета) <select name="company"><option value="">Все компании</option></select></label><label>Сотрудник <input type="search" name="search" maxlength="200" placeholder="ФИО, табельный номер, ID"></label><label>Вид отчёта <select name="report_type"><option value="hours">Отработанное время</option><option value="accruals">Утверждённые начисления</option><option value="balances" hidden disabled>Остатки и выплаты</option></select></label><button class="primary" type="submit">Сформировать отчёт</button></form><p id="reports-status" role="status"></p><section id="report-preview" class="panel" hidden><div id="report-print-area"><h2 id="report-title"></h2><p id="report-period"></p><p id="report-notice" class="sub"></p><div class="tablebox"><table><thead id="report-head"></thead><tbody id="report-rows"></tbody></table></div><p id="report-empty" class="sub" hidden>Данных по выборке нет</p></div><div class="actions"><button type="button" id="report-export" disabled>Скачать Excel</button><button type="button" id="report-print" disabled>Печать / PDF</button></div></section><div class="actions"><button type="button" class="quiet" data-page="12">КОЛ · фактические выплаты</button></div></section>
   <section class="panel" id="reports-kol"><h2>КОЛ</h2><p class="sub">Фактически проведённые выплаты / товарооборот × 100%. Если данных недостаточно, показатель не рассчитывается.</p>
     <form id="kol-form" class="toolbar">
       <label>С <input name="date_from" type="date" required></label>

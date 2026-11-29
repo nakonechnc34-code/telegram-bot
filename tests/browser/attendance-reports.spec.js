@@ -1,0 +1,37 @@
+const {test,expect}=require('@playwright/test');
+const {openAttendanceNavigation}=require('./attendance-navigation');
+for(const width of [1440,390]){
+  test('report preview, filters, consistent XLSX and print '+width,async({page})=>{
+    await page.setViewportSize({width,height:900});
+    await page.clock.setFixedTime(new Date('2026-11-29T10:00:00+03:00'));
+    await page.addInitScript(()=>{sessionStorage.setItem('wokker_timesheet_token','test-token');window.print=()=>{window.printed=document.body.classList.contains('report-print');};});
+    const restaurants=[{key:'a',name:'А',territory_key:'10'},{key:'b',name:'Б',territory_key:'20'}],queries=[];
+    await page.route('**/api/timesheet/**',async route=>{
+      const url=new URL(route.request().url()),key=url.pathname.split('/').pop();
+      if(key==='report-center'){
+        queries.push(Object.fromEntries(url.searchParams));
+        if(url.searchParams.get('format')==='xlsx')return route.fulfill({body:'workbook'});
+        return route.fulfill({json:{title:'Отработанное время',period:'2026-11-01 — 2026-11-30',headers:['Сотрудник','Ресторан','Часы'],numeric:[2],rows:[['Тест','Б',7.5]],notice:'',fingerprint:'abc'}});
+      }
+      await route.fulfill({json:({restaurants:{restaurants},matrix:{employees:[]},accounts:{accounts:[]},overview:{restaurants:[]},companies:{companies:[{id:1,name:'Компания'}]}})[key]||{}});
+    });
+    await page.goto('/timesheet.html');await expect(page.locator('#home-restaurants')).toHaveText('2');
+    await openAttendanceNavigation(page);await page.locator('aside nav [data-page="3"]').click();
+    await page.locator('#report-territory').selectOption('20');
+    await page.locator('#report-restaurant').selectOption('b');
+    await page.locator('#reports-form [name=search]').fill('Тест');
+    await page.locator('#reports-form button[type=submit]').click();
+    await expect(page.locator('#report-rows')).toContainText('7,50');
+    await page.locator('#report-print').click();
+    expect(await page.evaluate(()=>window.printed)).toBe(true);
+    const download=page.waitForEvent('download');await page.locator('#report-export').click();await download;
+    expect(queries[1]).toEqual({...queries[0],format:'xlsx',fingerprint:'abc'});
+    await page.locator('#reports-form [name=search]').fill('Иное');
+    await expect(page.locator('#report-preview')).toBeHidden();
+    await expect(page.locator('#report-export')).toBeDisabled();
+    await page.locator('#reports-form [name=report_type]').selectOption('balances');
+    await page.locator('#reports-form [name=company]').selectOption('1');
+    await expect(page.locator('#reports-form [name=date_to]')).toHaveValue('2026-11-30');
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  });
+}

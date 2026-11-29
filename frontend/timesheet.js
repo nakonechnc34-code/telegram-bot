@@ -109,7 +109,7 @@ const restaurantFilter = byId('restaurant-filter');
 let employeesData = [];
 let restaurantNames = new Map();
 let restaurantTerritories = new Map();
-const territoryPairs = [['matrix-territory','restaurant-filter'],['staff-territory','staff-restaurant'],['approval-territory','approval-restaurant'],['payment-account-territory','payment-account-restaurant'],['payment-extra-territory','payment-extra-restaurant'],['monthly-accrual-territory','monthly-accrual-restaurant']];
+const territoryPairs = [['matrix-territory','restaurant-filter'],['staff-territory','staff-restaurant'],['approval-territory','approval-restaurant'],['payment-account-territory','payment-account-restaurant'],['payment-extra-territory','payment-extra-restaurant'],['monthly-accrual-territory','monthly-accrual-restaurant'],['report-territory','report-restaurant']];
 function territoryMatches(key,id){
     const value=byId(id).value;
     return !value || restaurantTerritories.get(key)===value;
@@ -765,6 +765,7 @@ function clearSession(){
     byId('mobileMenu').setAttribute('aria-expanded','false');
     sessionRevision++;
     resetWorkspaceSettings();
+    resetReportCenter();
     resetStaff();
     byId('staff-search').value='';
     byId('staff-restaurant').replaceChildren(new Option('Все рестораны',''));
@@ -1017,16 +1018,91 @@ async function exportAccrualPeriod(from,to,status,matrix=false) {
     }catch(error){status.textContent=error.message;}
 }
 byId('accruals-export').addEventListener('click',()=>exportAccrualPeriod(byId('accruals-from').value,byId('accruals-to').value,byId('accruals-status')));
-byId('reports-form').addEventListener('submit',e=>{
-    e.preventDefault();const data=new FormData(e.currentTarget);
-    exportAccrualPeriod(data.get('date_from'),data.get('date_to'),byId('reports-status'),data.get('report_type')==='hours');
+let reportVersion=0,reportCompaniesVersion=0,generatedReport=null;
+const reportForm=byId('reports-form');
+function invalidateReport(message=''){
+    reportVersion++;generatedReport=null;byId('report-preview').hidden=true;
+    for(const id of ['report-title','report-period','report-notice','report-head','report-rows'])byId(id).replaceChildren();
+    byId('report-export').disabled=byId('report-print').disabled=true;
+    byId('reports-status').textContent=message;
+}
+function resetReportCenter(){
+    reportCompaniesVersion++;invalidateReport();reportForm.reset();
+    reportForm.elements.company.replaceChildren(new Option('Все компании',''));
+    const balance=reportForm.elements.report_type.querySelector('[value=balances]');balance.hidden=balance.disabled=true;
+    byId('report-company-field').hidden=true;
+}
+function reportMonthDates(){
+    const m=reportForm.elements.month.value;if(!m)return;
+    const end=new Date(m+'-01T12:00:00Z');end.setUTCMonth(end.getUTCMonth()+1,0);
+    reportForm.elements.date_from.value=m+'-01';reportForm.elements.date_to.value=iso(end);
+}
+function reportMode(){
+    const balance=reportForm.elements.report_type.value==='balances';
+    byId('report-company-field').hidden=!balance;
+    if(!balance)reportForm.elements.company.value='';
+    if(balance){if(!reportForm.elements.month.value)reportForm.elements.month.value=dateInput.value.slice(0,7);reportMonthDates();}
+    reportForm.elements.date_from.readOnly=reportForm.elements.date_to.readOnly=balance;
+}
+async function loadReportCompanies(){
+    const version=++reportCompaniesVersion,session=sessionRevision;
+    try{
+        const data=await api('/api/timesheet/payment-registers/companies',{method:'GET'});
+        if(version!==reportCompaniesVersion||session!==sessionRevision||!token||!Array.isArray(data.companies))return;
+        const select=reportForm.elements.company,prior=select.value;
+        select.replaceChildren(new Option('Все компании',''),...data.companies.map(c=>new Option(c.name,String(c.id))));
+        if([...select.options].some(o=>o.value===prior))select.value=prior;
+        const balance=reportForm.elements.report_type.querySelector('[value=balances]');balance.hidden=balance.disabled=false;
+    }catch(error){if(version===reportCompaniesVersion&&session===sessionRevision&&token){const balance=reportForm.elements.report_type.querySelector('[value=balances]');balance.hidden=balance.disabled=true;if(reportForm.elements.report_type.value==='balances'){reportForm.elements.report_type.value='hours';reportMode();invalidateReport();}}}
+}
+reportForm.addEventListener('input',()=>invalidateReport('Параметры изменены. Сформируйте отчёт.'));
+reportForm.elements.month.addEventListener('change',()=>{reportMonthDates();invalidateReport('Параметры изменены. Сформируйте отчёт.');});
+reportForm.elements.report_type.addEventListener('change',()=>{reportMode();invalidateReport('Параметры изменены. Сформируйте отчёт.');});
+byId('report-territory').addEventListener('change',()=>{refreshTerritoryRestaurants('report-territory','report-restaurant');invalidateReport('Параметры изменены. Сформируйте отчёт.');});
+function reportParams(){
+    const fields=new FormData(reportForm);
+    return new URLSearchParams({kind:fields.get('report_type'),date_from:fields.get('date_from'),date_to:fields.get('date_to'),restaurant:fields.get('restaurant'),territory:fields.get('territory'),search:fields.get('search'),company:fields.get('company')});
+}
+function renderReport(result){
+    byId('report-title').textContent=result.title;byId('report-period').textContent=result.period;byId('report-notice').textContent=result.notice||'';
+    const head=byId('report-head').insertRow();
+    for(const label of result.headers){const th=document.createElement('th');th.textContent=label;head.append(th);}
+    for(const values of result.rows)fillPaymentRow(byId('report-rows'),values.map((value,i)=>result.numeric.includes(i)?Number(value).toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2}):value));
+    byId('report-empty').hidden=!!result.rows.length;byId('report-preview').hidden=false;
+    byId('report-export').disabled=byId('report-print').disabled=!result.rows.length;
+}
+reportForm.addEventListener('submit',async e=>{
+    e.preventDefault();invalidateReport();const version=reportVersion,session=sessionRevision,params=reportParams();
+    byId('reports-status').textContent='Формирование…';
+    try{
+        const result=await api('/api/timesheet/report-center?'+params,{method:'GET'});
+        if(version!==reportVersion||session!==sessionRevision||!token)return;
+        generatedReport={params,result};renderReport(result);byId('reports-status').textContent='';
+    }catch(error){if(version===reportVersion&&session===sessionRevision&&token)byId('reports-status').textContent=error.message;}
+});
+byId('report-export').addEventListener('click',async()=>{
+    if(!generatedReport)return;
+    const version=reportVersion,session=sessionRevision,params=new URLSearchParams(generatedReport.params);
+    params.set('format','xlsx');params.set('fingerprint',generatedReport.result.fingerprint);
+    try{
+        const file=await api('/api/timesheet/report-center?'+params,{method:'GET',binary:true});
+        if(version!==reportVersion||session!==sessionRevision||!token)return;
+        const url=URL.createObjectURL(file),link=document.createElement('a');link.href=url;link.download='report-'+params.get('kind')+'-'+params.get('date_from')+'.xlsx';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+    }catch(error){if(version===reportVersion&&session===sessionRevision&&token)byId('reports-status').textContent=error.message;}
+});
+byId('report-print').addEventListener('click',()=>{
+    if(!generatedReport||!token||byId('report-preview').hidden)return;
+    document.body.classList.add('report-print');
+    try{window.print();}finally{document.body.classList.remove('report-print');}
 });
 function openReports(){
     const form=byId('reports-form');
     if(!form.elements.date_from.value){
         const d=dateInput.value;
-        form.elements.date_from.value=d.slice(0,7)+'-01';form.elements.date_to.value=d;
+        form.elements.month.value=d.slice(0,7);reportMonthDates();
     }
+    refreshTerritoryRestaurants('report-territory','report-restaurant');
+    if(!byId('reports-hours').hidden&&token)loadReportCompanies();
     const kol = byId('kol-form');
     if (!kol.elements.date_from.value) {
         kol.elements.date_from.value = form.elements.date_from.value;
@@ -1850,6 +1926,7 @@ function showPage(index) {
     byId('reports-panel').hidden = ![3,12].includes(index);
     byId('reports-hours').hidden = index !== 3;
     byId('reports-kol').hidden = index !== 12;
+    if(index!==3){reportCompaniesVersion++;invalidateReport();}
     if ([3,12].includes(index)) openReports();
     byId('accruals-panel').hidden = index !== 2;
     if(index === 2 && token) openAccruals();

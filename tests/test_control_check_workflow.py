@@ -58,9 +58,10 @@ def test_guest_check_creates_corrective_task_only_with_required_evidence(setup_c
         response = asyncio.run(control.complete_check(request))
     assert response.status == 200
     assert json.loads(response.text) == {"score": 0, "violations": 1}
-    assert conn.execute.await_count == 2
+    assert conn.execute.await_count == 3
     assert "UPDATE control_checks" in conn.execute.call_args_list[0].args[0]
-    assert conn.execute.call_args_list[1].args[1:] == (42, "0:0", "Clean equipment", True)
+    assert "DELETE FROM control_check_drafts" in conn.execute.call_args_list[1].args[0]
+    assert conn.execute.call_args_list[2].args[1:] == (42, "0:0", "Clean equipment", True)
 
 
 def test_guest_report_is_scoped_to_own_completed_check(setup_check):
@@ -108,3 +109,38 @@ def test_report_rejects_invalid_id(setup_check,bad_id):
     request.json.return_value = {"id":bad_id}
     assert asyncio.run(control.check_report(request)).status == 400
     conn.fetchrow.assert_not_called()
+
+
+def test_draft_private_revision_and_validation(setup_check):
+    conn, request = setup_check
+    row = {"completed_at":None,"definition":{"sections":[{"questions":[
+        {"type":"yes_no_na","critical":True}]}]}}
+    request.json.return_value = {"id":42,"answers":{"0:0":"yes"},"revision":0}
+    conn.fetchrow.side_effect = [row,None]
+    response = asyncio.run(control.check_draft(request))
+    assert response.status == 200
+    assert json.loads(response.text) == {"revision":1}
+    assert conn.fetchrow.call_args_list[0].args[1:] == (42,[],123)
+    assert conn.fetchrow.call_args_list[1].args[1:] == (42,123)
+    assert conn.execute.call_args.args[1:3] == (42,123)
+    conn.execute.reset_mock()
+    conn.fetchrow.side_effect = [row,{"revision":1,"answers":"{}"}]
+    assert asyncio.run(control.check_draft(request)).status == 409
+    conn.execute.assert_not_called()
+    request.json.return_value = {"id":42,"answers":{"0:0":"na"},"revision":1}
+    conn.fetchrow.side_effect = [row,{"revision":1,"answers":"{}"}]
+    assert asyncio.run(control.check_draft(request)).status == 400
+    conn.execute.assert_not_called()
+
+
+def test_draft_read_and_denial(setup_check):
+    conn, request = setup_check
+    request.json.return_value = {"id":42}
+    conn.fetchrow.side_effect = [{"completed_at":None},{"revision":2,"answers":'{"0:0":"yes"}'}]
+    response = asyncio.run(control.check_draft(request))
+    assert json.loads(response.text) == {"answers":{"0:0":"yes"},"revision":2}
+    assert response.headers["Cache-Control"] == "no-store"
+    conn.fetchrow.side_effect = [None]
+    assert asyncio.run(control.check_draft(request)).status == 404
+    conn.fetchrow.side_effect = [{"completed_at":"done"}]
+    assert asyncio.run(control.check_draft(request)).status == 409

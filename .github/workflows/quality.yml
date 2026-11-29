@@ -30,7 +30,7 @@ jobs:
       - name: Install dependencies
         run: python -m pip install -r requirements.txt
       - name: Install report fonts and PDF inspection tools
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-core poppler-utils
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-core poppler-utils zbar-tools
       - name: Compile Python source
         run: python -m compileall -q app.py config.py db.py routes utils middleware tests
       - name: Run tests

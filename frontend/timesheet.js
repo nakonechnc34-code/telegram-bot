@@ -15,13 +15,18 @@ let loadVersion = 0;
 
 async function api(path, { body, method = 'POST', binary = false } = {}) {
     if (!token) throw new Error('Войдите в аккаунт, чтобы открыть табель');
-    const headers = { Authorization: 'Bearer ' + token };
+    const requestToken = token;
+    const headers = { Authorization: 'Bearer ' + requestToken };
     if (typeof body === 'string') headers['Content-Type'] = 'application/json';
     const response = await fetch(path, { method, headers, body });
+    if (token !== requestToken) throw new Error('Сессия изменилась');
     if (!response.ok) {
         const error = await response.json().catch(() => ({}));
         if (response.status === 403) throw new Error('Нет доступа к этой операции');
-        if (response.status === 401) { clearSession(); throw new Error('Сессия завершилась. Войдите снова'); }
+        if (response.status === 401) {
+            if (token === requestToken) clearSession();
+            throw new Error('Сессия завершилась. Войдите снова');
+        }
         const failure = new Error(error.error || 'Запрос не выполнен');
         failure.details = error;
         throw failure;
@@ -1615,11 +1620,19 @@ function resetPayments() {
     paymentAccountRows = [];
     paymentCanApprove = false;
     paymentRequests = new WeakMap();
+    paymentSupplementRows = [];
+    paymentCompanyNames = new Map();
     for (const id of ['payment-panel','register-panel','payment-companies']) byId(id).querySelectorAll('form').forEach(form => form.reset());
     for (const id of ['payment-account-rows','payment-register-rows','payment-line-rows','payment-events','payment-actions','payment-company-history','payment-supplement-rows']) {
         byId(id).replaceChildren();
     }
-    for (const id of ['payment-policy','payment-register-title','payment-status']) byId(id).textContent = '';
+    for (const id of ['payment-policy','payment-register-title','payment-status','payment-dialog-status','register-totals']) byId(id).textContent = '';
+    for (const id of ['payment-total','payment-paid','payment-reserved','payment-available']) byId(id).textContent = '—';
+    for (const id of ['payment-create','payment-companies','payment-supplement','payment-supplement-decision','register-list','legacy-period-panel']) byId(id).hidden = true;
+    for (const id of ['payment-create','payment-coefficient-form']) byId(id).elements.company_id.replaceChildren();
+    for (const id of ['register-company','payment-account-restaurant']) byId(id).replaceChildren(new Option('Все',''));
+    updatePaymentSelection();
+    renderPaymentSection('due');
     if (byId('payment-details').open) byId('payment-details').close();
     byId('payment-summary').hidden = true;
     paymentRegisterRows = [];

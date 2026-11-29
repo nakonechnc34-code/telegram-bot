@@ -697,6 +697,7 @@ dateInput.value = [today.getFullYear(), String(today.getMonth() + 1).padStart(2,
 for (const [key, label] of Object.entries(labels)) editForm.elements.status.add(new Option(label, key));
 function clearSession(){
     resetStaff();
+    resetApproval();
     byId('home-finance').hidden = true;
     resetPayments();
     kolVersion++;
@@ -1042,10 +1043,37 @@ const pageNames = ['Главная','Табели','Начисления','От�
 const approvalLabels = {draft:'Черновик',pending:'На согласовании',approved:'Утверждён',returned:'Возвращён на доработку'};
 let approvalVersion = 0;
 let approvalOverviewVersion = 0;
+function resetApproval(){
+    approvalVersion++;
+    approvalOverviewVersion++;
+    for (const id of ['approval-cards','approval-detail-flow','approval-actions','approval-history','approval-overview-status','approval-status','approval-restaurant-name','approval-badge']) byId(id).replaceChildren();
+    byId('approval-comment').value = '';
+    byId('approval-details').hidden = true;
+}
+function approvalFlow(status){
+    const flow=document.createElement('ol');
+    flow.className='flow';
+    flow.setAttribute('aria-label','Этапы согласования');
+    const stages=[['draft','Подготовка'],['pending','На согласовании HR'],['approved','Утверждено HR']];
+    const current=stages.findIndex(([key])=>key===status);
+    for (const [index,[key,label]] of stages.entries()){
+        const item=document.createElement('li');
+        item.textContent=label;
+        if (key===status){item.className='current';item.setAttribute('aria-current','step');}
+        else if (current>=0 && index<current)item.className='complete';
+        flow.append(item);
+    }
+    if(status==='returned'){
+        const item=document.createElement('li');item.className='current';item.setAttribute('aria-current','step');item.textContent='Возвращён на доработку';flow.append(item);
+    }
+    return flow;
+}
 async function loadApprovalOverview() {
     const list = byId('approval-cards'), version = ++approvalOverviewVersion;
     const month = byId('approval-month').value, selected = byId('approval-restaurant').value;
     list.replaceChildren();
+    const message = byId('approval-overview-status');
+    message.textContent = month ? 'Загрузка статусов…' : 'Выберите месяц';
     if (!month) return;
     try {
         const response = await api('/api/timesheet/approval/overview?' + new URLSearchParams({month:month+'-01'}),{method:'GET'});
@@ -1053,7 +1081,7 @@ async function loadApprovalOverview() {
         for (const item of response.restaurants || []) {
             if (selected && selected !== item.key) continue;
             const card = document.createElement('article');
-            card.className = 'detail-card row';
+            card.className = 'detail-card';
             const title = document.createElement('h3'), badge = document.createElement('span');
             title.textContent = item.name;
             badge.className = 'badge '+({approved:'ok',pending:'warn',returned:'err'}[item.status] || 'info');
@@ -1068,18 +1096,22 @@ async function loadApprovalOverview() {
                 loadApproval();
                 byId('approval-details').scrollIntoView({block:'nearest'});
             };
-            card.append(title,badge,button);
+            const head=document.createElement('div'), actions=document.createElement('div');
+            head.className='panelhead';head.append(title,badge);
+            actions.className='actions';actions.append(button);
+            card.append(head,approvalFlow(item.status),actions);
             list.append(card);
         }
+        message.textContent = list.children.length ? '' : 'Нет ресторанов по выбранным условиям';
     } catch (error) {
-        if (version === approvalOverviewVersion) list.textContent = error.message;
+        if (version === approvalOverviewVersion) message.textContent = error.message;
     }
 }
 
 async function loadApproval(){
     const version=++approvalVersion, key=byId('approval-restaurant').value, month=byId('approval-month').value;
     const status=byId('approval-status'), actions=byId('approval-actions'), history=byId('approval-history');
-    actions.replaceChildren();history.replaceChildren();status.textContent='Загрузка…';
+    actions.replaceChildren();history.replaceChildren();byId('approval-detail-flow').replaceChildren();status.textContent='Загрузка…';
     byId('approval-details').hidden = !key || !month;
     loadApprovalOverview();
     if(!key||!month) return;
@@ -1091,6 +1123,7 @@ async function loadApproval(){
         if(version!==approvalVersion)return;
         status.textContent='';
         byId('approval-badge').textContent=approvalLabels[data.status]||data.status;
+        byId('approval-detail-flow').replaceChildren(approvalFlow(data.status));
         for(const h of data.history){
             const line=document.createElement('p');
             line.textContent=[h.created_at,h.actor_name,approvalLabels[h.previous_status]+' → '+approvalLabels[h.new_status],h.comment].filter(Boolean).join(' · ');
@@ -1468,6 +1501,16 @@ async function loadHomeMonth() {
         byId('home-approval-queue').textContent = 'Нет доступных статусов';
     }
 }
+byId('matrix-approval-link').addEventListener('click',()=>{
+    const month = dateInput.value.slice(0,7);
+    if (month) byId('approval-month').value=month;
+    const key = restaurantFilter.value;
+    const select=byId('approval-restaurant');
+    select.replaceChildren(new Option('Все рестораны',''),...[...restaurantNames].map(([key,name])=>new Option(name,key)));
+    select.value=key;
+    byId('approval-comment').value='';
+    showPage(4);
+});
 byId('home-approval-link').addEventListener('click',()=>{
     byId('approval-month').value = dateInput.value.slice(0,7);
     showPage(4);
@@ -1503,7 +1546,7 @@ function showPage(index) {
     if(index===5 && token)loadRounding();else resetRounding();
     byId('approval-panel').hidden = index !== 4;
     if(index === 4 && token) openApproval();
-    else approvalVersion++;
+    else {approvalVersion++;approvalOverviewVersion++;}
     byId('reports-panel').hidden = ![3,12].includes(index);
     byId('reports-hours').hidden = index !== 3;
     byId('reports-kol').hidden = index !== 12;

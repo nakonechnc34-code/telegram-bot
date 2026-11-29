@@ -426,6 +426,26 @@ def test_approval_snapshot_cycle_postgres(monkeypatch):
         assert report(10)[0]["total_salary"] == Decimal("2970.00")
         assert report(20) == []
         assert report(1,True)[0]["total_salary"] == Decimal("2970.00")
+        # Reproduce the CONTROL identity registry in the isolated payroll schema.
+        with conn.cursor() as cur:
+            cur.execute("CREATE TABLE control_checks (guest_id bigint)")
+            cur.execute((root / "018_control_guest_identity_history.sql").read_text(encoding="utf-8"))
+            cur.execute("""INSERT INTO users VALUES
+                (95,'Guest','Тайный гость','a',0,'hourly',false,'guest',false,false)""")
+        assert timesheet._sync_create_rate_request(10,95,Decimal("600"),"Denied") == 404
+        assert 95 not in {row["user_id"] for row in timesheet._sync_rate_employees(10)["employees"]}
+        assert 95 in {row["user_id"] for row in timesheet._sync_rate_employees(30)["employees"]}
+        with conn.cursor() as cur:
+            cur.execute("INSERT INTO timesheet_rate_requests(user_id,requested_by,proposed_rate,reason) VALUES (95,30,600,'Private')")
+            cur.execute("INSERT INTO timesheet_rate_history(user_id,new_rate,actor_id) VALUES (95,600,30)")
+            cur.execute("UPDATE users SET position='Cook' WHERE user_id=95")
+        assert 95 not in {row["user_id"] for row in timesheet._sync_rate_records(10,"requests")}
+        assert 95 not in {row["user_id"] for row in timesheet._sync_rate_records(10,"history")}
+        assert 95 in {row["user_id"] for row in timesheet._sync_rate_records(30,"history")}
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM timesheet_rate_history WHERE user_id=95")
+            cur.execute("DELETE FROM timesheet_rate_requests WHERE user_id=95")
+            cur.execute("DELETE FROM users WHERE user_id=95")
         assert {row["user_id"] for row in timesheet._sync_rate_employees(10)["employees"]} == {1}
         assert timesheet._sync_rate_employees(20)["employees"] == []
         assert timesheet._sync_rate_employees(1) is None

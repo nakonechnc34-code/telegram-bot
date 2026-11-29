@@ -1028,6 +1028,7 @@ async function loadMonthlyAccruals(){
     }catch(error){if(version===monthlyAccrualVersion&&token){status.textContent=error.message+' · Отчёт по рабочим часам доступен отдельно.';}}
 }
 function setAccrualMode(monthly){
+    byId('accrual-heading-actions').hidden=!monthly||byId('accruals-panel').hidden;
     byId('monthly-accrual-panel').hidden=!monthly;byId('period-accrual-panel').hidden=monthly;
     byId('monthly-accrual-mode').setAttribute('aria-pressed',String(monthly));byId('period-accrual-mode').setAttribute('aria-pressed',String(!monthly));
     if(monthly){accrualVersion++;loadMonthlyAccruals();}else{monthlyAccrualVersion++;openPeriodAccruals();}
@@ -1958,6 +1959,8 @@ function showPage(index) {
     byId('home-heading-actions').hidden=index!==0;
     byId('home-month-label').hidden=index!==0;
     byId('matrix-heading-actions').hidden=index!==1;
+    byId('approval-heading-actions').hidden=index!==4;
+    byId('accrual-heading-actions').hidden=index!==2;
     byId('staff-panel').hidden = index !== 11;
     if (index === 11 && token) loadStaff(); else resetStaff();
     if (index === 0 && token) loadHomeMonth();

@@ -104,6 +104,13 @@ for(const viewport of [{width:1440,height:900},{width:390,height:844}]) {
         if(name==='02-timesheets'){
           await expect(page.locator('#workspace-heading #matrix-heading-actions')).toBeVisible();
         }else await expect(page.locator('#matrix-heading-actions')).toBeHidden();
+        if(name==='03-approval'){
+          await expect(page.locator('#workspace-heading #approval-heading-actions')).toBeVisible();
+        }else await expect(page.locator('#approval-heading-actions')).toBeHidden();
+        if(name==='04-accruals'){
+          await expect(page.locator('#workspace-heading #monthly-accrual-export')).toBeVisible();
+          await expect(page.locator('#monthly-accrual-mode')).toHaveAttribute('aria-pressed','true');
+        }else await expect(page.locator('#accrual-heading-actions')).toBeHidden();
         if(name==='02-timesheets'){
           await expect(page.locator('#employees .restaurant-row')).toHaveCount(0);
           await expect(page.locator('#matrix-restaurant-summary')).toContainText('Утверждён HR');

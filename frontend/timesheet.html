@@ -242,6 +242,11 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
   #settings-navigation button{width:100%;min-width:0;white-space:normal;text-align:left;overflow-wrap:anywhere}
   #rounding-form select,#workspace-general-form input{width:100%;min-width:0}
 }
+#staff-rows td:first-child strong{display:block}
+#staff-rows td:nth-child(4),#staff-request-rows td:nth-child(2),#staff-history-rows td:nth-child(2),#staff-history-rows td:nth-child(3),#payment-company-rows td:nth-child(3){font-variant-numeric:tabular-nums;white-space:nowrap}
+#staff-rows td:last-child button+button,#staff-request-rows td:last-child button+button{margin-left:6px}
+#staff-card-details>div{min-width:0}
+#staff-card-details>div:last-child{grid-column:1/-1}
 </style>
 <script src="/timesheet.js" defer></script>
 </head>
@@ -267,7 +272,7 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
         <label id="staff-territory-field" hidden>Территория <select id="staff-territory"><option value="">Все территории</option></select></label><label>Ресторан <select id="staff-restaurant"><option value="">Все рестораны</option></select></label>
       </div>
       <p id="staff-status" role="status"></p>
-      <div class="tablebox"><table><thead><tr><th>Сотрудник</th><th>Ресторан</th><th>Территория</th><th>Ставка в час</th><th>Действия</th></tr></thead><tbody id="staff-rows"></tbody></table></div>
+      <div class="tablebox" id="staff-list-table"><table><thead><tr><th>Сотрудник</th><th>Ресторан</th><th>Территория</th><th>Ставка в час</th><th>Действия</th></tr></thead><tbody id="staff-rows"></tbody></table></div><div class="empty" id="staff-list-empty" hidden><h3>Сотрудники не найдены</h3><p>Измените поисковый запрос или фильтры.</p></div>
     </section>
     <section class="panel" id="staff-rate-requests" hidden><div class="panelhead"><h2>Запросы на изменение ставки</h2></div><p id="staff-request-status" class="empty-result" role="status"></p><div class="tablebox" id="staff-request-table" hidden><table><thead><tr><th>Сотрудник</th><th>Новая ставка</th><th>Причина</th><th>Статус</th><th>Решение</th></tr></thead><tbody id="staff-request-rows"></tbody></table></div></section>
     <section class="panel" id="staff-rate-history" hidden><div class="panelhead"><h2>История ставок</h2></div><p id="staff-history-status" class="empty-result" role="status"></p><div class="tablebox" id="staff-history-table" hidden><table><thead><tr><th>Сотрудник</th><th>Было</th><th>Стало</th><th>Дата</th><th>Автор</th></tr></thead><tbody id="staff-history-rows"></tbody></table></div></section>

@@ -217,16 +217,20 @@ class Layout:
         self.text(M+235,yy+13,"К ПРЕДЫДУЩЕЙ ПРОВЕРКЕ",8,"OpS",MUTED)
         delta=r["delta_pp"]
         self.text(M+235,yy+37,("+" if delta is not None and delta>0 else "")+number(delta," п.п."),27,"OpB",GREEN if delta is not None and delta>=0 else RED if delta is not None else MUTED)
-        self.text(M+235,yy+83,number(r["previous_score"])+" / "+number(r["score"]),10,"OpS")
+        history=r["history"]
+        previous=(date(history[-2]["completed_at"],True)+": ") if len(history)>=2 else ""
+        self.text(M+235,yy+83,previous+number(r["previous_score"])+" / "+date(r["completed_at"],True)+": "+number(r["score"]),10,"OpS")
         self.text(M+235,yy+103,"Одинаковая версия чек-листа",8,color=MUTED)
         y=yy+139;w=(CW-27)/4
         stats=r["summary"]
         network=r.get("network_comparison") or {}
         rank=network.get("rank")
+        repeat=(r.get("repeat_analysis") or {}).get("repeat_count")
+        count=sum(len(sec["items"]) for sec in r["sections"])
         for i,(l,v,n) in enumerate((
-            ("НАРУШЕНИЯ",len(r["violations"]),f"{r['critical_count']} критических"),
-            ("ОЦЕНЕНО",stats["passed"]+stats["failed"],"пунктов"),
-            ("ФОТО",r["photo_count"],"из проверки"),("РЕЙТИНГ",f"{rank} из {network['scored_restaurants']}" if rank is not None else "—","Сопоставимые рестораны" if rank is not None else "Нет данных"))):
+            ("НАРУШЕНИЯ",len(r["violations"]),f"{repeat} повторных" if repeat is not None else f"{r['critical_count']} критических"),
+            ("ОЦЕНЕНО",stats["passed"]+stats["failed"],f"{count} в чек-листе"),
+            ("ФОТО",r["photo_count"],"из проверки"),("РЕЙТИНГ",f"{rank} из {network['scored_restaurants']}" if rank is not None else "—","Среднее "+number(network.get("average_score")) if rank is not None else "Нет данных"))):
             self.metric(M+i*(w+9),y,w,l,str(v),n)
         self.y=y+89
         p=self.paragraph(r["management_summary"],CW-28,10)
@@ -246,7 +250,8 @@ class Layout:
             self.ensure(60)
             score=sec["score"]
             label_h=self.para(M,self.y,sec["title"],CW-80,10,"OpS")
-            self.text(W-M,self.y,number(score),13,"OpB",DARK,"right")
+            color=GREEN if score is not None and score>=90 else AMBER if score is not None and score>=70 else RED if score is not None else MUTED
+            self.text(W-M,self.y,number(score),13,"OpB",color,"right")
             self.y+=max(18,label_h)+6
             self.rect(M,self.y,CW-58,7,LINE,r=3)
             if score is not None and score>0:

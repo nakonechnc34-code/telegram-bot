@@ -182,7 +182,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const dialog = document.createElement('dialog');
     dialog.className = 'workspace-dialog';
     dialog.setAttribute('aria-label', 'Поиск разделов');
-    dialog.innerHTML = '<div class="workspace-dialog__header"><input class="form-input" type="search" aria-label="Название раздела" placeholder="Введите название раздела"><button type="button" class="btn btn--ghost">Закрыть</button></div><div class="workspace-search-modes" role="group" aria-label="Область поиска"><button type="button" data-wk-search-mode="sections" aria-pressed="true">Разделы</button><button type="button" data-wk-search-mode="users" aria-pressed="false">Сотрудники</button><button type="button" data-wk-search-mode="restaurants" aria-pressed="false">Рестораны</button></div><div class="workspace-dialog__list"></div><div class="workspace-dialog__hint">Enter — открыть первый результат · Esc — закрыть</div>';
+    dialog.innerHTML = '<div class="workspace-dialog__header"><input class="form-input" type="search" aria-label="Название раздела" placeholder="Введите название раздела"><button type="button" class="btn btn--ghost">Закрыть</button></div><div class="workspace-search-modes" role="group" aria-label="Область поиска"><button type="button" data-wk-search-mode="sections" aria-pressed="true">Разделы</button><button type="button" data-wk-search-mode="users" aria-label="Поиск по сотрудникам" aria-pressed="false">Сотрудники</button><button type="button" data-wk-search-mode="restaurants" aria-label="Поиск по ресторанам" aria-pressed="false">Рестораны</button></div><div class="workspace-dialog__list"></div><div class="workspace-dialog__hint">Enter — открыть первый результат · Esc — закрыть</div>';
     app.appendChild(dialog);
     const input = dialog.querySelector('input');
     const list = dialog.querySelector('.workspace-dialog__list');
@@ -377,3 +377,45 @@ document.addEventListener('DOMContentLoaded', () => {
         new MutationObserver(()=>{if(!active()&&dialog.open)dialog.close();}).observe(app,{attributes:true,attributeFilter:['style']});
     });
 })();
+
+/* Platform launcher: plain links only; no token transfer or automatic sign-in. */
+document.addEventListener('DOMContentLoaded',()=>{
+    const trigger=$('workspace-platforms'),app=$('app');
+    if(!trigger||!app||typeof HTMLDialogElement==='undefined')return;
+    const dialog=document.createElement('dialog');
+    dialog.className='workspace-dialog workspace-platform-dialog';
+    dialog.setAttribute('aria-label','Платформы WOKKER');
+    dialog.innerHTML='<header class="workspace-settings-head"><div><h3>Платформы WOKKER</h3><p>Независимые системы и условия входа</p></div><button type="button" class="btn btn--ghost" aria-label="Закрыть платформы">✕</button></header><div class="workspace-platform-list"></div>';
+    app.append(dialog);
+    const list=dialog.querySelector('.workspace-platform-list');
+    const active=()=>!!ME&&!!getToken()&&getComputedStyle(app).display!=='none';
+    trigger.addEventListener('click',()=>{
+        if(!active()||document.querySelector('dialog[open]')||$('modal-overlay').classList.contains('show'))return;
+        list.replaceChildren();
+        const p=ME.permissions;
+        let perms=p;
+        if(typeof p==='string'){try{perms=JSON.parse(p);}catch(_){perms={};}}
+        const sales=!!ME.is_super_admin||perms?.sales_access===true;
+        const tab=workspacePermissionCell(ME,'timesheet_access')!=='none';
+        const entries=[
+            ['WOKKER Admin','Текущее рабочее пространство',null],
+            ['WOKKER Sales',sales?'Отдельный вход по логину и паролю':'Нет назначенного доступа',sales?'/sales':null],
+            ['WOKKER Табель',tab?'Отдельная сессия Табеля':'Нет доступа по текущим правилам',tab?'/timesheet':null],
+            ['WOKKER Academy','Вход через учётную запись сотрудника','/academy'],
+            ['WOKKER Control','Не подключён к этой версии',null]
+        ];
+        for(const [name,detail,url] of entries){
+            const item=document.createElement(url?'a':'div');
+            item.className='workspace-platform-item';
+            if(url){item.href=url;item.target='_blank';item.rel='noopener noreferrer';}
+            const title=document.createElement('strong');title.textContent=name;
+            const text=document.createElement('span');text.textContent=detail;
+            item.append(title,text);list.append(item);
+        }
+        dialog.showModal();
+    });
+    dialog.querySelector('header button').addEventListener('click',()=>dialog.close());
+    dialog.addEventListener('close',()=>list.replaceChildren());
+    dialog.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();e.stopPropagation();dialog.close();}});
+    new MutationObserver(()=>{if(!active()&&dialog.open)dialog.close();}).observe(app,{attributes:true,attributeFilter:['style']});
+});

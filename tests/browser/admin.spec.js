@@ -359,3 +359,40 @@ test('workspace employee directory search forwards query to existing server list
     await expect(page.locator('#users-search')).toHaveValue('Иванов');
     await expect.poll(()=>search?.search).toBe('Иванов');
 });
+
+test('workspace matrix distinguishes HR inherited rights from explicit Sales access',async({page})=>{
+    await login(page);
+    await page.route('**/api/admin/admins',route=>route.fulfill({json:{admins:[
+        {user_id:1,full_name:'Тест Супер',is_super_admin:true,permissions:{}},
+        {user_id:2,full_name:'Тест HR',position:'HR',permissions:{}},
+        {user_id:3,full_name:'Тест Менеджер',position:'Менеджер',permissions:{sales_access:true,timesheet_access:true}}
+    ]}}));
+    await page.route('**/api/admin/permissions-list',route=>route.fulfill({json:{permissions:workspacePermissions}}));
+    await page.locator('.nav-item[data-page="admins"]').click();
+    await page.locator('#workspace-permission-matrix').click();
+    await expect(page.locator('.workspace-matrix tbody tr')).toHaveCount(24);
+    await expect(page.locator('[data-wk-perm="sales_access"] td')).toHaveText(['По роли','Нет','Назначено']);
+    await expect(page.locator('[data-wk-perm="timesheet_access"] td')).toHaveText(['По роли','По роли','Нет']);
+    await page.locator('#wk-matrix-filter').fill('sales_access');
+    await expect(page.locator('.workspace-matrix tbody tr:visible')).toHaveCount(1);
+});
+test('workspace platform launcher uses independent URLs without transferring tokens',async({page})=>{
+    await login(page);
+    await page.locator('#workspace-platforms').click();
+    const dialog=page.getByRole('dialog',{name:'Платформы WOKKER'});
+    await expect(dialog.getByRole('link',{name:/WOKKER Sales/})).toHaveAttribute('href','/sales');
+    await expect(dialog.getByRole('link',{name:/WOKKER Табель/})).toHaveAttribute('href','/timesheet');
+    await expect(dialog.getByRole('link',{name:/WOKKER Control/})).toHaveCount(0);
+    await expect(dialog.getByRole('link',{name:/WOKKER Sales/})).toHaveAttribute('rel','noopener noreferrer');
+});
+test('workspace platform launcher does not inherit Sales access for HR',async({page})=>{
+    await mockBackend(page);
+    await page.route('**/api/admin/me',route=>route.fulfill({json:{profile:{...admin,is_super_admin:false,position:'HR',is_hr:true,permissions:{}}}}));
+    await page.goto('/admin.html');
+    await page.locator('#login-login').fill('abc12');await page.locator('#login-password').fill('test-password');await page.locator('#login-btn').click();
+    await expect(page.locator('#app')).toBeVisible();
+    await page.locator('#workspace-platforms').click();
+    const dialog=page.getByRole('dialog',{name:'Платформы WOKKER'});
+    await expect(dialog.getByRole('link',{name:/WOKKER Sales/})).toHaveCount(0);
+    await expect(dialog.getByRole('link',{name:/WOKKER Табель/})).toHaveAttribute('href','/timesheet');
+});

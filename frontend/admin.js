@@ -129,7 +129,7 @@ function openModal(title, bodyHtml, footerHtml, opts) {
     const titleEl = $('modal-title'); if (titleEl) titleEl.textContent = title;
     const bodyEl = $('modal-body'); if (bodyEl) bodyEl.innerHTML = bodyHtml;
     const footerEl = $('modal-footer'); if (footerEl) footerEl.innerHTML = footerHtml || '';
-    const boxEl = $('modal-box'); if (boxEl) boxEl.className = 'modal' + (opts.wide ? ' wide' : '');
+    const boxEl = $('modal-box'); if (boxEl) boxEl.className = 'modal' + (opts.wide ? ' wide' : '') + (opts.drawer ? ' workspace-record-drawer' : '');
     const overlayEl = $('modal-overlay'); if (overlayEl) overlayEl.classList.add('show');
 }
 function closeModal() {
@@ -503,7 +503,7 @@ function openWorkspaceUserCard(user) {
         <h4 class="workspace-record-section">Основные сведения</h4>${workspaceCardFields([['Логин',user.login],['Табельный номер',user.personnel_number],['Должность',user.position],['Ресторан',user.restaurant_name],['Тип оплаты',payment],['Дата трудоустройства',user.hire_date]])}
         ${user.restaurant_key ? '<button class="btn btn--outline" type="button" id="workspace-user-restaurant">Открыть ресторан →</button>' : ''}
         ${canLinkMedbook ? '<button class="btn btn--outline" type="button" id="workspace-user-medbook">Медкнижка →</button>' : ''}`,
-        `<button class="btn btn--ghost" onclick="closeModal()">Закрыть</button>${canEdit ? '<button type="button" class="btn btn--primary" id="workspace-user-edit">Редактировать</button>' : ''}`, {wide:true});
+        `<button class="btn btn--ghost" onclick="closeModal()">Закрыть</button>${canEdit ? '<button type="button" class="btn btn--primary" id="workspace-user-edit">Редактировать</button>' : ''}`, {wide:true,drawer:true});
     const valid = () => token === getToken() && $('page-content').dataset.page === 'users';
     $('workspace-user-edit')?.addEventListener('click', () => {
         if (valid() && hasPerm('users_edit')) openEditUser(user.user_id);
@@ -1935,7 +1935,7 @@ function openWorkspaceRestaurantCard(restaurant) {
         `<div class="workspace-record-header"><div class="workspace-record-avatar">W</div><div><h3>${esc(restaurant.name || restaurant.key)}</h3><p>${esc(restaurant.address || 'Адрес не указан')}</p></div><span class="tag ${closed ? 'tag--pink' : 'tag--green'}">${closed ? 'Закрыт' : 'Открыт'}</span></div>
         <h4 class="workspace-record-section">Основные сведения</h4>${workspaceCardFields([['Ключ ресторана',restaurant.key],['Территориальный управляющий',restaurant.territory_manager_name],['Адрес',restaurant.address],['Телефон',restaurant.phone],['Часы работы',restaurant.hours],['Организация',restaurant.org]])}
         <button class="btn btn--outline" type="button" id="workspace-restaurant-team">Сотрудники ресторана →</button>`,
-        `<button class="btn btn--ghost" onclick="closeModal()">Закрыть</button>${hasPerm('restaurant_tu') ? '<button type="button" class="btn btn--outline" id="workspace-restaurant-tu">Назначить ТУ</button>' : ''}${hasPerm('restaurant_edit') ? '<button type="button" class="btn btn--primary" id="workspace-restaurant-edit">Редактировать</button>' : ''}`, {wide:true});
+        `<button class="btn btn--ghost" onclick="closeModal()">Закрыть</button>${hasPerm('restaurant_tu') ? '<button type="button" class="btn btn--outline" id="workspace-restaurant-tu">Назначить ТУ</button>' : ''}${hasPerm('restaurant_edit') ? '<button type="button" class="btn btn--primary" id="workspace-restaurant-edit">Редактировать</button>' : ''}`, {wide:true,drawer:true});
     const valid = () => token === getToken() && $('page-content').dataset.page === 'restaurants';
     $('workspace-restaurant-team').addEventListener('click', () => {
         if (!valid()) return;
@@ -2075,12 +2075,17 @@ async function loadQuestions() {
 async function loadAdmins() {
     $('page-content').innerHTML = `
         <div class="neu-card">
-            <div class="neu-card__header"><div class="neu-card__header-title">Администраторы</div></div>
+            <div class="neu-card__header"><div class="neu-card__header-title">Администраторы</div>${isSuperAdmin()?'<button type="button" class="btn btn--outline" id="workspace-permission-matrix">Матрица полномочий</button>':''}</div>
             <div id="admins-list"><div class="loading">Загрузка...</div></div>
         </div>`;
     try {
+        const matrixButton = $('workspace-permission-matrix');
+        const listRoot = $('admins-list');
+        const token = getToken();
         const data = await api('/api/admin/admins', {});
+        if(!listRoot?.isConnected || token!==getToken() || !isSuperAdmin()) return;
         const admins = data.admins || [];
+        matrixButton?.addEventListener('click',()=>openWorkspacePermissionMatrix());
         _adminPermsMap = {};
         $('admins-list').innerHTML = `<div class="table-wrap"><table class="t"><thead><tr><th>ФИО</th><th>Логин</th><th>Роль</th><th>Действия</th></tr></thead><tbody>
         ${admins.map(a => {
@@ -2109,6 +2114,54 @@ async function loadAdmins() {
         }).join('')}
         </tbody></table></div>`;
     } catch (e) { $('admins-list').innerHTML = `<div class="empty">Ошибка: ${esc(e.message)}</div>`; }
+}
+
+
+function workspaceExplicitPermission(user,key) {
+    let p=user?.permissions;
+    if(typeof p==='string'){try{p=JSON.parse(p);}catch(_){p={};}}
+    const v=p?.[key];
+    return v===true||v===1||v==='1'||(typeof v==='string'&&v.toLowerCase()==='true');
+}
+function workspacePermissionCell(user,key) {
+    const superAdmin=!!user.is_super_admin;
+    const hr=String(user.position||'').trim().toUpperCase()==='HR';
+    const tu=String(user.position||'').toLocaleLowerCase('ru').includes('территориальный');
+    const explicit=workspaceExplicitPermission(user,key);
+    // Sales and Timesheet are separate systems with their own role checks.
+    if(key==='sales_access'){
+        let p=user.permissions;
+        if(typeof p==='string'){try{p=JSON.parse(p);}catch(_){p={};}}
+        return superAdmin?'role':p?.sales_access===true?'direct':'none';
+    }
+    if(key==='timesheet_access'&&!superAdmin&&!hr&&!tu)return 'none';
+    return superAdmin||hr?'role':explicit?'direct':'none';
+}
+async function openWorkspacePermissionMatrix() {
+    if(!isSuperAdmin()||$('page-content').dataset.page!=='admins')return;
+    const token=getToken(), root=$('admins-list'), trigger=$('workspace-permission-matrix');
+    if(!root?.isConnected||!trigger||trigger.disabled)return;
+    trigger.disabled=true;
+    try{
+        const [directory,permissions]=await Promise.all([api('/api/admin/admins',{}),api('/api/admin/permissions-list',{})]);
+        if(token!==getToken()||!root.isConnected||!isSuperAdmin())return;
+        if(!Array.isArray(directory.admins)||!Array.isArray(permissions.permissions)||!permissions.permissions.length)throw Error('Неполный ответ сервера');
+        const admins=directory.admins;
+        const keys=permissions.permissions;
+        const names={role:'По роли',direct:'Назначено',none:'Нет'};
+        openModal('Матрица полномочий',
+            `<p class="workspace-matrix-note">Сводка общих разрешений и правил входа Sales/Табеля. Не заменяет серверную проверку конкретной операции, территории или сессии.</p>
+            <div class="workspace-matrix-legend"><span>По роли — наследуемое</span><span>Назначено — индивидуальное</span><span>Нет — отсутствует по этим правилам</span></div>
+            <input id="wk-matrix-filter" class="form-input" placeholder="Поиск разрешения" aria-label="Поиск разрешения">
+            <div class="workspace-matrix-scroll"><table class="t workspace-matrix"><thead><tr><th>Разрешение</th>${admins.map(a=>`<th>${esc(a.full_name||a.login||'—')}</th>`).join('')}</tr></thead><tbody>${keys.map(p=>`<tr data-wk-perm="${esc(p.key)}"><th scope="row">${esc(p.label||p.key)}</th>${admins.map(a=>{const state=workspacePermissionCell(a,p.key);return `<td><span class="wk-matrix-cell wk-matrix-${state}">${names[state]}</span></td>`;}).join('')}</tr>`).join('')}</tbody></table></div>`,
+            '<button type="button" class="btn btn--ghost" onclick="closeModal()">Закрыть</button>',{wide:true});
+        $('modal-box').classList.add('workspace-matrix-wide');
+        $('wk-matrix-filter').addEventListener('input',e=>{
+            const q=e.target.value.trim().toLocaleLowerCase('ru');
+            $('modal-body').querySelectorAll('[data-wk-perm]').forEach(row=>{row.hidden=!(row.dataset.wkPerm+' '+row.firstElementChild.textContent).toLocaleLowerCase('ru').includes(q);});
+        });
+    }catch(e){if(token===getToken()&&root.isConnected)toast('Не удалось загрузить матрицу: '+e.message,'error');}
+    finally{if(trigger.isConnected)trigger.disabled=false;}
 }
 
 async function openEditPermissions(uid) {

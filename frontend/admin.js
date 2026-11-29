@@ -1132,8 +1132,63 @@ function bindTablePasteHandler() {
 // ═══════════════════════════════════════════
 // NEWS
 // ═══════════════════════════════════════════
+
+function workspaceBatchToolbar() {
+    return '<div class="workspace-batch-toolbar"><label><input type="checkbox" id="wk-batch-all"> Выбрать до 100</label><span id="wk-batch-count" aria-live="polite">Выбрано: 0</span><button type="button" class="btn btn--sm btn--outline-success" data-wk-batch-action="approve" disabled>Принять выбранные</button><button type="button" class="btn btn--sm btn--outline-danger" data-wk-batch-action="reject" disabled>Отклонить выбранные</button></div><p id="wk-batch-status" role="status" class="workspace-batch-status"></p>';
+}
+function bindWorkspaceBatchModeration(kind) {
+    const root=$('page-content'), all=$('wk-batch-all');
+    if(!all||!canPublish())return;
+    const token=getToken(), count=$('wk-batch-count'), notice=$('wk-batch-status');
+    const boxes=[...root.querySelectorAll('[data-wk-batch-id]')];
+    const actions=[...root.querySelectorAll('[data-wk-batch-action]')];
+    const selected=()=>boxes.filter(b=>b.checked).map(b=>Number(b.dataset.wkBatchId));
+    let busy=false;
+    const active=()=>all.isConnected&&token===getToken()&&canPublish();
+    const update=()=>{
+        if(!active())return;
+        const n=selected().length;
+        count.textContent='Выбрано: '+n;
+        all.checked=n===Math.min(100,boxes.length)&&n>0;
+        all.indeterminate=n>0&&!all.checked;
+        all.disabled=busy;
+        boxes.forEach(b=>b.disabled=busy||(!b.checked&&n>=100));
+        actions.forEach(b=>b.disabled=busy||!n||n>100);
+    };
+    all.addEventListener('change',()=>{boxes.forEach((b,i)=>b.checked=all.checked&&i<100);update();});
+    boxes.forEach(b=>b.addEventListener('change',update));
+    actions.forEach(button=>button.addEventListener('click',async()=>{
+        if(!active()||busy)return;
+        const ids=selected(),action=button.dataset.wkBatchAction;
+        if(!ids.length||ids.length>100||!confirm((action==='approve'?'Принять':'Отклонить')+' выбранные материалы ('+ids.length+')?'))return;
+        busy=true;update();notice.textContent='Выполняется…';
+        const individual=[...root.querySelectorAll('[data-wk-batch-single]')];
+        individual.forEach(b=>b.disabled=true);
+        try{
+            const res=await api('/api/admin/content/moderate-batch',{kind,action,ids});
+            if(!active())return;
+            if(res.ok!==true||res.updated!==ids.length)throw Error('Неподтверждённый результат');
+            clearCache();
+            toast('Обработано: '+res.updated,'success');
+            navigate(kind==='news'?'news':'standards');
+        }catch(e){
+            if(active()){
+                notice.textContent='Не удалось подтвердить обработку. Обновите список перед повтором: '+e.message;
+                // Do not retry an uncertain request automatically.
+                const refresh=document.createElement('button');refresh.type='button';refresh.className='btn btn--sm btn--outline';refresh.textContent='Обновить список';
+                refresh.addEventListener('click',()=>{if(active()){clearCache();navigate(kind==='news'?'news':'standards');}});
+                notice.append(document.createTextNode(' '),refresh);
+            }
+        }
+        // Keep this selection locked until refresh, including on an uncertain network result.
+    }));
+    update();
+}
+
 async function loadNews() {
+    const token=getToken(), root=$('page-content'), marker=root.firstElementChild;
     const data = await cachedApi('/api/admin/news', {});
+    if(token!==getToken()||!marker?.isConnected||root.dataset.page!=='news')return;
     const all = data.news || [];
     const pending = all.filter(n => n.status === 'pending');
     const others = all.filter(n => n.status !== 'pending');
@@ -1148,12 +1203,14 @@ async function loadNews() {
             ${canPublish() && pending.length ? `
                 <div style="background:var(--yellow-bg); border:1px solid #fde68a; border-radius:8px; padding:16px; margin-bottom:24px;">
                     <strong style="color:var(--yellow); font-size:14px;">На модерации: ${pending.length}</strong>
+                    ${workspaceBatchToolbar()}
                     <div style="display:flex;flex-direction:column;gap:8px;margin-top:12px;">
                         ${pending.map(n => `
                             <div style="display:flex;gap:12px;align-items:center;padding:12px;background:var(--bg-card);border:1px solid var(--border);border-radius:6px;box-shadow:var(--shadow-sm);">
+                                <input type="checkbox" data-wk-batch-id="${Number(n.id)}" aria-label="Выбрать: ${esc(n.title||'Материал')}">
                                 <div style="flex:1;"><strong style="font-size:14px;">${esc(n.title)}</strong><br><span style="font-size:12px;color:var(--text-sec);">${esc(n.proposed_by||'')} · ${fmtDate(n.created_at)}</span></div>
-                                <button class="btn btn--sm btn--outline-success" onclick="approveNews(${n.id})">Принять</button>
-                                <button class="btn btn--sm btn--outline-danger" onclick="rejectNews(${n.id})">Отклонить</button>
+                                <button class="btn btn--sm btn--outline-success" data-wk-batch-single onclick="approveNews(${n.id})">Принять</button>
+                                <button class="btn btn--sm btn--outline-danger" data-wk-batch-single onclick="rejectNews(${n.id})">Отклонить</button>
                             </div>`).join('')}
                     </div>
                 </div>` : ''}
@@ -1172,6 +1229,7 @@ async function loadNews() {
                 }).join('') || '<tr><td colspan="6" style="text-align:center;padding:40px;">Нет новостей</td></tr>'}</tbody></table>
             </div>
         </div>`;
+    bindWorkspaceBatchModeration('news');
 }
 
 
@@ -1379,7 +1437,9 @@ async function deleteNews(id) { if (!confirm('Удалить?')) return; try { a
 // STANDARDS
 // ═══════════════════════════════════════════
 async function loadStandards() {
+    const token=getToken(), root=$('page-content'), marker=root.firstElementChild;
     const data = await cachedApi('/api/admin/standards', {});
+    if(token!==getToken()||!marker?.isConnected||root.dataset.page!=='standards')return;
     const all = data.standards || [];
     const pending = all.filter(s => s.status === 'pending');
     const others = all.filter(s => s.status !== 'pending');
@@ -1394,12 +1454,14 @@ async function loadStandards() {
             ${canPublish() && pending.length ? `
                 <div style="background:var(--yellow-bg); border:1px solid #fde68a; border-radius:8px; padding:16px; margin-bottom:24px;">
                     <strong style="color:var(--yellow); font-size:14px;">На согласовании: ${pending.length}</strong>
+                    ${workspaceBatchToolbar()}
                     <div style="display:flex;flex-direction:column;gap:8px;margin-top:12px;">
                         ${pending.map(s => `
                             <div style="display:flex;gap:12px;align-items:center;padding:12px;background:var(--bg-card);border:1px solid var(--border);border-radius:6px;box-shadow:var(--shadow-sm);">
+                                <input type="checkbox" data-wk-batch-id="${Number(s.id)}" aria-label="Выбрать: ${esc(s.title||'Материал')}">
                                 <div style="flex:1;"><strong style="font-size:14px;">${esc(s.title)}</strong> <span class="tag tag--purple">${esc(s.group_name||'')}</span><br><span style="font-size:12px;color:var(--text-sec);">${esc(s.proposed_by||'')} · ${fmtDate(s.created_at)}</span></div>
-                                <button class="btn btn--sm btn--outline-success" onclick="approveStandard(${s.id})">Принять</button>
-                                <button class="btn btn--sm btn--outline-danger" onclick="rejectStandard(${s.id})">Отклонить</button>
+                                <button class="btn btn--sm btn--outline-success" data-wk-batch-single onclick="approveStandard(${s.id})">Принять</button>
+                                <button class="btn btn--sm btn--outline-danger" data-wk-batch-single onclick="rejectStandard(${s.id})">Отклонить</button>
                             </div>`).join('')}
                     </div>
                 </div>` : ''}
@@ -1420,6 +1482,7 @@ async function loadStandards() {
                 }).join('') || '<tr><td colspan="7" style="text-align:center;padding:40px;">Нет стандартов</td></tr>'}</tbody></table>
             </div>
         </div>`;
+    bindWorkspaceBatchModeration('standards');
 }
 
 function renderTableEditor(headers, rows) {

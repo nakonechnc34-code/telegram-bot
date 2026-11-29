@@ -474,3 +474,32 @@ test('workspace Control permissions require explicit access for ordinary adminis
     });
     expect(results).toEqual([['none','none','none'],['direct','role','role'],['direct','none','none']]);
 });
+
+test('workspace batch moderation sends only selected pending items',async({page})=>{
+    await login(page);
+    let submitted;
+    await page.route('**/api/admin/news',route=>route.fulfill({json:{news:submitted?[]:[{id:1,title:'Новость A',status:'pending'},{id:2,title:'Новость B',status:'pending'},{id:3,title:'Опубликованная',status:'published'}]}}));
+    await page.route('**/api/admin/content/moderate-batch',route=>{
+        submitted=route.request().postDataJSON();return route.fulfill({json:{ok:true,updated:1}});
+    });
+    await page.locator('.nav-item[data-page="news"]').click();
+    await expect(page.locator('[data-wk-batch-id]')).toHaveCount(2);
+    await page.locator('[data-wk-batch-id="2"]').check();
+    page.once('dialog',d=>d.accept());
+    await page.locator('[data-wk-batch-action="approve"]').click();
+    await expect.poll(()=>submitted).toEqual({kind:'news',action:'approve',ids:[2]});
+    await expect(page.locator('[data-wk-batch-id]')).toHaveCount(0);
+});
+test('workspace batch conflict requires refresh and does not retry',async({page})=>{
+    await login(page);
+    let calls=0;
+    await page.route('**/api/admin/standards',route=>route.fulfill({json:{standards:[{id:1,title:'Стандарт A',status:'pending'}]}}));
+    await page.route('**/api/admin/content/moderate-batch',route=>{calls++;return route.fulfill({status:409,json:{error:'moderation_conflict'}});});
+    await page.locator('.nav-item[data-page="standards"]').click();
+    await page.locator('#wk-batch-all').check();
+    page.once('dialog',d=>d.accept());
+    await page.locator('[data-wk-batch-action="reject"]').click();
+    await expect(page.locator('#wk-batch-status')).toContainText('Обновите список');
+    await expect(page.locator('[data-wk-batch-action="reject"]')).toBeDisabled();
+    expect(calls).toBe(1);
+});

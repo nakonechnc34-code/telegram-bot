@@ -656,3 +656,45 @@ def test_workspace_dashboard_medbook_breakdown_uses_authorized_population(monkey
     assert ("тайный гость" in query) == territorial
     assert ("territory_manager_id" in query) == territorial
     assert params == ((42,) if territorial else ())
+
+
+@pytest.mark.parametrize("body", [
+    None, [], {}, {"kind": "users", "action": "approve", "ids": [1]},
+    {"kind": "news", "action": "delete", "ids": [1]},
+    {"kind": "news", "action": "approve", "ids": [True]},
+    {"kind": "news", "action": "approve", "ids": [1, 1]},
+    {"kind": "news", "action": "approve", "ids": []},
+])
+def test_workspace_batch_invalid(monkeypatch, body):
+    from routes import content
+    monkeypatch.setattr(content, "get_admin_user", AsyncMock(return_value=({"user_id": 1, "is_super_admin": True}, None)))
+    run = AsyncMock()
+    monkeypatch.setattr(content, "_run", run)
+    assert asyncio.run(content.handle_admin_content_moderate_batch(request(body))).status == 400
+    run.assert_not_called()
+
+
+def test_workspace_batch_requires_moderation_role(monkeypatch):
+    from routes import content
+    monkeypatch.setattr(content, "get_admin_user", AsyncMock(return_value=({"user_id": 1, "is_admin": True, "permissions": {"news_edit": True}}, None)))
+    run = AsyncMock()
+    monkeypatch.setattr(content, "_run", run)
+    assert asyncio.run(content.handle_admin_content_moderate_batch(request({"kind": "news", "action": "approve", "ids": [1]}))).status == 403
+    run.assert_not_called()
+
+
+@pytest.mark.parametrize("kind", ["news", "standards"])
+@pytest.mark.parametrize("rows,expected", [([(1,"pending"), (2,"pending")],200), ([(1,"pending"), (2,"published")],409), ([(1,"pending")],409)])
+def test_workspace_batch_lock_and_audit(monkeypatch, kind, rows, expected):
+    from routes import content
+    monkeypatch.setattr(content, "get_admin_user", AsyncMock(return_value=({"user_id": 1, "is_super_admin": True}, None)))
+    cursor = mock_cursor(content, monkeypatch)
+    cursor.fetchall.return_value = rows
+    cursor.rowcount = 2
+    response = asyncio.run(content.handle_admin_content_moderate_batch(request({"kind": kind, "action": "approve", "ids": [2,1]})))
+    assert response.status == expected
+    assert "FOR UPDATE" in cursor.execute.call_args_list[0].args[0]
+    assert cursor.execute.call_count == (4 if expected == 200 else 1)
+    if expected == 200:
+        assert "status = 'pending'" in cursor.execute.call_args_list[1].args[0]
+        assert "admin_audit" in cursor.execute.call_args_list[2].args[0]

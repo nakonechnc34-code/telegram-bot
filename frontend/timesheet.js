@@ -1724,8 +1724,9 @@ function setWorkspaceTab(kind, value) {
         byId('settings-matching').hidden = !registrySections.includes(value);
         byId('settings-companies').hidden = !financeSections.includes(value);
         byId('settings-policy-fields').hidden = value !== 'policy';
-        byId('payment-company-form').hidden = value !== 'companies';
-        byId('payment-coefficient-form').hidden = value !== 'coefficients';
+        closeFinanceForms();
+        byId('payment-company-add').hidden=value!=='companies';
+        byId('payment-coefficient-add').hidden=value!=='coefficients';
         byId('payment-company-history').hidden = value === 'policy';
         byId('settings-finance-title').textContent = ({companies:'Компании выплат',coefficients:'Коэффициенты компаний',policy:'Округление выплат'})[value] || 'Выплаты';
         byId('settings-registry-title').textContent = ({employees:'Сопоставления сотрудников',restaurants:'Сопоставления ресторанов',audit:'История изменений'})[value] || 'Постоянные соответствия';
@@ -1742,6 +1743,21 @@ function setWorkspaceTab(kind, value) {
     }
     document.querySelectorAll('[data-' + kind + ']').forEach(button => {
         button.setAttribute('aria-current', String(button.dataset[kind] === value));
+    });
+}
+function closeFinanceForms(){
+    for(const kind of ['company','coefficient']){
+        byId('payment-'+kind+'-form').hidden=true;
+        const button=byId('payment-'+kind+'-add');button.setAttribute('aria-expanded','false');
+        button.textContent=kind==='company'?'Добавить компанию':'Добавить версию';
+    }
+}
+for(const kind of ['company','coefficient']){
+    byId('payment-'+kind+'-add').addEventListener('click',()=>{
+        if(!token||byId('future-panel').hidden||byId('payment-companies').hidden)return;
+        const form=byId('payment-'+kind+'-form'),button=byId('payment-'+kind+'-add'),open=form.hidden;
+        closeFinanceForms();
+        if(open){form.hidden=false;button.setAttribute('aria-expanded','true');button.textContent='Свернуть форму';form.querySelector('input,select')?.focus();}
     });
 }
 for (const kind of ['upload','settings']) {
@@ -2010,7 +2026,7 @@ function showPage(index) {
     if(index===5&&token&&settingsSection==='operations')loadWorkspaceAudit();
     if(index!==5)resetWorkspaceAudit();
     if(index===5&&token&&settingsSection==='kinds')loadKinds();
-    if(index!==5)resetDirectories();
+    if(index!==5){resetDirectories();closeFinanceForms();}
     if (index === 9) {
         if(paymentSection==='history')byId('register-state').value='';
         paymentSection='registers';byId('register-state').disabled=false;byId('register-list-title').textContent='Реестры и резервы';
@@ -2221,7 +2237,7 @@ function resetPayments() {
     paymentSupplementRows = [];
     resetSupplementWorkspace();
     paymentCompanyNames = new Map();
-    resetDirectories();
+    closeFinanceForms();resetDirectories();
     for(const id of ['payment-extra-month','payment-extra-search','payment-extra-state','payment-company-search','payment-company-state','payment-extra-territory','payment-extra-restaurant'])byId(id).value='';
     byId('payment-extra-empty').hidden=true;
     byId('payment-company-empty').hidden=true;
@@ -2279,6 +2295,7 @@ async function savePayment(form, path, body) {
         if (token !== currentToken) return;
         paymentRequests.delete(form);
         form.reset();
+        if(['payment-company-form','payment-coefficient-form'].includes(form.id))closeFinanceForms();
         await openPayments();
         if (token !== currentToken) return;
         if (response.id && (path === paymentApi || path.endsWith('/transition'))) {

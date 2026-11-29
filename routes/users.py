@@ -1,5 +1,5 @@
 from aiohttp import web
-from psycopg2.extras import RealDictCursor
+from psycopg2.extras import RealDictCursor, Json
 from psycopg2 import sql
 from db import get_conn, _run
 from utils.auth_helpers import get_admin_user, denied, require_perm, _is_tu, _sync_get_tu_rests, _is_hr_or_super, _is_hr_position
@@ -151,13 +151,14 @@ def _sync_create_user(data, existing_logins, admin_id=None):
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             try:
                 cur.execute(
-                    """INSERT INTO users (login, password_hash, full_name, personnel_number, phone, birth_date, position, restaurant_key, is_certified, hire_date, citizenship_id, payment_type)
-                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
+                    """INSERT INTO users (login, password_hash, full_name, personnel_number, phone, birth_date, position, restaurant_key, is_certified, hire_date, citizenship_id, payment_type, permissions)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
                     (
                         login, pw_hash, full_name, data.get("personnel_number", ""),
                         data.get("phone", ""), data.get("birth_date", ""), data.get("position", ""),
                         restaurant_key, data.get("is_certified", False), data.get("hire_date", ""),
-                        data.get("citizenship_id"), data.get("payment_type", "hourly")
+                        data.get("citizenship_id"), data.get("payment_type", "hourly"),
+                        Json({"control_access": True} if _private_guest_position(data.get("position")) else {})
                     )
                 )
             except Exception as e:
@@ -241,6 +242,18 @@ def _sync_update_user(uid, updates):
         return "invalid_payment_type"
     with get_conn() as conn:
         with conn.cursor() as cur:
+            # Serialize role and permission changes for the same employee.
+            if "position" in updates or "guest_control_access" in updates:
+                cur.execute("SELECT position, COALESCE(is_fired,FALSE), COALESCE(is_super_admin,FALSE) FROM users WHERE user_id = %s FOR UPDATE", (uid,))
+                current = cur.fetchone()
+                if not current:
+                    return "not_found"
+                previous_guest = _private_guest_position(current[0])
+                effective_guest = _private_guest_position(updates.get("position", current[0]))
+                if "guest_control_access" in updates and (type(updates["guest_control_access"]) is not bool or not effective_guest or current[1] or current[2]):
+                    return "invalid_guest_control_access"
+                if previous_guest and not effective_guest:
+                    cur.execute("UPDATE users SET permissions = COALESCE(permissions,'{}'::jsonb) - 'control_access' WHERE user_id = %s", (uid,))
             for k, v in updates.items():
                 if k in allowed_simple:
                     if k == "citizenship_id" and v == "":
@@ -255,7 +268,17 @@ def _sync_update_user(uid, updates):
             if "is_admin" in updates:
                 cur.execute("UPDATE users SET is_admin = %s WHERE user_id = %s", (bool(updates["is_admin"]), uid))
                 if not updates["is_admin"]:
-                    cur.execute("UPDATE users SET permissions = '{}'::jsonb, is_super_admin = FALSE WHERE user_id = %s", (uid,))
+                    cur.execute("""UPDATE users SET permissions = CASE
+                        WHEN lower(btrim(COALESCE(position,''))) = 'тайный гость'
+                             AND permissions->'control_access' = 'true'::jsonb
+                        THEN '{"control_access":true}'::jsonb ELSE '{}'::jsonb END,
+                        is_super_admin = FALSE WHERE user_id = %s""", (uid,))
+            if "guest_control_access" in updates:
+                if updates["guest_control_access"]:
+                    cur.execute("""UPDATE users SET permissions = jsonb_set(COALESCE(permissions,'{}'::jsonb),
+                        '{control_access}', 'true'::jsonb, true) WHERE user_id = %s""", (uid,))
+                else:
+                    cur.execute("UPDATE users SET permissions = COALESCE(permissions,'{}'::jsonb) - 'control_access' WHERE user_id = %s", (uid,))
     return None
 
 
@@ -279,11 +302,19 @@ async def handle_admin_user_update(request):
         return web.json_response({"error": "forbidden"}, status=403)
 
     updates = body.get("updates") or {}
+    if not isinstance(updates, dict):
+        return web.json_response({"error": "invalid_updates"}, status=400)
+    if "guest_control_access" in updates and not _is_hr_or_super(admin):
+        return denied(403)
+    if "guest_control_access" in updates and type(updates["guest_control_access"]) is not bool:
+        return web.json_response({"error": "invalid_guest_control_access"}, status=400)
     if _private_guest_position(updates.get("position")) and not _is_hr_or_super(admin):
         return denied(403)
     target = await _run(_sync_get_user_by_id, uid)
     if not target:
         return web.json_response({"error": "not_found"}, status=404)
+    if "guest_control_access" in updates and (not _private_guest_position(updates.get("position", target.get("position"))) or target.get("is_fired") or target.get("is_super_admin")):
+        return web.json_response({"error": "invalid_guest_control_access"}, status=400)
     if "is_admin" in updates and not admin["is_super_admin"]:
         return web.json_response({"error": "forbidden_is_admin"}, status=403)
     if target.get("is_super_admin") and not admin["is_super_admin"]:

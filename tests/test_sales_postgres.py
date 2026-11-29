@@ -18,7 +18,7 @@ DSN = os.getenv("SALES_TEST_DSN")
 pytestmark = pytest.mark.skipif(not DSN, reason="SALES_TEST_DSN not configured")
 
 
-def test_sales_postgres_dashboard_plans_and_scope(monkeypatch):
+def test_sales_postgres_dashboard_plans_and_scope(monkeypatch, tmp_path):
     class FixedClock(datetime):
         @classmethod
         def now(cls, tz=None):
@@ -195,6 +195,96 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch):
                 workbook.close()
             forbidden = await sales.export_sales.__wrapped__(Request(body={**day, "restaurant_key":"b"}, admin=manager))
             assert forbidden.status == 403
+
+            # Exercise real XLSX parsing, upload, replacement and deletion
+            # with PostgreSQL, not pre-seeded records or mocked write queries.
+            from aiohttp.web import FileField
+            from multidict import CIMultiDict, CIMultiDictProxy
+            from openpyxl import Workbook
+
+            class UploadRequest(Request):
+                async def post(self):
+                    return self["form"]
+
+            monkeypatch.setattr(sales, "_upload_dir", lambda: str(tmp_path))
+
+            def report_bytes(rows):
+                book = Workbook()
+                sheet = book.active
+                sheet.append(["Учетный день", "Торговое предприятие", "Тип оплаты",
+                              "Сумма со скидкой", "Количество чеков", "Час открытия"])
+                for row in rows:
+                    sheet.append(row)
+                stream = BytesIO()
+                book.save(stream)
+                book.close()
+                return stream.getvalue()
+
+            async def upload(payload, user=admin, key="a", status=200):
+                field = FileField("file", "iiko.xlsx", BytesIO(payload),
+                                  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                  CIMultiDictProxy(CIMultiDict()))
+                response = await sales.upload_sales_file.__wrapped__(
+                    UploadRequest(form={"file":field, "restaurant_key":key}, admin=user, user=user))
+                assert response.status == status, response.text
+                return json.loads(response.text).get("import_id")
+
+            async def delete(import_id, user=admin, status=200):
+                response = await sales.delete_sales_import.__wrapped__(
+                    Request(body={"import_id":import_id}, admin=user))
+                assert response.status == status, response.text
+                return json.loads(response.text)
+
+            async def snapshot(table, date_column):
+                # Table names are fixed test constants, never external input.
+                rows = await conn.fetch(
+                    f"SELECT restaurant_key, {date_column}::text AS day, "
+                    f"SUM({'total_amount' if table == 'sales_records' else 'total_sales'}) AS amount "
+                    f"FROM {table} WHERE {date_column} BETWEEN '2026-11-25' AND '2026-11-26' "
+                    f"GROUP BY restaurant_key, {date_column}")
+                return {(r["restaurant_key"],r["day"]):int(r["amount"]) for r in rows}
+
+            async def assert_snapshot(expected):
+                assert await snapshot("sales_records","sale_date") == expected
+                assert await snapshot("sales_daily_summary","summary_date") == expected
+
+            original = report_bytes([
+                ["2026-11-25","A","Cash",100,1,10],
+                ["2026-11-25","B","Cash",300,3,10],
+                ["2026-11-26","A","App",400,4,11],
+            ])
+            first = await upload(original)
+            assert first
+            expected = {("a","2026-11-25"):100, ("b","2026-11-25"):300,
+                        ("a","2026-11-26"):400}
+            await assert_snapshot(expected)
+            # A manager cannot delete an import containing another territory.
+            await delete(first, manager, 403)
+            await upload(original, manager, key="b", status=403)
+            await assert_snapshot(expected)
+
+            corrected = report_bytes([["2026-11-25","A","Cash",250,2,10]])
+            second = await upload(corrected)
+            expected[("a","2026-11-25")] = 250
+            await assert_snapshot(expected)
+            third = await upload(corrected)
+            assert len({first,second,third}) == 3
+            await assert_snapshot(expected)
+            assert await conn.fetchval("SELECT status FROM sales_imports WHERE id=$1", second) == "replaced"
+            assert await conn.fetchval("SELECT status FROM sales_imports WHERE id=$1", first) == "completed"
+
+            assert (await delete(second))["deleted_records"] == 0
+            await assert_snapshot(expected)
+            # Removing the old multi-restaurant import cannot erase its newer
+            # replacement, but must remove the two rows it still owns.
+            assert (await delete(first))["deleted_records"] == 2
+            await assert_snapshot({("a","2026-11-25"):250})
+            assert (await delete(third))["deleted_records"] == 1
+            await assert_snapshot({})
+            await delete(third, status=404)
+            # Previously loaded dates outside the test import remain intact.
+            assert await conn.fetchval(
+                "SELECT SUM(total_amount) FROM sales_records WHERE restaurant_key='a' AND sale_date='2026-11-28'") == 1399
 
         finally:
             await conn.execute("RESET search_path")

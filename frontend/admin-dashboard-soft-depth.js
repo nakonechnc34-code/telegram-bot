@@ -124,6 +124,10 @@ document.addEventListener('DOMContentLoaded', () => {
     trigger.addEventListener('click', open);
     dialog.querySelector('.workspace-dialog__header button').addEventListener('click', () => dialog.close());
     input.addEventListener('input', render);
+    // Search fields may consume the browser's default Escape action.
+    dialog.addEventListener('keydown', e => {
+        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); dialog.close(); }
+    });
     input.addEventListener('keydown', e => {
         if (e.key === 'Enter') { e.preventDefault(); list.querySelector('button')?.click(); }
         if (e.key === 'ArrowDown') { e.preventDefault(); list.querySelector('button')?.focus(); }

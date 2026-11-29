@@ -20,7 +20,8 @@ test('Sales desktop sidebar shows the current section and restores reports navig
   await openSales(page);
   const sidebar = page.locator('#sales-sidebar');
   await expect(sidebar).toHaveCSS('width', '208px');
-  await expect(sidebar.getByRole('button', { name: 'Дашборд' })).toHaveAttribute('aria-current', 'page');
+  await expect(sidebar.getByRole('button', { name: 'Обзор' })).toHaveAttribute('aria-current', 'page');
+  expect(await sidebar.locator('[data-view]').evaluateAll(nodes=>nodes.map(n=>n.dataset.view))).toEqual(['overview','restaurants','plans','factors','channels','deviations','reports','imports','settings']);
   const reports = sidebar.getByRole('button', { name: 'Отчёты' });
   await expect(reports).toBeVisible();
   await reports.click();
@@ -136,7 +137,7 @@ test('Executive restaurant analytics show real API metrics and distinguish missi
   await nav.getByRole('button',{name:'Факторы роста',exact:true}).click();
   await expect(result.getByRole('row').filter({hasText:'Ресторан А'}).locator('td').nth(1)).toContainText('200');
   await expect(result.getByRole('row').filter({hasText:'Ресторан Б'}).locator('td').nth(1)).toHaveText('—');
-  await nav.getByRole('button',{name:'Скидки',exact:true}).click();
+  await page.locator('#v47-discount-detail').click();
   await expect(result.getByRole('row').filter({hasText:'Ресторан Б'}).locator('td').nth(1)).toHaveText('—');
   await nav.getByRole('button',{name:'Отклонения',exact:true}).click();
   await expect(result.getByRole('row').filter({hasText:'Ресторан Б'})).toHaveCount(1);
@@ -157,7 +158,7 @@ test('Plan-fact edits a daily plan and does not fabricate partial or absent valu
     ]};
     await route.fulfill({json:{success:true,data}});
   });
-  await page.locator('#sales-sidebar').getByRole('button',{name:'План-факт',exact:true}).click();
+  await page.locator('#sales-sidebar').getByRole('button',{name:'План и факт',exact:true}).click();
   const a=page.locator('#exec-plan-table tbody tr').filter({hasText:'Ресторан А'});
   const b=page.locator('#exec-plan-table tbody tr').filter({hasText:'Ресторан Б'});
   await expect(a.locator('td').nth(0)).toHaveText('—');
@@ -195,10 +196,10 @@ test('Executive quick search and favorite reports persist across reloads', async
   await page.keyboard.press('Control+k');
   const dialog=page.getByRole('dialog',{name:'Быстрый поиск'});
   await expect(dialog).toBeVisible();
-  await dialog.getByRole('searchbox').fill('План-факт');
+  await dialog.getByRole('searchbox').fill('План и факт');
   await dialog.getByRole('searchbox').press('Enter');
   await expect(dialog).toHaveCount(0);
-  await expect(page.locator('#view-title')).toHaveText('План-факт');
+  await expect(page.locator('#view-title')).toHaveText('План и факт');
   await page.locator('#sales-sidebar [data-view="reports"]').click();
   await page.getByRole('button',{name:'В избранное: Почасовая выручка',exact:true}).click();
   const favorites=page.locator('.executive-report-shortcuts').filter({hasText:'Избранные отчёты'});

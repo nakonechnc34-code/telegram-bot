@@ -2212,8 +2212,8 @@ function formatPaymentCents(cents) {
 }
 function paymentAmount(value) {return value.trim().replace(',', '.');}
 function paymentFields(form) {return Object.fromEntries(new FormData(form));}
-function rememberPaymentRequest(form, body, key) {
-    const signature = JSON.stringify(body);
+function rememberPaymentRequest(form, body, key, scope='') {
+    const signature = JSON.stringify([scope,body]);
     const prior = paymentRequests.get(form);
     const id = prior?.signature === signature ? prior.id : crypto.randomUUID();
     paymentRequests.set(form,{signature,id});
@@ -2847,7 +2847,8 @@ byId('payment-transition').addEventListener('submit',event => {
     const form = event.currentTarget, data = paymentFields(form);
     const body = {action:form.dataset.action,reason:data.reason,actual_date:data.actual_date,external_reference:data.external_reference,
         amount:paymentAmount(data.amount)};
-    savePayment(form,paymentApi+'/'+paymentSelection.id+'/transition',rememberPaymentRequest(form,body,'operation_id'));
+    const path=paymentApi+'/'+paymentSelection.id+'/transition';
+    savePayment(form,path,rememberPaymentRequest(form,body,'operation_id',path));
 });
 for (const [id,path] of [['payment-company-form','companies'],['payment-coefficient-form','companies']]) {
     byId(id).addEventListener('submit',event => {

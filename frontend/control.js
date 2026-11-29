@@ -117,7 +117,16 @@ async function openTasks(){$('haccpPanel').hidden=true;
  for(const t of data.tasks.filter(x=>x.status===status)){const box=document.createElement('fieldset');box.dataset.notificationSource=String(t.id);const p=document.createElement('p');p.textContent=t.description+' · '+t.restaurant_key+(t.critical?' · Критическое':'')+(t.overdue?' · Просрочено':'');box.append(p);
  const meta=document.createElement('p');meta.textContent='Ответственный: '+(t.assignee_id||'не назначен')+'; срок: '+(t.due_at?new Date(t.due_at).toLocaleString():'не назначен');box.append(meta);
  let comment='';field(box,'Комментарий','',v=>comment=v);
- async function change(action,extra={}){try{await api('tasks/change',{id:t.id,action,comment,...extra});await openTasks()}catch(e){$('taskStatus').textContent=e.message}}
+ let changing=false;const taskSession=token;
+ async function change(action,extra={}){
+  if(changing||taskSession!==token||!box.isConnected||$('tasksPanel').hidden)return;
+  changing=true;const enabled=[...box.querySelectorAll('button,input')].filter(el=>!el.disabled);enabled.forEach(el=>el.disabled=true);
+  try{
+   await api('tasks/change',{id:t.id,action,comment,...extra});
+   if(taskSession===token&&box.isConnected&&!$('tasksPanel').hidden)await openTasks();
+  }catch(e){if(taskSession===token&&box.isConnected)$('taskStatus').textContent=e.status===409?'Статус задачи изменился. Откройте список задач заново и проверьте результат.':e.message}
+  finally{changing=false;enabled.forEach(el=>el.disabled=false)}
+ }
  if(data.manager&&['new','in_progress'].includes(status)){const management=document.createElement('div');management.className='desktop-task-management';box.append(management);let assignee='',due='';field(management,'ID сотрудника',t.assignee_id||'',v=>assignee=v,'number');assignee=t.assignee_id||'';field(management,'Срок','',v=>due=v,'datetime-local');action(management,'Назначить',()=>{if(!assignee||!due){$('taskStatus').textContent='Укажите сотрудника и срок';return}change('assign',{assignee_id:Number(assignee),due_at:new Date(due).toISOString()})})}
  if(t.assignee_id===data.user_id&&status==='new')action(box,'В работу',()=>change('start'));
  if(t.assignee_id===data.user_id&&status==='in_progress'){const photo=document.createElement('input');photo.type='file';photo.accept='image/jpeg,image/png';const label=document.createElement('label');label.textContent='Фото устранения (обязательно)';label.append(photo);box.append(label);action(box,'На проверку',async()=>{const file=photo.files[0];if(!file||file.size>5*1024*1024||!['image/jpeg','image/png'].includes(file.type)){$('taskStatus').textContent='Прикрепите JPG или PNG до 5 МБ';return}const session=token;try{const encoded=await fileBase64(file);if(session===token)await change('submit',{photo:encoded})}catch(e){$('taskStatus').textContent=e.message}})}

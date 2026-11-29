@@ -2202,12 +2202,17 @@ def _sync_approval_transition(user, key, month, action, comment, revision):
             privileged = _is_hr_or_super(user)
             if action == "approve" and not _can_approve_timesheet(user):
                 return 403, {"error": "forbidden"}
-            if not privileged and (restaurant["territory_manager_id"] != user["user_id"] or action != "submit"):
+            assigned_tu = _is_tu(user) and restaurant["territory_manager_id"] == user["user_id"]
+            if action in ("tu_confirm", "submit"):
+                if not assigned_tu:
+                    return 403, {"error": "forbidden"}
+            elif not privileged:
                 return 403, {"error": "forbidden"}
             cur.execute("INSERT INTO timesheet_approvals(restaurant_key,month_start) VALUES (%s,%s) ON CONFLICT DO NOTHING", (key,month))
             cur.execute("SELECT status,revision FROM timesheet_approvals WHERE restaurant_key=%s AND month_start=%s FOR UPDATE", (key,month))
             row = cur.fetchone()
-            transitions = {("draft","submit"):"pending", ("returned","submit"):"pending",
+            transitions = {("draft","tu_confirm"):"tu_approved", ("returned","tu_confirm"):"tu_approved",
+                           ("tu_approved","submit"):"pending",
                            ("pending","approve"):"approved", ("pending","return"):"returned",
                            ("approved","reopen"):"returned"}
             target = transitions.get((row["status"],action))
@@ -2278,7 +2283,7 @@ async def handle_approval_transition(request):
         comment = body.get("comment", "")
         if not isinstance(key,str) or not key or len(key)>255 or month.day != 1:
             raise ValueError()
-        if action not in ("submit","approve","return","reopen") or type(revision) is not int or not 0 <= revision < 2147483647:
+        if action not in ("tu_confirm","submit","approve","return","reopen") or type(revision) is not int or not 0 <= revision < 2147483647:
             raise ValueError()
         if not isinstance(comment,str) or len(comment)>2000 or (action in ("return","reopen") and not comment.strip()):
             raise ValueError()
@@ -2306,7 +2311,11 @@ def _sync_approval_status(user, key, month):
                            FROM timesheet_approval_history h LEFT JOIN users u ON u.user_id=h.actor_id
                            WHERE h.restaurant_key=%s AND h.month_start=%s AND h.revision<=%s
                            ORDER BY h.revision DESC""", (key,month,row["revision"]))
-            return {**row,"can_review":privileged,"can_approve":_can_approve_timesheet(user),"history":[dict(h) for h in cur.fetchall()]}
+            assigned_tu = bool(_is_tu(user) and restaurant["territory_manager_id"] == user["user_id"])
+            return {**row,"can_review":privileged,"can_approve":_can_approve_timesheet(user),
+                    "can_confirm_tu":assigned_tu and row["status"] in ("draft","returned"),
+                    "can_submit":assigned_tu and row["status"] == "tu_approved",
+                    "history":[dict(h) for h in cur.fetchall()]}
 
 
 def _sync_approval_overview(user, month):

@@ -1163,7 +1163,7 @@ for (const [id, resource] of [['kol-plan-form','plans'],['kol-attribution-form',
 
 const pageNames = ['Главная','Табели','Начисления','Отчёты','Согласование','Настройки','Загрузка табеля','Ставки сотрудников','Выплаты','Реестры','История загрузок','Сотрудники','КОЛ'];
 
-const approvalLabels = {draft:'Черновик',pending:'На согласовании',approved:'Утверждён',returned:'Возвращён на доработку'};
+const approvalLabels = {draft:'Подготовлен',tu_approved:'Утверждён ТУ',pending:'На согласовании HR',approved:'Утверждён HR',returned:'Возвращён на доработку'};
 let approvalVersion = 0;
 let approvalOverviewVersion = 0;
 function resetApproval(){
@@ -1177,13 +1177,11 @@ function approvalFlow(status){
     const flow=document.createElement('ol');
     flow.className='flow';
     flow.setAttribute('aria-label','Этапы согласования');
-    const stages=[['draft','Подготовка'],['pending','На согласовании HR'],['approved','Утверждено HR']];
-    const current=stages.findIndex(([key])=>key===status);
-    for (const [index,[key,label]] of stages.entries()){
+    const stages=[['draft','Подготовлен'],['tu_approved','Утверждён ТУ'],['pending','На согласовании HR'],['approved','Утверждён HR']];
+    for (const [key,label] of stages){
         const item=document.createElement('li');
         item.textContent=label;
         if (key===status){item.className='current';item.setAttribute('aria-current','step');}
-        else if (current>=0 && index<current)item.className='complete';
         flow.append(item);
     }
     if(status==='returned'){
@@ -1253,8 +1251,9 @@ async function loadApproval(){
             history.append(line);
         }
         const options=[];
-        if(['draft','returned'].includes(data.status))options.push(['submit','Отправить на согласование']);
-        if(data.can_approve&&data.status==='pending')options.push(['approve','Утвердить']);
+        if(data.can_confirm_tu && ['draft','returned'].includes(data.status))options.push(['tu_confirm','Утвердить от имени ТУ']);
+        if(data.can_submit && data.status==='tu_approved')options.push(['submit','Отправить HR']);
+        if(data.can_approve&&data.status==='pending')options.push(['approve','Утвердить HR']);
         if(data.can_review&&data.status==='pending')options.push(['return','Вернуть на доработку']);
         if(data.can_review&&data.status==='approved')options.push(['reopen','Открыть повторно']);
         for(const [action,label] of options){
@@ -1262,6 +1261,7 @@ async function loadApproval(){
             button.addEventListener('click',async()=>{
                 const comment=byId('approval-comment').value.trim();
                 if(['return','reopen'].includes(action)&&!comment){status.textContent='Укажите причину';return;}
+                if(action==='tu_confirm'&&!window.confirm('Утвердить табель от имени ТУ за '+month+'? Период будет закрыт для правок.'))return;
                 if(action==='approve'&&!window.confirm('Утвердить табель за '+month+'? Начисления будут зафиксированы.'))return;
                 for(const b of actions.querySelectorAll('button'))b.disabled=true;
                 try{
@@ -1638,7 +1638,7 @@ async function loadHomeMonth() {
     }
     const statuses = approval.status === 'fulfilled' ? approval.value.restaurants : null;
     if (Array.isArray(statuses) && statuses.length) {
-        const reviewed = statuses.filter(r=>r.status==='pending').length;
+        const reviewed = statuses.filter(r=>['tu_approved','pending'].includes(r.status)).length;
         const approved = statuses.filter(r=>r.status==='approved').length;
         byId('home-review').textContent = reviewed;
         byId('home-approved').textContent = approved;

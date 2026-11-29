@@ -183,7 +183,7 @@
     }
     const executiveChannelViews=new Set(['overview','restaurants','channels','factors','deviations','discounts']);
     const executiveChannelLabels={all:'Все каналы',hall:'Зал',delivery:'Доставка',other:'Не распределено'};
-    function syncExecutiveChannelFilter(){DOM.workspace.dataset.salesView=state.view;document.getElementById('sales-channel-field').hidden=!executiveChannelViews.has(state.view);document.getElementById('sales-territory-field').hidden=!(executiveChannelViews.has(state.view)||state.view==='plans');}
+    function syncExecutiveChannelFilter(){DOM.workspace.dataset.salesView=state.view;if(state.view!=='overview'){document.querySelector('.v47-page-actions .v47-workspace-select')?.remove();document.querySelector('.v47-page-actions #executive-customize')?.remove();}document.getElementById('sales-channel-field').hidden=!executiveChannelViews.has(state.view);document.getElementById('sales-territory-field').hidden=!(executiveChannelViews.has(state.view)||state.view==='plans');}
     async function loadDashboard() {
         syncExecutiveChannelFilter();
         if(state.view==='reports' && state.reportIndex!==null)return;
@@ -628,8 +628,9 @@
         bar.innerHTML='<div class="executive-profile-bar"><label>Рабочее пространство <select class="form-input" id="executive-profile-select"></select></label><button type="button" class="btn btn-secondary" id="executive-customize" aria-expanded="false">Настроить дашборд</button></div><div class="executive-layout-options" hidden></div>';
         grid.before(bar);
         const toggle=bar.querySelector('#executive-customize'), options=bar.querySelector('.executive-layout-options'), profileSelect=bar.querySelector('#executive-profile-select');
-        const actions=document.querySelector('.v47-page-actions');actions.querySelector('#executive-customize')?.remove();actions.prepend(toggle);
-        options.prepend(bar.querySelector('.executive-profile-bar'));
+        const actions=document.querySelector('.v47-page-actions');actions.querySelector('#executive-customize')?.remove();actions.querySelector('.v47-workspace-select')?.remove();
+        const profileControl=profileSelect.closest('label');profileControl.className='v47-workspace-select';profileControl.replaceChildren(profileSelect);profileSelect.setAttribute('aria-label','Рабочее пространство');actions.prepend(profileControl,toggle);
+        bar.querySelector('.executive-profile-bar')?.remove();
         const fillProfiles=()=>{const config=executiveProfiles();profileSelect.replaceChildren();Object.entries(config.profiles).forEach(([id,p])=>{const op=document.createElement('option');op.value=id;op.textContent=p.name;profileSelect.append(op);});profileSelect.value=config.active;};
         fillProfiles();
         const switchProfile=id=>{const config=executiveProfiles();if(!Object.prototype.hasOwnProperty.call(config.profiles,id))return;config.active=id;executiveWriteProfiles(config);Object.assign(layout,normalizeExecutiveLayout(config.profiles[id]));apply();if(editing)refresh();};
@@ -638,7 +639,7 @@
         let editing=false, dragged=null;
         const apply=()=>{layout.order.forEach(id=>{const c=cards.get(id);if(c){grid.append(c);c.hidden=!editing&&layout.hidden.includes(id);c.draggable=editing;c.classList.toggle('executive-editable',editing);const detail=c.querySelector('.executive-metric-open');if(detail)detail.disabled=editing;}});const chart=DOM.content.querySelector('.sales-chart-filter-layout');if(chart){chart.dataset.chartSize=layout.chartSize;chart.dataset.chartWidth=layout.chartWidth;layout.widgets.forEach(id=>{const w=widgets.get(id);if(w){chart.append(w);w.hidden=!editing&&layout.hiddenWidgets.includes(id);w.classList.toggle('v47-wide',layout.wideWidgets.includes(id));w.classList.toggle('v47-editing',editing);w.draggable=editing;}});}grid.closest('.v47-overview').classList.toggle('v47-compact',layout.compact);};
         const refresh=()=>{
-            const profileBar=options.querySelector('.executive-profile-bar')||bar.querySelector('.executive-profile-bar');options.replaceChildren(profileBar);
+            options.replaceChildren();
             layout.order.forEach(id=>{
                 const card=cards.get(id);if(!card)return;
                 const line=document.createElement('div');line.className='executive-layout-option';

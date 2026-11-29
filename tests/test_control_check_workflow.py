@@ -61,3 +61,50 @@ def test_guest_check_creates_corrective_task_only_with_required_evidence(setup_c
     assert conn.execute.await_count == 2
     assert "UPDATE control_checks" in conn.execute.call_args_list[0].args[0]
     assert conn.execute.call_args_list[1].args[1:] == (42, "0:0", "Clean equipment", True)
+
+
+def test_guest_report_is_scoped_to_own_completed_check(setup_check):
+    conn, request = setup_check
+    conn.fetchrow.return_value = None
+    response = asyncio.run(control.check_report(request))
+    assert response.status == 404
+    query, *args = conn.fetchrow.call_args.args
+    assert "c.completed_at IS NOT NULL" in query
+    assert "c.guest_id=$3" in query
+    assert "c.restaurant_key=ANY($2)" in query
+    assert args == [42, [], 123]
+
+
+def test_report_contains_only_read_only_answers_without_identity(setup_check):
+    from datetime import datetime, timezone
+    conn, request = setup_check
+    conn.fetchrow.return_value = {
+        "completed_at": datetime(2026, 11, 29, tzinfo=timezone.utc),
+        "score": 50,
+        "answers": '{"0:0":"no","0:1":"yes","0:2":"Private Name","other":"yes"}',
+        "definition": {"sections": [{"title":"Kitchen", "questions":[
+            {"text":"Clean", "critical":True},
+            {"text":"Safe"},
+            {"text":"Optional"}]}]},
+        "completed_by":123, "guest_id":123,
+    }
+    response = asyncio.run(control.check_report(request))
+    assert response.status == 200
+    assert response.headers["Cache-Control"] == "no-store"
+    payload = json.loads(response.text)
+    assert set(payload) == {"completed_at","score","sections"}
+    assert payload["score"] == 50
+    assert payload["sections"][0]["questions"] == [
+        {"text":"Clean","answer":"no","critical":True},
+        {"text":"Safe","answer":"yes","critical":False},
+        {"text":"Optional","answer":None,"critical":False}]
+    assert "Private Name" not in response.text
+    conn.execute.assert_not_called()
+
+
+@pytest.mark.parametrize("bad_id",[True,0,-1,None,{},2**63])
+def test_report_rejects_invalid_id(setup_check,bad_id):
+    conn, request = setup_check
+    request.json.return_value = {"id":bad_id}
+    assert asyncio.run(control.check_report(request)).status == 400
+    conn.fetchrow.assert_not_called()

@@ -44,7 +44,7 @@ def token_hash(request):
 
 MOBILE_PATHS = frozenset({
     "/api/control/me", "/api/control/checks", "/api/control/checks/complete",
-    "/api/control/checks/photo", "/api/control/checks/report", "/api/control/checks/report/photo", "/api/control/checks/operational", "/api/control/checks/operational/pdf",
+    "/api/control/checks/photo", "/api/control/checks/report", "/api/control/checks/report/photo", "/api/control/checks/operational", "/api/control/checks/operational/pdf", "/api/control/checks/operational/evidence",
     "/api/control/assignment-catalog", "/api/control/guests", "/api/control/checks/assign",
     "/api/control/tasks", "/api/control/tasks/change", "/api/control/tasks/evidence", "/api/control/tasks/evidence/photo",
     "/api/control/checks/draft", "/api/control/checks/draft/save",
@@ -992,8 +992,34 @@ async def task_evidence_photo(request):
             if kind == "before" else "JOIN control_task_photos p ON p.task_id=t.id")
     async with db.get_pool(request.app).acquire() as conn:
         row = await conn.fetchrow("""SELECT p.content FROM control_tasks t JOIN control_checks c ON c.id=t.check_id
-            """ + join + """ WHERE t.id=$1 AND p.id=$2 AND (($3::text[] IS NULL OR c.restaurant_key=ANY($3))
-            AND ($4::boolean OR t.assignee_id=$5) OR ($6::boolean AND c.completed_at IS NOT NULL))""", tid, int(raw), scope, manager, user["user_id"], _is_hr_or_super(user))
+            """ + join + """ WHERE t.id=$1 AND p.id=$2 AND ($3::text[] IS NULL OR c.restaurant_key=ANY($3))
+            AND ($4::boolean OR t.assignee_id=$5)""", tid, int(raw), scope, manager, user["user_id"])
+    if not row:
+        return web.Response(status=404, headers=NO_STORE)
+    return await safe_photo_response(row["content"])
+
+
+@routes.post("/api/control/checks/operational/evidence")
+async def operational_evidence_photo(request):
+    user = await control_user(request)
+    if not user or is_mystery_guest(user):
+        return web.Response(status=403, headers=NO_STORE)
+    try:
+        body = await request.json()
+        tid, kind, raw = body["id"], body["kind"], body["photo_id"]
+        if not valid_control_id(tid) or kind not in ("before", "after") or not isinstance(raw, str) or not raw.isascii() or not raw.isdecimal() or len(raw)>19 or not valid_control_id(int(raw)):
+            raise ValueError()
+    except (ValueError, TypeError, KeyError):
+        return web.Response(status=400, headers=NO_STORE)
+    scope = await completed_report_scope(user)
+    manager = completed_report_task_view(user)
+    # Both variants bind the evidence to the exact authorized task.
+    join = ("JOIN control_check_photos p ON p.check_id=t.check_id AND p.question_key=t.question_key"
+            if kind == "before" else "JOIN control_task_photos p ON p.task_id=t.id")
+    async with db.get_pool(request.app).acquire() as conn:
+        row = await conn.fetchrow("""SELECT p.content FROM control_tasks t JOIN control_checks c ON c.id=t.check_id
+            """ + join + """ WHERE t.id=$1 AND p.id=$2 AND c.completed_at IS NOT NULL AND ($3::text[] IS NULL OR c.restaurant_key=ANY($3))
+            AND ($4::boolean OR t.assignee_id=$5)""", tid, int(raw), scope, manager, user["user_id"])
     if not row:
         return web.Response(status=404, headers=NO_STORE)
     return await safe_photo_response(row["content"])

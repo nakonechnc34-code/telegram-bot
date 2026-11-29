@@ -472,43 +472,64 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 })();
 
-/* Platform launcher: plain links only; no token transfer or automatic sign-in. */
+/* Platform launcher: visual navigation only; no token transfer or automatic sign-in. */
 document.addEventListener('DOMContentLoaded',()=>{
     const trigger=$('workspace-platforms'),app=$('app');
     if(!trigger||!app||typeof HTMLDialogElement==='undefined')return;
     const dialog=document.createElement('dialog');
+    dialog.id='workspace-platform-dialog';
     dialog.className='workspace-dialog workspace-platform-dialog';
-    dialog.setAttribute('aria-label','Платформы WOKKER');
-    dialog.innerHTML='<header class="workspace-settings-head"><div><h3>Платформы WOKKER</h3><p>Независимые системы и условия входа</p></div><button type="button" class="btn btn--ghost" aria-label="Закрыть платформы">✕</button></header><div class="workspace-platform-list"></div>';
+    dialog.setAttribute('aria-labelledby','workspace-platform-title');
+    dialog.innerHTML='<header class="workspace-platform-head"><div><div class="workspace-platform-eyebrow">WOKKER · ЕДИНОЕ ПРОСТРАНСТВО</div><h3 id="workspace-platform-title">Платформы WOKKER</h3><p>Выберите систему для работы</p></div><button type="button" class="workspace-platform-close" aria-label="Закрыть платформы"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></header><div class="workspace-platform-list"></div><footer class="workspace-platform-footer"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg><span>Каждая платформа использует собственные условия входа. Переход открывается в новой вкладке.</span></footer>';
     app.append(dialog);
     const list=dialog.querySelector('.workspace-platform-list');
     const active=()=>!!ME&&!!getToken()&&getComputedStyle(app).display!=='none';
+    // SVG markup is a fixed local allowlist, not data returned by the server.
+    const icons={
+        admin:'<rect x="3" y="3" width="18" height="18" rx="3"/><path d="M3 9h18M10 9v12"/>',
+        sales:'<path d="M3 3v18h18M7 16v-4m5 4V8m5 8V5"/>',
+        timesheet:'<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18"/><circle cx="12" cy="15.5" r="3"/><path d="M12 14v2l1.5 1"/>',
+        academy:'<path d="m2 9 10-5 10 5-10 5-10-5Zm4 2v6c3 3 9 3 12 0v-6m4-2v7"/>',
+        control:'<path d="m12 3 8 3v6c0 4-4 7-8 9-4-2-8-5-8-9V6l8-3Z"/><path d="m8 12 3 3 5-6"/>',
+        arrow:'<path d="M7 17 17 7M7 7h10v10"/>',
+        lock:'<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>',
+        current:'<path d="m5 12 4 4 10-10"/>'
+    };
+    const icon=(name)=>'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+icons[name]+'</svg>';
     trigger.addEventListener('click',()=>{
         if(!active()||document.querySelector('dialog[open]')||$('modal-overlay').classList.contains('show'))return;
         list.replaceChildren();
-        const granted=key=>['role','direct'].includes(workspacePermissionCell(ME,key));
-        const sales=granted('sales_access');
-        const tab=granted('timesheet_access');
-        const control=granted('control_access');
         const entries=[
-            ['WOKKER Admin','Текущее рабочее пространство',null],
-            ['WOKKER Sales',sales?'Отдельный вход по логину и паролю':workspacePermissionCell(ME,'sales_access')==='unknown'?'Доступ не подтверждён':'Нет назначенного доступа',sales?'/sales':null],
-            ['WOKKER Табель',tab?'Отдельная сессия Табеля':workspacePermissionCell(ME,'timesheet_access')==='unknown'?'Доступ не подтверждён':'Нет доступа по текущим правилам',tab?'/timesheet':null],
-            ['WOKKER Academy','Вход через учётную запись сотрудника','/academy'],
-            ['WOKKER Control',control?'Отдельная сессия CONTROL':workspacePermissionCell(ME,'control_access')==='unknown'?'Доступ не подтверждён':'Нет назначенного доступа',control?'/control':null]
+            {id:'admin',name:'WOKKER Admin',description:'Административная панель',detail:'Сотрудники, документы и управление сетью',current:true},
+            {id:'sales',name:'WOKKER Sales',description:'Продажи и аналитика',detail:'Выручка, динамика и отчёты',key:'sales_access',url:'/sales'},
+            {id:'timesheet',name:'WOKKER Табель',description:'Учёт рабочего времени',detail:'Табели, согласование и начисления',key:'timesheet_access',url:'/timesheet'},
+            {id:'control',name:'WOKKER Control',description:'Контроль качества',detail:'Проверки, нарушения и задачи',key:'control_access',url:'/control'},
+            {id:'academy',name:'WOKKER Academy',description:'Обучение персонала',detail:'Курсы, тесты и аттестация',url:'/academy'}
         ];
-        for(const [name,detail,url] of entries){
-            const item=document.createElement(url?'a':'div');
+        for(const entry of entries){
+            const permission=entry.key?workspacePermissionCell(ME,entry.key):null;
+            const allowed=entry.url&&(!entry.key||['role','direct'].includes(permission));
+            const state=entry.current?'current':allowed?'available':'locked';
+            const item=document.createElement(allowed?'a':'div');
             item.className='workspace-platform-item';
-            if(url){item.href=url;item.target='_blank';item.rel='noopener noreferrer';}
-            const title=document.createElement('strong');title.textContent=name;
-            const text=document.createElement('span');text.textContent=detail;
-            item.append(title,text);list.append(item);
+            item.dataset.platform=entry.id;item.dataset.state=state;
+            if(allowed){item.href=entry.url;item.target='_blank';item.rel='noopener noreferrer';}
+            const emblem=document.createElement('span');emblem.className='workspace-platform-emblem';emblem.innerHTML=icon(entry.id);
+            const body=document.createElement('div');body.className='workspace-platform-copy';
+            const name=document.createElement('strong');name.className='workspace-platform-name';name.textContent=entry.name;
+            const subtitle=document.createElement('span');subtitle.className='workspace-platform-subtitle';subtitle.textContent=entry.description;
+            const detail=document.createElement('span');detail.className='workspace-platform-detail';detail.textContent=entry.detail;
+            body.append(name,subtitle,detail);
+            const status=document.createElement('span');status.className='workspace-platform-status';
+            status.textContent=entry.current?'Текущая система':allowed?(entry.id==='academy'?'Вход сотрудника':'Отдельный вход'):permission==='unknown'?'Доступ не подтверждён':'Нет доступа';
+            const action=document.createElement('span');action.className='workspace-platform-action';action.innerHTML=icon(entry.current?'current':allowed?'arrow':'lock');
+            item.append(emblem,body,status,action);list.append(item);
         }
         dialog.showModal();
+        trigger.setAttribute('aria-expanded','true');
     });
     dialog.querySelector('header button').addEventListener('click',()=>dialog.close());
-    dialog.addEventListener('close',()=>list.replaceChildren());
+    dialog.addEventListener('close',()=>{list.replaceChildren();trigger.setAttribute('aria-expanded','false');if(active())trigger.focus();});
     dialog.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();e.stopPropagation();dialog.close();}});
     new MutationObserver(()=>{if(!active()&&dialog.open)dialog.close();}).observe(app,{attributes:true,attributeFilter:['style']});
 });

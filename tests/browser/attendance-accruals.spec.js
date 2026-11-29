@@ -71,7 +71,11 @@ for(const width of [1440,390]){
     await page.locator('#monthly-accrual-detail button').first().click();
     const download=page.waitForEvent('download');await page.locator('#monthly-accrual-export').click();await download;
     expect(exports[0].territory).toBe('20');
-    await page.locator('#monthly-accrual-month').fill('2026-10');
+    await page.locator('#monthly-accrual-rows button').click();
+    await expect(page.locator('#monthly-accrual-detail')).toBeVisible();
+    await page.locator('#monthly-accrual-month').evaluate(el=>{el.value='2026-10';el.dispatchEvent(new Event('change',{bubbles:true}));});
+    await expect(page.locator('#monthly-accrual-detail')).toBeHidden();
+    await expect(page.locator('#monthly-accrual-metrics')).toBeEmpty();
     await expect(page.locator('#monthly-accrual-status')).toHaveText('Начисления не найдены');
     await expect(page.locator('#monthly-accrual-export')).toBeDisabled();
     expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);

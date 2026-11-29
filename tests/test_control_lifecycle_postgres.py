@@ -365,7 +365,16 @@ def test_operational_network_as_of_audit_and_scope():
                     assert response.content_type=="application/pdf" and response.body.startswith(b"%PDF-")
                     assert "attachment" in response.headers["Content-Disposition"]
                 return response
+            incomplete=await pool.fetchval("""INSERT INTO control_checks(restaurant_key,version_id,assigned_by,due_at)
+                VALUES($1,$2,$3,$4) RETURNING id""",rest[0],v1,uid,at)
             with patch.object(control.db,"get_pool",return_value=pool):
+                request=SimpleNamespace(app={},path="/api/control/checks",headers={"Authorization":"Bearer "+token_hr},json=AsyncMock(return_value={}))
+                listed=await control.list_checks(request)
+                assert listed.status==200
+                ids={c["id"] for c in json.loads(listed.text)["checks"]}
+                assert cid in ids and incomplete not in ids
+                await report(token_hr,incomplete,404)
+                await pdf(token_hr,incomplete,404)
                 result=await report(token_admin,cid)
                 net=result["network_comparison"]
                 assert net["rank"]==2 and net["scored_restaurants"]==2 and net["checked_restaurants"]==3

@@ -16,7 +16,7 @@
         <article class="sd-metric"><div class="sd-metric__head"><span class="sd-metric__label">Открытые вопросы</span><span class="sd-metric__icon" aria-hidden="true">?</span></div><strong class="sd-metric__value" id="stat-questions">—</strong></article>
       </div>
       <div id="sd-error" role="alert" hidden></div>
-      <section class="workspace-quick" aria-label="Быстрые переходы"><strong>Быстрые переходы</strong>
+      <section class="workspace-quick" data-workspace-block="quick" aria-label="Быстрые переходы"><strong>Быстрые переходы</strong>
         <button type="button" data-sd-page="users">Сотрудники →</button>
         <button type="button" data-sd-page="medbooks">Медкнижки →</button>
         <button type="button" data-sd-page="restaurants">Рестораны →</button>
@@ -24,11 +24,11 @@
         <button type="button" data-sd-page="audit">История →</button>
       </section>
       <div class="sd-panels">
-        <section class="sd-panel" aria-label="Открытые вопросы">
+        <section class="sd-panel" data-workspace-block="questions" aria-label="Открытые вопросы">
           <div class="sd-panel__head"><h4>Открытые вопросы</h4><button class="sd-link" type="button" data-sd-page="questions">Все вопросы →</button></div>
           <div id="dash-questions" aria-live="polite"><div class="sd-empty">Загрузка…</div></div>
         </section>
-        <section class="sd-panel" aria-label="Новые сотрудники">
+        <section class="sd-panel" data-workspace-block="employees" aria-label="Новые сотрудники">
           <div class="sd-panel__head"><h4>Новые сотрудники</h4><button class="sd-link" type="button" data-sd-page="users">Все сотрудники →</button></div>
           <div id="dash-new-users" aria-live="polite"><div class="sd-empty">Загрузка…</div></div>
         </section>
@@ -126,7 +126,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     };
     const open = () => {
-        if (!authenticatedUI() || dialog.open || document.getElementById('modal-overlay').classList.contains('show')) return;
+        if (!authenticatedUI() || document.querySelector('dialog[open]') || document.getElementById('modal-overlay').classList.contains('show')) return;
         input.value = '';
         render();
         dialog.showModal();
@@ -152,3 +152,93 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!authenticatedUI() && dialog.open) dialog.close();
     }).observe(app, { attributes:true, attributeFilter:['style'] });
 });
+
+/* Workspace 10.5 — browser-only presentation preferences, never credentials or records. */
+(function () {
+    'use strict';
+    const key = 'wokker_workspace_appearance_v1';
+    const defaults = Object.freeze({theme:'light',density:'standard',quick:true,questions:true,employees:true});
+    function normalize(value) {
+        const v = value && typeof value === 'object' ? value : {};
+        return {
+            theme: v.theme === 'dark' ? 'dark' : 'light',
+            density: v.density === 'compact' ? 'compact' : 'standard',
+            quick: typeof v.quick === 'boolean' ? v.quick : true,
+            questions: typeof v.questions === 'boolean' ? v.questions : true,
+            employees: typeof v.employees === 'boolean' ? v.employees : true
+        };
+    }
+    let settings = {...defaults};
+    try { settings = normalize(JSON.parse(localStorage.getItem(key) || '{}')); } catch (_) {}
+    const apply = () => {
+        const root = document.documentElement;
+        root.dataset.workspaceTheme = settings.theme;
+        root.dataset.workspaceDensity = settings.density;
+        for (const name of ['quick','questions','employees']) {
+            root.setAttribute('data-workspace-' + name, settings[name] ? 'show' : 'hide');
+        }
+    };
+    apply();
+    document.addEventListener('DOMContentLoaded', () => {
+        const app = document.getElementById('app');
+        const trigger = document.getElementById('workspace-settings');
+        if (!app || !trigger || typeof HTMLDialogElement === 'undefined') return;
+        const dialog = document.createElement('dialog');
+        dialog.className = 'workspace-dialog workspace-settings-dialog';
+        dialog.setAttribute('aria-labelledby','workspace-settings-title');
+        dialog.innerHTML = `
+            <header class="workspace-settings-head"><div><h3 id="workspace-settings-title">Рабочее пространство</h3><p>Настройки оформления этого браузера</p></div><button type="button" class="btn btn--ghost" id="workspace-settings-close" aria-label="Закрыть настройки">✕</button></header>
+            <div class="workspace-settings-body">
+                <fieldset><legend>Цветовая тема</legend><div class="workspace-choice">
+                    <label><input type="radio" name="wk-theme" value="light"><span>Светлая</span></label>
+                    <label><input type="radio" name="wk-theme" value="dark"><span>Тёмная</span></label>
+                </div></fieldset>
+                <fieldset><legend>Плотность таблиц</legend><div class="workspace-choice">
+                    <label><input type="radio" name="wk-density" value="standard"><span>Стандартная</span></label>
+                    <label><input type="radio" name="wk-density" value="compact"><span>Компактная</span></label>
+                </div></fieldset>
+                <fieldset><legend>Блоки главного экрана</legend>
+                    <label class="workspace-setting-toggle"><input type="checkbox" name="wk-quick"> Быстрые переходы</label>
+                    <label class="workspace-setting-toggle"><input type="checkbox" name="wk-questions"> Открытые вопросы</label>
+                    <label class="workspace-setting-toggle"><input type="checkbox" name="wk-employees"> Новые сотрудники</label>
+                    <p class="workspace-settings-note">Ключевые показатели и уведомления об ошибках всегда видимы.</p>
+                </fieldset>
+                <p id="workspace-settings-status" role="status" class="workspace-settings-note"></p>
+            </div>
+            <footer class="workspace-settings-footer"><button type="button" class="btn btn--ghost" id="workspace-settings-reset">Сбросить</button><button type="button" class="btn btn--primary" id="workspace-settings-save">Сохранить</button></footer>`;
+        app.appendChild(dialog);
+        const syncForm = () => {
+            dialog.querySelectorAll('input[name="wk-theme"]').forEach(el => {el.checked = el.value === settings.theme;});
+            dialog.querySelectorAll('input[name="wk-density"]').forEach(el => {el.checked = el.value === settings.density;});
+            for (const name of ['quick','questions','employees']) dialog.querySelector('[name="wk-' + name + '"]').checked = settings[name];
+        };
+        const status = dialog.querySelector('#workspace-settings-status');
+        const active = () => !!ME && !!getToken() && getComputedStyle(app).display !== 'none';
+        trigger.addEventListener('click', () => {
+            if (!active() || document.querySelector('dialog[open]') || $('modal-overlay').classList.contains('show')) return;
+            syncForm(); status.textContent = ''; dialog.showModal();
+        });
+        dialog.querySelector('#workspace-settings-close').addEventListener('click',()=>dialog.close());
+        dialog.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();e.stopPropagation();dialog.close();}});
+        dialog.querySelector('#workspace-settings-reset').addEventListener('click',()=>{
+            dialog.querySelectorAll('input[type="radio"]').forEach(el=>{el.checked=el.value===defaults.theme||el.value===defaults.density;});
+            dialog.querySelectorAll('input[type="checkbox"]').forEach(el=>{el.checked=true;});
+            status.textContent='Нажмите «Сохранить», чтобы применить стандартные настройки.';
+        });
+        dialog.querySelector('#workspace-settings-save').addEventListener('click',()=>{
+            if (!active()) return dialog.close();
+            settings = normalize({
+                theme:dialog.querySelector('[name="wk-theme"]:checked')?.value,
+                density:dialog.querySelector('[name="wk-density"]:checked')?.value,
+                quick:dialog.querySelector('[name="wk-quick"]').checked,
+                questions:dialog.querySelector('[name="wk-questions"]').checked,
+                employees:dialog.querySelector('[name="wk-employees"]').checked
+            });
+            apply();
+            try { localStorage.setItem(key,JSON.stringify(settings)); }
+            catch (_) { status.textContent='Настройки применены, но браузер не разрешил их сохранить.'; return; }
+            dialog.close();
+        });
+        new MutationObserver(()=>{if(!active()&&dialog.open)dialog.close();}).observe(app,{attributes:true,attributeFilter:['style']});
+    });
+})();

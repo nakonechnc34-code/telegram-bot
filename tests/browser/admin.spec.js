@@ -243,3 +243,40 @@ test('document center respects server rejection and does not display fixture dat
  await expect(page.getByText('Нет доступа к медицинским книжкам',{exact:true})).toBeVisible();
  await expect(page.locator('#med-users-table')).toHaveCount(0);
 });
+
+test('workspace appearance persists across reload without changing navigation or data permissions', async({page})=>{
+    await login(page);
+    await page.locator('#workspace-settings').click();
+    const settings=page.getByRole('dialog',{name:'Рабочее пространство'});
+    await expect(settings).toBeVisible();
+    await settings.getByRole('radio',{name:'Тёмная'}).check();
+    await settings.getByRole('radio',{name:'Компактная'}).check();
+    await settings.getByRole('checkbox',{name:'Открытые вопросы'}).uncheck();
+    await settings.getByRole('button',{name:'Сохранить'}).click();
+    await expect(page.locator('html')).toHaveAttribute('data-workspace-theme','dark');
+    await expect(page.locator('[data-workspace-block="questions"]')).toBeHidden();
+    await expect(page.locator('#stat-active')).toBeVisible();
+    const prefs=await page.evaluate(()=>JSON.parse(localStorage.getItem('wokker_workspace_appearance_v1')));
+    expect(prefs).toEqual({theme:'dark',density:'compact',quick:true,questions:false,employees:true});
+    await page.reload();
+    await expect(page.locator('#app')).toBeVisible();
+    await expect(page.locator('html')).toHaveAttribute('data-workspace-density','compact');
+    await expect(page.locator('html')).toHaveAttribute('data-workspace-theme','dark');
+    await expect(page.locator('[data-workspace-block="questions"]')).toBeHidden();
+    await page.locator('#workspace-settings').click();
+    await settings.getByRole('button',{name:'Сбросить'}).click();
+    await settings.getByRole('button',{name:'Сохранить'}).click();
+    await expect(page.locator('html')).toHaveAttribute('data-workspace-theme','light');
+    await expect(page.locator('[data-workspace-block="questions"]')).toBeVisible();
+});
+test('workspace appearance cancel does not persist draft settings',async({page})=>{
+    await login(page);
+    await page.locator('#workspace-settings').click();
+    const settings=page.getByRole('dialog',{name:'Рабочее пространство'});
+    await settings.getByRole('radio',{name:'Тёмная'}).check();
+    await page.keyboard.press('Escape');
+    await expect(settings).not.toBeVisible();
+    await expect(page.locator('html')).toHaveAttribute('data-workspace-theme','light');
+    await page.locator('#workspace-settings').click();
+    await expect(settings.getByRole('radio',{name:'Светлая'})).toBeChecked();
+});

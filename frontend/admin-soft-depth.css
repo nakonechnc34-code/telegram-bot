@@ -353,3 +353,78 @@ body { background:var(--bg-body); font-family:system-ui,-apple-system,"Segoe UI"
 .workspace-doc-meta{display:flex;justify-content:space-between;gap:10px;color:var(--text-sec);font-size:12px;margin-bottom:10px}
 #workspace-user-medbook{margin-left:8px}
 @media(max-width:720px){.workspace-doc-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.workspace-doc-stat:nth-child(2){border-right:0}.workspace-doc-stat:nth-child(-n+2){border-bottom:1px solid var(--border)}.workspace-doc-header{align-items:flex-start}}
+
+/* Workspace 10.5: optional dashboard sections and appearance. */
+html[data-workspace-quick="hide"] [data-workspace-block="quick"],
+html[data-workspace-questions="hide"] [data-workspace-block="questions"],
+html[data-workspace-employees="hide"] [data-workspace-block="employees"] {display:none!important}
+html:is([data-workspace-questions="hide"],[data-workspace-employees="hide"]) #app .sd-panels{grid-template-columns:minmax(0,1fr)}
+html[data-workspace-questions="hide"][data-workspace-employees="hide"] #app .sd-panels{display:none}
+html[data-workspace-density="compact"] #app #page-content table.t :is(th,td){padding:7px 10px}
+html[data-workspace-density="compact"] #app #page-content .avatar{width:26px;height:26px;font-size:11px}
+html[data-workspace-density="compact"] #app #page-content .btn--sm{padding:5px 8px;font-size:12px}
+.workspace-settings-dialog{width:min(520px,calc(100vw - 32px));max-height:85vh}
+.workspace-settings-head,.workspace-settings-footer{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px 20px}
+.workspace-settings-head{border-bottom:1px solid var(--border)}
+.workspace-settings-head h3{margin:0;font-size:18px}
+.workspace-settings-head p{margin:5px 0 0;font-size:12px;color:var(--text-sec)}
+.workspace-settings-body{padding:16px 20px;max-height:55vh;overflow:auto}
+.workspace-settings-body fieldset{border:1px solid var(--border);border-radius:8px;margin:0 0 15px;padding:10px 12px}
+.workspace-settings-body legend{font-size:13px;font-weight:650;padding:0 5px}
+.workspace-choice{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.workspace-choice label,.workspace-setting-toggle{display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;padding:9px}
+.workspace-choice label{border:1px solid var(--border);border-radius:6px}
+.workspace-choice label:has(input:checked){background:var(--primary-bg);border-color:var(--primary)}
+.workspace-settings-body input{accent-color:var(--primary)}
+.workspace-settings-note{font-size:12px;color:var(--text-sec);margin:7px 0 0}
+.workspace-settings-footer{border-top:1px solid var(--border)}
+html[data-workspace-theme="dark"] {
+  color-scheme:dark;--bg-body:#101926;--bg-card:#192636;--bg-sidebar:#131E2E;
+  --text-main:#E7EEF8;--text-sec:#AABBD0;--border:#36465A;
+  --primary:#A2B8FF;--primary-hov:#D2DEFF;--primary-bg:#283B5C;
+  --green:#85D9AD;--green-bg:#204538;--yellow:#F4C878;--yellow-bg:#4A3922;
+  --red:#FFA9B1;--red-bg:#4B2936;--blue:#A2B8FF;--blue-bg:#283B5C;
+  --shadow-sm:0 1px 3px #0003;--shadow-md:0 12px 32px #0005;
+}
+html[data-workspace-theme="dark"] body{color:var(--text-main);background:var(--bg-body)}
+html[data-workspace-theme="dark"] #app :is(.topbar,.sd-intro,.sd-metrics,.sd-metric,.sd-panel,.workspace-quick),
+html[data-workspace-theme="dark"] #app #page-content .neu-card,
+html[data-workspace-theme="dark"] :is(.workspace-dialog,.workspace-dialog__result,.workspace-perm-item,.modal,.login-card){background:var(--bg-card);color:var(--text-main);border-color:var(--border)}
+html[data-workspace-theme="dark"] #app #page-content :is(.neu-card__header,.table-wrap,.sd-row),
+html[data-workspace-theme="dark"] :is(.sd-row,.modal-header,.modal-footer){border-color:var(--border)}
+html[data-workspace-theme="dark"] #app #page-content table.t :is(th,td){border-color:var(--border);color:var(--text-main)}
+html[data-workspace-theme="dark"] #app #page-content table.t th{background:#233247;color:var(--text-sec)}
+html[data-workspace-theme="dark"] #app #page-content table.t tr:hover td{background:#22334A}
+html[data-workspace-theme="dark"] #app #page-content .subtabs{background:#223247!important;border-color:var(--border)!important}
+html[data-workspace-theme="dark"] #app #page-content .subtab{color:var(--text-sec)}
+html[data-workspace-theme="dark"] #app #page-content .subtab.active{background:#344B71;color:var(--text-main);box-shadow:none}
+html[data-workspace-theme="dark"] #app #page-content :is(.form-input,.form-select,.form-textarea),
+html[data-workspace-theme="dark"] :is(.modal,.workspace-dialog) :is(.form-input,.form-select,.form-textarea),
+html[data-workspace-theme="dark"] .login-input{background:#142131!important;color:var(--text-main);border-color:var(--border)}
+html[data-workspace-theme="dark"] :is(.form-input,.form-textarea,.login-input)::placeholder{color:var(--text-sec)}
+html[data-workspace-theme="dark"] #app #page-content .btn--primary,
+html[data-workspace-theme="dark"] :is(.modal,.workspace-dialog) .btn--primary,
+html[data-workspace-theme="dark"] :is(.login-btn,.sd-refresh){background:#3559BD;color:#FFF;border-color:#5875C7}
+html[data-workspace-theme="dark"] #app #page-content .btn--primary:hover,
+html[data-workspace-theme="dark"] :is(.modal,.workspace-dialog) .btn--primary:hover,
+html[data-workspace-theme="dark"] :is(.login-btn,.sd-refresh):hover{background:#4367CA;color:#FFF}
+html[data-workspace-theme="dark"] :is(.btn--outline,.neu-card__header-action,.sd-link){background:var(--primary-bg);color:var(--primary);border-color:var(--border)}
+html[data-workspace-theme="dark"] :is(.btn--outline,.btn--ghost,.sd-link):hover{background:#344B71;color:#FFF}
+html[data-workspace-theme="dark"] .btn--outline-danger{background:var(--red-bg);color:var(--red)}
+html[data-workspace-theme="dark"] .btn--outline-success{background:var(--green-bg);color:var(--green)}
+html[data-workspace-theme="dark"] .btn--outline-danger:hover{background:#63394A;color:#FFD2D7}
+html[data-workspace-theme="dark"] .btn--outline-success:hover{background:#305943;color:#C4F9D8}
+html[data-workspace-theme="dark"] #app :is(.topbar-search,.topbar-icon-btn,.workspace-quick button,.sd-metric__icon,.sd-row__mark),
+html[data-workspace-theme="dark"] .modal-close{background:#26374F;color:var(--text-main);border-color:var(--border)}
+html[data-workspace-theme="dark"] :is(.sd-eyebrow,.sd-metric__label,.sd-row__detail){color:var(--text-sec)}
+html[data-workspace-theme="dark"] #app #page-content .neu-card--stat.green{background:var(--green-bg);color:var(--green)}
+html[data-workspace-theme="dark"] #app #page-content .neu-card--stat.yellow{background:var(--yellow-bg);color:var(--yellow)}
+html[data-workspace-theme="dark"] #app #page-content .neu-card--stat.pink{background:var(--red-bg);color:var(--red)}
+html[data-workspace-theme="dark"] #app #page-content .neu-card--stat:is(.purple,.blue){background:var(--primary-bg);color:var(--primary)}
+html[data-workspace-theme="dark"] #app #page-content .neu-card--stat .neu-card__label{color:inherit}
+html[data-workspace-theme="dark"] :is(.workspace-perm-item:has(input:checked),.workspace-dialog__result:hover,.workspace-dialog__result:focus-visible){background:var(--primary-bg);color:var(--primary)}
+html[data-workspace-theme="dark"] .sd-error{background:var(--red-bg);color:var(--red)}
+html[data-workspace-theme="dark"] .toast{background:#344B71;color:#FFF}
+html[data-workspace-theme="dark"] .toast.error{background:var(--red-bg);color:var(--red)}
+html[data-workspace-theme="dark"] .toast.success{background:var(--green-bg);color:var(--green)}
+html[data-workspace-theme="dark"] :focus-visible{outline:2px solid #B3C5FF;outline-offset:2px}

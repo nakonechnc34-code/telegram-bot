@@ -1036,7 +1036,7 @@ async function loadNews() {
                     <strong style="color:var(--yellow); font-size:14px;">На модерации: ${pending.length}</strong>
                     <div style="display:flex;flex-direction:column;gap:8px;margin-top:12px;">
                         ${pending.map(n => `
-                            <div style="display:flex;gap:12px;align-items:center;padding:12px;background:#fff;border:1px solid #fde68a;border-radius:6px;box-shadow:var(--shadow-sm);">
+                            <div style="display:flex;gap:12px;align-items:center;padding:12px;background:var(--bg-card);border:1px solid var(--border);border-radius:6px;box-shadow:var(--shadow-sm);">
                                 <div style="flex:1;"><strong style="font-size:14px;">${esc(n.title)}</strong><br><span style="font-size:12px;color:var(--text-sec);">${esc(n.proposed_by||'')} · ${fmtDate(n.created_at)}</span></div>
                                 <button class="btn btn--sm btn--outline-success" onclick="approveNews(${n.id})">Принять</button>
                                 <button class="btn btn--sm btn--outline-danger" onclick="rejectNews(${n.id})">Отклонить</button>
@@ -1213,7 +1213,7 @@ async function loadStandards() {
                     <strong style="color:var(--yellow); font-size:14px;">На согласовании: ${pending.length}</strong>
                     <div style="display:flex;flex-direction:column;gap:8px;margin-top:12px;">
                         ${pending.map(s => `
-                            <div style="display:flex;gap:12px;align-items:center;padding:12px;background:#fff;border:1px solid #fde68a;border-radius:6px;box-shadow:var(--shadow-sm);">
+                            <div style="display:flex;gap:12px;align-items:center;padding:12px;background:var(--bg-card);border:1px solid var(--border);border-radius:6px;box-shadow:var(--shadow-sm);">
                                 <div style="flex:1;"><strong style="font-size:14px;">${esc(s.title)}</strong> <span class="tag tag--purple">${esc(s.group_name||'')}</span><br><span style="font-size:12px;color:var(--text-sec);">${esc(s.proposed_by||'')} · ${fmtDate(s.created_at)}</span></div>
                                 <button class="btn btn--sm btn--outline-success" onclick="approveStandard(${s.id})">Принять</button>
                                 <button class="btn btn--sm btn--outline-danger" onclick="rejectStandard(${s.id})">Отклонить</button>
@@ -1356,7 +1356,7 @@ async function openAddStandard() {
         <div id="std-table-area" style="display:none;margin-bottom:24px;">
             <div class="form-group" style="background:var(--green-bg);padding:16px;border-radius:8px;border:1px dashed #6ee7b7;">
                 <label style="color:var(--green);">Вставить таблицу из Excel/Word (Ctrl+V)</label>
-                <textarea class="form-textarea" id="paste-table-area" placeholder="Скопируйте таблицу из Excel и вставьте сюда..." style="min-height:80px;font-size:13px;background:#fff;margin-bottom:0;"></textarea>
+                <textarea class="form-textarea" id="paste-table-area" placeholder="Скопируйте таблицу из Excel и вставьте сюда..." style="min-height:80px;font-size:13px;background:var(--bg-card);margin-bottom:0;"></textarea>
                 <div class="form-hint" style="color:var(--green);opacity:0.8;">После вставки таблица появится ниже. Вы сможете её отредактировать.</div>
             </div>
             <label style="display:block;font-size:12px;font-weight:700;color:var(--text-sec);margin-bottom:8px;text-transform:uppercase;">Ручная настройка</label>
@@ -1479,7 +1479,7 @@ async function openStdEdit(sid) {
         <div id="std-table-area" style="display:${std.content_type === 'table' ? 'block' : 'none'};margin-bottom:24px;">
             <div class="form-group" style="background:var(--green-bg);padding:16px;border-radius:8px;border:1px dashed #6ee7b7;">
                 <label style="color:var(--green);">Вставить таблицу из Excel (Ctrl+V)</label>
-                <textarea class="form-textarea" id="paste-table-area" style="min-height:80px;font-size:13px;background:#fff;margin-bottom:0;"></textarea>
+                <textarea class="form-textarea" id="paste-table-area" style="min-height:80px;font-size:13px;background:var(--bg-card);margin-bottom:0;"></textarea>
             </div>
             <div id="table-editor-container"></div>
         </div>

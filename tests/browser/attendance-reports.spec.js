@@ -24,6 +24,16 @@ for(const width of [1440,390]){
     await page.locator('#reports-form button[type=submit]').click();
     await expect(page.locator('#report-rows')).toContainText('7,50');
     await expect(page.locator('#report-row-count')).toHaveText('Строк: 1');
+    await expect(page.locator('#report-period')).toHaveText('01.11.2026 — 30.11.2026');
+    await expect(page.locator('#reports-hours > #report-filters')).toBeVisible();
+    await expect(page.locator('#reports-hours > #report-preview')).toBeVisible();
+    const filters=await page.locator('#report-filters').boundingBox(),preview=await page.locator('#report-preview').boundingBox();
+    expect(preview.y).toBeGreaterThanOrEqual(filters.y+filters.height);
+    if(width===390){
+      const excel=await page.locator('#report-export').boundingBox(),print=await page.locator('#report-print').boundingBox();
+      expect(Math.abs(excel.y-print.y)).toBeLessThanOrEqual(1);
+      expect(print.x).toBeGreaterThanOrEqual(excel.x+excel.width);
+    }
     await expect(page.locator('#report-rows td').last()).toHaveClass('numeric');
     await page.locator('#report-print').click();
     expect(await page.evaluate(()=>window.printed)).toBe(true);

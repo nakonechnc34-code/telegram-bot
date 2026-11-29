@@ -1409,16 +1409,20 @@ function resetApproval(){
     for (const id of ['approval-cards','approval-detail-flow','approval-actions','approval-history','approval-overview-status','approval-status','approval-restaurant-name','approval-badge']) byId(id).replaceChildren();
     byId('approval-comment').value = '';
     byId('approval-details').hidden = true;
+    byId('approval-comment-field').hidden=true;byId('approval-history-section').hidden=true;byId('approval-history-empty').hidden=true;
+    byId('approval-detail-context').textContent='';
 }
 function approvalFlow(status){
     const flow=document.createElement('ol');
     flow.className='flow';
     flow.setAttribute('aria-label','Этапы согласования');
     const stages=[['draft','Подготовлен'],['tu_approved','Утверждён ТУ'],['pending','На согласовании HR'],['approved','Утверждён HR']];
-    for (const [key,label] of stages){
+    const currentIndex=stages.findIndex(([key])=>key===status);
+    for (const [index,[key,label]] of stages.entries()){
         const item=document.createElement('li');
         item.textContent=label;
         if (key===status){item.className='current';item.setAttribute('aria-current','step');}
+        else if(index<currentIndex)item.className='complete';
         flow.append(item);
     }
     if(status==='returned'){
@@ -1473,10 +1477,13 @@ async function loadApproval(){
     const version=++approvalVersion, key=byId('approval-restaurant').value, month=byId('approval-month').value;
     const status=byId('approval-status'), actions=byId('approval-actions'), history=byId('approval-history');
     actions.replaceChildren();history.replaceChildren();byId('approval-detail-flow').replaceChildren();status.textContent='Загрузка…';
+    byId('approval-comment-field').hidden=true;byId('approval-history-section').hidden=true;byId('approval-history-empty').hidden=true;
+    byId('approval-detail-context').textContent='';
     byId('approval-details').hidden = !key || !month;
     loadApprovalOverview();
     if(!key||!month) return;
     byId('approval-restaurant-name').textContent = restaurantNames.get(key) || key;
+    byId('approval-detail-context').textContent=staffTerritory(key)+' · '+month.slice(5)+'.'+month.slice(0,4);
     byId('approval-badge').textContent = '';
     const payload={restaurant_key:key,month_start:month+'-01'};
     try{
@@ -1486,10 +1493,17 @@ async function loadApproval(){
         byId('approval-badge').className='badge '+({approved:'ok',pending:'warn',returned:'err'}[data.status]||'info');
         byId('approval-badge').textContent=approvalLabels[data.status]||data.status;
         byId('approval-detail-flow').replaceChildren(approvalFlow(data.status));
+        byId('approval-history-section').hidden=false;
+        byId('approval-history-empty').hidden=!!data.history.length;
         for(const h of data.history){
-            const line=document.createElement('p');
-            line.textContent=[h.created_at,h.actor_name,approvalLabels[h.previous_status]+' → '+approvalLabels[h.new_status],h.comment].filter(Boolean).join(' · ');
-            history.append(line);
+            const entry=document.createElement('article'),head=document.createElement('div'),transition=document.createElement('strong'),stamp=document.createElement('small');
+            entry.className='approval-event';head.className='row';
+            transition.textContent=(approvalLabels[h.previous_status]||h.previous_status||'—')+' → '+(approvalLabels[h.new_status]||h.new_status||'—');
+            stamp.className='muted';stamp.textContent=attendanceHistoryDate(h.created_at);
+            head.append(transition,stamp);entry.append(head);
+            if(h.actor_name){const actor=document.createElement('p');actor.className='muted mini';actor.textContent=h.actor_name;entry.append(actor);}
+            if(h.comment){const comment=document.createElement('p');comment.textContent=h.comment;entry.append(comment);}
+            history.append(entry);
         }
         const options=[];
         if(data.can_confirm_tu && ['draft','returned'].includes(data.status))options.push(['tu_confirm','Утвердить от имени ТУ']);
@@ -1497,8 +1511,10 @@ async function loadApproval(){
         if(data.can_approve&&data.status==='pending')options.push(['approve','Утвердить HR']);
         if(data.can_review&&data.status==='pending')options.push(['return','Вернуть на доработку']);
         if(data.can_review&&data.status==='approved')options.push(['reopen','Открыть повторно']);
+        byId('approval-comment-field').hidden=!options.length;
         for(const [action,label] of options){
             const button=document.createElement('button');button.type='button';button.textContent=label;
+            if(['tu_confirm','submit','approve'].includes(action))button.className='primary';
             button.addEventListener('click',async()=>{
                 const comment=byId('approval-comment').value.trim();
                 if(['return','reopen'].includes(action)&&!comment){status.textContent='Укажите причину';return;}

@@ -1963,6 +1963,7 @@ function showPage(index) {
     if(index===5&&token&&settingsSection==='kinds')loadKinds();
     if(index!==5)resetDirectories();
     if (index === 9) {
+        if(paymentSection==='history')byId('register-state').value='';
         paymentSection='registers';byId('register-state').disabled=false;byId('register-list-title').textContent='Реестры и резервы';
         byId('register-create-details').open = false;
         byId('register-create-slot').append(byId('payment-create'));
@@ -2320,6 +2321,7 @@ const supplementLabels={draft:'Черновик',returned:'Возвращена 
 let paymentSection = 'due';
 function renderPaymentSection(section) {
     const changed=paymentSection!==section;
+    if(changed&&paymentSection==='history')byId('register-state').value='';
     paymentSection = section;
     byId('payment-overview').hidden = section !== 'due';
     byId('payment-extras').hidden = !['extras','pending'].includes(section);

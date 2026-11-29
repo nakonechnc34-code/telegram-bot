@@ -567,7 +567,12 @@ async def _order_type_mapping(conn):
 @sales_required
 async def sales_order_type_settings(request: web.Request) -> web.Response:
     user = request["admin"]
-    body = await request.json()
+    try:
+        body = await request.json()
+    except (ValueError, TypeError):
+        return web.json_response({"error": "Некорректный запрос"}, status=400)
+    if not isinstance(body, dict):
+        return web.json_response({"error": "Некорректный запрос"}, status=400)
     action = body.get("action", "get")
     if action not in ("get", "save"):
         return web.json_response({"error": "Неизвестное действие"}, status=400)

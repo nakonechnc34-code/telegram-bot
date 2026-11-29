@@ -335,7 +335,7 @@ editForm.addEventListener('submit', async event => {
     }
 });
 
-let historyVersion = 0;
+let historyVersion = 0, attendanceHistoryReady=false;
 let deletingAttendance = false;
 async function deleteAttendance(record, button) {
     if (deletingAttendance || !token) return;
@@ -364,19 +364,22 @@ let archiveVersion = 0;
 async function loadPartialReports() {
     const version = ++archiveVersion;
     const panel = byId('partial-report-list');
-    panel.replaceChildren();
+    panel.textContent='Загрузка архива…';
     try {
         const result = await api('/api/timesheet/import_attendance/partial_reports', {method:'GET'});
         if (version !== archiveVersion || !token) return;
+        panel.replaceChildren();
         for (const report of result.records) {
-            const item = document.createElement('div');
-            const title = document.createElement('p');
-            title.textContent = 'Отчёт №' + report.id + ' · ' + report.created_at + (report.resolved_at ? ' · Обработан' : ' · Ошибок: ' + report.diagnostics.error_count);
-            const status = document.createElement('p');
-            status.textContent = (report.diagnostics.errors || []).join(' · ');
-            item.append(title, status);
-            const matching = document.createElement('div');
-            item.append(matching);
+            const item=document.createElement('article'),head=document.createElement('div'),identity=document.createElement('div'),title=document.createElement('h3'),date=document.createElement('small'),badge=document.createElement('span');
+            item.className='archive-card';head.className='panelhead';
+            title.textContent='Отчёт №'+report.id;date.className='muted';date.textContent=attendanceHistoryDate(report.created_at);
+            badge.className='badge '+(report.resolved_at?'ok':'warn');badge.textContent=report.resolved_at?'Обработан':'Ошибок: '+report.diagnostics.error_count;
+            identity.append(title,date);head.append(identity,badge);
+            const status=document.createElement('p');status.setAttribute('role','status');
+            status.textContent=report.resolved_at?'Обработан '+attendanceHistoryDate(report.resolved_at):(report.diagnostics.errors||[]).join(' · ');
+            item.append(head,status);
+            const matching=document.createElement('div'),actions=document.createElement('div');
+            matching.className='actions';actions.className='actions';item.append(matching,actions);
             const showMatching = sources => {
                 matching.replaceChildren();
                 for (const [kind, values] of Object.entries(sources || {})) {
@@ -389,7 +392,7 @@ async function loadPartialReports() {
                     }
                 }
             };
-            showMatching(report.diagnostics.matching);
+            if(!report.resolved_at)showMatching(report.diagnostics.matching);
             const base = '/api/timesheet/import_attendance/partial_reports/' + report.id;
             const action = (label, fn) => {
                 const button = document.createElement('button');
@@ -398,9 +401,9 @@ async function loadPartialReports() {
                 button.addEventListener('click', async () => {
                     button.disabled = true;
                     try { await fn(); } catch (error) { status.textContent = error.message; }
-                    finally { button.disabled = false; }
+                    finally { button.disabled = button.dataset.requiresPreview==='true'; }
                 });
-                item.append(button);
+                actions.append(button);
                 return button;
             };
             action('Скачать Excel', async () => {
@@ -411,19 +414,30 @@ async function loadPartialReports() {
                 link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
             });
             if (!report.resolved_at) {
-                const save = action('Сохранить исправленные часы', async () => {
-                    const data = await api(base + '/stage');
-                    status.textContent = data.ok ? 'Сохранено: ' + data.success_count : (data.errors || []).join(' · ');
-                    if (data.ok) { await loadPartialReports(); await loadDay(); }
+                let ready=false,busy=false;
+                const save=action('Сохранить исправленные часы',async()=>{
+                    if(!ready||busy||version!==archiveVersion)return;
+                    ready=false;busy=true;preview.disabled=true;
+                    try{
+                        const data=await api(base+'/stage');
+                        if(version!==archiveVersion)return;
+                        status.textContent=data.ok?'Сохранено: '+data.success_count:(data.errors||[]).join(' · ');
+                        if(data.ok){await loadPartialReports();await loadDay();}
+                    }finally{busy=false;preview.disabled=false;}
                 });
-                save.disabled = true;
-                action('Повторная проверка', async () => {
-                    save.disabled = true;
-                    const data = await api(base + '/preview');
-                    status.textContent = data.ok ? 'Проверка пройдена' : (data.errors || []).join(' · ');
-                    showMatching(data.matching);
-                    save.disabled = !(data.ok || (data.partial_allowed && data.records?.length));
+                save.disabled=true;save.dataset.requiresPreview='true';
+                const preview=action('Повторная проверка',async()=>{
+                    if(busy||version!==archiveVersion)return;
+                    ready=false;busy=true;save.disabled=true;
+                    try{
+                        const data=await api(base+'/preview');
+                        if(version!==archiveVersion)return;
+                        status.textContent=data.ok?'Проверка пройдена':(data.errors||[]).join(' · ');
+                        showMatching(data.matching);
+                        ready=!!(data.ok||(data.partial_allowed&&data.records?.length));
+                    }finally{busy=false;save.disabled=!ready;}
                 });
+
             }
             panel.append(item);
         }
@@ -468,7 +482,7 @@ function showAttendanceReportDetail(record){
     byId('attendance-report-detail').showModal();
 }
 async function loadAttendanceHistory() {
-    clearAttendanceReportDetail();byId('attendance-history-empty').hidden=true;byId('attendance-history-table').hidden=true;
+    attendanceHistoryReady=false;clearAttendanceReportDetail();byId('attendance-history-empty').hidden=true;byId('attendance-history-table').hidden=true;
     const version = ++historyVersion;
     const status = byId('attendance-history-status');
     const rows = byId('attendance-history-rows');
@@ -511,7 +525,7 @@ async function loadAttendanceHistory() {
         const picker=byId('attendance-history-restaurant'),previous=picker.value;
         picker.replaceChildren(new Option('Все рестораны',''),...[...new Set(result.records.map(r=>r.restaurant_key))].map(key=>new Option(restaurantNames.get(key)||key,key)));
         if([...picker.options].some(o=>o.value===previous))picker.value=previous;
-        filterAttendanceHistory();
+        attendanceHistoryReady=true;filterAttendanceHistory();
         const recent = byId('upload-recent');
         recent.replaceChildren();
         for (const record of result.records.slice(0,2)) {
@@ -534,6 +548,7 @@ async function loadAttendanceHistory() {
     }
 }
 function filterAttendanceHistory(){
+    if(!attendanceHistoryReady)return;
     const search=byId('attendance-history-search').value.trim().toLocaleLowerCase('ru').replace(/^№\s*/,'');
     const restaurant=byId('attendance-history-restaurant').value,month=byId('attendance-history-month').value;
     const rows=[...byId('attendance-history-rows').rows];
@@ -859,7 +874,7 @@ function clearSession(){
     resetMatchingRegistry();
     resetRates();
     resetRounding();
-    historyVersion++;
+    historyVersion++;attendanceHistoryReady=false;
     byId('attendance-history-search').value='';byId('attendance-history-month').value='';clearAttendanceReportDetail();byId('attendance-history-empty').hidden=true;
     byId('attendance-history-restaurant').replaceChildren(new Option('Все рестораны',''));
     byId('attendance-history-filter-status').hidden=true;
@@ -2136,6 +2151,7 @@ function resetMatchingRegistry() {
     byId('registry-list-search').value = '';
     byId('registry-list-empty').hidden = true;
     byId('registry-history').replaceChildren();
+    byId('registry-history-table').hidden=true;byId('registry-history-empty').hidden=true;
     byId('registry-status').textContent = '';
 }
 let registryDirectory = {employees: [], restaurants: []};
@@ -2198,9 +2214,11 @@ function renderMatchingRegistry(data) {
     for (const entry of data.history) {
         const row = history.insertRow();
         for (const value of [kindLabel(entry.kind), entry.source, entry.previous_target,
-            entry.new_target, entry.actor_id, entry.created_at])
+            entry.new_target, entry.actor_id, entry.created_at?attendanceHistoryDate(entry.created_at):null])
             row.insertCell().textContent = value ?? '—';
     }
+    byId('registry-history-table').hidden=!data.history.length;
+    byId('registry-history-empty').hidden=!!data.history.length;
 }
 async function loadMatchingRegistry() {
     const version = ++registryVersion;

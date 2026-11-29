@@ -505,3 +505,23 @@ test('V4.7 chart zoom shows only the selected interval range and resets',async (
   await canvas.focus();await canvas.press('Home');
   await expect(reading).toContainText('10:00');
 });
+
+test('V4.7 chart switches to real receipts and discounts without fabricating unavailable intervals',async ({page})=>{
+  await openSales(page);
+  await page.route('**/api/sales/dashboard',route=>route.fulfill({json:{success:true,data:{overview:{total_sales:1500,has_data:true},imports:[],turnover_chart:{granularity:'hour',previous_has_data:true,points:[
+    {label:'10:00',total:1000,checks:8,discounts:0,has_data:true,previous:{total:800,checks:6,discounts:25},previous_has_data:true},
+    {label:'11:00',total:500,checks:null,discounts:null,has_data:true,previous:{total:400,checks:4,discounts:20},previous_has_data:true}
+  ]}}}}));
+  await page.reload();
+  const metric=page.locator('#v47-chart-metric'),canvas=page.locator('#sales-turnover-chart'),reading=page.locator('#executive-chart-reading');
+  await metric.selectOption('checks');
+  await canvas.focus();await canvas.press('Home');
+  await expect(reading).toContainText('Чеки: 8');
+  await expect(reading).toContainText('Сравнение · Чеки: 6');
+  await canvas.press('End');
+  await expect(reading).toContainText('Нет данных');
+  await metric.selectOption('discounts');
+  await canvas.focus();await canvas.press('Home');
+  await expect(reading).toContainText(/Скидки: 0/);
+  await expect(reading).toContainText(/Сравнение · Скидки: 25/);
+});

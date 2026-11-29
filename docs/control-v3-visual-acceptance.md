@@ -1,0 +1,5 @@
+# CONTROL 3.2 visual acceptance
+
+Reference: approved 3.2 HTML and desktop/mobile prototype screenshots in the design conversation. Source comparison identified mobile header/brand, check cards, and navigation icon differences; updated to match white header, red mark, list count, restaurant/status first, and line icons. Desktop navigation uses line icons. Preserve actual user identity and real data; do not copy prototype demo labels or numbers into runtime.
+
+The browser suite saves seven actual application screenshots with synthetic API fixtures as the workflow artifact control-v3-visual-review. These are not screenshots of production or a pixel-comparison pass. Review screenshots against the reference before acceptance. Physical iOS/Android installation/camera verification remains open. Browser workflows and real PostgreSQL integration are separate evidence.

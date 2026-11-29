@@ -1,0 +1,330 @@
+const {test,expect}=require('@playwright/test');
+const fs=require('node:fs');const path=require('node:path');
+const root=path.resolve(__dirname,'../../frontend');
+const captures=path.resolve(__dirname,'control-visual-review');
+async function fitsViewport(page){
+ const width=page.viewportSize().width;
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+}
+async function capture(page,name){
+ fs.mkdirSync(captures,{recursive:true});
+ // Review the actual viewport, not a stitched full page with fixed navigation in its middle.
+ const viewport=page.viewportSize();
+ await fitsViewport(page);
+ const original=await page.evaluate(()=>window.scrollY);
+ await page.evaluate(()=>window.scrollTo(0,0));
+ await page.screenshot({path:path.join(captures,name+'.png'),animations:'disabled'});
+ const total=await page.evaluate(()=>document.documentElement.scrollHeight);
+ if(total>viewport.height+5){
+  await page.evaluate(()=>window.scrollTo(0,document.documentElement.scrollHeight));
+  await page.screenshot({path:path.join(captures,name+'-scrolled.png'),animations:'disabled'});
+ }
+ await page.evaluate(y=>window.scrollTo(0,y),original);
+}
+async function mount(page,handler){await page.route('http://control-v3.test/**',async route=>{
+ const pathname=new URL(route.request().url()).pathname;
+ if(pathname.startsWith('/api/control/')){const result=await handler(pathname.slice(13),route.request());if(result?.__abort)return route.abort('failed');return route.fulfill(result&&result.__response?result.__response:{json:result});}
+ const name=pathname==='/control'?'control.html':pathname==='/control/mobile'?'control-mobile-v3.html':pathname.slice(1);
+ return route.fulfill({body:fs.readFileSync(path.join(root,name)),contentType:name.endsWith('.css')?'text/css':name.endsWith('.js')?'application/javascript':'text/html'});
+});}
+test('Desktop dashboard uses API data and opens checks without execution controls',async({page})=>{
+ await page.setViewportSize({width:1440,height:960});
+ const restaurant={key:'a',name:'Тестовый ресторан'};
+ const data={summary:{average_score:93,completed:8,tasks_created:2,critical_tasks:1,overdue_now:1},restaurants:[{restaurant_key:'a',name:restaurant.name,average_score:93,completed:8,tasks_created:2,critical_tasks:1,overdue_now:1}]};
+ const calls=[];
+ await mount(page,(key,req)=>{calls.push(key);if(key==='me')return{full_name:'Тест',template_editor:true,can_assign:true};if(key==='restaurants')return{restaurants:[restaurant]};if(key==='analytics')return data;if(key==='analytics/trends')return{current:{average_score:93},previous:{average_score:90},daily:[{date:'2026-11-29',average_score:93}]};if(key==='checks')return{checks:[{id:1,restaurant_key:'a',restaurant_name:restaurant.name,due_at:'2026-11-30T12:00:00Z',completed_at:null,definition:{title:'Аудит',sections:[]}}]};if(key==='assignment-catalog')return{restaurants:[restaurant],templates:[]};if(key==='guests')return{guests:[]};return{}});
+ await page.addInitScript(()=>sessionStorage.setItem('wokker_control_token','test'));
+ await page.goto('http://control-v3.test/control');
+ await expect(page.locator('#desktopOverview')).toBeVisible();
+ await expect(page.getByRole('heading',{name:'Операционный обзор',exact:true})).toBeVisible();
+ await expect(page.locator('.metric-icon svg')).toHaveCount(4);
+ await expect(page.locator('#desktopMetrics')).toContainText('93%');
+ await expect(page.locator('#desktopRanking')).toContainText(restaurant.name);
+ await expect(page.locator('#desktopTrend svg')).toBeVisible();
+ await expect(page.locator('#desktopAssign')).toBeVisible();
+ await capture(page,'01-desktop-overview');
+ await page.locator('#desktopAssign').click();
+ await expect(page.locator('#checksPanel')).toBeVisible();
+ await expect(page.locator('#desktopOverview')).toBeHidden();
+ await expect(page.getByRole('link',{name:'Провести на мобильном'})).toBeVisible();
+ await expect(page.locator('#checkList').getByRole('button',{name:'Открыть',exact:true})).toHaveCount(0);
+ await expect(page.locator('.restaurant-directory')).toBeHidden();
+ await expect(page.locator('#assignment')).toBeVisible();
+ expect(calls).toContain('assignment-catalog');
+});
+test('Phone redirects to restricted mobile workspace with four sections',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const calls=[];
+ await mount(page,key=>{calls.push(key);if(key==='me')return{full_name:'Тест',can_assign:true};if(key==='checks')return{checks:[]};if(key==='assignment-catalog')return{restaurants:[{key:'a',name:'Тестовый ресторан'}],templates:[{id:1,title:'Аудит кухни',category:'audit',version:1,question_count:2}]};return{}});
+ await page.addInitScript(()=>sessionStorage.setItem('wokker_control_mobile_token','test'));
+ await page.goto('http://control-v3.test/control');
+ await expect(page).toHaveURL('http://control-v3.test/control/mobile');
+ await expect(page.locator('#navigation button:visible')).toHaveCount(4);
+ await expect(page.getByRole('heading',{name:'Мои проверки',exact:true})).toBeVisible();
+ expect(calls).not.toContain('templates');
+ expect(calls).not.toContain('analytics');
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+ await page.locator('#navigation button').filter({hasText:'Назначить'}).click();
+ await expect(page.getByRole('heading',{name:'Назначить проверку',exact:true})).toBeVisible();
+ await expect(page.getByText('Тестовый ресторан',{exact:true})).toBeAttached();
+ await capture(page,'10-mobile-assignment');
+});
+
+test('Builder publishes only executable template and previews the selected question',async({page})=>{
+ await page.setViewportSize({width:1440,height:960});
+ let payload=null;
+ await mount(page,(key,req)=>{if(key==='me')return{full_name:'Тест',template_editor:true,can_assign:true};if(key==='restaurants')return{restaurants:[]};if(key==='templates')return{templates:[]};if(key==='templates/save'){payload=req.postDataJSON();return{id:1,version:1}};if(key==='analytics')return{summary:{average_score:null,completed:0,tasks_created:0,critical_tasks:0,overdue_now:0},restaurants:[]};if(key==='analytics/trends')return{current:{average_score:null},previous:{average_score:null},daily:[]};return{}});
+ await page.addInitScript(()=>sessionStorage.setItem('wokker_control_token','test'));
+ await page.goto('http://control-v3.test/control');
+ await page.locator('#templates').click();
+ await expect(page.locator('#builder')).toBeVisible();
+ await page.locator('#templateTitle').fill('Аудит кухни');
+ await page.locator('#addSection').click();
+ await page.getByLabel('Название раздела',{exact:true}).fill('Санитария');
+ await page.getByRole('button',{name:'＋ Добавить вопрос',exact:true}).click();
+ await page.getByLabel('Текст вопроса',{exact:true}).fill('Чистые столы?');
+ await page.getByLabel('Вес вопроса',{exact:true}).fill('5');
+ await page.getByLabel('Критический пункт',{exact:true}).check();
+ await expect(page.locator('#builderPreview')).toContainText('Чистые столы?');
+ await expect(page.locator('#builderPreview')).toContainText('Критический');
+ await capture(page,'02-desktop-builder');
+ await expect(page.getByLabel('Тип ответа',{exact:true}).locator('option[value=temperature]')).toBeEnabled();
+ await page.getByLabel('Тип ответа',{exact:true}).selectOption('temperature');
+ await page.getByLabel('Минимальное допустимое значение',{exact:true}).fill('0');
+ await page.getByLabel('Максимальное допустимое значение',{exact:true}).fill('5');
+ await expect(page.locator('#builderPreview')).toContainText('0 … 5');
+ await page.getByLabel('Тип ответа',{exact:true}).selectOption('yes_no_na');
+ await page.locator('#saveTemplate').click();
+ await expect(page.locator('#builderStatus')).toContainText('Опубликована версия 1');
+ expect(payload.sections[0].questions[0]).toMatchObject({text:'Чистые столы?',weight:5,type:'yes_no_na',critical:true});
+});
+
+test('Desktop analytics shows correction cohorts and recurring tasks for chosen period',async({page})=>{
+ await page.setViewportSize({width:1440,height:960});
+ const restaurant={key:'a',name:'Тестовый ресторан'}, calls=[];
+ const metrics={created:4,closed:2,review:1,open:1,overdue:1,critical:1,due_matured:3,on_time:1,timed_closed:2,closure_rate:50,on_time_rate:33.33,average_hours:12};
+ await mount(page,(key,req)=>{calls.push([key,req.postDataJSON()]);if(key==='me')return{full_name:'Тест',template_editor:true,can_assign:true};if(key==='restaurants')return{restaurants:[restaurant]};if(key==='analytics')return{summary:{average_score:90,completed:3,tasks_created:4,critical_tasks:1,overdue_now:1},restaurants:[],territories:[]};if(key==='analytics/trends')return{current:{average_score:90,completed:3,readings:0,deviations:0},previous:{average_score:null,completed:0,readings:0,deviations:0},previous_start:'2026-10-25',previous_end:'2026-10-31',daily:[]};if(key==='analytics/rating')return{weights:{},restaurants:[]};if(key==='analytics/corrections')return{current:metrics,previous:{...metrics,closure_rate:null},previous_start:'2026-10-25',previous_end:'2026-10-31',repeat_limit:100,repeated:[{name:restaurant.name,description:'Маркировка',checks:2,critical:1,unclosed:1}]};return{}});
+ await page.addInitScript(()=>sessionStorage.setItem('wokker_control_token','test'));
+ await page.goto('http://control-v3.test/control');
+ await page.locator('#analytics').click();
+ await expect(page.getByRole('heading',{name:'Устранение нарушений',exact:true})).toBeVisible();
+ await expect(page.locator('.analytics-corrections')).toContainText('50%');
+ await expect(page.locator('.analytics-table')).toContainText('Маркировка');
+ await capture(page,'03-desktop-analytics');
+ await page.locator('#analyticsStart').fill('2026-11-01');
+ await page.locator('#analyticsEnd').fill('2026-11-07');
+ await page.locator('#analyticsRest').selectOption('a');
+ await page.locator('#analyticsRefresh').click();
+ await expect.poll(()=>calls.filter(x=>x[0]==='analytics/corrections').at(-1)?.[1]).toEqual({start:'2026-11-01',end:'2026-11-07',restaurant_key:'a'});
+});
+
+for(const mobileWidth of [320,390,430]){
+test('Mobile audit saves, restores, reports and submits correction '+mobileWidth,async({page})=>{
+ await page.setViewportSize({width:mobileWidth,height:844});
+ const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0uUAAAAASUVORK5CYII=','base64');
+ const definition={title:'Аудит кухни',sections:[{title:'Кухня',questions:[
+  {text:'Маркировка',type:'yes_no_na',weight:5,required:true},
+  {text:'Температура холодильника',type:'temperature',weight:5,required:true,critical:true,photo_required:true,comment_required:true,lower:0,upper:5}
+ ]}]};
+ const check={id:7,definition,restaurant_name:'Тестовый ресторан',restaurant_key:'a',due_at:'2090-01-01T12:00:00Z',completed_at:null,can_complete:true,score:null};
+ let draft=null,revision=0,photos=[],completed=false,taskStatus='new';const requests=[];
+ const error=(status,error)=>({__response:{status,json:{error}}});
+ await mount(page,(key,req)=>{
+  const body=req.postDataJSON();requests.push([key,body]);
+  if(key==='me')return{full_name:'Тест',can_assign:false,client_kind:'mobile'};
+  if(key==='checks')return{checks:[{...check,completed_at:completed?'2090-01-01T11:00:00Z':null,score:completed?50:null}]};
+  if(key==='checks/draft')return{draft,revision,photo_keys:photos};
+  if(key==='checks/draft/save'){if(body.revision!==revision)return error(409,'draft_conflict');draft=body.draft;return{revision:++revision}}
+  if(key==='checks/photo'){expect(body.revision).toBe(revision);expect(body.question_key).toBe('0:1');expect(body.photo).toBeTruthy();photos=['0:1'];return{id:12,revision:++revision}}
+  if(key==='checks/complete'){expect(body.revision).toBe(revision);expect(body.answers).toEqual({'0:0':{value:'yes',comment:''},'0:1':{value:'7',comment:'Выше нормы'}});expect(photos).toEqual(['0:1']);completed=true;return{score:50,violations:1}}
+  if(key==='checks/report')return{report:{id:7,definition,restaurant_name:check.restaurant_name,version:1,due_at:check.due_at,completed_at:'2090-01-01T11:00:00Z',score:50,summary:{earned:5,possible:10,passed:1,failed:1,excluded:0,evidence:0,unanswered:0,unknown:0},sections:[{title:'Кухня',earned:5,possible:10,score:50,failed:1,items:[{...definition.sections[0].questions[0],value:'yes',status:'passed'},{...definition.sections[0].questions[1],value:'7',comment:'Выше нормы',status:'failed',photo_id:'12'}]}]}};
+  if(key==='checks/report/photo')return{__response:{contentType:'image/png',body:png}};
+  if(key==='tasks')return{user_id:2,tasks:[{id:21,assignee_id:2,status:taskStatus,description:'Температура холодильника',restaurant_key:'a',restaurant_name:'Тестовый ресторан',critical:true}]};
+  if(key==='tasks/change'){if(body.action==='start')taskStatus='in_progress';else if(body.action==='submit'){expect(body.comment).toBe('Исправлено');expect(body.photo).toBeTruthy();taskStatus='review'}return{ok:true}}
+  if(key==='tasks/evidence')return{before:null,after:[],history:[]};
+  return error(403,'forbidden');
+ });
+ await page.addInitScript(()=>sessionStorage.setItem('wokker_control_mobile_token','test'));
+ await page.goto('http://control-v3.test/control/mobile');
+ await expect(page.getByRole('button',{name:'Начать проверку'})).toBeVisible();
+ await fitsViewport(page);
+ if(mobileWidth===390)await capture(page,'04-mobile-checks');
+ await page.getByRole('button',{name:'Начать проверку'}).click();
+ await page.getByRole('button',{name:'Да',exact:true}).click();
+ await page.getByRole('button',{name:'Следующий вопрос'}).click();
+ await expect(page.getByRole('heading',{name:'Температура холодильника'})).toBeVisible();
+ await page.getByLabel('Температура, °C',{exact:true}).fill('7');
+ await page.getByLabel('Комментарий (обязательно)',{exact:true}).fill('Выше нормы');
+ await page.getByRole('button',{name:'Сохранить сейчас'}).click();
+ await expect(page.locator('#draftStatus')).toHaveText('Черновик сохранён');
+ await page.reload();
+ await page.getByRole('button',{name:'Начать проверку'}).click();
+ await expect(page.getByLabel('Температура, °C',{exact:true})).toHaveValue('7');
+ await expect(page.getByLabel('Комментарий (обязательно)',{exact:true})).toHaveValue('Выше нормы');
+ await fitsViewport(page);
+ if(mobileWidth===390)await capture(page,'05-mobile-audit');
+ await page.getByRole('button',{name:'Завершить проверку'}).click();
+ await expect(page.locator('#status')).toContainText('Заполните обязательные поля');
+ expect(completed).toBe(false);
+ await page.locator('input[type=file]').setInputFiles({name:'evidence.png',mimeType:'image/png',buffer:png});
+ await page.getByRole('button',{name:'Загрузить фото'}).click();
+ await expect(page.locator('#view')).toContainText('Фото загружено');
+ await page.getByRole('button',{name:'Завершить проверку'}).click();
+ await page.getByRole('button',{name:'Открыть отчёт'}).click();
+ await expect(page.locator('.control-report')).toContainText('50%');
+ await expect(page.locator('.control-report')).toContainText('Выше нормы');
+ await expect(page.locator('.control-report')).toContainText('Нарушение');
+ await fitsViewport(page);
+ if(mobileWidth===390)await capture(page,'06-mobile-report');
+ await page.locator('#navigation button[data-page=corrections]').click();
+ await page.getByRole('button',{name:'Взять в работу'}).click();
+ await page.getByLabel('Что исправлено?',{exact:true}).fill('Исправлено');
+ await page.locator('input[type=file]').setInputFiles({name:'after.png',mimeType:'image/png',buffer:png});
+ await page.getByRole('button',{name:'Отправить на проверку'}).click();
+ await expect(page.locator('#view')).toContainText('Ожидает подтверждения на сайте');
+ await expect(page.locator('#status')).toHaveAttribute('data-kind','success');
+ await expect(page.locator('.correction-mobile-card')).toContainText('Тестовый ресторан');
+ await fitsViewport(page);
+ if(mobileWidth===390)await capture(page,'07-mobile-corrections');
+ expect(requests.filter(x=>x[0]==='checks/complete')).toHaveLength(1);
+ expect(requests.some(x=>x[0]==='templates/save'||x[0]==='analytics')).toBe(false);
+ await fitsViewport(page);
+});
+}
+
+test('Guest mobile navigation has only own checks and reports',async({page})=>{
+ await page.setViewportSize({width:320,height:700});
+ const calls=[];
+ await mount(page,key=>{calls.push(key);if(key==='me')return{full_name:'Тайный гость',mystery_guest:true,can_assign:false,client_kind:'mobile'};if(key==='checks')return{checks:[]};return{}});
+ await page.addInitScript(()=>sessionStorage.setItem('wokker_control_mobile_token','guest-test'));
+ await page.goto('http://control-v3.test/control/mobile');
+ await expect(page.locator('#navigation button:visible')).toHaveCount(2);
+ await expect(page.locator('#navigation button[data-page=assign]')).toBeHidden();
+ await expect(page.locator('#navigation button[data-page=corrections]')).toBeHidden();
+ await page.locator('#navigation button[data-page=reports]').click();
+ await expect(page.getByRole('heading',{name:'Отчёты',exact:true})).toBeVisible();
+ expect(calls.every(x=>['me','checks'].includes(x))).toBe(true);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+});
+
+test('Desktop notifications and conditional guest selection use scoped existing APIs',async({page})=>{
+ await page.setViewportSize({width:1440,height:960});
+ const restaurant={key:'a',name:'Тестовый ресторан'}, calls=[];let read=false;
+ await mount(page,(key,req)=>{calls.push(key);if(key==='me')return{full_name:'Тест',position:'ТУ',can_assign:true,template_editor:true};if(key==='restaurants')return{restaurants:[restaurant]};if(key==='notifications')return{unread:read?0:1,notifications:[{id:'4',event_kind:'task_overdue',restaurant_name:restaurant.name,created_at:'2026-11-29T10:00:00Z',read_at:read?'2026-11-29T11:00:00Z':null}]};if(key==='notifications/read'){read=true;return{updated:1,unread:0}}if(key==='analytics')return{summary:{average_score:null,completed:0,tasks_created:0,critical_tasks:0,overdue_now:0},restaurants:[]};if(key==='analytics/trends')return{current:{average_score:null},previous:{average_score:null},daily:[]};if(key==='checks')return{checks:[]};if(key==='assignment-catalog')return{restaurants:[restaurant],templates:[{id:1,title:'Аудит',category:'audit',version:1,question_count:2},{id:2,title:'Тайный гость',category:'mystery_guest',version:1,question_count:3}]};if(key==='guests')return{guests:[{id:'anon',name:'Тайный гость 1'}]};return{}});
+ await page.addInitScript(()=>sessionStorage.setItem('wokker_control_token','test'));
+ await page.goto('http://control-v3.test/control');
+ await expect(page.locator('#desktopUnread')).toHaveText('1');
+ await page.getByRole('button',{name:'Уведомления',exact:true}).click();
+ await expect(page.locator('#desktopNotificationList')).toContainText('Просрочена задача');
+ await page.locator('#desktopReadAll').click();
+ await expect(page.locator('#desktopUnread')).toBeHidden();
+ await page.keyboard.press('Escape');
+ await expect(page.locator('#desktopNotifications')).toBeHidden();
+ await page.locator('#desktopAssign').click();
+ await expect(page.locator('#assignment')).toBeVisible();
+ await expect(page.locator('#assignGuestField')).toBeHidden();
+ expect(calls).not.toContain('guests');
+ await page.locator('#assignTemplate').selectOption('2:1');
+ await expect(page.locator('#assignGuest')).toContainText('Тайный гость 1');
+ await page.locator('#assignTemplate').selectOption('1:1');
+ await expect(page.locator('#assignGuestField')).toBeHidden();
+ await capture(page,'08-desktop-assignment');
+});
+
+test('Desktop settings displays server capabilities without editing accounts',async({page})=>{
+ await page.setViewportSize({width:1440,height:960});
+ const calls=[];
+ await mount(page,(key)=>{calls.push(key);if(key==='me')return{full_name:'Тест',position:'УС',template_editor:false,can_assign:false};if(key==='restaurants')return{restaurants:[{key:'a',name:'Ресторан А'}]};if(key==='notifications')return{notifications:[],unread:0};if(key==='analytics')return{summary:{average_score:null,completed:0,tasks_created:0,critical_tasks:0,overdue_now:0},restaurants:[]};if(key==='analytics/trends')return{current:{average_score:null},previous:{average_score:null},daily:[]};if(key==='settings')return{position:'УС',scope:'restaurant',capabilities:{network_view:false,template_edit:false,assign_checks:false,review_corrections:false},rating_weights:{audits:35,checklists:20,haccp:20,tasks:15,learning:5,mystery_guest:5},timezone:'Europe/Moscow'};return{}});
+ await page.addInitScript(()=>sessionStorage.setItem('wokker_control_token','test'));
+ await page.goto('http://control-v3.test/control');
+ await page.getByRole('button',{name:'Настройки',exact:true}).click();
+ await expect(page.locator('#controlSettingsPanel')).toBeVisible();
+ await expect(page.locator('#controlSettingsContent')).toContainText('Свой ресторан');
+ await expect(page.locator('#controlSettingsContent')).toContainText('35%');
+ await expect(page.locator('#controlSettingsContent input,#controlSettingsContent select')).toHaveCount(0);
+ await expect(page.locator('#desktopOverview')).toBeHidden();
+ await capture(page,'09-desktop-settings');
+ await page.locator('#home').click();
+ await expect(page.locator('#controlSettingsPanel')).toBeHidden();
+ expect(calls).toContain('settings');
+});
+
+for(const scenario of ['offline','lost-ack','conflict']){
+test('Mobile draft reconnect: '+scenario,async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const check={id:88,restaurant_name:'Ресторан А',restaurant_key:'a',due_at:'2090-01-01T12:00:00Z',completed_at:null,can_complete:true,definition:{title:'Контроль',sections:[{title:'Кухня',questions:[{text:'Температура',type:'temperature',lower:0,upper:5,weight:1,required:true}]}]}};
+ let draft=null,revision=0,writes=0,loseAck=scenario!=='offline';
+ await mount(page,(key,req)=>{const body=req.postDataJSON();
+ if(key==='me')return{full_name:'Тест',client_kind:'mobile',can_assign:false};
+ if(key==='checks')return{checks:[check]};
+ if(key==='checks/draft')return{draft,revision,photo_keys:[]};
+ if(key==='checks/draft/save'){if(body.revision!==revision)return{__response:{status:409,json:{error:'draft_conflict'}}};writes++;draft=body.draft;revision++;
+ if(loseAck){loseAck=false;if(scenario==='conflict')draft={...draft,answers:{'0:0':{value:'9',comment:''}}};return{__abort:true}}return{revision}}
+ return{};
+ });
+ await page.addInitScript(()=>sessionStorage.setItem('wokker_control_mobile_token','test'));
+ await page.goto('http://control-v3.test/control/mobile');
+ await page.getByRole('button',{name:'Начать проверку'}).click();
+ const value=page.getByLabel('Температура, °C',{exact:true});await expect(value).toBeVisible();
+ if(scenario==='offline'){await page.evaluate(()=>{Object.defineProperty(navigator,'onLine',{configurable:true,get:()=>false});window.dispatchEvent(new Event('offline'))});await expect(page.locator('#connectionNotice')).toBeVisible()}
+ await value.fill('3');
+ await page.getByRole('button',{name:'Сохранить сейчас'}).click();
+ if(scenario==='offline'){await expect(page.locator('#draftStatus')).toHaveText('Нет сети. Изменения ожидают сохранения.');expect(writes).toBe(0)}
+ else{await expect(page.locator('#draftStatus')).toContainText('Нет соединения');expect(writes).toBe(1)}
+ if(scenario==='conflict'){
+ await page.getByRole('button',{name:'Сохранить сейчас'}).click();
+ await expect(page.locator('#draftStatus')).toContainText('Черновик изменён');
+ expect(writes).toBe(1);expect(draft.answers['0:0'].value).toBe('9');await expect(value).toHaveValue('3');return;
+ }
+ if(scenario==='offline')await page.evaluate(()=>{Object.defineProperty(navigator,'onLine',{configurable:true,get:()=>true});window.dispatchEvent(new Event('online'))});
+ else await page.getByRole('button',{name:'Сохранить сейчас'}).click();
+ await expect(page.locator('#draftStatus')).toHaveText('Черновик сохранён');
+ expect(writes).toBe(1);expect(revision).toBe(1);expect(draft.answers['0:0'].value).toBe('3');
+ await page.reload();await page.getByRole('button',{name:'Начать проверку'}).click();await expect(page.getByLabel('Температура, °C',{exact:true})).toHaveValue('3');
+});
+}
+
+for(const desktopWidth of [768,1024,1440]){
+test('Desktop management sections fit viewport '+desktopWidth,async({page})=>{
+ await page.setViewportSize({width:desktopWidth,height:960});
+ const restaurant={key:'a',name:'Тестовый ресторан'};
+ await mount(page,key=>{
+  if(key==='me')return{full_name:'Тест',position:'ТУ',template_editor:true,can_assign:true};
+  if(key==='restaurants')return{restaurants:[restaurant]};
+  if(key==='analytics')return{summary:{average_score:null,completed:0,tasks_created:0,critical_tasks:0,overdue_now:0},restaurants:[]};
+  if(key==='analytics/trends')return{current:{average_score:null},previous:{average_score:null},daily:[]};
+  if(key==='notifications')return{notifications:[],unread:0};
+  if(key==='templates')return{templates:[{id:1,title:'Аудит кухни',version:1}]};
+  if(key==='schedules')return{schedules:[{id:1,title:'Аудит кухни',restaurant_key:'a',frequency:'weekly',next_due:'2090-01-01T12:00:00Z',active:true}]};
+  if(key==='haccp/equipment')return{manager:true,equipment:[{id:1,name:'Холодильник',restaurant_key:'a',kind:'temperature',lower_limit:0,upper_limit:5,unit:'°C',last_value:7,last_deviation:true}]};
+  if(key==='tasks')return{manager:true,user_id:'1',tasks:[{id:'4',restaurant_key:'a',restaurant_name:restaurant.name,description:'Проверить холодильник',critical:true,overdue:true,status:'review',assignee_id:'2',due_at:'2026-11-29T12:00:00Z'}]};
+  return{};
+ });
+ await page.addInitScript(()=>sessionStorage.setItem('wokker_control_token','test'));
+ await page.goto('http://control-v3.test/control');
+ await expect(page.locator('#desktopOverview')).toBeVisible();
+ await fitsViewport(page);
+ await expect(page.locator('aside')).toBeVisible();
+ if(desktopWidth===768)await capture(page,'15-compact-desktop-overview');
+ for(const [button,panel,content,name] of [
+  ['schedule','schedulePanel','Аудит кухни','11-desktop-schedule'],
+  ['haccp','haccpPanel','Холодильник','12-desktop-haccp'],
+  ['tasks','tasksPanel','Тестовый ресторан','13-desktop-tasks'],
+ ]){
+  await page.locator('#'+button).click();
+  await expect(page.locator('#'+panel)).toBeVisible();
+  await expect(page.locator('#'+panel)).toContainText(content);
+  if(button==='schedule'){await expect(page.locator('#scheduleCreate').getByRole('combobox',{name:'Ресторан',exact:true})).toBeVisible();await expect(page.locator('#scheduleCreate').getByRole('combobox',{name:'Периодичность',exact:true})).toBeVisible()}
+  if(button==='haccp'){await expect(page.locator('#haccpCreate').getByRole('combobox',{name:'Тип точки контроля',exact:true})).toBeVisible()}
+  await page.evaluate(()=>window.scrollTo(0,0));
+  await fitsViewport(page);
+  if(desktopWidth===1440)await capture(page,name);
+ }
+ await page.locator('#rests').click();
+ await expect(page.locator('#title')).toHaveText('Рестораны');
+ await expect(page.locator('.restaurant-directory')).toContainText(restaurant.name);
+ await page.evaluate(()=>window.scrollTo(0,0));
+ await fitsViewport(page);
+ if(desktopWidth===1440)await capture(page,'14-desktop-restaurants');
+});
+}

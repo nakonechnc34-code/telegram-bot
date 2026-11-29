@@ -42,24 +42,53 @@ def token_hash(request):
         return None
     return hashlib.sha256(token.encode()).hexdigest()
 
+MOBILE_PATHS = frozenset({
+    "/api/control/me", "/api/control/checks", "/api/control/checks/complete",
+    "/api/control/checks/photo", "/api/control/checks/report", "/api/control/checks/report/photo",
+    "/api/control/assignment-catalog", "/api/control/guests", "/api/control/checks/assign",
+    "/api/control/tasks", "/api/control/tasks/change", "/api/control/tasks/evidence", "/api/control/tasks/evidence/photo",
+    "/api/control/checks/draft", "/api/control/checks/draft/save",
+})
+
+
+EXECUTION_PATHS = frozenset({
+    "/api/control/checks/complete", "/api/control/checks/photo",
+    "/api/control/checks/draft", "/api/control/checks/draft/save",
+})
+
+
+def mobile_session(user):
+    return user.get("control_client_kind") == "mobile"
+
+
+def desktop_session(user):
+    return user.get("control_client_kind") == "desktop"
+
+
 async def control_user(request):
     digest = token_hash(request)
     if not digest:
         return None
     async with db.get_pool(request.app).acquire() as conn:
-        row = await conn.fetchrow("""SELECT u.* FROM control_sessions s
+        row = await conn.fetchrow("""SELECT u.*, s.client_kind AS control_client_kind FROM control_sessions s
             JOIN users u ON u.user_id=s.user_id
             WHERE s.token_hash=$1 AND s.expires_at>NOW()""", digest)
     user = dict(row) if row else None
     if not control_allowed(user):
         return None
+    if mobile_session(user) and request.path not in MOBILE_PATHS:
+        return None
+    if desktop_session(user) and request.path in EXECUTION_PATHS:
+        return None
     if is_mystery_guest(user) and request.path not in (
-        "/api/control/me","/api/control/checks","/api/control/checks/complete","/api/control/checks/photo","/api/control/checks/report","/api/control/checks/draft"
+        "/api/control/me","/api/control/checks","/api/control/checks/complete","/api/control/checks/photo",
+        "/api/control/checks/report", "/api/control/checks/report/photo", "/api/control/checks/draft", "/api/control/checks/draft/save"
     ):
         return None
     return user
 
 @routes.post("/api/control/login")
+@routes.post("/api/control/mobile/login")
 async def login(request):
     try:
         body = await request.json()
@@ -76,12 +105,18 @@ async def login(request):
     user = await db._run(_sync_get_user_by_login, data["login"])
     if not user or not verify_password(data["password"], user.get("password_hash") or "") or not control_allowed(user):
         return web.json_response({"error": "Неверные данные или доступ не назначен"}, status=401, headers=NO_STORE)
-    _reset_rate_limit(ip)
     token = secrets.token_urlsafe(48)
     async with db.get_pool(request.app).acquire() as conn:
-        await conn.execute("INSERT INTO control_sessions(token_hash,user_id) VALUES($1,$2)",
-                           hashlib.sha256(token.encode()).hexdigest(), user["user_id"])
-    return web.json_response({"token": token}, headers=NO_STORE)
+        async with conn.transaction():
+            # Serialize issuance with changes that revoke the user's sessions.
+            current = await conn.fetchrow("SELECT * FROM users WHERE user_id=$1 FOR UPDATE", user["user_id"])
+            if not current or not control_allowed(dict(current)) or current["password_hash"] != user.get("password_hash") or current["login"] != user.get("login"):
+                return web.json_response({"error": "Данные учётной записи изменились. Войдите повторно."}, status=401, headers=NO_STORE)
+            kind = "mobile" if is_mystery_guest(dict(current)) or getattr(request, "path", "") == "/api/control/mobile/login" else "desktop"
+            await conn.execute("INSERT INTO control_sessions(token_hash,user_id,client_kind) VALUES($1,$2,$3)",
+                               hashlib.sha256(token.encode()).hexdigest(), user["user_id"], kind)
+    _reset_rate_limit(ip)
+    return web.json_response({"token": token, "client_kind": kind}, headers=NO_STORE)
 
 @routes.post("/api/control/logout")
 async def logout(request):
@@ -96,7 +131,28 @@ async def me(request):
     user = await control_user(request)
     if not user:
         return web.json_response({"error": "Доступ запрещён"}, status=403, headers=NO_STORE)
-    return web.json_response({"full_name": "Тайный гость" if is_mystery_guest(user) else user.get("full_name"), "position": user.get("position"), "template_editor":control_template_edit(user),"mystery_guest":is_mystery_guest(user)}, headers=NO_STORE)
+    return web.json_response({"full_name": "Тайный гость" if is_mystery_guest(user) else user.get("full_name"), "position": user.get("position"), "template_editor":control_template_edit(user) and not mobile_session(user),"mystery_guest":is_mystery_guest(user), "can_assign":task_manager(user), "client_kind":user.get("control_client_kind","desktop")}, headers=NO_STORE)
+
+@routes.post("/api/control/settings")
+async def control_settings(request):
+    user = await control_user(request)
+    if not user or mobile_session(user) or is_mystery_guest(user):
+        return web.json_response({"error": "Доступ запрещён"}, status=403, headers=NO_STORE)
+    scope = await restaurant_scope(user)
+    return web.json_response({
+        "position": user.get("position") or "",
+        "scope": "network" if scope is None else "restaurant" if scope else "none",
+        "capabilities": {
+            "network_view": control_network_view(user),
+            "template_edit": control_template_edit(user),
+            "assign_checks": task_manager(user),
+            "review_corrections": task_manager(user),
+        },
+        "rating_weights": RATING_WEIGHTS,
+        "timezone": "Europe/Moscow",
+        "learning_basis": "in_development",
+    }, headers=NO_STORE)
+
 
 @routes.post("/api/control/restaurants")
 async def restaurants(request):
@@ -167,6 +223,50 @@ async def templates(request):
         items.append(item)
     return web.json_response({"templates": items}, headers=NO_STORE)
 
+def question_executable(q):
+    kind = q.get("type")
+    if kind == "yes_no_na":
+        return True
+    if kind in ("number", "temperature"):
+        try:
+            return reading_number(q.get("lower")) <= reading_number(q.get("upper"))
+        except ValueError:
+            return False
+    if kind in ("text", "photo"):
+        # Evidence-only questions must not silently affect a compliance score.
+        return q.get("weight") == 0 and not q.get("critical") and not q.get("create_task")
+    return False
+
+
+def executable_template(definition):
+    return all(question_executable(q) for section in definition["sections"] for q in section["questions"])
+
+
+@routes.post("/api/control/assignment-catalog")
+async def assignment_catalog(request):
+    user = await control_user(request)
+    if not user or not task_manager(user):
+        return web.json_response({"error": "Доступ запрещён"}, status=403, headers=NO_STORE)
+    scope = await restaurant_scope(user)
+    async with db.get_pool(request.app).acquire() as conn:
+        restaurants = await conn.fetch(
+            "SELECT key,name FROM restaurants WHERE ($1::text[] IS NULL OR key=ANY($1)) ORDER BY name,key",
+            scope)
+        rows = await conn.fetch("""SELECT t.id,t.title,v.version,v.definition
+            FROM control_templates t JOIN LATERAL
+            (SELECT version,definition FROM control_template_versions WHERE template_id=t.id ORDER BY version DESC LIMIT 1) v ON TRUE
+            ORDER BY t.title,t.id""")
+    items = []
+    for row in rows:
+        definition = json.loads(row["definition"]) if isinstance(row["definition"], str) else row["definition"]
+        if executable_template(definition):
+            items.append({"id": row["id"], "title": row["title"], "version": row["version"],
+                          "category": definition.get("category", "checklist"),
+                          "question_count": sum(len(section["questions"]) for section in definition["sections"])})
+    return web.json_response({"restaurants": [dict(row) for row in restaurants], "templates": items},
+                             headers=NO_STORE)
+
+
 @routes.post("/api/control/templates/save")
 async def save_template(request):
     user = await template_editor(request)
@@ -175,6 +275,8 @@ async def save_template(request):
     try:
         body = await request.json()
         definition = validate_template(body)
+        if not executable_template(definition):
+            raise ValueError("unsupported_template")
         tid = body.get("id")
         if tid is not None and (not valid_control_id(tid) or tid <= 0):
             raise ValueError("invalid_id")
@@ -244,29 +346,60 @@ def score_check(definition, answers, photo_keys=()):
         raise ValueError("unknown_question")
     earned = possible = 0
     violations = []
-    for key,q in questions.items():
-        answer = answers.get(key)
-        if answer is None:
+    for key, q in questions.items():
+        if not question_executable(q):
+            raise ValueError("unsupported_answer")
+        if key not in answers:
             if q.get("required") or q.get("critical"):
                 raise ValueError("required_answer")
             continue
-        # Only yes/no/NA checks are supported by this execution stage.
-        if q["type"] != "yes_no_na" or answer not in ("yes","no","na"):
-            raise ValueError("unsupported_answer")
-        if answer == "na":
-            if q.get("critical"):
-                raise ValueError("critical_na")
-            continue
-        if q.get("photo_required") and key not in photo_keys:
-            raise ValueError("photo_required")
-        if q.get("comment_required"):
-            raise ValueError("evidence_not_supported")
-        possible += q["weight"]
-        if answer == "yes":
-            earned += q["weight"]
+        raw = answers[key]
+        if isinstance(raw, dict):
+            if set(raw) - {"value", "comment"} or "value" not in raw:
+                raise ValueError("invalid_answers")
+            value = raw["value"]
+            comment = raw.get("comment", "")
+            if not isinstance(comment, str) or len(comment) > 4000:
+                raise ValueError("invalid_comment")
         else:
-            violations.append((key,q))
-    return (round(100*earned/possible,2) if possible else None), violations
+            # Backward compatibility: existing clients and stored yes/no answers.
+            value, comment = raw, ""
+            if q["type"] != "yes_no_na":
+                raise ValueError("unsupported_answer")
+        kind = q["type"]
+        if kind == "yes_no_na":
+            if not isinstance(value, str) or value not in ("yes", "no", "na"):
+                raise ValueError("unsupported_answer")
+            if value == "na":
+                if q.get("critical"):
+                    raise ValueError("critical_na")
+                continue
+            passed = value == "yes"
+        elif kind in ("number", "temperature"):
+            if isinstance(value, str) and len(value) > 64:
+                raise ValueError("invalid_number")
+            number = reading_number(value)
+            passed = reading_number(q["lower"]) <= number <= reading_number(q["upper"])
+        elif kind == "text":
+            if not isinstance(value, str) or not value.strip() or len(value) > 4000:
+                raise ValueError("invalid_text")
+            passed = None
+        else:
+            if value != "photo":
+                raise ValueError("unsupported_answer")
+            passed = None
+        if (q.get("photo_required") or kind == "photo") and key not in photo_keys:
+            raise ValueError("photo_required")
+        if q.get("comment_required") and not comment.strip():
+            raise ValueError("comment_required")
+        if passed is not None:
+            possible += q["weight"]
+            if passed:
+                earned += q["weight"]
+            else:
+                violations.append((key, q))
+    return (round(100*earned/possible, 2) if possible else None), violations
+
 
 def guest_alias(user_id):
     secret = os.environ.get("CONTROL_GUEST_ALIAS_SECRET")
@@ -318,7 +451,7 @@ async def assign_check(request):
         if not row or not await conn.fetchval("SELECT 1 FROM restaurants WHERE key=$1",key):
             return web.json_response({"error":"not_found"},status=404,headers=NO_STORE)
         definition = json.loads(row["definition"]) if isinstance(row["definition"],str) else row["definition"]
-        if any(q["type"]!="yes_no_na" or q.get("comment_required") for sec in definition["sections"] for q in sec["questions"]):
+        if not executable_template(definition):
             return web.json_response({"error":"Шаблон требует ещё не реализованных типов ответов или доказательств"},status=400,headers=NO_STORE)
         if definition.get("category")=="mystery_guest":
             guest=body.get("guest_id")
@@ -347,8 +480,10 @@ async def list_checks(request):
         return web.json_response({"error":"Доступ запрещён"},status=403,headers=NO_STORE)
     scope = await restaurant_scope(user)
     async with db.get_pool(request.app).acquire() as conn:
-        rows = await conn.fetch("""SELECT c.id,c.restaurant_key,c.due_at,c.completed_at,c.score,v.definition
+        rows = await conn.fetch("""SELECT c.id,c.restaurant_key,c.due_at,c.completed_at,c.score,v.definition,
+            r.name AS restaurant_name, ($2::bigint IS NOT NULL OR c.guest_id IS NULL) AS can_complete
             FROM control_checks c JOIN control_template_versions v ON v.id=c.version_id
+            JOIN restaurants r ON r.key=c.restaurant_key
             WHERE (CASE WHEN $2::bigint IS NOT NULL THEN c.guest_id=$2 AND v.definition->>'category'='mystery_guest' ELSE ($1::text[] IS NULL OR c.restaurant_key=ANY($1)) END) ORDER BY c.due_at DESC LIMIT 200""",scope,user['user_id'] if is_mystery_guest(user) else None)
     items=[]
     for row in rows:
@@ -361,93 +496,220 @@ async def list_checks(request):
         items.append(item)
     return web.json_response({"checks":items},headers=NO_STORE)
 
-@routes.post("/api/control/checks/draft")
-async def check_draft(request):
-    user = await control_user(request)
-    if not user:
-        return web.json_response({"error":"forbidden"}, status=403, headers=NO_STORE)
-    try:
-        body = await request.json()
-        if not isinstance(body,dict) or not valid_control_id(body.get("id")):
-            raise ValueError()
-        saving = "answers" in body
-        if saving and (not isinstance(body["answers"],dict) or len(body["answers"])>500
-            or type(body.get("revision")) is not int or not 0<=body["revision"]<2**53):
-            raise ValueError()
-    except (ValueError,TypeError):
-        return web.json_response({"error":"invalid_draft"}, status=400, headers=NO_STORE)
-    scope = await restaurant_scope(user)
-    async with db.get_pool(request.app).acquire() as conn:
-        async with conn.transaction():
-            row = await conn.fetchrow("""SELECT c.completed_at,v.definition FROM control_checks c
-                JOIN control_template_versions v ON v.id=c.version_id WHERE c.id=$1 AND
-                (CASE WHEN $3::bigint IS NOT NULL THEN c.guest_id=$3 AND v.definition->>'category'='mystery_guest'
-                 ELSE c.guest_id IS NULL AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) END)
-                FOR UPDATE OF c""",body["id"],scope,user["user_id"] if is_mystery_guest(user) else None)
-            if not row:
-                return web.json_response({"error":"not_found"},status=404,headers=NO_STORE)
-            if row["completed_at"]:
-                return web.json_response({"error":"already_completed"},status=409,headers=NO_STORE)
-            draft = await conn.fetchrow("SELECT answers,revision FROM control_check_drafts WHERE check_id=$1 AND user_id=$2",
-                body["id"],user["user_id"])
-            revision = draft["revision"] if draft else 0
-            if not saving:
-                answers = draft["answers"] if draft else {}
-                if isinstance(answers,str):
-                    answers=json.loads(answers)
-                return web.json_response({"answers":answers,"revision":revision},headers=NO_STORE)
-            definition = json.loads(row["definition"]) if isinstance(row["definition"],str) else row["definition"]
-            questions={f"{i}:{j}":q for i,sec in enumerate(definition["sections"]) for j,q in enumerate(sec["questions"])}
-            answers=body["answers"]
-            if any(k not in questions or a not in ("yes","no","na")
-                or questions[k]["type"]!="yes_no_na" or (a=="na" and questions[k].get("critical"))
-                for k,a in answers.items()):
-                return web.json_response({"error":"invalid_answers"},status=400,headers=NO_STORE)
-            if body["revision"]!=revision:
-                return web.json_response({"error":"draft_conflict"},status=409,headers=NO_STORE)
-            await conn.execute("""INSERT INTO control_check_drafts(check_id,user_id,answers,revision)
-                VALUES($1,$2,$3::jsonb,$4) ON CONFLICT(check_id,user_id) DO UPDATE SET
-                answers=EXCLUDED.answers,revision=EXCLUDED.revision,updated_at=NOW()""",
-                body["id"],user["user_id"],json.dumps(answers),revision+1)
-    return web.json_response({"revision":revision+1},headers=NO_STORE)
+def report_sections(definition, answers, photos):
+    """Describe the frozen template and answers; never overwrite the persisted total."""
+    sections = []
+    for i, section in enumerate(definition["sections"]):
+        earned = possible = passed = failed = excluded = evidence = unanswered = unknown = 0
+        items = []
+        for j, q in enumerate(section["questions"]):
+            key = f"{i}:{j}"
+            raw = answers.get(key)
+            value = raw.get("value") if isinstance(raw, dict) else raw
+            comment = raw.get("comment", "") if isinstance(raw, dict) else ""
+            weight = q.get("weight", 0)
+            status = "unknown"
+            if raw is None:
+                status = "unanswered"
+                unanswered += 1
+            else:
+                try:
+                    score, violations = score_check({"sections": [{"questions": [q]}]},
+                        {"0:0": raw}, {"0:0"} if key in photos else set())
+                    if q["type"] == "yes_no_na" and value == "na":
+                        status = "excluded"
+                        excluded += 1
+                    elif q["type"] in ("text", "photo"):
+                        status = "evidence"
+                        evidence += 1
+                    else:
+                        status = "failed" if violations else "passed"
+                        possible += weight
+                        if violations:
+                            failed += 1
+                        else:
+                            passed += 1
+                            earned += weight
+                except (ValueError, KeyError, TypeError):
+                    unknown += 1
+            items.append({"key": key, "text": q["text"], "type": q["type"], "weight": weight,
+                          "critical": bool(q.get("critical")), "value": value, "comment": comment,
+                          "status": status, "photo_id": photos.get(key),
+                          "lower": q.get("lower"), "upper": q.get("upper")})
+        sections.append({"title": section["title"], "earned": earned, "possible": possible,
+                         "score": round(100 * earned / possible, 2) if possible and not unknown else None,
+                         "passed": passed, "failed": failed, "excluded": excluded,
+                         "evidence": evidence, "unanswered": unanswered, "unknown": unknown, "items": items})
+    return sections
 
 
 @routes.post("/api/control/checks/report")
 async def check_report(request):
     user = await control_user(request)
     if not user:
-        return web.json_response({"error":"forbidden"}, status=403, headers=NO_STORE)
+        return web.json_response({"error": "Доступ запрещён"}, status=403, headers=NO_STORE)
+    try:
+        body = await request.json()
+        if not isinstance(body, dict) or not valid_control_id(body.get("id")):
+            raise ValueError()
+    except (ValueError, TypeError):
+        return web.json_response({"error": "invalid_id"}, status=400, headers=NO_STORE)
+    scope = await restaurant_scope(user)
+    guest_id = user["user_id"] if is_mystery_guest(user) else None
+    async with db.get_pool(request.app).acquire() as conn:
+        row = await conn.fetchrow("""SELECT c.id,r.name AS restaurant_name,c.due_at,c.completed_at,c.score,c.answers,
+            v.definition,v.version FROM control_checks c JOIN control_template_versions v ON v.id=c.version_id
+            JOIN restaurants r ON r.key=c.restaurant_key
+            WHERE c.id=$1 AND c.completed_at IS NOT NULL AND
+            (CASE WHEN $3::bigint IS NOT NULL THEN c.guest_id=$3 AND v.definition->>'category'='mystery_guest'
+             ELSE ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) END)""", body["id"], scope, guest_id)
+        if not row:
+            return web.json_response({"error": "not_found"}, status=404, headers=NO_STORE)
+        photo_rows = await conn.fetch("SELECT id,question_key FROM control_check_photos WHERE check_id=$1", row["id"])
+    result = dict(row)
+    for key in ("definition", "answers"):
+        if isinstance(result[key], str):
+            result[key] = json.loads(result[key])
+    result["completed_at"] = result["completed_at"].isoformat()
+    result["due_at"] = result["due_at"].isoformat()
+    result["score"] = float(result["score"]) if result["score"] is not None else None
+    result["sections"] = report_sections(result["definition"], result["answers"] or {},
+                                        {p["question_key"]: str(p["id"]) for p in photo_rows})
+    result["summary"] = {key: sum(section[key] for section in result["sections"])
+                         for key in ("earned", "possible", "passed", "failed", "excluded", "evidence", "unanswered", "unknown")}
+    return web.json_response({"report": result}, headers=NO_STORE)
+
+
+@routes.post("/api/control/checks/report/photo")
+async def report_photo(request):
+    user = await control_user(request)
+    if not user:
+        return web.Response(status=403, headers=NO_STORE)
     try:
         body = await request.json()
         cid = body["id"]
-        if not valid_control_id(cid):
+        raw = body["photo_id"]
+        if not valid_control_id(cid) or not isinstance(raw, str) or not raw.isascii() or not raw.isdecimal() or len(raw) > 19 or not valid_control_id(int(raw)):
             raise ValueError()
     except (ValueError, TypeError, KeyError):
-        return web.json_response({"error":"invalid_id"}, status=400, headers=NO_STORE)
+        return web.Response(status=400, headers=NO_STORE)
+    scope = await restaurant_scope(user)
+    guest_id = user["user_id"] if is_mystery_guest(user) else None
+    async with db.get_pool(request.app).acquire() as conn:
+        row = await conn.fetchrow("""SELECT p.content FROM control_check_photos p
+            JOIN control_checks c ON c.id=p.check_id JOIN control_template_versions v ON v.id=c.version_id
+            WHERE c.id=$1 AND p.id=$2 AND c.completed_at IS NOT NULL AND
+            (CASE WHEN $4::bigint IS NOT NULL THEN c.guest_id=$4 AND v.definition->>'category'='mystery_guest'
+             ELSE ($3::text[] IS NULL OR c.restaurant_key=ANY($3)) END)""", cid, int(raw), scope, guest_id)
+    if not row:
+        return web.Response(status=404, headers=NO_STORE)
+    return await safe_photo_response(row["content"])
+
+
+def valid_draft_revision(value):
+    return type(value) is int and 0 <= value < 2**53 - 1
+
+
+def validate_check_draft(definition, draft):
+    if not isinstance(draft, dict) or set(draft) != {"answers", "comments", "index"}:
+        raise ValueError("invalid_draft")
+    questions = {f"{i}:{j}": q for i, section in enumerate(definition["sections"])
+                 for j, q in enumerate(section["questions"])}
+    answers, comments, index = draft["answers"], draft["comments"], draft["index"]
+    if not isinstance(answers, dict) or not isinstance(comments, dict):
+        raise ValueError("invalid_draft")
+    if set(answers) - questions.keys() or set(comments) - questions.keys():
+        raise ValueError("unknown_question")
+    if type(index) is not int or not 0 <= index < len(questions):
+        raise ValueError("invalid_draft")
+    for key, comment in comments.items():
+        if not isinstance(comment, str) or len(comment) > 4000:
+            raise ValueError("invalid_comment")
+    for key, answer in answers.items():
+        if not isinstance(answer, dict) or set(answer) != {"value", "comment"}:
+            raise ValueError("invalid_draft")
+        if answer["comment"] != comments.get(key, ""):
+            raise ValueError("invalid_comment")
+        value = answer["value"]
+        kind = questions[key]["type"]
+        # Incomplete text/numeric input is allowed in a draft, not in a final report.
+        if not isinstance(value, str) or len(value) > (64 if kind in ("number", "temperature") else 4000):
+            raise ValueError("invalid_draft")
+        if kind == "yes_no_na" and value not in ("yes", "no", "na"):
+            raise ValueError("invalid_draft")
+        if kind == "photo" and value != "photo":
+            raise ValueError("invalid_draft")
+    return draft
+
+
+async def locked_check_draft(conn, cid, scope, user):
+    return await conn.fetchrow("""SELECT c.id,c.completed_at,c.draft_payload,c.draft_revision,v.definition
+        FROM control_checks c JOIN control_template_versions v ON v.id=c.version_id
+        WHERE c.id=$1 AND (CASE WHEN $3::bigint IS NOT NULL
+            THEN c.guest_id=$3 AND v.definition->>'category'='mystery_guest'
+            ELSE c.guest_id IS NULL AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) END)
+        FOR UPDATE OF c""", cid, scope, user["user_id"] if is_mystery_guest(user) else None)
+
+
+async def private_check_draft(conn, cid, uid):
+    row = await conn.fetchrow("""SELECT answers,draft_payload FROM control_check_drafts
+        WHERE check_id=$1 AND user_id=$2""", cid, uid)
+    if not row:
+        return None
+    payload = row["draft_payload"]
+    if payload is not None:
+        return json.loads(payload) if isinstance(payload,str) else payload
+    # CONTROL 2.0 stored only yes/no/NA values, separately for every employee.
+    answers = json.loads(row["answers"]) if isinstance(row["answers"],str) else row["answers"]
+    return {"answers": {key: {"value": value, "comment": ""} for key,value in answers.items()
+                        if value in ("yes","no","na")}, "comments": {}, "index": 0}
+
+
+@routes.post("/api/control/checks/draft")
+@routes.post("/api/control/checks/draft/save")
+async def check_draft(request):
+    user = await control_user(request)
+    if not user:
+        return web.json_response({"error": "Доступ запрещён"}, status=403, headers=NO_STORE)
+    save = request.path.endswith("/save")
+    try:
+        body = await request.json()
+        if not isinstance(body, dict) or not valid_control_id(body.get("id")):
+            raise ValueError("invalid_id")
+        if save and not valid_draft_revision(body.get("revision")):
+            raise ValueError("invalid_revision")
+    except (ValueError, TypeError) as exc:
+        return web.json_response({"error": str(exc)}, status=400, headers=NO_STORE)
     scope = await restaurant_scope(user)
     async with db.get_pool(request.app).acquire() as conn:
-        row = await conn.fetchrow("""SELECT c.completed_at,c.score,c.answers,v.definition
-            FROM control_checks c JOIN control_template_versions v ON v.id=c.version_id
-            WHERE c.id=$1 AND c.completed_at IS NOT NULL AND
-            (CASE WHEN $3::bigint IS NOT NULL THEN c.guest_id=$3 AND v.definition->>'category'='mystery_guest'
-             ELSE ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) END)""",
-            cid, scope, user["user_id"] if is_mystery_guest(user) else None)
-    if not row:
-        return web.json_response({"error":"not_found"}, status=404, headers=NO_STORE)
-    definition = json.loads(row["definition"]) if isinstance(row["definition"],str) else row["definition"]
-    answers = json.loads(row["answers"]) if isinstance(row["answers"],str) else row["answers"]
-    answers = answers if isinstance(answers,dict) else {}
-    sections = []
-    for i, section in enumerate(definition["sections"]):
-        questions = []
-        for j, q in enumerate(section["questions"]):
-            answer = answers.get(f"{i}:{j}")
-            questions.append({"text":q["text"], "answer":answer if answer in ("yes","no","na") else None,
-                              "critical":bool(q.get("critical"))})
-        sections.append({"title":section["title"],"questions":questions})
-    return web.json_response({"completed_at":row["completed_at"].isoformat(),
-        "score":float(row["score"]) if row["score"] is not None else None,
-        "sections":sections}, headers=NO_STORE)
+        async with conn.transaction():
+            row = await locked_check_draft(conn, body["id"], scope, user)
+            if not row:
+                return web.json_response({"error": "not_found"}, status=404, headers=NO_STORE)
+            if row["completed_at"]:
+                return web.json_response({"error": "already_completed"}, status=409, headers=NO_STORE)
+            revision = row["draft_revision"]
+            if save:
+                if body["revision"] != revision:
+                    return web.json_response({"error": "draft_conflict"}, status=409, headers=NO_STORE)
+                definition = json.loads(row["definition"]) if isinstance(row["definition"], str) else row["definition"]
+                try:
+                    draft = validate_check_draft(definition, body.get("draft"))
+                except ValueError as exc:
+                    return web.json_response({"error": str(exc)}, status=400, headers=NO_STORE)
+                revision = await conn.fetchval("""UPDATE control_checks
+                    SET draft_revision=draft_revision+1 WHERE id=$1
+                    RETURNING draft_revision""", row["id"])
+                await conn.execute("""INSERT INTO control_check_drafts(check_id,user_id,answers,revision,draft_payload)
+                    VALUES($1,$2,\'{}\'::jsonb,$3,$4::jsonb) ON CONFLICT(check_id,user_id) DO UPDATE SET
+                    revision=EXCLUDED.revision,draft_payload=EXCLUDED.draft_payload,updated_at=NOW()""",
+                    row["id"],user["user_id"],revision,json.dumps(draft,ensure_ascii=False))
+                return web.json_response({"revision": revision}, headers=NO_STORE)
+            draft = await private_check_draft(conn,row["id"],user["user_id"])
+            photos = await conn.fetch("SELECT question_key FROM control_check_photos WHERE check_id=$1", row["id"])
+            return web.json_response({"revision": revision, "draft": draft,
+                                      "photo_keys": [p["question_key"] for p in photos]}, headers=NO_STORE)
+
 
 @routes.post("/api/control/checks/complete")
 async def complete_check(request):
@@ -457,8 +719,6 @@ async def complete_check(request):
     try:
         body=await request.json()
         if not isinstance(body,dict) or not valid_control_id(body.get("id")):
-            raise ValueError()
-        if "revision" in body and (type(body["revision"]) is not int or not 0<=body["revision"]<2**53):
             raise ValueError()
     except (ValueError,TypeError):
         return web.json_response({"error":"invalid_check"},status=400,headers=NO_STORE)
@@ -471,22 +731,20 @@ async def complete_check(request):
                 return web.json_response({"error":"not_found"},status=404,headers=NO_STORE)
             if row["completed_at"]:
                 return web.json_response({"error":"already_completed"},status=409,headers=NO_STORE)
-            draft = await conn.fetchrow("SELECT answers,revision FROM control_check_drafts WHERE check_id=$1 AND user_id=$2",
-                row["id"],user["user_id"])
-            if draft:
-                saved = json.loads(draft["answers"]) if isinstance(draft["answers"],str) else draft["answers"]
-                if body.get("revision") != draft["revision"] or body.get("answers") != saved:
+            if mobile_session(user) or row.get("draft_revision", 0):
+                if not valid_draft_revision(body.get("revision")) or body["revision"] != row.get("draft_revision", 0):
                     return web.json_response({"error":"draft_conflict"},status=409,headers=NO_STORE)
-            elif body.get("revision",0) != 0:
-                return web.json_response({"error":"draft_conflict"},status=409,headers=NO_STORE)
+            if mobile_session(user) or row.get("draft_revision",0):
+                saved = await private_check_draft(conn,row["id"],user["user_id"])
+                if body.get("answers") != (saved["answers"] if saved else {}):
+                    return web.json_response({"error":"draft_conflict"},status=409,headers=NO_STORE)
             definition=json.loads(row["definition"]) if isinstance(row["definition"],str) else row["definition"]
             try:
                 photos=await conn.fetch("SELECT question_key FROM control_check_photos WHERE check_id=$1",row["id"])
                 score,violations=score_check(definition,body.get("answers"),{p["question_key"] for p in photos})
             except ValueError as exc:
                 return web.json_response({"error":str(exc)},status=400,headers=NO_STORE)
-            await conn.execute("UPDATE control_checks SET completed_at=NOW(),completed_by=$1,answers=$2::jsonb,score=$3 WHERE id=$4",user["user_id"],json.dumps(body["answers"]),score,row["id"])
-            await conn.execute("DELETE FROM control_check_drafts WHERE check_id=$1",row["id"])
+            await conn.execute("UPDATE control_checks SET completed_at=NOW(),completed_by=$1,answers=$2::jsonb,score=$3,draft_payload=NULL WHERE id=$4",user["user_id"],json.dumps(body["answers"]),score,row["id"])
             for key,q in violations:
                 if q.get("create_task") or q.get("critical"):
                     await conn.execute("INSERT INTO control_tasks(check_id,question_key,description,critical) VALUES($1,$2,$3,$4)",row["id"],key,q["text"],bool(q.get("critical")))
@@ -524,19 +782,103 @@ async def list_tasks(request):
         return web.json_response({"error":"Доступ запрещён"},status=403,headers=NO_STORE)
     scope = await restaurant_scope(user)
     async with db.get_pool(request.app).acquire() as conn:
-        rows = await conn.fetch("""SELECT t.id,t.check_id,t.question_key,t.description,t.critical,t.status,t.created_at,t.due_at,c.restaurant_key, CASE WHEN $4::boolean OR NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=t.assignee_id) THEN t.assignee_id ELSE NULL END AS assignee_id,
+        rows = await conn.fetch("""SELECT t.id,t.check_id,t.question_key,t.description,t.critical,t.status,t.created_at,t.due_at,c.restaurant_key,r.name AS restaurant_name, CASE WHEN $4::boolean OR NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=t.assignee_id) THEN t.assignee_id ELSE NULL END AS assignee_id,
             (t.due_at<NOW() AND t.status!='closed') AS overdue
-            FROM control_tasks t JOIN control_checks c ON c.id=t.check_id
+            FROM control_tasks t JOIN control_checks c ON c.id=t.check_id JOIN restaurants r ON r.key=c.restaurant_key
             WHERE ($1::text[] IS NULL OR c.restaurant_key=ANY($1))
             AND ($2::boolean OR t.assignee_id=$3)
-            ORDER BY t.critical DESC,t.id DESC LIMIT 200""",scope,task_manager(user),user["user_id"],_is_hr_or_super(user))
+            ORDER BY t.critical DESC,t.id DESC LIMIT 200""",scope,task_manager(user) and not mobile_session(user),user["user_id"],_is_hr_or_super(user))
     items=[]
     for row in rows:
         item=dict(row)
         for key in ("created_at","due_at"):
             item[key]=item[key].isoformat() if item[key] else None
         items.append(item)
-    return web.json_response({"tasks":items,"manager":task_manager(user),"user_id":user["user_id"]},headers=NO_STORE)
+    return web.json_response({"tasks":items,"manager":task_manager(user) and not mobile_session(user),"user_id":user["user_id"]},headers=NO_STORE)
+
+@routes.post("/api/control/tasks/assignees")
+async def task_assignees(request):
+    user = await control_user(request)
+    if not user or not task_manager(user) or mobile_session(user):
+        return web.json_response({"error": "Доступ запрещён"}, status=403, headers=NO_STORE)
+    try:
+        body = await request.json()
+        cid = body["id"]
+        if not valid_control_id(cid):
+            raise ValueError()
+    except (ValueError, TypeError, KeyError):
+        return web.json_response({"error": "invalid_id"}, status=400, headers=NO_STORE)
+    scope = await restaurant_scope(user)
+    async with db.get_pool(request.app).acquire() as conn:
+        task = await conn.fetchrow("""SELECT c.restaurant_key FROM control_tasks t JOIN control_checks c ON c.id=t.check_id
+            WHERE t.id=$1 AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2))""", cid, scope)
+        if not task:
+            return web.json_response({"error": "not_found"}, status=404, headers=NO_STORE)
+        rows = await conn.fetch("""SELECT u.user_id,u.full_name,u.position,u.is_super_admin,u.is_admin,u.is_fired,u.permissions
+            FROM users u WHERE u.restaurant_key=$1 AND NOT EXISTS
+            (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=u.user_id)
+            ORDER BY u.full_name,u.user_id""", task["restaurant_key"])
+    return web.json_response({"assignees": [{"id": str(r["user_id"]), "name": r["full_name"] or "Без имени",
+        "position": r["position"] or ""} for r in rows if control_allowed(dict(r)) and not is_mystery_guest(dict(r))]}, headers=NO_STORE)
+
+
+@routes.post("/api/control/tasks/evidence")
+async def task_evidence(request):
+    user = await control_user(request)
+    if not user or is_mystery_guest(user):
+        return web.json_response({"error": "Доступ запрещён"}, status=403, headers=NO_STORE)
+    try:
+        body = await request.json()
+        tid = body["id"]
+        if not valid_control_id(tid):
+            raise ValueError()
+    except (ValueError, TypeError, KeyError):
+        return web.json_response({"error": "invalid_id"}, status=400, headers=NO_STORE)
+    scope = await restaurant_scope(user)
+    manager = task_manager(user) and not mobile_session(user)
+    async with db.get_pool(request.app).acquire() as conn:
+        task = await conn.fetchrow("""SELECT t.check_id,t.question_key FROM control_tasks t JOIN control_checks c ON c.id=t.check_id
+            WHERE t.id=$1 AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) AND ($3::boolean OR t.assignee_id=$4)""",
+            tid, scope, manager, user["user_id"])
+        if not task:
+            return web.json_response({"error": "not_found"}, status=404, headers=NO_STORE)
+        before = await conn.fetchrow("SELECT id,created_at FROM control_check_photos WHERE check_id=$1 AND question_key=$2",
+            task["check_id"], task["question_key"])
+        after = await conn.fetch("SELECT id,created_at FROM control_task_photos WHERE task_id=$1 ORDER BY id DESC LIMIT 100", tid)
+        history = await conn.fetch("""SELECT action,details->>'comment' AS comment,created_at
+            FROM control_task_history WHERE task_id=$1 ORDER BY id DESC LIMIT 100""", tid)
+    def photo(r):
+        return {"id": str(r["id"]), "created_at": r["created_at"].isoformat()}
+    return web.json_response({"before": photo(before) if before else None,
+        "after": [photo(r) for r in after], "history": [{"action": r["action"], "comment": r["comment"] or "",
+        "created_at": r["created_at"].isoformat()} for r in history]}, headers=NO_STORE)
+
+
+@routes.post("/api/control/tasks/evidence/photo")
+async def task_evidence_photo(request):
+    user = await control_user(request)
+    if not user or is_mystery_guest(user):
+        return web.Response(status=403, headers=NO_STORE)
+    try:
+        body = await request.json()
+        tid, kind, raw = body["id"], body["kind"], body["photo_id"]
+        if not valid_control_id(tid) or kind not in ("before", "after") or not isinstance(raw, str) or not raw.isascii() or not raw.isdecimal() or len(raw)>19 or not valid_control_id(int(raw)):
+            raise ValueError()
+    except (ValueError, TypeError, KeyError):
+        return web.Response(status=400, headers=NO_STORE)
+    scope = await restaurant_scope(user)
+    manager = task_manager(user) and not mobile_session(user)
+    # Both variants bind the evidence to the exact authorized task.
+    join = ("JOIN control_check_photos p ON p.check_id=t.check_id AND p.question_key=t.question_key"
+            if kind == "before" else "JOIN control_task_photos p ON p.task_id=t.id")
+    async with db.get_pool(request.app).acquire() as conn:
+        row = await conn.fetchrow("""SELECT p.content FROM control_tasks t JOIN control_checks c ON c.id=t.check_id
+            """ + join + """ WHERE t.id=$1 AND p.id=$2 AND ($3::text[] IS NULL OR c.restaurant_key=ANY($3))
+            AND ($4::boolean OR t.assignee_id=$5)""", tid, int(raw), scope, manager, user["user_id"])
+    if not row:
+        return web.Response(status=404, headers=NO_STORE)
+    return await safe_photo_response(row["content"])
+
 
 @routes.post("/api/control/tasks/change")
 async def change_task(request):
@@ -556,7 +898,9 @@ async def change_task(request):
     except (ValueError,TypeError):
         return web.json_response({"error":"invalid_request"},status=400,headers=NO_STORE)
     scope=await restaurant_scope(user)
-    manager=task_manager(user)
+    if (mobile_session(user) and action not in ("start", "submit")) or (desktop_session(user) and action in ("start", "submit")):
+        return web.json_response({"error":"forbidden"},status=403,headers=NO_STORE)
+    manager=task_manager(user) and not mobile_session(user)
     async with db.get_pool(request.app).acquire() as conn:
         async with conn.transaction():
             row=await conn.fetchrow("""SELECT t.*,c.restaurant_key FROM control_tasks t
@@ -570,12 +914,15 @@ async def change_task(request):
                     return web.json_response({"error":"forbidden"},status=403,headers=NO_STORE)
                 try:
                     assignee=body["assignee_id"]
+                    if isinstance(assignee,str) and assignee.isascii() and assignee.isdecimal() and len(assignee)<=19:
+                        assignee=int(assignee)
                     due=datetime.fromisoformat(body["due_at"])
                     if not valid_control_id(assignee) or due.tzinfo is None:
                         raise ValueError()
                 except (ValueError,TypeError,KeyError):
                     return web.json_response({"error":"invalid_assignment"},status=400,headers=NO_STORE)
-                target=await conn.fetchrow("SELECT * FROM users WHERE user_id=$1 AND restaurant_key=$2",assignee,row["restaurant_key"])
+                target=await conn.fetchrow("""SELECT * FROM users u WHERE user_id=$1 AND restaurant_key=$2
+                    AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=u.user_id)""",assignee,row["restaurant_key"])
                 if not target or is_mystery_guest(dict(target)) or not control_allowed(dict(target)):
                     return web.json_response({"error":"invalid_assignee"},status=400,headers=NO_STORE)
                 await conn.execute("UPDATE control_tasks SET assignee_id=$1,due_at=$2 WHERE id=$3",assignee,due,row["id"])
@@ -805,7 +1152,7 @@ async def save_schedule(request):
         if not row or not await conn.fetchval("SELECT 1 FROM restaurants WHERE key=$1",key):
             return web.json_response({"error":"not_found"},status=404,headers=NO_STORE)
         definition=json.loads(row["definition"]) if isinstance(row["definition"],str) else row["definition"]
-        if any(q["type"]!="yes_no_na" or q.get("comment_required") for sec in definition["sections"] for q in sec["questions"]):
+        if not executable_template(definition):
             return web.json_response({"error":"unsupported_template"},status=400,headers=NO_STORE)
         if definition.get("category")=="mystery_guest":
             return web.json_response({"error":"Назначьте тайного гостя вручную"},status=400,headers=NO_STORE)
@@ -1031,7 +1378,7 @@ async def upload_check_photo(request):
     scope=await restaurant_scope(user)
     async with db.get_pool(request.app).acquire() as conn:
         async with conn.transaction():
-            row=await conn.fetchrow("""SELECT c.completed_at,v.definition FROM control_checks c
+            row=await conn.fetchrow("""SELECT c.completed_at,c.draft_revision,v.definition FROM control_checks c
                 JOIN control_template_versions v ON v.id=c.version_id WHERE c.id=$1
                 AND (CASE WHEN $3::bigint IS NOT NULL THEN c.guest_id=$3 AND v.definition->>'category'='mystery_guest' ELSE c.guest_id IS NULL AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) END) FOR UPDATE OF c""",cid,scope,user['user_id'] if is_mystery_guest(user) else None)
             if not row:
@@ -1039,6 +1386,9 @@ async def upload_check_photo(request):
             if row["completed_at"]:
                 return web.json_response({"error":"already_completed"},status=409,headers=NO_STORE)
             definition=json.loads(row["definition"]) if isinstance(row["definition"],str) else row["definition"]
+            if mobile_session(user) or row.get("draft_revision", 0):
+                if not valid_draft_revision(body.get("revision")) or body["revision"] != row.get("draft_revision", 0):
+                    return web.json_response({"error":"draft_conflict"},status=409,headers=NO_STORE)
             keys={f"{i}:{j}" for i,sec in enumerate(definition["sections"]) for j,q in enumerate(sec["questions"])}
             if key not in keys:
                 return web.json_response({"error":"unknown_question"},status=400,headers=NO_STORE)
@@ -1046,6 +1396,9 @@ async def upload_check_photo(request):
                 VALUES($1,$2,$3,$4,$5) ON CONFLICT(check_id,question_key) DO UPDATE SET
                 uploaded_by=EXCLUDED.uploaded_by,content_type=EXCLUDED.content_type,content=EXCLUDED.content,created_at=NOW()
                 RETURNING id""",cid,key,user["user_id"],mime,data)
+            if mobile_session(user) or row.get("draft_revision", 0):
+                revision=await conn.fetchval("UPDATE control_checks SET draft_revision=draft_revision+1 WHERE id=$1 RETURNING draft_revision",cid)
+                return web.json_response({"id":pid,"revision":revision},headers=NO_STORE)
     return web.json_response({"id":pid},headers=NO_STORE)
 
 @routes.post("/api/control/checks/photos")
@@ -1174,7 +1527,7 @@ async def control_analytics(request):
               AND ($3::text[] IS NULL OR c.restaurant_key=ANY($3))
             GROUP BY c.restaurant_key
         )
-        SELECT r.key AS restaurant_key,r.name,CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL ELSE r.territory_manager_id END AS territory_manager_id,CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL ELSE u.full_name END AS territory_manager,COALESCE(c.completed,0) AS completed,
+        SELECT r.key AS restaurant_key,r.name,CASE WHEN (lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' OR EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=r.territory_manager_id)) THEN NULL ELSE r.territory_manager_id END AS territory_manager_id,CASE WHEN (lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' OR EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=r.territory_manager_id)) THEN NULL ELSE u.full_name END AS territory_manager,COALESCE(c.completed,0) AS completed,
             COALESCE(c.scored,0) AS scored,c.score_sum,
             COALESCE(t.tasks_created,0) AS tasks_created,COALESCE(t.critical_tasks,0) AS critical_tasks,
             COALESCE(o.overdue_now,0) AS overdue_now
@@ -1252,6 +1605,90 @@ async def analytics_trends(request):
         daily.append({"date":day.isoformat(),**summarize(day,day+timedelta(days=1))})
     return web.json_response({"current":current,"previous":prior,"previous_start":previous.isoformat(),
         "previous_end":(start-timedelta(days=1)).isoformat(),"daily":daily},headers=NO_STORE)
+
+def correction_metrics(row):
+    counts = {key: int(row[key]) for key in ("created", "closed", "review", "open", "overdue",
+                                               "critical", "due_matured", "on_time", "timed_closed")}
+    counts["closure_rate"] = round(100 * counts["closed"] / counts["created"], 2) if counts["created"] else None
+    counts["on_time_rate"] = round(100 * counts["on_time"] / counts["due_matured"], 2) if counts["due_matured"] else None
+    counts["average_hours"] = round(float(row["average_hours"]), 2) if row["average_hours"] is not None else None
+    return counts
+
+
+@routes.post("/api/control/analytics/corrections")
+async def correction_analytics(request):
+    from datetime import timedelta
+    user = await control_user(request)
+    if not user or mobile_session(user) or is_mystery_guest(user):
+        return web.json_response({"error": "Доступ запрещён"}, status=403, headers=NO_STORE)
+    try:
+        body = await request.json()
+        start, end = analytics_period(body)
+        previous = start - (end - start)
+        key = body.get("restaurant_key")
+        if key is not None and (not isinstance(key, str) or not key or len(key) > 200):
+            raise ValueError()
+    except (ValueError, TypeError, KeyError, OverflowError):
+        return web.json_response({"error": "Укажите корректный период до 366 дней"}, status=400, headers=NO_STORE)
+    scope = await restaurant_scope(user)
+    if key is not None:
+        if scope is not None and key not in scope:
+            return web.json_response({"error": "not_found"}, status=404, headers=NO_STORE)
+        scope = [key]
+    async with db.get_pool(request.app).acquire() as conn:
+        async with conn.transaction(isolation="repeatable_read", readonly=True):
+            rows = await conn.fetch("""WITH bounds AS (
+                SELECT ($1::date::timestamp AT TIME ZONE 'Europe/Moscow') AS prior,
+                       ($2::date::timestamp AT TIME ZONE 'Europe/Moscow') AS lo,
+                       ($3::date::timestamp AT TIME ZONE 'Europe/Moscow') AS hi
+            ), cohort AS (
+                SELECT t.*, CASE WHEN t.created_at>=b.lo THEN 'current' ELSE 'previous' END AS period,
+                       a.approved_at
+                FROM control_tasks t JOIN control_checks c ON c.id=t.check_id CROSS JOIN bounds b
+                LEFT JOIN LATERAL (
+                    SELECT MAX(h.created_at) AS approved_at FROM control_task_history h
+                    WHERE h.task_id=t.id AND h.action='approve'
+                ) a ON TRUE
+                WHERE t.created_at>=b.prior AND t.created_at<b.hi
+                  AND ($4::text[] IS NULL OR c.restaurant_key=ANY($4))
+            )
+            SELECT period,COUNT(*) AS created,
+                COUNT(*) FILTER(WHERE status='closed') AS closed,
+                COUNT(*) FILTER(WHERE status='review') AS review,
+                COUNT(*) FILTER(WHERE status IN ('new','in_progress')) AS open,
+                COUNT(*) FILTER(WHERE status<>'closed' AND due_at<NOW()) AS overdue,
+                COUNT(*) FILTER(WHERE critical) AS critical,
+                COUNT(*) FILTER(WHERE due_at<=NOW()) AS due_matured,
+                COUNT(*) FILTER(WHERE due_at<=NOW() AND status='closed' AND approved_at<=due_at) AS on_time,
+                COUNT(*) FILTER(WHERE status='closed' AND approved_at>=created_at) AS timed_closed,
+                AVG(EXTRACT(EPOCH FROM (approved_at-created_at))/3600)
+                    FILTER(WHERE status='closed' AND approved_at>=created_at) AS average_hours
+            FROM cohort GROUP BY period""", previous, start, end, scope)
+            repeated = await conn.fetch("""WITH bounds AS (
+                SELECT ($1::date::timestamp AT TIME ZONE 'Europe/Moscow') AS lo,
+                       ($2::date::timestamp AT TIME ZONE 'Europe/Moscow') AS hi
+            )
+            SELECT r.key AS restaurant_key,r.name,
+                MIN(t.description) AS description,COUNT(DISTINCT t.check_id) AS checks,
+                COUNT(*) FILTER(WHERE t.critical) AS critical,
+                COUNT(*) FILTER(WHERE t.status<>'closed') AS unclosed
+            FROM control_tasks t JOIN control_checks c ON c.id=t.check_id
+            JOIN restaurants r ON r.key=c.restaurant_key CROSS JOIN bounds b
+            WHERE t.created_at>=b.lo AND t.created_at<b.hi
+              AND ($3::text[] IS NULL OR c.restaurant_key=ANY($3))
+            GROUP BY r.key,r.name,lower(btrim(t.description))
+            HAVING COUNT(DISTINCT t.check_id)>1
+            ORDER BY checks DESC,r.name,description,r.key LIMIT 100""", start, end, scope)
+    empty = dict.fromkeys(("created", "closed", "review", "open", "overdue", "critical",
+                          "due_matured", "on_time", "timed_closed"), 0)
+    empty["average_hours"] = None
+    periods = {r["period"]: correction_metrics(r) for r in rows}
+    return web.json_response({"current": periods.get("current", correction_metrics(empty)),
+        "previous": periods.get("previous", correction_metrics(empty)),
+        "previous_start": previous.isoformat(), "previous_end": (start-timedelta(days=1)).isoformat(),
+        "repeated": [dict(r) for r in repeated], "repeat_limit": 100,
+        "basis": "task_created_period_current_status"}, headers=NO_STORE)
+
 
 RATING_WEIGHTS={"audits":35,"checklists":20,"haccp":20,"tasks":15,"learning":5,"mystery_guest":5}
 

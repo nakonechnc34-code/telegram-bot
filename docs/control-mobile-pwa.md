@@ -1,0 +1,5 @@
+# CONTROL mobile installation and offline boundary
+
+Dedicated installable PWA: /control/mobile, separate manifest and service worker. Public static shell is cached; API, tokens, reports, photos and authenticated responses are never written to Cache Storage. Root portal worker only deletes its own legacy cache versions and bypasses CONTROL paths.
+
+Online server drafts remain authoritative. When connectivity is lost, current answers remain in the open application memory; foreground reconnect retries pending changes with the existing optimistic revision protocol. Offline reload/restart cannot guarantee unsent answers or photos; no durable offline storage or queued final submission is claimed. Physical iOS/Android installation, camera and print tests remain release gates. Install UI uses browser prompt when available and Safari instructions on iOS.

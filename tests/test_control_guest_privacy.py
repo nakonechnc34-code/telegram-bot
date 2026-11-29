@@ -36,7 +36,8 @@ def test_guest_session_denies_other_paths(guest_session, path):
 
 @pytest.mark.parametrize("path", [
     "/api/control/me", "/api/control/checks", "/api/control/checks/complete",
-    "/api/control/checks/photo", "/api/control/checks/report", "/api/control/checks/draft",
+    "/api/control/checks/photo", "/api/control/checks/report", "/api/control/checks/report/photo",
+    "/api/control/checks/draft", "/api/control/checks/draft/save",
 ])
 def test_guest_session_allows_own_work_routes(guest_session, path):
     assert asyncio.run(control.control_user(req(path))) == guest_session

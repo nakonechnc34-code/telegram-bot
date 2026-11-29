@@ -91,6 +91,12 @@ def _mb_items(medbook, doctors, tests, vaccines):
     return items
 
 
+def medbook_issue_reasons(medbook, doctors, tests, vaccines):
+    """Independent reason flags; a record can have several problems."""
+    found = {entry_status(date_str, validity) for date_str, validity in _mb_items(medbook, doctors, tests, vaccines)}
+    return [reason for reason in ("missing", "expired", "invalid_date") if reason in found]
+
+
 def compute_medbook_status(medbook, doctors, tests, vaccines):
     has_expiring = False
     for date_str, validity in _mb_items(medbook, doctors, tests, vaccines):
@@ -141,6 +147,7 @@ def _sync_medbooks_full(user_id, is_tu_flag, include_guests=False):
     for u in users:
         mb = u.get("medbook") or {}
         u["medbook_status"] = compute_medbook_status(mb, doctors, tests, vaccines)
+        u["medbook_issue_reasons"] = medbook_issue_reasons(mb, doctors, tests, vaccines)
     return doctors, tests, vaccines, users
 
 

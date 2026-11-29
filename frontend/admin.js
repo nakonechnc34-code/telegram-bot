@@ -394,7 +394,7 @@ function workspaceReadViews() {
     return {
         columns: Array.isArray(v.columns) ? [...new Set(v.columns.filter(n=>[0,2,3,4].includes(n)))] : [],
         employees: v.employees==='fired'?'fired':v.employees==='active'?'active':null,
-        med: v.med && ['all','ok','invalid','expiring'].includes(v.med.status) ? {status:v.med.status,priority:v.med.priority===true}:null
+        med: workspaceNormalizeMedView(v.med)
     };
 }
 function workspaceWriteViews(value) {
@@ -405,6 +405,43 @@ function workspaceSaveView(key,value) {
     const settings=workspaceReadViews();
     settings[key]=value;
     if(workspaceWriteViews(settings))toast('Представление сохранено в этом браузере','success');
+}
+// Fixed numbered slots; no free-text names or personal filters persisted.
+const WORKSPACE_EXTRA_VIEWS_KEY='wokker_workspace_views_extra_v1';
+const WORKSPACE_MED_REASONS=['missing','expired','invalid_date'];
+function workspaceNormalizeMedView(value) {
+    if(!value||!['all','ok','invalid','expiring'].includes(value.status))return null;
+    const result={status:value.status,priority:value.priority===true};
+    if(WORKSPACE_MED_REASONS.includes(value.reason))result.reason=value.reason;
+    return result;
+}
+function workspaceExtraViews() {
+    let v={};
+    try{v=JSON.parse(localStorage.getItem(WORKSPACE_EXTRA_VIEWS_KEY)||'{}')||{};}catch(_){}
+    const result={employees:{},med:{}};
+    for(const slot of ['2','3']){
+        const e=v.employees?.[slot];
+        if(['active','fired'].includes(e))result.employees[slot]=e;
+        const med=workspaceNormalizeMedView(v.med?.[slot]);
+        if(med)result.med[slot]=med;
+    }
+    return result;
+}
+function workspaceReadSlot(key,slot) {
+    if(slot==='1')return workspaceReadViews()[key];
+    return workspaceExtraViews()[key]?.[slot]||null;
+}
+function workspaceSaveSlot(key,slot,value) {
+    if(!['employees','med'].includes(key)||!['1','2','3'].includes(slot))return;
+    if(slot==='1'){workspaceSaveView(key,value);return;}
+    const v=workspaceExtraViews();
+    if(value===null)delete v[key][slot];
+    else v[key][slot]=value;
+    try{localStorage.setItem(WORKSPACE_EXTRA_VIEWS_KEY,JSON.stringify(v));toast('Представление сохранено в этом браузере','success');}
+    catch(_){toast('Браузер не разрешил сохранить настройки','error');}
+}
+function workspaceSlotSelect(id) {
+    return '<select class="form-select workspace-view-slot" id="'+id+'" aria-label="Номер сохранённого представления"><option value="1">Представление 1</option><option value="2">Представление 2</option><option value="3">Представление 3</option></select>';
 }
 function workspaceUserColumns(table, hidden) {
     if(!table?.isConnected)return;
@@ -433,6 +470,7 @@ async function loadUsers(options = {}) {
             </div>
             <div class="workspace-view-toolbar">
                 <details id="wk-users-columns"><summary>Столбцы</summary><div class="workspace-column-options">${[[0,'Логин'],[2,'Должность'],[3,'Ресторан'],[4,'Статус']].map(([i,label])=>`<label><input type="checkbox" data-wk-column="${i}"> ${label}</label>`).join('')}<button type="button" class="btn btn--sm btn--ghost" id="wk-users-columns-reset">Все столбцы</button></div></details>
+                ${workspaceSlotSelect("wk-users-view-slot")}
                 <button type="button" class="btn btn--sm btn--outline" id="wk-users-view-save">Запомнить вкладку</button>
                 <button type="button" class="btn btn--sm btn--ghost" id="wk-users-view-load">Моё представление</button>
                 <button type="button" class="btn btn--sm btn--ghost" id="wk-users-view-reset">Удалить сохранённое</button>
@@ -472,13 +510,13 @@ async function loadUsers(options = {}) {
         workspaceSaveView('columns',hiddenColumns);syncColumns();
     });
     $('wk-users-columns-reset').addEventListener('click',()=>{hiddenColumns=[];workspaceSaveView('columns',[]);syncColumns();});
-    $('wk-users-view-save').addEventListener('click',()=>workspaceSaveView('employees',currentTab));
+    $('wk-users-view-save').addEventListener('click',()=>workspaceSaveSlot('employees',$('wk-users-view-slot').value,currentTab));
     $('wk-users-view-load').addEventListener('click',()=>{
-        const saved=workspaceReadViews().employees;
+        const saved=workspaceReadSlot('employees',$('wk-users-view-slot').value);
         if(!saved){toast('Нет сохранённого представления','error');return;}
         document.querySelector('[data-tab="'+saved+'"]')?.click();
     });
-    $('wk-users-view-reset').addEventListener('click',()=>workspaceSaveView('employees',null));
+    $('wk-users-view-reset').addEventListener('click',()=>workspaceSaveSlot('employees',$('wk-users-view-slot').value,null));
     $('users-clear-restaurant')?.addEventListener('click', () => {
         restaurantKey = '';
         $('users-restaurant-scope')?.remove();
@@ -737,7 +775,7 @@ async function loadMedbooks(options = {}) {
     const requestedStatus=['ok','invalid','expiring'].includes(options?.status)?options.status:'all';
     if (selectedUid !== null || requestedStatus!=='all') _medTab = 'staff';
     _medTab = _medTab || 'staff';
-    let statusFilter = requestedStatus, search = '', restaurantFilter = '', priority = false;
+    let statusFilter = requestedStatus, search = '', restaurantFilter = '', priority = false, reasonFilter = '';
     const canEdit = hasPerm('medbook_edit');
 
     $('page-content').innerHTML = `
@@ -771,6 +809,7 @@ async function loadMedbooks(options = {}) {
             const exp = users.filter(u => u.medbook_status === 'expiring').length;
             const inv = users.filter(u => u.medbook_status === 'invalid').length;
             const statuses = {ok:['tag--green','Действительна'],expiring:['tag--amber','Скоро истекает'],invalid:['tag--pink','Недействительна']};
+            const reasonLabels={missing:'Не заполнено',expired:'Просрочено',invalid_date:'Некорректная дата'};
             const restaurants = [...new Set(users.map(u => u.restaurant_name || ''))].filter(Boolean).sort((a,b)=>a.localeCompare(b,'ru'));
             $('med-content').innerHTML = `
                 <div class="workspace-doc-header"><div><h3>Контроль медицинских книжек</h3><p>Статусы рассчитаны сервером. В выборке — доступные вам сотрудники.</p></div><button type="button" class="btn btn--outline" id="med-refresh">Обновить</button></div>
@@ -778,12 +817,14 @@ async function loadMedbooks(options = {}) {
                     ${[['all','Все сотрудники',users.length],['invalid','Недействительны',inv],['expiring','Скоро истекают',exp],['ok','Действительны',ok]].map(([key,label,count])=>`<button type="button" class="workspace-doc-stat" data-med-status="${key}" aria-pressed="${statusFilter===key}"><span>${label}</span><strong>${count}</strong></button>`).join('')}
                 </div>
                 <div class="workspace-doc-toolbar">
+                    <select class="form-select" id="med-reason" aria-label="Причина недействительности"><option value="">Все причины</option>${Object.entries(reasonLabels).map(([key,label])=>`<option value="${key}" ${key===reasonFilter?'selected':''}>${label} (${users.filter(u=>Array.isArray(u.medbook_issue_reasons)&&u.medbook_issue_reasons.includes(key)).length})</option>`).join('')}</select>
                     <input class="form-input" id="med-search" type="search" placeholder="Поиск по ФИО, должности" aria-label="Поиск сотрудников" value="${esc(search)}">
                     <select class="form-select" id="med-restaurant" aria-label="Ресторан"><option value="">Все рестораны</option>${restaurants.map(r=>`<option value="${esc(r)}" ${r===restaurantFilter?'selected':''}>${esc(r)}</option>`).join('')}</select>
                     <label><input id="med-priority" type="checkbox" ${priority?'checked':''}> Сначала проблемные</label>
                     <button class="btn btn--sm btn--ghost" id="med-reset" type="button">Сбросить</button>
                 </div>
                 <div class="workspace-view-toolbar">
+                    ${workspaceSlotSelect("wk-med-view-slot")}
                     <button type="button" class="btn btn--sm btn--outline" id="wk-med-view-save">Запомнить статус и порядок</button>
                     <button type="button" class="btn btn--sm btn--ghost" id="wk-med-view-load">Моё представление</button>
                     <button type="button" class="btn btn--sm btn--ghost" id="wk-med-view-reset">Удалить сохранённое</button>
@@ -800,6 +841,7 @@ async function loadMedbooks(options = {}) {
                 const filtered = users.filter(u =>
                     (selectedUid === null || String(u.user_id) === selectedUid) &&
                     (statusFilter === 'all' || u.medbook_status === statusFilter) &&
+                    (!reasonFilter || (Array.isArray(u.medbook_issue_reasons) && u.medbook_issue_reasons.includes(reasonFilter))) &&
                     (!restaurantFilter || u.restaurant_name === restaurantFilter) &&
                     (!q || [u.full_name,u.position].some(v=>String(v||'').toLocaleLowerCase('ru').includes(q)))
                 );
@@ -812,7 +854,7 @@ async function loadMedbooks(options = {}) {
                 body.innerHTML = filtered.map((u,i)=>{
                     const [st,tx] = statuses[u.medbook_status] || ['','Нет данных'];
                     return `<tr><td><div class="name-cell"><div class="avatar" style="background:${getAvatarGradient(i)}">${esc((u.full_name||'?').charAt(0).toUpperCase())}</div>${esc(u.full_name||'—')}</div></td>
-                        <td>${esc(u.position||'—')}</td><td>${esc(u.restaurant_name||'—')}</td><td><span class="tag ${st}">${tx}</span></td>
+                        <td>${esc(u.position||'—')}</td><td>${esc(u.restaurant_name||'—')}</td><td><span class="tag ${st}">${tx}</span>${Array.isArray(u.medbook_issue_reasons)?u.medbook_issue_reasons.filter(key=>Object.hasOwn(reasonLabels,key)).map(key=>`<small class="workspace-med-reason">${reasonLabels[key]}</small>`).join(''):''}</td>
                         <td>${canEdit ? `<button type="button" class="btn btn--sm btn--outline" data-med-edit="${i}">Изменить</button>` : ''}</td></tr>`;
                 }).join('') || '<tr><td colspan="5" class="empty">Нет доступных сотрудников по выбранным условиям</td></tr>';
                 body.querySelectorAll('[data-med-edit]').forEach(btn=>btn.addEventListener('click',()=>{
@@ -821,20 +863,21 @@ async function loadMedbooks(options = {}) {
                 root.querySelectorAll('[data-med-status]').forEach(btn=>btn.setAttribute('aria-pressed',String(btn.dataset.medStatus===statusFilter)));
             };
             root.querySelectorAll('[data-med-status]').forEach(btn=>btn.addEventListener('click',()=>{statusFilter=btn.dataset.medStatus;renderRows();}));
+            $('med-reason').addEventListener('change',e=>{reasonFilter=e.target.value;renderRows();});
             $('med-search').addEventListener('input',e=>{search=e.target.value;renderRows();});
             $('med-restaurant').addEventListener('change',e=>{restaurantFilter=e.target.value;renderRows();});
             $('med-priority').addEventListener('change',e=>{priority=e.target.checked;renderRows();});
             $('med-reset').addEventListener('click',()=>{
-                selectedUid=null;statusFilter='all';search='';restaurantFilter='';priority=false;
+                selectedUid=null;statusFilter='all';search='';restaurantFilter='';priority=false;reasonFilter='';$('med-reason').value='';
                 $('med-search').value='';$('med-restaurant').value='';$('med-priority').checked=false;renderRows();
             });
-            $('wk-med-view-save').addEventListener('click',()=>workspaceSaveView('med',{status:statusFilter,priority}));
+            $('wk-med-view-save').addEventListener('click',()=>workspaceSaveSlot('med',$('wk-med-view-slot').value,workspaceNormalizeMedView({status:statusFilter,priority,reason:reasonFilter})));
             $('wk-med-view-load').addEventListener('click',()=>{
-                const saved=workspaceReadViews().med;
+                const saved=workspaceReadSlot('med',$('wk-med-view-slot').value);
                 if(!saved){toast('Нет сохранённого представления','error');return;}
-                statusFilter=saved.status;priority=saved.priority;$('med-priority').checked=priority;renderRows();
+                statusFilter=saved.status;priority=saved.priority;reasonFilter=saved.reason||'';$('med-reason').value=reasonFilter;$('med-priority').checked=priority;renderRows();
             });
-            $('wk-med-view-reset').addEventListener('click',()=>workspaceSaveView('med',null));
+            $('wk-med-view-reset').addEventListener('click',()=>workspaceSaveSlot('med',$('wk-med-view-slot').value,null));
             $('med-refresh').addEventListener('click',()=>navigate('medbooks',{userId:selectedUid,status:statusFilter}));
             renderRows();
         } else {

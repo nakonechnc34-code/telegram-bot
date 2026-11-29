@@ -575,3 +575,31 @@ test('workspace critical queue opens the scoped employee record and caps visible
     await expect(page.locator('#med-count')).toHaveText('Показано 1 из 2');
     await expect(page.locator('#page-content table')).not.toContainText('Тест Второй');
 });
+
+test('workspace medical reasons overlap and numbered view slots remain independent',async({page})=>{
+    await login(page);
+    await page.route('**/api/admin/medbooks',route=>route.fulfill({json:{users:[
+        {user_id:11,full_name:'Тест Первый',medbook_status:'invalid',medbook_issue_reasons:['missing','expired']},
+        {user_id:12,full_name:'Тест Второй',medbook_status:'invalid',medbook_issue_reasons:['expired']},
+        {user_id:13,full_name:'Тест Третий',medbook_status:'ok',medbook_issue_reasons:[]}
+    ],doctors:[],tests:[],vaccines:[]}}));
+    await page.locator('.nav-item[data-page="medbooks"]').click();
+    await page.locator('#med-reason').selectOption('missing');
+    await expect(page.locator('#med-count')).toHaveText('Показано 1 из 3');
+    await page.locator('#wk-med-view-slot').selectOption('2');
+    await page.locator('#wk-med-view-save').click();
+    await page.locator('#med-reason').selectOption('expired');
+    await expect(page.locator('#med-count')).toHaveText('Показано 2 из 3');
+    await page.locator('#wk-med-view-slot').selectOption('3');
+    await page.locator('#wk-med-view-save').click();
+    await page.locator('#med-reset').click();
+    await page.locator('#wk-med-view-slot').selectOption('2');
+    await page.locator('#wk-med-view-load').click();
+    await expect(page.locator('#med-reason')).toHaveValue('missing');
+    await page.locator('#wk-med-view-reset').click();
+    await page.locator('#wk-med-view-slot').selectOption('3');
+    await page.locator('#wk-med-view-load').click();
+    await expect(page.locator('#med-reason')).toHaveValue('expired');
+    const raw=await page.evaluate(()=>JSON.parse(localStorage.getItem('wokker_workspace_views_extra_v1')));
+    expect(raw.med).toEqual({'3':{status:'all',priority:false,reason:'expired'}});
+});

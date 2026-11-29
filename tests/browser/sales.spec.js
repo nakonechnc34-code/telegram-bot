@@ -143,8 +143,8 @@ test('Executive restaurant analytics show real API metrics and distinguish missi
   await expect(page.locator('#exec-compare-result')).toContainText('Выберите два разных ресторана');
   await nav.getByRole('button',{name:'Факторы роста',exact:true}).click();
   await expect(page.getByRole('heading',{name:'Из чего сложилось изменение'})).toBeVisible();
-  await expect(result.getByRole('row').filter({hasText:'Ресторан А'}).locator('td').nth(1)).toContainText('200');
-  await expect(result.getByRole('row').filter({hasText:'Ресторан Б'}).locator('td').nth(1)).toHaveText('—');
+  await expect(result.getByRole('row').filter({hasText:'Ресторан А'}).locator('td').nth(3)).toContainText('200');
+  await expect(result.getByRole('row').filter({hasText:'Ресторан Б'}).locator('td').nth(3)).toHaveText('—');
   await page.locator('#v47-discount-detail').click();
   await expect(result.getByRole('row').filter({hasText:'Ресторан Б'}).locator('td').nth(1)).toHaveText('—');
   await nav.getByRole('button',{name:'Отклонения',exact:true}).click();

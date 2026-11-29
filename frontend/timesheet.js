@@ -996,7 +996,7 @@ function showMonthlyDetail(row){
     byId('monthly-accrual-title').textContent=row.full_name+' · '+row.restaurant_name;
     const items=[['Период',row.month_start],['ID',row.user_id],['Часы HR',accrualHours(row.worked_minutes/60)],['Ставка',rub.format(row.rate)],['За часы',formatPaymentCents(monthlyMoney(row,'total_salary'))],['Доплаты',formatPaymentCents(monthlyMoney(row,'extra'))],['Начислено',formatPaymentCents(monthlyTotal(row))],...['paid','reserved','available','debt'].map((key,i)=>[['Выплачено','Зарезервировано','Доступно','Долг'][i],formatPaymentCents(monthlyMoney(row,key))]),['Статус',monthlyStatus(row)]];
     const metrics=byId('monthly-accrual-metrics');metrics.replaceChildren();
-    for(const [label,value] of items){const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=label;dd.textContent=value;metrics.append(dt,dd);}
+    for(const [label,value] of items){const block=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=label;dd.textContent=value;block.append(dt,dd);metrics.append(block);}
     byId('monthly-accrual-detail').showModal();
 }
 function monthlyParams(){
@@ -1006,6 +1006,12 @@ function renderMonthlyAccruals(){
     const body=byId('monthly-accrual-rows');body.replaceChildren();
     for(const r of monthlyAccrualRows){
         const row=fillPaymentRow(body,[r.full_name,r.restaurant_name,r.month_start.slice(0,7),accrualHours(r.worked_minutes/60),rub.format(r.rate),formatPaymentCents(monthlyMoney(r,'total_salary')),formatPaymentCents(monthlyMoney(r,'extra')),formatPaymentCents(monthlyTotal(r)),formatPaymentCents(monthlyMoney(r,'paid')),formatPaymentCents(monthlyMoney(r,'debt')),monthlyStatus(r),null]);
+        const name=document.createElement('strong');name.textContent=r.full_name;row.cells[0].replaceChildren(name);
+        if(r.personnel_number){const number=document.createElement('small');number.textContent='№ '+r.personnel_number;row.cells[0].append(number);}
+        if(r.territory_key){const territory=document.createElement('small');territory.textContent=r.territory_key==='unassigned'?'Без территории':'Территория ТУ №'+r.territory_key;row.cells[1].append(territory);}
+        for(let i=3;i<=9;i++)row.cells[i].classList.add('numeric');
+        const status=monthlyStatus(r),badge=document.createElement('span');
+        badge.className='badge '+({'Требуется сверка':'err','Выплачено':'ok','Есть резерв':'warn'}[status]||'info');badge.textContent=status;row.cells[10].replaceChildren(badge);
         const button=document.createElement('button');button.type='button';button.className='quiet';button.textContent='Подробнее';button.onclick=()=>showMonthlyDetail(r);row.cells[11].replaceChildren(button);
     }
     const sum=key=>monthlyAccrualRows.reduce((n,r)=>n+monthlyMoney(r,key),0n);

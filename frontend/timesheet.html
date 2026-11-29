@@ -294,6 +294,21 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
 #monthly-accrual-rows td:first-child small,#payment-account-rows td:nth-child(2) small{display:block;color:var(--muted);font-weight:400}
 #monthly-accrual-rows td:nth-child(3),#payment-account-rows td:nth-child(4){white-space:nowrap}
 @media(min-width:1200px){#monthly-accrual-table th,#monthly-accrual-table td,#payment-account-table th,#payment-account-table td{padding:9px 8px}}
+#payment-register-meta>div{min-width:0}
+#payment-register-meta dd{overflow-wrap:anywhere}
+#payment-details .panelhead h3{margin:0;min-width:0;overflow-wrap:anywhere}
+#payment-details .panelhead button{flex-shrink:0}
+#payment-line-rows .numeric{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+#payment-events{list-style:none;padding:0;margin:0}
+#payment-events li{padding:10px 12px;border:1px solid var(--line);border-radius:var(--small);min-width:0}
+#payment-events li .row{flex-wrap:wrap;gap:6px}
+#payment-events li p{margin:4px 0;white-space:pre-wrap;overflow-wrap:anywhere}
+.register-result{padding:12px;background:var(--soft);border-radius:var(--small);font-weight:650}
+@media(max-width:560px){
+  #payment-register-meta{grid-template-columns:repeat(2,minmax(0,1fr))}
+  #payment-register-meta>div:nth-child(3),#payment-register-meta>div:last-child{grid-column:1/-1}
+  #payment-actions button{width:100%;white-space:normal}
+}
 </style>
 <script src="/timesheet.js" defer></script>
 </head>
@@ -440,11 +455,11 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
   </section><div id="payment-register-slot"></div></div>
     <dialog id="payment-preview" class="drawer" aria-labelledby="payment-preview-title"><div class="panelhead"><h2 id="payment-preview-title">Предварительный реестр</h2><form method="dialog"><button>Назад к суммам</button></form></div><p id="payment-preview-company"></p><p id="payment-preview-policy" class="dashboardnote"></p><div id="payment-preview-summary" class="summaryband"></div><div class="tablebox"><table><thead><tr><th>Сотрудник</th><th>Ресторан</th><th>Период</th><th>Запрошено</th><th>Ставка</th><th>Целые часы</th><th>Расчётная сумма</th><th>Остаток после резерва</th></tr></thead><tbody id="payment-preview-rows"></tbody></table></div><p id="payment-preview-status" role="status"></p><button type="button" class="primary" id="payment-preview-confirm">Подтвердить формирование черновика</button></dialog>
     <dialog id="payment-details" class="drawer" aria-labelledby="payment-register-title">
-      <button id="payment-close" type="button">Закрыть</button>
+      <div class="panelhead"><h3 id="payment-register-title"></h3><button id="payment-close" type="button">Закрыть</button></div>
       <p id="payment-dialog-status" role="status"></p>
-      <h3 id="payment-register-title"></h3><dl class="details" id="payment-register-meta"></dl><div class="actions"><label>Представление выплат <select id="payment-register-unit"><option value="all">Все показатели</option><option value="rubles">Выплаты в рублях</option><option value="hours">Выплаты часами</option></select></label></div>
+      <dl class="details" id="payment-register-meta"></dl><div class="actions"><label>Представление выплат <select id="payment-register-unit"><option value="all">Все показатели</option><option value="rubles">Выплаты в рублях</option><option value="hours">Выплаты часами</option></select></label></div>
       <div class="tablebox"><table><thead><tr><th>Сотрудник</th><th>Ресторан</th><th>Период</th><th>Ставка</th><th>Целые часы</th><th>Сумма</th><th>Остаток на дату резерва</th></tr></thead><tbody id="payment-line-rows"></tbody></table></div>
-      <p id="register-totals"></p><h3>История действий</h3><ul id="payment-events"></ul>
+      <p id="register-totals" class="register-result"></p><section id="payment-events-section"><h3>История действий</h3><div class="empty" id="payment-events-empty" hidden><h3>История пока пуста</h3><p>Здесь появятся зарегистрированные действия.</p></div><ul id="payment-events" class="stack"></ul></section>
       <div class="toolbar" id="payment-actions"></div>
       <form id="payment-transition" class="toolbar" hidden>
         <label>Основание отмены <input name="reason" maxlength="1000"></label>

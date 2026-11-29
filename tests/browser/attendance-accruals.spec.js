@@ -86,6 +86,11 @@ for(const width of [1440,390]){
     await page.locator('#monthly-accrual-rows button').click();
     await expect(page.locator('#monthly-accrual-detail')).toBeVisible();
     await expect(page.locator('#monthly-accrual-metrics')).toContainText('Зарезервировано');
+    await expect(page.locator('#monthly-accrual-title')).toHaveText('Бета');
+    await expect(page.locator('#monthly-accrual-context')).toContainText('ID 2 · Б · 11.2026');
+    const columns=await page.locator('#monthly-accrual-metrics').evaluate(el=>getComputedStyle(el).gridTemplateColumns.split(' ').length);
+    expect(columns).toBe(width===390?2:3);
+    await expect(page.locator('#monthly-accrual-metrics > div')).toHaveCount(10);
     await expect(page.locator('#monthly-accrual-metrics > div').filter({has:page.locator('dt',{hasText:'Зарезервировано'})}).locator('dd')).toHaveText('0,00 ₽');
     await page.locator('#monthly-accrual-detail button').first().click();
     const download=page.waitForEvent('download');await page.locator('#monthly-accrual-export').click();await download;
@@ -95,6 +100,7 @@ for(const width of [1440,390]){
     await page.locator('#monthly-accrual-month').evaluate(el=>{el.value='2026-10';el.dispatchEvent(new Event('change',{bubbles:true}));});
     await expect(page.locator('#monthly-accrual-detail')).toBeHidden();
     await expect(page.locator('#monthly-accrual-metrics')).toBeEmpty();
+    await expect(page.locator('#monthly-accrual-context')).toBeEmpty();
     await expect(page.locator('#monthly-accrual-status')).toHaveText('Начисления не найдены');
     await expect(page.locator('#monthly-accrual-empty')).toBeVisible();
     await expect(page.locator('#monthly-accrual-table')).toBeHidden();

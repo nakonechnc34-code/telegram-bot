@@ -34,6 +34,7 @@ async function api(path, { body, method = 'POST', binary = false } = {}) {
         }
         const failure = new Error(error.error || 'Запрос не выполнен');
         failure.details = error;
+        failure.status = response.status;
         throw failure;
     }
     const data = await (binary ? response.blob() : response.json());
@@ -1134,7 +1135,12 @@ byId('report-export').addEventListener('click',async()=>{
         const file=await api('/api/timesheet/report-center?'+params,{method:'GET',binary:true});
         if(version!==reportVersion||session!==sessionRevision||!token)return;
         const url=URL.createObjectURL(file),link=document.createElement('a');link.href=url;link.download='report-'+params.get('kind')+'-'+params.get('date_from')+'.xlsx';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
-    }catch(error){if(version===reportVersion&&session===sessionRevision&&token)byId('reports-status').textContent=error.message;}
+    }catch(error){
+        if(version===reportVersion&&session===sessionRevision&&token){
+            if(error.status===409)invalidateReport(error.message);
+            else byId('reports-status').textContent=error.message;
+        }
+    }
 });
 byId('report-print').addEventListener('click',()=>{
     if(!generatedReport||!token||byId('report-preview').hidden)return;

@@ -2276,45 +2276,9 @@ async function loadAdmins() {
 }
 
 
-function workspaceExplicitPermission(user,key) {
-    let p=user?.permissions;
-    if(typeof p==='string'){try{p=JSON.parse(p);}catch(_){p={};}}
-    const v=p?.[key];
-    return v===true||v===1||v==='1'||(typeof v==='string'&&v.toLowerCase()==='true');
-}
-function workspaceControlPermission(user,key) {
-    let p=user.permissions;
-    if(typeof p==='string'){try{p=JSON.parse(p);}catch(_){p={};}}
-    const superAdmin=!!user.is_super_admin;
-    const pos=String(user.position||'').trim().toLocaleLowerCase('ru');
-    const guest=pos==='тайный гость'&&!superAdmin;
-    const hr=pos==='hr';
-    const tu=!hr&&!superAdmin&&pos.includes('территориальный');
-    const us=['ус','управляющий смены','управляющий сменой','управляющий сменой ресторана'].includes(pos);
-    // The directory contains active admins; the current profile is also admin-authenticated.
-    const allowed=superAdmin||p?.control_access===true;
-    if(!allowed)return 'none';
-    if(key==='control_access')return superAdmin?'role':'direct';
-    if(guest)return 'none';
-    if(key==='control_view_all')return us&&!superAdmin?'none':superAdmin||tu?'role':p?.control_view_all===true?'direct':'none';
-    if(key==='control_manage')return superAdmin||tu?'role':p?.control_manage===true?'direct':'none';
-    return 'none';
-}
 function workspacePermissionCell(user,key) {
-    if(['control_access','control_view_all','control_manage'].includes(key))return workspaceControlPermission(user,key);
-    const superAdmin=!!user.is_super_admin;
-    const hr=String(user.position||'').trim().toUpperCase()==='HR';
-    const tu=String(user.position||'').toLocaleLowerCase('ru').includes('территориальный');
-    const explicit=workspaceExplicitPermission(user,key);
-    // Sales and Timesheet are separate systems with their own role checks.
-    if(['sales_access','timesheet_access'].includes(key)&&String(user.position||'').trim().toLocaleLowerCase('ru')==='тайный гость')return 'none';
-    if(key==='sales_access'){
-        let p=user.permissions;
-        if(typeof p==='string'){try{p=JSON.parse(p);}catch(_){p={};}}
-        return superAdmin?'role':p?.sales_access===true?'direct':'none';
-    }
-    if(key==='timesheet_access'&&!superAdmin&&!hr&&!tu)return 'none';
-    return superAdmin||hr?'role':explicit?'direct':'none';
+    const value=user?.workspace_permissions?.[key];
+    return ['role','direct','none'].includes(value)?value:'unknown';
 }
 async function openWorkspacePermissionMatrix() {
     if(!isSuperAdmin()||$('page-content').dataset.page!=='admins')return;
@@ -2327,9 +2291,9 @@ async function openWorkspacePermissionMatrix() {
         if(!Array.isArray(directory.admins)||!Array.isArray(permissions.permissions)||!permissions.permissions.length)throw Error('Неполный ответ сервера');
         const admins=directory.admins;
         const keys=permissions.permissions;
-        const names={role:'По роли',direct:'Назначено',none:'Нет'};
+        const names={role:'По роли',direct:'Назначено',none:'Нет',unknown:'Не подтверждено'};
         openModal('Матрица полномочий',
-            `<p class="workspace-matrix-note">Сводка общих разрешений и правил входа Sales/Табеля. Не заменяет серверную проверку конкретной операции, территории или сессии.</p>
+            `<p class="workspace-matrix-note">Серверная сводка базовых разрешений и правил входа Sales, Табеля и CONTROL. Не заменяет проверку конкретной операции, территории или сессии.</p>
             <div class="workspace-matrix-legend"><span>По роли — наследуемое</span><span>Назначено — индивидуальное</span><span>Нет — отсутствует по этим правилам</span></div>
             <input id="wk-matrix-filter" class="form-input" placeholder="Поиск разрешения" aria-label="Поиск разрешения">
             <div class="workspace-matrix-scroll"><table class="t workspace-matrix"><thead><tr><th>Разрешение</th>${admins.map(a=>`<th>${esc(a.full_name||a.login||'—')}</th>`).join('')}</tr></thead><tbody>${keys.map(p=>`<tr data-wk-perm="${esc(p.key)}"><th scope="row">${esc(p.label||p.key)}</th>${admins.map(a=>{const state=workspacePermissionCell(a,p.key);return `<td><span class="wk-matrix-cell wk-matrix-${state}">${names[state]}</span></td>`;}).join('')}</tr>`).join('')}</tbody></table></div>`,

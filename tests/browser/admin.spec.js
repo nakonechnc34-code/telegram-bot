@@ -3,6 +3,7 @@ const { test, expect } = require('@playwright/test');
 const admin = {
   full_name: 'Тестовый администратор', login: 'abc12',
   is_super_admin: true, permissions: {},
+  workspace_permissions:{sales_access:'role',timesheet_access:'role',control_access:'role'},
 };
 async function mockBackend(page) {
   await page.route('**/api/admin/**', async route => {
@@ -363,9 +364,9 @@ test('workspace employee directory search forwards query to existing server list
 test('workspace matrix distinguishes HR inherited rights from explicit Sales access',async({page})=>{
     await login(page);
     await page.route('**/api/admin/admins',route=>route.fulfill({json:{admins:[
-        {user_id:1,full_name:'Тест Супер',is_super_admin:true,permissions:{}},
-        {user_id:2,full_name:'Тест HR',position:'HR',permissions:{}},
-        {user_id:3,full_name:'Тест Менеджер',position:'Менеджер',permissions:{sales_access:true,timesheet_access:true}}
+        {user_id:1,full_name:'Тест Супер',is_super_admin:true,permissions:{},workspace_permissions:{sales_access:'role',timesheet_access:'role'}},
+        {user_id:2,full_name:'Тест HR',position:'HR',permissions:{},workspace_permissions:{sales_access:'none',timesheet_access:'role'}},
+        {user_id:3,full_name:'Тест Менеджер',position:'Менеджер',permissions:{sales_access:true,timesheet_access:true},workspace_permissions:{sales_access:'direct',timesheet_access:'none'}}
     ]}}));
     await page.route('**/api/admin/permissions-list',route=>route.fulfill({json:{permissions:workspacePermissions}}));
     await page.locator('.nav-item[data-page="admins"]').click();
@@ -387,7 +388,7 @@ test('workspace platform launcher uses independent URLs without transferring tok
 });
 test('workspace platform launcher does not inherit Sales access for HR',async({page})=>{
     await mockBackend(page);
-    await page.route('**/api/admin/me',route=>route.fulfill({json:{profile:{...admin,is_super_admin:false,position:'HR',is_hr:true,permissions:{}}}}));
+    await page.route('**/api/admin/me',route=>route.fulfill({json:{profile:{...admin,is_super_admin:false,position:'HR',is_hr:true,permissions:{},workspace_permissions:{sales_access:'none',timesheet_access:'role',control_access:'none'}}}}));
     await page.goto('/admin.html');
     await page.locator('#login-login').fill('abc12');await page.locator('#login-password').fill('test-password');await page.locator('#login-btn').click();
     await expect(page.locator('#app')).toBeVisible();
@@ -463,16 +464,24 @@ test('workspace audit filters operate on returned entries',async({page})=>{
     await expect(page.locator('#wk-audit-count')).toContainText('2 из 2');
 });
 
-test('workspace Control permissions require explicit access for ordinary administrators',async({page})=>{
+test('workspace permission cells use server values rather than trusting client grants',async({page})=>{
     await login(page);
     const results=await page.evaluate(()=>{
-        const hr={position:'HR',permissions:{}};
-        const tu={position:'Территориальный управляющий',permissions:{control_access:true}};
-        const us={position:'Управляющий сменой',permissions:{control_access:true,control_view_all:true}};
-        const keys=['control_access','control_view_all','control_manage'];
-        return [hr,tu,us].map(u=>keys.map(k=>workspacePermissionCell(u,k)));
+        const user={is_super_admin:true,permissions:{control_access:true},workspace_permissions:{control_access:'none',control_view_all:'direct',control_manage:'bad'}};
+        return ['control_access','control_view_all','control_manage','sales_access'].map(k=>workspacePermissionCell(user,k));
     });
-    expect(results).toEqual([['none','none','none'],['direct','role','role'],['direct','none','none']]);
+    expect(results).toEqual(['none','direct','unknown','unknown']);
+});
+test('workspace launcher fails closed if the server permission summary is absent',async({page})=>{
+    await mockBackend(page);
+    await page.route('**/api/admin/me',route=>route.fulfill({json:{profile:{full_name:'Тест',login:'abc12',is_super_admin:true,permissions:{}}}}));
+    await page.goto('/admin.html');
+    await page.locator('#login-login').fill('abc12');await page.locator('#login-password').fill('test-password');await page.locator('#login-btn').click();
+    await expect(page.locator('#app')).toBeVisible();
+    await page.locator('#workspace-platforms').click();
+    const dialog=page.getByRole('dialog',{name:'Платформы WOKKER'});
+    await expect(dialog.getByRole('link',{name:/WOKKER (Sales|Табель|Control)/})).toHaveCount(0);
+    await expect(dialog.getByText('Доступ не подтверждён')).toHaveCount(3);
 });
 
 test('workspace batch moderation sends only selected pending items',async({page})=>{

@@ -459,18 +459,16 @@ document.addEventListener('DOMContentLoaded',()=>{
     trigger.addEventListener('click',()=>{
         if(!active()||document.querySelector('dialog[open]')||$('modal-overlay').classList.contains('show'))return;
         list.replaceChildren();
-        const p=ME.permissions;
-        let perms=p;
-        if(typeof p==='string'){try{perms=JSON.parse(p);}catch(_){perms={};}}
-        const sales=workspacePermissionCell(ME,'sales_access')!=='none';
-        const tab=workspacePermissionCell(ME,'timesheet_access')!=='none';
-        const control=workspaceControlPermission(ME,'control_access')!=='none';
+        const granted=key=>['role','direct'].includes(workspacePermissionCell(ME,key));
+        const sales=granted('sales_access');
+        const tab=granted('timesheet_access');
+        const control=granted('control_access');
         const entries=[
             ['WOKKER Admin','Текущее рабочее пространство',null],
-            ['WOKKER Sales',sales?'Отдельный вход по логину и паролю':'Нет назначенного доступа',sales?'/sales':null],
-            ['WOKKER Табель',tab?'Отдельная сессия Табеля':'Нет доступа по текущим правилам',tab?'/timesheet':null],
+            ['WOKKER Sales',sales?'Отдельный вход по логину и паролю':workspacePermissionCell(ME,'sales_access')==='unknown'?'Доступ не подтверждён':'Нет назначенного доступа',sales?'/sales':null],
+            ['WOKKER Табель',tab?'Отдельная сессия Табеля':workspacePermissionCell(ME,'timesheet_access')==='unknown'?'Доступ не подтверждён':'Нет доступа по текущим правилам',tab?'/timesheet':null],
             ['WOKKER Academy','Вход через учётную запись сотрудника','/academy'],
-            ['WOKKER Control',control?'Отдельная сессия CONTROL':'Нет назначенного доступа',control?'/control':null]
+            ['WOKKER Control',control?'Отдельная сессия CONTROL':workspacePermissionCell(ME,'control_access')==='unknown'?'Доступ не подтверждён':'Нет назначенного доступа',control?'/control':null]
         ];
         for(const [name,detail,url] of entries){
             const item=document.createElement(url?'a':'div');

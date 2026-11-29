@@ -18,6 +18,7 @@ from routes.medbooks import (
     compute_medbook_status, entry_status, _mb_items, _sync_get_medbook_refs
 )
 from routes.users import _sync_dashboard_stats
+from utils.workspace_permissions import workspace_permission_summary
 from utils.common import safe_int, safe_int as _safe_int
 from middleware.cache import get_cached, set_cached, clear_cache
 
@@ -469,7 +470,10 @@ async def handle_admin_admins(request):
         return denied(err)
     if not admin["is_super_admin"]:
         return web.json_response({"error": "forbidden"}, status=403)
-    return web.json_response({"admins": await _run(_sync_list_admins)})
+    admins = await _run(_sync_list_admins)
+    for row in admins:
+        row["workspace_permissions"] = workspace_permission_summary(row)
+    return web.json_response({"admins": admins})
 
 
 @routes.post('/api/admin/permissions-list')

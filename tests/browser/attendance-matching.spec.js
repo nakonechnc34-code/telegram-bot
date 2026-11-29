@@ -1,7 +1,8 @@
 const { test, expect } = require('@playwright/test');
 
-async function openRegistry(page, allowed = true) {
+async function openRegistry(page, allowed = true, mixed = false) {
   const entries = [{kind:'employees',source:'old',target:'99',stale:true}];
+  if (mixed) entries.push({kind:'restaurants',source:'old-restaurant',target:'a',stale:false});
   const history = [];
   const employees = [{id:'1',full_name:'Test Alpha',personnel_number:'021'},{id:'2',full_name:'Test Beta',personnel_number:'042'}];
   const restaurants = [{id:'a',name:'Test Restaurant'}];
@@ -134,4 +135,20 @@ test('upload persists selected restaurant ID even when names are equivalent', as
   await page.locator('#matching-fields button').click();
   await expect(page.locator('#preview-summary')).toContainText('4 ч 0 мин');
   await expect(page.locator('#confirm-attendance')).toBeEnabled();
+});
+
+
+test('employee and restaurant registry sections show only their own kind', async ({page}) => {
+  await openRegistry(page,true,true);
+  await page.locator('#upload-matching-link').click();
+  const rows = page.locator('#registry-rows tr');
+  await expect(rows).toHaveCount(2);
+  await page.locator('[data-settings=employees]').click();
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first().locator('td').first()).toHaveText('Сотрудник');
+  await page.locator('[data-settings=restaurants]').click();
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first().locator('td').first()).toHaveText('Ресторан');
+  await page.locator('[data-settings=matching]').click();
+  await expect(rows).toHaveCount(2);
 });

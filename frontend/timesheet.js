@@ -388,6 +388,7 @@ async function loadAttendanceHistory() {
     const status = byId('attendance-history-status');
     const rows = byId('attendance-history-rows');
     rows.replaceChildren();
+    byId('upload-recent').textContent = 'Загрузка истории…';
     status.textContent = 'Загрузка истории…';
     try {
         const result = await api('/api/timesheet/import_attendance/history', {method: 'GET'});
@@ -429,7 +430,10 @@ async function loadAttendanceHistory() {
         if (!recent.children.length) recent.textContent = 'Отчётов пока нет';
         status.textContent = result.records.length ? 'Последние записи: ' + result.records.length : 'Нет загруженных отчётов';
     } catch (error) {
-        if (version === historyVersion) status.textContent = error.message;
+        if (version === historyVersion) {
+            status.textContent = error.message;
+            byId('upload-recent').textContent = 'История недоступна';
+        }
     }
 }
 byId('refresh-attendance-history').addEventListener('click', loadAttendanceHistory);
@@ -500,6 +504,7 @@ let stagingAttendance = false;
 function clearAttendancePreview() {
     previewVersion++;
     verifiedAttendance = null;
+    renderAttendanceMatching(null);
     byId('confirm-attendance').disabled = true;
     byId('attendance-preview').hidden = true;
     byId('preview-rows').replaceChildren();
@@ -514,6 +519,8 @@ function attendanceStep(index) {
     byId('upload-processing-title').textContent = index === 1 ? 'Анализ Excel' : 'Сохранение отчёта';
     byId('import-form').hidden = busy || index === 4;
     byId('upload-result-actions').hidden = index !== 4;
+    byId('attendance-preview').hidden = index !== 2 || !byId('preview-metrics').children.length;
+    byId('attendance-matching').hidden = index !== 2 || !byId('matching-fields').hasChildNodes();
     byId('upload-notice').hidden = index === 0 || busy;
     byId('upload-card-title').textContent = ({2:'Предварительная проверка',4:'Результат загрузки'})[index] || 'Файл отчёта';
     byId('attendance-steps').querySelectorAll('li').forEach((item, i) => {
@@ -712,6 +719,7 @@ function clearSession(){
     resetRounding();
     historyVersion++;
     byId('attendance-history-rows').replaceChildren();
+    byId('upload-recent').replaceChildren();
     byId('attendance-history-status').textContent = '';
     clearAttendancePreview();
     sessionStorage.removeItem('wokker_timesheet_token');

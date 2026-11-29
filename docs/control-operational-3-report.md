@@ -21,3 +21,9 @@ POST /api/control/checks/operational, existing CONTROL bearer session, no-store,
 - Implement PDF renderer and pagination; compare rendered output with actual approved seven-page reference. No mock status, history, photos or QR in production.
 - Integrate protected online route, QR and desktop/mobile download/print/share; authentication and fresh authorization for every request.
 - Comprehensive unit, PostgreSQL, browser, visual and production readiness verification. Keep original audit facts immutable and update correction snapshot on regeneration.
+
+
+## Phase 3 — comparison and repeats
+Network ranking is restricted to sessions with existing network-wide scope. It uses the latest completed check per restaurant within 90 days of the selected audit, same immutable template version, cutoff by (completed_at,id). A later check never changes historical ranking; a latest unscored check is not substituted with an older score. Unscored restaurants are excluded from ranking and mean; zero is a valid score. Ties share rank. Section means average available section scores per restaurant equally. No other restaurant's answers, names or actor identifiers are emitted. Local and guest reports have no network aggregate until a separate access decision is approved.
+Repeat analysis examines the selected and up to four previous checks for the same restaurant and exact template version. It reports known consecutive failures, distinguishes unknown prior answers and labels truncated streaks as lower bounds. Guest history remains personal; repeat analysis is not exposed to guests because their subset is not the restaurant's full history.
+PDF now renders these aggregates and repeat labels; exact reference parity and real evidence remain pending. A real PostgreSQL integration test verifies version, time and role isolation. No changes to scoring or production database schema.

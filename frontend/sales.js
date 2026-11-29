@@ -919,12 +919,35 @@
             else if(view==='channels'){cols=['Ресторан','Зал ТО','Δ зал %','Δ зал ₽','Доставка ТО','Δ доставка %','Δ доставка ₽','Сигнал'];body=filtered.map(r=>{const h=delta(r.current?.hall,r.previous?.hall),d=delta(r.current?.delivery,r.previous?.delivery);const signal=h==null||d==null?'—':h<0&&d>0?'Зал ↓ / доставка ↑':d<0&&h>0?'Доставка ↓ / зал ↑':h<0&&d<0?'Оба канала ↓':'—';return tr(r,[val(r.current?.hall),change(growth(r.current?.hall,r.previous?.hall),percent),change(h),val(r.current?.delivery),change(growth(r.current?.delivery,r.previous?.delivery),percent),change(d),esc(signal)]);});}
             else if(view==='factors'){cols=['Ресторан','Δ ТО, %','Δ чеков, %','Δ ср. чека, %','Эффект чеков, ₽','Эффект ср. чека, ₽','Итого Δ, ₽'];body=filtered.map(r=>{const f=factor(r),c=r.current,p=r.previous;return tr(r,[change(growth(c?.sales,p?.sales),percent),change(growth(c?.checks,p?.checks),percent),change(growth(c?.avg_check,p?.avg_check),percent),change(f[0]),change(f[1]),change(delta(c?.sales,p?.sales))]);});}
             else if(view==='discounts'){cols=['Ресторан','Чистый ТО','Скидки','Доля скидок','Прошлая доля','Изменение, п.п.'];body=filtered.map(r=>tr(r,[val(r.current?.sales),val(r.current?.discounts),val(r.current?.discount_share,percent),val(r.previous?.discount_share,percent),val(delta(r.current?.discount_share,r.previous?.discount_share),v=>(v>0?'+':'')+v.toFixed(1))]));}
-            else{const total=aggregate(filtered,'current','sales');cols=['Ресторан','ТО','Чеки','Средний чек','Δ чеков','Δ среднего чека','Доля ТО'];body=filtered.map(r=>tr(r,[val(r.current?.sales),val(r.current?.checks,formatNumber),val(r.current?.avg_check),change(growth(r.current?.checks,r.previous?.checks),percent),change(growth(r.current?.avg_check,r.previous?.avg_check),percent),val(total>0&&r.current?.sales!=null?100*r.current.sales/total:null,percent)]));}
+            else{
+                const total=aggregate(filtered,'current','sales');
+                cols=['Ресторан','ТО','Чеки','Средний чек','Δ чеков','Δ среднего чека','Доля ТО'];
+                const cells=(list)=>{
+                    const n=aggregate(list,'current','sales'),p=aggregate(list,'previous','sales');
+                    const c=aggregate(list,'current','checks'),pc=aggregate(list,'previous','checks');
+                    const average=ratio(n,c),previousAverage=ratio(p,pc);
+                    return [val(n),val(c,formatNumber),val(average),change(growth(c,pc),percent),change(growth(average,previousAverage),percent),val(total>0&&n!=null?100*n/total:null,percent)];
+                };
+                const groups=new Map();
+                const directory=new Map(state.restaurants.map(r=>[r.key,r]));
+                for(const r of filtered){
+                    const rest=directory.get(r.key)||r,key=territoryKey(rest);
+                    if(!groups.has(key))groups.set(key,{name:territoryName(rest),rows:[]});
+                    groups.get(key).rows.push(r);
+                }
+                const restaurantRow=r=>'<tr data-passport-key="'+esc(r.key)+'"><th scope="row">'+esc(r.name)+'</th>'+cells([r]).map(c=>'<td>'+c+'</td>').join('')+'</tr>';
+                const subtotal=(name,list)=>'<tr class="v47-passport-total"><th scope="row">'+esc(name)+'</th>'+cells(list).map(c=>'<td>'+c+'</td>').join('')+'</tr>';
+                body=filtered.length?[subtotal('Итого компания (выборка)',filtered),...Array.from(groups.values()).sort((a,b)=>a.name.localeCompare(b.name,'ru')).flatMap(g=>[
+                    '<tr class="v47-passport-group"><th colspan="7">'+esc(g.name)+' · '+g.rows.length+'</th></tr>',
+                    ...g.rows.map(restaurantRow),
+                    subtotal('Итого по территории',g.rows)
+                ])]:[];
+            }
             result.innerHTML=table(cols,body.join('')||'<tr><td colspan="'+cols.length+'">Нет данных для выбранных условий</td></tr>');
             renderTerritorySummary(filtered);
             renderSectionMetrics(filtered,alerts);
             renderVisual(filtered);
-            if(view==='restaurants')result.querySelectorAll('tbody tr th[scope=row]').forEach((cell,i)=>{const r=filtered[i];if(!r)return;const button=document.createElement('button');button.type='button';button.className='v47-passport-link';button.textContent=r.name+' →';button.onclick=()=>executiveRestaurantDetail(r);cell.replaceChildren(button);});
+            if(view==='restaurants')result.querySelectorAll('tr[data-passport-key]').forEach(row=>{const r=filtered.find(r=>String(r.key)===row.dataset.passportKey);if(!r)return;const button=document.createElement('button');button.type='button';button.className='v47-passport-link';button.textContent=r.name+' →';button.onclick=()=>executiveRestaurantDetail(r);row.querySelector('th').replaceChildren(button);});
             if(view==='deviations')result.querySelectorAll('[data-alert-index]').forEach(button=>button.onclick=()=>{const x=alerts[Number(button.dataset.alertIndex)];if(!x)return;if(executiveReviewedAlerts.has(x.id))executiveReviewedAlerts.delete(x.id);else executiveReviewedAlerts.add(x.id);const index=button.dataset.alertIndex;render();result.querySelector('[data-alert-index="'+index+'"]')?.focus();});
         };
         document.getElementById('exec-rest-search').addEventListener('input',render);

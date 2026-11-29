@@ -1101,6 +1101,22 @@ def _attendance_saved_conflict(cur, records, employee_ids, partial=False):
     return False
 
 
+def _attendance_manual_conflict(cursor, records):
+    """Imports must not hide an explicitly edited employee-day."""
+    if not records:
+        return None
+    cursor.execute("SELECT to_regclass('timesheet_cell_edits') AS edit_log")
+    if not cursor.fetchone()["edit_log"]:
+        return None
+    cursor.execute("""
+        SELECT h.user_id,h.work_date::text
+        FROM jsonb_to_recordset(%s::jsonb) AS incoming(user_id BIGINT,date DATE)
+        JOIN timesheet_cell_edits h ON h.user_id=incoming.user_id AND h.work_date=incoming.date
+        ORDER BY h.work_date,h.id LIMIT 1
+    """, (json.dumps(records),))
+    return cursor.fetchone()
+
+
 def _sync_stage_attendance(user, rows, default_rest_key=None, partial=False, source_file=None, retry_id=None, expected_pending=None):
     """Store a validated batch for review, without affecting legacy payroll."""
     from utils.attendance_minutes import shift_interval
@@ -1148,6 +1164,12 @@ def _sync_stage_attendance(user, rows, default_rest_key=None, partial=False, sou
                     raise ValueError("Employee changed during import")
             if any(r["restaurant_key"] not in known or not _restaurant_in_scope(user,r["restaurant_key"],territory) for r in records):
                 raise ValueError("Restaurant changed during import")
+            edited = _attendance_manual_conflict(cur, records)
+            if edited:
+                return {"ok":False,"errors":[
+                    f"Сохранение остановлено: {edited['work_date']}, сотрудник №{edited['user_id']} — "
+                    "день исправлен вручную. Исключите этот день из загрузки или передайте его на сверку HR."
+                ]}
             if partial:
                 new_records = []
                 for record in records:
@@ -1624,6 +1646,57 @@ async def handle_timesheet_accruals(request):
     ]}, headers={"Cache-Control": "no-store"})
 
 
+def _timesheet_matrix_workbook(employees, start, end, restaurant="", search=""):
+    from datetime import timedelta
+    first, last = date.fromisoformat(start), date.fromisoformat(end)
+    days = [(first + timedelta(days=offset)).isoformat() for offset in range((last-first).days+1)]
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Табель"
+    sheet.append(["Сотрудник", "Должность", "Ресторан", *days, "Всего часов"])
+    for employee in employees:
+        name, position = employee["full_name"], employee.get("position") or ""
+        if search and search.casefold() not in (name + " " + position).casefold():
+            continue
+        home = employee.get("main_restaurant_key") or ""
+        locations = {}
+        for day in days:
+            imported = employee["imported_by_date"].get(day, {})
+            cells = imported
+            if not imported:
+                manual = employee["data_by_date"].get(day)
+                cells = {(manual.get("rk") or home): manual} if manual else {}
+            for location, cell in cells.items():
+                if location and (not restaurant or location == restaurant):
+                    locations.setdefault(location,{})[day] = cell
+        for location, cells in sorted(locations.items()):
+            minutes = sum(c.get("minutes",round(c.get("h",0)*60)) for c in cells.values() if c.get("s") == "work")
+            values = []
+            for day in days:
+                cell = cells.get(day)
+                if not cell:
+                    values.append(None)
+                elif cell.get("s") == "work":
+                    values.append(cell.get("minutes",round(cell.get("h",0)*60))/60)
+                else:
+                    values.append({"vacation":"В","sick":"Б","absent":"Н"}.get(cell.get("s")))
+            sheet.append([name,position,location,*values,minutes/60])
+            for index in (1,2,3):
+                sheet.cell(sheet.max_row,index).data_type = "s"
+            for cell in sheet[sheet.max_row][3:]:
+                if cell.data_type == "n":
+                    cell.number_format = "0.00"
+    sheet.freeze_panes = "D2"
+    sheet.auto_filter.ref = sheet.dimensions
+    for cell in sheet[1]:
+        cell.font = Font(bold=True,color="FFFFFF")
+        cell.fill = PatternFill("solid",fgColor="1E3A31")
+        sheet.column_dimensions[cell.column_letter].width = 27 if cell.column <= 3 else 13
+    contents = io.BytesIO()
+    workbook.save(contents)
+    return contents.getvalue()
+
+
 @routes.get('/api/timesheet/export_excel')
 async def handle_timesheet_export_excel(request):
     user, err = await _timesheet_user(request)
@@ -1642,6 +1715,20 @@ async def handle_timesheet_export_excel(request):
         date_from, date_to = _date_range({"date_from": date_from, "date_to": date_to})
     except (ValueError, TypeError):
         return web.Response(text="Укажите корректные даты", status=400)
+
+    if request.query.get("format") == "matrix":
+        if request.query.get("only_me") == "true":
+            return denied(403)
+        restaurant = request.query.get("restaurant","")
+        search = request.query.get("search","").strip()
+        if len(restaurant)>255 or len(search)>200:
+            return web.json_response({"error":"Некорректный фильтр табеля"},status=400)
+        employees = await _run(_sync_timesheet_matrix,user["user_id"],date_from,date_to,True)
+        contents = await _run(_timesheet_matrix_workbook,employees,date_from,date_to,restaurant,search)
+        return web.Response(body=contents,headers={
+            "Content-Type":"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "Content-Disposition":"attachment; filename=timesheet.xlsx","Cache-Control":"no-store"
+        })
 
     # Если сотрудник качает из профиля, он передает only_me=true. Иначе (из табеля админа) качаем всех доступных.
     only_me = request.query.get("only_me") == "true"
@@ -2194,6 +2281,32 @@ def _sync_approval_status(user, key, month):
             return {**row,"can_review":privileged,"can_approve":_can_approve_timesheet(user),"history":[dict(h) for h in cur.fetchall()]}
 
 
+def _sync_approval_overview(user, month):
+    with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("""
+            SELECT r.key,r.name,COALESCE(a.status,'draft') AS status
+            FROM restaurants r LEFT JOIN timesheet_approvals a ON a.restaurant_key=r.key AND a.month_start=%s
+            WHERE %s OR r.territory_manager_id=%s
+            ORDER BY r.name,r.key
+        """, (month,_is_hr_or_super(user),user["user_id"]))
+        return cur.fetchall()
+
+
+@routes.get('/api/timesheet/approval/overview')
+async def handle_approval_overview(request):
+    user, err = await _timesheet_user(request)
+    if err:
+        return denied(err)
+    try:
+        month = date.fromisoformat(request.query.get("month",""))
+        if month.day != 1:
+            raise ValueError()
+    except ValueError:
+        return web.json_response({"error":"Укажите месяц согласования"},status=400)
+    restaurants = await _run(_sync_approval_overview,user,month)
+    return web.json_response({"restaurants":restaurants},headers={"Cache-Control":"no-store"})
+
+
 @routes.post('/api/timesheet/approval/status')
 async def handle_approval_status(request):
     user, err = await _timesheet_user(request)
@@ -2429,7 +2542,7 @@ def _sync_rate_employees(actor):
             manage = _can_set_individual_rate(user)
             if not user or user.get("is_fired") or not (manage or _is_tu(user)):
                 return None
-            sql = """SELECT u.user_id,u.full_name,u.position,u.restaurant_key,
+            sql = """SELECT u.user_id,u.full_name,u.position,u.restaurant_key,u.personnel_number,
                 r.name AS restaurant_name,u.payment_type,
                 ir.hourly_rate::text AS individual_rate,
                 COALESCE(ir.hourly_rate, 0)::text AS rate

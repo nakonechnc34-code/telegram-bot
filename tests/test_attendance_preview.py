@@ -451,3 +451,21 @@ def test_saved_restaurant_alias_uses_id_and_never_guesses_between_conflicting_al
     assert _merge_saved_attendance_mapping(report, entries, None) == report
     exact = [(*report[0][:3], "белая дача")]
     assert _merge_saved_attendance_mapping(exact, entries, None)[0][-1][1] == "city-b"
+
+
+def test_matrix_excel_exports_actual_days_absences_and_restaurant_filter():
+    from io import BytesIO
+    from openpyxl import load_workbook
+    from routes.timesheet import _timesheet_matrix_workbook
+
+    employee = {
+        "full_name":"=FORMULA()", "position":"Повар", "main_restaurant_key":"a",
+        "data_by_date":{"2026-06-01":{"h":4,"s":"work"},"2026-06-02":{"h":0,"s":"sick"}},
+        "imported_by_date":{"2026-06-01":{"b":{"minutes":150,"s":"work"}}},
+    }
+    contents = _timesheet_matrix_workbook([employee],"2026-06-01","2026-06-02","b","повар")
+    sheet = load_workbook(BytesIO(contents)).active
+    assert sheet.freeze_panes == "D2"
+    assert sheet["A2"].data_type == "s"
+    assert list(next(sheet.values))[3:] == ["2026-06-01","2026-06-02","Всего часов"]
+    assert list(sheet.values)[1][2:] == ("b",2.5,None,2.5)

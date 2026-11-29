@@ -893,6 +893,19 @@ def test_partial_archive_recovery_postgres(monkeypatch):
             assert cur.fetchone() == (True,)
             cur.execute("SELECT COUNT(*) FROM attendance_partial_reports")
             assert cur.fetchone() == (2,)
+
+        with test_connection() as connection, connection.cursor() as cur:
+            cur.execute("CREATE TABLE timesheet_cell_edits (id BIGINT,user_id BIGINT,work_date DATE)")
+            cur.execute("INSERT INTO timesheet_cell_edits VALUES (1,1,'2026-11-16')")
+            cur.execute("INSERT INTO restaurants VALUES ('b','B',999)")
+        replacement = excel(("021", "B", "07:00-08:00"))
+        edited = timesheet._parse_excel_rows(replacement)
+        for partial in (False, True):
+            response = timesheet._sync_stage_attendance(actor,edited,partial=partial,source_file=replacement)
+            assert not response["ok"] and "день исправлен вручную" in response["errors"][0]
+        with test_connection() as connection, connection.cursor() as cur:
+            cur.execute("SELECT COUNT(*) FROM attendance_import_days WHERE restaurant_key='b'")
+            assert cur.fetchone() == (0,)
     finally:
         conn.rollback()
         with conn, conn.cursor() as cur:

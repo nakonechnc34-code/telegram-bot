@@ -85,7 +85,7 @@ test('partial archive requires successful preview before recovery', async ({page
   await expect(panel).toContainText('Отчёт №7');
   await panel.getByRole('button',{name:'Сопоставить сотрудника external'}).click();
   await expect(page.locator('#registry-form input[name="source"]')).toHaveValue('external');
-  await page.locator('nav [data-page="6"]').click();
+  await page.locator('nav [data-page="10"]').click();
   const save = panel.getByRole('button',{name:'Сохранить исправленные часы'});
   await expect(save).toBeDisabled();
   await panel.getByRole('button',{name:'Повторная проверка'}).click();

@@ -32,7 +32,7 @@ for (const viewport of [{width:1440,height:900},{width:390,height:844}]) {
     await expect(page.getByRole('button',{name:'Test Cook 2026-11-16 8:15'})).toBeDisabled();
     await page.locator('#period').selectOption('month');
     await expect(page.getByRole('button',{name:'Test Cook 2026-11-16 8:15'})).toBeDisabled();
-    await page.locator('nav [data-page="6"]').click();
+    await page.locator('nav [data-page="10"]').click();
     page.once('dialog', d=>d.dismiss());
     await page.getByRole('button',{name:'Удалить отчёт №42 — A'}).click();
     expect(deletes).toBe(0);

@@ -183,3 +183,25 @@ def test_pdf_rejects_excessive_photo_count_without_loading_evidence(monkeypatch)
     assert response.status==413
     assert conn.fetch.await_count==4
     conn.fetchval.assert_not_awaited()
+
+
+def test_public_report_page_is_only_shell_and_has_security_headers():
+    from app import handle_control_operational_page, security_headers_middleware
+
+    async def run():
+        request=SimpleNamespace(path="/control/operational")
+        response=await security_headers_middleware(request,handle_control_operational_page)
+        assert response.status==200
+        assert response.content_type=="text/html"
+        assert "no-store" in response.headers["Cache-Control"]
+        assert response.headers["Referrer-Policy"]=="no-referrer"
+        assert response.headers["X-Frame-Options"]=="DENY"
+        assert "noindex" in response.headers["X-Robots-Tag"]
+        csp=response.headers["Content-Security-Policy"]
+        assert "default-src 'none'" in csp and "frame-ancestors 'none'" in csp
+        assert "'unsafe-inline'" not in csp
+        assert 'id="login" hidden' in response.text
+        assert 'id="workspace" hidden' in response.text
+        assert 'id="report"></article>' in response.text
+        assert "CI Restaurant" not in response.text
+    asyncio.run(run())

@@ -39,9 +39,10 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch, tmp_path):
             await conn.execute(f'SET search_path TO "{schema}"')
             await conn.execute("""
                 CREATE TABLE restaurants (key text PRIMARY KEY, name text NOT NULL, address text, sort integer, territory_manager_id bigint);
-                CREATE TABLE users (user_id bigint PRIMARY KEY, full_name text);
+                CREATE TABLE users (user_id bigint PRIMARY KEY, full_name text, position text);
+                CREATE TABLE control_guest_identity_history (user_id bigint NOT NULL, full_name text NOT NULL, login text NOT NULL, PRIMARY KEY(user_id,full_name,login));
                 INSERT INTO restaurants (key,name,territory_manager_id) VALUES ('a','A',2),('b','B',1),('office','Офис',1),('empty','C',NULL);
-                INSERT INTO users VALUES (1,'Admin'),(2,'Manager');
+                INSERT INTO users (user_id,full_name) VALUES (1,'Admin'),(2,'Manager');
             """)
             for filename in ("002_create_sales_tables.sql", "004_sales_order_type_settings.sql",
                              "023_sales_daily_plans.sql"):

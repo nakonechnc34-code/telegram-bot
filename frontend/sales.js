@@ -762,12 +762,15 @@
             const rows=[['Канал продаж',executiveChannelLabels[state.dashboardData?.overview?.channel||'all']||'Все каналы'],['Показатель','Значение','Предыдущий период'],...cards.map(card=>[card.querySelector('.sales-v2-kpi-heading span:last-child').textContent,(card.dataset.executiveValue===''?'—':card.dataset.executiveFormat==='number'?formatNumber(Number(card.dataset.executiveValue)):card.dataset.executiveFormat==='percent'?Number(card.dataset.executiveValue).toFixed(1)+'%':money(Number(card.dataset.executiveValue))),card.querySelector('.sales-kpi-comparison b')?.textContent||'—'])];
             const originalChart=state.dashboardData?.turnover_chart;
             const mode=document.getElementById('exec-chart-mode')?.value||'interval';
-            const chart=originalChart?executiveChartData(originalChart,mode):null;
+            const metric=document.getElementById('v47-chart-metric')?.value||'sales';
+            const chart=originalChart?executiveChartData(originalChart,mode,metric):null;
             if(chart)chart.points=chart.points.slice(Number(document.getElementById('v47-chart-zoom')?.value)||0);
             if(chart?.points?.length){
                 rows.push([],['Режим графика',mode==='cumulative'?'Накопительный по загруженным интервалам':'За каждый интервал']);
-                rows.push([],['Период','ТО','Зал','Доставка','ТО сравнения','Зал сравнения','Доставка сравнения']);
-                chart.points.forEach(p=>rows.push([p.label,...['total','hall','delivery'].map(k=>p.has_data===false?'':p[k]??''),...['total','hall','delivery'].map(k=>p.previous_has_data===false?'':p.previous?.[k]??'')]));
+                if(metric==='sales'){
+                    rows.push([],['Период','ТО','Зал','Доставка','ТО сравнения','Зал сравнения','Доставка сравнения']);
+                    chart.points.forEach(p=>rows.push([p.label,...['total','hall','delivery'].map(k=>p.has_data===false?'':p[k]??''),...['total','hall','delivery'].map(k=>p.previous_has_data===false?'':p.previous?.[k]??'')]));
+                }else{const label=metric==='checks'?'Чеки':'Скидки';rows.push([],['Период',label,label+' сравнения']);chart.points.forEach(p=>rows.push([p.label,p.has_data===false?'':p.total??'',p.previous_has_data===false?'':p.previous?.total??'']));}
             }
             executiveDownloadCSV(rows,filename);return;
         }
@@ -1019,7 +1022,7 @@
                 '</div>'+
                 '<div class="sales-chart-filter-layout">'+
                 '<section class="sales-v2-panel sales-leading-chart v47-widget" data-widget="trend"><div class="v47-panelhead"><div><h3>Динамика товарооборота</h3><p>'+esc(availableDates)+'</p></div></div>'+
-                '<div class="executive-chart-mode"><label>Режим графика <select class="form-input" id="exec-chart-mode"><option value="cumulative" selected>Накопительно</option><option value="interval">'+(turnoverChart.granularity==='hour'?'По часам':'По дням')+'</option></select></label><span id="exec-chart-mode-note" class="sales-v2-muted"></span></div>'+
+                '<div class="executive-chart-mode"><label>Показатель <select class="form-input" id="v47-chart-metric"><option value="sales">Товарооборот</option><option value="checks">Чеки</option><option value="discounts">Скидки</option></select></label><label>Режим графика <select class="form-input" id="exec-chart-mode"><option value="cumulative" selected>Накопительно</option><option value="interval">'+(turnoverChart.granularity==='hour'?'По часам':'По дням')+'</option></select></label><span id="exec-chart-mode-note" class="sales-v2-muted"></span></div>'+
                 '<div class="sales-chart-switches"><label><input type="checkbox" data-sales-chart-series="total" checked> Общий ТО</label><label><input type="checkbox" data-sales-chart-series="hall"> Зал</label><label><input type="checkbox" data-sales-chart-series="delivery"> Доставка</label><label><input type="checkbox" data-sales-chart-series="previous" '+(turnoverChart.previous_has_data?'checked':'disabled')+'> '+esc(turnoverChart.comparison_label||'Аналогичный период')+'</label></div>'+
                 '<div class="rest-graph-area sales-leading-chart-area"><canvas id="sales-turnover-chart" tabindex="0" role="img" aria-label="График товарооборота. Стрелки влево и вправо для просмотра значений" aria-describedby="executive-chart-reading"></canvas><div class="executive-chart-tooltip" id="executive-chart-tooltip" hidden></div></div>'+
                 '<div class="v47-chart-scale"><label for="v47-chart-zoom">Масштаб</label><input id="v47-chart-zoom" type="range" min="0" max="'+Math.max(0,turnoverChart.points.length-3)+'" value="0"><button type="button" class="btn btn-secondary" id="v47-chart-reset">Весь период</button></div>'+
@@ -1051,13 +1054,15 @@
             const chartControls=Array.from(DOM.content.querySelectorAll('[data-sales-chart-series]'));
             const mode=document.getElementById('exec-chart-mode');
             const zoom=document.getElementById('v47-chart-zoom');
-            const getChart=()=>{const chart=executiveChartData(turnoverChart,mode.value);return {...chart,points:chart.points.slice(Number(zoom.value)||0)};};
-            const drawLeadingChart=()=>{document.getElementById('exec-chart-mode-note').textContent=mode.value==='cumulative'?'Накопление по загруженным интервалам; пропуски не заменяются нулями.':'';renderTurnoverChart(getChart(),chartControls.filter(el=>el.checked).map(el=>el.dataset.salesChartSeries),mode.value);};
+            const metric=document.getElementById('v47-chart-metric');
+            const getChart=()=>{const chart=executiveChartData(turnoverChart,mode.value,metric.value);return {...chart,points:chart.points.slice(Number(zoom.value)||0)};};
+            const drawLeadingChart=()=>{document.getElementById('exec-chart-mode-note').textContent=mode.value==='cumulative'?'Накопление по загруженным интервалам; пропуски не заменяются нулями.':'';renderTurnoverChart(getChart(),chartControls.filter(el=>el.checked&&!el.disabled).map(el=>el.dataset.salesChartSeries),mode.value);};
             zoom.addEventListener('input',()=>{drawLeadingChart();zoom.dispatchEvent(new Event('change'));});
             document.getElementById('v47-chart-reset').onclick=()=>{zoom.value='0';zoom.dispatchEvent(new Event('change'));};
+            metric.addEventListener('change',()=>{chartControls.forEach(c=>{const key=c.dataset.salesChartSeries;if(key==='hall'||key==='delivery'){c.disabled=metric.value!=='sales';c.closest('label').hidden=c.disabled;}if(key==='total'){c.checked=true;c.parentElement.lastChild.textContent=metric.value==='checks'?' Чеки':metric.value==='discounts'?' Скидки':' Общий ТО';}});drawLeadingChart();});
             mode.addEventListener('change',drawLeadingChart);
             chartControls.forEach(el=>el.addEventListener('change',drawLeadingChart));
-            bindExecutiveChart(turnoverChart,[...chartControls,mode,zoom],drawLeadingChart,getChart);
+            bindExecutiveChart(turnoverChart,[...chartControls,mode,zoom,metric],drawLeadingChart,getChart);
             requestAnimationFrame(drawLeadingChart);
         }
     }
@@ -1152,7 +1157,8 @@
 
     // One observer per dashboard; release it when leaving or replacing the chart.
     let executiveChartCleanup=null;
-    function executiveChartData(chart,mode){
+    function executiveChartData(chart,mode,metric='sales'){
+        if(metric!=='sales'){chart={...chart,metric,points:(chart.points||[]).map(p=>({...p,total:p[metric]??null,hall:null,delivery:null,previous:{total:p.previous?.[metric]??null,hall:null,delivery:null}}))};}
         if(mode!=='cumulative')return chart;
         const keys=['total','hall','delivery'],current={total:0,hall:0,delivery:0},previous={total:0,hall:0,delivery:0};
         const accumulate=(source,present,totals)=>{
@@ -1174,17 +1180,19 @@
         const parent=canvas.parentElement;
         let active=-1,frame=0;
         const names={total:'Общий ТО',hall:'Зал',delivery:'Доставка'};
-        const selected=()=>controls.filter(c=>c.checked).map(c=>c.dataset.salesChartSeries);
+        const selected=()=>controls.filter(c=>c.checked&&!c.disabled).map(c=>c.dataset.salesChartSeries);
         const clear=()=>{active=-1;tooltip.hidden=true;reading.textContent='Наведите на график или используйте стрелки на клавиатуре.';};
         const inspect=index=>{
             const points=getChart().points||[];
             if(!points.length){clear();return;}
             active=Math.max(0,Math.min(index,points.length-1));
             const point=points[active],keys=selected(),lines=[];
-            const format=(source,key,available)=>available===false||source?.[key]==null?'Нет данных':money(source[key]);
+            const metric=getChart().metric||'sales';
+            const format=(source,key,available)=>available===false||source?.[key]==null?'Нет данных':metric==='checks'?formatNumber(source[key]):money(source[key]);
             keys.filter(k=>Object.hasOwn(names,k)).forEach(k=>{
-                lines.push(names[k]+': '+format(point,k,point.has_data));
-                if(keys.includes('previous'))lines.push('Сравнение · '+names[k]+': '+format(point.previous,k,point.previous_has_data));
+                const label=k==='total'&&metric!=='sales'?(metric==='checks'?'Чеки':'Скидки'):names[k];
+                lines.push(label+': '+format(point,k,point.has_data));
+                if(keys.includes('previous'))lines.push('Сравнение · '+label+': '+format(point.previous,k,point.previous_has_data));
             });
             if(!lines.length){clear();return;}
             const label=String(point.label||'');

@@ -1728,6 +1728,7 @@ function setWorkspaceTab(kind, value) {
         byId('payment-company-add').hidden=value!=='companies';
         byId('payment-coefficient-add').hidden=value!=='coefficients';
         byId('payment-company-history').hidden = value === 'policy';
+        if(['companies','coefficients'].includes(value))renderCompanyDirectory();
         byId('settings-finance-title').textContent = ({companies:'Компании выплат',coefficients:'Коэффициенты компаний',policy:'Округление выплат'})[value] || 'Выплаты';
         byId('settings-registry-title').textContent = ({employees:'Сопоставления сотрудников',restaurants:'Сопоставления ресторанов',audit:'История изменений'})[value] || 'Постоянные соответствия';
         byId('settings-registry-audit').hidden = value !== 'audit' && value !== 'matching';
@@ -2236,7 +2237,7 @@ function resetPayments() {
     paymentRequests = new WeakMap();
     paymentSupplementRows = [];
     resetSupplementWorkspace();
-    paymentCompanyNames = new Map();
+    paymentCompanyNames = new Map();paymentDirectoryCompanies=[];
     closeFinanceForms();resetDirectories();
     for(const id of ['payment-extra-month','payment-extra-search','payment-extra-state','payment-company-search','payment-company-state','payment-extra-territory','payment-extra-restaurant'])byId(id).value='';
     byId('payment-extra-empty').hidden=true;
@@ -2387,6 +2388,7 @@ paymentPolicyForm.addEventListener('submit',async event => {
 });
 
 let paymentCompanyNames = new Map();
+let paymentDirectoryCompanies=[];
 let paymentSupplementRows = [];
 let supplementEmployees=[],supplementKinds=[],supplementCanCreate=false,supplementCanDecide=false,supplementEditing=null,supplementSelected=null,supplementAction=null;
 const supplementLabels={draft:'Черновик',returned:'Возвращена на доработку',pending:'На согласовании HR',approved:'Согласована',rejected:'Отклонена'};
@@ -2561,6 +2563,26 @@ byId('directory-form').addEventListener('submit',async e=>{
     }catch(error){if(revision===sessionRevision&&directorySelection===selection)byId('directory-status').textContent=error.message;}
     finally{button.disabled=false;}
 });
+function renderCompanyDirectory(){
+    const body=byId('payment-company-rows'),history=settingsSection==='coefficients';
+    body.replaceChildren();
+    byId('payment-company-history').dataset.mode=history?'coefficients':'companies';
+    byId('payment-company-author-heading').textContent=history?'Автор (ID)':'Изменил (ID)';
+    const date=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+    for(const company of paymentDirectoryCompanies){
+        const versions=[...(company.history||[])].sort((a,b)=>String(b.from).localeCompare(String(a.from)));
+        const current=versions.find(item=>item.from&&item.from<=date);
+        for(const item of history?versions:[current||{}]){
+            const row=fillPaymentRow(body,[company.name,company.active?'Активна':'Неактивна',item.coefficient,item.from,history?item.created_by:company.updated_by??company.created_by,item.created_at,company.tax_id,null]);
+            const name=document.createElement('strong'),id=document.createElement('small');name.textContent=company.name;id.textContent='№'+company.id;row.cells[0].replaceChildren(name,id);
+            const badge=document.createElement('span');badge.className='badge '+(company.active?'ok':'warn');badge.textContent=row.cells[1].textContent;row.cells[1].replaceChildren(badge);
+            const edit=document.createElement('button');edit.type='button';edit.textContent='Карточка / редактировать';edit.onclick=()=>openDirectory('company',company);row.cells[7].replaceChildren(edit);
+            row.dataset.search=(company.name+' '+company.id+' '+(company.tax_id||'')).toLocaleLowerCase('ru');
+            row.dataset.state=company.active?'active':'inactive';
+        }
+    }
+    filterPaymentCompanies();
+}
 function filterPaymentCompanies(){
     const search=byId('payment-company-search').value.trim().toLocaleLowerCase('ru').replace(/^№\s*/,'');
     const state=byId('payment-company-state').value;
@@ -2658,7 +2680,7 @@ async function openPayments() {
     byId('register-create-details').hidden = !privileged||paymentSection==='history';
     if (!privileged) byId('register-create-details').open = false;
     byId('legacy-period-panel').hidden = !privileged;
-    paymentRegisterRows = [];
+    paymentRegisterRows = [];paymentDirectoryCompanies=[];
     if (!privileged && !byId('register-panel').hidden) paymentStatus(registers.reason?.message || 'Данные выплат недоступны');
     if (privileged) {
         paymentPolicy = registers.value.policy;
@@ -2675,17 +2697,8 @@ async function openPayments() {
         for (const id of ['payment-create','payment-coefficient-form']) {
             byId(id).elements.company_id.replaceChildren(...options.map(x => new Option(x.name,String(x.id))));
         }
-        for(const company of companies.value.companies){
-            for(const item of (company.history.length?company.history:[{}])){
-                const row=fillPaymentRow(byId('payment-company-rows'),[company.name+' · №'+company.id,company.active?'Активна':'Неактивна',item.coefficient,item.from,item.created_by,item.created_at,company.tax_id,null]);
-                const name=document.createElement('strong'),id=document.createElement('small');name.textContent=company.name;id.textContent='№'+company.id;row.cells[0].replaceChildren(name,id);
-                const badge=document.createElement('span');badge.className='badge '+(company.active?'ok':'warn');badge.textContent=row.cells[1].textContent;row.cells[1].replaceChildren(badge);
-                const edit=document.createElement('button');edit.type='button';edit.textContent='Карточка / редактировать';edit.onclick=()=>openDirectory('company',company);row.cells[7].replaceChildren(edit);
-                row.dataset.search=(company.name+' '+company.id+' '+(company.tax_id||'')).toLocaleLowerCase('ru');
-                row.dataset.state=company.active?'active':'inactive';
-            }
-        }
-        filterPaymentCompanies();
+        paymentDirectoryCompanies=companies.value.companies;
+        renderCompanyDirectory();
         paymentAccountRows = accounts.value.accounts;
         refreshTerritoryRestaurants('payment-account-territory','payment-account-restaurant');
         paymentAccountRows.forEach((account,index) => {

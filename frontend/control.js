@@ -78,21 +78,38 @@ function openCheck(c){const form=$('checkForm');form.replaceChildren();form.hidd
 $('checks').onclick=openChecks;
 $('assignCheck').onclick=async()=>{try{const [id,version]=$('assignTemplate').value.split(':').map(Number);await api('checks/assign',{restaurant_key:$('assignRest').value,template_id:id,version,guest_id:$('assignGuest').value||null,due_at:new Date($('assignDue').value).toISOString()});await openChecks();$('checkStatus').textContent='Проверка назначена'}catch(e){$('checkStatus').textContent=e.message}};
 
-async function openTasks(){$('haccpPanel').hidden=true;
- $('builder').hidden=true;$('checksPanel').hidden=true;$('tasksPanel').hidden=false;$('title').textContent='Задачи';$('taskBoard').replaceChildren();
- try{const data=await api('tasks');for(const [status,label] of [['new','Новые'],['in_progress','В работе'],['review','На проверке'],['closed','Закрытые']]){
- const col=document.createElement('div');const h=document.createElement('h3');h.textContent=label;col.append(h);
- for(const t of data.tasks.filter(x=>x.status===status)){const box=document.createElement('fieldset');box.dataset.notificationSource=String(t.id);const p=document.createElement('p');p.textContent=t.description+' · '+t.restaurant_key+(t.critical?' · Критическое':'')+(t.overdue?' · Просрочено':'');box.append(p);
- const meta=document.createElement('p');meta.textContent='Ответственный: '+(t.assignee_id||'не назначен')+'; срок: '+(t.due_at?new Date(t.due_at).toLocaleString():'не назначен');box.append(meta);
- let comment='';field(box,'Комментарий','',v=>comment=v);
- async function change(action,extra={}){try{await api('tasks/change',{id:t.id,action,comment,...extra});await openTasks()}catch(e){$('taskStatus').textContent=e.message}}
- if(data.manager&&['new','in_progress'].includes(status)){let assignee='',due='';field(box,'ID сотрудника',t.assignee_id||'',v=>assignee=v,'number');assignee=t.assignee_id||'';field(box,'Срок','',v=>due=v,'datetime-local');action(box,'Назначить',()=>{if(!assignee||!due){$('taskStatus').textContent='Укажите сотрудника и срок';return}change('assign',{assignee_id:Number(assignee),due_at:new Date(due).toISOString()})})}
- if(t.assignee_id===data.user_id&&status==='new')action(box,'В работу',()=>change('start'));
- if(t.assignee_id===data.user_id&&status==='in_progress'){const photo=document.createElement('input');photo.type='file';photo.accept='image/jpeg,image/png';const label=document.createElement('label');label.textContent='Фото устранения (обязательно)';label.append(photo);box.append(label);action(box,'На проверку',async()=>{const file=photo.files[0];if(!file||file.size>5*1024*1024||!['image/jpeg','image/png'].includes(file.type)){$('taskStatus').textContent='Прикрепите JPG или PNG до 5 МБ';return}const session=token;try{const encoded=await fileBase64(file);if(session===token)await change('submit',{photo:encoded})}catch(e){$('taskStatus').textContent=e.message}})}
- action(box,'Фото до / после',()=>showTaskPhotos(t,box));
- if(data.manager&&t.assignee_id!==data.user_id&&status==='review'){action(box,'Подтвердить',()=>change('approve'));action(box,'Вернуть',()=>change('return'))}
- action(box,'История',async()=>{try{const result=await api('tasks/history',{id:t.id});const pre=document.createElement('pre');pre.style.whiteSpace='pre-wrap';pre.textContent=result.history.map(x=>new Date(x.created_at).toLocaleString()+' · '+x.action+' · '+(x.details.comment||'')).join('\n')||'Нет изменений';box.append(pre)}catch(e){$('taskStatus').textContent=e.message}});col.append(box)}$('taskBoard').append(col)}
- }catch(e){$('taskStatus').textContent=e.message}
+let taskGeneration=0;
+const taskActions={assign:'Назначение',start:'Взято в работу',submit:'Отправлено на проверку',approve:'Принято',return:'Возвращено'};
+async function openTasks(){
+ $('haccpPanel').hidden=true;$('builder').hidden=true;$('checksPanel').hidden=true;$('tasksPanel').hidden=false;$('title').textContent='Задачи';$('taskBoard').replaceChildren();$('taskStatus').textContent='Загрузка…';
+ const g=++taskGeneration,session=token,current=()=>g===taskGeneration&&session===token&&!$('tasksPanel').hidden;
+ try{const data=await api('tasks');if(!current())return;const board=$('taskBoard');$('taskStatus').textContent='';board.classList.add('correction-board');
+ for(const [status,label] of [['new','Новые'],['in_progress','В работе'],['review','На проверке'],['closed','Закрытые']]){
+ const col=document.createElement('section');col.className='correction-column';const rows=data.tasks.filter(x=>x.status===status),h=document.createElement('h3');h.textContent=label+' · '+rows.length;col.append(h);
+ for(const t of rows){const box=document.createElement('fieldset');box.dataset.notificationSource=String(t.id);box.className='correction-card';
+ const p=document.createElement('strong');p.textContent=t.description;box.append(p);const meta=document.createElement('p');meta.className='muted';meta.textContent=t.restaurant_key+' · '+(t.critical?'Критическое · ':'')+(t.overdue?'Просрочено · ':'')+(t.due_at?new Date(t.due_at).toLocaleString('ru-RU',{timeZone:'Europe/Moscow'})+' МСК':'Без срока');box.append(meta);
+ const assigned=document.createElement('p');assigned.className='muted';assigned.textContent=t.assignee_id?'Ответственный назначен':'Ответственный не назначен';box.append(assigned);
+ const detail=document.createElement('div');box.append(detail);let loaded=false,loading=false;
+ const run=async(action,extra={})=>{if(loading||!current())return;loading=true;box.setAttribute('inert','');try{await api('tasks/change',{id:t.id,action,...extra});if(current())await openTasks()}catch(e){if(current())$('taskStatus').textContent=e.message}finally{loading=false;box.removeAttribute('inert')}};
+ action(box,'Открыть задачу',async()=>{if(loaded||loading||!current())return;loading=true;try{const evidence=await api('tasks/evidence',{id:t.id});if(!current())return;detail.replaceChildren();await renderCorrectionEvidence(t,evidence,detail,session,current);if(!current())return;
+ if(data.manager&&['new','in_progress'].includes(status)){
+ const catalog=await api('tasks/assignees',{id:t.id});if(!current())return;const l=document.createElement('label');l.textContent='Ответственный';const sel=document.createElement('select');options(sel,[['','Выберите сотрудника'],...catalog.assignees.map(r=>[r.id,r.name+(r.position?' · '+r.position:'')])]);if(t.assignee_id)sel.value=String(t.assignee_id);l.append(sel);detail.append(l);
+ let due='';const input=field(detail,'Срок по местному времени устройства','',v=>due=v,'datetime-local');if(t.due_at){const d=new Date(t.due_at);d.setMinutes(d.getMinutes()-d.getTimezoneOffset());input.value=d.toISOString().slice(0,16);due=input.value}
+ action(detail,'Сохранить назначение',()=>{if(!sel.value||!due){$('taskStatus').textContent='Укажите сотрудника и срок.';return}run('assign',{assignee_id:sel.value,due_at:new Date(due).toISOString()})});
+ }
+ if(data.manager&&String(t.assignee_id)!==String(data.user_id)&&status==='review'){let comment='';field(detail,'Комментарий к приёмке или причина возврата','',v=>comment=v);action(detail,'Принять исправление',()=>run('approve',{comment}));action(detail,'Вернуть на доработку',()=>{if(!comment.trim()){$('taskStatus').textContent='Укажите причину возврата.';return}run('return',{comment})})}
+ if(String(t.assignee_id)===String(data.user_id)&&['new','in_progress'].includes(status)){const link=document.createElement('a');link.href='/control/mobile';link.textContent='Выполнить исправление на телефоне';detail.append(link)}
+ loaded=true;}catch(e){if(current())$('taskStatus').textContent=e.message}finally{loading=false}});
+ col.append(box)}if(!rows.length){const p=document.createElement('p');p.className='muted';p.textContent='Нет задач';col.append(p)}board.append(col)}
+ }catch(e){if(current())$('taskStatus').textContent=e.message}
+}
+async function renderCorrectionEvidence(t,evidence,target,session,current){
+ const h=document.createElement('h4');h.textContent='Фото до / после';target.append(h);
+ const items=[...(evidence.before?[{...evidence.before,kind:'before',label:'До исправления'}]:[]),...evidence.after.map(p=>({...p,kind:'after',label:'После исправления'}))];
+ if(!evidence.before){const p=document.createElement('p');p.textContent='Исходное фото не приложено.';p.className='muted';target.append(p)}
+ for(const item of items){const row=document.createElement('div');row.className='correction-photo';const label=document.createElement('p');label.textContent=item.label+' · '+new Date(item.created_at).toLocaleString('ru-RU',{timeZone:'Europe/Moscow'});row.append(label);target.append(row);
+ let done=false;action(row,'Показать фото',async()=>{if(done||!current())return;done=true;try{const r=await fetch('/api/control/tasks/evidence/photo',{method:'POST',headers:{Authorization:'Bearer '+session,'Content-Type':'application/json'},body:JSON.stringify({id:t.id,kind:item.kind,photo_id:item.id}),cache:'no-store'});if(!r.ok)throw Error('Фото недоступно');const blob=await r.blob();const encoded=await fileBase64(blob);if(!current()||!row.isConnected)return;const img=document.createElement('img');img.alt=item.label;img.src='data:'+blob.type+';base64,'+encoded;row.append(img)}catch(e){done=false;if(current())$('taskStatus').textContent=e.message}})}
+ const history=document.createElement('h4');history.textContent='История действий';target.append(history);for(const item of evidence.history){const p=document.createElement('p');p.className='correction-history';p.textContent=(taskActions[item.action]||'Действие')+' · '+new Date(item.created_at).toLocaleString('ru-RU',{timeZone:'Europe/Moscow'})+(item.comment?' — '+item.comment:'');target.append(p)}
 }
 $('tasks').onclick=openTasks;
 

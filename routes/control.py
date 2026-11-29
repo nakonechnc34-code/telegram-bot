@@ -46,7 +46,7 @@ MOBILE_PATHS = frozenset({
     "/api/control/me", "/api/control/checks", "/api/control/checks/complete",
     "/api/control/checks/photo", "/api/control/checks/report", "/api/control/checks/report/photo",
     "/api/control/assignment-catalog", "/api/control/guests", "/api/control/checks/assign",
-    "/api/control/tasks", "/api/control/tasks/change",
+    "/api/control/tasks", "/api/control/tasks/change", "/api/control/tasks/evidence", "/api/control/tasks/evidence/photo",
     "/api/control/checks/draft", "/api/control/checks/draft/save",
 })
 
@@ -737,6 +737,90 @@ async def list_tasks(request):
         items.append(item)
     return web.json_response({"tasks":items,"manager":task_manager(user) and not mobile_session(user),"user_id":user["user_id"]},headers=NO_STORE)
 
+@routes.post("/api/control/tasks/assignees")
+async def task_assignees(request):
+    user = await control_user(request)
+    if not user or not task_manager(user) or mobile_session(user):
+        return web.json_response({"error": "Доступ запрещён"}, status=403, headers=NO_STORE)
+    try:
+        body = await request.json()
+        cid = body["id"]
+        if not valid_control_id(cid):
+            raise ValueError()
+    except (ValueError, TypeError, KeyError):
+        return web.json_response({"error": "invalid_id"}, status=400, headers=NO_STORE)
+    scope = await restaurant_scope(user)
+    async with db.get_pool(request.app).acquire() as conn:
+        task = await conn.fetchrow("""SELECT c.restaurant_key FROM control_tasks t JOIN control_checks c ON c.id=t.check_id
+            WHERE t.id=$1 AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2))""", cid, scope)
+        if not task:
+            return web.json_response({"error": "not_found"}, status=404, headers=NO_STORE)
+        rows = await conn.fetch("""SELECT u.user_id,u.full_name,u.position,u.is_super_admin,u.is_admin,u.is_fired,u.permissions
+            FROM users u WHERE u.restaurant_key=$1 AND NOT EXISTS
+            (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=u.user_id)
+            ORDER BY u.full_name,u.user_id""", task["restaurant_key"])
+    return web.json_response({"assignees": [{"id": str(r["user_id"]), "name": r["full_name"] or "Без имени",
+        "position": r["position"] or ""} for r in rows if control_allowed(dict(r)) and not is_mystery_guest(dict(r))]}, headers=NO_STORE)
+
+
+@routes.post("/api/control/tasks/evidence")
+async def task_evidence(request):
+    user = await control_user(request)
+    if not user or is_mystery_guest(user):
+        return web.json_response({"error": "Доступ запрещён"}, status=403, headers=NO_STORE)
+    try:
+        body = await request.json()
+        tid = body["id"]
+        if not valid_control_id(tid):
+            raise ValueError()
+    except (ValueError, TypeError, KeyError):
+        return web.json_response({"error": "invalid_id"}, status=400, headers=NO_STORE)
+    scope = await restaurant_scope(user)
+    manager = task_manager(user) and not mobile_session(user)
+    async with db.get_pool(request.app).acquire() as conn:
+        task = await conn.fetchrow("""SELECT t.check_id,t.question_key FROM control_tasks t JOIN control_checks c ON c.id=t.check_id
+            WHERE t.id=$1 AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) AND ($3::boolean OR t.assignee_id=$4)""",
+            tid, scope, manager, user["user_id"])
+        if not task:
+            return web.json_response({"error": "not_found"}, status=404, headers=NO_STORE)
+        before = await conn.fetchrow("SELECT id,created_at FROM control_check_photos WHERE check_id=$1 AND question_key=$2",
+            task["check_id"], task["question_key"])
+        after = await conn.fetch("SELECT id,created_at FROM control_task_photos WHERE task_id=$1 ORDER BY id DESC LIMIT 100", tid)
+        history = await conn.fetch("""SELECT action,details->>'comment' AS comment,created_at
+            FROM control_task_history WHERE task_id=$1 ORDER BY id DESC LIMIT 100""", tid)
+    def photo(r):
+        return {"id": str(r["id"]), "created_at": r["created_at"].isoformat()}
+    return web.json_response({"before": photo(before) if before else None,
+        "after": [photo(r) for r in after], "history": [{"action": r["action"], "comment": r["comment"] or "",
+        "created_at": r["created_at"].isoformat()} for r in history]}, headers=NO_STORE)
+
+
+@routes.post("/api/control/tasks/evidence/photo")
+async def task_evidence_photo(request):
+    user = await control_user(request)
+    if not user or is_mystery_guest(user):
+        return web.Response(status=403, headers=NO_STORE)
+    try:
+        body = await request.json()
+        tid, kind, raw = body["id"], body["kind"], body["photo_id"]
+        if not valid_control_id(tid) or kind not in ("before", "after") or not isinstance(raw, str) or not raw.isascii() or not raw.isdecimal() or len(raw)>19 or not valid_control_id(int(raw)):
+            raise ValueError()
+    except (ValueError, TypeError, KeyError):
+        return web.Response(status=400, headers=NO_STORE)
+    scope = await restaurant_scope(user)
+    manager = task_manager(user) and not mobile_session(user)
+    # Both variants bind the evidence to the exact authorized task.
+    join = ("JOIN control_check_photos p ON p.check_id=t.check_id AND p.question_key=t.question_key"
+            if kind == "before" else "JOIN control_task_photos p ON p.task_id=t.id")
+    async with db.get_pool(request.app).acquire() as conn:
+        row = await conn.fetchrow("""SELECT p.content FROM control_tasks t JOIN control_checks c ON c.id=t.check_id
+            """ + join + """ WHERE t.id=$1 AND p.id=$2 AND ($3::text[] IS NULL OR c.restaurant_key=ANY($3))
+            AND ($4::boolean OR t.assignee_id=$5)""", tid, int(raw), scope, manager, user["user_id"])
+    if not row:
+        return web.Response(status=404, headers=NO_STORE)
+    return await safe_photo_response(row["content"])
+
+
 @routes.post("/api/control/tasks/change")
 async def change_task(request):
     from datetime import datetime
@@ -771,12 +855,15 @@ async def change_task(request):
                     return web.json_response({"error":"forbidden"},status=403,headers=NO_STORE)
                 try:
                     assignee=body["assignee_id"]
+                    if isinstance(assignee,str) and assignee.isascii() and assignee.isdecimal() and len(assignee)<=19:
+                        assignee=int(assignee)
                     due=datetime.fromisoformat(body["due_at"])
                     if not valid_control_id(assignee) or due.tzinfo is None:
                         raise ValueError()
                 except (ValueError,TypeError,KeyError):
                     return web.json_response({"error":"invalid_assignment"},status=400,headers=NO_STORE)
-                target=await conn.fetchrow("SELECT * FROM users WHERE user_id=$1 AND restaurant_key=$2",assignee,row["restaurant_key"])
+                target=await conn.fetchrow("""SELECT * FROM users u WHERE user_id=$1 AND restaurant_key=$2
+                    AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=u.user_id)""",assignee,row["restaurant_key"])
                 if not target or is_mystery_guest(dict(target)) or not control_allowed(dict(target)):
                     return web.json_response({"error":"invalid_assignee"},status=400,headers=NO_STORE)
                 await conn.execute("UPDATE control_tasks SET assignee_id=$1,due_at=$2 WHERE id=$3",assignee,due,row["id"])

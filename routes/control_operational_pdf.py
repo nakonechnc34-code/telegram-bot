@@ -168,10 +168,12 @@ class Layout:
         self.text(M+235,yy+103,"Одинаковая версия чек-листа",8,color=MUTED)
         y=yy+139;w=(CW-27)/4
         stats=r["summary"]
+        network=r.get("network_comparison") or {}
+        rank=network.get("rank")
         for i,(l,v,n) in enumerate((
             ("НАРУШЕНИЯ",len(r["violations"]),f"{r['critical_count']} критических"),
             ("ОЦЕНЕНО",stats["passed"]+stats["failed"],"пунктов"),
-            ("ФОТО",r["photo_count"],"из проверки"),("РЕЙТИНГ","—","Нет данных"))):
+            ("ФОТО",r["photo_count"],"из проверки"),("РЕЙТИНГ",f"{rank} из {network['scored_restaurants']}" if rank is not None else "—","Сопоставимые рестораны" if rank is not None else "Нет данных"))):
             self.metric(M+i*(w+9),y,w,l,str(v),n)
         self.y=y+89
         p=self.paragraph(r["management_summary"],CW-28,10)
@@ -187,7 +189,7 @@ class Layout:
             self.flow(r["management_summary"])
         self.ensure(60)
         self.flow("Оценка по разделам",size=15,font="OpB")
-        for sec in r["sections"]:
+        for i,sec in enumerate(r["sections"]):
             self.ensure(60)
             score=sec["score"]
             label_h=self.para(M,self.y,sec["title"],CW-80,10,"OpS")
@@ -196,6 +198,11 @@ class Layout:
             self.rect(M,self.y,CW-58,7,LINE,r=3)
             if score is not None and score>0:
                 self.rect(M,self.y,(CW-58)*min(100,score)/100,7,GREEN if score>=90 else AMBER if score>=70 else RED,r=3)
+            peers=network.get("sections",[])
+            avg=peers[i]["average_score"] if i<len(peers) else None
+            if avg is not None:
+                xx=M+(CW-58)*min(100,max(0,avg))/100
+                self.line(xx,self.y-3,xx,self.y+10,DARK,1)
             self.text(W-M,self.y-2,f"{sec['passed']} из {sec['passed']+sec['failed']}",8,color=MUTED,align="right")
             self.y+=25
 
@@ -223,18 +230,34 @@ class Layout:
         self.y=390
         self.flow("Сопоставление только по одинаковой версии чек-листа. Отсутствующие оценки не заменяются нулём.",size=9,color=MUTED)
         self.y=max(self.y,441)
+        network=self.r.get("network_comparison") or {}
+        rank=network.get("rank")
+        delta=network.get("delta_pp")
         self.flow("Сравнение с ресторанами сети",size=15,font="OpB")
         self.rect(M,self.y,CW,83,LIGHT)
-        for i,label in enumerate(("МЕСТО В РЕЙТИНГЕ","СРЕДНЕЕ ПО СЕТИ","ОТКЛОНЕНИЕ")):
+        values=(f"{rank} из {network['scored_restaurants']}" if rank is not None else "—",number(network.get("average_score")),("+" if delta is not None and delta>0 else "")+number(delta," п.п."))
+        for i,(label,value) in enumerate(zip(("МЕСТО В РЕЙТИНГЕ","СРЕДНЕЕ ПО СЕТИ","ОТКЛОНЕНИЕ"),values)):
             xx=M+14+i*170
-            self.text(xx,self.y+11,label,8,"OpS",MUTED);self.text(xx,self.y+33,"—",24,"OpB")
+            self.text(xx,self.y+11,label,8,"OpS",MUTED);self.text(xx,self.y+33,value,21,"OpB",GREEN if i==2 and delta is not None and delta>=0 else RED if i==2 and delta is not None else DARK)
         self.y+=99
-        self.flow("Данные сравнения пока недоступны.",color=MUTED)
-        for sec in self.r["sections"]:
+        if not network:
+            self.flow("Данные сравнения недоступны для этого отчёта.",color=MUTED)
+        else:
+            self.flow("Последняя проверка каждого ресторана за 90 дней на дату аудита. Без оценки в рейтинг не входят.",size=9,color=MUTED)
+        self.ensure(30)
+        for label,x in (("Раздел",M),("Ресторан",W-M-180),("Сеть",W-M-90),("Разница",W-M)):
+            self.text(x,self.y,label,8,"OpS",MUTED,"left" if x==M else "right")
+        self.y+=18
+        for i,sec in enumerate(self.r["sections"]):
             self.ensure(48)
             self.line(M,self.y,W-M,self.y)
-            hh=self.para(M,self.y+8,sec["title"],CW-115,10,"OpS")
-            self.text(W-M,self.y+8,number(sec["score"]),11,"OpB",DARK,"right")
+            hh=self.para(M,self.y+8,sec["title"],CW-205,10,"OpS")
+            peers=network.get("sections",[])
+            avg=peers[i]["average_score"] if i<len(peers) else None
+            diff=round(sec["score"]-avg,2) if sec["score"] is not None and avg is not None else None
+            self.text(W-M-180,self.y+8,number(sec["score"]),10,"OpB",DARK,"right")
+            self.text(W-M-90,self.y+8,number(avg),10,"OpS",MUTED,"right")
+            self.text(W-M,self.y+8,("+" if diff is not None and diff>0 else "")+number(diff," п.п."),10,"OpS",GREEN if diff is not None and diff>=0 else RED if diff is not None else MUTED,"right")
             self.y+=max(hh,18)+18
 
     def violations(self):
@@ -244,8 +267,14 @@ class Layout:
             self.flow(key_label(v["key"])+" · "+v["section"]+(" · Критическое" if v["critical"] else ""),font="OpB",color=RED)
             self.flow(v["text"],size=11,font="OpB")
             if v["comment"]:self.flow("Комментарий аудитора: "+v["comment"],color=MUTED)
+            repeat=v.get("repeat")
+            label="нет данных"
+            if repeat and repeat["previous_failed"] is True:
+                label=("не менее " if repeat["lower_bound"] else "")+str(repeat["consecutive"])+" подряд"
+            elif repeat and repeat["previous_failed"] is False:
+                label="не повторяется"
             self.flow("Фото: "+("приложено к проверке" if v["before_photo_id"] else "нет данных")+
-                      " · Повторность: нет данных",size=9,color=MUTED)
+                      " · Повторность: "+label,size=9,color=MUTED)
             self.line(M,self.y,W-M,self.y);self.y+=12
         if not self.r["violations"]:self.flow("Нарушений не выявлено.")
 

@@ -1,6 +1,7 @@
 """Transactional register storage. No bank transfers are initiated here."""
 
 import json
+import hashlib
 import os
 from contextlib import contextmanager
 from decimal import Decimal
@@ -100,14 +101,19 @@ def read_register(register_id):
 def recent_registers():
     with get_conn() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
         cursor.execute("""
-            SELECT r.*, COALESCE(SUM(l.amount),0) AS amount
+            SELECT r.*, COALESCE(SUM(l.amount),0) AS amount,
+                SUM(l.requested) AS requested_total,COUNT(DISTINCT l.user_id) AS employee_count,
+                c.name AS current_company_name,author.full_name AS creator_name,reviewer.full_name AS confirmer_name
             FROM timesheet_payment_registers r JOIN timesheet_payment_register_lines l ON l.register_id=r.id
-            GROUP BY r.id ORDER BY r.id DESC LIMIT 200
+            JOIN timesheet_payment_companies c ON c.id=r.company_id
+            LEFT JOIN users author ON author.user_id=r.created_by
+            LEFT JOIN users reviewer ON reviewer.user_id=r.confirmed_by
+            GROUP BY r.id,c.name,author.full_name,reviewer.full_name ORDER BY r.id DESC LIMIT 200
         """)
         return cursor.fetchall()
 
 
-def create_register(actor, request_id, company, planned_date, lines):
+def create_register(actor, request_id, company, planned_date, lines, expected_preview=None):
     with locked_cursor() as cursor:
         cursor.execute("SELECT * FROM timesheet_payment_registers WHERE request_id=%s", (request_id,))
         prior = cursor.fetchone()
@@ -119,6 +125,8 @@ def create_register(actor, request_id, company, planned_date, lines):
                     actor, company, planned_date, set(lines)):
                 raise RegisterConflict("Идентификатор черновика уже использован")
             return existing
+        if expected_preview is not None and _preview_register(cursor,company,planned_date,lines)["fingerprint"] != expected_preview:
+            raise RegisterConflict("Остаток, ставка, коэффициент или финансовая политика изменились. Обновите предпросмотр.")
         cursor.execute("SELECT 1 FROM timesheet_payment_events WHERE operation_id=%s", (request_id,))
         if cursor.fetchone():
             raise RegisterConflict("Идентификатор черновика уже используется как операция")
@@ -143,7 +151,7 @@ def create_register(actor, request_id, company, planned_date, lines):
         return _read_register(cursor, register_id)
 
 
-def _fund_line(cursor, line):
+def _calculate_line(cursor, line):
     employee, month, restaurant = line["user_id"], line["month_start"], line["restaurant_key"]
     cursor.execute("""
         SELECT s.revision,s.full_name,s.total_salary,s.rate,
@@ -177,6 +185,12 @@ def _fund_line(cursor, line):
         raise RegisterConflict("Сумма превышает доступный остаток или ставка недействительна") from exc
     if not plan.hours:
         raise RegisterConflict("Для выбранной суммы нет целого часа; остаток сохранён")
+    return account, plan
+
+
+def _fund_line(cursor, line):
+    account, plan = _calculate_line(cursor,line)
+    employee, month, restaurant = line["user_id"], line["month_start"], line["restaurant_key"]
     cursor.execute("""
         UPDATE timesheet_payment_register_lines SET revision=%s,employee_name=%s,approved_wages=%s,
            supplements=%s,hourly_rate=%s,whole_hours=%s,amount=%s,debt_after=%s
@@ -186,6 +200,38 @@ def _fund_line(cursor, line):
           line["register_id"], restaurant, month, employee))
     if cursor.rowcount != 1:
         raise RegisterConflict("Строка уже зафиксирована")
+
+
+def _preview_register(cursor, company, planned_date, lines):
+    cursor.execute("""
+        SELECT c.name,k.coefficient,k.effective_from FROM timesheet_payment_companies c
+        JOIN LATERAL (SELECT coefficient,effective_from FROM timesheet_payment_coefficients
+            WHERE company_id=c.id AND effective_from<=%s ORDER BY effective_from DESC LIMIT 1) k ON TRUE
+        WHERE c.id=%s AND c.active
+    """,(planned_date,company))
+    coefficient=cursor.fetchone()
+    if not coefficient:
+        raise RegisterConflict("Нет действующего коэффициента активной компании")
+    rows=[]
+    for restaurant,month,employee,requested in sorted(lines):
+        account,plan=_calculate_line(cursor,{"restaurant_key":restaurant,"month_start":month,
+            "user_id":employee,"requested":requested})
+        rows.append({"restaurant_key":restaurant,"month_start":month,"user_id":employee,
+                     "employee_name":account["full_name"],"revision":account["revision"],
+                     "approved_wages":account["total_salary"],"supplements":account["supplements"],
+                     "hourly_rate":account["rate"],"available":account["total_salary"]+account["supplements"]-account["committed"],
+                     "requested":requested,"whole_hours":plan.hours,"amount":plan.hourly_amount,"debt_after":plan.debt})
+    result={"company_id":company,"company_name":coefficient["name"],"coefficient":coefficient["coefficient"],
+            "effective_from":coefficient["effective_from"],"planned_date":planned_date,
+            "policy":_policy_state(cursor)["policy"],"lines":rows}
+    result["fingerprint"]=hashlib.sha256(json.dumps(result,default=str,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+    return result
+
+
+def preview_register(company,planned_date,lines):
+    # Same transaction lock and exact calculation as reservation, no writes.
+    with locked_cursor() as cursor:
+        return _preview_register(cursor,company,planned_date,lines)
 
 
 def transition(actor, register_id, operation_id, action, *, today, note=None,
@@ -259,12 +305,60 @@ def companies():
         return cursor.fetchall()
 
 
-def add_company(actor, name, effective, coefficient):
+def _directory_event(cursor,kind,target,actor,before,after):
+    cursor.execute("""
+        INSERT INTO timesheet_directory_events(kind,target_id,actor_id,action,before_data,after_data)
+        VALUES (%s,%s,%s,%s,%s::jsonb,%s::jsonb)
+    """,(kind,str(target),actor,"edit" if before else "create",
+          json.dumps(dict(before),default=str) if before else None,json.dumps(dict(after),default=str)))
+
+
+def _unique_company(cursor,name,exclude=None):
+    cursor.execute("""SELECT 1 FROM timesheet_payment_companies WHERE lower(btrim(name))=lower(btrim(%s))
+                      AND (%s::bigint IS NULL OR id<>%s) LIMIT 1""",(name,exclude,exclude))
+    if cursor.fetchone():
+        raise RegisterConflict("Компания с таким названием уже существует")
+
+
+def edit_company(actor,id,revision,name,tax_id,comment,active):
     with locked_cursor() as cursor:
+        cursor.execute("SELECT * FROM timesheet_payment_companies WHERE id=%s FOR UPDATE",(id,))
+        before=cursor.fetchone()
+        if not before or before["revision"]!=revision:
+            raise RegisterConflict("Компания изменена. Обновите список.")
+        _unique_company(cursor,name,id)
+        cursor.execute("""UPDATE timesheet_payment_companies SET name=%s,tax_id=%s,comment=%s,
+                       active=%s,updated_by=%s,revision=revision+1 WHERE id=%s RETURNING *""",
+                       (name,tax_id,comment,active,actor,id))
+        _directory_event(cursor,"company",id,actor,before,cursor.fetchone())
+
+
+def save_supplement_kind(actor,id,name,active,revision=None):
+    with locked_cursor() as cursor:
+        cursor.execute("SELECT * FROM timesheet_supplement_kinds WHERE id=%s FOR UPDATE",(id,))
+        before=cursor.fetchone()
+        if (revision is None and before) or (revision is not None and (not before or before["revision"]!=revision)):
+            raise RegisterConflict("Вид выплаты изменён. Обновите список.")
+        cursor.execute("SELECT 1 FROM timesheet_supplement_kinds WHERE lower(btrim(name))=lower(btrim(%s)) AND id<>%s",(name,id))
+        if cursor.fetchone():
+            raise RegisterConflict("Вид выплаты с таким названием уже существует")
+        if before:
+            cursor.execute("UPDATE timesheet_supplement_kinds SET name=%s,active=%s,revision=revision+1 WHERE id=%s RETURNING *",(name,active,id))
+        else:
+            cursor.execute("INSERT INTO timesheet_supplement_kinds(id,name,active) VALUES (%s,%s,%s) RETURNING *",(id,name,active))
+        _directory_event(cursor,"supplement_kind",id,actor,before,cursor.fetchone())
+
+
+def add_company(actor, name, effective, coefficient, tax_id=None, comment=""):
+    with locked_cursor() as cursor:
+        _unique_company(cursor,name)
         cursor.execute("""
-            INSERT INTO timesheet_payment_companies(name,created_by) VALUES (%s,%s) RETURNING id
-        """, (name, actor))
-        company_id = cursor.fetchone()["id"]
+            INSERT INTO timesheet_payment_companies(name,created_by,tax_id,comment,updated_by)
+            VALUES (%s,%s,%s,%s,%s) RETURNING *
+        """, (name,actor,tax_id,comment,actor))
+        row=cursor.fetchone()
+        company_id=row["id"]
+        _directory_event(cursor,"company",company_id,actor,None,row)
         _add_coefficient(cursor, actor, company_id, effective, coefficient)
         return company_id
 
@@ -284,8 +378,41 @@ def add_coefficient(actor, company_id, effective, coefficient):
         _add_coefficient(cursor, actor, company_id, effective, coefficient)
 
 
-def create_supplement(actor, request_id, restaurant, month, employee, amount, reason):
+# Do not reveal current or historical mystery guest identities to territorial managers.
+def _supplement_employee(cursor, actor, restaurant, employee):
+    cursor.execute("""
+        SELECT u.user_id FROM users u JOIN restaurants r ON r.key=u.restaurant_key
+        WHERE r.key=%s AND r.territory_manager_id=%s AND u.user_id=%s
+          AND NOT COALESCE(u.is_fired,false)
+          AND lower(btrim(COALESCE(u.position,'')))<>'тайный гость'
+          AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=u.user_id)
+        FOR SHARE OF u,r
+    """, (restaurant,actor,employee))
+    if not cursor.fetchone():
+        raise RegisterConflict("Сотрудник вне зоны ответственности")
+
+
+def _supplement_kind(cursor, kind):
+    cursor.execute("SELECT name FROM timesheet_supplement_kinds WHERE id=%s AND active FOR SHARE",(kind,))
+    row=cursor.fetchone()
+    if not row:
+        raise RegisterConflict("Выберите активный вид выплаты")
+    return row["name"]
+
+
+def _supplement_event(cursor, id, revision, action, actor, comment):
+    cursor.execute("""
+        INSERT INTO timesheet_supplement_events(supplement_id,revision,action,actor_id,comment,details)
+        SELECT id,%s,%s,%s,%s,jsonb_build_object('restaurant_key',restaurant_key,
+            'user_id',user_id,'month_start',month_start,'amount',amount,'kind',kind_name,
+            'planned_date',planned_date,'reason',comment,'state',state)
+        FROM timesheet_payment_supplements WHERE id=%s
+    """,(revision,action,actor,comment,id))
+
+
+def create_supplement(actor, request_id, restaurant, month, employee, amount, reason, kind="extra", planned=None):
     with locked_cursor() as cursor:
+        _supplement_employee(cursor,actor,restaurant,employee)
         cursor.execute("""
             SELECT s.* FROM timesheet_payment_supplements s
             JOIN restaurants r ON r.key=s.restaurant_key
@@ -293,47 +420,124 @@ def create_supplement(actor, request_id, restaurant, month, employee, amount, re
         """, (request_id, actor))
         prior = cursor.fetchone()
         if prior:
-            if tuple(prior[k] for k in ("created_by","restaurant_key","month_start","user_id","amount","comment")) != (
-                    actor, restaurant, month, employee, amount, reason):
+            if tuple(prior[k] for k in ("created_by","restaurant_key","month_start","user_id","amount","comment","kind_id","planned_date")) != (
+                    actor, restaurant, month, employee, amount, reason,kind,planned):
                 raise RegisterConflict("Идентификатор заявки уже использован")
             return prior["id"]
+        kind_name=_supplement_kind(cursor,kind)
         cursor.execute("""
-            INSERT INTO timesheet_payment_supplements(restaurant_key,month_start,user_id,amount,comment,created_by,request_id)
-            SELECT r.key,%s,u.user_id,%s,%s,%s,%s FROM restaurants r JOIN users u ON u.restaurant_key=r.key
-            WHERE r.key=%s AND r.territory_manager_id=%s AND u.user_id=%s AND NOT COALESCE(u.is_fired,false)
+            INSERT INTO timesheet_payment_supplements(restaurant_key,month_start,user_id,amount,comment,
+                created_by,request_id,state,kind_id,kind_name,planned_date)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,'draft',%s,%s,%s)
             ON CONFLICT (request_id) DO NOTHING RETURNING id
-        """, (month, amount, reason, actor, request_id, restaurant, actor, employee))
-        row = cursor.fetchone()
+        """, (restaurant,month,employee,amount,reason,actor,request_id,kind,kind_name,planned))
+        row=cursor.fetchone()
         if not row:
-            raise RegisterConflict("Сотрудник вне зоны ответственности или заявка уже существует")
+            raise RegisterConflict("Идентификатор заявки уже использован")
+        _supplement_event(cursor,row["id"],0,"create",actor,reason)
         return row["id"]
 
 
-def decide_supplement(actor, supplement_id, decision, reason):
+def edit_supplement(actor,id,revision,restaurant,month,employee,amount,reason,kind,planned):
+    with locked_cursor() as cursor:
+        cursor.execute("""
+            SELECT s.* FROM timesheet_payment_supplements s JOIN restaurants r ON r.key=s.restaurant_key
+            WHERE s.id=%s AND r.territory_manager_id=%s FOR UPDATE OF s
+        """,(id,actor))
+        row=cursor.fetchone()
+        if not row or row["revision"]!=revision or row["state"] not in ("draft","returned"):
+            raise RegisterConflict("Заявка недоступна или изменена")
+        _supplement_employee(cursor,actor,row["restaurant_key"],row["user_id"])
+        _supplement_employee(cursor,actor,restaurant,employee)
+        kind_name=_supplement_kind(cursor,kind)
+        cursor.execute("""
+            UPDATE timesheet_payment_supplements SET restaurant_key=%s,month_start=%s,user_id=%s,
+                amount=%s,comment=%s,kind_id=%s,kind_name=%s,planned_date=%s,revision=revision+1
+            WHERE id=%s
+        """,(restaurant,month,employee,amount,reason,kind,kind_name,planned,id))
+        _supplement_event(cursor,id,revision+1,"edit",actor,reason)
+
+
+def submit_supplement(actor,id,revision,reason=""):
+    with locked_cursor() as cursor:
+        cursor.execute("""
+            SELECT s.* FROM timesheet_payment_supplements s JOIN restaurants r ON r.key=s.restaurant_key
+            WHERE s.id=%s AND r.territory_manager_id=%s FOR UPDATE OF s
+        """,(id,actor))
+        row=cursor.fetchone()
+        if not row or row["revision"]!=revision or row["state"] not in ("draft","returned"):
+            raise RegisterConflict("Заявка недоступна или изменена")
+        _supplement_employee(cursor,actor,row["restaurant_key"],row["user_id"])
+        _supplement_kind(cursor,row["kind_id"])
+        cursor.execute("""
+            UPDATE timesheet_payment_supplements SET state='pending',revision=revision+1,
+                decided_by=NULL,decided_at=NULL,decision_reason=NULL WHERE id=%s
+        """,(id,))
+        _supplement_event(cursor,id,revision+1,"submit",actor,reason)
+
+
+def decide_supplement(actor,supplement_id,decision,reason,revision):
+    if decision not in ("approved","rejected","returned") or (decision!="approved" and not reason.strip()):
+        raise RegisterConflict("Некорректное решение")
     with locked_cursor() as cursor:
         cursor.execute("""
             UPDATE timesheet_payment_supplements
-            SET state=%s,decided_by=%s,decision_reason=%s,decided_at=now()
-            WHERE id=%s AND state='pending'
-        """, (decision, actor, reason, supplement_id))
+            SET state=%s,decided_by=%s,decision_reason=%s,decided_at=now(),revision=revision+1
+            WHERE id=%s AND state='pending' AND revision=%s
+        """, (decision, actor, reason, supplement_id,revision))
         if cursor.rowcount != 1:
-            raise RegisterConflict("Заявка уже рассмотрена либо не существует")
+            raise RegisterConflict("Заявка уже рассмотрена либо изменена")
+        _supplement_event(cursor,supplement_id,revision+1,decision,actor,reason)
+
+
+def supplement_options(actor=None):
+    with get_conn() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
+        cursor.execute("SELECT id,name,active,revision FROM timesheet_supplement_kinds ORDER BY name,id")
+        kinds=cursor.fetchall()
+        employees=[]
+        if actor is not None:
+            cursor.execute("""
+                SELECT u.user_id,u.full_name,u.restaurant_key FROM users u JOIN restaurants r ON r.key=u.restaurant_key
+                WHERE r.territory_manager_id=%s AND NOT COALESCE(u.is_fired,false)
+                  AND lower(btrim(COALESCE(u.position,'')))<>'тайный гость'
+                  AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=u.user_id)
+                ORDER BY u.full_name,u.user_id
+            """,(actor,))
+            employees=cursor.fetchall()
+        return {"kinds":kinds,"employees":employees}
 
 
 def supplements(actor=None):
     with get_conn() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
         cursor.execute("""
-            SELECT s.*,r.name AS restaurant_name FROM timesheet_payment_supplements s
-            JOIN restaurants r ON r.key=s.restaurant_key
-            WHERE (%s IS NULL OR r.territory_manager_id=%s) ORDER BY s.id DESC LIMIT 200
-        """, (actor, actor))
+            SELECT s.*,r.name AS restaurant_name,u.full_name,creator.full_name AS creator_name,
+                COALESCE(events.history,'[]'::jsonb) AS history
+            FROM timesheet_payment_supplements s JOIN restaurants r ON r.key=s.restaurant_key
+            LEFT JOIN users u ON u.user_id=s.user_id
+            LEFT JOIN users creator ON creator.user_id=s.created_by
+            LEFT JOIN LATERAL (
+                SELECT jsonb_agg(jsonb_build_object('action',e.action,'comment',e.comment,
+                    'created_at',e.created_at,'revision',e.revision,
+                    'actor_name',CASE WHEN %s IS NULL THEN a.full_name
+                        WHEN e.action IN ('create','edit','submit') THEN 'ТУ' ELSE 'HR' END)
+                    ORDER BY e.revision) AS history
+                FROM timesheet_supplement_events e LEFT JOIN users a ON a.user_id=e.actor_id
+                WHERE e.supplement_id=s.id
+            ) events ON TRUE
+            WHERE (%s IS NULL OR (r.territory_manager_id=%s
+                AND lower(btrim(COALESCE(u.position,'')))<>'тайный гость'
+                AND lower(btrim(COALESCE(creator.position,'')))<>'тайный гость'
+                AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id IN (s.user_id,s.created_by,s.decided_by))))
+            ORDER BY s.id DESC LIMIT 200
+        """, (actor,actor,actor))
         return cursor.fetchall()
 
 
-def recent_accounts():
+def recent_accounts(month=None,company=None):
     with get_conn() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
         cursor.execute("""
             SELECT s.restaurant_key,s.restaurant_name,s.month_start,s.user_id,s.full_name,s.rate,
+                s.worked_minutes,s.position,s.payment_type,COALESCE(r.territory_manager_id::text,'unassigned') AS territory_key,
                 s.total_salary, COALESCE(x.extra,0) AS extra, COALESCE(f.reserved,0) AS reserved,
                 (COALESCE(f.paid,0)+COALESCE(h.paid,0)) AS paid,
                 s.total_salary+COALESCE(x.extra,0)-(COALESCE(f.paid,0)+COALESCE(h.paid,0)) AS debt,
@@ -344,6 +548,7 @@ def recent_accounts():
                 ) AS needs_reconciliation
             FROM timesheet_accrual_snapshots s JOIN timesheet_approvals a
                 USING (restaurant_key,month_start,revision)
+            LEFT JOIN restaurants r ON r.key=s.restaurant_key
             LEFT JOIN LATERAL (
                 SELECT SUM(amount) extra FROM timesheet_payment_supplements
                 WHERE restaurant_key=s.restaurant_key AND month_start=s.month_start AND user_id=s.user_id AND state='approved'
@@ -358,8 +563,15 @@ def recent_accounts():
                 SELECT SUM(amount) paid FROM timesheet_legacy_payout_periods
                 WHERE restaurant_key=s.restaurant_key AND month_start=s.month_start AND user_id=s.user_id
             ) h ON TRUE
-            WHERE a.status='approved' ORDER BY s.month_start DESC,s.restaurant_name,s.full_name,s.user_id LIMIT 500
-        """)
+            WHERE a.status='approved' AND (%s::date IS NULL OR s.month_start=%s::date)
+              AND (%s::bigint IS NULL OR EXISTS (
+                  SELECT 1 FROM timesheet_payment_register_lines l
+                  JOIN timesheet_payment_registers reg ON reg.id=l.register_id
+                  WHERE l.restaurant_key=s.restaurant_key AND l.month_start=s.month_start
+                    AND l.user_id=s.user_id AND reg.company_id=%s AND reg.state IN ('reserved','approved','confirmed')
+              ))
+            ORDER BY s.month_start DESC,s.restaurant_name,s.full_name,s.user_id
+        """ + (" LIMIT 500" if month is None else ""), (month,month,company,company))
         return cursor.fetchall()
 
 def legacy_period_queue(before):

@@ -20,7 +20,7 @@ const points=Array.from({length:24},(_,i)=>{
   const previous=amount*[.9,1.1,.95,1.05,.8,1][i-10]||0;
   return {label:String(i).padStart(2,'0')+':00',has_data:present,previous_has_data:present,total:amount,hall:amount*.63,delivery:amount*.37,previous:{total:previous,hall:previous*.63,delivery:previous*.37}};
 });
-const dashboard={overview:{channel:'all',total_sales:300000,checks:750,avg_check:400,discounts:17300,has_data:true,cutoff_hour:16,previous_metrics:{total_sales:296000,checks:760,avg_check:296000/760,discounts:15700,hall_sales:196000,delivery_sales:100000,date_from:'2026-11-21',date_to:'2026-11-21'}},by_order_type:[{type:'Зал',sales:190000},{type:'Доставка',sales:110000}],executive_restaurants:rows,turnover_chart:{granularity:'hour',previous_has_data:true,comparison_label:'Тот же день прошлой недели',points},imports:[{id:1,filename:'Тестовый отчёт iiko.xlsx',restaurant_key:'a',rows_count:120,upload_date:'2026-11-28',status:'completed',can_delete:true}]};
+const dashboard={overview:{channel:'all',total_sales:300000,checks:750,avg_check:400,discounts:17300,has_data:true,cutoff_hour:16,previous_metrics:{total_sales:296000,checks:760,avg_check:296000/760,discounts:15700,hall_sales:196000,delivery_sales:100000,date_from:'2026-11-21',date_to:'2026-11-21'}},by_order_type:[{type:'Зал',sales:190000},{type:'Доставка',sales:110000}],executive_restaurants:rows,turnover_chart:{granularity:'hour',cutoff_hour:16,previous_has_data:true,comparison_label:'Тот же день прошлой недели',points},imports:[{id:1,filename:'Тестовый отчёт iiko.xlsx',restaurant_key:'a',rows_count:120,upload_date:'2026-11-28',status:'completed',can_delete:true}]};
 
 for(const viewport of [{name:'desktop',width:1440,height:1000},{name:'mobile',width:390,height:844}]){
   test('Sales visual audit '+viewport.name,async ({page},testInfo)=>{
@@ -62,6 +62,9 @@ for(const viewport of [{name:'desktop',width:1440,height:1000},{name:'mobile',wi
       await expect(page.getByRole('button',{name:'Экспорт CSV',exact:true})).toHaveCount(1);
       if(section==='overview'){
         await expect(page.locator('.sales-chart-filter-layout > [data-widget]')).toHaveCount(4);
+        await expect(page.locator('#restaurant-select')).toBeVisible();
+        await expect(page.locator('.v47-page-actions #executive-customize')).toBeVisible();
+        await expect(page.locator('#executive-profile-select')).toBeHidden();
         await expect(page.locator('#v47-multi-select')).not.toHaveAttribute('open','');
         if(viewport.name==='mobile'){
           const graph=await page.locator('.sales-leading-chart').boundingBox();

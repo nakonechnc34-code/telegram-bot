@@ -89,6 +89,8 @@ jobs:
           python-version: '3.11'
       - name: Install application dependencies
         run: python -m pip install -r requirements.txt
+      - name: Install report fonts for PostgreSQL integration
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-core
       - name: Apply actual application startup migrations twice
         env:
           DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/control_ci

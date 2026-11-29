@@ -6,13 +6,13 @@ for(const width of [1440,390]){
     await page.clock.setFixedTime(new Date('2026-11-29T10:00:00+03:00'));
     await page.addInitScript(()=>{sessionStorage.setItem('wokker_timesheet_token','test-token');window.print=()=>{window.printed=document.body.classList.contains('report-print');};});
     const restaurants=[{key:'a',name:'А',territory_key:'10'},{key:'b',name:'Б',territory_key:'20'}],queries=[];
-    let stale=false;
+    let stale=false,empty=false;
     await page.route('**/api/timesheet/**',async route=>{
       const url=new URL(route.request().url()),key=url.pathname.split('/').pop();
       if(key==='report-center'){
         queries.push(Object.fromEntries(url.searchParams));
         if(url.searchParams.get('format')==='xlsx')return stale?route.fulfill({status:409,json:{error:'Данные изменились. Сформируйте отчёт повторно.'}}):route.fulfill({body:'workbook'});
-        return route.fulfill({json:{title:'Отработанное время',period:'2026-11-01 — 2026-11-30',headers:['Сотрудник','Ресторан','Часы'],numeric:[2],rows:[['Тест','Б',7.5]],notice:'',fingerprint:'abc'}});
+        return route.fulfill({json:{title:'Отработанное время',period:'2026-11-01 — 2026-11-30',headers:['Сотрудник','Ресторан','Часы'],numeric:[2],rows:empty?[]:[['Тест','Б',7.5]],notice:'',fingerprint:'abc'}});
       }
       await route.fulfill({json:({restaurants:{restaurants},matrix:{employees:[]},accounts:{accounts:[]},overview:{restaurants:[]},companies:{companies:[{id:1,name:'Компания'}]}})[key]||{}});
     });
@@ -23,6 +23,8 @@ for(const width of [1440,390]){
     await page.locator('#reports-form [name=search]').fill('Тест');
     await page.locator('#reports-form button[type=submit]').click();
     await expect(page.locator('#report-rows')).toContainText('7,50');
+    await expect(page.locator('#report-row-count')).toHaveText('Строк: 1');
+    await expect(page.locator('#report-rows td').last()).toHaveClass('numeric');
     await page.locator('#report-print').click();
     expect(await page.evaluate(()=>window.printed)).toBe(true);
     const download=page.waitForEvent('download');await page.locator('#report-export').click();await download;
@@ -40,7 +42,24 @@ for(const width of [1440,390]){
     await page.locator('#reports-form [name=search]').fill('Иное');
     await expect(page.locator('#report-preview')).toBeHidden();
     await expect(page.locator('#report-export')).toBeDisabled();
+    await page.locator('#reports-form [name=date_from]').fill('2026-11-15');
+    await expect(page.locator('#reports-form [name=month]')).toHaveValue('');
+    await page.locator('#reports-form [name=date_to]').fill('2026-11-14');
+    const priorQueries=queries.length;
+    await page.locator('#report-generate').click();
+    await expect(page.locator('#reports-status')).toHaveText('Дата начала должна быть не позже даты окончания.');
+    expect(queries.length).toBe(priorQueries);
+    await page.locator('#reports-form [name=date_to]').fill('2026-11-30');
+    empty=true;
+    await page.locator('#report-generate').click();
+    await expect(page.locator('#report-empty')).toBeVisible();
+    await expect(page.locator('#report-table')).toBeHidden();
+    await expect(page.locator('#report-row-count')).toHaveText('Строк: 0');
+    await expect(page.locator('#report-export')).toBeDisabled();
+    await expect(page.locator('#report-print')).toBeDisabled();
     await page.locator('#reports-form [name=report_type]').selectOption('balances');
+    await expect(page.locator('#reports-form [name=month]')).toHaveValue('2026-11');
+    await expect(page.locator('#reports-form [name=date_from]')).toHaveValue('2026-11-01');
     await page.locator('#reports-form [name=company]').selectOption('1');
     await expect(page.locator('#reports-form [name=date_to]')).toHaveValue('2026-11-30');
     expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);

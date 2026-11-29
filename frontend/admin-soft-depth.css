@@ -590,5 +590,4 @@ html[data-workspace-theme="dark"] #app .workspace-overview-column .workspace-qui
 .workspace-attention-footer{display:flex;justify-content:space-between;align-items:center;gap:8px;padding-top:10px;border-top:1px solid var(--border);color:var(--text-sec);font-size:12px}
 @media(max-width:980px){.workspace-overview-columns{grid-template-columns:minmax(0,1fr)}}
 
-.workspace-view-toolbar .workspace-view-slot{flex:0 1 165px;min-width:145px;font-size:12px}
 .workspace-med-reason{display:block;color:var(--text-sec);font-size:11px;margin-top:3px}

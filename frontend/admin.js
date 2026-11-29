@@ -399,62 +399,29 @@ async function loadDashboard() {
 // ═══════════════════════════════════════════
 
 /* Presentation preferences: an allowlist of fixed values only. */
-const WORKSPACE_VIEW_KEY = 'wokker_workspace_views_v1';
-function workspaceReadViews() {
-    let v={};
-    try { v=JSON.parse(localStorage.getItem(WORKSPACE_VIEW_KEY)||'{}')||{}; } catch (_) {}
-    return {
-        columns: Array.isArray(v.columns) ? [...new Set(v.columns.filter(n=>[0,2,3,4].includes(n)))] : [],
-        employees: v.employees==='fired'?'fired':v.employees==='active'?'active':null,
-        med: workspaceNormalizeMedView(v.med)
-    };
+// Column visibility remains independent of the removed saved-view feature.
+const WORKSPACE_COLUMNS_KEY='wokker_workspace_columns_v1';
+function workspaceReadColumns() {
+    try {
+        const saved=localStorage.getItem(WORKSPACE_COLUMNS_KEY);
+        const cols=saved===null?JSON.parse(localStorage.getItem('wokker_workspace_views_v1')||'{}')?.columns:JSON.parse(saved);
+        return Array.isArray(cols)?[...new Set(cols.filter(n=>[0,2,3,4].includes(n)))]:[];
+    } catch (_) {return [];}
 }
-function workspaceWriteViews(value) {
-    try { localStorage.setItem(WORKSPACE_VIEW_KEY, JSON.stringify(value)); return true; }
-    catch (_) { toast('Браузер не разрешил сохранить настройки','error');return false; }
+function workspaceSaveColumns(columns) {
+    try {localStorage.setItem(WORKSPACE_COLUMNS_KEY,JSON.stringify(columns));}
+    catch (_) {toast('Браузер не разрешил сохранить настройки столбцов','error');}
 }
-function workspaceSaveView(key,value) {
-    const settings=workspaceReadViews();
-    settings[key]=value;
-    if(workspaceWriteViews(settings))toast('Представление сохранено в этом браузере','success');
+function workspaceRetireSavedViews() {
+    try {
+        // Preserve the existing column preference, discard obsolete filter presets.
+        if(localStorage.getItem(WORKSPACE_COLUMNS_KEY)===null&&localStorage.getItem('wokker_workspace_views_v1')!==null)
+            localStorage.setItem(WORKSPACE_COLUMNS_KEY,JSON.stringify(workspaceReadColumns()));
+        localStorage.removeItem('wokker_workspace_views_v1');
+        localStorage.removeItem('wokker_workspace_views_extra_v1');
+    }catch(_){}
 }
-// Fixed numbered slots; no free-text names or personal filters persisted.
-const WORKSPACE_EXTRA_VIEWS_KEY='wokker_workspace_views_extra_v1';
-const WORKSPACE_MED_REASONS=['missing','expired','invalid_date'];
-function workspaceNormalizeMedView(value) {
-    if(!value||!['all','ok','invalid','expiring'].includes(value.status))return null;
-    const result={status:value.status,priority:value.priority===true};
-    if(WORKSPACE_MED_REASONS.includes(value.reason))result.reason=value.reason;
-    return result;
-}
-function workspaceExtraViews() {
-    let v={};
-    try{v=JSON.parse(localStorage.getItem(WORKSPACE_EXTRA_VIEWS_KEY)||'{}')||{};}catch(_){}
-    const result={employees:{},med:{}};
-    for(const slot of ['2','3']){
-        const e=v.employees?.[slot];
-        if(['active','fired'].includes(e))result.employees[slot]=e;
-        const med=workspaceNormalizeMedView(v.med?.[slot]);
-        if(med)result.med[slot]=med;
-    }
-    return result;
-}
-function workspaceReadSlot(key,slot) {
-    if(slot==='1')return workspaceReadViews()[key];
-    return workspaceExtraViews()[key]?.[slot]||null;
-}
-function workspaceSaveSlot(key,slot,value) {
-    if(!['employees','med'].includes(key)||!['1','2','3'].includes(slot))return;
-    if(slot==='1'){workspaceSaveView(key,value);return;}
-    const v=workspaceExtraViews();
-    if(value===null)delete v[key][slot];
-    else v[key][slot]=value;
-    try{localStorage.setItem(WORKSPACE_EXTRA_VIEWS_KEY,JSON.stringify(v));toast('Представление сохранено в этом браузере','success');}
-    catch(_){toast('Браузер не разрешил сохранить настройки','error');}
-}
-function workspaceSlotSelect(id) {
-    return '<select class="form-select workspace-view-slot" id="'+id+'" aria-label="Номер сохранённого представления"><option value="1">Представление 1</option><option value="2">Представление 2</option><option value="3">Представление 3</option></select>';
-}
+workspaceRetireSavedViews();
 function workspaceUserColumns(table, hidden) {
     if(!table?.isConnected)return;
     for(const row of table.closest('table').rows) {
@@ -482,10 +449,6 @@ async function loadUsers(options = {}) {
             </div>
             <div class="workspace-view-toolbar">
                 <details id="wk-users-columns"><summary>Столбцы</summary><div class="workspace-column-options">${[[0,'Логин'],[2,'Должность'],[3,'Ресторан'],[4,'Статус']].map(([i,label])=>`<label><input type="checkbox" data-wk-column="${i}"> ${label}</label>`).join('')}<button type="button" class="btn btn--sm btn--ghost" id="wk-users-columns-reset">Все столбцы</button></div></details>
-                ${workspaceSlotSelect("wk-users-view-slot")}
-                <button type="button" class="btn btn--sm btn--outline" id="wk-users-view-save">Запомнить вкладку</button>
-                <button type="button" class="btn btn--sm btn--ghost" id="wk-users-view-load">Моё представление</button>
-                <button type="button" class="btn btn--sm btn--ghost" id="wk-users-view-reset">Удалить сохранённое</button>
             </div>
             ${restaurantKey ? `<div class="workspace-scope" id="users-restaurant-scope"><span>Ресторан: <strong>${esc(restaurantName || restaurantKey)}</strong></span><button type="button" class="btn btn--sm btn--ghost" id="users-clear-restaurant">Сбросить фильтр</button></div>` : ''}
             <div class="table-wrap">
@@ -506,7 +469,7 @@ async function loadUsers(options = {}) {
         </div>`;
 
     let currentTab = 'active';
-    let hiddenColumns = workspaceReadViews().columns;
+    let hiddenColumns = workspaceReadColumns();
     let currentSearch = typeof options?.search === 'string' ? options.search.slice(0,100) : '';
     const table = $('users-table');
     const sessionToken = getToken();
@@ -519,16 +482,9 @@ async function loadUsers(options = {}) {
     syncColumns();
     columnsBox.addEventListener('change',()=>{
         hiddenColumns=[...columnsBox.querySelectorAll('[data-wk-column]:not(:checked)')].map(input=>Number(input.dataset.wkColumn));
-        workspaceSaveView('columns',hiddenColumns);syncColumns();
+        workspaceSaveColumns(hiddenColumns);syncColumns();
     });
-    $('wk-users-columns-reset').addEventListener('click',()=>{hiddenColumns=[];workspaceSaveView('columns',[]);syncColumns();});
-    $('wk-users-view-save').addEventListener('click',()=>workspaceSaveSlot('employees',$('wk-users-view-slot').value,currentTab));
-    $('wk-users-view-load').addEventListener('click',()=>{
-        const saved=workspaceReadSlot('employees',$('wk-users-view-slot').value);
-        if(!saved){toast('Нет сохранённого представления','error');return;}
-        document.querySelector('[data-tab="'+saved+'"]')?.click();
-    });
-    $('wk-users-view-reset').addEventListener('click',()=>workspaceSaveSlot('employees',$('wk-users-view-slot').value,null));
+    $('wk-users-columns-reset').addEventListener('click',()=>{hiddenColumns=[];workspaceSaveColumns([]);syncColumns();});
     $('users-clear-restaurant')?.addEventListener('click', () => {
         restaurantKey = '';
         $('users-restaurant-scope')?.remove();
@@ -835,12 +791,6 @@ async function loadMedbooks(options = {}) {
                     <label><input id="med-priority" type="checkbox" ${priority?'checked':''}> Сначала проблемные</label>
                     <button class="btn btn--sm btn--ghost" id="med-reset" type="button">Сбросить</button>
                 </div>
-                <div class="workspace-view-toolbar">
-                    ${workspaceSlotSelect("wk-med-view-slot")}
-                    <button type="button" class="btn btn--sm btn--outline" id="wk-med-view-save">Запомнить статус и порядок</button>
-                    <button type="button" class="btn btn--sm btn--ghost" id="wk-med-view-load">Моё представление</button>
-                    <button type="button" class="btn btn--sm btn--ghost" id="wk-med-view-reset">Удалить сохранённое</button>
-                </div>
                 <div class="workspace-doc-meta"><output id="med-count" aria-live="polite"></output><span id="med-scope"></span></div>
                 <div class="table-wrap">
                     <table class="t"><thead><tr><th>ФИО</th><th>Должность</th><th>Ресторан</th><th>Статус</th><th>Действия</th></tr></thead>
@@ -883,13 +833,6 @@ async function loadMedbooks(options = {}) {
                 selectedUid=null;statusFilter='all';search='';restaurantFilter='';priority=false;reasonFilter='';$('med-reason').value='';
                 $('med-search').value='';$('med-restaurant').value='';$('med-priority').checked=false;renderRows();
             });
-            $('wk-med-view-save').addEventListener('click',()=>workspaceSaveSlot('med',$('wk-med-view-slot').value,workspaceNormalizeMedView({status:statusFilter,priority,reason:reasonFilter})));
-            $('wk-med-view-load').addEventListener('click',()=>{
-                const saved=workspaceReadSlot('med',$('wk-med-view-slot').value);
-                if(!saved){toast('Нет сохранённого представления','error');return;}
-                statusFilter=saved.status;priority=saved.priority;reasonFilter=saved.reason||'';$('med-reason').value=reasonFilter;$('med-priority').checked=priority;renderRows();
-            });
-            $('wk-med-view-reset').addEventListener('click',()=>workspaceSaveSlot('med',$('wk-med-view-slot').value,null));
             $('med-refresh').addEventListener('click',()=>navigate('medbooks',{userId:selectedUid,status:statusFilter}));
             renderRows();
         } else {

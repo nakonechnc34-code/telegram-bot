@@ -338,6 +338,28 @@ def test_operational_network_as_of_audit_and_scope():
             await add(rest[3],v2,-1,full,100)
             await add(rest[4],v1,-2,{},None)
             await add(rest[0],v2,-1,full,100)
+            image=io.BytesIO()
+            Image.new("RGB",(32,24),"orange").save(image,format="PNG")
+            before=image.getvalue()
+            image=io.BytesIO()
+            Image.new("RGB",(32,24),"green").save(image,format="PNG")
+            after=image.getvalue()
+            await pool.execute("""INSERT INTO control_check_photos(check_id,question_key,uploaded_by,content_type,content)
+                VALUES($1,'0:0',$2,'image/png',$3)""",cid,uid,before)
+            task=await pool.fetchval("""INSERT INTO control_tasks(check_id,question_key,description,critical,status,assignee_id,due_at)
+                VALUES($1,'0:0','Uniform',true,'review',$2,$3) RETURNING id""",cid,uid+1,at)
+            await pool.execute("""INSERT INTO control_task_photos(task_id,uploaded_by,content_type,content)
+                VALUES($1,$2,'image/png',$3)""",task,uid+1,after)
+            async def pdf(token,check,status=200,**extra):
+                req=SimpleNamespace(app={},path="/api/control/checks/operational/pdf",
+                    headers={"Authorization":"Bearer "+token},json=AsyncMock(return_value={"id":check,**extra}))
+                response=await control.operational_report(req)
+                assert response.status==status,(response.status,response.body[:200])
+                assert response.headers["Cache-Control"]=="no-store"
+                if status==200:
+                    assert response.content_type=="application/pdf" and response.body.startswith(b"%PDF-")
+                    assert "attachment" in response.headers["Content-Disposition"]
+                return response
             with patch.object(control.db,"get_pool",return_value=pool):
                 result=await report(token_admin,cid)
                 net=result["network_comparison"]
@@ -352,9 +374,31 @@ def test_operational_network_as_of_audit_and_scope():
                 assert scoped["network_comparison"] is None
                 assert scoped["repeat_analysis"]["repeat_count"]==1
                 await report(token_foreign,cid,404)
+                # Spy on renderer inputs while preserving actual PDF generation.
+                from routes import control_operational_pdf
+                real_renderer=control_operational_pdf.render_operational_pdf
+                seen=[]
+                def render(report,evidence):
+                    seen.append(evidence)
+                    return real_renderer(report,evidence)
+                with patch.object(control_operational_pdf,"render_operational_pdf",side_effect=render):
+                    await pdf(token_admin,cid,photo_ids=[999999])
+                    assert set(k[0] for k in seen[-1])=={"before","after"}
+                    assert set(seen[-1].values())=={before,after}
+                    await pdf(token_local,cid)
+                    assert set(seen[-1].values())=={before,after}
+                    await pool.execute("UPDATE control_tasks SET assignee_id=$2 WHERE id=$1",task,uid)
+                    await pdf(token_local,cid)
+                    assert list(seen[-1].values())==[before]
+                    n=len(seen)
+                    await pdf(token_foreign,cid,404)
+                    await pdf("",cid,403)
+                    assert len(seen)==n
+                print("Operational PDF: scoped before and after evidence and unauthorized downloads verified")
                 print("Operational network: 90-day cutoff, latest per site, version isolation, unscored and scoped access verified")
         finally:
             if template is not None:
+                await pool.execute("DELETE FROM control_tasks WHERE check_id IN (SELECT c.id FROM control_checks c JOIN control_template_versions v ON v.id=c.version_id WHERE v.template_id=$1)",template)
                 await pool.execute("DELETE FROM control_checks WHERE version_id IN (SELECT id FROM control_template_versions WHERE template_id=$1)",template)
                 await pool.execute("DELETE FROM control_template_versions WHERE template_id=$1",template)
                 await pool.execute("DELETE FROM control_templates WHERE id=$1",template)

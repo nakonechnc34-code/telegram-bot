@@ -13,6 +13,7 @@ async function setup(page,{width=390,guest=false}={}){
       calls.push(key);
       const check={id:'101',definition:{title:'Контроль кухни',sections:[{title:'Кухня',questions:[{text:'Чистота',required:true}]}]},restaurant_key:'a',due_at:'2026-11-25T08:00:00Z',completed_at:completed?'2026-11-25T08:01:00Z':null,score:completed?100:null};
       if(key==='checks/complete'){completed=true;return route.fulfill({json:{score:100,violations:0}})}
+      if(key==='checks/photo')return route.fulfill({json:{id:1}});
       if(key==='checks/report')return route.fulfill({json:{completed_at:'2026-11-25T08:01:00Z',score:100,sections:[{title:'Кухня',questions:[{text:'Чистота',answer:'yes',critical:false}]}]}});
       if(key==='tasks/change'){submitted=true;return route.fulfill({json:{ok:true}})}
       const data=key==='me'?{full_name:guest?'Тайный гость':'Test',template_editor:!guest,mystery_guest:guest}:
@@ -110,4 +111,51 @@ test('Desktop management remains available and resize restores audits',async({pa
   await expect(page.locator('#templates')).toBeHidden();
   await page.setViewportSize({width:1280,height:844});
   await expect(page.locator('#templates')).toBeVisible();
+});
+
+test('Mobile retries audit photo and completion after connection failure',async({page})=>{
+  await setup(page);
+  await page.getByRole('button',{name:'Открыть',exact:true}).click();
+  await page.locator('#checkForm select').selectOption('yes');
+  let photoAttempts=0,completeAttempts=0;
+  await page.route('**/api/control/checks/photo',async route=>{
+    if(++photoAttempts===1)return route.abort('internetdisconnected');
+    return route.fallback();
+  });
+  await page.route('**/api/control/checks/complete',async route=>{
+    if(++completeAttempts===1)return route.abort('internetdisconnected');
+    expect(route.request().postDataJSON().answers).toEqual({'0:0':'yes'});
+    return route.fallback();
+  });
+  await page.locator('#checkForm input[type=file]').setInputFiles({name:'audit.jpg',mimeType:'image/jpeg',buffer:Buffer.from([255,216,255,217])});
+  await expect(page.getByRole('button',{name:'Повторить загрузку фото'})).toBeVisible();
+  await page.getByRole('button',{name:'Завершить проверку'}).click();
+  await expect(page.locator('#checkStatus')).toContainText('Не все фотографии сохранены');
+  expect(completeAttempts).toBe(0);
+  await page.getByRole('button',{name:'Повторить загрузку фото'}).click();
+  await expect(page.locator('#checkForm')).toContainText('Фото сохранено');
+  await page.getByRole('button',{name:'Завершить проверку'}).click();
+  await expect(page.locator('#checkStatus')).toContainText('Не удалось получить подтверждение');
+  await expect(page.locator('#checkForm select')).toHaveValue('yes');
+  await page.getByRole('button',{name:'Завершить проверку'}).click();
+  await expect(page.locator('#checkStatus')).toContainText('100%');
+  expect(photoAttempts).toBe(2);
+  expect(completeAttempts).toBe(2);
+});
+test('Mobile retries correction after connection failure without selecting photo again',async({page})=>{
+  await setup(page);
+  await page.locator('.mobile-nav [data-target="tasks"]').click();
+  let attempts=0;
+  await page.route('**/api/control/tasks/change',async route=>{
+    if(++attempts===1)return route.abort('internetdisconnected');
+    expect(route.request().postDataJSON().photo).toBeTruthy();
+    return route.fallback();
+  });
+  await page.locator('#taskBoard input[type=file]').setInputFiles({name:'correction.jpg',mimeType:'image/jpeg',buffer:Buffer.from([255,216,255,217])});
+  await page.getByRole('button',{name:'На проверку',exact:true}).click();
+  await expect(page.locator('#taskStatus')).toContainText('Не удалось получить подтверждение');
+  await expect(page.locator('#taskBoard input[type=file]')).toHaveValue(/correction.jpg/);
+  await page.getByRole('button',{name:'На проверку',exact:true}).click();
+  await expect(page.locator('#taskBoard input[type=file]')).toHaveCount(0);
+  expect(attempts).toBe(2);
 });

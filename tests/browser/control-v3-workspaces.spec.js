@@ -240,7 +240,7 @@ test('Mobile draft reconnect: '+scenario,async({page})=>{
  if(scenario==='offline'){await page.evaluate(()=>{Object.defineProperty(navigator,'onLine',{configurable:true,get:()=>false});window.dispatchEvent(new Event('offline'))});await expect(page.locator('#connectionNotice')).toBeVisible()}
  await value.fill('3');
  await page.getByRole('button',{name:'Сохранить сейчас'}).click();
- if(scenario==='offline'){await expect(page.locator('#draftStatus')).toContainText('Нет интернета');expect(writes).toBe(0)}
+ if(scenario==='offline'){await expect(page.locator('#draftStatus')).toHaveText('Нет сети. Изменения ожидают сохранения.');expect(writes).toBe(0)}
  else{await expect(page.locator('#draftStatus')).toContainText('Нет соединения');expect(writes).toBe(1)}
  if(scenario==='conflict'){
  await page.getByRole('button',{name:'Сохранить сейчас'}).click();

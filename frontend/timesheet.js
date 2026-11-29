@@ -2517,8 +2517,9 @@ function updatePaymentSelection() {
     byId('payment-select-all').checked = !!eligible.length && eligible.length === selected.length;
     byId('payment-select-all').indeterminate = selected.length > 0 && selected.length < eligible.length;
     byId('payment-picked').textContent = new Set(selected.map(row => paymentAccountRows[Number(row.dataset.account)].user_id)).size;
-    byId('payment-picked-total').textContent = formatPaymentCents(selected.reduce((sum,row) =>
-        sum + paymentCents(paymentAccountRows[Number(row.dataset.account)].available),0n));
+    const amounts=selected.map(row=>paymentAmount(row.querySelector('input[name^=amount]').value));
+    byId('payment-picked-total').textContent = amounts.some(value=>!/^\d+(?:\.\d{1,2})?$/.test(value))
+        ? 'Проверьте суммы' : formatPaymentCents(amounts.reduce((sum,value)=>sum+paymentCents(value),0n));
 }
 function filterPaymentAccounts() {
     const month = byId('payment-account-month').value, restaurant = byId('payment-account-restaurant').value;

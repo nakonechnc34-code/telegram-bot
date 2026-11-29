@@ -416,3 +416,32 @@ jobs:
           assert [r['employee_name'] for r in rows] == ['', '', 'Ordinary employee'], rows
           print('Sales employee name redaction verified')
           PY
+
+      - name: Verify combined database backup and restore
+        env:
+          DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/control_ci
+          RESTORE_DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/control_restore_ci
+          CONFIRM_DISPOSABLE_RESTORE: 'YES'
+        run: |
+          set -euo pipefail
+          export BACKUP_DIR="$(mktemp -d)"
+          trap 'rm -rf -- "$BACKUP_DIR"' EXIT
+          psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -c 'CREATE DATABASE control_restore_ci'
+          psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
+          INSERT INTO restaurants(key,name) VALUES ('backup-ci','Backup fixture');
+          INSERT INTO users(user_id,full_name,position,login) VALUES (950001,'Backup fixture','Тайный гость','backup-guest-ci');
+          INSERT INTO control_notifications(recipient_id,restaurant_key,event_kind,source_id) VALUES (950001,'backup-ci','task_critical',1);
+          INSERT INTO sales_imports(id,restaurant_key,filename,file_path) VALUES (950001,'backup-ci','fixture.xlsx','fixture');
+          SQL
+          bash scripts/backup_postgres.sh
+          dumps=("$BACKUP_DIR"/*.dump)
+          test "${#dumps[@]}" = 1
+          bash scripts/verify_restore_postgres.sh "${dumps[0]}"
+          for table in control_guest_identity_history control_notifications sales_imports timesheet_individual_rates timesheet_approvals; do
+            for target in source restore; do
+              if [ "$target" = source ]; then url="$DATABASE_URL"; else url="$RESTORE_DATABASE_URL"; fi
+              psql "$url" -X -At -v ON_ERROR_STOP=1 -c "SELECT row_to_json(t)::text FROM $table t ORDER BY 1" > "$BACKUP_DIR/$target.rows"
+            done
+            diff -u "$BACKUP_DIR/source.rows" "$BACKUP_DIR/restore.rows"
+          done
+          echo "Integrated backup and restore verified"

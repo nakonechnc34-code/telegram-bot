@@ -450,6 +450,8 @@ def test_approval_snapshot_cycle_postgres(monkeypatch):
             cur.execute("INSERT INTO timesheet_rate_requests(user_id,requested_by,proposed_rate,reason) VALUES (95,30,600,'Private')")
             cur.execute("INSERT INTO timesheet_rate_history(user_id,new_rate,actor_id) VALUES (95,600,30)")
             cur.execute("UPDATE users SET position='Cook' WHERE user_id=95")
+        assert 95 not in {row["user_id"] for row in timesheet._sync_rate_employees(10)["employees"]}
+        assert timesheet._sync_create_rate_request(10,95,Decimal("600"),"Former guest denied") == 404
         assert 95 not in {row["user_id"] for row in timesheet._sync_rate_records(10,"requests")}
         assert 95 not in {row["user_id"] for row in timesheet._sync_rate_records(10,"history")}
         assert 95 in {row["user_id"] for row in timesheet._sync_rate_records(30,"history")}

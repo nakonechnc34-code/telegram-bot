@@ -2433,6 +2433,10 @@ def _sync_create_rate_request(actor, target, rate, reason):
             employee = cur.fetchone()
             if not employee or (not user.get("is_super_admin") and (_private_guest(employee) or employee["territory_manager_id"] != actor)):
                 return 404
+            if not user.get("is_super_admin"):
+                cur.execute("SELECT 1 FROM control_guest_identity_history WHERE user_id=%s LIMIT 1",(target,))
+                if cur.fetchone():
+                    return 404
             cur.execute("""INSERT INTO timesheet_rate_requests(user_id,requested_by,proposed_rate,reason)
                 VALUES (%s,%s,%s,%s) ON CONFLICT (user_id) WHERE status='pending'
                 DO NOTHING RETURNING id""", (target,actor,rate,reason))
@@ -2592,7 +2596,8 @@ def _sync_rate_employees(actor):
                 WHERE NOT COALESCE(u.is_fired,FALSE) AND u.login IS NOT NULL"""
             params = []
             if not manage:
-                sql += " AND r.territory_manager_id=%s AND lower(btrim(COALESCE(u.position, ''))) <> 'тайный гость'"
+                sql += """ AND r.territory_manager_id=%s AND lower(btrim(COALESCE(u.position, ''))) <> 'тайный гость'
+                    AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=u.user_id)"""
                 params.append(actor)
             cur.execute(sql+" ORDER BY r.name,u.full_name,u.user_id",params)
             return {"employees":[dict(row) for row in cur.fetchall()],

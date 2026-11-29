@@ -1599,6 +1599,8 @@ function resetStaff() {
     staffVersion++;
     staffEmployees = [];
     staffPermissions = {};staffSelection=null;
+    for(const id of ['staff-rate-requests','staff-rate-history'])byId(id).hidden=true;
+    for(const id of ['staff-request-rows','staff-history-rows','staff-request-status','staff-history-status'])byId(id).replaceChildren();
     byId('staff-card-title').textContent='';
     byId('staff-rate-link').hidden=true;
     byId('staff-rows').replaceChildren();
@@ -1617,7 +1619,7 @@ function showStaffCard(employee) {
     details.replaceChildren();
     for (const [name,value] of Object.entries({
         'Табельный номер':employee.personnel_number,'Ресторан':employee.restaurant_name,
-        'Должность':employee.position,'Часовая ставка':Number(employee.rate)>0 ? rub.format(Number(employee.rate))+' / ч' : 'Не назначена'
+        'Территория':staffTerritory(employee.restaurant_key),'Должность':employee.position,'Часовая ставка':Number(employee.rate)>0 ? rub.format(Number(employee.rate))+' / ч' : 'Не назначена'
     })) {
         const block = document.createElement('div'), term = document.createElement('dt'), data = document.createElement('dd');
         term.textContent = name;
@@ -1627,6 +1629,25 @@ function showStaffCard(employee) {
     }
     dialog.showModal();
 }
+function staffTerritory(key){
+    const value=restaurantTerritories.get(key);
+    return value==='unassigned'?'Без территории':value?'Территория ТУ №'+value:'—';
+}
+async function editStaffRate(employee){
+    const manage=staffPermissions.can_manage,request=staffPermissions.can_request;
+    if(!token||!(manage||request)||byId('staff-panel').hidden)return;
+    const version=staffVersion,revision=sessionRevision;
+    if(byId('staff-card').open)byId('staff-card').close();
+    const fields=[{key:'rate',label:'Новая ставка, ₽/ч',value:employee.rate,required:true}];
+    if(!manage)fields.push({key:'reason',label:'Причина изменения',multiline:true,required:true});
+    const values=await rateDialog((manage?'Изменить ставку':'Запросить изменение ставки')+' — '+employee.full_name+' · текущая ставка '+rub.format(employee.rate),fields);
+    if(!values||!token||version!==staffVersion||revision!==sessionRevision||byId('staff-panel').hidden)return;
+    const rate=values.rate.trim().replace(',','.');
+    try{
+        await api(manage?'/api/timesheet/individual-rate':'/api/timesheet/rate-requests',{body:JSON.stringify(manage?{user_id:employee.user_id,hourly_rate:rate}:{user_id:employee.user_id,proposed_rate:rate,reason:values.reason})});
+        if(version===staffVersion&&revision===sessionRevision&&token&&!byId('staff-panel').hidden){await loadStaff();if(revision===sessionRevision&&token)byId('staff-status').textContent=manage?'Ставка сохранена':'Запрос отправлен';}
+    }catch(error){if(version===staffVersion&&revision===sessionRevision)byId('staff-status').textContent=error.message;}
+}
 function renderStaff() {
     const search = byId('staff-search').value.trim().toLocaleLowerCase('ru');
     const restaurant = byId('staff-restaurant').value;
@@ -1635,7 +1656,7 @@ function renderStaff() {
     for (const employee of staffEmployees) {
         if (!territoryMatches(employee.restaurant_key,'staff-territory') || (restaurant && employee.restaurant_key !== restaurant)) continue;
         if (search && ![employee.full_name,employee.personnel_number].join(' ').toLocaleLowerCase('ru').includes(search)) continue;
-        const row = fillPaymentRow(body,[employee.full_name,employee.restaurant_name,employee.position,employee.rate,null]);
+        const row = fillPaymentRow(body,[employee.full_name,employee.restaurant_name,staffTerritory(employee.restaurant_key),Number(employee.rate)>0?rub.format(employee.rate):'Не назначена',null]);
         if (employee.personnel_number) {
             const personnel = document.createElement('small');
             personnel.textContent = '№ '+employee.personnel_number;
@@ -1647,6 +1668,10 @@ function renderStaff() {
         button.textContent = 'Карточка';
         button.onclick = () => showStaffCard(employee);
         row.cells[4].replaceChildren(button);
+        if(employee.position){const position=document.createElement('small');position.textContent=employee.position;row.cells[0].append(position);}
+        if(staffPermissions.can_manage||staffPermissions.can_request){
+            const rate=document.createElement('button');rate.type='button';rate.textContent=staffPermissions.can_manage?'Изменить ставку':'Запросить ставку';rate.onclick=()=>editStaffRate(employee);row.cells[4].append(rate);
+        }
     }
     byId('staff-status').textContent = body.rows.length ? '' : 'Сотрудники не найдены';
 }
@@ -1661,6 +1686,31 @@ async function loadStaff() {
         staffEmployees = result.employees;
         staffPermissions={can_manage:result.can_manage===true,can_request:result.can_request===true};
         renderStaff();
+        const [requests,history]=await Promise.allSettled([
+            api('/api/timesheet/rate-requests',{method:'GET'}),
+            ...(staffPermissions.can_manage?[api('/api/timesheet/rate-history',{method:'GET'})]:[])
+        ]);
+        if(version!==staffVersion||!token)return;
+        byId('staff-rate-requests').hidden=!(staffPermissions.can_manage||staffPermissions.can_request);
+        byId('staff-rate-history').hidden=!staffPermissions.can_manage;
+        if(requests.status==='fulfilled'){
+            const rows=requests.value.requests||[];
+            for(const q of rows){
+                const row=fillPaymentRow(byId('staff-request-rows'),[q.full_name,q.proposed_rate,q.reason,({pending:'На рассмотрении',approved:'Согласовано',rejected:'Отклонено'})[q.status]||q.status,null]);
+                if(staffPermissions.can_manage&&q.status==='pending')for(const [decision,label] of [['approved','Согласовать'],['rejected','Отклонить']]){
+                    const button=document.createElement('button');button.type='button';button.textContent=label;
+                    button.onclick=()=>decideStaffRate(q,decision,label);row.cells[4].append(button);
+                }
+            }
+            byId('staff-request-status').textContent=rows.length?'':'Запросов пока нет';
+        }else byId('staff-request-status').textContent=requests.reason.message;
+        if(staffPermissions.can_manage){
+            if(history?.status==='fulfilled'){
+                const rows=history.value.history||[];
+                for(const row of rows)fillPaymentRow(byId('staff-history-rows'),[row.full_name,row.previous_rate,row.new_rate,row.created_at,row.actor_id]);
+                byId('staff-history-status').textContent=rows.length?'':'Изменений ставок пока нет';
+            }else byId('staff-history-status').textContent=history?.reason?.message||'История недоступна';
+        }
     } catch(error) {
         if (version === staffVersion) byId('staff-status').textContent = error.message;
     }
@@ -1676,13 +1726,18 @@ byId('staff-sheet-link').addEventListener('click',()=>{
     showPage(1);
     renderMatrix();
 });
+async function decideStaffRate(q,decision,label){
+    if(!staffPermissions.can_manage||!token||byId('staff-panel').hidden)return;
+    const revision=sessionRevision,version=staffVersion;
+    const values=await rateDialog(label+' — '+q.full_name,[{key:'comment',label:decision==='rejected'?'Причина отклонения':'Комментарий (необязательно)',multiline:true,required:decision==='rejected'}]);
+    if(!values||!token||revision!==sessionRevision||version!==staffVersion||byId('staff-panel').hidden)return;
+    try{
+        await api('/api/timesheet/rate-requests/'+encodeURIComponent(q.id)+'/decision',{body:JSON.stringify({decision,comment:values.comment})});
+        if(revision===sessionRevision&&version===staffVersion&&token)await loadStaff();
+    }catch(error){if(revision===sessionRevision&&version===staffVersion)byId('staff-request-status').textContent=error.message;}
+}
 byId('staff-rate-link').addEventListener('click',()=>{
-    if(!token||!staffSelection||!(staffPermissions.can_manage||staffPermissions.can_request))return;
-    const id=staffSelection.user_id;
-    byId('staff-card').close();
-    showPage(7);
-    byId('rates-search').value='ID:'+id;
-    renderRateEmployees();
+    if(staffSelection)editStaffRate(staffSelection);
 });
 byId('staff-search').addEventListener('input',renderStaff);
 byId('staff-restaurant').addEventListener('change',renderStaff);

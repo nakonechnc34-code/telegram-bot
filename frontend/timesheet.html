@@ -77,6 +77,14 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
 #payment-overview>.summaryband{margin-bottom:16px}
 #kol-result{min-width:0}#kol-result .summaryband{grid-template-columns:repeat(4,minmax(0,1fr))}#kol-result .summaryband strong{overflow-wrap:anywhere}#kol-result .kol-period{min-width:0;display:grid;gap:12px}#kol-result .kol-total td{font-weight:700;background:var(--soft)}#kol-result .dashboardnote{overflow-wrap:anywhere}
 @media(max-width:510px){#kol-result .summaryband{grid-template-columns:repeat(2,minmax(0,1fr))}}
+#staff-panel,#staff-panel .panel,#staff-panel .tablebox{min-width:0;max-width:100%;box-sizing:border-box}
+#staff-panel .tablebox{width:100%;overflow-x:auto}
+#staff-panel .filters>label,#staff-panel .filters input,#staff-panel .filters select{min-width:0;max-width:100%}
+#staff-panel>section+section{margin-top:16px}
+#staff-rows td:last-child{white-space:normal;min-width:150px}
+#staff-rows td:last-child button{margin:2px}
+#staff-rows small{display:block;color:var(--muted)}
+@media(max-width:560px){#staff-panel .filters{display:grid;grid-template-columns:minmax(0,1fr)}#staff-panel .filters input,#staff-panel .filters select{width:100%}}
 #accruals-summary{grid-template-columns:repeat(3,minmax(0,1fr))}
 #accruals-panel,#monthly-accrual-panel,#period-accrual-panel,#accruals-panel .panel,#accruals-panel .tablebox,#payment-extras,#payment-extras .tablebox{min-width:0;max-width:100%;box-sizing:border-box}
 #accruals-panel .tablebox,#payment-extras .tablebox{width:100%;overflow-x:auto}
@@ -141,8 +149,10 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
         <label id="staff-territory-field" hidden>Территория <select id="staff-territory"><option value="">Все территории</option></select></label><label>Ресторан <select id="staff-restaurant"><option value="">Все рестораны</option></select></label>
       </div>
       <p id="staff-status" role="status"></p>
-      <div class="tablebox"><table><thead><tr><th>Сотрудник</th><th>Ресторан</th><th>Должность</th><th>Ставка в час</th><th>Действия</th></tr></thead><tbody id="staff-rows"></tbody></table></div>
+      <div class="tablebox"><table><thead><tr><th>Сотрудник</th><th>Ресторан</th><th>Территория</th><th>Ставка в час</th><th>Действия</th></tr></thead><tbody id="staff-rows"></tbody></table></div>
     </section>
+    <section class="panel" id="staff-rate-requests" hidden><div class="panelhead"><h2>Запросы на изменение ставки</h2></div><p id="staff-request-status" role="status"></p><div class="tablebox"><table><thead><tr><th>Сотрудник</th><th>Новая ставка</th><th>Причина</th><th>Статус</th><th>Решение</th></tr></thead><tbody id="staff-request-rows"></tbody></table></div></section>
+    <section class="panel" id="staff-rate-history" hidden><div class="panelhead"><h2>История ставок</h2></div><p id="staff-history-status" role="status"></p><div class="tablebox"><table><thead><tr><th>Сотрудник</th><th>Было</th><th>Стало</th><th>Дата</th><th>Автор</th></tr></thead><tbody id="staff-history-rows"></tbody></table></div></section>
     <dialog class="drawer" id="staff-card" aria-labelledby="staff-card-title">
       <div class="panelhead"><h2 id="staff-card-title"></h2><form method="dialog"><button>Закрыть</button></form></div>
       <dl class="details" id="staff-card-details"></dl>

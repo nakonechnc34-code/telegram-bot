@@ -1558,7 +1558,7 @@ function renderRounding(data){
     }
     byId('rounding-form').hidden=false;
     byId('rounding-form').querySelector('button').disabled=false;
-    byId('rounding-history').hidden=false;
+    byId('rounding-history').hidden=settingsSection!=='work';
     byId('rounding-empty').hidden=!!data.history.length;byId('rounding-table').hidden=!data.history.length;
 }
 async function loadRounding(){
@@ -1720,6 +1720,8 @@ function setWorkspaceTab(kind, value) {
         byId('settings-kinds').hidden=value!=='kinds';
         if(value==='kinds'&&token)loadKinds();
         byId('settings-work').hidden = !['work','options'].includes(value);
+        byId('rounding-history').hidden=value!=='work'||byId('rounding-form').hidden;
+        byId('rounding-history-link').hidden=value!=='options';
         byId('settings-errors').hidden = value !== 'errors';
         byId('settings-matching').hidden = !registrySections.includes(value);
         byId('settings-companies').hidden = !financeSections.includes(value);
@@ -1769,6 +1771,7 @@ for (const kind of ['upload','settings']) {
         if (kind === 'settings' && button.dataset.settings === 'policy') loadPaymentPolicy();
     }));
 }
+byId('rounding-history-link').addEventListener('click',()=>setWorkspaceTab('settings','work'));
 byId('settings-archive').addEventListener('click',() => {
     showPage(10);
     partialPanel.open = true;

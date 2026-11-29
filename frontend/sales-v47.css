@@ -187,3 +187,61 @@ dialog.v47-drawer::backdrop{background:#17233855}
 #sales-mobile-filter-toggle[hidden]{display:none!important}
 @media(min-width:851px){.workspace[data-sales-view] .topbar{display:none!important}}
 @media(max-width:850px){.workspace[data-sales-view] .v47-page-head{flex-wrap:wrap;gap:10px}}
+
+/* Executive report catalog */
+.sales-report-catalog.panel {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  padding: 0;
+}
+.sales-report-catalog .sales-report-catalog-list {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 15px;
+  overflow: visible;
+  border: 0;
+}
+.sales-report-catalog .sales-report-catalog-header,
+.sales-report-catalog .sales-report-number {
+  display: none;
+}
+.sales-report-catalog .executive-report-row {
+  position: relative;
+  align-items: stretch;
+  min-width: 0;
+  background: white;
+  border: 1px solid #e1e6ed;
+  border-radius: 13px;
+}
+.sales-report-catalog .sales-report-catalog-row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 20px;
+  border-radius: inherit;
+}
+.sales-report-catalog .sales-report-catalog-row strong {
+  padding-right: 32px;
+  color: #17263b;
+}
+.sales-report-catalog .sales-report-description {
+  display: block;
+}
+.sales-report-catalog .sales-report-arrow {
+  margin-top: auto;
+  align-self: flex-end;
+}
+.sales-report-catalog .executive-report-star {
+  position: absolute;
+  right: 6px;
+  top: 6px;
+  border-radius: 8px;
+}
+@media (max-width: 1000px) {
+  .sales-report-catalog .sales-report-catalog-list {grid-template-columns: repeat(2, minmax(0, 1fr))}
+}
+@media (max-width: 700px) {
+  .sales-report-catalog .sales-report-catalog-list {grid-template-columns: minmax(0, 1fr)}
+}

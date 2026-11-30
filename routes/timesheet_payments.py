@@ -127,6 +127,23 @@ async def accounts(request):
     return _json({"accounts": rows})
 
 
+@routes.get(PREFIX + "/account-history")
+async def account_history(request):
+    user, err = await _timesheet_user(request)
+    if err or not _is_hr_or_super(user):
+        return denied(err or 403)
+    try:
+        employee = _identifier(int(request.query["user_id"]))
+        restaurant = _text(request.query["restaurant"])
+        month = _month(request.query["month"])
+    except (KeyError, ValueError, TypeError, OverflowError):
+        return _bad_input()
+    result = await _run(store.account_payment_history, restaurant, month, employee)
+    if result is None:
+        return _json({"error": "Утверждённый счёт не найден"}, 404)
+    return _json(result)
+
+
 def _monthly_accounts_excel(rows):
     book = Workbook()
     sheet = book.active

@@ -394,6 +394,21 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
   aside .identity{flex-shrink:0}
   #workspace-heading .eyebrow{margin-bottom:4px}
 }
+
+/* Home dashboard: consistent desktop rhythm and readable attention queue. */
+@media(min-width:1101px){
+ #home-panel{display:grid;gap:16px}
+ #home-panel>.stats{gap:12px;margin:0}
+ #home-panel>.stats .stat{padding:16px;min-height:88px}
+ #home-panel>.stats .stat strong{font-size:26px;line-height:1.2}
+ #home-panel>.grid{gap:16px;margin:0}
+ #home-panel>.grid>.panel{padding:18px}
+ #home-panel .queue{margin-top:8px}
+ #home-panel .queue .row{padding:10px 0;flex-wrap:nowrap}
+ #home-panel .queue .row>div{overflow-wrap:anywhere}
+ #home-panel .queue .row button{min-height:36px;padding:6px 9px;color:var(--primary);white-space:normal}
+ #home-period{color:var(--muted);font-size:13px;margin-top:6px}
+}
 </style>
 <script src="/timesheet.js" defer></script>
 </head>

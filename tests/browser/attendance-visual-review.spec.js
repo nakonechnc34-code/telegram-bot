@@ -38,6 +38,7 @@ const fixtures = {
   'rate-employees':{employees,can_manage:true,can_request:false},
   'rate-requests':{requests:[]},'rate-history':{history:[]},
   'payment-registers':{policy:null,can_approve:true,registers:[]},
+  'account-history':{entries:[]},
   'report-center':{title:'Отработанное время',period:'2026-11-01 — 2026-11-30',headers:['Сотрудник','Ресторан','Часы'],numeric:[2],rows:employees.map(e=>[e.full_name,e.restaurant_name,Object.values(e.data_by_date).filter(cell=>cell.s==='work').reduce((n,cell)=>n+cell.h,0)]),notice:'',fingerprint:'fixture'},
   workspace:{name:'WOKKER',default_month:'2026-11-01',suggestions:true,revision:0,can_manage:true},
   accounts:{accounts},companies:{companies:[
@@ -185,6 +186,7 @@ for(const viewport of [{width:1440,height:900},{width:390,height:844}]) {
       await expect(page.locator('#monthly-accrual-detail')).toBeVisible();
       await expect(page.locator('#monthly-accrual-title')).toContainText('Сотрудник Эпсилон');
       await expect(page.locator('#monthly-accrual-metrics')).toContainText('Зарезервировано');
+      await expect(page.locator('#monthly-payment-history-status')).toHaveText('Движений по этому счёту пока нет');
       await expect(reference.locator('#dialog')).toBeVisible();
       await expect(reference.locator('#dialog-title')).toContainText('Сотрудник Эпсилон');
       // A modal lives in the viewport, not at a document-relative scroll offset.

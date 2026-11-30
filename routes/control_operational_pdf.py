@@ -131,7 +131,7 @@ class Layout:
         image=self.evidence.get((kind,str(pid))) if pid else None
         if image is None:
             self.rect(x,y,w,h,LIGHT,LINE,r=5)
-            self.para(x+8,y+h/2-8,"Фото недоступно" if pid else "Фото не предоставлено",w-16,9,color=MUTED)
+            self.para(x+8,y+h/2-8,"Материалы на согласовании" if self.r.get("privacy_pending") else "Фото недоступно" if pid else "Фото не предоставлено",w-16,9,color=MUTED)
             return
         iw,ih=image.getSize()
         scale=min(w/iw,h/ih)
@@ -245,6 +245,8 @@ class Layout:
             self.flow("УПРАВЛЕНЧЕСКОЕ РЕЗЮМЕ",font="OpB",color=RED)
             self.flow(r["management_summary"])
         self.ensure(60)
+        if r.get("privacy_pending"):
+            self.flow("Фото и комментарии ожидают проверки конфиденциальности HR. Итоговая оценка сохранена.",size=9,font="OpB",color=AMBER)
         self.flow("Оценка по разделам",size=15,font="OpB")
         for i,sec in enumerate(r["sections"]):
             self.ensure(60)

@@ -32,6 +32,7 @@ STATUS={"passed":("Соответствует",GREEN),"failed":("Нарушен�
         "unanswered":("Без ответа",MUTED),"unknown":("Нет оценки",MUTED)}
 TASK_STATUS={"new":"Новая","in_progress":"В работе","review":"На проверке","closed":"Закрыта"}
 FONT_LOCK=Lock()
+FONT_DIR=Path(__file__).resolve().parents[1]/"assets"/"report-fonts"
 
 
 def register_fonts():
@@ -39,9 +40,7 @@ def register_fonts():
         for name,style in (("OpR","Regular"),("OpB","Bold"),("OpS","Medium")):
             if name in pdfmetrics.getRegisteredFontNames():
                 continue
-            path=Path("/usr/share/fonts/truetype/noto")/("NotoSans-"+style+".ttf")
-            if not path.is_file() and style=="Medium":
-                path=Path("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf")
+            path=FONT_DIR/("NotoSans-"+style+".ttf")
             pdfmetrics.registerFont(TTFont(name,str(path)))
 
 

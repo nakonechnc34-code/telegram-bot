@@ -224,3 +224,39 @@ def test_pdf_reference_density_review(tmp_path):
     (folder/"synthetic-reference-density.pdf").write_bytes(pdf)
     if shutil.which("pdftoppm"):
         subprocess.run(["pdftoppm","-r","110","-png",str(path),str(folder/"reference-density")],check=True)
+
+
+def test_bundled_fonts_render_pending_guest_report_without_system_fonts(monkeypatch, tmp_path):
+    from routes import control_operational_pdf as renderer
+    from reportlab.pdfbase import pdfmetrics
+    expected = Path(renderer.__file__).resolve().parents[1] / "assets" / "report-fonts"
+    calls = []
+    original = renderer.TTFont
+    def load_font(name, filename):
+        path = Path(filename)
+        assert path.parent == expected and path.is_file()
+        calls.append(name)
+        return original(name, filename)
+    registered = pdfmetrics.getRegisteredFontNames
+    monkeypatch.setattr(pdfmetrics, "getRegisteredFontNames", lambda: [n for n in registered() if n not in ("OpR", "OpB", "OpS")])
+    monkeypatch.setattr(renderer, "TTFont", load_font)
+    data = fixture()
+    data["privacy_pending"] = True
+    data["review_required"] = True
+    for section in data["sections"]:
+        for item in section["items"]:
+            item["comment"] = ""
+            item["photo_id"] = None
+    for violation in data["violations"]:
+        violation["comment"] = ""
+        violation["before_photo_id"] = None
+    pdf = renderer.render_operational_pdf(data)
+    assert calls == ["OpR", "OpB", "OpS"]
+    assert pdf.startswith(b"%PDF-") and b"%%EOF" in pdf[-100:]
+    path = tmp_path / "pending.pdf"
+    path.write_bytes(pdf)
+    if shutil.which("pdftotext"):
+        txt = subprocess.check_output(["pdftotext", "-layout", str(path), "-"], text=True)
+        assert "Гостевой визит" in txt
+        assert "конфиденциальности" in txt
+        assert "Тестовый комментарий" not in txt

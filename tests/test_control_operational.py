@@ -246,7 +246,8 @@ def test_operational_evidence_is_completed_and_scoped(monkeypatch,role,scope,man
     sql,*params=conn.fetchrow.call_args.args
     assert "c.completed_at IS NOT NULL" in sql
     assert "t.id=$1 AND p.id=$2" in sql
-    assert params==[18,12,scope,manager,123]
+    assert params==[18,12,scope,manager,123,bool(role.get('position')=='HR')]
+    assert 'control_guest_evidence_public(c)' in sql
 
 
 def test_guest_cannot_read_operational_correction_evidence(monkeypatch):
@@ -255,4 +256,36 @@ def test_guest_cannot_read_operational_correction_evidence(monkeypatch):
     pool=MagicMock()
     monkeypatch.setattr(control.db,"get_pool",pool)
     assert asyncio.run(control.operational_evidence_photo(req({"id":18,"kind":"after","photo_id":"12"}))).status==403
+    pool.assert_not_called()
+
+
+@pytest.mark.parametrize("role,visible",[
+    ({"is_super_admin":True},True),
+    ({"position":"HR","is_admin":True,"permissions":{"control_access":True}},True),
+    ({"position":"УС","permissions":{"control_access":True}},False),
+    ({"position":"Тайный гость","permissions":{"control_access":True}},True),
+])
+def test_unapproved_guest_report_privacy_projection(role,visible):
+    definition=dict(ROW["definition"],category="mystery_guest")
+    row=dict(ROW,is_guest_audit=True,evidence_public=False)
+    assert control.guest_report_pending(role,row,definition) is (not visible)
+    assert not control.guest_report_pending(role,dict(row,evidence_public=True),definition)
+    sections=control.report_sections(definition,ROW["answers"],{"0:0":"9"})
+    control.hide_unreviewed_report_evidence(sections)
+    assert sections[0]["score"]==50 and sections[0]["failed"]==1
+    assert sections[0]["items"][0]["comment"]==""
+    assert sections[0]["items"][0]["photo_id"] is None
+    assert sections[0]["items"][0]["value"]=="no"
+
+
+@pytest.mark.parametrize("role",[
+    {"position":"УС","permissions":{"control_access":True,"control_manage":True}},
+    {"position":"Тайный гость","permissions":{"control_access":True}},
+    {"is_super_admin":True,"control_client_kind":"mobile"},
+])
+def test_review_guest_report_rejects_unauthorized_publishers(monkeypatch,role):
+    monkeypatch.setattr(control,"control_user",AsyncMock(return_value=role))
+    pool=MagicMock()
+    monkeypatch.setattr(control.db,"get_pool",pool)
+    assert asyncio.run(control.review_guest_report(req({"id":42,"revision":"1","approved":True}))).status==403
     pool.assert_not_called()

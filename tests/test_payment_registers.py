@@ -362,3 +362,32 @@ def test_finance_directory_revisions_and_historical_labels(payout_database):
     with register.get_conn() as conn,conn.cursor() as cur:
         cur.execute("SELECT count(*) FROM timesheet_directory_events")
         assert cur.fetchone()[0]==4
+
+
+def test_account_payment_history_is_scoped_and_includes_legacy(payout_database, monkeypatch):
+    monkeypatch.setenv("WOKKER_PAYMENT_POLICY", "down_reference_v1")
+    company = register.add_company(11, "Компания", MONTH, Decimal("1"))
+    with register.get_conn() as conn, conn.cursor() as cur:
+        cur.execute("INSERT INTO payments VALUES (9,7,500.25,'2026-11-10','approved','payout')")
+    register.link_legacy_period(11,9,"a",MONTH,"По документу")
+    confirmed_id = draft(company,"4200")["id"]
+    operation(confirmed_id,"reserve")
+    operation(confirmed_id,"approve")
+    operation(confirmed_id,"confirm",actual_date=DAY,reference="account-history",amount=Decimal("4200"))
+    reserved_id = draft(company,"700")["id"]
+    operation(reserved_id,"reserve")
+    draft(company,"350")
+    history = register.account_payment_history("a",MONTH,7)["entries"]
+    assert {(r["kind"],r["id"],r["state"],r["amount"]) for r in history} == {
+        ("register",confirmed_id,"confirmed",Decimal("4200")),
+        ("register",reserved_id,"reserved",Decimal("700")),
+        ("legacy",9,"confirmed",Decimal("500.25")),
+    }
+    assert register.account_payment_history("b",MONTH,7) is None
+    assert register.account_payment_history("a",date(2026,10,1),7) is None
+    assert register.account_payment_history("a",MONTH,8) is None
+    operation(reserved_id,"cancel",note="Отмена")
+    assert next(r for r in register.account_payment_history("a",MONTH,7)["entries"]
+                if r["kind"]=="register" and r["id"]==reserved_id)["state"]=="cancelled"
+    account=register.recent_accounts(MONTH)[0]
+    assert account["paid"]==Decimal("4700.25") and account["reserved"]==0

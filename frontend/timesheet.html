@@ -600,10 +600,11 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
     <div class="panelhead"><h2 id="register-list-title">Реестры и резервы</h2></div>
     <div class="filters">
       <label>Номер, компания или автор <input id="register-search" type="search"></label>
+      <label>Месяц выплаты <input id="register-month" type="month"></label>
+      <label>Компания <select id="register-company"><option value="">Все</option></select></label>
       <label>Статус <select id="register-state"><option value="">Все</option></select></label>
-      <label>Месяц выплаты <input id="register-month" type="month"></label><label>Дата с <input id="register-from" type="date"></label>
-      <label>Дата по <input id="register-to" type="date"></label>
-      <label>Компания <select id="register-company"><option value="">Все</option></select></label><button id="register-refresh" type="button">Обновить</button>
+      <label>Дата с <input id="register-from" type="date"></label>
+      <label>Дата по <input id="register-to" type="date"></label><button id="register-refresh" type="button">Обновить</button>
     </div>
     <div id="register-list" class="tablebox" role="region" aria-label="Реестры выплат" tabindex="0"><table><thead><tr><th>Реестр</th><th>Дата выплаты</th><th>Компания</th><th>Сотрудников</th><th>Сумма</th><th>Статус</th><th>Автор</th><th>Подтвердил</th><th>Действия</th></tr></thead><tbody id="payment-register-rows"></tbody></table></div><div class="empty" id="register-empty" hidden><span class="tile" aria-hidden="true">▤</span><h3>Реестры не найдены</h3><p>Здесь появятся реестры после формирования выплаты.</p></div>
     <details id="register-create-details" hidden><summary>Создать новый реестр</summary><div id="register-create-slot"></div></details>

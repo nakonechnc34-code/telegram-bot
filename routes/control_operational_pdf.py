@@ -357,7 +357,7 @@ class Layout:
             self.y+=height+12
         if not self.r["violations"]:self.flow("Нарушений не выявлено.")
 
-    def section_band(self,sec):
+    def section_band(self,sec,first_row=45):
         label=sec["title"]
         width=CW-160
         hh=self.paragraph(label,width-20,11,"OpB").wrap(width-20,H)[1]
@@ -366,7 +366,7 @@ class Layout:
             self.flow(label,size=13,font="OpB")
             self.flow(number(sec["score"]),font="OpB")
             return
-        self.ensure(height+45)
+        self.ensure(height+min(first_row,500)+4)
         self.rect(M,self.y,CW,height,LIGHT,r=4)
         self.para(M+9,self.y+7,label,width-20,11,"OpB")
         v=sec["score"]
@@ -374,19 +374,24 @@ class Layout:
         self.text(W-M-9,self.y+8,f"{sec['passed']} из {sec['passed']+sec['failed']} · "+number(v),10,"OpB",color,"right")
         self.y+=height+4
 
+    def detail_row(self,item):
+        title=key_label(item["key"])+" · "+item["text"]
+        response="Ответ: "+str(item["value"]) if item["type"] not in ("yes_no_na","photo") and item["value"] is not None else ""
+        comment=item["comment"] or ""
+        tw=CW-134
+        blocks=[(title,9.5,"OpS",DARK),(response,8.5,"OpR",MUTED),(comment,8.5,"OpR",MUTED)]
+        text_h=sum(self.paragraph(value,tw,sz,font,color).wrap(tw,H)[1]+2 for value,sz,font,color in blocks if value)
+        h=max(25,text_h+8)+(50 if item["photo_id"] else 0)
+        return title,response,comment,tw,blocks,h
+
     def details(self):
         self.start(3,"Полные результаты","Все пункты чек-листа")
         for sec in self.r["sections"]:
-            self.section_band(sec)
+            first=self.detail_row(sec["items"][0])[-1] if sec["items"] else 0
+            self.section_band(sec,first if first<=500 else 62)
             for item in sec["items"]:
                 label,col=STATUS.get(item["status"],STATUS["unknown"])
-                title=key_label(item["key"])+" · "+item["text"]
-                response="Ответ: "+str(item["value"]) if item["type"] not in ("yes_no_na","photo") and item["value"] is not None else ""
-                comment=item["comment"] or ""
-                tw=CW-154
-                blocks=[(title,10,"OpS",DARK),(response,9,"OpR",MUTED),(comment,9,"OpR",MUTED)]
-                text_h=sum(self.paragraph(value,tw,sz,font,color).wrap(tw,H)[1]+4 for value,sz,font,color in blocks if value)
-                h=max(35,text_h+12)+(56 if item["photo_id"] else 0)
+                title,response,comment,tw,blocks,h=self.detail_row(item)
                 if h>500:
                     # Preserve long text through the existing paragraph paginator.
                     self.ensure(62)
@@ -400,21 +405,21 @@ class Layout:
                         self.y+=100
                     self.line(M,self.y,W-M,self.y);self.y+=9
                     continue
-                if self.y+h>785:
+                if self.y+h+3>785:
                     self.start(self.chapter,self.heading,"Продолжение")
-                    self.section_band(sec)
+                    self.section_band(sec,h)
                 y=self.y
                 if item["status"]=="failed":
                     self.rect(M,y,CW,h,"#FFF1F2",r=3)
-                yy=y+6
+                yy=y+4
                 for value,sz,font,color in blocks:
                     if value:
-                        yy+=self.para(M+9,yy,value,tw,sz,font,color)+4
+                        yy+=self.para(M+9,yy,value,tw,sz,font,color)+2
                 self.text(W-M-9,y+8,label,8,"OpB",col,"right")
                 if item["photo_id"]:
-                    self.photo(M+9,yy+2,80,48,"before",item["photo_id"])
+                    self.photo(M+9,yy+2,80,44,"before",item["photo_id"])
                 self.line(M,y+h,W-M,y+h)
-                self.y+=h+4
+                self.y+=h+3
         self.flow("Оценка учитывает веса оценённых вопросов. Не применимые и информационные пункты исключаются.",size=9,color=MUTED)
 
     def corrections(self):

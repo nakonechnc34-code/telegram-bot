@@ -185,6 +185,7 @@ def run_migrations():
                 cur.execute((migrations / "021_control_check_drafts.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "022_control_session_revocation.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "023_control_private_drafts.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "024_control_guest_report_review.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "023_sales_daily_plans.sql").read_text(encoding="utf-8"))
                 cur.execute("SELECT 1 FROM users LIMIT 1")
                 if cur.fetchone() is None:

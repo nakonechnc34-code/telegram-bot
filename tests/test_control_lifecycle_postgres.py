@@ -235,9 +235,14 @@ def test_guest_onboarding_and_access_revocation(monkeypatch):
                 assert [c["id"] for c in checks["checks"]]==[cid]
                 # No report before completion; a guest sees only their own completed audit.
                 await call(control.operational_report,"/api/control/checks/operational",{"id":cid},guest_token,404)
-                answers={"0:0":{"value":"yes","comment":""}}
+                marker="Synthetic private comment for review test"
+                answers={"0:0":{"value":"yes","comment":marker}}
+                image=io.BytesIO()
+                Image.new("RGB",(32,24),"orange").save(image,format="PNG")
+                before_id=await pool.fetchval("""INSERT INTO control_check_photos(check_id,question_key,uploaded_by,content_type,content)
+                    VALUES($1,'0:0',$2,'image/png',$3) RETURNING id""",cid,uid,image.getvalue())
                 saved=await call(control.check_draft,"/api/control/checks/draft/save",
-                    {"id":cid,"revision":0,"draft":{"answers":answers,"comments":{},"index":0}},guest_token)
+                    {"id":cid,"revision":0,"draft":{"answers":answers,"comments":{"0:0":marker},"index":0}},guest_token)
                 await call(control.complete_check,"/api/control/checks/complete",
                     {"id":cid,"revision":saved["revision"],"answers":answers},guest_token)
                 report=(await call(control.operational_report,"/api/control/checks/operational",
@@ -251,6 +256,68 @@ def test_guest_onboarding_and_access_revocation(monkeypatch):
                     {"id":cid},token_manager))["report"]
                 assert manager_report["score"]==100
                 assert manager_report["restaurant_name"]=="Guest onboarding CI"
+                assert manager_report["privacy_pending"] and "privacy_review" not in manager_report
+                assert manager_report["sections"][0]["items"][0]["comment"]==""
+                assert manager_report["sections"][0]["items"][0]["photo_id"] is None
+                assert report["sections"][0]["items"][0]["comment"]==marker
+                photo_body={"id":cid,"photo_id":str(before_id)}
+                assert (await control.report_photo(req("/api/control/checks/report/photo",photo_body,token_manager))).status==404
+                assert (await control.report_photo(req("/api/control/checks/report/photo",photo_body,guest_token))).status==200
+                legacy=await call(control.check_report,"/api/control/checks/report",{"id":cid},token_manager)
+                assert legacy["report"]["answers"]=={} and marker not in json.dumps(legacy)
+                reviewer="r"*64
+                manager_desktop="m"*64
+                for token,actor in [(reviewer,admin_id),(manager_desktop,manager_id)]:
+                    await pool.execute("INSERT INTO control_sessions(token_hash,user_id,client_kind) VALUES($1,$2,'desktop')",
+                        hashlib.sha256(token.encode()).hexdigest(),actor)
+                task=await pool.fetchval("""INSERT INTO control_tasks(check_id,question_key,description,assignee_id)
+                    VALUES($1,'0:0','Synthetic review fixture',$2) RETURNING id""",cid,manager_id)
+                private_review=(await call(control.operational_report,"/api/control/checks/operational",{"id":cid},reviewer))["report"]["privacy_review"]
+                assert private_review["complete"] and private_review["answers"]==answers
+                assert private_review["before"]==[{"photo_id":str(before_id)}]
+                body={"id":cid,"revision":private_review["revision"],"approved":True}
+                await call(control.review_guest_report,"/api/control/checks/operational/review",body,manager_desktop,403)
+                await call(control.review_guest_report,"/api/control/checks/operational/review",body,token_admin,403)
+                await call(control.review_guest_report,"/api/control/checks/operational/review",
+                    {**body,"revision":str(int(body["revision"])+1)},reviewer,409)
+                from routes import control_operational_pdf
+                real_renderer=control_operational_pdf.render_operational_pdf
+                seen=[]
+                def render(data,evidence):
+                    seen.append((data,evidence))
+                    return real_renderer(data,evidence)
+                with patch.object(control_operational_pdf,"render_operational_pdf",side_effect=render):
+                    response=await control.operational_report(req("/api/control/checks/operational/pdf",{"id":cid},reviewer))
+                    assert response.status==200 and response.body.startswith(b"%PDF-")
+                    assert not seen[-1][1] and marker not in json.dumps(seen[-1][0])
+                await call(control.review_guest_report,"/api/control/checks/operational/review",body,reviewer)
+                published=(await call(control.operational_report,"/api/control/checks/operational",{"id":cid},token_manager))["report"]
+                assert not published["privacy_pending"] and published["sections"][0]["items"][0]["comment"]==marker
+                assert (await control.report_photo(req("/api/control/checks/report/photo",photo_body,token_manager))).status==200
+                after_id=await pool.fetchval("""INSERT INTO control_task_photos(task_id,uploaded_by,content_type,content)
+                    VALUES($1,$2,'image/png',$3) RETURNING id""",task,manager_id,image.getvalue())
+                after_body={"id":task,"kind":"after","photo_id":str(after_id)}
+                assert (await control.operational_evidence_photo(req("/api/control/checks/operational/evidence",after_body,manager_desktop))).status==404
+                assert (await control.task_evidence_photo(req("/api/control/tasks/evidence/photo",after_body,manager_desktop))).status==404
+                assert (await control.report_photo(req("/api/control/checks/report/photo",photo_body,token_manager))).status==404
+                await call(control.review_guest_report,"/api/control/checks/operational/review",body,reviewer,409)
+                latest=(await call(control.operational_report,"/api/control/checks/operational",{"id":cid},reviewer))["report"]["privacy_review"]
+                assert latest["after"]==[{"photo_id":str(after_id),"task_id":str(task)}]
+                await call(control.review_guest_report,"/api/control/checks/operational/review",
+                    {**body,"revision":latest["revision"]},reviewer)
+                assert (await control.operational_evidence_photo(req("/api/control/checks/operational/evidence",after_body,manager_desktop))).status==200
+                await pool.execute("""INSERT INTO control_task_history(task_id,actor_id,action,details)
+                    VALUES($1,$2,'review',$3::jsonb)""",task,manager_id,json.dumps({"comment":marker}))
+                history=await call(control.task_history,"/api/control/tasks/history",{"id":task},manager_desktop)
+                assert marker not in json.dumps(history)
+                latest=(await call(control.operational_report,"/api/control/checks/operational",{"id":cid},reviewer))["report"]["privacy_review"]
+                assert latest["comments"]==[marker]
+                await call(control.review_guest_report,"/api/control/checks/operational/review",{**body,"revision":latest["revision"]},reviewer)
+                await call(control.review_guest_report,"/api/control/checks/operational/review",{**body,"revision":latest["revision"],"approved":False},reviewer)
+                assert (await control.report_photo(req("/api/control/checks/report/photo",photo_body,token_manager))).status==404
+                assert await pool.fetchval("SELECT score FROM control_checks WHERE id=$1",cid)==100
+                print("Guest report review: privacy, approved revision, photo/comment invalidation and revocation verified")
+
 
                 # Simulate the already-created employee without permission; only explicit restoration is allowed.
                 await call(users.handle_admin_user_update,"/api/admin/user/update",{"user_id":uid,"updates":{"guest_control_access":False}})
@@ -269,6 +336,8 @@ def test_guest_onboarding_and_access_revocation(monkeypatch):
                 print("Guest onboarding: real create, anonymous assignment, CONTROL-only login, revocation and restoration verified")
         finally:
             if cid is not None:
+                await pool.execute("DELETE FROM control_task_history WHERE task_id IN (SELECT id FROM control_tasks WHERE check_id=$1)",cid)
+                await pool.execute("DELETE FROM control_tasks WHERE check_id=$1",cid)
                 await pool.execute("DELETE FROM control_checks WHERE id=$1",cid)
             if tid is not None:
                 await pool.execute("DELETE FROM control_template_versions WHERE template_id=$1",tid)

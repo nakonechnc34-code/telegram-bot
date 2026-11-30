@@ -425,19 +425,10 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
  #upload-file-panel .panel,#upload-history-panel{padding:var(--pad)}
 }
 
-/* Desktop secondary workspaces: shared density, preserving calendar cell geometry. */
+/* Secondary workspaces: inherit approved shared panel, table and control geometry. */
 @media(min-width:1101px){
- :is(#staff-panel,#approval-panel,#rates-panel,#reports-panel,#future-panel,#timesheet-panel) .panel{padding:18px;min-width:0}
- :is(#staff-panel,#approval-panel,#rates-panel,#reports-panel,#future-panel,#timesheet-panel) :is(.filters,.toolbar){gap:10px;align-items:end}
- :is(#staff-panel,#approval-panel,#rates-panel,#reports-panel,#future-panel,#timesheet-panel) :is(.filters,.toolbar)>label{min-width:0;display:grid;gap:5px;font-size:12px;color:var(--muted)}
- :is(#staff-panel,#approval-panel,#rates-panel,#reports-panel,#future-panel,#timesheet-panel) :is(.filters,.toolbar) :is(input:not([type=checkbox]),select){min-width:0;max-width:100%;min-height:38px;font-size:13px;padding:6px 9px}
- :is(#staff-panel,#approval-panel,#rates-panel,#reports-panel,#future-panel,#timesheet-panel) :is(.filters,.toolbar)>button{min-height:38px;padding:6px 12px}
- :is(#staff-panel,#rates-panel,#reports-panel,#future-panel) .tablebox :is(th,td){padding:9px 8px}
- :is(#staff-panel,#rates-panel,#reports-panel,#future-panel) .tablebox th{font-size:12px}
- #settings-navigation button{min-height:38px;padding:6px 10px;white-space:normal}
- #approval-cards{gap:12px}
+ #settings-navigation button{white-space:normal}
  #rates-panel .tablebox+h3{margin-top:18px}
- #matrix-work-panel .matrix-period-row{gap:10px;margin-block:12px}
 }
 </style>
 <script src="/timesheet.js" defer></script>

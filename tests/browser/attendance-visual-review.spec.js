@@ -76,6 +76,13 @@ for(const viewport of [{width:1440,height:900},{width:390,height:844}]) {
     const referenceContext = await browser.newContext({viewport,locale:'ru-RU',timezoneId:'Europe/Moscow'});
     const reference = await referenceContext.newPage();
     const errors = [];
+    let populatedHistory=false;
+    const movements=[
+      {kind:'register',id:27,state:'confirmed',company:'ООО «Городская кухня»',planned_date:'2026-11-25',actual_date:'2026-11-25',amount:'2300.00',whole_hours:4},
+      {kind:'legacy',id:9,state:'confirmed',actual_date:'2026-11-10',amount:'500.25',whole_hours:null},
+      {kind:'register',id:28,state:'approved',company:'ООО «Ресторанный союз»',planned_date:'2026-11-30',amount:'1150.00',whole_hours:2},
+      {kind:'register',id:29,state:'cancelled',company:'ООО «Ресторанный союз»',planned_date:'2026-11-26',amount:'575.00',whole_hours:1}
+    ];
     const workingOrigin = new URL(testInfo.project.use.baseURL).origin;
     try {
       await page.setViewportSize(viewport);
@@ -89,7 +96,16 @@ for(const viewport of [{width:1440,height:900},{width:390,height:844}]) {
         if(url.origin!==workingOrigin)return route.abort();
         if(!url.pathname.startsWith('/api/'))return route.continue();
         const key=url.pathname.split('/').pop();
-        if(key==='accounts'&&url.searchParams.has('month'))return route.fulfill({json:{accounts:accounts.filter(a=>a.month_start===url.searchParams.get('month'))}});
+        if(key==='account-history'&&populatedHistory){
+          expect(Object.fromEntries(url.searchParams)).toEqual({user_id:'6',restaurant:'r-3',month:'2026-11-01'});
+          return route.fulfill({json:{entries:movements}});
+        }
+        if(key==='accounts'&&url.searchParams.has('month')){
+          const rows=accounts.filter(a=>a.month_start===url.searchParams.get('month')).map(a=>
+            populatedHistory&&a.user_id===6&&a.month_start==='2026-11-01'?
+              {...a,paid:'2800.25',reserved:'1150.00',debt:'79999.75',available:'78849.75'}:a);
+          return route.fulfill({json:{accounts:rows}});
+        }
         return route.fulfill({json:fixtures[key]||{}});
       });
       await reference.route('**/*',route=>route.request().url()===workingOrigin+'/attendance-reference.html'
@@ -203,6 +219,28 @@ for(const viewport of [{width:1440,height:900},{width:390,height:844}]) {
       await page.locator('#monthly-accrual-detail').getByRole('button',{name:'Закрыть'}).click();
       await reference.locator('#dialog [data-action="close"]').evaluate(el=>el.click());
       expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
+      // Additional working evidence: real financial states represented by coherent synthetic data.
+      populatedHistory=true;
+      await page.locator('#monthly-accrual-mode').click();
+      const employee=page.locator('#monthly-accrual-rows tr').filter({hasText:'Сотрудник Эпсилон'});
+      await expect(employee).toContainText(/2\s800,25 ₽/);
+      await employee.getByRole('button',{name:'Подробнее'}).click();
+      const drawer=page.locator('#monthly-accrual-detail');
+      const history=page.locator('#monthly-payment-history');
+      await expect(history.locator('.movement')).toHaveCount(4);
+      await expect(history).toContainText('Реестр №27');
+      await expect(history).toContainText('Историческая выплата №9');
+      await expect(history).toContainText('Согласовано');
+      await expect(history).toContainText('Отменено');
+      await expect(page.locator('#monthly-accrual-metrics')).toContainText(/78\s849,75 ₽/);
+      await drawer.evaluate(el=>el.scrollTop=0);
+      await page.screenshot({path:testInfo.outputPath('visual','21-accrual-history-working.png'),animations:'disabled'});
+      await drawer.evaluate(el=>el.scrollTop=el.scrollHeight);
+      await expect(history.locator('.movement').last()).toBeInViewport();
+      await page.screenshot({path:testInfo.outputPath('visual','22-accrual-history-bottom-working.png'),animations:'disabled'});
+      await drawer.getByRole('button',{name:'Закрыть'}).click();
+      await expect(history).toBeEmpty();
+      populatedHistory=false;
       // Compare settings subsections that were not covered by the original review.
       await openAttendanceNavigation(page);
       await page.locator('aside nav [data-page="5"]').click();

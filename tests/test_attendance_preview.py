@@ -599,3 +599,71 @@ def test_timesheet_role_permissions_at_login_and_existing_session_http():
                         assert calls == ([expected_fn] if permitted else []), (label, method, url)
 
     asyncio.run(scenario())
+
+
+def test_account_payment_history_http_access_and_validation():
+    """Exercise the real attendance authentication and role checks, not a mocked role gate."""
+    import asyncio
+    from datetime import date
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+    from routes import timesheet, timesheet_payments as finance
+
+    async def scenario():
+        app = web.Application()
+        app.router.add_get("/history", finance.account_history)
+        cases = [
+            ({"is_super_admin": True}, 200),
+            ({"is_admin": True, "position": "HR"}, 200),
+            ({"position": "Территориальный управляющий", "permissions": {"timesheet_access": True}}, 403),
+            ({"position": "Управляющий сменой", "permissions": {"timesheet_access": True}}, 403),
+            ({"position": "Повар", "permissions": {"timesheet_access": True}}, 403),
+            ({"is_admin": True, "position": "Повар"}, 403),
+            ({"position": "HR", "permissions": {"timesheet_access": True}}, 403),
+            ({"is_super_admin": True, "position": "Тайный гость"}, 403),
+            ({"is_super_admin": True, "is_fired": True}, 403),
+            (None, 401),
+        ]
+        headers = {"Authorization": "Bearer session"}
+        params = {"user_id": "7", "restaurant": "a", "month": "2026-11-01"}
+        async with TestClient(TestServer(app)) as client:
+            for role, expected in cases:
+                user = dict(role, user_id=42) if role is not None else None
+                calls = []
+                async def session_run(fn, *args):
+                    assert fn is timesheet._sync_timesheet_session
+                    return user
+                async def finance_run(fn, *args):
+                    assert fn is finance.store.account_payment_history
+                    calls.append(args)
+                    return {"entries": []}
+                with patch.object(timesheet, "_run", side_effect=session_run), patch.object(
+                    finance, "_run", side_effect=finance_run
+                ):
+                    response = await client.get("/history", params=params, headers=headers)
+                    assert response.status == expected, role
+                    await response.read()
+                    assert calls == ([("a", date(2026, 11, 1), 7)] if expected == 200 else []), role
+                    if expected != 200:
+                        continue
+                    for invalid in (
+                        {"user_id": "0"}, {"user_id": str(2**63)}, {"user_id": "abc"},
+                        {"restaurant": ""}, {"restaurant": "a"*256},
+                        {"month": "2026-11-02"}, {"month": "2026-02-30"},
+                    ):
+                        calls.clear()
+                        response = await client.get("/history", params={**params, **invalid}, headers=headers)
+                        assert response.status == 400, invalid
+                        await response.read()
+                        assert calls == []
+                    calls.clear()
+                    with patch.object(finance, "_run", return_value=None):
+                        response = await client.get("/history", params=params, headers=headers)
+                        assert response.status == 404
+                        await response.read()
+                    response = await client.get("/history", params=params)
+                    assert response.status == 401
+                    await response.read()
+                    assert calls == []
+
+    asyncio.run(scenario())

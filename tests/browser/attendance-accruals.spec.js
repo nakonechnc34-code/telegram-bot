@@ -47,8 +47,16 @@ for(const width of [1440,390]){
     const restaurants=[{key:'a',name:'А',territory_key:'10'},{key:'b',name:'Б',territory_key:'20'}];
     const accounts=restaurants.map((r,i)=>({user_id:i+1,full_name:i?'Бета':'Альфа',restaurant_key:r.key,restaurant_name:r.name,territory_key:r.territory_key,month_start:'2026-11-01',worked_minutes:480,rate:'400',total_salary:'3200.00',extra:'100.01',paid:'1000.00',reserved:'0.00',debt:'2300.01',available:'2300.01'}));
     const exports=[];
+    const historyQueries=[];
     await page.route('**/api/timesheet/**',async route=>{
       const url=new URL(route.request().url()),key=url.pathname.split('/').pop();
+      if(key==='account-history'){
+        historyQueries.push(Object.fromEntries(url.searchParams));
+        return route.fulfill({json:{entries:[
+          {kind:'register',id:27,state:'confirmed',company:'Компания Б',actual_date:'2026-11-25',amount:'800.00',whole_hours:2},
+          {kind:'legacy',id:9,state:'confirmed',actual_date:'2026-11-10',amount:'200.00',whole_hours:null}
+        ]}});
+      }
       if(key==='accounts'&&url.searchParams.has('month')){
         if(url.searchParams.get('format')==='xlsx'){exports.push(Object.fromEntries(url.searchParams));return route.fulfill({body:'xlsx'});}
         const rows=accounts.filter(r=>r.month_start===url.searchParams.get('month')&&(!url.searchParams.get('territory')||r.territory_key===url.searchParams.get('territory')));
@@ -91,6 +99,13 @@ for(const width of [1440,390]){
     const columns=await page.locator('#monthly-accrual-metrics').evaluate(el=>getComputedStyle(el).gridTemplateColumns.split(' ').length);
     expect(columns).toBe(width===390?2:3);
     await expect(page.locator('#monthly-accrual-metrics > div')).toHaveCount(10);
+    await expect(page.locator('#monthly-accrual-metrics dd.amount')).toHaveCount(8);
+    await expect(page.locator('#monthly-accrual-metrics dd.amount').first()).toHaveCSS('white-space','nowrap');
+    await expect(page.locator('#monthly-payment-history .movement')).toHaveCount(2);
+    await expect(page.locator('#monthly-payment-history')).toContainText('Реестр №27');
+    await expect(page.locator('#monthly-payment-history')).toContainText('Историческая выплата №9');
+    expect(historyQueries[0]).toEqual({user_id:'2',restaurant:'b',month:'2026-11-01'});
+
     await expect(page.locator('#monthly-accrual-metrics > div').filter({has:page.locator('dt',{hasText:'Зарезервировано'})}).locator('dd')).toHaveText('0,00 ₽');
     await page.locator('#monthly-accrual-detail button').first().click();
     const download=page.waitForEvent('download');await page.locator('#monthly-accrual-export').click();await download;
@@ -101,6 +116,7 @@ for(const width of [1440,390]){
     await expect(page.locator('#monthly-accrual-detail')).toBeHidden();
     await expect(page.locator('#monthly-accrual-metrics')).toBeEmpty();
     await expect(page.locator('#monthly-accrual-context')).toBeEmpty();
+    await expect(page.locator('#monthly-payment-history')).toBeEmpty();
     await expect(page.locator('#monthly-accrual-status')).toHaveText('Начисления не найдены');
     await expect(page.locator('#monthly-accrual-empty')).toBeVisible();
     await expect(page.locator('#monthly-accrual-table')).toBeHidden();

@@ -207,6 +207,18 @@ def test_pdf_reference_density_review(tmp_path):
         assert data["summary"]["passed"]+data["summary"]["failed"]==17
         assert "Контрольный пункт 3.3." in txt
         assert txt.count("OPERATIONAL 3.0 /")>=7
+        # A section band must not end a page without any question from that section.
+        import re
+        for page in txt.split("\\f"):
+            if "Полные результаты" not in page:
+                continue
+            lines=[line.strip() for line in page.splitlines() if line.strip()]
+            for i,line in enumerate(lines):
+                match=re.match(r"^(Сервис|Продукт|Чистота и исправное состояние)\\s+\\d+ из",line)
+                if match:
+                    prefix={"Сервис":"1.","Продукт":"2.","Чистота и исправное состояние":"3."}[match.group(1)]
+                    assert any(l.startswith(prefix) for l in lines[i+1:]), (line,lines)
+
     folder=Path("artifacts/operational-report")
     folder.mkdir(parents=True,exist_ok=True)
     (folder/"synthetic-reference-density.pdf").write_bytes(pdf)

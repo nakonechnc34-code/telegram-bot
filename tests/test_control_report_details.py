@@ -37,7 +37,8 @@ def test_report_photo_bound_to_completed_check_and_scope(monkeypatch, role, scop
     sql, *args = conn.fetchrow.call_args.args
     assert "c.id=$1 AND p.id=$2 AND c.completed_at IS NOT NULL" in sql
     assert "c.guest_id=$4" in sql
-    assert args == [42, 51, scope, guest]
+    assert args == [42, 51, scope, guest, bool(role.get('is_super_admin'))]
+    assert 'control_guest_evidence_public(c)' in sql
 
 
 def test_report_photo_invalid_id_rejected(monkeypatch):

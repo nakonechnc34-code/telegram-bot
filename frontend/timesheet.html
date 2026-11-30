@@ -403,19 +403,11 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
  #monthly-accrual-panel>.panel{padding:var(--pad)}
 }
 
-/* Desktop payments: compact controls without changing form or financial semantics. */
+/* Payments: approved major/stack spacing; retain shared control and table styles. */
 @media(min-width:1101px){
- #payment-overview{gap:16px}
- #payment-create{gap:16px}
- #payment-create>.panel{padding:18px}
- #payment-create .filters{align-items:end;gap:10px;margin-bottom:12px}
- #payment-create .filters>label,#payment-create .register-controls>label{font-size:12px;color:var(--muted);display:grid;gap:5px}
- #payment-create .filters :is(input,select),#payment-create .register-controls :is(input,select){min-height:38px;font-size:13px;padding:6px 9px}
- #payment-create .register-controls .sub{font-size:12px;margin-top:0}
- #payment-create .register-controls>button{min-height:40px;white-space:normal}
- #payment-account-table :is(th,td){padding:9px 8px}
- #payment-account-table th{font-size:12px}
- #payment-account-table input[name^=amount]{min-height:36px;font-size:13px;padding:5px 8px}
+ #payment-overview,#payment-create{gap:18px}
+ #payment-create>.panel{padding:var(--pad)}
+ #payment-create .register-controls>button{white-space:normal}
 }
 
 /* Desktop register list: keep filters aligned and historical tools visually separate. */

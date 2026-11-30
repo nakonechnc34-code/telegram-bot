@@ -2094,7 +2094,7 @@ function showPage(index) {
     byId('accrual-heading-actions').hidden=index!==2;
     byId('staff-panel').hidden = index !== 11;
     if (index === 11 && token) loadStaff(); else resetStaff();
-    if (index === 0 && token) loadHomeMonth();
+    if (index === 0 && token && !byId('attendance-shell').hidden) loadHomeMonth();
     byId('home-panel').hidden = index !== 0;
     byId('timesheet-panel').hidden = index !== 1;
     if(index===1&&token)loadMatrixApprovalStatuses();else matrixApprovalVersion++;

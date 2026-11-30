@@ -362,7 +362,7 @@ def hide_unreviewed_report_evidence(sections):
         for item in section["items"]:
             item["comment"] = ""
             item["photo_id"] = None
-            if item["type"] not in ("yes_no_na", "number", "temperature") or item["status"] in ("unknown","unanswered"):
+            if item["type"] != "yes_no_na" or item["status"] in ("unknown","unanswered") or item["value"] not in ("yes","no","na"):
                 item["value"] = None
 
 
@@ -616,6 +616,7 @@ async def check_report(request):
     result["sections"] = report_sections(result["definition"], result["answers"] or {},
                                         {p["question_key"]: str(p["id"]) for p in photo_rows})
     result["privacy_pending"] = guest_report_pending(user,row,result["definition"])
+    result["review_required"] = bool(row.get("is_guest_audit",result["definition"].get("category")=="mystery_guest") and not row.get("evidence_public",False))
     result.pop("is_guest_audit",None)
     result.pop("evidence_public",None)
     if result["privacy_pending"]:
@@ -658,11 +659,14 @@ async def operational_report(request):
             if not row:
                 return web.json_response({"error": "not_found"}, status=404, headers=NO_STORE)
             definition = json.loads(row["definition"]) if isinstance(row["definition"],str) else row["definition"]
-            pending = guest_report_pending(user,row,definition)
+            guest_audit = row.get("is_guest_audit",definition.get("category")=="mystery_guest")
+            review_required = bool(guest_audit and not row.get("evidence_public",False))
+            pending = guest_report_pending(user,row,definition) or (pdf and review_required)
             review = None
-            if not pdf and row.get("is_guest_audit") and _is_hr_or_super(user):
+            if not pdf and guest_audit and _is_hr_or_super(user) and not mobile_session(user):
                 review = await guest_review_material(conn,row["id"])
-                review.update({"revision":str(row["guest_evidence_revision"]),"published":row["evidence_public"]})
+                review.update({"revision":str(row["guest_evidence_revision"]),"published":row["evidence_public"],
+                               "answers":json.loads(row["answers"]) if isinstance(row["answers"],str) else row["answers"]})
             photo_rows = await conn.fetch("SELECT id,question_key FROM control_check_photos WHERE check_id=$1", row["id"])
             history = await conn.fetch("""SELECT c.completed_at,c.score,c.answers,
                 ARRAY(SELECT p.question_key FROM control_check_photos p WHERE p.check_id=c.id) AS photo_keys
@@ -737,6 +741,7 @@ async def operational_report(request):
         hide_unreviewed_report_evidence(sections)
     result = build_report(row,definition,sections,history,tasks,generated_at,network,repeats)
     result["privacy_pending"] = pending
+    result["review_required"] = review_required
     if pending:
         result["photo_count"] = len(photo_rows)
     if review is not None:
@@ -754,7 +759,7 @@ async def operational_report(request):
 async def review_guest_report(request):
     """Publish/revoke the inspected revision; never change the audit or grant access."""
     user = await control_user(request)
-    if not user or not _is_hr_or_super(user) or is_mystery_guest(user):
+    if not user or not _is_hr_or_super(user) or is_mystery_guest(user) or mobile_session(user):
         return web.json_response({"error":"forbidden"},status=403,headers=NO_STORE)
     try:
         body = await request.json()

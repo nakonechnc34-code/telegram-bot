@@ -350,6 +350,33 @@ def completed_report_task_view(user):
                 (_is_hr_or_super(user) or (task_manager(user) and not mobile_session(user))))
 
 
+def guest_report_pending(user, row, definition):
+    guest_audit = row.get("is_guest_audit", definition.get("category") == "mystery_guest")
+    return bool(guest_audit and not row.get("evidence_public", False)
+                and not _is_hr_or_super(user) and not is_mystery_guest(user))
+
+
+def hide_unreviewed_report_evidence(sections):
+    """Keep already calculated scores/statuses; remove free text and all photo locators."""
+    for section in sections:
+        for item in section["items"]:
+            item["comment"] = ""
+            item["photo_id"] = None
+            if item["type"] not in ("yes_no_na", "number", "temperature") or item["status"] in ("unknown","unanswered"):
+                item["value"] = None
+
+
+async def guest_review_material(conn, cid):
+    before = await conn.fetch("SELECT id::text AS photo_id FROM control_check_photos WHERE check_id=$1 ORDER BY id LIMIT 201",cid)
+    after = await conn.fetch("""SELECT p.id::text AS photo_id,t.id::text AS task_id FROM control_task_photos p
+        JOIN control_tasks t ON t.id=p.task_id WHERE t.check_id=$1 ORDER BY p.id LIMIT 201""",cid)
+    comments = await conn.fetch("""SELECT h.details->>'comment' AS comment FROM control_task_history h
+        JOIN control_tasks t ON t.id=h.task_id WHERE t.check_id=$1 AND COALESCE(h.details->>'comment','')<>'' ORDER BY h.id LIMIT 501""",cid)
+    return {"before":[dict(p) for p in before[:200]],"after":[dict(p) for p in after[:200]],
+            "comments":[r["comment"] for r in comments[:500]],
+            "complete":len(before)+len(after)<=200 and len(comments)<=500}
+
+
 def score_check(definition, answers, photo_keys=()):
     if not isinstance(answers, dict):
         raise ValueError("invalid_answers")
@@ -570,7 +597,8 @@ async def check_report(request):
     guest_id = user["user_id"] if is_mystery_guest(user) else None
     async with db.get_pool(request.app).acquire() as conn:
         row = await conn.fetchrow("""SELECT c.id,r.name AS restaurant_name,c.due_at,c.completed_at,c.score,c.answers,
-            v.definition,v.version FROM control_checks c JOIN control_template_versions v ON v.id=c.version_id
+            v.definition,v.version, (c.guest_id IS NOT NULL OR COALESCE(v.definition->>'category'='mystery_guest',FALSE)) AS is_guest_audit,
+            control_guest_evidence_public(c) AS evidence_public FROM control_checks c JOIN control_template_versions v ON v.id=c.version_id
             JOIN restaurants r ON r.key=c.restaurant_key
             WHERE c.id=$1 AND c.completed_at IS NOT NULL AND
             (CASE WHEN $3::bigint IS NOT NULL THEN c.guest_id=$3 AND v.definition->>'category'='mystery_guest'
@@ -587,6 +615,12 @@ async def check_report(request):
     result["score"] = float(result["score"]) if result["score"] is not None else None
     result["sections"] = report_sections(result["definition"], result["answers"] or {},
                                         {p["question_key"]: str(p["id"]) for p in photo_rows})
+    result["privacy_pending"] = guest_report_pending(user,row,result["definition"])
+    result.pop("is_guest_audit",None)
+    result.pop("evidence_public",None)
+    if result["privacy_pending"]:
+        hide_unreviewed_report_evidence(result["sections"])
+        result["answers"] = {}
     result["summary"] = {key: sum(section[key] for section in result["sections"])
                          for key in ("earned", "possible", "passed", "failed", "excluded", "evidence", "unanswered", "unknown")}
     return web.json_response({"report": result}, headers=NO_STORE)
@@ -612,7 +646,9 @@ async def operational_report(request):
     async with db.get_pool(request.app).acquire() as conn:
         async with conn.transaction(isolation="repeatable_read", readonly=True):
             row = await conn.fetchrow("""SELECT c.id,c.restaurant_key,r.name AS restaurant_name,
-                c.version_id,c.due_at,c.completed_at,c.score,c.answers,v.definition,v.version
+                c.version_id,c.due_at,c.completed_at,c.score,c.answers,v.definition,v.version,
+                (c.guest_id IS NOT NULL OR COALESCE(v.definition->>'category'='mystery_guest',FALSE)) AS is_guest_audit,
+                control_guest_evidence_public(c) AS evidence_public,c.guest_evidence_revision
                 FROM control_checks c JOIN control_template_versions v ON v.id=c.version_id
                 JOIN restaurants r ON r.key=c.restaurant_key
                 WHERE c.id=$1 AND c.completed_at IS NOT NULL AND
@@ -621,6 +657,12 @@ async def operational_report(request):
                 body["id"], scope, guest_id)
             if not row:
                 return web.json_response({"error": "not_found"}, status=404, headers=NO_STORE)
+            definition = json.loads(row["definition"]) if isinstance(row["definition"],str) else row["definition"]
+            pending = guest_report_pending(user,row,definition)
+            review = None
+            if not pdf and row.get("is_guest_audit") and _is_hr_or_super(user):
+                review = await guest_review_material(conn,row["id"])
+                review.update({"revision":str(row["guest_evidence_revision"]),"published":row["evidence_public"]})
             photo_rows = await conn.fetch("SELECT id,question_key FROM control_check_photos WHERE check_id=$1", row["id"])
             history = await conn.fetch("""SELECT c.completed_at,c.score,c.answers,
                 ARRAY(SELECT p.question_key FROM control_check_photos p WHERE p.check_id=c.id) AS photo_keys
@@ -638,6 +680,8 @@ async def operational_report(request):
                           ORDER BY p.id DESC LIMIT 100) AS after_photo_ids
                     FROM control_tasks t WHERE t.check_id=$1 AND ($2::boolean OR t.assignee_id=$3)
                     ORDER BY t.id""", row["id"],completed_report_task_view(user),user["user_id"])
+            if pending:
+                tasks = [dict(t,after_photo_ids=[]) for t in tasks]
             network_rows = None
             if guest_id is None and scope is None:
                 # The cutoff is the audit time, not PDF download time. A later audit
@@ -654,7 +698,7 @@ async def operational_report(request):
                           WHERE p.check_id=latest.id) AS photo_keys FROM latest""",
                     row["version_id"],row["completed_at"],row["id"])
             evidence = {}
-            if pdf:
+            if pdf and not pending:
                 # The photo list is derived only from the authorized check and tasks.
                 # Latest correction photo per task; all original check photos.
                 # Bound both count and bytes before loading binary content.
@@ -689,7 +733,14 @@ async def operational_report(request):
     sections = report_sections(definition,answers or {},{p["question_key"]:str(p["id"]) for p in photo_rows})
     network = compare_network(row,definition,network_rows,report_sections) if network_rows is not None else None
     repeats = compare_repeats(definition,sections,history,report_sections) if guest_id is None else None
+    if pending:
+        hide_unreviewed_report_evidence(sections)
     result = build_report(row,definition,sections,history,tasks,generated_at,network,repeats)
+    result["privacy_pending"] = pending
+    if pending:
+        result["photo_count"] = len(photo_rows)
+    if review is not None:
+        result["privacy_review"] = review
     if pdf:
         from routes.control_operational_pdf import render_operational_pdf
         data = await asyncio.to_thread(render_operational_pdf,result,evidence)
@@ -697,6 +748,36 @@ async def operational_report(request):
             **NO_STORE,"X-Content-Type-Options":"nosniff",
             "Content-Disposition":f'attachment; filename="WOKKER-Operational-{row["id"]}.pdf"'})
     return web.json_response({"report":result},headers=NO_STORE)
+
+
+@routes.post("/api/control/checks/operational/review")
+async def review_guest_report(request):
+    """Publish/revoke the inspected revision; never change the audit or grant access."""
+    user = await control_user(request)
+    if not user or not _is_hr_or_super(user) or is_mystery_guest(user):
+        return web.json_response({"error":"forbidden"},status=403,headers=NO_STORE)
+    try:
+        body = await request.json()
+        cid, revision, approved = body["id"], body["revision"], body["approved"]
+        if not valid_control_id(cid) or type(approved) is not bool or not isinstance(revision,str) or not revision.isascii() or not revision.isdecimal() or len(revision)>19 or not 0<=int(revision)<2**63:
+            raise ValueError()
+    except (ValueError,TypeError,KeyError):
+        return web.json_response({"error":"invalid_review"},status=400,headers=NO_STORE)
+    async with db.get_pool(request.app).acquire() as conn:
+        async with conn.transaction():
+            row=await conn.fetchrow("""SELECT c.guest_evidence_revision FROM control_checks c
+                JOIN control_template_versions v ON v.id=c.version_id WHERE c.id=$1 AND c.completed_at IS NOT NULL
+                AND (c.guest_id IS NOT NULL OR v.definition->>'category'='mystery_guest') FOR UPDATE OF c""",cid)
+            if not row:
+                return web.json_response({"error":"not_found"},status=404,headers=NO_STORE)
+            if row["guest_evidence_revision"]!=int(revision):
+                return web.json_response({"error":"review_stale"},status=409,headers=NO_STORE)
+            if approved and not (await guest_review_material(conn,cid))["complete"]:
+                return web.json_response({"error":"review_material_limit"},status=413,headers=NO_STORE)
+            await conn.execute("""UPDATE control_checks SET guest_evidence_reviewed_revision=CASE WHEN $2 THEN guest_evidence_revision ELSE NULL END,
+                guest_evidence_reviewed_at=CASE WHEN $2 THEN NOW() ELSE NULL END,
+                guest_evidence_reviewed_by=CASE WHEN $2 THEN $3 ELSE NULL END WHERE id=$1""",cid,approved,user["user_id"])
+    return web.json_response({"published":approved},headers=NO_STORE)
 
 
 @routes.post("/api/control/checks/report/photo")
@@ -719,7 +800,7 @@ async def report_photo(request):
             JOIN control_checks c ON c.id=p.check_id JOIN control_template_versions v ON v.id=c.version_id
             WHERE c.id=$1 AND p.id=$2 AND c.completed_at IS NOT NULL AND
             (CASE WHEN $4::bigint IS NOT NULL THEN c.guest_id=$4 AND v.definition->>'category'='mystery_guest'
-             ELSE ($3::text[] IS NULL OR c.restaurant_key=ANY($3)) END)""", cid, int(raw), scope, guest_id)
+             ELSE ($3::text[] IS NULL OR c.restaurant_key=ANY($3)) END) AND ($5::boolean OR $4::bigint IS NOT NULL OR control_guest_evidence_public(c))""", cid, int(raw), scope, guest_id,_is_hr_or_super(user))
     if not row:
         return web.Response(status=404, headers=NO_STORE)
     return await safe_photo_response(row["content"])
@@ -961,11 +1042,11 @@ async def task_evidence(request):
             tid, scope, manager, user["user_id"])
         if not task:
             return web.json_response({"error": "not_found"}, status=404, headers=NO_STORE)
-        before = await conn.fetchrow("SELECT id,created_at FROM control_check_photos WHERE check_id=$1 AND question_key=$2",
-            task["check_id"], task["question_key"])
-        after = await conn.fetch("SELECT id,created_at FROM control_task_photos WHERE task_id=$1 ORDER BY id DESC LIMIT 100", tid)
-        history = await conn.fetch("""SELECT action,details->>'comment' AS comment,created_at
-            FROM control_task_history WHERE task_id=$1 ORDER BY id DESC LIMIT 100""", tid)
+        before = await conn.fetchrow("SELECT p.id,p.created_at FROM control_check_photos p JOIN control_checks c ON c.id=p.check_id WHERE p.check_id=$1 AND p.question_key=$2 AND ($3::boolean OR control_guest_evidence_public(c))",
+            task["check_id"], task["question_key"],_is_hr_or_super(user))
+        after = await conn.fetch("SELECT p.id,p.created_at FROM control_task_photos p JOIN control_tasks t ON t.id=p.task_id JOIN control_checks c ON c.id=t.check_id WHERE p.task_id=$1 AND ($2::boolean OR control_guest_evidence_public(c)) ORDER BY p.id DESC LIMIT 100", tid,_is_hr_or_super(user))
+        history = await conn.fetch("""SELECT h.action,CASE WHEN $2::boolean OR control_guest_evidence_public(c) THEN h.details->>'comment' ELSE NULL END AS comment,h.created_at
+            FROM control_task_history h JOIN control_tasks t ON t.id=h.task_id JOIN control_checks c ON c.id=t.check_id WHERE h.task_id=$1 ORDER BY h.id DESC LIMIT 100""", tid,_is_hr_or_super(user))
     def photo(r):
         return {"id": str(r["id"]), "created_at": r["created_at"].isoformat()}
     return web.json_response({"before": photo(before) if before else None,
@@ -993,7 +1074,7 @@ async def task_evidence_photo(request):
     async with db.get_pool(request.app).acquire() as conn:
         row = await conn.fetchrow("""SELECT p.content FROM control_tasks t JOIN control_checks c ON c.id=t.check_id
             """ + join + """ WHERE t.id=$1 AND p.id=$2 AND ($3::text[] IS NULL OR c.restaurant_key=ANY($3))
-            AND ($4::boolean OR t.assignee_id=$5)""", tid, int(raw), scope, manager, user["user_id"])
+            AND ($4::boolean OR t.assignee_id=$5) AND ($6::boolean OR control_guest_evidence_public(c))""", tid, int(raw), scope, manager, user["user_id"],_is_hr_or_super(user))
     if not row:
         return web.Response(status=404, headers=NO_STORE)
     return await safe_photo_response(row["content"])
@@ -1019,7 +1100,7 @@ async def operational_evidence_photo(request):
     async with db.get_pool(request.app).acquire() as conn:
         row = await conn.fetchrow("""SELECT p.content FROM control_tasks t JOIN control_checks c ON c.id=t.check_id
             """ + join + """ WHERE t.id=$1 AND p.id=$2 AND c.completed_at IS NOT NULL AND ($3::text[] IS NULL OR c.restaurant_key=ANY($3))
-            AND ($4::boolean OR t.assignee_id=$5)""", tid, int(raw), scope, manager, user["user_id"])
+            AND ($4::boolean OR t.assignee_id=$5) AND ($6::boolean OR control_guest_evidence_public(c))""", tid, int(raw), scope, manager, user["user_id"],_is_hr_or_super(user))
     if not row:
         return web.Response(status=404, headers=NO_STORE)
     return await safe_photo_response(row["content"])
@@ -1561,7 +1642,7 @@ async def list_check_photos(request):
     scope=await restaurant_scope(user)
     async with db.get_pool(request.app).acquire() as conn:
         rows=await conn.fetch("""SELECT p.id,p.question_key,CASE WHEN $3::boolean OR (c.guest_id IS NULL AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history u WHERE u.user_id=p.uploaded_by)) THEN p.uploaded_by ELSE NULL END AS uploaded_by,p.created_at FROM control_check_photos p
-            JOIN control_checks c ON c.id=p.check_id WHERE c.id=$1 AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2))""",cid,scope,_is_hr_or_super(user))
+            JOIN control_checks c ON c.id=p.check_id WHERE c.id=$1 AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) AND ($3::boolean OR control_guest_evidence_public(c))""",cid,scope,_is_hr_or_super(user))
     return web.json_response({"photos":[journal_json(r) for r in rows]},headers=NO_STORE)
 
 @routes.get("/api/control/photos/{id:\\d+}")
@@ -1575,7 +1656,7 @@ async def get_check_photo(request):
     scope=await restaurant_scope(user)
     async with db.get_pool(request.app).acquire() as conn:
         row=await conn.fetchrow("""SELECT p.content,p.content_type FROM control_check_photos p
-            JOIN control_checks c ON c.id=p.check_id WHERE p.id=$1 AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2))""",int(raw_id),scope)
+            JOIN control_checks c ON c.id=p.check_id WHERE p.id=$1 AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) AND ($3::boolean OR control_guest_evidence_public(c))""",int(raw_id),scope,_is_hr_or_super(user))
     if not row:
         return web.Response(status=404,headers=NO_STORE)
     return await safe_photo_response(row["content"])
@@ -1598,8 +1679,8 @@ async def task_photos(request):
             WHERE t.id=$1 AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) AND ($3::boolean OR t.assignee_id=$4)""",tid,scope,task_manager(user),user["user_id"])
         if not task:
             return web.json_response({"error":"not_found"},status=404,headers=NO_STORE)
-        before=await conn.fetchrow("SELECT p.id,CASE WHEN $3::boolean OR (c.guest_id IS NULL AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history u WHERE u.user_id=p.uploaded_by)) THEN p.uploaded_by ELSE NULL END AS uploaded_by,p.created_at FROM control_check_photos p JOIN control_checks c ON c.id=p.check_id WHERE p.check_id=$1 AND p.question_key=$2",task["check_id"],task["question_key"],_is_hr_or_super(user))
-        after=await conn.fetch("SELECT p.id,CASE WHEN $2::boolean OR NOT EXISTS (SELECT 1 FROM control_guest_identity_history u WHERE u.user_id=p.uploaded_by) THEN p.uploaded_by ELSE NULL END AS uploaded_by,p.created_at FROM control_task_photos p WHERE p.task_id=$1 ORDER BY p.id DESC LIMIT 100",tid,_is_hr_or_super(user))
+        before=await conn.fetchrow("SELECT p.id,CASE WHEN $3::boolean OR (c.guest_id IS NULL AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history u WHERE u.user_id=p.uploaded_by)) THEN p.uploaded_by ELSE NULL END AS uploaded_by,p.created_at FROM control_check_photos p JOIN control_checks c ON c.id=p.check_id WHERE p.check_id=$1 AND p.question_key=$2 AND ($3::boolean OR control_guest_evidence_public(c))",task["check_id"],task["question_key"],_is_hr_or_super(user))
+        after=await conn.fetch("SELECT p.id,CASE WHEN $2::boolean OR NOT EXISTS (SELECT 1 FROM control_guest_identity_history u WHERE u.user_id=p.uploaded_by) THEN p.uploaded_by ELSE NULL END AS uploaded_by,p.created_at FROM control_task_photos p JOIN control_tasks t ON t.id=p.task_id JOIN control_checks c ON c.id=t.check_id WHERE p.task_id=$1 AND ($2::boolean OR control_guest_evidence_public(c)) ORDER BY p.id DESC LIMIT 100",tid,_is_hr_or_super(user))
     return web.json_response({"before":journal_json(before) if before else None,"after":[journal_json(p) for p in after]},headers=NO_STORE)
 
 @routes.get("/api/control/task-photos/{id:\\d+}")
@@ -1614,7 +1695,7 @@ async def get_task_photo(request):
     async with db.get_pool(request.app).acquire() as conn:
         row=await conn.fetchrow("""SELECT p.content,p.content_type FROM control_task_photos p JOIN control_tasks t ON t.id=p.task_id
             JOIN control_checks c ON c.id=t.check_id WHERE p.id=$1 AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2))
-            AND ($3::boolean OR t.assignee_id=$4)""",int(raw_id),scope,task_manager(user),user["user_id"])
+            AND ($3::boolean OR t.assignee_id=$4) AND ($5::boolean OR control_guest_evidence_public(c))""",int(raw_id),scope,task_manager(user),user["user_id"],_is_hr_or_super(user))
     if not row:
         return web.Response(status=404,headers=NO_STORE)
     return await safe_photo_response(row["content"])

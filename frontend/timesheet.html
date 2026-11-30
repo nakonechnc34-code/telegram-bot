@@ -386,15 +386,6 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
 :is(#monthly-accrual-panel,#payment-create,#register-panel) .filters :is(input,select){min-width:0;max-width:100%;box-sizing:border-box}
 @media(max-width:360px){:is(#monthly-accrual-panel,#payment-create,#register-panel) .filters{grid-template-columns:minmax(0,1fr)}:is(#monthly-accrual-panel,#payment-create,#register-panel) .filters :is(input,select){width:100%}}
 
-/* Desktop reference shell: restore the green header divider and compact navigation. */
-@media(min-width:1101px){
-  .top{border-bottom:2px solid var(--primary);min-height:60px}
-  aside nav button{min-height:38px;padding-block:6px}
-  aside nav{gap:2px}
-  aside .identity{flex-shrink:0}
-  #workspace-heading .eyebrow{margin-bottom:4px}
-}
-
 /* Home dashboard: use the approved fixture's major, stats and paneflex geometry. */
 @media(min-width:1101px){
  #home-panel:not([hidden]){display:grid;gap:18px}

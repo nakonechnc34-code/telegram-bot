@@ -391,8 +391,8 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
  #home-panel:not([hidden]){display:grid;gap:18px}
  #home-panel>.stats{gap:10px;margin:0}
  #home-panel>.stats .stat{padding:13px;min-height:0}
- #home-panel>.grid{grid-template-columns:minmax(0,1.6fr) minmax(270px,1fr);gap:18px;align-items:start;margin:0}
- #home-panel>.grid>.panel{padding:var(--pad)}
+ #home-panel>.paneflex{grid-template-columns:minmax(0,1.6fr) minmax(270px,1fr);gap:18px;align-items:start;margin:0}
+ #home-panel>.paneflex>.panel{padding:var(--pad)}
  #home-panel .queue .row{padding:11px 0}
 }
 
@@ -481,7 +481,7 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
       <div class="stat" id="home-review-card" hidden><strong id="home-review">—</strong><small>На согласовании за месяц</small></div>
       <div class="stat" id="home-approved-card" hidden><strong id="home-approved">—</strong><small>Утверждено за месяц</small></div>
     </div>
-    <div class="grid">
+    <div class="paneflex">
       <section class="panel"><h2>Отработано по ресторанам</h2><p id="home-period" role="status"></p><div id="home-chart"></div></section>
       <section class="panel"><h2>Требует внимания</h2>
         <div class="queue">

@@ -1,0 +1,30 @@
+name: CONTROL mobile WebKit
+on:
+  pull_request:
+    paths:
+      - 'frontend/control*'
+      - 'tests/browser/**'
+      - '.github/workflows/control-mobile-webkit.yml'
+permissions:
+  contents: read
+jobs:
+  webkit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: tests/browser
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci
+      - run: npx playwright install --with-deps webkit
+      - run: npx playwright test control-mobile-5.spec.js control-v3-workspaces.spec.js --browser=webkit
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: control-webkit-traces
+          path: tests/browser/test-results/
+          if-no-files-found: ignore

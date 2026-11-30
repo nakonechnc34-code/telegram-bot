@@ -169,8 +169,9 @@ test('Mobile audit saves, restores, reports and submits correction '+mobileWidth
  await page.getByRole('button',{name:'Завершить проверку'}).click();
  await expect(page.locator('#status')).toContainText('Заполните обязательные поля');
  expect(completed).toBe(false);
- await page.locator('input[type=file]').setInputFiles({name:'evidence.png',mimeType:'image/png',buffer:png});
- await page.getByRole('button',{name:'Загрузить фото'}).click();
+ const temperatureCard=page.locator('.audit-question-card').filter({has:page.getByRole('heading',{name:'Температура холодильника'})});
+ await temperatureCard.locator('input[type=file]').setInputFiles({name:'evidence.png',mimeType:'image/png',buffer:png});
+ await temperatureCard.getByRole('button',{name:'Загрузить фото'}).click();
  await expect(page.locator('#view')).toContainText('Фото загружено');
  await page.getByRole('button',{name:'Завершить проверку'}).click();
  await page.locator('.audit-history-row').click();

@@ -574,6 +574,33 @@ def recent_accounts(month=None,company=None):
         """ + (" LIMIT 500" if month is None else ""), (month,month,company,company))
         return cursor.fetchall()
 
+def account_payment_history(restaurant, month, employee):
+    """Only movements attributable to this exact approved account, including historical payouts."""
+    with get_conn() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
+        cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        cursor.execute("""
+            SELECT 1 FROM timesheet_accrual_snapshots s JOIN timesheet_approvals a
+                USING (restaurant_key,month_start,revision)
+            WHERE s.restaurant_key=%s AND s.month_start=%s AND s.user_id=%s AND a.status='approved'
+        """, (restaurant, month, employee))
+        if not cursor.fetchone():
+            return None
+        cursor.execute("""
+            SELECT 'register' AS kind,r.id,r.state,r.company_name AS company,
+                r.planned_date,r.actual_date,l.amount,l.whole_hours
+            FROM timesheet_payment_register_lines l
+            JOIN timesheet_payment_registers r ON r.id=l.register_id
+            WHERE l.restaurant_key=%s AND l.month_start=%s AND l.user_id=%s
+                AND r.state IN ('reserved','approved','confirmed','cancelled') AND l.amount IS NOT NULL
+            UNION ALL
+            SELECT 'legacy',h.payment_id,'confirmed',NULL,NULL,p.payment_date,h.amount,NULL
+            FROM timesheet_legacy_payout_periods h JOIN payments p ON p.id=h.payment_id
+            WHERE h.restaurant_key=%s AND h.month_start=%s AND h.user_id=%s
+            ORDER BY actual_date DESC NULLS LAST,planned_date DESC NULLS LAST,kind,id DESC
+        """, (restaurant, month, employee, restaurant, month, employee))
+        return {"entries": cursor.fetchall()}
+
+
 def legacy_period_queue(before):
     with get_conn() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
         cursor.execute("""

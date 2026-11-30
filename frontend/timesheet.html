@@ -533,12 +533,6 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
       <div><small>Доступно к выплате</small><strong class="accent" id="payment-available">—</strong></div>
     </div>
     <form id="payment-create" class="paygrid" hidden>
-      <div class="panel register-controls"><div class="panelhead"><h2>Новый реестр</h2></div>
-        <dl class="paytrail"><div><dt>Выбрано сотрудников</dt><dd id="payment-picked">0</dd></div><div><dt>Запрошено к выплате</dt><dd id="payment-picked-total">0 ₽</dd></div></dl>
-        <label>Компания <select name="company_id" required></select></label>
-        <label>Дата выплаты <input name="planned_date" type="date" required></label>
-        <p class="sub">Сначала проверьте суммы. Резервирование и утверждение HR выполняются отдельно.</p><button type="submit" class="primary">Предпросмотр реестра</button>
-      </div>
       <div class="panel account-panel">
         <div class="panelhead"><h2>Сотрудники к выплате</h2></div>
         <div class="filters">
@@ -550,6 +544,12 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
         </div>
         <label class="check"><input id="payment-select-all" type="checkbox"> Выбрать всех в выборке</label>
         <div class="tablebox" id="payment-account-table" role="region" aria-label="Сотрудники к выплате" tabindex="0"><table><thead><tr><th>Выбор</th><th>Сотрудник</th><th>Ресторан</th><th>Период</th><th>Начислено</th><th>Доплаты</th><th>Резерв</th><th>Выплачено</th><th>Доступно</th><th>Финансовая сверка</th><th>Запросить, ₽</th></tr></thead><tbody id="payment-account-rows"></tbody></table></div><div class="empty" id="payment-account-empty" hidden><h3>Суммы к выплате не найдены</h3><p>Измените фильтры или проверьте наличие утверждённых табелей.</p></div></div>
+      <div class="panel register-controls"><div class="panelhead"><h2>Новый реестр</h2></div>
+        <dl class="paytrail"><div><dt>Выбрано сотрудников</dt><dd id="payment-picked">0</dd></div><div><dt>Запрошено к выплате</dt><dd id="payment-picked-total">0 ₽</dd></div></dl>
+        <label>Компания <select name="company_id" required></select></label>
+        <label>Дата выплаты <input name="planned_date" type="date" required></label>
+        <p class="sub">Сначала проверьте суммы. Резервирование и утверждение HR выполняются отдельно.</p><button type="submit" class="primary">Предпросмотр реестра</button>
+      </div>
     </form>
   </section>
   <section class="panel" id="payment-extras" hidden><div class="panelhead"><h2 id="payment-extras-title">Доплаты</h2></div>

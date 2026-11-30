@@ -1,6 +1,8 @@
 const {test,expect}=require('@playwright/test');
 const fs=require('node:fs');
 const path=require('node:path');
+const captures=path.resolve(__dirname,'control-visual-review');
+async function capture(page,name){fs.mkdirSync(captures,{recursive:true});expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize().width);await page.screenshot({path:path.join(captures,name+'.png'),animations:'disabled'});}
 for(const guest of [false,true]){
 test('Mobile 5 session and navigation guest='+guest,async({page})=>{
  const calls=[];
@@ -26,9 +28,11 @@ test('Mobile 5 session and navigation guest='+guest,async({page})=>{
  await expect(page.locator('#navigation')).toBeVisible();
  await expect(page.locator('#view h1')).toHaveText(guest?'Мои проверки':'Обзор');
  if(guest){await expect(page.locator('[data-page=overview]')).toBeHidden();await expect(page.locator('[data-page=corrections]')).toBeHidden();}
+ if(!guest){await capture(page,'mobile-5-overview');await page.locator('[data-page=reports]').click();await expect(page.locator('#view h1')).toHaveText('Аудиты');await capture(page,'mobile-5-audits-empty');await page.locator('[data-page=corrections]').click();await expect(page.locator('#view h1')).toHaveText('Задачи');await capture(page,'mobile-5-tasks-empty');}
  await page.locator('[data-page=profile]').click();
  await expect(page.locator('#view h1')).toHaveText('Профиль');
  await expect(page.getByRole('button',{name:'Назначить проверку'})).toHaveCount(0);
+ await capture(page,guest?'mobile-5-guest-profile':'mobile-5-profile');
  await page.locator('#logout').click();
  await expect(page.locator('#login')).toBeVisible();
  await expect(page.locator('#navigation')).toBeHidden();

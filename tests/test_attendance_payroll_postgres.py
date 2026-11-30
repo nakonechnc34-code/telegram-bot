@@ -225,7 +225,11 @@ def test_matrix_restaurant_scope_postgres(monkeypatch):
                 CREATE TEMP TABLE attendance_import_days
                 (user_id bigint, work_date date, restaurant_key text, status text, worked_minutes integer);
                 INSERT INTO users VALUES (1,'Cook','Cook','a',360,'hourly',false,'cook',false),
-                    (10,'TU','TU','a',0,'hourly',false,'tu',true),
+                    (10,'TU','Территориальный управляющий','a',0,'hourly',false,'tu',true),
+                    (99,'Other TU','Территориальный управляющий','b',0,'hourly',false,'other-tu',true),
+                    (2,'Outside','Cook','b',360,'hourly',false,'outside',false),
+                    (3,'Current private','Тайный гость','a',360,'hourly',false,'guest',false),
+                    (4,'Former private','Cook','a',360,'hourly',false,'former',false),
                     (20,'US','Управляющий сменой','a',0,'hourly',false,'us',true),
                     (30,'HR','HR','a',0,'hourly',false,'hr',true);
                 INSERT INTO restaurants VALUES ('a','A',10),('b','B',99);
@@ -234,10 +238,22 @@ def test_matrix_restaurant_scope_postgres(monkeypatch):
                     (1,'2026-11-17','b',7,'work',NULL,NULL),
                     (1,'2026-11-18',NULL,6,'work',NULL,NULL);
                 INSERT INTO attendance_import_days VALUES
-                    (1,'2026-11-19','a','work',242),(1,'2026-11-19','b','work',242)""")
+                    (1,'2026-11-19','a','work',242),(1,'2026-11-19','b','work',242),
+                    (2,'2026-11-19','b','work',480),(3,'2026-11-19','a','work',480),(4,'2026-11-19','a','work',480);
+                ALTER TABLE users ADD COLUMN personnel_number text;
+                CREATE TEMP TABLE control_guest_identity_history (user_id bigint);
+                INSERT INTO control_guest_identity_history VALUES (4);
+                ALTER TABLE users ADD COLUMN permissions jsonb;
+                UPDATE users SET permissions='{"timesheet_access":true}' WHERE user_id IN (10,99);
+                CREATE TEMP TABLE timesheet_cell_edits (id bigint,user_id bigint,work_date date,actor_name text,
+                    created_at timestamp,reason text,before_cell jsonb,after_cell jsonb,old_restaurant text,new_restaurant text);
+                INSERT INTO timesheet_cell_edits VALUES
+                    (1,1,'2026-11-19','HR',NOW(),'Own',NULL,NULL,'a','a'),
+                    (2,1,'2026-11-19','HR',NOW(),'Outside move',NULL,NULL,'b','a'),
+                    (3,2,'2026-11-19','HR',NOW(),'Outside employee',NULL,NULL,'b','b'),
+                    (4,3,'2026-11-19','HR',NOW(),'Current guest',NULL,NULL,'a','a'),
+                    (5,4,'2026-11-19','HR',NOW(),'Former guest',NULL,NULL,'a','a')""")
         monkeypatch.setattr(timesheet, "get_conn", lambda: nullcontext(conn))
-        monkeypatch.setattr(timesheet, "_is_hr_or_super", lambda u: u["user_id"] == 30)
-        monkeypatch.setattr(timesheet, "_is_tu", lambda u: u["user_id"] == 10)
         for start, end in [("2026-11-16", "2026-11-22"), ("2026-11-01", "2026-11-30")]:
             for actor in (10, 20, 30, 1):
                 row = next(e for e in timesheet._sync_timesheet_matrix(actor, start, end, True) if e["user_id"] == 1)
@@ -252,12 +268,45 @@ def test_matrix_restaurant_scope_postgres(monkeypatch):
                     assert imported["b"]["minutes"] == 242
                     assert sum(cell["minutes"] for cell in imported.values()) == 485
                 assert ("b" in imported) == unrestricted
+        assert {e['user_id'] for e in timesheet._sync_timesheet_matrix(10,'2026-11-01','2026-11-30',True)} == {1}
+        assert {e['user_id'] for e in timesheet._sync_timesheet_matrix(99,'2026-11-01','2026-11-30',True)} == {2}
+        assert {e['user_id'] for e in timesheet._sync_timesheet_matrix(30,'2026-11-01','2026-11-30',True)} == {1,2,3,4}
+        tu = {'user_id':10,'position':'Территориальный управляющий'}
+        from datetime import date
+        day=date(2026,11,19)
+        assert timesheet._check_can_edit_user(tu,1)
+        for employee in (2,3,4):
+            assert not timesheet._check_can_edit_user(tu,employee)
+            assert timesheet._sync_save_cell(10,employee,day,8,'work','a') == 'forbidden'
+            assert timesheet._sync_cell_edit_history(tu,employee,day,2**63-1)['entries'] == []
+        assert timesheet._sync_save_cell(10,1,day,8,'work','a') is False
+        assert timesheet._sync_save_cell(10,1,date(2026,11,17),8,'work','a') == 'forbidden'
+        assert [row['id'] for row in timesheet._sync_cell_edit_history(tu,1,day,2**63-1)['entries']] == [1]
+        hr={'user_id':30,'is_admin':True,'position':'HR'}
+        assert timesheet._check_can_edit_user(hr,4)
+        assert [row['id'] for row in timesheet._sync_cell_edit_history(hr,4,day,2**63-1)['entries']] == [5]
+        assert timesheet._sync_save_cell(30,4,day,8,'work','a') is False
+        with conn.cursor() as cur:
+            cur.execute("UPDATE users SET permissions='{}' WHERE user_id=10")
+        assert timesheet._sync_save_cell(10,1,day,8,'work','a') == 'forbidden'
+        with conn.cursor() as cur:
+            cur.execute("UPDATE users SET permissions='{\"timesheet_access\":true}' WHERE user_id=10")
+
+        def report(restaurant='', territory=''):
+            return timesheet._sync_report_center(tu,'hours','2026-11-01','2026-11-30',restaurant,territory,'',None)
+        assert [(row[0],row[1]) for row in report()['rows']] == [('Cook','A')]
+        for restaurant,territory in [('b',''),('','99'),('a','99'),('b','10')]:
+            restricted=report(restaurant,territory)
+            assert restricted['rows']==[]
+            from io import BytesIO
+            from openpyxl import load_workbook
+            assert load_workbook(BytesIO(timesheet._report_center_excel(restricted))).active.max_row==2
     finally:
         conn.rollback()
         conn.close()
 
 
-@pytest.mark.parametrize("locked_status", ["pending", "approved"])
+@pytest.mark.parametrize("locked_status", ["tu_approved", "pending", "approved"])
 def test_approval_edit_guard_postgres(locked_status):
     from pathlib import Path
     dsn = os.getenv("ATTENDANCE_TEST_DSN")
@@ -278,7 +327,7 @@ def test_approval_edit_guard_postgres(locked_status):
                 INSERT INTO timesheet_records VALUES (1,'2026-11-01','a',8);
                 INSERT INTO attendance_import_days VALUES (1,'2026-11-02','a',240),(1,'2026-11-02','b',240);""")
             root = Path(__file__).resolve().parents[1] / "database"
-            for filename in ("008_timesheet_approval.sql", "009_timesheet_approval_locks.sql"):
+            for filename in ("008_timesheet_approval.sql", "009_timesheet_approval_locks.sql", "024_timesheet_tu_approval.sql"):
                 cur.execute((root / filename).read_text(encoding="utf-8"))
             cur.execute("INSERT INTO timesheet_approvals(restaurant_key,month_start,status) VALUES ('a','2026-11-01',%s)", (locked_status,))
             for sql in (
@@ -338,7 +387,7 @@ def test_approval_snapshot_cycle_postgres(monkeypatch):
                 INSERT INTO position_rates VALUES ('Helper',250),('Zero',0);
                 UPDATE users SET personnel_number='021' WHERE user_id=1;""")
             root = Path(__file__).resolve().parents[1] / "database"
-            for filename in ("007_attendance_imports.sql", "015_attendance_matching.sql", "008_timesheet_approval.sql", "009_timesheet_approval_locks.sql",
+            for filename in ("007_attendance_imports.sql", "015_attendance_matching.sql", "008_timesheet_approval.sql", "009_timesheet_approval_locks.sql", "024_timesheet_tu_approval.sql",
                              "010_timesheet_accrual_snapshots.sql", "012_timesheet_individual_rates.sql", "013_timesheet_daily_snapshots.sql", "014_timesheet_rate_backfill.sql",
                              "016_attendance_partial_reports.sql", "017_attendance_archive_lookup.sql"):
                 cur.execute((root / filename).read_text(encoding="utf-8"))
@@ -360,6 +409,9 @@ def test_approval_snapshot_cycle_postgres(monkeypatch):
             assert cur.fetchone() is None
             cur.execute("SELECT hourly_rate FROM timesheet_individual_rates WHERE user_id=94")
             assert cur.fetchone()[0] == Decimal("0")
+        with conn.cursor() as cur:
+            cur.execute("CREATE TABLE control_checks (guest_id bigint)")
+            cur.execute((root / "018_control_guest_identity_history.sql").read_text(encoding="utf-8"))
         monkeypatch.setattr(timesheet, "get_conn", lambda: nullcontext(conn))
         tu = {"user_id":10,"position":"Территориальный управляющий","is_admin":True}
         admin = {"user_id":30,"is_super_admin":True}
@@ -369,14 +421,25 @@ def test_approval_snapshot_cycle_postgres(monkeypatch):
         def report(actor=30, only_me=False):
             return timesheet._sync_approved_reports(actor,"2026-11-01","2026-11-30",only_me)
         assert report() == []
-        assert transition(tu,"submit",0) == 200
+        assert transition(tu,"submit",0) == 409
+        assert transition(admin,"tu_confirm",0) == 403
+        assert transition({"user_id":20,"position":"Территориальный управляющий","is_admin":True},"tu_confirm",0) == 403
+        assert transition(tu,"tu_confirm",0) == 200
         assert report() == []
-        assert transition(tu,"approve",1) == 403
-        assert transition(admin,"approve",1) == 403
-        assert report() == []
+        state = timesheet._sync_approval_status(tu,"a",month)
+        assert state["status"] == "tu_approved" and state["revision"] == 1
+        assert state["can_submit"] and not state["can_confirm_tu"]
+        assert transition(tu,"submit",0) == 409
+        assert transition(admin,"submit",1) == 403
         hr = {"user_id":30,"is_admin":True,"position":"HR"}
+        assert transition(hr,"approve",1) == 409
+        assert transition(tu,"submit",1) == 200
+        assert report() == []
+        assert transition(tu,"approve",2) == 403
+        assert transition(admin,"approve",2) == 403
         assert transition(hr,"approve",0) == 409
-        assert transition(hr,"approve",1) == 200
+        assert transition(hr,"approve",2) == 200
+        assert [x["new_status"] for x in timesheet._sync_approval_status(tu,"a",month)["history"]] == ["approved","pending","tu_approved"]
         with conn.cursor() as cur:
             cur.execute("SAVEPOINT approved_import")
             with pytest.raises(psycopg2.errors.CheckViolation, match="Timesheet is locked for approval"):
@@ -424,12 +487,17 @@ def test_approval_snapshot_cycle_postgres(monkeypatch):
         assert timesheet._sync_approved_reports(30,"2026-11-02","2026-11-15") == []
         assert timesheet._sync_approved_reports(20,"2026-11-01","2026-11-15") == []
         assert report(10)[0]["total_salary"] == Decimal("2970.00")
+        with conn.cursor() as cur:
+            cur.execute("INSERT INTO control_guest_identity_history(user_id,full_name,login) VALUES (1,'Cook','cook')")
+        assert report(10) == []
+        assert report(30)[0]["total_salary"] == Decimal("2970.00")
+        assert report(1,True)[0]["total_salary"] == Decimal("2970.00")
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM control_guest_identity_history WHERE user_id=1")
         assert report(20) == []
         assert report(1,True)[0]["total_salary"] == Decimal("2970.00")
         # Reproduce the CONTROL identity registry in the isolated payroll schema.
         with conn.cursor() as cur:
-            cur.execute("CREATE TABLE control_checks (guest_id bigint)")
-            cur.execute((root / "018_control_guest_identity_history.sql").read_text(encoding="utf-8"))
             cur.execute("""INSERT INTO users VALUES
                 (95,'Guest','Тайный гость','a',0,'hourly',false,'guest',false,false)""")
         assert timesheet._sync_create_rate_request(10,95,Decimal("600"),"Denied") == 404
@@ -439,6 +507,8 @@ def test_approval_snapshot_cycle_postgres(monkeypatch):
             cur.execute("INSERT INTO timesheet_rate_requests(user_id,requested_by,proposed_rate,reason) VALUES (95,30,600,'Private')")
             cur.execute("INSERT INTO timesheet_rate_history(user_id,new_rate,actor_id) VALUES (95,600,30)")
             cur.execute("UPDATE users SET position='Cook' WHERE user_id=95")
+        assert 95 not in {row["user_id"] for row in timesheet._sync_rate_employees(10)["employees"]}
+        assert timesheet._sync_create_rate_request(10,95,Decimal("600"),"Former guest denied") == 404
         assert 95 not in {row["user_id"] for row in timesheet._sync_rate_records(10,"requests")}
         assert 95 not in {row["user_id"] for row in timesheet._sync_rate_records(10,"history")}
         assert 95 in {row["user_id"] for row in timesheet._sync_rate_records(30,"history")}
@@ -446,6 +516,10 @@ def test_approval_snapshot_cycle_postgres(monkeypatch):
             cur.execute("DELETE FROM timesheet_rate_history WHERE user_id=95")
             cur.execute("DELETE FROM timesheet_rate_requests WHERE user_id=95")
             cur.execute("DELETE FROM users WHERE user_id=95")
+        assert timesheet._sync_timesheet_restaurants({"user_id": 10, "position": "Территориальный управляющий"}) == [
+            {"key": "a", "name": "A", "territory_key": "10"}]
+        assert {row["key"]: row["territory_key"] for row in timesheet._sync_timesheet_restaurants(
+            {"user_id": 30, "is_super_admin": True})} == {"a": "10", "b": "20"}
         assert {row["user_id"] for row in timesheet._sync_rate_employees(10)["employees"]} == {1}
         assert timesheet._sync_rate_employees(20)["employees"] == []
         assert timesheet._sync_rate_employees(1) is None
@@ -475,15 +549,16 @@ def test_approval_snapshot_cycle_postgres(monkeypatch):
             cur.execute("UPDATE timesheet_rounding_settings SET step_minutes=60")
         assert report()[0]["rate"] == Decimal(360)
         assert report()[0]["total_salary"] == Decimal("2970.00")
-        assert transition(admin,"reopen",2,"Correction") == 200
+        assert transition(admin,"reopen",3,"Correction") == 200
         assert report() == []
-        assert transition(tu,"submit",3) == 200
-        assert transition(hr,"approve",4) == 200
+        assert transition(tu,"tu_confirm",4) == 200
+        assert transition(tu,"submit",5) == 200
+        assert transition(hr,"approve",6) == 200
         assert report()[0]["total_salary"] == Decimal("4800.00")
         with conn.cursor() as cur:
             cur.execute("SELECT revision,total_salary FROM timesheet_accrual_snapshots ORDER BY revision")
-            assert cur.fetchall() == [(2,Decimal("2970.00")),(5,Decimal("4800.00"))]
-        assert transition(admin,"reopen",5,"Fractional cents") == 200
+            assert cur.fetchall() == [(3,Decimal("2970.00")),(7,Decimal("4800.00"))]
+        assert transition(admin,"reopen",7,"Fractional cents") == 200
         with conn.cursor() as cur:
             cur.execute("UPDATE timesheet_rounding_settings SET step_minutes=1")
             cur.execute("DELETE FROM attendance_import_days WHERE user_id=1")
@@ -492,8 +567,9 @@ def test_approval_snapshot_cycle_postgres(monkeypatch):
                 (original_import,original_import,original_import))
             cur.execute("UPDATE attendance_imports SET date_to='2026-11-03' WHERE id=%s", (original_import,))
         assert timesheet._sync_set_individual_rate(30,1,Decimal("100")) == 200
-        assert transition(tu,"submit",6) == 200
-        assert transition(hr,"approve",7) == 200
+        assert transition(tu,"tu_confirm",8) == 200
+        assert transition(tu,"submit",9) == 200
+        assert transition(hr,"approve",10) == 200
         assert report()[0]["total_salary"] == Decimal("5.00")
         parts = [timesheet._sync_approved_reports(30,f"2026-11-0{day}",f"2026-11-0{day}")[0]["total_salary"] for day in (1,2,3)]
         assert parts == [Decimal("1.67"),Decimal("1.66"),Decimal("1.67")]
@@ -560,11 +636,13 @@ def test_fixed_salary_snapshot_is_informational_postgres(monkeypatch):
                     status text, worked_minutes integer);
                 INSERT INTO restaurants VALUES ('a','A',10),('b','B',20);
                 INSERT INTO users VALUES (1,'Fixed','Cook','a',80000,'fixed',false,'fixed',false,false),
+                    (10,'TU A','Территориальный управляющий','a',0,'hourly',false,NULL,true,false),
+                    (20,'TU B','Территориальный управляющий','b',0,'hourly',false,NULL,true,false),
                     (30,'Admin','Admin',NULL,0,'hourly',false,NULL,true,true);
                 INSERT INTO attendance_import_days VALUES
                     (1,'2026-11-01','a','work',480),(1,'2026-11-02','b','work',480);""")
             root = Path(__file__).resolve().parents[1] / "database"
-            for filename in ("008_timesheet_approval.sql", "009_timesheet_approval_locks.sql",
+            for filename in ("008_timesheet_approval.sql", "009_timesheet_approval_locks.sql", "024_timesheet_tu_approval.sql",
                              "010_timesheet_accrual_snapshots.sql", "013_timesheet_daily_snapshots.sql"):
                 cur.execute((root / filename).read_text(encoding="utf-8"))
         monkeypatch.setattr(timesheet, "get_conn", lambda: nullcontext(conn))
@@ -572,35 +650,40 @@ def test_fixed_salary_snapshot_is_informational_postgres(monkeypatch):
         month = date(2026,11,1)
         hr = {"user_id":30,"is_admin":True,"position":"HR"}
         def transition(key, action, revision, comment=""):
-            assert timesheet._sync_approval_transition(hr,key,month,action,comment,revision)[0] == 200
+            actor = {"user_id":10 if key=="a" else 20,"position":"Территориальный управляющий","is_admin":True} if action in ("tu_confirm","submit") else hr
+            assert timesheet._sync_approval_transition(actor,key,month,action,comment,revision)[0] == 200
         def total():
             return sum(row["total_salary"] for row in
                        timesheet._sync_approved_reports(30,"2026-11-01","2026-11-30"))
-        transition("a","submit",0)
-        status, result = timesheet._sync_approval_transition(hr,"a",month,"approve","",1)
+        transition("a","tu_confirm",0)
+        transition("a","submit",1)
+        status, result = timesheet._sync_approval_transition(hr,"a",month,"approve","",2)
         assert status == 409
         assert result == {"error":"missing_hourly_rates","employees":[{"user_id":1,"full_name":"Fixed"}]}
         with conn.cursor() as cur:
             cur.execute("SELECT status,revision FROM timesheet_approvals WHERE restaurant_key='a'")
-            assert cur.fetchone() == ("pending",1)
+            assert cur.fetchone() == ("pending",2)
             cur.execute("SELECT count(*) FROM timesheet_accrual_snapshots")
             assert cur.fetchone()[0] == 0
             cur.execute("INSERT INTO timesheet_individual_rates VALUES (1,0)")
-        transition("a","approve",1)
+        transition("a","approve",2)
         assert total() == Decimal("0.00")
         with conn.cursor() as cur:
             cur.execute("UPDATE users SET restaurant_key='b' WHERE user_id=1")
-        transition("b","submit",0)
-        transition("b","approve",1)
+        transition("b","tu_confirm",0)
+        transition("b","submit",1)
+        transition("b","approve",2)
         assert total() == Decimal("0.00")
-        transition("a","reopen",2,"Transfer")
+        transition("a","reopen",3,"Transfer")
         assert total() == Decimal("0.00")
-        transition("b","reopen",2,"Recalculate transferred salary")
-        transition("b","submit",3)
-        transition("b","approve",4)
+        transition("b","reopen",3,"Recalculate transferred salary")
+        transition("b","tu_confirm",4)
+        transition("b","submit",5)
+        transition("b","approve",6)
         assert total() == Decimal("0.00")
-        transition("a","submit",3)
-        transition("a","approve",4)
+        transition("a","tu_confirm",4)
+        transition("a","submit",5)
+        transition("a","approve",6)
         assert total() == Decimal("0.00")
     finally:
         conn.rollback()
@@ -913,8 +996,51 @@ def test_partial_archive_recovery_postgres(monkeypatch):
             assert cur.fetchone() == (True,)
             cur.execute("SELECT COUNT(*) FROM attendance_partial_reports")
             assert cur.fetchone() == (2,)
+
+        with test_connection() as connection, connection.cursor() as cur:
+            cur.execute("CREATE TABLE timesheet_cell_edits (id BIGINT,user_id BIGINT,work_date DATE)")
+            cur.execute("INSERT INTO timesheet_cell_edits VALUES (1,1,'2026-11-16')")
+            cur.execute("INSERT INTO restaurants VALUES ('b','B',999)")
+        replacement = excel(("021", "B", "07:00-08:00"))
+        edited = timesheet._parse_excel_rows(replacement)
+        for partial in (False, True):
+            response = timesheet._sync_stage_attendance(actor,edited,partial=partial,source_file=replacement)
+            assert not response["ok"] and "день исправлен вручную" in response["errors"][0]
+        with test_connection() as connection, connection.cursor() as cur:
+            cur.execute("SELECT COUNT(*) FROM attendance_import_days WHERE restaurant_key='b'")
+            assert cur.fetchone() == (0,)
     finally:
         conn.rollback()
         with conn, conn.cursor() as cur:
             cur.execute("DROP SCHEMA IF EXISTS attendance_partial_test CASCADE")
+        conn.close()
+
+def test_workspace_settings_postgres(monkeypatch):
+    from contextlib import nullcontext
+    from pathlib import Path
+    from routes import timesheet
+    dsn=os.getenv("ATTENDANCE_TEST_DSN")
+    if not dsn:
+        pytest.skip("ATTENDANCE_TEST_DSN not configured")
+    conn=psycopg2.connect(dsn)
+    try:
+        with conn.cursor() as cur:
+            cur.execute("CREATE SCHEMA workspace_settings_test; SET LOCAL search_path TO workspace_settings_test")
+            migration=(Path(__file__).resolve().parents[1]/"database"/"027_timesheet_workspace_settings.sql").read_text(encoding="utf-8")
+            cur.execute(migration)
+            cur.execute(migration)
+        monkeypatch.setattr(timesheet,"get_conn",lambda:nullcontext(conn))
+        hr={"user_id":30,"is_super_admin":True}
+        initial=timesheet._sync_workspace_settings(hr)
+        assert initial["revision"]==0 and initial["suggestions"] is True
+        change={"name":"WOKKER Test","default_month":"2026-10-01","suggestions":False,"revision":0}
+        updated=timesheet._sync_workspace_settings(hr,change)
+        assert updated["revision"]==1 and updated["default_month"]=="2026-10-01"
+        assert timesheet._sync_workspace_settings(hr,change) is None
+        assert timesheet._sync_workspace_settings({"user_id":10,"position":"Территориальный управляющий"})["can_manage"] is False
+        with conn.cursor() as cur:
+            cur.execute("SELECT count(*) FROM timesheet_workspace_history")
+            assert cur.fetchone()[0]==1
+    finally:
+        conn.rollback()
         conn.close()

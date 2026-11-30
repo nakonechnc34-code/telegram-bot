@@ -436,3 +436,234 @@ def test_partial_stage_rejects_missing_source():
         with pytest.raises(ValueError):
             _sync_stage_attendance({"user_id": 1}, [], partial=True)
         conn.assert_not_called()
+
+
+def test_saved_restaurant_alias_uses_id_and_never_guesses_between_conflicting_aliases():
+    from routes.timesheet import _merge_saved_attendance_mapping
+
+    report = [("2026-07-07", "00021", "08:00-12:00", "БЕЛАЯ  ДАЧА")]
+    entries = [{"kind": "restaurants", "source": "Белая Дача",
+                "target": ("restaurant_key", "city-a", "Белая Дача")}]
+    assert _merge_saved_attendance_mapping(report, entries, None)[0][-1] == (
+        "restaurant_key", "city-a", "БЕЛАЯ  ДАЧА")
+    entries.append({"kind": "restaurants", "source": "белая дача",
+                    "target": ("restaurant_key", "city-b", "белая дача")})
+    assert _merge_saved_attendance_mapping(report, entries, None) == report
+    exact = [(*report[0][:3], "белая дача")]
+    assert _merge_saved_attendance_mapping(exact, entries, None)[0][-1][1] == "city-b"
+
+
+def test_matrix_excel_exports_actual_days_absences_and_restaurant_filter():
+    from io import BytesIO
+    from openpyxl import load_workbook
+    from routes.timesheet import _timesheet_matrix_workbook
+
+    employee = {
+        "full_name":"=FORMULA()", "position":"Повар", "main_restaurant_key":"a",
+        "data_by_date":{"2026-06-01":{"h":4,"s":"work"},"2026-06-02":{"h":0,"s":"sick"}},
+        "imported_by_date":{"2026-06-01":{"b":{"minutes":150,"s":"work"}}},
+    }
+    contents = _timesheet_matrix_workbook([employee],"2026-06-01","2026-06-02","b","повар")
+    sheet = load_workbook(BytesIO(contents)).active
+    assert sheet.freeze_panes == "D2"
+    assert sheet["A2"].data_type == "s"
+    assert list(next(sheet.values))[3:] == ["2026-06-01","2026-06-02","Всего часов"]
+    assert list(sheet.values)[1][2:] == ("b",2.5,None,2.5)
+
+
+def test_matrix_excel_exact_employee_id_does_not_export_namesakes():
+    from io import BytesIO
+    from openpyxl import load_workbook
+    from routes.timesheet import _timesheet_matrix_workbook
+
+    employees = [
+        {"user_id": ident, "full_name": "Однофамилец", "position": "Повар",
+         "main_restaurant_key": "a", "imported_by_date": {},
+         "data_by_date": {"2026-06-01": {"h": hours, "s": "work"}}}
+        for ident, hours in [(12, 4), (123, 8)]
+    ]
+    sheet = load_workbook(BytesIO(_timesheet_matrix_workbook(
+        employees, "2026-06-01", "2026-06-01", "", "ID:12"))).active
+    assert sheet.max_row == 2
+    assert sheet["D2"].value == 4
+
+
+def test_matrix_excel_intersects_territory_with_restaurant_filter():
+    from io import BytesIO
+    from openpyxl import load_workbook
+    from routes.timesheet import _timesheet_matrix_workbook
+
+    employees = [
+        {"user_id": 1, "full_name": "Cook", "main_restaurant_key": "a",
+         "data_by_date": {}, "imported_by_date": {"2026-06-01": {
+             "a": {"minutes": 60, "s": "work"},
+             "b": {"minutes": 120, "s": "work"}}}}
+    ]
+    def rows(restaurant, allowed):
+        contents = _timesheet_matrix_workbook(employees, "2026-06-01", "2026-06-01",
+                                             restaurant, "", allowed)
+        return list(load_workbook(BytesIO(contents)).active.values)[1:]
+    assert [row[2] for row in rows("", {"a"})] == ["a"]
+    assert rows("b", {"a"}) == []
+    assert rows("", set()) == []
+
+def test_report_center_hours_scope_and_import_precedence():
+    from routes.timesheet import _report_hours_rows, _report_center_excel
+    from io import BytesIO
+    from openpyxl import load_workbook
+    employees=[{"user_id":1,"full_name":"=literal","main_restaurant_key":"a",
+        "data_by_date":{"2026-11-01":{"s":"work","h":10,"rk":"a"},"2026-11-02":{"s":"work","minutes":30,"rk":"a"}},
+        "imported_by_date":{"2026-11-01":{"a":{"s":"work","minutes":90},"b":{"s":"work","minutes":180}}}},
+        {"user_id":2,"full_name":"Outside","main_restaurant_key":"b","data_by_date":{"2026-11-01":{"s":"work","h":8}}}]
+    rows=_report_hours_rows(employees,{"a":"А"},lambda e:e["user_id"]==1)
+    assert rows==[["=literal","А",2]]
+    report={"title":"Отработанное время","period":"2026-11","headers":["Сотрудник","Ресторан","Часы"],
+            "numeric":[2],"rows":rows,"notice":""}
+    sheet=load_workbook(BytesIO(_report_center_excel(report))).active
+    assert sheet["A3"].data_type=="s" and sheet["A3"].value=="=literal"
+    assert sheet["C3"].value==2
+
+
+def test_timesheet_role_permissions_at_login_and_existing_session_http():
+    """Real role/permission helpers; no database reads for denied requests."""
+    import asyncio
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+    from routes import timesheet
+
+    async def scenario():
+        app = web.Application()
+        app.router.add_post("/login", timesheet.timesheet_login)
+        app.router.add_get("/restaurants", timesheet.handle_timesheet_restaurants)
+        app.router.add_get("/workspace", timesheet.handle_workspace_settings)
+        app.router.add_post("/workspace", timesheet.handle_workspace_settings)
+        app.router.add_get("/audit", timesheet.handle_workspace_audit)
+        app.router.add_get("/reports", timesheet.handle_report_center)
+        cases = [
+            ("super", {"is_super_admin": True}, True, True),
+            ("hr", {"is_admin": True, "position": "HR"}, True, True),
+            ("tu", {"position": "Территориальный управляющий", "permissions": {"timesheet_access": True}}, True, False),
+            ("tu_without_permission", {"position": "Территориальный управляющий", "permissions": {}}, False, False),
+            ("us", {"position": "Управляющий сменой", "permissions": {"timesheet_access": True}}, False, False),
+            ("employee", {"position": "Повар", "permissions": {"timesheet_access": True}}, False, False),
+            ("non_hr_admin", {"is_admin": True, "position": "Повар"}, False, False),
+            ("hr_position_only", {"position": "HR", "permissions": {"timesheet_access": True}}, False, False),
+            ("private_guest", {"is_super_admin": True, "position": " Тайный гость "}, False, False),
+            ("fired", {"is_super_admin": True, "is_fired": True}, False, False),
+        ]
+        headers = {"Authorization": "Bearer existing-token"}
+        async with TestClient(TestServer(app)) as client:
+            for label, role, allowed, privileged in cases:
+                user = dict(role, user_id=42, password_hash="test")
+                calls = []
+                async def run(fn, *args):
+                    if fn in (timesheet._sync_get_user_by_login, timesheet._sync_timesheet_session):
+                        return user
+                    calls.append(fn)
+                    if fn is timesheet._sync_timesheet_create:
+                        return None
+                    if fn is timesheet._sync_timesheet_restaurants:
+                        return []
+                    if fn is timesheet._sync_workspace_settings:
+                        return {"can_manage": privileged}
+                    if fn is timesheet._sync_workspace_audit:
+                        return []
+                    if fn is timesheet._sync_report_center:
+                        return {"title": "test", "rows": []}
+                    raise AssertionError(fn)
+                with patch.object(timesheet, "_run", side_effect=run), patch.object(
+                    timesheet, "validate_login_data", return_value=({"login": "test", "password": "test"}, None)
+                ), patch.object(timesheet, "verify_password", return_value=True), patch.object(
+                    timesheet, "_check_rate_limit", return_value=True
+                ), patch.object(timesheet, "_reset_rate_limit"):
+                    response = await client.post("/login", json={"login": "test", "password": "test"})
+                    assert response.status == (200 if allowed else 403), label
+                    await response.read()
+                    assert calls == ([timesheet._sync_timesheet_create] if allowed else []), label
+                    for method, url, permitted, expected_fn, body in [
+                        ("GET", "/restaurants", allowed, timesheet._sync_timesheet_restaurants, None),
+                        ("GET", "/workspace", allowed, timesheet._sync_workspace_settings, None),
+                        ("POST", "/workspace", privileged, timesheet._sync_workspace_settings,
+                         {"name": "Test", "suggestions": True, "revision": 0, "default_month": None}),
+                        ("GET", "/audit", privileged, timesheet._sync_workspace_audit, None),
+                        ("GET", "/reports?kind=balances&date_from=2026-11-01&date_to=2026-11-30",
+                         privileged, timesheet._sync_report_center, None),
+                    ]:
+                        calls.clear()
+                        kwargs = {"headers": headers}
+                        if body is not None:
+                            kwargs["json"] = body
+                        response = await client.request(method, url, **kwargs)
+                        assert response.status == (200 if permitted else 403), (label, method, url)
+                        await response.read()
+                        assert calls == ([expected_fn] if permitted else []), (label, method, url)
+
+    asyncio.run(scenario())
+
+
+def test_account_payment_history_http_access_and_validation():
+    """Exercise the real attendance authentication and role checks, not a mocked role gate."""
+    import asyncio
+    from datetime import date
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+    from routes import timesheet, timesheet_payments as finance
+
+    async def scenario():
+        app = web.Application()
+        app.router.add_get("/history", finance.account_history)
+        cases = [
+            ({"is_super_admin": True}, 200),
+            ({"is_admin": True, "position": "HR"}, 200),
+            ({"position": "Территориальный управляющий", "permissions": {"timesheet_access": True}}, 403),
+            ({"position": "Управляющий сменой", "permissions": {"timesheet_access": True}}, 403),
+            ({"position": "Повар", "permissions": {"timesheet_access": True}}, 403),
+            ({"is_admin": True, "position": "Повар"}, 403),
+            ({"position": "HR", "permissions": {"timesheet_access": True}}, 403),
+            ({"is_super_admin": True, "position": "Тайный гость"}, 403),
+            ({"is_super_admin": True, "is_fired": True}, 403),
+            (None, 401),
+        ]
+        headers = {"Authorization": "Bearer session"}
+        params = {"user_id": "7", "restaurant": "a", "month": "2026-11-01"}
+        async with TestClient(TestServer(app)) as client:
+            for role, expected in cases:
+                user = dict(role, user_id=42) if role is not None else None
+                calls = []
+                async def session_run(fn, *args):
+                    assert fn is timesheet._sync_timesheet_session
+                    return user
+                async def finance_run(fn, *args):
+                    assert fn is finance.store.account_payment_history
+                    calls.append(args)
+                    return {"entries": []}
+                with patch.object(timesheet, "_run", side_effect=session_run), patch.object(
+                    finance, "_run", side_effect=finance_run
+                ):
+                    response = await client.get("/history", params=params, headers=headers)
+                    assert response.status == expected, role
+                    await response.read()
+                    assert calls == ([("a", date(2026, 11, 1), 7)] if expected == 200 else []), role
+                    if expected != 200:
+                        continue
+                    for invalid in (
+                        {"user_id": "0"}, {"user_id": str(2**63)}, {"user_id": "abc"},
+                        {"restaurant": ""}, {"restaurant": "a"*256},
+                        {"month": "2026-11-02"}, {"month": "2026-02-30"},
+                    ):
+                        calls.clear()
+                        response = await client.get("/history", params={**params, **invalid}, headers=headers)
+                        assert response.status == 400, invalid
+                        await response.read()
+                        assert calls == []
+                    calls.clear()
+                    with patch.object(finance, "_run", return_value=None):
+                        response = await client.get("/history", params=params, headers=headers)
+                        assert response.status == 404
+                        await response.read()
+                    response = await client.get("/history", params=params)
+                    assert response.status == 401
+                    await response.read()
+                    assert calls == []
+
+    asyncio.run(scenario())

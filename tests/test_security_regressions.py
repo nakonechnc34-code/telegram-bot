@@ -139,7 +139,7 @@ def test_save_cell_preserves_zero_hour_removal_and_overnight_shifts(monkeypatch)
     monkeypatch.setattr(timesheet, "_timesheet_user", AsyncMock(return_value=(employee, None)))
     cursor = mock_cursor(timesheet, monkeypatch)
     cursor.description = [("user_id",), ("is_super_admin",)]
-    cursor.fetchone.side_effect = [None, (123, True), None, (123, True)]
+    cursor.fetchone.side_effect = [(123, True), None, (123, True), None]
     body = {"user_id": "123", "work_date": "2026-11-20", "hours": 0}
     assert asyncio.run(timesheet.handle_timesheet_save_cell(request(body))).status == 200
     assert cursor.execute.call_args.args[0].startswith("DELETE")
@@ -250,7 +250,8 @@ def test_imported_day_blocks_manual_write(monkeypatch):
     employee = {"user_id": 123, "is_super_admin": True}
     monkeypatch.setattr(timesheet, "_timesheet_user", AsyncMock(return_value=(employee, None)))
     cursor = mock_cursor(timesheet, monkeypatch)
-    cursor.fetchone.return_value = (1,)
+    cursor.description = [("user_id",), ("is_super_admin",)]
+    cursor.fetchone.side_effect = [(123, True), (1,)]
     body = {"user_id": 123, "work_date": "2026-11-20", "hours": 8}
     assert asyncio.run(timesheet.handle_timesheet_save_cell(request(body))).status == 409
     assert all(call.args[0].startswith("SELECT") for call in cursor.execute.call_args_list)
@@ -301,18 +302,28 @@ def test_personal_export_escapes_formula(monkeypatch):
 @pytest.mark.parametrize("hours,destination", [(0, None), (8, None), (8, "a")])
 def test_save_cell_rejects_existing_foreign_restaurant(monkeypatch, hours, destination):
     cursor = mock_cursor(timesheet, monkeypatch)
-    cursor.description = [("user_id",), ("position",), ("restaurant_key",)]
-    cursor.fetchone.side_effect = [None, (42, "Управляющий сменой", "a"), ("a",), ("b",)]
+    cursor.description = [("user_id",), ("position",), ("restaurant_key",), ("permissions",)]
+    cursor.fetchone.side_effect = [(42, "Территориальный управляющий", "a", {"timesheet_access": True}), ("a",), ("b",)]
+    cursor.fetchall.return_value = [("a",)]
     assert timesheet._sync_save_cell(42, 123, "2026-11-20", hours, "work", destination) == "forbidden"
     assert not any(call.args[0].lstrip().startswith(("DELETE", "INSERT", "UPDATE")) for call in cursor.execute.call_args_list)
 
 
 def test_save_cell_allows_existing_local_restaurant(monkeypatch):
     cursor = mock_cursor(timesheet, monkeypatch)
-    cursor.description = [("user_id",), ("position",), ("restaurant_key",)]
-    cursor.fetchone.side_effect = [None, (42, "Управляющий сменой", "a"), ("a",), ("a",)]
+    cursor.description = [("user_id",), ("position",), ("restaurant_key",), ("permissions",)]
+    cursor.fetchone.side_effect = [(42, "Территориальный управляющий", "a", {"timesheet_access": True}), ("a",), ("a",), None]
+    cursor.fetchall.return_value = [("a",)]
     assert timesheet._sync_save_cell(42, 123, "2026-11-20", 8, "work", "a") is True
     assert cursor.execute.call_args.args[0].startswith("INSERT")
+
+
+def test_save_cell_denies_shift_manager_even_with_permission(monkeypatch):
+    cursor = mock_cursor(timesheet, monkeypatch)
+    cursor.description = [("user_id",), ("position",), ("restaurant_key",), ("permissions",)]
+    cursor.fetchone.return_value = (42, "Управляющий сменой", "a", {"timesheet_access": True})
+    assert timesheet._sync_save_cell(42, 123, "2026-11-20", 8, "work", "a") == "forbidden"
+    assert not any(call.args[0].lstrip().startswith(("INSERT", "DELETE", "UPDATE")) for call in cursor.execute.call_args_list)
 
 
 @pytest.mark.parametrize("position,admin,super_admin,territory,existing,expected", [
@@ -323,8 +334,9 @@ def test_save_cell_allows_existing_local_restaurant(monkeypatch):
 ])
 def test_save_cell_role_scope(monkeypatch, position, admin, super_admin, territory, existing, expected):
     cursor = mock_cursor(timesheet, monkeypatch)
-    cursor.description = [(k,) for k in ("user_id", "position", "restaurant_key", "is_admin", "is_super_admin")]
-    cursor.fetchone.side_effect = [None, (42, position, "a", admin, super_admin), ("a",), (existing,)]
+    cursor.description = [(k,) for k in ("user_id", "position", "restaurant_key", "is_admin", "is_super_admin", "permissions")]
+    actor = (42, position, "a", admin, super_admin, {"timesheet_access": True})
+    cursor.fetchone.side_effect = [actor, None] if admin or super_admin else [actor, ("a",), (existing,), None]
     cursor.fetchall.return_value = territory
     assert timesheet._sync_save_cell(42, 123, "2026-11-20", 8, "work", "a") == expected
     writes = [call for call in cursor.execute.call_args_list if call.args[0].lstrip().startswith(("INSERT", "DELETE", "UPDATE"))]

@@ -48,10 +48,13 @@ for(const width of [1440,390]){
     const accounts=restaurants.map((r,i)=>({user_id:i+1,full_name:i?'Бета':'Альфа',restaurant_key:r.key,restaurant_name:r.name,territory_key:r.territory_key,month_start:'2026-11-01',worked_minutes:480,rate:'400',total_salary:'3200.00',extra:'100.01',paid:'1000.00',reserved:'0.00',debt:'2300.01',available:'2300.01'}));
     const exports=[];
     const historyQueries=[];
+    let historyMode='normal';
     await page.route('**/api/timesheet/**',async route=>{
       const url=new URL(route.request().url()),key=url.pathname.split('/').pop();
       if(key==='account-history'){
         historyQueries.push(Object.fromEntries(url.searchParams));
+        if(historyMode==='denied')return route.fulfill({status:403,json:{error:'Forbidden'}});
+        if(historyMode==='empty')return route.fulfill({json:{entries:[]}});
         return route.fulfill({json:{entries:[
           {kind:'register',id:27,state:'confirmed',company:'Компания Б',actual_date:'2026-11-25',amount:'800.00',whole_hours:2},
           {kind:'legacy',id:9,state:'confirmed',actual_date:'2026-11-10',amount:'200.00',whole_hours:null}
@@ -107,6 +110,22 @@ for(const width of [1440,390]){
     expect(historyQueries[0]).toEqual({user_id:'2',restaurant:'b',month:'2026-11-01'});
 
     await expect(page.locator('#monthly-accrual-metrics > div').filter({has:page.locator('dt',{hasText:'Зарезервировано'})}).locator('dd')).toHaveText('0,00 ₽');
+    await page.locator('#monthly-accrual-detail button').first().click();
+    // A denied history request must not expose the movements from the preceding visit.
+    historyMode='denied';
+    await page.locator('#monthly-accrual-rows button').click();
+    await expect(page.locator('#monthly-payment-history-status')).toHaveText('Нет доступа к этой операции');
+    await expect(page.locator('#monthly-payment-history')).toBeEmpty();
+    await page.locator('#monthly-accrual-detail button').first().click();
+    historyMode='empty';
+    await page.locator('#monthly-accrual-rows button').click();
+    await expect(page.locator('#monthly-payment-history-status')).toHaveText('Движений по этому счёту пока нет');
+    await expect(page.locator('#monthly-payment-history')).toBeEmpty();
+    await page.locator('#monthly-accrual-detail button').first().click();
+    historyMode='normal';
+    await page.locator('#monthly-accrual-rows button').click();
+    await expect(page.locator('#monthly-payment-history .movement')).toHaveCount(2);
+    await expect(page.locator('#monthly-payment-history-status')).toBeEmpty();
     await page.locator('#monthly-accrual-detail button').first().click();
     const download=page.waitForEvent('download');await page.locator('#monthly-accrual-export').click();await download;
     expect(exports[0].territory).toBe('20');

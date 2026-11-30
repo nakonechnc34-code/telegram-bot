@@ -376,6 +376,10 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
 /* Keep financial totals inside their cards, including large balances. */
 :is(#home-finance,#monthly-accrual-summary,#accruals-summary,#payment-summary,#payment-preview-summary)>div{min-width:0}
 :is(#home-finance,#monthly-accrual-summary,#accruals-summary,#payment-summary,#payment-preview-summary) strong{max-width:100%;overflow-wrap:anywhere;white-space:normal;font-variant-numeric:tabular-nums}
+
+/* Align comparable financial values without changing column order. */
+#monthly-accrual-table :is(th,td):nth-child(n+4):nth-child(-n+10),#payment-account-table :is(th,td):nth-child(n+5):nth-child(-n+9),#register-list :is(th,td):nth-child(n+4):nth-child(-n+5){text-align:right;font-variant-numeric:tabular-nums}
+#monthly-accrual-table td:nth-child(n+4):nth-child(-n+10),#payment-account-table td:nth-child(n+5):nth-child(-n+9),#register-list td:nth-child(n+4):nth-child(-n+5){white-space:nowrap}
 </style>
 <script src="/timesheet.js" defer></script>
 </head>

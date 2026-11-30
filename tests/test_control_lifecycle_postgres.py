@@ -289,7 +289,11 @@ def test_guest_onboarding_and_access_revocation(monkeypatch):
                     VALUES($1,$2,'review',$3::jsonb)""",task,manager_id,json.dumps({"comment":marker}))
                 history=await call(control.task_history,"/api/control/tasks/history",{"id":task},manager_desktop)
                 assert marker in json.dumps(history)
-                await call(control.review_guest_report,"/api/control/checks/operational/review",{"id":cid,"approved":False},token_admin,410)
+                reviewer="r"*64
+                await pool.execute("INSERT INTO control_sessions(token_hash,user_id,client_kind) VALUES($1,$2,'desktop')",
+                    hashlib.sha256(reviewer.encode()).hexdigest(),admin_id)
+                await call(control.review_guest_report,"/api/control/checks/operational/review",{"id":cid,"approved":False},token_admin,403)
+                await call(control.review_guest_report,"/api/control/checks/operational/review",{"id":cid,"approved":False},reviewer,410)
                 assert (await control.report_photo(req("/api/control/checks/report/photo",photo_body,token_manager))).status==200
                 assert await pool.fetchval("SELECT score FROM control_checks WHERE id=$1",cid)==100
                 print("Immediate guest report: photos, PDF, correction comments and retired review verified")

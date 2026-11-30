@@ -89,8 +89,12 @@ for(const width of [1440,390]){
     await expect(page.locator('#workspace-options-form')).toBeHidden();
     await expect(page.locator('#rounding-form')).toBeHidden();
     await openAttendanceNavigation(page);
+    const deniedCompanies=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/timesheet/payment-registers/companies'&&r.status()===403);
     await page.locator('aside nav [data-page="3"]').click();
-    await expect(page.locator('#reports-form [name=report_type] option[value=balances]')).toBeDisabled();
+    await deniedCompanies;
+    const balances=page.locator('#reports-form [name=report_type] option[value=balances]');
+    await expect(balances).toHaveJSProperty('disabled',true);
+    await expect(balances).toHaveJSProperty('hidden',true);
     await expect(page.locator('#report-company-field')).toBeHidden();
     expect(writes).toEqual([]);
   });

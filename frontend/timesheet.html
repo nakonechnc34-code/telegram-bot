@@ -410,16 +410,10 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
  #payment-create .register-controls>button{white-space:normal}
 }
 
-/* Desktop register list: keep filters aligned and historical tools visually separate. */
+/* Registers: approved major spacing and shared panel/control styles. */
 @media(min-width:1101px){
- #register-panel{display:grid;gap:16px}
- #register-panel>.panel{padding:18px}
- #register-panel>.panel>.filters{align-items:end;gap:10px}
- #register-panel>.panel>.filters>label{display:grid;gap:5px;font-size:12px;color:var(--muted)}
- #register-panel>.panel>.filters :is(input,select),#register-refresh{min-height:38px;font-size:13px;padding:6px 9px}
- #register-list :is(th,td){padding:9px 8px}
- #register-list th{font-size:12px}
- #register-list td button{min-height:36px;padding:5px 9px}
+ #register-panel:not([hidden]){display:grid;gap:18px}
+ #register-panel>.panel{padding:var(--pad)}
  #register-create-details{margin-top:16px;border-top:1px solid var(--line);padding-top:12px}
  #register-create-details>summary{cursor:pointer;color:var(--primary);font-weight:650}
  #legacy-period-panel>p{margin:8px 0;color:var(--muted)}

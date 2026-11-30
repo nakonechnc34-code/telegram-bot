@@ -19,7 +19,8 @@ def test_mobile_manager_evidence_remains_assignee_scoped(monkeypatch, kind):
     sql, *args = conn.fetchrow.call_args.args
     assert "t.id=$1 AND p.id=$2" in sql
     assert "t.assignee_id=$5" in sql
-    assert args == [42, 51, None, False, 17]
+    assert args == [42, 51, None, False, 17, True]
+    assert 'control_guest_evidence_public(c)' in sql
 
 
 def test_mobile_cannot_open_assignee_catalog(monkeypatch):

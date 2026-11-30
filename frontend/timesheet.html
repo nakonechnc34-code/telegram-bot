@@ -372,6 +372,10 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
 #monthly-payment-history .movement{border:1px solid var(--line);border-radius:var(--small);padding:10px;display:grid;gap:6px;min-width:0}
 #monthly-payment-history .movement .row{flex-wrap:wrap;gap:6px}
 #monthly-payment-history .movement p{margin:0;overflow-wrap:anywhere}
+
+/* Keep financial totals inside their cards, including large balances. */
+:is(#home-finance,#monthly-accrual-summary,#accruals-summary,#payment-summary,#payment-preview-summary)>div{min-width:0}
+:is(#home-finance,#monthly-accrual-summary,#accruals-summary,#payment-summary,#payment-preview-summary) strong{max-width:100%;overflow-wrap:anywhere;white-space:normal;font-variant-numeric:tabular-nums}
 </style>
 <script src="/timesheet.js" defer></script>
 </head>

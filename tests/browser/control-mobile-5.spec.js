@@ -12,6 +12,7 @@ test('Mobile 5 session and navigation guest='+guest,async({page})=>{
  expect(route.request().headers().authorization).toBe('Bearer test-mobile');
  if(key==='me')return route.fulfill({json:{full_name:'Test',mystery_guest:guest,can_assign:false}});
  if(key==='checks')return route.fulfill({json:{checks:[]}});
+ if(key==='tasks'&&!guest)return route.fulfill({json:{tasks:[],user_id:1}});
  if(key==='logout')return route.fulfill({json:{ok:true}});
  return route.fulfill({status:403,json:{error:'forbidden'}});
  }
@@ -32,6 +33,6 @@ test('Mobile 5 session and navigation guest='+guest,async({page})=>{
  await expect(page.locator('#login')).toBeVisible();
  await expect(page.locator('#navigation')).toBeHidden();
  expect(await page.evaluate(()=>sessionStorage.getItem('wokker_control_mobile_token'))).toBeNull();
- expect(calls).not.toContain('tasks');
+ if(guest)expect(calls).not.toContain('tasks');else expect(calls).toContain('tasks');
 });
 }

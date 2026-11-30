@@ -40,31 +40,8 @@ async function request(path,body,kind='json',authenticate=true){
 function handle(e){if(e.name==='AbortError'||e.message==='stale')return;if(e.status===401||e.status===403){loginNeeded(e.message);return}status(e.message||'Нет соединения.',true)}
 function action(parent,label,fn){const b=add(parent,'button',label);b.type='button';b.onclick=async()=>{if(b.disabled)return;b.disabled=true;const epoch=generation;try{await fn()}catch(e){if(epoch===generation)handle(e)}finally{if(b.isConnected)b.disabled=false}};return b}
 function photo(parent,label,path,body,onLoaded){if(!body.photo_id)return;const box=add(parent,'div');action(box,label,async()=>{const epoch=generation;const blob=await request(path,body,'photo');if(epoch!==generation||!box.isConnected)return;const src=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(Error('Не удалось открыть фото.'));reader.readAsDataURL(blob)});if(epoch!==generation||!box.isConnected)return;const img=add(box,'img','','photo');img.src=src;img.alt=label;if(onLoaded){try{await img.decode()}catch(e){img.remove();throw Error('Не удалось открыть фото.')}if(epoch!==generation||!box.isConnected)return;onLoaded()}box.querySelector('button').remove()})}
-function privacyReview(root,review){
- const box=add(root,'section','','privacy-review');
- add(box,'h2','Проверка конфиденциальности');
- add(box,'p',review.published?'Материалы согласованы.':'Материалы не опубликованы.');
- add(box,'p','Доступно только HR и супер-администратору. Проверьте, что ответы, комментарии и фотографии не позволяют установить личность тайного гостя. Не публикуйте материалы при наличии таких сведений.','muted');
- const raw=add(box,'details');add(raw,'summary','Исходные ответы');add(raw,'pre',JSON.stringify(review.answers,null,2));
- if(review.comments.length){add(box,'h3','Комментарии к устранению');for(const comment of review.comments)add(box,'p',comment)}
- const total=review.before.length+review.after.length;let opened=0;
- const progress=add(box,'p','Проверено фотографий: 0 из '+total,'muted');
- const confirm=add(box,'label');const cb=add(confirm,'input');cb.type='checkbox';add(confirm,'span','Я проверил все материалы. Они не раскрывают личность тайного гостя.');
- const publish=action(box,'Согласовать публикацию',async()=>{
-   if(!review.complete||opened!==total||!cb.checked)return;
-   await request('checks/operational/review',{id,revision:review.revision,approved:true});await load()
- });
- const update=()=>{publish.disabled=!review.complete||opened!==total||!cb.checked;progress.textContent='Проверено фотографий: '+opened+' из '+total};
- cb.onchange=update;update();
- const viewed=()=>{opened++;update()};
- if(!review.complete)add(box,'p','Материалы превышают предел проверки. Публикация недоступна.','muted');
- for(const p of review.before)photo(box,'Проверить фото до · '+p.photo_id,'checks/report/photo',{id,photo_id:p.photo_id},viewed);
- for(const p of review.after)photo(box,'Проверить фото после · '+p.photo_id,'checks/operational/evidence',{id:p.task_id,kind:'after',photo_id:p.photo_id},viewed);
- if(review.published)action(box,'Отозвать согласование',async()=>{await request('checks/operational/review',{id,revision:review.revision,approved:false});await load()});
-}
 function render(r){
  const root=$('report');root.replaceChildren();
- if(r.review_required)add(root,'p','Материалы гостевого аудита ожидают проверки конфиденциальности. В PDF до согласования доступны только оценка и структурированные результаты.','privacy-notice');
  const cover=add(root,'section');add(cover,'h2',r.title);add(cover,'p',r.restaurant_name+' · '+date(r.completed_at),'muted');
  const metrics=add(cover,'div','','metrics');
  for(const [label,value] of [['Итог',score(r.score)],['Нарушения',r.violations.length],['Критические',r.critical_count],['Фото',r.photo_count]]){const box=add(metrics,'div','','metric');add(box,'span',label);add(box,'strong',value)}
@@ -76,7 +53,6 @@ function render(r){
  for(const v of r.violations){const box=add(violations,'div','','violation');add(box,'strong',v.text+(v.critical?' · Критическое':''));if(v.comment)add(box,'p',v.comment);const t=v.correction;add(box,'p',t?(labels[t.status]||'Нет данных')+' · Срок: '+date(t.due_at)+(t.overdue?' · Просрочено':''):'Сведения об исправлении недоступны.',t?.overdue?'overdue':'muted');if(v.repeat?.previous_failed)add(box,'p','Повтор: '+v.repeat.consecutive+' подряд');const e=add(box,'div','','evidence');photo(e,'Фото до','checks/report/photo',{id,photo_id:v.before_photo_id});if(t?.after_photo_ids?.length)photo(e,'Последнее фото после','checks/operational/evidence',{id:t.id,kind:'after',photo_id:t.after_photo_ids[0]})}
  const detail=add(root,'section');add(detail,'h2','Полный чек-лист');
  for(const s of r.sections){add(detail,'h3',s.title+' · '+score(s.score));for(const q of s.items){const box=add(detail,'div','','question');add(box,'strong',q.text);add(box,'p',labels[q.status]||'Нет оценки',q.status==='failed'?'failed':q.status==='passed'?'passed':'muted');if(q.value!=null)add(box,'p','Ответ: '+({yes:'Да',no:'Нет',na:'Не применимо',photo:'Фото'}[q.value]||String(q.value)));if(q.comment)add(box,'p',q.comment);photo(box,'Показать фото','checks/report/photo',{id,photo_id:q.photo_id})}}
- if(r.privacy_review)privacyReview(root,r.privacy_review);
  add(root,'p','Аудитор: личность скрыта · Сформировано '+date(r.generated_at),'muted');
 }
 async function load(){clear();$('login').hidden=true;status('Проверка доступа…');if(!valid){status('Некорректная ссылка на отчёт.',true);return}if(!token){loginNeeded('Войдите для просмотра отчёта.');return}const epoch=generation;try{const data=await request('checks/operational',{id});if(epoch!==generation)return;render(data.report);$('back-control').href=key===mobileKey?'/control/mobile':'/control';$('workspace').hidden=false;status('')}catch(e){if(epoch===generation)handle(e)}}

@@ -662,11 +662,6 @@ async def operational_report(request):
             guest_audit = row.get("is_guest_audit",definition.get("category")=="mystery_guest")
             review_required = bool(guest_audit and not row.get("evidence_public",False))
             pending = guest_report_pending(user,row,definition) or (pdf and review_required)
-            review = None
-            if not pdf and guest_audit and _is_hr_or_super(user) and not mobile_session(user):
-                review = await guest_review_material(conn,row["id"])
-                review.update({"revision":str(row["guest_evidence_revision"]),"published":row["evidence_public"],
-                               "answers":json.loads(row["answers"]) if isinstance(row["answers"],str) else row["answers"]})
             photo_rows = await conn.fetch("SELECT id,question_key FROM control_check_photos WHERE check_id=$1", row["id"])
             history = await conn.fetch("""SELECT c.completed_at,c.score,c.answers,
                 ARRAY(SELECT p.question_key FROM control_check_photos p WHERE p.check_id=c.id) AS photo_keys
@@ -744,8 +739,6 @@ async def operational_report(request):
     result["review_required"] = review_required
     if pending:
         result["photo_count"] = len(photo_rows)
-    if review is not None:
-        result["privacy_review"] = review
     if pdf:
         from routes.control_operational_pdf import render_operational_pdf
         data = await asyncio.to_thread(render_operational_pdf,result,evidence)
@@ -757,32 +750,11 @@ async def operational_report(request):
 
 @routes.post("/api/control/checks/operational/review")
 async def review_guest_report(request):
-    """Publish/revoke the inspected revision; never change the audit or grant access."""
+    """Legacy review endpoint retired; completed reports publish automatically."""
     user = await control_user(request)
     if not user or not _is_hr_or_super(user) or is_mystery_guest(user) or mobile_session(user):
         return web.json_response({"error":"forbidden"},status=403,headers=NO_STORE)
-    try:
-        body = await request.json()
-        cid, revision, approved = body["id"], body["revision"], body["approved"]
-        if not valid_control_id(cid) or type(approved) is not bool or not isinstance(revision,str) or not revision.isascii() or not revision.isdecimal() or len(revision)>19 or not 0<=int(revision)<2**63:
-            raise ValueError()
-    except (ValueError,TypeError,KeyError):
-        return web.json_response({"error":"invalid_review"},status=400,headers=NO_STORE)
-    async with db.get_pool(request.app).acquire() as conn:
-        async with conn.transaction():
-            row=await conn.fetchrow("""SELECT c.guest_evidence_revision FROM control_checks c
-                JOIN control_template_versions v ON v.id=c.version_id WHERE c.id=$1 AND c.completed_at IS NOT NULL
-                AND (c.guest_id IS NOT NULL OR v.definition->>'category'='mystery_guest') FOR UPDATE OF c""",cid)
-            if not row:
-                return web.json_response({"error":"not_found"},status=404,headers=NO_STORE)
-            if row["guest_evidence_revision"]!=int(revision):
-                return web.json_response({"error":"review_stale"},status=409,headers=NO_STORE)
-            if approved and not (await guest_review_material(conn,cid))["complete"]:
-                return web.json_response({"error":"review_material_limit"},status=413,headers=NO_STORE)
-            await conn.execute("""UPDATE control_checks SET guest_evidence_reviewed_revision=CASE WHEN $2 THEN guest_evidence_revision ELSE NULL END,
-                guest_evidence_reviewed_at=CASE WHEN $2 THEN NOW() ELSE NULL END,
-                guest_evidence_reviewed_by=CASE WHEN $2 THEN $3::bigint ELSE NULL END WHERE id=$1""",cid,approved,user["user_id"])
-    return web.json_response({"published":approved},headers=NO_STORE)
+    return web.json_response({"error":"review_retired"},status=410,headers=NO_STORE)
 
 
 @routes.post("/api/control/checks/report/photo")

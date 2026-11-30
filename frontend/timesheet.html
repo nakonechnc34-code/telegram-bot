@@ -430,6 +430,12 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
  #settings-navigation button{white-space:normal}
  #rates-panel .tablebox+h3{margin-top:18px}
 }
+
+/* Desktop calendar geometry follows the approved calendarwrap fixture. */
+@media(min-width:1101px){
+ #matrix-scroll td:not(:first-child):not(:nth-child(2)){padding:2px 6px}
+ #matrix-scroll .cell-button{min-width:37px;padding:4px 6px}
+}
 </style>
 <script src="/timesheet.js" defer></script>
 </head>

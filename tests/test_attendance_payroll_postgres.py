@@ -242,7 +242,17 @@ def test_matrix_restaurant_scope_postgres(monkeypatch):
                     (2,'2026-11-19','b','work',480),(3,'2026-11-19','a','work',480),(4,'2026-11-19','a','work',480);
                 ALTER TABLE users ADD COLUMN personnel_number text;
                 CREATE TEMP TABLE control_guest_identity_history (user_id bigint);
-                INSERT INTO control_guest_identity_history VALUES (4)""")
+                INSERT INTO control_guest_identity_history VALUES (4);
+                ALTER TABLE users ADD COLUMN permissions jsonb;
+                UPDATE users SET permissions='{"timesheet_access":true}' WHERE user_id IN (10,99);
+                CREATE TEMP TABLE timesheet_cell_edits (id bigint,user_id bigint,work_date date,actor_name text,
+                    created_at timestamp,reason text,before_cell jsonb,after_cell jsonb,old_restaurant text,new_restaurant text);
+                INSERT INTO timesheet_cell_edits VALUES
+                    (1,1,'2026-11-19','HR',NOW(),'Own',NULL,NULL,'a','a'),
+                    (2,1,'2026-11-19','HR',NOW(),'Outside move',NULL,NULL,'b','a'),
+                    (3,2,'2026-11-19','HR',NOW(),'Outside employee',NULL,NULL,'b','b'),
+                    (4,3,'2026-11-19','HR',NOW(),'Current guest',NULL,NULL,'a','a'),
+                    (5,4,'2026-11-19','HR',NOW(),'Former guest',NULL,NULL,'a','a')""")
         monkeypatch.setattr(timesheet, "get_conn", lambda: nullcontext(conn))
         for start, end in [("2026-11-16", "2026-11-22"), ("2026-11-01", "2026-11-30")]:
             for actor in (10, 20, 30, 1):
@@ -262,6 +272,26 @@ def test_matrix_restaurant_scope_postgres(monkeypatch):
         assert {e['user_id'] for e in timesheet._sync_timesheet_matrix(99,'2026-11-01','2026-11-30',True)} == {2}
         assert {e['user_id'] for e in timesheet._sync_timesheet_matrix(30,'2026-11-01','2026-11-30',True)} == {1,2,3,4}
         tu = {'user_id':10,'position':'Территориальный управляющий'}
+        from datetime import date
+        day=date(2026,11,19)
+        assert timesheet._check_can_edit_user(tu,1)
+        for employee in (2,3,4):
+            assert not timesheet._check_can_edit_user(tu,employee)
+            assert timesheet._sync_save_cell(10,employee,day,8,'work','a') == 'forbidden'
+            assert timesheet._sync_cell_edit_history(tu,employee,day,2**63-1)['entries'] == []
+        assert timesheet._sync_save_cell(10,1,day,8,'work','a') is False
+        assert timesheet._sync_save_cell(10,1,date(2026,11,17),8,'work','a') == 'forbidden'
+        assert [row['id'] for row in timesheet._sync_cell_edit_history(tu,1,day,2**63-1)['entries']] == [1]
+        hr={'user_id':30,'is_admin':True,'position':'HR'}
+        assert timesheet._check_can_edit_user(hr,4)
+        assert [row['id'] for row in timesheet._sync_cell_edit_history(hr,4,day,2**63-1)['entries']] == [5]
+        assert timesheet._sync_save_cell(30,4,day,8,'work','a') is False
+        with conn.cursor() as cur:
+            cur.execute("UPDATE users SET permissions='{}' WHERE user_id=10")
+        assert timesheet._sync_save_cell(10,1,day,8,'work','a') == 'forbidden'
+        with conn.cursor() as cur:
+            cur.execute("UPDATE users SET permissions='{\"timesheet_access\":true}' WHERE user_id=10")
+
         def report(restaurant='', territory=''):
             return timesheet._sync_report_center(tu,'hours','2026-11-01','2026-11-30',restaurant,territory,'',None)
         assert [(row[0],row[1]) for row in report()['rows']] == [('Cook','A')]

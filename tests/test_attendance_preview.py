@@ -522,3 +522,80 @@ def test_report_center_hours_scope_and_import_precedence():
     sheet=load_workbook(BytesIO(_report_center_excel(report))).active
     assert sheet["A3"].data_type=="s" and sheet["A3"].value=="=literal"
     assert sheet["C3"].value==2
+
+
+def test_timesheet_role_permissions_at_login_and_existing_session_http():
+    """Real role/permission helpers; no database reads for denied requests."""
+    import asyncio
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+    from routes import timesheet
+
+    async def scenario():
+        app = web.Application()
+        app.router.add_post("/login", timesheet.timesheet_login)
+        app.router.add_get("/restaurants", timesheet.handle_timesheet_restaurants)
+        app.router.add_get("/workspace", timesheet.handle_workspace_settings)
+        app.router.add_post("/workspace", timesheet.handle_workspace_settings)
+        app.router.add_get("/audit", timesheet.handle_workspace_audit)
+        app.router.add_get("/reports", timesheet.handle_report_center)
+        cases = [
+            ("super", {"is_super_admin": True}, True, True),
+            ("hr", {"is_admin": True, "position": "HR"}, True, True),
+            ("tu", {"position": "Территориальный управляющий", "permissions": {"timesheet_access": True}}, True, False),
+            ("tu_without_permission", {"position": "Территориальный управляющий", "permissions": {}}, False, False),
+            ("us", {"position": "Управляющий сменой", "permissions": {"timesheet_access": True}}, False, False),
+            ("employee", {"position": "Повар", "permissions": {"timesheet_access": True}}, False, False),
+            ("non_hr_admin", {"is_admin": True, "position": "Повар"}, False, False),
+            ("hr_position_only", {"position": "HR", "permissions": {"timesheet_access": True}}, False, False),
+            ("private_guest", {"is_super_admin": True, "position": " Тайный гость "}, False, False),
+            ("fired", {"is_super_admin": True, "is_fired": True}, False, False),
+        ]
+        headers = {"Authorization": "Bearer existing-token"}
+        async with TestClient(TestServer(app)) as client:
+            for label, role, allowed, privileged in cases:
+                user = dict(role, user_id=42, password_hash="test")
+                calls = []
+                async def run(fn, *args):
+                    if fn in (timesheet._sync_get_user_by_login, timesheet._sync_timesheet_session):
+                        return user
+                    calls.append(fn)
+                    if fn is timesheet._sync_timesheet_create:
+                        return None
+                    if fn is timesheet._sync_timesheet_restaurants:
+                        return []
+                    if fn is timesheet._sync_workspace_settings:
+                        return {"can_manage": privileged}
+                    if fn is timesheet._sync_workspace_audit:
+                        return []
+                    if fn is timesheet._sync_report_center:
+                        return {"title": "test", "rows": []}
+                    raise AssertionError(fn)
+                with patch.object(timesheet, "_run", side_effect=run), patch.object(
+                    timesheet, "validate_login_data", return_value=({"login": "test", "password": "test"}, None)
+                ), patch.object(timesheet, "verify_password", return_value=True), patch.object(
+                    timesheet, "_check_rate_limit", return_value=True
+                ), patch.object(timesheet, "_reset_rate_limit"):
+                    response = await client.post("/login", json={"login": "test", "password": "test"})
+                    assert response.status == (200 if allowed else 403), label
+                    await response.read()
+                    assert calls == ([timesheet._sync_timesheet_create] if allowed else []), label
+                    for method, url, permitted, expected_fn, body in [
+                        ("GET", "/restaurants", allowed, timesheet._sync_timesheet_restaurants, None),
+                        ("GET", "/workspace", allowed, timesheet._sync_workspace_settings, None),
+                        ("POST", "/workspace", privileged, timesheet._sync_workspace_settings,
+                         {"name": "Test", "suggestions": True, "revision": 0, "default_month": None}),
+                        ("GET", "/audit", privileged, timesheet._sync_workspace_audit, None),
+                        ("GET", "/reports?kind=balances&date_from=2026-11-01&date_to=2026-11-30",
+                         privileged, timesheet._sync_report_center, None),
+                    ]:
+                        calls.clear()
+                        kwargs = {"headers": headers}
+                        if body is not None:
+                            kwargs["json"] = body
+                        response = await client.request(method, url, **kwargs)
+                        assert response.status == (200 if permitted else 403), (label, method, url)
+                        await response.read()
+                        assert calls == ([expected_fn] if permitted else []), (label, method, url)
+
+    asyncio.run(scenario())

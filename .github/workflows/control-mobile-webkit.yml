@@ -19,7 +19,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: npm ci
+      - run: npm install --no-audit --no-fund
       - run: npx playwright install --with-deps webkit
       - run: npx playwright test control-mobile-5.spec.js control-v3-workspaces.spec.js --browser=webkit
       - uses: actions/upload-artifact@v4

@@ -454,6 +454,26 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
  #register-create-details>summary{cursor:pointer;color:var(--primary);font-weight:650}
  #legacy-period-panel>p{margin:8px 0;color:var(--muted)}
 }
+
+/* Desktop upload: compact file area, import steps and saved report filters. */
+@media(min-width:1101px){
+ #upload-file-panel{gap:16px}
+ #upload-file-panel>.stack{gap:16px}
+ #upload-file-panel .panel,#upload-history-panel{padding:18px}
+ #import-form>.field{margin-bottom:12px;font-size:12px}
+ #import-restaurant{min-height:38px;font-size:13px}
+ #attendance-drop,#upload-processing{min-height:240px;padding:18px;gap:8px}
+ #attendance-drop .sheetart,#upload-processing .sheetart{width:110px;height:68px}
+ #attendance-drop h3,#upload-processing h3{font-size:19px}
+ #attendance-drop .actions>button{min-height:38px;padding:6px 12px}
+ #attendance-steps{gap:12px}
+ #attendance-steps .stepnum{width:30px;height:30px}
+ #upload-history-panel .filters{gap:10px;align-items:end}
+ #upload-history-panel .filters>label{display:grid;gap:5px;font-size:12px;color:var(--muted)}
+ #upload-history-panel .filters :is(input,select),#refresh-attendance-history{min-height:38px;font-size:13px;padding:6px 9px}
+ #attendance-history-table :is(th,td){padding:9px 8px}
+ #attendance-history-table th{font-size:12px}
+}
 </style>
 <script src="/timesheet.js" defer></script>
 </head>

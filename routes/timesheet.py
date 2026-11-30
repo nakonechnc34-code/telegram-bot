@@ -155,7 +155,8 @@ def _check_can_edit_user(editor_user, target_uid):
         return False
     with get_conn() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            cur.execute("SELECT restaurant_key, position FROM users WHERE user_id = %s", (target_uid,))
+            cur.execute("""SELECT restaurant_key, position FROM users u WHERE user_id = %s
+                AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=u.user_id)""", (target_uid,))
             target = cur.fetchone()
             if not target or _private_guest(target):
                 return False
@@ -499,17 +500,19 @@ def _sync_save_cell(user_id, target_uid, work_date, hours, status, restaurant_ke
     with get_conn() as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT pg_advisory_xact_lock(814726, 2)")
-            cur.execute("SELECT 1 FROM attendance_import_days WHERE user_id = %s AND work_date = %s LIMIT 1",
-                        (target_uid, work_date))
-            if cur.fetchone():
-                return False
-            cur.execute("SELECT * FROM users WHERE user_id = %s", (user_id,))
+            cur.execute("SELECT * FROM users WHERE user_id = %s FOR UPDATE", (user_id,))
             actor_row = cur.fetchone()
             if not actor_row:
                 return "forbidden"
             actor = dict(zip([d[0] for d in cur.description], actor_row))
+            if not _timesheet_role_allowed(actor) or not _sync_user_has_perm(actor, "timesheet_access"):
+                return "forbidden"
             if not _is_hr_or_super(actor):
-                cur.execute("SELECT restaurant_key FROM users WHERE user_id = %s", (target_uid,))
+                cur.execute("""SELECT u.restaurant_key FROM users u WHERE u.user_id = %s
+                    AND NOT COALESCE(u.is_fired,FALSE)
+                    AND lower(btrim(COALESCE(u.position,''))) <> 'тайный гость'
+                    AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=u.user_id)
+                    FOR UPDATE OF u""", (target_uid,))
                 target = cur.fetchone()
                 if not target:
                     return "forbidden"
@@ -524,6 +527,10 @@ def _sync_save_cell(user_id, target_uid, work_date, hours, status, restaurant_ke
                     return "forbidden"
                 if existing and not _restaurant_in_scope(actor, existing[0] or home, territory):
                     return "forbidden"
+            cur.execute("SELECT 1 FROM attendance_import_days WHERE user_id = %s AND work_date = %s LIMIT 1",
+                        (target_uid, work_date))
+            if cur.fetchone():
+                return False
             cur.execute("SELECT set_config('wokker.timesheet_edit_actor', %s, true), "
                         "set_config('wokker.timesheet_edit_reason', %s, true)", (str(user_id), reason))
             if hours <= 0 and status == 'work':
@@ -548,11 +555,15 @@ def _sync_cell_edit_history(user, employee, day, before):
             FROM timesheet_cell_edits h
             WHERE h.user_id=%s AND h.work_date=%s AND h.id<%s
               AND (%s OR (
-                (h.old_restaurant IS NULL OR h.old_restaurant IN (SELECT key FROM restaurants WHERE territory_manager_id=%s))
+                EXISTS (SELECT 1 FROM users target JOIN restaurants r ON r.key=target.restaurant_key
+                    WHERE target.user_id=h.user_id AND r.territory_manager_id=%s
+                    AND lower(btrim(COALESCE(target.position,''))) <> 'тайный гость')
+                AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=h.user_id)
+                AND (h.old_restaurant IS NULL OR h.old_restaurant IN (SELECT key FROM restaurants WHERE territory_manager_id=%s))
                 AND (h.new_restaurant IS NULL OR h.new_restaurant IN (SELECT key FROM restaurants WHERE territory_manager_id=%s))
                 AND COALESCE(h.new_restaurant,h.old_restaurant) IS NOT NULL))
             ORDER BY h.id DESC LIMIT 51
-        """, (employee,day,before,_is_hr_or_super(user),user["user_id"],user["user_id"]))
+        """, (employee,day,before,_is_hr_or_super(user),user["user_id"],user["user_id"],user["user_id"]))
         rows = cur.fetchall()
         return {"entries": rows[:50], "next_before": rows[49]["id"] if len(rows)>50 else None}
 

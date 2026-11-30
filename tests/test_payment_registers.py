@@ -230,6 +230,28 @@ def test_hr_hold_cannot_activate_unconfigured_policy(payout_database, monkeypatc
         operation(payout, "reserve")
     assert register.set_policy_hold(12, False, "Сверка завершена")["hold"]["actor_id"] == 12
     assert operation(payout, "reserve")["state"] == "reserved"
+    reserved = register.read_register(payout)
+    register.set_policy_hold(11, True, "Повторная сверка")
+    with pytest.raises(register.RegisterConflict, match="политика отключена"):
+        operation(payout, "approve")
+    assert register.read_register(payout) == reserved
+    register.set_policy_hold(12, False, "Сверка завершена")
+    approved = operation(payout, "approve")
+    register.set_policy_hold(11, True, "Банковская сверка")
+    confirmation = {"actual_date": DAY, "reference": "held-bank-transfer", "amount": Decimal("4200")}
+    operation_id = str(uuid4())
+    with pytest.raises(register.RegisterConflict, match="политика отключена"):
+        operation(payout, "confirm", operation_id=operation_id, **confirmation)
+    assert register.read_register(payout) == approved
+    account = register.recent_accounts(MONTH)[0]
+    assert account["paid"] == 0 and account["reserved"] == Decimal("4200")
+    register.set_policy_hold(12, False, "Банковская сверка завершена")
+    confirmed = operation(payout, "confirm", operation_id=operation_id, **confirmation)
+    assert confirmed["state"] == "confirmed"
+    assert operation(payout, "confirm", operation_id=operation_id, **confirmation) == confirmed
+    account = register.recent_accounts(MONTH)[0]
+    assert account["paid"] == Decimal("4200") and account["reserved"] == 0
+
 
 
 def test_cell_audit_tracks_committed_edits_and_restaurant_scope(payout_database):

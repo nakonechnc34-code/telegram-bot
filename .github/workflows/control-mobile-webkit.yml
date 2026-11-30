@@ -28,3 +28,10 @@ jobs:
           name: control-webkit-traces
           path: tests/browser/test-results/
           if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: control-webkit-visual-review
+          path: tests/browser/control-visual-review/
+          if-no-files-found: warn

@@ -7,11 +7,11 @@ ALTER TABLE control_checks ADD COLUMN IF NOT EXISTS guest_evidence_reviewed_by B
 
 CREATE OR REPLACE FUNCTION control_guest_evidence_public(c control_checks)
 RETURNS boolean LANGUAGE sql STABLE AS $$
- SELECT (c.guest_id IS NULL AND NOT EXISTS (
-   SELECT 1 FROM control_template_versions v WHERE v.id=c.version_id
+ SELECT (($1).guest_id IS NULL AND NOT EXISTS (
+   SELECT 1 FROM control_template_versions v WHERE v.id=($1).version_id
    AND v.definition->>'category'='mystery_guest'
- )) OR (c.completed_at IS NOT NULL AND c.guest_evidence_reviewed_at IS NOT NULL
-       AND c.guest_evidence_reviewed_revision IS NOT DISTINCT FROM c.guest_evidence_revision);
+ )) OR (($1).completed_at IS NOT NULL AND ($1).guest_evidence_reviewed_at IS NOT NULL
+       AND ($1).guest_evidence_reviewed_revision IS NOT DISTINCT FROM ($1).guest_evidence_revision);
 $$;
 
 CREATE OR REPLACE FUNCTION control_guest_evidence_check_revision()
@@ -45,3 +45,22 @@ FOR EACH ROW EXECUTE FUNCTION control_guest_evidence_photo_revision();
 DROP TRIGGER IF EXISTS control_guest_evidence_photo_revision ON control_task_photos;
 CREATE TRIGGER control_guest_evidence_photo_revision AFTER INSERT OR UPDATE ON control_task_photos
 FOR EACH ROW EXECUTE FUNCTION control_guest_evidence_photo_revision();
+
+-- Correction comments are part of the reviewed evidence, not just status transitions.
+CREATE OR REPLACE FUNCTION control_guest_evidence_history_revision()
+RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE check_key BIGINT;
+BEGIN
+ IF TG_OP='UPDATE' THEN
+   IF (NEW.task_id,NEW.details->>'comment') IS NOT DISTINCT FROM
+      (OLD.task_id,OLD.details->>'comment') THEN RETURN NEW; END IF;
+ ELSE
+   IF COALESCE(NEW.details->>'comment','')='' THEN RETURN NEW; END IF;
+ END IF;
+ SELECT check_id INTO check_key FROM control_tasks WHERE id=NEW.task_id;
+ UPDATE control_checks SET guest_evidence_revision=guest_evidence_revision+1 WHERE id=check_key;
+ RETURN NEW;
+END $$;
+DROP TRIGGER IF EXISTS control_guest_evidence_history_revision ON control_task_history;
+CREATE TRIGGER control_guest_evidence_history_revision AFTER INSERT OR UPDATE ON control_task_history
+FOR EACH ROW EXECUTE FUNCTION control_guest_evidence_history_revision();

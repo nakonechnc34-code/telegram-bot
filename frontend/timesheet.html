@@ -380,6 +380,11 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
 /* Align comparable financial values without changing column order. */
 #monthly-accrual-table :is(th,td):nth-child(n+4):nth-child(-n+10),#payment-account-table :is(th,td):nth-child(n+5):nth-child(-n+9),#register-list :is(th,td):nth-child(n+4):nth-child(-n+5){text-align:right;font-variant-numeric:tabular-nums}
 #monthly-accrual-table td:nth-child(n+4):nth-child(-n+10),#payment-account-table td:nth-child(n+5):nth-child(-n+9),#register-list td:nth-child(n+4):nth-child(-n+5){white-space:nowrap}
+
+/* Financial filters: prevent intrinsic control widths from expanding the layout. */
+:is(#monthly-accrual-panel,#payment-create,#register-panel) .filters>label{min-width:0;max-width:100%}
+:is(#monthly-accrual-panel,#payment-create,#register-panel) .filters :is(input,select){min-width:0;max-width:100%;box-sizing:border-box}
+@media(max-width:360px){:is(#monthly-accrual-panel,#payment-create,#register-panel) .filters{grid-template-columns:minmax(0,1fr)}:is(#monthly-accrual-panel,#payment-create,#register-panel) .filters :is(input,select){width:100%}}
 </style>
 <script src="/timesheet.js" defer></script>
 </head>

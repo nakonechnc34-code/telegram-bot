@@ -803,3 +803,25 @@ def test_financial_decisions_deny_unauthorized_roles(handler, user, error, expec
     assert asyncio.run(handler(req)).status == expected
     run.assert_not_called()
     req.json.assert_not_called()
+
+
+@pytest.mark.parametrize("user,territory,action", [
+    ({"user_id": 42, "position": "Территориальный управляющий"}, 99, "tu_confirm"),
+    ({"user_id": 42, "position": "Территориальный управляющий"}, 99, "submit"),
+    ({"user_id": 42, "position": "Территориальный управляющий"}, 42, "approve"),
+    ({"user_id": 42, "position": "Территориальный управляющий"}, 42, "reopen"),
+    ({"user_id": 42, "position": "Управляющий смены", "permissions": {"timesheet_access": True}}, 42, "submit"),
+    ({"user_id": 42, "is_super_admin": True}, 42, "approve"),
+    ({"user_id": 42, "is_admin": True, "position": "HR", "is_fired": True}, 42, "approve"),
+])
+def test_approval_transition_denies_before_mutation(user, territory, action, monkeypatch):
+    from datetime import date
+
+    cursor = mock_cursor(timesheet, monkeypatch)
+    cursor.fetchone.return_value = {"territory_manager_id": territory}
+    status, result = timesheet._sync_approval_transition(user, "a", date(2026, 11, 1), action, "reason", 0)
+    assert status == 403
+    assert result["error"] == "forbidden"
+    assert cursor.execute.call_count == 2
+    assert all("INSERT" not in call.args[0].upper() and "UPDATE" not in call.args[0].upper()
+               for call in cursor.execute.call_args_list)

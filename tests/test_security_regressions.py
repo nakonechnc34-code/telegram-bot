@@ -754,3 +754,35 @@ def test_payment_account_history_api_role_gate(user, error, expected, monkeypatc
         assert response.headers["Cache-Control"] == "no-store"
     else:
         run.assert_not_called()
+
+
+@pytest.mark.parametrize("handler_name", ["registers", "preview_register", "create_register", "register_details", "register_transition"])
+@pytest.mark.parametrize("user,error,expected", [
+    (None, 401, 401),
+    ({"is_admin": True, "position": "Территориальный управляющий"}, None, 403),
+    ({"is_admin": True, "position": "Управляющий смены", "permissions": {"timesheet_access": True}}, None, 403),
+    ({"position": "Повар", "permissions": {"timesheet_access": True}}, None, 403),
+])
+def test_payment_register_api_denies_unauthorized_roles(handler_name, user, error, expected, monkeypatch):
+    from routes import timesheet_payments
+
+    monkeypatch.setattr(timesheet_payments, "_timesheet_user", AsyncMock(return_value=(user, error)))
+    run = AsyncMock()
+    monkeypatch.setattr(timesheet_payments, "_run", run)
+    req = request()
+    response = asyncio.run(getattr(timesheet_payments, handler_name)(req))
+    assert response.status == expected
+    run.assert_not_called()
+    req.json.assert_not_called()
+
+
+@pytest.mark.parametrize("action", ["approve", "confirm"])
+def test_payment_register_super_admin_without_hr_cannot_approve(action, monkeypatch):
+    from routes import timesheet_payments
+
+    monkeypatch.setattr(timesheet_payments, "_timesheet_user", AsyncMock(return_value=({"is_super_admin": True}, None)))
+    run = AsyncMock()
+    monkeypatch.setattr(timesheet_payments, "_run", run)
+    response = asyncio.run(timesheet_payments.register_transition(request({"action": action})))
+    assert response.status == 403
+    run.assert_not_called()

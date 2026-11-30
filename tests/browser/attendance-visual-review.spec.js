@@ -187,8 +187,17 @@ for(const viewport of [{width:1440,height:900},{width:390,height:844}]) {
       await expect(page.locator('#monthly-accrual-metrics')).toContainText('Зарезервировано');
       await expect(reference.locator('#dialog')).toBeVisible();
       await expect(reference.locator('#dialog-title')).toContainText('Сотрудник Эпсилон');
-      await page.screenshot({path:testInfo.outputPath('visual','20-accrual-detail-working.png'),fullPage:true,animations:'disabled'});
-      await reference.screenshot({path:testInfo.outputPath('visual','20-accrual-detail-reference.png'),fullPage:true,animations:'disabled'});
+      // A modal lives in the viewport, not at a document-relative scroll offset.
+      for(const [target,selector] of [[page,'#monthly-accrual-detail'],[reference,'#dialog']]){
+        await target.evaluate(()=>window.scrollTo(0,0));
+        await target.locator(selector).evaluate(el=>el.scrollTop=0);
+        const bounds=await target.locator(selector).boundingBox();
+        expect(bounds.y).toBeGreaterThanOrEqual(-1);
+        expect(bounds.y+bounds.height).toBeLessThanOrEqual(viewport.height+1);
+        expect(bounds.x+bounds.width).toBeLessThanOrEqual(viewport.width+1);
+      }
+      await page.screenshot({path:testInfo.outputPath('visual','20-accrual-detail-working.png'),animations:'disabled'});
+      await reference.screenshot({path:testInfo.outputPath('visual','20-accrual-detail-reference.png'),animations:'disabled'});
       await page.locator('#monthly-accrual-detail').getByRole('button',{name:'Закрыть'}).click();
       await reference.locator('#dialog [data-action="close"]').evaluate(el=>el.click());
       expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);

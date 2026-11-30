@@ -786,3 +786,20 @@ def test_payment_register_super_admin_without_hr_cannot_approve(action, monkeypa
     response = asyncio.run(timesheet_payments.register_transition(request({"action": action})))
     assert response.status == 403
     run.assert_not_called()
+
+
+@pytest.mark.parametrize("handler", [timesheet.handle_decide_rate_request, timesheet.handle_accrual_approve, timesheet.handle_accrual_reject])
+@pytest.mark.parametrize("user,error,expected", [
+    (None, 401, 401),
+    ({"is_admin": True, "position": "Территориальный управляющий"}, None, 403),
+    ({"is_admin": True, "position": "Управляющий смены", "permissions": {"timesheet_access": True}}, None, 403),
+    ({"position": "Повар", "permissions": {"timesheet_access": True}}, None, 403),
+])
+def test_financial_decisions_deny_unauthorized_roles(handler, user, error, expected, monkeypatch):
+    monkeypatch.setattr(timesheet, "_timesheet_user", AsyncMock(return_value=(user, error)))
+    run = AsyncMock()
+    monkeypatch.setattr(timesheet, "_run", run)
+    req = request()
+    assert asyncio.run(handler(req)).status == expected
+    run.assert_not_called()
+    req.json.assert_not_called()

@@ -1196,7 +1196,7 @@ async def task_history(request):
     scope=await restaurant_scope(user)
     async with db.get_pool(request.app).acquire() as conn:
         rows=await conn.fetch("""SELECT CASE WHEN $5::boolean OR NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=h.actor_id) THEN h.actor_id ELSE NULL END AS actor_id,h.action,
-            CASE WHEN $5::boolean THEN h.details ELSE h.details::jsonb - 'assignee_id' - 'previous_assignee_id' END AS details,h.created_at FROM control_task_history h
+            CASE WHEN $5::boolean THEN h.details WHEN control_guest_evidence_public(c) THEN h.details::jsonb - 'assignee_id' - 'previous_assignee_id' ELSE h.details::jsonb - 'assignee_id' - 'previous_assignee_id' - 'comment' END AS details,h.created_at FROM control_task_history h
             JOIN control_tasks t ON t.id=h.task_id JOIN control_checks c ON c.id=t.check_id
             WHERE t.id=$1 AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2))
             AND ($3::boolean OR t.assignee_id=$4) ORDER BY h.id""",body["id"],scope,task_manager(user),user["user_id"],_is_hr_or_super(user))

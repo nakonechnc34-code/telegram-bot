@@ -359,6 +359,7 @@ def _sync_timesheet_matrix(user_id, date_from, date_to, include_imports=False, i
             params = []
             if not is_hr_or_super:
                 query += " AND lower(btrim(COALESCE(u.position, ''))) <> 'тайный гость'"
+                query += " AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=u.user_id)"
             if is_us:
                 query += " AND u.restaurant_key = %s"
                 params.append(u.get("restaurant_key"))
@@ -1619,6 +1620,9 @@ def _sync_approved_reports(user_id, date_from, date_to, only_me=False, identity=
             elif _is_tu(user):
                 sql += " AND s.restaurant_key IN (SELECT key FROM restaurants WHERE territory_manager_id=%s)"
                 params.append(user_id)
+                sql += """ AND NOT EXISTS (SELECT 1 FROM users target WHERE target.user_id=s.user_id
+                    AND lower(btrim(COALESCE(target.position,'')))='тайный гость')
+                    AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=s.user_id)"""
             elif not _is_hr_or_super(user):
                 return []
             if identity:

@@ -781,7 +781,7 @@ async def review_guest_report(request):
                 return web.json_response({"error":"review_material_limit"},status=413,headers=NO_STORE)
             await conn.execute("""UPDATE control_checks SET guest_evidence_reviewed_revision=CASE WHEN $2 THEN guest_evidence_revision ELSE NULL END,
                 guest_evidence_reviewed_at=CASE WHEN $2 THEN NOW() ELSE NULL END,
-                guest_evidence_reviewed_by=CASE WHEN $2 THEN $3 ELSE NULL END WHERE id=$1""",cid,approved,user["user_id"])
+                guest_evidence_reviewed_by=CASE WHEN $2 THEN $3::bigint ELSE NULL END WHERE id=$1""",cid,approved,user["user_id"])
     return web.json_response({"published":approved},headers=NO_STORE)
 
 

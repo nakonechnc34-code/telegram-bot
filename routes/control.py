@@ -751,6 +751,9 @@ async def operational_report(request):
 @routes.post("/api/control/checks/operational/review")
 async def review_guest_report(request):
     """Legacy review endpoint retired; completed reports publish automatically."""
+    user = await control_user(request)
+    if not user or not _is_hr_or_super(user) or is_mystery_guest(user) or mobile_session(user):
+        return web.json_response({"error":"forbidden"},status=403,headers=NO_STORE)
     return web.json_response({"error":"review_retired"},status=410,headers=NO_STORE)
 
 

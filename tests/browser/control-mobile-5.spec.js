@@ -13,8 +13,8 @@ test('Mobile 5 session and navigation guest='+guest,async({page})=>{
  const key=p.slice(13);calls.push(key);
  expect(route.request().headers().authorization).toBe('Bearer test-mobile');
  if(key==='me')return route.fulfill({json:{full_name:'Test',mystery_guest:guest,can_assign:false}});
- if(key==='checks')return route.fulfill({json:{checks:[]}});
- if(key==='tasks'&&!guest)return route.fulfill({json:{tasks:[],user_id:1}});
+ if(key==='checks')return route.fulfill({json:{checks:guest?[]:Array.from({length:10},(_,i)=>({id:i+1,definition:{title:'Аудит ресторана',sections:[]},restaurant_name:['Океания','Вернадка','ЦДМ'][i%3],restaurant_key:String(i%3),completed_at:new Date(Date.now()-i*86400000).toISOString(),score:82-i,can_complete:true}))}});
+ if(key==='tasks'&&!guest)return route.fulfill({json:{tasks:[{id:1,assignee_id:1,status:'new',description:'Проверить маркировку продукции',restaurant_name:'Океания',restaurant_key:'0',due_at:'2020-01-01T12:00:00Z'},{id:2,assignee_id:1,status:'review',description:'Устранить нарушение чистоты',restaurant_name:'ЦДМ',restaurant_key:'2'}],user_id:1}});
  if(key==='logout')return route.fulfill({json:{ok:true}});
  return route.fulfill({status:403,json:{error:'forbidden'}});
  }
@@ -28,7 +28,7 @@ test('Mobile 5 session and navigation guest='+guest,async({page})=>{
  await expect(page.locator('#navigation')).toBeVisible();
  await expect(page.locator('#view h1')).toHaveText(guest?'Мои проверки':'Обзор');
  if(guest){await expect(page.locator('[data-page=overview]')).toBeHidden();await expect(page.locator('[data-page=corrections]')).toBeHidden();}
- if(!guest){await capture(page,'mobile-5-overview');await page.locator('[data-page=reports]').click();await expect(page.locator('#view h1')).toHaveText('Аудиты');await capture(page,'mobile-5-audits-empty');await page.locator('[data-page=corrections]').click();await expect(page.locator('#view h1')).toHaveText('Задачи');await capture(page,'mobile-5-tasks-empty');}
+ if(!guest){await capture(page,'mobile-5-overview');await page.locator('[data-page=reports]').click();await expect(page.locator('#view h1')).toHaveText('Аудиты');await capture(page,'mobile-5-audits-populated');await page.locator('[data-page=corrections]').click();await expect(page.locator('#view h1')).toHaveText('Задачи');await capture(page,'mobile-5-tasks-populated');}
  await page.locator('[data-page=profile]').click();
  await expect(page.locator('#view h1')).toHaveText('Профиль');
  await expect(page.getByRole('button',{name:'Назначить проверку'})).toHaveCount(0);

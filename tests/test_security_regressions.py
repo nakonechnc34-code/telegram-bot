@@ -728,3 +728,29 @@ def test_workspace_dashboard_new_users_are_territorially_scoped(monkeypatch):
     assert "territory_manager_id = %s" in query
     assert "тайный гость" in query
     assert params == (42,)
+
+
+@pytest.mark.parametrize("user,error,expected", [
+    (None, 401, 401),
+    ({"is_admin": True, "position": "Территориальный управляющий"}, None, 403),
+    ({"is_admin": True, "position": "Управляющий смены", "permissions": {"timesheet_access": True}}, None, 403),
+    ({"position": "Повар", "permissions": {"timesheet_access": True}}, None, 403),
+    ({"is_super_admin": True}, None, 200),
+    ({"is_admin": True, "position": "HR"}, None, 200),
+])
+def test_payment_account_history_api_role_gate(user, error, expected, monkeypatch):
+    from routes import timesheet_payments
+    from datetime import date
+
+    monkeypatch.setattr(timesheet_payments, "_timesheet_user", AsyncMock(return_value=(user, error)))
+    run = AsyncMock(return_value={"entries": []})
+    monkeypatch.setattr(timesheet_payments, "_run", run)
+    req = request()
+    req.query = {"user_id": "7", "restaurant": "a", "month": "2026-11-01"}
+    response = asyncio.run(timesheet_payments.account_history(req))
+    assert response.status == expected
+    if expected == 200:
+        run.assert_awaited_once_with(timesheet_payments.store.account_payment_history, "a", date(2026, 11, 1), 7)
+        assert response.headers["Cache-Control"] == "no-store"
+    else:
+        run.assert_not_called()

@@ -209,12 +209,12 @@ def test_pdf_reference_density_review(tmp_path):
         assert txt.count("OPERATIONAL 3.0 /")>=7
         # A section band must not end a page without any question from that section.
         import re
-        for page in txt.split("\\f"):
+        for page in txt.split("\f"):
             if "Полные результаты" not in page:
                 continue
             lines=[line.strip() for line in page.splitlines() if line.strip()]
             for i,line in enumerate(lines):
-                match=re.match(r"^(Сервис|Продукт|Чистота и исправное состояние)\\s+\\d+ из",line)
+                match=re.match(r"^(Сервис|Продукт|Чистота и исправное состояние)\s+\d+ из",line)
                 if match:
                     prefix={"Сервис":"1.","Продукт":"2.","Чистота и исправное состояние":"3."}[match.group(1)]
                     assert any(l.startswith(prefix) for l in lines[i+1:]), (line,lines)

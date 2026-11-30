@@ -37,3 +37,5 @@ body{font-family:Arial,system-ui,-apple-system,sans-serif}.audit-toolbar{margin:
 
 /* Overdue corrections retain the existing status and action controls. */
 .correction-mobile-card.task-overdue{border-left:3px solid var(--red);background:#fffafa}.correction-mobile-card.task-overdue> .muted{color:#a90b20}.correction-mobile-card h2{font-size:13px;line-height:1.45;overflow-wrap:anywhere}.correction-mobile-card button{min-height:44px}.correction-mobile-card textarea{min-height:72px}
+
+.mobile-assignment-form{padding:11px;display:grid;gap:10px}.mobile-assignment-form h2{font-size:14px;margin:0}.mobile-assignment-form label{margin:0;min-width:0}.mobile-assignment-form select,.mobile-assignment-form input{width:100%;min-width:0;min-height:44px;box-sizing:border-box;font-size:16px}.mobile-assignment-form button{min-height:44px;width:100%}.mobile-assignment-form>div:empty{display:none}

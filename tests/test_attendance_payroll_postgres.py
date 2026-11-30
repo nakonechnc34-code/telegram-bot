@@ -225,7 +225,11 @@ def test_matrix_restaurant_scope_postgres(monkeypatch):
                 CREATE TEMP TABLE attendance_import_days
                 (user_id bigint, work_date date, restaurant_key text, status text, worked_minutes integer);
                 INSERT INTO users VALUES (1,'Cook','Cook','a',360,'hourly',false,'cook',false),
-                    (10,'TU','TU','a',0,'hourly',false,'tu',true),
+                    (10,'TU','Территориальный управляющий','a',0,'hourly',false,'tu',true),
+                    (99,'Other TU','Территориальный управляющий','b',0,'hourly',false,'other-tu',true),
+                    (2,'Outside','Cook','b',360,'hourly',false,'outside',false),
+                    (3,'Current private','Тайный гость','a',360,'hourly',false,'guest',false),
+                    (4,'Former private','Cook','a',360,'hourly',false,'former',false),
                     (20,'US','Управляющий сменой','a',0,'hourly',false,'us',true),
                     (30,'HR','HR','a',0,'hourly',false,'hr',true);
                 INSERT INTO restaurants VALUES ('a','A',10),('b','B',99);
@@ -234,10 +238,12 @@ def test_matrix_restaurant_scope_postgres(monkeypatch):
                     (1,'2026-11-17','b',7,'work',NULL,NULL),
                     (1,'2026-11-18',NULL,6,'work',NULL,NULL);
                 INSERT INTO attendance_import_days VALUES
-                    (1,'2026-11-19','a','work',242),(1,'2026-11-19','b','work',242)""")
+                    (1,'2026-11-19','a','work',242),(1,'2026-11-19','b','work',242),
+                    (2,'2026-11-19','b','work',480),(3,'2026-11-19','a','work',480),(4,'2026-11-19','a','work',480);
+                ALTER TABLE users ADD COLUMN personnel_number text;
+                CREATE TEMP TABLE control_guest_identity_history (user_id bigint);
+                INSERT INTO control_guest_identity_history VALUES (4)""")
         monkeypatch.setattr(timesheet, "get_conn", lambda: nullcontext(conn))
-        monkeypatch.setattr(timesheet, "_is_hr_or_super", lambda u: u["user_id"] == 30)
-        monkeypatch.setattr(timesheet, "_is_tu", lambda u: u["user_id"] == 10)
         for start, end in [("2026-11-16", "2026-11-22"), ("2026-11-01", "2026-11-30")]:
             for actor in (10, 20, 30, 1):
                 row = next(e for e in timesheet._sync_timesheet_matrix(actor, start, end, True) if e["user_id"] == 1)
@@ -252,6 +258,19 @@ def test_matrix_restaurant_scope_postgres(monkeypatch):
                     assert imported["b"]["minutes"] == 242
                     assert sum(cell["minutes"] for cell in imported.values()) == 485
                 assert ("b" in imported) == unrestricted
+        assert {e['user_id'] for e in timesheet._sync_timesheet_matrix(10,'2026-11-01','2026-11-30',True)} == {1}
+        assert {e['user_id'] for e in timesheet._sync_timesheet_matrix(99,'2026-11-01','2026-11-30',True)} == {2}
+        assert {e['user_id'] for e in timesheet._sync_timesheet_matrix(30,'2026-11-01','2026-11-30',True)} == {1,2,3,4}
+        tu = {'user_id':10,'position':'Территориальный управляющий'}
+        def report(restaurant='', territory=''):
+            return timesheet._sync_report_center(tu,'hours','2026-11-01','2026-11-30',restaurant,territory,'',None)
+        assert [(row[0],row[1]) for row in report()['rows']] == [('Cook','A')]
+        for restaurant,territory in [('b',''),('','99'),('a','99'),('b','10')]:
+            restricted=report(restaurant,territory)
+            assert restricted['rows']==[]
+            from io import BytesIO
+            from openpyxl import load_workbook
+            assert load_workbook(BytesIO(timesheet._report_center_excel(restricted))).active.max_row==2
     finally:
         conn.rollback()
         conn.close()
@@ -360,6 +379,9 @@ def test_approval_snapshot_cycle_postgres(monkeypatch):
             assert cur.fetchone() is None
             cur.execute("SELECT hourly_rate FROM timesheet_individual_rates WHERE user_id=94")
             assert cur.fetchone()[0] == Decimal("0")
+        with conn.cursor() as cur:
+            cur.execute("CREATE TABLE control_checks (guest_id bigint)")
+            cur.execute((root / "018_control_guest_identity_history.sql").read_text(encoding="utf-8"))
         monkeypatch.setattr(timesheet, "get_conn", lambda: nullcontext(conn))
         tu = {"user_id":10,"position":"Территориальный управляющий","is_admin":True}
         admin = {"user_id":30,"is_super_admin":True}
@@ -435,12 +457,17 @@ def test_approval_snapshot_cycle_postgres(monkeypatch):
         assert timesheet._sync_approved_reports(30,"2026-11-02","2026-11-15") == []
         assert timesheet._sync_approved_reports(20,"2026-11-01","2026-11-15") == []
         assert report(10)[0]["total_salary"] == Decimal("2970.00")
+        with conn.cursor() as cur:
+            cur.execute("INSERT INTO control_guest_identity_history(user_id,full_name,login) VALUES (1,'Cook','cook')")
+        assert report(10) == []
+        assert report(30)[0]["total_salary"] == Decimal("2970.00")
+        assert report(1,True)[0]["total_salary"] == Decimal("2970.00")
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM control_guest_identity_history WHERE user_id=1")
         assert report(20) == []
         assert report(1,True)[0]["total_salary"] == Decimal("2970.00")
         # Reproduce the CONTROL identity registry in the isolated payroll schema.
         with conn.cursor() as cur:
-            cur.execute("CREATE TABLE control_checks (guest_id bigint)")
-            cur.execute((root / "018_control_guest_identity_history.sql").read_text(encoding="utf-8"))
             cur.execute("""INSERT INTO users VALUES
                 (95,'Guest','Тайный гость','a',0,'hourly',false,'guest',false,false)""")
         assert timesheet._sync_create_rate_request(10,95,Decimal("600"),"Denied") == 404

@@ -256,30 +256,20 @@ def test_guest_onboarding_and_access_revocation(monkeypatch):
                     {"id":cid},token_manager))["report"]
                 assert manager_report["score"]==100
                 assert manager_report["restaurant_name"]=="Guest onboarding CI"
-                assert manager_report["privacy_pending"] and "privacy_review" not in manager_report
-                assert manager_report["sections"][0]["items"][0]["comment"]==""
-                assert manager_report["sections"][0]["items"][0]["photo_id"] is None
-                assert report["sections"][0]["items"][0]["comment"]==marker
+                assert not manager_report["privacy_pending"] and not manager_report["review_required"]
+                assert "privacy_review" not in manager_report
+                assert manager_report["sections"][0]["items"][0]["comment"]==marker
+                assert manager_report["sections"][0]["items"][0]["photo_id"]==str(before_id)
                 photo_body={"id":cid,"photo_id":str(before_id)}
-                assert (await control.report_photo(req("/api/control/checks/report/photo",photo_body,token_manager))).status==404
+                assert (await control.report_photo(req("/api/control/checks/report/photo",photo_body,token_manager))).status==200
                 assert (await control.report_photo(req("/api/control/checks/report/photo",photo_body,guest_token))).status==200
                 legacy=await call(control.check_report,"/api/control/checks/report",{"id":cid},token_manager)
-                assert legacy["report"]["answers"]=={} and marker not in json.dumps(legacy)
-                reviewer="r"*64
+                assert marker in json.dumps(legacy)
                 manager_desktop="m"*64
-                for token,actor in [(reviewer,admin_id),(manager_desktop,manager_id)]:
-                    await pool.execute("INSERT INTO control_sessions(token_hash,user_id,client_kind) VALUES($1,$2,'desktop')",
-                        hashlib.sha256(token.encode()).hexdigest(),actor)
+                await pool.execute("INSERT INTO control_sessions(token_hash,user_id,client_kind) VALUES($1,$2,'desktop')",
+                    hashlib.sha256(manager_desktop.encode()).hexdigest(),manager_id)
                 task=await pool.fetchval("""INSERT INTO control_tasks(check_id,question_key,description,assignee_id)
-                    VALUES($1,'0:0','Synthetic review fixture',$2) RETURNING id""",cid,manager_id)
-                private_review=(await call(control.operational_report,"/api/control/checks/operational",{"id":cid},reviewer))["report"]["privacy_review"]
-                assert private_review["complete"] and private_review["answers"]==answers
-                assert private_review["before"]==[{"photo_id":str(before_id)}]
-                body={"id":cid,"revision":private_review["revision"],"approved":True}
-                await call(control.review_guest_report,"/api/control/checks/operational/review",body,manager_desktop,403)
-                await call(control.review_guest_report,"/api/control/checks/operational/review",body,token_admin,403)
-                await call(control.review_guest_report,"/api/control/checks/operational/review",
-                    {**body,"revision":str(int(body["revision"])+1)},reviewer,409)
+                    VALUES($1,'0:0','Synthetic correction fixture',$2) RETURNING id""",cid,manager_id)
                 from routes import control_operational_pdf
                 real_renderer=control_operational_pdf.render_operational_pdf
                 seen=[]
@@ -287,36 +277,22 @@ def test_guest_onboarding_and_access_revocation(monkeypatch):
                     seen.append((data,evidence))
                     return real_renderer(data,evidence)
                 with patch.object(control_operational_pdf,"render_operational_pdf",side_effect=render):
-                    response=await control.operational_report(req("/api/control/checks/operational/pdf",{"id":cid},reviewer))
+                    response=await control.operational_report(req("/api/control/checks/operational/pdf",{"id":cid},token_manager))
                     assert response.status==200 and response.body.startswith(b"%PDF-")
-                    assert not seen[-1][1] and marker not in json.dumps(seen[-1][0])
-                await call(control.review_guest_report,"/api/control/checks/operational/review",body,reviewer)
-                published=(await call(control.operational_report,"/api/control/checks/operational",{"id":cid},token_manager))["report"]
-                assert not published["privacy_pending"] and published["sections"][0]["items"][0]["comment"]==marker
-                assert (await control.report_photo(req("/api/control/checks/report/photo",photo_body,token_manager))).status==200
+                    assert ("before",str(before_id)) in seen[-1][1] and marker in json.dumps(seen[-1][0])
                 after_id=await pool.fetchval("""INSERT INTO control_task_photos(task_id,uploaded_by,content_type,content)
                     VALUES($1,$2,'image/png',$3) RETURNING id""",task,manager_id,image.getvalue())
                 after_body={"id":task,"kind":"after","photo_id":str(after_id)}
-                assert (await control.operational_evidence_photo(req("/api/control/checks/operational/evidence",after_body,manager_desktop))).status==404
-                assert (await control.task_evidence_photo(req("/api/control/tasks/evidence/photo",after_body,manager_desktop))).status==404
-                assert (await control.report_photo(req("/api/control/checks/report/photo",photo_body,token_manager))).status==404
-                await call(control.review_guest_report,"/api/control/checks/operational/review",body,reviewer,409)
-                latest=(await call(control.operational_report,"/api/control/checks/operational",{"id":cid},reviewer))["report"]["privacy_review"]
-                assert latest["after"]==[{"photo_id":str(after_id),"task_id":str(task)}]
-                await call(control.review_guest_report,"/api/control/checks/operational/review",
-                    {**body,"revision":latest["revision"]},reviewer)
                 assert (await control.operational_evidence_photo(req("/api/control/checks/operational/evidence",after_body,manager_desktop))).status==200
+                assert (await control.task_evidence_photo(req("/api/control/tasks/evidence/photo",after_body,manager_desktop))).status==200
                 await pool.execute("""INSERT INTO control_task_history(task_id,actor_id,action,details)
                     VALUES($1,$2,'review',$3::jsonb)""",task,manager_id,json.dumps({"comment":marker}))
                 history=await call(control.task_history,"/api/control/tasks/history",{"id":task},manager_desktop)
-                assert marker not in json.dumps(history)
-                latest=(await call(control.operational_report,"/api/control/checks/operational",{"id":cid},reviewer))["report"]["privacy_review"]
-                assert latest["comments"]==[marker]
-                await call(control.review_guest_report,"/api/control/checks/operational/review",{**body,"revision":latest["revision"]},reviewer)
-                await call(control.review_guest_report,"/api/control/checks/operational/review",{**body,"revision":latest["revision"],"approved":False},reviewer)
-                assert (await control.report_photo(req("/api/control/checks/report/photo",photo_body,token_manager))).status==404
+                assert marker in json.dumps(history)
+                await call(control.review_guest_report,"/api/control/checks/operational/review",{"id":cid,"approved":False},token_admin,410)
+                assert (await control.report_photo(req("/api/control/checks/report/photo",photo_body,token_manager))).status==200
                 assert await pool.fetchval("SELECT score FROM control_checks WHERE id=$1",cid)==100
-                print("Guest report review: privacy, approved revision, photo/comment invalidation and revocation verified")
+                print("Immediate guest report: photos, PDF, correction comments and retired review verified")
 
 
                 # Simulate the already-created employee without permission; only explicit restoration is allowed.

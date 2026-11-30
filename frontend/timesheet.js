@@ -1056,7 +1056,7 @@ async function loadMonthlyPaymentHistory(row){
 function showMonthlyDetail(row){
     byId('monthly-accrual-title').textContent=row.full_name;
     byId('monthly-accrual-context').textContent=[row.personnel_number?'№ '+row.personnel_number:null,'ID '+row.user_id,row.restaurant_name,row.month_start.slice(5,7)+'.'+row.month_start.slice(0,4)].filter(Boolean).join(' · ');
-    const items=[['Часы HR',accrualHours(row.worked_minutes/60)],['Ставка',rub.format(row.rate)],['За часы',formatPaymentCents(monthlyMoney(row,'total_salary'))],['Доплаты',formatPaymentCents(monthlyMoney(row,'extra'))],['Начислено',formatPaymentCents(monthlyTotal(row))],...['paid','reserved','available','debt'].map((key,i)=>[['Выплачено','Зарезервировано','Доступно','Долг'][i],formatPaymentCents(monthlyMoney(row,key))]),['Статус',monthlyStatus(row)]];
+    const items=[['Часы HR',accrualHours(row.worked_minutes/60)],['Ставка',registerDisplayMoney(row.rate)],['За часы',formatPaymentCents(monthlyMoney(row,'total_salary'))],['Доплаты',formatPaymentCents(monthlyMoney(row,'extra'))],['Начислено',formatPaymentCents(monthlyTotal(row))],...['paid','reserved','available','debt'].map((key,i)=>[['Выплачено','Зарезервировано','Доступно','Долг'][i],formatPaymentCents(monthlyMoney(row,key))]),['Статус',monthlyStatus(row)]];
     const metrics=byId('monthly-accrual-metrics');metrics.replaceChildren();
     for(const [label,value] of items){const block=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=label;dd.textContent=value;if(label!=='Часы HR'&&label!=='Статус')dd.classList.add('amount');block.append(dt,dd);metrics.append(block);}
     byId('monthly-accrual-detail').showModal();
@@ -1068,7 +1068,7 @@ function monthlyParams(){
 function renderMonthlyAccruals(){
     const body=byId('monthly-accrual-rows');body.replaceChildren();
     for(const r of monthlyAccrualRows){
-        const row=fillPaymentRow(body,[r.full_name,r.restaurant_name,r.month_start.slice(5,7)+'.'+r.month_start.slice(0,4),accrualHours(r.worked_minutes/60),rub.format(r.rate),formatPaymentCents(monthlyMoney(r,'total_salary')),formatPaymentCents(monthlyMoney(r,'extra')),formatPaymentCents(monthlyTotal(r)),formatPaymentCents(monthlyMoney(r,'paid')),formatPaymentCents(monthlyMoney(r,'debt')),monthlyStatus(r),null]);
+        const row=fillPaymentRow(body,[r.full_name,r.restaurant_name,r.month_start.slice(5,7)+'.'+r.month_start.slice(0,4),accrualHours(r.worked_minutes/60),registerDisplayMoney(r.rate),formatPaymentCents(monthlyMoney(r,'total_salary')),formatPaymentCents(monthlyMoney(r,'extra')),formatPaymentCents(monthlyTotal(r)),formatPaymentCents(monthlyMoney(r,'paid')),formatPaymentCents(monthlyMoney(r,'debt')),monthlyStatus(r),null]);
         const name=document.createElement('strong');name.textContent=r.full_name;row.cells[0].replaceChildren(name);
         if(r.personnel_number){const number=document.createElement('small');number.textContent='№ '+r.personnel_number;row.cells[0].append(number);}
         if(r.territory_key){const territory=document.createElement('small');territory.textContent=r.territory_key==='unassigned'?'Без территории':'Территория ТУ №'+r.territory_key;row.cells[1].append(territory);}

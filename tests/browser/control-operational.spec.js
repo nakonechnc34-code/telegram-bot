@@ -81,3 +81,35 @@ test('large PostgreSQL bigint report identifier is transmitted exactly',async({p
  await page.goto(origin+'/control/operational#id=9223372036854775807');
  await expect(page.locator('#status')).toHaveText('Отчёт недоступен.');
 });
+
+
+test('Desktop HR must inspect evidence and attest before publishing guest report',async({page})=>{
+ await page.setViewportSize({width:1440,height:900});
+ await page.addInitScript(t=>sessionStorage.setItem('wokker_control_token',t),token);
+ let published=false,attempts=0;
+ const review={revision:'5',published:false,complete:true,before:[{photo_id:'7'}],after:[],comments:[],answers:{'0:0':{value:'no',comment:'Synthetic review text'}}};
+ await mount(page,(key,req)=>{
+  if(key==='checks/operational')return{json:{report:{...report,review_required:!published,privacy_review:{...review,published}}}};
+  if(key==='checks/report/photo')return{contentType:'image/png',body:png};
+  if(key==='checks/operational/review'){
+   expect(req.headers().authorization).toBe('Bearer '+token);
+   expect(req.postDataJSON()).toEqual({id:42,revision:'5',approved:!published});
+   attempts++;published=!published;return{json:{published}};
+  }
+  return{status:404,json:{error:'not_found'}};
+ });
+ await page.goto(origin+'/control/operational#id=42');
+ const approve=page.getByRole('button',{name:'Согласовать публикацию'});
+ await expect(approve).toBeDisabled();
+ await page.getByLabel('Я проверил все материалы. Они не раскрывают личность тайного гостя.').check();
+ await expect(approve).toBeDisabled();
+ await page.getByRole('button',{name:'Проверить фото до · 7',exact:true}).click();
+ await expect(page.getByText('Проверено фотографий: 1 из 1')).toBeVisible();
+ await expect(approve).toBeEnabled();
+ await approve.click();
+ await expect(page.getByText('Материалы согласованы.',{exact:true})).toBeVisible();
+ expect(attempts).toBe(1);
+ await page.getByRole('button',{name:'Отозвать согласование'}).click();
+ await expect(page.getByText('Материалы не опубликованы.',{exact:true})).toBeVisible();
+ expect(attempts).toBe(2);
+});

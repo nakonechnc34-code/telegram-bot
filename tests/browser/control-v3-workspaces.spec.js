@@ -436,3 +436,40 @@ test('Desktop report integrates Operational download, share and authorized onlin
  await expect(page.getByText('CI summary')).toBeVisible();
  expect(downloads).toBe(1);
 });
+
+
+test('Mobile serializes evidence uploads across question cards',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0uUAAAAASUVORK5CYII=','base64');
+ const definition={title:'Фотоаудит',sections:[{title:'Кухня',questions:[{text:'Фото первое',type:'yes_no_na',weight:1,photo_required:true},{text:'Фото второе',type:'yes_no_na',weight:1,photo_required:true}]}]};
+ let revision=0,draft=null;const photos=[];let release,entered;
+ const gate=new Promise(r=>release=r),pending=new Promise(r=>entered=r);
+ await mount(page,async(key,req)=>{
+ const body=req.postDataJSON();
+ if(key==='me')return{full_name:'Тест',can_assign:false};
+ if(key==='checks')return{checks:[{id:7,definition,restaurant_name:'Ресторан',restaurant_key:'a',can_complete:true,completed_at:null}]};
+ if(key==='tasks')return{tasks:[],user_id:2};
+ if(key==='checks/draft')return{draft,revision,photo_keys:photos};
+ if(key==='checks/draft/save'){expect(body.revision).toBe(revision);draft=body.draft;return{revision:++revision}}
+ if(key==='checks/photo'){expect(body.revision).toBe(revision);photos.push(body.question_key);if(photos.length===1){entered();await gate}return{revision:++revision,id:photos.length}}
+ return{__response:{status:403,json:{error:'forbidden'}}};
+ });
+ await page.addInitScript(()=>sessionStorage.setItem('wokker_control_mobile_token','test'));
+ await page.goto('http://control-v3.test/control/mobile');
+ await page.getByRole('button',{name:'Мои проверки',exact:true}).click();
+ await page.getByRole('button',{name:'Начать проверку'}).click();
+ const first=page.locator('.audit-question-card').filter({has:page.getByRole('heading',{name:'Фото первое',exact:true})});
+ const second=page.locator('.audit-question-card').filter({has:page.getByRole('heading',{name:'Фото второе',exact:true})});
+ for(const card of [first,second])await card.locator('input[type=file]').setInputFiles({name:'evidence.png',mimeType:'image/png',buffer:png});
+ await first.getByRole('button',{name:'Загрузить фото'}).click();
+ await pending;
+ try{
+ await second.getByRole('button',{name:'Загрузить фото'}).click();
+ await expect(page.locator('#status')).toContainText('Дождитесь завершения загрузки фотографии');
+ expect(photos).toEqual(['0:0']);
+ }finally{release()}
+ await expect(first).toContainText('Фото загружено');
+ await second.getByRole('button',{name:'Загрузить фото'}).click();
+ await expect(second).toContainText('Фото загружено');
+ expect(photos).toEqual(['0:0','0:1']);
+});

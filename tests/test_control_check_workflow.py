@@ -31,7 +31,8 @@ def test_guest_cannot_complete_foreign_check(setup_check):
     assert asyncio.run(control.complete_check(request)).status == 404
     query, *args = conn.fetchrow.call_args.args
     assert "c.guest_id=$3" in query
-    assert args == [42, [], 123]
+    assert args == [42, [], 123, 123]
+    assert 'c.rework_by=$4' in query
     conn.execute.assert_not_called()
 
 

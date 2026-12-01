@@ -53,3 +53,16 @@ def test_protected_response_headers(uploads, monkeypatch, filename, mime):
     if filename.endswith(".pdf"):
         assert response.headers["Content-Disposition"].startswith("attachment;")
         assert "untrusted" not in response.headers["Content-Disposition"]
+
+
+def test_register_upload_owner_uses_parameterized_insert(monkeypatch):
+    from unittest.mock import MagicMock
+    connection = MagicMock()
+    monkeypatch.setattr(files, "get_conn", connection)
+    filename = "a" * 32 + ".pdf"
+    files.register_upload_owner(filename, 42)
+    cursor = connection.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+    cursor.execute.assert_called_once_with(
+        "INSERT INTO protected_uploads (filename, owner_id) VALUES (%s, %s)",
+        (filename, 42),
+    )

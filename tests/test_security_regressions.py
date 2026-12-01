@@ -719,3 +719,17 @@ def test_workspace_dashboard_new_users_are_territorially_scoped(monkeypatch):
     assert "territory_manager_id = %s" in query
     assert "тайный гость" in query
     assert params == (42,)
+
+
+def test_change_password_preserves_current_hashed_session(monkeypatch):
+    admin = {"user_id": 42, "password_hash": "unused"}
+    monkeypatch.setattr(core, "get_admin_user", AsyncMock(return_value=(admin, None)))
+    monkeypatch.setattr(core, "verify_password", Mock(return_value=True))
+    monkeypatch.setattr(core, "hash_password", Mock(return_value="new-hash"))
+    cursor = mock_cursor(core, monkeypatch)
+    req = request({"old_password": "old", "new_password": "new-password"},
+                  [("Authorization", "Bearer current-session")])
+    assert asyncio.run(core.handle_admin_change_password(req)).status == 200
+    query, params = cursor.execute.call_args_list[1].args
+    assert "token != %s" in query
+    assert params == (42, "sha256:" + hashlib.sha256(b"current-session").hexdigest())

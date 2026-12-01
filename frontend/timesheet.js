@@ -1083,8 +1083,8 @@ function renderMonthlyAccruals(){
         if(r.territory_key){const territory=document.createElement('small');territory.textContent=r.territory_key==='unassigned'?'Без территории':'Территория ТУ №'+r.territory_key;row.cells[1].append(territory);}
         for(let i=3;i<=9;i++)row.cells[i].classList.add('numeric');
         const status=monthlyStatus(r),badge=document.createElement('span');
-        badge.className='badge '+({'Требуется сверка':'err','Выплачено':'ok','Есть резерв':'warn'}[status]||'info');badge.textContent=status;row.cells[10].replaceChildren(badge);
-        const button=document.createElement('button');button.type='button';button.className='quiet';button.textContent='Подробнее';button.onclick=()=>showMonthlyDetail(r);row.cells[11].replaceChildren(button);
+        badge.className='badge '+({'Требуется сверка':'err','Выплачено':'ok','Есть резерв':'warn'}[status]||'info');const dot=document.createElement('i');dot.setAttribute('aria-hidden','true');badge.append(dot,document.createTextNode(status));row.cells[10].replaceChildren(badge);
+        const button=document.createElement('button');button.type='button';button.className='quiet';button.innerHTML='<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-5-5 5 5-5 5"/></svg>Подробнее';button.onclick=()=>showMonthlyDetail(r);row.cells[11].replaceChildren(button);
     }
     const sum=key=>monthlyAccrualRows.reduce((n,r)=>n+monthlyMoney(r,key),0n);
     byId('monthly-earned').textContent=formatPaymentCents(sum('total_salary'));
@@ -2484,9 +2484,10 @@ function renderPaymentRegisters() {
         const button = document.createElement('button');
         button.type = 'button';
         button.textContent = 'Открыть №' + register.id;
+        button.className = 'quiet';
         button.addEventListener('click', () => openPaymentRegister(register.id));
         row.cells[4].classList.add('numeric');
-        const badge=document.createElement('span');badge.className='badge '+({draft:'info',reserved:'warn',approved:'info',confirmed:'ok',cancelled:'err'}[register.state]||'info');badge.textContent=paymentStates[register.state]||register.state;row.cells[5].replaceChildren(badge);
+        const badge=document.createElement('span');badge.className='badge '+({draft:'info',reserved:'warn',approved:'info',confirmed:'ok',cancelled:'err'}[register.state]||'info');const dot=document.createElement('i');dot.setAttribute('aria-hidden','true');badge.append(dot,document.createTextNode(paymentStates[register.state]||register.state));row.cells[5].replaceChildren(badge);
         row.cells[8].replaceChildren(button);
         if(register.created_at){const small=document.createElement('small');small.textContent=registerDisplayDate(register.created_at);row.cells[0].append(small);}
         if(register.coefficient){const small=document.createElement('small');small.textContent='Коэффициент '+formatDirectoryCoefficient(register.coefficient);row.cells[2].append(small);}
@@ -2589,8 +2590,13 @@ function renderPaymentExtras(){
         if(!territoryMatches(item.restaurant_key,'payment-extra-territory') || (restaurant&&restaurant!==item.restaurant_key) ||
            (month&&!item.month_start.startsWith(month)) || (state&&item.state!==state) ||
            (search&&![item.id,item.user_id,item.full_name].join(' ').toLocaleLowerCase('ru').includes(search)))continue;
-        const row=fillPaymentRow(rows,[item.full_name||'ID '+item.user_id,item.restaurant_name,item.month_start.slice(0,7),item.kind_name||'—',item.amount,supplementLabels[item.state]||item.state,item.creator_name||item.created_by,null]);
-        const button=document.createElement('button');button.type='button';button.className='quiet';button.textContent='Открыть заявку';button.onclick=()=>openSupplementDetail(item);row.cells[7].replaceChildren(button);
+        const row=fillPaymentRow(rows,[item.full_name||'ID '+item.user_id,item.restaurant_name,item.month_start.slice(5,7)+'.'+item.month_start.slice(0,4),item.kind_name||'—',registerDisplayMoney(item.amount),supplementLabels[item.state]||item.state,item.creator_name||item.created_by,null]);
+        row.cells[4].classList.add('numeric');
+        const badge=document.createElement('span');
+        badge.className='badge '+({approved:'ok',pending:'warn',rejected:'err',returned:'err'}[item.state]||'info');
+        const dot=document.createElement('i');dot.setAttribute('aria-hidden','true');
+        badge.append(dot,document.createTextNode(supplementLabels[item.state]||item.state));row.cells[5].replaceChildren(badge);
+        const button=document.createElement('button');button.type='button';button.className='quiet';button.innerHTML='<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-5-5 5 5-5 5"/></svg>Открыть заявку';button.onclick=()=>openSupplementDetail(item);row.cells[7].replaceChildren(button);
     }
     const empty=byId('payment-extra-empty');
     empty.hidden=rows.rows.length>0;

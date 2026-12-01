@@ -125,6 +125,10 @@ test('Desktop analytics shows correction cohorts and recurring tasks for chosen 
 for(const mobileWidth of [320,390,430]){
 test('Mobile audit saves, restores, reports and submits correction '+mobileWidth,async({page})=>{
  await page.setViewportSize({width:mobileWidth,height:844});
+ await page.addInitScript(()=>{
+  Object.defineProperty(navigator,'canShare',{configurable:true,value:data=>data.files?.length===1&&data.files[0] instanceof File});
+  Object.defineProperty(navigator,'share',{configurable:true,value:async data=>{window.sharedPDF={keys:Object.keys(data),name:data.files[0].name,type:data.files[0].type,bytes:await data.files[0].text()}}});
+ });
  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0uUAAAAASUVORK5CYII=','base64');
  const definition={title:'Аудит кухни',receipt_required:true,sections:[{title:'Кухня',questions:[
   {text:'Маркировка',type:'yes_no_na',weight:5,required:true}
@@ -196,6 +200,8 @@ test('Mobile audit saves, restores, reports and submits correction '+mobileWidth
  const download=page.waitForEvent('download');
  await page.getByRole('button',{name:'Скачать PDF',exact:true}).click();
  expect((await download).suggestedFilename()).toBe('WOKKER-Отчёт-7.pdf');
+ await page.getByRole('button',{name:'Поделиться PDF',exact:true}).click();
+ await expect.poll(()=>page.evaluate(()=>window.sharedPDF)).toEqual({keys:['files'],name:'WOKKER-Отчёт-7.pdf',type:'application/pdf',bytes:'%PDF-1.4\n%%EOF'});
  await expect(page.getByRole('button',{name:'Поделиться ссылкой'})).toHaveCount(0);
  await expect(page.getByRole('button',{name:'Печать базового отчёта'})).toHaveCount(0);
  await fitsViewport(page);

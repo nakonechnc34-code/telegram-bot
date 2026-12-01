@@ -273,6 +273,10 @@ async def security_headers_middleware(request, handler):
                "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self';")
         response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["Content-Security-Policy"] = csp
+    if request.path.startswith(("/uploads/", "/api/download/")):
+        response.headers["Cache-Control"] = "private, no-store"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Pragma"] = "no-cache"
     if response.content_type == "text/html":
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
         response.headers["Pragma"] = "no-cache"

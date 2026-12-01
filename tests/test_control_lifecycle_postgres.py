@@ -314,7 +314,7 @@ def test_audit_correction_lifecycle():
                 await call(control.self_start_check,self_path,tokens["auditor"],dict(self_payload,version=999),409)
                 created=await call(control.self_start_check,self_path,tokens["auditor"],self_payload,201)
                 scid=created["check"]["id"]
-                assert not created["resumed"] and created["check"]["definition"]==definition
+                assert not created["resumed"] and created["check"]["definition"]==dict(definition,receipt_required=False)
                 assert await conn.fetchval("SELECT self_started_by FROM control_checks WHERE id=$1",scid)==981006
                 repeated=await call(control.self_start_check,self_path,tokens["auditor"],self_payload)
                 assert repeated["resumed"] and repeated["check"]["id"]==scid
@@ -813,4 +813,91 @@ def test_operational_network_as_of_audit_and_scope():
             await pool.execute("DELETE FROM users WHERE user_id=ANY($1::bigint[])",[uid,uid+1,uid+2,uid+3])
             await pool.execute("DELETE FROM restaurants WHERE key=ANY($1::text[])",rest)
             await pool.close()
+    asyncio.run(run())
+
+
+def test_private_auditor_receipts():
+    dsn=os.getenv("CONTROL_TEST_DSN")
+    if not dsn:
+        pytest.skip("CONTROL_TEST_DSN is not configured")
+
+    async def run():
+        conn=await asyncpg.connect(dsn)
+        tx=conn.transaction()
+        await tx.start()
+        class SingleConnection:
+            @asynccontextmanager
+            async def acquire(self):
+                yield conn
+        tokens={name:char*64 for name,char in [("admin","a"),("auditor","b"),("viewer","c"),("foreign","d"),("mobile","e")]}
+        async def call(handler,path,actor,body,status=200):
+            req=SimpleNamespace(app={},path="/api/control/"+path,
+                headers={"Authorization":"Bearer "+tokens[actor]},json=AsyncMock(return_value=body))
+            result=await handler(req)
+            assert result.status==status,(path,actor,result.status,result.body)
+            return json.loads(result.text) if result.content_type=="application/json" else result
+        try:
+            await conn.execute("INSERT INTO restaurants(key,name) VALUES ('receipt-a','CI receipt A'),('receipt-b','CI receipt B')")
+            await conn.execute("""INSERT INTO users(user_id,full_name,login,position,restaurant_key,is_super_admin,permissions)
+                VALUES (983001,'CI admin','receipt-ci-admin','Администратор','receipt-a',true,'{}'),
+                (983002,'CI auditor','receipt-ci-auditor','Аудитор','receipt-a',false,'{"control_access":true}'),
+                (983003,'CI viewer','receipt-ci-viewer','УС','receipt-a',false,'{"control_access":true,"control_receipts_view":true}'),
+                (983004,'CI foreign','receipt-ci-foreign','УС','receipt-b',false,'{"control_access":true,"control_receipts_view":true}')""")
+            for name,uid,kind in [("admin",983001,"desktop"),("auditor",983002,"mobile"),("viewer",983003,"desktop"),("foreign",983004,"desktop"),("mobile",983003,"mobile")]:
+                await conn.execute("INSERT INTO control_sessions(token_hash,user_id,client_kind) VALUES($1,$2,$3)",
+                    hashlib.sha256(tokens[name].encode()).hexdigest(),uid,kind)
+            image=io.BytesIO()
+            Image.new("RGB",(32,64),"white").save(image,format="PNG")
+            receipt=base64.b64encode(image.getvalue()).decode()
+            definition={"title":"CI чек аудита","category":"audit","receipt_required":True,"sections":[{"title":"Сервис","questions":[
+                {"text":"Стандарт","type":"yes_no_na","weight":1,"required":True}]}]}
+            with patch.object(control.db,"get_pool",return_value=SingleConnection()):
+                t=await call(control.save_template,"templates/save","admin",definition)
+                # Assignment requires a mobile session, so seed the same immutable template link.
+                vid=await conn.fetchval("SELECT id FROM control_template_versions WHERE template_id=$1 AND version=$2",t["id"],t["version"])
+                cid=await conn.fetchval("""INSERT INTO control_checks(restaurant_key,version_id,due_at,assigned_by)
+                    VALUES('receipt-a',$1,NOW(),983001) RETURNING id""",vid)
+                answers={"0:0":{"value":"yes","comment":""}}
+                saved=await call(control.check_draft,"checks/draft/save","auditor",{"id":cid,"revision":0,"draft":{"answers":answers,"comments":{},"index":0}})
+                body={"id":cid,"revision":saved["revision"],"answers":answers}
+                # Publishing a new version cannot relax a previously assigned audit.
+                v2=await call(control.save_template,"templates/save","admin",dict(definition,id=t["id"],version=t["version"],receipt_required=False))
+                vid2=await conn.fetchval("SELECT id FROM control_template_versions WHERE template_id=$1 AND version=$2",v2["id"],v2["version"])
+                cid2=await conn.fetchval("""INSERT INTO control_checks(restaurant_key,version_id,due_at,assigned_by)
+                    VALUES('receipt-a',$1,NOW(),983001) RETURNING id""",vid2)
+                saved2=await call(control.check_draft,"checks/draft/save","auditor",{"id":cid2,"revision":0,"draft":{"answers":answers,"comments":{},"index":0}})
+                await call(control.complete_check,"checks/complete","auditor",{"id":cid2,"revision":saved2["revision"],"answers":answers})
+                assert await conn.fetchval("SELECT count(*) FROM control_check_receipts WHERE check_id=$1",cid2)==0
+                assert (await call(control.complete_check,"checks/complete","auditor",body,400))["error"]=="receipt_required"
+                assert (await call(control.complete_check,"checks/complete","auditor",dict(body,receipt="bad"),400))["error"]=="invalid_receipt"
+                assert await conn.fetchval("SELECT completed_at FROM control_checks WHERE id=$1",cid) is None
+                assert await conn.fetchval("SELECT count(*) FROM control_check_receipts WHERE check_id=$1",cid)==0
+                await call(control.complete_check,"checks/complete","auditor",dict(body,receipt=receipt))
+                assert await conn.fetchval("SELECT count(*) FROM control_check_receipts WHERE check_id=$1",cid)==1
+                assert await conn.fetchval("SELECT count(*) FROM control_check_photos WHERE check_id=$1",cid)==0
+                await call(control.list_receipts,"receipts","admin",{},403)
+                await call(control.receipt_file,"receipts/file","admin",{"id":str(cid)},403)
+                await call(control.receipt_file,"receipts/file","auditor",{"id":str(cid)},403)
+                await call(control.receipt_file,"receipts/file","mobile",{"id":str(cid)},403)
+                await call(control.receipt_file,"receipts/file","foreign",{"id":str(cid)},404)
+                assert (await call(control.list_receipts,"receipts","foreign",{}))["receipts"]==[]
+                items=(await call(control.list_receipts,"receipts","viewer",{}))["receipts"]
+                assert len(items)==1 and items[0]["id"]==str(cid) and items[0]["restaurant_name"]=="CI receipt A"
+                assert items[0]["title"]=="CI чек аудита" and "content" not in items[0]
+                assert (await call(control.receipt_file,"receipts/file","viewer",{"id":str(cid)})).content_type=="image/png"
+                report=(await call(control.check_report,"checks/report","admin",{"id":cid}))["report"]
+                assert report["sections"][0]["items"][0]["photo_ids"]==[]
+                await conn.execute("UPDATE restaurants SET force_status='closed' WHERE key='receipt-a'")
+                assert (await call(control.list_receipts,"receipts","viewer",{}))["receipts"]==[]
+                await call(control.receipt_file,"receipts/file","viewer",{"id":str(cid)},404)
+                await conn.execute("UPDATE restaurants SET force_status='open',name='Офис' WHERE key='receipt-a'")
+                assert (await call(control.list_receipts,"receipts","viewer",{}))["receipts"]==[]
+                await call(control.receipt_file,"receipts/file","viewer",{"id":str(cid)},404)
+                await conn.execute("UPDATE restaurants SET name='CI receipt A' WHERE key='receipt-a'")
+                assert len((await call(control.list_receipts,"receipts","viewer",{}))["receipts"])==1
+                await conn.execute("UPDATE users SET permissions=permissions-'control_receipts_view' WHERE user_id=983003")
+                await call(control.receipt_file,"receipts/file","viewer",{"id":str(cid)},403)
+        finally:
+            await tx.rollback()
+            await conn.close()
     asyncio.run(run())

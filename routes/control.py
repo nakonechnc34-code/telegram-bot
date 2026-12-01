@@ -72,6 +72,30 @@ def control_allowed(user):
             and bool(user.get("is_admin") or _is_tu(user) or control_is_us(user) or is_mystery_guest(user)
                      or is_auditor(user) or perms.get("control_view_all") is True or perms.get("control_manage") is True))
 
+def receipt_id(value):
+    if isinstance(value,str) and value.isascii() and value.isdecimal() and len(value)<=19:
+        value=int(value)
+    if not valid_control_id(value):
+        raise ValueError("invalid_id")
+    return value
+
+
+def receipt_required(definition):
+    return definition.get('receipt_required') is True
+
+
+def receipt_viewer(user):
+    if not control_allowed(user) or is_mystery_guest(user) or not desktop_session(user):
+        return False
+    perms = user.get("permissions")
+    if isinstance(perms, str):
+        try:
+            perms = json.loads(perms)
+        except (ValueError, TypeError):
+            return False
+    return isinstance(perms, dict) and perms.get("control_receipts_view") is True
+
+
 def token_hash(request):
     auth = request.headers.get("Authorization", "")
     if not auth.startswith("Bearer "):
@@ -200,7 +224,7 @@ async def me(request):
     user = await control_user(request)
     if not user:
         return web.json_response({"error": "Доступ запрещён"}, status=403, headers=NO_STORE)
-    response = web.json_response({"full_name": "Тайный гость" if is_mystery_guest(user) else user.get("full_name"), "position": user.get("position"), "template_editor":control_template_edit(user) and not mobile_session(user),"mystery_guest":is_mystery_guest(user), "can_assign":task_manager(user), "client_kind":user.get("control_client_kind","desktop"),"can_manage_reports":report_manager(user),"can_self_start":can_self_start(user)}, headers=NO_STORE)
+    response = web.json_response({"full_name": "Тайный гость" if is_mystery_guest(user) else user.get("full_name"), "position": user.get("position"), "template_editor":control_template_edit(user) and not mobile_session(user),"mystery_guest":is_mystery_guest(user), "can_assign":task_manager(user), "client_kind":user.get("control_client_kind","desktop"),"can_manage_reports":report_manager(user),"can_self_start":can_self_start(user),"can_view_receipts":receipt_viewer(user)}, headers=NO_STORE)
     if browser_session_kind(request):
         kind = user["control_client_kind"]
         token = request.headers["Authorization"][7:].strip()
@@ -271,7 +295,10 @@ def validate_template(body):
     category=body.get("category","checklist")
     if category not in ("checklist","audit","mystery_guest"):
         raise ValueError("invalid_category")
-    return {"title": title.strip(), "sections": sections,"category":category}
+    if type(body.get("receipt_required", False)) is not bool:
+        raise ValueError("invalid_receipt_required")
+    return {"title": title.strip(), "sections": sections,"category":category,
+            "receipt_required":body.get("receipt_required",False)}
 
 async def template_editor(request):
     user = await control_user(request)
@@ -1030,6 +1057,20 @@ async def complete_check(request):
                 score,violations=score_check(definition,body.get("answers"),{p["question_key"] for p in photos})
             except ValueError as exc:
                 return web.json_response({"error":str(exc)},status=400,headers=NO_STORE)
+            if receipt_required(definition):
+                import base64
+                encoded=body.get("receipt")
+                if not encoded:
+                    return web.json_response({"error":"receipt_required"},status=400,headers=NO_STORE)
+                try:
+                    if not isinstance(encoded,str) or len(encoded)>6990510:
+                        raise ValueError("invalid_receipt")
+                    content,mime=await asyncio.to_thread(sanitize_photo,base64.b64decode(encoded,validate=True))
+                except (ValueError,TypeError):
+                    return web.json_response({"error":"invalid_receipt"},status=400,headers=NO_STORE)
+                await conn.execute("""INSERT INTO control_check_receipts(check_id,content_type,content)
+                    VALUES($1,$2,$3) ON CONFLICT(check_id) DO UPDATE SET
+                    content_type=EXCLUDED.content_type,content=EXCLUDED.content,created_at=NOW()""",row["id"],mime,content)
             if row.get("report_state")=="rework":
                 report_revision=await snapshot_report(conn,row,user["user_id"],"resubmit","Повторное завершение проверки", "active",body["answers"],score)
                 await conn.execute("""UPDATE control_checks SET completed_at=COALESCE(original_completed_at,NOW()),
@@ -1043,6 +1084,55 @@ async def complete_check(request):
                     if q.get("create_task") or q.get("critical"):
                         await conn.execute("INSERT INTO control_tasks(check_id,question_key,description,critical) VALUES($1,$2,$3,$4)",row["id"],key,q["text"],bool(q.get("critical")))
     return web.json_response({"score":score,"violations":len(violations)},headers=NO_STORE)
+
+
+@routes.post("/api/control/receipts")
+async def list_receipts(request):
+    user = await control_user(request)
+    if not receipt_viewer(user):
+        return web.json_response({"error":"forbidden"},status=403,headers=NO_STORE)
+    try:
+        body = await request.json()
+        before = body.get("before") if isinstance(body,dict) else None
+        if before is not None:
+            before=receipt_id(before)
+    except (ValueError,TypeError):
+        return web.json_response({"error":"invalid_id"},status=400,headers=NO_STORE)
+    scope = await completed_report_scope(user)
+    async with db.get_pool(request.app).acquire() as conn:
+        rows = await conn.fetch("""SELECT c.id::text AS id, c.completed_at, r.name AS restaurant_name,
+            v.definition->>'title' AS title, p.created_at
+            FROM control_check_receipts p JOIN control_checks c ON c.id=p.check_id
+            JOIN restaurants r ON r.key=c.restaurant_key AND COALESCE(r.force_status, 'open') <> 'closed' AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис'
+            JOIN control_template_versions v ON v.id=c.version_id
+            WHERE c.completed_at IS NOT NULL AND c.report_state='active'
+            AND ($1::text[] IS NULL OR c.restaurant_key=ANY($1))
+            AND ($2::bigint IS NULL OR c.id<$2)
+            ORDER BY c.id DESC LIMIT 101""",scope,int(before) if before is not None else None)
+    items=[{"id":r["id"],"restaurant_name":r["restaurant_name"],"title":r["title"],
+            "completed_at":r["completed_at"].isoformat(),"created_at":r["created_at"].isoformat()} for r in rows[:100]]
+    return web.json_response({"receipts":items,"more":len(rows)>100},headers=NO_STORE)
+
+
+@routes.post("/api/control/receipts/file")
+async def receipt_file(request):
+    user = await control_user(request)
+    if not receipt_viewer(user):
+        return web.json_response({"error":"forbidden"},status=403,headers=NO_STORE)
+    try:
+        body=await request.json()
+        cid=receipt_id(body.get("id"))
+    except (ValueError,TypeError,AttributeError):
+        return web.json_response({"error":"invalid_id"},status=400,headers=NO_STORE)
+    scope=await completed_report_scope(user)
+    async with db.get_pool(request.app).acquire() as conn:
+        data=await conn.fetchval("""SELECT p.content FROM control_check_receipts p
+            JOIN control_checks c ON c.id=p.check_id WHERE c.id=$1 AND c.completed_at IS NOT NULL
+            AND c.restaurant_key IN (SELECT key FROM restaurants WHERE COALESCE(force_status, 'open') <> 'closed' AND lower(btrim(key)) <> 'office' AND lower(btrim(name)) <> 'офис')
+            AND c.report_state='active' AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2))""",int(cid),scope)
+    if data is None:
+        return web.Response(status=404,headers=NO_STORE)
+    return await safe_photo_response(data)
 
 
 def task_manager(user):

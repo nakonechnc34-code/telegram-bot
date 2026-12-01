@@ -83,5 +83,6 @@ PERMISSIONS_LIST = [
     {"key": "control_access", "label": "Доступ к WOKKER CONTROL"},
     {"key": "control_view_all", "label": "CONTROL: просмотр всех ресторанов"},
     {"key": "control_manage", "label": "CONTROL: управление в пределах своих ресторанов"},
+    {"key": "control_receipts_view", "label": "CONTROL: просмотр и скачивание чеков"},
 ]
 PERM_KEYS = [p["key"] for p in PERMISSIONS_LIST]

@@ -172,9 +172,11 @@ def test_postgres_email_outbox_lifecycle():
                 await conn.execute("UPDATE control_email_outbox SET next_attempt_at=NOW() WHERE check_id=$1 AND status='retry'",cid)
                 assert (await settings(payload(rules,enabled=False,revision=1))).status==200
                 with patch.object(mail,"send_mail") as smtp:
-                    assert await mail.process_one({},cfg)
+                    assert not await mail.process_one({},cfg)
                     smtp.assert_not_called()
                 assert (await jobs(cid))[-1]["status"]=="cancelled"
+                assert (await settings(payload(rules,enabled=True,revision=2))).status==200
+                assert not await mail.process_one({},cfg)
                 assert not await jobs(before)
         finally:
             await tx.rollback()

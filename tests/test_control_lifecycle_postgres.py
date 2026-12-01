@@ -230,6 +230,39 @@ def test_audit_correction_lifecycle():
                 assert await conn.fetchval("SELECT count(*) FROM control_report_versions WHERE check_id=$1",cid)==6
                 assert await conn.fetchval("SELECT count(*) FROM control_report_version_photos p JOIN control_report_versions v ON v.id=p.version_id WHERE v.check_id=$1",cid)==30
                 print("CONTROL 5.2 report revisions, archival, photo history, HR access and exclusive auditor rework verified")
+                # A guest audit must remain private on rework, even for an administrator's mobile session.
+                guest_definition={"title":"CI гостевой визит","category":"mystery_guest","sections":[{"title":"Сервис","questions":[
+                    {"text":"Приветствие","type":"yes_no_na","weight":1,"required":True,"critical":True}]}]}
+                gt=await call(control.save_template,"templates/save",tokens["admin"],guest_definition)
+                gc=await call(control.assign_check,"checks/assign",tokens["admin"],
+                    {"restaurant_key":"lifecycle-a","template_id":gt["id"],"version":gt["version"],
+                     "due_at":"2090-03-01T12:00:00+03:00","guest_id":"981004"},201)
+                gid=gc["id"]
+                ganswers={"0:0":{"value":"no","comment":"Проверка сервиса"}}
+                gdraft={"answers":ganswers,"comments":{"0:0":"Проверка сервиса"},"index":0}
+                gs=await call(control.check_draft,"checks/draft/save",tokens["guest"],{"id":gid,"revision":0,"draft":gdraft})
+                await call(control.complete_check,"checks/complete",tokens["guest"],{"id":gid,"revision":gs["revision"],"answers":ganswers})
+                gr=await call(control.manage_report_change,change_path,hr_token,
+                    {"id":gid,"revision":0,"action":"rework","reason":"Уточните приветствие"})
+                assert gr["state"]=="rework"
+                for denied in ("worker","foreign","mobile"):
+                    await call(control.check_draft,"checks/draft",tokens[denied],{"id":gid},404)
+                    listed=await call(control.list_checks,"checks",tokens[denied],{})
+                    assert gid not in {r["id"] for r in listed["checks"]}
+                await call(control.check_report,"checks/report",tokens["guest"],{"id":gid},404)
+                guest_list=await call(control.list_checks,"checks",tokens["guest"],{})
+                guest_return=next(r for r in guest_list["checks"] if r["id"]==gid)
+                assert guest_return["rework_reason"]=="Уточните приветствие"
+                gd=await call(control.check_draft,"checks/draft",tokens["guest"],{"id":gid})
+                assert gd["draft"]["answers"]==ganswers
+                gfixed={"0:0":{"value":"yes","comment":"Уточнено"}}
+                gs=await call(control.check_draft,"checks/draft/save",tokens["guest"],{"id":gid,"revision":gd["revision"],
+                    "draft":{"answers":gfixed,"comments":{"0:0":"Уточнено"},"index":0}})
+                await call(control.complete_check,"checks/complete",tokens["guest"],{"id":gid,"revision":gs["revision"],"answers":gfixed})
+                guest_report=(await call(control.check_report,"checks/report",tokens["worker"],{"id":gid}))["report"]
+                assert guest_report["score"]==100 and "guest_id" not in guest_report and "completed_by" not in guest_report
+                assert "CI guest" not in json.dumps(guest_report)
+                await call(control.manage_report_get,get_path,tokens["worker"],{"id":gid},403)
                 # Simulate the real 2.0 schema data on an unfinished audit.
                 from pathlib import Path
                 legacy_definition={"title":"Legacy audit","category":"audit","sections":[{"title":"Kitchen",

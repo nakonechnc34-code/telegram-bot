@@ -307,7 +307,7 @@ def test_audit_correction_lifecycle():
                 await call(control.self_start_check,self_path,tokens["auditor"],dict(self_payload,version=999),409)
                 created=await call(control.self_start_check,self_path,tokens["auditor"],self_payload,201)
                 scid=created["check"]["id"]
-                assert not created["resumed"] and created["check"]["definition"]==definition
+                assert not created["resumed"] and created["check"]["definition"]==dict(definition,receipt_required=False)
                 assert await conn.fetchval("SELECT self_started_by FROM control_checks WHERE id=$1",scid)==981006
                 repeated=await call(control.self_start_check,self_path,tokens["auditor"],self_payload)
                 assert repeated["resumed"] and repeated["check"]["id"]==scid

@@ -80,8 +80,8 @@ def receipt_id(value):
     return value
 
 
-def receipt_required(user):
-    return is_auditor(user)
+def receipt_required(definition):
+    return definition.get('receipt_required') is True
 
 
 def receipt_viewer(user):
@@ -224,7 +224,7 @@ async def me(request):
     user = await control_user(request)
     if not user:
         return web.json_response({"error": "Доступ запрещён"}, status=403, headers=NO_STORE)
-    response = web.json_response({"full_name": "Тайный гость" if is_mystery_guest(user) else user.get("full_name"), "position": user.get("position"), "template_editor":control_template_edit(user) and not mobile_session(user),"mystery_guest":is_mystery_guest(user), "can_assign":task_manager(user), "client_kind":user.get("control_client_kind","desktop"),"can_manage_reports":report_manager(user),"can_self_start":can_self_start(user),"receipt_required":receipt_required(user),"can_view_receipts":receipt_viewer(user)}, headers=NO_STORE)
+    response = web.json_response({"full_name": "Тайный гость" if is_mystery_guest(user) else user.get("full_name"), "position": user.get("position"), "template_editor":control_template_edit(user) and not mobile_session(user),"mystery_guest":is_mystery_guest(user), "can_assign":task_manager(user), "client_kind":user.get("control_client_kind","desktop"),"can_manage_reports":report_manager(user),"can_self_start":can_self_start(user),"can_view_receipts":receipt_viewer(user)}, headers=NO_STORE)
     if browser_session_kind(request):
         kind = user["control_client_kind"]
         token = request.headers["Authorization"][7:].strip()
@@ -295,7 +295,10 @@ def validate_template(body):
     category=body.get("category","checklist")
     if category not in ("checklist","audit","mystery_guest"):
         raise ValueError("invalid_category")
-    return {"title": title.strip(), "sections": sections,"category":category}
+    if type(body.get("receipt_required", False)) is not bool:
+        raise ValueError("invalid_receipt_required")
+    return {"title": title.strip(), "sections": sections,"category":category,
+            "receipt_required":body.get("receipt_required",False)}
 
 async def template_editor(request):
     user = await control_user(request)
@@ -1032,18 +1035,6 @@ async def complete_check(request):
             raise ValueError()
     except (ValueError,TypeError):
         return web.json_response({"error":"invalid_check"},status=400,headers=NO_STORE)
-    receipt = None
-    if receipt_required(user):
-        import base64
-        encoded = body.get("receipt")
-        if not encoded:
-            return web.json_response({"error":"receipt_required"},status=400,headers=NO_STORE)
-        try:
-            if not isinstance(encoded,str) or len(encoded)>6990510:
-                raise ValueError("invalid_receipt")
-            receipt = await asyncio.to_thread(sanitize_photo, base64.b64decode(encoded,validate=True))
-        except (ValueError,TypeError):
-            return web.json_response({"error":"invalid_receipt"},status=400,headers=NO_STORE)
     scope=await restaurant_scope(user)
     async with db.get_pool(request.app).acquire() as conn:
         async with conn.transaction():
@@ -1066,8 +1057,17 @@ async def complete_check(request):
                 score,violations=score_check(definition,body.get("answers"),{p["question_key"] for p in photos})
             except ValueError as exc:
                 return web.json_response({"error":str(exc)},status=400,headers=NO_STORE)
-            if receipt is not None:
-                content,mime=receipt
+            if receipt_required(definition):
+                import base64
+                encoded=body.get("receipt")
+                if not encoded:
+                    return web.json_response({"error":"receipt_required"},status=400,headers=NO_STORE)
+                try:
+                    if not isinstance(encoded,str) or len(encoded)>6990510:
+                        raise ValueError("invalid_receipt")
+                    content,mime=await asyncio.to_thread(sanitize_photo,base64.b64decode(encoded,validate=True))
+                except (ValueError,TypeError):
+                    return web.json_response({"error":"invalid_receipt"},status=400,headers=NO_STORE)
                 await conn.execute("""INSERT INTO control_check_receipts(check_id,content_type,content)
                     VALUES($1,$2,$3) ON CONFLICT(check_id) DO UPDATE SET
                     content_type=EXCLUDED.content_type,content=EXCLUDED.content,created_at=NOW()""",row["id"],mime,content)

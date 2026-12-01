@@ -30,6 +30,7 @@ for(const width of [390,1440])test('QR report requires login and offers protecte
  await mount(page,(key,req)=>{
   calls.push({key,auth:req.headers().authorization,body:req.postDataJSON()});
   if(key==='login'||key==='mobile/login')return {json:{token,client_kind:width===390?'mobile':'desktop'}};
+  if(key==='checks/operational/download'){expect(width).toBe(390);expect(req.postDataJSON()).toEqual({id:'42',kind:'mobile',session_hint:token.slice(-16)});expect(req.headers().authorization).toBeUndefined();expect(req.isNavigationRequest()).toBe(true);return revoked?{status:403,json:{error:'forbidden'}}:{headers:{'Content-Type':'application/pdf','Content-Disposition':'attachment; filename="WOKKER-Report-42.pdf"'},body:'%PDF-1.4\n%%EOF'}};
   if(req.headers().authorization!=='Bearer '+token||revoked)return {status:403,json:{error:'forbidden'}};
   if(key==='checks/operational')return {json:{report}};
   if(key==='checks/operational/pdf')return {contentType:'application/pdf',body:'%PDF-1.4\n%%EOF'};
@@ -59,10 +60,14 @@ for(const width of [390,1440])test('QR report requires login and offers protecte
  expect(calls.find(x=>x.key==='checks/operational/evidence').body).toEqual({id:8,kind:'after',photo_id:'9'});
  const downloaded=page.waitForEvent('download');
  await page.getByRole('button',{name:'Скачать PDF'}).click();
- expect((await downloaded).suggestedFilename()).toBe('WOKKER-Отчёт-42.pdf');
+ expect((await downloaded).suggestedFilename()).toBe(width===390?'WOKKER-Report-42.pdf':'WOKKER-Отчёт-42.pdf');
  if(width===390){
+  expect(calls.filter(x=>x.key==='checks/operational/download')).toHaveLength(1);
+  expect(calls.filter(x=>x.key==='checks/operational/pdf')).toHaveLength(0);
   await page.getByRole('button',{name:'Поделиться PDF'}).click();
+  await page.getByRole('button',{name:'Отправить PDF'}).click();
   await expect.poll(()=>page.evaluate(()=>window.sharedPDF)).toEqual({keys:['files'],name:'WOKKER-Отчёт-42.pdf',type:'application/pdf',bytes:'%PDF-1.4\n%%EOF'});
+  expect(calls.filter(x=>x.key==='checks/operational/pdf')).toHaveLength(1);
  }else await expect(page.getByRole('button',{name:'Поделиться PDF'})).toHaveCount(0);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
  revoked=true;
@@ -99,6 +104,7 @@ for(const width of [390,1440])test('Completed guest report needs no review '+wid
  await mount(page,(key,req)=>{
   calls.push(key);
   if(key==='checks/operational')return{json:{report:{...report,review_required:false,privacy_pending:false}}};
+  if(key==='checks/operational/download'){expect(req.postDataJSON()).toEqual({id:'42',kind:'desktop',session_hint:token.slice(-16)});return{headers:{'Content-Type':'application/pdf','Content-Disposition':'attachment; filename="WOKKER-Report-42.pdf"'},body:'%PDF-1.4\n%%EOF'}};
   if(key==='checks/report/photo'||key==='checks/operational/evidence')return{contentType:'image/png',body:png};
   if(key==='checks/operational/pdf')return{contentType:'application/pdf',body:'%PDF-1.4\n%%EOF'};
   return{status:404,json:{error:'not_found'}};
@@ -112,6 +118,6 @@ for(const width of [390,1440])test('Completed guest report needs no review '+wid
  await expect(page.getByAltText('Фото до')).toBeVisible();
  const downloaded=page.waitForEvent('download');
  await page.getByRole('button',{name:'Скачать PDF'}).click();
- expect((await downloaded).suggestedFilename()).toBe('WOKKER-Отчёт-42.pdf');
+ expect((await downloaded).suggestedFilename()).toBe(width===390?'WOKKER-Report-42.pdf':'WOKKER-Отчёт-42.pdf');
  expect(calls).not.toContain('checks/operational/review');
 });

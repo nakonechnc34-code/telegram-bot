@@ -4,6 +4,7 @@ services:
     image: ${CLAMAV_IMAGE:?Select and verify an official ClamAV image digest}
     restart: unless-stopped
     environment:
+      TZ: "UTC"
       FRESHCLAM_CHECKS: "12"
       CLAMD_STARTUP_TIMEOUT: "900"
     volumes:

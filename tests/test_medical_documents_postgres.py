@@ -26,6 +26,7 @@ def medical_db(monkeypatch):
                 cur.execute((migrations / "000_create_core_tables.sql").read_text())
                 for _ in range(2):
                     cur.execute((migrations / "033_medical_documents.sql").read_text())
+                    cur.execute((migrations / "034_medical_document_versions.sql").read_text())
                 cur.execute("""
                     INSERT INTO users(user_id,full_name,login,position,restaurant_key,is_admin,is_super_admin,permissions)
                     VALUES
@@ -111,3 +112,30 @@ def test_upload_rolls_back_if_medical_audit_fails(medical_db):
     with pytest.raises(psycopg2.Error):
         docs.store_document(1,5,"application/pdf",b"%PDF-1.7 fixture")
     assert docs.list_documents(1,5)["documents"] == []
+
+
+def test_medical_version_chain_preserves_reference_and_old_payload(medical_db):
+    execute(medical_db,"INSERT INTO medbook_doctors(id,name) VALUES (10,'Fixture doctor')")
+    execute(medical_db,"INSERT INTO medbook_tests(id,name) VALUES (10,'Fixture test')")
+    old = docs.store_document(3,5,"application/pdf",b"%PDF-old","doctor",10)
+    assert old
+    assert docs.store_document(3,5,"application/pdf",b"%PDF-invalid","doctor",999) is None
+    assert docs.store_document(3,5,"application/pdf",b"%PDF-invalid","unknown",10) is None
+    assert docs.store_document(3,6,"application/pdf",b"%PDF-invalid",replaces_id=old) is None
+    assert docs.store_document(4,5,"application/pdf",b"%PDF-invalid",replaces_id=old) is None
+    assert docs.store_document(3,5,"application/pdf",b"%PDF-invalid","test",10,old) is None
+    execute(medical_db,"UPDATE medbook_doctors SET name='Renamed' WHERE id=10")
+    new = docs.store_document(3,5,"application/pdf",b"%PDF-new",replaces_id=old)
+    assert new and new != old
+    assert docs.store_document(3,5,"application/pdf",b"%PDF-duplicate",replaces_id=old) is None
+    rows = {r["id"]:r for r in docs.list_documents(1,5)["documents"]}
+    assert rows[old]["current"] is False
+    assert rows[new]["current"] is True
+    assert rows[new]["replaces_id"] == old
+    assert rows[new]["reference_name"] == "Fixture doctor"
+    assert docs.download_document(1,5,old) == ("application/pdf",b"%PDF-old")
+    assert docs.download_document(1,5,new) == ("application/pdf",b"%PDF-new")
+    with medical_db:
+        with medical_db.cursor() as cur:
+            cur.execute("SELECT COUNT(*) FROM medical_document_audit WHERE action='replace'")
+            assert cur.fetchone()[0] == 1

@@ -1,5 +1,6 @@
 """Регрессии контроля доступа, входа, сессий и валидации табеля."""
 import asyncio
+import hashlib
 import json
 from ipaddress import ip_network
 from types import SimpleNamespace
@@ -115,7 +116,9 @@ def test_session_lookup_checks_database_after_revocation(monkeypatch):
     assert cursor.execute.call_count == 2
     query, params = cursor.execute.call_args.args
     assert "last_used_at > NOW()" in query
-    assert params == ("session", auth_helpers.SESSION_TTL_DAYS)
+    expected_hash = "sha256:" + hashlib.sha256(b"session").hexdigest()
+    assert params == (expected_hash, auth_helpers.SESSION_TTL_DAYS)
+    assert params[0] != "session"
 
 
 @pytest.mark.parametrize("bad_fields", [

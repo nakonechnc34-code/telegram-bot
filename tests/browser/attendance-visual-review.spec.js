@@ -32,7 +32,13 @@ accounts.push({user_id:2,full_name:employees[1].full_name,personnel_number:'0102
 const fixtures = {
   restaurants:{restaurants},matrix:{employees},accruals:{report:employees.slice(-2).map(e=>({...e,total_hours:144,total_salary:144*e.rate}))},
   kol:{periods:[{start:'2026-11-01',end:'2026-11-29',restaurants:[{name:'Метрополис',turnover:'100000',paid:'10000',percentage:'10',planned_percentage:'12',difference_pp:'-2',difference_rubles:'-2000'}],territories:[],total:{turnover:'100000',paid:'10000',percentage:'10',planned_percentage:'12',difference_pp:'-2',difference_rubles:'-2000'},unattributed:{count:0,amount:'0'}}]},
-  overview:{restaurants:restaurants.map(r=>({...r,status:r.key==='r-3'?'approved':'draft'}))},
+  overview:{restaurants:restaurants.map(r=>({
+    ...r,status:r.key==='r-3'?'approved':'draft',
+    worked_minutes:r.key==='r-3'
+      ? accounts.filter(a=>a.restaurant_key===r.key&&a.month_start==='2026-11-01').reduce((n,a)=>n+a.worked_minutes,0)
+      : employees.filter(e=>e.restaurant_key===r.key).reduce((n,e)=>n+Object.values(e.data_by_date).filter(c=>c.s==='work').reduce((sum,c)=>sum+Math.round(c.h*60),0),0),
+    can_review:true,can_approve:true,can_confirm_tu:false,can_submit:false
+  }))},
   status:{status:'draft',revision:1,history:[]},
   rounding:{step_minutes:5,revision:1,history:[]},
   'rate-employees':{employees,can_manage:true,can_request:false},
@@ -142,6 +148,11 @@ for(const viewport of [{width:1440,height:900},{width:390,height:844}]) {
         }else await expect(page.locator('#matrix-heading-actions')).toBeHidden();
         if(name==='03-approval'){
           await expect(page.locator('#workspace-heading #approval-heading-actions')).toBeVisible();
+          await expect(page.locator('#approval-cards article')).toHaveCount(3);
+          await expect(page.locator('#approval-cards article').filter({hasText:'Метрополис'})).toContainText('210:00');
+          await expect(page.locator('#approval-cards article').filter({hasText:'Город Север'})).toContainText('288:00');
+          await expect(page.locator('#approval-cards').getByRole('button',{name:'История согласования',exact:true})).toHaveCount(3);
+          await expect(page.locator('#approval-cards').getByRole('button',{name:'Открыть повторно',exact:true})).toHaveCount(1);
         }else await expect(page.locator('#approval-heading-actions')).toBeHidden();
         if(name==='04-accruals'){
           await expect(page.locator('#workspace-heading #monthly-accrual-export')).toBeVisible();

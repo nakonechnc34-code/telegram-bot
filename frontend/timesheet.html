@@ -51,9 +51,9 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
 #matrix-scroll .cell-button.has-hours{background:#eaf4ed;color:#16543e}
 #matrix-scroll .cell-button.has-status{background:#f7ecd8;color:#79520f}
 #matrix-scroll .cell-button{min-height:34px}
-.chart-row{display:grid;grid-template-columns:minmax(100px,1fr) 2fr auto;gap:10px;align-items:center}
+.chart-row{display:grid;grid-template-columns:minmax(110px,1fr) 2fr auto;gap:10px;align-items:center}
 .chart-row strong{font-variant-numeric:tabular-nums}
-.chart-row progress{width:100%;accent-color:#538c75}
+.chart-row .meter{margin:0}
 .home-context{gap:8px}.home-context .sub{margin:0}
 #home-chart{display:grid;gap:12px;margin-top:12px}
 #home-chart button{white-space:normal;overflow-wrap:anywhere;min-width:0;text-align:left;justify-content:flex-start}
@@ -63,7 +63,7 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
   #nav button span{min-width:0;overflow-wrap:anywhere}
   #nav button .icon{flex-shrink:0}
   .chart-row{grid-template-columns:minmax(0,1fr) auto;gap:5px 10px}
-  .chart-row progress{grid-column:1/-1;grid-row:2}
+  .chart-row .meter{grid-column:1/-1;grid-row:2}
   .home-context .primary{max-width:100%}
 }
 #attendance-drop [type=file]{width:min(240px,100%);font-size:13px}

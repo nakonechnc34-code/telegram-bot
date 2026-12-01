@@ -43,11 +43,11 @@ def test_resume_cookie_security_and_origin():
     response = control.set_resume_cookie(web.json_response({}), "mobile", "a" * 64)
     cookie = response.cookies[control.SESSION_COOKIE_NAMES["mobile"]]
     assert cookie["httponly"] and cookie["secure"] and cookie["samesite"] == "Strict"
-    assert cookie["path"] == "/api/control" and cookie["max-age"] == 43200
+    assert cookie["path"] == "/api/control" and str(cookie["max-age"]) == "43200"
     assert control.SESSION_COOKIE_NAMES["desktop"] not in response.cookies
     assert control.token_hash(SimpleNamespace(headers={}, cookies={cookie.key: cookie.value})) is None
     cleared = control.clear_resume_cookie(web.json_response({}), "mobile")
-    assert cleared.cookies[cookie.key]["max-age"] == 0
+    assert str(cleared.cookies[cookie.key]["max-age"]) == "0"
 
 
 def test_resume_missing_or_cross_origin_never_queries_database(monkeypatch):

@@ -6,6 +6,7 @@ from aiohttp import web
 from aiohttp.helpers import content_disposition_header
 
 from config import ALLOWED_EXTENSIONS
+from db import get_conn
 from utils.auth_helpers import get_auth_user, denied
 
 
@@ -38,6 +39,16 @@ def resolve_upload_file(filename):
         return candidate
     except (OSError, RuntimeError, ValueError):
         return None
+
+
+def register_upload_owner(filename, owner_id):
+    """Record the authenticated uploader, never a client-supplied owner."""
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO protected_uploads (filename, owner_id) VALUES (%s, %s)",
+                (filename, owner_id),
+            )
 
 
 async def serve_protected_upload(request):

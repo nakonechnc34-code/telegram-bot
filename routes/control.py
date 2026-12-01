@@ -1641,6 +1641,9 @@ async def upload_check_photo(request):
         body=await request.json()
         cid,key,encoded=body["id"],body["question_key"],body["photo"]
         slot=body.get("gallery_slot",0)
+        request_id=body.get("request_id")
+        if request_id is not None and (not isinstance(request_id,str) or len(request_id)!=32 or any(ch not in "0123456789abcdef" for ch in request_id)):
+            raise ValueError("invalid_request_id")
         if type(slot) is not int or not 0 <= slot <= 4:
             raise ValueError("invalid_photo_slot")
         if not valid_control_id(cid) or not isinstance(key,str) or not isinstance(encoded,str) or len(encoded)>6990510:
@@ -1661,15 +1664,21 @@ async def upload_check_photo(request):
                 return web.json_response({"error":"already_completed"},status=409,headers=NO_STORE)
             definition=json.loads(row["definition"]) if isinstance(row["definition"],str) else row["definition"]
             if mobile_session(user) or row.get("draft_revision", 0):
-                if not valid_draft_revision(body.get("revision")) or body["revision"] != row.get("draft_revision", 0):
+                if not valid_draft_revision(body.get("revision")):
+                    return web.json_response({"error":"draft_conflict"},status=409,headers=NO_STORE)
+                if body["revision"] != row.get("draft_revision", 0):
+                    if request_id and body["revision"]+1 == row["draft_revision"]:
+                        saved=await conn.fetchval("""SELECT id FROM control_check_photos WHERE check_id=$1 AND question_key=$2 AND gallery_slot=$3 AND uploaded_by=$4 AND upload_request_id=$5 AND content=$6 AND content_type=$7""",cid,key,slot,user["user_id"],request_id,data,mime)
+                        if saved is not None:
+                            return web.json_response({"id":saved,"revision":row["draft_revision"]},headers=NO_STORE)
                     return web.json_response({"error":"draft_conflict"},status=409,headers=NO_STORE)
             keys={f"{i}:{j}" for i,sec in enumerate(definition["sections"]) for j,q in enumerate(sec["questions"])}
             if key not in keys:
                 return web.json_response({"error":"unknown_question"},status=400,headers=NO_STORE)
-            pid=await conn.fetchval("""INSERT INTO control_check_photos(check_id,question_key,uploaded_by,content_type,content,gallery_slot)
-                VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(check_id,question_key,gallery_slot) DO UPDATE SET
-                uploaded_by=EXCLUDED.uploaded_by,content_type=EXCLUDED.content_type,content=EXCLUDED.content,created_at=NOW()
-                RETURNING id""",cid,key,user["user_id"],mime,data,slot)
+            pid=await conn.fetchval("""INSERT INTO control_check_photos(check_id,question_key,uploaded_by,content_type,content,gallery_slot,upload_request_id)
+                VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(check_id,question_key,gallery_slot) DO UPDATE SET
+                uploaded_by=EXCLUDED.uploaded_by,content_type=EXCLUDED.content_type,content=EXCLUDED.content,upload_request_id=EXCLUDED.upload_request_id,created_at=NOW()
+                RETURNING id""",cid,key,user["user_id"],mime,data,slot,request_id)
             if mobile_session(user) or row.get("draft_revision", 0):
                 revision=await conn.fetchval("UPDATE control_checks SET draft_revision=draft_revision+1 WHERE id=$1 RETURNING draft_revision",cid)
                 return web.json_response({"id":pid,"revision":revision},headers=NO_STORE)

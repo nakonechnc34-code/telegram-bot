@@ -226,6 +226,12 @@ async def error_middleware(request, handler):
     except web.HTTPException:
         raise
     except Exception as e:
+        # Database exceptions can include failing row contents, even on staging.
+        # Avoid including request identifiers, medical data or tokens in diagnostics.
+        if request.path.startswith(("/api/admin/medbook", "/api/admin/security/", "/api/admin/protected-files/")):
+            logging.error("Restricted API failure (%s)", type(e).__name__)
+            return web.json_response({"error": "internal"}, status=500,
+                                     headers={"Cache-Control": "private, no-store"})
         logging.error(
             "Unhandled %s %s: %s\n%s",
             request.method, request.path, type(e).__name__, traceback.format_exc()

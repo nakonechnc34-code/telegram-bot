@@ -23,6 +23,10 @@ async function mount(page,handler){
 for(const width of [390,1440])test('QR report requires login and offers protected download '+width,async({page})=>{
  await page.setViewportSize({width,height:844});
  const calls=[];let revoked=false;
+ await page.addInitScript(()=>{
+  Object.defineProperty(navigator,'canShare',{configurable:true,value:data=>data.files?.length===1&&data.files[0] instanceof File});
+  Object.defineProperty(navigator,'share',{configurable:true,value:async data=>{window.sharedPDF={keys:Object.keys(data),name:data.files[0].name,type:data.files[0].type,bytes:await data.files[0].text()}}});
+ });
  await mount(page,(key,req)=>{
   calls.push({key,auth:req.headers().authorization,body:req.postDataJSON()});
   if(key==='login'||key==='mobile/login')return {json:{token,client_kind:width===390?'mobile':'desktop'}};
@@ -56,6 +60,10 @@ for(const width of [390,1440])test('QR report requires login and offers protecte
  const downloaded=page.waitForEvent('download');
  await page.getByRole('button',{name:'Скачать PDF'}).click();
  expect((await downloaded).suggestedFilename()).toBe('WOKKER-Отчёт-42.pdf');
+ if(width===390){
+  await page.getByRole('button',{name:'Поделиться PDF'}).click();
+  await expect.poll(()=>page.evaluate(()=>window.sharedPDF)).toEqual({keys:['files'],name:'WOKKER-Отчёт-42.pdf',type:'application/pdf',bytes:'%PDF-1.4\n%%EOF'});
+ }else await expect(page.getByRole('button',{name:'Поделиться PDF'})).toHaveCount(0);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
  revoked=true;
  await page.getByRole('button',{name:'Обновить'}).click();

@@ -60,11 +60,11 @@ test('Phone redirects to restricted mobile workspace with four sections',async({
  await page.goto('http://control-v3.test/control');
  await expect(page).toHaveURL('http://control-v3.test/control/mobile');
  await expect(page.locator('#navigation button:visible')).toHaveCount(4);
- await expect(page.getByRole('heading',{name:'Мои проверки',exact:true})).toBeVisible();
+ await expect(page.getByRole('heading',{name:'Обзор',exact:true})).toBeVisible();
  expect(calls).not.toContain('templates');
  expect(calls).not.toContain('analytics');
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
- await page.locator('#navigation button').filter({hasText:'Назначить'}).click();
+ await page.getByRole('button',{name:'Назначить проверку',exact:true}).click();
  await expect(page.getByRole('heading',{name:'Назначить проверку',exact:true})).toBeVisible();
  await expect(page.getByText('Тестовый ресторан',{exact:true})).toBeAttached();
  await capture(page,'10-mobile-assignment');
@@ -147,6 +147,7 @@ test('Mobile audit saves, restores, reports and submits correction '+mobileWidth
  });
  await page.addInitScript(()=>sessionStorage.setItem('wokker_control_mobile_token','test'));
  await page.goto('http://control-v3.test/control/mobile');
+ await page.getByRole('button',{name:'Мои проверки',exact:true}).click();
  await expect(page.getByRole('button',{name:'Начать проверку'})).toBeVisible();
  await fitsViewport(page);
  if(mobileWidth===390)await capture(page,'04-mobile-checks');
@@ -159,6 +160,7 @@ test('Mobile audit saves, restores, reports and submits correction '+mobileWidth
  await page.getByRole('button',{name:'Сохранить сейчас'}).click();
  await expect(page.locator('#draftStatus')).toHaveText('Черновик сохранён');
  await page.reload();
+ await page.getByRole('button',{name:'Мои проверки',exact:true}).click();
  await page.getByRole('button',{name:'Начать проверку'}).click();
  await expect(page.getByLabel('Температура, °C',{exact:true})).toHaveValue('7');
  await expect(page.getByLabel('Комментарий (обязательно)',{exact:true})).toHaveValue('Выше нормы');
@@ -167,11 +169,12 @@ test('Mobile audit saves, restores, reports and submits correction '+mobileWidth
  await page.getByRole('button',{name:'Завершить проверку'}).click();
  await expect(page.locator('#status')).toContainText('Заполните обязательные поля');
  expect(completed).toBe(false);
- await page.locator('input[type=file]').setInputFiles({name:'evidence.png',mimeType:'image/png',buffer:png});
- await page.getByRole('button',{name:'Загрузить фото'}).click();
+ const temperatureCard=page.locator('.audit-question-card').filter({has:page.getByRole('heading',{name:'Температура холодильника'})});
+ await temperatureCard.locator('input[type=file]').setInputFiles({name:'evidence.png',mimeType:'image/png',buffer:png});
+ await temperatureCard.getByRole('button',{name:'Загрузить фото'}).click();
  await expect(page.locator('#view')).toContainText('Фото загружено');
  await page.getByRole('button',{name:'Завершить проверку'}).click();
- await page.getByRole('button',{name:'Открыть отчёт'}).click();
+ await page.locator('.audit-history-row').click();
  await expect(page.locator('.control-report')).toContainText('50%');
  await expect(page.locator('.control-report')).toContainText('Выше нормы');
  await expect(page.locator('.control-report')).toContainText('Нарушение');
@@ -207,10 +210,10 @@ test('Guest mobile navigation has only own checks and reports',async({page})=>{
  await page.addInitScript(()=>sessionStorage.setItem('wokker_control_mobile_token','guest-test'));
  await page.goto('http://control-v3.test/control/mobile');
  await expect(page.locator('#navigation button:visible')).toHaveCount(2);
- await expect(page.locator('#navigation button[data-page=assign]')).toBeHidden();
+ await expect(page.locator('#navigation button[data-page=overview]')).toBeHidden();
  await expect(page.locator('#navigation button[data-page=corrections]')).toBeHidden();
  await page.locator('#navigation button[data-page=reports]').click();
- await expect(page.getByRole('heading',{name:'Отчёты',exact:true})).toBeVisible();
+ await expect(page.getByRole('heading',{name:'Аудиты',exact:true})).toBeVisible();
  expect(calls.every(x=>['me','checks'].includes(x))).toBe(true);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
 });
@@ -272,6 +275,7 @@ test('Mobile draft reconnect: '+scenario,async({page})=>{
  });
  await page.addInitScript(()=>sessionStorage.setItem('wokker_control_mobile_token','test'));
  await page.goto('http://control-v3.test/control/mobile');
+ await page.getByRole('button',{name:'Мои проверки',exact:true}).click();
  await page.getByRole('button',{name:'Начать проверку'}).click();
  const value=page.getByLabel('Температура, °C',{exact:true});await expect(value).toBeVisible();
  if(scenario==='offline'){await page.evaluate(()=>{Object.defineProperty(navigator,'onLine',{configurable:true,get:()=>false});window.dispatchEvent(new Event('offline'))});await expect(page.locator('#connectionNotice')).toBeVisible()}
@@ -288,7 +292,7 @@ test('Mobile draft reconnect: '+scenario,async({page})=>{
  else await page.getByRole('button',{name:'Сохранить сейчас'}).click();
  await expect(page.locator('#draftStatus')).toHaveText('Черновик сохранён');
  expect(writes).toBe(1);expect(revision).toBe(1);expect(draft.answers['0:0'].value).toBe('3');
- await page.reload();await page.getByRole('button',{name:'Начать проверку'}).click();await expect(page.getByLabel('Температура, °C',{exact:true})).toHaveValue('3');
+ await page.reload();await page.getByRole('button',{name:'Мои проверки',exact:true}).click();await page.getByRole('button',{name:'Начать проверку'}).click();await expect(page.getByLabel('Температура, °C',{exact:true})).toHaveValue('3');
 });
 }
 
@@ -351,7 +355,7 @@ test('Mobile assignment explains empty guest directory and refreshes after acces
  });
  await page.addInitScript(()=>sessionStorage.setItem('wokker_control_mobile_token','test'));
  await page.goto('http://control-v3.test/control/mobile');
- await page.locator('#navigation button[data-page=assign]').click();
+ await page.getByRole('button',{name:'Назначить проверку',exact:true}).click();
  await expect(page.getByText('Нет доступных тайных гостей.',{exact:false})).toBeVisible();
  const guest=page.locator('#view select').nth(2);
  await expect(guest).toBeDisabled();
@@ -431,4 +435,41 @@ test('Desktop report integrates Operational download, share and authorized onlin
  await expect(page).toHaveURL('http://control-v3.test/control/operational#id=42');
  await expect(page.getByText('CI summary')).toBeVisible();
  expect(downloads).toBe(1);
+});
+
+
+test('Mobile serializes evidence uploads across question cards',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0uUAAAAASUVORK5CYII=','base64');
+ const definition={title:'Фотоаудит',sections:[{title:'Кухня',questions:[{text:'Фото первое',type:'yes_no_na',weight:1,photo_required:true},{text:'Фото второе',type:'yes_no_na',weight:1,photo_required:true}]}]};
+ let revision=0,draft=null;const photos=[];let release,entered;
+ const gate=new Promise(r=>release=r),pending=new Promise(r=>entered=r);
+ await mount(page,async(key,req)=>{
+ const body=req.postDataJSON();
+ if(key==='me')return{full_name:'Тест',can_assign:false};
+ if(key==='checks')return{checks:[{id:7,definition,restaurant_name:'Ресторан',restaurant_key:'a',can_complete:true,completed_at:null}]};
+ if(key==='tasks')return{tasks:[],user_id:2};
+ if(key==='checks/draft')return{draft,revision,photo_keys:photos};
+ if(key==='checks/draft/save'){expect(body.revision).toBe(revision);draft=body.draft;return{revision:++revision}}
+ if(key==='checks/photo'){expect(body.revision).toBe(revision);photos.push(body.question_key);if(photos.length===1){entered();await gate}return{revision:++revision,id:photos.length}}
+ return{__response:{status:403,json:{error:'forbidden'}}};
+ });
+ await page.addInitScript(()=>sessionStorage.setItem('wokker_control_mobile_token','test'));
+ await page.goto('http://control-v3.test/control/mobile');
+ await page.getByRole('button',{name:'Мои проверки',exact:true}).click();
+ await page.getByRole('button',{name:'Начать проверку'}).click();
+ const first=page.locator('.audit-question-card').filter({has:page.getByRole('heading',{name:'Фото первое',exact:true})});
+ const second=page.locator('.audit-question-card').filter({has:page.getByRole('heading',{name:'Фото второе',exact:true})});
+ for(const card of [first,second])await card.locator('input[type=file]').setInputFiles({name:'evidence.png',mimeType:'image/png',buffer:png});
+ await first.getByRole('button',{name:'Загрузить фото'}).click();
+ await pending;
+ try{
+ await second.getByRole('button',{name:'Загрузить фото'}).click();
+ await expect(page.locator('#status')).toContainText('Дождитесь завершения загрузки фотографии');
+ expect(photos).toEqual(['0:0']);
+ }finally{release()}
+ await expect(first).toContainText('Фото загружено');
+ await second.getByRole('button',{name:'Загрузить фото'}).click();
+ await expect(second).toContainText('Фото загружено');
+ expect(photos).toEqual(['0:0','0:1']);
 });

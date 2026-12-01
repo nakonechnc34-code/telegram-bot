@@ -477,7 +477,7 @@ test('Mobile serializes evidence uploads across question cards',async({page})=>{
 
 test('Mobile gallery confirms uncertain upload, restores five photos and replaces or deletes individual slots',async({page})=>{
  await page.setViewportSize({width:390,height:844});
- const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0uUAAAAASUVORK5CYII=','base64');
+ const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAGAAAABICAIAAACGBWc0AAABF0lEQVR4nO3csUnEYBiAYU8cxwUcwgmsT7DWQhzgsNBa8GoncAgXEARbF7E7gpx5vCK5Q96nCkkgPy8ff/WTxcfX51F+d7zvBRy6AkGBoEBQICgQFAgKBAWCAkGBoEBwsvXu4/PTzOs4ENeXVz/uNEFQICgQFAi2b9JDD8uLGdaxRzfrl5GnTRAUCAoE3oOG3taridaxcba821zfv75P8Ynb89O/v9wEQYGgQFAgKBAUCAoEBYICQYGgQFAgKBAUCAoEBYICQYGgQFAgKBAUCAoEBYICQYGgQFAg2O3wwvBkwQx2OmUwkSYICgQFAu9B42cc/70mCAoEBYJFv6YY1wRBgaBAUCAoEBQICgQFggJBgaBAUCD4BjrUFX6JSjaZAAAAAElFTkSuQmCC','base64');
  const definition={title:'Галерея аудита',sections:[{title:'Кухня',questions:[{text:'Фото нарушения',type:'yes_no_na',weight:1,photo_required:true,required:true}]}]};
  let revision=0,draft=null,nextId=1,loseResponse=true,last=null;const photos=[],attempts=[];
  await mount(page,(key,req)=>{
@@ -506,6 +506,7 @@ test('Mobile gallery confirms uncertain upload, restores five photos and replace
  await start();
  const evidence=page.locator('.audit-evidence');
  const file={name:'evidence.png',mimeType:'image/png',buffer:png};
+ await expect(evidence.locator('.audit-photo-add')).toHaveText('+ Добавить фото');
  const choose=()=>evidence.locator('input[type=file]:not([hidden])').setInputFiles(file);
  await choose();
  await expect(evidence.getByRole('button',{name:'Повторить загрузку'})).toBeVisible();
@@ -518,6 +519,8 @@ test('Mobile gallery confirms uncertain upload, restores five photos and replace
  for(let i=2;i<=5;i++){await choose();await expect(evidence.locator('summary')).toContainText(i+'/5')}
  await expect(evidence.locator('.audit-photo-thumb')).toHaveCount(5);
  await expect(evidence.locator('input[type=file]:not([hidden])')).toBeDisabled();
+ await expect(evidence.locator('.audit-photo-add')).toHaveText('Добавлено 5 из 5 фото');
+ await expect.poll(()=>evidence.locator('.audit-photo-thumb img').evaluateAll(imgs=>imgs.every(img=>img.complete&&img.naturalWidth===96))).toBe(true);
  await fitsViewport(page);
  await page.reload();await start();
  if(!(await evidence.evaluate(el=>el.open)))await evidence.locator('summary').click();
@@ -537,6 +540,8 @@ test('Mobile gallery confirms uncertain upload, restores five photos and replace
  await dialog.getByRole('button',{name:'Удалить фото'}).click();
  await expect(evidence.locator('summary')).toContainText('4/5');
  await expect(evidence.locator('.audit-photo-thumb')).toHaveCount(4);
+ await expect.poll(()=>evidence.locator('.audit-photo-thumb img').evaluateAll(imgs=>imgs.every(img=>img.complete&&img.naturalWidth===96))).toBe(true);
+ await expect(evidence.locator('.audit-photo-saved')).toHaveCount(4);
  expect(photos.map(p=>p.id)).toEqual(before.filter((_,i)=>i!==1));
  await expect(evidence.locator('input[type=file]:not([hidden])')).toBeEnabled();
  await fitsViewport(page);

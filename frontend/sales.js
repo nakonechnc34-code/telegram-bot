@@ -78,7 +78,7 @@
         document.getElementById('v47-multi-host').replaceChildren();
         DOM.channelSelect.value='all';
         DOM.territorySelect.value='all';
-        state.restaurants=[];
+        state.restaurants=[];state.activeRestaurants=[];
         syncTerritoryOptions();
         syncExecutiveChannelFilter();
         setSalesMenuOpen(false, false);
@@ -153,6 +153,7 @@
         try {
             const res = await apiFetch('/api/sales/restaurants', { method: 'POST', body: JSON.stringify({}) });
             if (res.success && res.data) {
+                state.activeRestaurants = res.data;
                 state.restaurants = res.data;
                 syncTerritoryOptions();
                 DOM.uploadRestaurant.innerHTML = '<option value="">Выберите ресторан</option>' + state.restaurants.map(r => `<option value="${esc(r.key)}">${esc(r.name)}</option>`).join('');
@@ -200,7 +201,7 @@
         const requestId = ++state.dashboardRequest;
         state.dashboardData=null;
         const importHistory=state.view==='imports';
-        const restaurantKey = importHistory?null:DOM.restaurantSelect.value || null;
+        let restaurantKey = importHistory?null:DOM.restaurantSelect.value || null;
         const period = importHistory?'1d':DOM.periodSelect.value;
         if (!importHistory&&period !== 'custom') dashboardDateRange();
         if (period === 'custom' && (!DOM.dateFrom.value || !DOM.dateTo.value)) {
@@ -213,6 +214,13 @@
         }
 
         try {
+            if (!importHistory && executiveChannelViews.has(state.view)) {
+                const directory = await apiFetch('/api/sales/restaurants', {method:'POST',body:JSON.stringify({date_from:DOM.dateFrom.value,date_to:DOM.dateTo.value})});
+                if (requestId !== state.dashboardRequest) return;
+                state.restaurants = directory.data || [];
+                syncTerritoryOptions();
+                restaurantKey = DOM.restaurantSelect.value || null;
+            }
             const res = await apiFetch('/api/sales/dashboard', {
                 method: 'POST',
                 body: JSON.stringify({ restaurant_key: restaurantKey, restaurant_keys: importHistory?null:effectiveRestaurantKeys(), period, date_from: DOM.dateFrom.value, date_to: DOM.dateTo.value, channel: executiveChannelViews.has(state.view)?DOM.channelSelect.value:'all' }),
@@ -386,7 +394,7 @@
     function renderHourlyAverage(){
         DOM.content.innerHTML='<section class="panel"><button type="button" class="btn sales-report-back" id="avg-back">← К списку отчётов</button><div class="hourly-report-filters"><label>Ресторан <select class="form-input" id="avg-rest" disabled></select></label><button class="btn btn-primary" id="avg-load">Обновить</button></div><div id="avg-result" aria-live="polite"></div></section>';
         const select=document.getElementById('avg-rest'),result=document.getElementById('avg-result');
-        select.replaceChildren(...state.restaurants.map(r=>new Option(r.name,r.key)));
+        select.replaceChildren(...(state.activeRestaurants||[]).map(r=>new Option(r.name,r.key)));
         restoreReportFilters();
         let seq=0;
         async function load(){
@@ -716,8 +724,15 @@
         const from=DOM.dateFrom.value,to=DOM.dateTo.value;
         DOM.content.innerHTML='<div class="intro"><div><h2>План-факт</h2><p>Дневные планы и фактические продажи из отчётов iiko.</p></div></div><section class="panel"><div class="loading">Загрузка планов…</div></section>';
         if(!from||!to||from>to){DOM.content.querySelector('.loading').textContent='Выберите корректный период.';return;}
-        const params={action:'get',date_from:from,date_to:to,restaurant_key:DOM.restaurantSelect.value||null,restaurant_keys:effectiveRestaurantKeys()};
         try{
+            const directory=await apiFetch('/api/sales/restaurants',{method:'POST',body:'{}'});
+            if(state.view!=='plans'||requestId!==state.dashboardRequest)return;
+            const historic=await apiFetch('/api/sales/restaurants',{method:'POST',body:JSON.stringify({date_from:from,date_to:to})});
+            if(state.view!=='plans'||requestId!==state.dashboardRequest)return;
+            state.activeRestaurants=directory.data||[];
+            state.restaurants=[...new Map([...state.activeRestaurants,...(historic.data||[])].map(r=>[r.key,r])).values()];
+            syncTerritoryOptions();
+            const params={action:'get',date_from:from,date_to:to,restaurant_key:DOM.restaurantSelect.value||null,restaurant_keys:effectiveRestaurantKeys()};
             const res=await apiFetch('/api/sales/plans',{method:'POST',body:JSON.stringify(params)});
             if(state.view!=='plans'||requestId!==state.dashboardRequest)return;
             const data=res.data||{}, rows=data.restaurants||[], days=data.days;

@@ -369,9 +369,9 @@ def test_save_cell_returns_403_on_transaction_scope_denial(monkeypatch):
 @pytest.mark.parametrize("position,admin,super_admin,expected_sql,params", [
     ("HR", True, False, "ORDER BY name", ()),
     ("", True, True, "ORDER BY name", ()),
-    ("Территориальный управляющий", False, False, "WHERE territory_manager_id = %s", (42,)),
-    ("Управляющий сменой", False, False, "WHERE key = %s", ("a",)),
-    ("Повар", False, False, "WHERE key = %s", ("a",)),
+    ("Территориальный управляющий", False, False, "AND territory_manager_id = %s", (42,)),
+    ("Управляющий сменой", False, False, "AND key = %s", ("a",)),
+    ("Повар", False, False, "AND key = %s", ("a",)),
 ])
 def test_timesheet_restaurant_directory_scope(monkeypatch, position, admin, super_admin, expected_sql, params):
     user = {"user_id": 42, "position": position, "is_admin": admin,
@@ -385,8 +385,10 @@ def test_timesheet_restaurant_directory_scope(monkeypatch, position, admin, supe
     args = cursor.execute.call_args.args
     assert expected_sql in args[0]
     assert (args[1] if len(args) > 1 else ()) == params
+    assert "COALESCE(force_status, 'open') <> 'closed'" in args[0]
     if not params:
-        assert "WHERE" not in args[0]
+        assert "territory_manager_id = %s" not in args[0]
+        assert "key = %s" not in args[0]
     assert json.loads(response.body)["restaurants"] == [{"key": "a", "name": "A"}]
 
 

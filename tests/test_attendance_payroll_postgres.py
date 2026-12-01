@@ -63,7 +63,7 @@ def test_fixed_salary_report_postgres(monkeypatch):
             cur.execute("""CREATE TEMP TABLE users
                 (user_id bigint, full_name text, position text, restaurant_key text,
                  rate numeric, payment_type text, is_fired boolean, login text);
-                CREATE TEMP TABLE restaurants (key text, name text, territory_manager_id bigint);
+                CREATE TEMP TABLE restaurants (key text, name text, territory_manager_id bigint, force_status text DEFAULT 'open');
                 CREATE TEMP TABLE position_rates (position_name text, rate numeric);
                  CREATE TEMP TABLE timesheet_individual_rates (user_id bigint PRIMARY KEY, hourly_rate numeric);
                 CREATE TEMP TABLE timesheet_records
@@ -168,7 +168,7 @@ def test_excel_import_replace_delete_payroll_postgres(monkeypatch):
             cur.execute("""CREATE TABLE users (user_id bigint PRIMARY KEY, personnel_number text,
                 full_name text, position text, restaurant_key text, rate numeric,
                 payment_type text, is_fired boolean, login text, is_super_admin boolean);
-                CREATE TABLE restaurants (key text PRIMARY KEY, name text, territory_manager_id bigint);
+                CREATE TABLE restaurants (key text PRIMARY KEY, name text, territory_manager_id bigint, force_status text DEFAULT 'open');
                 CREATE TABLE position_rates (position_name text, rate numeric);
                  CREATE TABLE timesheet_individual_rates (user_id bigint PRIMARY KEY, hourly_rate numeric);
                 CREATE TABLE timesheet_records (user_id bigint, work_date date, restaurant_key text, hours numeric);
@@ -216,7 +216,7 @@ def test_matrix_restaurant_scope_postgres(monkeypatch):
             cur.execute("""CREATE TEMP TABLE users
                 (user_id bigint, full_name text, position text, restaurant_key text,
                  rate numeric, payment_type text, is_fired boolean, login text, is_admin boolean);
-                CREATE TEMP TABLE restaurants (key text, name text, territory_manager_id bigint);
+                CREATE TEMP TABLE restaurants (key text, name text, territory_manager_id bigint, force_status text DEFAULT 'open');
                 CREATE TEMP TABLE position_rates (position_name text, rate numeric);
                  CREATE TEMP TABLE timesheet_individual_rates (user_id bigint PRIMARY KEY, hourly_rate numeric);
                 CREATE TEMP TABLE timesheet_records
@@ -370,7 +370,7 @@ def test_approval_snapshot_cycle_postgres(monkeypatch):
                 CREATE TABLE users (user_id bigint PRIMARY KEY, full_name text, position text,
                     restaurant_key text, rate numeric, payment_type text, is_fired boolean,
                     login text, is_admin boolean, is_super_admin boolean);
-                CREATE TABLE restaurants (key text PRIMARY KEY, name text, territory_manager_id bigint);
+                CREATE TABLE restaurants (key text PRIMARY KEY, name text, territory_manager_id bigint, force_status text DEFAULT 'open');
                 CREATE TABLE position_rates (position_name text, rate numeric);
                 CREATE TABLE timesheet_records (user_id bigint, work_date date, restaurant_key text, hours numeric);
                 ALTER TABLE users ADD COLUMN personnel_number text;
@@ -628,7 +628,7 @@ def test_fixed_salary_snapshot_is_informational_postgres(monkeypatch):
                 CREATE TABLE users (user_id bigint PRIMARY KEY, full_name text, position text,
                     restaurant_key text, rate numeric, payment_type text, is_fired boolean,
                     login text, is_admin boolean, is_super_admin boolean);
-                CREATE TABLE restaurants (key text PRIMARY KEY, name text, territory_manager_id bigint);
+                CREATE TABLE restaurants (key text PRIMARY KEY, name text, territory_manager_id bigint, force_status text DEFAULT 'open');
                 CREATE TABLE position_rates (position_name text, rate numeric);
                  CREATE TABLE timesheet_individual_rates (user_id bigint PRIMARY KEY, hourly_rate numeric);
                 CREATE TABLE timesheet_records (user_id bigint, work_date date, restaurant_key text, hours numeric);
@@ -769,7 +769,7 @@ def test_persistent_matching_postgres(monkeypatch):
             cur.execute("SET LOCAL search_path TO attendance_matching_test")
             cur.execute("""CREATE TABLE users (user_id bigint PRIMARY KEY, personnel_number text,
                 restaurant_key text, is_fired boolean, full_name text);
-                CREATE TABLE restaurants (key text PRIMARY KEY, name text, territory_manager_id bigint);
+                CREATE TABLE restaurants (key text PRIMARY KEY, name text, territory_manager_id bigint, force_status text DEFAULT 'open');
                 INSERT INTO users VALUES (1,'021','a',false,'Test One'),(2,NULL,'a',false,'Test Two'),(3,'042','a',false,'Test Three');
                 INSERT INTO restaurants VALUES ('a','A',2)""")
             for filename in ("007_attendance_imports.sql", "015_attendance_matching.sql"):
@@ -854,7 +854,7 @@ def test_full_size_attendance_import_postgres(monkeypatch):
                 SET LOCAL search_path TO attendance_volume_test;
                 CREATE TABLE users (user_id bigint PRIMARY KEY, personnel_number text,
                     restaurant_key text, is_fired boolean, full_name text);
-                CREATE TABLE restaurants (key text PRIMARY KEY, name text, territory_manager_id bigint);""")
+                CREATE TABLE restaurants (key text PRIMARY KEY, name text, territory_manager_id bigint, force_status text DEFAULT 'open');""")
             for i in range(15):
                 cur.execute("INSERT INTO restaurants VALUES (%s,%s,999)", (str(i),f"Restaurant {i}"))
             for i in range(56):
@@ -920,7 +920,7 @@ def test_partial_archive_recovery_postgres(monkeypatch):
                 SET LOCAL search_path TO attendance_partial_test;
                 CREATE TABLE users (user_id bigint PRIMARY KEY, personnel_number text,
                     restaurant_key text, is_fired boolean, full_name text);
-                CREATE TABLE restaurants (key text PRIMARY KEY, name text, territory_manager_id bigint);
+                CREATE TABLE restaurants (key text PRIMARY KEY, name text, territory_manager_id bigint, force_status text DEFAULT 'open');
                 INSERT INTO users VALUES (1,'021','a',false,'One'),(2,'042','a',false,'Two'),(3,NULL,'a',false,'Three'),(999,NULL,'a',false,'Admin');
                 INSERT INTO restaurants VALUES ('a','A',999)""")
             for filename in ("007_attendance_imports.sql", "015_attendance_matching.sql", "016_attendance_partial_reports.sql", "017_attendance_archive_lookup.sql"):
@@ -1059,7 +1059,7 @@ def test_approval_overview_scoped_live_and_frozen_minutes_postgres(monkeypatch):
             cur.execute("""
                 CREATE TEMP TABLE timesheet_rounding_settings (singleton boolean PRIMARY KEY, step_minutes integer);
                 INSERT INTO timesheet_rounding_settings VALUES (TRUE,5);
-                CREATE TEMP TABLE restaurants (key text PRIMARY KEY, name text, territory_manager_id bigint);
+                CREATE TEMP TABLE restaurants (key text PRIMARY KEY, name text, territory_manager_id bigint, force_status text DEFAULT 'open');
                 INSERT INTO restaurants VALUES ('a','A',10),('b','B',20),('c','C',10),('d','D',10);
                 CREATE TEMP TABLE users (user_id bigint PRIMARY KEY, position text, restaurant_key text, login text, is_fired boolean);
                 INSERT INTO users VALUES (1,'Cook','a','cook',false),
@@ -1102,6 +1102,61 @@ def test_approval_overview_scoped_live_and_frozen_minutes_postgres(monkeypatch):
         changed = overview(hr)
         assert changed["c"]["worked_minutes"] == 75
         assert changed["a"]["worked_minutes"] != all_rows["a"]["worked_minutes"]
+        with conn.cursor() as cur:
+            cur.execute("UPDATE restaurants SET force_status='closed' WHERE key='c'")
+        assert "c" not in overview(hr)
+        assert "c" not in overview(tu)
+        with conn.cursor() as cur:
+            cur.execute("SELECT worked_minutes FROM timesheet_accrual_snapshots WHERE restaurant_key='c' AND revision=2 AND user_id=1")
+            assert cur.fetchone()[0] == 75
+            cur.execute("UPDATE restaurants SET force_status='open' WHERE key='c'")
+        assert overview(hr)["c"]["worked_minutes"] == 75
+    finally:
+        conn.rollback()
+        conn.close()
+
+
+def test_restaurant_directory_preserves_office_and_hides_closed_postgres(monkeypatch):
+    import asyncio
+    import json
+    from contextlib import nullcontext
+    from unittest.mock import AsyncMock
+    from routes import timesheet
+    dsn = os.getenv("ATTENDANCE_TEST_DSN")
+    if not dsn:
+        pytest.skip("ATTENDANCE_TEST_DSN not configured")
+    conn = psycopg2.connect(dsn)
+    try:
+        with conn.cursor() as cur:
+            cur.execute("""CREATE TEMP TABLE restaurants (
+                key text PRIMARY KEY, name text, territory_manager_id bigint, force_status text);
+                INSERT INTO restaurants VALUES ('a','A',10,'open'),('b','B',10,'closed'),
+                    ('office','Офис',10,'open'),('c','C',99,NULL);
+                CREATE TEMP TABLE timesheet_records (restaurant_key text, hours numeric);
+                INSERT INTO timesheet_records VALUES ('b',8);""")
+        monkeypatch.setattr(timesheet, "get_conn", lambda: nullcontext(conn))
+        monkeypatch.setattr(timesheet, "_require_timesheet_access", lambda user: None)
+        monkeypatch.setattr(timesheet, "_is_hr_or_super", lambda user: user["user_id"] == 30)
+        monkeypatch.setattr(timesheet, "_is_tu", lambda user: user["user_id"] == 10)
+        async def inline_run(fn, *args):
+            return fn(*args)
+        monkeypatch.setattr(timesheet, "_run", inline_run)
+
+        def directory(user):
+            monkeypatch.setattr(timesheet, "_timesheet_user", AsyncMock(return_value=(user, None)))
+            response = asyncio.run(timesheet.handle_timesheet_restaurants(None))
+            assert response.status == 200
+            return {r["key"] for r in json.loads(response.text)["restaurants"]}
+
+        assert directory({"user_id": 30}) == {"a", "office", "c"}
+        assert directory({"user_id": 10}) == {"a", "office"}
+        assert directory({"user_id": 20, "restaurant_key": "b"}) == set()
+        assert directory({"user_id": 21, "restaurant_key": "office"}) == {"office"}
+        with conn.cursor() as cur:
+            cur.execute("SELECT hours FROM timesheet_records WHERE restaurant_key='b'")
+            assert cur.fetchone()[0] == 8
+            cur.execute("UPDATE restaurants SET force_status='open' WHERE key='b'")
+        assert directory({"user_id": 30}) == {"a", "b", "office", "c"}
     finally:
         conn.rollback()
         conn.close()

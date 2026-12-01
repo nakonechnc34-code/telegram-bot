@@ -264,7 +264,7 @@ async def security_headers_middleware(request, handler):
         "default-src 'self'; script-src 'self' 'unsafe-inline'; "
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
         "font-src 'self' https://fonts.gstatic.com; "
-        "img-src 'self' data: https://images.unsplash.com; "
+        "img-src 'self' data: blob: https://images.unsplash.com; "
         "connect-src 'self' https://fonts.googleapis.com; "
         "frame-ancestors 'none'; child-src 'none';"
     )

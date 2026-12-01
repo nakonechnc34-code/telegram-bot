@@ -14,8 +14,10 @@ from aiohttp import web
 import config
 from db import init_pool, close_pool, get_conn, init_async_pool, close_async_pool
 from middleware.cache import clear_cache
-from utils.auth_helpers import _sync_get_session_user, _sync_get_user
+from utils.protected_files import serve_protected_upload, upload_directory
 from utils.security import hash_password
+from utils.login_rate_limits import login_rate_cleanup_worker
+from utils.security_incidents import security_incident_worker
 
 # ============= START TIME =============
 START_TIME = time.time()
@@ -74,8 +76,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(me
 def run_migrations():
     """Автоматически добавляет нужные колонки в БД при старте и создает папку uploads."""
     try:
-        base_dir = "/data" if os.path.exists("/data") else os.path.dirname(os.path.abspath(__file__))
-        upload_dir = os.path.join(base_dir, "uploads")
+        upload_dir = upload_directory()
         os.makedirs(upload_dir, exist_ok=True)
         logging.info(f"✅ Папка для загрузок проверена/создана: {upload_dir}")
 
@@ -84,6 +85,12 @@ def run_migrations():
                 cur.execute("SELECT pg_advisory_xact_lock(%s)", (764250931,))
                 migrations = Path(__file__).resolve().parent / "database"
                 cur.execute((migrations / "000_create_core_tables.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "026_web_session_hash.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "027_login_rate_limits.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "028_login_rate_limit_pair.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "029_protected_upload_owners.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "030_legacy_upload_grants.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "031_legacy_upload_audit.sql").read_text(encoding="utf-8"))
                 # Timesheet
                 cur.execute("ALTER TABLE timesheet_records ADD COLUMN IF NOT EXISTS restaurant_key TEXT;")
                 cur.execute("ALTER TABLE timesheet_records ADD COLUMN IF NOT EXISTS start_time TIME;")
@@ -104,9 +111,16 @@ def run_migrations():
                 cur.execute("ALTER TABLE standards ADD COLUMN IF NOT EXISTS content_data JSONB;")
                 cur.execute("ALTER TABLE standards ADD COLUMN IF NOT EXISTS image_url TEXT;")
                 cur.execute("ALTER TABLE standards ADD COLUMN IF NOT EXISTS file_name TEXT;")
+                cur.execute((migrations / "033_medical_documents.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "034_medical_document_versions.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "035_medical_encryption.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "036_medical_scan_audit.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "037_security_incidents.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "038_security_response_targets.sql").read_text(encoding="utf-8"))
 
                 # Compatibility with pre-existing news, standards and certification tables.
                 cur.execute((migrations / "003_content_schema_compat.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "032_legacy_grant_invalidation.sql").read_text(encoding="utf-8"))
 
                 # Payments
                 cur.execute("""
@@ -216,6 +230,12 @@ async def error_middleware(request, handler):
     except web.HTTPException:
         raise
     except Exception as e:
+        # Database exceptions can include failing row contents, even on staging.
+        # Avoid including request identifiers, medical data or tokens in diagnostics.
+        if request.path.startswith(("/api/admin/medbook", "/api/admin/security/", "/api/admin/protected-files/")):
+            logging.error("Restricted API failure (%s)", type(e).__name__)
+            return web.json_response({"error": "internal"}, status=500,
+                                     headers={"Cache-Control": "private, no-store"})
         logging.error(
             "Unhandled %s %s: %s\n%s",
             request.method, request.path, type(e).__name__, traceback.format_exc()
@@ -264,7 +284,7 @@ async def security_headers_middleware(request, handler):
         "default-src 'self'; script-src 'self' 'unsafe-inline'; "
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
         "font-src 'self' https://fonts.gstatic.com; "
-        "img-src 'self' data: https://images.unsplash.com; "
+        "img-src 'self' data: blob: https://images.unsplash.com; "
         "connect-src 'self' https://fonts.googleapis.com; "
         "frame-ancestors 'none'; child-src 'none';"
     )
@@ -273,6 +293,10 @@ async def security_headers_middleware(request, handler):
                "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self';")
         response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["Content-Security-Policy"] = csp
+    if request.path.startswith(("/uploads/", "/api/download/")):
+        response.headers["Cache-Control"] = "private, no-store"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Pragma"] = "no-cache"
     if response.content_type == "text/html":
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
         response.headers["Pragma"] = "no-cache"
@@ -507,46 +531,7 @@ async def handle_health(request):
 
 # ============= СКАЧИВАНИЕ ФАЙЛОВ (API) =============
 async def handle_download(request):
-    token = (
-        request.query.get('webToken')
-        or request.query.get('token')
-        or ''
-    )
-    if not token:
-        auth_header = request.headers.get('Authorization')
-        if auth_header and auth_header.startswith('Bearer '):
-            token = auth_header.split(' ', 1)[1]
-        if not token:
-            token = request.headers.get('X-Token') or ''
-
-    if not token:
-        return web.Response(status=401, text="Unauthorized: No token provided")
-
-    user_id = await asyncio.to_thread(_sync_get_session_user, token)
-    if not user_id:
-        return web.Response(status=401, text="Unauthorized: invalid token")
-
-    user = await asyncio.to_thread(_sync_get_user, user_id)
-    if not user or user.get("is_fired"):
-        return web.Response(status=403, text="Forbidden")
-
-    filename = request.match_info.get('filename')
-    safe_filename = os.path.basename(filename)
-
-    base_dir = "/data" if os.path.exists("/data") else os.path.dirname(os.path.abspath(__file__))
-    upload_dir = os.path.join(base_dir, "uploads")
-    filepath = os.path.join(upload_dir, safe_filename)
-
-    real_upload_dir = os.path.realpath(upload_dir)
-    real_filepath = os.path.realpath(filepath)
-    if not real_filepath.startswith(real_upload_dir + os.sep):
-        logging.warning(f"Path traversal attempt: {filename}")
-        return web.Response(status=403, text="Forbidden")
-
-    if not os.path.exists(filepath):
-        return web.Response(status=404, text="File not found")
-
-    return web.FileResponse(filepath)
+    return await serve_protected_upload(request)
 
 
 # ============= APP SETUP =============
@@ -707,12 +692,16 @@ async def main():
     logging.info(f"👤 Admin: {config.ADMIN_LOGIN}")
 
     control_worker = asyncio.create_task(schedule_worker(app))
+    login_cleanup_stop = asyncio.Event()
+    login_cleanup_task = asyncio.create_task(login_rate_cleanup_worker(login_cleanup_stop))
+    incident_task = asyncio.create_task(security_incident_worker(login_cleanup_stop))
     try:
         await asyncio.Event().wait()
     finally:
         logging.info("🛑 Завершение работы сервера...")
+        login_cleanup_stop.set()
         control_worker.cancel()
-        await asyncio.gather(control_worker, return_exceptions=True)
+        await asyncio.gather(control_worker, login_cleanup_task, incident_task, return_exceptions=True)
         await runner.cleanup()
         await close_async_pool()
         await asyncio.to_thread(close_pool)

@@ -969,17 +969,23 @@ async function openEditMedbook(uid) {
         <section id="medical-documents" style="margin-top:24px;padding-top:16px;border-top:1px solid var(--border);">
             <h4>Медицинские документы</h4>
             <p class="form-hint">PDF, JPEG, PNG до 10 МБ. Документы сохраняются отдельно от дат медкнижки.</p>
+            <div class="form-group"><label for="medical-scan-reference">Обследование</label>
+                <select class="form-select" id="medical-scan-reference"><option value="">Общий документ</option></select>
+            </div>
+            <div id="medical-scan-replacement" class="form-hint" hidden></div>
             <div class="workspace-view-toolbar">
                 <input class="form-input" type="file" id="medical-scan-file" accept="application/pdf,image/jpeg,image/png" aria-label="Выбрать медицинский документ">
                 <button type="button" class="btn btn--primary" id="medical-scan-upload">Загрузить скан</button>
                 <button type="button" class="btn btn--ghost" id="medical-scan-refresh">Обновить</button>
+                <button type="button" class="btn btn--ghost" id="medical-scan-cancel-replace" hidden>Отменить замену</button>
             </div>
+            <label><input type="checkbox" id="medical-scan-history"> Показать предыдущие версии</label>
             <div id="medical-scan-status" class="form-hint" aria-live="polite"></div>
             <div id="medical-scan-list"></div>
         </section>
     `, `<button class="btn btn--ghost" onclick="closeModal()">Отмена</button><button class="btn btn--primary" id="med-save">Сохранить</button>`);
 
-    bindMedicalDocuments(uid, sessionToken);
+    bindMedicalDocuments(uid, sessionToken, {doctor: doctors, test: tests, vaccine: vaccines});
 
     $('med-save').addEventListener('click', async () => {
         const errEl = $('med-error'); errEl.textContent = '';
@@ -2702,7 +2708,7 @@ function stopMedicalDocuments() {
     if (status) status.textContent = '';
 }
 
-function bindMedicalDocuments(uid, token) {
+function bindMedicalDocuments(uid, token, catalogs = {}) {
     const root = $('medical-documents');
     if (!root || !token || !/^[1-9][0-9]*$/.test(String(uid))) return;
     const controller = new AbortController();
@@ -2711,12 +2717,39 @@ function bindMedicalDocuments(uid, token) {
     const base = '/api/admin/medbook/documents/' + encodeURIComponent(String(uid));
     const input = $('medical-scan-file'), upload = $('medical-scan-upload'), refresh = $('medical-scan-refresh');
     const status = $('medical-scan-status'), list = $('medical-scan-list');
+    const reference = $('medical-scan-reference'), history = $('medical-scan-history');
+    const replacementHint = $('medical-scan-replacement'), cancelReplacement = $('medical-scan-cancel-replace');
+    const labels = {doctor:'Врачи',test:'Анализы',vaccine:'Прививки'};
+    for (const [kind,label] of Object.entries(labels)) {
+        const group = document.createElement('optgroup'); group.label=label;
+        for (const item of (Array.isArray(catalogs[kind]) ? catalogs[kind] : [])) {
+            const id=Number(item.id);
+            if(!Number.isInteger(id)||id<1||id>=2**31)continue;
+            const option=document.createElement('option');
+            option.value=kind+':'+id;option.textContent=String(item.name||'');group.append(option);
+        }
+        if(group.children.length)reference.append(group);
+    }
     const extensions = {'application/pdf':'pdf','image/jpeg':'jpg','image/png':'png'};
     const alive = () => !controller.signal.aborted && root.isConnected &&
         revision === workspaceFormRevision && getToken() === token && hasPerm('medbook_edit');
-    let busy = false;
+    let busy = false, replacing = null, documents = [];
+    const resetReplacement = () => {
+        replacing=null; input.value=''; reference.disabled=busy;
+        replacementHint.hidden=true;replacementHint.textContent='';
+        cancelReplacement.hidden=true;upload.textContent='Загрузить скан';
+    };
     const setBusy = value => { busy = value; upload.disabled = value; refresh.disabled = value;
-        list.querySelectorAll('button').forEach(button=>button.disabled=value); };
+        reference.disabled=value||!!replacing; history.disabled=value; cancelReplacement.disabled=value;
+        input.disabled=value; list.querySelectorAll('button').forEach(button=>button.disabled=value); };
+    cancelReplacement.addEventListener('click',()=>{if(alive()&&!busy){resetReplacement();status.textContent='';}});
+    const beginReplacement=doc=>{
+        if(!alive()||busy||doc.current===false)return;
+        input.value=''; replacing=doc; reference.disabled=true;
+        replacementHint.hidden=false;replacementHint.textContent='Замена: '+(doc.reference_name||'Общий документ')+'. Предыдущая версия останется в истории.';
+        cancelReplacement.hidden=false;upload.textContent='Сохранить новую версию';
+        input.focus();
+    };
     const request = async (path, options={}) => {
         if (!alive()) throw new Error('Сессия изменена');
         const res = await fetch(path,{...options,headers:{...options.headers,Authorization:'Bearer '+token},
@@ -2735,19 +2768,27 @@ function bindMedicalDocuments(uid, token) {
         const response = await request(base);
         const data = await response.json();
         if (!alive()) return;
-        const documents = Array.isArray(data.documents)?data.documents:[];
+        documents = Array.isArray(data.documents)?data.documents:[];
+        if(replacing&&!documents.some(d=>d.id===replacing.id&&d.current!==false))resetReplacement();
+        render();
+        status.textContent=data.truncated?'Показаны последние 100 документов.':'';
+    };
+    const render=()=>{
+        if(!alive())return;
         list.replaceChildren();
         const table = document.createElement('table');
         table.className = 't';
-        table.innerHTML = '<thead><tr><th>Дата загрузки</th><th>Формат</th><th>Размер</th><th>Действие</th></tr></thead>';
+        table.innerHTML = '<thead><tr><th>Обследование</th><th>Дата загрузки</th><th>Формат</th><th>Размер</th><th>Версия</th><th>Действия</th></tr></thead>';
         const tbody = table.createTBody();
         for (const doc of documents) {
+            if(doc.current===false&&!history.checked)continue;
             if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(doc.id||'') || !extensions[doc.media_type]) continue;
             const row = tbody.insertRow();
-            for (const value of [fmtDate(doc.created_at,true),extensions[doc.media_type].toUpperCase(),Math.ceil(Number(doc.size||0)/1024)+' КБ']) row.insertCell().textContent=String(value);
+            for (const value of [doc.reference_name||'Общий документ',fmtDate(doc.created_at,true),extensions[doc.media_type].toUpperCase(),Math.ceil(Number(doc.size||0)/1024)+' КБ',doc.current===false?'Предыдущая':'Актуальная']) row.insertCell().textContent=String(value);
             const button = document.createElement('button');
             button.type='button';button.className='btn btn--sm btn--ghost';button.textContent='Скачать';
-            row.insertCell().append(button);
+            const actions=row.insertCell();actions.append(button);button.disabled=busy;
+            if(doc.current!==false){const replaceButton=document.createElement('button');replaceButton.type='button';replaceButton.className='btn btn--sm btn--ghost';replaceButton.textContent='Заменить';replaceButton.disabled=busy;replaceButton.addEventListener('click',()=>beginReplacement(doc));actions.append(replaceButton);}
             button.addEventListener('click',async()=>{
                 if (!alive()||busy) return;
                 setBusy(true);status.textContent='Скачивание…';
@@ -2767,9 +2808,9 @@ function bindMedicalDocuments(uid, token) {
             });
         }
         if(tbody.rows.length) { const wrap=document.createElement('div');wrap.className='table-wrap';wrap.append(table);list.append(wrap); }
-        else list.textContent='Документы не загружены';
-        status.textContent=data.truncated?'Показаны последние 100 документов.':'';
+        else list.textContent=documents.length?'Нет актуальных документов в загруженном списке':'Документы не загружены';
     };
+    history.addEventListener('change',render);
     const refreshList=async()=>{
         if(!alive()||busy)return;
         setBusy(true);status.textContent='Загрузка списка…';
@@ -2784,12 +2825,20 @@ function bindMedicalDocuments(uid, token) {
         if(!file||!extensions[file.type]||file.size<1||file.size>10*1024*1024){
             status.textContent='Выберите PDF, JPEG или PNG размером до 10 МБ.';return;
         }
+        const wasReplacement=!!replacing;
+        if(wasReplacement&&!window.confirm('Сохранить новую версию? Предыдущая версия останется в истории.'))return;
+        const headers={'Content-Type':file.type};
+        if(replacing)headers['X-Medical-Replaces']=replacing.id;
+        else if(reference.value){
+            const [kind,id]=reference.value.split(':');
+            headers['X-Medical-Reference-Kind']=kind;headers['X-Medical-Reference-Id']=id;
+        }
         setBusy(true);status.textContent='Загрузка документа…';
         try{
-            await request(base,{method:'POST',headers:{'Content-Type':file.type},body:file});
+            await request(base,{method:'POST',headers,body:file});
             if(!alive())return;
-            input.value='';
-            try { await load(); if(alive()) status.textContent='Документ сохранён.'; }
+            resetReplacement();
+            try { await load(); if(alive()) status.textContent=wasReplacement?'Новая версия сохранена.':'Документ сохранён.'; }
             catch(e){if(alive()){list.replaceChildren();status.textContent='Документ сохранён, но список не обновился. Нажмите «Обновить».';}}
         }catch(e){if(alive())status.textContent=e.message;}
         finally{if(alive())setBusy(false);}

@@ -549,10 +549,10 @@ test('Mobile gallery confirms uncertain upload, restores five photos and replace
 });
 
 
-test('Desktop HR report management edits, archives and restores; unprivileged user sees no actions',async({page})=>{
+test('Desktop HR history is read-only, registry archives and restores; unprivileged user sees no actions',async({page})=>{
  await page.setViewportSize({width:1440,height:960});
  const definition={title:'Гостевой визит',sections:[{title:'Сервис',questions:[{type:'yes_no_na',text:'Приветствие',weight:1,required:true}]}]};
- let state='active',revision=0,answers={'0:0':{value:'no',comment:'Ошибка'}},score=0,privileged=true;const calls=[],history=[];
+ let state='active',revision=1,answers={'0:0':{value:'yes',comment:'Исправлено'}},score=100,privileged=true;const calls=[],history=[{id:'1',revision:1,action:'edit',reason:'Ошибка аудитора',before_state:'active',after_state:'active',before_score:0,after_score:100,created_at:'2026-12-01T12:00:00Z',actor:'Тест HR'}];
  const item=()=>({id:42,revision,state,score,completed_at:'2026-12-01T10:00:00Z',restaurant_name:'Океания',title:definition.title});
  await mount(page,(key,req)=>{
   const body=req.postDataJSON();calls.push([key,body]);
@@ -565,11 +565,11 @@ test('Desktop HR report management edits, archives and restores; unprivileged us
   if(key==='guests')return{guests:[]};
   if(key==='reports/manage/list')return{reports:body.state===state?[item()]:[],more:false};
   if(key==='reports/manage/get')return{...item(),definition,answers,photos:[],history};
+  if(key==='reports/manage/version')return{before_answers:{'0:0':{value:'no',comment:'Ошибка'}},before_score:0,photos:[]};
   if(key==='reports/manage/change'){
    expect(privileged).toBe(true);expect(body.id).toBe(42);expect(body.revision).toBe(revision);expect(body.reason).toBeTruthy();
    const previousScore=score,previousState=state;
-   if(body.action==='edit'){expect(body.answers).toEqual({'0:0':{value:'yes',comment:'Исправлено'}});answers=body.answers;score=100}
-   else state=body.action==='trash'?'trash':body.action==='restore'?'active':body.action==='void'?'void':'rework';
+   expect(['trash','restore']).toContain(body.action);state=body.action==='trash'?'trash':'active';
    history.unshift({id:String(++revision),revision,action:body.action,reason:body.reason,before_state:previousState,after_state:state,before_score:previousScore,after_score:score,created_at:'2026-12-01T12:00:00Z',actor:'Тест HR'});
    return{id:42,revision,state,score};
   }
@@ -578,17 +578,20 @@ test('Desktop HR report management edits, archives and restores; unprivileged us
  await page.addInitScript(()=>sessionStorage.setItem('wokker_control_token','test'));
  await page.goto('http://control-v3.test/control');
  await page.locator('#checks').click();
- await page.getByRole('button',{name:'Редактировать',exact:true}).click();
+ await expect(page.getByRole('button',{name:'Редактировать',exact:true})).toHaveCount(0);
+ await page.getByRole('button',{name:'История',exact:true}).click();
  const panel=page.locator('.report-management');
  await expect(panel.getByRole('heading',{name:'Гостевой визит · Океания'})).toBeVisible();
- await panel.getByLabel('Ответ: Приветствие',{exact:true}).selectOption('yes');
- await panel.getByLabel('Комментарий: Приветствие',{exact:true}).fill('Исправлено');
- await panel.getByRole('button',{name:'Сохранить изменения'}).click();
- await expect(panel.locator('.report-management-error')).toContainText('Укажите причину');
- await panel.getByLabel('Причина изменения (обязательно)').fill('Ошибка аудитора');
- page.once('dialog',d=>d.accept());
- await panel.getByRole('button',{name:'Сохранить изменения'}).click();
+ await expect(panel.getByLabel('Ответ: Приветствие',{exact:true})).toBeDisabled();
+ await expect(panel.getByLabel('Комментарий: Приветствие',{exact:true})).toBeDisabled();
+ for(const name of ['Сохранить изменения','Вернуть аудитору','Аннулировать','Добавить фото','Заменить','Удалить']){
+  await expect(panel.getByRole('button',{name,exact:true})).toHaveCount(0);
+ }
  await expect(panel).toContainText('Редакция 1 · Оценка 100%');
+ await panel.getByRole('button',{name:'Версия до изменения'}).click();
+ await expect(panel).toContainText('Исходная оценка: 0%');
+ await expect(panel).toContainText('Приветствие — no · Ошибка');
+ expect(calls.filter(([key])=>key==='reports/manage/change')).toHaveLength(0);
  await panel.getByRole('button',{name:'← К проверкам'}).click();
  const registry=page.locator('.check-registry');
  await expect(registry.getByRole('row').filter({hasText:'Гостевой визит'})).toContainText('100%');
@@ -608,6 +611,7 @@ test('Desktop HR report management edits, archives and restores; unprivileged us
  await expect(page.getByRole('button',{name:'Редактировать',exact:true})).toHaveCount(0);
  await expect(page.getByRole('button',{name:'Удалить',exact:true})).toHaveCount(0);
  await expect(page.getByRole('button',{name:'Корзина',exact:true})).toHaveCount(0);
+ await expect(page.getByRole('button',{name:'История',exact:true})).toHaveCount(0);
 });
 
 

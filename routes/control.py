@@ -2323,6 +2323,14 @@ async def manage_report_photo(request):
 
 @routes.post("/api/control/reports/manage/change")
 async def manage_report_change(request):
+    # Selective rollback of 5.2: retain the 5.4 registry lifecycle only.
+    return await _apply_report_change(request, allow_legacy=False)
+
+
+async def _apply_report_change(request, *, allow_legacy=False):
+    """Legacy transitions are retained internally for historical-state regression fixtures.
+    No public route enables them.
+    """
     import base64
     user=await control_user(request)
     if not report_manager(user):
@@ -2332,6 +2340,10 @@ async def manage_report_change(request):
         cid,expected,action,reason=body["id"],body["revision"],body["action"],body["reason"]
         if not valid_control_id(cid) or not valid_draft_revision(expected) or action not in ("edit","void","trash","restore","rework") or not isinstance(reason,str) or not 1<=len(reason.strip())<=4000:
             raise ValueError()
+        if not allow_legacy and action not in ("trash", "restore"):
+            return report_error("report_action_disabled", 403)
+        if not allow_legacy and ("answers" in body or "photo_change" in body):
+            return report_error("invalid_request")
         reason=reason.strip()
         photo=body.get("photo_change")
         clean=mime=None

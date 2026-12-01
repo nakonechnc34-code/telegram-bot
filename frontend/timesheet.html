@@ -436,6 +436,14 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
  #matrix-scroll td:not(:first-child):not(:nth-child(2)){padding:2px 6px}
  #matrix-scroll .cell-button{min-width:37px;min-height:44px;padding:4px 6px}
 }
+
+/* Shared filter sizing: keep approved grid geometry without intrinsic input overflow. */
+.filters > label{min-width:0;max-width:100%}
+.filters :is(input,select){min-width:0;max-width:100%;box-sizing:border-box}
+@media(max-width:360px){
+ .filters{grid-template-columns:minmax(0,1fr)}
+ .filters :is(input,select){width:100%}
+}
 </style>
 <script src="/timesheet.js" defer></script>
 </head>

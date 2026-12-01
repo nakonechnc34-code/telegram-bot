@@ -13,8 +13,8 @@ let _adminPermsMap = {};
 const $ = id => document.getElementById(id);
 const esc = s => (s == null ? '' : String(s)).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function getToken() { return localStorage.getItem(TOKEN_KEY) || ''; }
-function setToken(t) { clearProtectedMedia(); localStorage.setItem(TOKEN_KEY, t); }
-function clearToken() { localStorage.removeItem(TOKEN_KEY); clearProtectedMedia(); stopMedicalDocuments(); }
+function setToken(t) { stopSecurityNotifications(); clearProtectedMedia(); localStorage.setItem(TOKEN_KEY, t); }
+function clearToken() { stopSecurityNotifications(); localStorage.removeItem(TOKEN_KEY); clearProtectedMedia(); stopMedicalDocuments(); }
 function getFileUrl(url) {
     if (!url) return '';
     return /^https?:/i.test(url) || url.startsWith('/') ? url : '/' + url;
@@ -240,6 +240,7 @@ function closeModal() {
 }
 
 function showLogin() {
+    stopSecurityNotifications();
     ME = null;
     _adminPermsMap = {};
     window._restaurants = [];
@@ -304,6 +305,7 @@ async function checkAdminAndLoad() {
         const securityNav = $('nav-security'); if(securityNav) securityNav.style.display = canPublish()?'flex':'none';
         const avatarEl = $('topbar-avatar'); if (avatarEl && ME.full_name) avatarEl.textContent = ME.full_name.charAt(0).toUpperCase();
         showApp();
+        startSecurityNotifications();
         if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
             navigator.serviceWorker.controller.postMessage({ type: 'SET_TOKEN', token: getToken() });
         }
@@ -2900,6 +2902,8 @@ async function bindSecurityIncidents(token,host) {
     const alive=()=>root.isConnected&&host.dataset.page==='security'&&getToken()===token&&canPublish();
     const kinds={blocked_file:'Блокировка документа',scanner_unavailable:'Недоступность сканера',signature_stale:'Устаревшая база'};
     const states={open:'Новый',acknowledged:'В работе',resolved:'Закрыт'};
+    const severity={critical:'Критический',high:'Высокий'};
+    const responseStates={overdue:'Просрочено',pending:'Ожидает реакции',late:'Принят с опозданием',on_time:'Принят вовремя',unknown:'Не определено'};
     const actions={created:'Создан',acknowledged:'Принят в работу',resolved:'Закрыт',recovered:'Восстановление обнаружено',recurred:'Повторный сбой'};
     let busy=false;
     const disable=value=>{busy=value;refresh.disabled=value;root.querySelectorAll('button').forEach(b=>b.disabled=value);};
@@ -2909,16 +2913,16 @@ async function bindSecurityIncidents(token,host) {
         try{
             const data=await api('/api/admin/security/incidents',{});
             if(!alive())return;
-            const counts=data.counts||{},rows=Array.isArray(data.incidents)?data.incidents:[];
+            const counts=data.counts||{},notice=data.notifications||{},rows=Array.isArray(data.incidents)?data.incidents:[];
             root.innerHTML='<p><strong>Новые: '+esc(counts.open??'—')+'</strong> · В работе: '+esc(counts.acknowledged??'—')+' · Закрытые: '+esc(counts.resolved??'—')+'</p>'+
-                (Number(counts.open)>0?'<p role="alert" class="form-hint error">Есть новые инциденты, требующие рассмотрения.</p>':'')+
-                '<div class="table-wrap"><table class="t"><thead><tr><th>Инцидент</th><th>Создан</th><th>Статус</th><th>Восстановление</th><th>Действия</th></tr></thead><tbody id="incident-rows"></tbody></table></div><div id="incident-history"></div><p id="incident-error" class="form-hint error" role="status"></p>'+
+                (Number(counts.open)>0?'<p role="alert" class="form-hint error">Есть новые инциденты, требующие рассмотрения. Критических: '+esc(notice.critical??'—')+' · Просрочено: '+esc(notice.overdue??'—')+'</p>':'')+
+                '<div class="table-wrap"><table class="t"><thead><tr><th>Инцидент</th><th>Приоритет</th><th>Создан</th><th>Срок реакции</th><th>Реакция</th><th>Статус</th><th>Восстановление</th><th>Действия</th></tr></thead><tbody id="incident-rows"></tbody></table></div><div id="incident-history"></div><p id="incident-error" class="form-hint error" role="status"></p>'+
                 (data.truncated?'<p class="form-hint">Показаны до 100 инцидентов, незакрытые в начале списка.</p>':'');
             const tbody=$('incident-rows');
             for(const item of rows){
                 if(typeof item.id!=='string'||!/^[1-9][0-9]{0,18}$/.test(item.id))continue;
                 const row=tbody.insertRow();
-                for(const v of [kinds[item.kind]||'—',fmtDate(item.created_at,true),states[item.status]||'—',item.recovered_at?fmtDate(item.recovered_at,true):'—'])row.insertCell().textContent=v;
+                for(const v of [kinds[item.kind]||'—',severity[item.severity]||'—',fmtDate(item.created_at,true),item.response_due_at?fmtDate(item.response_due_at,true):'—',responseStates[item.response_state]||'—',states[item.status]||'—',item.recovered_at?fmtDate(item.recovered_at,true):'—'])row.insertCell().textContent=v; if(item.response_state==='overdue'||item.response_state==='late')row.cells[4].classList.add('error');
                 const cell=row.insertCell();
                 const add=(label,action)=>{
                     const btn=document.createElement('button');btn.className='btn btn--sm btn--ghost';btn.type='button';btn.textContent=label;cell.append(btn);
@@ -2932,7 +2936,7 @@ async function bindSecurityIncidents(token,host) {
                             if(action==='history'){
                                 const history=Array.isArray(result.history)?result.history:[];
                                 $('incident-history').innerHTML='<h3>История инцидента №'+esc(item.id)+'</h3>'+history.map(h=>'<p>'+esc(fmtDate(h.created_at,true))+' · '+esc(actions[h.action]||'—')+' · '+esc(h.actor_id??'Система')+'</p>').join('')+(result.truncated?'<p>История ограничена последними 100 событиями.</p>':'');
-                            }else{disable(false);await load();}
+                            }else{disable(false);await load();refreshSecurityNotifications();}
                         }catch(e){if(alive())$('incident-error').textContent='Не удалось выполнить действие. Обновите список и проверьте состояние инцидента.';}
                         finally{if(alive())disable(false);}
                     });
@@ -2941,9 +2945,68 @@ async function bindSecurityIncidents(token,host) {
                 if(item.status==='open')add('В работу','acknowledged');
                 if(item.status==='acknowledged'&&(item.kind==='blocked_file'||item.recovered_at))add('Закрыть','resolved');
             }
-            if(!tbody.rows.length){const row=tbody.insertRow();const cell=row.insertCell();cell.colSpan=5;cell.textContent='Нет инцидентов';}
+            if(!tbody.rows.length){const row=tbody.insertRow();const cell=row.insertCell();cell.colSpan=8;cell.textContent='Нет инцидентов';}
         }catch(e){if(alive())root.textContent='Не удалось получить список инцидентов.';}
         finally{if(alive())disable(false);}
     };
     refresh.addEventListener('click',load);await load();
+}
+
+
+let securityNoticeSession=null;
+function stopSecurityNotifications(){
+    if(securityNoticeSession){
+        clearTimeout(securityNoticeSession.timer);
+        securityNoticeSession.controller?.abort();
+    }
+    securityNoticeSession=null;
+    const badge=$('security-incident-count');
+    if(badge){badge.textContent='';badge.style.display='none';badge.removeAttribute('title');}
+}
+function startSecurityNotifications(){
+    stopSecurityNotifications();
+    const token=getToken();
+    if(!canPublish()||!token)return;
+    const session={token,timer:null,controller:null,previous:null};
+    securityNoticeSession=session;
+    refreshSecurityNotifications();
+}
+async function refreshSecurityNotifications(){
+    const session=securityNoticeSession;
+    if(!session)return;
+    const alive=()=>securityNoticeSession===session&&session.token===getToken()&&canPublish();
+    if(!alive()){stopSecurityNotifications();return;}
+    if(session.controller)return;
+    clearTimeout(session.timer);
+    const badge=$('security-incident-count');
+    if(!document.hidden){
+        const controller=new AbortController();session.controller=controller;
+        const timeout=setTimeout(()=>controller.abort(),8000);
+        try{
+            const res=await fetch('/api/admin/security/notifications',{method:'POST',
+                headers:{'Authorization':'Bearer '+session.token,'Content-Type':'application/json'},
+                body:'{}',cache:'no-store',redirect:'error',signal:controller.signal});
+            if(!alive())return;
+            if(res.status===401){clearToken();showLogin();return;}
+            if(res.status===403){stopSecurityNotifications();return;}
+            if(!res.ok)throw Error('notification request failed');
+            const data=await res.json();
+            if(!alive())return;
+            const valid=n=>Number.isSafeInteger(n)&&n>=0;
+            if(!valid(data.open)||!valid(data.critical)||!valid(data.overdue))throw Error('invalid counters');
+            if(badge){
+                badge.textContent=data.open>99?'99+':String(data.open);
+                badge.style.display=data.open?'inline-block':'none';
+                badge.title='Новых: '+data.open+'; критических: '+data.critical+'; просрочено: '+data.overdue;
+            }
+            const prev=session.previous;
+            if(data.open>0&&(!prev||data.open>prev.open||data.critical>prev.critical||data.overdue>prev.overdue)){
+                toast('Безопасность: новых '+data.open+', критических '+data.critical+', просрочено '+data.overdue,'error');
+            }
+            session.previous=data;
+        }catch(e){
+            if(alive()&&badge){badge.textContent='!';badge.title='Состояние уведомлений не подтверждено';badge.style.display='inline-block';}
+        }finally{clearTimeout(timeout);session.controller=null;}
+    }
+    if(alive())session.timer=setTimeout(refreshSecurityNotifications,60000);
 }

@@ -44,6 +44,7 @@ CREATE OR REPLACE FUNCTION control_enqueue_email_on_completion()
 RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  IF OLD.completed_at IS NULL AND NEW.completed_at IS NOT NULL AND NEW.report_state='active' THEN
+  PERFORM id FROM control_email_settings WHERE id=1 FOR SHARE;
   INSERT INTO control_email_outbox(check_id,report_revision,recipient,resubmitted)
   SELECT NEW.id,NEW.report_revision,r.recipient,OLD.report_state='rework'
   FROM control_email_recipients(NEW,OLD.report_state='rework') r

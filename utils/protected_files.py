@@ -92,32 +92,44 @@ def can_read_upload(user, filename):
                 return True
             if registered and _is_hr_or_super(user):
                 return True
-            cur.execute(
-                """
-                SELECT 'news', status, author_id, restaurant_key FROM news
-                WHERE image_url = ANY(%s)
-                UNION ALL
-                SELECT 'standard', status, author_id, restaurant_key FROM standards
-                WHERE image_url = ANY(%s) OR file_url = ANY(%s)
-                """,
-                (paths, paths, paths),
-            )
-            references = cur.fetchall()
-            if not registered:
+            if registered:
                 cur.execute(
                     """
+                    SELECT 'news', status, author_id, restaurant_key FROM news
+                    WHERE image_url = ANY(%s)
+                    UNION ALL
+                    SELECT 'standard', status, author_id, restaurant_key FROM standards
+                    WHERE image_url = ANY(%s) OR file_url = ANY(%s)
+                    """,
+                    (paths, paths, paths),
+                )
+            else:
+                cur.execute(
+                    """
+                    SELECT 'news', n.status, n.author_id, n.restaurant_key
+                    FROM protected_legacy_upload_grants g JOIN news n ON n.id = g.material_id
+                    WHERE g.filename = %s AND g.material_kind = 'news' AND g.approved_by IS NOT NULL
+                      AND n.status = 'published' AND n.image_url = ANY(%s)
+                    UNION ALL
+                    SELECT 'standard', s.status, s.author_id, s.restaurant_key
+                    FROM protected_legacy_upload_grants g JOIN standards s ON s.id = g.material_id
+                    WHERE g.filename = %s AND g.material_kind = 'standard' AND g.approved_by IS NOT NULL
+                      AND s.status = 'published' AND (s.image_url = ANY(%s) OR s.file_url = ANY(%s))
+                    UNION ALL
                     SELECT 'academy', 'published', NULL::bigint, NULL::text
-                    FROM academy_lessons l JOIN academy_courses c ON c.id = l.course_id
-                    WHERE COALESCE(c.is_published, TRUE)
+                    FROM protected_legacy_upload_grants g
+                    JOIN academy_lessons l ON l.id = g.material_id
+                    JOIN academy_courses c ON c.id = l.course_id
+                    WHERE g.filename = %s AND g.material_kind = 'academy' AND g.approved_by IS NOT NULL
+                      AND COALESCE(c.is_published, TRUE)
                       AND EXISTS (
                         SELECT 1 FROM regexp_split_to_table(COALESCE(l.content, ''), '[[:space:]<]+') AS parts(value)
                         WHERE parts.value = ANY(%s)
                       )
-                    LIMIT 1
                     """,
-                    (paths,),
+                    (filename, paths, filename, paths, paths, filename, paths),
                 )
-                references.extend(cur.fetchall())
+            references = cur.fetchall()
             territory = []
             if user.get("is_admin") and _is_tu(user):
                 cur.execute("SELECT key FROM restaurants WHERE territory_manager_id = %s", (user["user_id"],))

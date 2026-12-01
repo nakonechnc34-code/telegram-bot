@@ -10,3 +10,23 @@
 .control-report .operational-share input{width:100%;min-width:0;font:inherit;box-sizing:border-box}
 @media(max-width:650px){.control-report .operational-controls>*{flex:1 1 100%}}
 @media print{.control-report .operational-actions{display:none!important}}
+
+/* One independent, scrollable desktop report window. */
+.control-report-window{box-sizing:border-box;width:min(1040px,calc(100vw - 48px));max-width:calc(100vw - 48px);max-height:calc(100dvh - 48px);padding:0;border:1px solid #dfe5eb;border-radius:16px;background:#fff;color:#18232f;box-shadow:0 20px 70px #18232f38;overflow:auto;font:14px/1.5 system-ui,sans-serif}
+.control-report-window::backdrop{background:#18232f75}
+body:has(.control-report-window[open]){overflow:hidden}
+.report-window-top{position:sticky;top:0;z-index:2;display:flex;justify-content:space-between;align-items:center;gap:12px;padding:14px 24px;background:#fff;border-bottom:1px solid #e1e6ed}
+.report-window-top strong{font-size:16px}
+.report-window-content{padding:20px 24px 28px}
+.control-report-window button{font:600 13px/1.4 system-ui,sans-serif;cursor:pointer;border:1px solid #cbd5e1;border-radius:8px;min-height:40px;padding:9px 13px;background:#fff;color:#18232f}
+.control-report-window button:focus-visible{outline:2px solid #326cca;outline-offset:3px}
+.report-return-controls{padding:0 0 12px;border-bottom:1px solid #e1e6ed;margin-bottom:12px}
+.report-return-controls p:empty,.report-window-content>p:empty,.operational-actions p:empty{display:none}
+.report-return-form label{display:block;margin-bottom:8px;font-weight:600}
+.report-return-form textarea{box-sizing:border-box;width:100%;display:block;min-height:95px;margin:6px 0 10px;padding:10px;font:inherit;border:1px solid #cbd5e1;border-radius:8px;resize:vertical}
+.report-return-form button{margin-right:8px}
+.report-return-form button:first-of-type{background:#c91e2b;color:#fff;border-color:#c91e2b}
+.control-report-window .report-management input,.control-report-window .report-management select,.control-report-window .report-management textarea{font:inherit;max-width:100%;box-sizing:border-box}
+.control-report .operational-actions{border:0;border-radius:0;padding:0;background:transparent;margin:12px 0}
+.control-report .operational-controls{margin:0;gap:8px}
+.control-report .operational-controls button:first-child{background:#c91e2b;color:#fff;border-color:#c91e2b}

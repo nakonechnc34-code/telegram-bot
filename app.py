@@ -87,6 +87,7 @@ def run_migrations():
                 cur.execute((migrations / "026_web_session_hash.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "027_login_rate_limits.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "028_login_rate_limit_pair.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "029_protected_upload_owners.sql").read_text(encoding="utf-8"))
                 # Timesheet
                 cur.execute("ALTER TABLE timesheet_records ADD COLUMN IF NOT EXISTS restaurant_key TEXT;")
                 cur.execute("ALTER TABLE timesheet_records ADD COLUMN IF NOT EXISTS start_time TIME;")

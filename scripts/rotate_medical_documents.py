@@ -20,9 +20,9 @@ from utils.medical_encryption import (
 )
 
 
-def rotate(conn, apply=False, allow_plaintext=False, batch_size=25):
+def rotate(conn, apply=False, allow_plaintext=False, batch_size=4):
     """Caller owns the transaction; any exception must roll back the entire run."""
-    if type(batch_size) is not int or not 1 <= batch_size <= 100:
+    if type(batch_size) is not int or not 1 <= batch_size <= 10:
         raise ValueError("Invalid batch size")
     active, _ = load_keyring()
     counts = {"verified": 0, "already_current": 0, "legacy_plaintext": 0,
@@ -107,7 +107,8 @@ def main():
         parser.error("--allow-plaintext is only valid with --apply")
     dsn, expected_user, expected_db = staging_dsn()
     with closing(psycopg2.connect(dsn, connect_timeout=10)) as conn:
-        conn.set_session(readonly=not args.apply, isolation_level="REPEATABLE READ")
+        conn.set_session(readonly=not args.apply,
+                         isolation_level="READ COMMITTED" if args.apply else "REPEATABLE READ")
         with conn:
             with conn.cursor() as cur:
                 cur.execute("SELECT current_user,current_database()")

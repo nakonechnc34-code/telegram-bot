@@ -47,13 +47,13 @@ MOBILE_PATHS = frozenset({
     "/api/control/checks/photo", "/api/control/checks/report", "/api/control/checks/report/photo", "/api/control/checks/operational", "/api/control/checks/operational/pdf", "/api/control/checks/operational/evidence",
     "/api/control/assignment-catalog", "/api/control/guests", "/api/control/checks/assign",
     "/api/control/tasks", "/api/control/tasks/change", "/api/control/tasks/evidence", "/api/control/tasks/evidence/photo",
-    "/api/control/checks/draft", "/api/control/checks/draft/save", "/api/control/checks/draft/photo",
+    "/api/control/checks/draft", "/api/control/checks/draft/save", "/api/control/checks/draft/photo", "/api/control/checks/draft/photo/delete",
 })
 
 
 EXECUTION_PATHS = frozenset({
     "/api/control/checks/complete", "/api/control/checks/photo",
-    "/api/control/checks/draft", "/api/control/checks/draft/save", "/api/control/checks/draft/photo",
+    "/api/control/checks/draft", "/api/control/checks/draft/save", "/api/control/checks/draft/photo", "/api/control/checks/draft/photo/delete",
 })
 
 
@@ -82,7 +82,7 @@ async def control_user(request):
         return None
     if is_mystery_guest(user) and request.path not in (
         "/api/control/me","/api/control/checks","/api/control/checks/complete","/api/control/checks/photo",
-        "/api/control/checks/report", "/api/control/checks/report/photo", "/api/control/checks/operational", "/api/control/checks/operational/pdf", "/api/control/checks/draft", "/api/control/checks/draft/save", "/api/control/checks/draft/photo"
+        "/api/control/checks/report", "/api/control/checks/report/photo", "/api/control/checks/operational", "/api/control/checks/operational/pdf", "/api/control/checks/draft", "/api/control/checks/draft/save", "/api/control/checks/draft/photo", "/api/control/checks/draft/photo/delete"
     ):
         return None
     return user
@@ -1599,6 +1599,36 @@ async def draft_check_photo(request):
     if not photo:
         return web.Response(status=404, headers=NO_STORE)
     return await safe_photo_response(photo["content"])
+
+
+@routes.post("/api/control/checks/draft/photo/delete")
+async def delete_draft_check_photo(request):
+    user = await control_user(request)
+    if not user:
+        return web.json_response({"error": "forbidden"}, status=403, headers=NO_STORE)
+    try:
+        body = await request.json()
+        cid, raw, revision = body["id"], body["photo_id"], body["revision"]
+        if not valid_control_id(cid) or not valid_draft_revision(revision) or not isinstance(raw, str) or not raw.isascii() or not raw.isdecimal() or len(raw)>19 or not valid_control_id(int(raw)):
+            raise ValueError()
+    except (ValueError, TypeError, KeyError):
+        return web.json_response({"error": "invalid_photo"}, status=400, headers=NO_STORE)
+    scope = await restaurant_scope(user)
+    async with db.get_pool(request.app).acquire() as conn:
+        async with conn.transaction():
+            check = await locked_check_draft(conn, cid, scope, user)
+            if not check:
+                return web.json_response({"error": "not_found"}, status=404, headers=NO_STORE)
+            if check["completed_at"]:
+                return web.json_response({"error": "already_completed"}, status=409, headers=NO_STORE)
+            if revision != check["draft_revision"]:
+                return web.json_response({"error": "draft_conflict"}, status=409, headers=NO_STORE)
+            removed = await conn.fetchval("DELETE FROM control_check_photos WHERE check_id=$1 AND id=$2 RETURNING question_key", cid, int(raw))
+            if removed is None:
+                return web.json_response({"error": "not_found"}, status=404, headers=NO_STORE)
+            remaining = await conn.fetchval("SELECT count(*) FROM control_check_photos WHERE check_id=$1 AND question_key=$2", cid, removed)
+            revision = await conn.fetchval("UPDATE control_checks SET draft_revision=draft_revision+1 WHERE id=$1 RETURNING draft_revision", cid)
+    return web.json_response({"revision": revision, "question_key": removed, "remaining": remaining}, headers=NO_STORE)
 
 
 @routes.post("/api/control/checks/photo")

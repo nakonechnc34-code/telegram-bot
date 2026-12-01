@@ -1,4 +1,5 @@
 import secrets
+import hashlib
 import json
 import logging
 from aiohttp import web
@@ -15,6 +16,10 @@ def _sync_get_user(user_id):
             return cur.fetchone()
 
 
+def _web_session_hash(token):
+    return 'sha256:' + hashlib.sha256(token.encode('utf-8')).hexdigest()
+
+
 def _sync_get_session_user(token):
     with get_conn() as conn:
         with conn.cursor() as cur:
@@ -23,7 +28,7 @@ def _sync_get_session_user(token):
                 "UPDATE web_sessions SET last_used_at = NOW() "
                 "WHERE token = %s AND last_used_at > NOW() - %s * INTERVAL '1 day' "
                 "RETURNING user_id",
-                (token, SESSION_TTL_DAYS),
+                (_web_session_hash(token), SESSION_TTL_DAYS),
             )
             row = cur.fetchone()
             return row[0] if row else None
@@ -33,14 +38,14 @@ def _sync_create_session(user_id):
     token = secrets.token_urlsafe(32)
     with get_conn() as conn:
         with conn.cursor() as cur:
-            cur.execute("INSERT INTO web_sessions (token, user_id, last_used_at) VALUES (%s,%s,NOW())", (token, user_id))
+            cur.execute("INSERT INTO web_sessions (token, user_id, last_used_at) VALUES (%s,%s,NOW())", (_web_session_hash(token), user_id))
     return token
 
 
 def _sync_delete_session(token):
     with get_conn() as conn:
         with conn.cursor() as cur:
-            cur.execute("DELETE FROM web_sessions WHERE token = %s", (token,))
+            cur.execute("DELETE FROM web_sessions WHERE token = %s", (_web_session_hash(token),))
             return cur.rowcount > 0
 
 
@@ -93,14 +98,13 @@ def _sync_get_tu_rests(user_id):
 
 
 # ===================== EXTRACT TOKEN =====================
-async def _extract_token(request, *, allow_query=True):
+async def _extract_token(request, *, allow_query=False):
     """
     Единый способ извлечь токен из запроса.
     Приоритет:
       1) Authorization: Bearer <token>   — современный
       2) X-Token                         — для multipart/form-data
-      3) query (?token= / ?webToken=)    — для скачивания файлов
-      4) body JSON {webToken|token}      — LEGACY, для index.html/timesheet.html
+      3) body JSON {webToken|token}      — LEGACY, для index.html/timesheet.html
     """
     auth_header = request.headers.get("Authorization", "")
     if auth_header.startswith("Bearer "):
@@ -111,11 +115,6 @@ async def _extract_token(request, *, allow_query=True):
     x_token = request.headers.get("X-Token", "").strip()
     if x_token:
         return x_token
-
-    if allow_query:
-        token = request.query.get("token") or request.query.get("webToken")
-        if token:
-            return token
 
     if request.method == "POST":
         ctype = request.headers.get("Content-Type", "")

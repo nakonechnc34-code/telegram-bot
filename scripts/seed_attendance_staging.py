@@ -19,7 +19,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("xlsx")
     parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--credentials-file", help="New private file for generated staging credentials")
+
     args = parser.parse_args()
+    if args.apply and not args.credentials_file:
+        parser.error("--apply requires --credentials-file")
     dsn = os.environ.get("DATABASE_URL", "")
     url = urlsplit(dsn)
     if (os.environ.get("ENV") != "staging" or
@@ -95,10 +99,16 @@ def main():
                 uid = account(f"ste{i:02d}",f"STAGING Сотрудник {i:02d}","Повар",keys[restaurant],number)
                 cur.execute("INSERT INTO timesheet_individual_rates(user_id,hourly_rate,updated_by) VALUES (%s,%s,%s) ON CONFLICT(user_id) DO NOTHING",(uid,300+(i%5)*25,hr))
         if args.apply:
-            conn.commit()
-            print("Seed committed: 56 employees, 15 restaurants, 4 role accounts")
-            for login,password in credentials:
-                print(login,password)
+            fd = os.open(args.credentials_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as output:
+                    for login, password in credentials:
+                        output.write(f"{login}\t{password}\n")
+                conn.commit()
+            except BaseException:
+                os.unlink(args.credentials_file)
+                raise
+            print("Seed committed: 56 employees, 15 restaurants, 4 role accounts; credentials saved privately")
         else:
             conn.rollback()
             print("Dry run successful; all changes rolled back")

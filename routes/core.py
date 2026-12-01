@@ -11,9 +11,11 @@ from config import (
     CACHE_TTL_RESTAURANTS, CACHE_TTL_MEDBOOK_REF, CACHE_TTL_NEWS
 )
 from utils.auth_helpers import (
-    get_admin_user, get_auth_user, denied, require_perm, _is_hr_or_super, _is_tu, _sync_get_tu_rests, _sync_user_has_perm
+    get_admin_user, get_auth_user, denied, require_perm, _is_hr_or_super, _is_tu, _sync_get_tu_rests, _sync_user_has_perm,
+    _extract_token, _web_session_hash
 )
 from utils.security import hash_password, verify_password
+from utils.protected_files import serve_protected_upload, upload_directory, register_upload_owner, change_legacy_grant, valid_grant_target, inspect_legacy_grants
 from routes.medbooks import (
     compute_medbook_status, entry_status, _mb_items, _sync_get_medbook_refs
 )
@@ -585,10 +587,7 @@ async def handle_admin_change_password(request):
         return web.json_response({"error": "password_too_short"}, status=400)
 
     # Определяем текущий токен, чтобы его не удалять
-    current_token = None
-    auth_header = request.headers.get("Authorization", "")
-    if auth_header.startswith("Bearer "):
-        current_token = auth_header[7:].strip()
+    current_token = await _extract_token(request, allow_query=False)
 
     def _sync():
         with get_conn() as conn:
@@ -600,7 +599,7 @@ async def handle_admin_change_password(request):
                 if current_token:
                     cur.execute(
                         "DELETE FROM web_sessions WHERE user_id = %s AND token != %s",
-                        (admin["user_id"], current_token)
+                        (admin["user_id"], _web_session_hash(current_token))
                     )
                 else:
                     cur.execute(
@@ -617,35 +616,12 @@ async def handle_admin_change_password(request):
 
 @routes.post('/api/admin/upload')
 async def handle_admin_upload(request):
-    token = request.query.get('webToken') or request.headers.get('X-Token')
-    if not token and request.headers.get('Authorization', '').startswith('Bearer '):
-        token = request.headers['Authorization'].split(' ', 1)[1]
-
-    if not token:
-        return web.json_response({"error": "Unauthorized: No token provided"}, status=401)
-
-    from multidict import CIMultiDict
-
-    class TokenRequest:
-        def __init__(self, orig, tok):
-            self._orig = orig
-            self._token = tok
-            self.headers = CIMultiDict(orig.headers)
-            self.headers['Authorization'] = f'Bearer {tok}'
-            self.query = orig.query
-            self.match_info = orig.match_info
-
-        async def json(self):
-            return {"webToken": self._token}
-
-        def __getattr__(self, name):
-            return getattr(self._orig, name)
-
-    auth_req = TokenRequest(request, token)
-    admin, err = await get_admin_user(auth_req)
+    admin, err = await get_admin_user(request)
     if err:
         return denied(err)
 
+    file_path = None
+    created = False
     try:
         reader = await request.multipart()
         field = await reader.next()
@@ -659,54 +635,32 @@ async def handle_admin_upload(request):
             return web.json_response({"error": "invalid_file_type"}, status=400)
 
         new_name = f"{uuid.uuid4().hex}{ext}"
-        data_dir = os.getenv("DATA_DIR", "/data")
-        upload_dir = os.path.join(data_dir, "uploads")
+        upload_dir = upload_directory()
         os.makedirs(upload_dir, exist_ok=True)
         file_path = os.path.join(upload_dir, new_name)
 
-        with open(file_path, "wb") as f:
+        with open(file_path, "xb") as f:
+            created = True
             while True:
                 chunk = await field.read_chunk()
                 if not chunk:
                     break
                 f.write(chunk)
+        await _run(register_upload_owner, new_name, admin["user_id"])
         return web.json_response({"ok": True, "url": f"/uploads/{new_name}", "name": filename})
     except Exception as e:
-        logging.error(f"Upload error: {e}")
+        if created and file_path:
+            try:
+                os.unlink(file_path)
+            except OSError:
+                logging.warning("Upload cleanup failed")
+        logging.error("Upload error: %s", type(e).__name__)
         return web.json_response({"error": "upload_failed"}, status=500)
 
 
 @routes.get('/uploads/{filename}')
 async def handle_uploaded_file(request):
-    user, err = await get_auth_user(request)
-    if err:
-        return web.Response(status=401, text="Unauthorized")
-
-    filename = request.match_info['filename']
-    data_dir = os.getenv("DATA_DIR", "/data")
-    upload_dir = os.path.abspath(os.path.join(data_dir, "uploads"))
-    safe_path = os.path.abspath(os.path.join(upload_dir, os.path.basename(filename)))
-
-    if not safe_path.startswith(upload_dir + os.sep):
-        return web.Response(status=403)
-    if not os.path.exists(safe_path):
-        return web.Response(status=404)
-
-    ext = os.path.splitext(safe_path)[1].lower()
-    headers = {}
-    if ext not in IMAGE_EXTENSIONS:
-        orig_name = request.query.get("name") or os.path.basename(filename)
-        headers["Content-Disposition"] = f'attachment; filename="{orig_name}"'
-    else:
-        if ext in ('.jpg', '.jpeg'):
-            headers["Content-Type"] = "image/jpeg"
-        elif ext == '.png':
-            headers["Content-Type"] = "image/png"
-        elif ext == '.gif':
-            headers["Content-Type"] = "image/gif"
-        elif ext == '.webp':
-            headers["Content-Type"] = "image/webp"
-    return web.FileResponse(safe_path, headers=headers)
+    return await serve_protected_upload(request)
 
 
 def _sync_get_user(user_id):
@@ -757,3 +711,46 @@ async def handle_push_subscribe(request):
                     )
     await _run(_sync)
     return web.json_response({"ok": True})
+
+
+@routes.post('/api/admin/protected-files/legacy-grant')
+async def handle_legacy_file_grant(request):
+    admin, err = await get_admin_user(request)
+    if err:
+        return denied(err)
+    if not _is_hr_or_super(admin):
+        return denied(403)
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"error": "invalid_json"}, status=400)
+    if not isinstance(body, dict):
+        return web.json_response({"error": "invalid_data"}, status=400)
+    filename, kind, material_id, action = (body.get(k) for k in ("filename","kind","material_id","action"))
+    if not valid_grant_target(filename, kind, material_id) or action not in ("approve","revoke"):
+        return web.json_response({"error": "invalid_target"}, status=400)
+    if body.get("confirmed") is not True:
+        return web.json_response({"error": "confirmation_required"}, status=400)
+    result = await _run(change_legacy_grant, admin["user_id"], filename, kind, material_id, action)
+    if result in ("changed","unchanged"):
+        return web.json_response({"ok": True, "changed": result == "changed"})
+    return web.json_response({"error": result}, status={"forbidden":403,"not_found":404,"registered_file":409}.get(result,400))
+
+
+@routes.post('/api/admin/protected-files/inspect')
+async def handle_protected_file_inspect(request):
+    admin, err = await get_admin_user(request)
+    if err:
+        return denied(err)
+    if not _is_hr_or_super(admin):
+        return denied(403)
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"error": "invalid_json"}, status=400)
+    if not isinstance(body, dict) or not valid_grant_target(body.get("filename"),"news",1):
+        return web.json_response({"error": "invalid_target"}, status=400)
+    result = await _run(inspect_legacy_grants, admin["user_id"], body["filename"])
+    if result is None:
+        return denied(403)
+    return web.json_response(result, headers={"Cache-Control":"private, no-store"})

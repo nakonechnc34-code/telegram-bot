@@ -12,7 +12,7 @@ CSS = (FRONTEND / "admin-soft-depth.css").read_text(encoding="utf-8")
 PAGES = (
     "dashboard", "users", "medbooks", "news", "standards", "certification",
     "faq", "restaurants", "positions", "citizenships", "questions",
-    "admins", "reports", "audit",
+    "admins", "reports", "protectedFiles", "audit",
 )
 
 def test_all_navigation_destinations_and_loaders():
@@ -36,6 +36,7 @@ def test_auth_and_permissions_remain_wired():
     assert "workspaceAssignedPermission(activePerms,p.key)" in JS
     assert "adminsNav.style.display = ME.is_super_admin ? 'flex' : 'none'" in JS
     assert 'id="nav-admins" style="display:none;"' in HTML
+    assert 'id="nav-protected-files" style="display:none;"' in HTML
     assert "getToken()" in JS and "showLogin()" in JS
     assert "function closeSidebar()" in JS
 

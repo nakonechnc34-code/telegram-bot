@@ -18,7 +18,9 @@ _REF_CONFIG = {
 
 
 def _can_read_medbooks(admin):
-    return _is_tu(admin) or _sync_user_has_perm(admin, "medbook_edit")
+    return bool(_is_hr_or_super(admin) or _is_tu(admin) or (
+        admin.get("restaurant_key") and _sync_user_has_perm(admin, "medbook_edit")
+    ))
 
 
 def _require_ref_manage_perm(admin, rtype):
@@ -120,7 +122,7 @@ def _sync_get_medbook_refs():
     return doctors, tests, vaccines
 
 
-def _sync_medbooks_full(user_id, is_tu_flag, include_guests=False):
+def _sync_medbooks_full(user_id, is_tu_flag, include_guests=False, restaurant_key=None):
     doctors, tests, vaccines = _sync_get_medbook_refs()
     with get_conn() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
@@ -140,8 +142,9 @@ def _sync_medbooks_full(user_id, is_tu_flag, include_guests=False):
                     "FROM users u LEFT JOIN restaurants r ON u.restaurant_key = r.key "
                     "WHERE COALESCE(u.is_admin, FALSE) = FALSE AND COALESCE(u.is_super_admin, FALSE) = FALSE "
                     "AND COALESCE(u.is_fired, FALSE) = FALSE "
-                    "AND u.login IS NOT NULL AND (%s OR lower(btrim(COALESCE(u.position, ''))) <> 'тайный гость') ORDER BY u.full_name",
-                    (include_guests,)
+                    "AND u.login IS NOT NULL AND (%s OR lower(btrim(COALESCE(u.position, ''))) <> 'тайный гость') "
+                    "AND (%s OR u.restaurant_key = %s) ORDER BY u.full_name",
+                    (include_guests, include_guests, restaurant_key)
                 )
             users = [dict(r) for r in cur.fetchall()]
     for u in users:
@@ -158,7 +161,7 @@ async def handle_admin_medbooks(request):
         return denied(err)
     if not _can_read_medbooks(admin):
         return denied(403)
-    doctors, tests, vaccines, users = await _run(_sync_medbooks_full, admin["user_id"], _is_tu(admin), _is_hr_or_super(admin))
+    doctors, tests, vaccines, users = await _run(_sync_medbooks_full, admin["user_id"], _is_tu(admin), _is_hr_or_super(admin), admin.get("restaurant_key"))
     return web.json_response({"doctors": doctors, "tests": tests, "vaccines": vaccines, "users": users})
 
 
@@ -182,6 +185,9 @@ async def handle_admin_medbook_get(request):
         params = (uid, admin["user_id"]) if scope else (uid,)
         scope += " AND (%s OR lower(btrim(COALESCE(u.position, ''))) <> 'тайный гость')"
         params += (_is_hr_or_super(admin),)
+        if not _is_hr_or_super(admin) and not _is_tu(admin):
+            scope += " AND u.restaurant_key = %s"
+            params += (admin.get("restaurant_key"),)
         with get_conn() as conn:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
                 cur.execute(
@@ -217,6 +223,8 @@ async def handle_admin_medbook_save(request):
     admin, err = await get_admin_user(request)
     if err:
         return denied(err)
+    if not _can_read_medbooks(admin):
+        return denied(403)
     perm_err = require_perm(admin, "medbook_edit")
     if perm_err:
         return perm_err
@@ -247,6 +255,9 @@ async def handle_admin_medbook_save(request):
             query += (" AND restaurant_key IN "
                       "(SELECT key FROM restaurants WHERE territory_manager_id = %s)")
             params += (admin["user_id"],)
+        elif not _is_hr_or_super(admin):
+            query += " AND restaurant_key = %s"
+            params += (admin.get("restaurant_key"),)
         with get_conn() as conn:
             with conn.cursor() as cur:
                 cur.execute(query, params)
@@ -351,3 +362,105 @@ async def handle_admin_medbook_ref_delete(request):
 
     await _run(_sync)
     return web.json_response({"ok": True})
+
+
+# Medical scans deliberately bypass the shared upload/download directories.
+from utils import medical_documents as medical_files
+from uuid import UUID
+
+
+def _medical_employee_id(request):
+    uid = safe_int(request.match_info.get("employee_id"))
+    return uid if 0 < uid < 2**63 else None
+
+
+def _medical_response(data, status=200):
+    return web.json_response(data, status=status, headers={"Cache-Control": "private, no-store"})
+
+
+@routes.get('/api/admin/medbook/documents/{employee_id}')
+async def handle_medical_documents_list(request):
+    admin, err = await get_admin_user(request)
+    if err:
+        return denied(err)
+    if not _can_read_medbooks(admin):
+        return denied(403)
+    uid = _medical_employee_id(request)
+    if uid is None:
+        return _medical_response({"error": "invalid_id"}, 400)
+    result = await _run(medical_files.list_documents, admin["user_id"], uid)
+    if result is None:
+        return _medical_response({"error": "not_found"}, 404)
+    return _medical_response(result)
+
+
+@routes.post('/api/admin/medbook/documents/{employee_id}')
+async def handle_medical_document_upload(request):
+    admin, err = await get_admin_user(request)
+    if err:
+        return denied(err)
+    if not _can_read_medbooks(admin):
+        return denied(403)
+    perm_err = require_perm(admin, "medbook_edit")
+    if perm_err:
+        return perm_err
+    uid = _medical_employee_id(request)
+    if uid is None:
+        return _medical_response({"error": "invalid_id"}, 400)
+    kind = request.headers.get("X-Medical-Reference-Kind")
+    raw_ref = request.headers.get("X-Medical-Reference-Id")
+    replaces = request.headers.get("X-Medical-Replaces")
+    ref = None
+    if kind is not None or raw_ref is not None:
+        if kind not in medical_files.REFERENCE_TABLES or not raw_ref or not raw_ref.isascii() or not raw_ref.isdecimal() or len(raw_ref)>10:
+            return _medical_response({"error": "invalid_reference"}, 400)
+        ref = int(raw_ref)
+        if not 0 < ref < 2**31:
+            return _medical_response({"error": "invalid_reference"}, 400)
+    if replaces is not None:
+        try:
+            replaces = str(UUID(replaces))
+        except (ValueError, TypeError):
+            return _medical_response({"error": "invalid_replacement"}, 400)
+    if request.content_type not in medical_files.MEDIA_EXTENSIONS:
+        return _medical_response({"error": "invalid_file_type"}, 415)
+    if request.content_length is not None and request.content_length > medical_files.MAX_MEDICAL_BYTES:
+        return _medical_response({"error": "file_too_large"}, 413)
+    data = bytearray()
+    async for chunk in request.content.iter_chunked(65536):
+        if len(data) + len(chunk) > medical_files.MAX_MEDICAL_BYTES:
+            return _medical_response({"error": "file_too_large"}, 413)
+        data.extend(chunk)
+    payload = bytes(data)
+    if not medical_files.valid_document(request.content_type, payload):
+        return _medical_response({"error": "invalid_file"}, 400)
+    doc_id = await _run(medical_files.store_document, admin["user_id"], uid, request.content_type, payload, kind, ref, replaces)
+    if doc_id is None:
+        return _medical_response({"error": "not_found"}, 404)
+    return _medical_response({"ok": True, "id": doc_id}, 201)
+
+
+@routes.get('/api/admin/medbook/documents/{employee_id}/{document_id}')
+async def handle_medical_document_download(request):
+    admin, err = await get_admin_user(request)
+    if err:
+        return denied(err)
+    if not _can_read_medbooks(admin):
+        return denied(403)
+    uid = _medical_employee_id(request)
+    try:
+        doc_id = str(UUID(request.match_info.get("document_id", "")))
+    except (ValueError, TypeError, AttributeError):
+        return _medical_response({"error": "not_found"}, 404)
+    if uid is None:
+        return _medical_response({"error": "not_found"}, 404)
+    result = await _run(medical_files.download_document, admin["user_id"], uid, doc_id)
+    if result is None:
+        return _medical_response({"error": "not_found"}, 404)
+    media_type, payload = result
+    return web.Response(body=payload, content_type="application/octet-stream", headers={
+        "Content-Disposition": 'attachment; filename="medical-document' + medical_files.MEDIA_EXTENSIONS[media_type] + '"',
+        "Cache-Control": "private, no-store",
+        "Referrer-Policy": "no-referrer",
+        "X-Content-Type-Options": "nosniff",
+    })

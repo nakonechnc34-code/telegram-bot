@@ -13,14 +13,75 @@ let _adminPermsMap = {};
 const $ = id => document.getElementById(id);
 const esc = s => (s == null ? '' : String(s)).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function getToken() { return localStorage.getItem(TOKEN_KEY) || ''; }
-function setToken(t) { localStorage.setItem(TOKEN_KEY, t); }
-function clearToken() { localStorage.removeItem(TOKEN_KEY); }
+function setToken(t) { clearProtectedMedia(); localStorage.setItem(TOKEN_KEY, t); }
+function clearToken() { localStorage.removeItem(TOKEN_KEY); clearProtectedMedia(); stopMedicalDocuments(); }
 function getFileUrl(url) {
     if (!url) return '';
-    if (/^https?:\/\//i.test(url) || url.startsWith('data:')) return url;
-    const cleanPath = url.startsWith('/') ? url : '/' + url;
-    return cleanPath + (cleanPath.includes('?') ? '&' : '?') + 'webToken=' + encodeURIComponent(getToken());
+    return /^https?:/i.test(url) || url.startsWith('/') ? url : '/' + url;
 }
+
+const protectedMedia = new Map();
+
+function releaseProtectedMedia(img) {
+  const entry = protectedMedia.get(img);
+  if (!entry) return;
+  entry.controller.abort();
+  if (entry.blob) URL.revokeObjectURL(entry.blob);
+  protectedMedia.delete(img);
+  img.removeAttribute('src');
+}
+
+function clearProtectedMedia() {
+  for (const img of protectedMedia.keys()) releaseProtectedMedia(img);
+}
+
+function syncProtectedMedia() {
+  for (const [img, entry] of protectedMedia) {
+    if (!img.isConnected || img.dataset.protectedMedia !== entry.raw || entry.token !== getToken()) {
+      releaseProtectedMedia(img);
+    }
+  }
+  for (const img of document.querySelectorAll('img[data-protected-media]')) {
+    if (protectedMedia.has(img)) continue;
+    const raw = img.dataset.protectedMedia;
+    if (!raw) continue;
+    let url;
+    try {
+      url = new URL(raw, location.origin);
+      if (!['http:', 'https:'].includes(url.protocol)) continue;
+      url.searchParams.delete('token');
+      url.searchParams.delete('webToken');
+    } catch (_) { continue; }
+    const token = getToken();
+    const entry = { raw, token, controller: new AbortController(), blob: null };
+    protectedMedia.set(img, entry);
+    if (url.origin !== location.origin) {
+      img.src = url.href;
+      continue;
+    }
+    if (!token || !/^\/(uploads|api\/download)\//.test(url.pathname)) continue;
+    fetch(url.href, {
+      headers: { Authorization: 'Bearer ' + token },
+      cache: 'no-store', redirect: 'error', signal: entry.controller.signal
+    }).then(response => {
+      if (!response.ok || !/^image\/(jpeg|png|gif|webp|avif|bmp|x-icon|vnd.microsoft.icon)(;|$)/i.test(response.headers.get('Content-Type') || '')) {
+        throw new Error('Invalid image response');
+      }
+      return response.blob();
+    }).then(blob => {
+      if (protectedMedia.get(img) !== entry || !img.isConnected || getToken() !== token || img.dataset.protectedMedia !== raw) return;
+      entry.blob = URL.createObjectURL(blob);
+      img.src = entry.blob;
+    }).catch(() => {});
+  }
+}
+
+new MutationObserver(syncProtectedMedia).observe(document.documentElement, {
+  childList: true, subtree: true, attributes: true, attributeFilter: ['data-protected-media']
+});
+window.addEventListener('storage', event => {
+  if (event.key === TOKEN_KEY || event.key === null) clearProtectedMedia();
+});
 
 let _cacheData = {};
 async function cachedApi(path, body, ttl = 30000) {
@@ -156,6 +217,7 @@ function workspaceCanDismiss() {
 }
 
 function openModal(title, bodyHtml, footerHtml, opts) {
+    stopMedicalDocuments();
     workspaceFormBaseline=null;
     const revision=++workspaceFormRevision;
     opts = opts || {};
@@ -171,6 +233,7 @@ function openModal(title, bodyHtml, footerHtml, opts) {
     });
 }
 function closeModal() {
+    stopMedicalDocuments();
     workspaceFormBaseline=null;
     workspaceFormRevision++;
     const overlayEl = $('modal-overlay'); if (overlayEl) overlayEl.classList.remove('show');
@@ -237,6 +300,7 @@ async function checkAdminAndLoad() {
             roleEl.className = 'badge-role ' + (ME.is_super_admin ? 'super' : isHR() ? 'hr' : 'regular');
         }
         const adminsNav = $('nav-admins'); if (adminsNav) adminsNav.style.display = ME.is_super_admin ? 'flex' : 'none';
+        const filesNav = $('nav-protected-files'); if (filesNav) filesNav.style.display = canPublish() ? 'flex' : 'none';
         const avatarEl = $('topbar-avatar'); if (avatarEl && ME.full_name) avatarEl.textContent = ME.full_name.charAt(0).toUpperCase();
         showApp();
         if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
@@ -255,11 +319,11 @@ const PAGE_TITLES = {
     news: 'Новости', standards: 'Стандарты', certification: 'Сертификация', faq: 'FAQ',
     restaurants: 'Рестораны', positions: 'Должности', citizenships: 'Гражданства',
     questions: 'Вопросы',
-    admins: 'Администраторы', reports: 'Отчёты', audit: 'История'
+    admins: 'Администраторы', reports: 'Отчёты', protectedFiles: 'Защищённые файлы', audit: 'История'
 };
 
 function navigate(page, options) {
-    if (!ME || !getToken() || (page === 'admins' && !isSuperAdmin()) || !Object.hasOwn(PAGE_LOADERS, page)) return;
+    if (!ME || !getToken() || (page === 'admins' && !isSuperAdmin()) || (page === 'protectedFiles' && !canPublish()) || !Object.hasOwn(PAGE_LOADERS, page)) return;
     document.querySelectorAll('.nav-item').forEach(item => {
         item.classList.toggle('nav-item--active', item.dataset.page === page);
     });
@@ -878,9 +942,11 @@ async function loadMedbooks(options = {}) {
 
 async function openEditMedbook(uid) {
     if (!hasPerm('medbook_edit')) { toast('Нет права', 'error'); return; }
+    const sessionToken = getToken(), initialRevision = workspaceFormRevision;
     let user, medbook, doctors = [], tests = [], vaccines = [];
     try {
         const d = await api('/api/admin/medbook/get', { user_id: uid });
+        if (sessionToken !== getToken() || initialRevision !== workspaceFormRevision) return;
         user = d.user; medbook = d.medbook || {}; doctors = d.doctors || []; tests = d.tests || []; vaccines = d.vaccines || [];
     } catch (e) { toast('Ошибка: ' + e.message, 'error'); return; }
 
@@ -900,7 +966,26 @@ async function openEditMedbook(uid) {
             <div><h4 style="margin-bottom:12px;color:var(--green); font-size:14px;">Прививки</h4>${renderSection(vaccines, 'vaccines')}</div>
         </div>
         <div class="form-hint error" id="med-error"></div>
+        <section id="medical-documents" style="margin-top:24px;padding-top:16px;border-top:1px solid var(--border);">
+            <h4>Медицинские документы</h4>
+            <p class="form-hint">PDF, JPEG, PNG до 10 МБ. Документы сохраняются отдельно от дат медкнижки.</p>
+            <div class="form-group"><label for="medical-scan-reference">Обследование</label>
+                <select class="form-select" id="medical-scan-reference"><option value="">Общий документ</option></select>
+            </div>
+            <div id="medical-scan-replacement" class="form-hint" hidden></div>
+            <div class="workspace-view-toolbar">
+                <input class="form-input" type="file" id="medical-scan-file" accept="application/pdf,image/jpeg,image/png" aria-label="Выбрать медицинский документ">
+                <button type="button" class="btn btn--primary" id="medical-scan-upload">Загрузить скан</button>
+                <button type="button" class="btn btn--ghost" id="medical-scan-refresh">Обновить</button>
+                <button type="button" class="btn btn--ghost" id="medical-scan-cancel-replace" hidden>Отменить замену</button>
+            </div>
+            <label><input type="checkbox" id="medical-scan-history"> Показать предыдущие версии</label>
+            <div id="medical-scan-status" class="form-hint" aria-live="polite"></div>
+            <div id="medical-scan-list"></div>
+        </section>
     `, `<button class="btn btn--ghost" onclick="closeModal()">Отмена</button><button class="btn btn--primary" id="med-save">Сохранить</button>`);
+
+    bindMedicalDocuments(uid, sessionToken, {doctor: doctors, test: tests, vaccine: vaccines});
 
     $('med-save').addEventListener('click', async () => {
         const errEl = $('med-error'); errEl.textContent = '';
@@ -1238,7 +1323,7 @@ async function loadNews() {
                     if (n.status==='pending' && canPublish()) acts += `<button class="btn btn--sm btn--outline-danger" style="margin-left:8px;" onclick="rejectNews(${n.id})">Отклонить</button>`;
                     if (canEdit) acts += `<button class="btn btn--sm btn--outline" style="margin-left:8px;" onclick="openNewsEdit(${n.id})">Изменить</button>`;
                     if (canEdit && n.status !== 'pending') acts += `<button class="btn btn--sm btn--outline-danger" style="margin-left:8px;" onclick="deleteNews(${n.id})">Удалить</button>`;
-                    return `<tr><td style="text-align:center;">${n.image_url ? `<img src="${esc(getFileUrl(n.image_url))}" style="width:48px;height:48px;object-fit:cover;border-radius:6px;box-shadow:var(--shadow-sm);">` : '<span style="color:var(--text-sec);">—</span>'}</td>
+                    return `<tr><td style="text-align:center;">${n.image_url ? `<img data-protected-media="${esc(getFileUrl(n.image_url))}" style="width:48px;height:48px;object-fit:cover;border-radius:6px;box-shadow:var(--shadow-sm);">` : '<span style="color:var(--text-sec);">—</span>'}</td>
                         <td style="font-weight:600;">${esc(n.title||'—')}</td><td>${esc(n.proposed_by||'—')}</td><td style="color:var(--text-sec);">${fmtDate(n.created_at)}</td><td><span class="tag ${st}">${tx}</span></td><td>${acts}</td></tr>`;
                 }).join('') || '<tr><td colspan="6" style="text-align:center;padding:40px;">Нет новостей</td></tr>'}</tbody></table>
             </div>
@@ -1347,7 +1432,7 @@ async function openAddNews() {
         try {
             const res = await uploadFile(file);
             _uploadedNewsImageUrl = res.url;
-            $('n-image-preview').src = getFileUrl(res.url);
+            $('n-image-preview').dataset.protectedMedia = getFileUrl(res.url);
             $('n-image-preview-box').style.display = 'block';
             btn.textContent = 'Фото загружено';
             btn.style.borderColor = 'var(--green)';
@@ -1397,7 +1482,7 @@ async function openNewsEdit(id) {
             <input type="file" id="n-image-file-edit" accept="image/*" style="display:none;">
             <button type="button" class="btn btn--ghost" id="n-image-btn-edit" style="width:100%;padding:24px;border:2px dashed var(--border);border-radius:8px;">${n.image_url ? 'Заменить фото' : 'Прикрепить фото'}</button>
             <div id="n-image-preview-box-edit" style="display:${n.image_url ? 'block' : 'none'};margin-top:16px;text-align:center;">
-                <img id="n-image-preview-edit" src="${esc(getFileUrl(n.image_url))}" style="max-width:100%;max-height:150px;border-radius:8px;object-fit:contain;box-shadow:var(--shadow-sm);">
+                <img id="n-image-preview-edit" data-protected-media="${esc(getFileUrl(n.image_url))}" style="max-width:100%;max-height:150px;border-radius:8px;object-fit:contain;box-shadow:var(--shadow-sm);">
             </div>
         </div>
         <div class="form-group"><label>Заголовок</label><input class="form-input" id="edit-n-title" value="${esc(n.title)}"></div>
@@ -1418,7 +1503,7 @@ async function openNewsEdit(id) {
         try {
             const res = await uploadFile(file);
             _uploadedNewsImageUrl = res.url;
-            $('n-image-preview-edit').src = getFileUrl(res.url);
+            $('n-image-preview-edit').dataset.protectedMedia = getFileUrl(res.url);
             $('n-image-preview-box-edit').style.display = 'block';
             btn.textContent = 'Фото загружено';
         } catch (err) {
@@ -1489,7 +1574,7 @@ async function loadStandards() {
                     if (s.status==='pending' && canPublish()) acts += `<button class="btn btn--sm btn--outline-danger" style="margin-left:8px;" onclick="rejectStandard(${s.id})">Отклонить</button>`;
                     if (canEdit) acts += `<button class="btn btn--sm btn--outline" style="margin-left:8px;" onclick="openStdEdit(${s.id})">Изменить</button>`;
                     if (canEdit && s.status !== 'pending') acts += `<button class="btn btn--sm btn--outline-danger" style="margin-left:8px;" onclick="deleteStandard(${s.id})">Удалить</button>`;
-                    return `<tr><td style="text-align:center;">${s.image_url ? `<img src="${getFileUrl(s.image_url)}" style="width:48px;height:48px;object-fit:cover;border-radius:6px;box-shadow:var(--shadow-sm);">` : '<span style="color:var(--text-sec);">—</span>'}</td>
+                    return `<tr><td style="text-align:center;">${s.image_url ? `<img data-protected-media="${esc(getFileUrl(s.image_url))}" style="width:48px;height:48px;object-fit:cover;border-radius:6px;box-shadow:var(--shadow-sm);">` : '<span style="color:var(--text-sec);">—</span>'}</td>
                         <td><span class="tag">${esc(s.number||'—')}</span></td><td><span class="tag tag--purple">${esc(s.group_name||'Общее')}</span></td>
                         <td style="font-weight:600;">${esc(s.title||'—')}</td><td>${s.file_url ? 'Да' : '—'}</td>
                         <td><span class="tag ${st}">${tx}</span></td><td>${acts}</td></tr>`;
@@ -1637,7 +1722,7 @@ async function openAddStandard() {
         try {
             const res = await uploadFile(f);
             _uploadedStandardImageUrl = res.url;
-            $('std-image-preview').src = getFileUrl(res.url);
+            $('std-image-preview').dataset.protectedMedia = getFileUrl(res.url);
             $('std-image-preview-box').style.display = 'block';
             btn.textContent = 'Фото загружено';
         } catch (err) { toast(err.message, 'error'); btn.textContent = 'Прикрепить фото'; }
@@ -1712,7 +1797,7 @@ async function openStdEdit(sid) {
                 <input type="file" id="std-image-file" accept="image/*" style="display:none;">
                 <button type="button" class="btn btn--ghost" id="std-image-btn" style="width:100%;padding:16px;border:2px dashed var(--border);border-radius:8px;">${std.image_url ? 'Заменить фото' : 'Прикрепить фото'}</button>
                 <div id="std-image-preview-box" style="display:${std.image_url ? 'block' : 'none'};margin-top:12px;text-align:center;">
-                    <img id="std-image-preview" src="${esc(getFileUrl(std.image_url))}" style="max-width:100%;max-height:100px;border-radius:8px;box-shadow:var(--shadow-sm);">
+                    <img id="std-image-preview" data-protected-media="${esc(getFileUrl(std.image_url))}" style="max-width:100%;max-height:100px;border-radius:8px;box-shadow:var(--shadow-sm);">
                 </div>
             </div>
             <div class="form-group">
@@ -1762,7 +1847,7 @@ async function openStdEdit(sid) {
         try {
             const res = await uploadFile(f);
             _uploadedStandardImageUrl = res.url;
-            $('std-image-preview').src = getFileUrl(res.url);
+            $('std-image-preview').dataset.protectedMedia = getFileUrl(res.url);
             $('std-image-preview-box').style.display = 'block';
             btn.textContent = 'Фото загружено';
         } catch (err) { toast(err.message, 'error'); btn.textContent = 'Прикрепить фото'; }
@@ -2480,6 +2565,7 @@ const PAGE_LOADERS = {
     admins: loadAdmins,
     reports: loadReports,
     audit: loadAudit,
+    protectedFiles: loadProtectedFiles,
 };
 
 // ═══════════════════════════════════════════
@@ -2549,3 +2635,213 @@ document.addEventListener('DOMContentLoaded', () => {
         showLogin();
     }
 });
+
+
+async function loadProtectedFiles() {
+    if (!canPublish()) return;
+    const token = getToken();
+    const host = $('page-content');
+    host.innerHTML = '<div class="neu-card"><div class="neu-card__header"><div class="neu-card__header-title">Управление старыми вложениями</div></div><p class="form-hint">Укажите точное имя файла из закрытого отчёта инвентаризации. Содержимое файлов здесь не раскрывается. Перед согласованием проверьте происхождение, содержимое и допустимую аудиторию отдельно. Медицинские и персональные документы нельзя публиковать как общие материалы.</p><form id="pf-search" class="workspace-view-toolbar"><input class="form-input" id="pf-name" maxlength="255" required aria-label="Имя файла" placeholder="Имя файла с расширением"><button class="btn btn--primary" type="submit">Проверить</button></form><div id="pf-results" aria-live="polite"></div></div>';
+    const root = $('pf-results'), form = $('pf-search'), input = $('pf-name');
+    let revision = 0;
+    const alive = () => root.isConnected && host.dataset.page === 'protectedFiles' && getToken() === token && canPublish();
+    const kindNames = {news:'Новость', standard:'Стандарт', academy:'Урок Академии'};
+    const statusNames = {published:'Опубликован', draft:'Черновик', pending:'На согласовании', rejected:'Отклонён'};
+    const inspect = async filename => {
+        const rev = ++revision;
+        root.innerHTML = '<div class="loading">Загрузка...</div>';
+        try {
+            const data = await api('/api/admin/protected-files/inspect', {filename});
+            if (!alive() || rev !== revision) return;
+            const refs = Array.isArray(data.references) ? data.references : [];
+            const history = Array.isArray(data.history) ? data.history : [];
+            root.innerHTML = '<h3>Файл: '+esc(data.filename)+'</h3><p class="form-hint">'+(data.exists?'Файл найден':'Файл отсутствует или небезопасен')+' · '+(data.registered?'Зарегистрированный файл':'Старое вложение')+'</p>'+
+                '<div class="table-wrap"><table class="t"><thead><tr><th>Материал</th><th>Статус</th><th>Согласование</th><th>Действие</th></tr></thead><tbody>'+
+                (refs.map((r,i)=>{
+                    const mid = Number(r.material_id);
+                    const valid = Number.isSafeInteger(mid) && mid>0;
+                    const approve = valid && !data.registered && data.exists && r.status==='published' && !r.approved_by;
+                    const revoke = valid && r.has_grant;
+                    return '<tr><td>'+esc(kindNames[r.kind]||r.kind)+' №'+esc(r.material_id)+'</td><td>'+esc(statusNames[r.status]||r.status||'Связь отсутствует')+'</td><td>'+esc(r.approved_by?'Согласовано · ID '+r.approved_by:'Нет действующего согласования')+'</td><td>'+
+                        (approve?'<button type="button" class="btn btn--sm btn--primary" data-pf-approve="'+i+'">Согласовать</button>':'')+
+                        (revoke?'<button type="button" class="btn btn--sm btn--outline-danger" data-pf-revoke="'+i+'">Отозвать</button>':'')+'</td></tr>';
+                }).join('')||'<tr><td colspan="4" class="empty">Связанные материалы не найдены</td></tr>')+
+                '</tbody></table></div>'+(data.references_truncated?'<p class="form-hint">Показаны первые 200 связей.</p>':'')+
+                '<h3>История действий</h3><div class="table-wrap"><table class="t"><thead><tr><th>Дата</th><th>Действие</th><th>Материал</th><th>ID администратора</th></tr></thead><tbody>'+
+                (history.map(r=>'<tr><td>'+esc(fmtDate(r.created_at,true))+'</td><td>'+esc(r.action==='approve'?'Согласование':r.action==='auto_revoke'?'Автоматический отзыв':'Отзыв')+'</td><td>'+esc(kindNames[r.kind]||r.kind)+' №'+esc(r.material_id)+'</td><td>'+esc(r.actor_id??'Система')+'</td></tr>').join('')||'<tr><td colspan="4" class="empty">Нет действий</td></tr>')+
+                '</tbody></table></div>'+(data.history_truncated?'<p class="form-hint">Показаны последние 100 действий.</p>':'');
+            for (const btn of root.querySelectorAll('[data-pf-approve],[data-pf-revoke]')) {
+                btn.addEventListener('click', async () => {
+                    if (!alive() || rev!==revision) return;
+                    const action = btn.hasAttribute('data-pf-approve')?'approve':'revoke';
+                    const row = refs[Number(btn.dataset.pfApprove ?? btn.dataset.pfRevoke)];
+                    if (!row) return;
+                    const question = action==='approve'?'Подтверждаете, что лично проверили происхождение и содержимое файла, он не содержит персональных или медицинских данных и предназначен для общесетевой публикации?':'Отозвать согласование? Доступ через эту связь будет закрыт.';
+                    if (!window.confirm(question)) return;
+                    const buttons = [...root.querySelectorAll('[data-pf-approve],[data-pf-revoke]')];
+                    buttons.forEach(b=>b.disabled=true);
+                    try {
+                        await api('/api/admin/protected-files/legacy-grant', {filename,kind:row.kind,material_id:Number(row.material_id),action,confirmed:true});
+                        if (alive() && rev===revision) await inspect(filename);
+                    } catch (e) {
+                        if (alive() && rev===revision) { toast(e.message,'error'); buttons.forEach(b=>b.disabled=false); }
+                    }
+                });
+            }
+        } catch(e) {
+            if (alive() && rev===revision) root.innerHTML='<div class="empty">Ошибка: '+esc(e.message)+'</div>';
+        }
+    };
+    form.addEventListener('submit', e=>{e.preventDefault(); if(alive()&&input.value.trim()) inspect(input.value.trim());});
+}
+
+
+let medicalDocumentController = null;
+function stopMedicalDocuments() {
+    if (medicalDocumentController) medicalDocumentController.abort();
+    medicalDocumentController = null;
+    const input = $('medical-scan-file');
+    if (input) input.value = '';
+    const list = $('medical-scan-list');
+    if (list) list.replaceChildren();
+    const status = $('medical-scan-status');
+    if (status) status.textContent = '';
+}
+
+function bindMedicalDocuments(uid, token, catalogs = {}) {
+    const root = $('medical-documents');
+    if (!root || !token || !/^[1-9][0-9]*$/.test(String(uid))) return;
+    const controller = new AbortController();
+    medicalDocumentController = controller;
+    const revision = workspaceFormRevision;
+    const base = '/api/admin/medbook/documents/' + encodeURIComponent(String(uid));
+    const input = $('medical-scan-file'), upload = $('medical-scan-upload'), refresh = $('medical-scan-refresh');
+    const status = $('medical-scan-status'), list = $('medical-scan-list');
+    const reference = $('medical-scan-reference'), history = $('medical-scan-history');
+    const replacementHint = $('medical-scan-replacement'), cancelReplacement = $('medical-scan-cancel-replace');
+    const labels = {doctor:'Врачи',test:'Анализы',vaccine:'Прививки'};
+    for (const [kind,label] of Object.entries(labels)) {
+        const group = document.createElement('optgroup'); group.label=label;
+        for (const item of (Array.isArray(catalogs[kind]) ? catalogs[kind] : [])) {
+            const id=Number(item.id);
+            if(!Number.isInteger(id)||id<1||id>=2**31)continue;
+            const option=document.createElement('option');
+            option.value=kind+':'+id;option.textContent=String(item.name||'');group.append(option);
+        }
+        if(group.children.length)reference.append(group);
+    }
+    const extensions = {'application/pdf':'pdf','image/jpeg':'jpg','image/png':'png'};
+    const alive = () => !controller.signal.aborted && root.isConnected &&
+        revision === workspaceFormRevision && getToken() === token && hasPerm('medbook_edit');
+    let busy = false, replacing = null, documents = [];
+    const resetReplacement = () => {
+        replacing=null; input.value=''; reference.disabled=busy;
+        replacementHint.hidden=true;replacementHint.textContent='';
+        cancelReplacement.hidden=true;upload.textContent='Загрузить скан';
+    };
+    const setBusy = value => { busy = value; upload.disabled = value; refresh.disabled = value;
+        reference.disabled=value||!!replacing; history.disabled=value; cancelReplacement.disabled=value;
+        input.disabled=value; list.querySelectorAll('button').forEach(button=>button.disabled=value); };
+    cancelReplacement.addEventListener('click',()=>{if(alive()&&!busy){resetReplacement();status.textContent='';}});
+    const beginReplacement=doc=>{
+        if(!alive()||busy||doc.current===false)return;
+        input.value=''; replacing=doc; reference.disabled=true;
+        replacementHint.hidden=false;replacementHint.textContent='Замена: '+(doc.reference_name||'Общий документ')+'. Предыдущая версия останется в истории.';
+        cancelReplacement.hidden=false;upload.textContent='Сохранить новую версию';
+        input.focus();
+    };
+    const request = async (path, options={}) => {
+        if (!alive()) throw new Error('Сессия изменена');
+        const res = await fetch(path,{...options,headers:{...options.headers,Authorization:'Bearer '+token},
+            cache:'no-store',redirect:'error',signal:controller.signal});
+        if (!alive()) throw new Error('Сессия изменена');
+        if (res.status===401) { clearToken(); showLogin(); throw new Error('unauthorized'); }
+        if (!res.ok) {
+            const error = await res.json().catch(()=>({}));
+            if (!alive()) throw new Error('Сессия изменена');
+            if (error.error==='fired') { clearToken(); showLogin(); }
+            throw new Error(res.status===403||res.status===404?'Нет доступа к документам':res.status===413?'Файл превышает 10 МБ':'Не удалось выполнить операцию');
+        }
+        return res;
+    };
+    const load = async () => {
+        const response = await request(base);
+        const data = await response.json();
+        if (!alive()) return;
+        documents = Array.isArray(data.documents)?data.documents:[];
+        if(replacing&&!documents.some(d=>d.id===replacing.id&&d.current!==false))resetReplacement();
+        render();
+        status.textContent=data.truncated?'Показаны последние 100 документов.':'';
+    };
+    const render=()=>{
+        if(!alive())return;
+        list.replaceChildren();
+        const table = document.createElement('table');
+        table.className = 't';
+        table.innerHTML = '<thead><tr><th>Обследование</th><th>Дата загрузки</th><th>Формат</th><th>Размер</th><th>Версия</th><th>Действия</th></tr></thead>';
+        const tbody = table.createTBody();
+        for (const doc of documents) {
+            if(doc.current===false&&!history.checked)continue;
+            if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(doc.id||'') || !extensions[doc.media_type]) continue;
+            const row = tbody.insertRow();
+            for (const value of [doc.reference_name||'Общий документ',fmtDate(doc.created_at,true),extensions[doc.media_type].toUpperCase(),Math.ceil(Number(doc.size||0)/1024)+' КБ',doc.current===false?'Предыдущая':'Актуальная']) row.insertCell().textContent=String(value);
+            const button = document.createElement('button');
+            button.type='button';button.className='btn btn--sm btn--ghost';button.textContent='Скачать';
+            const actions=row.insertCell();actions.append(button);button.disabled=busy;
+            if(doc.current!==false){const replaceButton=document.createElement('button');replaceButton.type='button';replaceButton.className='btn btn--sm btn--ghost';replaceButton.textContent='Заменить';replaceButton.disabled=busy;replaceButton.addEventListener('click',()=>beginReplacement(doc));actions.append(replaceButton);}
+            button.addEventListener('click',async()=>{
+                if (!alive()||busy) return;
+                setBusy(true);status.textContent='Скачивание…';
+                try {
+                    const res=await request(base+'/'+encodeURIComponent(doc.id));
+                    const blob=await res.blob();
+                    if (!alive()) return;
+                    const url=URL.createObjectURL(blob);
+                    try {
+                        const link=document.createElement('a');
+                        link.href=url;link.download='medical-document.'+extensions[doc.media_type];
+                        document.body.append(link);link.click();link.remove();
+                    } finally { setTimeout(()=>URL.revokeObjectURL(url),1000); }
+                    status.textContent='Документ скачивается.';
+                } catch(e) { if(alive()) status.textContent=e.message; }
+                finally { if(alive()) setBusy(false); }
+            });
+        }
+        if(tbody.rows.length) { const wrap=document.createElement('div');wrap.className='table-wrap';wrap.append(table);list.append(wrap); }
+        else list.textContent=documents.length?'Нет актуальных документов в загруженном списке':'Документы не загружены';
+    };
+    history.addEventListener('change',render);
+    const refreshList=async()=>{
+        if(!alive()||busy)return;
+        setBusy(true);status.textContent='Загрузка списка…';
+        try { await load(); }
+        catch(e) { if(alive()){list.replaceChildren();status.textContent=e.message;} }
+        finally {if(alive())setBusy(false);}
+    };
+    refresh.addEventListener('click',refreshList);
+    upload.addEventListener('click',async()=>{
+        if(!alive()||busy)return;
+        const file=input.files?.[0];
+        if(!file||!extensions[file.type]||file.size<1||file.size>10*1024*1024){
+            status.textContent='Выберите PDF, JPEG или PNG размером до 10 МБ.';return;
+        }
+        const wasReplacement=!!replacing;
+        if(wasReplacement&&!window.confirm('Сохранить новую версию? Предыдущая версия останется в истории.'))return;
+        const headers={'Content-Type':file.type};
+        if(replacing)headers['X-Medical-Replaces']=replacing.id;
+        else if(reference.value){
+            const [kind,id]=reference.value.split(':');
+            headers['X-Medical-Reference-Kind']=kind;headers['X-Medical-Reference-Id']=id;
+        }
+        setBusy(true);status.textContent='Загрузка документа…';
+        try{
+            await request(base,{method:'POST',headers,body:file});
+            if(!alive())return;
+            resetReplacement();
+            try { await load(); if(alive()) status.textContent=wasReplacement?'Новая версия сохранена.':'Документ сохранён.'; }
+            catch(e){if(alive()){list.replaceChildren();status.textContent='Документ сохранён, но список не обновился. Нажмите «Обновить».';}}
+        }catch(e){if(alive())status.textContent=e.message;}
+        finally{if(alive())setBusy(false);}
+    });
+    refreshList();
+}

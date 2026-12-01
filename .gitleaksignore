@@ -1,0 +1,15 @@
+# Individually reviewed historical false positives: browser mocks, prototype storage keys,
+# Python type annotations and upstream library test vectors. No production key exceptions.
+4e460b9a8e060464807420cc4fed2ef3ee761076:tests/browser/control-v3-workspaces.spec.js:generic-api-key:273
+f4ba603fb483f907ecaaca40ea47a6562e2a2fea:tests/browser/fixtures/attendance-approved.html:generic-api-key:83
+762d08a3a4295324a8ad840f88af643789889f3c:WOKKER_Attendance_2.0_Interactive.html:generic-api-key:84
+6e50782b67acd58051f31bde64eb333b0df3ee1a:WOKKER_Attendance_2.0_Interactive.html:generic-api-key:84
+e50f3d8729e39594e09ef2096d6c1b3afc7e11f2:tests/browser/control-mobile.spec.js:generic-api-key:95
+de62c670bad247f5d54ce967f23e500f4791c5dd:tests/browser/control-mobile.spec.js:generic-api-key:68
+ffef85055bd19d7ec1e2833d39b083894c22a208:WOKKER_Attendance_2.0_Interactive.html:generic-api-key:83
+3146b06e7f68ed6b92b821035b6b83ec522a94e0:Python/pythoncore-3.15-64/Lib/site-packages/cryptography/hazmat/bindings/_rust/openssl/hpke.pyi:generic-api-key:77
+3146b06e7f68ed6b92b821035b6b83ec522a94e0:Python/pythoncore-3.15-64/Lib/site-packages/cryptography/hazmat/bindings/_rust/openssl/hpke.pyi:generic-api-key:101
+3146b06e7f68ed6b92b821035b6b83ec522a94e0:Python/pythoncore-3.15-64/Lib/site-packages/py_vapid/tests/test_vapid.py:generic-api-key:17
+3146b06e7f68ed6b92b821035b6b83ec522a94e0:Python/pythoncore-3.15-64/Lib/site-packages/py_vapid/tests/test_vapid.py:generic-api-key:36
+3146b06e7f68ed6b92b821035b6b83ec522a94e0:Python/pythoncore-3.15-64/Lib/site-packages/py_vapid/tests/test_vapid.py:private-key:31
+3146b06e7f68ed6b92b821035b6b83ec522a94e0:Python/pythoncore-3.15-64/Lib/site-packages/pywebpush/tests/test_webpush.py:generic-api-key:63

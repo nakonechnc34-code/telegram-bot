@@ -128,7 +128,9 @@ async def handle_admin_users(request):
         doctors, tests, vaccines = await _run(_sync_get_medbook_refs)
     for u in users:
         mb = u.pop("medbook", None) or {}
-        if not can_read_medbooks or u.get("is_admin"):
+        if (not can_read_medbooks or u.get("is_admin") or u.get("is_super_admin") or
+                (not _is_hr_or_super(user) and not _is_tu(user) and
+                 u.get("restaurant_key") != user.get("restaurant_key"))):
             u["medbook_status"] = "—"
         else:
             u["medbook_status"] = compute_medbook_status(mb, doctors, tests, vaccines)
@@ -450,6 +452,9 @@ def _sync_dashboard_stats(admin):
                     query += (" AND restaurant_key IN "
                               "(SELECT key FROM restaurants WHERE territory_manager_id = %s)")
                     params = (admin["user_id"],)
+                elif not _is_hr_or_super(admin):
+                    query += " AND restaurant_key = %s"
+                    params = (admin.get("restaurant_key"),)
                 cur.execute(query, params)
                 for row in cur.fetchall():
                     status = compute_medbook_status(row[0] or {}, doctors, tests, vaccines)
@@ -544,6 +549,9 @@ async def handle_admin_dashboard_summary(request):
                         query += (" AND restaurant_key IN "
                                   "(SELECT key FROM restaurants WHERE territory_manager_id = %s)")
                         params = (user["user_id"],)
+                    elif not _is_hr_or_super(user):
+                        query += " AND restaurant_key = %s"
+                        params = (user.get("restaurant_key"),)
                     cur.execute(query + " ORDER BY user_id", params)
                     prioritized = {"invalid": [], "expiring": []}
                     for employee in cur.fetchall():

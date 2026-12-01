@@ -112,15 +112,32 @@ function showToast(text, type) {
 }
 
 // ================== СКАЧИВАНИЕ ФАЙЛОВ ==================
-function downloadProtectedFile(fileUrl) {
+async function downloadProtectedFile(fileUrl) {
     const token = getToken();
     if (!token) {
         showToast('Вы не авторизованы', 'error');
         return;
     }
-    // GET-запрос — токен в URL допустим (backend читает query)
-    const urlWithToken = `${fileUrl}?webToken=${token}`;
-    window.open(urlWithToken, '_blank');
+    try {
+        const url = new URL(fileUrl, location.origin);
+        if (url.origin !== location.origin || !url.pathname.startsWith('/api/download/')) throw new Error('Invalid file URL');
+        url.searchParams.delete('token');
+        url.searchParams.delete('webToken');
+        const res = await fetch(url.href, {headers: {Authorization: 'Bearer ' + token}, cache: 'no-store', redirect: 'error'});
+        if (!res.ok) throw new Error('Download failed');
+        const blob = await res.blob();
+        if (getToken() !== token) return;
+        const href = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = href;
+        link.download = decodeURIComponent(url.pathname.split('/').pop()) || 'file';
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(href), 1000);
+    } catch (_) {
+        showToast('Не удалось скачать файл', 'error');
+    }
 }
 
 function formatContent(content) {

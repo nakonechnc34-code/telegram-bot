@@ -10,6 +10,9 @@ jobs:
     timeout-minutes: 10
     env:
       RUN_REAL_CLAMD_TEST: "1"
+      # Package imports validate application configuration. No database is used by these tests.
+      DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/ci_not_connected
+      ADMIN_PASSWORD: ci-only-placeholder-not-used-for-login
     steps:
       - uses: actions/checkout@v4
         with:

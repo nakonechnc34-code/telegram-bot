@@ -37,7 +37,7 @@ for(const width of [1440,390]){
     await expect(page.locator('#approval-history-empty')).toBeVisible();
     await expect(page.locator('#approval-comment-field')).toBeVisible();
     const card=page.locator('#approval-cards article');
-    await expect(card).toContainText('8:05');
+    await expect(card).toContainText('8,08 ч');
     await card.getByRole('button',{name:'Утвердить HR',exact:true}).click();
     await expect(page.locator('#approval-actions [data-approval-action="approve"]')).toBeFocused();
     await card.getByRole('button',{name:'История согласования',exact:true}).click();
@@ -85,7 +85,7 @@ test('TU confirmation and HR submission are separate server transitions',async({
   await expect(actions.getByRole('button',{name:'Утвердить от имени ТУ'})).toBeVisible();
   await expect(actions.getByRole('button',{name:'Отправить HR'})).toHaveCount(0);
   const card=page.locator('#approval-cards article');
-  await expect(card).toContainText('8:00');
+  await expect(card).toContainText('8 ч');
   await expect(card.getByRole('button',{name:'Утвердить HR',exact:true})).toHaveCount(0);
   await card.getByRole('button',{name:'Утвердить от имени ТУ',exact:true}).click();
   await expect(actions.getByRole('button',{name:'Утвердить от имени ТУ'})).toBeFocused();

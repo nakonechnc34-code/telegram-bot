@@ -137,6 +137,15 @@ class Layout:
         dw,dh=iw*scale,ih*scale
         self.c.drawImage(image,x+(w-dw)/2,H-y-(h+dh)/2,dw,dh)
 
+    def extra_before_photos(self, v):
+        ids = v.get("before_photo_ids") or []
+        for start in range(1, len(ids), 3):
+            self.ensure(110)
+            self.text(M,self.y,"Дополнительные фотографии · "+key_label(v["key"]),9,"OpS",MUTED)
+            for i,pid in enumerate(ids[start:start+3]):
+                self.photo(M+i*170,self.y+15,160,85,"before",pid)
+            self.y+=110
+
     def repeat_label(self,v):
         repeat=v.get("repeat")
         if repeat and repeat["previous_failed"] is True:
@@ -341,6 +350,7 @@ class Layout:
                 self.ensure(138)
                 self.photo(M,self.y,160,130,"before",v["before_photo_id"])
                 self.y+=144
+                self.extra_before_photos(v)
                 continue
             self.ensure(height+12)
             y=self.y
@@ -354,6 +364,7 @@ class Layout:
             if comment:self.para(M+16,yy,comment,tw,10,color=MUTED)
             self.photo(W-M-150,y+36,138,height-49,"before",v["before_photo_id"])
             self.y+=height+12
+            self.extra_before_photos(v)
         if not self.r["violations"]:self.flow("Нарушений не выявлено.")
 
     def section_band(self,sec,first_row=45):
@@ -380,7 +391,8 @@ class Layout:
         tw=CW-134
         blocks=[(title,9.5,"OpS",DARK),(response,8.5,"OpR",MUTED),(comment,8.5,"OpR",MUTED)]
         text_h=sum(self.paragraph(value,tw,sz,font,color).wrap(tw,H)[1]+2 for value,sz,font,color in blocks if value)
-        h=max(25,text_h+8)+(50 if item["photo_id"] else 0)
+        ids=item.get("photo_ids", [item["photo_id"]] if item["photo_id"] else [])
+        h=max(25,text_h+8)+50*((len(ids)+4)//5)
         return title,response,comment,tw,blocks,h
 
     def details(self):
@@ -398,9 +410,11 @@ class Layout:
                     self.flow(label,size=9,font="OpB",color=col)
                     if response:self.flow(response,size=9)
                     if comment:self.flow(comment,size=9,color=MUTED)
-                    if item["photo_id"]:
+                    ids=item.get("photo_ids", [item["photo_id"]] if item["photo_id"] else [])
+                    for start in range(0,len(ids),3):
                         self.ensure(98)
-                        self.photo(M,self.y,132,90,"before",item["photo_id"])
+                        for i,pid in enumerate(ids[start:start+3]):
+                            self.photo(M+i*170,self.y,160,90,"before",pid)
                         self.y+=100
                     self.line(M,self.y,W-M,self.y);self.y+=9
                     continue
@@ -415,8 +429,9 @@ class Layout:
                     if value:
                         yy+=self.para(M+9,yy,value,tw,sz,font,color)+2
                 self.text(W-M-9,y+8,label,8,"OpB",col,"right")
-                if item["photo_id"]:
-                    self.photo(M+9,yy+2,80,44,"before",item["photo_id"])
+                ids=item.get("photo_ids", [item["photo_id"]] if item["photo_id"] else [])
+                for i,pid in enumerate(ids):
+                    self.photo(M+9+(i%5)*90,yy+2+(i//5)*50,80,44,"before",pid)
                 self.line(M,y+h,W-M,y+h)
                 self.y+=h+3
         self.flow("Оценка учитывает веса оценённых вопросов. Не применимые и информационные пункты исключаются.",size=9,color=MUTED)
@@ -468,6 +483,7 @@ class Layout:
             if len(after)>1:
                 self.text(W-M-14,yy+74,"Ещё фото: "+str(len(after)-1),8,color=MUTED,align="right")
             self.y+=h+10
+            self.extra_before_photos(v)
         if not self.r["violations"]:self.flow("Корректирующие задачи не требуются.")
 
     def confirmation(self):

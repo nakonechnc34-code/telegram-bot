@@ -100,7 +100,16 @@ for(const width of [1440,390]){
     await expect(page.locator('#monthly-accrual-title')).toHaveText('Бета');
     await expect(page.locator('#monthly-accrual-context')).toContainText('ID 2 · Б · 11.2026');
     const columns=await page.locator('#monthly-accrual-metrics').evaluate(el=>getComputedStyle(el).gridTemplateColumns.split(' ').length);
-    expect(columns).toBe(width===390?2:3);
+    expect(columns).toBe(2);
+    if(width===390){
+      await page.setViewportSize({width:320,height:900});
+      const narrowColumns=await page.locator('#monthly-accrual-metrics').evaluate(el=>getComputedStyle(el).gridTemplateColumns.split(' ').length);
+      expect(narrowColumns).toBe(1);
+      expect(await page.locator('#monthly-accrual-metrics dd.amount').evaluateAll(nodes=>nodes.every(el=>el.scrollWidth<=el.clientWidth+1))).toBe(true);
+      expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+      await page.setViewportSize({width,height:900});
+      await expect.poll(()=>page.locator('#monthly-accrual-metrics').evaluate(el=>getComputedStyle(el).gridTemplateColumns.split(' ').length)).toBe(2);
+    }
     await expect(page.locator('#monthly-accrual-metrics > div')).toHaveCount(10);
     await expect(page.locator('#monthly-accrual-metrics dd.amount')).toHaveCount(8);
     await expect(page.locator('#monthly-accrual-metrics dd.amount').first()).toHaveCSS('white-space','nowrap');

@@ -820,3 +820,17 @@ async def handle_security_incident_action(request):
     return web.json_response({"error":result},
                              status={"forbidden":403,"not_found":404,"conflict":409}.get(result,400),
                              headers={"Cache-Control":"private, no-store"})
+
+
+@routes.post('/api/admin/security/notifications')
+async def handle_security_notifications(request):
+    from utils.security_incidents import notification_counts
+    admin, err = await get_admin_user(request)
+    if err:
+        return denied(err)
+    if not _is_hr_or_super(admin):
+        return denied(403)
+    result = await _run(notification_counts,admin["user_id"])
+    if result is None:
+        return denied(403)
+    return web.json_response(result,headers={"Cache-Control":"private, no-store"})

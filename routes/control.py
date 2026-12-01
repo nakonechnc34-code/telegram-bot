@@ -883,9 +883,10 @@ async def check_draft(request):
                     row["id"],user["user_id"],revision,json.dumps(draft,ensure_ascii=False))
                 return web.json_response({"revision": revision}, headers=NO_STORE)
             draft = await private_check_draft(conn,row["id"],user["user_id"])
-            photos = await conn.fetch("SELECT question_key FROM control_check_photos WHERE check_id=$1", row["id"])
+            photos = await conn.fetch("SELECT id,question_key,gallery_slot FROM control_check_photos WHERE check_id=$1 ORDER BY question_key,gallery_slot", row["id"])
             return web.json_response({"revision": revision, "draft": draft,
-                                      "photo_keys": [p["question_key"] for p in photos]}, headers=NO_STORE)
+                                      "photo_keys": list(dict.fromkeys(p["question_key"] for p in photos)),
+                                      "photos": [{"id": str(p["id"]), "question_key": p["question_key"], "gallery_slot": p["gallery_slot"]} for p in photos]}, headers=NO_STORE)
 
 
 @routes.post("/api/control/checks/complete")

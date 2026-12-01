@@ -105,3 +105,25 @@ when the Security page is loaded/refreshed; no external notification delivery,
 retention policy, automatic incident assignment or multi-scanner topology
 support is implemented. Verify the monitoring worker, load, incident volumes
 and recovery behavior on staging before any deployment.
+
+
+## In-app incident notifications and response targets
+
+Migration 038 derives response targets from incident creation time:
+scanner unavailable = critical / 15 minutes; blocked file = high / 30 minutes;
+stale signatures = high / 60 minutes. These are provisional operational targets,
+not contractual or approved service-level commitments. The initial acknowledgment,
+not resolution, determines whether the response was timely. Recovered but
+unacknowledged incidents still count as open. A recurrence on an unresolved
+incident does not reset its initial response deadline.
+
+HR and super admins receive aggregate counts and in-app notices at sign-in
+and approximately every 60 seconds while their admin page is visible.
+The notification endpoint checks current permissions in the database.
+Counts exclude acknowledged and resolved incidents; no medical payloads,
+employee identifiers or external messaging are included. Network errors
+are displayed as unknown, rather than zero. Browser polling stops on
+logout or permission denial. Notifications are best-effort while the page
+is open, not guaranteed delivery or a durable per-recipient inbox.
+The incident list displays priority, response deadline and actual
+acknowledgment timing. The configured targets require business approval.

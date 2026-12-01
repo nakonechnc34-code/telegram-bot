@@ -17,6 +17,7 @@ from middleware.cache import clear_cache
 from utils.protected_files import serve_protected_upload, upload_directory
 from utils.security import hash_password
 from utils.login_rate_limits import login_rate_cleanup_worker
+from utils.security_incidents import security_incident_worker
 
 # ============= START TIME =============
 START_TIME = time.time()
@@ -682,13 +683,14 @@ async def main():
     control_worker = asyncio.create_task(schedule_worker(app))
     login_cleanup_stop = asyncio.Event()
     login_cleanup_task = asyncio.create_task(login_rate_cleanup_worker(login_cleanup_stop))
+    incident_task = asyncio.create_task(security_incident_worker(login_cleanup_stop))
     try:
         await asyncio.Event().wait()
     finally:
         logging.info("🛑 Завершение работы сервера...")
         login_cleanup_stop.set()
         control_worker.cancel()
-        await asyncio.gather(control_worker, login_cleanup_task, return_exceptions=True)
+        await asyncio.gather(control_worker, login_cleanup_task, incident_task, return_exceptions=True)
         await runner.cleanup()
         await close_async_pool()
         await asyncio.to_thread(close_pool)

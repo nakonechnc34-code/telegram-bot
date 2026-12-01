@@ -362,6 +362,7 @@ def hide_unreviewed_report_evidence(sections):
         for item in section["items"]:
             item["comment"] = ""
             item["photo_id"] = None
+            item["photo_ids"] = []
             if item["type"] != "yes_no_na" or item["status"] in ("unknown","unanswered") or item["value"] not in ("yes","no","na"):
                 item["value"] = None
 
@@ -535,6 +536,13 @@ async def list_checks(request):
         items.append(item)
     return web.json_response({"checks":items},headers=NO_STORE)
 
+def group_report_photos(rows):
+    grouped = {}
+    for row in rows:
+        grouped.setdefault(row["question_key"], []).append(str(row["id"]))
+    return grouped
+
+
 def report_sections(definition, answers, photos):
     """Describe the frozen template and answers; never overwrite the persisted total."""
     sections = []
@@ -571,9 +579,13 @@ def report_sections(definition, answers, photos):
                             earned += weight
                 except (ValueError, KeyError, TypeError):
                     unknown += 1
+            photo_ids = photos.get(key) or []
+            if not isinstance(photo_ids, (list, tuple)):
+                photo_ids = [photo_ids]
             items.append({"key": key, "text": q["text"], "type": q["type"], "weight": weight,
                           "critical": bool(q.get("critical")), "value": value, "comment": comment,
-                          "status": status, "photo_id": photos.get(key),
+                          "status": status, "photo_id": photo_ids[0] if photo_ids else None,
+                          "photo_ids": list(photo_ids),
                           "lower": q.get("lower"), "upper": q.get("upper")})
         sections.append({"title": section["title"], "earned": earned, "possible": possible,
                          "score": round(100 * earned / possible, 2) if possible and not unknown else None,
@@ -605,7 +617,7 @@ async def check_report(request):
              ELSE ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) END)""", body["id"], scope, guest_id)
         if not row:
             return web.json_response({"error": "not_found"}, status=404, headers=NO_STORE)
-        photo_rows = await conn.fetch("SELECT id,question_key FROM control_check_photos WHERE check_id=$1", row["id"])
+        photo_rows = await conn.fetch("SELECT id,question_key FROM control_check_photos WHERE check_id=$1 ORDER BY gallery_slot,id", row["id"])
     result = dict(row)
     for key in ("definition", "answers"):
         if isinstance(result[key], str):
@@ -614,7 +626,7 @@ async def check_report(request):
     result["due_at"] = result["due_at"].isoformat()
     result["score"] = float(result["score"]) if result["score"] is not None else None
     result["sections"] = report_sections(result["definition"], result["answers"] or {},
-                                        {p["question_key"]: str(p["id"]) for p in photo_rows})
+                                        group_report_photos(photo_rows))
     result["privacy_pending"] = guest_report_pending(user,row,result["definition"])
     result["review_required"] = bool(row.get("is_guest_audit",result["definition"].get("category")=="mystery_guest") and not row.get("evidence_public",False))
     result.pop("is_guest_audit",None)
@@ -662,7 +674,7 @@ async def operational_report(request):
             guest_audit = row.get("is_guest_audit",definition.get("category")=="mystery_guest")
             review_required = bool(guest_audit and not row.get("evidence_public",False))
             pending = guest_report_pending(user,row,definition) or (pdf and review_required)
-            photo_rows = await conn.fetch("SELECT id,question_key FROM control_check_photos WHERE check_id=$1", row["id"])
+            photo_rows = await conn.fetch("SELECT id,question_key FROM control_check_photos WHERE check_id=$1 ORDER BY gallery_slot,id", row["id"])
             history = await conn.fetch("""SELECT c.completed_at,c.score,c.answers,
                 ARRAY(SELECT p.question_key FROM control_check_photos p WHERE p.check_id=c.id) AS photo_keys
                 FROM control_checks c
@@ -729,7 +741,7 @@ async def operational_report(request):
             generated_at = await conn.fetchval("SELECT NOW()")
     definition = json.loads(row["definition"]) if isinstance(row["definition"],str) else row["definition"]
     answers = json.loads(row["answers"]) if isinstance(row["answers"],str) else row["answers"]
-    sections = report_sections(definition,answers or {},{p["question_key"]:str(p["id"]) for p in photo_rows})
+    sections = report_sections(definition,answers or {},group_report_photos(photo_rows))
     network = compare_network(row,definition,network_rows,report_sections) if network_rows is not None else None
     repeats = compare_repeats(definition,sections,history,report_sections) if guest_id is None else None
     if pending:

@@ -547,3 +547,62 @@ test('Mobile gallery confirms uncertain upload, restores five photos and replace
  await fitsViewport(page);
  if(process.env.CI)await capture(page,'mobile-51-gallery');
 });
+
+
+test('Desktop HR report management edits, archives and restores; unprivileged user sees no actions',async({page})=>{
+ await page.setViewportSize({width:1440,height:960});
+ const definition={title:'Гостевой визит',sections:[{title:'Сервис',questions:[{type:'yes_no_na',text:'Приветствие',weight:1,required:true}]}]};
+ let state='active',revision=0,answers={'0:0':{value:'no',comment:'Ошибка'}},score=0,privileged=true;const calls=[],history=[];
+ const item=()=>({id:42,revision,state,score,completed_at:'2026-12-01T10:00:00Z',restaurant_name:'Океания',title:definition.title});
+ await mount(page,(key,req)=>{
+  const body=req.postDataJSON();calls.push([key,body]);
+  if(key==='me')return{full_name:'Тест HR',can_manage_reports:privileged,can_assign:false,client_kind:'desktop'};
+  if(key==='restaurants')return{restaurants:[{key:'a',name:'Океания'}]};
+  if(key==='checks')return{checks:state==='active'?[{id:42,definition,restaurant_name:'Океания',restaurant_key:'a',score,due_at:'2026-12-01T12:00:00Z',completed_at:'2026-12-01T10:00:00Z'}]:[]};
+  if(key==='analytics')return{summary:{average_score:score,completed:1,tasks_created:0,critical_tasks:0,overdue_now:0},restaurants:[]};
+  if(key==='analytics/trends')return{current:{average_score:score},previous:{average_score:null},daily:[]};
+  if(key==='assignment-catalog')return{restaurants:[],templates:[]};
+  if(key==='guests')return{guests:[]};
+  if(key==='reports/manage/list')return{reports:body.state===state?[item()]:[],more:false};
+  if(key==='reports/manage/get')return{...item(),definition,answers,photos:[],history};
+  if(key==='reports/manage/change'){
+   expect(privileged).toBe(true);expect(body.id).toBe(42);expect(body.revision).toBe(revision);expect(body.reason).toBeTruthy();
+   const previousScore=score,previousState=state;
+   if(body.action==='edit'){expect(body.answers).toEqual({'0:0':{value:'yes',comment:'Исправлено'}});answers=body.answers;score=100}
+   else state=body.action==='trash'?'trash':body.action==='restore'?'active':body.action==='void'?'void':'rework';
+   history.unshift({id:String(++revision),revision,action:body.action,reason:body.reason,before_state:previousState,after_state:state,before_score:previousScore,after_score:score,created_at:'2026-12-01T12:00:00Z',actor:'Тест HR'});
+   return{id:42,revision,state,score};
+  }
+  return{};
+ });
+ await page.addInitScript(()=>sessionStorage.setItem('wokker_control_token','test'));
+ await page.goto('http://control-v3.test/control');
+ await page.locator('#checks').click();
+ await page.getByRole('button',{name:'Управление',exact:true}).click();
+ const panel=page.locator('.report-management');
+ await expect(panel.getByRole('heading',{name:'Гостевой визит · Океания'})).toBeVisible();
+ await panel.getByLabel('Ответ: Приветствие',{exact:true}).selectOption('yes');
+ await panel.getByLabel('Комментарий: Приветствие',{exact:true}).fill('Исправлено');
+ await panel.getByRole('button',{name:'Сохранить изменения'}).click();
+ await expect(panel.locator('.report-management-error')).toContainText('Укажите причину');
+ await panel.getByLabel('Причина изменения (обязательно)').fill('Ошибка аудитора');
+ page.once('dialog',d=>d.accept());
+ await panel.getByRole('button',{name:'Сохранить изменения'}).click();
+ await expect(panel).toContainText('Редакция 1 · Оценка 100%');
+ await panel.getByLabel('Причина изменения (обязательно)').fill('Дубликат');
+ page.once('dialog',d=>d.accept());
+ await panel.getByRole('button',{name:'В корзину',exact:true}).click();
+ await expect(panel.getByRole('heading',{name:'Управление отчётами'})).toBeVisible();
+ await expect(panel).toContainText('Корзина');
+ await panel.getByRole('button',{name:'Открыть',exact:true}).click();
+ await expect(panel).toContainText('Редакция 2');
+ await panel.getByLabel('Причина изменения (обязательно)').fill('Восстановление');
+ page.once('dialog',d=>d.accept());
+ await panel.getByRole('button',{name:'Восстановить',exact:true}).click();
+ await expect(panel).toContainText('Действующие');
+ expect(state).toBe('active');expect(revision).toBe(3);
+ privileged=false;await page.reload();await page.locator('#checks').click();
+ await expect(page.getByRole('button',{name:'Отчёт',exact:true})).toBeVisible();
+ await expect(page.getByRole('button',{name:'Управление',exact:true})).toHaveCount(0);
+ await expect(page.getByRole('button',{name:'Управление отчётами и корзина'})).toHaveCount(0);
+});

@@ -1537,11 +1537,12 @@ async function loadApprovalOverview() {
             const title = document.createElement('h3'), badge = document.createElement('span');
             title.textContent = item.name;
             badge.className = 'badge '+({approved:'ok',pending:'warn',returned:'err'}[item.status] || 'info');
-            badge.textContent = approvalLabels[item.status] || item.status;
+            const dot=document.createElement('i');dot.setAttribute('aria-hidden','true');
+            badge.append(dot,document.createTextNode(approvalLabels[item.status] || item.status));
             const button = document.createElement('button');
             button.type = 'button';
             button.className = 'quiet';
-            button.textContent = 'История согласования';
+            button.innerHTML = '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg>История согласования';
             const openDetails = async (action) => {
                 byId('approval-restaurant').value = item.key;
                 byId('approval-comment').value = '';
@@ -1558,7 +1559,7 @@ async function loadApprovalOverview() {
             const identity=document.createElement('div'), territory=document.createElement('p');
             territory.className='muted';
             const minutes = item.worked_minutes;
-            const hoursLabel = Number.isSafeInteger(minutes) && minutes >= 0 ? accrualHours(minutes/60) : 'Часы недоступны';
+            const hoursLabel = Number.isSafeInteger(minutes) && minutes >= 0 ? (minutes/60).toLocaleString('ru-RU',{maximumFractionDigits:2})+' ч' : 'Часы недоступны';
             territory.textContent=staffTerritory(item.key)+' · '+hoursLabel;
             identity.append(title,territory);
             head.className='panelhead';head.append(identity,badge);

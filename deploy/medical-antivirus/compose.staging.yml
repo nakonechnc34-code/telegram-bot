@@ -1,0 +1,27 @@
+# Standalone staging scanner. Never use as a Production deployment manifest.
+services:
+  scanner:
+    image: ${CLAMAV_IMAGE:?Select and verify an official ClamAV image digest}
+    restart: unless-stopped
+    environment:
+      FRESHCLAM_CHECKS: "12"
+      CLAMD_STARTUP_TIMEOUT: "900"
+    volumes:
+      - ./clamd.conf:/etc/clamav/clamd.conf:ro
+      - signatures:/var/lib/clamav
+      - socket:/run/clamav
+    mem_limit: 4g
+    cpus: 2
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "clamdscan", "--config-file=/etc/clamav/clamd.conf", "--ping", "1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15m
+    # Intentionally no published TCP ports.
+volumes:
+  signatures:
+  socket:
+    name: ${MEDICAL_STAGING_SOCKET_VOLUME:?Set an isolated staging socket volume name}

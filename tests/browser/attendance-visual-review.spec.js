@@ -213,6 +213,7 @@ for(const viewport of [{width:1440,height:900},{width:390,height:844}]) {
       await expect(page.locator('#monthly-accrual-detail')).toBeVisible();
       await expect(page.locator('#monthly-accrual-title')).toContainText('Сотрудник Эпсилон');
       await expect(page.locator('#monthly-accrual-metrics')).toContainText('Зарезервировано');
+      expect(await page.locator('#monthly-accrual-metrics dd.amount').evaluateAll(nodes=>nodes.length>0&&nodes.every(el=>el.scrollWidth<=el.clientWidth+1))).toBe(true);
       await expect(page.locator('#monthly-payment-history-status')).toHaveText('Движений по этому счёту пока нет');
       await expect(reference.locator('#dialog')).toBeVisible();
       await expect(reference.locator('#dialog-title')).toContainText('Сотрудник Эпсилон');
@@ -324,6 +325,17 @@ for(const viewport of [{width:1440,height:900},{width:390,height:844}]) {
       if(viewport.width<=850)await expect(page.locator('#nav')).toBeHidden();
       await page.locator('#kol-form button[type=submit]').click();
       await expect(page.locator('#kol-result .kol-period')).toHaveCount(1);
+      const kolTotals=page.locator('#kol-result .summaryband strong');
+      await expect(kolTotals).toHaveCount(4);
+      await expect(kolTotals.first()).toContainText(/100\s000/);
+      expect(await kolTotals.evaluateAll(nodes=>nodes.every(el=>getComputedStyle(el).whiteSpace==='nowrap'&&el.scrollWidth<=el.clientWidth+1))).toBe(true);
+      if(viewport.width===390){
+        const cards=page.locator('#kol-result .summaryband>div');
+        const [turnover,paid,percentage,plan]=await cards.evaluateAll(nodes=>nodes.map(el=>({width:el.getBoundingClientRect().width,top:el.getBoundingClientRect().top})));
+        expect(turnover.width).toBeGreaterThan(percentage.width);
+        expect(paid.width).toBeGreaterThan(plan.width);
+        expect(percentage.top).toBe(plan.top);
+      }
       await page.evaluate(()=>window.scrollTo(0,0));
       await page.screenshot({path:testInfo.outputPath('visual','13-kol-working.png'),fullPage:true,animations:'disabled'});
       expect.soft(await page.evaluate(()=>document.documentElement.scrollWidth),'KOL working overflow').toBeLessThanOrEqual(viewport.width);

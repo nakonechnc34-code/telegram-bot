@@ -172,3 +172,60 @@ def test_missing_key_prevents_writes_and_plaintext_reads(medical_db, monkeypatch
             ("12345678-1234-4234-8234-123456789abc",b"%PDF-old"))
     with pytest.raises(MedicalEncryptionError):
         docs.download_document(1,5,"12345678-1234-4234-8234-123456789abc")
+
+
+def test_rotation_preserves_versions_and_legacy_payloads(medical_db, monkeypatch):
+    from scripts.rotate_medical_documents import rotate
+    old = docs.store_document(1,5,"application/pdf",b"%PDF-old")
+    new = docs.store_document(1,5,"application/pdf",b"%PDF-new",replaces_id=old)
+    legacy = "12345678-1234-4234-8234-123456789abc"
+    execute(medical_db,"INSERT INTO medical_documents(id,employee_id,media_type,payload) VALUES (%s,5,'application/pdf',%s)",
+            (legacy,b"%PDF-legacy"))
+    keys = json.loads(os.environ["MEDICAL_ENCRYPTION_KEYS"])
+    keys["fixture-v2"] = base64.b64encode(secrets.token_bytes(32)).decode("ascii")
+    monkeypatch.setenv("MEDICAL_ENCRYPTION_KEYS",json.dumps(keys))
+    monkeypatch.setenv("MEDICAL_ENCRYPTION_ACTIVE_KEY","fixture-v2")
+    with medical_db:
+        report = rotate(medical_db,batch_size=1)
+    assert report == {"verified":2,"already_current":0,"legacy_plaintext":1,"rotation_candidates":3,"converted":0}
+    with pytest.raises(MedicalEncryptionError):
+        with medical_db:
+            rotate(medical_db,apply=True,batch_size=1)
+    with medical_db:
+        assert rotate(medical_db,batch_size=1)==report
+    with medical_db:
+        assert rotate(medical_db,apply=True,allow_plaintext=True,batch_size=1)["converted"]==3
+    with medical_db:
+        assert rotate(medical_db,apply=True)["converted"]==0
+    monkeypatch.setenv("MEDICAL_ENCRYPTION_KEYS",json.dumps({"fixture-v2":keys["fixture-v2"]}))
+    assert docs.download_document(1,5,old)==("application/pdf",b"%PDF-old")
+    assert docs.download_document(1,5,new)==("application/pdf",b"%PDF-new")
+    assert docs.download_document(1,5,legacy)==("application/pdf",b"%PDF-legacy")
+    rows={r["id"]:r for r in docs.list_documents(1,5)["documents"]}
+    assert rows[old]["current"] is False
+    assert rows[new]["replaces_id"]==old
+    assert rows[new]["current"] is True
+
+
+def test_rotation_rolls_back_on_late_integrity_failure(medical_db, monkeypatch):
+    from scripts.rotate_medical_documents import rotate
+    from utils.medical_encryption import encrypt_document
+    first="00000000-0000-4000-8000-000000000001"
+    second="00000000-0000-4000-8000-000000000002"
+    for doc in (first,second):
+        key,nonce,payload,size=encrypt_document(doc,5,"application/pdf",b"%PDF-fixture")
+        execute(medical_db,"INSERT INTO medical_documents(id,employee_id,media_type,payload,encryption_key_id,encryption_nonce,plaintext_size) VALUES (%s,5,'application/pdf',%s,%s,%s,%s)",
+                (doc,payload,key,nonce,size))
+    execute(medical_db,"UPDATE medical_documents SET payload=set_byte(payload,0,get_byte(payload,0)#1) WHERE id=%s",(second,))
+    keys=json.loads(os.environ["MEDICAL_ENCRYPTION_KEYS"])
+    keys["fixture-v2"]=base64.b64encode(secrets.token_bytes(32)).decode("ascii")
+    monkeypatch.setenv("MEDICAL_ENCRYPTION_KEYS",json.dumps(keys))
+    monkeypatch.setenv("MEDICAL_ENCRYPTION_ACTIVE_KEY","fixture-v2")
+    with pytest.raises(MedicalEncryptionError):
+        with medical_db:
+            rotate(medical_db,apply=True,batch_size=1)
+    with medical_db:
+        with medical_db.cursor() as cur:
+            cur.execute("SELECT encryption_key_id FROM medical_documents ORDER BY id")
+            assert cur.fetchall()==[("fixture-v1",),("fixture-v1",)]
+    assert docs.download_document(1,5,first)==("application/pdf",b"%PDF-fixture")

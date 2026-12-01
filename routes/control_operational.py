@@ -82,7 +82,7 @@ def compare_repeats(definition, sections, history, section_builder):
 
 
 def build_report(row, definition, sections, history, tasks, generated_at,
-                 network_comparison=None, repeat_analysis=None):
+                 network_comparison=None, repeat_analysis=None, *, include_correction_summary=True):
     """Build from a consistent database snapshot and existing scoring rules.
 
     Task rows must already be authorized. Missing task data never means resolved.
@@ -111,7 +111,8 @@ def build_report(row, definition, sections, history, tasks, generated_at,
             violations.append({"key": item["key"], "section": section["title"],
                                "text": item["text"], "comment": item["comment"],
                                "critical": item["critical"], "weight": item["weight"],
-                               "before_photo_id": item["photo_id"], "correction": correction})
+                               "before_photo_id": item["photo_id"],
+                               "before_photo_ids": item.get("photo_ids", [item["photo_id"]] if item["photo_id"] is not None else []), "correction": correction})
     for v in violations:
         v["repeat"] = repeat_analysis["items"].get(v["key"]) if repeat_analysis else None
     violations.sort(key=lambda v: (not v["critical"], not bool(v["repeat"] and v["repeat"]["previous_failed"]), -v["weight"]))
@@ -130,10 +131,11 @@ def build_report(row, definition, sections, history, tasks, generated_at,
     if network_comparison and network_comparison["rank"] is not None:
         messages.append(f"Место среди сопоставимых ресторанов: {network_comparison['rank']} из {network_comparison['scored_restaurants']}.")
     overdue = sum(bool(v["correction"] and v["correction"]["overdue"]) for v in violations)
-    if statuses:
-        messages.append(f"Просрочено доступных задач: {overdue}.")
-    if len(task_map) < len(violations):
-        messages.append("Часть сведений об устранении недоступна или отсутствует.")
+    if include_correction_summary:
+        if statuses:
+            messages.append(f"Просрочено доступных задач: {overdue}.")
+        if len(task_map) < len(violations):
+            messages.append("Часть сведений об устранении недоступна или отсутствует.")
     return {
         "schema_version": "operational-3.0",
         "id": str(row["id"]), "online_url": report_url(row["id"]), "restaurant_name": row["restaurant_name"],
@@ -143,7 +145,7 @@ def build_report(row, definition, sections, history, tasks, generated_at,
         "delta_pp": delta, "history": trend, "history_basis": "same_template_version",
         "sections": sections, "summary": summary, "violations": violations,
         "critical_count": sum(v["critical"] for v in violations),
-        "photo_count": sum(item["photo_id"] is not None for s in sections for item in s["items"]),
+        "photo_count": sum(len(item.get("photo_ids", [item["photo_id"]] if item["photo_id"] is not None else [])) for s in sections for item in s["items"]),
         "corrections": {"statuses": dict(statuses), "overdue": overdue,
                         "unavailable": sum(v["correction"] is None for v in violations)},
         "management_summary": " ".join(messages),

@@ -83,33 +83,26 @@ test('large PostgreSQL bigint report identifier is transmitted exactly',async({p
 });
 
 
-test('Desktop HR must inspect evidence and attest before publishing guest report',async({page})=>{
- await page.setViewportSize({width:1440,height:900});
+for(const width of [390,1440])test('Completed guest report needs no review '+width,async({page})=>{
+ await page.setViewportSize({width,height:900});
  await page.addInitScript(t=>sessionStorage.setItem('wokker_control_token',t),token);
- let published=false,attempts=0;
- const review={revision:'5',published:false,complete:true,before:[{photo_id:'7'}],after:[],comments:[],answers:{'0:0':{value:'no',comment:'Synthetic review text'}}};
+ const calls=[];
  await mount(page,(key,req)=>{
-  if(key==='checks/operational')return{json:{report:{...report,review_required:!published,privacy_review:{...review,published}}}};
-  if(key==='checks/report/photo')return{contentType:'image/png',body:png};
-  if(key==='checks/operational/review'){
-   expect(req.headers().authorization).toBe('Bearer '+token);
-   expect(req.postDataJSON()).toEqual({id:42,revision:'5',approved:!published});
-   attempts++;published=!published;return{json:{published}};
-  }
+  calls.push(key);
+  if(key==='checks/operational')return{json:{report:{...report,review_required:false,privacy_pending:false}}};
+  if(key==='checks/report/photo'||key==='checks/operational/evidence')return{contentType:'image/png',body:png};
+  if(key==='checks/operational/pdf')return{contentType:'application/pdf',body:'%PDF-1.4\n%%EOF'};
   return{status:404,json:{error:'not_found'}};
  });
  await page.goto(origin+'/control/operational#id=42');
- const approve=page.getByRole('button',{name:'Согласовать публикацию'});
- await expect(approve).toBeDisabled();
- await page.getByLabel('Я проверил все материалы. Они не раскрывают личность тайного гостя.').check();
- await expect(approve).toBeDisabled();
- await page.getByRole('button',{name:'Проверить фото до · 7',exact:true}).click();
- await expect(page.getByText('Проверено фотографий: 1 из 1')).toBeVisible();
- await expect(approve).toBeEnabled();
- await approve.click();
- await expect(page.getByText('Материалы согласованы.',{exact:true})).toBeVisible();
- expect(attempts).toBe(1);
- await page.getByRole('button',{name:'Отозвать согласование'}).click();
- await expect(page.getByText('Материалы не опубликованы.',{exact:true})).toBeVisible();
- expect(attempts).toBe(2);
+ await expect(page.getByText('CI Restaurant',{exact:false})).toBeVisible();
+ await expect(page.getByRole('button',{name:'Согласовать публикацию'})).toHaveCount(0);
+ await expect(page.getByRole('button',{name:'Отозвать согласование'})).toHaveCount(0);
+ await expect(page.getByText('Проверка конфиденциальности',{exact:true})).toHaveCount(0);
+ await page.getByRole('button',{name:'Фото до',exact:true}).click();
+ await expect(page.getByAltText('Фото до')).toBeVisible();
+ const downloaded=page.waitForEvent('download');
+ await page.getByRole('button',{name:'Скачать PDF'}).click();
+ expect((await downloaded).suggestedFilename()).toBe('WOKKER-Operational-42.pdf');
+ expect(calls).not.toContain('checks/operational/review');
 });

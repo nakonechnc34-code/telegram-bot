@@ -78,18 +78,67 @@ def test_audit_correction_lifecycle():
                 assert other["revision"] == 1 and other["draft"] is None
                 await call(control.complete_check,"checks/complete",tokens["mobile"],{"id":cid,"revision":1,"answers":answers},409)
                 await call(control.complete_check,"checks/complete",tokens["worker"],{"id":cid,"revision":1,"answers":answers},400)
-                p = await call(control.upload_check_photo,"checks/photo",tokens["worker"],
-                               {"id":cid,"revision":1,"question_key":"0:0","photo":photo})
+                upload = {"id":cid,"revision":1,"question_key":"0:0","photo":photo,
+                          "gallery_slot":0,"request_id":"a"*32}
+                p = await call(control.upload_check_photo,"checks/photo",tokens["worker"],upload)
                 assert p["revision"] == 2
-                await call(control.complete_check,"checks/complete",tokens["worker"],{"id":cid,"revision":1,"answers":answers},409)
-                result = await call(control.complete_check,"checks/complete",tokens["worker"],{"id":cid,"revision":2,"answers":answers})
+                assert await call(control.upload_check_photo,"checks/photo",tokens["worker"],upload) == p
+                await call(control.upload_check_photo,"checks/photo",tokens["worker"],dict(upload,request_id="b"*32),409)
+                await call(control.upload_check_photo,"checks/photo",tokens["worker"],dict(upload,revision=2,gallery_slot=5),400)
+                revision = 2
+                ids = [str(p["id"])]
+                for slot in range(1,5):
+                    added = await call(control.upload_check_photo,"checks/photo",tokens["worker"],
+                        dict(upload,revision=revision,gallery_slot=slot,request_id=format(slot,"032x")))
+                    revision += 1
+                    assert added["revision"] == revision
+                    ids.append(str(added["id"]))
+                assert len(set(ids)) == 5
+                restored = await call(control.check_draft,"checks/draft",tokens["worker"],{"id":cid})
+                assert restored["photo_keys"] == ["0:0"]
+                assert [item["id"] for item in restored["photos"]] == ids
+                assert [item["gallery_slot"] for item in restored["photos"]] == list(range(5))
+                preview = {"id":cid,"photo_id":ids[1]}
+                assert (await call(control.draft_check_photo,"checks/draft/photo",tokens["worker"],preview)).content_type == "image/png"
+                await call(control.draft_check_photo,"checks/draft/photo",tokens["foreign"],preview,404)
+                await call(control.draft_check_photo,"checks/draft/photo",tokens["guest"],preview,404)
+                await call(control.draft_check_photo,"checks/draft/photo",tokens["admin"],preview,403)
+                other_image = io.BytesIO()
+                Image.new("RGB",(16,16),"red").save(other_image,format="PNG")
+                other_photo = base64.b64encode(other_image.getvalue()).decode()
+                replaced = await call(control.upload_check_photo,"checks/photo",tokens["worker"],
+                    dict(upload,revision=revision,gallery_slot=1,request_id="c"*32,photo=other_photo))
+                revision += 1
+                assert str(replaced["id"]) == ids[1] and replaced["revision"] == revision
+                assert (await call(control.draft_check_photo,"checks/draft/photo",tokens["worker"],preview)).body != (await call(control.draft_check_photo,"checks/draft/photo",tokens["worker"],{"id":cid,"photo_id":ids[0]})).body
+                removal = {"id":cid,"photo_id":ids[2],"revision":revision}
+                await call(control.delete_draft_check_photo,"checks/draft/photo/delete",tokens["foreign"],removal,404)
+                await call(control.delete_draft_check_photo,"checks/draft/photo/delete",tokens["guest"],removal,404)
+                await call(control.delete_draft_check_photo,"checks/draft/photo/delete",tokens["admin"],removal,403)
+                await call(control.delete_draft_check_photo,"checks/draft/photo/delete",tokens["worker"],dict(removal,revision=revision-1),409)
+                removed = await call(control.delete_draft_check_photo,"checks/draft/photo/delete",tokens["worker"],removal)
+                revision += 1
+                assert removed == {"revision":revision,"question_key":"0:0","remaining":4}
+                await call(control.draft_check_photo,"checks/draft/photo",tokens["worker"],{"id":cid,"photo_id":ids[2]},404)
+                added = await call(control.upload_check_photo,"checks/photo",tokens["worker"],
+                    dict(upload,revision=revision,gallery_slot=2,request_id="d"*32))
+                revision += 1
+                assert str(added["id"]) != ids[2]
+                ids[2] = str(added["id"])
+                assert await conn.fetchval("SELECT count(*) FROM control_check_photos WHERE check_id=$1",cid) == 5
+                await call(control.complete_check,"checks/complete",tokens["worker"],{"id":cid,"revision":revision-1,"answers":answers},409)
+                result = await call(control.complete_check,"checks/complete",tokens["worker"],{"id":cid,"revision":revision,"answers":answers})
                 assert result == {"score":0,"violations":1}
-                await call(control.complete_check,"checks/complete",tokens["worker"],{"id":cid,"revision":2,"answers":answers},409)
+                await call(control.complete_check,"checks/complete",tokens["worker"],{"id":cid,"revision":revision,"answers":answers},409)
+                await call(control.delete_draft_check_photo,"checks/draft/photo/delete",tokens["worker"],{"id":cid,"photo_id":ids[0],"revision":revision},409)
+                await call(control.draft_check_photo,"checks/draft/photo",tokens["worker"],{"id":cid,"photo_id":ids[0]},404)
                 await call(control.check_draft,"checks/draft/save",tokens["worker"],payload,409)
                 await call(control.check_report,"checks/report",tokens["foreign"],{"id":cid},404)
                 report = (await call(control.check_report,"checks/report",tokens["admin"],{"id":cid}))["report"]
                 assert report["score"] == 0 and report["summary"]["failed"] == 1
                 pid = report["sections"][0]["items"][0]["photo_id"]
+                assert report["sections"][0]["items"][0]["photo_ids"] == ids
+                assert pid == ids[0]
                 await call(control.report_photo,"checks/report/photo",tokens["foreign"],{"id":cid,"photo_id":pid},404)
                 image_result = await call(control.report_photo,"checks/report/photo",tokens["worker"],{"id":cid,"photo_id":pid})
                 assert image_result.content_type == "image/png"
@@ -109,11 +158,255 @@ def test_audit_correction_lifecycle():
                 assert any(t["id"]==tid and t["restaurant_name"]=="CI A" for t in visible_tasks["tasks"])
                 ev = await call(control.task_evidence,"tasks/evidence",tokens["worker"],{"id":tid})
                 assert ev["before"] and len(ev["after"]) == 2 and ev["history"][0]["action"] == "approve"
+                assert [item["id"] for item in ev["before_photos"]] == ids
                 await call(control.task_evidence,"tasks/evidence",tokens["foreign"],{"id":tid},404)
                 await call(control.task_evidence,"tasks/evidence",tokens["guest"],{"id":tid},403)
                 assert await conn.fetchval("SELECT status FROM control_tasks WHERE id=$1",tid) == "closed"
                 assert await conn.fetchval("SELECT draft_payload IS NULL FROM control_checks WHERE id=$1",cid)
                 assert await conn.fetchval("SELECT count(*) FROM control_check_drafts WHERE check_id=$1",cid)==0
+                # CONTROL 5.2: preserve originals, recalculate and enforce desktop HR/superadmin.
+                completed_at=await conn.fetchval("SELECT completed_at FROM control_checks WHERE id=$1",cid)
+                await conn.execute("""INSERT INTO users(user_id,full_name,login,position,restaurant_key,is_admin,permissions)
+                    VALUES(981005,'CI HR','lifecycle-hr','HR','lifecycle-b',TRUE,'{"control_access":true}')""")
+                hr_token="f"*64
+                await conn.execute("INSERT INTO control_sessions(token_hash,user_id,client_kind) VALUES($1,981005,'desktop')",
+                    hashlib.sha256(hr_token.encode()).hexdigest())
+                get_path="reports/manage/get"
+                change_path="reports/manage/change"
+                version_path="reports/manage/version"
+                photo_path="reports/manage/photo"
+                manage={"id":cid,"revision":0,"action":"edit","reason":"Исправление ошибки аудитора",
+                        "answers":{"0:0":{"value":"3","comment":"Уточнено"}},
+                        "photo_change":{"action":"replace","question_key":"0:0","gallery_slot":0,"photo":other_photo}}
+                for forbidden in ("worker","foreign","guest","mobile"):
+                    await call(control.manage_report_change,change_path,tokens[forbidden],manage,403)
+                    await call(control.manage_report_get,get_path,tokens[forbidden],{"id":cid},403)
+                before_bytes=(await call(control.manage_report_photo,photo_path,hr_token,{"id":cid,"photo_id":ids[0]})).body
+                # The public API must reject new 5.2 mutations without changing persisted data.
+                for disabled in ("edit", "void", "rework"):
+                    denied=await call(control.manage_report_change,change_path,hr_token,
+                        {"id":cid,"revision":0,"action":disabled,"reason":"Rollback regression"},403)
+                    assert denied["error"]=="report_action_disabled"
+                await call(control.manage_report_change,change_path,hr_token,manage,403)
+                await call(control.manage_report_change,change_path,hr_token,
+                    {"id":cid,"revision":0,"action":"trash","reason":"Invalid payload","answers":{}},400)
+                assert await conn.fetchval("SELECT report_revision FROM control_checks WHERE id=$1",cid)==0
+                assert await conn.fetchval("SELECT count(*) FROM control_report_versions WHERE check_id=$1",cid)==0
+                assert (await call(control.manage_report_photo,photo_path,hr_token,{"id":cid,"photo_id":ids[0]})).body==before_bytes
+                # Create legacy states via private implementation only, as upgrade fixtures.
+                from functools import partial
+                legacy_change=partial(control._apply_report_change, allow_legacy=True)
+                edited=await call(legacy_change,change_path,hr_token,manage)
+                assert edited=={"id":cid,"revision":1,"state":"active","score":100.0}
+                await call(legacy_change,change_path,hr_token,manage,409)
+                changed=(await call(control.check_report,"checks/report",tokens["admin"],{"id":cid}))["report"]
+                assert changed["score"]==100 and changed["report_revision"]==1 and changed["summary"]["failed"]==0
+                assert not await conn.fetchval("SELECT report_active FROM control_tasks WHERE id=$1",tid)
+                assert await conn.fetchval("SELECT count(*) FROM control_task_photos WHERE task_id=$1",tid)==2
+                assert not any(t["id"]==tid for t in (await call(control.list_tasks,"tasks",tokens["worker"],{}))["tasks"])
+                history=await call(control.manage_report_version,version_path,hr_token,{"id":cid,"revision":1})
+                assert history["before_answers"]==answers and history["before_score"]==0 and history["after_score"]==100
+                assert [p["id"] for p in history["photos"]]==ids
+                old_photo=await call(control.manage_report_photo,photo_path,hr_token,{"id":cid,"photo_id":ids[0],"revision":1})
+                assert old_photo.body==before_bytes
+                new_photo=await call(control.manage_report_photo,photo_path,hr_token,{"id":cid,"photo_id":ids[0]})
+                assert new_photo.body!=before_bytes
+                for expected,action,state in [(1,"void","void"),(2,"trash","trash"),(3,"restore","active")]:
+                    item=await call(legacy_change if action=="void" else control.manage_report_change,change_path,tokens["admin"],
+                        {"id":cid,"revision":expected,"action":action,"reason":"CI lifecycle"})
+                    assert item["state"]==state and item["revision"]==expected+1
+                    await call(control.check_report,"checks/report",tokens["worker"],{"id":cid},200 if state=="active" else 404)
+                    await call(control.report_photo,"checks/report/photo",tokens["worker"],{"id":cid,"photo_id":ids[0]},200 if state=="active" else 404)
+                    listed=await call(control.manage_report_list,"reports/manage/list",hr_token,{"state":state})
+                    assert cid in {r["id"] for r in listed["reports"]}
+                    if state!="active":
+                        visible=await call(control.list_checks,"checks",tokens["worker"],{})
+                        assert cid not in {r["id"] for r in visible["checks"]}
+                rework=await call(legacy_change,change_path,hr_token,
+                    {"id":cid,"revision":4,"action":"rework","reason":"Перепроверьте температуру"})
+                assert rework["state"]=="rework" and rework["revision"]==5
+                await call(control.check_report,"checks/report",tokens["worker"],{"id":cid},404)
+                await call(control.check_draft,"checks/draft",tokens["mobile"],{"id":cid},404)
+                visible=await call(control.list_checks,"checks",tokens["worker"],{})
+                returned=next(c for c in visible["checks"] if c["id"]==cid)
+                assert returned["rework_reason"]=="Перепроверьте температуру"
+                restored=await call(control.check_draft,"checks/draft",tokens["worker"],{"id":cid})
+                assert restored["draft"]["answers"]==manage["answers"]
+                saved=await call(control.check_draft,"checks/draft/save",tokens["worker"],{"id":cid,
+                    "revision":restored["revision"],"draft":{"answers":answers,"comments":{"0:0":"Отклонение"},"index":0}})
+                result=await call(control.complete_check,"checks/complete",tokens["worker"],
+                    {"id":cid,"revision":saved["revision"],"answers":answers})
+                assert result=={"score":0,"violations":1}
+                assert await conn.fetchval("SELECT completed_at FROM control_checks WHERE id=$1",cid)==completed_at
+                assert await conn.fetchval("SELECT report_revision FROM control_checks WHERE id=$1",cid)==6
+                new_task=await conn.fetchval("SELECT id FROM control_tasks WHERE check_id=$1 AND report_active",cid)
+                assert new_task!=tid
+                assert await conn.fetchval("SELECT count(*) FROM control_report_versions WHERE check_id=$1",cid)==6
+                assert await conn.fetchval("SELECT count(*) FROM control_report_version_photos p JOIN control_report_versions v ON v.id=p.version_id WHERE v.check_id=$1",cid)==30
+                print("CONTROL 5.2 report revisions, archival, photo history, HR access and exclusive auditor rework verified")
+                # A guest audit must remain private on rework, even for an administrator's mobile session.
+                guest_definition={"title":"CI гостевой визит","category":"mystery_guest","sections":[{"title":"Сервис","questions":[
+                    {"text":"Приветствие","type":"yes_no_na","weight":1,"required":True,"critical":True}]}]}
+                gt=await call(control.save_template,"templates/save",tokens["admin"],guest_definition)
+                gc=await call(control.assign_check,"checks/assign",tokens["admin"],
+                    {"restaurant_key":"lifecycle-a","template_id":gt["id"],"version":gt["version"],
+                     "due_at":"2090-03-01T12:00:00+03:00","guest_id":"981004"},201)
+                gid=gc["id"]
+                ganswers={"0:0":{"value":"no","comment":"Проверка сервиса"}}
+                gdraft={"answers":ganswers,"comments":{"0:0":"Проверка сервиса"},"index":0}
+                gs=await call(control.check_draft,"checks/draft/save",tokens["guest"],{"id":gid,"revision":0,"draft":gdraft})
+                await call(control.complete_check,"checks/complete",tokens["guest"],{"id":gid,"revision":gs["revision"],"answers":ganswers})
+                gr=await call(legacy_change,change_path,hr_token,
+                    {"id":gid,"revision":0,"action":"rework","reason":"Уточните приветствие"})
+                assert gr["state"]=="rework"
+                for denied in ("worker","foreign","mobile"):
+                    await call(control.check_draft,"checks/draft",tokens[denied],{"id":gid},404)
+                    listed=await call(control.list_checks,"checks",tokens[denied],{})
+                    assert gid not in {r["id"] for r in listed["checks"]}
+                await call(control.check_report,"checks/report",tokens["guest"],{"id":gid},404)
+                guest_list=await call(control.list_checks,"checks",tokens["guest"],{})
+                guest_return=next(r for r in guest_list["checks"] if r["id"]==gid)
+                assert guest_return["rework_reason"]=="Уточните приветствие"
+                gd=await call(control.check_draft,"checks/draft",tokens["guest"],{"id":gid})
+                assert gd["draft"]["answers"]==ganswers
+                gfixed={"0:0":{"value":"yes","comment":"Уточнено"}}
+                gs=await call(control.check_draft,"checks/draft/save",tokens["guest"],{"id":gid,"revision":gd["revision"],
+                    "draft":{"answers":gfixed,"comments":{"0:0":"Уточнено"},"index":0}})
+                await call(control.complete_check,"checks/complete",tokens["guest"],{"id":gid,"revision":gs["revision"],"answers":gfixed})
+                guest_report=(await call(control.check_report,"checks/report",tokens["worker"],{"id":gid}))["report"]
+                assert guest_report["score"]==100 and "guest_id" not in guest_report and "completed_by" not in guest_report
+                assert "CI guest" not in json.dumps(guest_report)
+                await call(control.manage_report_get,get_path,tokens["worker"],{"id":gid},403)
+                # Mobile 5.3: start from catalog, reuse pending visits, prevent cross-auditor edits.
+                await conn.execute("""INSERT INTO users(user_id,full_name,login,position,restaurant_key,permissions)
+                    VALUES (981006,'CI auditor','lifecycle-auditor','Аудитор','lifecycle-a','{"control_access":true}'),
+                    (981007,'CI second auditor','lifecycle-auditor2','Аудитор','lifecycle-a','{"control_access":true}'),
+                    (981008,'CI auditor denied','lifecycle-auditor3','Аудитор','lifecycle-a','{}')""")
+                for name,uid,ch in [("auditor",981006,"g"),("auditor2",981007,"h"),("denied",981008,"i")]:
+                    tokens[name]=ch*64
+                    await conn.execute("INSERT INTO control_sessions(token_hash,user_id,client_kind) VALUES($1,$2,'mobile')",
+                        hashlib.sha256(tokens[name].encode()).hexdigest(),uid)
+                catalog_path="checks/self-catalog"
+                self_path="checks/self-start"
+                auditor_cat=await call(control.self_start_catalog,catalog_path,tokens["auditor"],{})
+                assert [r["key"] for r in auditor_cat["restaurants"]]==["lifecycle-a"]
+                assert t["id"] in {r["id"] for r in auditor_cat["templates"]}
+                assert gt["id"] not in {r["id"] for r in auditor_cat["templates"]}
+                guest_cat=await call(control.self_start_catalog,catalog_path,tokens["guest"],{})
+                assert {"lifecycle-a","lifecycle-b"} <= {r["key"] for r in guest_cat["restaurants"]}
+                assert gt["id"] in {r["id"] for r in guest_cat["templates"]}
+                assert all(r["category"]=="mystery_guest" for r in guest_cat["templates"])
+                self_payload={"restaurant_key":"lifecycle-a","template_id":t["id"],"version":t["version"]}
+                for forbidden in ("admin","worker","foreign","denied"):
+                    await call(control.self_start_catalog,catalog_path,tokens[forbidden],{},403)
+                    await call(control.self_start_check,self_path,tokens[forbidden],self_payload,403)
+                await call(control.self_start_check,self_path,tokens["auditor"],dict(self_payload,restaurant_key="lifecycle-b"),404)
+                await call(control.self_start_check,self_path,tokens["guest"],self_payload,404)
+                await call(control.self_start_check,self_path,tokens["auditor"],dict(self_payload,template_id=gt["id"],version=gt["version"]),404)
+                await call(control.self_start_check,self_path,tokens["auditor"],dict(self_payload,guest_id=981004),400)
+                await call(control.self_start_check,self_path,tokens["auditor"],dict(self_payload,version=999),409)
+                created=await call(control.self_start_check,self_path,tokens["auditor"],self_payload,201)
+                scid=created["check"]["id"]
+                assert not created["resumed"] and created["check"]["definition"]==definition
+                assert await conn.fetchval("SELECT self_started_by FROM control_checks WHERE id=$1",scid)==981006
+                repeated=await call(control.self_start_check,self_path,tokens["auditor"],self_payload)
+                assert repeated["resumed"] and repeated["check"]["id"]==scid
+                other=await call(control.self_start_check,self_path,tokens["auditor2"],self_payload,201)
+                assert other["check"]["id"]!=scid
+                for denied in ("worker","foreign","auditor2","mobile","guest"):
+                    await call(control.check_draft,"checks/draft",tokens[denied],{"id":scid},404)
+                    await call(control.upload_check_photo,"checks/photo",tokens[denied],dict(upload,id=scid,revision=0),404)
+                    await call(control.complete_check,"checks/complete",tokens[denied],{"id":scid,"revision":0,"answers":answers},404)
+                    rows=await call(control.list_checks,"checks",tokens[denied],{})
+                    assert scid not in {r["id"] for r in rows["checks"]}
+                sd=await call(control.check_draft,"checks/draft",tokens["auditor"],{"id":scid})
+                assert sd["revision"]==0 and sd["draft"] is None
+                sd=await call(control.check_draft,"checks/draft/save",tokens["auditor"],{"id":scid,"revision":0,
+                    "draft":{"answers":answers,"comments":{"0:0":"Отклонение"},"index":0}})
+                sp=await call(control.upload_check_photo,"checks/photo",tokens["auditor"],dict(upload,id=scid,revision=sd["revision"]))
+                await call(control.report_photo,"checks/report/photo",tokens["worker"],{"id":scid,"photo_id":str(sp["id"])},404)
+                await call(control.complete_check,"checks/complete",tokens["auditor"],{"id":scid,"revision":sp["revision"],"answers":answers})
+                sr=(await call(control.check_report,"checks/report",tokens["worker"],{"id":scid}))["report"]
+                assert sr["score"]==0 and "self_started_by" not in sr
+                newer=await call(control.self_start_check,self_path,tokens["auditor"],self_payload,201)
+                assert newer["check"]["id"]!=scid
+                # A guest may select a published guest visit and resume the same private visit.
+                guest_payload={"restaurant_key":"lifecycle-a","template_id":gt["id"],"version":gt["version"]}
+                remote=await call(control.self_start_check,self_path,tokens["guest"],dict(guest_payload,restaurant_key="lifecycle-b"),201)
+                remote_id=remote["check"]["id"]
+                assert remote["check"]["restaurant_key"]=="lifecycle-b"
+                await call(control.check_draft,"checks/draft",tokens["guest"],{"id":remote_id})
+                await call(control.check_draft,"checks/draft",tokens["worker"],{"id":remote_id},404)
+                await call(control.self_start_check,self_path,tokens["guest"],dict(guest_payload,restaurant_key="nonexistent-ci-restaurant"),404)
+                gself=await call(control.self_start_check,self_path,tokens["guest"],guest_payload,201)
+                sgid=gself["check"]["id"]
+                assert await conn.fetchval("SELECT guest_id FROM control_checks WHERE id=$1",sgid)==981004
+                resumed=await call(control.self_start_check,self_path,tokens["guest"],guest_payload)
+                assert resumed["resumed"] and resumed["check"]["id"]==sgid
+                await call(control.check_draft,"checks/draft",tokens["worker"],{"id":sgid},404)
+                await call(control.check_draft,"checks/draft",tokens["guest"],{"id":sgid})
+                assert sgid not in {r["id"] for r in (await call(control.list_checks,"checks",tokens["mobile"],{}))["checks"]}
+                print("CONTROL 5.3 direct start, duplicate prevention, exclusive ownership, template and restaurant scope verified")
+                # CONTROL 5.4: the desktop registry shows even unfinished private audits to HR/admin.
+                registry_path="checks/registry"
+                pending_id=newer["check"]["id"]
+                pending_rows=(await call(control.check_registry,registry_path,hr_token,{"mode":"pending"}))["checks"]
+                assert {pending_id,sgid,other["check"]["id"]} <= {r["id"] for r in pending_rows}
+                assert all(r["completed_at"] is None and "guest_id" not in r and "self_started_by" not in r for r in pending_rows)
+                completed_rows=(await call(control.check_registry,registry_path,tokens["admin"],{"mode":"completed"}))["checks"]
+                assert scid in {r["id"] for r in completed_rows} and pending_id not in {r["id"] for r in completed_rows}
+                filtered=(await call(control.check_registry,registry_path,hr_token,{"mode":"all","search":str(sgid)}))["checks"]
+                assert [r["id"] for r in filtered]==[sgid]
+                await call(control.check_registry,registry_path,tokens["guest"],{"mode":"all"},403)
+                await call(control.check_registry,registry_path,tokens["mobile"],{"mode":"all"},403)
+                await conn.execute("INSERT INTO control_sessions(token_hash,user_id,client_kind) VALUES($1,981002,'desktop')",
+                    hashlib.sha256(("j"*64).encode()).hexdigest())
+                worker_desktop="j"*64
+                scoped=(await call(control.check_registry,registry_path,worker_desktop,{"mode":"all"}))["checks"]
+                assert pending_id not in {r["id"] for r in scoped} and sgid not in {r["id"] for r in scoped}
+                await call(control.check_registry,registry_path,worker_desktop,{"mode":"trash"},403)
+                pending_draft=await call(control.check_draft,"checks/draft",tokens["auditor"],{"id":pending_id})
+                sd=await call(control.check_draft,"checks/draft/save",tokens["auditor"],{"id":pending_id,
+                    "revision":pending_draft["revision"],"draft":{"answers":answers,"comments":{"0:0":"Отклонение"},"index":0}})
+                sp=await call(control.upload_check_photo,"checks/photo",tokens["auditor"],dict(upload,id=pending_id,revision=sd["revision"]))
+                removal={"id":pending_id,"revision":0,"action":"trash","reason":"Удаление из реестра проверок"}
+                await call(control.manage_report_change,change_path,worker_desktop,removal,403)
+                deleted=await call(control.manage_report_change,change_path,hr_token,removal)
+                assert deleted["state"]=="trash" and deleted["revision"]==1
+                await call(control.manage_report_change,change_path,hr_token,removal,409)
+                await call(control.check_draft,"checks/draft/save",tokens["auditor"],{"id":pending_id,
+                    "revision":sp["revision"],"draft":{"answers":answers,"comments":{"0:0":"Отклонение"},"index":0}},404)
+                await call(control.complete_check,"checks/complete",tokens["auditor"],{"id":pending_id,"revision":sp["revision"],"answers":answers},404)
+                await call(control.draft_check_photo,"checks/draft/photo",tokens["auditor"],{"id":pending_id,"photo_id":str(sp["id"])},404)
+                trash=(await call(control.check_registry,registry_path,hr_token,{"mode":"trash"}))["checks"]
+                assert pending_id in {r["id"] for r in trash}
+                restore={"id":pending_id,"revision":1,"action":"restore","reason":"Восстановление"}
+                restored=await call(control.manage_report_change,change_path,hr_token,restore)
+                assert restored["state"]=="active"
+                sd=await call(control.check_draft,"checks/draft",tokens["auditor"],{"id":pending_id})
+                assert sd["revision"]==sp["revision"]+2 and sd["draft"]["answers"]==answers
+                assert len(sd["photos"])==1
+                await call(control.check_draft,"checks/draft/save",tokens["auditor"],{"id":pending_id,
+                    "revision":sp["revision"],"draft":{"answers":answers,"comments":{"0:0":"Отклонение"},"index":0}},409)
+                await call(control.manage_report_change,change_path,hr_token,dict(removal,revision=2))
+                duplicate=await call(control.self_start_check,self_path,tokens["auditor"],self_payload,201)
+                assert duplicate["check"]["id"]!=pending_id
+                await call(control.manage_report_change,change_path,hr_token,dict(restore,revision=3),409)
+                # The guest's unfinished private visit can also be cancelled and restored.
+                guest_removed=await call(control.manage_report_change,change_path,hr_token,{"id":sgid,"revision":0,"action":"trash","reason":"Отмена визита"})
+                assert guest_removed["state"]=="trash"
+                await call(control.check_draft,"checks/draft",tokens["guest"],{"id":sgid},404)
+                await call(control.manage_report_change,change_path,hr_token,{"id":sgid,"revision":1,"action":"restore","reason":"Восстановление визита"})
+                await call(control.check_draft,"checks/draft",tokens["guest"],{"id":sgid})
+                # A returned audit must restore to rework, not be converted into an ordinary draft.
+                returned=await call(legacy_change,change_path,hr_token,{"id":gid,"revision":2,"action":"rework","reason":"Уточнить"})
+                assert returned["state"]=="rework"
+                await call(control.manage_report_change,change_path,hr_token,{"id":gid,"revision":3,"action":"trash","reason":"Отмена"})
+                restored=await call(control.manage_report_change,change_path,hr_token,{"id":gid,"revision":4,"action":"restore","reason":"Восстановить"})
+                assert restored["state"]=="rework"
+                await call(control.check_draft,"checks/draft",tokens["guest"],{"id":gid})
+                await call(control.check_draft,"checks/draft",tokens["worker"],{"id":gid},404)
+                print("CONTROL 5.4 registry, unfinished deletion, archived draft restoration and stale revision rejection verified")
                 # Simulate the real 2.0 schema data on an unfinished audit.
                 from pathlib import Path
                 legacy_definition={"title":"Legacy audit","category":"audit","sections":[{"title":"Kitchen",
@@ -256,30 +549,20 @@ def test_guest_onboarding_and_access_revocation(monkeypatch):
                     {"id":cid},token_manager))["report"]
                 assert manager_report["score"]==100
                 assert manager_report["restaurant_name"]=="Guest onboarding CI"
-                assert manager_report["privacy_pending"] and "privacy_review" not in manager_report
-                assert manager_report["sections"][0]["items"][0]["comment"]==""
-                assert manager_report["sections"][0]["items"][0]["photo_id"] is None
-                assert report["sections"][0]["items"][0]["comment"]==marker
+                assert not manager_report["privacy_pending"] and not manager_report["review_required"]
+                assert "privacy_review" not in manager_report
+                assert manager_report["sections"][0]["items"][0]["comment"]==marker
+                assert manager_report["sections"][0]["items"][0]["photo_id"]==str(before_id)
                 photo_body={"id":cid,"photo_id":str(before_id)}
-                assert (await control.report_photo(req("/api/control/checks/report/photo",photo_body,token_manager))).status==404
+                assert (await control.report_photo(req("/api/control/checks/report/photo",photo_body,token_manager))).status==200
                 assert (await control.report_photo(req("/api/control/checks/report/photo",photo_body,guest_token))).status==200
                 legacy=await call(control.check_report,"/api/control/checks/report",{"id":cid},token_manager)
-                assert legacy["report"]["answers"]=={} and marker not in json.dumps(legacy)
-                reviewer="r"*64
+                assert marker in json.dumps(legacy)
                 manager_desktop="m"*64
-                for token,actor in [(reviewer,admin_id),(manager_desktop,manager_id)]:
-                    await pool.execute("INSERT INTO control_sessions(token_hash,user_id,client_kind) VALUES($1,$2,'desktop')",
-                        hashlib.sha256(token.encode()).hexdigest(),actor)
+                await pool.execute("INSERT INTO control_sessions(token_hash,user_id,client_kind) VALUES($1,$2,'desktop')",
+                    hashlib.sha256(manager_desktop.encode()).hexdigest(),manager_id)
                 task=await pool.fetchval("""INSERT INTO control_tasks(check_id,question_key,description,assignee_id)
-                    VALUES($1,'0:0','Synthetic review fixture',$2) RETURNING id""",cid,manager_id)
-                private_review=(await call(control.operational_report,"/api/control/checks/operational",{"id":cid},reviewer))["report"]["privacy_review"]
-                assert private_review["complete"] and private_review["answers"]==answers
-                assert private_review["before"]==[{"photo_id":str(before_id)}]
-                body={"id":cid,"revision":private_review["revision"],"approved":True}
-                await call(control.review_guest_report,"/api/control/checks/operational/review",body,manager_desktop,403)
-                await call(control.review_guest_report,"/api/control/checks/operational/review",body,token_admin,403)
-                await call(control.review_guest_report,"/api/control/checks/operational/review",
-                    {**body,"revision":str(int(body["revision"])+1)},reviewer,409)
+                    VALUES($1,'0:0','Synthetic correction fixture',$2) RETURNING id""",cid,manager_id)
                 from routes import control_operational_pdf
                 real_renderer=control_operational_pdf.render_operational_pdf
                 seen=[]
@@ -287,36 +570,26 @@ def test_guest_onboarding_and_access_revocation(monkeypatch):
                     seen.append((data,evidence))
                     return real_renderer(data,evidence)
                 with patch.object(control_operational_pdf,"render_operational_pdf",side_effect=render):
-                    response=await control.operational_report(req("/api/control/checks/operational/pdf",{"id":cid},reviewer))
+                    response=await control.operational_report(req("/api/control/checks/operational/pdf",{"id":cid},token_manager))
                     assert response.status==200 and response.body.startswith(b"%PDF-")
-                    assert not seen[-1][1] and marker not in json.dumps(seen[-1][0])
-                await call(control.review_guest_report,"/api/control/checks/operational/review",body,reviewer)
-                published=(await call(control.operational_report,"/api/control/checks/operational",{"id":cid},token_manager))["report"]
-                assert not published["privacy_pending"] and published["sections"][0]["items"][0]["comment"]==marker
-                assert (await control.report_photo(req("/api/control/checks/report/photo",photo_body,token_manager))).status==200
+                    assert ("before",str(before_id)) in seen[-1][1] and marker in json.dumps(seen[-1][0])
                 after_id=await pool.fetchval("""INSERT INTO control_task_photos(task_id,uploaded_by,content_type,content)
                     VALUES($1,$2,'image/png',$3) RETURNING id""",task,manager_id,image.getvalue())
                 after_body={"id":task,"kind":"after","photo_id":str(after_id)}
-                assert (await control.operational_evidence_photo(req("/api/control/checks/operational/evidence",after_body,manager_desktop))).status==404
-                assert (await control.task_evidence_photo(req("/api/control/tasks/evidence/photo",after_body,manager_desktop))).status==404
-                assert (await control.report_photo(req("/api/control/checks/report/photo",photo_body,token_manager))).status==404
-                await call(control.review_guest_report,"/api/control/checks/operational/review",body,reviewer,409)
-                latest=(await call(control.operational_report,"/api/control/checks/operational",{"id":cid},reviewer))["report"]["privacy_review"]
-                assert latest["after"]==[{"photo_id":str(after_id),"task_id":str(task)}]
-                await call(control.review_guest_report,"/api/control/checks/operational/review",
-                    {**body,"revision":latest["revision"]},reviewer)
                 assert (await control.operational_evidence_photo(req("/api/control/checks/operational/evidence",after_body,manager_desktop))).status==200
+                assert (await control.task_evidence_photo(req("/api/control/tasks/evidence/photo",after_body,manager_desktop))).status==200
                 await pool.execute("""INSERT INTO control_task_history(task_id,actor_id,action,details)
                     VALUES($1,$2,'review',$3::jsonb)""",task,manager_id,json.dumps({"comment":marker}))
                 history=await call(control.task_history,"/api/control/tasks/history",{"id":task},manager_desktop)
-                assert marker not in json.dumps(history)
-                latest=(await call(control.operational_report,"/api/control/checks/operational",{"id":cid},reviewer))["report"]["privacy_review"]
-                assert latest["comments"]==[marker]
-                await call(control.review_guest_report,"/api/control/checks/operational/review",{**body,"revision":latest["revision"]},reviewer)
-                await call(control.review_guest_report,"/api/control/checks/operational/review",{**body,"revision":latest["revision"],"approved":False},reviewer)
-                assert (await control.report_photo(req("/api/control/checks/report/photo",photo_body,token_manager))).status==404
+                assert marker in json.dumps(history)
+                reviewer="r"*64
+                await pool.execute("INSERT INTO control_sessions(token_hash,user_id,client_kind) VALUES($1,$2,'desktop')",
+                    hashlib.sha256(reviewer.encode()).hexdigest(),admin_id)
+                await call(control.review_guest_report,"/api/control/checks/operational/review",{"id":cid,"approved":False},token_admin,403)
+                await call(control.review_guest_report,"/api/control/checks/operational/review",{"id":cid,"approved":False},reviewer,410)
+                assert (await control.report_photo(req("/api/control/checks/report/photo",photo_body,token_manager))).status==200
                 assert await pool.fetchval("SELECT score FROM control_checks WHERE id=$1",cid)==100
-                print("Guest report review: privacy, approved revision, photo/comment invalidation and revocation verified")
+                print("Immediate guest report: photos, PDF, correction comments and retired review verified")
 
 
                 # Simulate the already-created employee without permission; only explicit restoration is allowed.
@@ -476,16 +749,19 @@ def test_operational_network_as_of_audit_and_scope():
                 real_renderer=control_operational_pdf.render_operational_pdf
                 seen=[]
                 def render(report,evidence):
+                    assert all(v["correction"] is None for v in report["violations"])
+                    assert "Просрочено доступных задач" not in report["management_summary"]
+                    assert "Часть сведений об устранении" not in report["management_summary"]
                     seen.append(evidence)
                     return real_renderer(report,evidence)
                 with patch.object(control_operational_pdf,"render_operational_pdf",side_effect=render):
                     await pdf(token_hr,cid)
-                    assert set(seen[-1].values())=={before,after}
+                    assert set(seen[-1].values())=={before}
                     await pdf(token_admin,cid,photo_ids=[999999])
-                    assert set(k[0] for k in seen[-1])=={"before","after"}
-                    assert set(seen[-1].values())=={before,after}
+                    assert set(k[0] for k in seen[-1])=={"before"}
+                    assert set(seen[-1].values())=={before}
                     await pdf(token_local,cid)
-                    assert set(seen[-1].values())=={before,after}
+                    assert set(seen[-1].values())=={before}
                     await pool.execute("UPDATE control_tasks SET assignee_id=$2 WHERE id=$1",task,uid)
                     await pdf(token_local,cid)
                     assert list(seen[-1].values())==[before]
@@ -496,7 +772,7 @@ def test_operational_network_as_of_audit_and_scope():
                 await pool.execute("UPDATE users SET permissions='{}'::jsonb WHERE user_id=$1",uid+3)
                 await report(token_hr,cid,403)
                 await pdf(token_hr,cid,403)
-                print("Operational PDF: scoped before and after evidence and unauthorized downloads verified")
+                print("Operational PDF: scoped original evidence, no correction evidence and unauthorized downloads verified")
                 print("Operational network: 90-day cutoff, latest per site, version isolation, unscored and scoped access verified")
         finally:
             if template is not None:

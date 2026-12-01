@@ -71,3 +71,54 @@ body{background:var(--control-bg);color:var(--control-ink);font:14px/1.5 system-
  .analytics-filters label{min-width:0;max-width:100%}
  .dashboard-panel,.layout main>.card{padding:16px}
 }
+
+/* CONTROL 5.2 desktop report management */
+.report-management{max-width:1100px;margin:12px auto;display:grid;gap:12px;min-width:0;color:inherit}
+.report-management h2,.report-management h3,.report-management p{margin:0}
+.report-management-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.report-management button{width:auto;min-height:36px;margin:0;padding:7px 12px}
+.report-management button[aria-pressed=true]{background:#263443;color:#fff;border-color:#263443}
+.report-management button.report-management-danger{background:#fff;color:#ad172b;border:1px solid #e6a3ac}
+.report-management label{display:grid;gap:4px;font-size:13px;font-weight:600;min-width:0;margin:0}
+.report-management textarea,.report-management input,.report-management select{min-width:0;width:100%;box-sizing:border-box;font:inherit}
+.report-management textarea{min-height:64px;resize:vertical}
+.report-management-section,.report-management-row{border:1px solid #dfe4ea;border-radius:10px;padding:12px;background:#fff;display:grid;gap:8px;min-width:0}
+.report-management-row{grid-template-columns:minmax(0,1fr) auto;align-items:center}
+.report-management-row>p,.report-management-row>div{grid-column:1/-1}
+.report-management-question{border-top:1px solid #e5e9ef;padding:12px 0;display:grid;grid-template-columns:minmax(180px,1fr) minmax(240px,2fr);gap:10px;align-items:start}
+.report-management-question>strong,.report-management-gallery{grid-column:1/-1}
+.report-management-gallery{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px}
+.report-management-photo-cell{min-width:0;padding:8px;border:1px solid #e5e9ef;border-radius:7px;display:grid;gap:6px}
+.report-management-photo{width:100%;max-width:460px;max-height:300px;object-fit:contain;display:block}
+.report-management-error{color:#ad172b;min-height:1em;font-size:13px;overflow-wrap:anywhere}
+.report-management [inert]{pointer-events:none}
+@media(max-width:850px){.report-management-question,.report-management-row{grid-template-columns:1fr}}
+
+/* CONTROL 5.4 unified desktop check registry */
+.check-registry{display:grid;gap:14px;min-width:0}
+.check-registry-toolbar{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.check-registry-tabs{display:flex;flex-wrap:wrap;gap:4px;padding:4px;background:#f1f3f5;border:1px solid #e5e9ef;border-radius:9px}
+.layout .card .check-registry-tabs button{background:transparent;color:var(--control-muted);border:0;border-radius:6px;padding:8px 11px;margin:0;font-size:13px;font-weight:600;white-space:nowrap;box-shadow:none}
+.layout .card .check-registry-tabs button[aria-pressed=true]{background:#fff;color:var(--control-ink);box-shadow:0 1px 3px #1c283318}
+.check-registry-search{display:flex;gap:6px;align-items:center;margin:0;flex:1;min-width:220px}
+.check-registry-search input{flex:1;min-width:120px;width:100%;margin:0;padding:8px 12px}
+.layout .card .check-registry-toolbar button{min-height:36px;margin:0}
+.check-registry-table-wrap{overflow:auto;border:1px solid var(--control-line);border-radius:10px}
+.check-registry-table{border-collapse:collapse;width:100%;text-align:left;font-size:13px}
+.check-registry-table th{padding:10px 12px;background:#f8fafc;color:var(--control-muted);font-size:11px;font-weight:700;white-space:nowrap}
+.check-registry-table td{padding:12px;vertical-align:middle;border-top:1px solid var(--control-line);white-space:normal;overflow-wrap:anywhere}
+.check-registry-table td:first-child{min-width:160px}
+.check-registry-table td small{display:block;font-size:11px;margin-top:3px}
+.check-registry-table tr:hover td{background:#f9fafb}
+.check-registry-badge{display:inline-flex;font-size:12px;font-weight:600;border-radius:5px;padding:5px 8px;white-space:nowrap}
+.check-registry-badge.done{background:#e8f4ec;color:#226c42}
+.check-registry-badge.pending{background:#fff4db;color:#885a08}
+.check-registry-badge.archived{background:#edf0f3;color:#526174}
+.check-registry-score{font-weight:650;font-variant-numeric:tabular-nums;white-space:nowrap}
+.check-registry-actions{display:flex;flex-wrap:wrap;align-items:center;gap:5px;min-width:100px}
+.layout .card .check-registry-actions button{margin:0;font-size:12px;min-height:32px;padding:6px 9px;white-space:nowrap}
+.layout .card .check-registry-delete{background:#fff;color:#b11e32;border:1px solid #edcbd1}
+.layout .card .check-registry-delete:hover{background:#fff0f2;border-color:#d994a1}
+.check-registry-pagination{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:8px 0}
+#checksPanel #checkStatus{min-height:1em;font-size:13px;margin:6px 0;color:var(--control-muted)}
+#checksPanel #checkForm:not([hidden]){margin-top:16px;border-top:1px solid var(--control-line);padding-top:16px}

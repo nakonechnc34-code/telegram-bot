@@ -29,12 +29,12 @@ def request(body=None, headers=(), remote="192.0.2.10"):
 @pytest.mark.parametrize("handler", [auth.handle_auth_login_staff, auth.handle_auth_login_admin])
 def test_login_uses_transport_ip(handler, monkeypatch):
     monkeypatch.setattr(rate_limit.config, "TRUSTED_PROXY_NETWORKS", ())
-    limit = Mock(return_value=False)
-    monkeypatch.setattr(auth, "_check_rate_limit", limit)
+    limit = AsyncMock(return_value=False)
+    monkeypatch.setattr(auth, "_run", limit)
     req = request({"login": "abc01", "password": "secret"},
                   [("X-Forwarded-For", "198.51.100.1"), ("X-Real-IP", "198.51.100.2")])
     assert asyncio.run(handler(req)).status == 429
-    limit.assert_called_once_with("192.0.2.10")
+    limit.assert_awaited_once_with(auth.consume_login_attempt, "192.0.2.10", "abc01")
 
 
 @pytest.mark.parametrize(("headers", "expected"), [

@@ -298,6 +298,7 @@ async function checkAdminAndLoad() {
             roleEl.className = 'badge-role ' + (ME.is_super_admin ? 'super' : isHR() ? 'hr' : 'regular');
         }
         const adminsNav = $('nav-admins'); if (adminsNav) adminsNav.style.display = ME.is_super_admin ? 'flex' : 'none';
+        const filesNav = $('nav-protected-files'); if (filesNav) filesNav.style.display = canPublish() ? 'flex' : 'none';
         const avatarEl = $('topbar-avatar'); if (avatarEl && ME.full_name) avatarEl.textContent = ME.full_name.charAt(0).toUpperCase();
         showApp();
         if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
@@ -316,11 +317,11 @@ const PAGE_TITLES = {
     news: 'Новости', standards: 'Стандарты', certification: 'Сертификация', faq: 'FAQ',
     restaurants: 'Рестораны', positions: 'Должности', citizenships: 'Гражданства',
     questions: 'Вопросы',
-    admins: 'Администраторы', reports: 'Отчёты', audit: 'История'
+    admins: 'Администраторы', reports: 'Отчёты', protectedFiles: 'Защищённые файлы', audit: 'История'
 };
 
 function navigate(page, options) {
-    if (!ME || !getToken() || (page === 'admins' && !isSuperAdmin()) || !Object.hasOwn(PAGE_LOADERS, page)) return;
+    if (!ME || !getToken() || (page === 'admins' && !isSuperAdmin()) || (page === 'protectedFiles' && !canPublish()) || !Object.hasOwn(PAGE_LOADERS, page)) return;
     document.querySelectorAll('.nav-item').forEach(item => {
         item.classList.toggle('nav-item--active', item.dataset.page === page);
     });
@@ -2541,6 +2542,7 @@ const PAGE_LOADERS = {
     admins: loadAdmins,
     reports: loadReports,
     audit: loadAudit,
+    protectedFiles: loadProtectedFiles,
 };
 
 // ═══════════════════════════════════════════
@@ -2610,3 +2612,62 @@ document.addEventListener('DOMContentLoaded', () => {
         showLogin();
     }
 });
+
+
+async function loadProtectedFiles() {
+    if (!canPublish()) return;
+    const token = getToken();
+    const host = $('page-content');
+    host.innerHTML = '<div class="neu-card"><div class="neu-card__header"><div class="neu-card__header-title">Управление старыми вложениями</div></div><p class="form-hint">Укажите точное имя файла из закрытого отчёта инвентаризации. Содержимое файлов здесь не раскрывается. Перед согласованием проверьте происхождение, содержимое и допустимую аудиторию отдельно. Медицинские и персональные документы нельзя публиковать как общие материалы.</p><form id="pf-search" class="workspace-view-toolbar"><input class="form-input" id="pf-name" maxlength="255" required aria-label="Имя файла" placeholder="Имя файла с расширением"><button class="btn btn--primary" type="submit">Проверить</button></form><div id="pf-results" aria-live="polite"></div></div>';
+    const root = $('pf-results'), form = $('pf-search'), input = $('pf-name');
+    let revision = 0;
+    const alive = () => root.isConnected && host.dataset.page === 'protectedFiles' && getToken() === token && canPublish();
+    const kindNames = {news:'Новость', standard:'Стандарт', academy:'Урок Академии'};
+    const statusNames = {published:'Опубликован', draft:'Черновик', pending:'На согласовании', rejected:'Отклонён'};
+    const inspect = async filename => {
+        const rev = ++revision;
+        root.innerHTML = '<div class="loading">Загрузка...</div>';
+        try {
+            const data = await api('/api/admin/protected-files/inspect', {filename});
+            if (!alive() || rev !== revision) return;
+            const refs = Array.isArray(data.references) ? data.references : [];
+            const history = Array.isArray(data.history) ? data.history : [];
+            root.innerHTML = '<h3>Файл: '+esc(data.filename)+'</h3><p class="form-hint">'+(data.exists?'Файл найден':'Файл отсутствует или небезопасен')+' · '+(data.registered?'Зарегистрированный файл':'Старое вложение')+'</p>'+
+                '<div class="table-wrap"><table class="t"><thead><tr><th>Материал</th><th>Статус</th><th>Согласование</th><th>Действие</th></tr></thead><tbody>'+
+                (refs.map((r,i)=>{
+                    const mid = Number(r.material_id);
+                    const valid = Number.isSafeInteger(mid) && mid>0;
+                    const approve = valid && !data.registered && data.exists && r.status==='published' && !r.approved_by;
+                    const revoke = valid && r.has_grant;
+                    return '<tr><td>'+esc(kindNames[r.kind]||r.kind)+' №'+esc(r.material_id)+'</td><td>'+esc(statusNames[r.status]||r.status||'Связь отсутствует')+'</td><td>'+esc(r.approved_by?'Согласовано · ID '+r.approved_by:'Нет действующего согласования')+'</td><td>'+
+                        (approve?'<button type="button" class="btn btn--sm btn--primary" data-pf-approve="'+i+'">Согласовать</button>':'')+
+                        (revoke?'<button type="button" class="btn btn--sm btn--outline-danger" data-pf-revoke="'+i+'">Отозвать</button>':'')+'</td></tr>';
+                }).join('')||'<tr><td colspan="4" class="empty">Связанные материалы не найдены</td></tr>')+
+                '</tbody></table></div>'+(data.references_truncated?'<p class="form-hint">Показаны первые 200 связей.</p>':'')+
+                '<h3>История действий</h3><div class="table-wrap"><table class="t"><thead><tr><th>Дата</th><th>Действие</th><th>Материал</th><th>ID администратора</th></tr></thead><tbody>'+
+                (history.map(r=>'<tr><td>'+esc(fmtDate(r.created_at,true))+'</td><td>'+esc(r.action==='approve'?'Согласование':'Отзыв')+'</td><td>'+esc(kindNames[r.kind]||r.kind)+' №'+esc(r.material_id)+'</td><td>'+esc(r.actor_id)+'</td></tr>').join('')||'<tr><td colspan="4" class="empty">Нет действий</td></tr>')+
+                '</tbody></table></div>'+(data.history_truncated?'<p class="form-hint">Показаны последние 100 действий.</p>':'');
+            for (const btn of root.querySelectorAll('[data-pf-approve],[data-pf-revoke]')) {
+                btn.addEventListener('click', async () => {
+                    if (!alive() || rev!==revision) return;
+                    const action = btn.hasAttribute('data-pf-approve')?'approve':'revoke';
+                    const row = refs[Number(btn.dataset.pfApprove ?? btn.dataset.pfRevoke)];
+                    if (!row) return;
+                    const question = action==='approve'?'Подтверждаете, что лично проверили происхождение и содержимое файла, он не содержит персональных или медицинских данных и предназначен для общесетевой публикации?':'Отозвать согласование? Доступ через эту связь будет закрыт.';
+                    if (!window.confirm(question)) return;
+                    const buttons = [...root.querySelectorAll('[data-pf-approve],[data-pf-revoke]')];
+                    buttons.forEach(b=>b.disabled=true);
+                    try {
+                        await api('/api/admin/protected-files/legacy-grant', {filename,kind:row.kind,material_id:Number(row.material_id),action,confirmed:true});
+                        if (alive() && rev===revision) await inspect(filename);
+                    } catch (e) {
+                        if (alive() && rev===revision) { toast(e.message,'error'); buttons.forEach(b=>b.disabled=false); }
+                    }
+                });
+            }
+        } catch(e) {
+            if (alive() && rev===revision) root.innerHTML='<div class="empty">Ошибка: '+esc(e.message)+'</div>';
+        }
+    };
+    form.addEventListener('submit', e=>{e.preventDefault(); if(alive()&&input.value.trim()) inspect(input.value.trim());});
+}

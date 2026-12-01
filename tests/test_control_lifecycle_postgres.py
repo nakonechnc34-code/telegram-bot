@@ -842,7 +842,7 @@ def test_private_auditor_receipts():
             image=io.BytesIO()
             Image.new("RGB",(32,64),"white").save(image,format="PNG")
             receipt=base64.b64encode(image.getvalue()).decode()
-            definition={"title":"CI чек аудита","category":"audit","sections":[{"title":"Сервис","questions":[
+            definition={"title":"CI чек аудита","category":"audit","receipt_required":True,"sections":[{"title":"Сервис","questions":[
                 {"text":"Стандарт","type":"yes_no_na","weight":1,"required":True}]}]}
             with patch.object(control.db,"get_pool",return_value=SingleConnection()):
                 t=await call(control.save_template,"templates/save","admin",definition)
@@ -853,6 +853,14 @@ def test_private_auditor_receipts():
                 answers={"0:0":{"value":"yes","comment":""}}
                 saved=await call(control.check_draft,"checks/draft/save","auditor",{"id":cid,"revision":0,"draft":{"answers":answers,"comments":{},"index":0}})
                 body={"id":cid,"revision":saved["revision"],"answers":answers}
+                # Publishing a new version cannot relax a previously assigned audit.
+                v2=await call(control.save_template,"templates/save","admin",dict(definition,id=t["id"],version=t["version"],receipt_required=False))
+                vid2=await conn.fetchval("SELECT id FROM control_template_versions WHERE template_id=$1 AND version=$2",v2["id"],v2["version"])
+                cid2=await conn.fetchval("""INSERT INTO control_checks(restaurant_key,version_id,due_at,assigned_by)
+                    VALUES('receipt-a',$1,NOW(),983001) RETURNING id""",vid2)
+                saved2=await call(control.check_draft,"checks/draft/save","auditor",{"id":cid2,"revision":0,"draft":{"answers":answers,"comments":{},"index":0}})
+                await call(control.complete_check,"checks/complete","auditor",{"id":cid2,"revision":saved2["revision"],"answers":answers})
+                assert await conn.fetchval("SELECT count(*) FROM control_check_receipts WHERE check_id=$1",cid2)==0
                 assert (await call(control.complete_check,"checks/complete","auditor",body,400))["error"]=="receipt_required"
                 assert (await call(control.complete_check,"checks/complete","auditor",dict(body,receipt="bad"),400))["error"]=="invalid_receipt"
                 assert await conn.fetchval("SELECT completed_at FROM control_checks WHERE id=$1",cid) is None

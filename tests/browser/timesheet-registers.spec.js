@@ -269,12 +269,14 @@ test('supplement and company history filters use real returned records',async({p
   await expect(page.locator('#payment-supplement-rows tr')).toHaveCount(2);
   await page.locator('#payment-extra-territory').selectOption('20');
   await expect(page.locator('#payment-supplement-rows tr')).toHaveCount(1);
-  await expect(page.locator('#payment-supplement-rows')).toContainText('200.00');
+  await expect(page.locator('#payment-supplement-rows')).toContainText('200,00 ₽');
   await page.locator('[data-pay-section=pending]').click();
   await expect(page.locator('#payment-extra-empty')).toBeVisible();
   await page.locator('#payment-extra-territory').selectOption('');
   await expect(page.locator('#payment-supplement-rows tr')).toHaveCount(1);
-  await expect(page.locator('#payment-supplement-rows')).toContainText('100.00');
+  await expect(page.locator('#payment-supplement-rows')).toContainText('100,00 ₽');
+  await expect(page.locator('#payment-supplement-rows .badge')).toHaveText('На согласовании HR');
+  await expect(page.locator('#payment-supplement-rows td.numeric')).toHaveText('100,00 ₽');
   await openAttendanceNavigation(page);
   await page.locator('aside nav [data-page="5"]').click();
   await page.locator('[data-settings=companies]').click();

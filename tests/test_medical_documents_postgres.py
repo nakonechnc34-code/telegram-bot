@@ -35,6 +35,7 @@ def medical_db(monkeypatch):
                     cur.execute((migrations / "035_medical_encryption.sql").read_text())
                     cur.execute((migrations / "036_medical_scan_audit.sql").read_text())
                     cur.execute((migrations / "037_security_incidents.sql").read_text())
+                    cur.execute((migrations / "038_security_response_targets.sql").read_text())
                 cur.execute("""
                     INSERT INTO users(user_id,full_name,login,position,restaurant_key,is_admin,is_super_admin,permissions)
                     VALUES
@@ -329,3 +330,28 @@ def test_scanner_incident_deduplication_recovery_and_recurrence(medical_db,monke
     assert incidents.transition_incident(8,iid,"resolved")=="changed"
     assert [r["action"] for r in incidents.incident_history(8,iid)["history"]]==[
         "resolved","recovered","recurred","recovered","acknowledged","created"]
+
+
+def test_notification_targets_and_late_acknowledgement(medical_db,monkeypatch):
+    from utils import security_incidents as incidents
+    @contextmanager
+    def connect():
+        with medical_db:
+            yield medical_db
+    monkeypatch.setattr(incidents,"get_conn",connect)
+    execute(medical_db,"INSERT INTO security_incidents(kind,created_at) VALUES ('scanner_unavailable',NOW()-INTERVAL '16 minutes'),('signature_stale',NOW()-INTERVAL '30 minutes')")
+    execute(medical_db,"INSERT INTO medical_scan_audit(actor_id,employee_id,operation,verdict) VALUES (3,5,'upload','blocked')")
+    assert incidents.notification_counts(2) is None
+    assert incidents.notification_counts(3) is None
+    assert incidents.notification_counts(1)=={"open":3,"critical":1,"overdue":1}
+    rows=incidents.list_incidents(8)["incidents"]
+    assert rows[0]["kind"]=="scanner_unavailable"
+    assert rows[0]["severity"]=="critical"
+    assert rows[0]["response_state"]=="overdue"
+    assert rows[1]["response_state"]=="pending"
+    assert incidents.transition_incident(1,int(rows[0]["id"]),"acknowledged")=="changed"
+    assert incidents.notification_counts(8)=={"open":2,"critical":0,"overdue":0}
+    row=next(r for r in incidents.list_incidents(8)["incidents"] if r["id"]==rows[0]["id"])
+    assert row["response_state"]=="late" and row["acknowledged_at"]
+    execute(medical_db,"UPDATE users SET is_fired=TRUE WHERE user_id=1")
+    assert incidents.notification_counts(1) is None

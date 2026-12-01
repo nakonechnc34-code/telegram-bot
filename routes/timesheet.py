@@ -227,11 +227,11 @@ async def handle_timesheet_restaurants(request):
         with get_conn() as conn:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
                 if _is_hr_or_super(user):
-                    cur.execute("SELECT key, name FROM restaurants ORDER BY name")
+                    cur.execute("SELECT key, name FROM restaurants WHERE COALESCE(force_status, 'open') <> 'closed' ORDER BY name")
                 elif _is_tu(user):
-                    cur.execute("SELECT key, name FROM restaurants WHERE territory_manager_id = %s ORDER BY name", (user["user_id"],))
+                    cur.execute("SELECT key, name FROM restaurants WHERE COALESCE(force_status, 'open') <> 'closed' AND territory_manager_id = %s ORDER BY name", (user["user_id"],))
                 else:
-                    cur.execute("SELECT key, name FROM restaurants WHERE key = %s", (user.get("restaurant_key"),))
+                    cur.execute("SELECT key, name FROM restaurants WHERE COALESCE(force_status, 'open') <> 'closed' AND key = %s", (user.get("restaurant_key"),))
                 return [dict(r) for r in cur.fetchall()]
 
     rests = await _run(_sync)
@@ -772,7 +772,7 @@ def _sync_matching_registry(user, change=None):
             history = [dict(r) for r in cur.fetchall()]
             cur.execute("SELECT user_id::text AS id, full_name, personnel_number FROM users WHERE COALESCE(is_fired,FALSE)=FALSE ORDER BY full_name,user_id")
             employees = [dict(r) for r in cur.fetchall()]
-            cur.execute("SELECT key AS id,name FROM restaurants ORDER BY name,key")
+            cur.execute("SELECT key AS id,name FROM restaurants WHERE COALESCE(force_status, 'open') <> 'closed' ORDER BY name,key")
             restaurants = [dict(r) for r in cur.fetchall()]
             targets = {"employees": {r["id"]: r for r in employees},
                        "restaurants": {r["id"]: r for r in restaurants}}

@@ -168,7 +168,7 @@ async def restaurants(request):
         return web.json_response({"error": "Доступ запрещён"}, status=403, headers=NO_STORE)
     allowed = await restaurant_scope(user)
     async with db.get_pool(request.app).acquire() as conn:
-        rows = await conn.fetch("SELECT key,name FROM restaurants ORDER BY name")
+        rows = await conn.fetch("SELECT key,name FROM restaurants WHERE COALESCE(force_status, 'open') <> 'closed' AND lower(btrim(key)) <> 'office' AND lower(btrim(name)) <> 'офис' ORDER BY name")
     return web.json_response({"restaurants": [dict(r) for r in rows if allowed is None or r["key"] in allowed]}, headers=NO_STORE)
 
 
@@ -257,7 +257,7 @@ async def assignment_catalog(request):
     scope = await restaurant_scope(user)
     async with db.get_pool(request.app).acquire() as conn:
         restaurants = await conn.fetch(
-            "SELECT key,name FROM restaurants WHERE ($1::text[] IS NULL OR key=ANY($1)) ORDER BY name,key",
+            "SELECT key,name FROM restaurants WHERE COALESCE(force_status, 'open') <> 'closed' AND lower(btrim(key)) <> 'office' AND lower(btrim(name)) <> 'офис' AND ($1::text[] IS NULL OR key=ANY($1)) ORDER BY name,key",
             scope)
         rows = await conn.fetch("""SELECT t.id,t.title,v.version,v.definition
             FROM control_templates t JOIN LATERAL
@@ -495,7 +495,7 @@ async def assign_check(request):
         return web.json_response({"error":"not_found"},status=404,headers=NO_STORE)
     async with db.get_pool(request.app).acquire() as conn:
         row = await conn.fetchrow("SELECT id,definition FROM control_template_versions WHERE template_id=$1 AND version=$2",tid,version)
-        if not row or not await conn.fetchval("SELECT 1 FROM restaurants WHERE key=$1",key):
+        if not row or not await conn.fetchval("SELECT 1 FROM restaurants WHERE key=$1 AND COALESCE(force_status, 'open') <> 'closed' AND lower(btrim(key)) <> 'office' AND lower(btrim(name)) <> 'офис'",key):
             return web.json_response({"error":"not_found"},status=404,headers=NO_STORE)
         definition = json.loads(row["definition"]) if isinstance(row["definition"],str) else row["definition"]
         if not executable_template(definition):
@@ -532,7 +532,7 @@ async def list_checks(request):
             c.report_state, CASE WHEN c.report_state='rework' AND c.rework_by=$4 THEN
               (SELECT h.reason FROM control_report_versions h WHERE h.check_id=c.id AND h.action='rework' ORDER BY h.revision DESC LIMIT 1) END AS rework_reason
             FROM control_checks c JOIN control_template_versions v ON v.id=c.version_id
-            JOIN restaurants r ON r.key=c.restaurant_key
+            JOIN restaurants r ON r.key=c.restaurant_key AND COALESCE(r.force_status, 'open') <> 'closed' AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис'
             WHERE (c.report_state='active' OR (c.report_state='rework' AND c.rework_by=$4)) AND (c.completed_at IS NOT NULL OR c.self_started_by IS NULL OR c.self_started_by=$4) AND (CASE WHEN $2::bigint IS NOT NULL THEN c.guest_id=$2 AND v.definition->>'category'='mystery_guest' ELSE ($1::text[] IS NULL OR c.restaurant_key=ANY($1) OR ($3::boolean AND c.completed_at IS NOT NULL)) END) ORDER BY c.due_at DESC LIMIT 200""",scope,user['user_id'] if is_mystery_guest(user) else None,_is_hr_or_super(user) and not is_mystery_guest(user),user["user_id"])
     items=[]
     for row in rows:
@@ -620,7 +620,7 @@ async def check_report(request):
         row = await conn.fetchrow("""SELECT c.id,r.name AS restaurant_name,c.due_at,c.completed_at,c.score,c.answers,c.report_revision,
             v.definition,v.version, (c.guest_id IS NOT NULL OR COALESCE(v.definition->>'category'='mystery_guest',FALSE)) AS is_guest_audit,
             control_guest_evidence_public(c) AS evidence_public FROM control_checks c JOIN control_template_versions v ON v.id=c.version_id
-            JOIN restaurants r ON r.key=c.restaurant_key
+            JOIN restaurants r ON r.key=c.restaurant_key AND COALESCE(r.force_status, 'open') <> 'closed' AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис'
             WHERE c.id=$1 AND c.report_state='active' AND c.completed_at IS NOT NULL AND
             (CASE WHEN $3::bigint IS NOT NULL THEN c.guest_id=$3 AND v.definition->>'category'='mystery_guest'
              ELSE ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) END)""", body["id"], scope, guest_id)
@@ -672,7 +672,7 @@ async def operational_report(request):
                 (c.guest_id IS NOT NULL OR COALESCE(v.definition->>'category'='mystery_guest',FALSE)) AS is_guest_audit,
                 control_guest_evidence_public(c) AS evidence_public,c.guest_evidence_revision
                 FROM control_checks c JOIN control_template_versions v ON v.id=c.version_id
-                JOIN restaurants r ON r.key=c.restaurant_key
+                JOIN restaurants r ON r.key=c.restaurant_key AND COALESCE(r.force_status, 'open') <> 'closed' AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис'
                 WHERE c.id=$1 AND c.report_state='active' AND c.completed_at IS NOT NULL AND
                 (CASE WHEN $3::bigint IS NOT NULL THEN c.guest_id=$3 AND v.definition->>'category'='mystery_guest'
                  ELSE ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) END)""",
@@ -978,7 +978,7 @@ async def list_tasks(request):
     async with db.get_pool(request.app).acquire() as conn:
         rows = await conn.fetch("""SELECT t.id,t.check_id,t.question_key,t.description,t.critical,t.status,t.created_at,t.due_at,c.restaurant_key,r.name AS restaurant_name, CASE WHEN $4::boolean OR NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=t.assignee_id) THEN t.assignee_id ELSE NULL END AS assignee_id,
             (t.due_at<NOW() AND t.status!='closed') AS overdue
-            FROM control_tasks t JOIN control_checks c ON c.id=t.check_id JOIN restaurants r ON r.key=c.restaurant_key
+            FROM control_tasks t JOIN control_checks c ON c.id=t.check_id JOIN restaurants r ON r.key=c.restaurant_key AND COALESCE(r.force_status, 'open') <> 'closed' AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис'
             WHERE c.report_state='active' AND t.report_active AND ($1::text[] IS NULL OR c.restaurant_key=ANY($1))
             AND ($2::boolean OR t.assignee_id=$3)
             ORDER BY t.critical DESC,t.id DESC LIMIT 200""",scope,task_manager(user) and not mobile_session(user),user["user_id"],_is_hr_or_super(user))
@@ -1246,7 +1246,7 @@ async def haccp_save_equipment(request):
     if scope is not None and key not in scope:
         return web.json_response({"error":"not_found"},status=404,headers=NO_STORE)
     async with db.get_pool(request.app).acquire() as conn:
-        if not await conn.fetchval("SELECT 1 FROM restaurants WHERE key=$1",key):
+        if not await conn.fetchval("SELECT 1 FROM restaurants WHERE key=$1 AND COALESCE(force_status, 'open') <> 'closed' AND lower(btrim(key)) <> 'office' AND lower(btrim(name)) <> 'офис'",key):
             return web.json_response({"error":"not_found"},status=404,headers=NO_STORE)
         eid=await conn.fetchval("""INSERT INTO control_equipment(restaurant_key,name,kind,unit,lower_limit,upper_limit,created_by)
             VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id""",key,name.strip(),kind,HACCP_KINDS[kind],lower,upper,user["user_id"])
@@ -1369,7 +1369,7 @@ async def save_schedule(request):
         return web.json_response({"error":"not_found"},status=404,headers=NO_STORE)
     async with db.get_pool(request.app).acquire() as conn:
         row=await conn.fetchrow("SELECT id,definition FROM control_template_versions WHERE template_id=$1 AND version=$2",tid,version)
-        if not row or not await conn.fetchval("SELECT 1 FROM restaurants WHERE key=$1",key):
+        if not row or not await conn.fetchval("SELECT 1 FROM restaurants WHERE key=$1 AND COALESCE(force_status, 'open') <> 'closed' AND lower(btrim(key)) <> 'office' AND lower(btrim(name)) <> 'офис'",key):
             return web.json_response({"error":"not_found"},status=404,headers=NO_STORE)
         definition=json.loads(row["definition"]) if isinstance(row["definition"],str) else row["definition"]
         if not executable_template(definition):
@@ -1480,7 +1480,7 @@ async def save_document(request):
     async with db.get_pool(request.app).acquire() as conn:
         async with conn.transaction():
             if did is None:
-                if key is not None and not await conn.fetchval("SELECT 1 FROM restaurants WHERE key=$1",key):
+                if key is not None and not await conn.fetchval("SELECT 1 FROM restaurants WHERE key=$1 AND COALESCE(force_status, 'open') <> 'closed' AND lower(btrim(key)) <> 'office' AND lower(btrim(name)) <> 'офис'",key):
                     return web.json_response({"error":"not_found"},status=404,headers=NO_STORE)
                 did=await conn.fetchval("INSERT INTO control_documents(category,restaurant_key,created_by) VALUES($1,$2,$3) RETURNING id",category,key,user["user_id"])
                 version=1
@@ -1820,7 +1820,7 @@ async def control_analytics(request):
             COALESCE(o.overdue_now,0) AS overdue_now
         FROM restaurants r LEFT JOIN users u ON u.user_id=r.territory_manager_id LEFT JOIN checks c ON c.restaurant_key=r.key
         LEFT JOIN tasks t ON t.restaurant_key=r.key LEFT JOIN overdue o ON o.restaurant_key=r.key
-        WHERE ($3::text[] IS NULL OR r.key=ANY($3)) ORDER BY r.name""",start,end,scope)
+        WHERE COALESCE(r.force_status, 'open') <> 'closed' AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис' AND ($3::text[] IS NULL OR r.key=ANY($3)) ORDER BY r.name""",start,end,scope)
     items=[]
     for row in rows:
         item=dict(row)
@@ -1960,7 +1960,7 @@ async def correction_analytics(request):
                 COUNT(*) FILTER(WHERE t.critical) AS critical,
                 COUNT(*) FILTER(WHERE t.status<>'closed') AS unclosed
             FROM control_tasks t JOIN control_checks c ON c.id=t.check_id
-            JOIN restaurants r ON r.key=c.restaurant_key CROSS JOIN bounds b
+            JOIN restaurants r ON r.key=c.restaurant_key AND COALESCE(r.force_status, 'open') <> 'closed' AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис' CROSS JOIN bounds b
             WHERE c.report_state='active' AND t.report_active AND t.created_at>=b.lo AND t.created_at<b.hi
               AND ($3::text[] IS NULL OR c.restaurant_key=ANY($3))
             GROUP BY r.key,r.name,lower(btrim(t.description))
@@ -2031,7 +2031,7 @@ async def analytics_rating(request):
             NULL::numeric AS learning
         FROM restaurants r LEFT JOIN checks c ON c.restaurant_key=r.key
         LEFT JOIN haccp h ON h.restaurant_key=r.key LEFT JOIN tasks t ON t.restaurant_key=r.key
-        WHERE ($3::text[] IS NULL OR r.key=ANY($3)) ORDER BY r.name""",start,end,scope)
+        WHERE COALESCE(r.force_status, 'open') <> 'closed' AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис' AND ($3::text[] IS NULL OR r.key=ANY($3)) ORDER BY r.name""",start,end,scope)
     items=[]
     for r in rows:
         values={k:round(float(r[k]),2) if r[k] is not None else None for k in ("checklists","audits","mystery_guest","haccp","tasks")}
@@ -2071,7 +2071,7 @@ async def notifications(request):
     async with db.get_pool(request.app).acquire() as conn:
         await refresh_control_notifications(conn,user)
         rows=await conn.fetch("""SELECT n.id,n.restaurant_key,n.event_kind,n.source_id,n.created_at,n.read_at,r.name AS restaurant_name, e.id::text AS equipment_id
-            FROM control_notifications n JOIN restaurants r ON r.key=n.restaurant_key
+            FROM control_notifications n JOIN restaurants r ON r.key=n.restaurant_key AND COALESCE(r.force_status, 'open') <> 'closed' AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис'
             LEFT JOIN control_readings cr ON n.event_kind='haccp_deviation' AND cr.id=n.source_id
             LEFT JOIN control_equipment e ON e.id=cr.equipment_id AND e.restaurant_key=n.restaurant_key WHERE n.recipient_id=$1
             AND ($2::text[] IS NULL OR n.restaurant_key=ANY($2))
@@ -2182,7 +2182,7 @@ async def manage_report_list(request):
         rows = await conn.fetch("""SELECT c.id,c.report_revision,c.report_state,c.score,
             COALESCE(c.completed_at,c.original_completed_at) AS completed_at,
             r.name AS restaurant_name,v.definition->>'title' AS title
-            FROM control_checks c JOIN restaurants r ON r.key=c.restaurant_key
+            FROM control_checks c JOIN restaurants r ON r.key=c.restaurant_key AND COALESCE(r.force_status, 'open') <> 'closed' AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис'
             JOIN control_template_versions v ON v.id=c.version_id
             WHERE c.report_state=$1 AND (c.completed_at IS NOT NULL OR c.report_state='rework')
             ORDER BY COALESCE(c.completed_at,c.original_completed_at) DESC,c.id DESC
@@ -2211,7 +2211,7 @@ async def manage_report_get(request):
             row=await conn.fetchrow("""SELECT c.id,c.report_revision,c.report_state,c.answers,c.score,
                 COALESCE(c.completed_at,c.original_completed_at) AS completed_at,v.definition,r.name AS restaurant_name
                 FROM control_checks c JOIN control_template_versions v ON v.id=c.version_id
-                JOIN restaurants r ON r.key=c.restaurant_key WHERE c.id=$1
+                JOIN restaurants r ON r.key=c.restaurant_key AND COALESCE(r.force_status, 'open') <> 'closed' AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис' WHERE c.id=$1
                 AND (c.completed_at IS NOT NULL OR c.report_state='rework')""",cid)
             if not row:
                 return report_error("not_found",404)
@@ -2437,7 +2437,7 @@ async def self_start_catalog(request):
     async with db.get_pool(request.app).acquire() as conn:
         scope=await self_start_scope(conn,user)
         restaurants=await conn.fetch("""SELECT key,name FROM restaurants
-            WHERE ($1::text[] IS NULL OR key=ANY($1)) ORDER BY name,key""",scope)
+            WHERE COALESCE(force_status, 'open') <> 'closed' AND lower(btrim(key)) <> 'office' AND lower(btrim(name)) <> 'офис' AND ($1::text[] IS NULL OR key=ANY($1)) ORDER BY name,key""",scope)
         rows=await conn.fetch("""SELECT t.id,t.title,v.version,v.definition
             FROM control_templates t JOIN LATERAL
             (SELECT version,definition FROM control_template_versions
@@ -2478,7 +2478,7 @@ async def self_start_check(request):
             scope=await self_start_scope(conn,user)
             if scope is not None and key not in scope:
                 return report_error("not_found",404)
-            restaurant=await conn.fetchrow("SELECT key,name FROM restaurants WHERE key=$1",key)
+            restaurant=await conn.fetchrow("SELECT key,name FROM restaurants WHERE key=$1 AND COALESCE(force_status, 'open') <> 'closed' AND lower(btrim(key)) <> 'office' AND lower(btrim(name)) <> 'офис'",key)
             if not restaurant:
                 return report_error("not_found",404)
             row=await conn.fetchrow("""SELECT id,version,definition FROM control_template_versions
@@ -2542,7 +2542,7 @@ async def check_registry(request):
         rows=await conn.fetch("""SELECT c.id,c.report_revision AS revision,c.report_state AS state,c.score,
             c.completed_at,c.due_at,r.name AS restaurant_name,v.definition->>'title' AS title,
             v.definition->>'category' AS category
-            FROM control_checks c JOIN restaurants r ON r.key=c.restaurant_key
+            FROM control_checks c JOIN restaurants r ON r.key=c.restaurant_key AND COALESCE(r.force_status, 'open') <> 'closed' AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис'
             JOIN control_template_versions v ON v.id=c.version_id
             WHERE ($1::text[] IS NULL OR c.restaurant_key=ANY($1))
             AND ($2::boolean OR c.completed_at IS NOT NULL OR

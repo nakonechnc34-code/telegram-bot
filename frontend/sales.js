@@ -200,7 +200,7 @@
         const requestId = ++state.dashboardRequest;
         state.dashboardData=null;
         const importHistory=state.view==='imports';
-        const restaurantKey = importHistory?null:DOM.restaurantSelect.value || null;
+        let restaurantKey = importHistory?null:DOM.restaurantSelect.value || null;
         const period = importHistory?'1d':DOM.periodSelect.value;
         if (!importHistory&&period !== 'custom') dashboardDateRange();
         if (period === 'custom' && (!DOM.dateFrom.value || !DOM.dateTo.value)) {
@@ -213,6 +213,13 @@
         }
 
         try {
+            if (!importHistory && executiveChannelViews.has(state.view)) {
+                const directory = await apiFetch('/api/sales/restaurants', {method:'POST',body:JSON.stringify({date_from:DOM.dateFrom.value,date_to:DOM.dateTo.value})});
+                if (requestId !== state.dashboardRequest) return;
+                state.restaurants = directory.data || [];
+                syncTerritoryOptions();
+                restaurantKey = DOM.restaurantSelect.value || null;
+            }
             const res = await apiFetch('/api/sales/dashboard', {
                 method: 'POST',
                 body: JSON.stringify({ restaurant_key: restaurantKey, restaurant_keys: importHistory?null:effectiveRestaurantKeys(), period, date_from: DOM.dateFrom.value, date_to: DOM.dateTo.value, channel: executiveChannelViews.has(state.view)?DOM.channelSelect.value:'all' }),

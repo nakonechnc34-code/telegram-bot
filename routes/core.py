@@ -61,9 +61,9 @@ def _sync_bootstrap(user_id):
             faq_rows = [dict(r) for r in cur.fetchall()]
 
             if _is_tu(user):
-                cur.execute("SELECT r.*, CASE WHEN EXISTS (SELECT 1 FROM users g WHERE g.user_id = r.territory_manager_id AND lower(btrim(COALESCE(g.position, ''))) = 'тайный гость') THEN NULL ELSE r.territory_manager_id END AS territory_manager_id FROM restaurants r WHERE key != 'office' AND territory_manager_id = %s ORDER BY sort, name", (user_id,))
+                cur.execute("SELECT r.*, CASE WHEN EXISTS (SELECT 1 FROM users g WHERE g.user_id = r.territory_manager_id AND lower(btrim(COALESCE(g.position, ''))) = 'тайный гость') THEN NULL ELSE r.territory_manager_id END AS territory_manager_id FROM restaurants r WHERE COALESCE(r.force_status, 'open') <> 'closed' AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис' AND territory_manager_id = %s ORDER BY sort, name", (user_id,))
             else:
-                cur.execute("SELECT r.*, CASE WHEN EXISTS (SELECT 1 FROM users g WHERE g.user_id = r.territory_manager_id AND lower(btrim(COALESCE(g.position, ''))) = 'тайный гость') THEN NULL ELSE r.territory_manager_id END AS territory_manager_id FROM restaurants r WHERE key != 'office' ORDER BY sort, name")
+                cur.execute("SELECT r.*, CASE WHEN EXISTS (SELECT 1 FROM users g WHERE g.user_id = r.territory_manager_id AND lower(btrim(COALESCE(g.position, ''))) = 'тайный гость') THEN NULL ELSE r.territory_manager_id END AS territory_manager_id FROM restaurants r WHERE COALESCE(r.force_status, 'open') <> 'closed' AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис' ORDER BY sort, name")
             rest_rows = [dict(r) for r in cur.fetchall()]
 
             cur.execute("SELECT * FROM medbook_doctors ORDER BY sort, id")
@@ -89,7 +89,7 @@ def _sync_bootstrap(user_id):
                     LEFT JOIN restaurants r ON u.restaurant_key = r.key
                     LEFT JOIN users mgr ON r.territory_manager_id = mgr.user_id
                     LEFT JOIN citizenships c ON u.citizenship_id = c.id
-                    WHERE u.user_id != %s AND COALESCE(u.is_fired, FALSE) = FALSE AND COALESCE(u.is_admin, FALSE) = FALSE AND u.login IS NOT NULL
+                    WHERE (r.key IS NULL OR (COALESCE(r.force_status, 'open') <> 'closed' AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис')) AND u.user_id != %s AND COALESCE(u.is_fired, FALSE) = FALSE AND COALESCE(u.is_admin, FALSE) = FALSE AND u.login IS NOT NULL
                     AND (%s OR lower(btrim(COALESCE(u.position, ''))) <> 'тайный гость')
                     ORDER BY u.full_name
                 """, (is_hr, user_id, is_hr))

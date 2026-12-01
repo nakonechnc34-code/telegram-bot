@@ -153,19 +153,21 @@ async def _allowed_rests(user):
     return await db._run(_sync_get_tu_rests, user["user_id"]) if _is_tu(user) else None
 
 
-def _is_sales_office(name):
-    return str(name or "").strip().casefold() == "офис"
+def _is_sales_office(name, key=None):
+    return (str(key or "").strip().casefold() == "office"
+            or str(name or "").strip().casefold() == "офис")
 
 
-async def _sales_restaurant_scope(request, conn=None):
+async def _sales_restaurant_scope(request, conn=None, *, active_only=False):
     """Sales-only scope; never modify the shared restaurant directory."""
     allowed = await _allowed_rests(request["admin"])
+    query = "SELECT key, name FROM restaurants" + (" WHERE COALESCE(force_status, 'open') <> 'closed'" if active_only else "")
     if conn is None:
         async with db.get_pool(request.app).acquire() as connection:
-            rows = await connection.fetch("SELECT key, name FROM restaurants")
+            rows = await connection.fetch(query)
     else:
-        rows = await conn.fetch("SELECT key, name FROM restaurants")
-    return [r["key"] for r in rows if not _is_sales_office(r["name"])
+        rows = await conn.fetch(query)
+    return [r["key"] for r in rows if not _is_sales_office(r["name"], r["key"])
             and (allowed is None or r["key"] in allowed)]
 
 
@@ -433,7 +435,7 @@ async def upload_sales_file(request: web.Request) -> web.Response:
     key = (reader.get("restaurant_key") or "").strip()
     if not key: return web.json_response({"error": "Укажите restaurant_key"}, status=400)
 
-    allowed = await _sales_restaurant_scope(request)
+    allowed = await _sales_restaurant_scope(request, active_only=True)
     if allowed is not None and key not in allowed:
         return web.json_response({"error": "Нет прав"}, status=403)
 
@@ -485,7 +487,7 @@ async def upload_sales_file(request: web.Request) -> web.Response:
                 value = re.sub(r"[^\w\s]", " ", value)
                 value = " ".join(value.split())
                 return re.sub(r"^мега\s+", "", value)
-            office_keys = {restaurant["key"] for restaurant in db_rests if _is_sales_office(restaurant["name"])}
+            office_keys = {restaurant["key"] for restaurant in db_rests if _is_sales_office(restaurant["name"], restaurant["key"])}
             matches = {}
             for restaurant in db_rests:
                 matches.setdefault(norm_name(restaurant["name"]), []).append(restaurant["key"])
@@ -736,13 +738,14 @@ async def sales_hourly_comparison(request: web.Request) -> web.Response:
          "territory_manager_id": str(r["territory_manager_id"]) if r["territory_manager_id"] is not None else None,
          "territory_manager_name": r["territory_manager_name"],
          "current": buckets.get((r["key"], current)),
-         "previous": buckets.get((r["key"], previous))} for r in restaurants]})
+         "previous": buckets.get((r["key"], previous))} for r in restaurants
+        if (r["key"], current) in buckets or (r["key"], previous) in buckets]})
 
 
 @routes.post("/api/sales/hourly-average")
 @sales_required
 async def sales_hourly_average(request: web.Request) -> web.Response:
-    allowed = await _sales_restaurant_scope(request)
+    allowed = await _sales_restaurant_scope(request, active_only=True)
     body = await request.json()
     if not isinstance(body, dict):
         return web.json_response({"error": "Некорректный запрос"}, status=400)
@@ -814,7 +817,7 @@ async def sales_restaurant_turnover(request: web.Request) -> web.Response:
         {"key": r["key"], "name": r["name"],
          "territory_manager_id": str(r["territory_manager_id"]) if r["territory_manager_id"] is not None else None,
          "territory_manager_name": r["territory_manager_name"], "turnover": buckets.get(r["key"])}
-        for r in restaurants]})
+        for r in restaurants if r["key"] in buckets]})
 
 
 @routes.post("/api/sales/order-type-report")
@@ -861,7 +864,7 @@ async def sales_order_type_report(request: web.Request) -> web.Response:
         {"key": r["key"], "name": r["name"],
          "territory_manager_id": str(r["territory_manager_id"]) if r["territory_manager_id"] is not None else None,
          "territory_manager_name": r["territory_manager_name"], "metrics": buckets.get(r["key"])}
-        for r in restaurants]})
+        for r in restaurants if r["key"] in buckets]})
 
 
 
@@ -934,7 +937,7 @@ async def sales_plans(request: web.Request) -> web.Response:
         return web.json_response({"error": "Выберите период до 367 дней; план сохраняется за один день"}, status=400)
     if action == "save" and not user.get("is_super_admin"):
         return web.json_response({"error": "Редактирование планов доступно супер-администратору"}, status=403)
-    allowed = await _sales_restaurant_scope(request)
+    allowed = await _sales_restaurant_scope(request, active_only=action == "save")
     key = body.get("restaurant_key")
     selected = body.get("restaurant_keys")
     if key is not None and (not isinstance(key, str) or not key):
@@ -978,6 +981,7 @@ async def sales_plans(request: web.Request) -> web.Response:
                 FROM restaurants r LEFT JOIN plans p ON p.restaurant_key=r.key
                 LEFT JOIN actual a ON a.restaurant_key=r.key
                 WHERE ($3::text[] IS NULL OR r.key=ANY($3::text[]))
+                  AND (COALESCE(r.force_status, 'open') <> 'closed' OR a.restaurant_key IS NOT NULL)
                 ORDER BY r.name
             """, start, end, scoped)
     except UndefinedTableError:
@@ -1116,12 +1120,13 @@ async def sales_dashboard(request: web.Request) -> web.Response:
         if channel_condition is not None:
             join_filter += " AND " + channel_condition
         by_rest = await conn.fetch(f"""
-            SELECT r.name, r.key, COALESCE(SUM(sr.total_amount),0) total,
+            SELECT r.name, r.key, CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL ELSE r.territory_manager_id END AS territory_manager_id,
+                   CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL ELSE u.full_name END AS territory_manager_name, COALESCE(SUM(sr.total_amount),0) total,
                    COALESCE(SUM(sr.profit_amount),0) profit
-            FROM restaurants r LEFT JOIN sales_records sr
+            FROM restaurants r LEFT JOIN users u ON u.user_id = r.territory_manager_id LEFT JOIN sales_records sr
               ON sr.restaurant_key = r.key AND sr.sale_date >= $1 AND sr.sale_date < $2 {join_filter}
             {rest_filter}
-            GROUP BY r.key, r.name ORDER BY total DESC""", *params)
+            GROUP BY r.key, r.name, r.territory_manager_id, u.position, u.full_name HAVING COUNT(sr.restaurant_key) > 0 ORDER BY total DESC""", *params)
 
         # Per-restaurant channel split uses the same authorized scope and date range.
         restaurant_channel_rows = await conn.fetch(
@@ -1281,6 +1286,8 @@ async def sales_dashboard(request: web.Request) -> web.Response:
         executive_previous = await executive_metrics(chart_previous_where, chart_previous_params)
         executive_restaurants = [
             {"key": r["key"], "name": r["name"],
+             "territory_manager_id": str(r["territory_manager_id"]) if r["territory_manager_id"] is not None else None,
+             "territory_manager_name": r["territory_manager_name"],
              "current": executive_current.get(r["key"]),
              "previous": executive_previous.get(r["key"])}
             for r in by_rest
@@ -1562,9 +1569,23 @@ def _rec_to_json(r):
 @sales_required
 async def sales_restaurants(request: web.Request) -> web.Response:
     user = request['admin']
-    allowed = await _sales_restaurant_scope(request)
+    body = await request.json()
+    start = end = None
+    if not isinstance(body, dict):
+        return web.json_response({"error": "Некорректный запрос"}, status=400)
+    if "date_from" in body or "date_to" in body:
+        try:
+            start, end = date.fromisoformat(body["date_from"]), date.fromisoformat(body["date_to"])
+            if not 0 <= (end-start).days <= 366:
+                raise ValueError()
+        except (KeyError, TypeError, ValueError):
+            return web.json_response({"error": "Некорректный период"}, status=400)
+    allowed = await _sales_restaurant_scope(request, active_only=start is None)
     pool = db.get_pool(request.app)
     async with pool.acquire() as conn:
+        if start is not None:
+            allowed = [r["restaurant_key"] for r in await conn.fetch("""SELECT DISTINCT restaurant_key FROM sales_records
+                WHERE restaurant_key=ANY($1::text[]) AND sale_date BETWEEN $2 AND $3""", allowed, start, end)]
         if allowed is not None:
             rows = await conn.fetch("""
                 SELECT r.key, r.name, r.address, CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL ELSE r.territory_manager_id END AS territory_manager_id, CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL ELSE u.full_name END AS territory_manager_name,

@@ -213,6 +213,7 @@ for(const viewport of [{width:1440,height:900},{width:390,height:844}]) {
       await expect(page.locator('#monthly-accrual-detail')).toBeVisible();
       await expect(page.locator('#monthly-accrual-title')).toContainText('Сотрудник Эпсилон');
       await expect(page.locator('#monthly-accrual-metrics')).toContainText('Зарезервировано');
+      await expect(page.locator('#monthly-accrual-metrics > div').filter({has:page.locator('dt',{hasText:'Часы HR'})}).locator('dd')).toHaveText('144 ч');
       expect(await page.locator('#monthly-accrual-metrics dd.amount').evaluateAll(nodes=>nodes.length>0&&nodes.every(el=>el.scrollWidth<=el.clientWidth+1))).toBe(true);
       await expect(page.locator('#monthly-payment-history-status')).toHaveText('Движений по этому счёту пока нет');
       await expect(reference.locator('#dialog')).toBeVisible();

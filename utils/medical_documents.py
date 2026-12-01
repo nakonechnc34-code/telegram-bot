@@ -1,5 +1,7 @@
 """Medical documents are not ordinary uploads. All operations use live DB authorization."""
 import uuid
+from dataclasses import dataclass
+from utils.medical_antivirus import scan_payload
 
 from psycopg2.extras import RealDictCursor
 from psycopg2 import sql
@@ -68,6 +70,23 @@ def _audit(cur, actor_id, employee_id, document_id, action):
     """, (actor_id, employee_id, document_id, action))
 
 
+@dataclass(frozen=True)
+class ScanRejected:
+    verdict: str
+
+
+def _scan(cur, actor_id, employee_id, document_id, operation, payload):
+    verdict = scan_payload(payload)
+    if verdict == "clean":
+        return None
+    verdict = "blocked" if verdict == "blocked" else "unavailable"
+    cur.execute("""
+        INSERT INTO medical_scan_audit(actor_id,employee_id,document_id,operation,verdict)
+        VALUES (%s,%s,%s,%s,%s)
+    """, (actor_id,employee_id,document_id,operation,verdict))
+    return ScanRejected(verdict)
+
+
 REFERENCE_TABLES = {"doctor": "medbook_doctors", "test": "medbook_tests", "vaccine": "medbook_vaccines"}
 
 
@@ -110,6 +129,9 @@ def store_document(actor_id, employee_id, media_type, payload, reference_kind=No
                 if not row:
                     return None
                 name = row["name"]
+            rejected = _scan(cur, actor_id, employee_id, None, "upload", payload)
+            if rejected:
+                return rejected
             key_id, nonce, ciphertext, size = encrypt_document(
                 document_id, employee_id, media_type, payload)
             cur.execute("""
@@ -159,5 +181,8 @@ def download_document(actor_id, employee_id, document_id):
                 return None
             payload = decrypt_document(document_id, employee_id, row["media_type"],
                 row["encryption_key_id"], row["encryption_nonce"], row["payload"], row["plaintext_size"])
+            rejected = _scan(cur, actor_id, employee_id, document_id, "download", payload)
+            if rejected:
+                return rejected
             _audit(cur, actor_id, employee_id, document_id, "download")
             return row["media_type"], payload

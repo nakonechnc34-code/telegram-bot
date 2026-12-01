@@ -251,7 +251,7 @@ def _sync_update_user(uid, updates):
                 if not cur.fetchone():
                     return "invalid_restaurant"
             # Serialize role and permission changes for the same employee.
-            if "position" in updates or "guest_control_access" in updates:
+            if "position" in updates or "guest_control_access" in updates or "control_receipts_view" in updates:
                 cur.execute("SELECT position, COALESCE(is_fired,FALSE), COALESCE(is_super_admin,FALSE) FROM users WHERE user_id = %s FOR UPDATE", (uid,))
                 current = cur.fetchone()
                 if not current:
@@ -260,6 +260,8 @@ def _sync_update_user(uid, updates):
                 effective_guest = _private_guest_position(updates.get("position", current[0]))
                 if "guest_control_access" in updates and (type(updates["guest_control_access"]) is not bool or not effective_guest or current[1] or current[2]):
                     return "invalid_guest_control_access"
+                if "control_receipts_view" in updates and (type(updates["control_receipts_view"]) is not bool or current[1] or (effective_guest and updates["control_receipts_view"])):
+                    return "invalid_receipts_access"
                 if previous_guest and not effective_guest:
                     cur.execute("UPDATE users SET permissions = COALESCE(permissions,'{}'::jsonb) - 'control_access' WHERE user_id = %s", (uid,))
             for k, v in updates.items():
@@ -287,6 +289,11 @@ def _sync_update_user(uid, updates):
                         '{control_access}', 'true'::jsonb, true) WHERE user_id = %s""", (uid,))
                 else:
                     cur.execute("UPDATE users SET permissions = COALESCE(permissions,'{}'::jsonb) - 'control_access' WHERE user_id = %s", (uid,))
+            if "control_receipts_view" in updates:
+                if updates["control_receipts_view"]:
+                    cur.execute("UPDATE users SET permissions=jsonb_set(COALESCE(permissions,'{}'::jsonb), '{control_receipts_view}', 'true'::jsonb,true) WHERE user_id=%s", (uid,))
+                else:
+                    cur.execute("UPDATE users SET permissions=COALESCE(permissions,'{}'::jsonb)-'control_receipts_view' WHERE user_id=%s", (uid,))
     return None
 
 
@@ -312,6 +319,10 @@ async def handle_admin_user_update(request):
     updates = body.get("updates") or {}
     if not isinstance(updates, dict):
         return web.json_response({"error": "invalid_updates"}, status=400)
+    if "control_receipts_view" in updates and not admin.get("is_super_admin"):
+        return denied(403)
+    if "control_receipts_view" in updates and type(updates["control_receipts_view"]) is not bool:
+        return web.json_response({"error":"invalid_receipts_access"},status=400)
     if "guest_control_access" in updates and not _is_hr_or_super(admin):
         return denied(403)
     if "guest_control_access" in updates and type(updates["guest_control_access"]) is not bool:

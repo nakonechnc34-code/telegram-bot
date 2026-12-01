@@ -5,7 +5,7 @@ from utils.auth_helpers import _is_hr_or_super, _is_tu, _sync_user_has_perm
 
 def workspace_permission_summary(user):
     # Local imports avoid the auth -> control -> auth import cycle.
-    from routes.control import control_allowed, control_network_view, task_manager
+    from routes.control import control_allowed, control_network_view, task_manager, receipt_viewer
     from routes.sales import _sales_allowed
     from routes.timesheet import _timesheet_role_allowed
 
@@ -29,4 +29,5 @@ def workspace_permission_summary(user):
     result["control_access"] = ("role" if superadmin else "direct") if control_allowed(user) else "none"
     result["control_view_all"] = ("role" if superadmin or _is_tu(user) else "direct") if control_network_view(user) else "none"
     result["control_manage"] = ("role" if superadmin or _is_tu(user) else "direct") if task_manager(user) else "none"
+    result["control_receipts_view"] = "direct" if receipt_viewer({**user,"control_client_kind":"desktop"}) else "none"
     return result

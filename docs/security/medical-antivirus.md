@@ -48,8 +48,7 @@ docker compose -p wokker-medical-av-staging -f deploy/medical-antivirus/compose.
 ```
 
 The scanner has no published TCP ports, a persistent signatures volume,
-a separate Unix socket volume, configured freshclam checks twice per half-day
-(12 per day), and a daemon PING healthcheck. Mount only the socket volume
+a separate Unix socket volume, configured freshclam checks 12 times per day, and a daemon PING healthcheck. Mount only the socket volume
 into the isolated staging application at /run/clamav, with the appropriate
 group/permissions, and set MEDICAL_CLAMD_SOCKET=/run/clamav/clamd.sock.
 Do not mount the application's database, secrets or uploads into the scanner.
@@ -67,3 +66,21 @@ This tests actual engine/protocol interoperability, not the quality of the
 official signature database. Complete the real-signature and encrypted
 document rehearsal above before release. No scanner service has been
 started on Amvera by these changes.
+
+
+## Security overview
+
+The HR/super administrator page Security uses read-only PING and VERSION
+commands on the local scanner. A responsive daemon and a recent database
+timestamp are independent indicators, not proof of effective scanning.
+If MEDICAL_CLAMD_TIMEZONE is UTC and the daemon has been verified to report UTC,
+the page estimates the age of the reported database build timestamp. A build
+older than 48 hours is flagged for review; missing, unrecognized or future
+timestamps are unknown. This threshold is an operational default, not a
+guarantee that signatures match the latest official release. Freshness
+warnings do not currently change scan admission.
+
+The page shows aggregate rejection counts over 24 hours and at most 100 recent
+events, without employee or document identifiers. No external notifications or
+background health polling are enabled. Refresh the page to run another probe.
+Staging validation must verify actual timestamp semantics and scanner readiness.

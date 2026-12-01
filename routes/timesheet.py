@@ -2565,13 +2565,39 @@ def _sync_approval_status(user, key, month):
 
 
 def _sync_approval_overview(user, month):
+    if not _timesheet_role_allowed(user):
+        return []
     with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
-        cur.execute("""
-            SELECT r.key,r.name,COALESCE(a.status,'draft') AS status
-            FROM restaurants r LEFT JOIN timesheet_approvals a ON a.restaurant_key=r.key AND a.month_start=%s
-            WHERE %s OR r.territory_manager_id=%s
+        cur.execute("WITH effective AS (" + _EFFECTIVE_ATTENDANCE_SQL + """
+            ), scoped AS (
+                SELECT r.key,r.name,COALESCE(a.status,'draft') AS status,a.revision
+                FROM restaurants r LEFT JOIN timesheet_approvals a
+                    ON a.restaurant_key=r.key AND a.month_start=%s
+                WHERE %s OR r.territory_manager_id=%s
+            ), live AS (
+                SELECT r.key,ROUND(SUM(e.hours)*60)::bigint AS minutes
+                FROM effective e JOIN users u ON u.user_id=e.user_id
+                JOIN scoped r ON r.key=COALESCE(e.restaurant_key,u.restaurant_key)
+                WHERE e.work_date >= %s::date AND e.work_date < %s::date + INTERVAL '1 month'
+                    AND u.login IS NOT NULL AND NOT COALESCE(u.is_fired,FALSE)
+                    AND lower(btrim(COALESCE(u.position,''))) <> 'тайный гость'
+                    AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=u.user_id)
+                GROUP BY r.key
+            ), frozen AS (
+                SELECT r.key,SUM(s.worked_minutes)::bigint AS minutes
+                FROM scoped r JOIN timesheet_accrual_snapshots s
+                    ON s.restaurant_key=r.key AND s.revision=r.revision AND s.month_start=%s
+                WHERE lower(btrim(COALESCE(s.position,''))) <> 'тайный гость'
+                    AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=s.user_id)
+                    AND NOT EXISTS (SELECT 1 FROM users u WHERE u.user_id=s.user_id
+                        AND lower(btrim(COALESCE(u.position,'')))='тайный гость')
+                GROUP BY r.key
+            )
+            SELECT r.key,r.name,r.status,
+                COALESCE(CASE WHEN r.status='approved' THEN frozen.minutes ELSE live.minutes END,0) AS worked_minutes
+            FROM scoped r LEFT JOIN live ON live.key=r.key LEFT JOIN frozen ON frozen.key=r.key
             ORDER BY r.name,r.key
-        """, (month,_is_hr_or_super(user),user["user_id"]))
+        """, (month,_is_hr_or_super(user),user["user_id"],month,month,month))
         return cur.fetchall()
 
 

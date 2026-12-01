@@ -294,7 +294,7 @@ const reportActionLabels={edit:'Редактирование',void:'Аннули
 let reportManageGeneration=0;
 function rmNode(parent,tag,text='',cls=''){const e=document.createElement(tag);e.textContent=text;if(cls)e.className=cls;parent.append(e);return e}
 function rmButton(parent,label,fn,error,cls=''){const e=rmNode(parent,'button',label,cls);e.type='button';e.onclick=async()=>{if(e.disabled)return;e.disabled=true;try{await fn()}catch(err){error.textContent=({report_conflict:'Отчёт уже изменён. Откройте его заново.',required_answer:'Заполните обязательные ответы.',photo_required:'Добавьте обязательное фото.',comment_required:'Заполните обязательный комментарий.',invalid_transition:'Действие недоступно для текущего статуса.',auditor_unavailable:'Аудитор больше не имеет необходимого доступа.',forbidden:'Доступ запрещён.'})[err.message]||err.message}finally{e.disabled=false}};return e}
-function rmContext(){const target=$('checkForm'),session=token,generation=++reportManageGeneration,desktopGeneration=++desktopReportGeneration;target.onsubmit=null;target.replaceChildren();target.hidden=false;return{target,session,current:()=>canManageReports&&session===token&&generation===reportManageGeneration&&desktopGeneration===desktopReportGeneration&&!$('checksPanel').hidden&&!target.hidden}}
+function rmContext(){const target=$('checkForm'),session=token,generation=++reportManageGeneration,desktopGeneration=++desktopReportGeneration;target.onsubmit=event=>event.preventDefault();target.replaceChildren();target.hidden=false;return{target,session,current:()=>canManageReports&&session===token&&generation===reportManageGeneration&&desktopGeneration===desktopReportGeneration&&!$('checksPanel').hidden&&!target.hidden}}
 function rmDate(v){return v?new Date(v).toLocaleString('ru-RU',{timeZone:'Europe/Moscow'}):'—'}
 function rmScore(v){return v===null||v===undefined?'—':v+'%'}
 async function openReportManagerList(state='active',offset=0){
@@ -322,7 +322,7 @@ async function openManagedReport(id,returnState='active'){
   const active=data.state==='active';
   rmNode(root,'h2',data.definition.title+' · '+data.restaurant_name);
   rmNode(root,'p',reportStateLabels[data.state]+' · Редакция '+data.revision+' · Оценка '+rmScore(data.score),'muted');
-  const label=rmNode(root,'label','Причина изменения (обязательно)'),reason=rmNode(label,'textarea');reason.rows=2;reason.maxLength=4000;
+  const label=rmNode(root,'label','Причина изменения (обязательно)'),reason=rmNode(label,'textarea');reason.setAttribute('aria-label','Причина изменения (обязательно)');reason.rows=2;reason.maxLength=4000;
   let busy=false;
   const actions=rmNode(root,'div','','report-management-actions');
   const editValues=new Map();
@@ -371,8 +371,8 @@ async function openManagedReport(id,returnState='active'){
     const answerLabel=rmNode(row,'label','Ответ');let field;
     if(q.type==='yes_no_na'||q.type==='photo'){field=rmNode(answerLabel,'select');options(field,q.type==='photo'?[['','Без ответа'],['photo','Фото']]:[['','Без ответа'],['yes','Да'],['no','Нет'],...(!q.critical?[['na','Не применимо']]:[])])}
     else{field=rmNode(answerLabel,q.type==='text'?'textarea':'input');field.maxLength=q.type==='text'?4000:64}
-    field.value=value===undefined||value===null?'':String(value);field.disabled=!active;
-    const commentLabel=rmNode(row,'label','Комментарий'),commentField=rmNode(commentLabel,'textarea');commentField.maxLength=4000;commentField.value=comment;commentField.disabled=!active;
+    field.setAttribute('aria-label','Ответ: '+q.text);field.value=value===undefined||value===null?'':String(value);field.disabled=!active;
+    const commentLabel=rmNode(row,'label','Комментарий'),commentField=rmNode(commentLabel,'textarea');commentField.setAttribute('aria-label','Комментарий: '+q.text);commentField.maxLength=4000;commentField.value=comment;commentField.disabled=!active;
     editValues.set(key,{value:field,comment:commentField});
     const gallery=rmNode(row,'div','','report-management-gallery');
     const photos=data.photos.filter(p=>p.question_key===key);

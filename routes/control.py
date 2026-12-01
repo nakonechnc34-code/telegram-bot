@@ -2113,3 +2113,276 @@ async def read_notifications(request):
         unread=await conn.fetchval("""SELECT count(*) FROM control_notifications WHERE recipient_id=$1
             AND read_at IS NULL AND ($2::text[] IS NULL OR restaurant_key=ANY($2)) AND (control_notifications.event_kind NOT LIKE 'task_%' OR EXISTS (SELECT 1 FROM control_tasks nt JOIN control_checks nc ON nc.id=nt.check_id WHERE nt.id=control_notifications.source_id AND nc.restaurant_key=control_notifications.restaurant_key AND ($3::boolean OR nt.assignee_id=$1)))""",user["user_id"],scope,task_manager(user))
     return web.json_response({"updated":changed,"unread":unread},headers=NO_STORE)
+
+
+# CONTROL 5.2 — all management actions are desktop-only and independently authorized.
+def report_manager(user):
+    return bool(control_allowed(user) and _is_hr_or_super(user)
+                and not is_mystery_guest(user) and desktop_session(user))
+
+
+def report_error(error, status=400):
+    return web.json_response({"error": error}, status=status, headers=NO_STORE)
+
+
+def report_json(value):
+    return json.loads(value) if isinstance(value, str) else value
+
+
+async def sync_report_tasks(conn, cid, violations):
+    desired = {key: q for key, q in violations if q.get("create_task") or q.get("critical")}
+    # Retain task history and evidence. A newly recurring violation gets a new task,
+    # never a previously closed task with an obsolete approval.
+    await conn.execute("""UPDATE control_tasks SET report_active=FALSE
+        WHERE check_id=$1 AND report_active AND NOT(question_key=ANY($2::text[]))""",
+        cid, list(desired))
+    for key, q in desired.items():
+        await conn.execute("""INSERT INTO control_tasks(check_id,question_key,description,critical)
+            VALUES($1,$2,$3,$4) ON CONFLICT(check_id,question_key) WHERE report_active DO NOTHING""",
+            cid, key, q["text"], bool(q.get("critical")))
+
+
+async def snapshot_report(conn, row, actor, action, reason, state, answers, score):
+    revision = row["report_revision"] + 1
+    vid = await conn.fetchval("""INSERT INTO control_report_versions
+        (check_id,revision,actor_id,action,reason,before_state,after_state,before_answers,
+         after_answers,before_score,after_score,before_completed_at)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb,$10,$11,$12) RETURNING id""",
+        row["id"], revision, actor, action, reason, row["report_state"], state,
+        json.dumps(report_json(row["answers"]) or {},ensure_ascii=False),
+        json.dumps(answers or {},ensure_ascii=False), row["score"], score, row["completed_at"])
+    # Preserve actual bytes, not just locators that can later be replaced.
+    await conn.execute("""INSERT INTO control_report_version_photos
+        (version_id,photo_id,question_key,gallery_slot,uploaded_by,content_type,content,created_at)
+        SELECT $1,id,question_key,gallery_slot,uploaded_by,content_type,content,created_at
+        FROM control_check_photos WHERE check_id=$2""", vid, row["id"])
+    return revision
+
+
+@routes.post("/api/control/reports/manage/list")
+async def manage_report_list(request):
+    user = await control_user(request)
+    if not report_manager(user):
+        return report_error("forbidden",403)
+    try:
+        body = await request.json()
+        state = body.get("state","active")
+        offset = body.get("offset",0)
+        if state not in ("active","void","trash","rework") or type(offset) is not int or not 0 <= offset <= 100000:
+            raise ValueError()
+    except (ValueError,TypeError,AttributeError):
+        return report_error("invalid_request")
+    async with db.get_pool(request.app).acquire() as conn:
+        rows = await conn.fetch("""SELECT c.id,c.report_revision,c.report_state,c.score,
+            COALESCE(c.completed_at,c.original_completed_at) AS completed_at,
+            r.name AS restaurant_name,v.definition->>'title' AS title
+            FROM control_checks c JOIN restaurants r ON r.key=c.restaurant_key
+            JOIN control_template_versions v ON v.id=c.version_id
+            WHERE c.report_state=$1 AND (c.completed_at IS NOT NULL OR c.report_state='rework')
+            ORDER BY COALESCE(c.completed_at,c.original_completed_at) DESC,c.id DESC
+            LIMIT 101 OFFSET $2""",state,offset)
+    return web.json_response({"reports":[{"id":r["id"],"revision":r["report_revision"],
+        "state":r["report_state"],"score":float(r["score"]) if r["score"] is not None else None,
+        "completed_at":r["completed_at"].isoformat() if r["completed_at"] else None,
+        "restaurant_name":r["restaurant_name"],"title":r["title"]} for r in rows[:100]],
+        "more":len(rows)>100},headers=NO_STORE)
+
+
+@routes.post("/api/control/reports/manage/get")
+async def manage_report_get(request):
+    user = await control_user(request)
+    if not report_manager(user):
+        return report_error("forbidden",403)
+    try:
+        body=await request.json()
+        cid=body["id"]
+        if not valid_control_id(cid):
+            raise ValueError()
+    except (ValueError,TypeError,KeyError):
+        return report_error("invalid_id")
+    async with db.get_pool(request.app).acquire() as conn:
+        async with conn.transaction(isolation="repeatable_read",readonly=True):
+            row=await conn.fetchrow("""SELECT c.id,c.report_revision,c.report_state,c.answers,c.score,
+                COALESCE(c.completed_at,c.original_completed_at) AS completed_at,v.definition,r.name AS restaurant_name
+                FROM control_checks c JOIN control_template_versions v ON v.id=c.version_id
+                JOIN restaurants r ON r.key=c.restaurant_key WHERE c.id=$1
+                AND (c.completed_at IS NOT NULL OR c.report_state='rework')""",cid)
+            if not row:
+                return report_error("not_found",404)
+            photos=await conn.fetch("""SELECT id::text AS id,question_key,gallery_slot FROM control_check_photos
+                WHERE check_id=$1 ORDER BY question_key,gallery_slot""",cid)
+            history=await conn.fetch("""SELECT h.id::text AS id,h.revision,h.action,h.reason,h.before_state,h.after_state,
+                h.before_score,h.after_score,h.created_at,u.full_name AS actor
+                FROM control_report_versions h JOIN users u ON u.user_id=h.actor_id
+                WHERE h.check_id=$1 ORDER BY h.revision DESC LIMIT 100""",cid)
+    return web.json_response({"id":row["id"],"revision":row["report_revision"],"state":row["report_state"],
+        "restaurant_name":row["restaurant_name"],"definition":report_json(row["definition"]),
+        "answers":report_json(row["answers"]) or {},"score":float(row["score"]) if row["score"] is not None else None,
+        "photos":[dict(p) for p in photos],"history":[dict(h,
+            before_score=float(h["before_score"]) if h["before_score"] is not None else None,
+            after_score=float(h["after_score"]) if h["after_score"] is not None else None,
+            created_at=h["created_at"].isoformat()) for h in history]},headers=NO_STORE)
+
+
+@routes.post("/api/control/reports/manage/version")
+async def manage_report_version(request):
+    user = await control_user(request)
+    if not report_manager(user):
+        return report_error("forbidden",403)
+    try:
+        body=await request.json()
+        cid=body["id"]
+        revision=body["revision"]
+        if not valid_control_id(cid) or not valid_draft_revision(revision) or revision==0:
+            raise ValueError()
+    except (ValueError,TypeError,KeyError):
+        return report_error("invalid_request")
+    async with db.get_pool(request.app).acquire() as conn:
+        h=await conn.fetchrow("""SELECT id,before_answers,after_answers,before_score,after_score,reason,action
+            FROM control_report_versions WHERE check_id=$1 AND revision=$2""",cid,revision)
+        if not h:
+            return report_error("not_found",404)
+        photos=await conn.fetch("""SELECT photo_id::text AS id,question_key,gallery_slot FROM control_report_version_photos
+            WHERE version_id=$1 ORDER BY question_key,gallery_slot""",h["id"])
+    return web.json_response({"before_answers":report_json(h["before_answers"]),
+        "after_answers":report_json(h["after_answers"]),"before_score":float(h["before_score"]) if h["before_score"] is not None else None,
+        "after_score":float(h["after_score"]) if h["after_score"] is not None else None,
+        "reason":h["reason"],"action":h["action"],"photos":[dict(p) for p in photos]},headers=NO_STORE)
+
+
+@routes.post("/api/control/reports/manage/photo")
+async def manage_report_photo(request):
+    user=await control_user(request)
+    if not report_manager(user):
+        return web.Response(status=403,headers=NO_STORE)
+    try:
+        body=await request.json()
+        cid,raw=body["id"],body["photo_id"]
+        revision=body.get("revision")
+        if not valid_control_id(cid) or not isinstance(raw,str) or not raw.isascii() or not raw.isdecimal() or len(raw)>19 or not valid_control_id(int(raw)):
+            raise ValueError()
+        if revision is not None and (not valid_draft_revision(revision) or revision==0):
+            raise ValueError()
+    except (ValueError,TypeError,KeyError):
+        return web.Response(status=400,headers=NO_STORE)
+    async with db.get_pool(request.app).acquire() as conn:
+        if revision is None:
+            row=await conn.fetchrow("""SELECT p.content FROM control_check_photos p JOIN control_checks c ON c.id=p.check_id
+                WHERE p.check_id=$1 AND p.id=$2 AND (c.completed_at IS NOT NULL OR c.report_state='rework')""",cid,int(raw))
+        else:
+            row=await conn.fetchrow("""SELECT p.content FROM control_report_version_photos p
+                JOIN control_report_versions h ON h.id=p.version_id
+                WHERE h.check_id=$1 AND h.revision=$2 AND p.photo_id=$3""",cid,revision,int(raw))
+    return await safe_photo_response(row["content"]) if row else web.Response(status=404,headers=NO_STORE)
+
+
+@routes.post("/api/control/reports/manage/change")
+async def manage_report_change(request):
+    import base64
+    user=await control_user(request)
+    if not report_manager(user):
+        return report_error("forbidden",403)
+    try:
+        body=await request.json()
+        cid,expected,action,reason=body["id"],body["revision"],body["action"],body["reason"]
+        if not valid_control_id(cid) or not valid_draft_revision(expected) or action not in ("edit","void","trash","restore","rework") or not isinstance(reason,str) or not 1<=len(reason.strip())<=4000:
+            raise ValueError()
+        reason=reason.strip()
+        photo=body.get("photo_change")
+        clean=mime=None
+        if photo is not None:
+            if action!="edit" or not isinstance(photo,dict) or photo.get("action") not in ("add","replace","remove") or not isinstance(photo.get("question_key"),str) or type(photo.get("gallery_slot")) is not int or not 0<=photo["gallery_slot"]<=4:
+                raise ValueError()
+            if photo["action"]!="remove":
+                encoded=photo["photo"]
+                if not isinstance(encoded,str) or len(encoded)>6990510:
+                    raise ValueError()
+                clean,mime=await asyncio.to_thread(sanitize_photo,base64.b64decode(encoded,validate=True))
+    except (ValueError,TypeError,KeyError):
+        return report_error("invalid_request")
+    async with db.get_pool(request.app).acquire() as conn:
+        async with conn.transaction():
+            row=await conn.fetchrow("""SELECT c.*,v.definition FROM control_checks c
+                JOIN control_template_versions v ON v.id=c.version_id WHERE c.id=$1 FOR UPDATE OF c""",cid)
+            if not row or not row["completed_at"]:
+                return report_error("not_found",404)
+            if expected!=row["report_revision"]:
+                return report_error("report_conflict",409)
+            state=row["report_state"]
+            allowed={"edit":{"active"},"void":{"active"},"trash":{"active","void"},
+                     "restore":{"void","trash"},"rework":{"active"}}
+            if state not in allowed[action]:
+                return report_error("invalid_transition",409)
+            answers=report_json(row["answers"]) or {}
+            definition=report_json(row["definition"])
+            score=row["score"]
+            violations=None
+            new_state={"edit":"active","void":"void","trash":"trash","restore":"active","rework":"rework"}[action]
+            if action=="edit":
+                if "answers" in body:
+                    answers=body["answers"]
+                photos=await conn.fetch("SELECT question_key,gallery_slot FROM control_check_photos WHERE check_id=$1",cid)
+                slots={(p["question_key"],p["gallery_slot"]) for p in photos}
+                if photo is not None:
+                    key,slot=photo["question_key"],photo["gallery_slot"]
+                    keys={f"{i}:{j}" for i,sec in enumerate(definition["sections"]) for j,q in enumerate(sec["questions"])}
+                    if key not in keys:
+                        return report_error("unknown_question")
+                    if photo["action"]=="add":
+                        if (key,slot) in slots:
+                            return report_error("photo_slot_occupied",409)
+                        slots.add((key,slot))
+                    elif (key,slot) not in slots:
+                        return report_error("not_found",404)
+                    elif photo["action"]=="remove":
+                        slots.remove((key,slot))
+                try:
+                    score,violations=score_check(definition,answers,{k for k,s in slots})
+                except ValueError as exc:
+                    return report_error(str(exc))
+            draft=None
+            if action=="rework":
+                auditor=await conn.fetchrow("SELECT * FROM users WHERE user_id=$1",row["completed_by"])
+                if not auditor or not control_allowed(dict(auditor)):
+                    return report_error("auditor_unavailable",409)
+                if row["guest_id"] is not None:
+                    if not is_mystery_guest(dict(auditor)) or row["guest_id"]!=row["completed_by"]:
+                        return report_error("auditor_unavailable",409)
+                else:
+                    scope=await restaurant_scope(dict(auditor))
+                    if is_mystery_guest(dict(auditor)) or (scope is not None and row["restaurant_key"] not in scope):
+                        return report_error("auditor_unavailable",409)
+                normalized={k:{"value":str(v.get("value")) if isinstance(v,dict) else str(v),
+                    "comment":v.get("comment","") if isinstance(v,dict) else ""} for k,v in answers.items()}
+                draft={"answers":normalized,"comments":{k:v["comment"] for k,v in normalized.items()},"index":0}
+                try:
+                    validate_check_draft(definition,draft)
+                except ValueError as exc:
+                    return report_error(str(exc),409)
+            revision=await snapshot_report(conn,row,user["user_id"],action,reason,new_state,
+                {} if action=="rework" else answers,None if action=="rework" else score)
+            if action=="edit":
+                if photo is not None:
+                    key,slot=photo["question_key"],photo["gallery_slot"]
+                    if photo["action"]=="remove":
+                        await conn.execute("DELETE FROM control_check_photos WHERE check_id=$1 AND question_key=$2 AND gallery_slot=$3",cid,key,slot)
+                    else:
+                        await conn.execute("""INSERT INTO control_check_photos(check_id,question_key,gallery_slot,uploaded_by,content_type,content)
+                            VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(check_id,question_key,gallery_slot) DO UPDATE SET
+                            uploaded_by=EXCLUDED.uploaded_by,content_type=EXCLUDED.content_type,content=EXCLUDED.content,
+                            upload_request_id=NULL,created_at=NOW()""",cid,key,slot,user["user_id"],mime,clean)
+                await sync_report_tasks(conn,cid,violations)
+                await conn.execute("""UPDATE control_checks SET answers=$2::jsonb,score=$3,report_revision=$4
+                    WHERE id=$1""",cid,json.dumps(answers,ensure_ascii=False),score,revision)
+            elif action=="rework":
+                next_draft=row["draft_revision"]+1
+                await conn.execute("""UPDATE control_checks SET report_state='rework',report_revision=$2,
+                    original_completed_at=completed_at,completed_at=NULL,answers=NULL,score=NULL,
+                    rework_by=completed_by,draft_revision=$3,draft_payload=NULL WHERE id=$1""",cid,revision,next_draft)
+                await conn.execute("DELETE FROM control_check_drafts WHERE check_id=$1",cid)
+                await conn.execute("""INSERT INTO control_check_drafts(check_id,user_id,answers,revision,draft_payload)
+                    VALUES($1,$2,'{}'::jsonb,$3,$4::jsonb)""",cid,row["completed_by"],next_draft,json.dumps(draft,ensure_ascii=False))
+            else:
+                await conn.execute("UPDATE control_checks SET report_state=$2,report_revision=$3 WHERE id=$1",cid,new_state,revision)
+    return web.json_response({"id":cid,"revision":revision,"state":new_state,
+        "score":float(score) if score is not None and action!="rework" else None},headers=NO_STORE)

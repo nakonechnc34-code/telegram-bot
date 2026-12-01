@@ -158,6 +158,7 @@ def test_audit_correction_lifecycle():
                 assert any(t["id"]==tid and t["restaurant_name"]=="CI A" for t in visible_tasks["tasks"])
                 ev = await call(control.task_evidence,"tasks/evidence",tokens["worker"],{"id":tid})
                 assert ev["before"] and len(ev["after"]) == 2 and ev["history"][0]["action"] == "approve"
+                assert [item["id"] for item in ev["before_photos"]] == ids
                 await call(control.task_evidence,"tasks/evidence",tokens["foreign"],{"id":tid},404)
                 await call(control.task_evidence,"tasks/evidence",tokens["guest"],{"id":tid},403)
                 assert await conn.fetchval("SELECT status FROM control_tasks WHERE id=$1",tid) == "closed"

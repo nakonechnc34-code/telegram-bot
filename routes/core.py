@@ -768,3 +768,55 @@ async def handle_security_overview(request):
     if result is None:
         return denied(403)
     return web.json_response(result, headers={"Cache-Control": "private, no-store"})
+
+
+@routes.post('/api/admin/security/incidents')
+async def handle_security_incidents(request):
+    from utils.security_incidents import list_incidents
+    admin, err = await get_admin_user(request)
+    if err:
+        return denied(err)
+    if not _is_hr_or_super(admin):
+        return denied(403)
+    result = await _run(list_incidents,admin["user_id"])
+    if result is None:
+        return denied(403)
+    return web.json_response(result,headers={"Cache-Control":"private, no-store"})
+
+
+@routes.post('/api/admin/security/incidents/action')
+async def handle_security_incident_action(request):
+    from utils.security_incidents import transition_incident, incident_history
+    admin, err = await get_admin_user(request)
+    if err:
+        return denied(err)
+    if not _is_hr_or_super(admin):
+        return denied(403)
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"error":"invalid_json"},status=400)
+    if not isinstance(body,dict):
+        return web.json_response({"error":"invalid_data"},status=400)
+    raw = body.get("incident_id")
+    if not isinstance(raw,str) or not raw.isascii() or not raw.isdecimal() or len(raw)>19:
+        return web.json_response({"error":"invalid_id"},status=400)
+    incident_id = int(raw)
+    if not 0 < incident_id < 2**63:
+        return web.json_response({"error":"invalid_id"},status=400)
+    action = body.get("action")
+    if action=="history":
+        result = await _run(incident_history,admin["user_id"],incident_id)
+        if result is None:
+            return denied(403)
+        return web.json_response(result,status=404 if result.get("error") else 200,
+                                 headers={"Cache-Control":"private, no-store"})
+    if action not in ("acknowledged","resolved") or body.get("confirmed") is not True:
+        return web.json_response({"error":"invalid_action"},status=400)
+    result = await _run(transition_incident,admin["user_id"],incident_id,action)
+    if result in ("changed","unchanged"):
+        return web.json_response({"ok":True,"changed":result=="changed"},
+                                 headers={"Cache-Control":"private, no-store"})
+    return web.json_response({"error":result},
+                             status={"forbidden":403,"not_found":404,"conflict":409}.get(result,400),
+                             headers={"Cache-Control":"private, no-store"})

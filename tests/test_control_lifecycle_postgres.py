@@ -328,6 +328,66 @@ def test_audit_correction_lifecycle():
                 await call(control.check_draft,"checks/draft",tokens["guest"],{"id":sgid})
                 assert sgid not in {r["id"] for r in (await call(control.list_checks,"checks",tokens["mobile"],{}))["checks"]}
                 print("CONTROL 5.3 direct start, duplicate prevention, exclusive ownership, template and restaurant scope verified")
+                # CONTROL 5.4: the desktop registry shows even unfinished private audits to HR/admin.
+                registry_path="checks/registry"
+                pending_id=newer["check"]["id"]
+                pending_rows=(await call(control.check_registry,registry_path,hr_token,{"mode":"pending"}))["checks"]
+                assert {pending_id,sgid,other["check"]["id"]} <= {r["id"] for r in pending_rows}
+                assert all(r["completed_at"] is None and "guest_id" not in r and "self_started_by" not in r for r in pending_rows)
+                completed_rows=(await call(control.check_registry,registry_path,tokens["admin"],{"mode":"completed"}))["checks"]
+                assert scid in {r["id"] for r in completed_rows} and pending_id not in {r["id"] for r in completed_rows}
+                filtered=(await call(control.check_registry,registry_path,hr_token,{"mode":"all","search":str(sgid)}))["checks"]
+                assert [r["id"] for r in filtered]==[sgid]
+                await call(control.check_registry,registry_path,tokens["guest"],{"mode":"all"},403)
+                await call(control.check_registry,registry_path,tokens["mobile"],{"mode":"all"},403)
+                await conn.execute("INSERT INTO control_sessions(token_hash,user_id,client_kind) VALUES($1,981002,'desktop')",
+                    hashlib.sha256(("j"*64).encode()).hexdigest())
+                worker_desktop="j"*64
+                scoped=(await call(control.check_registry,registry_path,worker_desktop,{"mode":"all"}))["checks"]
+                assert pending_id not in {r["id"] for r in scoped} and sgid not in {r["id"] for r in scoped}
+                await call(control.check_registry,registry_path,worker_desktop,{"mode":"trash"},403)
+                pending_draft=await call(control.check_draft,"checks/draft",tokens["auditor"],{"id":pending_id})
+                sd=await call(control.check_draft,"checks/draft/save",tokens["auditor"],{"id":pending_id,
+                    "revision":pending_draft["revision"],"draft":{"answers":answers,"comments":{"0:0":"Отклонение"},"index":0}})
+                sp=await call(control.upload_check_photo,"checks/photo",tokens["auditor"],dict(upload,id=pending_id,revision=sd["revision"]))
+                removal={"id":pending_id,"revision":0,"action":"trash","reason":"Удаление из реестра проверок"}
+                await call(control.manage_report_change,change_path,worker_desktop,removal,403)
+                deleted=await call(control.manage_report_change,change_path,hr_token,removal)
+                assert deleted["state"]=="trash" and deleted["revision"]==1
+                await call(control.manage_report_change,change_path,hr_token,removal,409)
+                await call(control.check_draft,"checks/draft/save",tokens["auditor"],{"id":pending_id,
+                    "revision":sp["revision"],"draft":{"answers":answers,"comments":{"0:0":"Отклонение"},"index":0}},404)
+                await call(control.complete_check,"checks/complete",tokens["auditor"],{"id":pending_id,"revision":sp["revision"],"answers":answers},404)
+                await call(control.draft_check_photo,"checks/draft/photo",tokens["auditor"],{"id":pending_id,"photo_id":str(sp["id"])},404)
+                trash=(await call(control.check_registry,registry_path,hr_token,{"mode":"trash"}))["checks"]
+                assert pending_id in {r["id"] for r in trash}
+                restore={"id":pending_id,"revision":1,"action":"restore","reason":"Восстановление"}
+                restored=await call(control.manage_report_change,change_path,hr_token,restore)
+                assert restored["state"]=="active"
+                sd=await call(control.check_draft,"checks/draft",tokens["auditor"],{"id":pending_id})
+                assert sd["revision"]==sp["revision"]+2 and sd["draft"]["answers"]==answers
+                assert len(sd["photos"])==1
+                await call(control.check_draft,"checks/draft/save",tokens["auditor"],{"id":pending_id,
+                    "revision":sp["revision"],"draft":{"answers":answers,"comments":{"0:0":"Отклонение"},"index":0}},409)
+                await call(control.manage_report_change,change_path,hr_token,dict(removal,revision=2))
+                duplicate=await call(control.self_start_check,self_path,tokens["auditor"],self_payload,201)
+                assert duplicate["check"]["id"]!=pending_id
+                await call(control.manage_report_change,change_path,hr_token,dict(restore,revision=3),409)
+                # The guest's unfinished private visit can also be cancelled and restored.
+                guest_removed=await call(control.manage_report_change,change_path,hr_token,{"id":sgid,"revision":0,"action":"trash","reason":"Отмена визита"})
+                assert guest_removed["state"]=="trash"
+                await call(control.check_draft,"checks/draft",tokens["guest"],{"id":sgid},404)
+                await call(control.manage_report_change,change_path,hr_token,{"id":sgid,"revision":1,"action":"restore","reason":"Восстановление визита"})
+                await call(control.check_draft,"checks/draft",tokens["guest"],{"id":sgid})
+                # A returned audit must restore to rework, not be converted into an ordinary draft.
+                returned=await call(control.manage_report_change,change_path,hr_token,{"id":gid,"revision":2,"action":"rework","reason":"Уточнить"})
+                assert returned["state"]=="rework"
+                await call(control.manage_report_change,change_path,hr_token,{"id":gid,"revision":3,"action":"trash","reason":"Отмена"})
+                restored=await call(control.manage_report_change,change_path,hr_token,{"id":gid,"revision":4,"action":"restore","reason":"Восстановить"})
+                assert restored["state"]=="rework"
+                await call(control.check_draft,"checks/draft",tokens["guest"],{"id":gid})
+                await call(control.check_draft,"checks/draft",tokens["worker"],{"id":gid},404)
+                print("CONTROL 5.4 registry, unfinished deletion, archived draft restoration and stale revision rejection verified")
                 # Simulate the real 2.0 schema data on an unfinished audit.
                 from pathlib import Path
                 legacy_definition={"title":"Legacy audit","category":"audit","sections":[{"title":"Kitchen",

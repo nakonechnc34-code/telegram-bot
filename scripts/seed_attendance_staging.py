@@ -4,6 +4,7 @@ Dry run by default; --apply commits. Never copies names or passwords from Excel.
 import argparse
 import os
 import secrets
+import stat
 import sys
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -15,6 +16,19 @@ from openpyxl import load_workbook
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
+def private_credentials_path(value):
+    """Require a private existing directory outside the checkout."""
+    target = Path(value).expanduser().absolute()
+    parent = target.parent.resolve(strict=True)
+    root = Path(__file__).resolve().parents[1]
+    if parent == root or root in parent.parents:
+        raise ValueError("Credentials must be saved outside the repository")
+    info = parent.stat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError("Credentials directory must be owned by the operator and private (0700)")
+    return parent / target.name
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("xlsx")
@@ -24,6 +38,12 @@ def main():
     args = parser.parse_args()
     if args.apply and not args.credentials_file:
         parser.error("--apply requires --credentials-file")
+    credentials_path = None
+    if args.apply:
+        try:
+            credentials_path = private_credentials_path(args.credentials_file)
+        except (OSError, ValueError):
+            parser.error("Use a private existing credentials directory outside the repository")
     dsn = os.environ.get("DATABASE_URL", "")
     url = urlsplit(dsn)
     if (os.environ.get("ENV") != "staging" or
@@ -99,15 +119,19 @@ def main():
                 uid = account(f"ste{i:02d}",f"STAGING Сотрудник {i:02d}","Повар",keys[restaurant],number)
                 cur.execute("INSERT INTO timesheet_individual_rates(user_id,hourly_rate,updated_by) VALUES (%s,%s,%s) ON CONFLICT(user_id) DO NOTHING",(uid,300+(i%5)*25,hr))
         if args.apply:
-            fd = os.open(args.credentials_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            fd = os.open(credentials_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
             try:
                 with os.fdopen(fd, "w", encoding="utf-8") as output:
                     for login, password in credentials:
                         output.write(f"{login}\t{password}\n")
-                conn.commit()
+                    output.flush()
+                    os.fsync(output.fileno())
             except BaseException:
-                os.unlink(args.credentials_file)
+                credentials_path.unlink(missing_ok=True)
                 raise
+            # A network failure during COMMIT may be ambiguous. Retain the
+            # private credentials and reconcile database state before retrying.
+            conn.commit()
             print("Seed committed: 56 employees, 15 restaurants, 4 role accounts; credentials saved privately")
         else:
             conn.rollback()

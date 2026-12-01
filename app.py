@@ -14,7 +14,7 @@ from aiohttp import web
 import config
 from db import init_pool, close_pool, get_conn, init_async_pool, close_async_pool
 from middleware.cache import clear_cache
-from utils.auth_helpers import get_auth_user, denied
+from utils.protected_files import serve_protected_upload, upload_directory
 from utils.security import hash_password
 from utils.login_rate_limits import login_rate_cleanup_worker
 
@@ -75,8 +75,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(me
 def run_migrations():
     """Автоматически добавляет нужные колонки в БД при старте и создает папку uploads."""
     try:
-        base_dir = "/data" if os.path.exists("/data") else os.path.dirname(os.path.abspath(__file__))
-        upload_dir = os.path.join(base_dir, "uploads")
+        upload_dir = upload_directory()
         os.makedirs(upload_dir, exist_ok=True)
         logging.info(f"✅ Папка для загрузок проверена/создана: {upload_dir}")
 
@@ -511,27 +510,7 @@ async def handle_health(request):
 
 # ============= СКАЧИВАНИЕ ФАЙЛОВ (API) =============
 async def handle_download(request):
-    user, err = await get_auth_user(request)
-    if err:
-        return denied(err)
-
-    filename = request.match_info.get('filename')
-    safe_filename = os.path.basename(filename)
-
-    base_dir = "/data" if os.path.exists("/data") else os.path.dirname(os.path.abspath(__file__))
-    upload_dir = os.path.join(base_dir, "uploads")
-    filepath = os.path.join(upload_dir, safe_filename)
-
-    real_upload_dir = os.path.realpath(upload_dir)
-    real_filepath = os.path.realpath(filepath)
-    if not real_filepath.startswith(real_upload_dir + os.sep):
-        logging.warning(f"Path traversal attempt: {filename}")
-        return web.Response(status=403, text="Forbidden")
-
-    if not os.path.exists(filepath):
-        return web.Response(status=404, text="File not found")
-
-    return web.FileResponse(filepath)
+    return await serve_protected_upload(request)
 
 
 # ============= APP SETUP =============

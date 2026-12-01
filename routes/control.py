@@ -221,6 +221,7 @@ async def templates(request):
         rows = await conn.fetch("""SELECT t.id,t.title,v.version,v.definition
             FROM control_templates t JOIN LATERAL
             (SELECT version,definition FROM control_template_versions WHERE template_id=t.id ORDER BY version DESC LIMIT 1) v ON TRUE
+            WHERE t.archived_at IS NULL
             ORDER BY t.id DESC LIMIT 200""")
     items = []
     for row in rows:
@@ -262,6 +263,7 @@ async def assignment_catalog(request):
         rows = await conn.fetch("""SELECT t.id,t.title,v.version,v.definition
             FROM control_templates t JOIN LATERAL
             (SELECT version,definition FROM control_template_versions WHERE template_id=t.id ORDER BY version DESC LIMIT 1) v ON TRUE
+            WHERE t.archived_at IS NULL
             ORDER BY t.title,t.id""")
     items = []
     for row in rows:
@@ -298,7 +300,7 @@ async def save_template(request):
                 tid = await conn.fetchval("INSERT INTO control_templates(title,created_by) VALUES($1,$2) RETURNING id", definition["title"], user["user_id"])
                 version = 1
             else:
-                if not await conn.fetchval("SELECT id FROM control_templates WHERE id=$1 FOR UPDATE", tid):
+                if not await conn.fetchval("SELECT id FROM control_templates WHERE id=$1 AND archived_at IS NULL FOR UPDATE", tid):
                     return web.json_response({"error": "not_found"}, status=404, headers=NO_STORE)
                 current = await conn.fetchval("SELECT MAX(version) FROM control_template_versions WHERE template_id=$1", tid)
                 if current != expected:
@@ -307,6 +309,34 @@ async def save_template(request):
                 await conn.execute("UPDATE control_templates SET title=$1 WHERE id=$2", definition["title"], tid)
             await conn.execute("INSERT INTO control_template_versions(template_id,version,definition) VALUES($1,$2,$3::jsonb)", tid, version, json.dumps(definition, ensure_ascii=False))
     return web.json_response({"id": tid, "version": version}, headers=NO_STORE)
+
+
+@routes.post("/api/control/templates/delete")
+async def delete_template(request):
+    user = await control_user(request)
+    if not user or not report_manager(user):
+        return report_error("forbidden", 403)
+    try:
+        body = await request.json()
+        if not isinstance(body, dict) or set(body) != {"id", "version"} or not valid_control_id(body["id"]) or not valid_control_id(body["version"]):
+            raise ValueError()
+    except (ValueError, TypeError):
+        return report_error("invalid_request")
+    async with db.get_pool(request.app).acquire() as conn:
+        async with conn.transaction():
+            tid = body["id"]
+            row = await conn.fetchrow("SELECT id,archived_at FROM control_templates WHERE id=$1 FOR UPDATE", tid)
+            if not row:
+                return report_error("not_found", 404)
+            if row["archived_at"] is not None:
+                return web.json_response({"ok": True}, headers=NO_STORE)
+            version = await conn.fetchval("SELECT MAX(version) FROM control_template_versions WHERE template_id=$1", tid)
+            if version != body["version"]:
+                return report_error("version_conflict", 409)
+            await conn.execute("UPDATE control_templates SET archived_at=NOW(),archived_by=$2 WHERE id=$1", tid, user["user_id"])
+            await conn.execute("""UPDATE control_schedules SET active=FALSE
+                WHERE active AND version_id IN (SELECT id FROM control_template_versions WHERE template_id=$1)""", tid)
+    return web.json_response({"ok": True}, headers=NO_STORE)
 
 
 def valid_control_id(value):
@@ -494,30 +524,33 @@ async def assign_check(request):
     if scope is not None and key not in scope:
         return web.json_response({"error":"not_found"},status=404,headers=NO_STORE)
     async with db.get_pool(request.app).acquire() as conn:
-        row = await conn.fetchrow("SELECT id,definition FROM control_template_versions WHERE template_id=$1 AND version=$2",tid,version)
-        if not row or not await conn.fetchval("SELECT 1 FROM restaurants WHERE key=$1",key):
-            return web.json_response({"error":"not_found"},status=404,headers=NO_STORE)
-        definition = json.loads(row["definition"]) if isinstance(row["definition"],str) else row["definition"]
-        if not executable_template(definition):
-            return web.json_response({"error":"Шаблон требует ещё не реализованных типов ответов или доказательств"},status=400,headers=NO_STORE)
-        if definition.get("category")=="mystery_guest":
-            guest=body.get("guest_id")
-            if not _is_hr_or_super(user):
-                if not isinstance(guest, str) or len(guest) != 64 or any(ch not in "0123456789abcdef" for ch in guest):
-                    return web.json_response({"error":"Выберите тайного гостя"},status=400,headers=NO_STORE)
-                candidates = await conn.fetch("SELECT user_id FROM users WHERE lower(btrim(position)) = $1", "тайный гость")
-                guest = next((r["user_id"] for r in candidates if hmac.compare_digest(guest_alias(r["user_id"]), guest)), None)
-            if isinstance(guest, str) and 1 <= len(guest) <= 19 and guest.isascii() and guest.isdecimal():
-                guest = int(guest)
-            if type(guest) is not int or not 0<guest<2**63:
-                return web.json_response({"error":"Укажите ID тайного гостя"},status=400,headers=NO_STORE)
-            target=await conn.fetchrow("SELECT * FROM users WHERE user_id=$1",guest)
-            if not target or not is_mystery_guest(dict(target)) or not control_allowed(dict(target)):
-                return web.json_response({"error":"Недоступный тайный гость"},status=400,headers=NO_STORE)
-        else:
-            guest=None
-        cid = await conn.fetchval("""INSERT INTO control_checks(restaurant_key,version_id,assigned_by,due_at,guest_id)
-            VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING RETURNING id""",key,row["id"],user["user_id"],due,guest)
+        async with conn.transaction():
+            if not await conn.fetchval("SELECT id FROM control_templates WHERE id=$1 AND archived_at IS NULL FOR SHARE", tid):
+                return report_error("not_found",404)
+            row = await conn.fetchrow("SELECT id,definition FROM control_template_versions WHERE template_id=$1 AND version=$2",tid,version)
+            if not row or not await conn.fetchval("SELECT 1 FROM restaurants WHERE key=$1",key):
+                return web.json_response({"error":"not_found"},status=404,headers=NO_STORE)
+            definition = json.loads(row["definition"]) if isinstance(row["definition"],str) else row["definition"]
+            if not executable_template(definition):
+                return web.json_response({"error":"Шаблон требует ещё не реализованных типов ответов или доказательств"},status=400,headers=NO_STORE)
+            if definition.get("category")=="mystery_guest":
+                guest=body.get("guest_id")
+                if not _is_hr_or_super(user):
+                    if not isinstance(guest, str) or len(guest) != 64 or any(ch not in "0123456789abcdef" for ch in guest):
+                        return web.json_response({"error":"Выберите тайного гостя"},status=400,headers=NO_STORE)
+                    candidates = await conn.fetch("SELECT user_id FROM users WHERE lower(btrim(position)) = $1", "тайный гость")
+                    guest = next((r["user_id"] for r in candidates if hmac.compare_digest(guest_alias(r["user_id"]), guest)), None)
+                if isinstance(guest, str) and 1 <= len(guest) <= 19 and guest.isascii() and guest.isdecimal():
+                    guest = int(guest)
+                if type(guest) is not int or not 0<guest<2**63:
+                    return web.json_response({"error":"Укажите ID тайного гостя"},status=400,headers=NO_STORE)
+                target=await conn.fetchrow("SELECT * FROM users WHERE user_id=$1",guest)
+                if not target or not is_mystery_guest(dict(target)) or not control_allowed(dict(target)):
+                    return web.json_response({"error":"Недоступный тайный гость"},status=400,headers=NO_STORE)
+            else:
+                guest=None
+            cid = await conn.fetchval("""INSERT INTO control_checks(restaurant_key,version_id,assigned_by,due_at,guest_id)
+                VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING RETURNING id""",key,row["id"],user["user_id"],due,guest)
     return web.json_response({"id":cid},status=201 if cid else 409,headers=NO_STORE)
 
 @routes.post("/api/control/checks")
@@ -1322,6 +1355,9 @@ async def generate_scheduled_checks(app):
             rows=await conn.fetch("""SELECT * FROM control_schedules WHERE active AND next_due<=NOW()+INTERVAL '24 hours'
                 ORDER BY next_due LIMIT 100 FOR UPDATE SKIP LOCKED""")
             for row in rows:
+                if not await conn.fetchval("""SELECT t.id FROM control_templates t JOIN control_template_versions v ON v.template_id=t.id
+                    WHERE v.id=$1 AND t.archived_at IS NULL FOR SHARE OF t SKIP LOCKED""", row["version_id"]):
+                    continue
                 due=row["next_due"]
                 await conn.execute("""INSERT INTO control_checks(restaurant_key,version_id,assigned_by,due_at)
                     VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING""",row["restaurant_key"],row["version_id"],row["created_by"],due)
@@ -1368,16 +1404,19 @@ async def save_schedule(request):
     if scope is not None and key not in scope:
         return web.json_response({"error":"not_found"},status=404,headers=NO_STORE)
     async with db.get_pool(request.app).acquire() as conn:
-        row=await conn.fetchrow("SELECT id,definition FROM control_template_versions WHERE template_id=$1 AND version=$2",tid,version)
-        if not row or not await conn.fetchval("SELECT 1 FROM restaurants WHERE key=$1",key):
-            return web.json_response({"error":"not_found"},status=404,headers=NO_STORE)
-        definition=json.loads(row["definition"]) if isinstance(row["definition"],str) else row["definition"]
-        if not executable_template(definition):
-            return web.json_response({"error":"unsupported_template"},status=400,headers=NO_STORE)
-        if definition.get("category")=="mystery_guest":
-            return web.json_response({"error":"Назначьте тайного гостя вручную"},status=400,headers=NO_STORE)
-        sid=await conn.fetchval("""INSERT INTO control_schedules(restaurant_key,version_id,created_by,frequency,next_due,anchor_day)
-            VALUES($1,$2,$3,$4,$5,$6) RETURNING id""",key,row["id"],user["user_id"],freq,due,due.astimezone(ZoneInfo("Europe/Moscow")).day)
+        async with conn.transaction():
+            if not await conn.fetchval("SELECT id FROM control_templates WHERE id=$1 AND archived_at IS NULL FOR SHARE", tid):
+                return report_error("not_found",404)
+            row=await conn.fetchrow("SELECT id,definition FROM control_template_versions WHERE template_id=$1 AND version=$2",tid,version)
+            if not row or not await conn.fetchval("SELECT 1 FROM restaurants WHERE key=$1",key):
+                return web.json_response({"error":"not_found"},status=404,headers=NO_STORE)
+            definition=json.loads(row["definition"]) if isinstance(row["definition"],str) else row["definition"]
+            if not executable_template(definition):
+                return web.json_response({"error":"unsupported_template"},status=400,headers=NO_STORE)
+            if definition.get("category")=="mystery_guest":
+                return web.json_response({"error":"Назначьте тайного гостя вручную"},status=400,headers=NO_STORE)
+            sid=await conn.fetchval("""INSERT INTO control_schedules(restaurant_key,version_id,created_by,frequency,next_due,anchor_day)
+                VALUES($1,$2,$3,$4,$5,$6) RETURNING id""",key,row["id"],user["user_id"],freq,due,due.astimezone(ZoneInfo("Europe/Moscow")).day)
     return web.json_response({"id":sid},status=201,headers=NO_STORE)
 
 @routes.post("/api/control/schedules/pause")
@@ -2442,6 +2481,7 @@ async def self_start_catalog(request):
             FROM control_templates t JOIN LATERAL
             (SELECT version,definition FROM control_template_versions
              WHERE template_id=t.id ORDER BY version DESC LIMIT 1) v ON TRUE
+            WHERE t.archived_at IS NULL
             ORDER BY t.title,t.id""")
     templates=[]
     for row in rows:
@@ -2480,6 +2520,8 @@ async def self_start_check(request):
                 return report_error("not_found",404)
             restaurant=await conn.fetchrow("SELECT key,name FROM restaurants WHERE key=$1",key)
             if not restaurant:
+                return report_error("not_found",404)
+            if not await conn.fetchval("SELECT id FROM control_templates WHERE id=$1 AND archived_at IS NULL FOR SHARE", tid):
                 return report_error("not_found",404)
             row=await conn.fetchrow("""SELECT id,version,definition FROM control_template_versions
                 WHERE template_id=$1 ORDER BY version DESC LIMIT 1""",tid)

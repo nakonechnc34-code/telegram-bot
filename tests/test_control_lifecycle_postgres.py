@@ -730,16 +730,19 @@ def test_operational_network_as_of_audit_and_scope():
                 real_renderer=control_operational_pdf.render_operational_pdf
                 seen=[]
                 def render(report,evidence):
+                    assert all(v["correction"] is None for v in report["violations"])
+                    assert "Просрочено доступных задач" not in report["management_summary"]
+                    assert "Часть сведений об устранении" not in report["management_summary"]
                     seen.append(evidence)
                     return real_renderer(report,evidence)
                 with patch.object(control_operational_pdf,"render_operational_pdf",side_effect=render):
                     await pdf(token_hr,cid)
-                    assert set(seen[-1].values())=={before,after}
+                    assert set(seen[-1].values())=={before}
                     await pdf(token_admin,cid,photo_ids=[999999])
-                    assert set(k[0] for k in seen[-1])=={"before","after"}
-                    assert set(seen[-1].values())=={before,after}
+                    assert set(k[0] for k in seen[-1])=={"before"}
+                    assert set(seen[-1].values())=={before}
                     await pdf(token_local,cid)
-                    assert set(seen[-1].values())=={before,after}
+                    assert set(seen[-1].values())=={before}
                     await pool.execute("UPDATE control_tasks SET assignee_id=$2 WHERE id=$1",task,uid)
                     await pdf(token_local,cid)
                     assert list(seen[-1].values())==[before]
@@ -750,7 +753,7 @@ def test_operational_network_as_of_audit_and_scope():
                 await pool.execute("UPDATE users SET permissions='{}'::jsonb WHERE user_id=$1",uid+3)
                 await report(token_hr,cid,403)
                 await pdf(token_hr,cid,403)
-                print("Operational PDF: scoped before and after evidence and unauthorized downloads verified")
+                print("Operational PDF: scoped original evidence, no correction evidence and unauthorized downloads verified")
                 print("Operational network: 90-day cutoff, latest per site, version isolation, unscored and scoped access verified")
         finally:
             if template is not None:

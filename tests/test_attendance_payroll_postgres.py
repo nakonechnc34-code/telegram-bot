@@ -1044,3 +1044,64 @@ def test_workspace_settings_postgres(monkeypatch):
     finally:
         conn.rollback()
         conn.close()
+
+
+def test_approval_overview_scoped_live_and_frozen_minutes_postgres(monkeypatch):
+    from contextlib import nullcontext
+    from datetime import date
+    from routes import timesheet
+    dsn = os.getenv("ATTENDANCE_TEST_DSN")
+    if not dsn:
+        pytest.skip("ATTENDANCE_TEST_DSN not configured")
+    conn = psycopg2.connect(dsn)
+    try:
+        with conn.cursor() as cur:
+            cur.execute("""
+                CREATE TEMP TABLE timesheet_rounding_settings (singleton boolean PRIMARY KEY, step_minutes integer);
+                INSERT INTO timesheet_rounding_settings VALUES (TRUE,5);
+                CREATE TEMP TABLE restaurants (key text PRIMARY KEY, name text, territory_manager_id bigint);
+                INSERT INTO restaurants VALUES ('a','A',10),('b','B',20),('c','C',10),('d','D',10);
+                CREATE TEMP TABLE users (user_id bigint PRIMARY KEY, position text, restaurant_key text, login text, is_fired boolean);
+                INSERT INTO users VALUES (1,'Cook','a','cook',false),
+                    (2,'Тайный гость','a','guest',false),(3,'Cook','a','former_guest',false),
+                    (4,'Cook','a','fired',true),(5,'Cook','a',NULL,false);
+                CREATE TEMP TABLE control_guest_identity_history (user_id bigint);
+                INSERT INTO control_guest_identity_history VALUES (3);
+                CREATE TEMP TABLE timesheet_records (user_id bigint,work_date date,restaurant_key text,hours numeric);
+                INSERT INTO timesheet_records VALUES (1,'2026-11-02',NULL,2),(1,'2026-12-01','a',9),
+                    (2,'2026-11-01','a',8),(3,'2026-11-01','a',8),(4,'2026-11-01','a',8),(5,'2026-11-01','a',8);
+                CREATE TEMP TABLE attendance_import_days (user_id bigint,work_date date,restaurant_key text,status text,worked_minutes integer);
+                INSERT INTO attendance_import_days VALUES (1,'2026-11-01','a','work',122),
+                    (1,'2026-11-01','b','work',81),(1,'2026-11-03','c','work',60);
+                CREATE TEMP TABLE timesheet_approvals (restaurant_key text,month_start date,status text,revision integer);
+                INSERT INTO timesheet_approvals VALUES ('b','2026-11-01','pending',1),('c','2026-11-01','approved',2);
+                CREATE TEMP TABLE timesheet_accrual_snapshots (restaurant_key text,month_start date,revision integer,user_id bigint,position text,worked_minutes integer);
+                INSERT INTO timesheet_accrual_snapshots VALUES ('c','2026-11-01',2,1,'Cook',75),
+                    ('c','2026-11-01',1,1,'Cook',999),('c','2026-11-01',2,2,'Cook',999),
+                    ('c','2026-11-01',2,3,'Cook',999),('c','2026-10-01',2,1,'Cook',999);
+            """)
+        monkeypatch.setattr(timesheet,"get_conn",lambda: nullcontext(conn))
+        month = date(2026,11,1)
+        hr = {"user_id":99,"is_admin":True,"position":"HR"}
+        tu = {"user_id":10,"position":"Территориальный управляющий"}
+        def overview(actor):
+            return {r["key"]:r for r in timesheet._sync_approval_overview(actor,month)}
+        all_rows = overview(hr)
+        assert {k:r["worked_minutes"] for k,r in all_rows.items()} == {"a":243,"b":82,"c":75,"d":0}
+        assert all_rows["b"]["can_review"] and all_rows["b"]["can_approve"]
+        own = overview(tu)
+        assert set(own) == {"a","c","d"}
+        assert own["a"]["can_confirm_tu"] and not own["a"]["can_review"]
+        assert not own["c"]["can_confirm_tu"] and not own["c"]["can_approve"]
+        assert all("territory_manager_id" not in r for r in all_rows.values())
+        assert overview({"user_id":1,"position":"Cook"}) == {}
+        assert overview({**hr,"is_fired":True}) == {}
+        with conn.cursor() as cur:
+            cur.execute("UPDATE timesheet_rounding_settings SET step_minutes=60")
+            cur.execute("UPDATE attendance_import_days SET worked_minutes=600 WHERE restaurant_key='c'")
+        changed = overview(hr)
+        assert changed["c"]["worked_minutes"] == 75
+        assert changed["a"]["worked_minutes"] != all_rows["a"]["worked_minutes"]
+    finally:
+        conn.rollback()
+        conn.close()

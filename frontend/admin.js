@@ -2852,7 +2852,7 @@ function bindMedicalDocuments(uid, token, catalogs = {}) {
 async function loadSecurityOverview() {
     if(!canPublish())return;
     const token=getToken(),host=$('page-content');
-    host.innerHTML='<div class="neu-card"><div class="neu-card__header"><div class="neu-card__header-title">Антивирусная защита медицинских документов</div><button id="sec-refresh" class="btn btn--ghost" type="button">Обновить</button></div><div id="sec-overview" aria-live="polite"></div></div>';
+    host.innerHTML='<div class="neu-card"><div class="neu-card__header"><div class="neu-card__header-title">Антивирусная защита медицинских документов</div><button id="sec-refresh" class="btn btn--ghost" type="button">Обновить</button></div><div id="sec-overview" aria-live="polite"></div></div><div class="neu-card" style="margin-top:16px"><div class="neu-card__header"><div class="neu-card__header-title">Инциденты безопасности</div><button id="incident-refresh" type="button" class="btn btn--ghost">Обновить</button></div><div id="incident-center" aria-live="polite"></div></div>';
     const root=$('sec-overview'),refresh=$('sec-refresh');
     const alive=()=>root.isConnected&&host.dataset.page==='security'&&token===getToken()&&canPublish();
     const available={available:'Доступен',unavailable:'Недоступен',not_configured:'Не настроен',busy:'Проверка занята'};
@@ -2889,6 +2889,61 @@ async function loadSecurityOverview() {
             $('sec-filter').addEventListener('change',render);render();
         }catch(e){if(alive())root.textContent='Не удалось получить сведения о безопасности.';}
         finally{busy=false;if(alive())refresh.disabled=false;}
+    };
+    refresh.addEventListener('click',load);await Promise.all([load(),bindSecurityIncidents(token,host)]);
+}
+
+
+async function bindSecurityIncidents(token,host) {
+    const root=$('incident-center'),refresh=$('incident-refresh');
+    if(!root||!refresh)return;
+    const alive=()=>root.isConnected&&host.dataset.page==='security'&&getToken()===token&&canPublish();
+    const kinds={blocked_file:'Блокировка документа',scanner_unavailable:'Недоступность сканера',signature_stale:'Устаревшая база'};
+    const states={open:'Новый',acknowledged:'В работе',resolved:'Закрыт'};
+    const actions={created:'Создан',acknowledged:'Принят в работу',resolved:'Закрыт',recovered:'Восстановление обнаружено',recurred:'Повторный сбой'};
+    let busy=false;
+    const disable=value=>{busy=value;refresh.disabled=value;root.querySelectorAll('button').forEach(b=>b.disabled=value);};
+    const load=async()=>{
+        if(!alive()||busy)return;
+        disable(true);root.textContent='Загрузка…';
+        try{
+            const data=await api('/api/admin/security/incidents',{});
+            if(!alive())return;
+            const counts=data.counts||{},rows=Array.isArray(data.incidents)?data.incidents:[];
+            root.innerHTML='<p><strong>Новые: '+esc(counts.open??'—')+'</strong> · В работе: '+esc(counts.acknowledged??'—')+' · Закрытые: '+esc(counts.resolved??'—')+'</p>'+
+                (Number(counts.open)>0?'<p role="alert" class="form-hint error">Есть новые инциденты, требующие рассмотрения.</p>':'')+
+                '<div class="table-wrap"><table class="t"><thead><tr><th>Инцидент</th><th>Создан</th><th>Статус</th><th>Восстановление</th><th>Действия</th></tr></thead><tbody id="incident-rows"></tbody></table></div><div id="incident-history"></div><p id="incident-error" class="form-hint error" role="status"></p>'+
+                (data.truncated?'<p class="form-hint">Показаны до 100 инцидентов, незакрытые в начале списка.</p>':'');
+            const tbody=$('incident-rows');
+            for(const item of rows){
+                if(typeof item.id!=='string'||!/^[1-9][0-9]{0,18}$/.test(item.id))continue;
+                const row=tbody.insertRow();
+                for(const v of [kinds[item.kind]||'—',fmtDate(item.created_at,true),states[item.status]||'—',item.recovered_at?fmtDate(item.recovered_at,true):'—'])row.insertCell().textContent=v;
+                const cell=row.insertCell();
+                const add=(label,action)=>{
+                    const btn=document.createElement('button');btn.className='btn btn--sm btn--ghost';btn.type='button';btn.textContent=label;cell.append(btn);
+                    btn.addEventListener('click',async()=>{
+                        if(!alive()||busy)return;
+                        if(action!=='history'&&!window.confirm(action==='acknowledged'?'Принять инцидент в работу?':'Подтверждаете завершение проверки и закрытие инцидента?'))return;
+                        disable(true);$('incident-error').textContent='';
+                        try{
+                            const result=await api('/api/admin/security/incidents/action',{incident_id:item.id,action,confirmed:true});
+                            if(!alive())return;
+                            if(action==='history'){
+                                const history=Array.isArray(result.history)?result.history:[];
+                                $('incident-history').innerHTML='<h3>История инцидента №'+esc(item.id)+'</h3>'+history.map(h=>'<p>'+esc(fmtDate(h.created_at,true))+' · '+esc(actions[h.action]||'—')+' · '+esc(h.actor_id??'Система')+'</p>').join('')+(result.truncated?'<p>История ограничена последними 100 событиями.</p>':'');
+                            }else{disable(false);await load();}
+                        }catch(e){if(alive())$('incident-error').textContent='Не удалось выполнить действие. Обновите список и проверьте состояние инцидента.';}
+                        finally{if(alive())disable(false);}
+                    });
+                };
+                add('История','history');
+                if(item.status==='open')add('В работу','acknowledged');
+                if(item.status==='acknowledged'&&(item.kind==='blocked_file'||item.recovered_at))add('Закрыть','resolved');
+            }
+            if(!tbody.rows.length){const row=tbody.insertRow();const cell=row.insertCell();cell.colSpan=5;cell.textContent='Нет инцидентов';}
+        }catch(e){if(alive())root.textContent='Не удалось получить список инцидентов.';}
+        finally{if(alive())disable(false);}
     };
     refresh.addEventListener('click',load);await load();
 }

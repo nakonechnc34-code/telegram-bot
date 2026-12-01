@@ -1032,14 +1032,14 @@ async def task_evidence(request):
             tid, scope, manager, user["user_id"])
         if not task:
             return web.json_response({"error": "not_found"}, status=404, headers=NO_STORE)
-        before = await conn.fetchrow("SELECT p.id,p.created_at FROM control_check_photos p JOIN control_checks c ON c.id=p.check_id WHERE p.check_id=$1 AND p.question_key=$2 AND ($3::boolean OR control_guest_evidence_public(c))",
+        before = await conn.fetch("SELECT p.id,p.created_at FROM control_check_photos p JOIN control_checks c ON c.id=p.check_id WHERE p.check_id=$1 AND p.question_key=$2 AND ($3::boolean OR control_guest_evidence_public(c)) ORDER BY p.gallery_slot,p.id",
             task["check_id"], task["question_key"],_is_hr_or_super(user))
         after = await conn.fetch("SELECT p.id,p.created_at FROM control_task_photos p JOIN control_tasks t ON t.id=p.task_id JOIN control_checks c ON c.id=t.check_id WHERE p.task_id=$1 AND ($2::boolean OR control_guest_evidence_public(c)) ORDER BY p.id DESC LIMIT 100", tid,_is_hr_or_super(user))
         history = await conn.fetch("""SELECT h.action,CASE WHEN $2::boolean OR control_guest_evidence_public(c) THEN h.details->>'comment' ELSE NULL END AS comment,h.created_at
             FROM control_task_history h JOIN control_tasks t ON t.id=h.task_id JOIN control_checks c ON c.id=t.check_id WHERE h.task_id=$1 ORDER BY h.id DESC LIMIT 100""", tid,_is_hr_or_super(user))
     def photo(r):
         return {"id": str(r["id"]), "created_at": r["created_at"].isoformat()}
-    return web.json_response({"before": photo(before) if before else None,
+    return web.json_response({"before": photo(before[0]) if before else None, "before_photos": [photo(r) for r in before],
         "after": [photo(r) for r in after], "history": [{"action": r["action"], "comment": r["comment"] or "",
         "created_at": r["created_at"].isoformat()} for r in history]}, headers=NO_STORE)
 
@@ -1736,9 +1736,9 @@ async def task_photos(request):
             WHERE t.id=$1 AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) AND ($3::boolean OR t.assignee_id=$4)""",tid,scope,task_manager(user),user["user_id"])
         if not task:
             return web.json_response({"error":"not_found"},status=404,headers=NO_STORE)
-        before=await conn.fetchrow("SELECT p.id,CASE WHEN $3::boolean OR (c.guest_id IS NULL AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history u WHERE u.user_id=p.uploaded_by)) THEN p.uploaded_by ELSE NULL END AS uploaded_by,p.created_at FROM control_check_photos p JOIN control_checks c ON c.id=p.check_id WHERE p.check_id=$1 AND p.question_key=$2 AND ($3::boolean OR control_guest_evidence_public(c))",task["check_id"],task["question_key"],_is_hr_or_super(user))
+        before = await conn.fetch("SELECT p.id,CASE WHEN $3::boolean OR (c.guest_id IS NULL AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history u WHERE u.user_id=p.uploaded_by)) THEN p.uploaded_by ELSE NULL END AS uploaded_by,p.created_at FROM control_check_photos p JOIN control_checks c ON c.id=p.check_id WHERE p.check_id=$1 AND p.question_key=$2 AND ($3::boolean OR control_guest_evidence_public(c)) ORDER BY p.gallery_slot,p.id",task["check_id"],task["question_key"],_is_hr_or_super(user))
         after=await conn.fetch("SELECT p.id,CASE WHEN $2::boolean OR NOT EXISTS (SELECT 1 FROM control_guest_identity_history u WHERE u.user_id=p.uploaded_by) THEN p.uploaded_by ELSE NULL END AS uploaded_by,p.created_at FROM control_task_photos p JOIN control_tasks t ON t.id=p.task_id JOIN control_checks c ON c.id=t.check_id WHERE p.task_id=$1 AND ($2::boolean OR control_guest_evidence_public(c)) ORDER BY p.id DESC LIMIT 100",tid,_is_hr_or_super(user))
-    return web.json_response({"before":journal_json(before) if before else None,"after":[journal_json(p) for p in after]},headers=NO_STORE)
+    return web.json_response({"before":journal_json(before[0]) if before else None,"before_photos":[journal_json(p) for p in before],"after":[journal_json(p) for p in after]},headers=NO_STORE)
 
 @routes.get("/api/control/task-photos/{id:\\d+}")
 async def get_task_photo(request):

@@ -15,6 +15,7 @@ from utils.auth_helpers import (
     _extract_token, _web_session_hash
 )
 from utils.security import hash_password, verify_password
+from utils.protected_files import serve_protected_upload, upload_directory
 from routes.medbooks import (
     compute_medbook_status, entry_status, _mb_items, _sync_get_medbook_refs
 )
@@ -632,8 +633,7 @@ async def handle_admin_upload(request):
             return web.json_response({"error": "invalid_file_type"}, status=400)
 
         new_name = f"{uuid.uuid4().hex}{ext}"
-        data_dir = os.getenv("DATA_DIR", "/data")
-        upload_dir = os.path.join(data_dir, "uploads")
+        upload_dir = upload_directory()
         os.makedirs(upload_dir, exist_ok=True)
         file_path = os.path.join(upload_dir, new_name)
 
@@ -651,35 +651,7 @@ async def handle_admin_upload(request):
 
 @routes.get('/uploads/{filename}')
 async def handle_uploaded_file(request):
-    user, err = await get_auth_user(request)
-    if err:
-        return web.Response(status=401, text="Unauthorized")
-
-    filename = request.match_info['filename']
-    data_dir = os.getenv("DATA_DIR", "/data")
-    upload_dir = os.path.abspath(os.path.join(data_dir, "uploads"))
-    safe_path = os.path.abspath(os.path.join(upload_dir, os.path.basename(filename)))
-
-    if not safe_path.startswith(upload_dir + os.sep):
-        return web.Response(status=403)
-    if not os.path.exists(safe_path):
-        return web.Response(status=404)
-
-    ext = os.path.splitext(safe_path)[1].lower()
-    headers = {}
-    if ext not in IMAGE_EXTENSIONS:
-        orig_name = request.query.get("name") or os.path.basename(filename)
-        headers["Content-Disposition"] = f'attachment; filename="{orig_name}"'
-    else:
-        if ext in ('.jpg', '.jpeg'):
-            headers["Content-Type"] = "image/jpeg"
-        elif ext == '.png':
-            headers["Content-Type"] = "image/png"
-        elif ext == '.gif':
-            headers["Content-Type"] = "image/gif"
-        elif ext == '.webp':
-            headers["Content-Type"] = "image/webp"
-    return web.FileResponse(safe_path, headers=headers)
+    return await serve_protected_upload(request)
 
 
 def _sync_get_user(user_id):

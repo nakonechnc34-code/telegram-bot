@@ -1,4 +1,6 @@
 import os
+import base64
+import json
 import secrets
 from contextlib import contextmanager
 from pathlib import Path
@@ -8,6 +10,7 @@ from psycopg2 import sql
 import pytest
 
 from utils import medical_documents as docs
+from utils.medical_encryption import MedicalEncryptionError
 
 
 @pytest.fixture
@@ -15,6 +18,8 @@ def medical_db(monkeypatch):
     dsn = os.getenv("WEB_SESSION_TEST_DSN")
     if not dsn:
         pytest.skip("WEB_SESSION_TEST_DSN is not configured")
+    monkeypatch.setenv("MEDICAL_ENCRYPTION_KEYS", json.dumps({"fixture-v1": base64.b64encode(secrets.token_bytes(32)).decode("ascii")}))
+    monkeypatch.setenv("MEDICAL_ENCRYPTION_ACTIVE_KEY", "fixture-v1")
     schema = "medical_test_" + secrets.token_hex(8)
     conn = psycopg2.connect(dsn)
     migrations = Path(__file__).resolve().parents[1] / "database"
@@ -27,6 +32,7 @@ def medical_db(monkeypatch):
                 for _ in range(2):
                     cur.execute((migrations / "033_medical_documents.sql").read_text())
                     cur.execute((migrations / "034_medical_document_versions.sql").read_text())
+                    cur.execute((migrations / "035_medical_encryption.sql").read_text())
                 cur.execute("""
                     INSERT INTO users(user_id,full_name,login,position,restaurant_key,is_admin,is_super_admin,permissions)
                     VALUES
@@ -139,3 +145,30 @@ def test_medical_version_chain_preserves_reference_and_old_payload(medical_db):
         with medical_db.cursor() as cur:
             cur.execute("SELECT COUNT(*) FROM medical_document_audit WHERE action='replace'")
             assert cur.fetchone()[0] == 1
+
+
+def test_database_contains_only_ciphertext_and_detects_tampering(medical_db):
+    payload = b"%PDF-1.7 synthetic fixture"
+    doc = docs.store_document(1,5,"application/pdf",payload)
+    with medical_db:
+        with medical_db.cursor() as cur:
+            cur.execute("SELECT payload,encryption_key_id,encryption_nonce,plaintext_size FROM medical_documents WHERE id=%s",(doc,))
+            encrypted,key,nonce,size = cur.fetchone()
+            assert bytes(encrypted) != payload
+            assert len(encrypted) == len(payload)+16
+            assert key == "fixture-v1" and len(nonce)==12 and size==len(payload)
+    assert docs.download_document(1,5,doc)==("application/pdf",payload)
+    execute(medical_db,"UPDATE medical_documents SET payload=set_byte(payload,0,get_byte(payload,0)#1) WHERE id=%s",(doc,))
+    with pytest.raises(MedicalEncryptionError):
+        docs.download_document(1,5,doc)
+
+
+def test_missing_key_prevents_writes_and_plaintext_reads(medical_db, monkeypatch):
+    monkeypatch.delenv("MEDICAL_ENCRYPTION_KEYS")
+    with pytest.raises(MedicalEncryptionError):
+        docs.store_document(1,5,"application/pdf",b"%PDF-fixture")
+    assert docs.list_documents(1,5)["documents"] == []
+    execute(medical_db,"INSERT INTO medical_documents(id,employee_id,media_type,payload) VALUES (%s,5,'application/pdf',%s)",
+            ("12345678-1234-4234-8234-123456789abc",b"%PDF-old"))
+    with pytest.raises(MedicalEncryptionError):
+        docs.download_document(1,5,"12345678-1234-4234-8234-123456789abc")

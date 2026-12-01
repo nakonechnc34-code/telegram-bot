@@ -143,7 +143,7 @@ def _sync_create_user(data, existing_logins, admin_id=None):
     if restaurant_key:
         with get_conn() as conn:
             with conn.cursor() as cur:
-                cur.execute("SELECT key FROM restaurants WHERE key = %s", (restaurant_key,))
+                cur.execute("SELECT key FROM restaurants WHERE key = %s AND COALESCE(force_status, 'open') <> 'closed'", (restaurant_key,))
                 if not cur.fetchone():
                     return None, "invalid_restaurant"
     pw_hash = hash_password(data["password"])
@@ -242,6 +242,14 @@ def _sync_update_user(uid, updates):
         return "invalid_payment_type"
     with get_conn() as conn:
         with conn.cursor() as cur:
+            # Preserve existing assignments for closed units, but reject transfers into them.
+            if updates.get("restaurant_key"):
+                cur.execute("""SELECT 1 FROM restaurants r WHERE r.key = %s
+                    AND (COALESCE(r.force_status, 'open') <> 'closed' OR EXISTS (
+                        SELECT 1 FROM users u WHERE u.user_id = %s AND u.restaurant_key = r.key))""",
+                    (updates["restaurant_key"], uid))
+                if not cur.fetchone():
+                    return "invalid_restaurant"
             # Serialize role and permission changes for the same employee.
             if "position" in updates or "guest_control_access" in updates:
                 cur.execute("SELECT position, COALESCE(is_fired,FALSE), COALESCE(is_super_admin,FALSE) FROM users WHERE user_id = %s FOR UPDATE", (uid,))

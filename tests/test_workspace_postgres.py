@@ -14,7 +14,7 @@ from psycopg2 import sql
 import pytest
 
 from config import PERM_KEYS
-from routes import content, core, medbooks
+from routes import content, core, medbooks, users
 
 
 @pytest.fixture
@@ -176,3 +176,17 @@ def test_public_content_excludes_closed_restaurants_and_office(workspace_db, mon
     for handler, key in [(content.handle_news, "news"), (content.handle_standards, "standards")]:
         result = asyncio.run(handler(req({})))
         assert {item["id"] for item in json.loads(result.text)[key]} == {3, 10, 11}
+
+
+def test_closed_restaurant_rejects_new_staff_assignment(workspace_db, monkeypatch):
+    monkeypatch.setattr(users, "get_conn", workspace_db)
+    with workspace_db() as conn, conn.cursor() as cur:
+        cur.execute("""ALTER TABLE restaurants ADD COLUMN force_status text DEFAULT 'open';
+            UPDATE restaurants SET force_status='closed' WHERE key='b'""")
+    assert users._sync_update_user(4, {"restaurant_key": "b"}) == "invalid_restaurant"
+    assert users._sync_update_user(5, {"restaurant_key": "b"}) is None
+    assert users._sync_update_user(5, {"restaurant_key": "a"}) is None
+    assert read(workspace_db, "SELECT restaurant_key FROM users WHERE user_id IN (4,5) ORDER BY user_id") == [("a",), ("a",)]
+    with workspace_db() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE restaurants SET force_status='open' WHERE key='b'")
+    assert users._sync_update_user(4, {"restaurant_key": "b"}) is None

@@ -1021,8 +1021,8 @@ async def check_draft(request):
                 return web.json_response({"revision": revision}, headers=NO_STORE)
             draft = await private_check_draft(conn,row["id"],user["user_id"])
             photos = await conn.fetch("SELECT id,question_key,gallery_slot FROM control_check_photos WHERE check_id=$1 ORDER BY question_key,gallery_slot", row["id"])
-            retained_receipt = row["report_state"] == "rework" and await conn.fetchval("SELECT EXISTS(SELECT 1 FROM control_check_receipts WHERE check_id=$1)",row["id"])
-            return web.json_response({"revision": revision, "draft": draft, "retained_receipt": bool(retained_receipt),
+            retained_receipt = row.get("report_state") == "rework" and await conn.fetchval("SELECT EXISTS(SELECT 1 FROM control_check_receipts WHERE check_id=$1)",row["id"])
+            return web.json_response({"revision": revision, "draft": draft, **({"retained_receipt": True} if retained_receipt else {}),
                                       "photo_keys": list(dict.fromkeys(p["question_key"] for p in photos)),
                                       "photos": [{"id": str(p["id"]), "question_key": p["question_key"], "gallery_slot": p["gallery_slot"]} for p in photos]}, headers=NO_STORE)
 

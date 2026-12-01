@@ -2645,7 +2645,7 @@ async function loadProtectedFiles() {
                 }).join('')||'<tr><td colspan="4" class="empty">Связанные материалы не найдены</td></tr>')+
                 '</tbody></table></div>'+(data.references_truncated?'<p class="form-hint">Показаны первые 200 связей.</p>':'')+
                 '<h3>История действий</h3><div class="table-wrap"><table class="t"><thead><tr><th>Дата</th><th>Действие</th><th>Материал</th><th>ID администратора</th></tr></thead><tbody>'+
-                (history.map(r=>'<tr><td>'+esc(fmtDate(r.created_at,true))+'</td><td>'+esc(r.action==='approve'?'Согласование':'Отзыв')+'</td><td>'+esc(kindNames[r.kind]||r.kind)+' №'+esc(r.material_id)+'</td><td>'+esc(r.actor_id)+'</td></tr>').join('')||'<tr><td colspan="4" class="empty">Нет действий</td></tr>')+
+                (history.map(r=>'<tr><td>'+esc(fmtDate(r.created_at,true))+'</td><td>'+esc(r.action==='approve'?'Согласование':r.action==='auto_revoke'?'Автоматический отзыв':'Отзыв')+'</td><td>'+esc(kindNames[r.kind]||r.kind)+' №'+esc(r.material_id)+'</td><td>'+esc(r.actor_id??'Система')+'</td></tr>').join('')||'<tr><td colspan="4" class="empty">Нет действий</td></tr>')+
                 '</tbody></table></div>'+(data.history_truncated?'<p class="form-hint">Показаны последние 100 действий.</p>':'');
             for (const btn of root.querySelectorAll('[data-pf-approve],[data-pf-revoke]')) {
                 btn.addEventListener('click', async () => {

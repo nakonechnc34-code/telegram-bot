@@ -1540,7 +1540,10 @@ async function loadApprovalOverview() {
             };
             const head=document.createElement('div'), actions=document.createElement('div');
             const identity=document.createElement('div'), territory=document.createElement('p');
-            territory.className='muted mini';territory.textContent=staffTerritory(item.key);
+            territory.className='muted';
+            const minutes = item.worked_minutes;
+            const hoursLabel = Number.isSafeInteger(minutes) && minutes >= 0 ? accrualHours(minutes/60) : 'Часы недоступны';
+            territory.textContent=staffTerritory(item.key)+' · '+hoursLabel;
             identity.append(title,territory);
             head.className='panelhead';head.append(identity,badge);
             actions.className='actions';actions.append(button);

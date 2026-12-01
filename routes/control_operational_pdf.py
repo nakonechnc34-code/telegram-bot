@@ -160,6 +160,8 @@ class Layout:
         self.text(M+36,32,"ВОККЕР",12,"OpB")
         self.text(M+36,46,"CONTROL",9,"OpB",RED)
         self.text(W-M,36,"ОТЧЁТ · WC-"+self.r["id"],8,"OpS",MUTED,"right")
+        if self.r.get("report_revision"):
+            self.text(W-M,49,"Редакция № "+str(self.r["report_revision"]),8,"OpS",MUTED,"right")
         self.line(M,70,W-M,70)
 
     def finish(self):

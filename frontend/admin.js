@@ -80,7 +80,7 @@ new MutationObserver(syncProtectedMedia).observe(document.documentElement, {
   childList: true, subtree: true, attributes: true, attributeFilter: ['data-protected-media']
 });
 window.addEventListener('storage', event => {
-  if (event.key === TOKEN_KEY || event.key === null) clearProtectedMedia();
+  if (event.key === TOKEN_KEY || event.key === null) { clearProtectedMedia(); stopSecurityNotifications(); }
 });
 
 let _cacheData = {};

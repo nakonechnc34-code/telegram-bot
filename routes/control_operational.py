@@ -82,7 +82,7 @@ def compare_repeats(definition, sections, history, section_builder):
 
 
 def build_report(row, definition, sections, history, tasks, generated_at,
-                 network_comparison=None, repeat_analysis=None):
+                 network_comparison=None, repeat_analysis=None, *, include_correction_summary=True):
     """Build from a consistent database snapshot and existing scoring rules.
 
     Task rows must already be authorized. Missing task data never means resolved.
@@ -131,10 +131,11 @@ def build_report(row, definition, sections, history, tasks, generated_at,
     if network_comparison and network_comparison["rank"] is not None:
         messages.append(f"Место среди сопоставимых ресторанов: {network_comparison['rank']} из {network_comparison['scored_restaurants']}.")
     overdue = sum(bool(v["correction"] and v["correction"]["overdue"]) for v in violations)
-    if statuses:
-        messages.append(f"Просрочено доступных задач: {overdue}.")
-    if len(task_map) < len(violations):
-        messages.append("Часть сведений об устранении недоступна или отсутствует.")
+    if include_correction_summary:
+        if statuses:
+            messages.append(f"Просрочено доступных задач: {overdue}.")
+        if len(task_map) < len(violations):
+            messages.append("Часть сведений об устранении недоступна или отсутствует.")
     return {
         "schema_version": "operational-3.0",
         "id": str(row["id"]), "online_url": report_url(row["id"]), "restaurant_name": row["restaurant_name"],

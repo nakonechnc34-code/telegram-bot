@@ -94,9 +94,12 @@ for(const width of [1440,390]){
     await page.locator('#monthly-accrual-territory').selectOption('20');
     await expect(page.locator('#monthly-accrual-rows tr')).toHaveCount(1);
     await expect(page.locator('#monthly-total')).toHaveText(/3\s300,01 ₽/);
+    await expect(page.locator('#monthly-accrual-rows tr').first().locator('td').nth(3)).toHaveText('8 ч');
     await page.locator('#monthly-accrual-rows button').click();
     await expect(page.locator('#monthly-accrual-detail')).toBeVisible();
     await expect(page.locator('#monthly-accrual-metrics')).toContainText('Зарезервировано');
+    await expect(page.locator('#monthly-accrual-metrics > div').filter({has:page.locator('dt',{hasText:'Часы HR'})}).locator('dd')).toHaveText('8 ч');
+    await expect(page.locator('#monthly-accrual-metrics')).toContainText('Ставка за час');
     await expect(page.locator('#monthly-accrual-title')).toHaveText('Бета');
     await expect(page.locator('#monthly-accrual-context')).toContainText('ID 2 · Б · 11.2026');
     const columns=await page.locator('#monthly-accrual-metrics').evaluate(el=>getComputedStyle(el).gridTemplateColumns.split(' ').length);

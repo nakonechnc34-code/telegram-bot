@@ -87,6 +87,8 @@ def receipt_required(definition):
 def receipt_viewer(user):
     if not control_allowed(user) or is_mystery_guest(user) or not desktop_session(user):
         return False
+    if user.get("is_super_admin"):
+        return True
     perms = user.get("permissions")
     if isinstance(perms, str):
         try:

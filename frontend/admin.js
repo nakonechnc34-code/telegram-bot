@@ -610,7 +610,7 @@ function openWorkspaceUserCard(user) {
 async function openAddUser() {
     let restaurants = [], positions = [], citizens = [];
     try {
-        const r = await api('/api/admin/restaurants', {}); restaurants = r.restaurants || [];
+        const r = await api('/api/admin/restaurants', {}); restaurants = (r.restaurants || []).filter(r => r.force_status !== 'closed' && String(r.key || '').trim().toLowerCase() !== 'office' && String(r.name || '').trim().toLocaleLowerCase('ru') !== 'офис');
         const p = await api('/api/admin/positions', {}); positions = (p.positions || []).filter(x => !x.is_archived);
         const c = await api('/api/admin/citizenships', {}); citizens = c.citizenships || [];
     } catch (e) {}
@@ -663,7 +663,7 @@ async function openEditUser(uid) {
     let user, restaurants, positions, citizens;
     try {
         const uData = await api('/api/admin/user/get', { user_id: uid }); user = uData.user;
-        const r = await api('/api/admin/restaurants', {}); restaurants = r.restaurants || [];
+        const r = await api('/api/admin/restaurants', {}); restaurants = (r.restaurants || []).filter(r => r.force_status !== 'closed' && String(r.key || '').trim().toLowerCase() !== 'office' && String(r.name || '').trim().toLocaleLowerCase('ru') !== 'офис');
         const p = await api('/api/admin/positions', {}); positions = p.positions || [];
         const c = await api('/api/admin/citizenships', {}); citizens = c.citizenships || [];
     } catch (e) { toast('Ошибка: ' + e.message, 'error'); return; }
@@ -678,7 +678,7 @@ async function openEditUser(uid) {
         </div>
         <div class="form-row" style="display:grid;grid-template-columns:1fr 1fr;gap:16px;">
             <div class="form-group"><label>Должность</label><select class="form-select" id="ed-position">${positions.filter(p=>!p.is_archived).map(p=>`<option value="${esc(p.name)}" ${p.name===user.position?'selected':''}>${esc(p.name)}</option>`).join('')}</select></div>
-            <div class="form-group"><label>Ресторан</label><select class="form-select" id="ed-restaurant">${restaurants.map(r=>`<option value="${esc(r.key)}" ${r.key===user.restaurant_key?'selected':''}>${esc(r.name)}</option>`).join('')}</select></div>
+            <div class="form-group"><label>Ресторан</label><select class="form-select" id="ed-restaurant"><option value="" ${restaurants.some(r=>r.key===user.restaurant_key)?'':'selected'}>${user.restaurant_key && !restaurants.some(r=>r.key===user.restaurant_key)?'Текущее назначение (недоступно)':'—'}</option>${restaurants.map(r=>`<option value="${esc(r.key)}" ${r.key===user.restaurant_key?'selected':''}>${esc(r.name)}</option>`).join('')}</select></div>
         </div>
         <div class="form-row" style="display:grid;grid-template-columns:1fr 1fr;gap:16px;">
             <div class="form-group"><label>Гражданство</label><select class="form-select" id="ed-citizen">${citizens.map(c=>`<option value="${c.id}" ${c.id===user.citizenship_id?'selected':''}>${esc(c.name)}</option>`).join('')}</select></div>
@@ -709,10 +709,15 @@ async function openEditUser(uid) {
         const updates = {
             full_name: $('ed-full-name').value.trim(),
             phone: $('ed-phone').value.trim(), birth_date: $('ed-birth').value.trim(),
-            position: $('ed-position').value, restaurant_key: $('ed-restaurant').value,
+            position: $('ed-position').value,
             citizenship_id: $('ed-citizen').value, hire_date: $('ed-hire').value,
             personnel_number: $('ed-persnum').value.trim(), payment_type: $('ed-payment').value,
         };
+        const selectedRestaurant = $('ed-restaurant').value;
+        const originalRestaurant = user.restaurant_key || '';
+        if (selectedRestaurant !== originalRestaurant && (selectedRestaurant || restaurants.some(r=>r.key===originalRestaurant))) {
+            updates.restaurant_key = selectedRestaurant;
+        }
         const pw = $('ed-password').value; if (pw) updates.password = pw;
         if (isSuperAdmin() && !user.is_super_admin && $('ed-isadmin').checked!==!!user.is_admin) updates.is_admin = $('ed-isadmin').checked;
         if (guestSelected() && $('ed-guest-control')) updates.guest_control_access = $('ed-guest-control').checked;

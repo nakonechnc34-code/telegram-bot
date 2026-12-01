@@ -62,6 +62,13 @@ def test_audit_correction_lifecycle():
                 a = await call(control.assign_check,"checks/assign",tokens["mobile"],
                     {"restaurant_key":"lifecycle-a","template_id":t["id"],"version":t["version"],"due_at":"2090-01-01T12:00:00+03:00"},201)
                 cid = a["id"]
+                await conn.execute("UPDATE restaurants SET force_status=\'closed\' WHERE key=\'lifecycle-a\'")
+                closed_catalog = await call(control.restaurants,"restaurants",tokens["admin"],{})
+                assert "lifecycle-a" not in {r["key"] for r in closed_catalog["restaurants"]}
+                closed_checks = await call(control.list_checks,"checks",tokens["worker"],{})
+                assert cid not in {r["id"] for r in closed_checks["checks"]}
+                await call(control.check_draft,"checks/draft",tokens["worker"],{"id":cid},404)
+                await conn.execute("UPDATE restaurants SET force_status=\'open\' WHERE key=\'lifecycle-a\'")
                 await call(control.check_draft,"checks/draft",tokens["foreign"],{"id":cid},404)
                 await call(control.check_draft,"checks/draft",tokens["guest"],{"id":cid},404)
                 await call(control.check_draft,"checks/draft",tokens["admin"],{"id":cid},403)
@@ -880,6 +887,14 @@ def test_private_auditor_receipts():
                 assert (await call(control.receipt_file,"receipts/file","viewer",{"id":str(cid)})).content_type=="image/png"
                 report=(await call(control.check_report,"checks/report","admin",{"id":cid}))["report"]
                 assert report["sections"][0]["items"][0]["photo_ids"]==[]
+                await conn.execute("UPDATE restaurants SET force_status='closed' WHERE key='receipt-a'")
+                assert (await call(control.list_receipts,"receipts","viewer",{}))["receipts"]==[]
+                await call(control.receipt_file,"receipts/file","viewer",{"id":str(cid)},404)
+                await conn.execute("UPDATE restaurants SET force_status='open',name='Офис' WHERE key='receipt-a'")
+                assert (await call(control.list_receipts,"receipts","viewer",{}))["receipts"]==[]
+                await call(control.receipt_file,"receipts/file","viewer",{"id":str(cid)},404)
+                await conn.execute("UPDATE restaurants SET name='CI receipt A' WHERE key='receipt-a'")
+                assert len((await call(control.list_receipts,"receipts","viewer",{}))["receipts"])==1
                 await conn.execute("UPDATE users SET permissions=permissions-'control_receipts_view' WHERE user_id=983003")
                 await call(control.receipt_file,"receipts/file","viewer",{"id":str(cid)},403)
         finally:

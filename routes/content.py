@@ -39,7 +39,7 @@ async def handle_news(request):
                               COALESCE(u.full_name, 'Редакция') AS author_name, r.name AS restaurant_name
                        FROM news n LEFT JOIN users u ON n.author_id = u.user_id
                        LEFT JOIN restaurants r ON n.restaurant_key = r.key
-                       WHERE n.status = 'published' ORDER BY n.created_at DESC LIMIT 50"""
+                       WHERE n.status = 'published' AND (r.key IS NULL OR (COALESCE(r.force_status, 'open') <> 'closed' AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис')) ORDER BY n.created_at DESC LIMIT 50"""
                 )
                 return [dict(r) for r in cur.fetchall()]
 
@@ -401,7 +401,7 @@ async def handle_standards(request):
                               COALESCE(u.full_name, 'Редакция') AS author_name, r.name AS restaurant_name
                        FROM standards s LEFT JOIN users u ON s.author_id = u.user_id
                        LEFT JOIN restaurants r ON s.restaurant_key = r.key
-                       WHERE s.status = 'published' ORDER BY s.created_at DESC LIMIT 100"""
+                       WHERE s.status = 'published' AND (r.key IS NULL OR (COALESCE(r.force_status, 'open') <> 'closed' AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис')) ORDER BY s.created_at DESC LIMIT 100"""
                 )
                 return [dict(r) for r in cur.fetchall()]
 

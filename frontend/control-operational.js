@@ -15,8 +15,10 @@ function encodeBody(body){
 const desktopKey='wokker_control_token',mobileKey='wokker_control_mobile_token';
 const mobile=matchMedia('(max-width: 650px)').matches;
 let key=mobile?mobileKey:desktopKey;
-let token=sessionStorage.getItem(key)||'';
-if(!token){key=key===mobileKey?desktopKey:mobileKey;token=sessionStorage.getItem(key)||''}
+function stored(k){try{return sessionStorage.getItem(k)||''}catch{return ''}}
+function store(k,value){try{if(value)sessionStorage.setItem(k,value);else sessionStorage.removeItem(k)}catch{}}
+let token=stored(key);
+if(!token){const other=key===mobileKey?desktopKey:mobileKey;if(stored(other)){key=other;token=stored(other)}}
 let generation=0,controller=new AbortController(),urls=[];
 const labels={passed:'Соответствует',failed:'Нарушение',excluded:'Не применимо',evidence:'Доказательство',unanswered:'Нет ответа',unknown:'Требует проверки',new:'Новая',in_progress:'В работе',review:'На проверке',closed:'Закрыта'};
 const add=(parent,tag,text='',cls='')=>{const el=document.createElement(tag);el.textContent=String(text);if(cls)el.className=cls;parent.append(el);return el};
@@ -24,10 +26,10 @@ const score=x=>x==null?'Нет данных':Number(x).toLocaleString('ru-RU',{m
 const date=x=>x?new Date(x).toLocaleString('ru-RU',{timeZone:'Europe/Moscow'})+' МСК':'Не указан';
 function status(text='',error=false){$('status').textContent=text;$('status').classList.toggle('error',error)}
 function clear(){generation++;controller.abort();controller=new AbortController();for(const url of urls)URL.revokeObjectURL(url);urls=[];$('report').replaceChildren();$('workspace').hidden=true}
-function loginNeeded(message){clear();if(sessionStorage.getItem(key)===token)sessionStorage.removeItem(key);token='';$('login').hidden=!valid;status(message,true)}
+function loginNeeded(message){clear();if(stored(key)===token)store(key,'');token='';$('login').hidden=!valid;status(message,true)}
 async function request(path,body,kind='json',authenticate=true){
  const epoch=generation,session=token;
- const headers={'Content-Type':'application/json'};
+ const headers={'Content-Type':'application/json','X-Control-Session':key===mobileKey?'mobile':'desktop'};
  if(authenticate)headers.Authorization='Bearer '+session;
  const r=await fetch('/api/control/'+path,{method:'POST',headers,body:encodeBody(body),cache:'no-store',credentials:'same-origin',signal:controller.signal});
  if(epoch!==generation||session!==token)throw Error('stale');
@@ -55,11 +57,23 @@ function render(r){
  for(const s of r.sections){add(detail,'h3',s.title+' · '+score(s.score));for(const q of s.items){const box=add(detail,'div','','question');add(box,'strong',q.text);add(box,'p',labels[q.status]||'Нет оценки',q.status==='failed'?'failed':q.status==='passed'?'passed':'muted');if(q.value!=null)add(box,'p','Ответ: '+({yes:'Да',no:'Нет',na:'Не применимо',photo:'Фото'}[q.value]||String(q.value)));if(q.comment)add(box,'p',q.comment);for(const pid of q.photo_ids||(q.photo_id?[q.photo_id]:[]))photo(box,'Показать фото','checks/report/photo',{id,photo_id:pid})}}
  add(root,'p','Аудитор: личность скрыта · Сформировано '+date(r.generated_at),'muted');
 }
-async function load(){clear();$('login').hidden=true;status('Проверка доступа…');if(!valid){status('Некорректная ссылка на отчёт.',true);return}if(!token){loginNeeded('Войдите для просмотра отчёта.');return}const epoch=generation;try{const data=await request('checks/operational',{id});if(epoch!==generation)return;render(data.report);$('back-control').href=key===mobileKey?'/control/mobile':'/control';$('workspace').hidden=false;status('')}catch(e){if(epoch===generation)handle(e)}}
-$('login').onsubmit=async e=>{e.preventDefault();const form=e.currentTarget,button=form.querySelector('button'),epoch=generation;button.disabled=true;try{const data=await request(mobile?'mobile/login':'login',{login:form.elements.login.value,password:form.elements.password.value},'json',false);if(epoch!==generation)return;key=data.client_kind==='mobile'?mobileKey:desktopKey;token=data.token;sessionStorage.setItem(key,token);form.reset();await load()}catch(e){if(epoch===generation)handle(e)}finally{form.elements.password.value='';button.disabled=false}};
+async function load(){clear();$('login').hidden=true;status('Проверка доступа…');if(!valid){status('Некорректная ссылка на отчёт.',true);return}const epoch=generation;try{
+ if(!token){
+  let resumed;
+  for(const candidate of [mobile?mobileKey:desktopKey,mobile?desktopKey:mobileKey]){
+   key=candidate;
+   try{resumed=await request('session/resume',{},'json',false)}catch(e){if(e.status!==401&&e.status!==403)throw e;continue}
+   if(epoch!==generation)return;
+   if(resumed.token&&resumed.client_kind===(key===mobileKey?'mobile':'desktop')){token=resumed.token;store(key,token);break}
+  }
+  if(epoch!==generation)return;
+  if(!token){loginNeeded('Войдите для просмотра отчёта.');return}
+ }
+ const data=await request('checks/operational',{id});if(epoch!==generation)return;render(data.report);$('back-control').href=key===mobileKey?'/control/mobile':'/control';$('workspace').hidden=false;status('')}catch(e){if(epoch===generation)handle(e)}}
+$('login').onsubmit=async e=>{e.preventDefault();const form=e.currentTarget,button=form.querySelector('button'),epoch=generation;button.disabled=true;try{const data=await request(mobile?'mobile/login':'login',{login:form.elements.login.value,password:form.elements.password.value},'json',false);if(epoch!==generation)return;key=data.client_kind==='mobile'?mobileKey:desktopKey;token=data.token;store(key,token);form.reset();await load()}catch(e){if(epoch===generation)handle(e)}finally{form.elements.password.value='';button.disabled=false}};
 $('refresh').onclick=load;
 $('download').onclick=async()=>{const epoch=generation,b=$('download');b.disabled=true;try{const blob=await request('checks/operational/pdf',{id},'pdf');if(epoch!==generation)return;const url=URL.createObjectURL(blob);urls.push(url);const a=document.createElement('a');a.href=url;a.download='WOKKER-Operational-'+id+'.pdf';document.body.append(a);a.click();a.remove()}catch(e){if(epoch===generation)handle(e)}finally{b.disabled=false}};
-$('logout').onclick=async()=>{const epoch=generation;try{await request('logout',{})}catch(e){if(epoch===generation)status('Не удалось подтвердить завершение сессии на сервере.',true)}finally{if(epoch===generation)loginNeeded('Вы вышли из отчёта.')}};
+$('logout').onclick=async()=>{const epoch=generation;try{await request('logout',{});if(epoch===generation)loginNeeded('Вы вышли из отчёта.')}catch(e){if(epoch===generation)status('Не удалось подтвердить выход. Проверьте соединение и повторите.',true)}};
 window.addEventListener('pagehide',clear);
 window.addEventListener('pageshow',e=>{if(e.persisted)load()});
 window.addEventListener('hashchange',()=>location.reload());

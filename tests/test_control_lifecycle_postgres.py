@@ -514,6 +514,28 @@ def test_guest_onboarding_and_access_revocation(monkeypatch):
                 access = await call(control.login,"/api/control/mobile/login",credentials)
                 guest_token = access["token"]
                 assert access["client_kind"]=="mobile"
+                # An existing valid bearer is upgraded to a recovery cookie, not a new session.
+                cookie_name=control.SESSION_COOKIE_NAMES["mobile"]
+                recovery=req("/api/control/me",{},guest_token)
+                recovery.headers.update({"X-Control-Session":"mobile","Sec-Fetch-Site":"same-origin"})
+                profile=await control.me(recovery)
+                assert profile.status==200 and profile.cookies[cookie_name].value==guest_token
+                recovery.headers.pop("Authorization")
+                recovery.cookies={cookie_name:guest_token}
+                recovery.path="/api/control/session/resume"
+                resumed=await control.resume_session(recovery)
+                assert resumed.status==200 and json.loads(resumed.text)==access
+                assert await pool.fetchval("SELECT count(*) FROM control_sessions WHERE user_id=$1",uid)==1
+                recovery.headers["X-Control-Session"]="desktop"
+                recovery.cookies[control.SESSION_COOKIE_NAMES["desktop"]]=guest_token
+                assert (await control.resume_session(recovery)).status==401
+                recovery.headers["X-Control-Session"]="mobile"
+                digest=hashlib.sha256(guest_token.encode()).hexdigest()
+                expires=await pool.fetchval("SELECT expires_at FROM control_sessions WHERE token_hash=$1",digest)
+                await pool.execute("UPDATE control_sessions SET expires_at=NOW()-INTERVAL '1 second' WHERE token_hash=$1",digest)
+                assert (await control.resume_session(recovery)).status==401
+                await pool.execute("UPDATE control_sessions SET expires_at=$2 WHERE token_hash=$1",digest,expires)
+                assert (await control.resume_session(recovery)).status==200
                 await call(auth.handle_auth_login_staff,"/api/auth/login",credentials,status=403)
                 await call(auth.handle_auth_login_admin,"/api/admin/login",credentials,status=403)
                 await call(control.list_guests,"/api/control/guests",{},guest_token,status=403)
@@ -595,6 +617,7 @@ def test_guest_onboarding_and_access_revocation(monkeypatch):
                 # Simulate the already-created employee without permission; only explicit restoration is allowed.
                 await call(users.handle_admin_user_update,"/api/admin/user/update",{"user_id":uid,"updates":{"guest_control_access":False}})
                 assert await pool.fetchval("SELECT count(*) FROM control_sessions WHERE user_id=$1",uid)==0
+                assert (await control.resume_session(recovery)).status==401
                 await call(control.list_checks,"/api/control/checks",{},guest_token,status=403)
                 await call(control.operational_report,"/api/control/checks/operational",{"id":cid},guest_token,status=403)
                 await call(control.login,"/api/control/mobile/login",credentials,status=401)

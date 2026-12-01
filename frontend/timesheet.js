@@ -1032,35 +1032,42 @@ function resetMonthlyAccruals(){
 function monthlyStatus(row){
     return row.needs_reconciliation||monthlyMoney(row,'debt')<0n?'Требуется сверка':monthlyMoney(row,'debt')===0n?'Выплачено':monthlyMoney(row,'reserved')>0n?'Есть резерв':'Готово к выплате';
 }
+function setMonthlyPaymentHistoryMessage(message,empty=false){
+    byId('monthly-payment-history-message').classList.toggle('empty',empty);
+    byId('monthly-payment-history-icon').hidden=!empty;
+    byId('monthly-payment-history-hint').hidden=!empty;
+    byId('monthly-payment-history-status').textContent=message;
+}
 function resetMonthlyPaymentHistory(){
     monthlyHistoryVersion++;
     byId('monthly-payment-history').replaceChildren();
-    byId('monthly-payment-history-status').textContent='';
+    setMonthlyPaymentHistoryMessage('');
 }
 byId('monthly-accrual-detail').addEventListener('close',resetMonthlyPaymentHistory);
 async function loadMonthlyPaymentHistory(row){
     resetMonthlyPaymentHistory();
     const version=monthlyHistoryVersion,session=sessionRevision;
-    const status=byId('monthly-payment-history-status'),list=byId('monthly-payment-history');
+    const list=byId('monthly-payment-history');
     const current=()=>version===monthlyHistoryVersion&&session===sessionRevision&&!!token&&byId('monthly-accrual-detail').open;
-    status.textContent='Загрузка истории…';
+    setMonthlyPaymentHistoryMessage('Загрузка истории…');
     try{
         const params=new URLSearchParams({user_id:String(row.user_id),restaurant:row.restaurant_key,month:row.month_start});
         const data=await api('/api/timesheet/payment-registers/account-history?'+params,{method:'GET'});
         if(!current())return;
         if(!Array.isArray(data.entries))throw Error('История выплат недоступна');
-        status.textContent=data.entries.length?'':'Движений по этому счёту пока нет';
+        setMonthlyPaymentHistoryMessage(data.entries.length?'':'Движений по этому счёту пока нет',!data.entries.length);
         for(const entry of data.entries){
             const card=document.createElement('article'),head=document.createElement('div'),title=document.createElement('strong'),badge=document.createElement('span'),amount=document.createElement('p'),meta=document.createElement('p');
             card.className='movement';head.className='row';
             title.textContent=entry.kind==='legacy'?'Историческая выплата №'+entry.id:'Реестр №'+entry.id;
             badge.className='badge '+({confirmed:'ok',reserved:'warn',cancelled:'err'}[entry.state]||'info');
-            badge.textContent=({confirmed:'Выплачено',reserved:'В резерве',approved:'Согласовано',cancelled:'Отменено'})[entry.state]||entry.state;
+            const dot=document.createElement('i');dot.setAttribute('aria-hidden','true');badge.append(dot,document.createTextNode(({confirmed:'Выплачено',reserved:'В резерве',approved:'Согласовано',cancelled:'Отменено'})[entry.state]||entry.state));
+            amount.className='movement-amount';
             amount.textContent=registerDisplayMoney(entry.amount)+(entry.whole_hours==null?'':' · '+entry.whole_hours+' ч');
             meta.className='muted mini';meta.textContent=[entry.company,entry.actual_date?'Факт: '+registerDisplayDate(entry.actual_date):entry.planned_date?'План: '+registerDisplayDate(entry.planned_date):null].filter(Boolean).join(' · ');
             head.append(title,badge);card.append(head,amount,meta);list.append(card);
         }
-    }catch(error){if(current()){list.replaceChildren();status.textContent=error.message;}}
+    }catch(error){if(current()){list.replaceChildren();setMonthlyPaymentHistoryMessage(error.message);}}
 }
 function showMonthlyDetail(row){
     byId('monthly-accrual-title').textContent=row.full_name;

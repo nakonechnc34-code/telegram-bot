@@ -708,3 +708,63 @@ test('Desktop registry groups unfinished audits and deletes them directly withou
  await expect(list.getByRole('row')).toHaveCount(2);
  expect(calls.some(([key])=>key==='assignment-catalog'||key==='checks/assign')).toBe(false);
 });
+
+
+for(const kind of ['desktop','mobile']){
+ test('CONTROL '+kind+' restores session after storage loss and temporary profile failure',async({page})=>{
+  const mobile=kind==='mobile',tokenKey=mobile?'wokker_control_mobile_token':'wokker_control_token';
+  const base='http://control-v3.test/control'+(mobile?'/mobile':'');
+  await page.setViewportSize(mobile?{width:390,height:844}:{width:1440,height:960});
+  let loggedIn=false,profileUnavailable=false,logins=0,resumes=0;
+  await mount(page,(key,req)=>{
+   if(key==='session/resume'){
+    expect(req.headers()['x-control-session']).toBe(kind);
+    resumes++;
+    return loggedIn?{token:'test-session',client_kind:kind}:{__response:{status:401,json:{error:'expired'}}};
+   }
+   if(key==='login'||key==='mobile/login'){
+    expect(req.headers()['x-control-session']).toBe(kind);
+    loggedIn=true;logins++;return{token:'test-session',client_kind:kind};
+   }
+   if(key==='me'){
+    expect(req.headers().authorization).toBe('Bearer test-session');
+    if(profileUnavailable)return{__response:{status:503,json:{error:'temporary'}}};
+    return{full_name:'Тест сессии',client_kind:kind,mystery_guest:mobile,can_assign:false};
+   }
+   if(key==='logout'){loggedIn=false;return{ok:true}}
+   if(key==='restaurants')return{restaurants:[]};
+   if(key==='checks')return{checks:[]};
+   if(key==='analytics')return{summary:{average_score:null,completed:0,tasks_created:0,critical_tasks:0,overdue_now:0},restaurants:[]};
+   if(key==='analytics/trends')return{current:{average_score:null},previous:{average_score:null},daily:[]};
+   return{};
+  });
+  const workspace=page.locator(mobile?'#workspace':'#app');
+  await page.goto(base);
+  await expect(page.locator('#login')).toBeVisible();
+  await page.locator(mobile?'#loginName':'#username').fill('tester');
+  await page.locator(mobile?'#loginPassword':'#password').fill('test-password');
+  await page.locator(mobile?'#loginForm button[type=submit]':'#form button[type=submit]').click();
+  await expect(workspace).toBeVisible();
+  await page.reload();
+  await expect(workspace).toBeVisible();
+  const before=resumes;
+  await page.evaluate(key=>sessionStorage.removeItem(key),tokenKey);
+  await page.reload();
+  await expect(workspace).toBeVisible();
+  expect(resumes).toBeGreaterThan(before);
+  profileUnavailable=true;
+  await page.reload();
+  await expect(page.locator('#login')).toBeVisible();
+  expect(await page.evaluate(key=>sessionStorage.getItem(key),tokenKey)).toBe('test-session');
+  profileUnavailable=false;
+  await page.reload();
+  await expect(workspace).toBeVisible();
+  expect(logins).toBe(1);
+  await page.locator('#logout').click();
+  await expect(page.locator('#login')).toBeVisible();
+  await page.reload();
+  await expect(page.locator('#login')).toBeVisible();
+  await expect(workspace).toBeHidden();
+  expect(logins).toBe(1);
+ });
+}

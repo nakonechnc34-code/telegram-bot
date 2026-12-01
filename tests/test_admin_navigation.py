@@ -10,10 +10,11 @@ def test_navigation_keeps_every_existing_page():
     assert pages == [
         "dashboard", "users", "medbooks", "news", "standards", "certification",
         "faq", "restaurants", "positions", "citizenships", "questions",
-        "admins", "reports", "protectedFiles", "audit",
+        "admins", "reports", "protectedFiles", "security", "audit",
     ]
     assert 'id="nav-admins" style="display:none;"' in html
     assert 'id="nav-protected-files" style="display:none;"' in html
+    assert 'id="nav-security" style="display:none;"' in html
 
 def test_navigation_preserves_important_controls():
     html = (ROOT / "admin.html").read_text(encoding="utf-8")

@@ -131,7 +131,7 @@ async def me(request):
     user = await control_user(request)
     if not user:
         return web.json_response({"error": "Доступ запрещён"}, status=403, headers=NO_STORE)
-    return web.json_response({"full_name": "Тайный гость" if is_mystery_guest(user) else user.get("full_name"), "position": user.get("position"), "template_editor":control_template_edit(user) and not mobile_session(user),"mystery_guest":is_mystery_guest(user), "can_assign":task_manager(user), "client_kind":user.get("control_client_kind","desktop")}, headers=NO_STORE)
+    return web.json_response({"full_name": "Тайный гость" if is_mystery_guest(user) else user.get("full_name"), "position": user.get("position"), "template_editor":control_template_edit(user) and not mobile_session(user),"mystery_guest":is_mystery_guest(user), "can_assign":task_manager(user), "client_kind":user.get("control_client_kind","desktop"),"can_manage_reports":report_manager(user)}, headers=NO_STORE)
 
 @routes.post("/api/control/settings")
 async def control_settings(request):
@@ -524,7 +524,7 @@ async def list_checks(request):
             r.name AS restaurant_name, ($2::bigint IS NOT NULL OR c.guest_id IS NULL) AS can_complete
             FROM control_checks c JOIN control_template_versions v ON v.id=c.version_id
             JOIN restaurants r ON r.key=c.restaurant_key
-            WHERE (CASE WHEN $2::bigint IS NOT NULL THEN c.guest_id=$2 AND v.definition->>'category'='mystery_guest' ELSE ($1::text[] IS NULL OR c.restaurant_key=ANY($1) OR ($3::boolean AND c.completed_at IS NOT NULL)) END) ORDER BY c.due_at DESC LIMIT 200""",scope,user['user_id'] if is_mystery_guest(user) else None,_is_hr_or_super(user) and not is_mystery_guest(user))
+            WHERE (c.report_state='active' OR (c.report_state='rework' AND c.rework_by=$4)) AND (CASE WHEN $2::bigint IS NOT NULL THEN c.guest_id=$2 AND v.definition->>'category'='mystery_guest' ELSE ($1::text[] IS NULL OR c.restaurant_key=ANY($1) OR ($3::boolean AND c.completed_at IS NOT NULL)) END) ORDER BY c.due_at DESC LIMIT 200""",scope,user['user_id'] if is_mystery_guest(user) else None,_is_hr_or_super(user) and not is_mystery_guest(user),user["user_id"])
     items=[]
     for row in rows:
         item=dict(row)
@@ -612,7 +612,7 @@ async def check_report(request):
             v.definition,v.version, (c.guest_id IS NOT NULL OR COALESCE(v.definition->>'category'='mystery_guest',FALSE)) AS is_guest_audit,
             control_guest_evidence_public(c) AS evidence_public FROM control_checks c JOIN control_template_versions v ON v.id=c.version_id
             JOIN restaurants r ON r.key=c.restaurant_key
-            WHERE c.id=$1 AND c.completed_at IS NOT NULL AND
+            WHERE c.id=$1 AND c.report_state='active' AND c.completed_at IS NOT NULL AND
             (CASE WHEN $3::bigint IS NOT NULL THEN c.guest_id=$3 AND v.definition->>'category'='mystery_guest'
              ELSE ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) END)""", body["id"], scope, guest_id)
         if not row:
@@ -664,7 +664,7 @@ async def operational_report(request):
                 control_guest_evidence_public(c) AS evidence_public,c.guest_evidence_revision
                 FROM control_checks c JOIN control_template_versions v ON v.id=c.version_id
                 JOIN restaurants r ON r.key=c.restaurant_key
-                WHERE c.id=$1 AND c.completed_at IS NOT NULL AND
+                WHERE c.id=$1 AND c.report_state='active' AND c.completed_at IS NOT NULL AND
                 (CASE WHEN $3::bigint IS NOT NULL THEN c.guest_id=$3 AND v.definition->>'category'='mystery_guest'
                  ELSE ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) END)""",
                 body["id"], scope, guest_id)
@@ -678,7 +678,7 @@ async def operational_report(request):
             history = await conn.fetch("""SELECT c.completed_at,c.score,c.answers,
                 ARRAY(SELECT p.question_key FROM control_check_photos p WHERE p.check_id=c.id) AS photo_keys
                 FROM control_checks c
-                WHERE c.restaurant_key=$1 AND c.version_id=$2 AND
+                WHERE c.report_state='active' AND c.restaurant_key=$1 AND c.version_id=$2 AND
                 (c.completed_at,c.id)<=($3,$4) AND c.completed_at IS NOT NULL
                 AND ($5::bigint IS NULL OR c.guest_id=$5)
                 ORDER BY c.completed_at DESC,c.id DESC LIMIT 5""",
@@ -689,7 +689,7 @@ async def operational_report(request):
                     COALESCE(t.due_at<NOW() AND t.status!='closed',FALSE) AS overdue,
                     ARRAY(SELECT p.id::text FROM control_task_photos p WHERE p.task_id=t.id
                           ORDER BY p.id DESC LIMIT 100) AS after_photo_ids
-                    FROM control_tasks t WHERE t.check_id=$1 AND ($2::boolean OR t.assignee_id=$3)
+                    FROM control_tasks t WHERE t.check_id=$1 AND t.report_active AND ($2::boolean OR t.assignee_id=$3)
                     ORDER BY t.id""", row["id"],completed_report_task_view(user),user["user_id"])
             if pending:
                 tasks = [dict(t,after_photo_ids=[]) for t in tasks]
@@ -699,7 +699,7 @@ async def operational_report(request):
                 # or a different template version must not change this comparison.
                 network_rows = await conn.fetch("""WITH latest AS (
                     SELECT DISTINCT ON (c.restaurant_key) c.id,c.restaurant_key,c.score,c.answers
-                    FROM control_checks c WHERE c.version_id=$1
+                    FROM control_checks c WHERE c.report_state='active' AND c.version_id=$1
                     AND c.completed_at >= $2::timestamptz-INTERVAL '90 days'
                     AND (c.completed_at,c.id)<=($2,$3)
                     ORDER BY c.restaurant_key,c.completed_at DESC,c.id DESC
@@ -787,7 +787,7 @@ async def report_photo(request):
     async with db.get_pool(request.app).acquire() as conn:
         row = await conn.fetchrow("""SELECT p.content FROM control_check_photos p
             JOIN control_checks c ON c.id=p.check_id JOIN control_template_versions v ON v.id=c.version_id
-            WHERE c.id=$1 AND p.id=$2 AND c.completed_at IS NOT NULL AND
+            WHERE c.id=$1 AND p.id=$2 AND c.report_state='active' AND c.completed_at IS NOT NULL AND
             (CASE WHEN $4::bigint IS NOT NULL THEN c.guest_id=$4 AND v.definition->>'category'='mystery_guest'
              ELSE ($3::text[] IS NULL OR c.restaurant_key=ANY($3)) END) AND ($5::boolean OR $4::bigint IS NOT NULL OR control_guest_evidence_public(c))""", cid, int(raw), scope, guest_id,_is_hr_or_super(user))
     if not row:
@@ -834,10 +834,10 @@ def validate_check_draft(definition, draft):
 async def locked_check_draft(conn, cid, scope, user):
     return await conn.fetchrow("""SELECT c.id,c.completed_at,c.draft_payload,c.draft_revision,v.definition
         FROM control_checks c JOIN control_template_versions v ON v.id=c.version_id
-        WHERE c.id=$1 AND (CASE WHEN $3::bigint IS NOT NULL
+        WHERE c.id=$1 AND (c.report_state='active' OR (c.report_state='rework' AND c.rework_by=$4)) AND (CASE WHEN $3::bigint IS NOT NULL
             THEN c.guest_id=$3 AND v.definition->>'category'='mystery_guest'
             ELSE c.guest_id IS NULL AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) END)
-        FOR UPDATE OF c""", cid, scope, user["user_id"] if is_mystery_guest(user) else None)
+        FOR UPDATE OF c""", cid, scope, user["user_id"] if is_mystery_guest(user) else None,user["user_id"])
 
 
 async def private_check_draft(conn, cid, uid):
@@ -916,7 +916,7 @@ async def complete_check(request):
     async with db.get_pool(request.app).acquire() as conn:
         async with conn.transaction():
             row=await conn.fetchrow("""SELECT c.*,v.definition FROM control_checks c JOIN control_template_versions v ON v.id=c.version_id
-                WHERE c.id=$1 AND (CASE WHEN $3::bigint IS NOT NULL THEN c.guest_id=$3 AND v.definition->>'category'='mystery_guest' ELSE c.guest_id IS NULL AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) END) FOR UPDATE OF c""",body["id"],scope,user['user_id'] if is_mystery_guest(user) else None)
+                WHERE c.id=$1 AND (c.report_state='active' OR (c.report_state='rework' AND c.rework_by=$4)) AND (CASE WHEN $3::bigint IS NOT NULL THEN c.guest_id=$3 AND v.definition->>'category'='mystery_guest' ELSE c.guest_id IS NULL AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) END) FOR UPDATE OF c""",body["id"],scope,user['user_id'] if is_mystery_guest(user) else None,user["user_id"])
             if not row:
                 return web.json_response({"error":"not_found"},status=404,headers=NO_STORE)
             if row["completed_at"]:
@@ -934,10 +934,18 @@ async def complete_check(request):
                 score,violations=score_check(definition,body.get("answers"),{p["question_key"] for p in photos})
             except ValueError as exc:
                 return web.json_response({"error":str(exc)},status=400,headers=NO_STORE)
-            await conn.execute("UPDATE control_checks SET completed_at=NOW(),completed_by=$1,answers=$2::jsonb,score=$3,draft_payload=NULL WHERE id=$4",user["user_id"],json.dumps(body["answers"]),score,row["id"])
-            for key,q in violations:
-                if q.get("create_task") or q.get("critical"):
-                    await conn.execute("INSERT INTO control_tasks(check_id,question_key,description,critical) VALUES($1,$2,$3,$4)",row["id"],key,q["text"],bool(q.get("critical")))
+            if row.get("report_state")=="rework":
+                report_revision=await snapshot_report(conn,row,user["user_id"],"resubmit","Повторное завершение проверки", "active",body["answers"],score)
+                await conn.execute("""UPDATE control_checks SET completed_at=COALESCE(original_completed_at,NOW()),
+                    completed_by=$1,answers=$2::jsonb,score=$3,draft_payload=NULL,report_state='active',
+                    rework_by=NULL,original_completed_at=NULL,report_revision=$5 WHERE id=$4""",
+                    user["user_id"],json.dumps(body["answers"]),score,row["id"],report_revision)
+                await sync_report_tasks(conn,row["id"],violations)
+            else:
+                await conn.execute("UPDATE control_checks SET completed_at=NOW(),completed_by=$1,answers=$2::jsonb,score=$3,draft_payload=NULL WHERE id=$4",user["user_id"],json.dumps(body["answers"]),score,row["id"])
+                for key,q in violations:
+                    if q.get("create_task") or q.get("critical"):
+                        await conn.execute("INSERT INTO control_tasks(check_id,question_key,description,critical) VALUES($1,$2,$3,$4)",row["id"],key,q["text"],bool(q.get("critical")))
     return web.json_response({"score":score,"violations":len(violations)},headers=NO_STORE)
 
 
@@ -975,7 +983,7 @@ async def list_tasks(request):
         rows = await conn.fetch("""SELECT t.id,t.check_id,t.question_key,t.description,t.critical,t.status,t.created_at,t.due_at,c.restaurant_key,r.name AS restaurant_name, CASE WHEN $4::boolean OR NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=t.assignee_id) THEN t.assignee_id ELSE NULL END AS assignee_id,
             (t.due_at<NOW() AND t.status!='closed') AS overdue
             FROM control_tasks t JOIN control_checks c ON c.id=t.check_id JOIN restaurants r ON r.key=c.restaurant_key
-            WHERE ($1::text[] IS NULL OR c.restaurant_key=ANY($1))
+            WHERE c.report_state='active' AND t.report_active AND ($1::text[] IS NULL OR c.restaurant_key=ANY($1))
             AND ($2::boolean OR t.assignee_id=$3)
             ORDER BY t.critical DESC,t.id DESC LIMIT 200""",scope,task_manager(user) and not mobile_session(user),user["user_id"],_is_hr_or_super(user))
     items=[]
@@ -1001,7 +1009,7 @@ async def task_assignees(request):
     scope = await restaurant_scope(user)
     async with db.get_pool(request.app).acquire() as conn:
         task = await conn.fetchrow("""SELECT c.restaurant_key FROM control_tasks t JOIN control_checks c ON c.id=t.check_id
-            WHERE t.id=$1 AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2))""", cid, scope)
+            WHERE t.id=$1 AND c.report_state='active' AND t.report_active AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2))""", cid, scope)
         if not task:
             return web.json_response({"error": "not_found"}, status=404, headers=NO_STORE)
         rows = await conn.fetch("""SELECT u.user_id,u.full_name,u.position,u.is_super_admin,u.is_admin,u.is_fired,u.permissions
@@ -1028,7 +1036,7 @@ async def task_evidence(request):
     manager = task_manager(user) and not mobile_session(user)
     async with db.get_pool(request.app).acquire() as conn:
         task = await conn.fetchrow("""SELECT t.check_id,t.question_key FROM control_tasks t JOIN control_checks c ON c.id=t.check_id
-            WHERE t.id=$1 AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) AND ($3::boolean OR t.assignee_id=$4)""",
+            WHERE t.id=$1 AND c.report_state='active' AND t.report_active AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) AND ($3::boolean OR t.assignee_id=$4)""",
             tid, scope, manager, user["user_id"])
         if not task:
             return web.json_response({"error": "not_found"}, status=404, headers=NO_STORE)
@@ -1063,7 +1071,7 @@ async def task_evidence_photo(request):
             if kind == "before" else "JOIN control_task_photos p ON p.task_id=t.id")
     async with db.get_pool(request.app).acquire() as conn:
         row = await conn.fetchrow("""SELECT p.content FROM control_tasks t JOIN control_checks c ON c.id=t.check_id
-            """ + join + """ WHERE t.id=$1 AND p.id=$2 AND ($3::text[] IS NULL OR c.restaurant_key=ANY($3))
+            """ + join + """ WHERE t.id=$1 AND p.id=$2 AND c.report_state='active' AND t.report_active AND ($3::text[] IS NULL OR c.restaurant_key=ANY($3))
             AND ($4::boolean OR t.assignee_id=$5) AND ($6::boolean OR control_guest_evidence_public(c))""", tid, int(raw), scope, manager, user["user_id"],_is_hr_or_super(user))
     if not row:
         return web.Response(status=404, headers=NO_STORE)
@@ -1121,7 +1129,7 @@ async def change_task(request):
         async with conn.transaction():
             row=await conn.fetchrow("""SELECT t.*,c.restaurant_key FROM control_tasks t
                 JOIN control_checks c ON c.id=t.check_id WHERE t.id=$1
-                AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) FOR UPDATE OF t""",body["id"],scope)
+                AND c.report_state='active' AND t.report_active AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) FOR UPDATE OF c,t""",body["id"],scope)
             if not row or (not manager and row["assignee_id"]!=user["user_id"]):
                 return web.json_response({"error":"not_found"},status=404,headers=NO_STORE)
             details={"comment":comment,"previous_status":row["status"]}
@@ -1183,7 +1191,7 @@ async def task_history(request):
         rows=await conn.fetch("""SELECT CASE WHEN $5::boolean OR NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=h.actor_id) THEN h.actor_id ELSE NULL END AS actor_id,h.action,
             CASE WHEN $5::boolean THEN h.details WHEN control_guest_evidence_public(c) THEN h.details::jsonb - 'assignee_id' - 'previous_assignee_id' ELSE h.details::jsonb - 'assignee_id' - 'previous_assignee_id' - 'comment' END AS details,h.created_at FROM control_task_history h
             JOIN control_tasks t ON t.id=h.task_id JOIN control_checks c ON c.id=t.check_id
-            WHERE t.id=$1 AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2))
+            WHERE t.id=$1 AND c.report_state='active' AND t.report_active AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2))
             AND ($3::boolean OR t.assignee_id=$4) ORDER BY h.id""",body["id"],scope,task_manager(user),user["user_id"],_is_hr_or_super(user))
     return web.json_response({"history":[{"actor_id":r["actor_id"],"action":r["action"],"details":json.loads(r["details"]) if isinstance(r["details"],str) else r["details"],"created_at":r["created_at"].isoformat()} for r in rows]},headers=NO_STORE)
 
@@ -1656,8 +1664,8 @@ async def upload_check_photo(request):
     async with db.get_pool(request.app).acquire() as conn:
         async with conn.transaction():
             row=await conn.fetchrow("""SELECT c.completed_at,c.draft_revision,v.definition FROM control_checks c
-                JOIN control_template_versions v ON v.id=c.version_id WHERE c.id=$1
-                AND (CASE WHEN $3::bigint IS NOT NULL THEN c.guest_id=$3 AND v.definition->>'category'='mystery_guest' ELSE c.guest_id IS NULL AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) END) FOR UPDATE OF c""",cid,scope,user['user_id'] if is_mystery_guest(user) else None)
+                JOIN control_template_versions v ON v.id=c.version_id WHERE c.id=$1 AND (c.report_state='active' OR (c.report_state='rework' AND c.rework_by=$4))
+                AND (CASE WHEN $3::bigint IS NOT NULL THEN c.guest_id=$3 AND v.definition->>'category'='mystery_guest' ELSE c.guest_id IS NULL AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) END) FOR UPDATE OF c""",cid,scope,user['user_id'] if is_mystery_guest(user) else None,user["user_id"])
             if not row:
                 return web.json_response({"error":"not_found"},status=404,headers=NO_STORE)
             if row["completed_at"]:
@@ -1699,7 +1707,7 @@ async def list_check_photos(request):
     scope=await restaurant_scope(user)
     async with db.get_pool(request.app).acquire() as conn:
         rows=await conn.fetch("""SELECT p.id,p.question_key,CASE WHEN $3::boolean OR (c.guest_id IS NULL AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history u WHERE u.user_id=p.uploaded_by)) THEN p.uploaded_by ELSE NULL END AS uploaded_by,p.created_at FROM control_check_photos p
-            JOIN control_checks c ON c.id=p.check_id WHERE c.id=$1 AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) AND ($3::boolean OR control_guest_evidence_public(c))""",cid,scope,_is_hr_or_super(user))
+            JOIN control_checks c ON c.id=p.check_id WHERE c.id=$1 AND c.report_state='active' AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) AND ($3::boolean OR control_guest_evidence_public(c))""",cid,scope,_is_hr_or_super(user))
     return web.json_response({"photos":[journal_json(r) for r in rows]},headers=NO_STORE)
 
 @routes.get("/api/control/photos/{id:\\d+}")
@@ -1713,7 +1721,7 @@ async def get_check_photo(request):
     scope=await restaurant_scope(user)
     async with db.get_pool(request.app).acquire() as conn:
         row=await conn.fetchrow("""SELECT p.content,p.content_type FROM control_check_photos p
-            JOIN control_checks c ON c.id=p.check_id WHERE p.id=$1 AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) AND ($3::boolean OR control_guest_evidence_public(c))""",int(raw_id),scope,_is_hr_or_super(user))
+            JOIN control_checks c ON c.id=p.check_id WHERE p.id=$1 AND c.report_state='active' AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) AND ($3::boolean OR control_guest_evidence_public(c))""",int(raw_id),scope,_is_hr_or_super(user))
     if not row:
         return web.Response(status=404,headers=NO_STORE)
     return await safe_photo_response(row["content"])
@@ -1733,7 +1741,7 @@ async def task_photos(request):
     scope=await restaurant_scope(user)
     async with db.get_pool(request.app).acquire() as conn:
         task=await conn.fetchrow("""SELECT t.check_id,t.question_key FROM control_tasks t JOIN control_checks c ON c.id=t.check_id
-            WHERE t.id=$1 AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) AND ($3::boolean OR t.assignee_id=$4)""",tid,scope,task_manager(user),user["user_id"])
+            WHERE t.id=$1 AND c.report_state='active' AND t.report_active AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) AND ($3::boolean OR t.assignee_id=$4)""",tid,scope,task_manager(user),user["user_id"])
         if not task:
             return web.json_response({"error":"not_found"},status=404,headers=NO_STORE)
         before = await conn.fetch("SELECT p.id,CASE WHEN $3::boolean OR (c.guest_id IS NULL AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history u WHERE u.user_id=p.uploaded_by)) THEN p.uploaded_by ELSE NULL END AS uploaded_by,p.created_at FROM control_check_photos p JOIN control_checks c ON c.id=p.check_id WHERE p.check_id=$1 AND p.question_key=$2 AND ($3::boolean OR control_guest_evidence_public(c)) ORDER BY p.gallery_slot,p.id",task["check_id"],task["question_key"],_is_hr_or_super(user))
@@ -1751,7 +1759,7 @@ async def get_task_photo(request):
     scope=await restaurant_scope(user)
     async with db.get_pool(request.app).acquire() as conn:
         row=await conn.fetchrow("""SELECT p.content,p.content_type FROM control_task_photos p JOIN control_tasks t ON t.id=p.task_id
-            JOIN control_checks c ON c.id=t.check_id WHERE p.id=$1 AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2))
+            JOIN control_checks c ON c.id=t.check_id WHERE p.id=$1 AND c.report_state='active' AND t.report_active AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2))
             AND ($3::boolean OR t.assignee_id=$4) AND ($5::boolean OR control_guest_evidence_public(c))""",int(raw_id),scope,task_manager(user),user["user_id"],_is_hr_or_super(user))
     if not row:
         return web.Response(status=404,headers=NO_STORE)
@@ -1793,20 +1801,20 @@ async def control_analytics(request):
             SELECT c.restaurant_key,COUNT(*) AS completed,COUNT(c.score) AS scored,
                    SUM(c.score) AS score_sum
             FROM control_checks c CROSS JOIN bounds b
-            WHERE c.completed_at>=b.lo AND c.completed_at<b.hi
+            WHERE c.report_state='active' AND c.completed_at>=b.lo AND c.completed_at<b.hi
               AND ($3::text[] IS NULL OR c.restaurant_key=ANY($3))
             GROUP BY c.restaurant_key
         ), tasks AS (
             SELECT c.restaurant_key,COUNT(*) AS tasks_created,
                    COUNT(*) FILTER(WHERE t.critical) AS critical_tasks
             FROM control_tasks t JOIN control_checks c ON c.id=t.check_id CROSS JOIN bounds b
-            WHERE t.created_at>=b.lo AND t.created_at<b.hi
+            WHERE c.report_state='active' AND t.report_active AND t.created_at>=b.lo AND t.created_at<b.hi
               AND ($3::text[] IS NULL OR c.restaurant_key=ANY($3))
             GROUP BY c.restaurant_key
         ), overdue AS (
             SELECT c.restaurant_key,COUNT(*) AS overdue_now
             FROM control_tasks t JOIN control_checks c ON c.id=t.check_id
-            WHERE t.due_at<NOW() AND t.status!='closed'
+            WHERE c.report_state='active' AND t.report_active AND t.due_at<NOW() AND t.status!='closed'
               AND ($3::text[] IS NULL OR c.restaurant_key=ANY($3))
             GROUP BY c.restaurant_key
         )
@@ -1864,7 +1872,7 @@ async def analytics_trends(request):
     async with db.get_pool(request.app).acquire() as conn:
         checks=await conn.fetch("""SELECT (completed_at AT TIME ZONE 'Europe/Moscow')::date AS day,
             COUNT(*) AS completed,COUNT(score) AS scored,SUM(score) AS score_sum
-            FROM control_checks WHERE completed_at>=($1::date::timestamp AT TIME ZONE 'Europe/Moscow')
+            FROM control_checks WHERE report_state='active' AND completed_at>=($1::date::timestamp AT TIME ZONE 'Europe/Moscow')
             AND completed_at<($2::date::timestamp AT TIME ZONE 'Europe/Moscow')
             AND ($3::text[] IS NULL OR restaurant_key=ANY($3)) GROUP BY 1 ORDER BY 1""",previous,end,scope)
         readings=await conn.fetch("""SELECT (r.recorded_at AT TIME ZONE 'Europe/Moscow')::date AS day,
@@ -1932,7 +1940,7 @@ async def correction_analytics(request):
                     SELECT MAX(h.created_at) AS approved_at FROM control_task_history h
                     WHERE h.task_id=t.id AND h.action='approve'
                 ) a ON TRUE
-                WHERE t.created_at>=b.prior AND t.created_at<b.hi
+                WHERE c.report_state='active' AND t.report_active AND t.created_at>=b.prior AND t.created_at<b.hi
                   AND ($4::text[] IS NULL OR c.restaurant_key=ANY($4))
             )
             SELECT period,COUNT(*) AS created,
@@ -1957,7 +1965,7 @@ async def correction_analytics(request):
                 COUNT(*) FILTER(WHERE t.status<>'closed') AS unclosed
             FROM control_tasks t JOIN control_checks c ON c.id=t.check_id
             JOIN restaurants r ON r.key=c.restaurant_key CROSS JOIN bounds b
-            WHERE t.created_at>=b.lo AND t.created_at<b.hi
+            WHERE c.report_state='active' AND t.report_active AND t.created_at>=b.lo AND t.created_at<b.hi
               AND ($3::text[] IS NULL OR c.restaurant_key=ANY($3))
             GROUP BY r.key,r.name,lower(btrim(t.description))
             HAVING COUNT(DISTINCT t.check_id)>1
@@ -2011,7 +2019,7 @@ async def analytics_rating(request):
                 AVG(c.score) FILTER(WHERE v.definition->>'category'='audit') AS audit_score,
                 AVG(c.score) FILTER(WHERE v.definition->>'category'='mystery_guest') AS mystery_score
             FROM control_checks c JOIN control_template_versions v ON v.id=c.version_id CROSS JOIN bounds
-            WHERE c.completed_at>=lo AND c.completed_at<hi GROUP BY c.restaurant_key
+            WHERE c.report_state='active' AND c.completed_at>=lo AND c.completed_at<hi GROUP BY c.restaurant_key
         ), haccp AS (
             SELECT e.restaurant_key,100.0*COUNT(*) FILTER(WHERE NOT r.deviation)/COUNT(*) score
             FROM control_readings r JOIN control_equipment e ON e.id=r.equipment_id CROSS JOIN bounds
@@ -2021,7 +2029,7 @@ async def analytics_rating(request):
                 SELECT 1 FROM control_task_history h WHERE h.task_id=t.id AND h.action='approve' AND h.created_at<=t.due_at
             ))/COUNT(*) score
             FROM control_tasks t JOIN control_checks c ON c.id=t.check_id CROSS JOIN bounds
-            WHERE t.due_at>=lo AND t.due_at<hi AND t.due_at<=NOW() GROUP BY c.restaurant_key
+            WHERE c.report_state='active' AND t.report_active AND t.due_at>=lo AND t.due_at<hi AND t.due_at<=NOW() GROUP BY c.restaurant_key
         )
         SELECT r.key,r.name,c.checklist_score AS checklists,c.audit_score AS audits,c.mystery_score AS mystery_guest,h.score AS haccp,t.score AS tasks,
             NULL::numeric AS learning
@@ -2043,13 +2051,13 @@ async def refresh_control_notifications(conn, user):
     await conn.execute("""INSERT INTO control_notifications(recipient_id,restaurant_key,event_kind,source_id)
         SELECT $1,c.restaurant_key,e.kind,c.id FROM control_checks c
         CROSS JOIN LATERAL (VALUES ('check_overdue',c.due_at<NOW()),('check_assigned',c.guest_id IS NULL)) e(kind,active)
-        WHERE c.completed_at IS NULL AND e.active
+        WHERE (c.report_state='active' OR (c.report_state='rework' AND c.rework_by=$1)) AND c.completed_at IS NULL AND e.active
           AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2))
         UNION ALL
         SELECT $1,c.restaurant_key,e.kind,t.id FROM control_tasks t
         JOIN control_checks c ON c.id=t.check_id
         CROSS JOIN LATERAL (VALUES ('task_overdue',t.due_at<NOW()),('task_critical',t.critical),('task_assigned',t.assignee_id=$1)) e(kind,active)
-        WHERE t.status!='closed' AND e.active AND ($3::boolean OR t.assignee_id=$1)
+        WHERE c.report_state='active' AND t.report_active AND t.status!='closed' AND e.active AND ($3::boolean OR t.assignee_id=$1)
           AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2))
         UNION ALL
         SELECT $1,e.restaurant_key,'haccp_deviation',r.id FROM control_readings r
@@ -2071,10 +2079,11 @@ async def notifications(request):
             LEFT JOIN control_readings cr ON n.event_kind='haccp_deviation' AND cr.id=n.source_id
             LEFT JOIN control_equipment e ON e.id=cr.equipment_id AND e.restaurant_key=n.restaurant_key WHERE n.recipient_id=$1
             AND ($2::text[] IS NULL OR n.restaurant_key=ANY($2))
-            AND (n.event_kind NOT LIKE 'task_%' OR EXISTS (SELECT 1 FROM control_tasks nt JOIN control_checks nc ON nc.id=nt.check_id WHERE nt.id=n.source_id AND nc.restaurant_key=n.restaurant_key AND ($3::boolean OR nt.assignee_id=$1)))
+            AND (n.event_kind NOT LIKE 'check_%' OR EXISTS (SELECT 1 FROM control_checks ck WHERE ck.id=n.source_id AND ck.restaurant_key=n.restaurant_key AND (ck.report_state='active' OR (ck.report_state='rework' AND ck.rework_by=$1))))
+            AND (n.event_kind NOT LIKE 'task_%' OR EXISTS (SELECT 1 FROM control_tasks nt JOIN control_checks nc ON nc.id=nt.check_id WHERE nt.id=n.source_id AND nc.report_state='active' AND nt.report_active AND nc.restaurant_key=n.restaurant_key AND ($3::boolean OR nt.assignee_id=$1)))
             ORDER BY n.created_at DESC,n.id DESC LIMIT 100""",user["user_id"],scope,task_manager(user))
         unread=await conn.fetchval("""SELECT count(*) FROM control_notifications WHERE recipient_id=$1
-            AND read_at IS NULL AND ($2::text[] IS NULL OR restaurant_key=ANY($2)) AND (control_notifications.event_kind NOT LIKE 'task_%' OR EXISTS (SELECT 1 FROM control_tasks nt JOIN control_checks nc ON nc.id=nt.check_id WHERE nt.id=control_notifications.source_id AND nc.restaurant_key=control_notifications.restaurant_key AND ($3::boolean OR nt.assignee_id=$1)))""",user["user_id"],scope,task_manager(user))
+            AND read_at IS NULL AND ($2::text[] IS NULL OR restaurant_key=ANY($2)) AND (control_notifications.event_kind NOT LIKE 'check_%' OR EXISTS (SELECT 1 FROM control_checks ck WHERE ck.id=control_notifications.source_id AND ck.restaurant_key=control_notifications.restaurant_key AND (ck.report_state='active' OR (ck.report_state='rework' AND ck.rework_by=$1)))) AND (control_notifications.event_kind NOT LIKE 'task_%' OR EXISTS (SELECT 1 FROM control_tasks nt JOIN control_checks nc ON nc.id=nt.check_id WHERE nt.id=control_notifications.source_id AND nc.report_state='active' AND nt.report_active AND nc.restaurant_key=control_notifications.restaurant_key AND ($3::boolean OR nt.assignee_id=$1)))""",user["user_id"],scope,task_manager(user))
     items=[dict(row,id=str(row["id"]),source_id=str(row["source_id"]),created_at=row["created_at"].isoformat(),read_at=row["read_at"].isoformat() if row["read_at"] else None) for row in rows]
     return web.json_response({"notifications":items,"unread":unread},headers=NO_STORE)
 
@@ -2107,11 +2116,12 @@ async def read_notifications(request):
         changed=await conn.fetchval("""WITH updated AS (UPDATE control_notifications SET read_at=NOW()
             WHERE recipient_id=$1 AND read_at IS NULL
             AND ($2::text[] IS NULL OR restaurant_key=ANY($2))
-            AND (control_notifications.event_kind NOT LIKE 'task_%' OR EXISTS (SELECT 1 FROM control_tasks nt JOIN control_checks nc ON nc.id=nt.check_id WHERE nt.id=control_notifications.source_id AND nc.restaurant_key=control_notifications.restaurant_key AND ($4::boolean OR nt.assignee_id=$1)))
+            AND (control_notifications.event_kind NOT LIKE 'check_%' OR EXISTS (SELECT 1 FROM control_checks ck WHERE ck.id=control_notifications.source_id AND ck.restaurant_key=control_notifications.restaurant_key AND (ck.report_state='active' OR (ck.report_state='rework' AND ck.rework_by=$1))))
+            AND (control_notifications.event_kind NOT LIKE 'task_%' OR EXISTS (SELECT 1 FROM control_tasks nt JOIN control_checks nc ON nc.id=nt.check_id WHERE nt.id=control_notifications.source_id AND nc.report_state='active' AND nt.report_active AND nc.restaurant_key=control_notifications.restaurant_key AND ($4::boolean OR nt.assignee_id=$1)))
             AND ($3::bigint IS NULL OR id=$3) RETURNING id)
             SELECT count(*) FROM updated""",user["user_id"],scope,nid,task_manager(user))
         unread=await conn.fetchval("""SELECT count(*) FROM control_notifications WHERE recipient_id=$1
-            AND read_at IS NULL AND ($2::text[] IS NULL OR restaurant_key=ANY($2)) AND (control_notifications.event_kind NOT LIKE 'task_%' OR EXISTS (SELECT 1 FROM control_tasks nt JOIN control_checks nc ON nc.id=nt.check_id WHERE nt.id=control_notifications.source_id AND nc.restaurant_key=control_notifications.restaurant_key AND ($3::boolean OR nt.assignee_id=$1)))""",user["user_id"],scope,task_manager(user))
+            AND read_at IS NULL AND ($2::text[] IS NULL OR restaurant_key=ANY($2)) AND (control_notifications.event_kind NOT LIKE 'check_%' OR EXISTS (SELECT 1 FROM control_checks ck WHERE ck.id=control_notifications.source_id AND ck.restaurant_key=control_notifications.restaurant_key AND (ck.report_state='active' OR (ck.report_state='rework' AND ck.rework_by=$1)))) AND (control_notifications.event_kind NOT LIKE 'task_%' OR EXISTS (SELECT 1 FROM control_tasks nt JOIN control_checks nc ON nc.id=nt.check_id WHERE nt.id=control_notifications.source_id AND nc.report_state='active' AND nt.report_active AND nc.restaurant_key=control_notifications.restaurant_key AND ($3::boolean OR nt.assignee_id=$1)))""",user["user_id"],scope,task_manager(user))
     return web.json_response({"updated":changed,"unread":unread},headers=NO_STORE)
 
 

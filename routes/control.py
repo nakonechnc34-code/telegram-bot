@@ -2322,14 +2322,20 @@ async def manage_report_change(request):
         return report_error("invalid_request")
     async with db.get_pool(request.app).acquire() as conn:
         async with conn.transaction():
+            if action=="restore":
+                owner=await conn.fetchval("SELECT self_started_by FROM control_checks WHERE id=$1",cid)
+                if owner is not None:
+                    await conn.fetchval("SELECT user_id FROM users WHERE user_id=$1 FOR UPDATE",owner)
             row=await conn.fetchrow("""SELECT c.*,v.definition FROM control_checks c
                 JOIN control_template_versions v ON v.id=c.version_id WHERE c.id=$1 FOR UPDATE OF c""",cid)
-            if not row or not row["completed_at"]:
+            if not row:
                 return report_error("not_found",404)
+            if not row["completed_at"] and action not in ("trash","restore"):
+                return report_error("invalid_transition",409)
             if expected!=row["report_revision"]:
                 return report_error("report_conflict",409)
             state=row["report_state"]
-            allowed={"edit":{"active"},"void":{"active"},"trash":{"active","void"},
+            allowed={"edit":{"active"},"void":{"active"},"trash":{"active","void","rework"},
                      "restore":{"void","trash"},"rework":{"active"}}
             if state not in allowed[action]:
                 return report_error("invalid_transition",409)
@@ -2338,6 +2344,15 @@ async def manage_report_change(request):
             score=row["score"]
             violations=None
             new_state={"edit":"active","void":"void","trash":"trash","restore":"active","rework":"rework"}[action]
+            if action=="restore" and not row["completed_at"]:
+                if row["rework_by"] is not None:
+                    new_state="rework"
+                elif row["self_started_by"] is not None and await conn.fetchval("""SELECT EXISTS(SELECT 1 FROM control_checks c
+                    JOIN control_template_versions v ON v.id=c.version_id
+                    WHERE c.id<>$1 AND c.self_started_by=$2 AND c.restaurant_key=$3
+                    AND v.template_id=(SELECT template_id FROM control_template_versions WHERE id=$4)
+                    AND c.completed_at IS NULL AND c.report_state IN ('active','rework'))""",cid,row["self_started_by"],row["restaurant_key"],row["version_id"]):
+                    return report_error("active_check_exists",409)
             if action=="edit":
                 if "answers" in body:
                     answers=body["answers"]
@@ -2403,7 +2418,8 @@ async def manage_report_change(request):
                 await conn.execute("""INSERT INTO control_check_drafts(check_id,user_id,answers,revision,draft_payload)
                     VALUES($1,$2,'{}'::jsonb,$3,$4::jsonb)""",cid,row["completed_by"],next_draft,json.dumps(draft,ensure_ascii=False))
             else:
-                await conn.execute("UPDATE control_checks SET report_state=$2,report_revision=$3 WHERE id=$1",cid,new_state,revision)
+                await conn.execute("""UPDATE control_checks SET report_state=$2,report_revision=$3,
+                    draft_revision=draft_revision+CASE WHEN completed_at IS NULL THEN 1 ELSE 0 END WHERE id=$1""",cid,new_state,revision)
     return web.json_response({"id":cid,"revision":revision,"state":new_state,
         "score":float(score) if score is not None and action!="rework" else None},headers=NO_STORE)
 
@@ -2519,3 +2535,46 @@ async def self_start_check(request):
     return web.json_response({"check":{"id":created["id"],"definition":definition,"restaurant_key":key,
         "restaurant_name":restaurant["name"],"due_at":created["due_at"].isoformat(),"completed_at":None,
         "score":None,"can_complete":True,"report_state":"active"},"resumed":False},status=201,headers=NO_STORE)
+
+
+# CONTROL 5.4: a single desktop registry, including all unfinished checks for HR/superadmin.
+@routes.post("/api/control/checks/registry")
+async def check_registry(request):
+    user=await control_user(request)
+    if not user or not desktop_session(user) or is_mystery_guest(user):
+        return report_error("forbidden",403)
+    manager=report_manager(user)
+    try:
+        body=await request.json()
+        mode=body.get("mode","all")
+        offset=body.get("offset",0)
+        search=body.get("search","")
+        if mode not in ("all","completed","pending","trash","void") or type(offset) is not int or not 0<=offset<=100000 or not isinstance(search,str) or len(search)>200:
+            raise ValueError()
+        if mode in ("trash","void") and not manager:
+            return report_error("forbidden",403)
+    except (ValueError,TypeError,AttributeError):
+        return report_error("invalid_request")
+    scope=None if manager else await restaurant_scope(user)
+    async with db.get_pool(request.app).acquire() as conn:
+        rows=await conn.fetch("""SELECT c.id,c.report_revision AS revision,c.report_state AS state,c.score,
+            c.completed_at,c.due_at,r.name AS restaurant_name,v.definition->>'title' AS title,
+            v.definition->>'category' AS category
+            FROM control_checks c JOIN restaurants r ON r.key=c.restaurant_key
+            JOIN control_template_versions v ON v.id=c.version_id
+            WHERE ($1::text[] IS NULL OR c.restaurant_key=ANY($1))
+            AND ($2::boolean OR c.completed_at IS NOT NULL OR
+                (c.report_state='active' AND c.guest_id IS NULL AND c.self_started_by IS NULL))
+            AND (CASE $3::text WHEN 'all' THEN c.report_state IN ('active','rework')
+                 WHEN 'completed' THEN c.report_state='active' AND c.completed_at IS NOT NULL
+                 WHEN 'pending' THEN c.report_state IN ('active','rework') AND c.completed_at IS NULL
+                 ELSE c.report_state=$3 END)
+            AND ($4::text='' OR strpos(lower(r.name),lower($4))>0 OR
+                 strpos(lower(v.definition->>'title'),lower($4))>0 OR c.id::text=$4)
+            ORDER BY (c.completed_at IS NULL) ASC,COALESCE(c.completed_at,c.due_at) DESC,c.id DESC
+            LIMIT 101 OFFSET $5""",scope,manager,mode,search.strip(),offset)
+    return web.json_response({"checks":[{"id":r["id"],"revision":r["revision"],"state":r["state"],
+        "score":float(r["score"]) if r["score"] is not None else None,
+        "completed_at":r["completed_at"].isoformat() if r["completed_at"] else None,
+        "due_at":r["due_at"].isoformat(),"restaurant_name":r["restaurant_name"],"title":r["title"],
+        "category":r["category"]} for r in rows[:100]],"more":len(rows)>100},headers=NO_STORE)

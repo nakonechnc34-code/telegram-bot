@@ -152,7 +152,7 @@ def test_pdf_rejects_large_evidence_before_reading_binary(monkeypatch):
     conn.fetchrow=AsyncMock(return_value=ROW)
     conn.fetch=AsyncMock(side_effect=[
         [{"id":9,"question_key":"0:0"}], [{"completed_at":NOW,"score":50}],
-        [TASK], [], [{"id":9,"size":40*1024*1024}], [{"id":12,"size":1}]
+        [], [{"id":9,"size":40*1024*1024+1}]
     ])
     conn.fetchval=AsyncMock()
     monkeypatch.setattr(control.db,"get_pool",lambda app:pool)
@@ -161,8 +161,9 @@ def test_pdf_rejects_large_evidence_before_reading_binary(monkeypatch):
     response=asyncio.run(control.operational_report(request))
     assert response.status==413
     assert json.loads(response.text)=={"error":"report_photo_limit"}
-    assert conn.fetch.call_args_list[4].args[1:]==(42,[9])
-    assert conn.fetch.call_args_list[5].args[1:]==(42,[12],True,123)
+    assert conn.fetch.call_args_list[3].args[1:]==(42,[9])
+    assert conn.fetch.await_count==4
+    assert all("control_task" not in call.args[0] for call in conn.fetch.call_args_list)
     conn.fetchval.assert_not_awaited()
 
 
@@ -176,7 +177,7 @@ def test_pdf_rejects_excessive_photo_count_without_loading_evidence(monkeypatch)
     conn.fetchrow=AsyncMock(return_value=ROW)
     conn.fetch=AsyncMock(side_effect=[
         [{"id":i,"question_key":str(i)} for i in range(1,202)],
-        [{"completed_at":NOW,"score":50}], [], []
+        [{"completed_at":NOW,"score":50}], []
     ])
     conn.fetchval=AsyncMock()
     monkeypatch.setattr(control.db,"get_pool",lambda app:pool)
@@ -184,7 +185,7 @@ def test_pdf_rejects_excessive_photo_count_without_loading_evidence(monkeypatch)
     request.path="/api/control/checks/operational/pdf"
     response=asyncio.run(control.operational_report(request))
     assert response.status==413
-    assert conn.fetch.await_count==4
+    assert conn.fetch.await_count==3
     conn.fetchval.assert_not_awaited()
 
 

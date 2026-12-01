@@ -81,6 +81,27 @@ guarantee that signatures match the latest official release. Freshness
 warnings do not currently change scan admission.
 
 The page shows aggregate rejection counts over 24 hours and at most 100 recent
-events, without employee or document identifiers. No external notifications or
-background health polling are enabled. Refresh the page to run another probe.
+events, without employee or document identifiers. No external notifications are enabled. Refresh the page to run another probe.
 Staging validation must verify actual timestamp semantics and scanner readiness.
+
+
+## Incident processing
+
+Migration 037 registers a separate incident for each new blocked-file audit event.
+Earlier events are not automatically backfilled. The optional scanner monitor
+runs every 60 seconds when SECURITY_INCIDENT_MONITOR_ENABLED=1. Enable it on
+one designated instance per shared database after verifying the scanner and UTC
+configuration. A transaction advisory lock avoids overlapping reconciliation
+runs; it does not identify which scanner instance is authoritative.
+Repeated scanner failures or stale signature observations are grouped into one
+unresolved incident per condition. A positive recovery observation is recorded;
+busy or unknown observations do not constitute recovery. HR and super admins
+must explicitly acknowledge and resolve incidents. Scanner-related incidents
+cannot be resolved before a recorded recovery. A later negative observation
+clears recovery for an unresolved incident or opens a new incident if the old
+one was resolved. The UI displays active incidents and recorded actions,
+without employee identifiers or payloads. In-app warnings are visible only
+when the Security page is loaded/refreshed; no external notification delivery,
+retention policy, automatic incident assignment or multi-scanner topology
+support is implemented. Verify the monitoring worker, load, incident volumes
+and recovery behavior on staging before any deployment.

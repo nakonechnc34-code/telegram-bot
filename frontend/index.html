@@ -396,12 +396,12 @@ function syncProtectedMedia() {
       img.src = url.href;
       continue;
     }
-    if (!token || !/^\\/(uploads|api\\/download)\\//.test(url.pathname)) continue;
+    if (!token || !/^\/(uploads|api\/download)\//.test(url.pathname)) continue;
     fetch(url.href, {
       headers: { Authorization: 'Bearer ' + token },
       cache: 'no-store', redirect: 'error', signal: entry.controller.signal
     }).then(response => {
-      if (!response.ok || !/^image\\/(jpeg|png|gif|webp|avif|bmp|x-icon|vnd.microsoft.icon)(;|$)/i.test(response.headers.get('Content-Type') || '')) {
+      if (!response.ok || !/^image\/(jpeg|png|gif|webp|avif|bmp|x-icon|vnd.microsoft.icon)(;|$)/i.test(response.headers.get('Content-Type') || '')) {
         throw new Error('Invalid image response');
       }
       return response.blob();

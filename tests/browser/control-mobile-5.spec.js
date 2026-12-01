@@ -13,7 +13,7 @@ test('Mobile 5 session and navigation guest='+guest,async({page})=>{
  const key=p.slice(13);calls.push(key);
  expect(route.request().headers().authorization).toBe('Bearer test-mobile');
  if(key==='me')return route.fulfill({json:{full_name:'Test',mystery_guest:guest,can_assign:false}});
- if(key==='checks')return route.fulfill({json:{checks:guest?[]:Array.from({length:10},(_,i)=>({id:i+1,definition:{title:'Аудит ресторана',sections:[]},restaurant_name:['Океания','Вернадка','ЦДМ'][i%3],restaurant_key:String(i%3),completed_at:new Date(Date.now()-i*86400000).toISOString(),score:82-i,can_complete:true}))}});
+ if(key==='checks')return route.fulfill({json:{checks:guest?[]:Array.from({length:10},(_,i)=>({id:i+1,definition:{title:'Аудит ресторана',sections:[]},restaurant_name:['Океания','Вернадка','ЦДМ'][i%3],restaurant_key:String(i%3),completed_at:new Date(Date.now()-Math.floor(i/3)*86400000).toISOString(),score:82-i,can_complete:true}))}});
  if(key==='tasks'&&!guest)return route.fulfill({json:{tasks:[{id:1,assignee_id:1,status:'new',description:'Проверить маркировку продукции',restaurant_name:'Океания',restaurant_key:'0',due_at:'2020-01-01T12:00:00Z'},{id:2,assignee_id:1,status:'review',description:'Устранить нарушение чистоты',restaurant_name:'ЦДМ',restaurant_key:'2'}],user_id:1}});
  if(key==='logout')return route.fulfill({json:{ok:true}});
  return route.fulfill({status:403,json:{error:'forbidden'}});

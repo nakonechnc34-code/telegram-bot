@@ -301,6 +301,7 @@ async function checkAdminAndLoad() {
         }
         const adminsNav = $('nav-admins'); if (adminsNav) adminsNav.style.display = ME.is_super_admin ? 'flex' : 'none';
         const filesNav = $('nav-protected-files'); if (filesNav) filesNav.style.display = canPublish() ? 'flex' : 'none';
+        const securityNav = $('nav-security'); if(securityNav) securityNav.style.display = canPublish()?'flex':'none';
         const avatarEl = $('topbar-avatar'); if (avatarEl && ME.full_name) avatarEl.textContent = ME.full_name.charAt(0).toUpperCase();
         showApp();
         if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
@@ -319,11 +320,11 @@ const PAGE_TITLES = {
     news: 'Новости', standards: 'Стандарты', certification: 'Сертификация', faq: 'FAQ',
     restaurants: 'Рестораны', positions: 'Должности', citizenships: 'Гражданства',
     questions: 'Вопросы',
-    admins: 'Администраторы', reports: 'Отчёты', protectedFiles: 'Защищённые файлы', audit: 'История'
+    admins: 'Администраторы', reports: 'Отчёты', protectedFiles: 'Защищённые файлы', security: 'Безопасность', audit: 'История'
 };
 
 function navigate(page, options) {
-    if (!ME || !getToken() || (page === 'admins' && !isSuperAdmin()) || (page === 'protectedFiles' && !canPublish()) || !Object.hasOwn(PAGE_LOADERS, page)) return;
+    if (!ME || !getToken() || (page === 'admins' && !isSuperAdmin()) || (['protectedFiles','security'].includes(page) && !canPublish()) || !Object.hasOwn(PAGE_LOADERS, page)) return;
     document.querySelectorAll('.nav-item').forEach(item => {
         item.classList.toggle('nav-item--active', item.dataset.page === page);
     });
@@ -2566,6 +2567,7 @@ const PAGE_LOADERS = {
     reports: loadReports,
     audit: loadAudit,
     protectedFiles: loadProtectedFiles,
+    security: loadSecurityOverview,
 };
 
 // ═══════════════════════════════════════════
@@ -2844,4 +2846,49 @@ function bindMedicalDocuments(uid, token, catalogs = {}) {
         finally{if(alive())setBusy(false);}
     });
     refreshList();
+}
+
+
+async function loadSecurityOverview() {
+    if(!canPublish())return;
+    const token=getToken(),host=$('page-content');
+    host.innerHTML='<div class="neu-card"><div class="neu-card__header"><div class="neu-card__header-title">Антивирусная защита медицинских документов</div><button id="sec-refresh" class="btn btn--ghost" type="button">Обновить</button></div><div id="sec-overview" aria-live="polite"></div></div>';
+    const root=$('sec-overview'),refresh=$('sec-refresh');
+    const alive=()=>root.isConnected&&host.dataset.page==='security'&&token===getToken()&&canPublish();
+    const available={available:'Доступен',unavailable:'Недоступен',not_configured:'Не настроен',busy:'Проверка занята'};
+    const freshness={fresh:'Не старше 48 часов',stale:'Старше 48 часов',unknown:'Не определена'};
+    const verdicts={blocked:'Заблокирован',unavailable:'Сканер недоступен'};
+    const operations={upload:'Загрузка',download:'Скачивание'};
+    let busy=false;
+    const load=async()=>{
+        if(!alive()||busy)return;
+        busy=true;refresh.disabled=true;root.textContent='Проверка…';
+        try{
+            const data=await api('/api/admin/security/overview',{});
+            if(!alive())return;
+            const scanner=data.scanner||{},counts=data.last_24h||{};
+            const warnings=[];
+            if(scanner.availability!=='available')warnings.push('Антивирус недоступен или его состояние не подтверждено.');
+            if(scanner.freshness!=='fresh')warnings.push('Актуальность антивирусной базы требует проверки.');
+            if(Number(counts.blocked)>0)warnings.push('За последние 24 часа обнаружены заблокированные документы.');
+            if(Number(counts.unavailable)>0)warnings.push('За последние 24 часа были отказы сканирования.');
+            root.innerHTML='<div class="form-group"><strong>Состояние сканера:</strong> '+esc(available[scanner.availability]||'Не определено')+
+                '<p>Версия движка: '+esc(scanner.engine_version||'—')+' · База: '+esc(scanner.database_version||'—')+'</p>'+
+                '<p>Возраст базы: '+esc(freshness[scanner.freshness]||'Не определён')+'</p>'+
+                '<p>Последняя проверка: '+esc(scanner.checked_at?fmtDate(scanner.checked_at,true):'—')+'</p></div>'+
+                '<h3>События за 24 часа</h3><p>Блокировки: '+esc(counts.blocked??'—')+' · Отказы сканирования: '+esc(counts.unavailable??'—')+'</p>'+
+                (warnings.length?'<div role="alert" class="form-hint error">'+warnings.map(w=>'<p>'+esc(w)+'</p>').join('')+'</div>':'<p class="form-hint">По отображаемым показателям предупреждений нет.</p>')+
+                '<h3>Последние события</h3><label for="sec-filter">Тип события</label><select class="form-select" id="sec-filter"><option value="">Все события</option><option value="blocked">Блокировки</option><option value="unavailable">Отказы сканирования</option></select><div class="table-wrap"><table class="t"><thead><tr><th>Дата</th><th>Операция</th><th>Результат</th></tr></thead><tbody id="sec-events"></tbody></table></div>'+
+                (data.truncated?'<p class="form-hint">Показаны последние 100 событий.</p>':'');
+            const events=Array.isArray(data.events)?data.events:[];
+            const render=()=>{
+                if(!alive())return;
+                const filter=$('sec-filter').value;
+                $('sec-events').innerHTML=events.filter(e=>!filter||e.verdict===filter).map(e=>'<tr><td>'+esc(fmtDate(e.created_at,true))+'</td><td>'+esc(operations[e.operation]||'—')+'</td><td>'+esc(verdicts[e.verdict]||'—')+'</td></tr>').join('')||'<tr><td colspan="3" class="empty">Нет событий</td></tr>';
+            };
+            $('sec-filter').addEventListener('change',render);render();
+        }catch(e){if(alive())root.textContent='Не удалось получить сведения о безопасности.';}
+        finally{busy=false;if(alive())refresh.disabled=false;}
+    };
+    refresh.addEventListener('click',load);await load();
 }

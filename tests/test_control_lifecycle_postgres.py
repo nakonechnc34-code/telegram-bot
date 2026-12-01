@@ -737,6 +737,23 @@ def test_operational_network_as_of_audit_and_scope():
                     assert response.content_type=="application/pdf" and response.body.startswith(b"%PDF-")
                     assert "attachment" in response.headers["Content-Disposition"]
                 return response
+            async def native_pdf(token,check,kind="mobile",status=200):
+                req=SimpleNamespace(app={},path="/api/control/checks/operational/download",
+                    headers={"Origin":"https://wokkeruser.ru","Sec-Fetch-Site":"same-origin"},
+                    host="wokkeruser.ru",content_type="application/x-www-form-urlencoded",
+                    content_length=100,cookies={control.SESSION_COOKIE_NAMES[kind]:token},
+                    post=AsyncMock(return_value={"id":str(check),"kind":kind,"session_hint":token[-16:]}))
+                response=await control.operational_report(req)
+                assert response.status==status,(response.status,response.body[:200])
+                assert response.headers["Cache-Control"]=="no-store"
+                if status==200:
+                    from urllib.parse import unquote
+                    assert response.content_type=="application/pdf" and response.body.startswith(b"%PDF-")
+                    assert b"%%EOF" in response.body[-1024:]
+                    assert "attachment" in response.headers["Content-Disposition"]
+                    name=unquote(response.headers["Content-Disposition"].split("filename*=UTF-8''",1)[1])
+                    assert rest[0] in name and str(check)+".pdf" in name
+                return response
             incomplete=await pool.fetchval("""INSERT INTO control_checks(restaurant_key,version_id,assigned_by,due_at)
                 VALUES($1,$2,$3,$4) RETURNING id""",rest[0],v1,uid,at+timedelta(hours=1))
             with patch.object(control.db,"get_pool",return_value=pool):
@@ -787,6 +804,12 @@ def test_operational_network_as_of_audit_and_scope():
                 with patch.object(control_operational_pdf,"render_operational_pdf",side_effect=render):
                     await pdf(token_hr,cid)
                     assert set(seen[-1].values())=={before}
+                    await native_pdf(token_hr,cid)
+                    assert set(seen[-1].values())=={before}
+                    await native_pdf(token_local,cid,kind='desktop')
+                    await native_pdf(token_foreign,cid,kind='desktop',status=404)
+                    await native_pdf(token_hr,cid,kind='desktop',status=403)
+                    await native_pdf(token_hr,incomplete,status=404)
                     await pdf(token_admin,cid,photo_ids=[999999])
                     assert set(k[0] for k in seen[-1])=={"before"}
                     assert set(seen[-1].values())=={before}
@@ -802,7 +825,8 @@ def test_operational_network_as_of_audit_and_scope():
                 await pool.execute("UPDATE users SET permissions='{}'::jsonb WHERE user_id=$1",uid+3)
                 await report(token_hr,cid,403)
                 await pdf(token_hr,cid,403)
-                print("Operational PDF: scoped original evidence, no correction evidence and unauthorized downloads verified")
+                await native_pdf(token_hr,cid,status=403)
+                print("Operational PDF: scoped original evidence, native attachment, no correction evidence and unauthorized downloads verified")
                 print("Operational network: 90-day cutoff, latest per site, version isolation, unscored and scoped access verified")
         finally:
             if template is not None:

@@ -11,7 +11,8 @@ from config import (
     CACHE_TTL_RESTAURANTS, CACHE_TTL_MEDBOOK_REF, CACHE_TTL_NEWS
 )
 from utils.auth_helpers import (
-    get_admin_user, get_auth_user, denied, require_perm, _is_hr_or_super, _is_tu, _sync_get_tu_rests, _sync_user_has_perm
+    get_admin_user, get_auth_user, denied, require_perm, _is_hr_or_super, _is_tu, _sync_get_tu_rests, _sync_user_has_perm,
+    _extract_token, _web_session_hash
 )
 from utils.security import hash_password, verify_password
 from routes.medbooks import (
@@ -585,10 +586,7 @@ async def handle_admin_change_password(request):
         return web.json_response({"error": "password_too_short"}, status=400)
 
     # Определяем текущий токен, чтобы его не удалять
-    current_token = None
-    auth_header = request.headers.get("Authorization", "")
-    if auth_header.startswith("Bearer "):
-        current_token = auth_header[7:].strip()
+    current_token = await _extract_token(request, allow_query=False)
 
     def _sync():
         with get_conn() as conn:
@@ -600,7 +598,7 @@ async def handle_admin_change_password(request):
                 if current_token:
                     cur.execute(
                         "DELETE FROM web_sessions WHERE user_id = %s AND token != %s",
-                        (admin["user_id"], current_token)
+                        (admin["user_id"], _web_session_hash(current_token))
                     )
                 else:
                     cur.execute(

@@ -151,6 +151,9 @@ test('Mobile audit saves, restores, reports and submits correction '+mobileWidth
  ]}]};
  const check={id:7,definition,restaurant_name:'Тестовый ресторан',restaurant_key:'a',due_at:'2090-01-01T12:00:00Z',completed_at:null,can_complete:true,score:null};
  let draft=null,revision=0,photos=[],completed=false,taskStatus='new';const requests=[];
+ const pdfName='WOKKER — Тестовый ресторан — Аудит кухни — 2090-01-01 — 7.pdf';
+ const pdfHeaders={'Content-Type':'application/pdf','Content-Disposition':`attachment; filename="WOKKER-Report-7.pdf"; filename*=UTF-8''${encodeURIComponent(pdfName)}`};
+ let pdfDownloads=0;page.on('download',()=>pdfDownloads++);
  const error=(status,error)=>({__response:{status,json:{error}}});
  await mount(page,(key,req)=>{
   const body=req.postDataJSON();requests.push([key,body]);
@@ -162,7 +165,8 @@ test('Mobile audit saves, restores, reports and submits correction '+mobileWidth
   if(key==='checks/complete'){expect(body.revision).toBe(revision);expect(body.answers).toEqual({'0:0':{value:'yes',comment:''},'1:0':{value:'7',comment:'Выше нормы'}});expect(photos).toEqual(['1:0']);expect(body.receipt).toBe(png.toString('base64'));completed=true;return{score:50,violations:1}}
   if(key==='checks/report')return{report:{id:7,definition,restaurant_name:check.restaurant_name,version:1,due_at:check.due_at,completed_at:'2090-01-01T11:00:00Z',score:50,summary:{earned:5,possible:10,passed:1,failed:1,excluded:0,evidence:0,unanswered:0,unknown:0},sections:[{title:'Кухня',earned:5,possible:10,score:50,failed:1,items:[{...definition.sections[0].questions[0],value:'yes',status:'passed'},{...definition.sections[0].questions[1],value:'7',comment:'Выше нормы',status:'failed',photo_id:'12'}]}]}};
   if(key==='checks/report/photo'||key==='checks/draft/photo')return{__response:{contentType:'image/png',body:png}};
-  if(key==='checks/operational/pdf'){expect(body).toEqual({id:7});expect(req.headers().authorization).toBe('Bearer test');return{__response:{contentType:'application/pdf',body:'%PDF-1.4\n%%EOF'}};}
+  if(key==='checks/operational/download'){expect(body).toEqual({id:'7',kind:'mobile',session_hint:'test'});expect(req.headers().authorization).toBeUndefined();expect(req.isNavigationRequest()).toBe(true);expect(req.url()).not.toContain('?');return{__response:{headers:pdfHeaders,body:'%PDF-1.4\n%%EOF'}};}
+  if(key==='checks/operational/pdf'){expect(body).toEqual({id:7});expect(req.headers().authorization).toBe('Bearer test');return{__response:{headers:pdfHeaders,body:'%PDF-1.4\n%%EOF'}};}
   if(key==='tasks')return{user_id:2,tasks:[{id:21,assignee_id:2,status:taskStatus,description:'Температура холодильника',restaurant_key:'a',restaurant_name:'Тестовый ресторан',critical:true}]};
   if(key==='tasks/change'){if(body.action==='start')taskStatus='in_progress';else if(body.action==='submit'){expect(body.comment).toBe('Исправлено');expect(body.photo).toBeTruthy();taskStatus='review'}return{ok:true}}
   if(key==='tasks/evidence')return{before:null,after:[],history:[]};
@@ -213,9 +217,20 @@ test('Mobile audit saves, restores, reports and submits correction '+mobileWidth
  await expect(page.getByRole('link',{name:'Открыть Operational 3.0'})).toHaveCount(0);
  const download=page.waitForEvent('download');
  await page.getByRole('button',{name:'Скачать PDF',exact:true}).click();
- expect((await download).suggestedFilename()).toBe('WOKKER-Отчёт-7.pdf');
+ const nativeDownload=await download;
+ expect(nativeDownload.suggestedFilename()).toBe(pdfName);
+ expect(nativeDownload.url()).toBe('http://control-v3.test/api/control/checks/operational/download');
+ expect(requests.filter(([key])=>key==='checks/operational/download')).toHaveLength(1);
+ expect(requests.filter(([key])=>key==='checks/operational/pdf')).toHaveLength(0);
  await page.getByRole('button',{name:'Поделиться PDF',exact:true}).click();
- await expect.poll(()=>page.evaluate(()=>window.sharedPDF)).toEqual({keys:['files'],name:'WOKKER-Отчёт-7.pdf',type:'application/pdf',bytes:'%PDF-1.4\n%%EOF'});
+ await expect(page.getByRole('button',{name:'Отправить PDF',exact:true})).toBeVisible();
+ expect(await page.evaluate(()=>window.sharedPDF)).toBeUndefined();
+ await page.getByRole('button',{name:'Отправить PDF',exact:true}).click();
+ await expect.poll(()=>page.evaluate(()=>window.sharedPDF)).toEqual({keys:['files'],name:pdfName,type:'application/pdf',bytes:'%PDF-1.4\n%%EOF'});
+ expect(requests.filter(([key])=>key==='checks/operational/pdf')).toHaveLength(1);
+ expect(requests.filter(([key])=>key==='checks/operational/download')).toHaveLength(1);
+ expect(pdfDownloads).toBe(1);
+ await expect(page).toHaveURL('http://control-v3.test/control/mobile');
  await expect(page.getByRole('button',{name:'Поделиться ссылкой'})).toHaveCount(0);
  await expect(page.getByRole('button',{name:'Печать базового отчёта'})).toHaveCount(0);
  await fitsViewport(page);

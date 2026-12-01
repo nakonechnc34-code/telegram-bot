@@ -63,7 +63,7 @@ def test_fixed_salary_report_postgres(monkeypatch):
             cur.execute("""CREATE TEMP TABLE users
                 (user_id bigint, full_name text, position text, restaurant_key text,
                  rate numeric, payment_type text, is_fired boolean, login text);
-                CREATE TEMP TABLE restaurants (key text, name text, territory_manager_id bigint);
+                CREATE TEMP TABLE restaurants (key text, name text, territory_manager_id bigint, force_status text DEFAULT 'open');
                 CREATE TEMP TABLE position_rates (position_name text, rate numeric);
                  CREATE TEMP TABLE timesheet_individual_rates (user_id bigint PRIMARY KEY, hourly_rate numeric);
                 CREATE TEMP TABLE timesheet_records
@@ -216,7 +216,7 @@ def test_matrix_restaurant_scope_postgres(monkeypatch):
             cur.execute("""CREATE TEMP TABLE users
                 (user_id bigint, full_name text, position text, restaurant_key text,
                  rate numeric, payment_type text, is_fired boolean, login text, is_admin boolean);
-                CREATE TEMP TABLE restaurants (key text, name text, territory_manager_id bigint);
+                CREATE TEMP TABLE restaurants (key text, name text, territory_manager_id bigint, force_status text DEFAULT 'open');
                 CREATE TEMP TABLE position_rates (position_name text, rate numeric);
                  CREATE TEMP TABLE timesheet_individual_rates (user_id bigint PRIMARY KEY, hourly_rate numeric);
                 CREATE TEMP TABLE timesheet_records

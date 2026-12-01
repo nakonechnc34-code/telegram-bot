@@ -14,7 +14,7 @@ from aiohttp import web
 import config
 from db import init_pool, close_pool, get_conn, init_async_pool, close_async_pool
 from middleware.cache import clear_cache
-from utils.auth_helpers import _sync_get_session_user, _sync_get_user
+from utils.auth_helpers import get_auth_user, denied
 from utils.security import hash_password
 from utils.login_rate_limits import login_rate_cleanup_worker
 
@@ -511,28 +511,9 @@ async def handle_health(request):
 
 # ============= СКАЧИВАНИЕ ФАЙЛОВ (API) =============
 async def handle_download(request):
-    token = (
-        request.query.get('webToken')
-        or request.query.get('token')
-        or ''
-    )
-    if not token:
-        auth_header = request.headers.get('Authorization')
-        if auth_header and auth_header.startswith('Bearer '):
-            token = auth_header.split(' ', 1)[1]
-        if not token:
-            token = request.headers.get('X-Token') or ''
-
-    if not token:
-        return web.Response(status=401, text="Unauthorized: No token provided")
-
-    user_id = await asyncio.to_thread(_sync_get_session_user, token)
-    if not user_id:
-        return web.Response(status=401, text="Unauthorized: invalid token")
-
-    user = await asyncio.to_thread(_sync_get_user, user_id)
-    if not user or user.get("is_fired"):
-        return web.Response(status=403, text="Forbidden")
+    user, err = await get_auth_user(request)
+    if err:
+        return denied(err)
 
     filename = request.match_info.get('filename')
     safe_filename = os.path.basename(filename)

@@ -28,7 +28,7 @@ def file_db(monkeypatch):
                 cur.execute("ALTER TABLE standards ADD COLUMN IF NOT EXISTS author_id BIGINT REFERENCES users(user_id)")
                 cur.execute("ALTER TABLE standards ADD COLUMN IF NOT EXISTS image_url TEXT")
                 for _ in range(2):
-                    for name in ("029_protected_upload_owners.sql", "030_legacy_upload_grants.sql", "031_legacy_upload_audit.sql"):
+                    for name in ("029_protected_upload_owners.sql", "030_legacy_upload_grants.sql", "031_legacy_upload_audit.sql", "032_legacy_grant_invalidation.sql"):
                         cur.execute((migrations / name).read_text())
                 cur.execute("INSERT INTO users(user_id, full_name) VALUES (1,'Owner'),(2,'Reader'),(3,'Reviewer'),(4,'Other')")
                 cur.execute("INSERT INTO restaurants(key,name,territory_manager_id) VALUES ('a','A',3),('b','B',4)")
@@ -96,6 +96,7 @@ def test_legacy_file_requires_exact_approved_live_reference(file_db):
     execute(file_db, "UPDATE standards SET file_url=%s,status='draft' WHERE id=11", (path,))
     assert not files.can_read_upload(reader, name)
     execute(file_db, "UPDATE standards SET status='published' WHERE id=11")
+    assert not files.can_read_upload(reader, name)
     execute(file_db, "DELETE FROM protected_legacy_upload_grants WHERE filename=%s", (name,))
     assert not files.can_read_upload(reader, name)
 
@@ -191,7 +192,28 @@ def test_inspection_requires_current_privileged_role(file_db, tmp_path, monkeypa
     assert data["history"][0]["action"] == "approve"
     execute(file_db, "DELETE FROM standards WHERE id=41")
     data = files.inspect_legacy_grants(3,name)
-    assert data["references"][0]["has_grant"]
-    assert data["references"][0]["status"] is None
+    assert data["references"] == []
+    assert data["history"][0]["action"] == "auto_revoke"
+    assert data["history"][0]["actor_id"] is None
     execute(file_db, "UPDATE users SET is_admin=FALSE WHERE user_id=3")
     assert files.inspect_legacy_grants(3,name) is None
+
+
+def test_legacy_grant_does_not_revive_after_reference_restored(file_db, tmp_path, monkeypatch):
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    root = tmp_path / "uploads"
+    root.mkdir()
+    name = "legacy.pdf"
+    (root / name).write_bytes(b"fixture")
+    path = "/uploads/" + name
+    execute(file_db, "UPDATE users SET is_admin=TRUE,position='HR' WHERE user_id=3")
+    execute(file_db, "INSERT INTO standards(id,title,file_url,status,author_id) VALUES (42,'Fixture',%s,'published',4)", (path,))
+    assert files.change_legacy_grant(3,name,"standard",42,"approve") == "changed"
+    execute(file_db, "UPDATE standards SET title='Updated' WHERE id=42")
+    assert files.can_read_upload({"user_id":2},name)
+    execute(file_db, "UPDATE standards SET file_url=NULL WHERE id=42")
+    execute(file_db, "UPDATE standards SET file_url=%s WHERE id=42", (path,))
+    assert not files.can_read_upload({"user_id":2},name)
+    assert files.inspect_legacy_grants(3,name)["history"][0]["action"] == "auto_revoke"
+    assert files.change_legacy_grant(3,name,"standard",42,"approve") == "changed"
+    assert files.can_read_upload({"user_id":2},name)

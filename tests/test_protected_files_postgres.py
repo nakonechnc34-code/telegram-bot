@@ -28,7 +28,7 @@ def file_db(monkeypatch):
                 cur.execute("ALTER TABLE standards ADD COLUMN IF NOT EXISTS author_id BIGINT REFERENCES users(user_id)")
                 cur.execute("ALTER TABLE standards ADD COLUMN IF NOT EXISTS image_url TEXT")
                 for _ in range(2):
-                    for name in ("029_protected_upload_owners.sql", "030_legacy_upload_grants.sql"):
+                    for name in ("029_protected_upload_owners.sql", "030_legacy_upload_grants.sql", "031_legacy_upload_audit.sql"):
                         cur.execute((migrations / name).read_text())
                 cur.execute("INSERT INTO users(user_id, full_name) VALUES (1,'Owner'),(2,'Reader'),(3,'Reviewer'),(4,'Other')")
                 cur.execute("INSERT INTO restaurants(key,name,territory_manager_id) VALUES ('a','A',3),('b','B',4)")
@@ -111,3 +111,62 @@ def test_legacy_academy_grant_requires_published_course_and_exact_file(file_db):
     assert files.can_read_upload(reader, name)
     execute(file_db, "UPDATE academy_courses SET is_published=FALSE WHERE id=20")
     assert not files.can_read_upload(reader, name)
+
+
+def test_legacy_grant_lifecycle_with_live_roles_and_audit(file_db, tmp_path, monkeypatch):
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    root = tmp_path / "uploads"
+    root.mkdir()
+    name = "legacy.pdf"
+    (root / name).write_bytes(b"fixture")
+    path = "/uploads/" + name
+    execute(file_db, "UPDATE users SET is_admin=TRUE,position='HR' WHERE user_id=3")
+    execute(file_db, "UPDATE users SET is_admin=TRUE,position='Территориальный управляющий' WHERE user_id=4")
+    execute(file_db, "INSERT INTO standards(id,title,file_url,status,author_id) VALUES (31,'Fixture',%s,'published',4)", (path,))
+    change = files.change_legacy_grant
+    reader = {"user_id": 2}
+    assert change(4,name,"standard",31,"approve") == "forbidden"
+    assert change(3,name,"standard",32,"approve") == "not_found"
+    assert not files.can_read_upload(reader,name)
+    assert change(3,name,"standard",31,"approve") == "changed"
+    assert files.can_read_upload(reader,name)
+    assert change(3,name,"standard",31,"approve") == "unchanged"
+    assert change(4,name,"standard",31,"revoke") == "forbidden"
+    execute(file_db, "UPDATE users SET is_fired=TRUE WHERE user_id=3")
+    assert change(3,name,"standard",31,"revoke") == "forbidden"
+    execute(file_db, "UPDATE users SET is_super_admin=TRUE WHERE user_id=4")
+    (root / name).unlink()
+    assert change(4,name,"standard",31,"revoke") == "changed"
+    assert not files.can_read_upload(reader,name)
+    assert change(4,name,"standard",31,"revoke") == "unchanged"
+    with file_db:
+        with file_db.cursor() as cur:
+            cur.execute("SELECT actor_id,action FROM protected_legacy_upload_audit ORDER BY id")
+            assert cur.fetchall() == [(3,"approve"),(4,"revoke")]
+
+
+def test_legacy_grant_cannot_override_registered_file(file_db, tmp_path, monkeypatch):
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    root = tmp_path / "uploads"
+    root.mkdir()
+    name = "a" * 32 + ".pdf"
+    (root / name).write_bytes(b"fixture")
+    execute(file_db, "UPDATE users SET is_super_admin=TRUE WHERE user_id=3")
+    files.register_upload_owner(name,1)
+    execute(file_db, "INSERT INTO standards(id,title,file_url,status,author_id) VALUES (32,'Fixture',%s,'published',4)", ("/uploads/"+name,))
+    assert files.change_legacy_grant(3,name,"standard",32,"approve") == "registered_file"
+    assert not files.can_read_upload({"user_id":2},name)
+
+
+def test_legacy_approval_rolls_back_if_audit_fails(file_db, tmp_path, monkeypatch):
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    root = tmp_path / "uploads"
+    root.mkdir()
+    name = "legacy.pdf"
+    (root / name).write_bytes(b"fixture")
+    execute(file_db, "UPDATE users SET is_admin=TRUE,position='HR' WHERE user_id=3")
+    execute(file_db, "INSERT INTO news(id,title,image_url,status,author_id) VALUES (33,'Fixture',%s,'published',4)", ("/uploads/"+name,))
+    execute(file_db, "ALTER TABLE protected_legacy_upload_audit ADD CHECK (action <> 'approve')")
+    with pytest.raises(psycopg2.Error):
+        files.change_legacy_grant(3,name,"news",33,"approve")
+    assert not files.can_read_upload({"user_id":2},name)

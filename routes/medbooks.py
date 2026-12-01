@@ -18,7 +18,9 @@ _REF_CONFIG = {
 
 
 def _can_read_medbooks(admin):
-    return _is_tu(admin) or _sync_user_has_perm(admin, "medbook_edit")
+    return bool(_is_hr_or_super(admin) or _is_tu(admin) or (
+        admin.get("restaurant_key") and _sync_user_has_perm(admin, "medbook_edit")
+    ))
 
 
 def _require_ref_manage_perm(admin, rtype):
@@ -120,7 +122,7 @@ def _sync_get_medbook_refs():
     return doctors, tests, vaccines
 
 
-def _sync_medbooks_full(user_id, is_tu_flag, include_guests=False):
+def _sync_medbooks_full(user_id, is_tu_flag, include_guests=False, restaurant_key=None):
     doctors, tests, vaccines = _sync_get_medbook_refs()
     with get_conn() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
@@ -140,8 +142,9 @@ def _sync_medbooks_full(user_id, is_tu_flag, include_guests=False):
                     "FROM users u LEFT JOIN restaurants r ON u.restaurant_key = r.key "
                     "WHERE COALESCE(u.is_admin, FALSE) = FALSE AND COALESCE(u.is_super_admin, FALSE) = FALSE "
                     "AND COALESCE(u.is_fired, FALSE) = FALSE "
-                    "AND u.login IS NOT NULL AND (%s OR lower(btrim(COALESCE(u.position, ''))) <> 'тайный гость') ORDER BY u.full_name",
-                    (include_guests,)
+                    "AND u.login IS NOT NULL AND (%s OR lower(btrim(COALESCE(u.position, ''))) <> 'тайный гость') "
+                    "AND (%s OR u.restaurant_key = %s) ORDER BY u.full_name",
+                    (include_guests, include_guests, restaurant_key)
                 )
             users = [dict(r) for r in cur.fetchall()]
     for u in users:
@@ -158,7 +161,7 @@ async def handle_admin_medbooks(request):
         return denied(err)
     if not _can_read_medbooks(admin):
         return denied(403)
-    doctors, tests, vaccines, users = await _run(_sync_medbooks_full, admin["user_id"], _is_tu(admin), _is_hr_or_super(admin))
+    doctors, tests, vaccines, users = await _run(_sync_medbooks_full, admin["user_id"], _is_tu(admin), _is_hr_or_super(admin), admin.get("restaurant_key"))
     return web.json_response({"doctors": doctors, "tests": tests, "vaccines": vaccines, "users": users})
 
 
@@ -182,6 +185,9 @@ async def handle_admin_medbook_get(request):
         params = (uid, admin["user_id"]) if scope else (uid,)
         scope += " AND (%s OR lower(btrim(COALESCE(u.position, ''))) <> 'тайный гость')"
         params += (_is_hr_or_super(admin),)
+        if not _is_hr_or_super(admin) and not _is_tu(admin):
+            scope += " AND u.restaurant_key = %s"
+            params += (admin.get("restaurant_key"),)
         with get_conn() as conn:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
                 cur.execute(
@@ -217,6 +223,8 @@ async def handle_admin_medbook_save(request):
     admin, err = await get_admin_user(request)
     if err:
         return denied(err)
+    if not _can_read_medbooks(admin):
+        return denied(403)
     perm_err = require_perm(admin, "medbook_edit")
     if perm_err:
         return perm_err
@@ -247,6 +255,9 @@ async def handle_admin_medbook_save(request):
             query += (" AND restaurant_key IN "
                       "(SELECT key FROM restaurants WHERE territory_manager_id = %s)")
             params += (admin["user_id"],)
+        elif not _is_hr_or_super(admin):
+            query += " AND restaurant_key = %s"
+            params += (admin.get("restaurant_key"),)
         with get_conn() as conn:
             with conn.cursor() as cur:
                 cur.execute(query, params)

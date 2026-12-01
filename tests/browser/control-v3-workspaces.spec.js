@@ -173,6 +173,8 @@ test('Mobile audit saves, restores, reports and submits correction '+mobileWidth
  await expect(page.locator('#status')).toContainText('Заполните обязательные поля');
  expect(completed).toBe(false);
  const temperatureCard=page.locator('.audit-question-card').filter({has:page.getByRole('heading',{name:'Температура холодильника'})});
+ await expect(temperatureCard.locator('input[type=file][capture]')).toHaveCount(0);
+ await expect(temperatureCard.locator('input[type=file]:not([hidden])')).toHaveAttribute('accept','image/jpeg,image/png');
  await temperatureCard.locator('input[type=file]:not([hidden])').setInputFiles({name:'evidence.png',mimeType:'image/png',buffer:png});
 
  await expect(page.locator('#view')).toContainText('Фото загружено');
@@ -193,6 +195,7 @@ test('Mobile audit saves, restores, reports and submits correction '+mobileWidth
  await page.locator('#navigation button[data-page=corrections]').click();
  await page.getByRole('button',{name:'Взять в работу'}).click();
  await page.getByLabel('Что исправлено?',{exact:true}).fill('Исправлено');
+ await expect(page.locator('input[type=file][capture]')).toHaveCount(0);
  await page.locator('input[type=file]').setInputFiles({name:'after.png',mimeType:'image/png',buffer:png});
  await page.getByRole('button',{name:'Отправить на проверку'}).click();
  await expect(page.locator('#view')).toContainText('Ожидает подтверждения на сайте');
@@ -507,6 +510,8 @@ test('Mobile gallery confirms uncertain upload, restores five photos and replace
  const evidence=page.locator('.audit-evidence');
  const file={name:'evidence.png',mimeType:'image/png',buffer:png};
  await expect(evidence.locator('.audit-photo-add')).toHaveText('+ Добавить фото');
+ await expect(evidence.locator('input[type=file]')).toHaveCount(2);
+ await expect(evidence.locator('input[type=file][capture]')).toHaveCount(0);
  const choose=()=>evidence.locator('input[type=file]:not([hidden])').setInputFiles(file);
  await choose();
  await expect(evidence.getByRole('button',{name:'Повторить загрузку'})).toBeVisible();

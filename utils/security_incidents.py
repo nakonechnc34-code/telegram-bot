@@ -86,11 +86,19 @@ def list_incidents(actor_id):
             counts = {"open":0,"acknowledged":0,"resolved":0}
             counts.update({r["status"]:r["count"] for r in cur.fetchall()})
             cur.execute("""
-                SELECT id::text AS id,kind,status,created_at,last_seen_at,recovered_at
-                FROM security_incidents ORDER BY (status='resolved'),id DESC LIMIT 101
+                SELECT id::text AS id,kind,status,created_at,last_seen_at,recovered_at,
+                       severity,response_due_at,acknowledged_at,
+                       CASE WHEN status='open' THEN
+                           CASE WHEN NOW()>response_due_at THEN 'overdue' ELSE 'pending' END
+                           WHEN acknowledged_at IS NULL THEN 'unknown'
+                           WHEN acknowledged_at>response_due_at THEN 'late'
+                           ELSE 'on_time' END AS response_state
+                FROM security_incident_response
+                ORDER BY (status='resolved'),(status<>'open'),
+                         (severity<>'critical'),response_due_at,id DESC LIMIT 101
             """)
             rows=cur.fetchall()
-            return {"counts":counts,"incidents":[_serialize(r) for r in rows[:100]],
+            return {"counts":counts,"notifications":_notification_counts(cur),"incidents":[_serialize(r) for r in rows[:100]],
                     "truncated":len(rows)>100}
 
 
@@ -136,3 +144,24 @@ def transition_incident(actor_id, incident_id, action):
             cur.execute("UPDATE security_incidents SET status=%s WHERE id=%s",(action,incident_id))
             _history(cur,incident_id,action,actor_id)
             return "changed"
+
+
+def _notification_counts(cur):
+    cur.execute("""
+        SELECT COUNT(*) AS open,
+               COUNT(*) FILTER (WHERE kind='scanner_unavailable') AS critical,
+               COUNT(*) FILTER (WHERE NOW() > created_at + CASE kind
+                   WHEN 'scanner_unavailable' THEN INTERVAL '15 minutes'
+                   WHEN 'blocked_file' THEN INTERVAL '30 minutes'
+                   ELSE INTERVAL '60 minutes' END) AS overdue
+        FROM security_incidents WHERE status='open'
+    """)
+    return dict(cur.fetchone())
+
+
+def notification_counts(actor_id):
+    with get_conn() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            if not _privileged(cur,actor_id):
+                return None
+            return _notification_counts(cur)

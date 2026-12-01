@@ -33,6 +33,7 @@ def medical_db(monkeypatch):
                     cur.execute((migrations / "033_medical_documents.sql").read_text())
                     cur.execute((migrations / "034_medical_document_versions.sql").read_text())
                     cur.execute((migrations / "035_medical_encryption.sql").read_text())
+                    cur.execute((migrations / "036_medical_scan_audit.sql").read_text())
                 cur.execute("""
                     INSERT INTO users(user_id,full_name,login,position,restaurant_key,is_admin,is_super_admin,permissions)
                     VALUES
@@ -54,6 +55,7 @@ def medical_db(monkeypatch):
                 yield conn
 
         monkeypatch.setattr(docs, "get_conn", get_conn)
+        monkeypatch.setattr(docs, "scan_payload", lambda payload: "clean")
         yield conn
     finally:
         conn.rollback()
@@ -229,3 +231,20 @@ def test_rotation_rolls_back_on_late_integrity_failure(medical_db, monkeypatch):
             cur.execute("SELECT encryption_key_id FROM medical_documents ORDER BY id")
             assert cur.fetchall()==[("fixture-v1",),("fixture-v1",)]
     assert docs.download_document(1,5,first)==("application/pdf",b"%PDF-fixture")
+
+
+@pytest.mark.parametrize("verdict", ["blocked", "unavailable"])
+def test_medical_scans_fail_closed_and_record_rejections(medical_db, monkeypatch, verdict):
+    payload = b"%PDF-fixture"
+    doc = docs.store_document(1,5,"application/pdf",payload)
+    monkeypatch.setattr(docs,"scan_payload",lambda _: verdict)
+    assert docs.store_document(1,5,"application/pdf",payload) == docs.ScanRejected(verdict)
+    assert docs.store_document(1,5,"application/pdf",payload,replaces_id=doc) == docs.ScanRejected(verdict)
+    assert docs.download_document(1,5,doc) == docs.ScanRejected(verdict)
+    assert docs.download_document(4,5,doc) is None
+    rows = docs.list_documents(1,5)["documents"]
+    assert len(rows)==1 and rows[0]["id"]==doc and rows[0]["current"]
+    with medical_db:
+        with medical_db.cursor() as cur:
+            cur.execute("SELECT operation,verdict FROM medical_scan_audit ORDER BY id")
+            assert cur.fetchall()==[("upload",verdict),("upload",verdict),("download",verdict)]

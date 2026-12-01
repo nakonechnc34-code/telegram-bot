@@ -15,7 +15,7 @@ from utils.auth_helpers import (
     _extract_token, _web_session_hash
 )
 from utils.security import hash_password, verify_password
-from utils.protected_files import serve_protected_upload, upload_directory, register_upload_owner
+from utils.protected_files import serve_protected_upload, upload_directory, register_upload_owner, change_legacy_grant, valid_grant_target
 from routes.medbooks import (
     compute_medbook_status, entry_status, _mb_items, _sync_get_medbook_refs
 )
@@ -711,3 +711,27 @@ async def handle_push_subscribe(request):
                     )
     await _run(_sync)
     return web.json_response({"ok": True})
+
+
+@routes.post('/api/admin/protected-files/legacy-grant')
+async def handle_legacy_file_grant(request):
+    admin, err = await get_admin_user(request)
+    if err:
+        return denied(err)
+    if not _is_hr_or_super(admin):
+        return denied(403)
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"error": "invalid_json"}, status=400)
+    if not isinstance(body, dict):
+        return web.json_response({"error": "invalid_data"}, status=400)
+    filename, kind, material_id, action = (body.get(k) for k in ("filename","kind","material_id","action"))
+    if not valid_grant_target(filename, kind, material_id) or action not in ("approve","revoke"):
+        return web.json_response({"error": "invalid_target"}, status=400)
+    if body.get("confirmed") is not True:
+        return web.json_response({"error": "confirmation_required"}, status=400)
+    result = await _run(change_legacy_grant, admin["user_id"], filename, kind, material_id, action)
+    if result in ("changed","unchanged"):
+        return web.json_response({"ok": True, "changed": result == "changed"})
+    return web.json_response({"error": result}, status={"forbidden":403,"not_found":404,"registered_file":409}.get(result,400))

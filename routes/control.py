@@ -47,13 +47,13 @@ MOBILE_PATHS = frozenset({
     "/api/control/checks/photo", "/api/control/checks/report", "/api/control/checks/report/photo", "/api/control/checks/operational", "/api/control/checks/operational/pdf", "/api/control/checks/operational/evidence",
     "/api/control/assignment-catalog", "/api/control/guests", "/api/control/checks/assign",
     "/api/control/tasks", "/api/control/tasks/change", "/api/control/tasks/evidence", "/api/control/tasks/evidence/photo",
-    "/api/control/checks/draft", "/api/control/checks/draft/save",
+    "/api/control/checks/draft", "/api/control/checks/draft/save", "/api/control/checks/draft/photo",
 })
 
 
 EXECUTION_PATHS = frozenset({
     "/api/control/checks/complete", "/api/control/checks/photo",
-    "/api/control/checks/draft", "/api/control/checks/draft/save",
+    "/api/control/checks/draft", "/api/control/checks/draft/save", "/api/control/checks/draft/photo",
 })
 
 
@@ -82,7 +82,7 @@ async def control_user(request):
         return None
     if is_mystery_guest(user) and request.path not in (
         "/api/control/me","/api/control/checks","/api/control/checks/complete","/api/control/checks/photo",
-        "/api/control/checks/report", "/api/control/checks/report/photo", "/api/control/checks/operational", "/api/control/checks/operational/pdf", "/api/control/checks/draft", "/api/control/checks/draft/save"
+        "/api/control/checks/report", "/api/control/checks/report/photo", "/api/control/checks/operational", "/api/control/checks/operational/pdf", "/api/control/checks/draft", "/api/control/checks/draft/save", "/api/control/checks/draft/photo"
     ):
         return None
     return user
@@ -1563,6 +1563,31 @@ async def safe_photo_response(data):
         return web.Response(status=404, headers=NO_STORE)
     return web.Response(body=clean, content_type=mime,
                         headers={**NO_STORE, "X-Content-Type-Options": "nosniff"})
+
+@routes.post("/api/control/checks/draft/photo")
+async def draft_check_photo(request):
+    user = await control_user(request)
+    if not user:
+        return web.Response(status=403, headers=NO_STORE)
+    try:
+        body = await request.json()
+        cid = body["id"]
+        raw = body["photo_id"]
+        if not valid_control_id(cid) or not isinstance(raw, str) or not raw.isascii() or not raw.isdecimal() or len(raw)>19 or not valid_control_id(int(raw)):
+            raise ValueError()
+    except (ValueError, TypeError, KeyError):
+        return web.Response(status=400, headers=NO_STORE)
+    scope = await restaurant_scope(user)
+    async with db.get_pool(request.app).acquire() as conn:
+        async with conn.transaction():
+            check = await locked_check_draft(conn, cid, scope, user)
+            if not check or check["completed_at"]:
+                return web.Response(status=404, headers=NO_STORE)
+            photo = await conn.fetchrow("SELECT content FROM control_check_photos WHERE check_id=$1 AND id=$2", cid, int(raw))
+    if not photo:
+        return web.Response(status=404, headers=NO_STORE)
+    return await safe_photo_response(photo["content"])
+
 
 @routes.post("/api/control/checks/photo")
 async def upload_check_photo(request):

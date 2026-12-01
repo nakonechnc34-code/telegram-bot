@@ -115,11 +115,13 @@ test('payment selection follows the restaurant filter without submitting hidden 
   await expect(page.locator('#payment-available')).toHaveText(/4\s000,00 ₽/);
   await page.locator('#payment-select-all').check();
   await expect(page.locator('#payment-picked')).toHaveText('2');
+  await expect(page.locator('#payment-selected-count')).toHaveText('2');
   await expect(page.locator('#payment-picked-total')).toHaveText(/4\s000,00 ₽/);
   await page.locator('#payment-account-territory').selectOption('20');
   await expect(page.locator('#payment-account-restaurant option')).toHaveCount(2);
   await page.locator('#payment-account-restaurant').selectOption('b');
   await expect(page.locator('#payment-picked')).toHaveText('1');
+  await expect(page.locator('#payment-selected-count')).toHaveText('1');
   await expect(page.locator('#payment-available')).toHaveText(/2\s000,00 ₽/);
   await page.locator('#payment-account-search').fill('ID:43');
   await expect(page.locator('#payment-account-rows tr:visible')).toHaveCount(1);
@@ -132,6 +134,7 @@ test('payment selection follows the restaurant filter without submitting hidden 
   await page.locator('#payment-account-search').fill('Никого');
   await expect(page.locator('#payment-available')).toHaveText('0,00 ₽');
   await expect(page.locator('#payment-picked')).toHaveText('0');
+  await expect(page.locator('#payment-selected-count')).toHaveText('0');
   await expect(page.locator('#payment-account-empty')).toBeVisible();
   await expect(page.locator('#payment-account-table')).toBeHidden();
   await expect(page.locator('#payment-select-all')).toBeDisabled();
@@ -141,6 +144,7 @@ test('payment selection follows the restaurant filter without submitting hidden 
   await expect(page.locator('#payment-select-all')).toBeEnabled();
   await expect(page.locator('#payment-available')).toHaveText(/2\s000,00 ₽/);
   await expect(page.locator('#payment-picked')).toHaveText('1');
+  await expect(page.locator('#payment-selected-count')).toHaveText('1');
   const partial=page.locator('#payment-account-rows tr:visible input[name^=amount]');
   await partial.fill('1250,25');
   await expect(page.locator('#payment-picked-total')).toHaveText(/1\s250,25 ₽/);

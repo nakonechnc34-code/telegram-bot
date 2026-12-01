@@ -651,3 +651,47 @@ test('Auditor chooses published checklist directly, resumes existing visit and n
  await expect(page.getByRole('heading',{name:'Мои проверки',exact:true})).toBeVisible();
  await expect(catalog).toHaveCount(0);
 });
+
+
+test('Desktop registry groups unfinished audits and deletes them directly without an assignment form',async({page})=>{
+ await page.setViewportSize({width:1440,height:960});
+ const due_at='2026-12-01T12:00:00Z',completed_at='2026-12-01T10:00:00Z';
+ let rows=[{id:1,title:'Гостевой визит',restaurant_name:'Океания',revision:0,state:'active',score:92,due_at,completed_at},{id:2,title:'Аудит кухни',restaurant_name:'Авиапарк',revision:0,state:'active',score:null,due_at,completed_at:null},{id:3,title:'Операционный аудит',restaurant_name:'Океания',revision:0,state:'rework',score:null,due_at,completed_at:null}];
+ const calls=[];
+ await mount(page,(key,req)=>{const body=req.postDataJSON();calls.push([key,body]);
+  if(key==='me')return{full_name:'Тест HR',can_manage_reports:true,can_assign:true,client_kind:'desktop'};
+  if(key==='restaurants')return{restaurants:[]};
+  if(key==='analytics')return{summary:{average_score:92,completed:1,tasks_created:0,critical_tasks:0,overdue_now:0},restaurants:[]};
+  if(key==='analytics/trends')return{current:{average_score:92},previous:{average_score:null},daily:[]};
+  if(key==='notifications')return{notifications:[],unread:0};
+  if(key==='checks/registry')return{checks:rows.filter(r=>(body.mode==='all'?['active','rework'].includes(r.state):body.mode==='pending'?!r.completed_at&&['active','rework'].includes(r.state):body.mode==='completed'?r.state==='active'&&r.completed_at:r.state===body.mode)&&(!body.search||r.restaurant_name.includes(body.search)||r.title.includes(body.search))),more:false};
+  if(key==='reports/manage/change'){const row=rows.find(r=>r.id===body.id);expect(row.revision).toBe(body.revision);expect(body.reason).toBeTruthy();row.state=body.action==='trash'?'trash':'active';row.revision++;return{id:row.id,revision:row.revision,state:row.state,score:row.score}}
+  return{};
+ });
+ await page.addInitScript(()=>sessionStorage.setItem('wokker_control_token','test'));
+ await page.goto('http://control-v3.test/control');
+ await page.locator('#checks').click();
+ const list=page.locator('.check-registry');
+ await expect(list.getByRole('row')).toHaveCount(4);
+ await expect(list.getByRole('button',{name:'Удалить',exact:true})).toHaveCount(3);
+ await expect(page.locator('#assignment')).toHaveCount(0);
+ await expect(page.getByRole('button',{name:'Назначить',exact:true})).toHaveCount(0);
+ await capture(page,'36-desktop-check-registry');
+ await list.getByRole('button',{name:'В процессе',exact:true}).click();
+ await expect(list.getByRole('row')).toHaveCount(3);
+ const pending=list.getByRole('row').filter({hasText:'Аудит кухни'});
+ page.once('dialog',d=>d.dismiss());await pending.getByRole('button',{name:'Удалить',exact:true}).click();
+ await expect(pending).toBeVisible();
+ expect(calls.filter(([key])=>key==='reports/manage/change')).toHaveLength(0);
+ page.once('dialog',d=>d.accept());await pending.getByRole('button',{name:'Удалить',exact:true}).click();
+ await expect(pending).toHaveCount(0);
+ await list.getByRole('button',{name:'Корзина',exact:true}).click();
+ await expect(pending).toContainText('Удалена');
+ page.once('dialog',d=>d.accept());await pending.getByRole('button',{name:'Восстановить',exact:true}).click();
+ await expect(list).toContainText('Корзина пуста.');
+ await list.getByRole('button',{name:'В процессе',exact:true}).click();
+ await expect(pending).toBeVisible();
+ await list.getByLabel('Поиск проверок').fill('Авиапарк');await list.getByRole('button',{name:'Найти',exact:true}).click();
+ await expect(list.getByRole('row')).toHaveCount(2);
+ expect(calls.some(([key])=>key==='assignment-catalog'||key==='checks/assign')).toBe(false);
+});

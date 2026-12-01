@@ -81,7 +81,7 @@ def test_sales_plan_authorization_and_scope_before_database(monkeypatch):
     class Request(dict):
         async def json(self):
             return self["body"]
-    async def scope(request):
+    async def scope(request, *, active_only=False):
         return ["a"]
     monkeypatch.setattr(sales, "_sales_restaurant_scope", scope)
     base = {"date_from": "2026-11-28", "date_to": "2026-11-28"}

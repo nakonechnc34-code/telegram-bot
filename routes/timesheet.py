@@ -256,6 +256,7 @@ def _sync_timesheet_matrix(user_id, date_from, date_to, include_imports=False, i
                 LEFT JOIN timesheet_individual_rates ir ON ir.user_id=u.user_id
                 WHERE COALESCE(u.is_fired, FALSE) = FALSE
                   AND COALESCE(u.is_admin, FALSE) = FALSE
+                  AND (r.key IS NULL OR COALESCE(r.force_status, 'open') <> 'closed')
                   AND u.login IS NOT NULL
                   """
             params = []
@@ -772,10 +773,11 @@ def _sync_matching_registry(user, change=None):
             history = [dict(r) for r in cur.fetchall()]
             cur.execute("SELECT user_id::text AS id, full_name, personnel_number FROM users WHERE COALESCE(is_fired,FALSE)=FALSE ORDER BY full_name,user_id")
             employees = [dict(r) for r in cur.fetchall()]
-            cur.execute("SELECT key AS id,name FROM restaurants WHERE COALESCE(force_status, 'open') <> 'closed' ORDER BY name,key")
-            restaurants = [dict(r) for r in cur.fetchall()]
+            cur.execute("SELECT key AS id,name,force_status FROM restaurants ORDER BY name,key")
+            all_restaurants = [dict(r) for r in cur.fetchall()]
+            restaurants = [{"id":r["id"],"name":r["name"]} for r in all_restaurants if r["force_status"] != "closed"]
             targets = {"employees": {r["id"]: r for r in employees},
-                       "restaurants": {r["id"]: r for r in restaurants}}
+                       "restaurants": {r["id"]: r for r in all_restaurants}}
             for entry in entries:
                 entry["stale"] = entry["target"] not in targets[entry["kind"]]
             return {"entries": entries, "history": history, "employees": employees, "restaurants": restaurants}

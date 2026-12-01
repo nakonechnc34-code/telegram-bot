@@ -168,7 +168,7 @@ def test_excel_import_replace_delete_payroll_postgres(monkeypatch):
             cur.execute("""CREATE TABLE users (user_id bigint PRIMARY KEY, personnel_number text,
                 full_name text, position text, restaurant_key text, rate numeric,
                 payment_type text, is_fired boolean, login text, is_super_admin boolean);
-                CREATE TABLE restaurants (key text PRIMARY KEY, name text, territory_manager_id bigint);
+                CREATE TABLE restaurants (key text PRIMARY KEY, name text, territory_manager_id bigint, force_status text DEFAULT 'open');
                 CREATE TABLE position_rates (position_name text, rate numeric);
                  CREATE TABLE timesheet_individual_rates (user_id bigint PRIMARY KEY, hourly_rate numeric);
                 CREATE TABLE timesheet_records (user_id bigint, work_date date, restaurant_key text, hours numeric);
@@ -321,7 +321,7 @@ def test_approval_snapshot_cycle_postgres(monkeypatch):
                 CREATE TABLE users (user_id bigint PRIMARY KEY, full_name text, position text,
                     restaurant_key text, rate numeric, payment_type text, is_fired boolean,
                     login text, is_admin boolean, is_super_admin boolean);
-                CREATE TABLE restaurants (key text PRIMARY KEY, name text, territory_manager_id bigint);
+                CREATE TABLE restaurants (key text PRIMARY KEY, name text, territory_manager_id bigint, force_status text DEFAULT 'open');
                 CREATE TABLE position_rates (position_name text, rate numeric);
                 CREATE TABLE timesheet_records (user_id bigint, work_date date, restaurant_key text, hours numeric);
                 ALTER TABLE users ADD COLUMN personnel_number text;
@@ -552,7 +552,7 @@ def test_fixed_salary_snapshot_is_informational_postgres(monkeypatch):
                 CREATE TABLE users (user_id bigint PRIMARY KEY, full_name text, position text,
                     restaurant_key text, rate numeric, payment_type text, is_fired boolean,
                     login text, is_admin boolean, is_super_admin boolean);
-                CREATE TABLE restaurants (key text PRIMARY KEY, name text, territory_manager_id bigint);
+                CREATE TABLE restaurants (key text PRIMARY KEY, name text, territory_manager_id bigint, force_status text DEFAULT 'open');
                 CREATE TABLE position_rates (position_name text, rate numeric);
                  CREATE TABLE timesheet_individual_rates (user_id bigint PRIMARY KEY, hourly_rate numeric);
                 CREATE TABLE timesheet_records (user_id bigint, work_date date, restaurant_key text, hours numeric);
@@ -686,7 +686,7 @@ def test_persistent_matching_postgres(monkeypatch):
             cur.execute("SET LOCAL search_path TO attendance_matching_test")
             cur.execute("""CREATE TABLE users (user_id bigint PRIMARY KEY, personnel_number text,
                 restaurant_key text, is_fired boolean, full_name text);
-                CREATE TABLE restaurants (key text PRIMARY KEY, name text, territory_manager_id bigint);
+                CREATE TABLE restaurants (key text PRIMARY KEY, name text, territory_manager_id bigint, force_status text DEFAULT 'open');
                 INSERT INTO users VALUES (1,'021','a',false,'Test One'),(2,NULL,'a',false,'Test Two'),(3,'042','a',false,'Test Three');
                 INSERT INTO restaurants VALUES ('a','A',2)""")
             for filename in ("007_attendance_imports.sql", "015_attendance_matching.sql"):
@@ -771,7 +771,7 @@ def test_full_size_attendance_import_postgres(monkeypatch):
                 SET LOCAL search_path TO attendance_volume_test;
                 CREATE TABLE users (user_id bigint PRIMARY KEY, personnel_number text,
                     restaurant_key text, is_fired boolean, full_name text);
-                CREATE TABLE restaurants (key text PRIMARY KEY, name text, territory_manager_id bigint);""")
+                CREATE TABLE restaurants (key text PRIMARY KEY, name text, territory_manager_id bigint, force_status text DEFAULT 'open');""")
             for i in range(15):
                 cur.execute("INSERT INTO restaurants VALUES (%s,%s,999)", (str(i),f"Restaurant {i}"))
             for i in range(56):
@@ -837,7 +837,7 @@ def test_partial_archive_recovery_postgres(monkeypatch):
                 SET LOCAL search_path TO attendance_partial_test;
                 CREATE TABLE users (user_id bigint PRIMARY KEY, personnel_number text,
                     restaurant_key text, is_fired boolean, full_name text);
-                CREATE TABLE restaurants (key text PRIMARY KEY, name text, territory_manager_id bigint);
+                CREATE TABLE restaurants (key text PRIMARY KEY, name text, territory_manager_id bigint, force_status text DEFAULT 'open');
                 INSERT INTO users VALUES (1,'021','a',false,'One'),(2,'042','a',false,'Two'),(3,NULL,'a',false,'Three'),(999,NULL,'a',false,'Admin');
                 INSERT INTO restaurants VALUES ('a','A',999)""")
             for filename in ("007_attendance_imports.sql", "015_attendance_matching.sql", "016_attendance_partial_reports.sql", "017_attendance_archive_lookup.sql"):

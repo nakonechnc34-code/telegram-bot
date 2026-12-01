@@ -151,6 +151,13 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch, tmp_path):
             assert {r["key"] for r in await call(sales.sales_restaurants, {})} == {"empty"}
             assert {r["key"] for r in await call(sales.sales_restaurants, {"date_from":"2026-11-21","date_to":"2026-11-21"})} == {"a"}
             assert not await call(sales.sales_restaurants, {"date_from":"2026-11-20","date_to":"2026-11-20"})
+            historic = await period_report(sales.sales_restaurant_turnover,"2026-11-21")
+            assert historic["a"]["turnover"]["total"] == 1700
+            assert not await period_report(sales.sales_restaurant_turnover,"2026-11-20")
+            await conn.execute("INSERT INTO sales_records (import_id,restaurant_key,sale_date,quantity,total_amount,payment_method) VALUES (1,\'empty\',\'2026-11-20\',0,0,\'Cash\')")
+            zero = await period_report(sales.sales_restaurant_turnover,"2026-11-20")
+            assert zero["empty"]["turnover"]["total"] == 0
+            await conn.execute("DELETE FROM sales_records WHERE restaurant_key=\'empty\' AND sale_date=\'2026-11-20\'")
             await conn.execute("UPDATE restaurants SET force_status=\'open\' WHERE key=\'a\'")
             data = await call(sales.sales_dashboard, {"period": "1d"})
             overview = data["overview"]
@@ -162,7 +169,7 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch, tmp_path):
             assert overview["previous_metrics"]["total_sales"] == 800
             assert overview["previous_metrics"]["delivery_sales"] == 300
             assert data["previous_total_sales"] == 800
-            assert {r["key"] for r in data["executive_restaurants"]} == {"a", "empty"}
+            assert {r["key"] for r in data["executive_restaurants"]} == {"a"}
             rows = {r["key"]: r for r in data["executive_restaurants"]}
             assert rows["a"]["current"]["sales"] == 1000
             assert rows["a"]["current"]["hall_checks"] == 8
@@ -170,7 +177,6 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch, tmp_path):
             assert rows["a"]["current"]["hall_avg_check"] == 100
             assert rows["a"]["previous"]["delivery_checks"] == 3
             assert rows["a"]["previous"]["sales"] == 800
-            assert rows["empty"]["current"] is None
             assert data["turnover_chart"]["points"][16]["has_data"] is False
             assert data["turnover_chart"]["points"][16]["previous_has_data"] is False
             assert data["turnover_chart"]["points"][15]["total"] == 800

@@ -35,7 +35,8 @@ for(const width of [390,1440])test('QR report requires login and offers protecte
  await page.goto(origin+'/control/operational#id=42');
  await expect(page.getByRole('heading',{name:'Вход в WOKKER CONTROL'})).toBeVisible();
  await expect(page.getByText('CI Restaurant')).toHaveCount(0);
- expect(calls).toHaveLength(0);
+ expect(calls).toEqual([{key:'session/resume',auth:undefined,body:{}},{key:'session/resume',auth:undefined,body:{}}]);
+ calls.length=0;
  await page.getByLabel('Логин').fill('ci-user');
  await page.getByLabel('Пароль').fill('ci-password');
  await page.getByRole('button',{name:'Войти',exact:true}).click();

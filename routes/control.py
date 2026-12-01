@@ -6,6 +6,7 @@ import os
 import json
 import secrets
 from aiohttp import web
+from urllib.parse import urlsplit
 import db
 from middleware.rate_limit import get_client_ip
 from utils.security import validate_login_data, verify_password, _check_rate_limit, _reset_rate_limit
@@ -14,6 +15,40 @@ from utils.auth_helpers import _is_tu, _sync_get_tu_rests, _is_hr_or_super
 
 routes = web.RouteTableDef()
 NO_STORE = {"Cache-Control": "no-store"}
+SESSION_COOKIE_PATH = "/api/control"
+SESSION_COOKIE_NAMES = {"desktop": "wokker_control_resume_desktop", "mobile": "wokker_control_resume_mobile"}
+
+
+def browser_session_kind(request):
+    """Cookie recovery is opt-in and only accessible to same-origin browser JS."""
+    kind = request.headers.get("X-Control-Session")
+    if kind not in SESSION_COOKIE_NAMES:
+        return None
+    if request.headers.get("Sec-Fetch-Site") not in (None, "same-origin"):
+        return None
+    origin = request.headers.get("Origin")
+    if origin:
+        try:
+            parsed = urlsplit(origin)
+            if origin != "https://wokkeruser.ru" and (parsed.scheme not in ("http", "https")
+                    or parsed.netloc != getattr(request, "host", None)):
+                return None
+        except ValueError:
+            return None
+    return kind
+
+
+def set_resume_cookie(response, kind, token):
+    response.set_cookie(SESSION_COOKIE_NAMES[kind], token, max_age=12 * 60 * 60,
+                        path=SESSION_COOKIE_PATH, secure=True, httponly=True, samesite="Strict")
+    return response
+
+
+def clear_resume_cookie(response, kind):
+    response.set_cookie(SESSION_COOKIE_NAMES[kind], "", max_age=0,
+                        path=SESSION_COOKIE_PATH, secure=True, httponly=True, samesite="Strict")
+    return response
+
 
 def is_mystery_guest(user):
     return (user.get("position") or "").strip().casefold()=="тайный гость" and not user.get("is_super_admin")
@@ -123,7 +158,30 @@ async def login(request):
             await conn.execute("INSERT INTO control_sessions(token_hash,user_id,client_kind) VALUES($1,$2,$3)",
                                hashlib.sha256(token.encode()).hexdigest(), user["user_id"], kind)
     _reset_rate_limit(ip)
+    response = web.json_response({"token": token, "client_kind": kind}, headers=NO_STORE)
+    if browser_session_kind(request):
+        set_resume_cookie(response, kind, token)
+    return response
+
+
+@routes.post("/api/control/session/resume")
+async def resume_session(request):
+    kind = browser_session_kind(request)
+    if not kind:
+        return web.json_response({"error": "Доступ запрещён"}, status=403, headers=NO_STORE)
+    token = request.cookies.get(SESSION_COOKIE_NAMES[kind], "")
+    if not 32 <= len(token) <= 256:
+        return web.json_response({"error": "Сессия отсутствует"}, status=401, headers=NO_STORE)
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    async with db.get_pool(request.app).acquire() as conn:
+        row = await conn.fetchrow("""SELECT u.*, s.client_kind AS control_client_kind FROM control_sessions s
+            JOIN users u ON u.user_id=s.user_id WHERE s.token_hash=$1 AND s.expires_at>NOW()
+            AND s.client_kind=$2""", digest, kind)
+    if not row or not control_allowed(dict(row)):
+        return clear_resume_cookie(web.json_response({"error": "Сессия завершена"},
+            status=401, headers=NO_STORE), kind)
     return web.json_response({"token": token, "client_kind": kind}, headers=NO_STORE)
+
 
 @routes.post("/api/control/logout")
 async def logout(request):
@@ -131,14 +189,23 @@ async def logout(request):
     if digest:
         async with db.get_pool(request.app).acquire() as conn:
             await conn.execute("DELETE FROM control_sessions WHERE token_hash=$1", digest)
-    return web.json_response({"ok": True}, headers=NO_STORE)
+    response = web.json_response({"ok": True}, headers=NO_STORE)
+    kind = browser_session_kind(request)
+    if kind:
+        clear_resume_cookie(response, kind)
+    return response
 
 @routes.post("/api/control/me")
 async def me(request):
     user = await control_user(request)
     if not user:
         return web.json_response({"error": "Доступ запрещён"}, status=403, headers=NO_STORE)
-    return web.json_response({"full_name": "Тайный гость" if is_mystery_guest(user) else user.get("full_name"), "position": user.get("position"), "template_editor":control_template_edit(user) and not mobile_session(user),"mystery_guest":is_mystery_guest(user), "can_assign":task_manager(user), "client_kind":user.get("control_client_kind","desktop"),"can_manage_reports":report_manager(user),"can_self_start":can_self_start(user)}, headers=NO_STORE)
+    response = web.json_response({"full_name": "Тайный гость" if is_mystery_guest(user) else user.get("full_name"), "position": user.get("position"), "template_editor":control_template_edit(user) and not mobile_session(user),"mystery_guest":is_mystery_guest(user), "can_assign":task_manager(user), "client_kind":user.get("control_client_kind","desktop"),"can_manage_reports":report_manager(user),"can_self_start":can_self_start(user)}, headers=NO_STORE)
+    if browser_session_kind(request):
+        kind = user["control_client_kind"]
+        token = request.headers["Authorization"][7:].strip()
+        set_resume_cookie(response, kind, token)
+    return response
 
 @routes.post("/api/control/settings")
 async def control_settings(request):

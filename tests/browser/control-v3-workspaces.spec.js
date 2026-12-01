@@ -124,7 +124,8 @@ test('Mobile audit saves, restores, reports and submits correction '+mobileWidth
  await page.setViewportSize({width:mobileWidth,height:844});
  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0uUAAAAASUVORK5CYII=','base64');
  const definition={title:'Аудит кухни',sections:[{title:'Кухня',questions:[
-  {text:'Маркировка',type:'yes_no_na',weight:5,required:true},
+  {text:'Маркировка',type:'yes_no_na',weight:5,required:true}
+ ]},{title:'Температура',questions:[
   {text:'Температура холодильника',type:'temperature',weight:5,required:true,critical:true,photo_required:true,comment_required:true,lower:0,upper:5}
  ]}]};
  const check={id:7,definition,restaurant_name:'Тестовый ресторан',restaurant_key:'a',due_at:'2090-01-01T12:00:00Z',completed_at:null,can_complete:true,score:null};
@@ -136,8 +137,8 @@ test('Mobile audit saves, restores, reports and submits correction '+mobileWidth
   if(key==='checks')return{checks:[{...check,completed_at:completed?'2090-01-01T11:00:00Z':null,score:completed?50:null}]};
   if(key==='checks/draft')return{draft,revision,photo_keys:photos};
   if(key==='checks/draft/save'){if(body.revision!==revision)return error(409,'draft_conflict');draft=body.draft;return{revision:++revision}}
-  if(key==='checks/photo'){expect(body.revision).toBe(revision);expect(body.question_key).toBe('0:1');expect(body.photo).toBeTruthy();photos=['0:1'];return{id:12,revision:++revision}}
-  if(key==='checks/complete'){expect(body.revision).toBe(revision);expect(body.answers).toEqual({'0:0':{value:'yes',comment:''},'0:1':{value:'7',comment:'Выше нормы'}});expect(photos).toEqual(['0:1']);completed=true;return{score:50,violations:1}}
+  if(key==='checks/photo'){expect(body.revision).toBe(revision);expect(body.question_key).toBe('1:0');expect(body.photo).toBeTruthy();photos=['1:0'];return{id:12,revision:++revision}}
+  if(key==='checks/complete'){expect(body.revision).toBe(revision);expect(body.answers).toEqual({'0:0':{value:'yes',comment:''},'1:0':{value:'7',comment:'Выше нормы'}});expect(photos).toEqual(['1:0']);completed=true;return{score:50,violations:1}}
   if(key==='checks/report')return{report:{id:7,definition,restaurant_name:check.restaurant_name,version:1,due_at:check.due_at,completed_at:'2090-01-01T11:00:00Z',score:50,summary:{earned:5,possible:10,passed:1,failed:1,excluded:0,evidence:0,unanswered:0,unknown:0},sections:[{title:'Кухня',earned:5,possible:10,score:50,failed:1,items:[{...definition.sections[0].questions[0],value:'yes',status:'passed'},{...definition.sections[0].questions[1],value:'7',comment:'Выше нормы',status:'failed',photo_id:'12'}]}]}};
   if(key==='checks/report/photo'||key==='checks/draft/photo')return{__response:{contentType:'image/png',body:png}};
   if(key==='checks/operational/pdf'){expect(body).toEqual({id:7});expect(req.headers().authorization).toBe('Bearer test');return{__response:{contentType:'application/pdf',body:'%PDF-1.4\n%%EOF'}};}
@@ -154,8 +155,9 @@ test('Mobile audit saves, restores, reports and submits correction '+mobileWidth
  if(mobileWidth===390)await capture(page,'04-mobile-checks');
  await page.getByRole('button',{name:'Начать проверку'}).click();
  await page.getByRole('button',{name:'Да',exact:true}).click();
- await page.getByRole('button',{name:'Следующий вопрос'}).click();
+ await page.getByRole('button',{name:'Следующая группа'}).click();
  await expect(page.getByRole('heading',{name:'Температура холодильника'})).toBeVisible();
+ await expect(page.getByRole('heading',{name:'Маркировка',exact:true})).toHaveCount(0);
  await page.getByLabel('Температура, °C',{exact:true}).fill('7');
  await page.getByLabel('Комментарий (обязательно)',{exact:true}).fill('Выше нормы');
  await page.getByRole('button',{name:'Сохранить сейчас'}).click();

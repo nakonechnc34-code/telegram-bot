@@ -276,7 +276,7 @@ def inspect_legacy_grants(actor_id, filename):
                         "has_grant": grant}
                        for k,mid,status,by,at,grant in rows[:200]],
         "references_truncated": len(rows)>200,
-        "history": [{"actor_id": str(actor), "kind": k, "material_id": str(mid),
+        "history": [{"actor_id": str(actor) if actor is not None else None, "kind": k, "material_id": str(mid),
                      "action": action, "created_at": at.isoformat()}
                     for actor,k,mid,action,at in audit[:100]],
         "history_truncated": len(audit)>100,

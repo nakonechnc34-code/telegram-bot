@@ -12,3 +12,6 @@ CREATE TABLE IF NOT EXISTS control_template_versions (
  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
  UNIQUE(template_id, version)
 );
+
+ALTER TABLE control_templates ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ;
+ALTER TABLE control_templates ADD COLUMN IF NOT EXISTS archived_by BIGINT;

@@ -170,3 +170,28 @@ def test_legacy_approval_rolls_back_if_audit_fails(file_db, tmp_path, monkeypatc
     with pytest.raises(psycopg2.Error):
         files.change_legacy_grant(3,name,"news",33,"approve")
     assert not files.can_read_upload({"user_id":2},name)
+
+
+def test_inspection_requires_current_privileged_role(file_db, tmp_path, monkeypatch):
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    root = tmp_path / "uploads"
+    root.mkdir()
+    name = "legacy.pdf"
+    (root / name).write_bytes(b"fixture")
+    execute(file_db, "UPDATE users SET is_admin=TRUE,position='HR' WHERE user_id=3")
+    execute(file_db, "INSERT INTO standards(id,title,file_url,status,author_id) VALUES (41,'Fixture',%s,'published',4)", ("/uploads/"+name,))
+    assert files.inspect_legacy_grants(2,name) is None
+    data = files.inspect_legacy_grants(3,name)
+    assert data["exists"] and not data["registered"]
+    assert data["references"][0]["material_id"] == "41"
+    assert not data["references"][0]["has_grant"]
+    assert files.change_legacy_grant(3,name,"standard",41,"approve") == "changed"
+    data = files.inspect_legacy_grants(3,name)
+    assert data["references"][0]["approved_by"] == "3"
+    assert data["history"][0]["action"] == "approve"
+    execute(file_db, "DELETE FROM standards WHERE id=41")
+    data = files.inspect_legacy_grants(3,name)
+    assert data["references"][0]["has_grant"]
+    assert data["references"][0]["status"] is None
+    execute(file_db, "UPDATE users SET is_admin=FALSE WHERE user_id=3")
+    assert files.inspect_legacy_grants(3,name) is None

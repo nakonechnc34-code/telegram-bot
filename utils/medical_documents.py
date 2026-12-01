@@ -5,6 +5,7 @@ from psycopg2.extras import RealDictCursor
 from psycopg2 import sql
 
 from db import get_conn
+from utils.medical_encryption import encrypt_document, decrypt_document
 from utils.auth_helpers import _is_hr_or_super, _is_tu, _sync_user_has_perm
 
 MAX_MEDICAL_BYTES = 10 * 1024 * 1024
@@ -109,12 +110,15 @@ def store_document(actor_id, employee_id, media_type, payload, reference_kind=No
                 if not row:
                     return None
                 name = row["name"]
+            key_id, nonce, ciphertext, size = encrypt_document(
+                document_id, employee_id, media_type, payload)
             cur.execute("""
                 INSERT INTO medical_documents(id,employee_id,uploaded_by,media_type,payload,
-                    reference_kind,reference_id,reference_name,replaces_id)
-                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
-            """, (document_id, employee_id, actor_id, media_type, payload,
-                  reference_kind, reference_id, name, replaces_id))
+                    reference_kind,reference_id,reference_name,replaces_id,
+                    encryption_key_id,encryption_nonce,plaintext_size)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+            """, (document_id, employee_id, actor_id, media_type, ciphertext,
+                  reference_kind, reference_id, name, replaces_id, key_id, nonce, size))
             _audit(cur, actor_id, employee_id, document_id, "replace" if replaces_id else "upload")
     return document_id
 
@@ -125,7 +129,7 @@ def list_documents(actor_id, employee_id):
             if not _authorized(cur, actor_id, employee_id):
                 return None
             cur.execute("""
-                SELECT d.id::text AS id,d.media_type,octet_length(d.payload) AS size,d.created_at,
+                SELECT d.id::text AS id,d.media_type,COALESCE(d.plaintext_size,octet_length(d.payload)) AS size,d.created_at,
                     d.reference_kind,d.reference_id,d.reference_name,d.replaces_id::text AS replaces_id,
                     NOT EXISTS (SELECT 1 FROM medical_documents n WHERE n.replaces_id=d.id) AS current
                 FROM medical_documents d WHERE d.employee_id=%s
@@ -147,11 +151,13 @@ def download_document(actor_id, employee_id, document_id):
             if not _authorized(cur, actor_id, employee_id):
                 return None
             cur.execute("""
-                SELECT media_type,payload FROM medical_documents
+                SELECT media_type,payload,encryption_key_id,encryption_nonce,plaintext_size FROM medical_documents
                 WHERE id=%s AND employee_id=%s
             """, (document_id, employee_id))
             row = cur.fetchone()
             if not row:
                 return None
+            payload = decrypt_document(document_id, employee_id, row["media_type"],
+                row["encryption_key_id"], row["encryption_nonce"], row["payload"], row["plaintext_size"])
             _audit(cur, actor_id, employee_id, document_id, "download")
-            return row["media_type"], bytes(row["payload"])
+            return row["media_type"], payload

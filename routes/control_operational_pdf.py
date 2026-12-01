@@ -30,7 +30,6 @@ RED,DARK,GREEN,AMBER,MUTED,LINE,LIGHT,WHITE=(
 STATUS={"passed":("Соответствует",GREEN),"failed":("Нарушение",RED),
         "excluded":("Не применимо",MUTED),"evidence":("Подтверждение",MUTED),
         "unanswered":("Без ответа",MUTED),"unknown":("Нет оценки",MUTED)}
-TASK_STATUS={"new":"Новая","in_progress":"В работе","review":"На проверке","closed":"Закрыта"}
 FONT_LOCK=Lock()
 FONT_DIR=Path(__file__).resolve().parents[1]/"assets"/"report-fonts"
 
@@ -438,58 +437,8 @@ class Layout:
                 self.y+=h+3
         self.flow("Оценка учитывает веса оценённых вопросов. Не применимые и информационные пункты исключаются.",size=9,color=MUTED)
 
-    def corrections(self):
-        self.start(4,"Контроль устранения","Фото до / после · статусы · сроки")
-        c=self.r["corrections"]
-        self.ensure(42)
-        self.rect(M,self.y,CW,34,"#FFF3E0",r=5)
-        self.para(M+10,self.y+8,f"Данные на момент формирования · нет доступных сведений: {c['unavailable']}",CW-20,9,color=AMBER)
-        self.y+=45
-        self.ensure(92)
-        w=(CW-27)/4
-        stats=c["statuses"]
-        for i,(label,value) in enumerate((("ВСЕГО",len(self.r["violations"])),("ПРОСРОЧЕНО",c["overdue"]),("НА ПРОВЕРКЕ",stats.get("review",0)),("В РАБОТЕ",stats.get("in_progress",0)))):
-            self.metric(M+i*(w+9),self.y,w,label,str(value),"доступные данные" if i else "нарушения")
-        self.y+=90
-        for v in self.r["violations"]:
-            t=v["correction"]
-            status=TASK_STATUS.get(t["status"],"Нет данных") if t else "Нет данных"
-            overdue=bool(t and t["overdue"])
-            color=RED if overdue else GREEN if t and t["status"]=="closed" else AMBER if t and t["status"]=="review" else DARK
-            if overdue:status+=" · Просрочено"
-            title=key_label(v["key"])+" · "+v["text"]
-            th=self.paragraph(title,CW-28,11,"OpB").wrap(CW-28,H)[1]
-            after=t["after_photo_ids"] if t else []
-            info=status+" · Срок: "+date(t["due_at"] if t else None)
-            h=th+130
-            if h>540:
-                self.flow(title,font="OpB")
-                title="Фотоподтверждение";th=15;h=145
-            self.ensure(h+10)
-            y=self.y
-            self.rect(M,y,CW,h,"#FFF1F2" if overdue else WHITE,LINE)
-            self.rect(M,y,4,h,color,r=2)
-            yy=y+10
-            yy+=self.para(M+14,yy,title,CW-28,11,"OpB")+6
-            self.para(M+14,yy,info,CW-28,9,"OpB",color)
-            yy+=22
-            self.line(M+14,yy,W-M-14,yy)
-            yy+=8
-            colw=(CW-38)/2
-            for i,(kind,label,pid) in enumerate((
-                ("before","ДО · фото аудитора",v["before_photo_id"]),
-                ("after","ПОСЛЕ · последнее подтверждение",after[0] if after else None))):
-                xx=M+14+i*(colw+10)
-                self.text(xx,yy,label,8,"OpS",MUTED)
-                self.photo(xx,yy+15,colw,57,kind,pid)
-            if len(after)>1:
-                self.text(W-M-14,yy+74,"Ещё фото: "+str(len(after)-1),8,color=MUTED,align="right")
-            self.y+=h+10
-            self.extra_before_photos(v)
-        if not self.r["violations"]:self.flow("Корректирующие задачи не требуются.")
-
     def confirmation(self):
-        self.start(5,"Подтверждение проверки","Идентификация отчёта и защищённая онлайн-версия")
+        self.start(4,"Подтверждение проверки","Идентификация отчёта и защищённая онлайн-версия")
         half=(CW-30)/2
         name=self.r["restaurant_name"]
         nh=self.paragraph(name,half,18,"OpB").wrap(half,H)[1]
@@ -532,24 +481,10 @@ class Layout:
         self.para(xx,y+78,url,CW-153,8,color=RED)
         self.c.linkURL(url,(M+12,H-y-126,W-M-12,H-y-12),relative=0,thickness=0)
         self.y+=155
-        self.flow("Статусы корректирующих задач",size=15,font="OpB")
-        for title,description,color in (
-            ("Новая","Ожидает начала выполнения",MUTED),
-            ("В работе","Нарушение устраняется","#326CCA"),
-            ("На проверке","Ожидает подтверждения",AMBER),
-            ("Закрыта","Устранение подтверждено",GREEN),
-            ("Просрочено","Срок истёк, задача не закрыта",RED)):
-            self.ensure(28)
-            y=self.y
-            self.rect(M,y+3,4,19,color,r=2)
-            self.text(M+12,y+6,title,9,"OpB",color)
-            self.para(M+143,y+6,description,CW-151,9,color=MUTED)
-            self.line(M,y+27,W-M,y+27)
-            self.y+=29
-        self.flow("Первоначальный результат аудита не изменяется. Сведения об исправлениях актуальны на момент формирования.",size=9,color=MUTED)
+        self.flow("Первоначальный результат аудита не изменяется.",size=9,color=MUTED)
 
     def run(self):
-        self.cover();self.analytics();self.violations();self.details();self.corrections();self.confirmation()
+        self.cover();self.analytics();self.violations();self.details();self.confirmation()
         self.finish()
         return self.n
 
@@ -560,7 +495,7 @@ def render_operational_pdf(report,evidence=None):
     if report.get("schema_version")!="operational-3.0":
         raise ValueError("unsupported report schema")
     # Two passes keep total page counts accurate for arbitrarily long checklists.
-    images=prepare_evidence(evidence)
+    images=prepare_evidence({key: raw for key, raw in (evidence or {}).items() if key[0]=="before"})
     count_stream=BytesIO()
     c=canvas.Canvas(count_stream,pagesize=(W,H))
     count=Layout(c,report,None,images).run()

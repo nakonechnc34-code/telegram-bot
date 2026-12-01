@@ -263,6 +263,71 @@ def test_audit_correction_lifecycle():
                 assert guest_report["score"]==100 and "guest_id" not in guest_report and "completed_by" not in guest_report
                 assert "CI guest" not in json.dumps(guest_report)
                 await call(control.manage_report_get,get_path,tokens["worker"],{"id":gid},403)
+                # Mobile 5.3: start from catalog, reuse pending visits, prevent cross-auditor edits.
+                await conn.execute("""INSERT INTO users(user_id,full_name,login,position,restaurant_key,permissions)
+                    VALUES (981006,'CI auditor','lifecycle-auditor','Аудитор','lifecycle-a','{"control_access":true}'),
+                    (981007,'CI second auditor','lifecycle-auditor2','Аудитор','lifecycle-a','{"control_access":true}'),
+                    (981008,'CI auditor denied','lifecycle-auditor3','Аудитор','lifecycle-a','{}')""")
+                for name,uid,ch in [("auditor",981006,"g"),("auditor2",981007,"h"),("denied",981008,"i")]:
+                    tokens[name]=ch*64
+                    await conn.execute("INSERT INTO control_sessions(token_hash,user_id,client_kind) VALUES($1,$2,'mobile')",
+                        hashlib.sha256(tokens[name].encode()).hexdigest(),uid)
+                catalog_path="checks/self-catalog"
+                self_path="checks/self-start"
+                auditor_cat=await call(control.self_start_catalog,catalog_path,tokens["auditor"],{})
+                assert [r["key"] for r in auditor_cat["restaurants"]]==["lifecycle-a"]
+                assert t["id"] in {r["id"] for r in auditor_cat["templates"]}
+                assert gt["id"] not in {r["id"] for r in auditor_cat["templates"]}
+                guest_cat=await call(control.self_start_catalog,catalog_path,tokens["guest"],{})
+                assert [r["key"] for r in guest_cat["restaurants"]]==["lifecycle-a"]
+                assert gt["id"] in {r["id"] for r in guest_cat["templates"]}
+                assert all(r["category"]=="mystery_guest" for r in guest_cat["templates"])
+                self_payload={"restaurant_key":"lifecycle-a","template_id":t["id"],"version":t["version"]}
+                for forbidden in ("admin","worker","foreign","denied"):
+                    await call(control.self_start_catalog,catalog_path,tokens[forbidden],{},403)
+                    await call(control.self_start_check,self_path,tokens[forbidden],self_payload,403)
+                await call(control.self_start_check,self_path,tokens["auditor"],dict(self_payload,restaurant_key="lifecycle-b"),404)
+                await call(control.self_start_check,self_path,tokens["guest"],self_payload,404)
+                await call(control.self_start_check,self_path,tokens["auditor"],dict(self_payload,template_id=gt["id"],version=gt["version"]),404)
+                await call(control.self_start_check,self_path,tokens["auditor"],dict(self_payload,guest_id=981004),400)
+                await call(control.self_start_check,self_path,tokens["auditor"],dict(self_payload,version=999),409)
+                created=await call(control.self_start_check,self_path,tokens["auditor"],self_payload,201)
+                scid=created["check"]["id"]
+                assert not created["resumed"] and created["check"]["definition"]==definition
+                assert await conn.fetchval("SELECT self_started_by FROM control_checks WHERE id=$1",scid)==981006
+                repeated=await call(control.self_start_check,self_path,tokens["auditor"],self_payload)
+                assert repeated["resumed"] and repeated["check"]["id"]==scid
+                other=await call(control.self_start_check,self_path,tokens["auditor2"],self_payload,201)
+                assert other["check"]["id"]!=scid
+                for denied in ("worker","foreign","auditor2","mobile","guest"):
+                    await call(control.check_draft,"checks/draft",tokens[denied],{"id":scid},404)
+                    await call(control.upload_check_photo,"checks/photo",tokens[denied],dict(upload,id=scid,revision=0),404)
+                    await call(control.complete_check,"checks/complete",tokens[denied],{"id":scid,"revision":0,"answers":answers},404)
+                    rows=await call(control.list_checks,"checks",tokens[denied],{})
+                    assert scid not in {r["id"] for r in rows["checks"]}
+                sd=await call(control.check_draft,"checks/draft",tokens["auditor"],{"id":scid})
+                assert sd["revision"]==0 and sd["draft"] is None
+                sd=await call(control.check_draft,"checks/draft/save",tokens["auditor"],{"id":scid,"revision":0,
+                    "draft":{"answers":answers,"comments":{"0:0":"Отклонение"},"index":0}})
+                sp=await call(control.upload_check_photo,"checks/photo",tokens["auditor"],dict(upload,id=scid,revision=sd["revision"]))
+                await call(control.report_photo,"checks/report/photo",tokens["worker"],{"id":scid,"photo_id":str(sp["id"])},404)
+                await call(control.complete_check,"checks/complete",tokens["auditor"],{"id":scid,"revision":sp["revision"],"answers":answers})
+                sr=(await call(control.check_report,"checks/report",tokens["worker"],{"id":scid}))["report"]
+                assert sr["score"]==0 and "self_started_by" not in sr
+                newer=await call(control.self_start_check,self_path,tokens["auditor"],self_payload,201)
+                assert newer["check"]["id"]!=scid
+                # A guest may select a published guest visit and resume the same private visit.
+                guest_payload={"restaurant_key":"lifecycle-a","template_id":gt["id"],"version":gt["version"]}
+                await call(control.self_start_check,self_path,tokens["guest"],dict(guest_payload,restaurant_key="lifecycle-b"),404)
+                gself=await call(control.self_start_check,self_path,tokens["guest"],guest_payload,201)
+                sgid=gself["check"]["id"]
+                assert await conn.fetchval("SELECT guest_id FROM control_checks WHERE id=$1",sgid)==981004
+                resumed=await call(control.self_start_check,self_path,tokens["guest"],guest_payload)
+                assert resumed["resumed"] and resumed["check"]["id"]==sgid
+                await call(control.check_draft,"checks/draft",tokens["worker"],{"id":sgid},404)
+                await call(control.check_draft,"checks/draft",tokens["guest"],{"id":sgid})
+                assert sgid not in {r["id"] for r in (await call(control.list_checks,"checks",tokens["mobile"],{}))["checks"]}
+                print("CONTROL 5.3 direct start, duplicate prevention, exclusive ownership, template and restaurant scope verified")
                 # Simulate the real 2.0 schema data on an unfinished audit.
                 from pathlib import Path
                 legacy_definition={"title":"Legacy audit","category":"audit","sections":[{"title":"Kitchen",

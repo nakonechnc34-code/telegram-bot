@@ -83,7 +83,7 @@ async function openChecks(){
  $('haccpPanel').hidden=true;$('tasksPanel').hidden=true;$('builder').hidden=true;$('checksPanel').hidden=false;$('title').textContent='Проверки';$('checkStatus').textContent='';
  if(desktopWorkspace())return openCheckRegistry('all',0,'');
  closeRegistryDetail();const session=token,target=$('checkList');target.replaceChildren();
- try{const data=await api('checks');if(session!==token||$('checksPanel').hidden)return;for(const c of data.checks){const row=document.createElement('p');row.textContent=c.definition.title+' · '+(c.restaurant_name||c.restaurant_key)+' · '+(c.completed_at?rmScore(c.score):'В процессе');if(!c.completed_at&&c.can_complete!==false)action(row,'Открыть',()=>openCheck(c));else if(c.completed_at)action(row,'Фотографии',()=>showCheckPhotos(c));target.append(row)}}catch(e){if(session===token)$('checkStatus').textContent=e.message}
+ try{const data=await api('checks');if(session!==token||$('checksPanel').hidden)return;for(const c of data.checks){const row=document.createElement('p');row.dataset.notificationSource=String(c.id);row.textContent=c.definition.title+' · '+(c.restaurant_name||c.restaurant_key)+' · '+(c.completed_at?rmScore(c.score):'В процессе');if(!c.completed_at&&c.can_complete!==false)action(row,'Открыть',()=>openCheck(c));else if(c.completed_at)action(row,'Фотографии',()=>showCheckPhotos(c));target.append(row)}}catch(e){if(session===token)$('checkStatus').textContent=e.message}
 }
 async function openCheckRegistry(mode=registryMode,offset=0,search=registrySearch){
  if(!desktopWorkspace()||$('checksPanel').hidden)return;

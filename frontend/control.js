@@ -16,12 +16,8 @@ $('home').onclick=()=>{$('haccpPanel').hidden=true;$('tasksPanel').hidden=true;$
   if(!token){
    let data;
    try{data=await api('session/resume')}
-   catch(e){
-    if(e.status!==401&&e.status!==403)throw e;
-    try{data=await api('session/resume',{},'mobile')}catch(err){if(err.status!==401&&err.status!==403)throw err}
-   }
-   if(!data?.token||!['desktop','mobile'].includes(data.client_kind)){$('login').hidden=false;return}
-   if(data.client_kind==='mobile'){storeControlToken(mobileTokenKey,data.token);location.replace('/control/mobile');return}
+   catch(e){if(e.status!==401&&e.status!==403)throw e}
+   if(!data?.token||data.client_kind!=='desktop'){$('login').hidden=false;return}
    token=data.token;storeControlToken(desktopTokenKey,token);
   }
   await load();

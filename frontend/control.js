@@ -2,7 +2,7 @@
 const $=id=>document.getElementById(id);const desktopWorkspace=()=>matchMedia("(min-width: 651px)").matches;let token=sessionStorage.getItem('wokker_control_token')||'';
 async function api(path,body={}){const session=token;const r=await fetch('/api/control/'+path,{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+token},body:JSON.stringify(body)});const data=await r.json();if(session!==token)throw new Error('Сессия завершена');if(!r.ok){const e=new Error(data.error||'Ошибка запроса');e.status=r.status;throw e}return data}
 let canManageReports=false;
-function clear(){canManageReports=false;$('controlSettingsPanel').hidden=true;$('controlSettingsContent').replaceChildren();$('controlSettingsStatus').textContent='';builderDirty=false;selectedSection=selectedQuestion=0;$("analyticsPanel").hidden=true;$("analyticsResults").replaceChildren();$("analyticsRest").replaceChildren();$("analyticsStatus").textContent="";draft={title:"",sections:[]};savedTemplates=[];for(const id of ["templateList","sections","assignRest","assignTemplate","assignGuest"])$(id).replaceChildren();for(const id of ["templateTitle","assignDue","password"])$(id).value="";$("assignment").hidden=true;for(const id of ["builderStatus","checkStatus","taskStatus","haccpStatus","scheduleStatus","academyStatus","documentsStatus","status"])$(id).textContent="";$("documentsPanel").hidden=true;for(const id of ["documentsEditor","documentsList","documentsRead"])$(id).replaceChildren();$("academyPanel").hidden=true;$("academyResults").replaceChildren();$("academyRest").replaceChildren();$("schedulePanel").hidden=true;$("scheduleCreate").replaceChildren();$("scheduleList").replaceChildren();$("haccpPanel").hidden=true;for(const id of ["haccpCreate","haccpList","haccpHistory"])$(id).replaceChildren();$("tasksPanel").hidden=true;$("taskBoard").replaceChildren();$('checksPanel').hidden=true;$('checkForm').replaceChildren();$('checkForm').hidden=true;$('checkList').replaceChildren();$('builder').hidden=true;token='';sessionStorage.removeItem('wokker_control_token');$('app').hidden=true;$('login').hidden=false;$('list').replaceChildren();$('who').textContent=''}
+function clear(){canManageReports=false;$('controlSettingsPanel').hidden=true;$('controlSettingsContent').replaceChildren();$('controlSettingsStatus').textContent='';builderDirty=false;selectedSection=selectedQuestion=0;$("analyticsPanel").hidden=true;$("analyticsResults").replaceChildren();$("analyticsRest").replaceChildren();$("analyticsStatus").textContent="";draft={title:"",sections:[]};savedTemplates=[];for(const id of ["templateList","sections"])$(id).replaceChildren();for(const id of ["templateTitle","password"])$(id).value="";for(const id of ["builderStatus","checkStatus","taskStatus","haccpStatus","scheduleStatus","academyStatus","documentsStatus","status"])$(id).textContent="";$("documentsPanel").hidden=true;for(const id of ["documentsEditor","documentsList","documentsRead"])$(id).replaceChildren();$("academyPanel").hidden=true;$("academyResults").replaceChildren();$("academyRest").replaceChildren();$("schedulePanel").hidden=true;$("scheduleCreate").replaceChildren();$("scheduleList").replaceChildren();$("haccpPanel").hidden=true;for(const id of ["haccpCreate","haccpList","haccpHistory"])$(id).replaceChildren();$("tasksPanel").hidden=true;$("taskBoard").replaceChildren();$('checksPanel').hidden=true;$('checkForm').replaceChildren();$('checkForm').hidden=true;$('checkList').replaceChildren();$('builder').hidden=true;token='';sessionStorage.removeItem('wokker_control_token');$('app').hidden=true;$('login').hidden=false;$('list').replaceChildren();$('who').textContent=''}
 async function load(){try{const me=await api('me');canManageReports=me.can_manage_reports===true;if(me.client_kind==='mobile'){sessionStorage.setItem('wokker_control_mobile_token',token);sessionStorage.removeItem('wokker_control_token');token='';location.replace('/control/mobile');return}for(const b of document.querySelectorAll('aside button')){if(!['documents','academyStats'].includes(b.id))b.hidden=!!me.mystery_guest&&!['checks','logout'].includes(b.id)}$('templates').hidden=!me.template_editor||me.mystery_guest;$('controlSettings').hidden=!desktopWorkspace()||!!me.mystery_guest;if(me.mystery_guest){$('who').textContent=me.full_name||'';$('login').hidden=true;$('app').hidden=false;for(const sec of document.querySelectorAll('main > section'))sec.hidden=true;$('checks').textContent='Мои задания и чек-листы';await openChecks();return}{const checks=$('checks'),symbol=checks.querySelector('svg');checks.textContent='Проверки';if(symbol)checks.prepend(symbol);}for(const sec of document.querySelectorAll('main > section:not([id])'))sec.hidden=false;const data=await api('restaurants');$('who').textContent=me.full_name||'';$('list').replaceChildren();for(const r of data.restaurants){const li=document.createElement('li');li.textContent=r.name;$('list').append(li)}$('status').textContent='Доступно: '+data.restaurants.length;$('login').hidden=true;$('app').hidden=false;document.dispatchEvent(new CustomEvent('control-profile',{detail:me}))}catch(e){clear();$('error').textContent=e.message}}
 $('form').addEventListener('submit',async e=>{e.preventDefault();$('error').textContent='';const btn=e.target.querySelector('button');btn.disabled=true;try{const d=await api('login',{login:$('username').value,password:$('password').value});if(d.client_kind==='mobile'){sessionStorage.setItem('wokker_control_mobile_token',d.token);sessionStorage.removeItem('wokker_control_token');location.replace('/control/mobile');return}token=d.token;sessionStorage.setItem('wokker_control_token',token);await load()}catch(e){$('error').textContent=e.message}finally{$('password').value='';btn.disabled=false}});
 $('logout').onclick=async()=>{try{await api('logout')}catch(e){$('error').textContent='Не удалось завершить серверную сессию'}finally{clear()}};
@@ -75,21 +75,85 @@ $('saveTemplate').onclick=async()=>{if(builderSaving)return;const validation=val
 window.addEventListener('beforeunload',e=>{if(builderDirty){e.preventDefault();e.returnValue=''}});
 
 function options(el,items){el.replaceChildren();for(const [value,label] of items){const o=document.createElement('option');o.value=value;o.textContent=label;el.append(o)}}
-let desktopAssignmentGeneration=0;
-async function setupDesktopAssignment(catalog){
- const generation=++desktopAssignmentGeneration,session=token;
- const current=()=>session===token&&generation===desktopAssignmentGeneration&&!$('checksPanel').hidden;
- options($('assignRest'),catalog.restaurants.map(x=>[x.key,x.name]));
- options($('assignTemplate'),catalog.templates.map(x=>[x.id+':'+x.version,x.title+' · v'+x.version+' · '+x.question_count+' пунктов']));
- let revision=0;
- async function guestField(){const r=++revision,template=catalog.templates.find(t=>t.id+':'+t.version===$('assignTemplate').value),needs=template?.category==='mystery_guest';$('assignGuestField').hidden=!needs;$('assignGuest').replaceChildren();$('assignCheck').disabled=!catalog.restaurants.length||!template||!!needs;if(!needs)return;
- try{const data=await api('guests');if(!current()||r!==revision)return;options($('assignGuest'),[['','Выберите тайного гостя'],...data.guests.map(x=>[x.id,x.name])]);$('assignCheck').disabled=!data.guests.length;if(!data.guests.length)$('checkStatus').textContent='Нет доступных тайных гостей. HR или супер-администратор должен включить доступ к WOKKER CONTROL в карточке сотрудника.'}catch(e){if(current()&&r===revision)$('checkStatus').textContent=e.message}}
- $('assignTemplate').onchange=guestField;$('assignment').hidden=false;await guestField();
+// CONTROL 5.4 — a single registry; no desktop assignment wizard.
+let registryGeneration=0,registryMode='all',registryOffset=0,registrySearch='';
+const registryLabels={all:'Все проверки',completed:'Проведённые',pending:'В процессе',trash:'Корзина',void:'Аннулированные'};
+function closeRegistryDetail(){desktopReportGeneration++;reportManageGeneration++;const f=$('checkForm');f.replaceChildren();f.hidden=true}
+async function openChecks(){
+ $('haccpPanel').hidden=true;$('tasksPanel').hidden=true;$('builder').hidden=true;$('checksPanel').hidden=false;$('title').textContent='Проверки';$('checkStatus').textContent='';
+ if(desktopWorkspace())return openCheckRegistry('all',0,'');
+ closeRegistryDetail();const session=token,target=$('checkList');target.replaceChildren();
+ try{const data=await api('checks');if(session!==token||$('checksPanel').hidden)return;for(const c of data.checks){const row=document.createElement('p');row.textContent=c.definition.title+' · '+(c.restaurant_name||c.restaurant_key)+' · '+(c.completed_at?rmScore(c.score):'В процессе');if(!c.completed_at&&c.can_complete!==false)action(row,'Открыть',()=>openCheck(c));else if(c.completed_at)action(row,'Фотографии',()=>showCheckPhotos(c));target.append(row)}}catch(e){if(session===token)$('checkStatus').textContent=e.message}
 }
-async function openChecks(){$('haccpPanel').hidden=true;$('tasksPanel').hidden=true; $('builder').hidden=true;$('checksPanel').hidden=false;$('title').textContent='Проверки';$('assignment').hidden=true;$('assignGuest').replaceChildren();$('checkForm').replaceChildren();$('checkList').replaceChildren();$('checkForm').hidden=true;try{const data=await api('checks');$('checkList').replaceChildren();if(canManageReports&&desktopWorkspace())action($('checkList'),'Управление отчётами и корзина',()=>openReportManagerList());for(const c of data.checks){const row=document.createElement('p');row.dataset.notificationSource=String(c.id);row.textContent=c.definition.title+' · '+(c.restaurant_name||c.restaurant_key)+' · '+new Date(c.due_at).toLocaleString('ru-RU',{timeZone:'Europe/Moscow'})+' · '+(c.completed_at?(c.score===null?'Без оценки':c.score+'%'):'Ожидает выполнения');if(!c.completed_at){if(!desktopWorkspace())action(row,'Открыть',()=>openCheck(c));else{const link=document.createElement('a');link.href='/control/mobile';link.textContent='Провести на мобильном';row.append(link)}}else if($('checks').textContent!=='Мои задания и чек-листы'){if(desktopWorkspace())action(row,'Отчёт',()=>showDesktopReport(c));if(canManageReports&&desktopWorkspace())action(row,'Управление',()=>openManagedReport(c.id));action(row,'Фотографии',()=>showCheckPhotos(c));}$('checkList').append(row)}if($('home').hidden)return;try{if(desktopWorkspace()){await setupDesktopAssignment(await api('assignment-catalog'));return}const t=await api('templates');const r=await api('restaurants');const g=await api('guests');$('assignGuestField').hidden=false;options($('assignGuest'),[['','Выберите сотрудника'],...g.guests.map(x=>[x.id,x.name])]);options($('assignRest'),r.restaurants.map(x=>[x.key,x.name]));options($('assignTemplate'),t.templates.map(x=>[x.id+':'+x.version,x.title+' v'+x.version]));$('assignment').hidden=false}catch(e){if(e.status!==403)throw e}}catch(e){$('checkStatus').textContent=e.message}}
+async function openCheckRegistry(mode=registryMode,offset=0,search=registrySearch){
+ if(!desktopWorkspace()||$('checksPanel').hidden)return;
+ if(!canManageReports&&['trash','void'].includes(mode))mode='all';
+ registryMode=mode;registryOffset=offset;registrySearch=search;
+ const generation=++registryGeneration,session=token,target=$('checkList');
+ const current=()=>session===token&&generation===registryGeneration&&!$('checksPanel').hidden&&!$('app').hidden;
+ closeRegistryDetail();target.replaceChildren();
+ const root=rmNode(target,'section','','check-registry');
+ const toolbar=rmNode(root,'div','','check-registry-toolbar'),tabs=rmNode(toolbar,'div','','check-registry-tabs');
+ for(const [key,label] of Object.entries(registryLabels)){
+  if(!canManageReports&&['trash','void'].includes(key))continue;
+  const b=rmButton(tabs,label,()=>openCheckRegistry(key,0,search),$('checkStatus'));b.setAttribute('aria-pressed',String(key===mode))
+ }
+ const searchForm=rmNode(toolbar,'form','','check-registry-search'),field=rmNode(searchForm,'input');field.type='search';field.placeholder='Ресторан, аудит или номер';field.setAttribute('aria-label','Поиск проверок');field.maxLength=200;field.value=search;
+ const find=rmNode(searchForm,'button','Найти');find.type='submit';searchForm.onsubmit=e=>{e.preventDefault();openCheckRegistry(mode,0,field.value.trim())};
+ rmButton(toolbar,'Обновить',()=>openCheckRegistry(mode,offset,search),$('checkStatus'),'outline-button');
+ const results=rmNode(root,'div','','check-registry-results');rmNode(results,'p','Загрузка проверок…','muted');
+ const error=$('checkStatus');
+ try{
+  const data=await api('checks/registry',{mode,offset,search});if(!current())return;results.replaceChildren();
+  if(!data.checks.length){rmNode(results,'p',mode==='trash'?'Корзина пуста.':'Нет проверок по выбранным условиям.','desktop-empty')}
+  else{
+   const wrap=rmNode(results,'div','','check-registry-table-wrap'),table=rmNode(wrap,'table','','check-registry-table'),head=rmNode(rmNode(table,'thead'),'tr');
+   for(const name of ['Проверка','Ресторан','Дата / срок','Статус','Оценка','Действия']){const h=rmNode(head,'th',name);h.scope='col'}
+   const tbody=rmNode(table,'tbody');
+   for(const c of data.checks){
+    const row=rmNode(tbody,'tr');row.dataset.notificationSource=String(c.id);
+    const name=rmNode(row,'td');rmNode(name,'strong',c.title);rmNode(name,'small','№ '+c.id,'muted');
+    rmNode(row,'td',c.restaurant_name);
+    const date=rmNode(row,'td');rmNode(date,'span',rmDate(c.completed_at||c.due_at));rmNode(date,'small',c.completed_at?'Завершена':'Срок','muted');
+    const status=rmNode(row,'td'),label=c.state==='trash'?'Удалена':c.state==='void'?'Аннулирована':c.state==='rework'?'На доработке':c.completed_at?'Проведена':'В процессе';
+    rmNode(status,'span',label,'check-registry-badge '+(c.state==='active'&&c.completed_at?'done':c.state==='trash'||c.state==='void'?'archived':'pending'));
+    rmNode(row,'td',rmScore(c.score),'check-registry-score');
+    const actions=rmNode(rmNode(row,'td'),'div','','check-registry-actions');
+    if(c.state==='active'&&c.completed_at){
+     rmButton(actions,'Отчёт',()=>showDesktopReport(c),error,'outline-button');
+     if(canManageReports)rmButton(actions,'Редактировать',()=>openManagedReport(c.id,mode),error,'outline-button')
+    }
+    if(canManageReports){
+     if(c.state==='trash'||c.state==='void')rmButton(actions,'Восстановить',()=>registryChange(c,'restore'),error,'outline-button');
+     if(c.state!=='trash')rmButton(actions,'Удалить',()=>registryChange(c,'trash'),error,'check-registry-delete');
+    }
+    if(!actions.children.length)rmNode(actions,'span','—','muted');
+   }
+  }
+  const pag=rmNode(results,'div','','check-registry-pagination');
+  rmNode(pag,'span',data.checks.length?'Показано '+(offset+1)+'–'+(offset+data.checks.length):'0 проверок','muted');
+  if(offset)rmButton(pag,'Назад',()=>openCheckRegistry(mode,Math.max(0,offset-100),search),error,'outline-button');
+  if(data.more)rmButton(pag,'Далее',()=>openCheckRegistry(mode,offset+100,search),error,'outline-button');
+  async function registryChange(c,action){
+   if(!current())return;
+   const remove=action==='trash';
+   if(!window.confirm((remove?'Удалить проверку в корзину?':'Восстановить проверку?')+'\n'+c.title+' · '+c.restaurant_name+(remove?'\nЕё можно будет восстановить.':'')))return;
+   if(!current())return;
+   root.setAttribute('inert','');
+   try{
+    await api('reports/manage/change',{id:c.id,revision:c.revision,action,reason:remove?'Удаление из реестра проверок':'Восстановление из реестра проверок'});
+    if(!current())return;
+    await openCheckRegistry(mode,offset,search);
+    if(session===token)$('checkStatus').textContent=remove?'Проверка удалена. Восстановление доступно в корзине.':'Проверка восстановлена.';
+   }catch(e){if(current())error.textContent=e.message==='active_check_exists'?'У аудитора уже есть другая незавершённая проверка этого типа. Сначала завершите её или удалите.':e.message==='report_conflict'?'Проверка уже изменена. Обновите список.':e.message}
+   finally{root.removeAttribute('inert')}
+  }
+ }catch(e){if(current()){results.replaceChildren();rmNode(results,'p','Не удалось загрузить проверки: '+e.message,'report-management-error')}}
+}
+
 function openCheck(c){const form=$('checkForm');form.replaceChildren();form.hidden=false;const answers={};const pending=new Set();for(const [i,sec] of c.definition.sections.entries()){const h=document.createElement('h3');h.textContent=sec.title;form.append(h);for(const [j,q] of sec.questions.entries()){const label=document.createElement('label');label.textContent=q.text;const select=document.createElement('select');options(select,[['','Выберите ответ'],['yes','Да'],['no','Нет'],...(!q.critical?[['na','Не применимо']]:[])]);select.required=!!(q.required||q.critical);select.onchange=()=>{if(select.value)answers[i+':'+j]=select.value;else delete answers[i+':'+j]};label.append(select);form.append(label);const photo=document.createElement('input');photo.type='file';photo.accept='image/jpeg,image/png';const note=document.createElement('p');note.textContent=q.photo_required?'Фото обязательно для ответа Да или Нет':'Фото по необходимости';form.append(note,photo);photo.onchange=async()=>{const file=photo.files[0];if(!file)return;if(file.size>5*1024*1024||!['image/jpeg','image/png'].includes(file.type)){note.textContent='Выберите JPG или PNG до 5 МБ';return}pending.add(photo);photo.disabled=true;const session=token;try{const encoded=await fileBase64(file);if(session!==token)throw new Error('Сессия завершена');await api('checks/photo',{id:c.id,question_key:i+':'+j,photo:encoded});note.textContent='Фото сохранено'}catch(e){note.textContent=e.message}finally{pending.delete(photo);photo.disabled=false}}}}const b=document.createElement('button');b.textContent='Завершить проверку';form.append(b);form.onsubmit=async e=>{e.preventDefault();if(pending.size){$('checkStatus').textContent='Дождитесь загрузки фотографий';return}b.disabled=true;try{const result=await api('checks/complete',{id:c.id,answers});await openChecks();$('checkStatus').textContent='Проверка сохранена. Оценка: '+(result.score===null?'без оценки':result.score+'%')+'; нарушения: '+result.violations}catch(e){$('checkStatus').textContent=e.message}finally{b.disabled=false}}}
 $('checks').onclick=openChecks;
-$('assignCheck').onclick=async()=>{const button=$('assignCheck');if(button.disabled)return;const session=token;button.disabled=true;try{const [id,version]=$('assignTemplate').value.split(':').map(Number),due=$('assignDue').value;if(!id||!version||!due||!$('assignRest').value||(!$('assignGuestField').hidden&&!$('assignGuest').value))throw Error('Укажите ресторан, чек-лист, срок и тайного гостя, если требуется.');await api('checks/assign',{restaurant_key:$('assignRest').value,template_id:id,version,guest_id:$('assignGuestField').hidden?null:$('assignGuest').value||null,due_at:new Date(due).toISOString()});if(session!==token||$('checksPanel').hidden)return;await openChecks();$('checkStatus').textContent='Проверка назначена'}catch(e){if(session===token)$('checkStatus').textContent=e.message}finally{button.disabled=false}};
+
 
 let taskGeneration=0;
 const taskActions={assign:'Назначение',start:'Взято в работу',submit:'Отправлено на проверку',approve:'Принято',return:'Возвращено'};
@@ -220,7 +284,7 @@ const num=n=>n===null||n===undefined?'—':Number(n).toLocaleString('ru-RU',{max
 const score=n=>n===null||n===undefined?'Нет оценок':num(n)+'%';
 const date=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Moscow'});
 function sync(){queued=false;const name=title.textContent,home=!root.hidden&&['Главная','Операционный обзор'].includes(name)&&!$('home').hidden;
-    panel.hidden=!home;directory.hidden=root.hidden||name!=='Рестораны';legacy.hidden=true;$('desktopAssign').hidden=!(home&&profile?.can_assign);$('desktopBreadcrumb').textContent=names[name]||name;$('desktopSubtitle').textContent=home?'Контроль качества, безопасности и стандартов ресторанов':'Управление операционными стандартами';
+    panel.hidden=!home;directory.hidden=root.hidden||name!=='Рестораны';legacy.hidden=true;$('desktopAssign').hidden=!home;$('desktopBreadcrumb').textContent=names[name]||name;$('desktopSubtitle').textContent=home?'Контроль качества, безопасности и стандартов ресторанов':'Управление операционными стандартами';
     title.dataset.overview=home?'true':'false';for(const id of Object.keys(icons)){if(navIds[name]===id)$(id).setAttribute('aria-current','page');else $(id).removeAttribute('aria-current')}
     const now=root.hidden?'hidden':name;if(now!==lastView){lastView=now;generation++;if(home)refresh()}
 }
@@ -297,26 +361,11 @@ function rmButton(parent,label,fn,error,cls=''){const e=rmNode(parent,'button',l
 function rmContext(){const target=$('checkForm'),session=token,generation=++reportManageGeneration,desktopGeneration=++desktopReportGeneration;target.onsubmit=event=>event.preventDefault();target.replaceChildren();target.hidden=false;return{target,session,current:()=>canManageReports&&session===token&&generation===reportManageGeneration&&desktopGeneration===desktopReportGeneration&&!$('checksPanel').hidden&&!target.hidden}}
 function rmDate(v){return v?new Date(v).toLocaleString('ru-RU',{timeZone:'Europe/Moscow'}):'—'}
 function rmScore(v){return v===null||v===undefined?'—':v+'%'}
-async function openReportManagerList(state='active',offset=0){
- if(!canManageReports||!desktopWorkspace())return;
- const {target,current}=rmContext(),root=rmNode(target,'section','','report-management'),error=rmNode(root,'p','','report-management-error');
- rmNode(root,'h2','Управление отчётами');
- const nav=rmNode(root,'div','','report-management-actions');
- for(const [key,label] of Object.entries(reportStateLabels)){const b=rmButton(nav,label,()=>openReportManagerList(key,0),error);b.setAttribute('aria-pressed',String(key===state))}
- try{
-  const data=await api('reports/manage/list',{state,offset});if(!current())return;
-  rmNode(root,'p',reportStateLabels[state]+' · '+(offset+1)+'–'+(offset+data.reports.length),'muted');
-  if(!data.reports.length)rmNode(root,'p','Нет отчётов в этом разделе.');
-  for(const item of data.reports){const row=rmNode(root,'div','','report-management-row');rmNode(row,'strong',item.title+' · '+item.restaurant_name);rmNode(row,'span',rmDate(item.completed_at)+' · '+rmScore(item.score),'muted');rmButton(row,'Открыть',()=>openManagedReport(item.id,state),error)}
-  const pag=rmNode(root,'div','','report-management-actions');
-  if(offset)rmButton(pag,'Предыдущие',()=>openReportManagerList(state,Math.max(0,offset-100)),error);
-  if(data.more)rmButton(pag,'Следующие',()=>openReportManagerList(state,offset+100),error);
- }catch(e){if(current())error.textContent=e.message}
-}
-async function openManagedReport(id,returnState='active'){
+async function openReportManagerList(state='active',offset=0){return openCheckRegistry(state==='active'?'all':state==='rework'?'pending':state,offset,registrySearch)}
+async function openManagedReport(id,returnState=registryMode){
  if(!canManageReports||!desktopWorkspace())return;
  const ctx=rmContext(),{target,current,session}=ctx,root=rmNode(target,'section','','report-management'),error=rmNode(root,'p','','report-management-error');
- rmButton(root,'← К списку отчётов',()=>openReportManagerList(returnState),error);
+ rmButton(root,'← К проверкам',()=>openCheckRegistry(returnState,registryOffset,registrySearch),error);
  try{
   const data=await api('reports/manage/get',{id});if(!current())return;
   const active=data.state==='active';
@@ -336,7 +385,7 @@ async function openManagedReport(id,returnState='active'){
     await api('reports/manage/change',{id,revision:data.revision,action,reason:reason.value.trim(),...extra});
     if(!current())return;
     if(action==='edit'){await openManagedReport(id,returnState);$('checkStatus').textContent='Отчёт обновлён. Оценка пересчитана.'}
-    else{await openChecks();if(session!==token)return;await openReportManagerList(action==='trash'?'trash':action==='void'?'void':action==='rework'?'rework':'active');$('checkStatus').textContent='Изменения сохранены.'}
+    else{await openCheckRegistry(returnState,registryOffset,registrySearch);if(session===token)$('checkStatus').textContent='Изменения сохранены.'}
    }finally{busy=false;root.removeAttribute('inert')}
   }
   if(active){

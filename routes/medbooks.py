@@ -439,6 +439,8 @@ async def handle_medical_document_upload(request):
         doc_id = await _run(medical_files.store_document, admin["user_id"], uid, request.content_type, payload, kind, ref, replaces)
     except MedicalEncryptionError:
         return _medical_response({"error": "medical_storage_unavailable"}, 503)
+    if isinstance(doc_id, medical_files.ScanRejected):
+        return _medical_scan_rejected(doc_id)
     if doc_id is None:
         return _medical_response({"error": "not_found"}, 404)
     return _medical_response({"ok": True, "id": doc_id}, 201)
@@ -464,6 +466,8 @@ async def handle_medical_document_download(request):
         return _medical_response({"error": "medical_storage_unavailable"}, 503)
     if result is None:
         return _medical_response({"error": "not_found"}, 404)
+    if isinstance(result, medical_files.ScanRejected):
+        return _medical_scan_rejected(result)
     media_type, payload = result
     return web.Response(body=payload, content_type="application/octet-stream", headers={
         "Content-Disposition": 'attachment; filename="medical-document' + medical_files.MEDIA_EXTENSIONS[media_type] + '"',
@@ -471,3 +475,9 @@ async def handle_medical_document_download(request):
         "Referrer-Policy": "no-referrer",
         "X-Content-Type-Options": "nosniff",
     })
+
+
+def _medical_scan_rejected(result):
+    if result.verdict == "blocked":
+        return _medical_response({"error": "medical_file_blocked"}, 422)
+    return _medical_response({"error": "medical_scanner_unavailable"}, 503)

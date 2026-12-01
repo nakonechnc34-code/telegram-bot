@@ -189,8 +189,8 @@ def test_audit_correction_lifecycle():
                     await call(control.manage_report_change,change_path,tokens[forbidden],manage,403)
                     await call(control.manage_report_get,get_path,tokens[forbidden],{"id":cid},403)
                 before_bytes=(await call(control.manage_report_photo,photo_path,hr_token,{"id":cid,"photo_id":ids[0]})).body
-                # The public API must reject new 5.2 mutations without changing persisted data.
-                for disabled in ("edit", "void", "rework"):
+                # Direct administrator edits and void remain disabled.
+                for disabled in ("edit", "void"):
                     denied=await call(control.manage_report_change,change_path,hr_token,
                         {"id":cid,"revision":0,"action":disabled,"reason":"Rollback regression"},403)
                     assert denied["error"]=="report_action_disabled"
@@ -229,7 +229,7 @@ def test_audit_correction_lifecycle():
                     if state!="active":
                         visible=await call(control.list_checks,"checks",tokens["worker"],{})
                         assert cid not in {r["id"] for r in visible["checks"]}
-                rework=await call(legacy_change,change_path,hr_token,
+                rework=await call(control.manage_report_change,change_path,hr_token,
                     {"id":cid,"revision":4,"action":"rework","reason":"Перепроверьте температуру"})
                 assert rework["state"]=="rework" and rework["revision"]==5
                 await call(control.check_report,"checks/report",tokens["worker"],{"id":cid},404)
@@ -263,7 +263,7 @@ def test_audit_correction_lifecycle():
                 gdraft={"answers":ganswers,"comments":{"0:0":"Проверка сервиса"},"index":0}
                 gs=await call(control.check_draft,"checks/draft/save",tokens["guest"],{"id":gid,"revision":0,"draft":gdraft})
                 await call(control.complete_check,"checks/complete",tokens["guest"],{"id":gid,"revision":gs["revision"],"answers":ganswers})
-                gr=await call(legacy_change,change_path,hr_token,
+                gr=await call(control.manage_report_change,change_path,hr_token,
                     {"id":gid,"revision":0,"action":"rework","reason":"Уточните приветствие"})
                 assert gr["state"]=="rework"
                 for denied in ("worker","foreign","mobile"):
@@ -888,6 +888,16 @@ def test_private_auditor_receipts():
                 assert (await call(control.receipt_file,"receipts/file","viewer",{"id":str(cid)})).content_type=="image/png"
                 report=(await call(control.check_report,"checks/report","admin",{"id":cid}))["report"]
                 assert report["sections"][0]["items"][0]["photo_ids"]==[]
+                original_receipt=await conn.fetchval("SELECT content FROM control_check_receipts WHERE check_id=$1",cid)
+                await call(control.manage_report_change,"reports/manage/change","viewer",{"id":cid,"revision":0,"action":"rework","reason":"Нет полномочий"},403)
+                returned=await call(control.manage_report_change,"reports/manage/change","admin",{"id":cid,"revision":0,"action":"rework","reason":"Исправить ответ"})
+                assert returned["state"]=="rework"
+                await call(control.receipt_file,"receipts/file","admin",{"id":str(cid)},404)
+                returned_draft=await call(control.check_draft,"checks/draft","auditor",{"id":cid})
+                assert returned_draft["retained_receipt"] is True and returned_draft["draft"]["answers"]==answers
+                await call(control.complete_check,"checks/complete","auditor",{"id":cid,"revision":returned_draft["revision"],"answers":answers})
+                assert await conn.fetchval("SELECT content FROM control_check_receipts WHERE check_id=$1",cid)==original_receipt
+                assert (await call(control.receipt_file,"receipts/file","admin",{"id":str(cid)})).content_type=="image/png"
                 await conn.execute("UPDATE restaurants SET force_status='closed' WHERE key='receipt-a'")
                 assert (await call(control.list_receipts,"receipts","admin",{}))["receipts"]==[]
                 await call(control.receipt_file,"receipts/file","admin",{"id":str(cid)},404)

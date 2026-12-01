@@ -1,0 +1,113 @@
+import os
+import secrets
+from contextlib import contextmanager
+from pathlib import Path
+
+import psycopg2
+from psycopg2 import sql
+import pytest
+
+from utils import medical_documents as docs
+
+
+@pytest.fixture
+def medical_db(monkeypatch):
+    dsn = os.getenv("WEB_SESSION_TEST_DSN")
+    if not dsn:
+        pytest.skip("WEB_SESSION_TEST_DSN is not configured")
+    schema = "medical_test_" + secrets.token_hex(8)
+    conn = psycopg2.connect(dsn)
+    migrations = Path(__file__).resolve().parents[1] / "database"
+    try:
+        with conn:
+            with conn.cursor() as cur:
+                cur.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+                cur.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(schema)))
+                cur.execute((migrations / "000_create_core_tables.sql").read_text())
+                for _ in range(2):
+                    cur.execute((migrations / "033_medical_documents.sql").read_text())
+                cur.execute("""
+                    INSERT INTO users(user_id,full_name,login,position,restaurant_key,is_admin,is_super_admin,permissions)
+                    VALUES
+                    (1,'HR','hr001','HR','a',TRUE,FALSE,'{}'),
+                    (2,'TU','tu001','Территориальный управляющий','a',TRUE,FALSE,'{"medbook_edit":true}'),
+                    (3,'Local','loc01','Manager','a',TRUE,FALSE,'{"medbook_edit":true}'),
+                    (4,'Other','oth01','Manager','b',TRUE,FALSE,'{"medbook_edit":true}'),
+                    (5,'Staff A','sta01','Cook','a',FALSE,FALSE,'{}'),
+                    (6,'Staff B','stb01','Cook','b',FALSE,FALSE,'{}'),
+                    (7,'Guest','gst01','Тайный гость','a',FALSE,FALSE,'{}'),
+                    (8,'Super','sup01','Admin',NULL,TRUE,TRUE,'{}'),
+                    (9,'Read TU','tu002','Территориальный управляющий','b',TRUE,FALSE,'{}');
+                    INSERT INTO restaurants(key,name,territory_manager_id) VALUES ('a','A',2),('b','B',9);
+                """)
+
+        @contextmanager
+        def get_conn():
+            with conn:
+                yield conn
+
+        monkeypatch.setattr(docs, "get_conn", get_conn)
+        yield conn
+    finally:
+        conn.rollback()
+        with conn:
+            with conn.cursor() as cur:
+                cur.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(schema)))
+        conn.close()
+
+
+def execute(conn, statement, params=()):
+    with conn:
+        with conn.cursor() as cur:
+            cur.execute(statement, params)
+
+
+@pytest.mark.parametrize("mime,payload,valid", [
+    ("application/pdf", b"%PDF-1.7", True),
+    ("image/jpeg", b"\xff\xd8\xfffixture", True),
+    ("image/png", b"\x89PNG\r\n\x1a\nfixture", True),
+    ("text/html", b"<html>", False),
+    ("application/pdf", b"<html>", False),
+    ("image/png", b"", False),
+])
+def test_document_type_validation(mime,payload,valid):
+    assert docs.valid_document(mime,payload) is valid
+
+
+def test_medical_document_size_limit():
+    assert not docs.valid_document("application/pdf", b"%PDF-" + b"x"*docs.MAX_MEDICAL_BYTES)
+
+
+def test_medical_documents_scope_and_live_role_changes(medical_db):
+    data = b"%PDF-1.7 synthetic fixture"
+    doc = docs.store_document(3,5,"application/pdf",data)
+    assert doc
+    assert docs.store_document(3,6,"application/pdf",data) is None
+    assert docs.store_document(2,7,"application/pdf",data) is None
+    assert docs.store_document(9,6,"application/pdf",data) is None
+    assert docs.download_document(1,5,doc) == ("application/pdf",data)
+    assert docs.download_document(2,5,doc) == ("application/pdf",data)
+    assert docs.download_document(3,5,doc) == ("application/pdf",data)
+    assert docs.download_document(8,5,doc) == ("application/pdf",data)
+    for actor in (4,5,7,9):
+        assert docs.download_document(actor,5,doc) is None
+    assert docs.download_document(1,6,doc) is None
+    assert docs.list_documents(4,5) is None
+    assert docs.list_documents(3,5)["documents"][0]["id"] == doc
+    execute(medical_db,"UPDATE users SET restaurant_key='b' WHERE user_id=5")
+    assert docs.download_document(2,5,doc) is None
+    assert docs.download_document(3,5,doc) is None
+    assert docs.download_document(9,5,doc) == ("application/pdf",data)
+    execute(medical_db,"UPDATE users SET is_fired=TRUE WHERE user_id=5")
+    assert docs.download_document(1,5,doc) is None
+    with medical_db:
+        with medical_db.cursor() as cur:
+            cur.execute("SELECT action,COUNT(*) FROM medical_document_audit GROUP BY action")
+            assert dict(cur.fetchall()) == {"upload":1,"download":5,"list":1}
+
+
+def test_upload_rolls_back_if_medical_audit_fails(medical_db):
+    execute(medical_db,"ALTER TABLE medical_document_audit ADD CHECK (action <> 'upload')")
+    with pytest.raises(psycopg2.Error):
+        docs.store_document(1,5,"application/pdf",b"%PDF-1.7 fixture")
+    assert docs.list_documents(1,5)["documents"] == []

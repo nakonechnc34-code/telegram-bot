@@ -149,8 +149,8 @@ for(const viewport of [{width:1440,height:900},{width:390,height:844}]) {
         if(name==='03-approval'){
           await expect(page.locator('#workspace-heading #approval-heading-actions')).toBeVisible();
           await expect(page.locator('#approval-cards article')).toHaveCount(3);
-          await expect(page.locator('#approval-cards article').filter({hasText:'Метрополис'})).toContainText('210:00');
-          await expect(page.locator('#approval-cards article').filter({hasText:'Город Север'})).toContainText('288:00');
+          await expect(page.locator('#approval-cards article').filter({hasText:'Метрополис'})).toContainText('210 ч');
+          await expect(page.locator('#approval-cards article').filter({hasText:'Город Север'})).toContainText('288 ч');
           await expect(page.locator('#approval-cards').getByRole('button',{name:'История согласования',exact:true})).toHaveCount(3);
           await expect(page.locator('#approval-cards').getByRole('button',{name:'Открыть повторно',exact:true})).toHaveCount(1);
         }else await expect(page.locator('#approval-heading-actions')).toBeHidden();

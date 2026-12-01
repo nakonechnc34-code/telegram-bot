@@ -754,3 +754,17 @@ async def handle_protected_file_inspect(request):
     if result is None:
         return denied(403)
     return web.json_response(result, headers={"Cache-Control":"private, no-store"})
+
+
+@routes.post('/api/admin/security/overview')
+async def handle_security_overview(request):
+    from utils.security_monitoring import security_overview
+    admin, err = await get_admin_user(request)
+    if err:
+        return denied(err)
+    if not _is_hr_or_super(admin):
+        return denied(403)
+    result = await _run(security_overview, admin["user_id"])
+    if result is None:
+        return denied(403)
+    return web.json_response(result, headers={"Cache-Control": "private, no-store"})

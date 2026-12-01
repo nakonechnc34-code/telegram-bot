@@ -24,8 +24,10 @@ def login_db(monkeypatch):
                 cur.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
                 cur.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(schema)))
                 migration = (Path(__file__).resolve().parents[1] / "database/027_login_rate_limits.sql").read_text()
-                cur.execute(migration)
-                cur.execute(migration)
+                pair_migration = (Path(__file__).resolve().parents[1] / "database/028_login_rate_limit_pair.sql").read_text()
+                for _ in range(2):
+                    cur.execute(migration)
+                    cur.execute(pair_migration)
 
         @contextmanager
         def get_conn():
@@ -48,7 +50,7 @@ def login_db(monkeypatch):
         conn.close()
 
 
-def test_concurrent_ip_limit(login_db):
+def test_concurrent_ip_account_limit(login_db):
     with ThreadPoolExecutor(max_workers=8) as pool:
         results = list(pool.map(lambda i: limits.consume_login_attempt("192.0.2.1", "abc01"), range(12)))
     assert sum(results) == 5
@@ -68,3 +70,20 @@ def test_account_limit_across_ips_and_expiration(login_db):
             cur.execute("UPDATE login_rate_limits SET window_start = NOW() - INTERVAL '2 days'")
     assert limits.prune_login_attempts() > 0
     assert limits.consume_login_attempt("192.0.2.1", "abc01")
+
+
+def test_shared_restaurant_network(login_db):
+    for i in range(30):
+        assert limits.consume_login_attempt("192.0.2.100", f"abc{i:02d}")
+    assert not limits.consume_login_attempt("192.0.2.100", "abc30")
+    assert limits.consume_login_attempt("192.0.2.101", "abc30")
+
+
+def test_blocked_pair_does_not_consume_global_account_budget(login_db):
+    for _ in range(5):
+        assert limits.consume_login_attempt("192.0.2.1", "abc01")
+    for _ in range(10):
+        assert not limits.consume_login_attempt("192.0.2.1", "abc01")
+    for i in range(10):
+        assert limits.consume_login_attempt(f"198.51.100.{i+1}", "abc01")
+    assert not limits.consume_login_attempt("198.51.100.11", "abc01")

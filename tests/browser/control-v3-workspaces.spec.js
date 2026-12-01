@@ -606,3 +606,47 @@ test('Desktop HR report management edits, archives and restores; unprivileged us
  await expect(page.getByRole('button',{name:'Управление',exact:true})).toHaveCount(0);
  await expect(page.getByRole('button',{name:'Управление отчётами и корзина'})).toHaveCount(0);
 });
+
+
+test('Auditor chooses published checklist directly, resumes existing visit and never uses assignment wizard',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const definition={title:'Гостевой визит',category:'mystery_guest',sections:[{title:'Сервис',questions:[{type:'yes_no_na',text:'Вас поприветствовали?',weight:1,required:true}]}]};
+ const template={id:71,version:2,title:definition.title,category:'mystery_guest',question_count:1};
+ const check={id:92,definition,restaurant_key:'a',restaurant_name:'Океания',due_at:'2026-12-01T18:00:00Z',completed_at:null,score:null,can_complete:true,report_state:'active'};
+ const requests=[];let created=false,allowed=true;
+ await mount(page,(key,req)=>{
+  const body=req.postDataJSON();requests.push([key,body]);
+  if(key==='me')return{full_name:'Тайный гость',position:'Тайный гость',mystery_guest:true,can_assign:false,can_self_start:allowed,client_kind:'mobile'};
+  if(key==='checks')return{checks:created?[check]:[]};
+  if(key==='checks/self-catalog')return{restaurants:[{key:'a',name:'Океания'},{key:'b',name:'Авиапарк'}],templates:[template]};
+  if(key==='checks/self-start'){expect(body).toEqual({restaurant_key:'a',template_id:71,version:2});const resumed=created;created=true;return{check,resumed}}
+  if(key==='checks/draft')return{revision:0,draft:null,photo_keys:[],photos:[]};
+  if(key==='checks/draft/save')return{revision:1};
+  return{};
+ });
+ await page.addInitScript(()=>sessionStorage.setItem('wokker_control_mobile_token','test'));
+ await page.goto('http://control-v3.test/control/mobile');
+ const catalog=page.locator('.self-start-catalog');
+ await expect(catalog.getByRole('heading',{name:'Доступные аудиты'})).toBeVisible();
+ await expect(catalog.getByRole('button',{name:'Начать аудит: Гостевой визит'})).toBeVisible();
+ await expect(page.getByRole('button',{name:'Создать аудит',exact:true})).toHaveCount(0);
+ await catalog.getByRole('button',{name:'Начать аудит: Гостевой визит'}).click();
+ await expect(page.locator('#status')).toContainText('Выберите ресторан');
+ expect(requests.filter(([k])=>k==='checks/self-start')).toHaveLength(0);
+ await catalog.getByLabel('Ресторан для аудита').selectOption('a');
+ await capture(page,'35-mobile-self-start-catalog');
+ await catalog.getByRole('button',{name:'Начать аудит: Гостевой визит'}).click();
+ await expect(page.getByText('Вас поприветствовали?',{exact:true})).toBeVisible();
+ expect(requests.filter(([k])=>k==='checks/self-start')).toHaveLength(1);
+ expect(requests.some(([k])=>k==='checks/draft')).toBe(true);
+ await page.getByRole('button',{name:'Сохранить и выйти',exact:true}).click();
+ await expect(catalog.getByRole('button',{name:'Начать аудит: Гостевой визит'})).toBeVisible();
+ await catalog.getByLabel('Ресторан для аудита').selectOption('a');
+ await catalog.getByRole('button',{name:'Начать аудит: Гостевой визит'}).click();
+ await expect(page.getByText('Вас поприветствовали?',{exact:true})).toBeVisible();
+ expect(requests.filter(([k])=>k==='checks/self-start')).toHaveLength(2);
+ expect(requests.some(([k])=>k==='checks/assign'||k==='assignment-catalog')).toBe(false);
+ allowed=false;await page.reload();
+ await expect(page.getByRole('heading',{name:'Мои проверки',exact:true})).toBeVisible();
+ await expect(catalog).toHaveCount(0);
+});

@@ -14,7 +14,7 @@ const $ = id => document.getElementById(id);
 const esc = s => (s == null ? '' : String(s)).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function getToken() { return localStorage.getItem(TOKEN_KEY) || ''; }
 function setToken(t) { clearProtectedMedia(); localStorage.setItem(TOKEN_KEY, t); }
-function clearToken() { localStorage.removeItem(TOKEN_KEY); clearProtectedMedia(); }
+function clearToken() { localStorage.removeItem(TOKEN_KEY); clearProtectedMedia(); stopMedicalDocuments(); }
 function getFileUrl(url) {
     if (!url) return '';
     return /^https?:/i.test(url) || url.startsWith('/') ? url : '/' + url;
@@ -217,6 +217,7 @@ function workspaceCanDismiss() {
 }
 
 function openModal(title, bodyHtml, footerHtml, opts) {
+    stopMedicalDocuments();
     workspaceFormBaseline=null;
     const revision=++workspaceFormRevision;
     opts = opts || {};
@@ -232,6 +233,7 @@ function openModal(title, bodyHtml, footerHtml, opts) {
     });
 }
 function closeModal() {
+    stopMedicalDocuments();
     workspaceFormBaseline=null;
     workspaceFormRevision++;
     const overlayEl = $('modal-overlay'); if (overlayEl) overlayEl.classList.remove('show');
@@ -940,9 +942,11 @@ async function loadMedbooks(options = {}) {
 
 async function openEditMedbook(uid) {
     if (!hasPerm('medbook_edit')) { toast('Нет права', 'error'); return; }
+    const sessionToken = getToken(), initialRevision = workspaceFormRevision;
     let user, medbook, doctors = [], tests = [], vaccines = [];
     try {
         const d = await api('/api/admin/medbook/get', { user_id: uid });
+        if (sessionToken !== getToken() || initialRevision !== workspaceFormRevision) return;
         user = d.user; medbook = d.medbook || {}; doctors = d.doctors || []; tests = d.tests || []; vaccines = d.vaccines || [];
     } catch (e) { toast('Ошибка: ' + e.message, 'error'); return; }
 
@@ -962,7 +966,20 @@ async function openEditMedbook(uid) {
             <div><h4 style="margin-bottom:12px;color:var(--green); font-size:14px;">Прививки</h4>${renderSection(vaccines, 'vaccines')}</div>
         </div>
         <div class="form-hint error" id="med-error"></div>
+        <section id="medical-documents" style="margin-top:24px;padding-top:16px;border-top:1px solid var(--border);">
+            <h4>Медицинские документы</h4>
+            <p class="form-hint">PDF, JPEG, PNG до 10 МБ. Документы сохраняются отдельно от дат медкнижки.</p>
+            <div class="workspace-view-toolbar">
+                <input class="form-input" type="file" id="medical-scan-file" accept="application/pdf,image/jpeg,image/png" aria-label="Выбрать медицинский документ">
+                <button type="button" class="btn btn--primary" id="medical-scan-upload">Загрузить скан</button>
+                <button type="button" class="btn btn--ghost" id="medical-scan-refresh">Обновить</button>
+            </div>
+            <div id="medical-scan-status" class="form-hint" aria-live="polite"></div>
+            <div id="medical-scan-list"></div>
+        </section>
     `, `<button class="btn btn--ghost" onclick="closeModal()">Отмена</button><button class="btn btn--primary" id="med-save">Сохранить</button>`);
+
+    bindMedicalDocuments(uid, sessionToken);
 
     $('med-save').addEventListener('click', async () => {
         const errEl = $('med-error'); errEl.textContent = '';
@@ -2670,4 +2687,112 @@ async function loadProtectedFiles() {
         }
     };
     form.addEventListener('submit', e=>{e.preventDefault(); if(alive()&&input.value.trim()) inspect(input.value.trim());});
+}
+
+
+let medicalDocumentController = null;
+function stopMedicalDocuments() {
+    if (medicalDocumentController) medicalDocumentController.abort();
+    medicalDocumentController = null;
+    const input = $('medical-scan-file');
+    if (input) input.value = '';
+    const list = $('medical-scan-list');
+    if (list) list.replaceChildren();
+    const status = $('medical-scan-status');
+    if (status) status.textContent = '';
+}
+
+function bindMedicalDocuments(uid, token) {
+    const root = $('medical-documents');
+    if (!root || !token || !/^[1-9][0-9]*$/.test(String(uid))) return;
+    const controller = new AbortController();
+    medicalDocumentController = controller;
+    const revision = workspaceFormRevision;
+    const base = '/api/admin/medbook/documents/' + encodeURIComponent(String(uid));
+    const input = $('medical-scan-file'), upload = $('medical-scan-upload'), refresh = $('medical-scan-refresh');
+    const status = $('medical-scan-status'), list = $('medical-scan-list');
+    const extensions = {'application/pdf':'pdf','image/jpeg':'jpg','image/png':'png'};
+    const alive = () => !controller.signal.aborted && root.isConnected &&
+        revision === workspaceFormRevision && getToken() === token && hasPerm('medbook_edit');
+    let busy = false;
+    const setBusy = value => { busy = value; upload.disabled = value; refresh.disabled = value;
+        list.querySelectorAll('button').forEach(button=>button.disabled=value); };
+    const request = async (path, options={}) => {
+        if (!alive()) throw new Error('Сессия изменена');
+        const res = await fetch(path,{...options,headers:{...options.headers,Authorization:'Bearer '+token},
+            cache:'no-store',redirect:'error',signal:controller.signal});
+        if (!alive()) throw new Error('Сессия изменена');
+        if (res.status===401) { clearToken(); showLogin(); throw new Error('unauthorized'); }
+        if (!res.ok) {
+            const error = await res.json().catch(()=>({}));
+            if (!alive()) throw new Error('Сессия изменена');
+            if (error.error==='fired') { clearToken(); showLogin(); }
+            throw new Error(res.status===403||res.status===404?'Нет доступа к документам':res.status===413?'Файл превышает 10 МБ':'Не удалось выполнить операцию');
+        }
+        return res;
+    };
+    const load = async () => {
+        const response = await request(base);
+        const data = await response.json();
+        if (!alive()) return;
+        const documents = Array.isArray(data.documents)?data.documents:[];
+        list.replaceChildren();
+        const table = document.createElement('table');
+        table.className = 't';
+        table.innerHTML = '<thead><tr><th>Дата загрузки</th><th>Формат</th><th>Размер</th><th>Действие</th></tr></thead>';
+        const tbody = table.createTBody();
+        for (const doc of documents) {
+            if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(doc.id||'') || !extensions[doc.media_type]) continue;
+            const row = tbody.insertRow();
+            for (const value of [fmtDate(doc.created_at,true),extensions[doc.media_type].toUpperCase(),Math.ceil(Number(doc.size||0)/1024)+' КБ']) row.insertCell().textContent=String(value);
+            const button = document.createElement('button');
+            button.type='button';button.className='btn btn--sm btn--ghost';button.textContent='Скачать';
+            row.insertCell().append(button);
+            button.addEventListener('click',async()=>{
+                if (!alive()||busy) return;
+                setBusy(true);status.textContent='Скачивание…';
+                try {
+                    const res=await request(base+'/'+encodeURIComponent(doc.id));
+                    const blob=await res.blob();
+                    if (!alive()) return;
+                    const url=URL.createObjectURL(blob);
+                    try {
+                        const link=document.createElement('a');
+                        link.href=url;link.download='medical-document.'+extensions[doc.media_type];
+                        document.body.append(link);link.click();link.remove();
+                    } finally { setTimeout(()=>URL.revokeObjectURL(url),1000); }
+                    status.textContent='Документ скачивается.';
+                } catch(e) { if(alive()) status.textContent=e.message; }
+                finally { if(alive()) setBusy(false); }
+            });
+        }
+        if(tbody.rows.length) { const wrap=document.createElement('div');wrap.className='table-wrap';wrap.append(table);list.append(wrap); }
+        else list.textContent='Документы не загружены';
+        status.textContent=data.truncated?'Показаны последние 100 документов.':'';
+    };
+    const refreshList=async()=>{
+        if(!alive()||busy)return;
+        setBusy(true);status.textContent='Загрузка списка…';
+        try { await load(); }
+        catch(e) { if(alive()){list.replaceChildren();status.textContent=e.message;} }
+        finally {if(alive())setBusy(false);}
+    };
+    refresh.addEventListener('click',refreshList);
+    upload.addEventListener('click',async()=>{
+        if(!alive()||busy)return;
+        const file=input.files?.[0];
+        if(!file||!extensions[file.type]||file.size<1||file.size>10*1024*1024){
+            status.textContent='Выберите PDF, JPEG или PNG размером до 10 МБ.';return;
+        }
+        setBusy(true);status.textContent='Загрузка документа…';
+        try{
+            await request(base,{method:'POST',headers:{'Content-Type':file.type},body:file});
+            if(!alive())return;
+            input.value='';
+            try { await load(); if(alive()) status.textContent='Документ сохранён.'; }
+            catch(e){if(alive()){list.replaceChildren();status.textContent='Документ сохранён, но список не обновился. Нажмите «Обновить».';}}
+        }catch(e){if(alive())status.textContent=e.message;}
+        finally{if(alive())setBusy(false);}
+    });
+    refreshList();
 }

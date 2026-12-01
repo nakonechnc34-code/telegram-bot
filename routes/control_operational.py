@@ -111,7 +111,8 @@ def build_report(row, definition, sections, history, tasks, generated_at,
             violations.append({"key": item["key"], "section": section["title"],
                                "text": item["text"], "comment": item["comment"],
                                "critical": item["critical"], "weight": item["weight"],
-                               "before_photo_id": item["photo_id"], "correction": correction})
+                               "before_photo_id": item["photo_id"],
+                               "before_photo_ids": item.get("photo_ids", [item["photo_id"]] if item["photo_id"] is not None else []), "correction": correction})
     for v in violations:
         v["repeat"] = repeat_analysis["items"].get(v["key"]) if repeat_analysis else None
     violations.sort(key=lambda v: (not v["critical"], not bool(v["repeat"] and v["repeat"]["previous_failed"]), -v["weight"]))
@@ -143,7 +144,7 @@ def build_report(row, definition, sections, history, tasks, generated_at,
         "delta_pp": delta, "history": trend, "history_basis": "same_template_version",
         "sections": sections, "summary": summary, "violations": violations,
         "critical_count": sum(v["critical"] for v in violations),
-        "photo_count": sum(item["photo_id"] is not None for s in sections for item in s["items"]),
+        "photo_count": sum(len(item.get("photo_ids", [item["photo_id"]] if item["photo_id"] is not None else [])) for s in sections for item in s["items"]),
         "corrections": {"statuses": dict(statuses), "overdue": overdue,
                         "unavailable": sum(v["correction"] is None for v in violations)},
         "management_summary": " ".join(messages),

@@ -247,9 +247,11 @@ def test_bundled_fonts_render_pending_guest_report_without_system_fonts(monkeypa
         for item in section["items"]:
             item["comment"] = ""
             item["photo_id"] = None
+            item["photo_ids"] = []
     for violation in data["violations"]:
         violation["comment"] = ""
         violation["before_photo_id"] = None
+        violation["before_photo_ids"] = []
     pdf = renderer.render_operational_pdf(data)
     assert calls == ["OpR", "OpB", "OpS"]
     assert pdf.startswith(b"%PDF-") and b"%%EOF" in pdf[-100:]
@@ -260,3 +262,45 @@ def test_bundled_fonts_render_pending_guest_report_without_system_fonts(monkeypa
         assert "Гостевой визит" in txt
         assert "конфиденциальности" in txt
         assert "Тестовый комментарий" not in txt
+
+
+def test_pdf_embeds_all_five_gallery_photos(tmp_path, monkeypatch):
+    """Every original is present in violations, details and corrections."""
+    from collections import Counter
+    from io import BytesIO
+    from PIL import Image
+    from routes import control_operational_pdf as renderer
+    data = fixture()
+    ids = [str(n) for n in range(1, 6)]
+    item = data["sections"][0]["items"][0]
+    item["photo_ids"] = ids
+    data["violations"][0]["before_photo_ids"] = ids
+    data["photo_count"] = 5
+    raw = {}
+    for n, pid in enumerate(ids, 1):
+        output = BytesIO()
+        Image.new("RGB", (120+n, 80+n), (n*40, 100, 150)).save(output, format="PNG")
+        raw[("before", pid)] = output.getvalue()
+    calls = []
+    original = renderer.Layout.photo
+
+    def track(self, x, y, w, h, kind, pid):
+        if self.total and kind == "before" and pid:
+            assert (kind, str(pid)) in self.evidence
+            assert x >= 0 and y >= 0 and x+w <= renderer.W and y+h <= 785
+            calls.append(str(pid))
+        return original(self, x, y, w, h, kind, pid)
+
+    monkeypatch.setattr(renderer.Layout, "photo", track)
+    pdf = renderer.render_operational_pdf(data, raw)
+    assert pdf.startswith(b"%PDF-")
+    assert Counter(calls) == Counter({pid: 3 for pid in ids})
+    path = tmp_path / "five-photo-gallery.pdf"
+    path.write_bytes(pdf)
+    if shutil.which("pdfimages"):
+        lines = subprocess.check_output(["pdfimages", "-list", str(path)], text=True).splitlines()[2:]
+        dimensions = Counter((int(line.split()[3]), int(line.split()[4])) for line in lines)
+        assert dimensions == Counter({(120+n, 80+n): 3 for n in range(1, 6)})
+    folder = Path("artifacts/operational-report")
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "synthetic-five-photo-gallery.pdf").write_bytes(pdf)

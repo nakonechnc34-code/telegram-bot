@@ -78,18 +78,67 @@ def test_audit_correction_lifecycle():
                 assert other["revision"] == 1 and other["draft"] is None
                 await call(control.complete_check,"checks/complete",tokens["mobile"],{"id":cid,"revision":1,"answers":answers},409)
                 await call(control.complete_check,"checks/complete",tokens["worker"],{"id":cid,"revision":1,"answers":answers},400)
-                p = await call(control.upload_check_photo,"checks/photo",tokens["worker"],
-                               {"id":cid,"revision":1,"question_key":"0:0","photo":photo})
+                upload = {"id":cid,"revision":1,"question_key":"0:0","photo":photo,
+                          "gallery_slot":0,"request_id":"a"*32}
+                p = await call(control.upload_check_photo,"checks/photo",tokens["worker"],upload)
                 assert p["revision"] == 2
-                await call(control.complete_check,"checks/complete",tokens["worker"],{"id":cid,"revision":1,"answers":answers},409)
-                result = await call(control.complete_check,"checks/complete",tokens["worker"],{"id":cid,"revision":2,"answers":answers})
+                assert await call(control.upload_check_photo,"checks/photo",tokens["worker"],upload) == p
+                await call(control.upload_check_photo,"checks/photo",tokens["worker"],dict(upload,request_id="b"*32),409)
+                await call(control.upload_check_photo,"checks/photo",tokens["worker"],dict(upload,revision=2,gallery_slot=5),400)
+                revision = 2
+                ids = [str(p["id"])]
+                for slot in range(1,5):
+                    added = await call(control.upload_check_photo,"checks/photo",tokens["worker"],
+                        dict(upload,revision=revision,gallery_slot=slot,request_id=format(slot,"032x")))
+                    revision += 1
+                    assert added["revision"] == revision
+                    ids.append(str(added["id"]))
+                assert len(set(ids)) == 5
+                restored = await call(control.check_draft,"checks/draft",tokens["worker"],{"id":cid})
+                assert restored["photo_keys"] == ["0:0"]
+                assert [item["id"] for item in restored["photos"]] == ids
+                assert [item["gallery_slot"] for item in restored["photos"]] == list(range(5))
+                preview = {"id":cid,"photo_id":ids[1]}
+                assert (await call(control.draft_check_photo,"checks/draft/photo",tokens["worker"],preview)).content_type == "image/png"
+                await call(control.draft_check_photo,"checks/draft/photo",tokens["foreign"],preview,404)
+                await call(control.draft_check_photo,"checks/draft/photo",tokens["guest"],preview,404)
+                await call(control.draft_check_photo,"checks/draft/photo",tokens["admin"],preview,403)
+                other_image = io.BytesIO()
+                Image.new("RGB",(16,16),"red").save(other_image,format="PNG")
+                other_photo = base64.b64encode(other_image.getvalue()).decode()
+                replaced = await call(control.upload_check_photo,"checks/photo",tokens["worker"],
+                    dict(upload,revision=revision,gallery_slot=1,request_id="c"*32,photo=other_photo))
+                revision += 1
+                assert str(replaced["id"]) == ids[1] and replaced["revision"] == revision
+                assert (await call(control.draft_check_photo,"checks/draft/photo",tokens["worker"],preview)).body != (await call(control.draft_check_photo,"checks/draft/photo",tokens["worker"],{"id":cid,"photo_id":ids[0]})).body
+                removal = {"id":cid,"photo_id":ids[2],"revision":revision}
+                await call(control.delete_draft_check_photo,"checks/draft/photo/delete",tokens["foreign"],removal,404)
+                await call(control.delete_draft_check_photo,"checks/draft/photo/delete",tokens["guest"],removal,404)
+                await call(control.delete_draft_check_photo,"checks/draft/photo/delete",tokens["admin"],removal,403)
+                await call(control.delete_draft_check_photo,"checks/draft/photo/delete",tokens["worker"],dict(removal,revision=revision-1),409)
+                removed = await call(control.delete_draft_check_photo,"checks/draft/photo/delete",tokens["worker"],removal)
+                revision += 1
+                assert removed == {"revision":revision,"question_key":"0:0","remaining":4}
+                await call(control.draft_check_photo,"checks/draft/photo",tokens["worker"],{"id":cid,"photo_id":ids[2]},404)
+                added = await call(control.upload_check_photo,"checks/photo",tokens["worker"],
+                    dict(upload,revision=revision,gallery_slot=2,request_id="d"*32))
+                revision += 1
+                assert str(added["id"]) != ids[2]
+                ids[2] = str(added["id"])
+                assert await conn.fetchval("SELECT count(*) FROM control_check_photos WHERE check_id=$1",cid) == 5
+                await call(control.complete_check,"checks/complete",tokens["worker"],{"id":cid,"revision":revision-1,"answers":answers},409)
+                result = await call(control.complete_check,"checks/complete",tokens["worker"],{"id":cid,"revision":revision,"answers":answers})
                 assert result == {"score":0,"violations":1}
-                await call(control.complete_check,"checks/complete",tokens["worker"],{"id":cid,"revision":2,"answers":answers},409)
+                await call(control.complete_check,"checks/complete",tokens["worker"],{"id":cid,"revision":revision,"answers":answers},409)
+                await call(control.delete_draft_check_photo,"checks/draft/photo/delete",tokens["worker"],{"id":cid,"photo_id":ids[0],"revision":revision},409)
+                await call(control.draft_check_photo,"checks/draft/photo",tokens["worker"],{"id":cid,"photo_id":ids[0]},404)
                 await call(control.check_draft,"checks/draft/save",tokens["worker"],payload,409)
                 await call(control.check_report,"checks/report",tokens["foreign"],{"id":cid},404)
                 report = (await call(control.check_report,"checks/report",tokens["admin"],{"id":cid}))["report"]
                 assert report["score"] == 0 and report["summary"]["failed"] == 1
                 pid = report["sections"][0]["items"][0]["photo_id"]
+                assert report["sections"][0]["items"][0]["photo_ids"] == ids
+                assert pid == ids[0]
                 await call(control.report_photo,"checks/report/photo",tokens["foreign"],{"id":cid,"photo_id":pid},404)
                 image_result = await call(control.report_photo,"checks/report/photo",tokens["worker"],{"id":cid,"photo_id":pid})
                 assert image_result.content_type == "image/png"
@@ -109,6 +158,7 @@ def test_audit_correction_lifecycle():
                 assert any(t["id"]==tid and t["restaurant_name"]=="CI A" for t in visible_tasks["tasks"])
                 ev = await call(control.task_evidence,"tasks/evidence",tokens["worker"],{"id":tid})
                 assert ev["before"] and len(ev["after"]) == 2 and ev["history"][0]["action"] == "approve"
+                assert [item["id"] for item in ev["before_photos"]] == ids
                 await call(control.task_evidence,"tasks/evidence",tokens["foreign"],{"id":tid},404)
                 await call(control.task_evidence,"tasks/evidence",tokens["guest"],{"id":tid},403)
                 assert await conn.fetchval("SELECT status FROM control_tasks WHERE id=$1",tid) == "closed"

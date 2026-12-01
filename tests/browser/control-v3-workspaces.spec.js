@@ -138,7 +138,7 @@ test('Mobile audit saves, restores, reports and submits correction '+mobileWidth
   if(key==='checks/photo'){expect(body.revision).toBe(revision);expect(body.question_key).toBe('0:1');expect(body.photo).toBeTruthy();photos=['0:1'];return{id:12,revision:++revision}}
   if(key==='checks/complete'){expect(body.revision).toBe(revision);expect(body.answers).toEqual({'0:0':{value:'yes',comment:''},'0:1':{value:'7',comment:'Выше нормы'}});expect(photos).toEqual(['0:1']);completed=true;return{score:50,violations:1}}
   if(key==='checks/report')return{report:{id:7,definition,restaurant_name:check.restaurant_name,version:1,due_at:check.due_at,completed_at:'2090-01-01T11:00:00Z',score:50,summary:{earned:5,possible:10,passed:1,failed:1,excluded:0,evidence:0,unanswered:0,unknown:0},sections:[{title:'Кухня',earned:5,possible:10,score:50,failed:1,items:[{...definition.sections[0].questions[0],value:'yes',status:'passed'},{...definition.sections[0].questions[1],value:'7',comment:'Выше нормы',status:'failed',photo_id:'12'}]}]}};
-  if(key==='checks/report/photo')return{__response:{contentType:'image/png',body:png}};
+  if(key==='checks/report/photo'||key==='checks/draft/photo')return{__response:{contentType:'image/png',body:png}};
   if(key==='checks/operational/pdf'){expect(body).toEqual({id:7});expect(req.headers().authorization).toBe('Bearer test');return{__response:{contentType:'application/pdf',body:'%PDF-1.4\n%%EOF'}};}
   if(key==='tasks')return{user_id:2,tasks:[{id:21,assignee_id:2,status:taskStatus,description:'Температура холодильника',restaurant_key:'a',restaurant_name:'Тестовый ресторан',critical:true}]};
   if(key==='tasks/change'){if(body.action==='start')taskStatus='in_progress';else if(body.action==='submit'){expect(body.comment).toBe('Исправлено');expect(body.photo).toBeTruthy();taskStatus='review'}return{ok:true}}
@@ -170,8 +170,8 @@ test('Mobile audit saves, restores, reports and submits correction '+mobileWidth
  await expect(page.locator('#status')).toContainText('Заполните обязательные поля');
  expect(completed).toBe(false);
  const temperatureCard=page.locator('.audit-question-card').filter({has:page.getByRole('heading',{name:'Температура холодильника'})});
- await temperatureCard.locator('input[type=file]').setInputFiles({name:'evidence.png',mimeType:'image/png',buffer:png});
- await temperatureCard.getByRole('button',{name:'Загрузить фото'}).click();
+ await temperatureCard.locator('input[type=file]:not([hidden])').setInputFiles({name:'evidence.png',mimeType:'image/png',buffer:png});
+
  await expect(page.locator('#view')).toContainText('Фото загружено');
  await page.getByRole('button',{name:'Завершить проверку'}).click();
  await page.locator('.audit-history-row').click();
@@ -460,16 +460,90 @@ test('Mobile serializes evidence uploads across question cards',async({page})=>{
  await page.getByRole('button',{name:'Начать проверку'}).click();
  const first=page.locator('.audit-question-card').filter({has:page.getByRole('heading',{name:'Фото первое',exact:true})});
  const second=page.locator('.audit-question-card').filter({has:page.getByRole('heading',{name:'Фото второе',exact:true})});
- for(const card of [first,second])await card.locator('input[type=file]').setInputFiles({name:'evidence.png',mimeType:'image/png',buffer:png});
- await first.getByRole('button',{name:'Загрузить фото'}).click();
+ const selectPhoto=card=>card.locator('input[type=file]:not([hidden])').setInputFiles({name:'evidence.png',mimeType:'image/png',buffer:png});
+ await selectPhoto(first);
  await pending;
  try{
- await second.getByRole('button',{name:'Загрузить фото'}).click();
- await expect(page.locator('#status')).toContainText('Дождитесь завершения загрузки фотографии');
+ await selectPhoto(second);
+ await expect(page.locator('#status')).toContainText('Дождитесь сохранения текущего фото');
  expect(photos).toEqual(['0:0']);
  }finally{release()}
  await expect(first).toContainText('Фото загружено');
- await second.getByRole('button',{name:'Загрузить фото'}).click();
+ await selectPhoto(second);
  await expect(second).toContainText('Фото загружено');
  expect(photos).toEqual(['0:0','0:1']);
+});
+
+
+test('Mobile gallery confirms uncertain upload, restores five photos and replaces or deletes individual slots',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAGAAAABICAIAAACGBWc0AAABF0lEQVR4nO3csUnEYBiAYU8cxwUcwgmsT7DWQhzgsNBa8GoncAgXEARbF7E7gpx5vCK5Q96nCkkgPy8ff/WTxcfX51F+d7zvBRy6AkGBoEBQICgQFAgKBAWCAkGBoEBwsvXu4/PTzOs4ENeXVz/uNEFQICgQFAi2b9JDD8uLGdaxRzfrl5GnTRAUCAoE3oOG3taridaxcba821zfv75P8Ynb89O/v9wEQYGgQFAgKBAUCAoEBYICQYGgQFAgKBAUCAoEBYICQYGgQFAgKBAUCAoEBYICQYGgQFAg2O3wwvBkwQx2OmUwkSYICgQFAu9B42cc/70mCAoEBYJFv6YY1wRBgaBAUCAoEBQICgQFggJBgaBAUCD4BjrUFX6JSjaZAAAAAElFTkSuQmCC','base64');
+ const definition={title:'Галерея аудита',sections:[{title:'Кухня',questions:[{text:'Фото нарушения',type:'yes_no_na',weight:1,photo_required:true,required:true}]}]};
+ let revision=0,draft=null,nextId=1,loseResponse=true,last=null;const photos=[],attempts=[];
+ await mount(page,(key,req)=>{
+  const body=req.postDataJSON();
+  if(key==='me')return{full_name:'Тест',can_assign:false};
+  if(key==='checks')return{checks:[{id:7,definition,restaurant_name:'Ресторан',restaurant_key:'a',can_complete:true,completed_at:null}]};
+  if(key==='tasks')return{tasks:[],user_id:2};
+  if(key==='checks/draft')return{draft,revision,photo_keys:photos.length?['0:0']:[],photos:[...photos].sort((a,b)=>a.gallery_slot-b.gallery_slot)};
+  if(key==='checks/draft/save'){expect(body.revision).toBe(revision);draft=body.draft;return{revision:++revision}}
+  if(key==='checks/photo'){
+   attempts.push(body);
+   if(last&&body.request_id===last.request_id){expect(body).toEqual(last.body);return last.result}
+   expect(body.revision).toBe(revision);expect(body.request_id).toMatch(/^[a-f0-9]{32}$/);
+   const slot=body.gallery_slot;let item=photos.find(p=>p.gallery_slot===slot);
+   if(!item){item={id:String(nextId++),question_key:body.question_key,gallery_slot:slot};photos.push(item)}
+   const result={id:item.id,revision:++revision};last={request_id:body.request_id,body,result};
+   if(loseResponse){loseResponse=false;return{__abort:true}}return result;
+  }
+  if(key==='checks/draft/photo'){expect(photos.some(p=>p.id===body.photo_id)).toBeTruthy();return{__response:{contentType:'image/png',body:png}}}
+  if(key==='checks/draft/photo/delete'){expect(body.revision).toBe(revision);const i=photos.findIndex(p=>p.id===body.photo_id);expect(i).toBeGreaterThanOrEqual(0);photos.splice(i,1);return{revision:++revision,question_key:'0:0',remaining:photos.length}}
+  return{__response:{status:403,json:{error:'forbidden'}}};
+ });
+ await page.addInitScript(()=>sessionStorage.setItem('wokker_control_mobile_token','test'));
+ await page.goto('http://control-v3.test/control/mobile');
+ const start=async()=>{await page.getByRole('button',{name:'Мои проверки',exact:true}).click();await page.getByRole('button',{name:'Начать проверку'}).click()};
+ await start();
+ const evidence=page.locator('.audit-evidence');
+ const file={name:'evidence.png',mimeType:'image/png',buffer:png};
+ await expect(evidence.locator('.audit-photo-add')).toHaveText('+ Добавить фото');
+ const choose=()=>evidence.locator('input[type=file]:not([hidden])').setInputFiles(file);
+ await choose();
+ await expect(evidence.getByRole('button',{name:'Повторить загрузку'})).toBeVisible();
+ expect(photos).toHaveLength(1);
+ await page.getByRole('button',{name:'Завершить проверку'}).click();
+ await expect(page.locator('#status')).toContainText('Дождитесь сохранения');
+ await evidence.getByRole('button',{name:'Повторить загрузку'}).click();
+ await expect(evidence.locator('summary')).toContainText('1/5');
+ expect(attempts[1]).toEqual(attempts[0]);
+ for(let i=2;i<=5;i++){await choose();await expect(evidence.locator('summary')).toContainText(i+'/5')}
+ await expect(evidence.locator('.audit-photo-thumb')).toHaveCount(5);
+ await expect(evidence.locator('input[type=file]:not([hidden])')).toBeDisabled();
+ await expect(evidence.locator('.audit-photo-add')).toHaveText('Добавлено 5 из 5 фото');
+ await expect.poll(()=>evidence.locator('.audit-photo-thumb img').evaluateAll(imgs=>imgs.every(img=>img.complete&&img.naturalWidth===96))).toBe(true);
+ await fitsViewport(page);
+ await page.reload();await start();
+ if(!(await evidence.evaluate(el=>el.open)))await evidence.locator('summary').click();
+ await expect(evidence.locator('.audit-photo-thumb')).toHaveCount(5);
+ const before=photos.map(p=>p.id);
+ await evidence.locator('.audit-photo-thumb').nth(1).click();
+ const dialog=page.locator('dialog[open]');
+ await expect(dialog).toBeVisible();
+ const chooser=page.waitForEvent('filechooser');
+ await dialog.getByRole('button',{name:'Заменить фото'}).click();
+ await (await chooser).setFiles(file);
+ await expect(page.locator('#status')).toContainText('Фото сохранено');
+ expect(photos.map(p=>p.id)).toEqual(before);
+ expect(attempts.at(-1).gallery_slot).toBe(1);
+ await evidence.locator('.audit-photo-thumb').nth(1).click();
+ page.once('dialog',d=>d.accept());
+ await dialog.getByRole('button',{name:'Удалить фото'}).click();
+ await expect(evidence.locator('summary')).toContainText('4/5');
+ await expect(evidence.locator('.audit-photo-thumb')).toHaveCount(4);
+ await expect.poll(()=>evidence.locator('.audit-photo-thumb img').evaluateAll(imgs=>imgs.every(img=>img.complete&&img.naturalWidth===96))).toBe(true);
+ await expect(evidence.locator('.audit-photo-saved')).toHaveCount(4);
+ expect(photos.map(p=>p.id)).toEqual(before.filter((_,i)=>i!==1));
+ await expect(evidence.locator('input[type=file]:not([hidden])')).toBeEnabled();
+ await fitsViewport(page);
+ if(process.env.CI)await capture(page,'mobile-51-gallery');
 });

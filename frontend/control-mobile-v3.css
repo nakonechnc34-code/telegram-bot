@@ -66,3 +66,19 @@ body{font-family:Arial,system-ui,-apple-system,sans-serif}.audit-toolbar{margin:
 .audit-photo-thumb .audit-photo-saved{position:absolute;right:3px;bottom:3px;width:19px;height:19px;display:grid;place-items:center;padding:0;border-radius:50%;background:#16804c;color:#fff;font-size:12px;line-height:1;border:1px solid #fff}
 .audit-photo-cell>.muted{font-size:11px;line-height:1.35}
 .audit-photo-cell>button:not(.audit-photo-thumb){font-size:10px;padding:3px;max-width:100%;white-space:normal}
+
+/* Mobile 5.3: start directly from available audit templates, no creation wizard. */
+.self-start-catalog{padding:10px;margin:6px 0 10px;display:grid;gap:6px;min-width:0}
+.self-start-catalog>h2{font-size:14px;margin:0}
+.self-start-catalog>.muted{margin:0;font-size:12px;line-height:1.4}
+.self-start-list{display:grid;gap:6px;min-width:0}
+.self-start-list>label{margin:0;font-size:12px;min-width:0}
+.self-start-list select{width:100%;min-width:0;box-sizing:border-box;min-height:44px;font-size:16px}
+.self-start-templates{display:grid;gap:5px}
+.self-start-template{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:48px;width:100%;padding:7px 10px;background:#fff;border:1px solid var(--border);border-radius:8px;color:var(--ink);text-align:left}
+.self-start-copy{display:grid;gap:2px;min-width:0;overflow-wrap:anywhere}
+.self-start-copy strong{font-size:13px;font-weight:600;line-height:1.35}
+.self-start-copy .muted{font-size:11px;margin:0}
+.self-start-arrow{font-size:21px;color:var(--red);flex:none}
+.self-start-template:disabled{opacity:.55}
+.self-start-template:focus-visible{outline:2px solid var(--red);outline-offset:2px}

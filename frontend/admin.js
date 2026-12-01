@@ -124,7 +124,7 @@ function workspaceAssignedPermission(permissions, key) {
     if(!p||typeof p!=='object'||Array.isArray(p)||!Object.hasOwn(p,key))return false;
     const value=p[key];
     // Sales and CONTROL require literal boolean true. Other grants follow the server's legacy parser.
-    if(['sales_access','control_access','control_view_all','control_manage'].includes(key))return value===true;
+    if(['sales_access','control_access','control_view_all','control_manage','control_receipts_view'].includes(key))return value===true;
     return value===true||value===1||value==='1'||(typeof value==='string'&&value.toLowerCase()==='true');
 }
 function hasPerm(perm) {
@@ -690,6 +690,7 @@ async function openEditUser(uid) {
         </div>
         ${isSuperAdmin() && !user.is_super_admin ? `<div class="form-group"><label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="ed-isadmin" ${user.is_admin?'checked':''}> Права администратора</label></div>` : ''}
         ${(isSuperAdmin() || isHR()) && !user.is_super_admin && !user.is_fired ? `<div class="form-group" id="ed-guest-control-group" hidden><label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="ed-guest-control" ${user.permissions?.control_access===true?'checked':''}> Доступ к WOKKER CONTROL</label><p class="form-hint">Разрешает вход тайному гостю и назначение проверок. Не выдаёт права администратора.</p></div>` : ''}
+        ${isSuperAdmin() && !user.is_fired ? `<div class="form-group"><label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="ed-receipts" ${workspaceAssignedPermission(user.permissions,"control_receipts_view")?'checked':''}> CONTROL: просмотр и скачивание чеков</label><p class="form-hint">Отдельное право. Не предоставляет вход в CONTROL или доступ к другим ресторанам.</p></div>` : ''}
         <div class="form-hint" id="ed-error"></div>
     `, `<button class="btn btn--ghost" onclick="closeModal()">Отмена</button><button class="btn btn--primary" id="ed-save">Сохранить</button>`);
 
@@ -715,6 +716,7 @@ async function openEditUser(uid) {
         const pw = $('ed-password').value; if (pw) updates.password = pw;
         if (isSuperAdmin() && !user.is_super_admin) updates.is_admin = $('ed-isadmin').checked;
         if (guestSelected() && $('ed-guest-control')) updates.guest_control_access = $('ed-guest-control').checked;
+        if ($('ed-receipts') && $('ed-receipts').checked!==workspaceAssignedPermission(user.permissions,'control_receipts_view')) updates.control_receipts_view=$('ed-receipts').checked;
         try {
             await api('/api/admin/user/update', { user_id: uid, updates });
             clearCache();
@@ -2343,7 +2345,7 @@ async function openEditPermissions(uid) {
         ['Коммуникации и обучение', ['faq_edit','questions_reply','certification_edit','academy_edit']],
         ['Чек-листы', ['checklist_create','checklist_edit']],
         ['Доступ к платформам', ['timesheet_access','sales_access']],
-        ['WOKKER CONTROL', ['control_access','control_view_all','control_manage']]
+        ['WOKKER CONTROL', ['control_access','control_view_all','control_manage','control_receipts_view']]
     ];
     const known = new Set(groups.flatMap(g => g[1]));
     groups.push(['Другие разрешения', permsList.filter(p => !known.has(p.key)).map(p => p.key)]);

@@ -294,8 +294,8 @@ for(const viewport of [{width:1440,height:900},{width:390,height:844}]) {
           }
         }
         if(workingTab==='companies'||workingTab==='coefficients'){
-          await expect(page.locator('#payment-company-rows tr').last().locator('td').nth(2)).toHaveText('1,08');
-          if(workingTab==='coefficients')await expect(page.locator('#payment-company-rows tr').last().locator('td').nth(3)).toHaveText('01.10.2026');
+          await expect(page.locator('#payment-company-rows tr').last().locator('td').nth(workingTab==='coefficients'?1:2)).toHaveText('1,08');
+          if(workingTab==='coefficients')await expect(page.locator('#payment-company-rows tr').last().locator('td').nth(2)).toHaveText('01.10.2026');
           await page.locator('#payment-company-history .tablebox').evaluate(el=>el.scrollLeft=0);
         }
         if(workingTab==='kinds')await expect(page.locator('#kind-rows tr')).toHaveCount(5);

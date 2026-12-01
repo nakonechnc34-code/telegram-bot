@@ -55,7 +55,7 @@ for(const width of [390,1440])test('QR report requires login and offers protecte
  expect(calls.find(x=>x.key==='checks/operational/evidence').body).toEqual({id:8,kind:'after',photo_id:'9'});
  const downloaded=page.waitForEvent('download');
  await page.getByRole('button',{name:'Скачать PDF'}).click();
- expect((await downloaded).suggestedFilename()).toBe('WOKKER-Operational-42.pdf');
+ expect((await downloaded).suggestedFilename()).toBe('WOKKER-Отчёт-42.pdf');
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
  revoked=true;
  await page.getByRole('button',{name:'Обновить'}).click();
@@ -104,6 +104,6 @@ for(const width of [390,1440])test('Completed guest report needs no review '+wid
  await expect(page.getByAltText('Фото до')).toBeVisible();
  const downloaded=page.waitForEvent('download');
  await page.getByRole('button',{name:'Скачать PDF'}).click();
- expect((await downloaded).suggestedFilename()).toBe('WOKKER-Operational-42.pdf');
+ expect((await downloaded).suggestedFilename()).toBe('WOKKER-Отчёт-42.pdf');
  expect(calls).not.toContain('checks/operational/review');
 });

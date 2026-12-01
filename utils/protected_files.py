@@ -222,3 +222,62 @@ def change_legacy_grant(actor_id, filename, kind, material_id, action):
                 VALUES (%s,%s,%s,%s,%s)
             """, (actor_id,filename,kind,material_id,action))
             return "changed"
+
+
+def inspect_legacy_grants(actor_id, filename):
+    """Privileged metadata-only review; never returns file bytes or grants access."""
+    if not valid_grant_target(filename, "news", 1):
+        return None
+    paths = ["/uploads/" + filename, "/api/download/" + filename]
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT is_admin,is_super_admin,is_fired,position FROM users WHERE user_id=%s FOR SHARE", (actor_id,))
+            actor = cur.fetchone()
+            if not actor or actor[2] or (actor[3] or "").strip().casefold() == "тайный гость":
+                return None
+            if not _is_hr_or_super(dict(zip(("is_admin","is_super_admin","is_fired","position"), actor))):
+                return None
+            cur.execute("SELECT 1 FROM protected_uploads WHERE filename=%s", (filename,))
+            registered = cur.fetchone() is not None
+            cur.execute("""
+                WITH refs AS (
+                    SELECT 'news' AS kind, id::bigint AS material_id, status FROM news
+                    WHERE image_url=ANY(%s)
+                    UNION
+                    SELECT 'standard', id::bigint, status FROM standards
+                    WHERE image_url=ANY(%s) OR file_url=ANY(%s)
+                    UNION
+                    SELECT 'academy', l.id::bigint, CASE WHEN COALESCE(c.is_published,TRUE)
+                        THEN 'published' ELSE 'draft' END
+                    FROM academy_lessons l JOIN academy_courses c ON c.id=l.course_id
+                    WHERE EXISTS (SELECT 1 FROM regexp_split_to_table(COALESCE(l.content,''), '[[:space:]<]+') AS parts(value)
+                                  WHERE parts.value=ANY(%s))
+                ), grants AS (
+                    SELECT material_kind AS kind, material_id, approved_by, approved_at
+                    FROM protected_legacy_upload_grants WHERE filename=%s
+                )
+                SELECT COALESCE(r.kind,g.kind),COALESCE(r.material_id,g.material_id),
+                    r.status,g.approved_by,g.approved_at,g.material_id IS NOT NULL
+                FROM refs r FULL OUTER JOIN grants g USING(kind,material_id)
+                ORDER BY 1,2 LIMIT 201
+            """, (paths,paths,paths,paths,filename))
+            rows = cur.fetchall()
+            cur.execute("""
+                SELECT actor_id,material_kind,material_id,action,created_at
+                FROM protected_legacy_upload_audit WHERE filename=%s ORDER BY id DESC LIMIT 101
+            """, (filename,))
+            audit = cur.fetchall()
+    return {
+        "filename": filename, "registered": registered,
+        "exists": resolve_upload_file(filename) is not None,
+        "references": [{"kind": k, "material_id": str(mid), "status": status,
+                        "approved_by": str(by) if by is not None else None,
+                        "approved_at": at.isoformat() if at else None,
+                        "has_grant": grant}
+                       for k,mid,status,by,at,grant in rows[:200]],
+        "references_truncated": len(rows)>200,
+        "history": [{"actor_id": str(actor), "kind": k, "material_id": str(mid),
+                     "action": action, "created_at": at.isoformat()}
+                    for actor,k,mid,action,at in audit[:100]],
+        "history_truncated": len(audit)>100,
+    }

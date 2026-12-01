@@ -189,9 +189,23 @@ def test_audit_correction_lifecycle():
                     await call(control.manage_report_change,change_path,tokens[forbidden],manage,403)
                     await call(control.manage_report_get,get_path,tokens[forbidden],{"id":cid},403)
                 before_bytes=(await call(control.manage_report_photo,photo_path,hr_token,{"id":cid,"photo_id":ids[0]})).body
-                edited=await call(control.manage_report_change,change_path,hr_token,manage)
+                # The public API must reject new 5.2 mutations without changing persisted data.
+                for disabled in ("edit", "void", "rework"):
+                    denied=await call(control.manage_report_change,change_path,hr_token,
+                        {"id":cid,"revision":0,"action":disabled,"reason":"Rollback regression"},403)
+                    assert denied["error"]=="report_action_disabled"
+                await call(control.manage_report_change,change_path,hr_token,manage,403)
+                await call(control.manage_report_change,change_path,hr_token,
+                    {"id":cid,"revision":0,"action":"trash","reason":"Invalid payload","answers":{}},400)
+                assert await conn.fetchval("SELECT report_revision FROM control_checks WHERE id=$1",cid)==0
+                assert await conn.fetchval("SELECT count(*) FROM control_report_versions WHERE check_id=$1",cid)==0
+                assert (await call(control.manage_report_photo,photo_path,hr_token,{"id":cid,"photo_id":ids[0]})).body==before_bytes
+                # Create legacy states via private implementation only, as upgrade fixtures.
+                from functools import partial
+                legacy_change=partial(control._apply_report_change, allow_legacy=True)
+                edited=await call(legacy_change,change_path,hr_token,manage)
                 assert edited=={"id":cid,"revision":1,"state":"active","score":100.0}
-                await call(control.manage_report_change,change_path,hr_token,manage,409)
+                await call(legacy_change,change_path,hr_token,manage,409)
                 changed=(await call(control.check_report,"checks/report",tokens["admin"],{"id":cid}))["report"]
                 assert changed["score"]==100 and changed["report_revision"]==1 and changed["summary"]["failed"]==0
                 assert not await conn.fetchval("SELECT report_active FROM control_tasks WHERE id=$1",tid)
@@ -205,7 +219,7 @@ def test_audit_correction_lifecycle():
                 new_photo=await call(control.manage_report_photo,photo_path,hr_token,{"id":cid,"photo_id":ids[0]})
                 assert new_photo.body!=before_bytes
                 for expected,action,state in [(1,"void","void"),(2,"trash","trash"),(3,"restore","active")]:
-                    item=await call(control.manage_report_change,change_path,tokens["admin"],
+                    item=await call(legacy_change if action=="void" else control.manage_report_change,change_path,tokens["admin"],
                         {"id":cid,"revision":expected,"action":action,"reason":"CI lifecycle"})
                     assert item["state"]==state and item["revision"]==expected+1
                     await call(control.check_report,"checks/report",tokens["worker"],{"id":cid},200 if state=="active" else 404)
@@ -215,7 +229,7 @@ def test_audit_correction_lifecycle():
                     if state!="active":
                         visible=await call(control.list_checks,"checks",tokens["worker"],{})
                         assert cid not in {r["id"] for r in visible["checks"]}
-                rework=await call(control.manage_report_change,change_path,hr_token,
+                rework=await call(legacy_change,change_path,hr_token,
                     {"id":cid,"revision":4,"action":"rework","reason":"Перепроверьте температуру"})
                 assert rework["state"]=="rework" and rework["revision"]==5
                 await call(control.check_report,"checks/report",tokens["worker"],{"id":cid},404)
@@ -249,7 +263,7 @@ def test_audit_correction_lifecycle():
                 gdraft={"answers":ganswers,"comments":{"0:0":"Проверка сервиса"},"index":0}
                 gs=await call(control.check_draft,"checks/draft/save",tokens["guest"],{"id":gid,"revision":0,"draft":gdraft})
                 await call(control.complete_check,"checks/complete",tokens["guest"],{"id":gid,"revision":gs["revision"],"answers":ganswers})
-                gr=await call(control.manage_report_change,change_path,hr_token,
+                gr=await call(legacy_change,change_path,hr_token,
                     {"id":gid,"revision":0,"action":"rework","reason":"Уточните приветствие"})
                 assert gr["state"]=="rework"
                 for denied in ("worker","foreign","mobile"):
@@ -392,7 +406,7 @@ def test_audit_correction_lifecycle():
                 await call(control.manage_report_change,change_path,hr_token,{"id":sgid,"revision":1,"action":"restore","reason":"Восстановление визита"})
                 await call(control.check_draft,"checks/draft",tokens["guest"],{"id":sgid})
                 # A returned audit must restore to rework, not be converted into an ordinary draft.
-                returned=await call(control.manage_report_change,change_path,hr_token,{"id":gid,"revision":2,"action":"rework","reason":"Уточнить"})
+                returned=await call(legacy_change,change_path,hr_token,{"id":gid,"revision":2,"action":"rework","reason":"Уточнить"})
                 assert returned["state"]=="rework"
                 await call(control.manage_report_change,change_path,hr_token,{"id":gid,"revision":3,"action":"trash","reason":"Отмена"})
                 restored=await call(control.manage_report_change,change_path,hr_token,{"id":gid,"revision":4,"action":"restore","reason":"Восстановить"})

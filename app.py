@@ -16,6 +16,7 @@ from db import init_pool, close_pool, get_conn, init_async_pool, close_async_poo
 from middleware.cache import clear_cache
 from utils.auth_helpers import _sync_get_session_user, _sync_get_user
 from utils.security import hash_password
+from utils.login_rate_limits import login_rate_cleanup_worker
 
 # ============= START TIME =============
 START_TIME = time.time()
@@ -705,12 +706,15 @@ async def main():
     logging.info(f"👤 Admin: {config.ADMIN_LOGIN}")
 
     control_worker = asyncio.create_task(schedule_worker(app))
+    login_cleanup_stop = asyncio.Event()
+    login_cleanup_task = asyncio.create_task(login_rate_cleanup_worker(login_cleanup_stop))
     try:
         await asyncio.Event().wait()
     finally:
         logging.info("🛑 Завершение работы сервера...")
+        login_cleanup_stop.set()
         control_worker.cancel()
-        await asyncio.gather(control_worker, return_exceptions=True)
+        await asyncio.gather(control_worker, login_cleanup_task, return_exceptions=True)
         await runner.cleanup()
         await close_async_pool()
         await asyncio.to_thread(close_pool)

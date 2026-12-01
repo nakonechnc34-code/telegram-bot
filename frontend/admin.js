@@ -714,7 +714,7 @@ async function openEditUser(uid) {
             personnel_number: $('ed-persnum').value.trim(), payment_type: $('ed-payment').value,
         };
         const pw = $('ed-password').value; if (pw) updates.password = pw;
-        if (isSuperAdmin() && !user.is_super_admin) updates.is_admin = $('ed-isadmin').checked;
+        if (isSuperAdmin() && !user.is_super_admin && $('ed-isadmin').checked!==!!user.is_admin) updates.is_admin = $('ed-isadmin').checked;
         if (guestSelected() && $('ed-guest-control')) updates.guest_control_access = $('ed-guest-control').checked;
         if ($('ed-receipts') && $('ed-receipts').checked!==workspaceAssignedPermission(user.permissions,'control_receipts_view')) updates.control_receipts_view=$('ed-receipts').checked;
         try {

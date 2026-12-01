@@ -581,8 +581,8 @@ test('Desktop HR report management edits, archives and restores; unprivileged us
  await page.getByRole('button',{name:'Управление',exact:true}).click();
  const panel=page.locator('.report-management');
  await expect(panel.getByRole('heading',{name:'Гостевой визит · Океания'})).toBeVisible();
- await panel.getByLabel('Ответ',{exact:true}).selectOption('yes');
- await panel.getByLabel('Комментарий',{exact:true}).fill('Исправлено');
+ await panel.getByLabel('Ответ: Приветствие',{exact:true}).selectOption('yes');
+ await panel.getByLabel('Комментарий: Приветствие',{exact:true}).fill('Исправлено');
  await panel.getByRole('button',{name:'Сохранить изменения'}).click();
  await expect(panel.locator('.report-management-error')).toContainText('Укажите причину');
  await panel.getByLabel('Причина изменения (обязательно)').fill('Ошибка аудитора');

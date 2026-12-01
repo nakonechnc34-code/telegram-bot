@@ -147,3 +147,32 @@ def test_workspace_medbook_scope_postgres(workspace_db, monkeypatch):
     assert read(workspace_db,"SELECT user_id FROM users WHERE medbook <> '{}'::jsonb") == [(4,)]
     admin.update({"is_super_admin":True})
     assert asyncio.run(medbooks.handle_admin_medbook_get(req({"user_id":6}))).status == 200
+
+
+def test_public_content_excludes_closed_restaurants_and_office(workspace_db, monkeypatch):
+    with workspace_db() as conn, conn.cursor() as cur:
+        cur.execute("""ALTER TABLE restaurants ADD COLUMN force_status text DEFAULT 'open';
+            UPDATE restaurants SET force_status='closed' WHERE key='b';
+            INSERT INTO restaurants(key,name,territory_manager_id) VALUES('hq','Офис',42);
+            ALTER TABLE news ADD COLUMN title text, ADD COLUMN body text,
+                ADD COLUMN image_url text, ADD COLUMN created_at text,
+                ADD COLUMN restaurant_key text, ADD COLUMN author_id bigint;
+            ALTER TABLE standards ADD COLUMN title text, ADD COLUMN body text,
+                ADD COLUMN category text, ADD COLUMN file_url text,
+                ADD COLUMN created_at text, ADD COLUMN restaurant_key text,
+                ADD COLUMN author_id bigint;
+            INSERT INTO news(id,status,restaurant_key) VALUES
+                (10,'published','a'),(11,'published','b'),(12,'published','hq');
+            INSERT INTO standards(id,status,restaurant_key) VALUES
+                (10,'published','a'),(11,'published','b'),(12,'published','hq');
+            """)
+    monkeypatch.setattr(content, "get_auth_user", AsyncMock(return_value=({"user_id": 1}, None)))
+    for handler, key in [(content.handle_news, "news"), (content.handle_standards, "standards")]:
+        result = asyncio.run(handler(req({})))
+        assert result.status == 200
+        assert {item["id"] for item in json.loads(result.text)[key]} == {3, 10}
+    with workspace_db() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE restaurants SET force_status='open' WHERE key='b'")
+    for handler, key in [(content.handle_news, "news"), (content.handle_standards, "standards")]:
+        result = asyncio.run(handler(req({})))
+        assert {item["id"] for item in json.loads(result.text)[key]} == {3, 10, 11}

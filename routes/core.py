@@ -51,10 +51,10 @@ def _sync_bootstrap(user_id):
                 return None
             _auto_publish_scheduled(cur)
 
-            cur.execute("SELECT * FROM news WHERE status = 'published' ORDER BY created_at DESC LIMIT 50")
+            cur.execute("SELECT n.* FROM news n LEFT JOIN restaurants r ON n.restaurant_key = r.key WHERE n.status = 'published' AND (r.key IS NULL OR (COALESCE(r.force_status, 'open') <> 'closed' AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис')) ORDER BY n.created_at DESC LIMIT 50")
             news_rows = [dict(r) for r in cur.fetchall()]
 
-            cur.execute("SELECT * FROM standards WHERE status = 'published' ORDER BY created_at DESC")
+            cur.execute("SELECT s.* FROM standards s LEFT JOIN restaurants r ON s.restaurant_key = r.key WHERE s.status = 'published' AND (r.key IS NULL OR (COALESCE(r.force_status, 'open') <> 'closed' AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис')) ORDER BY s.created_at DESC")
             std_rows = [dict(r) for r in cur.fetchall()]
 
             cur.execute("SELECT * FROM faq ORDER BY id")

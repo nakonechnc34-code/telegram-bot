@@ -124,9 +124,10 @@ async function openCheckRegistry(mode=registryMode,offset=0,search=registrySearc
     const actions=rmNode(rmNode(row,'td'),'div','','check-registry-actions');
     if(c.state==='active'&&c.completed_at){
      rmButton(actions,'Отчёт',()=>showDesktopReport(c),error,'outline-button');
-     if(canManageReports)rmButton(actions,'Редактировать',()=>openManagedReport(c.id,mode),error,'outline-button')
+
     }
     if(canManageReports){
+     if(c.completed_at||c.state==='rework')rmButton(actions,'История',()=>openManagedReport(c.id,mode),error,'outline-button');
      if(c.state==='trash'||c.state==='void')rmButton(actions,'Восстановить',()=>registryChange(c,'restore'),error,'outline-button');
      if(c.state!=='trash')rmButton(actions,'Удалить',()=>registryChange(c,'trash'),error,'check-registry-delete');
     }
@@ -270,7 +271,7 @@ async function showDesktopReport(c){
  const target=$('checkForm'), session=token, generation=++desktopReportGeneration;
  const current=()=>session===token&&generation===desktopReportGeneration&&!$('checksPanel').hidden&&!target.hidden;
  target.replaceChildren();target.hidden=false;target.textContent='Загрузка отчёта…';
- try{const {report}=await api('checks/report',{id:c.id});if(!current())return;target.replaceChildren();if(canManageReports)action(target,'Управление отчётом',()=>openManagedReport(c.id));ControlReport.render(target,report,{token:session,current,onError:e=>{$('checkStatus').textContent=e.message}})}
+ try{const {report}=await api('checks/report',{id:c.id});if(!current())return;target.replaceChildren();if(canManageReports)action(target,'История отчёта',()=>openManagedReport(c.id));ControlReport.render(target,report,{token:session,current,onError:e=>{$('checkStatus').textContent=e.message}})}
  catch(e){if(current())target.textContent=e.message}
 }
 
@@ -371,49 +372,15 @@ async function openManagedReport(id,returnState=registryMode){
  rmButton(root,'← К проверкам',()=>openCheckRegistry(returnState,registryOffset,registrySearch),error);
  try{
   const data=await api('reports/manage/get',{id});if(!current())return;
-  const active=data.state==='active';
   rmNode(root,'h2',data.definition.title+' · '+data.restaurant_name);
   rmNode(root,'p',reportStateLabels[data.state]+' · Редакция '+data.revision+' · Оценка '+rmScore(data.score),'muted');
-  const label=rmNode(root,'label','Причина изменения (обязательно)'),reason=rmNode(label,'textarea');reason.setAttribute('aria-label','Причина изменения (обязательно)');reason.rows=2;reason.maxLength=4000;
-  let busy=false;
-  const actions=rmNode(root,'div','','report-management-actions');
-  const editValues=new Map();
-  function answers(){const result={};for(const [key,field] of editValues){const value=field.value.value;if(value!=='')result[key]={value,comment:field.comment.value}}return result}
-  async function mutate(action,extra={},confirmation=''){
-   if(!current()||busy)return;
-   if(!reason.value.trim())throw Error('Укажите причину изменения.');
-   if(confirmation&&!window.confirm(confirmation))return;
-   busy=true;root.setAttribute('inert','');
-   try{
-    await api('reports/manage/change',{id,revision:data.revision,action,reason:reason.value.trim(),...extra});
-    if(!current())return;
-    if(action==='edit'){await openManagedReport(id,returnState);$('checkStatus').textContent='Отчёт обновлён. Оценка пересчитана.'}
-    else{await openCheckRegistry(returnState,registryOffset,registrySearch);if(session===token)$('checkStatus').textContent='Изменения сохранены.'}
-   }finally{busy=false;root.removeAttribute('inert')}
-  }
-  if(active){
-   rmButton(actions,'Сохранить изменения',()=>mutate('edit',{answers:answers()},'Сохранить изменения и пересчитать оценку?'),error);
-   rmButton(actions,'Вернуть аудитору',()=>mutate('rework',{},'Вернуть проверку исходному аудитору? До повторного завершения отчёт исключится из статистики.'),error);
-   rmButton(actions,'Аннулировать',()=>mutate('void',{},'Аннулировать отчёт? Он будет исключён из статистики.'),error,'report-management-danger');
-   rmButton(actions,'В корзину',()=>mutate('trash',{},'Переместить отчёт в корзину? Его можно восстановить.'),error,'report-management-danger');
-  }else if(['void','trash'].includes(data.state)){
-   rmButton(actions,'Восстановить',()=>mutate('restore',{},'Восстановить отчёт и вернуть его в статистику?'),error);
-   if(data.state==='void')rmButton(actions,'В корзину',()=>mutate('trash',{},'Переместить аннулированный отчёт в корзину?'),error,'report-management-danger');
-  }else rmNode(actions,'p','Ожидает повторного завершения исходным аудитором.','muted');
+  rmNode(root,'p','Только просмотр. Редактирование завершённых отчётов отключено.','muted');
   async function showPhoto(parent,pid,revision){
    const res=await fetch('/api/control/reports/manage/photo',{method:'POST',headers:{Authorization:'Bearer '+session,'Content-Type':'application/json'},body:JSON.stringify({id,photo_id:pid,...(revision?{revision}:{})}),cache:'no-store'});
    if(!res.ok)throw Error('Фото недоступно.');
    const blob=await res.blob();if(!['image/jpeg','image/png'].includes(blob.type))throw Error('Неверный формат фото.');
    const encoded=await fileBase64(blob);if(!current()||!parent.isConnected)return;
    const img=rmNode(parent,'img','','report-management-photo');img.src='data:'+blob.type+';base64,'+encoded;img.alt='Фотография отчёта';
-  }
-  async function editPhoto(key,slot,mode,file){
-   const change={action:mode,question_key:key,gallery_slot:slot};
-   if(mode!=='remove'){
-    if(!file||!['image/jpeg','image/png'].includes(file.type)||file.size>5*1024*1024)throw Error('Выберите JPG или PNG до 5 МБ.');
-    change.photo=await fileBase64(file);
-   }
-   await mutate('edit',{answers:answers(),photo_change:change},mode==='remove'?'Удалить выбранное фото из текущей версии? Исходное останется в истории.':'Сохранить фото и изменения ответов?');
   }
   for(const [i,section] of data.definition.sections.entries()){
    const group=rmNode(root,'section','','report-management-section');rmNode(group,'h3',section.title);
@@ -423,25 +390,15 @@ async function openManagedReport(id,returnState=registryMode){
     const answerLabel=rmNode(row,'label','Ответ');let field;
     if(q.type==='yes_no_na'||q.type==='photo'){field=rmNode(answerLabel,'select');options(field,q.type==='photo'?[['','Без ответа'],['photo','Фото']]:[['','Без ответа'],['yes','Да'],['no','Нет'],...(!q.critical?[['na','Не применимо']]:[])])}
     else{field=rmNode(answerLabel,q.type==='text'?'textarea':'input');field.maxLength=q.type==='text'?4000:64}
-    field.setAttribute('aria-label','Ответ: '+q.text);field.value=value===undefined||value===null?'':String(value);field.disabled=!active;
-    const commentLabel=rmNode(row,'label','Комментарий'),commentField=rmNode(commentLabel,'textarea');commentField.setAttribute('aria-label','Комментарий: '+q.text);commentField.maxLength=4000;commentField.value=comment;commentField.disabled=!active;
-    editValues.set(key,{value:field,comment:commentField});
+    field.setAttribute('aria-label','Ответ: '+q.text);field.value=value===undefined||value===null?'':String(value);field.disabled=true;
+    const commentLabel=rmNode(row,'label','Комментарий'),commentField=rmNode(commentLabel,'textarea');commentField.setAttribute('aria-label','Комментарий: '+q.text);commentField.maxLength=4000;commentField.value=comment;commentField.disabled=true;
     const gallery=rmNode(row,'div','','report-management-gallery');
     const photos=data.photos.filter(p=>p.question_key===key);
     for(const p of photos){
      const cell=rmNode(gallery,'div','','report-management-photo-cell');rmNode(cell,'span','Фото '+(p.gallery_slot+1));
      rmButton(cell,'Посмотреть',()=>showPhoto(cell,p.id),error);
-     if(active){
-      const replace=rmNode(cell,'input');replace.type='file';replace.accept='image/jpeg,image/png';replace.setAttribute('aria-label','Заменить фото '+(p.gallery_slot+1));
-      rmButton(cell,'Заменить',()=>editPhoto(key,p.gallery_slot,'replace',replace.files[0]),error);
-      rmButton(cell,'Удалить',()=>editPhoto(key,p.gallery_slot,'remove'),error,'report-management-danger');
-     }
     }
-    const slot=[0,1,2,3,4].find(n=>!photos.some(p=>p.gallery_slot===n));
-    if(active&&slot!==undefined){
-     const cell=rmNode(gallery,'div','','report-management-photo-cell');const f=rmNode(cell,'input');f.type='file';f.accept='image/jpeg,image/png';f.setAttribute('aria-label','Добавить фото');
-     rmButton(cell,'Добавить фото',()=>editPhoto(key,slot,'add',f.files[0]),error);
-    }
+
    }
   }
   const history=rmNode(root,'section','','report-management-section');rmNode(history,'h3','История изменений');

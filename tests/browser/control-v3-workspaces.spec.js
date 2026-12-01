@@ -32,7 +32,7 @@ test('Desktop dashboard uses API data and opens checks without execution control
  const restaurant={key:'a',name:'Тестовый ресторан'};
  const data={summary:{average_score:93,completed:8,tasks_created:2,critical_tasks:1,overdue_now:1},restaurants:[{restaurant_key:'a',name:restaurant.name,average_score:93,completed:8,tasks_created:2,critical_tasks:1,overdue_now:1}]};
  const calls=[];
- await mount(page,(key,req)=>{calls.push(key);if(key==='me')return{full_name:'Тест',template_editor:true,can_assign:true};if(key==='restaurants')return{restaurants:[restaurant]};if(key==='analytics')return data;if(key==='analytics/trends')return{current:{average_score:93},previous:{average_score:90},daily:[{date:'2026-11-29',average_score:93}]};if(key==='checks')return{checks:[{id:1,restaurant_key:'a',restaurant_name:restaurant.name,due_at:'2026-11-30T12:00:00Z',completed_at:null,definition:{title:'Аудит',sections:[]}}]};if(key==='assignment-catalog')return{restaurants:[restaurant],templates:[]};if(key==='guests')return{guests:[]};return{}});
+ await mount(page,(key,req)=>{calls.push(key);if(key==='me')return{full_name:'Тест',template_editor:true,can_assign:true};if(key==='restaurants')return{restaurants:[restaurant]};if(key==='analytics')return data;if(key==='analytics/trends')return{current:{average_score:93},previous:{average_score:90},daily:[{date:'2026-11-29',average_score:93}]};if(key==='checks/registry')return{checks:[{id:1,revision:0,state:'active',restaurant_name:restaurant.name,due_at:'2026-11-30T12:00:00Z',completed_at:null,title:'Аудит',score:null}],more:false};if(key==='assignment-catalog')return{restaurants:[restaurant],templates:[]};if(key==='guests')return{guests:[]};return{}});
  await page.addInitScript(()=>sessionStorage.setItem('wokker_control_token','test'));
  await page.goto('http://control-v3.test/control');
  await expect(page.locator('#desktopOverview')).toBeVisible();
@@ -46,11 +46,12 @@ test('Desktop dashboard uses API data and opens checks without execution control
  await page.locator('#desktopAssign').click();
  await expect(page.locator('#checksPanel')).toBeVisible();
  await expect(page.locator('#desktopOverview')).toBeHidden();
- await expect(page.getByRole('link',{name:'Провести на мобильном'})).toBeVisible();
+ await expect(page.locator('.check-registry-table')).toContainText('В процессе');
  await expect(page.locator('#checkList').getByRole('button',{name:'Открыть',exact:true})).toHaveCount(0);
  await expect(page.locator('.restaurant-directory')).toBeHidden();
- await expect(page.locator('#assignment')).toBeVisible();
- expect(calls).toContain('assignment-catalog');
+ await expect(page.locator('#assignment')).toHaveCount(0);
+ expect(calls).not.toContain('assignment-catalog');
+ expect(calls).toContain('checks/registry');
 });
 test('Phone redirects to restricted mobile workspace with four sections',async({page})=>{
  await page.setViewportSize({width:390,height:844});
@@ -218,10 +219,10 @@ test('Guest mobile navigation has only own checks and reports',async({page})=>{
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
 });
 
-test('Desktop notifications and conditional guest selection use scoped existing APIs',async({page})=>{
+test('Desktop notifications and unified registry use scoped APIs without assignment',async({page})=>{
  await page.setViewportSize({width:1440,height:960});
  const restaurant={key:'a',name:'Тестовый ресторан'}, calls=[];let read=false;
- await mount(page,(key,req)=>{calls.push(key);if(key==='me')return{full_name:'Тест',position:'ТУ',can_assign:true,template_editor:true};if(key==='restaurants')return{restaurants:[restaurant]};if(key==='notifications')return{unread:read?0:1,notifications:[{id:'4',event_kind:'task_overdue',restaurant_name:restaurant.name,created_at:'2026-11-29T10:00:00Z',read_at:read?'2026-11-29T11:00:00Z':null}]};if(key==='notifications/read'){read=true;return{updated:1,unread:0}}if(key==='analytics')return{summary:{average_score:null,completed:0,tasks_created:0,critical_tasks:0,overdue_now:0},restaurants:[]};if(key==='analytics/trends')return{current:{average_score:null},previous:{average_score:null},daily:[]};if(key==='checks')return{checks:[]};if(key==='assignment-catalog')return{restaurants:[restaurant],templates:[{id:1,title:'Аудит',category:'audit',version:1,question_count:2},{id:2,title:'Тайный гость',category:'mystery_guest',version:1,question_count:3}]};if(key==='guests')return{guests:[{id:'anon',name:'Тайный гость 1'}]};return{}});
+ await mount(page,(key,req)=>{calls.push(key);if(key==='me')return{full_name:'Тест',position:'ТУ',can_assign:true,template_editor:true};if(key==='restaurants')return{restaurants:[restaurant]};if(key==='notifications')return{unread:read?0:1,notifications:[{id:'4',event_kind:'task_overdue',restaurant_name:restaurant.name,created_at:'2026-11-29T10:00:00Z',read_at:read?'2026-11-29T11:00:00Z':null}]};if(key==='notifications/read'){read=true;return{updated:1,unread:0}}if(key==='analytics')return{summary:{average_score:null,completed:0,tasks_created:0,critical_tasks:0,overdue_now:0},restaurants:[]};if(key==='analytics/trends')return{current:{average_score:null},previous:{average_score:null},daily:[]};if(key==='checks/registry')return{checks:[],more:false};if(key==='assignment-catalog')return{restaurants:[restaurant],templates:[{id:1,title:'Аудит',category:'audit',version:1,question_count:2},{id:2,title:'Тайный гость',category:'mystery_guest',version:1,question_count:3}]};if(key==='guests')return{guests:[{id:'anon',name:'Тайный гость 1'}]};return{}});
  await page.addInitScript(()=>sessionStorage.setItem('wokker_control_token','test'));
  await page.goto('http://control-v3.test/control');
  await expect(page.locator('#desktopUnread')).toHaveText('1');
@@ -232,14 +233,11 @@ test('Desktop notifications and conditional guest selection use scoped existing 
  await page.keyboard.press('Escape');
  await expect(page.locator('#desktopNotifications')).toBeHidden();
  await page.locator('#desktopAssign').click();
- await expect(page.locator('#assignment')).toBeVisible();
- await expect(page.locator('#assignGuestField')).toBeHidden();
+ await expect(page.getByRole('button',{name:'В процессе',exact:true})).toBeVisible();
+ await expect(page.locator('#assignment')).toHaveCount(0);
  expect(calls).not.toContain('guests');
- await page.locator('#assignTemplate').selectOption('2:1');
- await expect(page.locator('#assignGuest')).toContainText('Тайный гость 1');
- await page.locator('#assignTemplate').selectOption('1:1');
- await expect(page.locator('#assignGuestField')).toBeHidden();
- await capture(page,'08-desktop-assignment');
+ expect(calls).not.toContain('assignment-catalog');
+ await capture(page,'08-desktop-registry');
 });
 
 test('Desktop settings displays server capabilities without editing accounts',async({page})=>{
@@ -389,7 +387,7 @@ test('Desktop report integrates Operational download, share and authorized onlin
   if(key==='analytics')return{summary:{average_score:80,completed:1,tasks_created:0,critical_tasks:0,overdue_now:0},restaurants:[]};
   if(key==='analytics/trends')return{current:{average_score:80},previous:{average_score:null},daily:[]};
   if(key==='notifications')return{notifications:[],unread:0};
-  if(key==='checks')return{checks:[check]};
+  if(key==='checks/registry')return{checks:[{...check,title:definition.title,revision:0,state:'active'}],more:false};
   if(key==='assignment-catalog')return{restaurants:[restaurant],templates:[]};
   if(key==='checks/report')return{report:legacy};
   if(key==='checks/operational/pdf'){
@@ -558,7 +556,7 @@ test('Desktop HR report management edits, archives and restores; unprivileged us
   const body=req.postDataJSON();calls.push([key,body]);
   if(key==='me')return{full_name:'Тест HR',can_manage_reports:privileged,can_assign:false,client_kind:'desktop'};
   if(key==='restaurants')return{restaurants:[{key:'a',name:'Океания'}]};
-  if(key==='checks')return{checks:state==='active'?[{id:42,definition,restaurant_name:'Океания',restaurant_key:'a',score,due_at:'2026-12-01T12:00:00Z',completed_at:'2026-12-01T10:00:00Z'}]:[]};
+  if(key==='checks/registry')return{checks:(body.mode==='all'&&state==='active'||body.mode==='trash'&&state==='trash')?[{...item(),due_at:'2026-12-01T12:00:00Z'}]:[],more:false};
   if(key==='analytics')return{summary:{average_score:score,completed:1,tasks_created:0,critical_tasks:0,overdue_now:0},restaurants:[]};
   if(key==='analytics/trends')return{current:{average_score:score},previous:{average_score:null},daily:[]};
   if(key==='assignment-catalog')return{restaurants:[],templates:[]};
@@ -578,7 +576,7 @@ test('Desktop HR report management edits, archives and restores; unprivileged us
  await page.addInitScript(()=>sessionStorage.setItem('wokker_control_token','test'));
  await page.goto('http://control-v3.test/control');
  await page.locator('#checks').click();
- await page.getByRole('button',{name:'Управление',exact:true}).click();
+ await page.getByRole('button',{name:'Редактировать',exact:true}).click();
  const panel=page.locator('.report-management');
  await expect(panel.getByRole('heading',{name:'Гостевой визит · Океания'})).toBeVisible();
  await panel.getByLabel('Ответ: Приветствие',{exact:true}).selectOption('yes');
@@ -589,22 +587,25 @@ test('Desktop HR report management edits, archives and restores; unprivileged us
  page.once('dialog',d=>d.accept());
  await panel.getByRole('button',{name:'Сохранить изменения'}).click();
  await expect(panel).toContainText('Редакция 1 · Оценка 100%');
- await panel.getByLabel('Причина изменения (обязательно)').fill('Дубликат');
+ await panel.getByRole('button',{name:'← К проверкам'}).click();
+ const registry=page.locator('.check-registry');
+ await expect(registry.getByRole('row').filter({hasText:'Гостевой визит'})).toContainText('100%');
  page.once('dialog',d=>d.accept());
- await panel.getByRole('button',{name:'В корзину',exact:true}).click();
- await expect(panel.getByRole('heading',{name:'Управление отчётами'})).toBeVisible();
- await expect(panel).toContainText('Корзина');
- await panel.getByRole('button',{name:'Открыть',exact:true}).click();
- await expect(panel).toContainText('Редакция 2');
- await panel.getByLabel('Причина изменения (обязательно)').fill('Восстановление');
+ await registry.getByRole('button',{name:'Удалить',exact:true}).click();
+ await expect(registry).toContainText('Нет проверок');
+ await registry.getByRole('button',{name:'Корзина',exact:true}).click();
+ await expect(registry.getByRole('row').filter({hasText:'Гостевой визит'})).toContainText('Удалена');
  page.once('dialog',d=>d.accept());
- await panel.getByRole('button',{name:'Восстановить',exact:true}).click();
- await expect(panel).toContainText('Действующие');
+ await registry.getByRole('button',{name:'Восстановить',exact:true}).click();
+ await expect(registry).toContainText('Корзина пуста.');
+ await registry.getByRole('button',{name:'Все проверки',exact:true}).click();
+ await expect(registry).toContainText('100%');
  expect(state).toBe('active');expect(revision).toBe(3);
  privileged=false;await page.reload();await page.locator('#checks').click();
  await expect(page.getByRole('button',{name:'Отчёт',exact:true})).toBeVisible();
- await expect(page.getByRole('button',{name:'Управление',exact:true})).toHaveCount(0);
- await expect(page.getByRole('button',{name:'Управление отчётами и корзина'})).toHaveCount(0);
+ await expect(page.getByRole('button',{name:'Редактировать',exact:true})).toHaveCount(0);
+ await expect(page.getByRole('button',{name:'Удалить',exact:true})).toHaveCount(0);
+ await expect(page.getByRole('button',{name:'Корзина',exact:true})).toHaveCount(0);
 });
 
 

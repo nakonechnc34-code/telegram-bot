@@ -282,11 +282,13 @@ test('supplement and company history filters use real returned records',async({p
   await page.locator('[data-settings=companies]').click();
   await expect(page.locator('#payment-company-rows tr')).toHaveCount(2);
   await expect(page.locator('#payment-company-rows tr').filter({hasText:'Альфа'}).locator('td').nth(2)).toHaveText('1,2345');
+  await expect(page.locator('#payment-company-history thead th')).toHaveText(['Компания','ИНН','Коэффициент','Статус','Изменил (ID)','Действия']);
   await page.locator('[data-settings=coefficients]').click();
   await expect(page.locator('#payment-company-rows tr')).toHaveCount(4);
+  await expect(page.locator('#payment-company-history thead th')).toHaveText(['Компания','Коэффициент','Действует с','Дата записи','Автор (ID)','Действия']);
   await expect(page.locator('#payment-company-rows tr').filter({hasText:'Альфа'}).first()).toContainText('9,90');
-  await expect(page.locator('#payment-company-rows tr').filter({hasText:'Альфа'}).first().locator('td').nth(3)).toHaveText('01.01.2099');
-  await expect(page.locator('#payment-company-rows tr').filter({hasText:'Альфа'}).nth(1).locator('td').nth(2)).toHaveText('1,2345');
+  await expect(page.locator('#payment-company-rows tr').filter({hasText:'Альфа'}).first().locator('td').nth(2)).toHaveText('01.01.2099');
+  await expect(page.locator('#payment-company-rows tr').filter({hasText:'Альфа'}).nth(1).locator('td').nth(1)).toHaveText('1,2345');
   await page.locator('[data-settings=companies]').click();
   await expect(page.locator('#payment-company-rows tr')).toHaveCount(2);
   await page.locator('#payment-company-state').selectOption('inactive');

@@ -34,6 +34,7 @@ def medical_db(monkeypatch):
                     cur.execute((migrations / "034_medical_document_versions.sql").read_text())
                     cur.execute((migrations / "035_medical_encryption.sql").read_text())
                     cur.execute((migrations / "036_medical_scan_audit.sql").read_text())
+                    cur.execute((migrations / "037_security_incidents.sql").read_text())
                 cur.execute("""
                     INSERT INTO users(user_id,full_name,login,position,restaurant_key,is_admin,is_super_admin,permissions)
                     VALUES
@@ -270,3 +271,61 @@ def test_security_overview_current_roles_and_minimized_events(medical_db, monkey
         assert set(result["events"][0])=={"id","operation","verdict","created_at"}
     execute(medical_db,"UPDATE users SET is_fired=TRUE WHERE user_id=1")
     assert monitoring.security_overview(1) is None
+
+
+def test_incident_lifecycle_and_current_privileges(medical_db, monkeypatch):
+    from utils import security_incidents as incidents
+    @contextmanager
+    def connect():
+        with medical_db:
+            yield medical_db
+    monkeypatch.setattr(incidents,"get_conn",connect)
+    execute(medical_db,"INSERT INTO medical_scan_audit(actor_id,employee_id,operation,verdict) VALUES (3,5,'upload','blocked'),(3,5,'download','unavailable')")
+    assert incidents.list_incidents(2) is None
+    blocked, = incidents.list_incidents(1)["incidents"]
+    bid=int(blocked["id"])
+    assert blocked["kind"]=="blocked_file"
+    assert incidents.transition_incident(3,bid,"acknowledged")=="forbidden"
+    assert incidents.transition_incident(1,bid,"resolved")=="conflict"
+    assert incidents.transition_incident(1,bid,"acknowledged")=="changed"
+    assert incidents.transition_incident(8,bid,"acknowledged")=="unchanged"
+    assert incidents.transition_incident(8,bid,"resolved")=="changed"
+    assert incidents.transition_incident(1,bid,"acknowledged")=="conflict"
+    assert [r["action"] for r in incidents.incident_history(1,bid)["history"]]==["resolved","acknowledged","created"]
+    assert incidents.incident_history(2,bid) is None
+    execute(medical_db,"UPDATE users SET is_fired=TRUE WHERE user_id=1")
+    assert incidents.list_incidents(1) is None
+
+
+def test_scanner_incident_deduplication_recovery_and_recurrence(medical_db,monkeypatch):
+    from utils import security_incidents as incidents
+    @contextmanager
+    def connect():
+        with medical_db:
+            yield medical_db
+    monkeypatch.setattr(incidents,"get_conn",connect)
+    state={"availability":"unavailable","freshness":"unknown"}
+    monkeypatch.setattr(incidents,"scanner_status",lambda:state)
+    incidents.reconcile_scanner()
+    incidents.reconcile_scanner()
+    row, = incidents.list_incidents(8)["incidents"]
+    iid=int(row["id"])
+    assert row["kind"]=="scanner_unavailable"
+    assert incidents.transition_incident(8,iid,"acknowledged")=="changed"
+    assert incidents.transition_incident(8,iid,"resolved")=="conflict"
+    state.update(availability="busy")
+    incidents.reconcile_scanner()
+    assert incidents.transition_incident(8,iid,"resolved")=="conflict"
+    state.update(availability="available",freshness="stale")
+    incidents.reconcile_scanner()
+    rows=incidents.list_incidents(8)["incidents"]
+    assert len(rows)==2
+    assert next(r for r in rows if r["id"]==str(iid))["recovered_at"]
+    state.update(availability="unavailable",freshness="unknown")
+    incidents.reconcile_scanner()
+    assert incidents.transition_incident(8,iid,"resolved")=="conflict"
+    state.update(availability="available",freshness="fresh")
+    incidents.reconcile_scanner()
+    assert incidents.transition_incident(8,iid,"resolved")=="changed"
+    assert [r["action"] for r in incidents.incident_history(8,iid)["history"]]==[
+        "resolved","recovered","recurred","recovered","acknowledged","created"]

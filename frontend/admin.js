@@ -13,14 +13,75 @@ let _adminPermsMap = {};
 const $ = id => document.getElementById(id);
 const esc = s => (s == null ? '' : String(s)).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function getToken() { return localStorage.getItem(TOKEN_KEY) || ''; }
-function setToken(t) { localStorage.setItem(TOKEN_KEY, t); }
-function clearToken() { localStorage.removeItem(TOKEN_KEY); }
+function setToken(t) { clearProtectedMedia(); localStorage.setItem(TOKEN_KEY, t); }
+function clearToken() { localStorage.removeItem(TOKEN_KEY); clearProtectedMedia(); }
 function getFileUrl(url) {
     if (!url) return '';
-    if (/^https?:\/\//i.test(url) || url.startsWith('data:')) return url;
-    const cleanPath = url.startsWith('/') ? url : '/' + url;
-    return cleanPath + (cleanPath.includes('?') ? '&' : '?') + 'webToken=' + encodeURIComponent(getToken());
+    return /^https?:/i.test(url) || url.startsWith('/') ? url : '/' + url;
 }
+
+const protectedMedia = new Map();
+
+function releaseProtectedMedia(img) {
+  const entry = protectedMedia.get(img);
+  if (!entry) return;
+  entry.controller.abort();
+  if (entry.blob) URL.revokeObjectURL(entry.blob);
+  protectedMedia.delete(img);
+  img.removeAttribute('src');
+}
+
+function clearProtectedMedia() {
+  for (const img of protectedMedia.keys()) releaseProtectedMedia(img);
+}
+
+function syncProtectedMedia() {
+  for (const [img, entry] of protectedMedia) {
+    if (!img.isConnected || img.dataset.protectedMedia !== entry.raw || entry.token !== getToken()) {
+      releaseProtectedMedia(img);
+    }
+  }
+  for (const img of document.querySelectorAll('img[data-protected-media]')) {
+    if (protectedMedia.has(img)) continue;
+    const raw = img.dataset.protectedMedia;
+    if (!raw) continue;
+    let url;
+    try {
+      url = new URL(raw, location.origin);
+      if (!['http:', 'https:'].includes(url.protocol)) continue;
+      url.searchParams.delete('token');
+      url.searchParams.delete('webToken');
+    } catch (_) { continue; }
+    const token = getToken();
+    const entry = { raw, token, controller: new AbortController(), blob: null };
+    protectedMedia.set(img, entry);
+    if (url.origin !== location.origin) {
+      img.src = url.href;
+      continue;
+    }
+    if (!token || !/^\\/(uploads|api\\/download)\\//.test(url.pathname)) continue;
+    fetch(url.href, {
+      headers: { Authorization: 'Bearer ' + token },
+      cache: 'no-store', redirect: 'error', signal: entry.controller.signal
+    }).then(response => {
+      if (!response.ok || !/^image\\/(jpeg|png|gif|webp|avif|bmp|x-icon|vnd.microsoft.icon)(;|$)/i.test(response.headers.get('Content-Type') || '')) {
+        throw new Error('Invalid image response');
+      }
+      return response.blob();
+    }).then(blob => {
+      if (protectedMedia.get(img) !== entry || !img.isConnected || getToken() !== token || img.dataset.protectedMedia !== raw) return;
+      entry.blob = URL.createObjectURL(blob);
+      img.src = entry.blob;
+    }).catch(() => {});
+  }
+}
+
+new MutationObserver(syncProtectedMedia).observe(document.documentElement, {
+  childList: true, subtree: true, attributes: true, attributeFilter: ['data-protected-media']
+});
+window.addEventListener('storage', event => {
+  if (event.key === TOKEN_KEY || event.key === null) clearProtectedMedia();
+});
 
 let _cacheData = {};
 async function cachedApi(path, body, ttl = 30000) {
@@ -1238,7 +1299,7 @@ async function loadNews() {
                     if (n.status==='pending' && canPublish()) acts += `<button class="btn btn--sm btn--outline-danger" style="margin-left:8px;" onclick="rejectNews(${n.id})">Отклонить</button>`;
                     if (canEdit) acts += `<button class="btn btn--sm btn--outline" style="margin-left:8px;" onclick="openNewsEdit(${n.id})">Изменить</button>`;
                     if (canEdit && n.status !== 'pending') acts += `<button class="btn btn--sm btn--outline-danger" style="margin-left:8px;" onclick="deleteNews(${n.id})">Удалить</button>`;
-                    return `<tr><td style="text-align:center;">${n.image_url ? `<img src="${esc(getFileUrl(n.image_url))}" style="width:48px;height:48px;object-fit:cover;border-radius:6px;box-shadow:var(--shadow-sm);">` : '<span style="color:var(--text-sec);">—</span>'}</td>
+                    return `<tr><td style="text-align:center;">${n.image_url ? `<img data-protected-media="${esc(getFileUrl(n.image_url))}" style="width:48px;height:48px;object-fit:cover;border-radius:6px;box-shadow:var(--shadow-sm);">` : '<span style="color:var(--text-sec);">—</span>'}</td>
                         <td style="font-weight:600;">${esc(n.title||'—')}</td><td>${esc(n.proposed_by||'—')}</td><td style="color:var(--text-sec);">${fmtDate(n.created_at)}</td><td><span class="tag ${st}">${tx}</span></td><td>${acts}</td></tr>`;
                 }).join('') || '<tr><td colspan="6" style="text-align:center;padding:40px;">Нет новостей</td></tr>'}</tbody></table>
             </div>
@@ -1347,7 +1408,7 @@ async function openAddNews() {
         try {
             const res = await uploadFile(file);
             _uploadedNewsImageUrl = res.url;
-            $('n-image-preview').src = getFileUrl(res.url);
+            $('n-image-preview').dataset.protectedMedia = getFileUrl(res.url);
             $('n-image-preview-box').style.display = 'block';
             btn.textContent = 'Фото загружено';
             btn.style.borderColor = 'var(--green)';
@@ -1397,7 +1458,7 @@ async function openNewsEdit(id) {
             <input type="file" id="n-image-file-edit" accept="image/*" style="display:none;">
             <button type="button" class="btn btn--ghost" id="n-image-btn-edit" style="width:100%;padding:24px;border:2px dashed var(--border);border-radius:8px;">${n.image_url ? 'Заменить фото' : 'Прикрепить фото'}</button>
             <div id="n-image-preview-box-edit" style="display:${n.image_url ? 'block' : 'none'};margin-top:16px;text-align:center;">
-                <img id="n-image-preview-edit" src="${esc(getFileUrl(n.image_url))}" style="max-width:100%;max-height:150px;border-radius:8px;object-fit:contain;box-shadow:var(--shadow-sm);">
+                <img id="n-image-preview-edit" data-protected-media="${esc(getFileUrl(n.image_url))}" style="max-width:100%;max-height:150px;border-radius:8px;object-fit:contain;box-shadow:var(--shadow-sm);">
             </div>
         </div>
         <div class="form-group"><label>Заголовок</label><input class="form-input" id="edit-n-title" value="${esc(n.title)}"></div>
@@ -1418,7 +1479,7 @@ async function openNewsEdit(id) {
         try {
             const res = await uploadFile(file);
             _uploadedNewsImageUrl = res.url;
-            $('n-image-preview-edit').src = getFileUrl(res.url);
+            $('n-image-preview-edit').dataset.protectedMedia = getFileUrl(res.url);
             $('n-image-preview-box-edit').style.display = 'block';
             btn.textContent = 'Фото загружено';
         } catch (err) {
@@ -1489,7 +1550,7 @@ async function loadStandards() {
                     if (s.status==='pending' && canPublish()) acts += `<button class="btn btn--sm btn--outline-danger" style="margin-left:8px;" onclick="rejectStandard(${s.id})">Отклонить</button>`;
                     if (canEdit) acts += `<button class="btn btn--sm btn--outline" style="margin-left:8px;" onclick="openStdEdit(${s.id})">Изменить</button>`;
                     if (canEdit && s.status !== 'pending') acts += `<button class="btn btn--sm btn--outline-danger" style="margin-left:8px;" onclick="deleteStandard(${s.id})">Удалить</button>`;
-                    return `<tr><td style="text-align:center;">${s.image_url ? `<img src="${getFileUrl(s.image_url)}" style="width:48px;height:48px;object-fit:cover;border-radius:6px;box-shadow:var(--shadow-sm);">` : '<span style="color:var(--text-sec);">—</span>'}</td>
+                    return `<tr><td style="text-align:center;">${s.image_url ? `<img data-protected-media="${esc(getFileUrl(s.image_url))}" style="width:48px;height:48px;object-fit:cover;border-radius:6px;box-shadow:var(--shadow-sm);">` : '<span style="color:var(--text-sec);">—</span>'}</td>
                         <td><span class="tag">${esc(s.number||'—')}</span></td><td><span class="tag tag--purple">${esc(s.group_name||'Общее')}</span></td>
                         <td style="font-weight:600;">${esc(s.title||'—')}</td><td>${s.file_url ? 'Да' : '—'}</td>
                         <td><span class="tag ${st}">${tx}</span></td><td>${acts}</td></tr>`;
@@ -1637,7 +1698,7 @@ async function openAddStandard() {
         try {
             const res = await uploadFile(f);
             _uploadedStandardImageUrl = res.url;
-            $('std-image-preview').src = getFileUrl(res.url);
+            $('std-image-preview').dataset.protectedMedia = getFileUrl(res.url);
             $('std-image-preview-box').style.display = 'block';
             btn.textContent = 'Фото загружено';
         } catch (err) { toast(err.message, 'error'); btn.textContent = 'Прикрепить фото'; }
@@ -1712,7 +1773,7 @@ async function openStdEdit(sid) {
                 <input type="file" id="std-image-file" accept="image/*" style="display:none;">
                 <button type="button" class="btn btn--ghost" id="std-image-btn" style="width:100%;padding:16px;border:2px dashed var(--border);border-radius:8px;">${std.image_url ? 'Заменить фото' : 'Прикрепить фото'}</button>
                 <div id="std-image-preview-box" style="display:${std.image_url ? 'block' : 'none'};margin-top:12px;text-align:center;">
-                    <img id="std-image-preview" src="${esc(getFileUrl(std.image_url))}" style="max-width:100%;max-height:100px;border-radius:8px;box-shadow:var(--shadow-sm);">
+                    <img id="std-image-preview" data-protected-media="${esc(getFileUrl(std.image_url))}" style="max-width:100%;max-height:100px;border-radius:8px;box-shadow:var(--shadow-sm);">
                 </div>
             </div>
             <div class="form-group">
@@ -1762,7 +1823,7 @@ async function openStdEdit(sid) {
         try {
             const res = await uploadFile(f);
             _uploadedStandardImageUrl = res.url;
-            $('std-image-preview').src = getFileUrl(res.url);
+            $('std-image-preview').dataset.protectedMedia = getFileUrl(res.url);
             $('std-image-preview-box').style.display = 'block';
             btn.textContent = 'Фото загружено';
         } catch (err) { toast(err.message, 'error'); btn.textContent = 'Прикрепить фото'; }

@@ -75,8 +75,9 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
 #settings-navigation [aria-current=true], .subtabs [aria-current=true]{background:var(--soft);color:var(--primary);border-color:var(--line)}
 #payment-create input[name^=amount]{min-width:100px}
 #payment-overview>.summaryband{margin-bottom:16px}
-#kol-result{min-width:0}#kol-result .summaryband{grid-template-columns:repeat(4,minmax(0,1fr))}#kol-result .summaryband strong{overflow-wrap:anywhere}#kol-result .kol-period{min-width:0;display:grid;gap:12px}#kol-result .kol-total td{font-weight:700;background:var(--soft)}#kol-result .dashboardnote{overflow-wrap:anywhere}
-@media(max-width:510px){#kol-result .summaryband{grid-template-columns:repeat(2,minmax(0,1fr))}}
+#kol-result{min-width:0}#kol-result .summaryband{grid-template-columns:repeat(4,minmax(0,1fr))}#kol-result .summaryband strong{font-size:clamp(16px,2vw,24px);line-height:1.3;white-space:nowrap;overflow-wrap:normal;overflow-x:auto;max-width:100%;font-variant-numeric:tabular-nums}#kol-result .kol-period{min-width:0;display:grid;gap:12px}#kol-result .kol-total td{font-weight:700;background:var(--soft)}#kol-result .dashboardnote{overflow-wrap:anywhere}
+@media(max-width:1100px){#kol-result .summaryband{grid-template-columns:repeat(2,minmax(0,1fr))}#kol-result .summaryband>div:nth-child(odd){border-left:0}#kol-result .summaryband>div:nth-child(n+3){border-top:1px solid #4f6a60}}
+@media(max-width:510px){#kol-result .summaryband>div:nth-child(-n+2){grid-column:1/-1;border-left:0}#kol-result .summaryband>div:nth-child(2){border-top:1px solid #4f6a60}#kol-result .summaryband>div{padding:10px 12px}#kol-result .summaryband strong{font-size:20px}}
 #staff-panel,#staff-panel .panel,#staff-panel .tablebox{min-width:0;max-width:100%;box-sizing:border-box}
 #staff-panel .tablebox{width:100%;overflow-x:auto}
 #staff-panel .filters>label,#staff-panel .filters input,#staff-panel .filters select{min-width:0;max-width:100%}
@@ -351,8 +352,8 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
 #monthly-accrual-detail .panelhead form{flex-shrink:0;margin:0}
 #monthly-accrual-detail .panelhead button{font-size:22px;min-width:44px;padding:4px 10px}
 #monthly-accrual-context{margin:0 0 12px;overflow-wrap:anywhere}
-#monthly-accrual-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:0 0 18px}
-#monthly-accrual-metrics>div{display:flex;flex-direction:column-reverse;justify-content:center;min-width:0;gap:3px;background:var(--surface);border:1px solid var(--line);border-radius:var(--small);padding:10px}
+#monthly-accrual-metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:0 0 18px}
+#monthly-accrual-metrics>div{display:flex;flex-direction:column-reverse;justify-content:center;min-width:0;gap:3px;background:var(--surface);border:1px solid var(--line);border-radius:var(--small);padding:13px}
 #monthly-accrual-metrics dd{font-size:clamp(16px,2vw,24px);font-weight:750;line-height:1.2;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;margin:0}
 #monthly-accrual-metrics dt{font-size:12px;line-height:1.4}
 #monthly-accrual-metrics>div:last-child{grid-column:1/-1}
@@ -375,8 +376,9 @@ details summary{cursor:pointer;font-weight:650;padding-block:10px}
   #report-preview>.actions>button{padding-inline:6px;min-width:0}
   #report-generate{width:auto;max-width:100%}
 }
-#monthly-accrual-metrics dd{font-size:clamp(14px,1.3vw,19px);font-weight:750}
-#monthly-accrual-metrics dd.amount{white-space:nowrap;overflow-x:auto;max-width:100%;font-size:clamp(14px,1.2vw,17px)}
+#monthly-accrual-metrics dd{font-size:clamp(18px,2vw,22px);font-weight:750}
+#monthly-accrual-metrics dd.amount{white-space:nowrap;overflow-wrap:normal;overflow-x:auto;max-width:100%;font-size:clamp(16px,1.4vw,20px)}
+@media(max-width:360px){#monthly-accrual-metrics{grid-template-columns:minmax(0,1fr)}}
 #monthly-payment-history{gap:8px;margin:12px 0}
 #monthly-payment-history .movement{border:1px solid var(--line);border-radius:var(--small);padding:10px;display:grid;gap:6px;min-width:0}
 #monthly-payment-history .movement .row{flex-wrap:wrap;gap:6px}

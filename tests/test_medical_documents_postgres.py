@@ -248,3 +248,25 @@ def test_medical_scans_fail_closed_and_record_rejections(medical_db, monkeypatch
         with medical_db.cursor() as cur:
             cur.execute("SELECT operation,verdict FROM medical_scan_audit ORDER BY id")
             assert cur.fetchall()==[("upload",verdict),("upload",verdict),("download",verdict)]
+
+
+def test_security_overview_current_roles_and_minimized_events(medical_db, monkeypatch):
+    from utils import security_monitoring as monitoring
+    from contextlib import contextmanager
+    @contextmanager
+    def connect():
+        with medical_db:
+            yield medical_db
+    monkeypatch.setattr(monitoring,"get_conn",connect)
+    monkeypatch.setattr(monitoring,"scanner_status",lambda:{"availability":"not_configured"})
+    execute(medical_db,"INSERT INTO medical_scan_audit(actor_id,employee_id,operation,verdict) VALUES (3,5,'upload','blocked'),(3,5,'download','unavailable')")
+    assert monitoring.security_overview(2) is None
+    assert monitoring.security_overview(3) is None
+    assert monitoring.security_overview(7) is None
+    for actor in (1,8):
+        result=monitoring.security_overview(actor)
+        assert result["last_24h"]=={"blocked":1,"unavailable":1}
+        assert len(result["events"])==2
+        assert set(result["events"][0])=={"id","operation","verdict","created_at"}
+    execute(medical_db,"UPDATE users SET is_fired=TRUE WHERE user_id=1")
+    assert monitoring.security_overview(1) is None

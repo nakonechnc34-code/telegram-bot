@@ -25,7 +25,7 @@ def fixture(long=False):
          "due_at":at,"version":1}
     task={"id":2,"question_key":"0:0","status":"in_progress","due_at":at,"overdue":True,
           "after_photo_ids":[]}
-    return build_report(row,definition,sections,[{"completed_at":at,"score":50}],[task],at)
+    return build_report(row,definition,sections,[{"completed_at":at,"score":50}],[task],at,include_correction_summary=False)
 
 
 def test_pdf_renderer_creates_a4_with_cyrillic_and_explicit_missing_data(tmp_path):
@@ -37,11 +37,13 @@ def test_pdf_renderer_creates_a4_with_cyrillic_and_explicit_missing_data(tmp_pat
     if shutil.which("pdftotext"):
         extracted=subprocess.check_output(["pdftotext","-layout",str(sample),"-"],text=True)
         for label in ("Гостевой визит","Динамика и сравнение","Нарушения","Полные результаты",
-                      "Контроль устранения","Подтверждение проверки","Просрочено",
+                      "Подтверждение проверки",
                       "Нет данных","Откройте онлайн-версию отчёта","Аудитор: личность скрыта"):
             assert label in extracted
         assert "<без HTML>" in extracted
-        assert "OPERATIONAL 3.0 / 06 из 06" in extracted
+        assert "OPERATIONAL 3.0 / 05 из 05" in extracted
+        for label in ("Контроль устранения", "Статусы корректирующих задач", "Просрочено", "Часть сведений об устранении"):
+            assert label not in extracted
     if shutil.which("pdfinfo"):
         info=subprocess.check_output(["pdfinfo",str(sample)],text=True)
         assert "595.28 x 841.89 pts" in info
@@ -65,7 +67,7 @@ def test_pdf_renderer_paginates_long_comments_and_checklists(tmp_path):
         assert text.count("комментарий") == 180
         assert text.count("переноса.") == 180
         assert "Подтверждение проверки" in text
-        assert text.count("OPERATIONAL 3.0 /")>6
+        assert text.count("OPERATIONAL 3.0 /")>5
 
 
 def test_pdf_renderer_populated_network_and_repeat_analysis(tmp_path):
@@ -117,12 +119,12 @@ def test_pdf_embeds_only_referenced_evidence_and_removes_metadata(tmp_path):
     path=tmp_path/"evidence.pdf"
     path.write_bytes(pdf)
     if shutil.which("pdfimages"):
-        # Original appears in violation, checklist and correction; latest after appears once.
+        # Original appears in violation and checklist only; correction photos are excluded.
         lines=subprocess.check_output(["pdfimages","-list",str(path)],text=True).splitlines()[2:]
-        assert len(lines)==4, lines
+        assert len(lines)==2, lines
     if shutil.which("pdftotext"):
         txt=subprocess.check_output(["pdftotext","-layout",str(path),"-"],text=True)
-        assert "Ещё фото: 1" in txt and "Просрочено" in txt
+        assert "Ещё фото: 1" not in txt and "Просрочено" not in txt
     folder=Path("artifacts/operational-report")
     folder.mkdir(parents=True,exist_ok=True)
     (folder/"synthetic-evidence.pdf").write_bytes(pdf)
@@ -191,7 +193,7 @@ def test_pdf_reference_density_review(tmp_path):
     history=[{"completed_at":at-timedelta(days=7*i),"score":score} for i,score in enumerate((82.35,53,88,84,78))]
     tasks=[{"id":i+1,"question_key":key,"status":status,"due_at":at,"overdue":i==0,"after_photo_ids":[]}
            for i,(key,status) in enumerate(zip(sorted(failed),("in_progress","review","closed")))]
-    data=build_report(row,definition,sections,history,tasks,at)
+    data=build_report(row,definition,sections,history,tasks,at,include_correction_summary=False)
     data["network_comparison"]={"rank":1,"scored_restaurants":16,"checked_restaurants":16,"average_score":59.6,"delta_pp":22.75,
         "sections":[{"index":i,"average_score":avg,"sample_count":16} for i,avg in enumerate((57,76,82))]}
     data["repeat_analysis"]={"repeat_count":2}
@@ -202,11 +204,11 @@ def test_pdf_reference_density_review(tmp_path):
     path.write_bytes(pdf)
     if shutil.which("pdftotext"):
         txt=subprocess.check_output(["pdftotext","-layout",str(path),"-"],text=True)
-        for label in ("2 повторных","18 в чек-листе","1 из 16","59,6%","Подтверждение проверки","Закрыта"):
+        for label in ("2 повторных","18 в чек-листе","1 из 16","59,6%","Подтверждение проверки"):
             assert label in txt
         assert data["summary"]["passed"]+data["summary"]["failed"]==17
         assert "Контрольный пункт 3.3." in txt
-        assert txt.count("OPERATIONAL 3.0 /")>=7
+        assert txt.count("OPERATIONAL 3.0 /")>=6
         # A section band must not end a page without any question from that section.
         import re
         for page in txt.split("\f"):
@@ -265,7 +267,7 @@ def test_bundled_fonts_render_pending_guest_report_without_system_fonts(monkeypa
 
 
 def test_pdf_embeds_all_five_gallery_photos(tmp_path, monkeypatch):
-    """Every original is present in violations, details and corrections."""
+    """Every original is present in violations and details."""
     from collections import Counter
     from io import BytesIO
     from PIL import Image
@@ -294,13 +296,13 @@ def test_pdf_embeds_all_five_gallery_photos(tmp_path, monkeypatch):
     monkeypatch.setattr(renderer.Layout, "photo", track)
     pdf = renderer.render_operational_pdf(data, raw)
     assert pdf.startswith(b"%PDF-")
-    assert Counter(calls) == Counter({pid: 3 for pid in ids})
+    assert Counter(calls) == Counter({pid: 2 for pid in ids})
     path = tmp_path / "five-photo-gallery.pdf"
     path.write_bytes(pdf)
     if shutil.which("pdfimages"):
         lines = subprocess.check_output(["pdfimages", "-list", str(path)], text=True).splitlines()[2:]
         dimensions = Counter((int(line.split()[3]), int(line.split()[4])) for line in lines)
-        assert dimensions == Counter({(120+n, 80+n): 3 for n in range(1, 6)})
+        assert dimensions == Counter({(120+n, 80+n): 2 for n in range(1, 6)})
     folder = Path("artifacts/operational-report")
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "synthetic-five-photo-gallery.pdf").write_bytes(pdf)

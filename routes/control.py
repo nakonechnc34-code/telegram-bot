@@ -2418,13 +2418,9 @@ def can_self_start(user):
 
 async def self_start_scope(conn, user):
     if is_mystery_guest(user):
-        # A guest may start a guest visit at their profile restaurant or a restaurant
-        # at which an administrator has already assigned them a visit. No network-wide
-        # directory/analytics access and no ordinary audit templates are granted.
-        rows = await conn.fetch("""SELECT DISTINCT restaurant_key FROM control_checks
-            WHERE guest_id=$1 AND self_started_by IS NULL AND report_state='active'""",user["user_id"])
-        return list(dict.fromkeys([r["restaurant_key"] for r in rows] +
-                    ([user["restaurant_key"]] if user.get("restaurant_key") else [])))
+        # Network-wide restaurant selection is limited to guest self-start.
+        # All other guest routes retain their existing ownership checks.
+        return None
     return await restaurant_scope(user)
 
 

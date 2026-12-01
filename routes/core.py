@@ -15,7 +15,7 @@ from utils.auth_helpers import (
     _extract_token, _web_session_hash
 )
 from utils.security import hash_password, verify_password
-from utils.protected_files import serve_protected_upload, upload_directory
+from utils.protected_files import serve_protected_upload, upload_directory, register_upload_owner
 from routes.medbooks import (
     compute_medbook_status, entry_status, _mb_items, _sync_get_medbook_refs
 )
@@ -620,6 +620,8 @@ async def handle_admin_upload(request):
     if err:
         return denied(err)
 
+    file_path = None
+    created = False
     try:
         reader = await request.multipart()
         field = await reader.next()
@@ -637,15 +639,22 @@ async def handle_admin_upload(request):
         os.makedirs(upload_dir, exist_ok=True)
         file_path = os.path.join(upload_dir, new_name)
 
-        with open(file_path, "wb") as f:
+        with open(file_path, "xb") as f:
+            created = True
             while True:
                 chunk = await field.read_chunk()
                 if not chunk:
                     break
                 f.write(chunk)
+        await _run(register_upload_owner, new_name, admin["user_id"])
         return web.json_response({"ok": True, "url": f"/uploads/{new_name}", "name": filename})
     except Exception as e:
-        logging.error(f"Upload error: {e}")
+        if created and file_path:
+            try:
+                os.unlink(file_path)
+            except OSError:
+                logging.warning("Upload cleanup failed")
+        logging.error("Upload error: %s", type(e).__name__)
         return web.json_response({"error": "upload_failed"}, status=500)
 
 

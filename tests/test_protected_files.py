@@ -44,6 +44,7 @@ def test_reject_unauthenticated_download_before_filesystem(monkeypatch):
                                            ("document.pdf", "application/octet-stream")])
 def test_protected_response_headers(uploads, monkeypatch, filename, mime):
     monkeypatch.setattr(files, "get_auth_user", AsyncMock(return_value=({"user_id": 1}, None)))
+    monkeypatch.setattr(files, "_run", AsyncMock(return_value=True))
     req = SimpleNamespace(match_info={"filename": filename}, query={"name": "untrusted"})
     response = asyncio.run(files.serve_protected_upload(req))
     assert response.headers["Content-Type"] == mime
@@ -66,3 +67,35 @@ def test_register_upload_owner_uses_parameterized_insert(monkeypatch):
         "INSERT INTO protected_uploads (filename, owner_id) VALUES (%s, %s)",
         (filename, 42),
     )
+
+
+def test_authenticated_user_without_file_permission_gets_404(uploads, monkeypatch):
+    monkeypatch.setattr(files, "get_auth_user", AsyncMock(return_value=({"user_id": 1}, None)))
+    run = AsyncMock(return_value=False)
+    monkeypatch.setattr(files, "_run", run)
+    req = SimpleNamespace(match_info={"filename": "image.png"})
+    response = asyncio.run(files.serve_protected_upload(req))
+    assert response.status == 404
+    run.assert_awaited_once_with(files.can_read_upload, {"user_id": 1}, "image.png")
+
+
+@pytest.mark.parametrize("user,owner,references,territory,expected", [
+    ({"user_id": 1}, 1, [], [], True),
+    ({"user_id": 2}, 1, [], [], False),
+    ({"user_id": 2}, None, [], [], False),
+    ({"user_id": 2}, 1, [("news", "published", 1, None)], [], True),
+    ({"user_id": 2}, 1, [("news", "published", 2, None)], [], False),
+    ({"user_id": 2}, 1, [("standard", "pending", 1, "a")], [], False),
+    ({"user_id": 2}, None, [("news", "published", 1, None)], [], True),
+    ({"user_id": 2}, None, [("news", "pending", 2, None)], [], False),
+    ({"user_id": 2}, 1, [("academy", "published", None, None)], [], False),
+    ({"user_id": 2}, None, [("academy", "published", None, None)], [], True),
+    ({"user_id": 2, "is_admin": True, "position": "Территориальный управляющий",
+      "permissions": {"news_edit": True}}, 1, [("news", "pending", 1, "a")], ["a"], True),
+    ({"user_id": 2, "is_admin": True, "position": "Территориальный управляющий",
+      "permissions": {"news_edit": True}}, 1, [("news", "pending", 1, "a")], ["b"], False),
+    ({"user_id": 2, "is_admin": True, "permissions": {}}, 1,
+      [("news", "pending", 1, "a")], [], False),
+])
+def test_file_permission_policy(user, owner, references, territory, expected):
+    assert files._can_read_upload(user, owner, references, territory) is expected

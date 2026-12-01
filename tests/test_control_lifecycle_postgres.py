@@ -875,8 +875,9 @@ def test_private_auditor_receipts():
                 await call(control.complete_check,"checks/complete","auditor",dict(body,receipt=receipt))
                 assert await conn.fetchval("SELECT count(*) FROM control_check_receipts WHERE check_id=$1",cid)==1
                 assert await conn.fetchval("SELECT count(*) FROM control_check_photos WHERE check_id=$1",cid)==0
-                await call(control.list_receipts,"receipts","admin",{},403)
-                await call(control.receipt_file,"receipts/file","admin",{"id":str(cid)},403)
+                assert await conn.fetchval("SELECT permissions FROM users WHERE user_id=983001") in ("{}",{})
+                assert (await call(control.list_receipts,"receipts","admin",{}))["receipts"][0]["id"]==str(cid)
+                assert (await call(control.receipt_file,"receipts/file","admin",{"id":str(cid)})).content_type=="image/png"
                 await call(control.receipt_file,"receipts/file","auditor",{"id":str(cid)},403)
                 await call(control.receipt_file,"receipts/file","mobile",{"id":str(cid)},403)
                 await call(control.receipt_file,"receipts/file","foreign",{"id":str(cid)},404)
@@ -888,6 +889,8 @@ def test_private_auditor_receipts():
                 report=(await call(control.check_report,"checks/report","admin",{"id":cid}))["report"]
                 assert report["sections"][0]["items"][0]["photo_ids"]==[]
                 await conn.execute("UPDATE restaurants SET force_status='closed' WHERE key='receipt-a'")
+                assert (await call(control.list_receipts,"receipts","admin",{}))["receipts"]==[]
+                await call(control.receipt_file,"receipts/file","admin",{"id":str(cid)},404)
                 assert (await call(control.list_receipts,"receipts","viewer",{}))["receipts"]==[]
                 await call(control.receipt_file,"receipts/file","viewer",{"id":str(cid)},404)
                 await conn.execute("UPDATE restaurants SET force_status='open',name='Офис' WHERE key='receipt-a'")

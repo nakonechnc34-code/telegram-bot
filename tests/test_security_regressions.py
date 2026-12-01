@@ -733,3 +733,38 @@ def test_change_password_preserves_current_hashed_session(monkeypatch):
     query, params = cursor.execute.call_args_list[1].args
     assert "token != %s" in query
     assert params == (42, "sha256:" + hashlib.sha256(b"current-session").hexdigest())
+
+
+@pytest.mark.parametrize("key", ["token", "webToken"])
+def test_query_only_credentials_are_rejected(monkeypatch, key):
+    req = request()
+    req.method = "GET"
+    req.query = {key: "fixture-session"}
+    run = AsyncMock()
+    monkeypatch.setattr(auth_helpers, "_run", run)
+    assert asyncio.run(auth_helpers._extract_token(req)) is None
+    assert asyncio.run(auth_helpers._extract_token(req, allow_query=True)) is None
+    assert asyncio.run(auth_helpers.get_auth_user(req)) == (None, 401)
+    run.assert_not_called()
+
+
+@pytest.mark.parametrize("headers", [
+    [("Authorization", "Bearer fixture-session")],
+    [("X-Token", "fixture-session")],
+])
+def test_header_credentials_remain_supported(headers):
+    req = request(headers=headers)
+    req.method = "GET"
+    req.query = {"token": "ignored-value"}
+    assert asyncio.run(auth_helpers._extract_token(req)) == "fixture-session"
+
+
+def test_upload_rejects_query_only_credentials(monkeypatch):
+    req = request()
+    req.query = {"webToken": "fixture-session"}
+    req.multipart = AsyncMock()
+    run = AsyncMock()
+    monkeypatch.setattr(auth_helpers, "_run", run)
+    assert asyncio.run(core.handle_admin_upload(req)).status == 401
+    req.multipart.assert_not_called()
+    run.assert_not_called()

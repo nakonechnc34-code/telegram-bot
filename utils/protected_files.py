@@ -6,8 +6,8 @@ from aiohttp import web
 from aiohttp.helpers import content_disposition_header
 
 from config import ALLOWED_EXTENSIONS
-from db import get_conn
-from utils.auth_helpers import get_auth_user, denied
+from db import get_conn, _run
+from utils.auth_helpers import get_auth_user, denied, _is_hr_or_super, _is_tu, _sync_user_has_perm
 
 
 IMAGE_TYPES = {
@@ -51,12 +51,86 @@ def register_upload_owner(filename, owner_id):
             )
 
 
+def _can_read_upload(user, owner, references, territory):
+    """Match existing network-wide published material visibility; drafts are scoped."""
+    if owner is not None and owner == user["user_id"]:
+        return True
+    privileged = _is_hr_or_super(user)
+    for kind, status, author, restaurant in references:
+        # New files may be shared only via a material attributed to their uploader.
+        # Academy lacks author attribution; registered files need an explicit grant.
+        if owner is not None and (kind == "academy" or owner != author):
+            continue
+        if status == "published":
+            return True
+        if privileged:
+            return True
+        # Do not let arbitrary legacy draft references grant file access.
+        if owner is None:
+            continue
+        if not user.get("is_admin"):
+            continue
+        if _is_tu(user) and restaurant not in territory:
+            continue
+        permission = "news_edit" if kind == "news" else "standards_edit"
+        if kind != "academy" and _sync_user_has_perm(user, permission):
+            return True
+    return False
+
+
+def can_read_upload(user, filename):
+    # Recognize only exact local file references, never substring matches.
+    paths = ["/uploads/" + filename, "/api/download/" + filename]
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT owner_id FROM protected_uploads WHERE filename = %s", (filename,))
+            registered = cur.fetchone()
+            owner = registered[0] if registered else None
+            if registered and owner is None:
+                return False
+            if owner == user["user_id"]:
+                return True
+            if registered and _is_hr_or_super(user):
+                return True
+            cur.execute(
+                """
+                SELECT 'news', status, author_id, restaurant_key FROM news
+                WHERE image_url = ANY(%s)
+                UNION ALL
+                SELECT 'standard', status, author_id, restaurant_key FROM standards
+                WHERE image_url = ANY(%s) OR file_url = ANY(%s)
+                """,
+                (paths, paths, paths),
+            )
+            references = cur.fetchall()
+            if not registered:
+                cur.execute(
+                    """
+                    SELECT 'academy', 'published', NULL::bigint, NULL::text
+                    FROM academy_lessons l JOIN academy_courses c ON c.id = l.course_id
+                    WHERE COALESCE(c.is_published, TRUE)
+                      AND EXISTS (
+                        SELECT 1 FROM regexp_split_to_table(COALESCE(l.content, ''), '[[:space:]<]+') AS parts(value)
+                        WHERE parts.value = ANY(%s)
+                      )
+                    LIMIT 1
+                    """,
+                    (paths,),
+                )
+                references.extend(cur.fetchall())
+            territory = []
+            if user.get("is_admin") and _is_tu(user):
+                cur.execute("SELECT key FROM restaurants WHERE territory_manager_id = %s", (user["user_id"],))
+                territory = [row[0] for row in cur.fetchall()]
+            return _can_read_upload(user, owner, references, territory)
+
+
 async def serve_protected_upload(request):
     user, err = await get_auth_user(request)
     if err:
         return denied(err)
     path = resolve_upload_file(request.match_info.get("filename"))
-    if path is None:
+    if path is None or not await _run(can_read_upload, user, path.name):
         return web.Response(status=404, text="File not found")
     headers = {
         "Cache-Control": "private, no-store",

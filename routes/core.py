@@ -615,32 +615,7 @@ async def handle_admin_change_password(request):
 
 @routes.post('/api/admin/upload')
 async def handle_admin_upload(request):
-    token = request.query.get('webToken') or request.headers.get('X-Token')
-    if not token and request.headers.get('Authorization', '').startswith('Bearer '):
-        token = request.headers['Authorization'].split(' ', 1)[1]
-
-    if not token:
-        return web.json_response({"error": "Unauthorized: No token provided"}, status=401)
-
-    from multidict import CIMultiDict
-
-    class TokenRequest:
-        def __init__(self, orig, tok):
-            self._orig = orig
-            self._token = tok
-            self.headers = CIMultiDict(orig.headers)
-            self.headers['Authorization'] = f'Bearer {tok}'
-            self.query = orig.query
-            self.match_info = orig.match_info
-
-        async def json(self):
-            return {"webToken": self._token}
-
-        def __getattr__(self, name):
-            return getattr(self._orig, name)
-
-    auth_req = TokenRequest(request, token)
-    admin, err = await get_admin_user(auth_req)
+    admin, err = await get_admin_user(request)
     if err:
         return denied(err)
 

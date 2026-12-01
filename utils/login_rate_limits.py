@@ -8,9 +8,11 @@ from db import get_conn, _run
 
 def consume_login_attempt(ip: str, login: str) -> bool:
     """Reserve an attempt atomically across workers; fixed 60-second windows."""
+    account = login.strip().casefold()
     subjects = (
-        ("ip", ip, 5),
-        ("account", login.strip().casefold(), 15),
+        ("ip", ip, 30),
+        ("ip_account", ip + "|" + account, 5),
+        ("account", account, 15),
     )
     with get_conn() as conn:
         with conn.cursor() as cur:
@@ -35,7 +37,7 @@ def consume_login_attempt(ip: str, login: str) -> bool:
                 )
                 if cur.fetchone()[0] > limit:
                     allowed = False
-                if scope == "ip" and not allowed:
+                if not allowed:
                     break
             return allowed
 

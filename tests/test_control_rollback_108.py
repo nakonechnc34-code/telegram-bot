@@ -11,7 +11,7 @@ from routes import control
 ADMIN = {"user_id": 42, "is_super_admin": True, "control_client_kind": "desktop"}
 
 
-@pytest.mark.parametrize("action", ["edit", "void", "rework"])
+@pytest.mark.parametrize("action", ["edit", "void"])
 @pytest.mark.parametrize("extra", [{}, {"answers": {"0:0": {"value": "yes"}}},
     {"photo_change": {"action": "remove", "question_key": "0:0", "gallery_slot": 0}}])
 def test_legacy_mutations_blocked_before_database(monkeypatch, action, extra):
@@ -26,7 +26,7 @@ def test_legacy_mutations_blocked_before_database(monkeypatch, action, extra):
     pool.assert_not_called()
 
 
-@pytest.mark.parametrize("action", ["trash", "restore"])
+@pytest.mark.parametrize("action", ["trash", "restore", "rework"])
 @pytest.mark.parametrize("extra", [{"answers": {}}, {"photo_change": None}])
 def test_registry_actions_cannot_smuggle_edits(monkeypatch, action, extra):
     monkeypatch.setattr(control, "control_user", AsyncMock(return_value=ADMIN))

@@ -62,6 +62,13 @@ def test_audit_correction_lifecycle():
                 a = await call(control.assign_check,"checks/assign",tokens["mobile"],
                     {"restaurant_key":"lifecycle-a","template_id":t["id"],"version":t["version"],"due_at":"2090-01-01T12:00:00+03:00"},201)
                 cid = a["id"]
+                await conn.execute("UPDATE restaurants SET force_status=\'closed\' WHERE key=\'lifecycle-a\'")
+                closed_catalog = await call(control.restaurants,"restaurants",tokens["admin"],{})
+                assert "lifecycle-a" not in {r["key"] for r in closed_catalog["restaurants"]}
+                closed_checks = await call(control.list_checks,"checks",tokens["worker"],{})
+                assert cid not in {r["id"] for r in closed_checks["checks"]}
+                await call(control.check_draft,"checks/draft",tokens["worker"],{"id":cid},404)
+                await conn.execute("UPDATE restaurants SET force_status=\'open\' WHERE key=\'lifecycle-a\'")
                 await call(control.check_draft,"checks/draft",tokens["foreign"],{"id":cid},404)
                 await call(control.check_draft,"checks/draft",tokens["guest"],{"id":cid},404)
                 await call(control.check_draft,"checks/draft",tokens["admin"],{"id":cid},403)

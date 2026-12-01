@@ -2,6 +2,7 @@
 import uuid
 
 from psycopg2.extras import RealDictCursor
+from psycopg2 import sql
 
 from db import get_conn
 from utils.auth_helpers import _is_hr_or_super, _is_tu, _sync_user_has_perm
@@ -66,19 +67,55 @@ def _audit(cur, actor_id, employee_id, document_id, action):
     """, (actor_id, employee_id, document_id, action))
 
 
-def store_document(actor_id, employee_id, media_type, payload):
+REFERENCE_TABLES = {"doctor": "medbook_doctors", "test": "medbook_tests", "vaccine": "medbook_vaccines"}
+
+
+def store_document(actor_id, employee_id, media_type, payload, reference_kind=None,
+                   reference_id=None, replaces_id=None):
     if not valid_document(media_type, payload):
+        return None
+    if (reference_kind is not None or reference_id is not None) and (
+        reference_kind not in REFERENCE_TABLES or type(reference_id) is not int
+        or not 0 < reference_id < 2**31
+    ):
         return None
     document_id = str(uuid.uuid4())
     with get_conn() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             if not _authorized(cur, actor_id, employee_id, write=True):
                 return None
+            name = None
+            if replaces_id is not None:
+                cur.execute("""
+                    SELECT reference_kind,reference_id,reference_name
+                    FROM medical_documents WHERE id=%s AND employee_id=%s FOR UPDATE
+                """, (replaces_id, employee_id))
+                previous = cur.fetchone()
+                if not previous:
+                    return None
+                cur.execute("SELECT id FROM medical_documents WHERE replaces_id=%s", (replaces_id,))
+                if cur.fetchone():
+                    return None
+                if reference_kind is not None and (reference_kind, reference_id) != (
+                    previous["reference_kind"], previous["reference_id"]
+                ):
+                    return None
+                reference_kind, reference_id, name = (previous["reference_kind"],
+                    previous["reference_id"], previous["reference_name"])
+            elif reference_kind is not None:
+                cur.execute(sql.SQL("SELECT name FROM {} WHERE id=%s FOR SHARE").format(
+                    sql.Identifier(REFERENCE_TABLES[reference_kind])), (reference_id,))
+                row = cur.fetchone()
+                if not row:
+                    return None
+                name = row["name"]
             cur.execute("""
-                INSERT INTO medical_documents(id,employee_id,uploaded_by,media_type,payload)
-                VALUES (%s,%s,%s,%s,%s)
-            """, (document_id, employee_id, actor_id, media_type, payload))
-            _audit(cur, actor_id, employee_id, document_id, "upload")
+                INSERT INTO medical_documents(id,employee_id,uploaded_by,media_type,payload,
+                    reference_kind,reference_id,reference_name,replaces_id)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
+            """, (document_id, employee_id, actor_id, media_type, payload,
+                  reference_kind, reference_id, name, replaces_id))
+            _audit(cur, actor_id, employee_id, document_id, "replace" if replaces_id else "upload")
     return document_id
 
 
@@ -88,15 +125,19 @@ def list_documents(actor_id, employee_id):
             if not _authorized(cur, actor_id, employee_id):
                 return None
             cur.execute("""
-                SELECT id::text AS id,media_type,octet_length(payload) AS size,created_at
-                FROM medical_documents WHERE employee_id=%s
-                ORDER BY created_at DESC,id DESC LIMIT 101
+                SELECT d.id::text AS id,d.media_type,octet_length(d.payload) AS size,d.created_at,
+                    d.reference_kind,d.reference_id,d.reference_name,d.replaces_id::text AS replaces_id,
+                    NOT EXISTS (SELECT 1 FROM medical_documents n WHERE n.replaces_id=d.id) AS current
+                FROM medical_documents d WHERE d.employee_id=%s
+                ORDER BY d.created_at DESC,d.id DESC LIMIT 101
             """, (employee_id,))
             rows = cur.fetchall()
             _audit(cur, actor_id, employee_id, None, "list")
             return {"documents": [
                 {"id": row["id"], "media_type": row["media_type"], "size": row["size"],
-                 "created_at": row["created_at"].isoformat()} for row in rows[:100]
+                 "created_at": row["created_at"].isoformat(), "reference_kind": row["reference_kind"],
+                 "reference_id": row["reference_id"], "reference_name": row["reference_name"],
+                 "replaces_id": row["replaces_id"], "current": row["current"]} for row in rows[:100]
             ], "truncated": len(rows) > 100}
 
 

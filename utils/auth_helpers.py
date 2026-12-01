@@ -98,14 +98,13 @@ def _sync_get_tu_rests(user_id):
 
 
 # ===================== EXTRACT TOKEN =====================
-async def _extract_token(request, *, allow_query=True):
+async def _extract_token(request, *, allow_query=False):
     """
     Единый способ извлечь токен из запроса.
     Приоритет:
       1) Authorization: Bearer <token>   — современный
       2) X-Token                         — для multipart/form-data
-      3) query (?token= / ?webToken=)    — для скачивания файлов
-      4) body JSON {webToken|token}      — LEGACY, для index.html/timesheet.html
+      3) body JSON {webToken|token}      — LEGACY, для index.html/timesheet.html
     """
     auth_header = request.headers.get("Authorization", "")
     if auth_header.startswith("Bearer "):
@@ -116,11 +115,6 @@ async def _extract_token(request, *, allow_query=True):
     x_token = request.headers.get("X-Token", "").strip()
     if x_token:
         return x_token
-
-    if allow_query:
-        token = request.query.get("token") or request.query.get("webToken")
-        if token:
-            return token
 
     if request.method == "POST":
         ctype = request.headers.get("Content-Type", "")

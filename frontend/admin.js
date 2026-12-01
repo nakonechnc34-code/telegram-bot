@@ -2760,7 +2760,7 @@ function bindMedicalDocuments(uid, token, catalogs = {}) {
             const error = await res.json().catch(()=>({}));
             if (!alive()) throw new Error('Сессия изменена');
             if (error.error==='fired') { clearToken(); showLogin(); }
-            throw new Error(res.status===403||res.status===404?'Нет доступа к документам':res.status===413?'Файл превышает 10 МБ':'Не удалось выполнить операцию');
+            throw new Error(error.error==='medical_file_blocked'?'Документ заблокирован антивирусной проверкой. Обратитесь к администратору.':error.error==='medical_scanner_unavailable'?'Антивирусная проверка недоступна. Передача документа заблокирована.':res.status===403||res.status===404?'Нет доступа к документам':res.status===413?'Файл превышает 10 МБ':'Не удалось выполнить операцию');
         }
         return res;
     };

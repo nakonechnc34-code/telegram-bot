@@ -279,7 +279,7 @@ def test_audit_correction_lifecycle():
                 assert t["id"] in {r["id"] for r in auditor_cat["templates"]}
                 assert gt["id"] not in {r["id"] for r in auditor_cat["templates"]}
                 guest_cat=await call(control.self_start_catalog,catalog_path,tokens["guest"],{})
-                assert [r["key"] for r in guest_cat["restaurants"]]==["lifecycle-a"]
+                assert {"lifecycle-a","lifecycle-b"} <= {r["key"] for r in guest_cat["restaurants"]}
                 assert gt["id"] in {r["id"] for r in guest_cat["templates"]}
                 assert all(r["category"]=="mystery_guest" for r in guest_cat["templates"])
                 self_payload={"restaurant_key":"lifecycle-a","template_id":t["id"],"version":t["version"]}
@@ -318,7 +318,12 @@ def test_audit_correction_lifecycle():
                 assert newer["check"]["id"]!=scid
                 # A guest may select a published guest visit and resume the same private visit.
                 guest_payload={"restaurant_key":"lifecycle-a","template_id":gt["id"],"version":gt["version"]}
-                await call(control.self_start_check,self_path,tokens["guest"],dict(guest_payload,restaurant_key="lifecycle-b"),404)
+                remote=await call(control.self_start_check,self_path,tokens["guest"],dict(guest_payload,restaurant_key="lifecycle-b"),201)
+                remote_id=remote["check"]["id"]
+                assert remote["check"]["restaurant_key"]=="lifecycle-b"
+                await call(control.check_draft,"checks/draft",tokens["guest"],{"id":remote_id})
+                await call(control.check_draft,"checks/draft",tokens["worker"],{"id":remote_id},404)
+                await call(control.self_start_check,self_path,tokens["guest"],dict(guest_payload,restaurant_key="nonexistent-ci-restaurant"),404)
                 gself=await call(control.self_start_check,self_path,tokens["guest"],guest_payload,201)
                 sgid=gself["check"]["id"]
                 assert await conn.fetchval("SELECT guest_id FROM control_checks WHERE id=$1",sgid)==981004

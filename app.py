@@ -85,6 +85,7 @@ def run_migrations():
                 migrations = Path(__file__).resolve().parent / "database"
                 cur.execute((migrations / "000_create_core_tables.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "026_web_session_hash.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "027_login_rate_limits.sql").read_text(encoding="utf-8"))
                 # Timesheet
                 cur.execute("ALTER TABLE timesheet_records ADD COLUMN IF NOT EXISTS restaurant_key TEXT;")
                 cur.execute("ALTER TABLE timesheet_records ADD COLUMN IF NOT EXISTS start_time TIME;")

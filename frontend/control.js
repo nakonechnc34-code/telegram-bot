@@ -400,9 +400,51 @@ async function refresh(){if(!allowed)return;const g=++generation;status.textCont
 const add=(parent,tag,text='',cls='')=>{const el=document.createElement(tag);el.textContent=text;if(cls)el.className=cls;parent.append(el);return el};
 function line(parent,label,value){const row=add(parent,'div','','settings-line');add(row,'strong',label);add(row,'span',value,'muted');return row}
 function group(parent,title){const x=add(parent,'section','','settings-group');add(x,'h3',title);return x}
+async function emailSettings(box,current){
+ const loading=add(box,'p','Загрузка настроек рассылки…','muted');
+ try{
+  let data=await api('email/settings');if(!current())return;loading.remove();
+  const status=add(box,'p',data.smtp_configured?'Почтовый сервис настроен (доставка проверяется при отправке).':'Почтовый сервис не настроен. Письма не отправляются.','settings-notice');
+  function checkbox(parent,label,checked){const wrap=add(parent,'label','','email-toggle'),input=add(wrap,'input');input.type='checkbox';input.checked=checked;add(wrap,'span',label);return input}
+  const enabled=checkbox(box,'Автоматическая отправка завершённых отчётов',data.enabled);
+  const resubmit=checkbox(box,'Отправлять новую редакцию после доработки',data.resubmit);
+  const rows=add(box,'div','','email-rules');
+  const controls=add(box,'div','','row');
+  const plus=add(controls,'button','Добавить получателя','secondary');plus.type='button';
+  const empty=add(box,'p','Укажите адреса доверенных получателей и область рассылки.','muted');
+  function selectField(parent,label,options,selected){const wrap=add(parent,'label',label),select=add(wrap,'select');for(const [v,t] of options){const o=add(select,'option',t);o.value=v}select.value=selected;return select}
+  function ruleRow(rule){
+   const item=add(rows,'div','','email-rule');
+   const field=add(item,'label','Электронная почта'),email=add(field,'input');email.type='email';email.maxLength=254;email.placeholder='audit@example.com';email.value=rule.email||'';
+   const scope=selectField(item,'Область',[['all','Вся сеть'],['restaurant','Один ресторан'],['territory','Территория ТУ']],rule.scope||'restaurant');
+   const rest=selectField(item,'Ресторан',[['','Выберите ресторан'],...data.restaurants.map(r=>[r.key,r.name])],rule.restaurant_key||'');
+   const territory=selectField(item,'Территория',[['','Выберите ТУ'],...data.managers.map(r=>[r.id,r.name])],rule.manager_id||'');
+   const category=selectField(item,'Тип проверки',[['all','Все типы'],['audit','Аудит'],['checklist','Чек-лист'],['mystery_guest','Гостевой визит']],rule.category||'all');
+   function change(){rest.parentElement.hidden=scope.value!=='restaurant';territory.parentElement.hidden=scope.value!=='territory'}
+   scope.onchange=change;change();
+   const remove=add(item,'button','Удалить получателя','secondary');remove.type='button';remove.onclick=()=>item.remove();
+   item.readRule=()=>({email:email.value.trim(),scope:scope.value,restaurant_key:scope.value==='restaurant'?rest.value:'',manager_id:scope.value==='territory'?territory.value:'',category:category.value});
+  }
+  for(const rule of data.rules)ruleRow(rule);
+  plus.onclick=()=>{if(rows.children.length<100)ruleRow({scope:'restaurant',category:'all'})};
+  const ack=checkbox(box,'Подтверждаю, что получатели уполномочены получать PDF. Вложение можно сохранить и переслать вне системы.',false);
+  const save=add(box,'button','Сохранить настройки рассылки','primary');save.type='button';
+  const notice=add(box,'p','','muted');notice.setAttribute('role','status');
+  save.onclick=async()=>{if(!current()||save.disabled)return;if(!ack.checked){notice.textContent='Подтвердите полномочия получателей.';return}const rules=[...rows.children].map(r=>r.readRule());if(rules.some(r=>!r.email||r.scope==='restaurant'&&!r.restaurant_key||r.scope==='territory'&&!r.manager_id)||enabled.checked&&!rules.length){notice.textContent='Заполните адреса и области рассылки.';return}
+   save.disabled=true;rows.inert=true;try{const result=await api('email/settings/save',{enabled:enabled.checked,resubmit:resubmit.checked,revision:data.revision,rules,acknowledged:true});if(!current())return;data={...data,...result};notice.textContent='Настройки сохранены.';ack.checked=false;rows.replaceChildren();for(const rule of data.rules)ruleRow(rule)}catch(e){if(current())notice.textContent=e.message==='settings_conflict'?'Настройки изменились. Откройте раздел заново.':'Не удалось сохранить. Проверьте адреса и выбранные области.'}finally{save.disabled=false;rows.inert=false}};
+  add(box,'h3','Последние 100 отправлений');
+  const history=add(box,'div','','email-history');
+  const states={pending:'В очереди',sending:'Отправляется',retry:'Повторная попытка',sent:'Принято почтовым сервером',failed:'Ошибка',cancelled:'Отменено',unknown:'Доставка не подтверждена'};
+  function renderHistory(){history.replaceChildren();if(!data.history.length){add(history,'p','Отправлений пока нет.','muted');return}for(const job of data.history){const item=add(history,'div','','email-history-row');add(item,'strong',job.restaurant_name+' · '+job.title);add(item,'span',job.recipient,'muted');add(item,'span',states[job.status]||job.status);add(item,'span',new Date(job.created_at).toLocaleString('ru-RU',{timeZone:'Europe/Moscow'})+' · попыток: '+job.attempts,'muted');if(job.error_code)add(item,'span',({smtp_connection:'Почтовый сервер недоступен',smtp_rejected:'Сервер отклонил письмо',attempt_limit:'Лимит попыток',pdf_generation:'Не удалось сформировать вложение',scope_or_revision_changed:'Изменились права, настройки или редакция',smtp_acceptance_unknown:'Результат SMTP неизвестен',worker_interrupted:'Отправка прервана'})[job.error_code]||'Ошибка доставки','muted')}}
+  renderHistory();const refresh=add(box,'button','Обновить журнал','secondary');refresh.type='button';refresh.onclick=async()=>{refresh.disabled=true;try{const result=await api('email/settings');if(current()){data.history=result.history;renderHistory();status.textContent=result.smtp_configured?'Почтовый сервис настроен (доставка проверяется при отправке).':'Почтовый сервис не настроен. Письма не отправляются.'}}catch(e){if(current())notice.textContent='Не удалось обновить журнал.'}finally{refresh.disabled=false}};
+  add(box,'p','Отправляются только новые завершённые проверки. Кассовые чеки не включаются. При неопределённом результате доставки письмо не отправляется повторно автоматически.','settings-notice');
+ }catch(e){if(current())loading.textContent='Не удалось загрузить настройки рассылки.'}
+}
+
 $('controlSettings').onclick=async()=>{if($('controlSettings').hidden)return;const session=token,g=++revision;const current=()=>session===token&&g===revision&&!panel.hidden&&!$('app').hidden;
  for(const sec of document.querySelectorAll('main > section'))sec.hidden=true;panel.hidden=false;$('title').textContent='Настройки';out.replaceChildren();status.textContent='Загрузка…';
  try{const data=await api('settings');if(!current())return;status.textContent='';
+ if(canManageReports)await emailSettings(group(out,'Рассылка отчётов на почту'),current);if(!current())return;
  const rights=group(out,'Ваши права доступа');line(rights,'Должность',data.position||'Не указана');line(rights,'Область доступа',({network:'Все рестораны',restaurant:'Свой ресторан',none:'Нет назначенного ресторана'})[data.scope]||'—');
  for(const [key,label] of [['network_view','Просмотр всей сети'],['template_edit','Редактирование чек-листов'],['assign_checks','Назначение проверок'],['review_corrections','Приёмка исправлений (кроме собственных)']])line(rights,label,data.capabilities[key]?'Разрешено':'Недоступно');
  const roles=group(out,'Разграничение доступа');for(const [name,desc] of [['Супер-администратор','Полные права в пределах рабочего пространства'],['HR','Назначенные права; доступ к личности тайного гостя'],['ТУ','Контроль сети при наличии доступа к CONTROL'],['УС','Свой ресторан; назначение по выданному праву'],['Тайный гость','Только собственные задания и отчёты'],['Сотрудник','Без специальных прав доступа нет']])line(roles,name,desc);

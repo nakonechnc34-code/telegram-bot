@@ -629,6 +629,8 @@ test('Auditor chooses published checklist directly, resumes existing visit and n
  await page.goto('http://control-v3.test/control/mobile');
  const catalog=page.locator('.self-start-catalog');
  await expect(catalog.getByRole('heading',{name:'Доступные аудиты'})).toBeVisible();
+ await expect(catalog.getByText('Доступно ресторанов: 2')).toBeVisible();
+ await expect(catalog.getByLabel('Ресторан для аудита').locator('option')).toHaveCount(3);
  await expect(catalog.getByRole('button',{name:'Начать аудит: Гостевой визит'})).toBeVisible();
  await expect(page.getByRole('button',{name:'Создать аудит',exact:true})).toHaveCount(0);
  await catalog.getByRole('button',{name:'Начать аудит: Гостевой визит'}).click();

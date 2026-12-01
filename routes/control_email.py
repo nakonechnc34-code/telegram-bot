@@ -29,7 +29,7 @@ def email_address(value):
         not label or len(label) > 63 or label.startswith("-") or label.endswith("-") for label in domain.split(".")
     ):
         raise ValueError("invalid_email")
-    return value.lower()
+    return local + '@' + domain.lower()
 
 
 def smtp_config():
@@ -139,6 +139,13 @@ async def save_settings(request):
                 body["enabled"],body["resubmit"],json.dumps(rules,ensure_ascii=False),user["user_id"],body["revision"])
             if not row:
                 return web.json_response({"error":"settings_conflict"},status=409,headers=NO_STORE)
+            # Do not revive old queued deliveries when a removed recipient is re-added.
+            await conn.execute("""UPDATE control_email_outbox o SET status='cancelled',
+                error_code='scope_or_revision_changed',updated_at=NOW()
+                WHERE o.status IN ('pending','retry') AND NOT EXISTS(
+                  SELECT 1 FROM control_checks c CROSS JOIN LATERAL control_email_recipients(c,o.resubmitted) r
+                  WHERE c.id=o.check_id AND c.report_revision=o.report_revision
+                    AND c.completed_at IS NOT NULL AND c.report_state='active' AND r.recipient=o.recipient)""")
     return web.json_response(settings_json(row),headers=NO_STORE)
 
 

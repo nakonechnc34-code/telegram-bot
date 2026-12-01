@@ -1,7 +1,9 @@
-"""Shared login throttling primitives; activate after integration tests."""
+"""Shared login throttling and maintenance."""
+import asyncio
 import hashlib
+import logging
 
-from db import get_conn
+from db import get_conn, _run
 
 
 def consume_login_attempt(ip: str, login: str) -> bool:
@@ -44,3 +46,18 @@ def prune_login_attempts():
         with conn.cursor() as cur:
             cur.execute("DELETE FROM login_rate_limits WHERE window_start < NOW() - INTERVAL '1 day'")
             return cur.rowcount
+
+
+async def login_rate_cleanup_worker(stop: asyncio.Event, interval_seconds: float = 3600):
+    """Prune on startup and hourly; finish active DB work before shutdown."""
+    while not stop.is_set():
+        try:
+            await _run(prune_login_attempts)
+        except Exception as exc:
+            logging.getLogger(__name__).warning(
+                "Login counter cleanup failed (%s)", type(exc).__name__
+            )
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=interval_seconds)
+        except asyncio.TimeoutError:
+            continue

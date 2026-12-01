@@ -366,6 +366,7 @@ async def handle_admin_medbook_ref_delete(request):
 
 # Medical scans deliberately bypass the shared upload/download directories.
 from utils import medical_documents as medical_files
+from utils.medical_encryption import MedicalEncryptionError
 from uuid import UUID
 
 
@@ -434,7 +435,10 @@ async def handle_medical_document_upload(request):
     payload = bytes(data)
     if not medical_files.valid_document(request.content_type, payload):
         return _medical_response({"error": "invalid_file"}, 400)
-    doc_id = await _run(medical_files.store_document, admin["user_id"], uid, request.content_type, payload, kind, ref, replaces)
+    try:
+        doc_id = await _run(medical_files.store_document, admin["user_id"], uid, request.content_type, payload, kind, ref, replaces)
+    except MedicalEncryptionError:
+        return _medical_response({"error": "medical_storage_unavailable"}, 503)
     if doc_id is None:
         return _medical_response({"error": "not_found"}, 404)
     return _medical_response({"ok": True, "id": doc_id}, 201)
@@ -454,7 +458,10 @@ async def handle_medical_document_download(request):
         return _medical_response({"error": "not_found"}, 404)
     if uid is None:
         return _medical_response({"error": "not_found"}, 404)
-    result = await _run(medical_files.download_document, admin["user_id"], uid, doc_id)
+    try:
+        result = await _run(medical_files.download_document, admin["user_id"], uid, doc_id)
+    except MedicalEncryptionError:
+        return _medical_response({"error": "medical_storage_unavailable"}, 503)
     if result is None:
         return _medical_response({"error": "not_found"}, 404)
     media_type, payload = result

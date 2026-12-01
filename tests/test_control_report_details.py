@@ -35,7 +35,8 @@ def test_report_photo_bound_to_completed_check_and_scope(monkeypatch, role, scop
     req = SimpleNamespace(app={}, json=AsyncMock(return_value={"id": 42, "photo_id": "51"}))
     assert asyncio.run(control.report_photo(req)).status == 404
     sql, *args = conn.fetchrow.call_args.args
-    assert "c.id=$1 AND p.id=$2 AND c.completed_at IS NOT NULL" in sql
+    assert "c.id=$1 AND p.id=$2" in sql and "c.completed_at IS NOT NULL" in sql
+    assert "c.report_state='active'" in sql
     assert "c.guest_id=$4" in sql
     assert args == [42, 51, scope, guest, bool(role.get('is_super_admin'))]
     assert 'control_guest_evidence_public(c)' in sql

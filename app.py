@@ -115,6 +115,7 @@ def run_migrations():
                 cur.execute((migrations / "034_medical_document_versions.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "035_medical_encryption.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "036_medical_scan_audit.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "037_security_incidents.sql").read_text(encoding="utf-8"))
 
                 # Compatibility with pre-existing news, standards and certification tables.
                 cur.execute((migrations / "003_content_schema_compat.sql").read_text(encoding="utf-8"))

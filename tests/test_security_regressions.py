@@ -523,7 +523,7 @@ def test_individual_rate_authorized(monkeypatch, role):
 @pytest.mark.parametrize(("admin", "allowed"), [
     ({"is_admin": True, "position": "HR"}, True),
     ({"is_super_admin": True}, True),
-    ({"is_admin": True, "position": "Администратор"}, False),
+    ({"is_admin": True, "position": "Администратор", "restaurant_key": "a"}, False),
 ])
 def test_medbook_guest_visibility_query(admin, allowed, monkeypatch):
     admin = {"user_id": 42, "permissions": {"medbook_edit": True}, **admin}
@@ -533,7 +533,7 @@ def test_medbook_guest_visibility_query(admin, allowed, monkeypatch):
     assert asyncio.run(medbooks.handle_admin_medbook_get(request({"user_id": 123}))).status == 404
     query, params = cursor.execute.call_args.args
     assert "тайный гость" in query
-    assert params == (123, allowed)
+    assert params == ((123, allowed) if allowed else (123, allowed, "a"))
 
 
 def test_mystery_guest_cannot_reuse_timesheet_session(monkeypatch):
@@ -768,3 +768,28 @@ def test_upload_rejects_query_only_credentials(monkeypatch):
     assert asyncio.run(core.handle_admin_upload(req)).status == 401
     req.multipart.assert_not_called()
     run.assert_not_called()
+
+
+@pytest.mark.parametrize("handler", [medbooks.handle_admin_medbooks, medbooks.handle_admin_medbook_get,
+                                     medbooks.handle_admin_medbook_save])
+def test_delegated_medbook_permission_without_restaurant_is_denied(handler, monkeypatch):
+    admin = {"user_id": 42, "is_admin": True, "permissions": {"medbook_edit": True}}
+    monkeypatch.setattr(medbooks, "get_admin_user", AsyncMock(return_value=(admin, None)))
+    run = AsyncMock()
+    monkeypatch.setattr(medbooks, "_run", run)
+    assert asyncio.run(handler(request({"user_id": 123}))).status == 403
+    run.assert_not_called()
+
+
+@pytest.mark.parametrize("handler", [medbooks.handle_admin_medbook_get, medbooks.handle_admin_medbook_save])
+def test_delegated_medbook_access_is_scoped_to_restaurant(handler, monkeypatch):
+    admin = {"user_id": 42, "is_admin": True, "restaurant_key": "a",
+             "permissions": {"medbook_edit": True}}
+    monkeypatch.setattr(medbooks, "get_admin_user", AsyncMock(return_value=(admin, None)))
+    cursor = mock_cursor(medbooks, monkeypatch)
+    cursor.fetchone.return_value = None
+    cursor.rowcount = 0
+    assert asyncio.run(handler(request({"user_id": 123}))).status == 404
+    query, params = cursor.execute.call_args.args
+    assert "restaurant_key = %s" in query
+    assert params[-1] == "a"

@@ -156,3 +156,69 @@ async def serve_protected_upload(request):
         headers["Content-Type"] = "application/octet-stream"
         headers["Content-Disposition"] = content_disposition_header("attachment", filename=path.name)
     return web.FileResponse(path, headers=headers)
+
+
+def valid_grant_target(filename, kind, material_id):
+    return (
+        isinstance(filename, str) and 0 < len(filename) <= 255
+        and not any(c in filename for c in "/\\")
+        and not any(ord(c) < 32 or ord(c) == 127 for c in filename)
+        and Path(filename).suffix.lower() in ALLOWED_EXTENSIONS
+        and kind in ("news", "standard", "academy")
+        and type(material_id) is int and 0 < material_id < 2**63
+    )
+
+
+def change_legacy_grant(actor_id, filename, kind, material_id, action):
+    """Privileged explicit grant/revocation. Audit and change share a transaction."""
+    if not valid_grant_target(filename, kind, material_id) or action not in ("approve", "revoke"):
+        return "invalid_target"
+    paths = ["/uploads/" + filename, "/api/download/" + filename]
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT is_admin,is_super_admin,is_fired,position FROM users WHERE user_id=%s FOR SHARE", (actor_id,))
+            actor = cur.fetchone()
+            if not actor or actor[2] or (actor[3] or "").strip().casefold() == "тайный гость":
+                return "forbidden"
+            if not _is_hr_or_super(dict(zip(("is_admin","is_super_admin","is_fired","position"), actor))):
+                return "forbidden"
+            if action == "approve":
+                if resolve_upload_file(filename) is None:
+                    return "not_found"
+                cur.execute("SELECT 1 FROM protected_uploads WHERE filename=%s", (filename,))
+                if cur.fetchone():
+                    return "registered_file"
+                if kind == "news":
+                    cur.execute("SELECT id FROM news WHERE id=%s AND status='published' AND image_url=ANY(%s) FOR SHARE", (material_id, paths))
+                elif kind == "standard":
+                    cur.execute("SELECT id FROM standards WHERE id=%s AND status='published' AND (image_url=ANY(%s) OR file_url=ANY(%s)) FOR SHARE", (material_id, paths, paths))
+                else:
+                    cur.execute("""
+                        SELECT l.id FROM academy_lessons l JOIN academy_courses c ON c.id=l.course_id
+                        WHERE l.id=%s AND COALESCE(c.is_published,TRUE)
+                        AND EXISTS (SELECT 1 FROM regexp_split_to_table(COALESCE(l.content,''), '[[:space:]<]+') AS parts(value)
+                                    WHERE parts.value=ANY(%s))
+                        FOR SHARE OF l,c
+                    """, (material_id, paths))
+                if not cur.fetchone():
+                    return "not_found"
+                cur.execute("""
+                    INSERT INTO protected_legacy_upload_grants(filename,material_kind,material_id,approved_by)
+                    VALUES (%s,%s,%s,%s)
+                    ON CONFLICT (filename,material_kind,material_id) DO UPDATE
+                    SET approved_by=EXCLUDED.approved_by,approved_at=NOW()
+                    WHERE protected_legacy_upload_grants.approved_by IS NULL
+                    RETURNING filename
+                """, (filename,kind,material_id,actor_id))
+            else:
+                cur.execute("""
+                    DELETE FROM protected_legacy_upload_grants
+                    WHERE filename=%s AND material_kind=%s AND material_id=%s RETURNING filename
+                """, (filename,kind,material_id))
+            if not cur.fetchone():
+                return "unchanged"
+            cur.execute("""
+                INSERT INTO protected_legacy_upload_audit(actor_id,filename,material_kind,material_id,action)
+                VALUES (%s,%s,%s,%s,%s)
+            """, (actor_id,filename,kind,material_id,action))
+            return "changed"

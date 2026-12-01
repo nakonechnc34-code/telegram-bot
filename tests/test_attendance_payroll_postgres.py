@@ -918,3 +918,49 @@ def test_partial_archive_recovery_postgres(monkeypatch):
         with conn, conn.cursor() as cur:
             cur.execute("DROP SCHEMA IF EXISTS attendance_partial_test CASCADE")
         conn.close()
+
+
+def test_restaurant_directory_preserves_office_and_hides_closed_postgres(monkeypatch):
+    import asyncio
+    import json
+    from contextlib import nullcontext
+    from unittest.mock import AsyncMock
+    from routes import timesheet
+    dsn = os.getenv("ATTENDANCE_TEST_DSN")
+    if not dsn:
+        pytest.skip("ATTENDANCE_TEST_DSN not configured")
+    conn = psycopg2.connect(dsn)
+    try:
+        with conn.cursor() as cur:
+            cur.execute("""CREATE TEMP TABLE restaurants (
+                key text PRIMARY KEY, name text, territory_manager_id bigint, force_status text);
+                INSERT INTO restaurants VALUES ('a','A',10,'open'),('b','B',10,'closed'),
+                    ('office','Офис',10,'open'),('c','C',99,NULL);
+                CREATE TEMP TABLE timesheet_records (restaurant_key text, hours numeric);
+                INSERT INTO timesheet_records VALUES ('b',8);""")
+        monkeypatch.setattr(timesheet, "get_conn", lambda: nullcontext(conn))
+        monkeypatch.setattr(timesheet, "_require_timesheet_access", lambda user: None)
+        monkeypatch.setattr(timesheet, "_is_hr_or_super", lambda user: user["user_id"] == 30)
+        monkeypatch.setattr(timesheet, "_is_tu", lambda user: user["user_id"] == 10)
+        async def inline_run(fn, *args):
+            return fn(*args)
+        monkeypatch.setattr(timesheet, "_run", inline_run)
+
+        def directory(user):
+            monkeypatch.setattr(timesheet, "_timesheet_user", AsyncMock(return_value=(user, None)))
+            response = asyncio.run(timesheet.handle_timesheet_restaurants(None))
+            assert response.status == 200
+            return {r["key"] for r in json.loads(response.text)["restaurants"]}
+
+        assert directory({"user_id": 30}) == {"a", "office", "c"}
+        assert directory({"user_id": 10}) == {"a", "office"}
+        assert directory({"user_id": 20, "restaurant_key": "b"}) == set()
+        assert directory({"user_id": 21, "restaurant_key": "office"}) == {"office"}
+        with conn.cursor() as cur:
+            cur.execute("SELECT hours FROM timesheet_records WHERE restaurant_key='b'")
+            assert cur.fetchone()[0] == 8
+            cur.execute("UPDATE restaurants SET force_status='open' WHERE key='b'")
+        assert directory({"user_id": 30}) == {"a", "b", "office", "c"}
+    finally:
+        conn.rollback()
+        conn.close()

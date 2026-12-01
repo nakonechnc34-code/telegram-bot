@@ -80,6 +80,8 @@ test('Builder publishes only executable template and previews the selected quest
  await page.locator('#templates').click();
  await expect(page.locator('#builder')).toBeVisible();
  await page.locator('#templateTitle').fill('Аудит кухни');
+ await expect(page.locator('#templateReceiptRequired')).toHaveValue('false');
+ await page.locator('#templateReceiptRequired').selectOption('true');
  await page.locator('#addSection').click();
  await page.getByLabel('Название раздела',{exact:true}).fill('Санитария');
  await page.getByRole('button',{name:'＋ Добавить вопрос',exact:true}).click();
@@ -97,6 +99,7 @@ test('Builder publishes only executable template and previews the selected quest
  await page.getByLabel('Тип ответа',{exact:true}).selectOption('yes_no_na');
  await page.locator('#saveTemplate').click();
  await expect(page.locator('#builderStatus')).toContainText('Опубликована версия 1');
+ expect(payload.receipt_required).toBe(true);
  expect(payload.sections[0].questions[0]).toMatchObject({text:'Чистые столы?',weight:5,type:'yes_no_na',critical:true});
 });
 
@@ -123,7 +126,7 @@ for(const mobileWidth of [320,390,430]){
 test('Mobile audit saves, restores, reports and submits correction '+mobileWidth,async({page})=>{
  await page.setViewportSize({width:mobileWidth,height:844});
  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0uUAAAAASUVORK5CYII=','base64');
- const definition={title:'Аудит кухни',sections:[{title:'Кухня',questions:[
+ const definition={title:'Аудит кухни',receipt_required:true,sections:[{title:'Кухня',questions:[
   {text:'Маркировка',type:'yes_no_na',weight:5,required:true}
  ]},{title:'Температура',questions:[
   {text:'Температура холодильника',type:'temperature',weight:5,required:true,critical:true,photo_required:true,comment_required:true,lower:0,upper:5}
@@ -133,7 +136,7 @@ test('Mobile audit saves, restores, reports and submits correction '+mobileWidth
  const error=(status,error)=>({__response:{status,json:{error}}});
  await mount(page,(key,req)=>{
   const body=req.postDataJSON();requests.push([key,body]);
-  if(key==='me')return{full_name:'Тест',can_assign:false,client_kind:'mobile',receipt_required:true};
+  if(key==='me')return{full_name:'Тест',can_assign:false,client_kind:'mobile'};
   if(key==='checks')return{checks:[{...check,completed_at:completed?'2090-01-01T11:00:00Z':null,score:completed?50:null}]};
   if(key==='checks/draft')return{draft,revision,photo_keys:photos};
   if(key==='checks/draft/save'){if(body.revision!==revision)return error(409,'draft_conflict');draft=body.draft;return{revision:++revision}}

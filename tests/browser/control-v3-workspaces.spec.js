@@ -812,3 +812,60 @@ test('Private receipt registry shows audit and restaurant, previews and download
  allowed=false;await page.reload();
  await expect(page.locator('#receipts')).toBeHidden();
 });
+
+
+test('Desktop sidebar keeps receipt navigation and brand aligned at both desktop widths',async({page})=>{
+ await page.setViewportSize({width:1440,height:960});
+ await mount(page,key=>{
+  if(key==='me')return{full_name:'Тест',client_kind:'desktop',template_editor:true,can_assign:true,can_view_receipts:true};
+  if(key==='restaurants')return{restaurants:[]};
+  if(key==='analytics')return{summary:{average_score:null,completed:0,tasks_created:0,critical_tasks:0,overdue_now:0},restaurants:[]};
+  if(key==='analytics/trends')return{current:{average_score:null},previous:{average_score:null},daily:[]};
+  if(key==='receipts')return{receipts:[],more:false};
+  return{};
+ });
+ await page.addInitScript(()=>sessionStorage.setItem('wokker_control_token','test'));
+ await page.goto('http://control-v3.test/control');
+ await expect(page.locator('#desktopOverview')).toBeVisible();
+ await expect(page.locator('#receipts')).toBeVisible();
+ async function geometry(){
+  const data=await page.locator('#app aside').evaluate(aside=>{
+   const buttons=[...aside.querySelectorAll('button:not([hidden])')].filter(b=>b.getClientRects().length).map(button=>{
+    const rect=button.getBoundingClientRect(),icon=button.querySelector('svg'),style=getComputedStyle(button);
+    const ir=icon?.getBoundingClientRect();
+    return {id:button.id,width:rect.width,height:rect.height,x:rect.x,iconWidth:ir?.width,iconHeight:ir?.height,iconX:ir?.x,iconCenter:ir?ir.y+ir.height/2-rect.y-rect.height/2:null,font:style.fontSize,weight:style.fontWeight,background:style.backgroundColor};
+   });
+   const mark=aside.querySelector('.brand-mark'),brand=aside.querySelector('.desktop-brand'),mr=mark.getBoundingClientRect(),text=brand.querySelector('div').getBoundingClientRect();
+   return{buttons,mark:{width:mr.width,height:mr.height,transform:getComputedStyle(mark).transform,centerOffset:mr.y+mr.height/2-text.y-text.height/2},scrollWidth:aside.scrollWidth,clientWidth:aside.clientWidth};
+  });
+  const first=data.buttons.find(b=>b.id==='home'),receipt=data.buttons.find(b=>b.id==='receipts');
+  expect(receipt).toBeDefined();
+  for(const item of data.buttons){
+   expect(item.height).toBeCloseTo(44,0);
+   expect(item.width).toBeCloseTo(first.width,0);
+   expect(item.x).toBeCloseTo(first.x,0);
+   expect(item.iconWidth).toBeCloseTo(19,0);
+   expect(item.iconHeight).toBeCloseTo(19,0);
+   expect(item.iconX).toBeCloseTo(first.iconX,0);
+   expect(item.iconCenter).toBeCloseTo(0,0);
+   expect(item.font).toBe(first.font);
+   expect(item.weight).toBe(first.weight);
+  }
+  expect(data.mark.width).toBeCloseTo(41,0);
+  expect(data.mark.height).toBeCloseTo(41,0);
+  expect(data.mark.transform).toBe('none');
+  expect(data.mark.centerOffset).toBeCloseTo(0,0);
+  expect(data.scrollWidth).toBeLessThanOrEqual(data.clientWidth);
+  return data;
+ }
+ let initial=await geometry();
+ expect(initial.buttons.find(b=>b.id==='receipts').background).toBe('rgba(0, 0, 0, 0)');
+ await page.locator('#receipts').click();
+ await expect(page.locator('#receipts')).toHaveAttribute('aria-current','page');
+ await expect(page.locator('#receiptsPanel')).toBeVisible();
+ await geometry();
+ await capture(page,'14-desktop-sidebar-receipts');
+ await page.setViewportSize({width:900,height:700});
+ await geometry();
+ await expect(page.locator('#receipts')).toHaveAttribute('aria-current','page');
+});

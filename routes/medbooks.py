@@ -362,3 +362,90 @@ async def handle_admin_medbook_ref_delete(request):
 
     await _run(_sync)
     return web.json_response({"ok": True})
+
+
+# Medical scans deliberately bypass the shared upload/download directories.
+from utils import medical_documents as medical_files
+from uuid import UUID
+
+
+def _medical_employee_id(request):
+    uid = safe_int(request.match_info.get("employee_id"))
+    return uid if 0 < uid < 2**63 else None
+
+
+def _medical_response(data, status=200):
+    return web.json_response(data, status=status, headers={"Cache-Control": "private, no-store"})
+
+
+@routes.get('/api/admin/medbook/documents/{employee_id}')
+async def handle_medical_documents_list(request):
+    admin, err = await get_admin_user(request)
+    if err:
+        return denied(err)
+    if not _can_read_medbooks(admin):
+        return denied(403)
+    uid = _medical_employee_id(request)
+    if uid is None:
+        return _medical_response({"error": "invalid_id"}, 400)
+    result = await _run(medical_files.list_documents, admin["user_id"], uid)
+    if result is None:
+        return _medical_response({"error": "not_found"}, 404)
+    return _medical_response(result)
+
+
+@routes.post('/api/admin/medbook/documents/{employee_id}')
+async def handle_medical_document_upload(request):
+    admin, err = await get_admin_user(request)
+    if err:
+        return denied(err)
+    if not _can_read_medbooks(admin):
+        return denied(403)
+    perm_err = require_perm(admin, "medbook_edit")
+    if perm_err:
+        return perm_err
+    uid = _medical_employee_id(request)
+    if uid is None:
+        return _medical_response({"error": "invalid_id"}, 400)
+    if request.content_type not in medical_files.MEDIA_EXTENSIONS:
+        return _medical_response({"error": "invalid_file_type"}, 415)
+    if request.content_length is not None and request.content_length > medical_files.MAX_MEDICAL_BYTES:
+        return _medical_response({"error": "file_too_large"}, 413)
+    data = bytearray()
+    async for chunk in request.content.iter_chunked(65536):
+        if len(data) + len(chunk) > medical_files.MAX_MEDICAL_BYTES:
+            return _medical_response({"error": "file_too_large"}, 413)
+        data.extend(chunk)
+    payload = bytes(data)
+    if not medical_files.valid_document(request.content_type, payload):
+        return _medical_response({"error": "invalid_file"}, 400)
+    doc_id = await _run(medical_files.store_document, admin["user_id"], uid, request.content_type, payload)
+    if doc_id is None:
+        return _medical_response({"error": "not_found"}, 404)
+    return _medical_response({"ok": True, "id": doc_id}, 201)
+
+
+@routes.get('/api/admin/medbook/documents/{employee_id}/{document_id}')
+async def handle_medical_document_download(request):
+    admin, err = await get_admin_user(request)
+    if err:
+        return denied(err)
+    if not _can_read_medbooks(admin):
+        return denied(403)
+    uid = _medical_employee_id(request)
+    try:
+        doc_id = str(UUID(request.match_info.get("document_id", "")))
+    except (ValueError, TypeError, AttributeError):
+        return _medical_response({"error": "not_found"}, 404)
+    if uid is None:
+        return _medical_response({"error": "not_found"}, 404)
+    result = await _run(medical_files.download_document, admin["user_id"], uid, doc_id)
+    if result is None:
+        return _medical_response({"error": "not_found"}, 404)
+    media_type, payload = result
+    return web.Response(body=payload, content_type="application/octet-stream", headers={
+        "Content-Disposition": 'attachment; filename="medical-document' + medical_files.MEDIA_EXTENSIONS[media_type] + '"',
+        "Cache-Control": "private, no-store",
+        "Referrer-Policy": "no-referrer",
+        "X-Content-Type-Options": "nosniff",
+    })

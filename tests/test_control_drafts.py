@@ -49,7 +49,8 @@ def test_restore_is_scoped_and_includes_photos(setup):
     r = asyncio.run(control.check_draft(request("", {"id": 42})))
     assert r.status == 200
     assert json.loads(r.text) == {"revision": 5, "draft": DRAFT, "photo_keys": ["0:0"], "photos": [{"id": "11", "question_key": "0:0", "gallery_slot": 0}, {"id": "12", "question_key": "0:0", "gallery_slot": 1}]}
-    assert setup.fetchrow.call_args_list[0].args[1:] == (42, [], 123)
+    assert setup.fetchrow.call_args_list[0].args[1:] == (42, [], 123, 123)
+    assert "c.rework_by=$4" in setup.fetchrow.call_args_list[0].args[0]
     assert "FOR UPDATE OF c" in setup.fetchrow.call_args_list[0].args[0]
 
 

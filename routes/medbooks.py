@@ -407,6 +407,21 @@ async def handle_medical_document_upload(request):
     uid = _medical_employee_id(request)
     if uid is None:
         return _medical_response({"error": "invalid_id"}, 400)
+    kind = request.headers.get("X-Medical-Reference-Kind")
+    raw_ref = request.headers.get("X-Medical-Reference-Id")
+    replaces = request.headers.get("X-Medical-Replaces")
+    ref = None
+    if kind is not None or raw_ref is not None:
+        if kind not in medical_files.REFERENCE_TABLES or not raw_ref or not raw_ref.isascii() or not raw_ref.isdecimal() or len(raw_ref)>10:
+            return _medical_response({"error": "invalid_reference"}, 400)
+        ref = int(raw_ref)
+        if not 0 < ref < 2**31:
+            return _medical_response({"error": "invalid_reference"}, 400)
+    if replaces is not None:
+        try:
+            replaces = str(UUID(replaces))
+        except (ValueError, TypeError):
+            return _medical_response({"error": "invalid_replacement"}, 400)
     if request.content_type not in medical_files.MEDIA_EXTENSIONS:
         return _medical_response({"error": "invalid_file_type"}, 415)
     if request.content_length is not None and request.content_length > medical_files.MAX_MEDICAL_BYTES:
@@ -419,7 +434,7 @@ async def handle_medical_document_upload(request):
     payload = bytes(data)
     if not medical_files.valid_document(request.content_type, payload):
         return _medical_response({"error": "invalid_file"}, 400)
-    doc_id = await _run(medical_files.store_document, admin["user_id"], uid, request.content_type, payload)
+    doc_id = await _run(medical_files.store_document, admin["user_id"], uid, request.content_type, payload, kind, ref, replaces)
     if doc_id is None:
         return _medical_response({"error": "not_found"}, 404)
     return _medical_response({"ok": True, "id": doc_id}, 201)

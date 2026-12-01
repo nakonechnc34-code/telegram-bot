@@ -138,7 +138,7 @@ test('Mobile audit saves, restores, reports and submits correction '+mobileWidth
   if(key==='checks/photo'){expect(body.revision).toBe(revision);expect(body.question_key).toBe('0:1');expect(body.photo).toBeTruthy();photos=['0:1'];return{id:12,revision:++revision}}
   if(key==='checks/complete'){expect(body.revision).toBe(revision);expect(body.answers).toEqual({'0:0':{value:'yes',comment:''},'0:1':{value:'7',comment:'Выше нормы'}});expect(photos).toEqual(['0:1']);completed=true;return{score:50,violations:1}}
   if(key==='checks/report')return{report:{id:7,definition,restaurant_name:check.restaurant_name,version:1,due_at:check.due_at,completed_at:'2090-01-01T11:00:00Z',score:50,summary:{earned:5,possible:10,passed:1,failed:1,excluded:0,evidence:0,unanswered:0,unknown:0},sections:[{title:'Кухня',earned:5,possible:10,score:50,failed:1,items:[{...definition.sections[0].questions[0],value:'yes',status:'passed'},{...definition.sections[0].questions[1],value:'7',comment:'Выше нормы',status:'failed',photo_id:'12'}]}]}};
-  if(key==='checks/report/photo')return{__response:{contentType:'image/png',body:png}};
+  if(key==='checks/report/photo'||key==='checks/draft/photo')return{__response:{contentType:'image/png',body:png}};
   if(key==='checks/operational/pdf'){expect(body).toEqual({id:7});expect(req.headers().authorization).toBe('Bearer test');return{__response:{contentType:'application/pdf',body:'%PDF-1.4\n%%EOF'}};}
   if(key==='tasks')return{user_id:2,tasks:[{id:21,assignee_id:2,status:taskStatus,description:'Температура холодильника',restaurant_key:'a',restaurant_name:'Тестовый ресторан',critical:true}]};
   if(key==='tasks/change'){if(body.action==='start')taskStatus='in_progress';else if(body.action==='submit'){expect(body.comment).toBe('Исправлено');expect(body.photo).toBeTruthy();taskStatus='review'}return{ok:true}}
@@ -170,8 +170,8 @@ test('Mobile audit saves, restores, reports and submits correction '+mobileWidth
  await expect(page.locator('#status')).toContainText('Заполните обязательные поля');
  expect(completed).toBe(false);
  const temperatureCard=page.locator('.audit-question-card').filter({has:page.getByRole('heading',{name:'Температура холодильника'})});
- await temperatureCard.locator('input[type=file]').setInputFiles({name:'evidence.png',mimeType:'image/png',buffer:png});
- await temperatureCard.getByRole('button',{name:'Загрузить фото'}).click();
+ await temperatureCard.locator('input[type=file]:not([hidden])').setInputFiles({name:'evidence.png',mimeType:'image/png',buffer:png});
+
  await expect(page.locator('#view')).toContainText('Фото загружено');
  await page.getByRole('button',{name:'Завершить проверку'}).click();
  await page.locator('.audit-history-row').click();
@@ -460,16 +460,16 @@ test('Mobile serializes evidence uploads across question cards',async({page})=>{
  await page.getByRole('button',{name:'Начать проверку'}).click();
  const first=page.locator('.audit-question-card').filter({has:page.getByRole('heading',{name:'Фото первое',exact:true})});
  const second=page.locator('.audit-question-card').filter({has:page.getByRole('heading',{name:'Фото второе',exact:true})});
- for(const card of [first,second])await card.locator('input[type=file]').setInputFiles({name:'evidence.png',mimeType:'image/png',buffer:png});
- await first.getByRole('button',{name:'Загрузить фото'}).click();
+ const selectPhoto=card=>card.locator('input[type=file]:not([hidden])').setInputFiles({name:'evidence.png',mimeType:'image/png',buffer:png});
+ await selectPhoto(first);
  await pending;
  try{
- await second.getByRole('button',{name:'Загрузить фото'}).click();
- await expect(page.locator('#status')).toContainText('Дождитесь завершения загрузки фотографии');
+ await selectPhoto(second);
+ await expect(page.locator('#status')).toContainText('Дождитесь сохранения текущего фото');
  expect(photos).toEqual(['0:0']);
  }finally{release()}
  await expect(first).toContainText('Фото загружено');
- await second.getByRole('button',{name:'Загрузить фото'}).click();
+ await selectPhoto(second);
  await expect(second).toContainText('Фото загружено');
  expect(photos).toEqual(['0:0','0:1']);
 });

@@ -944,7 +944,7 @@ async def operational_report(request):
             **NO_STORE,"X-Content-Type-Options":"nosniff",
             "Content-Disposition":pdf_content_disposition(row,definition)})
     response = web.json_response({"report":result},headers=NO_STORE)
-    if browser_session_kind(request) and user.get("control_client_kind") in SESSION_COOKIE_NAMES:
+    if getattr(request, "headers", {}).get("X-Control-Session") and browser_session_kind(request) and user.get("control_client_kind") in SESSION_COOKIE_NAMES:
         set_resume_cookie(response,user["control_client_kind"],request.headers["Authorization"][7:].strip())
     return response
 

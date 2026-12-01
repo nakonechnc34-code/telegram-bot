@@ -2733,16 +2733,27 @@ function renderCompanyDirectory(){
     body.replaceChildren();
     byId('payment-company-history').querySelector('.tablebox').scrollLeft=0;
     byId('payment-company-history').dataset.mode=history?'coefficients':'companies';
-    byId('payment-company-author-heading').textContent=history?'Автор (ID)':'Изменил (ID)';
+    const headers=history?['Компания','Коэффициент','Действует с','Дата записи','Автор (ID)','Действия']:['Компания','ИНН','Коэффициент','Статус','Изменил (ID)','Действия'];
+    const header=body.closest('table').tHead.rows[0];
+    header.replaceChildren(...headers.map(label=>{
+        const th=document.createElement('th');th.scope='col';th.textContent=label;return th;
+    }));
     const date=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
     for(const company of paymentDirectoryCompanies){
         const versions=[...(company.history||[])].sort((a,b)=>String(b.from).localeCompare(String(a.from)));
         const current=versions.find(item=>item.from&&item.from<=date);
         for(const item of history?versions:[current||{}]){
-            const row=fillPaymentRow(body,[company.name,company.active?'Активна':'Неактивна',formatDirectoryCoefficient(item.coefficient),item.from?attendanceHistoryDate(item.from):null,history?item.created_by:company.updated_by??company.created_by,item.created_at?attendanceHistoryDate(item.created_at):null,company.tax_id,null]);
+            const row=fillPaymentRow(body,history
+                ?[company.name,formatDirectoryCoefficient(item.coefficient),item.from?attendanceHistoryDate(item.from):null,item.created_at?attendanceHistoryDate(item.created_at):null,item.created_by,null]
+                :[company.name,company.tax_id,formatDirectoryCoefficient(item.coefficient),company.active?'Активна':'Неактивна',company.updated_by??company.created_by,null]);
+            row.cells[history?1:2].classList.add('numeric');
             const name=document.createElement('strong'),id=document.createElement('small');name.textContent=company.name;id.textContent='№'+company.id;row.cells[0].replaceChildren(name,id);
-            const badge=document.createElement('span');badge.className='badge '+(company.active?'ok':'warn');badge.textContent=row.cells[1].textContent;row.cells[1].replaceChildren(badge);
-            const edit=document.createElement('button');edit.type='button';
+            if(!history){
+                const badge=document.createElement('span');badge.className='badge '+(company.active?'ok':'warn');
+                const dot=document.createElement('i');dot.setAttribute('aria-hidden','true');
+                badge.append(dot,document.createTextNode(row.cells[3].textContent));row.cells[3].replaceChildren(badge);
+            }
+            const edit=document.createElement('button');edit.type='button';edit.className='quiet';
             edit.textContent=history&&company.active?'Добавить версию':'Карточка';
             edit.onclick=()=>{
                 if(history&&company.active){
@@ -2751,7 +2762,7 @@ function renderCompanyDirectory(){
                     if(!form.hidden){form.elements.company_id.value=String(company.id);form.elements.coefficient.focus();}
                 }else openDirectory('company',company);
             };
-            row.cells[7].replaceChildren(edit);
+            row.cells[5].replaceChildren(edit);
             row.dataset.search=(company.name+' '+company.id+' '+(company.tax_id||'')).toLocaleLowerCase('ru');
             row.dataset.state=company.active?'active':'inactive';
         }

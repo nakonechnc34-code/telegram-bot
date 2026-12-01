@@ -33,7 +33,7 @@ function downloadNative(raw,token,kind,current){
   const field=document.createElement('input');field.type='hidden';field.name=name;field.value=value;form.append(field);
  }
  document.body.append(form);
- try{form.submit()}finally{form.remove()}
+ try{form.submit()}finally{setTimeout(()=>form.remove(),1000)}
 }
 async function pdfFile(raw,token,current){
  const id=reportId(raw);

@@ -72,6 +72,14 @@ def control_allowed(user):
             and bool(user.get("is_admin") or _is_tu(user) or control_is_us(user) or is_mystery_guest(user)
                      or is_auditor(user) or perms.get("control_view_all") is True or perms.get("control_manage") is True))
 
+def receipt_id(value):
+    if isinstance(value,str) and value.isascii() and value.isdecimal() and len(value)<=19:
+        value=int(value)
+    if not valid_control_id(value):
+        raise ValueError("invalid_id")
+    return value
+
+
 def receipt_required(user):
     return is_auditor(user)
 
@@ -1086,8 +1094,8 @@ async def list_receipts(request):
     try:
         body = await request.json()
         before = body.get("before") if isinstance(body,dict) else None
-        if before is not None and not valid_control_id(before):
-            raise ValueError()
+        if before is not None:
+            before=receipt_id(before)
     except (ValueError,TypeError):
         return web.json_response({"error":"invalid_id"},status=400,headers=NO_STORE)
     scope = await completed_report_scope(user)
@@ -1113,9 +1121,7 @@ async def receipt_file(request):
         return web.json_response({"error":"forbidden"},status=403,headers=NO_STORE)
     try:
         body=await request.json()
-        cid=body.get("id")
-        if not valid_control_id(cid):
-            raise ValueError()
+        cid=receipt_id(body.get("id"))
     except (ValueError,TypeError,AttributeError):
         return web.json_response({"error":"invalid_id"},status=400,headers=NO_STORE)
     scope=await completed_report_scope(user)

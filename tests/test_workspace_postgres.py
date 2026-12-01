@@ -124,7 +124,7 @@ def test_workspace_single_moderation_replay(workspace_db, monkeypatch, handler, 
 def test_workspace_all_permissions_postgres(workspace_db, monkeypatch):
     superadmin(monkeypatch, core)
     grants = dict.fromkeys(PERM_KEYS, True)
-    assert len(grants) == 27
+    assert len(grants) == 28 and grants["control_receipts_view"] is True
     assert asyncio.run(core.handle_admin_set_permissions(req({"user_id":2,"permissions":grants}))).status == 200
     assert read(workspace_db,"SELECT permissions FROM users WHERE user_id=2") == [(grants,)]
     for target in (1,3,4,999):

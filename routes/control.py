@@ -693,7 +693,7 @@ async def operational_report(request):
                 ORDER BY c.completed_at DESC,c.id DESC LIMIT 5""",
                 row["restaurant_key"], row["version_id"], row["completed_at"],row["id"],guest_id)
             tasks = []
-            if guest_id is None:
+            if guest_id is None and not pdf:
                 tasks = await conn.fetch("""SELECT t.id,t.question_key,t.status,t.due_at,
                     COALESCE(t.due_at<NOW() AND t.status!='closed',FALSE) AS overdue,
                     ARRAY(SELECT p.id::text FROM control_task_photos p WHERE p.task_id=t.id
@@ -719,34 +719,19 @@ async def operational_report(request):
                     row["version_id"],row["completed_at"],row["id"])
             evidence = {}
             if pdf and not pending:
-                # The photo list is derived only from the authorized check and tasks.
-                # Latest correction photo per task; all original check photos.
-                # Bound both count and bytes before loading binary content.
+                # PDF contains original audit evidence only. Correction evidence remains online.
                 before_ids = [p["id"] for p in photo_rows]
-                after_ids = [int(t["after_photo_ids"][0]) for t in tasks if t["after_photo_ids"]]
-                if len(before_ids)+len(after_ids)>200:
+                if len(before_ids)>200:
                     return web.json_response({"error":"report_photo_limit"},status=413,headers=NO_STORE)
                 before_meta = await conn.fetch("""SELECT id,octet_length(content) AS size
                     FROM control_check_photos WHERE check_id=$1 AND id=ANY($2::bigint[])""",
                     row["id"],before_ids)
-                after_meta = await conn.fetch("""SELECT p.id,octet_length(p.content) AS size
-                    FROM control_task_photos p JOIN control_tasks t ON t.id=p.task_id
-                    WHERE t.check_id=$1 AND p.id=ANY($2::bigint[])
-                    AND ($3::boolean OR t.assignee_id=$4)""",row["id"],after_ids,
-                    completed_report_task_view(user),user["user_id"]) if after_ids else []
-                if sum(p["size"] or 0 for p in [*before_meta,*after_meta])>40*1024*1024:
+                if sum(p["size"] or 0 for p in before_meta)>40*1024*1024:
                     return web.json_response({"error":"report_photo_limit"},status=413,headers=NO_STORE)
-                for kind,metadata in (("before",before_meta),("after",after_meta)):
-                    for p in metadata:
-                        if kind=="before":
-                            raw = await conn.fetchval("SELECT content FROM control_check_photos WHERE id=$1 AND check_id=$2",p["id"],row["id"])
-                        else:
-                            raw = await conn.fetchval("""SELECT p.content FROM control_task_photos p
-                                JOIN control_tasks t ON t.id=p.task_id WHERE p.id=$1 AND t.check_id=$2
-                                AND ($3::boolean OR t.assignee_id=$4)""",p["id"],row["id"],
-                                completed_report_task_view(user),user["user_id"])
-                        if raw is not None:
-                            evidence[(kind,str(p["id"]))] = bytes(raw)
+                for p in before_meta:
+                    raw = await conn.fetchval("SELECT content FROM control_check_photos WHERE id=$1 AND check_id=$2",p["id"],row["id"])
+                    if raw is not None:
+                        evidence[("before",str(p["id"]))] = bytes(raw)
             generated_at = await conn.fetchval("SELECT NOW()")
     definition = json.loads(row["definition"]) if isinstance(row["definition"],str) else row["definition"]
     answers = json.loads(row["answers"]) if isinstance(row["answers"],str) else row["answers"]
@@ -755,7 +740,8 @@ async def operational_report(request):
     repeats = compare_repeats(definition,sections,history,report_sections) if guest_id is None else None
     if pending:
         hide_unreviewed_report_evidence(sections)
-    result = build_report(row,definition,sections,history,tasks,generated_at,network,repeats)
+    result = build_report(row,definition,sections,history,tasks,generated_at,network,repeats,
+                          include_correction_summary=not pdf)
     result["privacy_pending"] = pending
     result["report_revision"] = row.get("report_revision",0)
     result["review_required"] = review_required

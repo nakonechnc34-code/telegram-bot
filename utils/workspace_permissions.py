@@ -29,5 +29,5 @@ def workspace_permission_summary(user):
     result["control_access"] = ("role" if superadmin else "direct") if control_allowed(user) else "none"
     result["control_view_all"] = ("role" if superadmin or _is_tu(user) else "direct") if control_network_view(user) else "none"
     result["control_manage"] = ("role" if superadmin or _is_tu(user) else "direct") if task_manager(user) else "none"
-    result["control_receipts_view"] = "direct" if receipt_viewer({**user,"control_client_kind":"desktop"}) else "none"
+    result["control_receipts_view"] = ("role" if superadmin else "direct") if receipt_viewer({**user,"control_client_kind":"desktop"}) else "none"
     return result

@@ -125,6 +125,10 @@ test('Desktop analytics shows correction cohorts and recurring tasks for chosen 
 for(const mobileWidth of [320,390,430]){
 test('Mobile audit saves, restores, reports and submits correction '+mobileWidth,async({page})=>{
  await page.setViewportSize({width:mobileWidth,height:844});
+ await page.addInitScript(()=>{
+  Object.defineProperty(navigator,'canShare',{configurable:true,value:data=>data.files?.length===1&&data.files[0] instanceof File});
+  Object.defineProperty(navigator,'share',{configurable:true,value:async data=>{window.sharedPDF={keys:Object.keys(data),name:data.files[0].name,type:data.files[0].type,bytes:await data.files[0].text()}}});
+ });
  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0uUAAAAASUVORK5CYII=','base64');
  const definition={title:'Аудит кухни',receipt_required:true,sections:[{title:'Кухня',questions:[
   {text:'Маркировка',type:'yes_no_na',weight:5,required:true}
@@ -192,13 +196,14 @@ test('Mobile audit saves, restores, reports and submits correction '+mobileWidth
  await expect(page.locator('.control-report')).toContainText('50%');
  await expect(page.locator('.control-report')).toContainText('Выше нормы');
  await expect(page.locator('.control-report')).toContainText('Нарушение');
- await expect(page.getByRole('link',{name:'Открыть Operational 3.0'})).toHaveAttribute('href','/control/operational#id=7');
+ await expect(page.getByRole('link',{name:'Открыть Operational 3.0'})).toHaveCount(0);
  const download=page.waitForEvent('download');
  await page.getByRole('button',{name:'Скачать PDF',exact:true}).click();
- expect((await download).suggestedFilename()).toBe('WOKKER-Operational-7.pdf');
- await page.getByRole('button',{name:'Поделиться ссылкой'}).click();
- await expect(page.getByLabel('Защищённая ссылка')).toHaveValue('https://wokkeruser.ru/control/operational#id=7');
- await expect(page.getByRole('button',{name:'Печать базового отчёта'})).toBeVisible();
+ expect((await download).suggestedFilename()).toBe('WOKKER-Отчёт-7.pdf');
+ await page.getByRole('button',{name:'Поделиться PDF',exact:true}).click();
+ await expect.poll(()=>page.evaluate(()=>window.sharedPDF)).toEqual({keys:['files'],name:'WOKKER-Отчёт-7.pdf',type:'application/pdf',bytes:'%PDF-1.4\n%%EOF'});
+ await expect(page.getByRole('button',{name:'Поделиться ссылкой'})).toHaveCount(0);
+ await expect(page.getByRole('button',{name:'Печать базового отчёта'})).toHaveCount(0);
  await fitsViewport(page);
  if(mobileWidth===390)await capture(page,'06-mobile-report');
  await page.locator('#navigation button[data-page=corrections]').click();
@@ -423,27 +428,33 @@ test('Desktop report integrates Operational download, share and authorized onlin
  await expect(page.locator('#desktopOverview')).toBeVisible();
  await page.locator('#checks').click();
  await page.locator('#checkList').getByRole('button',{name:'Отчёт',exact:true}).click();
- await expect(page.getByRole('link',{name:'Открыть Operational 3.0'})).toBeVisible();
+ await expect(page.getByRole('dialog',{name:'Отчёт о визите'})).toBeVisible();
+ await expect(page.getByRole('link',{name:'Открыть Operational 3.0'})).toHaveCount(0);
+ await expect(page.getByRole('button',{name:'Печать базового отчёта'})).toHaveCount(0);
+ await expect(page.locator('#checkForm')).toBeHidden();
  await page.getByRole('button',{name:'Скачать PDF',exact:true}).click();
  await expect(page.locator('.operational-actions [role=status]')).toContainText('Доступ запрещён');
  expect(downloads).toBe(0);
  mode='success';
  const downloaded=page.waitForEvent('download');
  await page.getByRole('button',{name:'Скачать PDF',exact:true}).click();
- expect((await downloaded).suggestedFilename()).toBe('WOKKER-Operational-42.pdf');
+ expect((await downloaded).suggestedFilename()).toBe('WOKKER-Отчёт-42.pdf');
  await page.getByRole('button',{name:'Поделиться ссылкой'}).click();
  await expect(page.getByLabel('Защищённая ссылка')).toHaveValue('https://wokkeruser.ru/control/operational#id=42');
  await capture(page,'16-desktop-operational-actions');
  mode='late';
  await page.getByRole('button',{name:'Скачать PDF',exact:true}).click();
  await pending;
+ await page.getByRole('dialog').getByRole('button',{name:'Закрыть',exact:true}).click();
+ await expect(page.getByRole('dialog')).toHaveCount(0);
  await page.locator('#home').click();
  await expect(page.locator('#checksPanel')).toBeHidden();
  const finished=page.waitForResponse(response=>response.url().endsWith('/api/control/checks/operational/pdf'));
  release();await finished;
  await page.locator('#checks').click();
  await page.locator('#checkList').getByRole('button',{name:'Отчёт',exact:true}).click();
- await page.getByRole('link',{name:'Открыть Operational 3.0'}).click();
+ await page.getByRole('dialog').getByRole('button',{name:'Закрыть',exact:true}).click();
+ await page.goto('http://control-v3.test/control/operational#id=42');
  await expect(page).toHaveURL('http://control-v3.test/control/operational#id=42');
  await expect(page.getByText('CI summary')).toBeVisible();
  expect(downloads).toBe(1);
@@ -811,4 +822,106 @@ test('Private receipt registry shows audit and restaurant, previews and download
  await expect(page.locator('#receiptPreview img')).toHaveCount(0);
  allowed=false;await page.reload();
  await expect(page.locator('#receipts')).toBeHidden();
+});
+
+
+test('Desktop sidebar keeps receipt navigation and brand aligned at both desktop widths',async({page})=>{
+ await page.setViewportSize({width:1440,height:960});
+ await mount(page,key=>{
+  if(key==='me')return{full_name:'Тест',client_kind:'desktop',template_editor:true,can_assign:true,can_view_receipts:true};
+  if(key==='restaurants')return{restaurants:[]};
+  if(key==='analytics')return{summary:{average_score:null,completed:0,tasks_created:0,critical_tasks:0,overdue_now:0},restaurants:[]};
+  if(key==='analytics/trends')return{current:{average_score:null},previous:{average_score:null},daily:[]};
+  if(key==='receipts')return{receipts:[],more:false};
+  return{};
+ });
+ await page.addInitScript(()=>sessionStorage.setItem('wokker_control_token','test'));
+ await page.goto('http://control-v3.test/control');
+ await expect(page.locator('#desktopOverview')).toBeVisible();
+ await expect(page.locator('#receipts')).toBeVisible();
+ async function geometry(){
+  const data=await page.locator('#app aside').evaluate(aside=>{
+   const buttons=[...aside.querySelectorAll('button:not([hidden])')].filter(b=>b.getClientRects().length).map(button=>{
+    const rect=button.getBoundingClientRect(),icon=button.querySelector('svg'),style=getComputedStyle(button);
+    const ir=icon?.getBoundingClientRect();
+    return {id:button.id,width:rect.width,height:rect.height,x:rect.x,iconWidth:ir?.width,iconHeight:ir?.height,iconX:ir?.x,iconCenter:ir?ir.y+ir.height/2-rect.y-rect.height/2:null,font:style.fontSize,weight:style.fontWeight,background:style.backgroundColor};
+   });
+   const mark=aside.querySelector('.brand-mark'),brand=aside.querySelector('.desktop-brand'),mr=mark.getBoundingClientRect(),text=brand.querySelector('div').getBoundingClientRect();
+   return{buttons,mark:{width:mr.width,height:mr.height,transform:getComputedStyle(mark).transform,centerOffset:mr.y+mr.height/2-text.y-text.height/2},scrollWidth:aside.scrollWidth,clientWidth:aside.clientWidth};
+  });
+  const first=data.buttons.find(b=>b.id==='home'),receipt=data.buttons.find(b=>b.id==='receipts');
+  expect(receipt).toBeDefined();
+  for(const item of data.buttons){
+   expect(item.height).toBeCloseTo(44,0);
+   expect(item.width).toBeCloseTo(first.width,0);
+   expect(item.x).toBeCloseTo(first.x,0);
+   expect(item.iconWidth).toBeCloseTo(19,0);
+   expect(item.iconHeight).toBeCloseTo(19,0);
+   expect(item.iconX).toBeCloseTo(first.iconX,0);
+   expect(item.iconCenter).toBeCloseTo(0,0);
+   expect(item.font).toBe(first.font);
+   expect(item.weight).toBe(first.weight);
+  }
+  expect(data.mark.width).toBeCloseTo(41,0);
+  expect(data.mark.height).toBeCloseTo(41,0);
+  expect(data.mark.transform).toBe('none');
+  expect(data.mark.centerOffset).toBeCloseTo(0,0);
+  expect(data.scrollWidth).toBeLessThanOrEqual(data.clientWidth);
+  return data;
+ }
+ let initial=await geometry();
+ expect(initial.buttons.find(b=>b.id==='receipts').background).toBe('rgba(0, 0, 0, 0)');
+ await page.locator('#receipts').click();
+ await expect(page.locator('#receipts')).toHaveAttribute('aria-current','page');
+ await expect(page.locator('#receiptsPanel')).toBeVisible();
+ await geometry();
+ await capture(page,'14-desktop-sidebar-receipts');
+ await page.setViewportSize({width:900,height:700});
+ await geometry();
+ await expect(page.locator('#receipts')).toHaveAttribute('aria-current','page');
+});
+
+
+test('Authorized manager returns a visit to its original auditor from a separate report window',async({page})=>{
+ await page.setViewportSize({width:1440,height:960});
+ let state='active',revision=0,reason='',privileged=true;const calls=[];
+ const at='2026-12-01T10:00:00Z',definition={title:'Гостевой визит',sections:[]};
+ const check=()=>({id:42,title:definition.title,definition,restaurant_name:'Океания',restaurant_key:'a',due_at:at,completed_at:state==='active'?at:null,state,revision,score:state==='active'?90:null});
+ await mount(page,(key,req)=>{
+  if(key==='me')return{full_name:'Тест',can_manage_reports:privileged,client_kind:'desktop'};
+  if(key==='restaurants')return{restaurants:[{key:'a',name:'Океания'}]};
+  if(key==='analytics')return{summary:{average_score:90,completed:1,tasks_created:0,critical_tasks:0,overdue_now:0},restaurants:[]};
+  if(key==='analytics/trends')return{current:{average_score:90},previous:{average_score:null},daily:[]};
+  if(key==='checks/registry')return{checks:[check()],more:false};
+  if(key==='checks/report')return{report:{...check(),version:1,summary:{earned:9,possible:10,passed:1,failed:0,excluded:0,evidence:0,unanswered:0,unknown:0},sections:[]}};
+  if(key==='reports/manage/change'){
+   const body=req.postDataJSON();calls.push(body);
+   expect(privileged).toBe(true);expect(body).toEqual({id:42,revision:0,action:'rework',reason:'Уточните приветствие'});
+   state='rework';revision++;reason=body.reason;return{id:42,revision,state,score:null};
+  }
+  return{};
+ });
+ await page.addInitScript(()=>sessionStorage.setItem('wokker_control_token','test'));
+ await page.goto('http://control-v3.test/control');
+ await page.locator('#checks').click();
+ await page.locator('#checkList').getByRole('button',{name:'Отчёт',exact:true}).click();
+ const dialog=page.getByRole('dialog',{name:'Отчёт о визите'});
+ await expect(dialog).toBeVisible();
+ await dialog.getByRole('button',{name:'Вернуть аудитору'}).click();
+ await dialog.getByRole('button',{name:'Отправить на доработку'}).click();
+ await expect(dialog).toContainText('Укажите, что нужно исправить.');
+ expect(calls).toHaveLength(0);
+ await dialog.getByLabel('Причина возврата').fill('Уточните приветствие');
+ await dialog.getByRole('button',{name:'Отправить на доработку'}).click();
+ await expect(dialog).toHaveCount(0);
+ await expect(page.locator('#checkList')).toContainText('На доработке');
+ expect(reason).toBe('Уточните приветствие');
+ expect(calls).toHaveLength(1);
+ state='active';privileged=false;await page.reload();
+ await page.locator('#checks').click();
+ await page.locator('#checkList').getByRole('button',{name:'Отчёт',exact:true}).click();
+ await expect(dialog).toBeVisible();
+ await expect(dialog.getByRole('button',{name:'Вернуть аудитору'})).toHaveCount(0);
+ await dialog.getByRole('button',{name:'Закрыть',exact:true}).click();
+ await expect(dialog).toHaveCount(0);
 });

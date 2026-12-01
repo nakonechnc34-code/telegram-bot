@@ -87,6 +87,8 @@ def receipt_required(definition):
 def receipt_viewer(user):
     if not control_allowed(user) or is_mystery_guest(user) or not desktop_session(user):
         return False
+    if user.get("is_super_admin"):
+        return True
     perms = user.get("permissions")
     if isinstance(perms, str):
         try:
@@ -955,7 +957,7 @@ def validate_check_draft(definition, draft):
 
 
 async def locked_check_draft(conn, cid, scope, user):
-    return await conn.fetchrow("""SELECT c.id,c.completed_at,c.draft_payload,c.draft_revision,v.definition
+    return await conn.fetchrow("""SELECT c.id,c.completed_at,c.draft_payload,c.draft_revision,c.report_state,v.definition
         FROM control_checks c JOIN control_template_versions v ON v.id=c.version_id
         WHERE c.id=$1 AND c.restaurant_key IN (SELECT key FROM restaurants WHERE COALESCE(force_status, 'open') <> 'closed' AND lower(btrim(key)) <> 'office' AND lower(btrim(name)) <> 'офис') AND (c.self_started_by IS NULL OR c.self_started_by=$4) AND (c.report_state='active' OR (c.report_state='rework' AND c.rework_by=$4)) AND (CASE WHEN $3::bigint IS NOT NULL
             THEN c.guest_id=$3 AND v.definition->>'category'='mystery_guest'
@@ -1019,7 +1021,8 @@ async def check_draft(request):
                 return web.json_response({"revision": revision}, headers=NO_STORE)
             draft = await private_check_draft(conn,row["id"],user["user_id"])
             photos = await conn.fetch("SELECT id,question_key,gallery_slot FROM control_check_photos WHERE check_id=$1 ORDER BY question_key,gallery_slot", row["id"])
-            return web.json_response({"revision": revision, "draft": draft,
+            retained_receipt = row.get("report_state") == "rework" and await conn.fetchval("SELECT EXISTS(SELECT 1 FROM control_check_receipts WHERE check_id=$1)",row["id"])
+            return web.json_response({"revision": revision, "draft": draft, **({"retained_receipt": True} if retained_receipt else {}),
                                       "photo_keys": list(dict.fromkeys(p["question_key"] for p in photos)),
                                       "photos": [{"id": str(p["id"]), "question_key": p["question_key"], "gallery_slot": p["gallery_slot"]} for p in photos]}, headers=NO_STORE)
 
@@ -1057,7 +1060,8 @@ async def complete_check(request):
                 score,violations=score_check(definition,body.get("answers"),{p["question_key"] for p in photos})
             except ValueError as exc:
                 return web.json_response({"error":str(exc)},status=400,headers=NO_STORE)
-            if receipt_required(definition):
+            retained_receipt = row.get("report_state") == "rework" and await conn.fetchval("SELECT EXISTS(SELECT 1 FROM control_check_receipts WHERE check_id=$1)",row["id"])
+            if receipt_required(definition) and not retained_receipt:
                 import base64
                 encoded=body.get("receipt")
                 if not encoded:
@@ -2480,13 +2484,13 @@ async def manage_report_photo(request):
 
 @routes.post("/api/control/reports/manage/change")
 async def manage_report_change(request):
-    # Selective rollback of 5.2: retain the 5.4 registry lifecycle only.
+    # Allow explicit return to the original auditor; direct edits and void remain disabled.
     return await _apply_report_change(request, allow_legacy=False)
 
 
 async def _apply_report_change(request, *, allow_legacy=False):
-    """Legacy transitions are retained internally for historical-state regression fixtures.
-    No public route enables them.
+    """Public lifecycle supports trash, restore and auditor rework only.
+    Direct editing and void remain internal regression fixtures.
     """
     import base64
     user=await control_user(request)
@@ -2497,7 +2501,7 @@ async def _apply_report_change(request, *, allow_legacy=False):
         cid,expected,action,reason=body["id"],body["revision"],body["action"],body["reason"]
         if not valid_control_id(cid) or not valid_draft_revision(expected) or action not in ("edit","void","trash","restore","rework") or not isinstance(reason,str) or not 1<=len(reason.strip())<=4000:
             raise ValueError()
-        if not allow_legacy and action not in ("trash", "restore"):
+        if not allow_legacy and action not in ("trash", "restore", "rework"):
             return report_error("report_action_disabled", 403)
         if not allow_legacy and ("answers" in body or "photo_change" in body):
             return report_error("invalid_request")

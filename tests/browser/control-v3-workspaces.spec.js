@@ -2,6 +2,20 @@ const {test,expect}=require('@playwright/test');
 const fs=require('node:fs');const path=require('node:path');
 const root=path.resolve(__dirname,'../../frontend');
 const captures=path.resolve(__dirname,'control-visual-review');
+async function choosePhoto(page,trigger,file,source){
+ await trigger.click();
+ const menu=page.getByRole('dialog',{name:'Источник фотографии'});
+ await expect(menu).toBeVisible();
+ await expect(menu.getByRole('button',{name:/Сделать фото/})).toBeVisible();
+ await expect(menu.getByRole('button',{name:/Выбрать из галереи/})).toBeVisible();
+ const pending=page.waitForEvent('filechooser');
+ await menu.locator('[data-source="'+source+'"]').click();
+ const chooser=await pending;
+ expect(await chooser.element().getAttribute('accept')).toBe(source==='camera'?'image/*':'image/jpeg,image/png');
+ expect(await chooser.element().getAttribute('capture')).toBe(source==='camera'?'environment':null);
+ await chooser.setFiles(file);
+ await expect(menu).toHaveCount(0);
+}
 async function fitsViewport(page){
  const width=page.viewportSize().width;
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
@@ -180,17 +194,17 @@ test('Mobile audit saves, restores, reports and submits correction '+mobileWidth
  await expect(page.locator('#status')).toContainText('Заполните обязательные поля');
  expect(completed).toBe(false);
  const temperatureCard=page.locator('.audit-question-card').filter({has:page.getByRole('heading',{name:'Температура холодильника'})});
- await expect(temperatureCard.locator('input[type=file][capture]')).toHaveCount(0);
- await expect(temperatureCard.locator('input[type=file]:not([hidden])')).toHaveAttribute('accept','image/jpeg,image/png');
- await temperatureCard.locator('input[type=file]:not([hidden])').setInputFiles({name:'evidence.png',mimeType:'image/png',buffer:png});
+ await choosePhoto(page,temperatureCard.getByRole('button',{name:'Добавить фото',exact:true}),{name:'evidence.png',mimeType:'image/png',buffer:png},mobileWidth===390?'camera':'gallery');
 
  await expect(page.locator('#view')).toContainText('Фото загружено');
  await page.getByRole('button',{name:'Завершить проверку'}).click();
  await expect(page.locator('#status')).toContainText('Прикрепите чек');
  expect(completed).toBe(false);
- const receiptInput=page.getByLabel('Прикрепить чек',{exact:true});
- await expect(receiptInput).not.toHaveAttribute('capture',/./);
- await receiptInput.setInputFiles({name:'receipt.png',mimeType:'image/png',buffer:png});
+ const receiptButton=page.getByRole('button',{name:'Прикрепить чек',exact:true});
+ await receiptButton.click();
+ await page.getByRole('dialog',{name:'Источник фотографии'}).getByRole('button',{name:'Отмена',exact:true}).click();
+ await expect(page.getByRole('dialog',{name:'Источник фотографии'})).toHaveCount(0);
+ await choosePhoto(page,receiptButton,{name:'receipt.png',mimeType:'image/png',buffer:png},mobileWidth===390?'gallery':'camera');
  await page.getByRole('button',{name:'Завершить проверку'}).click();
  await page.locator('.audit-history-row').click();
  await expect(page.locator('.control-report')).toContainText('50%');
@@ -209,8 +223,7 @@ test('Mobile audit saves, restores, reports and submits correction '+mobileWidth
  await page.locator('#navigation button[data-page=corrections]').click();
  await page.getByRole('button',{name:'Взять в работу'}).click();
  await page.getByLabel('Что исправлено?',{exact:true}).fill('Исправлено');
- await expect(page.locator('input[type=file][capture]')).toHaveCount(0);
- await page.locator('input[type=file]').setInputFiles({name:'after.png',mimeType:'image/png',buffer:png});
+ await choosePhoto(page,page.getByRole('button',{name:'Фото устранения',exact:true}),{name:'after.png',mimeType:'image/png',buffer:png},mobileWidth===390?'camera':'gallery');
  await page.getByRole('button',{name:'Отправить на проверку'}).click();
  await expect(page.locator('#view')).toContainText('Ожидает подтверждения на сайте');
  await expect(page.locator('#status')).toHaveAttribute('data-kind','success');
@@ -483,7 +496,7 @@ test('Mobile serializes evidence uploads across question cards',async({page})=>{
  await page.getByRole('button',{name:'Начать проверку'}).click();
  const first=page.locator('.audit-question-card').filter({has:page.getByRole('heading',{name:'Фото первое',exact:true})});
  const second=page.locator('.audit-question-card').filter({has:page.getByRole('heading',{name:'Фото второе',exact:true})});
- const selectPhoto=card=>card.locator('input[type=file]:not([hidden])').setInputFiles({name:'evidence.png',mimeType:'image/png',buffer:png});
+ const selectPhoto=card=>card.locator('.photo-source-gallery').first().setInputFiles({name:'evidence.png',mimeType:'image/png',buffer:png});
  await selectPhoto(first);
  await pending;
  try{
@@ -530,9 +543,9 @@ test('Mobile gallery confirms uncertain upload, restores five photos and replace
  const evidence=page.locator('.audit-evidence');
  const file={name:'evidence.png',mimeType:'image/png',buffer:png};
  await expect(evidence.locator('.audit-photo-add')).toHaveText('+ Добавить фото');
- await expect(evidence.locator('input[type=file]')).toHaveCount(2);
- await expect(evidence.locator('input[type=file][capture]')).toHaveCount(0);
- const choose=()=>evidence.locator('input[type=file]:not([hidden])').setInputFiles(file);
+ await expect(evidence.locator('input[type=file]')).toHaveCount(4);
+ await expect(evidence.locator('input[type=file][capture=environment]')).toHaveCount(2);
+ const choose=()=>choosePhoto(page,evidence.getByRole('button',{name:'Добавить фото',exact:true}),file,'gallery');
  await choose();
  await expect(evidence.getByRole('button',{name:'Повторить загрузку'})).toBeVisible();
  expect(photos).toHaveLength(1);
@@ -543,7 +556,7 @@ test('Mobile gallery confirms uncertain upload, restores five photos and replace
  expect(attempts[1]).toEqual(attempts[0]);
  for(let i=2;i<=5;i++){await choose();await expect(evidence.locator('summary')).toContainText(i+'/5')}
  await expect(evidence.locator('.audit-photo-thumb')).toHaveCount(5);
- await expect(evidence.locator('input[type=file]:not([hidden])')).toBeDisabled();
+ await expect(evidence.locator('button.audit-photo-add')).toBeDisabled();
  await expect(evidence.locator('.audit-photo-add')).toHaveText('Добавлено 5 из 5 фото');
  await expect.poll(()=>evidence.locator('.audit-photo-thumb img').evaluateAll(imgs=>imgs.every(img=>img.complete&&img.naturalWidth===96))).toBe(true);
  await fitsViewport(page);
@@ -554,9 +567,15 @@ test('Mobile gallery confirms uncertain upload, restores five photos and replace
  await evidence.locator('.audit-photo-thumb').nth(1).click();
  const dialog=page.locator('dialog[open]');
  await expect(dialog).toBeVisible();
- const chooser=page.waitForEvent('filechooser');
  await dialog.getByRole('button',{name:'Заменить фото'}).click();
- await (await chooser).setFiles(file);
+ const sourceMenu=page.getByRole('dialog',{name:'Источник фотографии'});
+ await expect(sourceMenu).toBeVisible();
+ const chooser=page.waitForEvent('filechooser');
+ await sourceMenu.locator('[data-source=camera]').click();
+ const replacement=await chooser;
+ expect(await replacement.element().getAttribute('capture')).toBe('environment');
+ expect(await replacement.element().getAttribute('aria-label')).toBe('Заменить фото — камера');
+ await replacement.setFiles(file);
  await expect(page.locator('#status')).toContainText('Фото сохранено');
  expect(photos.map(p=>p.id)).toEqual(before);
  expect(attempts.at(-1).gallery_slot).toBe(1);
@@ -568,7 +587,7 @@ test('Mobile gallery confirms uncertain upload, restores five photos and replace
  await expect.poll(()=>evidence.locator('.audit-photo-thumb img').evaluateAll(imgs=>imgs.every(img=>img.complete&&img.naturalWidth===96))).toBe(true);
  await expect(evidence.locator('.audit-photo-saved')).toHaveCount(4);
  expect(photos.map(p=>p.id)).toEqual(before.filter((_,i)=>i!==1));
- await expect(evidence.locator('input[type=file]:not([hidden])')).toBeEnabled();
+ await expect(evidence.locator('button.audit-photo-add')).toBeEnabled();
  await fitsViewport(page);
  if(process.env.CI)await capture(page,'mobile-51-gallery');
 });

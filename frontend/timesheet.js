@@ -1510,6 +1510,16 @@ function approvalFlow(status){
     }
     return flow;
 }
+function approvalOptions(data){
+    const options=[];
+    if(data.can_confirm_tu && ['draft','returned'].includes(data.status))options.push(['tu_confirm','Утвердить от имени ТУ']);
+    if(data.can_submit && data.status==='tu_approved')options.push(['submit','Отправить HR']);
+    if(data.can_approve&&data.status==='pending')options.push(['approve','Утвердить HR']);
+    if(data.can_review&&data.status==='pending')options.push(['return','Вернуть на доработку']);
+    if(data.can_review&&data.status==='approved')options.push(['reopen','Открыть повторно']);
+    return options;
+}
+
 async function loadApprovalOverview() {
     const list = byId('approval-cards'), version = ++approvalOverviewVersion;
     const month = byId('approval-month').value, selected = byId('approval-restaurant').value;
@@ -1531,13 +1541,19 @@ async function loadApprovalOverview() {
             const button = document.createElement('button');
             button.type = 'button';
             button.className = 'quiet';
-            button.textContent = 'Открыть согласование';
-            button.onclick = () => {
+            button.textContent = 'История согласования';
+            const openDetails = async (action) => {
                 byId('approval-restaurant').value = item.key;
                 byId('approval-comment').value = '';
-                loadApproval();
-                byId('approval-details').scrollIntoView({block:'nearest'});
+                await loadApproval();
+                if (byId('approval-restaurant').value !== item.key || byId('approval-month').value !== month || byId('approval-panel').hidden) return;
+                const target = action ? byId('approval-actions').querySelector('[data-approval-action="'+action+'"]') : byId('approval-history-section');
+                if (target && !target.hidden) {
+                    target.scrollIntoView({block:'nearest'});
+                    if (action) target.focus();
+                } else byId('approval-details').scrollIntoView({block:'nearest'});
             };
+            button.onclick = () => openDetails();
             const head=document.createElement('div'), actions=document.createElement('div');
             const identity=document.createElement('div'), territory=document.createElement('p');
             territory.className='muted';
@@ -1546,7 +1562,15 @@ async function loadApprovalOverview() {
             territory.textContent=staffTerritory(item.key)+' · '+hoursLabel;
             identity.append(title,territory);
             head.className='panelhead';head.append(identity,badge);
-            actions.className='actions';actions.append(button);
+            actions.className='actions';
+            for(const [action,label] of approvalOptions(item)){
+                const control=document.createElement('button');
+                control.type='button';control.textContent=label;
+                if(['tu_confirm','submit','approve'].includes(action))control.className='primary';
+                control.onclick=()=>openDetails(action);
+                actions.append(control);
+            }
+            actions.append(button);
             card.append(head,approvalFlow(item.status),actions);
             list.append(card);
         }
@@ -1588,15 +1612,10 @@ async function loadApproval(){
             if(h.comment){const comment=document.createElement('p');comment.textContent=h.comment;entry.append(comment);}
             history.append(entry);
         }
-        const options=[];
-        if(data.can_confirm_tu && ['draft','returned'].includes(data.status))options.push(['tu_confirm','Утвердить от имени ТУ']);
-        if(data.can_submit && data.status==='tu_approved')options.push(['submit','Отправить HR']);
-        if(data.can_approve&&data.status==='pending')options.push(['approve','Утвердить HR']);
-        if(data.can_review&&data.status==='pending')options.push(['return','Вернуть на доработку']);
-        if(data.can_review&&data.status==='approved')options.push(['reopen','Открыть повторно']);
+        const options=approvalOptions(data);
         byId('approval-comment-field').hidden=!options.length;
         for(const [action,label] of options){
-            const button=document.createElement('button');button.type='button';button.textContent=label;
+            const button=document.createElement('button');button.type='button';button.textContent=label;button.dataset.approvalAction=action;
             if(['tu_confirm','submit','approve'].includes(action))button.className='primary';
             button.addEventListener('click',async()=>{
                 const comment=byId('approval-comment').value.trim();

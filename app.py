@@ -111,6 +111,7 @@ def run_migrations():
                 cur.execute("ALTER TABLE standards ADD COLUMN IF NOT EXISTS image_url TEXT;")
                 cur.execute("ALTER TABLE standards ADD COLUMN IF NOT EXISTS file_name TEXT;")
                 cur.execute((migrations / "032_legacy_grant_invalidation.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "033_medical_documents.sql").read_text(encoding="utf-8"))
 
                 # Compatibility with pre-existing news, standards and certification tables.
                 cur.execute((migrations / "003_content_schema_compat.sql").read_text(encoding="utf-8"))

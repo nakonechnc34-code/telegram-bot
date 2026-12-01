@@ -60,7 +60,7 @@ def test_login_uses_locked_current_user(monkeypatch, kind, guest):
     conn.execute = AsyncMock()
     monkeypatch.setattr(control.db, "get_pool", lambda app: pool)
     path = "/api/control/login" if guest or kind == "desktop" else "/api/control/mobile/login"
-    req = SimpleNamespace(app={}, path=path, json=AsyncMock(return_value={"login":"test", "password":"test"}))
+    req = SimpleNamespace(app={}, path=path, headers={}, json=AsyncMock(return_value={"login":"test", "password":"test"}))
     assert asyncio.run(control.login(req)).status == 200
     assert "FOR UPDATE" in conn.fetchrow.call_args.args[0]
     assert conn.execute.call_args.args[-1] == kind

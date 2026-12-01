@@ -2570,7 +2570,7 @@ def _sync_approval_overview(user, month):
     with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
         cur.execute("WITH effective AS (" + _EFFECTIVE_ATTENDANCE_SQL + """
             ), scoped AS (
-                SELECT r.key,r.name,COALESCE(a.status,'draft') AS status,a.revision
+                SELECT r.key,r.name,r.territory_manager_id,COALESCE(a.status,'draft') AS status,a.revision
                 FROM restaurants r LEFT JOIN timesheet_approvals a
                     ON a.restaurant_key=r.key AND a.month_start=%s
                 WHERE %s OR r.territory_manager_id=%s
@@ -2593,12 +2593,22 @@ def _sync_approval_overview(user, month):
                         AND lower(btrim(COALESCE(u.position,'')))='тайный гость')
                 GROUP BY r.key
             )
-            SELECT r.key,r.name,r.status,
+            SELECT r.key,r.name,r.status,r.territory_manager_id,
                 COALESCE(CASE WHEN r.status='approved' THEN frozen.minutes ELSE live.minutes END,0) AS worked_minutes
             FROM scoped r LEFT JOIN live ON live.key=r.key LEFT JOIN frozen ON frozen.key=r.key
             ORDER BY r.name,r.key
         """, (month,_is_hr_or_super(user),user["user_id"],month,month,month))
-        return cur.fetchall()
+        result = []
+        for record in cur.fetchall():
+            row = dict(record)
+            assigned_tu = bool(_is_tu(user) and row["territory_manager_id"] == user["user_id"])
+            row.pop("territory_manager_id")
+            row.update(can_review=_is_hr_or_super(user),
+                       can_approve=_can_approve_timesheet(user),
+                       can_confirm_tu=assigned_tu and row["status"] in ("draft","returned"),
+                       can_submit=assigned_tu and row["status"] == "tu_approved")
+            result.append(row)
+        return result
 
 
 @routes.get('/api/timesheet/approval/overview')

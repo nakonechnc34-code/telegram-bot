@@ -15,7 +15,7 @@ from utils.auth_helpers import (
     _extract_token, _web_session_hash
 )
 from utils.security import hash_password, verify_password
-from utils.protected_files import serve_protected_upload, upload_directory, register_upload_owner, change_legacy_grant, valid_grant_target
+from utils.protected_files import serve_protected_upload, upload_directory, register_upload_owner, change_legacy_grant, valid_grant_target, inspect_legacy_grants
 from routes.medbooks import (
     compute_medbook_status, entry_status, _mb_items, _sync_get_medbook_refs
 )
@@ -735,3 +735,22 @@ async def handle_legacy_file_grant(request):
     if result in ("changed","unchanged"):
         return web.json_response({"ok": True, "changed": result == "changed"})
     return web.json_response({"error": result}, status={"forbidden":403,"not_found":404,"registered_file":409}.get(result,400))
+
+
+@routes.post('/api/admin/protected-files/inspect')
+async def handle_protected_file_inspect(request):
+    admin, err = await get_admin_user(request)
+    if err:
+        return denied(err)
+    if not _is_hr_or_super(admin):
+        return denied(403)
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"error": "invalid_json"}, status=400)
+    if not isinstance(body, dict) or not valid_grant_target(body.get("filename"),"news",1):
+        return web.json_response({"error": "invalid_target"}, status=400)
+    result = await _run(inspect_legacy_grants, admin["user_id"], body["filename"])
+    if result is None:
+        return denied(403)
+    return web.json_response(result, headers={"Cache-Control":"private, no-store"})

@@ -201,9 +201,25 @@ async function receiptRetry(d,fn,refresh){
   }
  }
 }
+async function commitReceipt(d,payload,body,file,refresh){
+ return receiptRetry(d,async()=>{
+  try{return await api('checks/draft/receipt',body,30000,file||null)}
+  catch(e){
+   if(!e.uncertain&&e.status!==408)throw e;
+   // Check the durable key before retrying an entire small file or finalization.
+   if(active!==d)throw Error('stale');
+   const remote=await api('checks/draft',{id:d.check.id},10000);
+   if(active!==d)throw Error('stale');
+   const key=remote.receipt_key||null;
+   if(key===payload.receipt_key)return{receipt_key:key};
+   if(key!==payload.expected_key){const conflict=Error('receipt_conflict');conflict.status=409;throw conflict}
+   throw e;
+  }
+ },refresh);
+}
 async function transferReceipt(d,payload,file,refresh){
  if(!file||file.size<=RECEIPT_CHUNK_BYTES){
-  return receiptRetry(d,()=>api('checks/draft/receipt',payload,20000,file||null),refresh);
+  return commitReceipt(d,payload,payload,file,refresh);
  }
  let offset=0;
  while(offset<file.size){
@@ -215,7 +231,7 @@ async function transferReceipt(d,payload,file,refresh){
   if(result.receipt_key===payload.receipt_key)return result;
  }
  d.receiptPhase='100% передано. Проверяем и сохраняем чек…';refresh();
- return receiptRetry(d,()=>api('checks/draft/receipt',{...payload,upload_length:file.size},30000),refresh);
+ return commitReceipt(d,payload,{...payload,upload_length:file.size},null,refresh);
 }
 async function stageReceipt(d,file,refresh){
  if(active!==d||d.receiptOperation||d.finishing)return;

@@ -1,5 +1,6 @@
 """Full router and PostgreSQL exercise on the disposable mobile CI database."""
 import asyncio
+import hashlib
 import io
 import json
 import os
@@ -108,7 +109,7 @@ async def request(client, method, path, status, *, token=None, **options):
     async with client.request(method, path, headers=auth(token) if token else {}, **options) as response:
         payload = await (response.json() if response.content_type == "application/json" else response.read())
         assert response.status == status, (path, response.status, payload if response.status >= 400 else "")
-        if path.startswith(PREFIX) or token and token.startswith("wma_"):
+        if path.startswith(PREFIX) or token and len(token) == 47 and token.startswith("wma_"):
             assert response.headers["Cache-Control"] == "no-store"
         return payload
 
@@ -171,6 +172,11 @@ async def authorization(client, pool, users, restaurants, checks):
     finally:
         workbook.close()
     await request(client, "POST", "/api/timesheet/save_cell", 403, token=tokens["super_admin"], json={})
+    legacy = "wma_" + secrets.token_urlsafe(45)
+    await pool.execute("INSERT INTO sales_sessions(token_hash,user_id) VALUES($1,$2)",
+                       hashlib.sha256(legacy.encode()).hexdigest(), users["super_admin"]["id"])
+    await request(client, "POST", "/api/sales/me", 200, token=legacy, json={})
+    await request(client, "GET", PREFIX + "/me", 401, token=legacy)
     web = await login(client, users["super_admin"], path="/api/admin/login")
     await request(client, "GET", PREFIX + "/me", 401, token=web["token"])
     await request(client, "POST", "/api/admin/me", 200, token=web["token"], json={})

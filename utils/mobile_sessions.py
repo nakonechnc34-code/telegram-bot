@@ -23,7 +23,8 @@ def bearer(request):
 
 
 def has_mobile_bearer(request):
-    return bearer(request).strip().startswith(("wma_", "wmr_"))
+    token = bearer(request).strip()
+    return bool(ACCESS.fullmatch(token) or REFRESH.fullmatch(token))
 
 
 def eligible(user):

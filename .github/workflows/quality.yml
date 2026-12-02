@@ -571,3 +571,31 @@ jobs:
           done
           test -z "$(find "$BACKUP_DIR" -maxdepth 1 -type d -name '.encrypted-postgres.*' -print -quit)"
           echo "Encrypted backup, invalid-key and truncated-archive rejection, and restore verified"
+
+          # Rehearse key rotation: retain the first identity, generate new
+          # backups with a different recipient, and recover both generations.
+          rotation_dir="$(mktemp -d "$BACKUP_DIR/rotation.XXXXXXXX")"
+          next_recipient="$(age-keygen -y "$identity_dir/wrong-identity")"
+          test "$next_recipient" != "$BACKUP_AGE_RECIPIENT"
+          BACKUP_DIR="$rotation_dir" BACKUP_AGE_RECIPIENT="$next_recipient" bash scripts/encrypted_postgres_backup.sh backup
+          rotated=("$rotation_dir"/*.dump.age)
+          test "${#rotated[@]}" = 1
+          test -f "${rotated[0]}"
+          test -z "$(find "$rotation_dir" -type f -name '*.dump' -print -quit)"
+          if age --decrypt --identity "$identity_dir/identity" "${rotated[0]}" >/dev/null 2>&1; then
+            echo "Old identity unexpectedly decrypts new backup" >&2; exit 1
+          fi
+          if age --decrypt --identity "$identity_dir/wrong-identity" "${encrypted[0]}" >/dev/null 2>&1; then
+            echo "New identity unexpectedly decrypts old backup" >&2; exit 1
+          fi
+          # Full decryption of the old archive still succeeds with retained key.
+          age --decrypt --identity "$identity_dir/identity" "${encrypted[0]}" >/dev/null
+          psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -c 'CREATE DATABASE control_rotated_restore_ci'
+          export RESTORE_DATABASE_URL=postgresql://ci:ci@127.0.0.1:5432/control_rotated_restore_ci
+          BACKUP_AGE_IDENTITY_FILE="$identity_dir/wrong-identity" bash scripts/encrypted_postgres_backup.sh restore "${rotated[0]}"
+          for table in control_guest_identity_history control_notifications sales_imports timesheet_individual_rates timesheet_approvals; do
+            psql "$DATABASE_URL" -X -At -v ON_ERROR_STOP=1 -c "SELECT row_to_json(t)::text FROM $table t ORDER BY 1" > "$BACKUP_DIR/source.rows"
+            psql "$RESTORE_DATABASE_URL" -X -At -v ON_ERROR_STOP=1 -c "SELECT row_to_json(t)::text FROM $table t ORDER BY 1" > "$BACKUP_DIR/restore.rows"
+            diff -u "$BACKUP_DIR/source.rows" "$BACKUP_DIR/restore.rows"
+          done
+          echo "Backup key rotation and retained identity recovery verified"

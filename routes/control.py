@@ -1141,6 +1141,14 @@ async def draft_receipt(request):
         return web.json_response({"error":"invalid_receipt"},status=400,headers=NO_STORE)
     scope=await restaurant_scope(user)
     phase("scope_resolved")
+    # Decode outside the write transaction; authorization and optimistic key are
+    # checked again under the row lock before any evidence is stored.
+    if key is not None:
+        try:
+            content,mime=await asyncio.to_thread(decode_receipt,body["receipt"])
+            phase("decoded")
+        except (ValueError,TypeError):
+            return web.json_response({"error":"invalid_receipt"},status=400,headers=NO_STORE)
     async with db.get_pool(request.app).acquire() as conn:
         async with conn.transaction():
             phase("lock_start")
@@ -1165,11 +1173,6 @@ async def draft_receipt(request):
             if key is None:
                 await conn.execute("DELETE FROM control_draft_receipts WHERE check_id=$1 AND user_id=$2",row["id"],user["user_id"])
             else:
-                try:
-                    content,mime=await asyncio.to_thread(decode_receipt,body["receipt"])
-                    phase("decoded")
-                except (ValueError,TypeError):
-                    return web.json_response({"error":"invalid_receipt"},status=400,headers=NO_STORE)
                 await conn.execute("""INSERT INTO control_draft_receipts(check_id,user_id,receipt_key,content_type,content)
                     VALUES($1,$2,$3,$4,$5) ON CONFLICT(check_id,user_id) DO UPDATE SET
                     receipt_key=EXCLUDED.receipt_key,content_type=EXCLUDED.content_type,content=EXCLUDED.content,updated_at=NOW()""",

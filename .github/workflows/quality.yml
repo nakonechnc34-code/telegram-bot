@@ -503,7 +503,12 @@ jobs:
           cat > "$BACKUP_DIR/pg_dump" <<'SH'
           #!/usr/bin/env bash
           set -euo pipefail
-          exec docker run --rm --pull=never --network host --user "$(id -u):$(id -g)" -v "$BACKUP_DIR:$BACKUP_DIR" postgres:16 "$(basename "$0")" "$@"
+          service_args=()
+          if [[ -n "${PGSERVICEFILE:-}" ]]; then
+            [[ -f "$PGSERVICEFILE" && ! -L "$PGSERVICEFILE" ]]
+            service_args+=(--mount "type=bind,src=$PGSERVICEFILE,dst=$PGSERVICEFILE,readonly" --env PGSERVICEFILE)
+          fi
+          exec docker run --rm --pull=never --network host --user "$(id -u):$(id -g)" -v "$BACKUP_DIR:$BACKUP_DIR" "${service_args[@]}" postgres:16 "$(basename "$0")" "$@"
           SH
           cp "$BACKUP_DIR/pg_dump" "$BACKUP_DIR/pg_restore"
           chmod 700 "$BACKUP_DIR/pg_dump" "$BACKUP_DIR/pg_restore"

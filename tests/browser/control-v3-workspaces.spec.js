@@ -7,6 +7,7 @@ const test=base.extend({
   const calls=[];
   const name='WOKKER — Тестовый ресторан — Аудит кухни — 2090-01-01 — 7.pdf';
   const server=http.createServer((req,res)=>{
+   if(req.url!=='/api/control/checks/operational/download'||req.method!=='POST'){res.writeHead(404,{'Content-Type':'text/plain'});res.end('Not found');return}
    let body='';req.on('data',chunk=>body+=chunk);req.on('end',()=>{
     calls.push({path:req.url,method:req.method,body:Object.fromEntries(new URLSearchParams(body)),auth:req.headers.authorization});
     res.writeHead(200,{'Content-Type':'application/pdf','Content-Disposition':`attachment; filename="WOKKER-Report-7.pdf"; filename*=UTF-8''${encodeURIComponent(name)}`,'Cache-Control':'no-store'});
@@ -190,7 +191,7 @@ test('Mobile audit saves, restores, reports and submits correction '+mobileWidth
   if(key==='tasks/evidence')return{before:null,after:[],history:[]};
   return error(403,'forbidden');
  },nativePDF.origin);
- await page.addInitScript(()=>sessionStorage.setItem('wokker_control_mobile_token','test'));
+ await page.addInitScript(()=>{sessionStorage.setItem('wokker_control_mobile_token','test');if(navigator.serviceWorker)Object.defineProperty(navigator.serviceWorker,'register',{configurable:true,value:()=>Promise.reject(new Error('Service worker disabled in HTTP attachment fixture'))});});
  await page.goto(nativePDF.origin+'/control/mobile');
  await page.getByRole('button',{name:'Мои проверки',exact:true}).click();
  await expect(page.getByRole('button',{name:'Начать проверку'})).toBeVisible();

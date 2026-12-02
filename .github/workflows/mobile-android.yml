@@ -97,7 +97,10 @@ jobs:
           echo "JAVA_HOME=$jdk" >> "$GITHUB_ENV"
           echo "$jdk/bin" >> "$GITHUB_PATH"
       - name: Install pinned Android SDK packages
-        run: sdkmanager 'platforms;android-36' 'build-tools;35.0.0' 'build-tools;36.0.0'
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with:
+          cmdline-tools-version: '13114758'
+          packages: 'platforms;android-36 build-tools;35.0.0 build-tools;36.0.0 platform-tools'
       - run: npm ci --no-audit --no-fund
       - run: npm run android:sync
       - name: Build and lint Android debug APK
@@ -151,11 +154,16 @@ jobs:
             echo '::warning::Emulator smoke skipped because /dev/kvm is unavailable.'
             echo 'Emulator smoke skipped because /dev/kvm is unavailable.' >> "$GITHUB_STEP_SUMMARY"
           fi
+      - name: Install Android emulator and SDK
+        if: steps.kvm.outputs.available == 'true'
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with:
+          cmdline-tools-version: '13114758'
+          packages: 'emulator platform-tools system-images;android-36;google_apis;x86_64'
       - name: Install APK and verify the offline WebView shell
         if: steps.kvm.outputs.available == 'true'
         shell: bash
         run: |
-          sdkmanager 'emulator' 'platform-tools' 'system-images;android-36;google_apis;x86_64'
           echo no | avdmanager create avd --name wokker-one-api36 --package 'system-images;android-36;google_apis;x86_64'
           "$ANDROID_HOME/emulator/emulator" -avd wokker-one-api36 -no-window -no-audio -no-snapshot             -no-boot-anim -gpu swiftshader_indirect > "$RUNNER_TEMP/wokker-emulator.log" 2>&1 &
           trap 'adb emu kill || true' EXIT

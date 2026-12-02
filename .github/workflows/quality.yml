@@ -536,3 +536,38 @@ jobs:
             diff -u "$BACKUP_DIR/source.rows" "$BACKUP_DIR/restore.rows"
           done
           echo "Integrated backup and restore verified"
+
+          # Exercise the actual encrypted archive path, not just mocked encryption.
+          sudo apt-get install -y --no-install-recommends age
+          identity_dir="$(mktemp -d)"
+          trap 'rm -rf -- "$BACKUP_DIR" "$identity_dir"' EXIT
+          age-keygen -o "$identity_dir/identity" >/dev/null 2>&1
+          age-keygen -o "$identity_dir/wrong-identity" >/dev/null 2>&1
+          chmod 600 "$identity_dir/identity" "$identity_dir/wrong-identity"
+          export BACKUP_AGE_RECIPIENT="$(age-keygen -y "$identity_dir/identity")"
+          export BACKUP_AGE_IDENTITY_FILE="$identity_dir/identity"
+          psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -c 'CREATE DATABASE control_encrypted_restore_ci'
+          export RESTORE_DATABASE_URL=postgresql://ci:ci@127.0.0.1:5432/control_encrypted_restore_ci
+          bash scripts/encrypted_postgres_backup.sh backup
+          encrypted=("$BACKUP_DIR"/*.dump.age)
+          test "${#encrypted[@]}" = 1
+          test -f "${encrypted[0]}"
+          test "$(stat -c '%a' "${encrypted[0]}")" = 600
+          # The original synthetic plain dump is the only plain dump allowed.
+          plain=("$BACKUP_DIR"/*.dump)
+          test "${#plain[@]}" = 1
+          if BACKUP_AGE_IDENTITY_FILE="$identity_dir/wrong-identity" bash scripts/encrypted_postgres_backup.sh restore "${encrypted[0]}"; then
+            echo "Wrong key unexpectedly accepted" >&2; exit 1
+          fi
+          head -c -1 "${encrypted[0]}" > "$BACKUP_DIR/truncated.age"
+          if bash scripts/encrypted_postgres_backup.sh restore "$BACKUP_DIR/truncated.age"; then
+            echo "Truncated ciphertext unexpectedly accepted" >&2; exit 1
+          fi
+          bash scripts/encrypted_postgres_backup.sh restore "${encrypted[0]}"
+          for table in control_guest_identity_history control_notifications sales_imports timesheet_individual_rates timesheet_approvals; do
+            psql "$DATABASE_URL" -X -At -v ON_ERROR_STOP=1 -c "SELECT row_to_json(t)::text FROM $table t ORDER BY 1" > "$BACKUP_DIR/source.rows"
+            psql "$RESTORE_DATABASE_URL" -X -At -v ON_ERROR_STOP=1 -c "SELECT row_to_json(t)::text FROM $table t ORDER BY 1" > "$BACKUP_DIR/restore.rows"
+            diff -u "$BACKUP_DIR/source.rows" "$BACKUP_DIR/restore.rows"
+          done
+          test -z "$(find "$BACKUP_DIR" -maxdepth 1 -type d -name '.encrypted-postgres.*' -print -quit)"
+          echo "Encrypted backup, invalid-key and truncated-archive rejection, and restore verified"

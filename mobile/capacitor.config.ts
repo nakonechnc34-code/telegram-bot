@@ -1,0 +1,22 @@
+import type { CapacitorConfig } from '@capacitor/cli';
+
+const config: CapacitorConfig = {
+  appId: 'ru.wokker.one.pilot',
+  appName: 'WOKKER ONE',
+  webDir: 'dist',
+  server: {
+    androidScheme: 'https',
+    iosScheme: 'capacitor',
+    cleartext: false,
+  },
+  plugins: {
+    SplashScreen: {
+      launchAutoHide: true,
+      launchShowDuration: 450,
+      backgroundColor: '#f5ecde',
+      showSpinner: false,
+    },
+  },
+};
+
+export default config;

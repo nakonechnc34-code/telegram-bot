@@ -1,0 +1,30 @@
+{
+  "name": "wokker-one-mobile",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "24.22.3"
+  },
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test --test-isolation=none tests/*.test.mts",
+    "test:browser": "playwright test",
+    "android:sync": "npm run build && cap sync android",
+    "test:stand": "bash tests/run-https-stand.sh"
+  },
+  "dependencies": {
+    "@capacitor/android": "8.6.3",
+    "@capacitor/core": "8.6.3",
+    "@capacitor/ios": "8.6.3",
+    "@capacitor/splash-screen": "8.0.1"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "8.6.3",
+    "@playwright/test": "1.65.2",
+    "typescript": "5.9.3",
+    "vite": "7.3.8"
+  }
+}

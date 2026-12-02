@@ -17,7 +17,7 @@ jobs:
   tests:
     name: Python 3.11 tests
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     env:
       DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/ci_not_connected
       ADMIN_PASSWORD: ci-only-placeholder-not-used-for-login
@@ -35,6 +35,28 @@ jobs:
         run: python -m compileall -q app.py config.py db.py routes utils middleware tests
       - name: Run tests
         run: python -m pytest tests/ -q -rs
+      - name: Install local ClamAV engine
+        run: sudo apt-get install -y --no-install-recommends clamav-daemon
+      - name: Require real medical antivirus integration
+        env:
+          RUN_REAL_CLAMD_TEST: "1"
+        run: |
+          set -euo pipefail
+          command -v clamd >/dev/null
+          report="$(mktemp "$RUNNER_TEMP/medical-antivirus.XXXXXX")"
+          trap 'rm -f "$report"' EXIT
+          python -m pytest -q --junitxml="$report" tests/test_medical_antivirus_real.py::test_real_local_clamd_clean_blocked_and_unavailable
+          python - "$report" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          cases = list(ET.parse(sys.argv[1]).getroot().iter("testcase"))
+          if (len(cases) != 1
+              or cases[0].get("name") != "test_real_local_clamd_clean_blocked_and_unavailable"
+              or any(cases[0].find(tag) is not None for tag in ("skipped", "failure", "error"))):
+              raise SystemExit("Required real ClamAV integration did not pass")
+          print("Required real ClamAV integration passed")
+          PY
       - name: Upload Operational PDF sample
         if: always()
         uses: actions/upload-artifact@v4

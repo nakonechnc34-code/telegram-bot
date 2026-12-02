@@ -337,7 +337,6 @@
 const TOKEN_KEY = 'wokker_staff_token';
 const SEEN_NEWS_KEY = 'wokker_seen_news';
 const LOGIN_RE = /^[a-z]{3}\d{2}$/;
-const VAPID_PUBLIC_KEY = "BMwTeMsr3z1qBO1igGp9Fh2I3ZtAG7ZiuwZiKpCbu3na77MFJJwN2fvk2agYtR0MgjxX_CDjhpfamLV0oBR0TC4";
 
 let BOOT = null;
 let currentStandardsData = [];
@@ -950,40 +949,72 @@ function urlBase64ToUint8Array(base64String) {
   return outputArray;
 }
 
+function pushSubscriptionMatches(subscription, expected) {
+  const actual = subscription?.options?.applicationServerKey;
+  if (!actual) return false;
+  const bytes = new Uint8Array(actual);
+  return bytes.length === expected.length && bytes.every((v, i) => v === expected[i]);
+}
+
 async function initPushNotifications() {
-  if (!('serviceWorker' in navigator) || !('PushManager' in window)) return;
-
+  const btn = $('enable-push-btn');
+  if (btn) btn.style.display = 'none';
+  const token = getToken(), publicKey = BOOT?.push_public_key;
+  const alive = () => token && token === getToken() && BOOT?.push_public_key === publicKey;
+  if (!token || typeof publicKey !== 'string' || !('serviceWorker' in navigator) ||
+      !('PushManager' in window) || !('Notification' in window)) return;
   try {
+    const expected = urlBase64ToUint8Array(publicKey);
+    if (expected.length !== 65 || expected[0] !== 4) return;
     const registration = await navigator.serviceWorker.ready;
-    let subscription = await registration.pushManager.getSubscription();
-
-    if (!subscription && Notification.permission !== 'denied') {
-      const btn = $('enable-push-btn');
-      if (btn) {
-        btn.style.display = 'flex';
-        const newBtn = btn.cloneNode(true);
-        btn.parentNode.replaceChild(newBtn, btn);
-        
-        newBtn.addEventListener('click', async () => {
-          const permission = await Notification.requestPermission();
-          if (permission === 'granted') {
-            subscription = await registration.pushManager.subscribe({
-              userVisibleOnly: true,
-              applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY)
-            });
-            await api('/api/push/subscribe', { subscription });
-            newBtn.style.display = 'none';
-            showToast('Уведомления включены!');
-          } else {
-            showToast('Вы отклонили уведомления', 'error');
-          }
-        });
-      }
-    } else if (subscription) {
-        await api('/api/push/subscribe', { subscription });
+    if (!alive()) return;
+    const subscription = await registration.pushManager.getSubscription();
+    if (!alive()) return;
+    if (subscription && pushSubscriptionMatches(subscription, expected)) {
+      await api('/api/push/subscribe', { subscription });
+      return;
     }
+    if (!btn || Notification.permission === 'denied') return;
+    const newBtn = btn.cloneNode(true);
+    btn.replaceWith(newBtn);
+    newBtn.style.display = 'flex';
+    if (subscription) newBtn.textContent = 'Обновить подписку на уведомления';
+    newBtn.addEventListener('click', async () => {
+      if (!alive() || !newBtn.isConnected) return;
+      newBtn.disabled = true;
+      try {
+        const permission = await Notification.requestPermission();
+        if (!alive()) return;
+        if (permission !== 'granted') {
+          showToast('Вы отклонили уведомления', 'error');
+          return;
+        }
+        let current = await registration.pushManager.getSubscription();
+        if (!alive()) return;
+        if (current && !pushSubscriptionMatches(current, expected)) {
+          // Unsubscribe only after explicit user action; the server must already use the new key.
+          if (!await current.unsubscribe()) throw new Error('subscription update failed');
+          if (!alive()) return;
+          current = null;
+        }
+        if (!current) current = await registration.pushManager.subscribe({
+          userVisibleOnly: true, applicationServerKey: expected
+        });
+        if (!alive()) return;
+        await api('/api/push/subscribe', { subscription: current });
+        if (alive()) {
+          newBtn.style.display = 'none';
+          showToast('Уведомления включены!');
+        }
+      } catch (e) {
+        if (alive()) showToast('Не удалось обновить уведомления. Повторите попытку.', 'error');
+      } finally {
+        if (alive()) newBtn.disabled = false;
+      }
+    });
   } catch (e) {
-    console.error('Ошибка инициализации PWA:', e);
+    // No subscription details or keys in logs.
+    if (alive()) console.warn('Push initialization unavailable');
   }
 }
 

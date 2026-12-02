@@ -737,6 +737,23 @@ def test_operational_network_as_of_audit_and_scope():
                     assert response.content_type=="application/pdf" and response.body.startswith(b"%PDF-")
                     assert "attachment" in response.headers["Content-Disposition"]
                 return response
+            async def native_pdf(token,check,kind="mobile",status=200):
+                req=SimpleNamespace(app={},path="/api/control/checks/operational/download",
+                    headers={"Origin":"https://wokkeruser.ru","Sec-Fetch-Site":"same-origin"},
+                    host="wokkeruser.ru",content_type="application/x-www-form-urlencoded",
+                    content_length=100,cookies={control.SESSION_COOKIE_NAMES[kind]:token},
+                    post=AsyncMock(return_value={"id":str(check),"kind":kind,"session_hint":token[-16:]}))
+                response=await control.operational_report(req)
+                assert response.status==status,(response.status,response.body[:200])
+                assert response.headers["Cache-Control"]=="no-store"
+                if status==200:
+                    from urllib.parse import unquote
+                    assert response.content_type=="application/pdf" and response.body.startswith(b"%PDF-")
+                    assert b"%%EOF" in response.body[-1024:]
+                    assert "attachment" in response.headers["Content-Disposition"]
+                    name=unquote(response.headers["Content-Disposition"].split("filename*=UTF-8''",1)[1])
+                    assert rest[0] in name and str(check)+".pdf" in name
+                return response
             incomplete=await pool.fetchval("""INSERT INTO control_checks(restaurant_key,version_id,assigned_by,due_at)
                 VALUES($1,$2,$3,$4) RETURNING id""",rest[0],v1,uid,at+timedelta(hours=1))
             with patch.object(control.db,"get_pool",return_value=pool):
@@ -787,6 +804,12 @@ def test_operational_network_as_of_audit_and_scope():
                 with patch.object(control_operational_pdf,"render_operational_pdf",side_effect=render):
                     await pdf(token_hr,cid)
                     assert set(seen[-1].values())=={before}
+                    await native_pdf(token_hr,cid)
+                    assert set(seen[-1].values())=={before}
+                    await native_pdf(token_local,cid,kind='desktop')
+                    await native_pdf(token_foreign,cid,kind='desktop',status=404)
+                    await native_pdf(token_hr,cid,kind='desktop',status=403)
+                    await native_pdf(token_hr,incomplete,status=404)
                     await pdf(token_admin,cid,photo_ids=[999999])
                     assert set(k[0] for k in seen[-1])=={"before"}
                     assert set(seen[-1].values())=={before}
@@ -802,7 +825,8 @@ def test_operational_network_as_of_audit_and_scope():
                 await pool.execute("UPDATE users SET permissions='{}'::jsonb WHERE user_id=$1",uid+3)
                 await report(token_hr,cid,403)
                 await pdf(token_hr,cid,403)
-                print("Operational PDF: scoped original evidence, no correction evidence and unauthorized downloads verified")
+                await native_pdf(token_hr,cid,status=403)
+                print("Operational PDF: scoped original evidence, native attachment, no correction evidence and unauthorized downloads verified")
                 print("Operational network: 90-day cutoff, latest per site, version isolation, unscored and scoped access verified")
         finally:
             if template is not None:
@@ -861,19 +885,56 @@ def test_private_auditor_receipts():
                 saved=await call(control.check_draft,"checks/draft/save","auditor",{"id":cid,"revision":0,"draft":{"answers":answers,"comments":{},"index":0}})
                 body={"id":cid,"revision":saved["revision"],"answers":answers}
                 # Publishing a new version cannot relax a previously assigned audit.
-                v2=await call(control.save_template,"templates/save","admin",dict(definition,id=t["id"],version=t["version"],receipt_required=False))
+                batch_questions=[
+                    {"text":"Обычная задача","type":"yes_no_na","weight":1,"required":True,"create_task":True},
+                    {"text":"Критическая задача","type":"yes_no_na","weight":1,"required":True,"critical":True},
+                    {"text":"Ещё одна задача","type":"yes_no_na","weight":1,"required":True,"create_task":True},
+                    {"text":"Без задачи","type":"yes_no_na","weight":1,"required":True},
+                ]
+                v2=await call(control.save_template,"templates/save","admin",dict(definition,id=t["id"],version=t["version"],receipt_required=False,
+                    sections=[{"title":"Сервис","questions":batch_questions}]))
                 vid2=await conn.fetchval("SELECT id FROM control_template_versions WHERE template_id=$1 AND version=$2",v2["id"],v2["version"])
                 cid2=await conn.fetchval("""INSERT INTO control_checks(restaurant_key,version_id,due_at,assigned_by)
                     VALUES('receipt-a',$1,NOW(),983001) RETURNING id""",vid2)
-                saved2=await call(control.check_draft,"checks/draft/save","auditor",{"id":cid2,"revision":0,"draft":{"answers":answers,"comments":{},"index":0}})
-                await call(control.complete_check,"checks/complete","auditor",{"id":cid2,"revision":saved2["revision"],"answers":answers})
+                batch_answers={f"0:{i}":{"value":"no","comment":""} for i in range(len(batch_questions))}
+                saved2=await call(control.check_draft,"checks/draft/save","auditor",{"id":cid2,"revision":0,"draft":{"answers":batch_answers,"comments":{},"index":0}})
+                completed2=await call(control.complete_check,"checks/complete","auditor",{"id":cid2,"revision":saved2["revision"],"answers":batch_answers})
+                assert completed2=={"score":0,"violations":4}
+                tasks2=await conn.fetch("SELECT id,question_key,description,critical FROM control_tasks WHERE check_id=$1 AND report_active ORDER BY question_key",cid2)
+                assert [(r["question_key"],r["description"],r["critical"]) for r in tasks2]==[
+                    ("0:0","Обычная задача",False),("0:1","Критическая задача",True),("0:2","Ещё одна задача",False)]
+                await call(control.manage_report_change,"reports/manage/change","admin",{"id":cid2,"revision":0,"action":"rework","reason":"Проверить задачи"})
+                reopened=await call(control.check_draft,"checks/draft","auditor",{"id":cid2})
+                corrected=dict(batch_answers,**{"0:0":{"value":"yes","comment":""}})
+                changed2=await call(control.check_draft,"checks/draft/save","auditor",{"id":cid2,"revision":reopened["revision"],"draft":{"answers":corrected,"comments":{},"index":0}})
+                await call(control.complete_check,"checks/complete","auditor",{"id":cid2,"revision":changed2["revision"],"answers":corrected})
+                active2=await conn.fetch("SELECT id,question_key FROM control_tasks WHERE check_id=$1 AND report_active ORDER BY question_key",cid2)
+                assert [(r["id"],r["question_key"]) for r in active2]==[(r["id"],r["question_key"]) for r in tasks2[1:]]
+                assert await conn.fetchval("SELECT count(*) FROM control_tasks WHERE check_id=$1",cid2)==3
                 assert await conn.fetchval("SELECT count(*) FROM control_check_receipts WHERE check_id=$1",cid2)==0
                 assert (await call(control.complete_check,"checks/complete","auditor",body,400))["error"]=="receipt_required"
                 assert (await call(control.complete_check,"checks/complete","auditor",dict(body,receipt="bad"),400))["error"]=="invalid_receipt"
                 assert await conn.fetchval("SELECT completed_at FROM control_checks WHERE id=$1",cid) is None
                 assert await conn.fetchval("SELECT count(*) FROM control_check_receipts WHERE check_id=$1",cid)==0
-                await call(control.complete_check,"checks/complete","auditor",dict(body,receipt=receipt))
+                stage={"id":cid,"expected_key":None,"receipt_key":"a"*32,"receipt":receipt}
+                await call(control.draft_receipt,"checks/draft/receipt","admin",stage,403)
+                await call(control.draft_receipt,"checks/draft/receipt","foreign",stage,403)
+                await call(control.draft_receipt,"checks/draft/receipt","auditor",dict(stage,id=cid2),409)
+                await call(control.draft_receipt,"checks/draft/receipt","auditor",dict(stage,receipt="bad"),400)
+                assert (await call(control.draft_receipt,"checks/draft/receipt","auditor",stage))["receipt_key"]=="a"*32
+                await call(control.draft_receipt,"checks/draft/receipt","auditor",dict(stage,receipt_key="b"*32),409)
+                assert (await call(control.check_draft,"checks/draft","auditor",{"id":cid}))["receipt_key"]=="a"*32
+                assert "receipt_key" not in await call(control.check_draft,"checks/draft","mobile",{"id":cid})
+                assert (await call(control.list_receipts,"receipts","admin",{}))["receipts"]==[]
+                await call(control.receipt_file,"receipts/file","admin",{"id":str(cid)},404)
+                await call(control.complete_check,"checks/complete","auditor",dict(body,receipt_key="b"*32),409)
+                assert (await call(control.draft_receipt,"checks/draft/receipt","auditor",{"id":cid,"expected_key":"a"*32,"receipt_key":None}))["receipt_key"] is None
+                await call(control.complete_check,"checks/complete","auditor",dict(body,receipt_key="a"*32),409)
+                await call(control.draft_receipt,"checks/draft/receipt","auditor",dict(stage,receipt_key="c"*32))
+                await call(control.complete_check,"checks/complete","auditor",dict(body,receipt_key="c"*32))
+                assert await conn.fetchval("SELECT count(*) FROM control_draft_receipts WHERE check_id=$1",cid)==0
                 assert await conn.fetchval("SELECT count(*) FROM control_check_receipts WHERE check_id=$1",cid)==1
+                await call(control.draft_receipt,"checks/draft/receipt","auditor",stage,409)
                 assert await conn.fetchval("SELECT count(*) FROM control_check_photos WHERE check_id=$1",cid)==0
                 assert await conn.fetchval("SELECT permissions FROM users WHERE user_id=983001") in ("{}",{})
                 assert (await call(control.list_receipts,"receipts","admin",{}))["receipts"][0]["id"]==str(cid)

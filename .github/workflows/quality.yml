@@ -325,7 +325,7 @@ jobs:
           DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/control_ci
           CONTROL_TEST_DSN: postgresql://ci:ci@127.0.0.1:5432/control_ci
           ADMIN_PASSWORD: ci-only-placeholder-not-used-for-login
-        run: python -m pytest tests/test_control_lifecycle_postgres.py -q
+        run: python -m pytest tests/test_control_lifecycle_postgres.py tests/test_control_email.py -q
       - name: Benchmark CONTROL analytics on synthetic network data
         run: |
           python - <<'PY'

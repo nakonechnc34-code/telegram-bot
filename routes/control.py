@@ -2,11 +2,16 @@
 import asyncio
 import hashlib
 import hmac
+import logging
+import time
 import os
 import json
 import secrets
 from aiohttp import web
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, quote
+from zoneinfo import ZoneInfo
+import re
+import unicodedata
 import db
 from middleware.rate_limit import get_client_ip
 from utils.security import validate_login_data, verify_password, _check_rate_limit, _reset_rate_limit
@@ -109,11 +114,12 @@ def token_hash(request):
 
 MOBILE_PATHS = frozenset({
     "/api/control/me", "/api/control/checks", "/api/control/checks/complete",
-    "/api/control/checks/photo", "/api/control/checks/report", "/api/control/checks/report/photo", "/api/control/checks/operational", "/api/control/checks/operational/pdf", "/api/control/checks/operational/evidence",
+    "/api/control/checks/photo", "/api/control/checks/report", "/api/control/checks/report/photo", "/api/control/checks/operational", "/api/control/checks/operational/pdf", "/api/control/checks/operational/download", "/api/control/checks/operational/evidence",
     "/api/control/assignment-catalog", "/api/control/guests", "/api/control/checks/assign",
     "/api/control/checks/self-catalog", "/api/control/checks/self-start",
     "/api/control/tasks", "/api/control/tasks/change", "/api/control/tasks/evidence", "/api/control/tasks/evidence/photo",
     "/api/control/checks/draft", "/api/control/checks/draft/save", "/api/control/checks/draft/photo", "/api/control/checks/draft/photo/delete",
+    "/api/control/checks/draft/receipt",
 })
 
 
@@ -121,6 +127,7 @@ EXECUTION_PATHS = frozenset({
     "/api/control/checks/complete", "/api/control/checks/photo",
     "/api/control/checks/self-catalog", "/api/control/checks/self-start",
     "/api/control/checks/draft", "/api/control/checks/draft/save", "/api/control/checks/draft/photo", "/api/control/checks/draft/photo/delete",
+    "/api/control/checks/draft/receipt",
 })
 
 
@@ -132,8 +139,8 @@ def desktop_session(user):
     return user.get("control_client_kind") == "desktop"
 
 
-async def control_user(request):
-    digest = token_hash(request)
+async def control_user(request, *, session_digest=None):
+    digest = session_digest if session_digest is not None else token_hash(request)
     if not digest:
         return None
     async with db.get_pool(request.app).acquire() as conn:
@@ -150,7 +157,7 @@ async def control_user(request):
     if is_mystery_guest(user) and request.path not in (
         "/api/control/me","/api/control/checks","/api/control/checks/complete","/api/control/checks/photo",
         "/api/control/checks/self-catalog","/api/control/checks/self-start",
-        "/api/control/checks/report", "/api/control/checks/report/photo", "/api/control/checks/operational", "/api/control/checks/operational/pdf", "/api/control/checks/draft", "/api/control/checks/draft/save", "/api/control/checks/draft/photo", "/api/control/checks/draft/photo/delete"
+        "/api/control/checks/report", "/api/control/checks/report/photo", "/api/control/checks/operational", "/api/control/checks/operational/pdf", "/api/control/checks/operational/download", "/api/control/checks/draft", "/api/control/checks/draft/save", "/api/control/checks/draft/photo", "/api/control/checks/draft/photo/delete", "/api/control/checks/draft/receipt"
     ):
         return None
     return user
@@ -777,21 +784,79 @@ async def check_report(request):
     return web.json_response({"report": result}, headers=NO_STORE)
 
 
+def pdf_content_disposition(row, definition):
+    """Readable UTF-8 filename plus an ASCII fallback for older browsers."""
+    def part(value):
+        value = unicodedata.normalize("NFC", str(value or "Отчёт"))
+        value = "".join(ch if not unicodedata.category(ch).startswith("C") else " " for ch in value)
+        return re.sub(r'[<>:"/\\|?*]+', " ", value).strip(" .")[:60].strip(" .") or "Отчёт"
+    day = row["completed_at"].astimezone(ZoneInfo("Europe/Moscow")).strftime("%Y-%m-%d")
+    name = f'WOKKER — {part(row["restaurant_name"])} — {part(definition.get("title"))} — {day} — {row["id"]}.pdf'
+    return f'attachment; filename="WOKKER-Report-{row["id"]}.pdf"; filename*=UTF-8\'\'{quote(name, safe="")}'
+
+
+async def native_pdf_session(request):
+    """Native POST download: use only the scoped HttpOnly cookie, never a URL credential.
+    The non-authenticating session hint prevents a different tab's cookie from
+    silently switching the account. All report authorization remains server-side.
+    """
+    if request.headers.get("Sec-Fetch-Site") not in (None, "same-origin"):
+        return None, None, None
+    origin = request.headers.get("Origin")
+    if origin and origin != "null":
+        try:
+            parsed = urlsplit(origin)
+            if origin != "https://wokkeruser.ru" and (parsed.scheme not in ("http", "https")
+                    or parsed.netloc != getattr(request, "host", None)):
+                return None, None, None
+        except ValueError:
+            return None, None, None
+    if request.content_type != "application/x-www-form-urlencoded" or (request.content_length or 0) > 1024:
+        return None, None, None
+    try:
+        form = await request.post()
+        if len(form) != 3 or set(form) != {"id", "kind", "session_hint"}:
+            return None, None, None
+        kind = form["kind"]
+        if kind not in SESSION_COOKIE_NAMES:
+            return None, None, None
+        token = request.cookies.get(SESSION_COOKIE_NAMES[kind], "")
+        hint = form["session_hint"]
+        if not (32 <= len(token) <= 256 and isinstance(hint, str) and len(hint) == 16
+                and hint.isascii() and hmac.compare_digest(token[-16:], hint)):
+            return None, None, None
+        return hashlib.sha256(token.encode()).hexdigest(), kind, receipt_id(form["id"])
+    except (ValueError, TypeError, KeyError):
+        return None, None, None
+
+
 @routes.post("/api/control/checks/operational")
 @routes.post("/api/control/checks/operational/pdf")
+@routes.post("/api/control/checks/operational/download")
 async def operational_report(request):
-    """Read-only Operational 3.0 data contract, independent of the legacy report."""
+    """Read-only report and authenticated native PDF attachment."""
     from routes.control_operational import build_report, compare_network, compare_repeats
-    pdf = request.path.endswith("/pdf")
-    user = await control_user(request)
+    native = request.path.endswith("/download")
+    pdf = native or request.path.endswith("/pdf")
+    if native:
+        digest, kind, cid = await native_pdf_session(request)
+        if not digest:
+            return web.json_response({"error": "forbidden"}, status=403, headers=NO_STORE)
+        user = await control_user(request, session_digest=digest)
+        if user and user.get("control_client_kind") != kind:
+            user = None
+        body = {"id": cid}
+    else:
+        user = await control_user(request)
     if not user:
         return web.json_response({"error": "forbidden"}, status=403, headers=NO_STORE)
-    try:
-        body = await request.json()
-        if not isinstance(body, dict) or not valid_control_id(body.get("id")):
-            raise ValueError()
-    except (ValueError, TypeError):
-        return web.json_response({"error": "invalid_id"}, status=400, headers=NO_STORE)
+    if not native:
+        try:
+            body = await request.json()
+            if not isinstance(body, dict) or not valid_control_id(body.get("id")):
+                raise ValueError()
+        except (ValueError, TypeError):
+            return web.json_response({"error": "invalid_id"}, status=400, headers=NO_STORE)
     scope = await completed_report_scope(user)
     guest_id = user["user_id"] if is_mystery_guest(user) else None
     async with db.get_pool(request.app).acquire() as conn:
@@ -881,8 +946,11 @@ async def operational_report(request):
         data = await asyncio.to_thread(render_operational_pdf,result,evidence)
         return web.Response(body=data,content_type="application/pdf",headers={
             **NO_STORE,"X-Content-Type-Options":"nosniff",
-            "Content-Disposition":f'attachment; filename="WOKKER-Operational-{row["id"]}.pdf"'})
-    return web.json_response({"report":result},headers=NO_STORE)
+            "Content-Disposition":pdf_content_disposition(row,definition)})
+    response = web.json_response({"report":result},headers=NO_STORE)
+    if getattr(request, "headers", {}).get("X-Control-Session") and browser_session_kind(request) and user.get("control_client_kind") in SESSION_COOKIE_NAMES:
+        set_resume_cookie(response,user["control_client_kind"],request.headers["Authorization"][7:].strip())
+    return response
 
 
 @routes.post("/api/control/checks/operational/review")
@@ -1022,14 +1090,87 @@ async def check_draft(request):
             draft = await private_check_draft(conn,row["id"],user["user_id"])
             photos = await conn.fetch("SELECT id,question_key,gallery_slot FROM control_check_photos WHERE check_id=$1 ORDER BY question_key,gallery_slot", row["id"])
             retained_receipt = row.get("report_state") == "rework" and await conn.fetchval("SELECT EXISTS(SELECT 1 FROM control_check_receipts WHERE check_id=$1)",row["id"])
+            staged_key = None
+            definition = json.loads(row["definition"]) if isinstance(row["definition"], str) else row["definition"]
+            if receipt_required(definition) and not retained_receipt:
+                staged_key = await conn.fetchval("SELECT receipt_key FROM control_draft_receipts WHERE check_id=$1 AND user_id=$2",row["id"],user["user_id"])
             return web.json_response({"revision": revision, "draft": draft, **({"retained_receipt": True} if retained_receipt else {}),
+                                      **({"receipt_key": staged_key} if staged_key else {}),
                                       "photo_keys": list(dict.fromkeys(p["question_key"] for p in photos)),
                                       "photos": [{"id": str(p["id"]), "question_key": p["question_key"], "gallery_slot": p["gallery_slot"]} for p in photos]}, headers=NO_STORE)
 
 
+def valid_receipt_key(value):
+    return isinstance(value,str) and re.fullmatch(r"[a-f0-9]{32}",value) is not None
+
+
+def decode_receipt(encoded):
+    import base64
+    if not isinstance(encoded,str) or not encoded or len(encoded)>6990510:
+        raise ValueError("invalid_receipt")
+    return sanitize_photo(base64.b64decode(encoded,validate=True))
+
+
+@routes.post("/api/control/checks/draft/receipt")
+async def draft_receipt(request):
+    """Stage private evidence for the current executor. Never publish until completion."""
+    user = await control_user(request)
+    if not user:
+        return web.json_response({"error":"forbidden"},status=403,headers=NO_STORE)
+    try:
+        body=await request.json()
+        if not isinstance(body,dict) or not valid_control_id(body.get("id")):
+            raise ValueError()
+        expected=body.get("expected_key")
+        if expected is not None and not valid_receipt_key(expected):
+            raise ValueError()
+        key=body.get("receipt_key")
+        if key is not None and not valid_receipt_key(key):
+            raise ValueError()
+        if set(body)!={"id","expected_key","receipt_key"} | ({"receipt"} if key is not None else set()):
+            raise ValueError()
+        if key is not None and (not isinstance(body["receipt"],str) or not body["receipt"] or len(body["receipt"])>6990510):
+            raise ValueError()
+    except (ValueError,TypeError):
+        return web.json_response({"error":"invalid_receipt"},status=400,headers=NO_STORE)
+    scope=await restaurant_scope(user)
+    async with db.get_pool(request.app).acquire() as conn:
+        async with conn.transaction():
+            row=await locked_check_draft(conn,body["id"],scope,user)
+            if not row:
+                return web.json_response({"error":"not_found"},status=404,headers=NO_STORE)
+            if row["completed_at"]:
+                return web.json_response({"error":"already_completed"},status=409,headers=NO_STORE)
+            definition=json.loads(row["definition"]) if isinstance(row["definition"],str) else row["definition"]
+            if not receipt_required(definition) or (row["report_state"]=="rework" and await conn.fetchval(
+                "SELECT EXISTS(SELECT 1 FROM control_check_receipts WHERE check_id=$1)",row["id"])):
+                return web.json_response({"error":"invalid_receipt"},status=400,headers=NO_STORE)
+            previous=await conn.fetchval("SELECT receipt_key FROM control_draft_receipts WHERE check_id=$1 AND user_id=$2",row["id"],user["user_id"])
+            if previous!=expected:
+                # The client must reload the current draft before retrying stale changes.
+                return web.json_response({"error":"receipt_conflict"},status=409,headers=NO_STORE)
+            if key is None:
+                await conn.execute("DELETE FROM control_draft_receipts WHERE check_id=$1 AND user_id=$2",row["id"],user["user_id"])
+            else:
+                try:
+                    content,mime=await asyncio.to_thread(decode_receipt,body["receipt"])
+                except (ValueError,TypeError):
+                    return web.json_response({"error":"invalid_receipt"},status=400,headers=NO_STORE)
+                await conn.execute("""INSERT INTO control_draft_receipts(check_id,user_id,receipt_key,content_type,content)
+                    VALUES($1,$2,$3,$4,$5) ON CONFLICT(check_id,user_id) DO UPDATE SET
+                    receipt_key=EXCLUDED.receipt_key,content_type=EXCLUDED.content_type,content=EXCLUDED.content,updated_at=NOW()""",
+                    row["id"],user["user_id"],key,mime,content)
+    return web.json_response({"receipt_key":key},headers=NO_STORE)
+
+
 @routes.post("/api/control/checks/complete")
 async def complete_check(request):
+    started=time.monotonic()
+    def phase(name):
+        logging.info("CONTROL completion phase=%s elapsed_ms=%d",name,round((time.monotonic()-started)*1000))
+    phase("start")
     user = await control_user(request)
+    phase("authenticated")
     if not user:
         return web.json_response({"error":"Доступ запрещён"},status=403,headers=NO_STORE)
     try:
@@ -1039,10 +1180,14 @@ async def complete_check(request):
     except (ValueError,TypeError):
         return web.json_response({"error":"invalid_check"},status=400,headers=NO_STORE)
     scope=await restaurant_scope(user)
+    phase("acquire_pool")
     async with db.get_pool(request.app).acquire() as conn:
+        phase("pool_acquired")
         async with conn.transaction():
+            phase("lock_check")
             row=await conn.fetchrow("""SELECT c.*,v.definition FROM control_checks c JOIN control_template_versions v ON v.id=c.version_id
                 WHERE c.id=$1 AND c.restaurant_key IN (SELECT key FROM restaurants WHERE COALESCE(force_status, 'open') <> 'closed' AND lower(btrim(key)) <> 'office' AND lower(btrim(name)) <> 'офис') AND (c.self_started_by IS NULL OR c.self_started_by=$4) AND (c.report_state='active' OR (c.report_state='rework' AND c.rework_by=$4)) AND (CASE WHEN $3::bigint IS NOT NULL THEN c.guest_id=$3 AND v.definition->>'category'='mystery_guest' ELSE c.guest_id IS NULL AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) END) FOR UPDATE OF c""",body["id"],scope,user['user_id'] if is_mystery_guest(user) else None,user["user_id"])
+            phase("check_locked")
             if not row:
                 return web.json_response({"error":"not_found"},status=404,headers=NO_STORE)
             if row["completed_at"]:
@@ -1060,21 +1205,33 @@ async def complete_check(request):
                 score,violations=score_check(definition,body.get("answers"),{p["question_key"] for p in photos})
             except ValueError as exc:
                 return web.json_response({"error":str(exc)},status=400,headers=NO_STORE)
+            phase("answers_validated")
             retained_receipt = row.get("report_state") == "rework" and await conn.fetchval("SELECT EXISTS(SELECT 1 FROM control_check_receipts WHERE check_id=$1)",row["id"])
             if receipt_required(definition) and not retained_receipt:
-                import base64
-                encoded=body.get("receipt")
-                if not encoded:
-                    return web.json_response({"error":"receipt_required"},status=400,headers=NO_STORE)
-                try:
-                    if not isinstance(encoded,str) or len(encoded)>6990510:
-                        raise ValueError("invalid_receipt")
-                    content,mime=await asyncio.to_thread(sanitize_photo,base64.b64decode(encoded,validate=True))
-                except (ValueError,TypeError):
-                    return web.json_response({"error":"invalid_receipt"},status=400,headers=NO_STORE)
-                await conn.execute("""INSERT INTO control_check_receipts(check_id,content_type,content)
-                    VALUES($1,$2,$3) ON CONFLICT(check_id) DO UPDATE SET
-                    content_type=EXCLUDED.content_type,content=EXCLUDED.content,created_at=NOW()""",row["id"],mime,content)
+                key=body.get("receipt_key")
+                if key is not None:
+                    if not valid_receipt_key(key) or "receipt" in body:
+                        return web.json_response({"error":"invalid_receipt"},status=400,headers=NO_STORE)
+                    # Copy inside PostgreSQL: no image transfer or decoding on completion.
+                    stored=await conn.fetchval("""INSERT INTO control_check_receipts(check_id,content_type,content)
+                        SELECT check_id,content_type,content FROM control_draft_receipts
+                        WHERE check_id=$1 AND user_id=$2 AND receipt_key=$3
+                        ON CONFLICT(check_id) DO UPDATE SET content_type=EXCLUDED.content_type,
+                        content=EXCLUDED.content,created_at=NOW() RETURNING check_id""",row["id"],user["user_id"],key)
+                    if stored is None:
+                        return web.json_response({"error":"receipt_conflict"},status=409,headers=NO_STORE)
+                else:
+                    # Compatibility for older mobile shells already open during rollout.
+                    if not body.get("receipt"):
+                        return web.json_response({"error":"receipt_required"},status=400,headers=NO_STORE)
+                    try:
+                        content,mime=await asyncio.to_thread(decode_receipt,body["receipt"])
+                    except (ValueError,TypeError):
+                        return web.json_response({"error":"invalid_receipt"},status=400,headers=NO_STORE)
+                    await conn.execute("""INSERT INTO control_check_receipts(check_id,content_type,content)
+                        VALUES($1,$2,$3) ON CONFLICT(check_id) DO UPDATE SET
+                        content_type=EXCLUDED.content_type,content=EXCLUDED.content,created_at=NOW()""",row["id"],mime,content)
+            phase("receipt_ready")
             if row.get("report_state")=="rework":
                 report_revision=await snapshot_report(conn,row,user["user_id"],"resubmit","Повторное завершение проверки", "active",body["answers"],score)
                 await conn.execute("""UPDATE control_checks SET completed_at=COALESCE(original_completed_at,NOW()),
@@ -1084,9 +1241,19 @@ async def complete_check(request):
                 await sync_report_tasks(conn,row["id"],violations)
             else:
                 await conn.execute("UPDATE control_checks SET completed_at=NOW(),completed_by=$1,answers=$2::jsonb,score=$3,draft_payload=NULL WHERE id=$4",user["user_id"],json.dumps(body["answers"]),score,row["id"])
-                for key,q in violations:
-                    if q.get("create_task") or q.get("critical"):
-                        await conn.execute("INSERT INTO control_tasks(check_id,question_key,description,critical) VALUES($1,$2,$3,$4)",row["id"],key,q["text"],bool(q.get("critical")))
+                tasks=[(key,q["text"],bool(q.get("critical"))) for key,q in violations
+                       if q.get("create_task") or q.get("critical")]
+                if tasks:
+                    await conn.execute("""INSERT INTO control_tasks(check_id,question_key,description,critical)
+                        SELECT $1,t.question_key,t.description,t.critical
+                        FROM unnest($2::text[],$3::text[],$4::boolean[]) AS t(question_key,description,critical)""",
+                        row["id"],[t[0] for t in tasks],[t[1] for t in tasks],[t[2] for t in tasks])
+            phase("report_and_tasks_written")
+            if receipt_required(definition):
+                await conn.execute("DELETE FROM control_draft_receipts WHERE check_id=$1",row["id"])
+            phase("commit_transaction")
+        phase("transaction_committed")
+    logging.info("CONTROL completion committed: elapsed_ms=%d staged_receipt=%s",round((time.monotonic()-started)*1000),bool(body.get("receipt_key")))
     return web.json_response({"score":score,"violations":len(violations)},headers=NO_STORE)
 
 
@@ -2342,10 +2509,13 @@ async def sync_report_tasks(conn, cid, violations):
     await conn.execute("""UPDATE control_tasks SET report_active=FALSE
         WHERE check_id=$1 AND report_active AND NOT(question_key=ANY($2::text[]))""",
         cid, list(desired))
-    for key, q in desired.items():
+    if desired:
         await conn.execute("""INSERT INTO control_tasks(check_id,question_key,description,critical)
-            VALUES($1,$2,$3,$4) ON CONFLICT(check_id,question_key) WHERE report_active DO NOTHING""",
-            cid, key, q["text"], bool(q.get("critical")))
+            SELECT $1,t.question_key,t.description,t.critical
+            FROM unnest($2::text[],$3::text[],$4::boolean[]) AS t(question_key,description,critical)
+            ON CONFLICT(check_id,question_key) WHERE report_active DO NOTHING""",
+            cid, list(desired), [q["text"] for q in desired.values()],
+            [bool(q.get("critical")) for q in desired.values()])
 
 
 async def snapshot_report(conn, row, actor, action, reason, state, answers, score):

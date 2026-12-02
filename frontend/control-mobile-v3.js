@@ -184,7 +184,7 @@ async function stageReceipt(d,file,refresh){
  const task=(async()=>{
   try{
    const payload={id:d.check.id,expected_key:previous,receipt_key:key};
-   if(file){payload.receipt=await encode(file);encodedBytes=payload.receipt.length;}
+   if(file){payload.receipt=await encode(file,{preserveOriginal:true});encodedBytes=payload.receipt.length;}
    encodeMs=Math.round(performance.now()-started);
    d.receiptPhase=file?'Отправляем чек на сервер…':'Удаляем чек…';refresh();
    if(active!==d)throw Error('stale');
@@ -235,11 +235,11 @@ refreshPhotos();const upload=async()=>{if(d.photoBusy)throw Error('Дождит�
  finishSaved(d)
  }finally{d.finishing=false;progress.remove();if(active===d)view.removeAttribute('inert')}});const footer=add(controls,'div','','audit-save-row');const status=note(footer,d.saved===d.change?'Черновик сохранён':'Сохранение…');status.id='draftStatus';status.setAttribute('role','status');btn(footer,'Сохранить сейчас',()=>saveDraft(d),'secondary')}
 function valid(d,{q,key}){const a=valueOf(d,key);if(a===undefined)return !(q.required||q.critical);if(q.type==='yes_no_na'&&a==='na')return !q.critical;if(['number','temperature'].includes(q.type)&&!validNumber(a))return false;if(q.type==='text'&&!String(a).trim())return false;if((q.photo_required||q.type==='photo')&&!d.photos[key])return false;return !q.comment_required||!!d.comments[key]?.trim()}
-async function encode(file){
+async function encode(file,{preserveOriginal=false}={}){
  if(!file||!['image/jpeg','image/png'].includes(file.type)||file.size>5*1024*1024)throw Error('Выберите JPG или PNG до 5 МБ.');
  let source=file;
  // Keep PNG lossless and avoid downsampling long, narrow receipts.
- if(file.type==='image/jpeg'&&file.size>512*1024){
+ if(!preserveOriginal&&file.type==='image/jpeg'&&file.size>512*1024){
   let bitmap;
   try{
    bitmap=await createImageBitmap(file);

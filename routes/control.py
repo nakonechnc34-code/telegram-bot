@@ -1114,11 +1114,17 @@ def decode_receipt(encoded):
 @routes.post("/api/control/checks/draft/receipt")
 async def draft_receipt(request):
     """Stage private evidence for the current executor. Never publish until completion."""
+    started=time.monotonic()
+    def phase(name):
+        logging.info("CONTROL receipt phase=%s elapsed_ms=%d",name,round((time.monotonic()-started)*1000))
+    phase("start")
     user = await control_user(request)
+    phase("authenticated")
     if not user:
         return web.json_response({"error":"forbidden"},status=403,headers=NO_STORE)
     try:
         body=await request.json()
+        phase("body_read")
         if not isinstance(body,dict) or not valid_control_id(body.get("id")):
             raise ValueError()
         expected=body.get("expected_key")
@@ -1134,9 +1140,12 @@ async def draft_receipt(request):
     except (ValueError,TypeError):
         return web.json_response({"error":"invalid_receipt"},status=400,headers=NO_STORE)
     scope=await restaurant_scope(user)
+    phase("scope_resolved")
     async with db.get_pool(request.app).acquire() as conn:
         async with conn.transaction():
+            phase("lock_start")
             row=await locked_check_draft(conn,body["id"],scope,user)
+            phase("locked")
             if not row:
                 return web.json_response({"error":"not_found"},status=404,headers=NO_STORE)
             if row["completed_at"]:
@@ -1146,6 +1155,10 @@ async def draft_receipt(request):
                 "SELECT EXISTS(SELECT 1 FROM control_check_receipts WHERE check_id=$1)",row["id"])):
                 return web.json_response({"error":"invalid_receipt"},status=400,headers=NO_STORE)
             previous=await conn.fetchval("SELECT receipt_key FROM control_draft_receipts WHERE check_id=$1 AND user_id=$2",row["id"],user["user_id"])
+            phase("previous_read")
+            if key is not None and previous==key:
+                # A replay of an already committed upload does not rewrite evidence.
+                return web.json_response({"receipt_key":key},headers=NO_STORE)
             if previous!=expected:
                 # The client must reload the current draft before retrying stale changes.
                 return web.json_response({"error":"receipt_conflict"},status=409,headers=NO_STORE)
@@ -1154,12 +1167,15 @@ async def draft_receipt(request):
             else:
                 try:
                     content,mime=await asyncio.to_thread(decode_receipt,body["receipt"])
+                    phase("decoded")
                 except (ValueError,TypeError):
                     return web.json_response({"error":"invalid_receipt"},status=400,headers=NO_STORE)
                 await conn.execute("""INSERT INTO control_draft_receipts(check_id,user_id,receipt_key,content_type,content)
                     VALUES($1,$2,$3,$4,$5) ON CONFLICT(check_id,user_id) DO UPDATE SET
                     receipt_key=EXCLUDED.receipt_key,content_type=EXCLUDED.content_type,content=EXCLUDED.content,updated_at=NOW()""",
                     row["id"],user["user_id"],key,mime,content)
+                phase("stored")
+    phase("committed")
     return web.json_response({"receipt_key":key},headers=NO_STORE)
 
 

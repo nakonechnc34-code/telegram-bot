@@ -1166,7 +1166,11 @@ async def draft_receipt(request):
 @routes.post("/api/control/checks/complete")
 async def complete_check(request):
     started=time.monotonic()
+    def phase(name):
+        logging.info("CONTROL completion phase=%s elapsed_ms=%d",name,round((time.monotonic()-started)*1000))
+    phase("start")
     user = await control_user(request)
+    phase("authenticated")
     if not user:
         return web.json_response({"error":"Доступ запрещён"},status=403,headers=NO_STORE)
     try:
@@ -1176,10 +1180,14 @@ async def complete_check(request):
     except (ValueError,TypeError):
         return web.json_response({"error":"invalid_check"},status=400,headers=NO_STORE)
     scope=await restaurant_scope(user)
+    phase("acquire_pool")
     async with db.get_pool(request.app).acquire() as conn:
+        phase("pool_acquired")
         async with conn.transaction():
+            phase("lock_check")
             row=await conn.fetchrow("""SELECT c.*,v.definition FROM control_checks c JOIN control_template_versions v ON v.id=c.version_id
                 WHERE c.id=$1 AND c.restaurant_key IN (SELECT key FROM restaurants WHERE COALESCE(force_status, 'open') <> 'closed' AND lower(btrim(key)) <> 'office' AND lower(btrim(name)) <> 'офис') AND (c.self_started_by IS NULL OR c.self_started_by=$4) AND (c.report_state='active' OR (c.report_state='rework' AND c.rework_by=$4)) AND (CASE WHEN $3::bigint IS NOT NULL THEN c.guest_id=$3 AND v.definition->>'category'='mystery_guest' ELSE c.guest_id IS NULL AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) END) FOR UPDATE OF c""",body["id"],scope,user['user_id'] if is_mystery_guest(user) else None,user["user_id"])
+            phase("check_locked")
             if not row:
                 return web.json_response({"error":"not_found"},status=404,headers=NO_STORE)
             if row["completed_at"]:
@@ -1197,6 +1205,7 @@ async def complete_check(request):
                 score,violations=score_check(definition,body.get("answers"),{p["question_key"] for p in photos})
             except ValueError as exc:
                 return web.json_response({"error":str(exc)},status=400,headers=NO_STORE)
+            phase("answers_validated")
             retained_receipt = row.get("report_state") == "rework" and await conn.fetchval("SELECT EXISTS(SELECT 1 FROM control_check_receipts WHERE check_id=$1)",row["id"])
             if receipt_required(definition) and not retained_receipt:
                 key=body.get("receipt_key")
@@ -1222,6 +1231,7 @@ async def complete_check(request):
                     await conn.execute("""INSERT INTO control_check_receipts(check_id,content_type,content)
                         VALUES($1,$2,$3) ON CONFLICT(check_id) DO UPDATE SET
                         content_type=EXCLUDED.content_type,content=EXCLUDED.content,created_at=NOW()""",row["id"],mime,content)
+            phase("receipt_ready")
             if row.get("report_state")=="rework":
                 report_revision=await snapshot_report(conn,row,user["user_id"],"resubmit","Повторное завершение проверки", "active",body["answers"],score)
                 await conn.execute("""UPDATE control_checks SET completed_at=COALESCE(original_completed_at,NOW()),
@@ -1231,11 +1241,18 @@ async def complete_check(request):
                 await sync_report_tasks(conn,row["id"],violations)
             else:
                 await conn.execute("UPDATE control_checks SET completed_at=NOW(),completed_by=$1,answers=$2::jsonb,score=$3,draft_payload=NULL WHERE id=$4",user["user_id"],json.dumps(body["answers"]),score,row["id"])
-                for key,q in violations:
-                    if q.get("create_task") or q.get("critical"):
-                        await conn.execute("INSERT INTO control_tasks(check_id,question_key,description,critical) VALUES($1,$2,$3,$4)",row["id"],key,q["text"],bool(q.get("critical")))
+                tasks=[(key,q["text"],bool(q.get("critical"))) for key,q in violations
+                       if q.get("create_task") or q.get("critical")]
+                if tasks:
+                    await conn.execute("""INSERT INTO control_tasks(check_id,question_key,description,critical)
+                        SELECT $1,t.question_key,t.description,t.critical
+                        FROM unnest($2::text[],$3::text[],$4::boolean[]) AS t(question_key,description,critical)""",
+                        row["id"],[t[0] for t in tasks],[t[1] for t in tasks],[t[2] for t in tasks])
+            phase("report_and_tasks_written")
             if receipt_required(definition):
                 await conn.execute("DELETE FROM control_draft_receipts WHERE check_id=$1",row["id"])
+            phase("commit_transaction")
+        phase("transaction_committed")
     logging.info("CONTROL completion committed: elapsed_ms=%d staged_receipt=%s",round((time.monotonic()-started)*1000),bool(body.get("receipt_key")))
     return web.json_response({"score":score,"violations":len(violations)},headers=NO_STORE)
 
@@ -2492,10 +2509,13 @@ async def sync_report_tasks(conn, cid, violations):
     await conn.execute("""UPDATE control_tasks SET report_active=FALSE
         WHERE check_id=$1 AND report_active AND NOT(question_key=ANY($2::text[]))""",
         cid, list(desired))
-    for key, q in desired.items():
+    if desired:
         await conn.execute("""INSERT INTO control_tasks(check_id,question_key,description,critical)
-            VALUES($1,$2,$3,$4) ON CONFLICT(check_id,question_key) WHERE report_active DO NOTHING""",
-            cid, key, q["text"], bool(q.get("critical")))
+            SELECT $1,t.question_key,t.description,t.critical
+            FROM unnest($2::text[],$3::text[],$4::boolean[]) AS t(question_key,description,critical)
+            ON CONFLICT(check_id,question_key) WHERE report_active DO NOTHING""",
+            cid, list(desired), [q["text"] for q in desired.values()],
+            [bool(q.get("critical")) for q in desired.values()])
 
 
 async def snapshot_report(conn, row, actor, action, reason, state, answers, score):

@@ -1019,12 +1019,19 @@ let monthlyAccrualVersion=0, monthlyAccrualRows=[], monthlyAccrualReady=false;
 let monthlyHistoryVersion=0;
 const monthlyMoney=(row,key)=>paymentCents(row[key]);
 const monthlyTotal=row=>monthlyMoney(row,'total_salary')+monthlyMoney(row,'extra');
+function updateMonthlyAccrualMonthLabel(){
+    const label=byId('monthly-accrual-month-label');
+    if(!label)return;
+    const value=byId('monthly-accrual-month').value;
+    const date=new Date(value+'-01T00:00:00Z');
+    label.textContent=value&&Number.isFinite(date.getTime())?new Intl.DateTimeFormat('ru-RU',{month:'long',year:'numeric',timeZone:'UTC'}).format(date):'';
+}
 function resetMonthlyAccruals(){
     monthlyAccrualVersion++;monthlyAccrualRows=[];monthlyAccrualReady=false;
     byId('monthly-accrual-summary').hidden=true;byId('monthly-accrual-rows').replaceChildren();
     byId('monthly-accrual-table').hidden=true;byId('monthly-accrual-empty').hidden=true;
     byId('monthly-accrual-export').disabled=true;byId('monthly-accrual-status').textContent='';
-    byId('monthly-accrual-search').value='';byId('monthly-accrual-month').value='';
+    byId('monthly-accrual-search').value='';byId('monthly-accrual-month').value='';updateMonthlyAccrualMonthLabel();
     byId('monthly-accrual-metrics').replaceChildren();byId('monthly-accrual-title').textContent='';byId('monthly-accrual-context').textContent='';
     resetMonthlyPaymentHistory();
     if(byId('monthly-accrual-detail').open)byId('monthly-accrual-detail').close();
@@ -1109,6 +1116,7 @@ function renderMonthlyAccruals(){
     byId('monthly-accrual-export').disabled=!monthlyAccrualReady||!monthlyAccrualRows.length;
 }
 async function loadMonthlyAccruals(){
+    updateMonthlyAccrualMonthLabel();
     if(byId('monthly-accrual-detail').open)byId('monthly-accrual-detail').close();
     byId('monthly-accrual-metrics').replaceChildren();byId('monthly-accrual-title').textContent='';byId('monthly-accrual-context').textContent='';
     resetMonthlyPaymentHistory();

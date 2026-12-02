@@ -1876,11 +1876,21 @@ async def generate_scheduled_checks(app):
 
 async def schedule_worker(app):
     import asyncio,logging
+    next_receipt_cleanup=0
     while True:
         try:
             await generate_scheduled_checks(app)
         except Exception:
             logging.exception("CONTROL schedule generation failed")
+        if time.monotonic()>=next_receipt_cleanup:
+            try:
+                async with db.get_pool(app).acquire() as conn:
+                    await conn.execute("""DELETE FROM control_receipt_uploads WHERE (check_id,user_id) IN (
+                        SELECT check_id,user_id FROM control_receipt_uploads
+                        WHERE updated_at<NOW()-INTERVAL '1 day' ORDER BY updated_at LIMIT 100 FOR UPDATE SKIP LOCKED)""")
+            except Exception:
+                logging.exception("CONTROL expired receipt upload cleanup failed")
+            next_receipt_cleanup=time.monotonic()+3600
         await asyncio.sleep(60)
 
 @routes.post("/api/control/schedules")

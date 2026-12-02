@@ -230,10 +230,10 @@ def material_api(file_db, tmp_path, monkeypatch):
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     root = tmp_path / "uploads"
     root.mkdir()
-    for name in ("own.pdf", "other.pdf", "legacy.pdf"):
+    for name in ("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.pdf", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.pdf", "legacy.pdf"):
         (root / name).write_bytes(b"synthetic fixture")
-    files.register_upload_owner("own.pdf", 1)
-    files.register_upload_owner("other.pdf", 4)
+    files.register_upload_owner("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.pdf", 1)
+    files.register_upload_owner("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.pdf", 4)
     monkeypatch.setattr(content, "get_conn", files.get_conn)
     monkeypatch.setattr(content, "require_perm", lambda *args: None)
 
@@ -260,11 +260,11 @@ def material_api(file_db, tmp_path, monkeypatch):
 ])
 def test_material_create_checks_attachment_ownership(material_api, handler, field):
     body = {"title": "Synthetic", "body": "Fixture"}
-    for url in ("/uploads/other.pdf", "/api/download/other.pdf", "/uploads/legacy.pdf", "/uploads/missing.pdf"):
+    for url in ("/uploads/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.pdf", "/api/download/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.pdf", "/uploads/legacy.pdf", "/uploads/missing.pdf"):
         result = material_api(handler, dict(body, **{field: url}))
         assert result.status == 403
         assert b"forbidden_attachment" in result.body
-    assert material_api(handler, dict(body, **{field: "/uploads/own.pdf"})).status == 200
+    assert material_api(handler, dict(body, **{field: "/uploads/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.pdf"})).status == 200
 
 
 @pytest.mark.parametrize("table,handler,field", [
@@ -274,13 +274,13 @@ def test_material_create_checks_attachment_ownership(material_api, handler, fiel
 ])
 def test_editor_cannot_publish_author_private_file(file_db, material_api, table, handler, field):
     execute(file_db, f"INSERT INTO {table}(id,title,author_id,status) VALUES (91,'Original',1,'draft')")
-    result = material_api(handler, {"id": 91, "title": "Must not change", field: "/uploads/own.pdf"}, actor=4)
+    result = material_api(handler, {"id": 91, "title": "Must not change", field: "/uploads/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.pdf"}, actor=4)
     assert result.status == 403
     with file_db:
         with file_db.cursor() as cur:
             cur.execute(f"SELECT title,{field} FROM {table} WHERE id=91")
             assert cur.fetchone() == ("Original", None)
-    assert material_api(handler, {"id": 91, field: "/uploads/own.pdf"}, actor=1).status == 200
-    assert material_api(handler, {"id": 91, "title": "Edited", field: "/uploads/own.pdf"}, actor=4).status == 200
-    assert material_api(handler, {"id": 91, field: "/uploads/other.pdf"}, actor=1).status == 403
+    assert material_api(handler, {"id": 91, field: "/uploads/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.pdf"}, actor=1).status == 200
+    assert material_api(handler, {"id": 91, "title": "Edited", field: "/uploads/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.pdf"}, actor=4).status == 200
+    assert material_api(handler, {"id": 91, field: "/uploads/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.pdf"}, actor=1).status == 403
     assert material_api(handler, {"id": 91, field: ""}, actor=4).status == 200

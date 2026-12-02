@@ -219,13 +219,22 @@ async function transferReceipt(d,payload,file,refresh){
 }
 async function stageReceipt(d,file,refresh){
  if(active!==d||d.receiptOperation||d.finishing)return;
- const previous=d.receiptKey,key=file?receiptKey():null;
+ const previous=d.receiptKey;let key=file?receiptKey():null;
  d.receiptIssue='';d.receiptLabel=file?.name||'';d.receiptPhase=file?'Подготавливаем изображение…':'Удаляем чек…';
  const started=performance.now();let encodeMs=0,transferMs=0,recoveryMs=0,encodedBytes=0,outcome='failed';
  const task=(async()=>{
   try{
    const payload={id:d.check.id,expected_key:previous,receipt_key:key};let prepared=file;
-   if(file){if(!['image/jpeg','image/png'].includes(file.type)||file.size<=0||file.size>5*1024*1024)throw Error('Выберите JPG или PNG до 5 МБ.');prepared=await prepareReceipt(file);encodedBytes=prepared.size;}
+   if(file){if(!['image/jpeg','image/png'].includes(file.type)||file.size<=0||file.size>5*1024*1024)throw Error('Выберите JPG или PNG до 5 МБ.');prepared=await prepareReceipt(file);encodedBytes=prepared.size;
+    if(prepared.size>RECEIPT_CHUNK_BYTES&&crypto.subtle){
+     // Reselecting the same bytes after a refresh resumes the same private transfer.
+     const prefix=new TextEncoder().encode(String(d.check.id)+':'+(previous||'')+':');
+     const bytes=await new Blob([prefix,prepared]).arrayBuffer();
+     const hash=await crypto.subtle.digest('SHA-256',bytes);
+     key=Array.from(new Uint8Array(hash).slice(0,16),v=>v.toString(16).padStart(2,'0')).join('');
+     payload.receipt_key=key;
+    }
+   }
    encodeMs=Math.round(performance.now()-started);
    d.receiptPhase=file?'Отправляем чек на сервер…':'Удаляем чек…';refresh();
    if(active!==d)throw Error('stale');

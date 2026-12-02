@@ -7,16 +7,46 @@ const val=q=>q.value==null?'Нет ответа':q.type==='yes_no_na'?({yes:'Д�
 function button(parent,text,fn){const b=add(parent,'button',text,'report-action');b.type='button';b.onclick=async()=>{if(b.disabled)return;b.disabled=true;try{await fn()}finally{b.disabled=false}};return b}
 function readBlob(blob){return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(Error('Не удалось прочитать фото.'));reader.readAsDataURL(blob)})}
 // Download actual PDF bytes; native file sharing is explicitly file-only.
-async function pdfFile(raw,token,current){
+function reportId(raw){
  const id=String(raw);
  if(typeof raw==='number'&&!Number.isSafeInteger(raw)||!/^[1-9][0-9]{0,18}$/.test(id)||BigInt(id)>=(1n<<63n))throw Error('Некорректный номер отчёта.');
+ return id;
+}
+function pdfFilename(response,id){
+ const header=response.headers.get('Content-Disposition')||'';
+ try{
+  const encoded=/filename\*=UTF-8''([^;]+)/i.exec(header)?.[1];
+  if(encoded){
+   const name=decodeURIComponent(encoded);
+   if(name.length<=240&&!/[\\/\x00-\x1f\x7f]/.test(name)&&/\.pdf$/i.test(name))return name;
+  }
+ }catch{}
+ return 'WOKKER-Отчёт-'+id+'.pdf';
+}
+function downloadNative(raw,token,kind,current){
+ const id=reportId(raw);
+ if(!current())return;
+ if(!token||!['mobile','desktop'].includes(kind))throw Error('Сессия завершена. Войдите повторно.');
+ // Top-level native HTTP attachment. No Blob URL, iframe, URL credentials, or auto-share.
+ const form=document.createElement('form');form.method='POST';form.action='/api/control/checks/operational/download';form.hidden=true;form.autocomplete='off';
+ for(const [name,value] of Object.entries({id,kind,session_hint:token.slice(-16)})){
+  const field=document.createElement('input');field.type='hidden';field.name=name;field.value=value;form.append(field);
+ }
+ document.body.append(form);
+ try{form.submit()}finally{setTimeout(()=>form.remove(),1000)}
+}
+async function pdfFile(raw,token,current){
+ const id=reportId(raw);
  const response=await fetch('/api/control/checks/operational/pdf',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+token},body:'{"id":'+id+'}',cache:'no-store'});
  if(!current())return null;
  if(!response.ok)throw Error(response.status===413?'Отчёт превышает допустимый объём фотографий.':response.status===401||response.status===403?'Доступ запрещён. Войдите повторно.':response.status===404?'Отчёт недоступен.':'Не удалось сформировать PDF.');
  const blob=await response.blob();
  if(!current())return null;
  if(blob.type!=='application/pdf')throw Error('Сервер не вернул PDF.');
- return new File([blob],'WOKKER-Отчёт-'+id+'.pdf',{type:'application/pdf'});
+ const signature=await blob.slice(0,5).text();
+ if(!current())return null;
+ if(signature!=='%PDF-')throw Error('Сервер вернул повреждённый PDF.');
+ return new File([blob],pdfFilename(response,id),{type:'application/pdf'});
 }
 function downloadFile(file){
  const url=URL.createObjectURL(file),a=document.createElement('a');
@@ -30,25 +60,39 @@ function reportActions(root,report,opts){
  const bar=add(root,'section','','operational-actions'),controls=add(bar,'div','','operational-controls');
  const notice=add(bar,'p','','report-muted');notice.setAttribute('role','status');
  const current=()=>opts.current()&&root.isConnected;
- let prepared=null,shareFileButton=null;
  button(controls,'Скачать PDF',async()=>{
   if(!current())return;
-  notice.textContent='Формирование PDF…';
   try{
-   const file=await pdfFile(report.id,opts.token,current);if(!file||!current())return;
-   prepared=opts.mobile?file:null;
-   if(shareFileButton)shareFileButton.hidden=!fileShareSupported(file);
-   downloadFile(file);
-   notice.textContent='PDF передан браузеру для скачивания.';
+   if(opts.mobile){
+    downloadNative(report.id,opts.token,opts.kind||'mobile',current);
+    notice.textContent='Запрошено скачивание PDF.';
+   }else{
+    notice.textContent='Формирование PDF…';
+    const file=await pdfFile(report.id,opts.token,current);if(!file||!current())return;
+    downloadFile(file);notice.textContent='PDF передан браузеру для скачивания.';
+   }
   }catch(e){if(current()){notice.textContent=e.message;opts.onError(e)}}
  });
  if(opts.mobile){
-  // Separate tap keeps iOS transient user activation for the native file share.
-  shareFileButton=button(controls,'Поделиться PDF',async()=>{
-   if(!current()||!prepared||!fileShareSupported(prepared))return;
-   try{await navigator.share({files:[prepared]})}catch(e){if(current()&&e.name!=='AbortError'){notice.textContent='Не удалось поделиться файлом. Откройте скачанный PDF в приложении «Файлы».'}}
-  });
-  shareFileButton.hidden=true;
+  // Fetch only for sharing, not as a second download. A fresh tap is needed for iOS.
+  if(typeof navigator.share==='function'&&typeof navigator.canShare==='function'){
+   let prepared=null;
+   const share=button(controls,'Поделиться PDF',async()=>{
+    if(!current())return;
+    if(!prepared){
+     notice.textContent='Подготовка PDF…';
+     try{
+      const file=await pdfFile(report.id,opts.token,current);if(!file||!current())return;
+      if(!fileShareSupported(file)){notice.textContent='Отправка файлов не поддерживается. Скачайте PDF и отправьте его из «Файлов».';return}
+      prepared=file;share.textContent='Отправить PDF';notice.textContent='PDF готов. Нажмите «Отправить PDF».';
+     }catch(e){if(current()){notice.textContent=e.message;opts.onError(e)}}
+     return;
+    }
+    const file=prepared;
+    try{await navigator.share({files:[file]});if(current()){prepared=null;share.textContent='Поделиться PDF';notice.textContent=''}}
+    catch(e){if(current()&&e.name!=='AbortError')notice.textContent='Не удалось поделиться файлом. Скачайте PDF и отправьте его из «Файлов».'}
+   });
+  }
   return;
  }
  const shared=add(bar,'div','','operational-share');shared.hidden=true;
@@ -72,5 +116,5 @@ function render(target,r,opts){
  for(const section of r.sections){const block=add(root,'section','','report-section'),top=add(block,'div','','report-section-top');add(top,'h3',section.title);add(top,'strong',score(section.score));add(block,'p',section.earned+' / '+section.possible+' баллов · Нарушения: '+section.failed,'report-muted');
  for(const q of section.items){const row=add(block,'div','','report-question'),line=add(row,'div','','report-question-head');add(line,'strong',q.text);add(line,'span',statusLabels[q.status]||'—','report-state '+q.status);if(q.critical)add(row,'span','Критический пункт','report-critical');add(row,'p','Ответ: '+val(q));if(['number','temperature'].includes(q.type))add(row,'p','Допустимый диапазон: '+q.lower+' … '+q.upper,'report-muted');if(q.comment)add(row,'p','Комментарий: '+q.comment,'report-comment');for(const pid of q.photo_ids||(q.photo_id?[q.photo_id]:[])){const box=add(row,'div','','report-photo-box'),item={id:pid,box,loaded:false,pending:null};item.button=button(box,'Показать фото',async()=>{try{await loadPhoto(item)}catch(e){opts.onError(e)}})}}}
 }
-window.ControlReport={render,pdfFile,downloadFile,fileShareSupported};
+window.ControlReport={render,pdfFile,downloadFile,downloadNative,fileShareSupported};
 })();

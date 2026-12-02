@@ -6,7 +6,10 @@ import os
 import json
 import secrets
 from aiohttp import web
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, quote
+from zoneinfo import ZoneInfo
+import re
+import unicodedata
 import db
 from middleware.rate_limit import get_client_ip
 from utils.security import validate_login_data, verify_password, _check_rate_limit, _reset_rate_limit
@@ -109,7 +112,7 @@ def token_hash(request):
 
 MOBILE_PATHS = frozenset({
     "/api/control/me", "/api/control/checks", "/api/control/checks/complete",
-    "/api/control/checks/photo", "/api/control/checks/report", "/api/control/checks/report/photo", "/api/control/checks/operational", "/api/control/checks/operational/pdf", "/api/control/checks/operational/evidence",
+    "/api/control/checks/photo", "/api/control/checks/report", "/api/control/checks/report/photo", "/api/control/checks/operational", "/api/control/checks/operational/pdf", "/api/control/checks/operational/download", "/api/control/checks/operational/evidence",
     "/api/control/assignment-catalog", "/api/control/guests", "/api/control/checks/assign",
     "/api/control/checks/self-catalog", "/api/control/checks/self-start",
     "/api/control/tasks", "/api/control/tasks/change", "/api/control/tasks/evidence", "/api/control/tasks/evidence/photo",
@@ -132,8 +135,8 @@ def desktop_session(user):
     return user.get("control_client_kind") == "desktop"
 
 
-async def control_user(request):
-    digest = token_hash(request)
+async def control_user(request, *, session_digest=None):
+    digest = session_digest if session_digest is not None else token_hash(request)
     if not digest:
         return None
     async with db.get_pool(request.app).acquire() as conn:
@@ -150,7 +153,7 @@ async def control_user(request):
     if is_mystery_guest(user) and request.path not in (
         "/api/control/me","/api/control/checks","/api/control/checks/complete","/api/control/checks/photo",
         "/api/control/checks/self-catalog","/api/control/checks/self-start",
-        "/api/control/checks/report", "/api/control/checks/report/photo", "/api/control/checks/operational", "/api/control/checks/operational/pdf", "/api/control/checks/draft", "/api/control/checks/draft/save", "/api/control/checks/draft/photo", "/api/control/checks/draft/photo/delete"
+        "/api/control/checks/report", "/api/control/checks/report/photo", "/api/control/checks/operational", "/api/control/checks/operational/pdf", "/api/control/checks/operational/download", "/api/control/checks/draft", "/api/control/checks/draft/save", "/api/control/checks/draft/photo", "/api/control/checks/draft/photo/delete"
     ):
         return None
     return user
@@ -777,21 +780,79 @@ async def check_report(request):
     return web.json_response({"report": result}, headers=NO_STORE)
 
 
+def pdf_content_disposition(row, definition):
+    """Readable UTF-8 filename plus an ASCII fallback for older browsers."""
+    def part(value):
+        value = unicodedata.normalize("NFC", str(value or "Отчёт"))
+        value = "".join(ch if not unicodedata.category(ch).startswith("C") else " " for ch in value)
+        return re.sub(r'[<>:"/\\|?*]+', " ", value).strip(" .")[:60].strip(" .") or "Отчёт"
+    day = row["completed_at"].astimezone(ZoneInfo("Europe/Moscow")).strftime("%Y-%m-%d")
+    name = f'WOKKER — {part(row["restaurant_name"])} — {part(definition.get("title"))} — {day} — {row["id"]}.pdf'
+    return f'attachment; filename="WOKKER-Report-{row["id"]}.pdf"; filename*=UTF-8\'\'{quote(name, safe="")}'
+
+
+async def native_pdf_session(request):
+    """Native POST download: use only the scoped HttpOnly cookie, never a URL credential.
+    The non-authenticating session hint prevents a different tab's cookie from
+    silently switching the account. All report authorization remains server-side.
+    """
+    if request.headers.get("Sec-Fetch-Site") not in (None, "same-origin"):
+        return None, None, None
+    origin = request.headers.get("Origin")
+    if origin and origin != "null":
+        try:
+            parsed = urlsplit(origin)
+            if origin != "https://wokkeruser.ru" and (parsed.scheme not in ("http", "https")
+                    or parsed.netloc != getattr(request, "host", None)):
+                return None, None, None
+        except ValueError:
+            return None, None, None
+    if request.content_type != "application/x-www-form-urlencoded" or (request.content_length or 0) > 1024:
+        return None, None, None
+    try:
+        form = await request.post()
+        if len(form) != 3 or set(form) != {"id", "kind", "session_hint"}:
+            return None, None, None
+        kind = form["kind"]
+        if kind not in SESSION_COOKIE_NAMES:
+            return None, None, None
+        token = request.cookies.get(SESSION_COOKIE_NAMES[kind], "")
+        hint = form["session_hint"]
+        if not (32 <= len(token) <= 256 and isinstance(hint, str) and len(hint) == 16
+                and hint.isascii() and hmac.compare_digest(token[-16:], hint)):
+            return None, None, None
+        return hashlib.sha256(token.encode()).hexdigest(), kind, receipt_id(form["id"])
+    except (ValueError, TypeError, KeyError):
+        return None, None, None
+
+
 @routes.post("/api/control/checks/operational")
 @routes.post("/api/control/checks/operational/pdf")
+@routes.post("/api/control/checks/operational/download")
 async def operational_report(request):
-    """Read-only Operational 3.0 data contract, independent of the legacy report."""
+    """Read-only report and authenticated native PDF attachment."""
     from routes.control_operational import build_report, compare_network, compare_repeats
-    pdf = request.path.endswith("/pdf")
-    user = await control_user(request)
+    native = request.path.endswith("/download")
+    pdf = native or request.path.endswith("/pdf")
+    if native:
+        digest, kind, cid = await native_pdf_session(request)
+        if not digest:
+            return web.json_response({"error": "forbidden"}, status=403, headers=NO_STORE)
+        user = await control_user(request, session_digest=digest)
+        if user and user.get("control_client_kind") != kind:
+            user = None
+        body = {"id": cid}
+    else:
+        user = await control_user(request)
     if not user:
         return web.json_response({"error": "forbidden"}, status=403, headers=NO_STORE)
-    try:
-        body = await request.json()
-        if not isinstance(body, dict) or not valid_control_id(body.get("id")):
-            raise ValueError()
-    except (ValueError, TypeError):
-        return web.json_response({"error": "invalid_id"}, status=400, headers=NO_STORE)
+    if not native:
+        try:
+            body = await request.json()
+            if not isinstance(body, dict) or not valid_control_id(body.get("id")):
+                raise ValueError()
+        except (ValueError, TypeError):
+            return web.json_response({"error": "invalid_id"}, status=400, headers=NO_STORE)
     scope = await completed_report_scope(user)
     guest_id = user["user_id"] if is_mystery_guest(user) else None
     async with db.get_pool(request.app).acquire() as conn:
@@ -881,8 +942,11 @@ async def operational_report(request):
         data = await asyncio.to_thread(render_operational_pdf,result,evidence)
         return web.Response(body=data,content_type="application/pdf",headers={
             **NO_STORE,"X-Content-Type-Options":"nosniff",
-            "Content-Disposition":f'attachment; filename="WOKKER-Operational-{row["id"]}.pdf"'})
-    return web.json_response({"report":result},headers=NO_STORE)
+            "Content-Disposition":pdf_content_disposition(row,definition)})
+    response = web.json_response({"report":result},headers=NO_STORE)
+    if getattr(request, "headers", {}).get("X-Control-Session") and browser_session_kind(request) and user.get("control_client_kind") in SESSION_COOKIE_NAMES:
+        set_resume_cookie(response,user["control_client_kind"],request.headers["Authorization"][7:].strip())
+    return response
 
 
 @routes.post("/api/control/checks/operational/review")

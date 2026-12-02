@@ -1,4 +1,4 @@
-const CACHE_NAME = 'wokker-cache-v5'; // Подняли версию, чтобы обновить кэш
+const CACHE_NAME = 'wokker-cache-v6'; // Подняли версию, чтобы обновить кэш
 const ASSETS = [
     '/',              // Главная (index.html)
     '/admin',         // Админка (admin.html)

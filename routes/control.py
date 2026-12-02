@@ -117,6 +117,7 @@ MOBILE_PATHS = frozenset({
     "/api/control/checks/self-catalog", "/api/control/checks/self-start",
     "/api/control/tasks", "/api/control/tasks/change", "/api/control/tasks/evidence", "/api/control/tasks/evidence/photo",
     "/api/control/checks/draft", "/api/control/checks/draft/save", "/api/control/checks/draft/photo", "/api/control/checks/draft/photo/delete",
+    "/api/control/checks/draft/receipt",
 })
 
 
@@ -124,6 +125,7 @@ EXECUTION_PATHS = frozenset({
     "/api/control/checks/complete", "/api/control/checks/photo",
     "/api/control/checks/self-catalog", "/api/control/checks/self-start",
     "/api/control/checks/draft", "/api/control/checks/draft/save", "/api/control/checks/draft/photo", "/api/control/checks/draft/photo/delete",
+    "/api/control/checks/draft/receipt",
 })
 
 
@@ -153,7 +155,7 @@ async def control_user(request, *, session_digest=None):
     if is_mystery_guest(user) and request.path not in (
         "/api/control/me","/api/control/checks","/api/control/checks/complete","/api/control/checks/photo",
         "/api/control/checks/self-catalog","/api/control/checks/self-start",
-        "/api/control/checks/report", "/api/control/checks/report/photo", "/api/control/checks/operational", "/api/control/checks/operational/pdf", "/api/control/checks/operational/download", "/api/control/checks/draft", "/api/control/checks/draft/save", "/api/control/checks/draft/photo", "/api/control/checks/draft/photo/delete"
+        "/api/control/checks/report", "/api/control/checks/report/photo", "/api/control/checks/operational", "/api/control/checks/operational/pdf", "/api/control/checks/operational/download", "/api/control/checks/draft", "/api/control/checks/draft/save", "/api/control/checks/draft/photo", "/api/control/checks/draft/photo/delete", "/api/control/checks/draft/receipt"
     ):
         return None
     return user
@@ -1086,9 +1088,77 @@ async def check_draft(request):
             draft = await private_check_draft(conn,row["id"],user["user_id"])
             photos = await conn.fetch("SELECT id,question_key,gallery_slot FROM control_check_photos WHERE check_id=$1 ORDER BY question_key,gallery_slot", row["id"])
             retained_receipt = row.get("report_state") == "rework" and await conn.fetchval("SELECT EXISTS(SELECT 1 FROM control_check_receipts WHERE check_id=$1)",row["id"])
+            staged_key = None
+            definition = json.loads(row["definition"]) if isinstance(row["definition"], str) else row["definition"]
+            if receipt_required(definition) and not retained_receipt:
+                staged_key = await conn.fetchval("SELECT receipt_key FROM control_draft_receipts WHERE check_id=$1 AND user_id=$2",row["id"],user["user_id"])
             return web.json_response({"revision": revision, "draft": draft, **({"retained_receipt": True} if retained_receipt else {}),
+                                      **({"receipt_key": staged_key} if staged_key else {}),
                                       "photo_keys": list(dict.fromkeys(p["question_key"] for p in photos)),
                                       "photos": [{"id": str(p["id"]), "question_key": p["question_key"], "gallery_slot": p["gallery_slot"]} for p in photos]}, headers=NO_STORE)
+
+
+def valid_receipt_key(value):
+    return isinstance(value,str) and re.fullmatch(r"[a-f0-9]{32}",value) is not None
+
+
+def decode_receipt(encoded):
+    import base64
+    if not isinstance(encoded,str) or not encoded or len(encoded)>6990510:
+        raise ValueError("invalid_receipt")
+    return sanitize_photo(base64.b64decode(encoded,validate=True))
+
+
+@routes.post("/api/control/checks/draft/receipt")
+async def draft_receipt(request):
+    """Stage private evidence for the current executor. Never publish until completion."""
+    user = await control_user(request)
+    if not user:
+        return web.json_response({"error":"forbidden"},status=403,headers=NO_STORE)
+    try:
+        body=await request.json()
+        if not isinstance(body,dict) or not valid_control_id(body.get("id")):
+            raise ValueError()
+        expected=body.get("expected_key")
+        if expected is not None and not valid_receipt_key(expected):
+            raise ValueError()
+        key=body.get("receipt_key")
+        if key is not None and not valid_receipt_key(key):
+            raise ValueError()
+        if set(body)!={"id","expected_key","receipt_key"} | ({"receipt"} if key is not None else set()):
+            raise ValueError()
+        if key is not None and (not isinstance(body["receipt"],str) or not body["receipt"] or len(body["receipt"])>6990510):
+            raise ValueError()
+    except (ValueError,TypeError):
+        return web.json_response({"error":"invalid_receipt"},status=400,headers=NO_STORE)
+    scope=await restaurant_scope(user)
+    async with db.get_pool(request.app).acquire() as conn:
+        async with conn.transaction():
+            row=await locked_check_draft(conn,body["id"],scope,user)
+            if not row:
+                return web.json_response({"error":"not_found"},status=404,headers=NO_STORE)
+            if row["completed_at"]:
+                return web.json_response({"error":"already_completed"},status=409,headers=NO_STORE)
+            definition=json.loads(row["definition"]) if isinstance(row["definition"],str) else row["definition"]
+            if not receipt_required(definition) or (row["report_state"]=="rework" and await conn.fetchval(
+                "SELECT EXISTS(SELECT 1 FROM control_check_receipts WHERE check_id=$1)",row["id"])):
+                return web.json_response({"error":"invalid_receipt"},status=400,headers=NO_STORE)
+            previous=await conn.fetchval("SELECT receipt_key FROM control_draft_receipts WHERE check_id=$1 AND user_id=$2",row["id"],user["user_id"])
+            if previous!=expected:
+                # The client must reload the current draft before retrying stale changes.
+                return web.json_response({"error":"receipt_conflict"},status=409,headers=NO_STORE)
+            if key is None:
+                await conn.execute("DELETE FROM control_draft_receipts WHERE check_id=$1 AND user_id=$2",row["id"],user["user_id"])
+            else:
+                try:
+                    content,mime=await asyncio.to_thread(decode_receipt,body["receipt"])
+                except (ValueError,TypeError):
+                    return web.json_response({"error":"invalid_receipt"},status=400,headers=NO_STORE)
+                await conn.execute("""INSERT INTO control_draft_receipts(check_id,user_id,receipt_key,content_type,content)
+                    VALUES($1,$2,$3,$4,$5) ON CONFLICT(check_id,user_id) DO UPDATE SET
+                    receipt_key=EXCLUDED.receipt_key,content_type=EXCLUDED.content_type,content=EXCLUDED.content,updated_at=NOW()""",
+                    row["id"],user["user_id"],key,mime,content)
+    return web.json_response({"receipt_key":key},headers=NO_STORE)
 
 
 @routes.post("/api/control/checks/complete")
@@ -1126,19 +1196,29 @@ async def complete_check(request):
                 return web.json_response({"error":str(exc)},status=400,headers=NO_STORE)
             retained_receipt = row.get("report_state") == "rework" and await conn.fetchval("SELECT EXISTS(SELECT 1 FROM control_check_receipts WHERE check_id=$1)",row["id"])
             if receipt_required(definition) and not retained_receipt:
-                import base64
-                encoded=body.get("receipt")
-                if not encoded:
-                    return web.json_response({"error":"receipt_required"},status=400,headers=NO_STORE)
-                try:
-                    if not isinstance(encoded,str) or len(encoded)>6990510:
-                        raise ValueError("invalid_receipt")
-                    content,mime=await asyncio.to_thread(sanitize_photo,base64.b64decode(encoded,validate=True))
-                except (ValueError,TypeError):
-                    return web.json_response({"error":"invalid_receipt"},status=400,headers=NO_STORE)
-                await conn.execute("""INSERT INTO control_check_receipts(check_id,content_type,content)
-                    VALUES($1,$2,$3) ON CONFLICT(check_id) DO UPDATE SET
-                    content_type=EXCLUDED.content_type,content=EXCLUDED.content,created_at=NOW()""",row["id"],mime,content)
+                key=body.get("receipt_key")
+                if key is not None:
+                    if not valid_receipt_key(key) or "receipt" in body:
+                        return web.json_response({"error":"invalid_receipt"},status=400,headers=NO_STORE)
+                    # Copy inside PostgreSQL: no image transfer or decoding on completion.
+                    stored=await conn.fetchval("""INSERT INTO control_check_receipts(check_id,content_type,content)
+                        SELECT check_id,content_type,content FROM control_draft_receipts
+                        WHERE check_id=$1 AND user_id=$2 AND receipt_key=$3
+                        ON CONFLICT(check_id) DO UPDATE SET content_type=EXCLUDED.content_type,
+                        content=EXCLUDED.content,created_at=NOW() RETURNING check_id""",row["id"],user["user_id"],key)
+                    if stored is None:
+                        return web.json_response({"error":"receipt_conflict"},status=409,headers=NO_STORE)
+                else:
+                    # Compatibility for older mobile shells already open during rollout.
+                    if not body.get("receipt"):
+                        return web.json_response({"error":"receipt_required"},status=400,headers=NO_STORE)
+                    try:
+                        content,mime=await asyncio.to_thread(decode_receipt,body["receipt"])
+                    except (ValueError,TypeError):
+                        return web.json_response({"error":"invalid_receipt"},status=400,headers=NO_STORE)
+                    await conn.execute("""INSERT INTO control_check_receipts(check_id,content_type,content)
+                        VALUES($1,$2,$3) ON CONFLICT(check_id) DO UPDATE SET
+                        content_type=EXCLUDED.content_type,content=EXCLUDED.content,created_at=NOW()""",row["id"],mime,content)
             if row.get("report_state")=="rework":
                 report_revision=await snapshot_report(conn,row,user["user_id"],"resubmit","Повторное завершение проверки", "active",body["answers"],score)
                 await conn.execute("""UPDATE control_checks SET completed_at=COALESCE(original_completed_at,NOW()),
@@ -1151,6 +1231,8 @@ async def complete_check(request):
                 for key,q in violations:
                     if q.get("create_task") or q.get("critical"):
                         await conn.execute("INSERT INTO control_tasks(check_id,question_key,description,critical) VALUES($1,$2,$3,$4)",row["id"],key,q["text"],bool(q.get("critical")))
+            if receipt_required(definition):
+                await conn.execute("DELETE FROM control_draft_receipts WHERE check_id=$1",row["id"])
     return web.json_response({"score":score,"violations":len(violations)},headers=NO_STORE)
 
 

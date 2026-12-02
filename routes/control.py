@@ -103,6 +103,12 @@ def receipt_viewer(user):
     return isinstance(perms, dict) and perms.get("control_receipts_view") is True
 
 
+def receipt_manager(user):
+    # Ordinary receipt viewers remain read-only.
+    return bool(receipt_viewer(user) and (_is_hr_or_super(user) or _is_tu(user)))
+
+
+
 def token_hash(request):
     auth = request.headers.get("Authorization", "")
     if not auth.startswith("Bearer "):
@@ -233,7 +239,7 @@ async def me(request):
     user = await control_user(request)
     if not user:
         return web.json_response({"error": "Доступ запрещён"}, status=403, headers=NO_STORE)
-    response = web.json_response({"full_name": "Тайный гость" if is_mystery_guest(user) else user.get("full_name"), "position": user.get("position"), "template_editor":control_template_edit(user) and not mobile_session(user),"mystery_guest":is_mystery_guest(user), "can_assign":task_manager(user), "client_kind":user.get("control_client_kind","desktop"),"can_manage_reports":report_manager(user),"can_self_start":can_self_start(user),"can_view_receipts":receipt_viewer(user)}, headers=NO_STORE)
+    response = web.json_response({"full_name": "Тайный гость" if is_mystery_guest(user) else user.get("full_name"), "position": user.get("position"), "template_editor":control_template_edit(user) and not mobile_session(user),"mystery_guest":is_mystery_guest(user), "can_assign":task_manager(user), "client_kind":user.get("control_client_kind","desktop"),"can_manage_reports":report_manager(user),"can_self_start":can_self_start(user),"can_view_receipts":receipt_viewer(user),"can_delete_receipts":receipt_manager(user)}, headers=NO_STORE)
     if browser_session_kind(request):
         kind = user["control_client_kind"]
         token = request.headers["Authorization"][7:].strip()
@@ -1111,14 +1117,175 @@ def decode_receipt(encoded):
     return sanitize_photo(base64.b64decode(encoded,validate=True))
 
 
+RECEIPT_CHUNK_BYTES = 512 * 1024
+RECEIPT_MAX_BYTES = 5 * 1024 * 1024
+
+
+def receipt_upload_error(code, status):
+    return web.json_response({"error":code},status=status,headers=NO_STORE)
+
+
+async def receipt_upload_access(conn, cid, scope, user):
+    row=await locked_check_draft(conn,cid,scope,user)
+    if not row:
+        return None,receipt_upload_error("not_found",404)
+    if row["completed_at"]:
+        return None,receipt_upload_error("already_completed",409)
+    definition=json.loads(row["definition"]) if isinstance(row["definition"],str) else row["definition"]
+    if not receipt_required(definition) or (row["report_state"]=="rework" and await conn.fetchval(
+            "SELECT EXISTS(SELECT 1 FROM control_check_receipts WHERE check_id=$1)",cid)):
+        return None,receipt_upload_error("invalid_receipt",400)
+    return row,None
+
+
+async def receive_receipt_chunk(request,user):
+    """Persist acknowledged byte ranges privately; replay never appends twice."""
+    started=time.monotonic()
+    try:
+        raw=[request.headers.get(h,"") for h in ("X-Control-Check-Id","X-Control-Chunk-Offset","X-Control-Upload-Length")]
+        if any(not v.isascii() or not v.isdecimal() or len(v)>19 for v in raw):
+            raise ValueError()
+        cid,offset,total=map(int,raw)
+        key=request.headers.get("X-Control-Receipt-Key")
+        expected=request.headers.get("X-Control-Expected-Key") or None
+        replace=request.headers.get("X-Control-Replace-Upload")=="1"
+        if not valid_control_id(cid) or not valid_receipt_key(key) or (expected is not None and not valid_receipt_key(expected)):
+            raise ValueError()
+        if not 0<total<=RECEIPT_MAX_BYTES or not 0<=offset<total or offset%RECEIPT_CHUNK_BYTES:
+            raise ValueError()
+        length=min(RECEIPT_CHUNK_BYTES,total-offset)
+        if request.content_length is not None and request.content_length!=length:
+            raise ValueError()
+        data=await request.read()
+        if len(data)!=length:
+            raise ValueError()
+    except ConnectionError:
+        logging.info("CONTROL receipt chunk interrupted")
+        return receipt_upload_error("upload_interrupted",408)
+    except (ValueError,TypeError):
+        return receipt_upload_error("invalid_receipt",400)
+    logging.info("CONTROL receipt chunk read: offset=%d bytes=%d total_bytes=%d elapsed_ms=%d",offset,length,total,round((time.monotonic()-started)*1000))
+    uid=user["user_id"]
+    user=await control_user(request)
+    if not user or user["user_id"]!=uid:
+        return receipt_upload_error("forbidden",403)
+    scope=await restaurant_scope(user)
+    async with db.get_pool(request.app).acquire() as conn:
+        async with conn.transaction():
+            _,error=await receipt_upload_access(conn,cid,scope,user)
+            if error is not None:
+                return error
+            previous=await conn.fetchval("SELECT receipt_key FROM control_draft_receipts WHERE check_id=$1 AND user_id=$2",cid,uid)
+            if previous==key:
+                return web.json_response({"offset":total,"receipt_key":key},headers=NO_STORE)
+            if previous!=expected:
+                return receipt_upload_error("receipt_conflict",409)
+            await conn.execute("DELETE FROM control_receipt_uploads WHERE check_id=$1 AND user_id=$2 AND updated_at<NOW()-INTERVAL '1 day'",cid,uid)
+            upload=await conn.fetchrow("""SELECT receipt_key,expected_key,total_bytes,octet_length(content) AS received
+                FROM control_receipt_uploads WHERE check_id=$1 AND user_id=$2""",cid,uid)
+            if not upload or upload["receipt_key"]!=key:
+                if offset!=0 or (upload and not replace):
+                    return receipt_upload_error("upload_conflict",409)
+                await conn.execute("""INSERT INTO control_receipt_uploads(check_id,user_id,receipt_key,expected_key,total_bytes,content)
+                    VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(check_id,user_id) DO UPDATE SET
+                    receipt_key=EXCLUDED.receipt_key,expected_key=EXCLUDED.expected_key,total_bytes=EXCLUDED.total_bytes,
+                    content=EXCLUDED.content,updated_at=NOW()""",cid,uid,key,expected,total,data)
+                received=length
+            else:
+                if upload["expected_key"]!=expected or upload["total_bytes"]!=total:
+                    return receipt_upload_error("upload_conflict",409)
+                received=upload["received"]
+                if offset<received:
+                    existing=await conn.fetchval("SELECT substring(content from $3 for $4) FROM control_receipt_uploads WHERE check_id=$1 AND user_id=$2",cid,uid,offset+1,length)
+                    if offset+length>received or existing!=data:
+                        return receipt_upload_error("upload_conflict",409)
+                elif offset==received:
+                    await conn.execute("UPDATE control_receipt_uploads SET content=content||$3::bytea,updated_at=NOW() WHERE check_id=$1 AND user_id=$2",cid,uid,data)
+                    received+=length
+                else:
+                    return receipt_upload_error("upload_conflict",409)
+    logging.info("CONTROL receipt chunk acknowledged: offset=%d total_bytes=%d elapsed_ms=%d",received,total,round((time.monotonic()-started)*1000))
+    return web.json_response({"offset":received},headers=NO_STORE)
+
+
+async def finish_receipt_upload(request,user,body):
+    cid,key,expected,total=body["id"],body["receipt_key"],body["expected_key"],body["upload_length"]
+    if not valid_control_id(cid) or not valid_receipt_key(key) or (expected is not None and not valid_receipt_key(expected)) or type(total) is not int or not 0<total<=RECEIPT_MAX_BYTES:
+        return receipt_upload_error("invalid_receipt",400)
+    scope=await restaurant_scope(user)
+    uid=user["user_id"]
+    async with db.get_pool(request.app).acquire() as conn:
+        async with conn.transaction():
+            _,error=await receipt_upload_access(conn,cid,scope,user)
+            if error is not None:
+                return error
+            previous=await conn.fetchval("SELECT receipt_key FROM control_draft_receipts WHERE check_id=$1 AND user_id=$2",cid,uid)
+            if previous==key:
+                return web.json_response({"receipt_key":key},headers=NO_STORE)
+            if previous!=expected:
+                return receipt_upload_error("receipt_conflict",409)
+            upload=await conn.fetchrow("""SELECT content,updated_at FROM control_receipt_uploads
+                WHERE check_id=$1 AND user_id=$2 AND receipt_key=$3 AND expected_key IS NOT DISTINCT FROM $4
+                AND total_bytes=$5 AND octet_length(content)=$5 AND updated_at>=NOW()-INTERVAL '1 day'""",cid,uid,key,expected,total)
+            if not upload:
+                return receipt_upload_error("upload_incomplete",409)
+    try:
+        content,mime=await asyncio.to_thread(sanitize_photo,upload["content"])
+    except (ValueError,TypeError):
+        return receipt_upload_error("invalid_receipt",400)
+    # Revalidate session, permissions and immutable transfer after decoding.
+    user=await control_user(request)
+    if not user or user["user_id"]!=uid:
+        return receipt_upload_error("forbidden",403)
+    scope=await restaurant_scope(user)
+    async with db.get_pool(request.app).acquire() as conn:
+        async with conn.transaction():
+            _,error=await receipt_upload_access(conn,cid,scope,user)
+            if error is not None:
+                return error
+            previous=await conn.fetchval("SELECT receipt_key FROM control_draft_receipts WHERE check_id=$1 AND user_id=$2",cid,uid)
+            if previous==key:
+                return web.json_response({"receipt_key":key},headers=NO_STORE)
+            if previous!=expected:
+                return receipt_upload_error("receipt_conflict",409)
+            matches=await conn.fetchval("""SELECT EXISTS(SELECT 1 FROM control_receipt_uploads
+                WHERE check_id=$1 AND user_id=$2 AND receipt_key=$3 AND expected_key IS NOT DISTINCT FROM $4
+                AND total_bytes=$5 AND content=$6 AND updated_at>=NOW()-INTERVAL '1 day')""",cid,uid,key,expected,total,upload["content"])
+            if not matches:
+                return receipt_upload_error("upload_conflict",409)
+            await conn.execute("""INSERT INTO control_draft_receipts(check_id,user_id,receipt_key,content_type,content)
+                VALUES($1,$2,$3,$4,$5) ON CONFLICT(check_id,user_id) DO UPDATE SET
+                receipt_key=EXCLUDED.receipt_key,content_type=EXCLUDED.content_type,content=EXCLUDED.content,updated_at=NOW()""",cid,uid,key,mime,content)
+            await conn.execute("DELETE FROM control_receipt_uploads WHERE check_id=$1 AND user_id=$2",cid,uid)
+    return web.json_response({"receipt_key":key},headers=NO_STORE)
+
+
 @routes.post("/api/control/checks/draft/receipt")
 async def draft_receipt(request):
     """Stage private evidence for the current executor. Never publish until completion."""
+    started=time.monotonic()
+    def phase(name):
+        logging.info("CONTROL receipt phase=%s elapsed_ms=%d",name,round((time.monotonic()-started)*1000))
+    phase("start")
     user = await control_user(request)
+    phase("authenticated")
     if not user:
         return web.json_response({"error":"forbidden"},status=403,headers=NO_STORE)
     try:
-        body=await request.json()
+        binary=request.content_type=="application/octet-stream"
+        if binary and "X-Control-Chunk-Offset" in request.headers:
+            return await receive_receipt_chunk(request,user)
+        if binary:
+            raw_id=request.headers.get("X-Control-Check-Id","")
+            if not raw_id.isascii() or not raw_id.isdecimal() or len(raw_id)>19:
+                raise ValueError()
+            body={"id":int(raw_id),"expected_key":request.headers.get("X-Control-Expected-Key") or None,
+                  "receipt_key":request.headers.get("X-Control-Receipt-Key"),"receipt":await request.read()}
+        else:
+            body=await request.json()
+            if isinstance(body,dict) and set(body)=={"id","expected_key","receipt_key","upload_length"}:
+                return await finish_receipt_upload(request,user,body)
+        phase("body_read")
         if not isinstance(body,dict) or not valid_control_id(body.get("id")):
             raise ValueError()
         expected=body.get("expected_key")
@@ -1129,14 +1296,31 @@ async def draft_receipt(request):
             raise ValueError()
         if set(body)!={"id","expected_key","receipt_key"} | ({"receipt"} if key is not None else set()):
             raise ValueError()
-        if key is not None and (not isinstance(body["receipt"],str) or not body["receipt"] or len(body["receipt"])>6990510):
+        if binary:
+            if key is None or not 0<len(body["receipt"])<=5*1024*1024:
+                raise ValueError()
+        elif key is not None and (not isinstance(body["receipt"],str) or not body["receipt"] or len(body["receipt"])>6990510):
             raise ValueError()
+    except ConnectionError:
+        logging.info("CONTROL receipt body interrupted")
+        return receipt_upload_error("upload_interrupted",408)
     except (ValueError,TypeError):
         return web.json_response({"error":"invalid_receipt"},status=400,headers=NO_STORE)
     scope=await restaurant_scope(user)
+    phase("scope_resolved")
+    # Decode outside the write transaction; authorization and optimistic key are
+    # checked again under the row lock before any evidence is stored.
+    if key is not None:
+        try:
+            content,mime=await asyncio.to_thread(sanitize_photo if binary else decode_receipt,body["receipt"])
+            phase("decoded")
+        except (ValueError,TypeError):
+            return web.json_response({"error":"invalid_receipt"},status=400,headers=NO_STORE)
     async with db.get_pool(request.app).acquire() as conn:
         async with conn.transaction():
+            phase("lock_start")
             row=await locked_check_draft(conn,body["id"],scope,user)
+            phase("locked")
             if not row:
                 return web.json_response({"error":"not_found"},status=404,headers=NO_STORE)
             if row["completed_at"]:
@@ -1146,20 +1330,23 @@ async def draft_receipt(request):
                 "SELECT EXISTS(SELECT 1 FROM control_check_receipts WHERE check_id=$1)",row["id"])):
                 return web.json_response({"error":"invalid_receipt"},status=400,headers=NO_STORE)
             previous=await conn.fetchval("SELECT receipt_key FROM control_draft_receipts WHERE check_id=$1 AND user_id=$2",row["id"],user["user_id"])
+            phase("previous_read")
+            if key is not None and previous==key:
+                # A replay of an already committed upload does not rewrite evidence.
+                return web.json_response({"receipt_key":key},headers=NO_STORE)
             if previous!=expected:
                 # The client must reload the current draft before retrying stale changes.
                 return web.json_response({"error":"receipt_conflict"},status=409,headers=NO_STORE)
+            await conn.execute("DELETE FROM control_receipt_uploads WHERE check_id=$1 AND user_id=$2",row["id"],user["user_id"])
             if key is None:
                 await conn.execute("DELETE FROM control_draft_receipts WHERE check_id=$1 AND user_id=$2",row["id"],user["user_id"])
             else:
-                try:
-                    content,mime=await asyncio.to_thread(decode_receipt,body["receipt"])
-                except (ValueError,TypeError):
-                    return web.json_response({"error":"invalid_receipt"},status=400,headers=NO_STORE)
                 await conn.execute("""INSERT INTO control_draft_receipts(check_id,user_id,receipt_key,content_type,content)
                     VALUES($1,$2,$3,$4,$5) ON CONFLICT(check_id,user_id) DO UPDATE SET
                     receipt_key=EXCLUDED.receipt_key,content_type=EXCLUDED.content_type,content=EXCLUDED.content,updated_at=NOW()""",
                     row["id"],user["user_id"],key,mime,content)
+                phase("stored")
+    phase("committed")
     return web.json_response({"receipt_key":key},headers=NO_STORE)
 
 
@@ -1251,6 +1438,7 @@ async def complete_check(request):
             phase("report_and_tasks_written")
             if receipt_required(definition):
                 await conn.execute("DELETE FROM control_draft_receipts WHERE check_id=$1",row["id"])
+                await conn.execute("DELETE FROM control_receipt_uploads WHERE check_id=$1",row["id"])
             phase("commit_transaction")
         phase("transaction_committed")
     logging.info("CONTROL completion committed: elapsed_ms=%d staged_receipt=%s",round((time.monotonic()-started)*1000),bool(body.get("receipt_key")))
@@ -1272,16 +1460,22 @@ async def list_receipts(request):
     scope = await completed_report_scope(user)
     async with db.get_pool(request.app).acquire() as conn:
         rows = await conn.fetch("""SELECT c.id::text AS id, c.completed_at, r.name AS restaurant_name,
-            v.definition->>'title' AS title, p.created_at
+            v.definition->>'title' AS title, p.created_at,
+            CASE WHEN NOT $3::boolean AND (c.guest_id IS NOT NULL OR v.definition->>'category'='mystery_guest'
+                OR lower(btrim(COALESCE(u.position,'')))='тайный гость'
+                OR EXISTS(SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=c.completed_by))
+                THEN 'Тайный гость' ELSE u.full_name END AS auditor_name
             FROM control_check_receipts p JOIN control_checks c ON c.id=p.check_id
             JOIN restaurants r ON r.key=c.restaurant_key AND COALESCE(r.force_status, 'open') <> 'closed' AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис'
             JOIN control_template_versions v ON v.id=c.version_id
+            LEFT JOIN users u ON u.user_id=c.completed_by
             WHERE c.completed_at IS NOT NULL AND c.report_state='active'
             AND ($1::text[] IS NULL OR c.restaurant_key=ANY($1))
             AND ($2::bigint IS NULL OR c.id<$2)
-            ORDER BY c.id DESC LIMIT 101""",scope,int(before) if before is not None else None)
+            ORDER BY c.id DESC LIMIT 101""",scope,int(before) if before is not None else None,_is_hr_or_super(user))
     items=[{"id":r["id"],"restaurant_name":r["restaurant_name"],"title":r["title"],
-            "completed_at":r["completed_at"].isoformat(),"created_at":r["created_at"].isoformat()} for r in rows[:100]]
+            "completed_at":r["completed_at"].isoformat(),"created_at":r["created_at"].isoformat(),
+            "auditor_name":r["auditor_name"]} for r in rows[:100]]
     return web.json_response({"receipts":items,"more":len(rows)>100},headers=NO_STORE)
 
 
@@ -1304,6 +1498,39 @@ async def receipt_file(request):
     if data is None:
         return web.Response(status=404,headers=NO_STORE)
     return await safe_photo_response(data)
+
+
+@routes.post("/api/control/receipts/delete")
+async def delete_receipt(request):
+    user=await control_user(request)
+    if not receipt_manager(user):
+        return web.json_response({"error":"forbidden"},status=403,headers=NO_STORE)
+    try:
+        body=await request.json()
+        cid=receipt_id(body.get("id"))
+        from datetime import datetime
+        created=datetime.fromisoformat(body["created_at"])
+        if created.tzinfo is None:
+            raise ValueError()
+    except (ValueError,TypeError,AttributeError,KeyError):
+        return web.json_response({"error":"invalid_id"},status=400,headers=NO_STORE)
+    scope=await completed_report_scope(user)
+    async with db.get_pool(request.app).acquire() as conn:
+        async with conn.transaction():
+            check=await conn.fetchval("""SELECT c.id FROM control_checks c WHERE c.id=$1
+                AND c.completed_at IS NOT NULL AND c.report_state='active'
+                AND c.restaurant_key IN (SELECT key FROM restaurants WHERE COALESCE(force_status,'open') <> 'closed'
+                    AND lower(btrim(key)) <> 'office' AND lower(btrim(name)) <> 'офис')
+                AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) FOR UPDATE""",cid,scope)
+            if check is None:
+                return web.json_response({"error":"not_found"},status=404,headers=NO_STORE)
+            deleted=await conn.fetchval("""DELETE FROM control_check_receipts
+                WHERE check_id=$1 AND created_at=$2 RETURNING check_id""",cid,created)
+            if deleted is None:
+                return web.json_response({"error":"receipt_changed"},status=409,headers=NO_STORE)
+            await conn.execute("""INSERT INTO control_receipt_deletions(check_id,actor_id,receipt_created_at)
+                VALUES($1,$2,$3)""",cid,user["user_id"],created)
+    return web.json_response({"ok":True},headers=NO_STORE)
 
 
 def task_manager(user):
@@ -1694,11 +1921,21 @@ async def generate_scheduled_checks(app):
 
 async def schedule_worker(app):
     import asyncio,logging
+    next_receipt_cleanup=0
     while True:
         try:
             await generate_scheduled_checks(app)
         except Exception:
             logging.exception("CONTROL schedule generation failed")
+        if time.monotonic()>=next_receipt_cleanup:
+            try:
+                async with db.get_pool(app).acquire() as conn:
+                    await conn.execute("""DELETE FROM control_receipt_uploads WHERE (check_id,user_id) IN (
+                        SELECT check_id,user_id FROM control_receipt_uploads
+                        WHERE updated_at<NOW()-INTERVAL '1 day' ORDER BY updated_at LIMIT 100 FOR UPDATE SKIP LOCKED)""")
+            except Exception:
+                logging.exception("CONTROL expired receipt upload cleanup failed")
+            next_receipt_cleanup=time.monotonic()+3600
         await asyncio.sleep(60)
 
 @routes.post("/api/control/schedules")

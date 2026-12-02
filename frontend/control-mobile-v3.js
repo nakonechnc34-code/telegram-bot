@@ -12,10 +12,10 @@ function btn(parent,title,fn,cls='primary'){const b=add(parent,'button',title,cl
 function message(text='',kind='error'){const node=$('status');node.textContent=text;node.dataset.kind=kind}
 function describe(e){return errors[e.message]||e.message||'Не удалось выполнить запрос.'}
 async function busy(button,fn){if(button.disabled)return;button.disabled=true;message();try{await fn()}catch(e){if(e.message!=='stale')message(describe(e))}finally{button.disabled=false}}
-async function api(path,body={},timeoutMs=0){
+async function api(path,body={},timeoutMs=0,binaryFile=null){
  const session=token;const controller=timeoutMs?new AbortController():null;const timeout=controller?setTimeout(()=>controller.abort(),timeoutMs):null;
  try{
-  let r;try{r=await fetch('/api/control/'+path,{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+session,'X-Control-Session':'mobile'},body:JSON.stringify(body),cache:'no-store',credentials:'same-origin',...(controller?{signal:controller.signal}:{})})}catch{const e=Error(controller?.signal.aborted?'Сервер не успел ответить.':'Нет соединения. Повторите попытку.');e.uncertain=true;throw e}
+  let r;try{r=await fetch('/api/control/'+path,{method:'POST',headers:{'Content-Type':binaryFile?'application/octet-stream':'application/json','Authorization':'Bearer '+session,'X-Control-Session':'mobile',...(binaryFile?{'X-Control-Check-Id':String(body.id),'X-Control-Expected-Key':body.expected_key||'','X-Control-Receipt-Key':body.receipt_key,...(body.chunk_offset!==undefined?{'X-Control-Chunk-Offset':String(body.chunk_offset),'X-Control-Upload-Length':String(body.upload_length),'X-Control-Replace-Upload':body.replace_upload?'1':'0'}:{})}:{})},body:binaryFile||JSON.stringify(body),cache:'no-store',credentials:'same-origin',...(controller?{signal:controller.signal}:{})})}catch{const e=Error(controller?.signal.aborted?'Сервер не успел ответить.':'Нет соединения. Повторите попытку.');e.uncertain=true;throw e}
   if(session!==token)throw Error('stale');let data;try{data=await r.json()}catch{const e=Error(controller?.signal.aborted?'Сервер не успел ответить.':'Сервис временно недоступен.');e.uncertain=true;throw e}
   if(session!==token)throw Error('stale');if(!r.ok){const e=Error(data.error||'Ошибка запроса');e.status=r.status;e.uncertain=r.status>=500;throw e}return data
  }finally{clearTimeout(timeout)}
@@ -106,7 +106,7 @@ function validNumber(v){return (typeof v==='string'||typeof v==='number')&&/^[-+
 function valueOf(d,key){return d.answers[key]?.value}
 function setAnswer(d,key,value){if(value===null||value==='')delete d.answers[key];else d.answers[key]={value,comment:d.comments[key]||''};changed(d)}
 function draftStatus(d,text){if(active===d){const x=$('draftStatus');if(x)x.textContent=text}}
-function changed(d){d.change++;draftStatus(d,'Сохранение…');clearTimeout(d.timer);d.timer=setTimeout(()=>saveDraft(d).catch(e=>{if(active===d)draftStatus(d,describe(e))}),450)}
+function changed(d){d.change++;draftStatus(d,'Сохранение…');clearTimeout(d.timer);d.timer=setTimeout(()=>saveDraft(d).catch(e=>{if(active===d)draftStatus(d,describe(e))}),1000)}
 // JSONB may return keys in a different order than the submitted JSON.
 function canonical(value){if(Array.isArray(value))return value.map(canonical);if(value&&typeof value==='object')return Object.fromEntries(Object.keys(value).sort().map(k=>[k,canonical(value[k])]));return value}
 function equalJSON(a,b){return JSON.stringify(canonical(a))===JSON.stringify(canonical(b))}
@@ -126,12 +126,12 @@ async function saveDraft(d){
  if(d.uncertainPhoto)throw Error('Сначала повторите загрузку фотографии.');
  if(d.operation)await d.operation;
  if(active!==d)throw Error('stale');
- if(d.saving){await d.saving;return saveDraft(d)}
+ while(d.saving){await d.saving;if(active!==d)throw Error('stale');if(d.conflict)throw Error('draft_conflict');if(d.saved===d.change&&!d.uncertainSave)return;}
  if(d.saved===d.change)return;
  if(!navigator.onLine){draftStatus(d,'Нет сети. Изменения ожидают сохранения.');throw Error('Нет интернета. Не закрывайте приложение.');}
- const version=d.change,snapshot=JSON.parse(JSON.stringify({answers:d.answers,comments:d.comments,index:d.index}));
  const promise=(async()=>{try{
   await recoverUncertainSave(d);
+  const version=d.change,snapshot=JSON.parse(JSON.stringify({answers:d.answers,comments:d.comments,index:d.index}));
   if(d.saved===version){draftStatus(d,d.saved===d.change?'Черновик сохранён':'Сохранение…');return}
   const attempt={revision:d.revision,version,snapshot,photos:Object.keys(d.photos).filter(k=>d.photos[k]).sort()};
   let result;
@@ -176,25 +176,101 @@ async function renderDraftPhoto(d,key,target,meta,actions){
 function photoPending(d){return !!(d.photoBusy||d.receiptOperation||Object.keys(d.pendingPhotos||{}).length)}
 window.addEventListener('beforeunload',event=>{if(active&&(photoPending(active)||active.finishing||active.receiptIssue)){event.preventDefault();event.returnValue=''}});
 function receiptKey(){return Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('')}
+const RECEIPT_CHUNK_BYTES=512*1024;
+async function prepareReceipt(file){
+ // No downsampling: retain small print and long receipt dimensions.
+ // Only lossless PNG re-encoding is permitted automatically.
+ if(file.type!=='image/png'||file.size<=RECEIPT_CHUNK_BYTES)return file;
+ let bitmap;
+ try{
+  bitmap=await createImageBitmap(file);
+  if(bitmap.width*bitmap.height>20000000)return file;
+  const canvas=document.createElement('canvas');canvas.width=bitmap.width;canvas.height=bitmap.height;
+  const ctx=canvas.getContext('2d');if(!ctx)return file;ctx.drawImage(bitmap,0,0);
+  const candidate=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
+  return candidate?.size>0&&candidate.size<file.size*0.85?candidate:file;
+ }catch{return file}finally{bitmap?.close()}
+}
+async function receiptRetry(d,fn,refresh){
+ for(let attempt=0;;attempt++){
+  if(active!==d)throw Error('stale');
+  try{return await fn(attempt)}catch(e){
+   if(active!==d||attempt>=2||(!e.uncertain&&e.status!==408))throw e;
+   d.receiptPhase='Связь прервана. Возобновляем загрузку…';refresh();
+   await new Promise(resolve=>setTimeout(resolve,500*(attempt+1)));
+  }
+ }
+}
+async function commitReceipt(d,payload,body,file,refresh){
+ return receiptRetry(d,async()=>{
+  try{return await api('checks/draft/receipt',body,30000,file||null)}
+  catch(e){
+   if(!e.uncertain&&e.status!==408)throw e;
+   // Check the durable key before retrying an entire small file or finalization.
+   if(active!==d)throw Error('stale');
+   const remote=await api('checks/draft',{id:d.check.id},10000);
+   if(active!==d)throw Error('stale');
+   const key=remote.receipt_key||null;
+   if(key===payload.receipt_key)return{receipt_key:key};
+   if(key!==payload.expected_key){const conflict=Error('receipt_conflict');conflict.status=409;throw conflict}
+   throw e;
+  }
+ },refresh);
+}
+async function transferReceipt(d,payload,file,refresh){
+ if(!file||file.size<=RECEIPT_CHUNK_BYTES){
+  return commitReceipt(d,payload,payload,file,refresh);
+ }
+ let offset=0;
+ while(offset<file.size){
+  const start=offset,end=Math.min(file.size,start+RECEIPT_CHUNK_BYTES);
+  const result=await receiptRetry(d,attempt=>api('checks/draft/receipt',{...payload,chunk_offset:start,upload_length:file.size,replace_upload:start===0&&attempt===0},20000,file.slice(start,end)),refresh);
+  if(!Number.isInteger(result.offset)||result.offset<end||result.offset>file.size||(result.offset!==file.size&&result.offset%RECEIPT_CHUNK_BYTES))throw Error('Некорректное подтверждение загрузки.');
+  offset=result.offset;
+  d.receiptPhase='Чек: '+Math.floor(100*offset/file.size)+'% передано';refresh();
+  if(result.receipt_key===payload.receipt_key)return result;
+ }
+ d.receiptPhase='100% передано. Проверяем и сохраняем чек…';refresh();
+ return commitReceipt(d,payload,{...payload,upload_length:file.size},null,refresh);
+}
 async function stageReceipt(d,file,refresh){
  if(active!==d||d.receiptOperation||d.finishing)return;
- const previous=d.receiptKey,key=file?receiptKey():null;
- d.receiptIssue='';d.receiptLabel=file?.name||'';
+ const previous=d.receiptKey;let key=file?receiptKey():null;
+ d.receiptIssue='';d.receiptLabel=file?.name||'';d.receiptPhase=file?'Подготавливаем изображение…':'Удаляем чек…';
+ const started=performance.now();let encodeMs=0,transferMs=0,recoveryMs=0,encodedBytes=0,outcome='failed';
  const task=(async()=>{
   try{
-   const payload={id:d.check.id,expected_key:previous,receipt_key:key};
-   if(file)payload.receipt=await encode(file);
-   if(active!==d)throw Error('stale');
-   try{await api('checks/draft/receipt',payload,120000)}
-   catch(e){
-    if(!e.uncertain)throw e;
-    // A lost response must not cause another upload or overwrite another device.
-    const remote=await api('checks/draft',{id:d.check.id},10000);
-    if((remote.receipt_key||null)!==key)throw e;
+   const payload={id:d.check.id,expected_key:previous,receipt_key:key};let prepared=file;
+   if(file){if(!['image/jpeg','image/png'].includes(file.type)||file.size<=0||file.size>5*1024*1024)throw Error('Выберите JPG или PNG до 5 МБ.');prepared=await prepareReceipt(file);encodedBytes=prepared.size;
+    if(prepared.size>RECEIPT_CHUNK_BYTES&&crypto.subtle){
+     // Reselecting the same bytes after a refresh resumes the same private transfer.
+     const prefix=new TextEncoder().encode(String(d.check.id)+':'+(previous||'')+':');
+     const bytes=await new Blob([prefix,prepared]).arrayBuffer();
+     const hash=await crypto.subtle.digest('SHA-256',bytes);
+     key=Array.from(new Uint8Array(hash).slice(0,16),v=>v.toString(16).padStart(2,'0')).join('');
+     payload.receipt_key=key;
+    }
    }
+   encodeMs=Math.round(performance.now()-started);
+   d.receiptPhase=file?'Отправляем чек на сервер…':'Удаляем чек…';refresh();
+   if(active!==d)throw Error('stale');
+   const transferStarted=performance.now();
+   try{await transferReceipt(d,payload,prepared,refresh)}
+   catch(e){
+    transferMs=Math.round(performance.now()-transferStarted);
+    if(!e.uncertain&&e.status!==408&&e.message!=='receipt_conflict'&&e.message!=='upload_conflict')throw e;
+    // A lost response must not cause another upload or overwrite another device.
+    d.receiptPhase='Проверяем сохранение чека…';refresh();
+    const recoveryStarted=performance.now();
+    try{const remote=await api('checks/draft',{id:d.check.id},10000);
+    if(active!==d)throw Error('stale');
+    const remoteKey=remote.receipt_key||null;
+    if(remoteKey!==key){if(e.message==='receipt_conflict'||e.message==='upload_conflict'){d.receiptKey=remoteKey;d.receiptLabel='';throw Error('Чек изменён в другой сессии. Проверьте и выберите изображение заново.')}throw e;}}finally{recoveryMs=Math.round(performance.now()-recoveryStarted)}
+   }
+   if(!transferMs)transferMs=Math.round(performance.now()-transferStarted);
    if(active!==d)return;
-   d.receiptKey=key;d.receiptIssue='';
-  }catch(e){if(active===d)d.receiptIssue=describe(e)}
+   d.receiptKey=key;d.receiptIssue='';outcome='saved';
+  }catch(e){if(active===d)d.receiptIssue=describe(e)}finally{console.info('CONTROL receipt timing',{outcome,encodeMs,transferMs,recoveryMs,totalMs:Math.round(performance.now()-started),originalBytes:file?.size||0,encodedBytes})}
  })();
  d.receiptOperation=task;refresh();
  try{await task}finally{if(d.receiptOperation===task)d.receiptOperation=null;if(active===d)refresh()}
@@ -210,7 +286,7 @@ function renderQuestion(){const d=active;if(!d)return;const item=d.questions[d.i
  const evidence=add(box,'details','','audit-evidence audit-compact-panel');const photoHeading=add(evidence,'summary',d.photos[key]?'Фото ✓':'Фото'+(q.photo_required||q.type==='photo'?' *':''));evidence.open=!!((q.photo_required||q.type==='photo')&&!d.photos[key]);const picker=photoPicker(evidence,'+ Добавить фото',file=>selectAuditPhoto(file),{className:'audit-photo-add'});const photo=picker.trigger,photoCaption=photo;photo.setAttribute('aria-label','Добавить фото');const photoStatus=note(evidence,d.photos[key]?'Фото загружено':'Выберите фото из галереи или камеры · JPG/PNG до 5 МБ');const preview=add(evidence,'div','','audit-photo-preview');const countPhotos=()=>d.photoMeta.filter(p=>p.question_key===key).length;
 const refreshPhotos=()=>{const count=countPhotos();photoHeading.textContent=count?'Фото '+count+'/5 ✓':'Фото'+(q.photo_required||q.type==='photo'?' *':'');photo.disabled=d.photoBusy||count>=5;photoCaption.textContent=count>=5?'Добавлено 5 из 5 фото':'+ Добавить фото';renderDraftGallery(d,key,preview,actions)};
 let replaceSlot=null;const replacement=photoPicker(evidence,'Заменить фото',file=>replaceAuditPhoto(file),{hiddenTrigger:true});const actions={replace(meta){replaceSlot=meta.gallery_slot;replacement.open()},async remove(meta){if(photoPending(d)||active!==d)throw Error('Сначала завершите сохранение фотографий.');d.photoBusy=true;photo.disabled=true;try{await saveDraft(d);if(active!==d)throw Error('stale');const op=api('checks/draft/photo/delete',{id:d.check.id,photo_id:String(meta.id),revision:d.revision});d.operation=op;const result=await op;if(active!==d)throw Error('stale');d.revision=result.revision;d.photoMeta=d.photoMeta.filter(p=>String(p.id)!==String(meta.id));if(!countPhotos()){delete d.photos[key];if(q.type==='photo')setAnswer(d,key,null)}refreshPhotos();refreshProgress();photoStatus.textContent=countPhotos()?'Фото сохранены':'Добавьте фотографию';message('Фото удалено.','success')}catch(e){if(e.message==='draft_conflict'||e.uncertain)d.conflict=true;throw e}finally{d.operation=null;d.photoBusy=false;photo.disabled=countPhotos()>=5}}};
-refreshPhotos();const upload=async()=>{if(d.photoBusy)throw Error('Дождитесь завершения загрузки фотографии.');d.photoBusy=true;photo.disabled=true;photoStatus.textContent='Сохранение фотографии…';retry.hidden=true;try{const pending=d.pendingPhotos?.[key];if(!pending)throw Error('Выберите фото.');const {file,slot}=pending;const encoded=await encode(file);if(active!==d)throw Error('stale');if(!pending.attempt){await saveDraft(d);if(active!==d)throw Error('stale');pending.attempt={revision:d.revision,request_id:Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('')}}const op=api('checks/photo',{id:d.check.id,question_key:key,photo:encoded,gallery_slot:slot,...pending.attempt});d.operation=op;try{const result=await op;d.revision=result.revision;d.uncertainPhoto=false;if(active===d){d.photos[key]=true;d.photoMeta=d.photoMeta.filter(p=>p.question_key!==key||p.gallery_slot!==slot);d.photoMeta.push({id:String(result.id),question_key:key,gallery_slot:slot});refreshPhotos();delete d.pendingPhotos[key];if(q.type==='photo')setAnswer(d,key,'photo');photoStatus.textContent='Фото загружено';refreshProgress();message('Фото сохранено.','success')}}catch(e){if(e.uncertain)d.uncertainPhoto=true;else if(e.message==='draft_conflict')d.conflict=true;else{delete pending.attempt;d.uncertainPhoto=false}throw e}finally{d.operation=null}}catch(e){photoStatus.textContent='Не удалось сохранить фото. Повторите загрузку.';retry.hidden=false;throw e}finally{d.photoBusy=false;photo.disabled=d.uncertainPhoto||countPhotos()>=5}};const retry=btn(evidence,'Повторить загрузку',upload,'secondary');retry.hidden=true;photoStatus.setAttribute('role','status');function replaceAuditPhoto(file){if(active!==d||replaceSlot===null)return;const slot=replaceSlot;replaceSlot=null;if(photoPending(d)){message('Сначала завершите сохранение фотографий.');return}d.pendingPhotos??={};d.pendingPhotos[key]={file,slot};upload().catch(e=>{photoStatus.textContent='Не удалось заменить фото: '+describe(e);retry.hidden=false})}function selectAuditPhoto(file){if(active!==d)return;d.pendingPhotos??={};if(d.photoBusy||d.uncertainPhoto){message('Дождитесь сохранения текущего фото.');return}const slot=[0,1,2,3,4].find(n=>!d.photoMeta.some(p=>p.question_key===key&&p.gallery_slot===n));if(slot===undefined){message('Максимум 5 фото на вопрос.');return}d.pendingPhotos[key]={file,slot};upload().catch(e=>{photoStatus.textContent='Не удалось сохранить фото: '+describe(e);retry.hidden=false})}}const controls=card();controls.classList.add('audit-controls');const row2=add(controls,'div','','row');const sectionStart=d.questions.findIndex(x=>x.section===section);const nextSection=d.questions.findIndex((x,i)=>i>sectionStart&&x.section!==section);if(nextSection<0&&d.check.definition.receipt_required===true&&d.retainedReceipt)note(controls,'Ранее прикреплённый чек сохранён. Повторно загружать его не требуется.');if(nextSection<0&&d.check.definition.receipt_required===true&&!d.retainedReceipt){const receiptBox=add(controls,'div','','audit-compact-panel');add(receiptBox,'h2','Чек (обязательно)');note(receiptBox,'Прикрепите чек из галереи или камеры. Он доступен только пользователям с отдельным разрешением.');const picker=photoPicker(receiptBox,'Прикрепить чек',file=>{void stageReceipt(d,file,refreshReceipt)});const receiptStatus=note(receiptBox,'');receiptStatus.setAttribute('role','status');const remove=btn(receiptBox,'Удалить выбранный чек',()=>stageReceipt(d,null,refreshReceipt),'secondary');function refreshReceipt(){if(!receiptBox.isConnected)return;picker.trigger.disabled=!!d.receiptOperation||d.finishing;remove.disabled=!!d.receiptOperation||d.finishing;remove.hidden=!d.receiptKey&&!d.receiptIssue;receiptStatus.textContent=d.receiptOperation?'Чек загружается…':d.receiptIssue?'Не удалось сохранить чек. '+d.receiptIssue+' Выберите его повторно.':d.receiptKey?'Чек сохранён'+(d.receiptLabel?' · '+d.receiptLabel:''):'JPG или PNG до 5 МБ'}refreshReceipt()}function moveTo(index){d.index=index;changed(d);renderQuestion();window.scrollTo(0,0)}if(sectionStart>0)btn(row2,'Назад',async()=>{if(photoPending(d))throw Error('Сначала сохраните фотографии.');const previous=d.questions[sectionStart-1].section;moveTo(d.questions.findIndex(x=>x.section===previous));await saveDraft(d)},'secondary');btn(controls,nextSection<0?'Завершить проверку':'Следующая группа',async()=>{if(photoPending(d))throw Error('Дождитесь сохранения всех фотографий или повторите загрузку.');const invalid=d.questions.findIndex(x=> (nextSection<0||x.section===section)&&!valid(d,x));if(invalid>=0){moveTo(invalid);const cards=view.querySelectorAll('.audit-question-card');const offset=d.questions.slice(0,invalid).filter(x=>x.section===d.questions[invalid].section).length;cards[offset]?.scrollIntoView({block:'center'});throw Error('Заполните обязательные поля вопроса.')}if(nextSection>=0){moveTo(nextSection);await saveDraft(d);return}if(d.check.definition.receipt_required===true&&!d.retainedReceipt&&(!d.receiptKey||d.receiptIssue))throw Error('receipt_required');if(d.finishing)return;d.finishing=true;view.setAttribute('inert','');const progress=note(controls,'Сохраняем последние ответы…');progress.setAttribute('role','status');try{
+refreshPhotos();const upload=async()=>{if(d.photoBusy)throw Error('Дождитесь завершения загрузки фотографии.');d.photoBusy=true;photo.disabled=true;photoStatus.textContent='Сохранение фотографии…';retry.hidden=true;try{const pending=d.pendingPhotos?.[key];if(!pending)throw Error('Выберите фото.');const {file,slot}=pending;const encoded=await encode(file);if(active!==d)throw Error('stale');if(!pending.attempt){await saveDraft(d);if(active!==d)throw Error('stale');pending.attempt={revision:d.revision,request_id:Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('')}}const op=api('checks/photo',{id:d.check.id,question_key:key,photo:encoded,gallery_slot:slot,...pending.attempt});d.operation=op;try{const result=await op;d.revision=result.revision;d.uncertainPhoto=false;if(active===d){d.photos[key]=true;d.photoMeta=d.photoMeta.filter(p=>p.question_key!==key||p.gallery_slot!==slot);d.photoMeta.push({id:String(result.id),question_key:key,gallery_slot:slot});refreshPhotos();delete d.pendingPhotos[key];if(q.type==='photo')setAnswer(d,key,'photo');photoStatus.textContent='Фото загружено';refreshProgress();message('Фото сохранено.','success')}}catch(e){if(e.uncertain)d.uncertainPhoto=true;else if(e.message==='draft_conflict')d.conflict=true;else{delete pending.attempt;d.uncertainPhoto=false}throw e}finally{d.operation=null}}catch(e){photoStatus.textContent='Не удалось сохранить фото. Повторите загрузку.';retry.hidden=false;throw e}finally{d.photoBusy=false;photo.disabled=d.uncertainPhoto||countPhotos()>=5}};const retry=btn(evidence,'Повторить загрузку',upload,'secondary');retry.hidden=true;photoStatus.setAttribute('role','status');function replaceAuditPhoto(file){if(active!==d||replaceSlot===null)return;const slot=replaceSlot;replaceSlot=null;if(photoPending(d)){message('Сначала завершите сохранение фотографий.');return}d.pendingPhotos??={};d.pendingPhotos[key]={file,slot};upload().catch(e=>{photoStatus.textContent='Не удалось заменить фото: '+describe(e);retry.hidden=false})}function selectAuditPhoto(file){if(active!==d)return;d.pendingPhotos??={};if(d.photoBusy||d.uncertainPhoto){message('Дождитесь сохранения текущего фото.');return}const slot=[0,1,2,3,4].find(n=>!d.photoMeta.some(p=>p.question_key===key&&p.gallery_slot===n));if(slot===undefined){message('Максимум 5 фото на вопрос.');return}d.pendingPhotos[key]={file,slot};upload().catch(e=>{photoStatus.textContent='Не удалось сохранить фото: '+describe(e);retry.hidden=false})}}const controls=card();controls.classList.add('audit-controls');const row2=add(controls,'div','','row');const sectionStart=d.questions.findIndex(x=>x.section===section);const nextSection=d.questions.findIndex((x,i)=>i>sectionStart&&x.section!==section);if(nextSection<0&&d.check.definition.receipt_required===true&&d.retainedReceipt)note(controls,'Ранее прикреплённый чек сохранён. Повторно загружать его не требуется.');if(nextSection<0&&d.check.definition.receipt_required===true&&!d.retainedReceipt){const receiptBox=add(controls,'div','','audit-compact-panel');add(receiptBox,'h2','Чек (обязательно)');note(receiptBox,'Прикрепите чек из галереи или камеры. Он доступен только пользователям с отдельным разрешением.');const picker=photoPicker(receiptBox,'Прикрепить чек',file=>{void stageReceipt(d,file,refreshReceipt)});const receiptStatus=note(receiptBox,'');receiptStatus.setAttribute('role','status');const remove=btn(receiptBox,'Удалить выбранный чек',()=>stageReceipt(d,null,refreshReceipt),'secondary');function refreshReceipt(){if(!receiptBox.isConnected)return;picker.trigger.disabled=!!d.receiptOperation||d.finishing;remove.disabled=!!d.receiptOperation||d.finishing;remove.hidden=!d.receiptKey&&!d.receiptIssue;receiptStatus.textContent=d.receiptOperation?(d.receiptPhase||'Чек загружается…'):d.receiptIssue?'Не удалось сохранить чек. '+d.receiptIssue+' Выберите его повторно.':d.receiptKey?'Чек сохранён'+(d.receiptLabel?' · '+d.receiptLabel:''):'JPG или PNG до 5 МБ'}refreshReceipt()}function moveTo(index){d.index=index;changed(d);renderQuestion();window.scrollTo(0,0)}if(sectionStart>0)btn(row2,'Назад',async()=>{if(photoPending(d))throw Error('Сначала сохраните фотографии.');const previous=d.questions[sectionStart-1].section;moveTo(d.questions.findIndex(x=>x.section===previous));await saveDraft(d)},'secondary');btn(controls,nextSection<0?'Завершить проверку':'Следующая группа',async()=>{if(photoPending(d))throw Error('Дождитесь сохранения всех фотографий или повторите загрузку.');const invalid=d.questions.findIndex(x=> (nextSection<0||x.section===section)&&!valid(d,x));if(invalid>=0){moveTo(invalid);const cards=view.querySelectorAll('.audit-question-card');const offset=d.questions.slice(0,invalid).filter(x=>x.section===d.questions[invalid].section).length;cards[offset]?.scrollIntoView({block:'center'});throw Error('Заполните обязательные поля вопроса.')}if(nextSection>=0){moveTo(nextSection);await saveDraft(d);return}if(d.check.definition.receipt_required===true&&!d.retainedReceipt&&(!d.receiptKey||d.receiptIssue))throw Error('receipt_required');if(d.finishing)return;d.finishing=true;view.setAttribute('inert','');const progress=note(controls,'Сохраняем последние ответы…');progress.setAttribute('role','status');try{
  await saveDraft(d);if(active!==d)return;
  progress.textContent='Закрываем аудит на сервере…';
  const payload={id:d.check.id,answers:d.answers,revision:d.revision};
@@ -227,7 +303,27 @@ refreshPhotos();const upload=async()=>{if(d.photoBusy)throw Error('Дождит�
  finishSaved(d)
  }finally{d.finishing=false;progress.remove();if(active===d)view.removeAttribute('inert')}});const footer=add(controls,'div','','audit-save-row');const status=note(footer,d.saved===d.change?'Черновик сохранён':'Сохранение…');status.id='draftStatus';status.setAttribute('role','status');btn(footer,'Сохранить сейчас',()=>saveDraft(d),'secondary')}
 function valid(d,{q,key}){const a=valueOf(d,key);if(a===undefined)return !(q.required||q.critical);if(q.type==='yes_no_na'&&a==='na')return !q.critical;if(['number','temperature'].includes(q.type)&&!validNumber(a))return false;if(q.type==='text'&&!String(a).trim())return false;if((q.photo_required||q.type==='photo')&&!d.photos[key])return false;return !q.comment_required||!!d.comments[key]?.trim()}
-async function encode(file){if(!file||!['image/jpeg','image/png'].includes(file.type)||file.size>5*1024*1024)throw Error('Выберите JPG или PNG до 5 МБ.');return await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result).split(',')[1]);reader.onerror=()=>reject(Error('Не удалось прочитать фото.'));reader.readAsDataURL(file)})}
+async function encode(file,{preserveOriginal=false}={}){
+ if(!file||!['image/jpeg','image/png'].includes(file.type)||file.size>5*1024*1024)throw Error('Выберите JPG или PNG до 5 МБ.');
+ let source=file;
+ // Keep PNG lossless and avoid downsampling long, narrow receipts.
+ if(!preserveOriginal&&file.type==='image/jpeg'&&file.size>512*1024){
+  let bitmap;
+  try{
+   bitmap=await createImageBitmap(file);
+   const canvas=document.createElement('canvas');
+   const scale=Math.min(1,Math.max(1800/Math.min(bitmap.width,bitmap.height),3600/Math.max(bitmap.width,bitmap.height)));
+   canvas.width=Math.max(1,Math.round(bitmap.width*scale));canvas.height=Math.max(1,Math.round(bitmap.height*scale));
+   if(canvas.width*canvas.height<=24000000){
+    const ctx=canvas.getContext('2d');ctx.drawImage(bitmap,0,0,canvas.width,canvas.height);
+    const compressed=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',0.88));
+    if(compressed&&compressed.size>0&&compressed.size<file.size*0.85)source=compressed;
+   }
+  }catch{/* Preserve the original if the browser cannot safely compress it. */}
+  finally{bitmap?.close()}
+ }
+ return await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result).split(',')[1]);reader.onerror=()=>reject(Error('Не удалось прочитать фото.'));reader.readAsDataURL(source)})
+}
 async function report(id){const g=++generation,session=token;const {report:r}=await api('checks/report',{id});if(!current(g))return;title('Итоговый отчёт',r.restaurant_name);window.scrollTo(0,0);const target=card();ControlReport.render(target,r,{mobile:true,token:session,current:()=>current(g)&&session===token,onError:e=>message(describe(e))});btn(card(),'К отчётам',()=>navigate('reports',{force:true}),'secondary')}
 async function assignment(g){const data=await api('assignment-catalog');if(!current(g))return;title('Назначить проверку','Готовые шаблоны · только доступные рестораны');const box=card();box.classList.add('mobile-assignment-form');add(box,'h2','Параметры проверки');if(!data.restaurants.length||!data.templates.length){note(box,'Нет доступных ресторанов или готовых шаблонов.');return}const rest=select(box,'Ресторан',data.restaurants.map(x=>[x.key,x.name])),templ=select(box,'Чек-лист',data.templates.map(x=>[x.id+':'+x.version,x.title+' · '+x.question_count+' вопр.'])),due=input(box,'Срок по местному времени устройства','datetime-local');due.required=true;const guestBox=add(box,'div');let guest=null,guestGeneration=0;async function guestField(){const revision=++guestGeneration;guest=null;guestBox.replaceChildren();const t=data.templates.find(x=>x.id+':'+x.version===templ.value);if(t.category!=='mystery_guest')return;const guests=await api('guests');if(!current(g)||revision!==guestGeneration)return;guest=select(guestBox,'Тайный гость',[['','Выберите тайного гостя'],...guests.guests.map(x=>[x.id,x.name])]);if(!guests.guests.length){guest.disabled=true;note(guestBox,'Нет доступных тайных гостей. HR или супер-администратор должен включить доступ к WOKKER CONTROL в карточке сотрудника.')}btn(guestBox,'Обновить список',guestField,'secondary')}templ.addEventListener('change',()=>guestField().catch(e=>{if(current(g))message(describe(e))}));await guestField();if(!current(g))return;btn(box,'Назначить',async()=>{const t=data.templates.find(x=>x.id+':'+x.version===templ.value);if(!due.value)throw Error('Укажите срок проверки.');if(t.category==='mystery_guest'&&!guest?.value)throw Error(guest?.disabled?'Нет доступных тайных гостей. Проверьте права в карточке сотрудника.':'Выберите тайного гостя.');await api('checks/assign',{restaurant_key:rest.value,template_id:t.id,version:t.version,due_at:new Date(due.value).toISOString(),guest_id:guest?.value||null});if(current(g)){await navigate('checks',{force:true});message('Проверка назначена.','success')}})}
 async function corrections(g){const data=await api('tasks');if(!current(g))return;title('Задачи','Устраните нарушение и отправьте подтверждение');const rows=data.tasks.filter(t=>String(t.assignee_id)===String(data.user_id)&&t.assignee_id!==null);if(!rows.length){note(card(),'Нет назначенных исправлений.');return}const filters=add(view,'details','','card mobile-compact-filters');add(filters,'summary','Фильтры задач');const status=select(filters,'Статус',[['','Все'],['new','Новые'],['in_progress','В работе'],['review','На проверке'],['closed','Закрытые']]);const search=input(filters,'Поиск задачи','search');const cards=[];function filter(){const query=search.value.trim().toLocaleLowerCase('ru');let count=0;for(const {t,box} of cards){box.hidden=!!((status.value&&t.status!==status.value)||(query&&![t.description,t.restaurant_name,t.restaurant_key].some(v=>String(v||'').toLocaleLowerCase('ru').includes(query))));if(!box.hidden)count++}empty.hidden=count!==0}const empty=note(view,'Нет подходящих задач.');empty.hidden=true;status.addEventListener('change',filter);search.addEventListener('input',filter);for(const t of rows){const box=card();cards.push({t,box});box.classList.add('correction-mobile-card');const top=add(box,'div','','row check-card-top');note(top,t.restaurant_name||t.restaurant_key);badge(top,labels[t.status]||'Неизвестный статус',t.status==='closed'?'good':t.status==='review'?'scheduled':t.critical?'bad':'wait');add(box,'h2',t.description);const overdue=!!(t.due_at&&new Date(t.due_at).getTime()<Date.now()&&['new','in_progress'].includes(t.status));if(overdue)box.classList.add('task-overdue');note(box,(overdue?'Просрочено · ':'Срок · ')+dateText(t.due_at));const evidenceBox=add(box,'div');let evidenceLoaded=false;btn(box,'Фото и история',async()=>{if(evidenceLoaded)return;const data=await api('tasks/evidence',{id:t.id});if(!current(g))return;evidenceBox.replaceChildren();for(const item of [...(data.before_photos||(data.before?[data.before]:[])).map(p=>({...p,kind:'before',label:'До исправления'})),...data.after.map(p=>({...p,kind:'after',label:'После исправления'}))]){const row=add(evidenceBox,'div','','divider');note(row,item.label+' · '+dateText(item.created_at));btn(row,'Показать фото',async()=>{const r=await fetch('/api/control/tasks/evidence/photo',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({id:t.id,kind:item.kind,photo_id:item.id}),cache:'no-store'});if(!r.ok)throw Error('Фото недоступно.');const blob=await r.blob(),encoded=await encode(blob);if(!current(g))return;const image=add(row,'img');image.alt=item.label;image.src='data:'+blob.type+';base64,'+encoded;image.style.maxWidth='100%'},'secondary')}for(const h of data.history){note(evidenceBox,({assign:'Назначение',start:'В работе',submit:'Отправлено',approve:'Принято',return:'Возврат на доработку'}[h.action]||'Действие')+' · '+dateText(h.created_at)+(h.comment?' — '+h.comment:''))}evidenceLoaded=true},'secondary');if(t.status==='new')btn(box,'Взять в работу',async()=>{await api('tasks/change',{id:t.id,action:'start'});if(current(g))await navigate('corrections',{force:true})});if(t.status==='in_progress'){const l=add(box,'label','Что исправлено?'),comment=add(l,'textarea');let selectedPhoto=null;photoPicker(box,'Фото устранения',file=>{selectedPhoto=file;photoName.textContent='Выбрано: '+file.name});const photoName=note(box,'Выберите фото из галереи или камеры · JPG/PNG до 5 МБ');btn(box,'Отправить на проверку',async()=>{if(!comment.value.trim())throw Error('Опишите, что исправлено.');const encoded=await encode(selectedPhoto);if(!current(g))throw Error('stale');await api('tasks/change',{id:t.id,action:'submit',comment:comment.value.trim(),photo:encoded});if(current(g)){await navigate('corrections',{force:true});message('Исправление отправлено на проверку.','success')}})}else if(t.status==='review')note(box,'Ожидает подтверждения на сайте.');else if(t.status==='closed')note(box,'Исправление принято.')}} 

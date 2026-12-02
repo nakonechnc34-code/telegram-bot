@@ -1,5 +1,5 @@
 /* Public shell only. Never cache API or authenticated responses. */
-const CACHE = 'wokker-control-shell-v14';
+const CACHE = 'wokker-control-shell-v15';
 const ASSETS = ['/control/mobile','/control-mobile-v3.css','/control-mobile-v3.js','/control-report-v3.css','/control-report-v3.js','/control-mobile-pwa.js','/control-mobile.webmanifest','/control-icon-192.png','/control-icon-512.png'];
 self.addEventListener('install',event=>{
  event.waitUntil((async()=>{const cache=await caches.open(CACHE);await cache.addAll(ASSETS.map(path=>new Request(path,{cache:'reload',credentials:'omit'})));})());

@@ -3,6 +3,7 @@ import asyncio
 import html
 import json
 import logging
+import time
 import os
 import re
 import smtplib
@@ -218,10 +219,9 @@ async def build_mail_report(conn,row):
     if pending:
         hide_unreviewed_report_evidence(sections)
     else:
-        for p in photos:
-            raw=await conn.fetchval("SELECT content FROM control_check_photos WHERE id=$1 AND check_id=$2",p["id"],row["id"])
-            if raw is not None:
-                evidence[("before",str(p["id"]))]=bytes(raw)
+        # One bounded query instead of a network round trip per photo.
+        blobs=await conn.fetch("SELECT id,content FROM control_check_photos WHERE check_id=$1 AND id=ANY($2::bigint[])",row["id"],[p["id"] for p in photos])
+        evidence={("before",str(p["id"])):bytes(p["content"]) for p in blobs}
     repeats=compare_repeats(definition,sections,history,report_sections)
     report=build_report(row,definition,sections,history,[],await conn.fetchval("SELECT NOW()"),None,repeats,include_correction_summary=False)
     report["privacy_pending"]=pending
@@ -299,13 +299,18 @@ async def process_one(app,config):
                 status,error="cancelled","scope_or_revision_changed"
             else:
                 try:
+                    started=time.monotonic()
                     report,evidence=await build_mail_report(conn,row)
+                    read_ms=round((time.monotonic()-started)*1000)
                     pdf=await asyncio.to_thread(render_operational_pdf,report,evidence)
-                    message=make_message(report,pdf,job["recipient"],config[4],job)
+                    message=await asyncio.to_thread(make_message,report,pdf,job["recipient"],config[4],job)
+                    logging.info('CONTROL email preparation: read_ms=%d total_ms=%d',read_ms,round((time.monotonic()-started)*1000))
                 except (ValueError,TypeError,KeyError):
                     status,error="failed","pdf_generation"
                 else:
+                    send_started=time.monotonic()
                     status,error=await asyncio.to_thread(send_mail,config,message,job["recipient"])
+                    logging.info('CONTROL email SMTP: status=%s elapsed_ms=%d',status,round((time.monotonic()-send_started)*1000))
             if status=="retry" and job["attempts"]>=MAX_ATTEMPTS:
                 status,error="failed","attempt_limit"
             await conn.execute("""UPDATE control_email_outbox SET status=$2,error_code=$3,updated_at=NOW(),
@@ -324,4 +329,4 @@ async def email_worker(app):
             # Do not log recipients, credentials, SMTP response text or PDF bytes.
             logging.error("CONTROL email worker failed; interrupted deliveries require review")
             processed=False
-        await asyncio.sleep(0.5 if processed else 10)
+        await asyncio.sleep(0.5 if processed else 2)

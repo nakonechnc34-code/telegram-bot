@@ -896,8 +896,25 @@ def test_private_auditor_receipts():
                 assert (await call(control.complete_check,"checks/complete","auditor",dict(body,receipt="bad"),400))["error"]=="invalid_receipt"
                 assert await conn.fetchval("SELECT completed_at FROM control_checks WHERE id=$1",cid) is None
                 assert await conn.fetchval("SELECT count(*) FROM control_check_receipts WHERE check_id=$1",cid)==0
-                await call(control.complete_check,"checks/complete","auditor",dict(body,receipt=receipt))
+                stage={"id":cid,"expected_key":None,"receipt_key":"a"*32,"receipt":receipt}
+                await call(control.draft_receipt,"checks/draft/receipt","admin",stage,403)
+                await call(control.draft_receipt,"checks/draft/receipt","foreign",stage,403)
+                await call(control.draft_receipt,"checks/draft/receipt","auditor",dict(stage,id=cid2),409)
+                await call(control.draft_receipt,"checks/draft/receipt","auditor",dict(stage,receipt="bad"),400)
+                assert (await call(control.draft_receipt,"checks/draft/receipt","auditor",stage))["receipt_key"]=="a"*32
+                await call(control.draft_receipt,"checks/draft/receipt","auditor",dict(stage,receipt_key="b"*32),409)
+                assert (await call(control.check_draft,"checks/draft","auditor",{"id":cid}))["receipt_key"]=="a"*32
+                assert "receipt_key" not in await call(control.check_draft,"checks/draft","mobile",{"id":cid})
+                assert (await call(control.list_receipts,"receipts","admin",{}))["receipts"]==[]
+                await call(control.receipt_file,"receipts/file","admin",{"id":str(cid)},404)
+                await call(control.complete_check,"checks/complete","auditor",dict(body,receipt_key="b"*32),409)
+                assert (await call(control.draft_receipt,"checks/draft/receipt","auditor",{"id":cid,"expected_key":"a"*32,"receipt_key":None}))["receipt_key"] is None
+                await call(control.complete_check,"checks/complete","auditor",dict(body,receipt_key="a"*32),409)
+                await call(control.draft_receipt,"checks/draft/receipt","auditor",dict(stage,receipt_key="c"*32))
+                await call(control.complete_check,"checks/complete","auditor",dict(body,receipt_key="c"*32))
+                assert await conn.fetchval("SELECT count(*) FROM control_draft_receipts WHERE check_id=$1",cid)==0
                 assert await conn.fetchval("SELECT count(*) FROM control_check_receipts WHERE check_id=$1",cid)==1
+                await call(control.draft_receipt,"checks/draft/receipt","auditor",stage,409)
                 assert await conn.fetchval("SELECT count(*) FROM control_check_photos WHERE check_id=$1",cid)==0
                 assert await conn.fetchval("SELECT permissions FROM users WHERE user_id=983001") in ("{}",{})
                 assert (await call(control.list_receipts,"receipts","admin",{}))["receipts"][0]["id"]==str(cid)

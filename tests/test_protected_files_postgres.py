@@ -224,6 +224,7 @@ def material_api(file_db, tmp_path, monkeypatch):
     import asyncio
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
+    import app  # Install the production datetime-aware JSON response serializer.
     from routes import content
 
     monkeypatch.setenv("DATA_DIR", str(tmp_path))

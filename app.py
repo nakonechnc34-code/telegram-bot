@@ -607,13 +607,17 @@ app.router.add_get("/control", handle_control_page)
 app.router.add_get("/control/", handle_control_page)
 
 async def handle_control_mobile_page(request):
-    return await _handle_html("control-mobile-v3.html", _STATIC_FILES_CACHE.setdefault("control-mobile-v3.html", {"data": None, "mtime": 0.0}))
+    response = await _handle_html("control-mobile-v3.html", _STATIC_FILES_CACHE.setdefault("control-mobile-v3.html", {"data": None, "mtime": 0.0}))
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 async def handle_control_mobile_v3_css(request):
     return await _send_static_file("control-mobile-v3.css", "text/css")
 
 async def handle_control_mobile_v3_js(request):
-    return await _send_static_file("control-mobile-v3.js", "application/javascript")
+    response = await _send_static_file("control-mobile-v3.js", "application/javascript")
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 app.router.add_get("/control/mobile", handle_control_mobile_page)
 app.router.add_get("/control/mobile/", handle_control_mobile_page)

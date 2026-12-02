@@ -217,3 +217,69 @@ def test_legacy_grant_does_not_revive_after_reference_restored(file_db, tmp_path
     assert files.inspect_legacy_grants(3,name)["history"][0]["action"] == "auto_revoke"
     assert files.change_legacy_grant(3,name,"standard",42,"approve") == "changed"
     assert files.can_read_upload({"user_id":2},name)
+
+
+@pytest.fixture
+def material_api(file_db, tmp_path, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from routes import content
+
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    root = tmp_path / "uploads"
+    root.mkdir()
+    for name in ("own.pdf", "other.pdf", "legacy.pdf"):
+        (root / name).write_bytes(b"synthetic fixture")
+    files.register_upload_owner("own.pdf", 1)
+    files.register_upload_owner("other.pdf", 4)
+    monkeypatch.setattr(content, "get_conn", files.get_conn)
+    monkeypatch.setattr(content, "require_perm", lambda *args: None)
+
+    async def direct(fn, *args):
+        return fn(*args)
+
+    monkeypatch.setattr(content, "_run", direct)
+
+    def call(handler, body, actor=1):
+        user = {"user_id": actor, "is_admin": True, "is_super_admin": True}
+        monkeypatch.setattr(content, "get_auth_user", AsyncMock(return_value=(user, None)))
+        monkeypatch.setattr(content, "get_admin_user", AsyncMock(return_value=(user, None)))
+        request = SimpleNamespace(json=AsyncMock(return_value=body))
+        return asyncio.run(getattr(content, handler)(request))
+
+    return call
+
+
+@pytest.mark.parametrize("handler,field", [
+    ("handle_news_suggest", "image_url"),
+    ("handle_admin_news_create", "image_url"),
+    ("handle_standards_suggest", "file_url"),
+    ("handle_admin_standard_add", "file_url"),
+])
+def test_material_create_checks_attachment_ownership(material_api, handler, field):
+    body = {"title": "Synthetic", "body": "Fixture"}
+    for url in ("/uploads/other.pdf", "/api/download/other.pdf", "/uploads/legacy.pdf", "/uploads/missing.pdf"):
+        result = material_api(handler, dict(body, **{field: url}))
+        assert result.status == 403
+        assert b"forbidden_attachment" in result.body
+    assert material_api(handler, dict(body, **{field: "/uploads/own.pdf"})).status == 200
+
+
+@pytest.mark.parametrize("table,handler,field", [
+    ("news", "handle_admin_news_update", "image_url"),
+    ("standards", "handle_admin_standard_update", "file_url"),
+    ("standards", "handle_admin_standard_update", "image_url"),
+])
+def test_editor_cannot_publish_author_private_file(file_db, material_api, table, handler, field):
+    execute(file_db, f"INSERT INTO {table}(id,title,author_id,status) VALUES (91,'Original',1,'draft')")
+    result = material_api(handler, {"id": 91, "title": "Must not change", field: "/uploads/own.pdf"}, actor=4)
+    assert result.status == 403
+    with file_db:
+        with file_db.cursor() as cur:
+            cur.execute(f"SELECT title,{field} FROM {table} WHERE id=91")
+            assert cur.fetchone() == ("Original", None)
+    assert material_api(handler, {"id": 91, field: "/uploads/own.pdf"}, actor=1).status == 200
+    assert material_api(handler, {"id": 91, "title": "Edited", field: "/uploads/own.pdf"}, actor=4).status == 200
+    assert material_api(handler, {"id": 91, field: "/uploads/other.pdf"}, actor=1).status == 403
+    assert material_api(handler, {"id": 91, field: ""}, actor=4).status == 200

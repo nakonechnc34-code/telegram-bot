@@ -44,8 +44,33 @@ jobs:
       - name: Web session PostgreSQL integration
         env:
           WEB_SESSION_TEST_DSN: ${{ env.ATTENDANCE_TEST_DSN }}
+        run: >-
+          python -m pytest -q tests/test_web_sessions_postgres.py
+          tests/test_login_rate_limits_postgres.py tests/test_protected_files_postgres.py
+          tests/test_medical_documents_postgres.py
+          --deselect=tests/test_medical_documents_postgres.py::test_encrypted_medical_backup_restore
+      - name: Require encrypted medical backup and restore
+        env:
+          WEB_SESSION_TEST_DSN: ${{ env.ATTENDANCE_TEST_DSN }}
           MEDICAL_BACKUP_CI_CONTAINER: ${{ job.services.postgres.id }}
-        run: python -m pytest -q tests/test_web_sessions_postgres.py tests/test_login_rate_limits_postgres.py tests/test_protected_files_postgres.py tests/test_medical_documents_postgres.py
+        run: |
+          set -euo pipefail
+          test -n "$WEB_SESSION_TEST_DSN"
+          [[ "$MEDICAL_BACKUP_CI_CONTAINER" =~ ^[a-f0-9]{64}$ ]]
+          report="$(mktemp "$RUNNER_TEMP/medical-backup.XXXXXX")"
+          trap 'rm -f "$report"' EXIT
+          python -m pytest -q --junitxml="$report" tests/test_medical_documents_postgres.py::test_encrypted_medical_backup_restore
+          python - "$report" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          cases = list(ET.parse(sys.argv[1]).getroot().iter("testcase"))
+          if (len(cases) != 1
+              or cases[0].get("name") != "test_encrypted_medical_backup_restore"
+              or any(cases[0].find(tag) is not None for tag in ("skipped", "failure", "error"))):
+              raise SystemExit("Required medical backup rehearsal did not pass")
+          print("Required medical backup rehearsal passed")
+          PY
       - name: Backup and restore payroll data
         run: |
           set -euo pipefail

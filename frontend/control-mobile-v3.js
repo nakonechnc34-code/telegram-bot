@@ -126,12 +126,12 @@ async function saveDraft(d){
  if(d.uncertainPhoto)throw Error('Сначала повторите загрузку фотографии.');
  if(d.operation)await d.operation;
  if(active!==d)throw Error('stale');
- if(d.saving){await d.saving;return saveDraft(d)}
+ while(d.saving){await d.saving;if(active!==d)throw Error('stale');if(d.conflict)throw Error('draft_conflict');if(d.saved===d.change&&!d.uncertainSave)return;}
  if(d.saved===d.change)return;
  if(!navigator.onLine){draftStatus(d,'Нет сети. Изменения ожидают сохранения.');throw Error('Нет интернета. Не закрывайте приложение.');}
- const version=d.change,snapshot=JSON.parse(JSON.stringify({answers:d.answers,comments:d.comments,index:d.index}));
  const promise=(async()=>{try{
   await recoverUncertainSave(d);
+  const version=d.change,snapshot=JSON.parse(JSON.stringify({answers:d.answers,comments:d.comments,index:d.index}));
   if(d.saved===version){draftStatus(d,d.saved===d.change?'Черновик сохранён':'Сохранение…');return}
   const attempt={revision:d.revision,version,snapshot,photos:Object.keys(d.photos).filter(k=>d.photos[k]).sort()};
   let result;

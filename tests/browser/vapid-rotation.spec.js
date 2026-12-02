@@ -29,6 +29,8 @@ for (const mode of ['missing','same','rotated']) {
       Object.defineProperty(navigator.serviceWorker,'ready',{configurable:true,value:Promise.resolve(registration)});
       Object.defineProperty(window,'Notification',{configurable:true,value:{permission:'granted',requestPermission:async()=>'granted'}});
       setToken('browser-fixture-session');
+      document.getElementById('login-screen').style.display='none';
+      const loader=document.getElementById('global-loader');if(loader)loader.style.display='none';
       BOOT={push_public_key:mode==='missing'?null:btoa(String.fromCharCode(...expected)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')};
       let btn=document.getElementById('enable-push-btn');
       if(!btn){btn=document.createElement('button');btn.id='enable-push-btn';document.body.appendChild(btn);}

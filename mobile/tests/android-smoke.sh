@@ -51,6 +51,17 @@ PY
     sleep 1
   done
   printf 'Label not found on Android: %s\n' "$label" >&2
+  # Print only visible text that belongs to the test UI, never editable values.
+  python3 - "$dump" <<'PYUI' >&2 || true
+import sys
+import xml.etree.ElementTree as ET
+for node in ET.parse(sys.argv[1]).iter("node"):
+    if node.get("class") not in ("android.widget.Button", "android.widget.TextView"):
+        continue
+    label = node.get("text", "")
+    if label and not node.get("password") == "true":
+        print(label)
+PYUI
   return 1
 }
 
@@ -93,6 +104,7 @@ find_label 'Супер-администратор' >/dev/null
 adb shell input keyevent 4
 find_label 'Рабочее пространство' >/dev/null
 
+printf 'Valid HTTPS login and encrypted refresh verified. Testing offline restart.\n'
 adb reverse --remove tcp:18443
 restart
 find_label 'Нет связи с сервером. Проверьте подключение и повторите попытку.' >/dev/null

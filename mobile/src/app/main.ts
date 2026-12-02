@@ -59,6 +59,7 @@ function showView(moveFocus = false) {
 
 function controls() {
   const disabled = !nativeSession || busy || reconnect;
+  form.hidden = reconnect;
   login.disabled = disabled;
   password.disabled = disabled;
   loginButton.disabled = disabled;

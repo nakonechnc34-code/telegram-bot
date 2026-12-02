@@ -21,8 +21,7 @@ Do not remove the old key while any live row, retained database backup or
 disaster-recovery snapshot requires it. A staging-only re-encryption utility is available; production execution and key retirement require a separately approved and verified procedure.
 
 The application currently fails closed for medical uploads and downloads if
-required keys are unavailable or authentication fails. There is no malware scan
-yet; signature checks only identify likely file formats. Encryption does not
+required keys are unavailable or authentication fails. Medical upload and download also require a clean verdict from the configured local ClamAV scanner. Encryption does not
 replace authorization, audit, retention policy, TLS or secure backups.
 
 Do not deploy until the migration/rotation workflow and staging validation are
@@ -58,3 +57,21 @@ approved retention and storage-security policy separately. A failure during
 commit can have an ambiguous outcome: recheck using dry run, do not assume
 rollback from the error message alone. Staging execution is not evidence that
 Production was migrated.
+
+
+## Non-mutating deployment preflight
+
+After configuring the staging application environment, run:
+
+    python scripts/check_medical_readiness.py
+
+Run as the application service user, with secrets supplied by the existing
+deployment environment, not command-line arguments. Exit status 0 requires
+a valid keyring, an authenticated encryption round trip, available scanner,
+known fresh signature timestamp and a clean synthetic scan. Exit 1 blocks
+readiness. Only boolean outcomes are emitted by the script; do not capture
+or distribute the surrounding process environment. The check does not
+query stored documents, mutate PostgreSQL, verify old backup keys, or prove
+that malware detection and restore procedures work on real infrastructure.
+Record the exit status and exact release SHA in the restricted staging
+release record, and complete the separate migration and backup rehearsals.

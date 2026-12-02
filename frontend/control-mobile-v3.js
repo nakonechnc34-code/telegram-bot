@@ -12,10 +12,10 @@ function btn(parent,title,fn,cls='primary'){const b=add(parent,'button',title,cl
 function message(text='',kind='error'){const node=$('status');node.textContent=text;node.dataset.kind=kind}
 function describe(e){return errors[e.message]||e.message||'Не удалось выполнить запрос.'}
 async function busy(button,fn){if(button.disabled)return;button.disabled=true;message();try{await fn()}catch(e){if(e.message!=='stale')message(describe(e))}finally{button.disabled=false}}
-async function api(path,body={},timeoutMs=0){
+async function api(path,body={},timeoutMs=0,binaryFile=null){
  const session=token;const controller=timeoutMs?new AbortController():null;const timeout=controller?setTimeout(()=>controller.abort(),timeoutMs):null;
  try{
-  let r;try{r=await fetch('/api/control/'+path,{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+session,'X-Control-Session':'mobile'},body:JSON.stringify(body),cache:'no-store',credentials:'same-origin',...(controller?{signal:controller.signal}:{})})}catch{const e=Error(controller?.signal.aborted?'Сервер не успел ответить.':'Нет соединения. Повторите попытку.');e.uncertain=true;throw e}
+  let r;try{r=await fetch('/api/control/'+path,{method:'POST',headers:{'Content-Type':binaryFile?'application/octet-stream':'application/json','Authorization':'Bearer '+session,'X-Control-Session':'mobile',...(binaryFile?{'X-Control-Check-Id':String(body.id),'X-Control-Expected-Key':body.expected_key||'','X-Control-Receipt-Key':body.receipt_key,...(body.chunk_offset!==undefined?{'X-Control-Chunk-Offset':String(body.chunk_offset),'X-Control-Upload-Length':String(body.upload_length),'X-Control-Replace-Upload':body.replace_upload?'1':'0'}:{})}:{})},body:binaryFile||JSON.stringify(body),cache:'no-store',credentials:'same-origin',...(controller?{signal:controller.signal}:{})})}catch{const e=Error(controller?.signal.aborted?'Сервер не успел ответить.':'Нет соединения. Повторите попытку.');e.uncertain=true;throw e}
   if(session!==token)throw Error('stale');let data;try{data=await r.json()}catch{const e=Error(controller?.signal.aborted?'Сервер не успел ответить.':'Сервис временно недоступен.');e.uncertain=true;throw e}
   if(session!==token)throw Error('stale');if(!r.ok){const e=Error(data.error||'Ошибка запроса');e.status=r.status;e.uncertain=r.status>=500;throw e}return data
  }finally{clearTimeout(timeout)}
@@ -176,28 +176,96 @@ async function renderDraftPhoto(d,key,target,meta,actions){
 function photoPending(d){return !!(d.photoBusy||d.receiptOperation||Object.keys(d.pendingPhotos||{}).length)}
 window.addEventListener('beforeunload',event=>{if(active&&(photoPending(active)||active.finishing||active.receiptIssue)){event.preventDefault();event.returnValue=''}});
 function receiptKey(){return Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('')}
+const RECEIPT_CHUNK_BYTES=512*1024;
+async function prepareReceipt(file){
+ // No downsampling: retain small print and long receipt dimensions.
+ // Only lossless PNG re-encoding is permitted automatically.
+ if(file.type!=='image/png'||file.size<=RECEIPT_CHUNK_BYTES)return file;
+ let bitmap;
+ try{
+  bitmap=await createImageBitmap(file);
+  if(bitmap.width*bitmap.height>20000000)return file;
+  const canvas=document.createElement('canvas');canvas.width=bitmap.width;canvas.height=bitmap.height;
+  const ctx=canvas.getContext('2d');if(!ctx)return file;ctx.drawImage(bitmap,0,0);
+  const candidate=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
+  return candidate?.size>0&&candidate.size<file.size*0.85?candidate:file;
+ }catch{return file}finally{bitmap?.close()}
+}
+async function receiptRetry(d,fn,refresh){
+ for(let attempt=0;;attempt++){
+  if(active!==d)throw Error('stale');
+  try{return await fn(attempt)}catch(e){
+   if(active!==d||attempt>=2||(!e.uncertain&&e.status!==408))throw e;
+   d.receiptPhase='Связь прервана. Возобновляем загрузку…';refresh();
+   await new Promise(resolve=>setTimeout(resolve,500*(attempt+1)));
+  }
+ }
+}
+async function commitReceipt(d,payload,body,file,refresh){
+ return receiptRetry(d,async()=>{
+  try{return await api('checks/draft/receipt',body,30000,file||null)}
+  catch(e){
+   if(!e.uncertain&&e.status!==408)throw e;
+   // Check the durable key before retrying an entire small file or finalization.
+   if(active!==d)throw Error('stale');
+   const remote=await api('checks/draft',{id:d.check.id},10000);
+   if(active!==d)throw Error('stale');
+   const key=remote.receipt_key||null;
+   if(key===payload.receipt_key)return{receipt_key:key};
+   if(key!==payload.expected_key){const conflict=Error('receipt_conflict');conflict.status=409;throw conflict}
+   throw e;
+  }
+ },refresh);
+}
+async function transferReceipt(d,payload,file,refresh){
+ if(!file||file.size<=RECEIPT_CHUNK_BYTES){
+  return commitReceipt(d,payload,payload,file,refresh);
+ }
+ let offset=0;
+ while(offset<file.size){
+  const start=offset,end=Math.min(file.size,start+RECEIPT_CHUNK_BYTES);
+  const result=await receiptRetry(d,attempt=>api('checks/draft/receipt',{...payload,chunk_offset:start,upload_length:file.size,replace_upload:start===0&&attempt===0},20000,file.slice(start,end)),refresh);
+  if(!Number.isInteger(result.offset)||result.offset<end||result.offset>file.size||(result.offset!==file.size&&result.offset%RECEIPT_CHUNK_BYTES))throw Error('Некорректное подтверждение загрузки.');
+  offset=result.offset;
+  d.receiptPhase='Чек: '+Math.floor(100*offset/file.size)+'% передано';refresh();
+  if(result.receipt_key===payload.receipt_key)return result;
+ }
+ d.receiptPhase='100% передано. Проверяем и сохраняем чек…';refresh();
+ return commitReceipt(d,payload,{...payload,upload_length:file.size},null,refresh);
+}
 async function stageReceipt(d,file,refresh){
  if(active!==d||d.receiptOperation||d.finishing)return;
- const previous=d.receiptKey,key=file?receiptKey():null;
+ const previous=d.receiptKey;let key=file?receiptKey():null;
  d.receiptIssue='';d.receiptLabel=file?.name||'';d.receiptPhase=file?'Подготавливаем изображение…':'Удаляем чек…';
  const started=performance.now();let encodeMs=0,transferMs=0,recoveryMs=0,encodedBytes=0,outcome='failed';
  const task=(async()=>{
   try{
-   const payload={id:d.check.id,expected_key:previous,receipt_key:key};
-   if(file){payload.receipt=await encode(file,{preserveOriginal:true});encodedBytes=payload.receipt.length;}
+   const payload={id:d.check.id,expected_key:previous,receipt_key:key};let prepared=file;
+   if(file){if(!['image/jpeg','image/png'].includes(file.type)||file.size<=0||file.size>5*1024*1024)throw Error('Выберите JPG или PNG до 5 МБ.');prepared=await prepareReceipt(file);encodedBytes=prepared.size;
+    if(prepared.size>RECEIPT_CHUNK_BYTES&&crypto.subtle){
+     // Reselecting the same bytes after a refresh resumes the same private transfer.
+     const prefix=new TextEncoder().encode(String(d.check.id)+':'+(previous||'')+':');
+     const bytes=await new Blob([prefix,prepared]).arrayBuffer();
+     const hash=await crypto.subtle.digest('SHA-256',bytes);
+     key=Array.from(new Uint8Array(hash).slice(0,16),v=>v.toString(16).padStart(2,'0')).join('');
+     payload.receipt_key=key;
+    }
+   }
    encodeMs=Math.round(performance.now()-started);
    d.receiptPhase=file?'Отправляем чек на сервер…':'Удаляем чек…';refresh();
    if(active!==d)throw Error('stale');
    const transferStarted=performance.now();
-   try{await api('checks/draft/receipt',payload,120000)}
+   try{await transferReceipt(d,payload,prepared,refresh)}
    catch(e){
     transferMs=Math.round(performance.now()-transferStarted);
-    if(!e.uncertain)throw e;
+    if(!e.uncertain&&e.status!==408&&e.message!=='receipt_conflict'&&e.message!=='upload_conflict')throw e;
     // A lost response must not cause another upload or overwrite another device.
     d.receiptPhase='Проверяем сохранение чека…';refresh();
     const recoveryStarted=performance.now();
     try{const remote=await api('checks/draft',{id:d.check.id},10000);
-    if((remote.receipt_key||null)!==key)throw e;}finally{recoveryMs=Math.round(performance.now()-recoveryStarted)}
+    if(active!==d)throw Error('stale');
+    const remoteKey=remote.receipt_key||null;
+    if(remoteKey!==key){if(e.message==='receipt_conflict'||e.message==='upload_conflict'){d.receiptKey=remoteKey;d.receiptLabel='';throw Error('Чек изменён в другой сессии. Проверьте и выберите изображение заново.')}throw e;}}finally{recoveryMs=Math.round(performance.now()-recoveryStarted)}
    }
    if(!transferMs)transferMs=Math.round(performance.now()-transferStarted);
    if(active!==d)return;

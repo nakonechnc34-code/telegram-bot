@@ -355,3 +355,106 @@ def test_notification_targets_and_late_acknowledgement(medical_db,monkeypatch):
     assert row["response_state"]=="late" and row["acknowledged_at"]
     execute(medical_db,"UPDATE users SET is_fired=TRUE WHERE user_id=1")
     assert incidents.notification_counts(1) is None
+
+
+def test_encrypted_medical_backup_restore(medical_db, monkeypatch):
+    """Real pg_dump/pg_restore of synthetic documents in disposable CI PostgreSQL."""
+    import re
+    import subprocess
+    from psycopg2.extensions import make_dsn, parse_dsn
+
+    container = os.getenv("MEDICAL_BACKUP_CI_CONTAINER")
+    if not container:
+        pytest.skip("Medical backup rehearsal requires disposable CI container")
+    dsn = os.environ["WEB_SESSION_TEST_DSN"]
+    options = parse_dsn(dsn)
+    assert os.getenv("GITHUB_ACTIONS") == "true"
+    assert re.fullmatch(r"[a-f0-9]{64}", container)
+    assert options.get("host") == "127.0.0.1"
+    assert options.get("dbname") == "attendance_test"
+    assert options.get("user") == "attendance"
+
+    old_data = b"%PDF-1.7 synthetic backup original"
+    new_data = b"%PDF-1.7 synthetic backup replacement"
+    old = docs.store_document(1, 5, "application/pdf", old_data)
+    keys = json.loads(os.environ["MEDICAL_ENCRYPTION_KEYS"])
+    keys["fixture-v2"] = base64.b64encode(secrets.token_bytes(32)).decode("ascii")
+    monkeypatch.setenv("MEDICAL_ENCRYPTION_KEYS", json.dumps(keys))
+    monkeypatch.setenv("MEDICAL_ENCRYPTION_ACTIVE_KEY", "fixture-v2")
+    new = docs.store_document(1, 5, "application/pdf", new_data, replaces_id=old)
+    assert old and new and old != new
+    with medical_db:
+        with medical_db.cursor() as cur:
+            cur.execute("SELECT current_schema()")
+            schema = cur.fetchone()[0]
+            assert re.fullmatch(r"medical_test_[a-f0-9]{16}", schema)
+            cur.execute("SELECT id::text, encryption_key_id, payload FROM medical_documents ORDER BY id")
+            original_rows = [(i, k, bytes(p)) for i, k, p in cur.fetchall()]
+            assert {k for _, k, _ in original_rows} == {"fixture-v1", "fixture-v2"}
+            assert all(p not in (old_data, new_data) for _, _, p in original_rows)
+            cur.execute("SELECT action, count(*) FROM medical_document_audit GROUP BY action")
+            original_audit = dict(cur.fetchall())
+
+    # Database and keys never share a backup artifact. All fixtures are synthetic;
+    # the custom-format dump stays in process memory, not CI logs or artifacts.
+    def docker(*args, data=None):
+        command = ["docker", "exec"]
+        if data is not None:
+            command.append("-i")
+        command.extend([container, *args])
+        result = subprocess.run(command, input=data, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, timeout=60, check=False)
+        assert result.returncode == 0, "Isolated medical backup command failed"
+        return result.stdout
+
+    dump = docker("pg_dump", "-U", "attendance", "-Fc", "--no-owner", "--no-acl",
+                  "--schema", schema, "attendance_test")
+    assert dump.startswith(b"PGDMP")
+    restore_db = "medical_restore_" + secrets.token_hex(8)
+    admin = psycopg2.connect(dsn)
+    admin.autocommit = True
+    restored = None
+    created = False
+    try:
+        with admin.cursor() as cur:
+            cur.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(restore_db)))
+            created = True
+        docker("pg_restore", "--exit-on-error", "--no-owner", "--no-acl", "-U",
+               "attendance", "-d", restore_db, data=dump)
+        restored = psycopg2.connect(make_dsn(dsn, dbname=restore_db))
+        with restored:
+            with restored.cursor() as cur:
+                cur.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(schema)))
+                cur.execute("SELECT id::text, encryption_key_id, payload FROM medical_documents ORDER BY id")
+                assert [(i, k, bytes(p)) for i, k, p in cur.fetchall()] == original_rows
+                cur.execute("SELECT action, count(*) FROM medical_document_audit GROUP BY action")
+                assert dict(cur.fetchall()) == original_audit
+
+        @contextmanager
+        def restored_connection():
+            with restored:
+                yield restored
+
+        monkeypatch.setattr(docs, "get_conn", restored_connection)
+        rows = {r["id"]: r for r in docs.list_documents(1, 5)["documents"]}
+        assert rows[old]["current"] is False
+        assert rows[new]["current"] is True
+        assert rows[new]["replaces_id"] == old
+        assert docs.download_document(1, 5, old) == ("application/pdf", old_data)
+        assert docs.download_document(1, 5, new) == ("application/pdf", new_data)
+        assert docs.download_document(4, 5, new) is None
+        monkeypatch.setenv("MEDICAL_ENCRYPTION_KEYS", json.dumps({"fixture-v2": keys["fixture-v2"]}))
+        with pytest.raises(MedicalEncryptionError):
+            docs.download_document(1, 5, old)
+        assert docs.download_document(1, 5, new) == ("application/pdf", new_data)
+        monkeypatch.setenv("MEDICAL_ENCRYPTION_KEYS", json.dumps(keys))
+        assert docs.download_document(1, 5, old) == ("application/pdf", old_data)
+    finally:
+        if restored is not None:
+            restored.close()
+        try:
+            if created:
+                with admin.cursor() as cur:
+                    cur.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(restore_db)))
+        finally:
+            admin.close()

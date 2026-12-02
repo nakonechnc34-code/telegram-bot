@@ -75,3 +75,17 @@ query stored documents, mutate PostgreSQL, verify old backup keys, or prove
 that malware detection and restore procedures work on real infrastructure.
 Record the exit status and exact release SHA in the restricted staging
 release record, and complete the separate migration and backup rehearsals.
+
+
+## Automated synthetic backup rehearsal
+
+The Attendance PostgreSQL workflow also runs a dedicated medical backup test
+against its disposable PostgreSQL service. It creates two document versions
+with different random encryption keys, dumps only the isolated fixture schema,
+restores it into a fresh temporary database, and checks encrypted bytes,
+audit counts, version links, authorized downloads, denial of out-of-scope
+downloads and rejection of the old version when its key is missing.
+The scanner verdict is mocked for this database test; the real scanner has
+its own CI workflow. No dump or key material is uploaded as a CI artifact.
+Successful CI is not evidence that an actual staging/Production backup
+and its separately retained keyring have been restored.

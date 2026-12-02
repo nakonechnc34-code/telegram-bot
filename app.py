@@ -22,15 +22,67 @@ from utils.security_incidents import security_incident_worker
 START_TIME = time.time()
 
 # ============= SENTRY INIT =============
-if config.SENTRY_DSN:
+def _sentry_safe_event(event, hint):
+    """Build a minimal event from scratch; never forward application data."""
+    from uuid import uuid4
+
+    event_id = event.get("event_id")
+    if (not isinstance(event_id, str) or len(event_id) != 32
+            or any(c not in "0123456789abcdef" for c in event_id)):
+        event_id = uuid4().hex
+    environment = config.APP_ENV
+    if environment not in ("production", "staging", "development", "test"):
+        environment = "other"
+    return {
+        "event_id": event_id,
+        "platform": "python",
+        "level": "error",
+        "environment": environment,
+        "release": "app@1.2.0",
+        "message": "WOKKER application error",
+        "fingerprint": ["wokker-sanitized-error"],
+    }
+
+
+def _sentry_drop(event, hint):
+    return None
+
+
+def _init_sentry():
+    if not config.SENTRY_DSN:
+        return
     import sentry_sdk
     sentry_sdk.init(
         dsn=config.SENTRY_DSN,
-        traces_sample_rate=0.1,
+        default_integrations=False,
+        auto_enabling_integrations=False,
+        send_default_pii=False,
+        include_local_variables=False,
+        max_request_body_size="never",
+        max_breadcrumbs=0,
+        auto_session_tracking=False,
+        traces_sample_rate=None,
+        profiles_sample_rate=0.0,
+        before_send=_sentry_safe_event,
+        before_send_transaction=_sentry_drop,
+        before_breadcrumb=_sentry_drop,
         environment=config.APP_ENV,
         release="app@1.2.0",
     )
-    logging.info("📡 Sentry initialized")
+    logging.info("Sentry initialized in minimal diagnostic mode")
+
+
+def _report_application_error():
+    if config.SENTRY_DSN:
+        try:
+            import sentry_sdk
+            sentry_sdk.capture_message("WOKKER application error", level="error")
+        except Exception:
+            # Telemetry must not interrupt the original error response.
+            pass
+
+
+_init_sentry()
 
 
 # ============= JSON SERIALIZER FIX =============
@@ -236,6 +288,7 @@ async def error_middleware(request, handler):
         # Exception messages, tracebacks and raw paths can contain confidential
         # records or credentials in any environment and on any application route.
         logging.error("Unhandled application failure (%s)", type(e).__name__)
+        _report_application_error()
         return web.json_response({"error": "internal"}, status=500,
                                  headers={"Cache-Control": "private, no-store"})
 

@@ -885,12 +885,32 @@ def test_private_auditor_receipts():
                 saved=await call(control.check_draft,"checks/draft/save","auditor",{"id":cid,"revision":0,"draft":{"answers":answers,"comments":{},"index":0}})
                 body={"id":cid,"revision":saved["revision"],"answers":answers}
                 # Publishing a new version cannot relax a previously assigned audit.
-                v2=await call(control.save_template,"templates/save","admin",dict(definition,id=t["id"],version=t["version"],receipt_required=False))
+                batch_questions=[
+                    {"text":"Обычная задача","type":"yes_no_na","weight":1,"required":True,"create_task":True},
+                    {"text":"Критическая задача","type":"yes_no_na","weight":1,"required":True,"critical":True},
+                    {"text":"Ещё одна задача","type":"yes_no_na","weight":1,"required":True,"create_task":True},
+                    {"text":"Без задачи","type":"yes_no_na","weight":1,"required":True},
+                ]
+                v2=await call(control.save_template,"templates/save","admin",dict(definition,id=t["id"],version=t["version"],receipt_required=False,
+                    sections=[{"title":"Сервис","questions":batch_questions}]))
                 vid2=await conn.fetchval("SELECT id FROM control_template_versions WHERE template_id=$1 AND version=$2",v2["id"],v2["version"])
                 cid2=await conn.fetchval("""INSERT INTO control_checks(restaurant_key,version_id,due_at,assigned_by)
                     VALUES('receipt-a',$1,NOW(),983001) RETURNING id""",vid2)
-                saved2=await call(control.check_draft,"checks/draft/save","auditor",{"id":cid2,"revision":0,"draft":{"answers":answers,"comments":{},"index":0}})
-                await call(control.complete_check,"checks/complete","auditor",{"id":cid2,"revision":saved2["revision"],"answers":answers})
+                batch_answers={f"0:{i}":{"value":"no","comment":""} for i in range(len(batch_questions))}
+                saved2=await call(control.check_draft,"checks/draft/save","auditor",{"id":cid2,"revision":0,"draft":{"answers":batch_answers,"comments":{},"index":0}})
+                completed2=await call(control.complete_check,"checks/complete","auditor",{"id":cid2,"revision":saved2["revision"],"answers":batch_answers})
+                assert completed2=={"score":0,"violations":4}
+                tasks2=await conn.fetch("SELECT id,question_key,description,critical FROM control_tasks WHERE check_id=$1 AND report_active ORDER BY question_key",cid2)
+                assert [(r["question_key"],r["description"],r["critical"]) for r in tasks2]==[
+                    ("0:0","Обычная задача",False),("0:1","Критическая задача",True),("0:2","Ещё одна задача",False)]
+                await call(control.manage_report_change,"reports/manage/change","admin",{"id":cid2,"revision":0,"action":"rework","reason":"Проверить задачи"})
+                reopened=await call(control.check_draft,"checks/draft","auditor",{"id":cid2})
+                corrected=dict(batch_answers,**{"0:0":{"value":"yes","comment":""}})
+                changed2=await call(control.check_draft,"checks/draft/save","auditor",{"id":cid2,"revision":reopened["revision"],"draft":{"answers":corrected,"comments":{},"index":0}})
+                await call(control.complete_check,"checks/complete","auditor",{"id":cid2,"revision":changed2["revision"],"answers":corrected})
+                active2=await conn.fetch("SELECT id,question_key FROM control_tasks WHERE check_id=$1 AND report_active ORDER BY question_key",cid2)
+                assert [(r["id"],r["question_key"]) for r in active2]==[(r["id"],r["question_key"]) for r in tasks2[1:]]
+                assert await conn.fetchval("SELECT count(*) FROM control_tasks WHERE check_id=$1",cid2)==3
                 assert await conn.fetchval("SELECT count(*) FROM control_check_receipts WHERE check_id=$1",cid2)==0
                 assert (await call(control.complete_check,"checks/complete","auditor",body,400))["error"]=="receipt_required"
                 assert (await call(control.complete_check,"checks/complete","auditor",dict(body,receipt="bad"),400))["error"]=="invalid_receipt"

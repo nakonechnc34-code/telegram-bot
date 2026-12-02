@@ -103,6 +103,12 @@ def receipt_viewer(user):
     return isinstance(perms, dict) and perms.get("control_receipts_view") is True
 
 
+def receipt_manager(user):
+    # Ordinary receipt viewers remain read-only.
+    return bool(receipt_viewer(user) and (_is_hr_or_super(user) or _is_tu(user)))
+
+
+
 def token_hash(request):
     auth = request.headers.get("Authorization", "")
     if not auth.startswith("Bearer "):
@@ -233,7 +239,7 @@ async def me(request):
     user = await control_user(request)
     if not user:
         return web.json_response({"error": "Доступ запрещён"}, status=403, headers=NO_STORE)
-    response = web.json_response({"full_name": "Тайный гость" if is_mystery_guest(user) else user.get("full_name"), "position": user.get("position"), "template_editor":control_template_edit(user) and not mobile_session(user),"mystery_guest":is_mystery_guest(user), "can_assign":task_manager(user), "client_kind":user.get("control_client_kind","desktop"),"can_manage_reports":report_manager(user),"can_self_start":can_self_start(user),"can_view_receipts":receipt_viewer(user)}, headers=NO_STORE)
+    response = web.json_response({"full_name": "Тайный гость" if is_mystery_guest(user) else user.get("full_name"), "position": user.get("position"), "template_editor":control_template_edit(user) and not mobile_session(user),"mystery_guest":is_mystery_guest(user), "can_assign":task_manager(user), "client_kind":user.get("control_client_kind","desktop"),"can_manage_reports":report_manager(user),"can_self_start":can_self_start(user),"can_view_receipts":receipt_viewer(user),"can_delete_receipts":receipt_manager(user)}, headers=NO_STORE)
     if browser_session_kind(request):
         kind = user["control_client_kind"]
         token = request.headers["Authorization"][7:].strip()
@@ -1454,16 +1460,22 @@ async def list_receipts(request):
     scope = await completed_report_scope(user)
     async with db.get_pool(request.app).acquire() as conn:
         rows = await conn.fetch("""SELECT c.id::text AS id, c.completed_at, r.name AS restaurant_name,
-            v.definition->>'title' AS title, p.created_at
+            v.definition->>'title' AS title, p.created_at,
+            CASE WHEN NOT $3::boolean AND (c.guest_id IS NOT NULL OR v.definition->>'category'='mystery_guest'
+                OR lower(btrim(COALESCE(u.position,'')))='тайный гость'
+                OR EXISTS(SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=c.completed_by))
+                THEN 'Тайный гость' ELSE u.full_name END AS auditor_name
             FROM control_check_receipts p JOIN control_checks c ON c.id=p.check_id
             JOIN restaurants r ON r.key=c.restaurant_key AND COALESCE(r.force_status, 'open') <> 'closed' AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис'
             JOIN control_template_versions v ON v.id=c.version_id
+            LEFT JOIN users u ON u.user_id=c.completed_by
             WHERE c.completed_at IS NOT NULL AND c.report_state='active'
             AND ($1::text[] IS NULL OR c.restaurant_key=ANY($1))
             AND ($2::bigint IS NULL OR c.id<$2)
-            ORDER BY c.id DESC LIMIT 101""",scope,int(before) if before is not None else None)
+            ORDER BY c.id DESC LIMIT 101""",scope,int(before) if before is not None else None,_is_hr_or_super(user))
     items=[{"id":r["id"],"restaurant_name":r["restaurant_name"],"title":r["title"],
-            "completed_at":r["completed_at"].isoformat(),"created_at":r["created_at"].isoformat()} for r in rows[:100]]
+            "completed_at":r["completed_at"].isoformat(),"created_at":r["created_at"].isoformat(),
+            "auditor_name":r["auditor_name"]} for r in rows[:100]]
     return web.json_response({"receipts":items,"more":len(rows)>100},headers=NO_STORE)
 
 
@@ -1486,6 +1498,39 @@ async def receipt_file(request):
     if data is None:
         return web.Response(status=404,headers=NO_STORE)
     return await safe_photo_response(data)
+
+
+@routes.post("/api/control/receipts/delete")
+async def delete_receipt(request):
+    user=await control_user(request)
+    if not receipt_manager(user):
+        return web.json_response({"error":"forbidden"},status=403,headers=NO_STORE)
+    try:
+        body=await request.json()
+        cid=receipt_id(body.get("id"))
+        from datetime import datetime
+        created=datetime.fromisoformat(body["created_at"])
+        if created.tzinfo is None:
+            raise ValueError()
+    except (ValueError,TypeError,AttributeError,KeyError):
+        return web.json_response({"error":"invalid_id"},status=400,headers=NO_STORE)
+    scope=await completed_report_scope(user)
+    async with db.get_pool(request.app).acquire() as conn:
+        async with conn.transaction():
+            check=await conn.fetchval("""SELECT c.id FROM control_checks c WHERE c.id=$1
+                AND c.completed_at IS NOT NULL AND c.report_state='active'
+                AND c.restaurant_key IN (SELECT key FROM restaurants WHERE COALESCE(force_status,'open') <> 'closed'
+                    AND lower(btrim(key)) <> 'office' AND lower(btrim(name)) <> 'офис')
+                AND ($2::text[] IS NULL OR c.restaurant_key=ANY($2)) FOR UPDATE""",cid,scope)
+            if check is None:
+                return web.json_response({"error":"not_found"},status=404,headers=NO_STORE)
+            deleted=await conn.fetchval("""DELETE FROM control_check_receipts
+                WHERE check_id=$1 AND created_at=$2 RETURNING check_id""",cid,created)
+            if deleted is None:
+                return web.json_response({"error":"receipt_changed"},status=409,headers=NO_STORE)
+            await conn.execute("""INSERT INTO control_receipt_deletions(check_id,actor_id,receipt_created_at)
+                VALUES($1,$2,$3)""",cid,user["user_id"],created)
+    return web.json_response({"ok":True},headers=NO_STORE)
 
 
 def task_manager(user):

@@ -989,6 +989,11 @@ def test_private_auditor_receipts():
                 items=(await call(control.list_receipts,"receipts","viewer",{}))["receipts"]
                 assert len(items)==1 and items[0]["id"]==str(cid) and items[0]["restaurant_name"]=="CI receipt A"
                 assert items[0]["title"]=="CI чек аудита" and "content" not in items[0]
+                assert items[0]["auditor_name"]=="CI auditor"
+                await conn.execute("INSERT INTO control_guest_identity_history(user_id,full_name,login) VALUES($1,$2,$3) ON CONFLICT DO NOTHING",983002,"CI auditor","receipt-ci-auditor")
+                assert (await call(control.list_receipts,"receipts","viewer",{}))["receipts"][0]["auditor_name"]=="Тайный гость"
+                assert (await call(control.list_receipts,"receipts","admin",{}))["receipts"][0]["auditor_name"]=="CI auditor"
+                await conn.execute("DELETE FROM control_guest_identity_history WHERE user_id=$1",983002)
                 assert (await call(control.receipt_file,"receipts/file","viewer",{"id":str(cid)})).content_type=="image/png"
                 report=(await call(control.check_report,"checks/report","admin",{"id":cid}))["report"]
                 assert report["sections"][0]["items"][0]["photo_ids"]==[]
@@ -1014,6 +1019,20 @@ def test_private_auditor_receipts():
                 assert len((await call(control.list_receipts,"receipts","viewer",{}))["receipts"])==1
                 await conn.execute("UPDATE users SET permissions=permissions-'control_receipts_view' WHERE user_id=983003")
                 await call(control.receipt_file,"receipts/file","viewer",{"id":str(cid)},403)
+                item=(await call(control.list_receipts,"receipts","admin",{}))["receipts"][0]
+                deletion={"id":str(cid),"created_at":item["created_at"]}
+                await call(control.delete_receipt,"receipts/delete","viewer",deletion,403)
+                await call(control.delete_receipt,"receipts/delete","mobile",deletion,403)
+                await call(control.delete_receipt,"receipts/delete","foreign",deletion,403)
+                await call(control.delete_receipt,"receipts/delete","admin",dict(deletion,created_at="2000-01-01T00:00:00Z"),409)
+                await call(control.delete_receipt,"receipts/delete","admin",deletion)
+                await call(control.delete_receipt,"receipts/delete","admin",deletion,409)
+                assert (await call(control.list_receipts,"receipts","admin",{}))["receipts"]==[]
+                await call(control.receipt_file,"receipts/file","admin",{"id":str(cid)},404)
+                assert await conn.fetchval("SELECT completed_at IS NOT NULL FROM control_checks WHERE id=$1",cid)
+                assert await conn.fetchval("SELECT count(*) FROM control_receipt_deletions WHERE check_id=$1 AND actor_id=983001",cid)==1
+                assert (await call(control.check_report,"checks/report","admin",{"id":cid}))["report"]
+
         finally:
             await tx.rollback()
             await conn.close()

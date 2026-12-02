@@ -4,9 +4,9 @@ function readControlToken(key){try{return sessionStorage.getItem(key)||''}catch{
 function storeControlToken(key,value){try{if(value)sessionStorage.setItem(key,value);else sessionStorage.removeItem(key)}catch{}}
 let token=readControlToken(desktopTokenKey),restoringSession=false;
 async function api(path,body={},kind='desktop'){const session=token;const r=await fetch('/api/control/'+path,{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+session,'X-Control-Session':kind},body:JSON.stringify(body),cache:'no-store',credentials:'same-origin'});const data=await r.json();if(session!==token)throw new Error('Сессия завершена');if(!r.ok){const e=new Error(data.error||'Ошибка запроса');e.status=r.status;throw e}return data}
-let canManageReports=false,canViewReceipts=false;
-function clear(){closeReportWindow();canManageReports=false;canViewReceipts=false;$('receipts').hidden=true;$('receiptsPanel').hidden=true;$('receiptsList').replaceChildren();$('receiptPreview').replaceChildren();$('controlSettingsPanel').hidden=true;$('controlSettingsContent').replaceChildren();$('controlSettingsStatus').textContent='';builderDirty=false;selectedSection=selectedQuestion=0;$("analyticsPanel").hidden=true;$("analyticsResults").replaceChildren();$("analyticsRest").replaceChildren();$("analyticsStatus").textContent="";draft={title:"",sections:[]};savedTemplates=[];for(const id of ["templateList","sections"])$(id).replaceChildren();for(const id of ["templateTitle","password"])$(id).value="";for(const id of ["builderStatus","checkStatus","taskStatus","haccpStatus","scheduleStatus","academyStatus","documentsStatus","status"])$(id).textContent="";$("documentsPanel").hidden=true;for(const id of ["documentsEditor","documentsList","documentsRead"])$(id).replaceChildren();$("academyPanel").hidden=true;$("academyResults").replaceChildren();$("academyRest").replaceChildren();$("schedulePanel").hidden=true;$("scheduleCreate").replaceChildren();$("scheduleList").replaceChildren();$("haccpPanel").hidden=true;for(const id of ["haccpCreate","haccpList","haccpHistory"])$(id).replaceChildren();$("tasksPanel").hidden=true;$("taskBoard").replaceChildren();$('checksPanel').hidden=true;$('checkForm').replaceChildren();$('checkForm').hidden=true;$('checkList').replaceChildren();$('builder').hidden=true;token='';storeControlToken(desktopTokenKey,'');$('app').hidden=true;$('login').hidden=false;$('list').replaceChildren();$('who').textContent=''}
-async function load(){const session=token;let verified=false;try{const me=await api('me');if(session!==token)return;verified=true;canManageReports=me.can_manage_reports===true;if(me.client_kind==='mobile'){storeControlToken(mobileTokenKey,token);storeControlToken(desktopTokenKey,'');token='';location.replace('/control/mobile');return}for(const b of document.querySelectorAll('aside button')){if(!['documents','academyStats'].includes(b.id))b.hidden=!!me.mystery_guest&&!['checks','logout'].includes(b.id)}canViewReceipts=me.can_view_receipts===true;$('receipts').hidden=!canViewReceipts||!desktopWorkspace();$('templates').hidden=!me.template_editor||me.mystery_guest;$('controlSettings').hidden=!desktopWorkspace()||!!me.mystery_guest;if(me.mystery_guest){$('who').textContent=me.full_name||'';$('login').hidden=true;$('app').hidden=false;for(const sec of document.querySelectorAll('main > section'))sec.hidden=true;$('checks').textContent='Мои задания и чек-листы';await openChecks();return}{const checks=$('checks'),symbol=checks.querySelector('svg');checks.textContent='Проверки';if(symbol)checks.prepend(symbol);}for(const sec of document.querySelectorAll('main > section:not([id])'))sec.hidden=false;const data=await api('restaurants');$('who').textContent=me.full_name||'';$('list').replaceChildren();for(const r of data.restaurants){const li=document.createElement('li');li.textContent=r.name;$('list').append(li)}$('status').textContent='Доступно: '+data.restaurants.length;$('login').hidden=true;$('app').hidden=false;document.dispatchEvent(new CustomEvent('control-profile',{detail:me}))}catch(e){if(session!==token)return;if(!verified&&(e.status===401||e.status===403)){clear();$('error').textContent=e.message}else{const visible=!$('app').hidden;if(visible){$('status').textContent='Не удалось обновить данные. Повторите попытку.'}else{$('login').hidden=false;$('error').textContent='Не удалось восстановить сессию. Проверьте соединение и обновите страницу без ввода пароля.'}}}}
+let canManageReports=false,canViewReceipts=false,canDeleteReceipts=false;
+function clear(){closeReportWindow();canManageReports=false;canViewReceipts=false;canDeleteReceipts=false;$('receipts').hidden=true;$('receiptsPanel').hidden=true;$('receiptsList').replaceChildren();$('receiptPreview').replaceChildren();$('controlSettingsPanel').hidden=true;$('controlSettingsContent').replaceChildren();$('controlSettingsStatus').textContent='';builderDirty=false;selectedSection=selectedQuestion=0;$("analyticsPanel").hidden=true;$("analyticsResults").replaceChildren();$("analyticsRest").replaceChildren();$("analyticsStatus").textContent="";draft={title:"",sections:[]};savedTemplates=[];for(const id of ["templateList","sections"])$(id).replaceChildren();for(const id of ["templateTitle","password"])$(id).value="";for(const id of ["builderStatus","checkStatus","taskStatus","haccpStatus","scheduleStatus","academyStatus","documentsStatus","status"])$(id).textContent="";$("documentsPanel").hidden=true;for(const id of ["documentsEditor","documentsList","documentsRead"])$(id).replaceChildren();$("academyPanel").hidden=true;$("academyResults").replaceChildren();$("academyRest").replaceChildren();$("schedulePanel").hidden=true;$("scheduleCreate").replaceChildren();$("scheduleList").replaceChildren();$("haccpPanel").hidden=true;for(const id of ["haccpCreate","haccpList","haccpHistory"])$(id).replaceChildren();$("tasksPanel").hidden=true;$("taskBoard").replaceChildren();$('checksPanel').hidden=true;$('checkForm').replaceChildren();$('checkForm').hidden=true;$('checkList').replaceChildren();$('builder').hidden=true;token='';storeControlToken(desktopTokenKey,'');$('app').hidden=true;$('login').hidden=false;$('list').replaceChildren();$('who').textContent=''}
+async function load(){const session=token;let verified=false;try{const me=await api('me');if(session!==token)return;verified=true;canManageReports=me.can_manage_reports===true;if(me.client_kind==='mobile'){storeControlToken(mobileTokenKey,token);storeControlToken(desktopTokenKey,'');token='';location.replace('/control/mobile');return}for(const b of document.querySelectorAll('aside button')){if(!['documents','academyStats'].includes(b.id))b.hidden=!!me.mystery_guest&&!['checks','logout'].includes(b.id)}canViewReceipts=me.can_view_receipts===true;canDeleteReceipts=me.can_delete_receipts===true;$('receipts').hidden=!canViewReceipts||!desktopWorkspace();$('templates').hidden=!me.template_editor||me.mystery_guest;$('controlSettings').hidden=!desktopWorkspace()||!!me.mystery_guest;if(me.mystery_guest){$('who').textContent=me.full_name||'';$('login').hidden=true;$('app').hidden=false;for(const sec of document.querySelectorAll('main > section'))sec.hidden=true;$('checks').textContent='Мои задания и чек-листы';await openChecks();return}{const checks=$('checks'),symbol=checks.querySelector('svg');checks.textContent='Проверки';if(symbol)checks.prepend(symbol);}for(const sec of document.querySelectorAll('main > section:not([id])'))sec.hidden=false;const data=await api('restaurants');$('who').textContent=me.full_name||'';$('list').replaceChildren();for(const r of data.restaurants){const li=document.createElement('li');li.textContent=r.name;$('list').append(li)}$('status').textContent='Доступно: '+data.restaurants.length;$('login').hidden=true;$('app').hidden=false;document.dispatchEvent(new CustomEvent('control-profile',{detail:me}))}catch(e){if(session!==token)return;if(!verified&&(e.status===401||e.status===403)){clear();$('error').textContent=e.message}else{const visible=!$('app').hidden;if(visible){$('status').textContent='Не удалось обновить данные. Повторите попытку.'}else{$('login').hidden=false;$('error').textContent='Не удалось восстановить сессию. Проверьте соединение и обновите страницу без ввода пароля.'}}}}
 $('form').addEventListener('submit',async e=>{e.preventDefault();$('error').textContent='';const btn=e.target.querySelector('button');btn.disabled=true;try{const d=await api('login',{login:$('username').value,password:$('password').value});if(d.client_kind==='mobile'){storeControlToken(mobileTokenKey,d.token);storeControlToken(desktopTokenKey,'');location.replace('/control/mobile');return}token=d.token;storeControlToken(desktopTokenKey,token);await load()}catch(e){$('error').textContent=e.message}finally{$('password').value='';btn.disabled=false}});
 $('logout').onclick=async()=>{try{await api('logout');clear()}catch(e){$('status').textContent='Не удалось выйти. Проверьте соединение и повторите выход.'}};
 $('home').onclick=()=>{$('haccpPanel').hidden=true;$('tasksPanel').hidden=true;$('checksPanel').hidden=true;$('builder').hidden=true;$('title').textContent=desktopWorkspace()?'Операционный обзор':'Главная';load()};$('rests').onclick=()=>{$('haccpPanel').hidden=true;$('tasksPanel').hidden=true;$('checksPanel').hidden=true;$('builder').hidden=true;$('title').textContent='Рестораны';load()};async function restoreControlSession(){
@@ -526,33 +526,68 @@ async function openManagedReport(id,returnState=registryMode){
 // Private receipts never enter report renderers, galleries or browser storage.
 (()=>{
  const panel=$('receiptsPanel'),list=$('receiptsList'),preview=$('receiptPreview'),status=$('receiptsStatus'),more=$('receiptsMore');
- let generation=0,cursor=null,table=null;
- const node=(parent,tag,value='')=>{const el=document.createElement(tag);el.textContent=value;parent.append(el);return el};
- const wipe=()=>{generation++;cursor=null;table=null;list.replaceChildren();preview.replaceChildren();more.hidden=true;status.textContent=''};
+ let generation=0,cursor=null,table=null,dialog=null,imageUrl=null,controller=null,modalGeneration=0;
+ const node=(parent,tag,value='',cls='')=>{const el=document.createElement(tag);el.textContent=value;if(cls)el.className=cls;parent.append(el);return el};
+ const button=(parent,label,fn,cls='outline-button')=>{const b=node(parent,'button',label,cls);b.type='button';b.onclick=fn;return b};
+ const formatDate=value=>value?new Date(value).toLocaleString('ru-RU',{timeZone:'Europe/Moscow'})+' МСК':'Не указана';
+ function close(){
+  modalGeneration++;controller?.abort();controller=null;
+  if(dialog?.open)dialog.close();dialog?.remove();dialog=null;
+  if(imageUrl)URL.revokeObjectURL(imageUrl);imageUrl=null;preview.replaceChildren();
+ }
+ const wipe=()=>{generation++;close();cursor=null;table=null;list.replaceChildren();more.hidden=true;status.textContent=''};
  new MutationObserver(()=>{if(panel.hidden||$('app').hidden)wipe()}).observe(panel,{attributes:true,attributeFilter:['hidden']});
  new MutationObserver(()=>{if($('app').hidden)wipe()}).observe($('app'),{attributes:true,attributeFilter:['hidden']});
+ window.addEventListener('pagehide',close);
  const current=(g,session)=>g===generation&&session===token&&canViewReceipts&&!panel.hidden&&!$('app').hidden;
- async function file(item,download){
-  const g=generation,session=token;
-  preview.replaceChildren();status.textContent='Загрузка чека…';
+ async function open(item){
+  close();const g=generation,m=modalGeneration,session=token;
+  const live=()=>current(g,session)&&m===modalGeneration&&dialog?.open;
+  dialog=node(preview,'dialog','','receipt-dialog');
+  dialog.setAttribute('aria-labelledby','receipt-dialog-title');
+  const top=node(dialog,'header','','receipt-dialog-header');
+  const heading=node(top,'h2','Кассовый чек №'+item.id);heading.id='receipt-dialog-title';
+  const x=button(top,'Закрыть',close);x.setAttribute('aria-label','Закрыть чек');
+  dialog.addEventListener('cancel',e=>{e.preventDefault();close()});
+  const body=node(dialog,'div','','receipt-dialog-body');
+  const image=node(body,'div','','receipt-image-area');const loading=node(image,'p','Загрузка чека…');
+  const details=node(body,'div','','receipt-dialog-details');node(details,'h3','Информация о проверке');
+  const dl=node(details,'dl');
+  for(const [label,value] of [['Ресторан',item.restaurant_name],['Проверка',item.title],['Аудитор',item.auditor_name||'Не указан'],['Дата проверки',formatDate(item.completed_at)],['Дата загрузки чека',formatDate(item.created_at)]]){
+   node(dl,'dt',label);node(dl,'dd',value||'—');
+  }
+  const actions=node(details,'div','','receipt-dialog-actions');
+  let blob=null;
+  const download=button(actions,'Скачать чек',()=>{
+   if(!live()||!blob)return;
+   const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='WOKKER-чек-'+item.id+(blob.type==='image/png'?'.png':'.jpg');document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  });download.disabled=true;
+  const notice=node(details,'p','','receipt-dialog-status');notice.setAttribute('role','status');
+  if(canDeleteReceipts){
+   const remove=button(actions,'Удалить чек',async()=>{
+    if(!live()||!canDeleteReceipts||remove.disabled)return;
+    if(!confirm('Удалить кассовый чек №'+item.id+'? Проверка и её отчёт останутся. Сам чек восстановить через панель будет нельзя.'))return;
+    remove.disabled=true;notice.textContent='Удаление…';
+    try{
+     await api('receipts/delete',{id:item.id,created_at:item.created_at});
+     if(!current(g,session))return;
+     wipe();await load();if(current(generation,session))status.textContent='Чек удалён. Проверка сохранена.';
+    }catch(e){if(live())notice.textContent=e.message==='receipt_changed'?'Чек уже изменён или удалён. Обновите список.':e.status===403?'Недостаточно прав для удаления.':e.message}
+    finally{if(live())remove.disabled=false}
+   },'outline-button receipt-delete');
+  }
+  dialog.showModal();controller=new AbortController();
   try{
-   const response=await fetch('/api/control/receipts/file',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+session},body:JSON.stringify({id:item.id}),cache:'no-store'});
-   if(!current(g,session))return;
+   const response=await fetch('/api/control/receipts/file',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+session,'X-Control-Session':'desktop'},body:JSON.stringify({id:item.id}),cache:'no-store',credentials:'same-origin',signal:controller.signal});
+   if(!live())return;
    if(!response.ok)throw Error(response.status===403?'Доступ запрещён':'Чек недоступен');
-   const blob=await response.blob();
-   if(!current(g,session))return;
-   if(!['image/jpeg','image/png'].includes(blob.type))throw Error('Неверный формат чека');
-   if(download){
-    const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='WOKKER-чек-'+item.id+(blob.type==='image/png'?'.png':'.jpg');document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
-   }else{
-    const src=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=reject;reader.readAsDataURL(blob)});
-    if(!current(g,session))return;
-    node(preview,'h3',item.restaurant_name+' · '+item.title);
-    const img=node(preview,'img');img.src=src;img.alt='Чек аудита №'+item.id;img.style.cssText='max-width:100%;max-height:70vh;object-fit:contain;display:block';
-    action(preview,'Закрыть чек',()=>preview.replaceChildren());
-   }
-   status.textContent='';
-  }catch(e){if(current(g,session))status.textContent=e.message||'Не удалось открыть чек'}
+   const data=await response.blob();if(!live())return;
+   if(!['image/jpeg','image/png'].includes(data.type))throw Error('Неверный формат чека');
+   blob=data;imageUrl=URL.createObjectURL(data);image.replaceChildren();
+   const img=node(image,'img');img.src=imageUrl;img.alt='Чек аудита №'+item.id;
+   img.onerror=()=>{if(live()){image.textContent='Не удалось отобразить чек.'}};
+   download.disabled=false;
+  }catch(e){if(live())loading.textContent=e.message||'Не удалось открыть чек'}
  }
  async function load(){
   const g=generation,session=token;more.disabled=true;status.textContent='Загрузка…';
@@ -560,13 +595,14 @@ async function openManagedReport(id,returnState=registryMode){
    const data=await api('receipts',{before:cursor});
    if(!current(g,session))return;
    if(!table){
-    const t=node(list,'table');t.className='rating-table';const head=node(node(t,'thead'),'tr');
+    const t=node(list,'table','','rating-table receipt-table');const head=node(node(t,'thead'),'tr');
     for(const label of ['Аудит','Ресторан','Дата проверки','Чек'])node(head,'th',label);
     table=node(t,'tbody');
    }
    for(const item of data.receipts){
-    const tr=node(table,'tr');node(tr,'td',item.title+' · №'+item.id);node(tr,'td',item.restaurant_name);node(tr,'td',new Date(item.completed_at).toLocaleString('ru-RU',{timeZone:'Europe/Moscow'}));
-    const td=node(tr,'td');action(td,'Посмотреть',()=>file(item,false));action(td,'Скачать',()=>file(item,true));cursor=item.id;
+    const tr=node(table,'tr');tr.onclick=()=>open(item);
+    node(tr,'td',item.title+' · №'+item.id);node(tr,'td',item.restaurant_name);node(tr,'td',formatDate(item.completed_at));
+    const td=node(tr,'td');button(td,'Открыть чек',e=>{e.stopPropagation();open(item)});cursor=item.id;
    }
    status.textContent=table.children.length?'':'Чеков пока нет.';
    more.hidden=!data.more;

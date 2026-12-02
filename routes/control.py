@@ -2,6 +2,8 @@
 import asyncio
 import hashlib
 import hmac
+import logging
+import time
 import os
 import json
 import secrets
@@ -1163,6 +1165,7 @@ async def draft_receipt(request):
 
 @routes.post("/api/control/checks/complete")
 async def complete_check(request):
+    started=time.monotonic()
     user = await control_user(request)
     if not user:
         return web.json_response({"error":"Доступ запрещён"},status=403,headers=NO_STORE)
@@ -1233,6 +1236,7 @@ async def complete_check(request):
                         await conn.execute("INSERT INTO control_tasks(check_id,question_key,description,critical) VALUES($1,$2,$3,$4)",row["id"],key,q["text"],bool(q.get("critical")))
             if receipt_required(definition):
                 await conn.execute("DELETE FROM control_draft_receipts WHERE check_id=$1",row["id"])
+    logging.info("CONTROL completion committed: elapsed_ms=%d staged_receipt=%s",round((time.monotonic()-started)*1000),bool(body.get("receipt_key")))
     return web.json_response({"score":score,"violations":len(violations)},headers=NO_STORE)
 
 

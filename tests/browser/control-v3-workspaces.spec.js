@@ -177,11 +177,13 @@ test('Mobile audit saves, restores, reports and submits correction '+mobileWidth
  let pdfDownloads=0;page.on('download',()=>pdfDownloads++);
  const error=(status,error)=>({__response:{status,json:{error}}});
  await mount(page,(key,req)=>{
-  const body=req.postDataJSON();requests.push([key,body]);
+  const headers=req.headers();
+  const binary=key==='checks/draft/receipt'&&headers['content-type']==='application/octet-stream';
+  const body=binary?{id:Number(headers['x-control-check-id']),expected_key:headers['x-control-expected-key']||null,receipt_key:headers['x-control-receipt-key'],receipt:req.postDataBuffer()}:req.postDataJSON();requests.push([key,body]);
   if(key==='me')return{full_name:'Тест',can_assign:false,client_kind:'mobile'};
   if(key==='checks'){const result={checks:[{...check,completed_at:completed?'2090-01-01T11:00:00Z':null,score:completed?50:null}]};return completed?historyGate.then(()=>result):result}
   if(key==='checks/draft')return completed?error(409,'already_completed'):{draft,revision,photo_keys:photos,...(stagedReceipt?{receipt_key:stagedReceipt}:{})};
-  if(key==='checks/draft/receipt'){expect(body.expected_key).toBe(stagedReceipt);if(body.receipt_key){expect(body.receipt).toBe(png.toString('base64'));expect(body.receipt_key).toMatch(/^[a-f0-9]{32}$/)}else expect(body.receipt).toBeUndefined();stagedReceipt=body.receipt_key;return{receipt_key:stagedReceipt}}
+  if(key==='checks/draft/receipt'){expect(body.expected_key).toBe(stagedReceipt);if(body.receipt_key){expect(binary).toBe(true);expect(body.id).toBe(check.id);expect(body.receipt).toEqual(png);expect(body.receipt_key).toMatch(/^[a-f0-9]{32}$/)}else expect(body.receipt).toBeUndefined();stagedReceipt=body.receipt_key;return{receipt_key:stagedReceipt}}
   if(key==='checks/draft/save'){if(body.revision!==revision)return error(409,'draft_conflict');draft=body.draft;return{revision:++revision}}
   if(key==='checks/photo'){expect(body.revision).toBe(revision);expect(body.question_key).toBe('1:0');expect(body.photo).toBeTruthy();photos=['1:0'];return{id:12,revision:++revision}}
   if(key==='checks/complete'){expect(body.revision).toBe(revision);expect(body.answers).toEqual({'0:0':{value:'yes',comment:''},'1:0':{value:'7',comment:'Выше нормы'}});expect(photos).toEqual(['1:0']);expect(body.receipt).toBeUndefined();expect(body.receipt_key).toBe(stagedReceipt);expect(stagedReceipt).toBeTruthy();completed=true;return{score:50,violations:1}}

@@ -1,4 +1,4 @@
-"""Middleware для логирования запросов."""
+"""Privacy-preserving HTTP request diagnostics."""
 import time
 import logging
 from aiohttp import web
@@ -8,34 +8,25 @@ logger = logging.getLogger(__name__)
 
 @web.middleware
 async def request_logging_middleware(request, handler):
-    """Middleware: логирует каждый HTTP запрос."""
-    start = time.time()
-    response = None
-    status = '?'
-
+    """Log the registered route template, status and duration, never request data."""
+    start = time.monotonic()
+    status = 500
     try:
         response = await handler(request)
         status = response.status
         return response
-    except Exception as e:
-        # Если хэндлер упал, ставим 500 и пробрасываем ошибку в error_middleware
-        status = 500
-        raise e
+    except web.HTTPException as exc:
+        status = exc.status
+        raise
     finally:
-        duration = time.time() - start
         path = request.path
-
-        # Пропускаем логирование статики
         if not (path.startswith('/static/') or path in ('/favicon.ico', '/.well-known/assetlinks.json')):
-            user = request.get('user')
-            user_id = user.get('user_id', '-') if user else '-'
-
+            resource = getattr(getattr(request.match_info, "route", None), "resource", None)
+            template = getattr(resource, "canonical", None) or "<unmatched>"
             logger.info(
-                "%s %-8s %-40s %s %.3fs user=%s",
-                request.remote or '-',
+                "%s %-40s %s %.3fs",
                 request.method,
-                path,
+                template,
                 status,
-                duration,
-                user_id
+                time.monotonic() - start,
             )

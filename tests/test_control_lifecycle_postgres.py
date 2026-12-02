@@ -854,9 +854,15 @@ def test_private_auditor_receipts():
             async def acquire(self):
                 yield conn
         tokens={name:char*64 for name,char in [("admin","a"),("auditor","b"),("viewer","c"),("foreign","d"),("mobile","e")]}
-        async def call(handler,path,actor,body,status=200):
+        async def call(handler,path,actor,body,status=200,*,binary=False):
+            headers={"Authorization":"Bearer "+tokens[actor]}
+            if binary:
+                headers.update({"X-Control-Check-Id":str(body["id"]),
+                    "X-Control-Expected-Key":body["expected_key"] or "",
+                    "X-Control-Receipt-Key":body["receipt_key"]})
             req=SimpleNamespace(app={},path="/api/control/"+path,
-                headers={"Authorization":"Bearer "+tokens[actor]},json=AsyncMock(return_value=body))
+                headers=headers,content_type="application/octet-stream" if binary else "application/json",
+                json=AsyncMock(return_value=body),read=AsyncMock(return_value=body.get("receipt",b"")))
             result=await handler(req)
             assert result.status==status,(path,actor,result.status,result.body)
             return json.loads(result.text) if result.content_type=="application/json" else result
@@ -922,6 +928,13 @@ def test_private_auditor_receipts():
                 await call(control.draft_receipt,"checks/draft/receipt","auditor",dict(stage,id=cid2),409)
                 await call(control.draft_receipt,"checks/draft/receipt","auditor",dict(stage,receipt="bad"),400)
                 assert (await call(control.draft_receipt,"checks/draft/receipt","auditor",stage))["receipt_key"]=="a"*32
+                staged=await conn.fetchrow("SELECT content,updated_at FROM control_draft_receipts WHERE check_id=$1 AND user_id=983002",cid)
+                raw_stage=dict(stage,receipt=image.getvalue())
+                assert (await call(control.draft_receipt,"checks/draft/receipt","auditor",raw_stage,binary=True))["receipt_key"]=="a"*32
+                assert await conn.fetchrow("SELECT content,updated_at FROM control_draft_receipts WHERE check_id=$1 AND user_id=983002",cid)==staged
+                await call(control.draft_receipt,"checks/draft/receipt","auditor",dict(raw_stage,receipt_key="b"*32),409,binary=True)
+                await call(control.draft_receipt,"checks/draft/receipt","foreign",raw_stage,403,binary=True)
+                await call(control.draft_receipt,"checks/draft/receipt","auditor",dict(raw_stage,receipt=b"bad"),400,binary=True)
                 await call(control.draft_receipt,"checks/draft/receipt","auditor",dict(stage,receipt_key="b"*32),409)
                 assert (await call(control.check_draft,"checks/draft","auditor",{"id":cid}))["receipt_key"]=="a"*32
                 assert "receipt_key" not in await call(control.check_draft,"checks/draft","mobile",{"id":cid})
@@ -930,7 +943,7 @@ def test_private_auditor_receipts():
                 await call(control.complete_check,"checks/complete","auditor",dict(body,receipt_key="b"*32),409)
                 assert (await call(control.draft_receipt,"checks/draft/receipt","auditor",{"id":cid,"expected_key":"a"*32,"receipt_key":None}))["receipt_key"] is None
                 await call(control.complete_check,"checks/complete","auditor",dict(body,receipt_key="a"*32),409)
-                await call(control.draft_receipt,"checks/draft/receipt","auditor",dict(stage,receipt_key="c"*32))
+                await call(control.draft_receipt,"checks/draft/receipt","auditor",dict(raw_stage,receipt_key="c"*32),binary=True)
                 await call(control.complete_check,"checks/complete","auditor",dict(body,receipt_key="c"*32))
                 assert await conn.fetchval("SELECT count(*) FROM control_draft_receipts WHERE check_id=$1",cid)==0
                 assert await conn.fetchval("SELECT count(*) FROM control_check_receipts WHERE check_id=$1",cid)==1

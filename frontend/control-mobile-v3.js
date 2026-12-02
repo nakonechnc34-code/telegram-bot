@@ -12,10 +12,10 @@ function btn(parent,title,fn,cls='primary'){const b=add(parent,'button',title,cl
 function message(text='',kind='error'){const node=$('status');node.textContent=text;node.dataset.kind=kind}
 function describe(e){return errors[e.message]||e.message||'Не удалось выполнить запрос.'}
 async function busy(button,fn){if(button.disabled)return;button.disabled=true;message();try{await fn()}catch(e){if(e.message!=='stale')message(describe(e))}finally{button.disabled=false}}
-async function api(path,body={},timeoutMs=0){
+async function api(path,body={},timeoutMs=0,binaryFile=null){
  const session=token;const controller=timeoutMs?new AbortController():null;const timeout=controller?setTimeout(()=>controller.abort(),timeoutMs):null;
  try{
-  let r;try{r=await fetch('/api/control/'+path,{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+session,'X-Control-Session':'mobile'},body:JSON.stringify(body),cache:'no-store',credentials:'same-origin',...(controller?{signal:controller.signal}:{})})}catch{const e=Error(controller?.signal.aborted?'Сервер не успел ответить.':'Нет соединения. Повторите попытку.');e.uncertain=true;throw e}
+  let r;try{r=await fetch('/api/control/'+path,{method:'POST',headers:{'Content-Type':binaryFile?'application/octet-stream':'application/json','Authorization':'Bearer '+session,'X-Control-Session':'mobile',...(binaryFile?{'X-Control-Check-Id':String(body.id),'X-Control-Expected-Key':body.expected_key||'','X-Control-Receipt-Key':body.receipt_key}:{})},body:binaryFile||JSON.stringify(body),cache:'no-store',credentials:'same-origin',...(controller?{signal:controller.signal}:{})})}catch{const e=Error(controller?.signal.aborted?'Сервер не успел ответить.':'Нет соединения. Повторите попытку.');e.uncertain=true;throw e}
   if(session!==token)throw Error('stale');let data;try{data=await r.json()}catch{const e=Error(controller?.signal.aborted?'Сервер не успел ответить.':'Сервис временно недоступен.');e.uncertain=true;throw e}
   if(session!==token)throw Error('stale');if(!r.ok){const e=Error(data.error||'Ошибка запроса');e.status=r.status;e.uncertain=r.status>=500;throw e}return data
  }finally{clearTimeout(timeout)}
@@ -184,20 +184,22 @@ async function stageReceipt(d,file,refresh){
  const task=(async()=>{
   try{
    const payload={id:d.check.id,expected_key:previous,receipt_key:key};
-   if(file){payload.receipt=await encode(file,{preserveOriginal:true});encodedBytes=payload.receipt.length;}
+   if(file){if(!['image/jpeg','image/png'].includes(file.type)||file.size<=0||file.size>5*1024*1024)throw Error('Выберите JPG или PNG до 5 МБ.');encodedBytes=file.size;}
    encodeMs=Math.round(performance.now()-started);
    d.receiptPhase=file?'Отправляем чек на сервер…':'Удаляем чек…';refresh();
    if(active!==d)throw Error('stale');
    const transferStarted=performance.now();
-   try{await api('checks/draft/receipt',payload,120000)}
+   try{await api('checks/draft/receipt',payload,120000,file||null)}
    catch(e){
     transferMs=Math.round(performance.now()-transferStarted);
-    if(!e.uncertain)throw e;
+    if(!e.uncertain&&e.message!=='receipt_conflict')throw e;
     // A lost response must not cause another upload or overwrite another device.
     d.receiptPhase='Проверяем сохранение чека…';refresh();
     const recoveryStarted=performance.now();
     try{const remote=await api('checks/draft',{id:d.check.id},10000);
-    if((remote.receipt_key||null)!==key)throw e;}finally{recoveryMs=Math.round(performance.now()-recoveryStarted)}
+    if(active!==d)throw Error('stale');
+    const remoteKey=remote.receipt_key||null;
+    if(remoteKey!==key){if(e.message==='receipt_conflict'){d.receiptKey=remoteKey;d.receiptLabel='';throw Error('Чек изменён в другой сессии. Проверьте и выберите изображение заново.')}throw e;}}finally{recoveryMs=Math.round(performance.now()-recoveryStarted)}
    }
    if(!transferMs)transferMs=Math.round(performance.now()-transferStarted);
    if(active!==d)return;

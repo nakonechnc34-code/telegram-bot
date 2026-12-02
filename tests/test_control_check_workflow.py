@@ -61,4 +61,5 @@ def test_guest_check_creates_corrective_task_only_with_required_evidence(setup_c
     assert json.loads(response.text) == {"score": 0, "violations": 1}
     assert conn.execute.await_count == 2
     assert "UPDATE control_checks" in conn.execute.call_args_list[0].args[0]
-    assert conn.execute.call_args_list[1].args[1:] == (42, "0:0", "Clean equipment", True)
+    assert "FROM unnest" in conn.execute.call_args_list[1].args[0]
+    assert conn.execute.call_args_list[1].args[1:] == (42, ["0:0"], ["Clean equipment"], [True])

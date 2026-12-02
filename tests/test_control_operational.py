@@ -290,3 +290,61 @@ def test_review_guest_report_rejects_unauthorized_publishers(monkeypatch,role):
     monkeypatch.setattr(control.db,"get_pool",pool)
     assert asyncio.run(control.review_guest_report(req({"id":42,"revision":"1","approved":True}))).status==403
     pool.assert_not_called()
+
+
+def native_request(token="a"*64, **overrides):
+    form = {"id":"42","kind":"mobile","session_hint":token[-16:]}
+    request = SimpleNamespace(app={},path="/api/control/checks/operational/download",
+        headers={"Origin":"https://wokkeruser.ru","Sec-Fetch-Site":"same-origin"},
+        host="wokkeruser.ru",content_type="application/x-www-form-urlencoded",
+        content_length=80,cookies={control.SESSION_COOKIE_NAMES["mobile"]:token},
+        post=AsyncMock(return_value=form))
+    for k,v in overrides.items():
+        setattr(request,k,v)
+    return request
+
+
+def test_native_pdf_session_requires_matching_cookie_and_scope_hint():
+    import hashlib
+    token="a"*64
+    assert asyncio.run(control.native_pdf_session(native_request(token))) == (
+        hashlib.sha256(token.encode()).hexdigest(),"mobile",42)
+
+
+@pytest.mark.parametrize("overrides",[
+    {"cookies":{}},
+    {"cookies":{control.SESSION_COOKIE_NAMES["mobile"]:"b"*64}},
+    {"headers":{"Origin":"https://other.example","Sec-Fetch-Site":"same-origin"}},
+    {"headers":{"Origin":"https://wokkeruser.ru","Sec-Fetch-Site":"cross-site"}},
+    {"content_type":"application/json"},
+    {"content_length":1025},
+    {"post":AsyncMock(return_value={"id":"42","kind":"mobile","session_hint":"a"*16,"extra":"x"})},
+    {"post":AsyncMock(return_value={"id":"42","kind":"mobile","session_hint":"b"*16})},
+    {"post":AsyncMock(return_value={"id":"42","kind":"desktop","session_hint":"a"*16})},
+    {"post":AsyncMock(return_value={"id":"-1","kind":"mobile","session_hint":"a"*16})},
+])
+def test_native_pdf_rejects_bad_requests_before_database(monkeypatch,overrides):
+    auth=AsyncMock(side_effect=AssertionError("Invalid native download accessed authentication"))
+    monkeypatch.setattr(control,"control_user",auth)
+    result=asyncio.run(control.operational_report(native_request(**overrides)))
+    assert result.status==403 and result.headers["Cache-Control"]=="no-store"
+    auth.assert_not_awaited()
+
+
+def test_native_pdf_refuses_other_session_kind(monkeypatch):
+    auth=AsyncMock(return_value={"user_id":1,"control_client_kind":"desktop","is_super_admin":True})
+    monkeypatch.setattr(control,"control_user",auth)
+    result=asyncio.run(control.operational_report(native_request()))
+    assert result.status==403
+    assert auth.await_args.kwargs["session_digest"]
+
+
+def test_pdf_filename_contains_restaurant_audit_date_and_id_without_header_injection():
+    from urllib.parse import unquote
+    row=dict(ROW,restaurant_name='Океания/\\\r\n"')
+    header=control.pdf_content_disposition(row,{"title":"Гостевой визит"})
+    assert header.startswith('attachment; filename="')
+    assert header.isascii() and "\r" not in header and "\n" not in header
+    name=unquote(header.split("filename*=UTF-8''",1)[1])
+    assert name=="WOKKER — Океания — Гостевой визит — 2026-11-29 — 42.pdf"
+    assert not any(c in name for c in "/\\\r\n")

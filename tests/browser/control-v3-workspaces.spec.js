@@ -1,7 +1,40 @@
-const {test,expect}=require('@playwright/test');
+const {test:base,expect}=require('@playwright/test');
+const http=require('node:http');
+// WebKit's intercepted navigation responses do not reliably emit download events.
+// Exercise the actual HTTP attachment transport on a loopback server instead.
+const test=base.extend({
+ nativePDF:async({},use)=>{
+  const calls=[];
+  const name='WOKKER — Тестовый ресторан — Аудит кухни — 2090-01-01 — 7.pdf';
+  const server=http.createServer((req,res)=>{
+   if(req.url!=='/api/control/checks/operational/download'||req.method!=='POST'){res.writeHead(404,{'Content-Type':'text/plain'});res.end('Not found');return}
+   let body='';req.on('data',chunk=>body+=chunk);req.on('end',()=>{
+    calls.push({path:req.url,method:req.method,body:Object.fromEntries(new URLSearchParams(body)),auth:req.headers.authorization});
+    res.writeHead(200,{'Content-Type':'application/pdf','Content-Disposition':`attachment; filename="WOKKER-Report-7.pdf"; filename*=UTF-8''${encodeURIComponent(name)}`,'Cache-Control':'no-store'});
+    res.end('%PDF-1.4\n%%EOF');
+   });
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  try{await use({origin:'http://127.0.0.1:'+server.address().port,calls,name})}finally{server.closeAllConnections?.();await new Promise(resolve=>server.close(resolve))}
+ }
+});
 const fs=require('node:fs');const path=require('node:path');
 const root=path.resolve(__dirname,'../../frontend');
 const captures=path.resolve(__dirname,'control-visual-review');
+async function choosePhoto(page,trigger,file,source){
+ await trigger.click();
+ const menu=page.getByRole('dialog',{name:'Источник фотографии'});
+ await expect(menu).toBeVisible();
+ await expect(menu.getByRole('button',{name:/Сделать фото/})).toBeVisible();
+ await expect(menu.getByRole('button',{name:/Выбрать из галереи/})).toBeVisible();
+ const pending=page.waitForEvent('filechooser');
+ await menu.locator('[data-source="'+source+'"]').click();
+ const chooser=await pending;
+ expect(await chooser.element().getAttribute('accept')).toBe(source==='camera'?'image/*':'image/jpeg,image/png');
+ expect(await chooser.element().getAttribute('capture')).toBe(source==='camera'?'environment':null);
+ await chooser.setFiles(file);
+ await expect(menu).toHaveCount(0);
+}
 async function fitsViewport(page){
  const width=page.viewportSize().width;
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
@@ -21,8 +54,9 @@ async function capture(page,name){
  }
  await page.evaluate(y=>window.scrollTo(0,y),original);
 }
-async function mount(page,handler){await page.route('http://control-v3.test/**',async route=>{
+async function mount(page,handler,origin='http://control-v3.test'){await page.route(origin+'/**',async route=>{
  const pathname=new URL(route.request().url()).pathname;
+ if(origin!=='http://control-v3.test'&&pathname==='/api/control/checks/operational/download')return route.continue();
  if(pathname.startsWith('/api/control/')){const result=await handler(pathname.slice(13),route.request());if(result?.__abort)return route.abort('failed');return route.fulfill(result&&result.__response?result.__response:{json:result});}
  const name=pathname==='/control'?'control.html':pathname==='/control/mobile'?'control-mobile-v3.html':pathname==='/control/operational'?'control-operational.html':pathname.slice(1);
  return route.fulfill({body:fs.readFileSync(path.join(root,name)),contentType:name.endsWith('.css')?'text/css':name.endsWith('.js')?'application/javascript':'text/html'});
@@ -123,7 +157,7 @@ test('Desktop analytics shows correction cohorts and recurring tasks for chosen 
 });
 
 for(const mobileWidth of [320,390,430]){
-test('Mobile audit saves, restores, reports and submits correction '+mobileWidth,async({page})=>{
+test('Mobile audit saves, restores, reports and submits correction '+mobileWidth,async({page,nativePDF})=>{
  await page.setViewportSize({width:mobileWidth,height:844});
  await page.addInitScript(()=>{
   Object.defineProperty(navigator,'canShare',{configurable:true,value:data=>data.files?.length===1&&data.files[0] instanceof File});
@@ -136,26 +170,31 @@ test('Mobile audit saves, restores, reports and submits correction '+mobileWidth
   {text:'Температура холодильника',type:'temperature',weight:5,required:true,critical:true,photo_required:true,comment_required:true,lower:0,upper:5}
  ]}]};
  const check={id:7,definition,restaurant_name:'Тестовый ресторан',restaurant_key:'a',due_at:'2090-01-01T12:00:00Z',completed_at:null,can_complete:true,score:null};
- let draft=null,revision=0,photos=[],completed=false,taskStatus='new';const requests=[];
+ let draft=null,revision=0,photos=[],completed=false,taskStatus='new',stagedReceipt=null;const requests=[];
+ let releaseHistory;const historyGate=new Promise(resolve=>{releaseHistory=resolve});
+ const pdfName='WOKKER — Тестовый ресторан — Аудит кухни — 2090-01-01 — 7.pdf';
+ const pdfHeaders={'Content-Type':'application/pdf','Content-Disposition':`attachment; filename="WOKKER-Report-7.pdf"; filename*=UTF-8''${encodeURIComponent(pdfName)}`};
+ let pdfDownloads=0;page.on('download',()=>pdfDownloads++);
  const error=(status,error)=>({__response:{status,json:{error}}});
  await mount(page,(key,req)=>{
   const body=req.postDataJSON();requests.push([key,body]);
   if(key==='me')return{full_name:'Тест',can_assign:false,client_kind:'mobile'};
-  if(key==='checks')return{checks:[{...check,completed_at:completed?'2090-01-01T11:00:00Z':null,score:completed?50:null}]};
-  if(key==='checks/draft')return{draft,revision,photo_keys:photos};
+  if(key==='checks'){const result={checks:[{...check,completed_at:completed?'2090-01-01T11:00:00Z':null,score:completed?50:null}]};return completed?historyGate.then(()=>result):result}
+  if(key==='checks/draft')return completed?error(409,'already_completed'):{draft,revision,photo_keys:photos,...(stagedReceipt?{receipt_key:stagedReceipt}:{})};
+  if(key==='checks/draft/receipt'){expect(body.expected_key).toBe(stagedReceipt);if(body.receipt_key){expect(body.receipt).toBe(png.toString('base64'));expect(body.receipt_key).toMatch(/^[a-f0-9]{32}$/)}else expect(body.receipt).toBeUndefined();stagedReceipt=body.receipt_key;return{receipt_key:stagedReceipt}}
   if(key==='checks/draft/save'){if(body.revision!==revision)return error(409,'draft_conflict');draft=body.draft;return{revision:++revision}}
   if(key==='checks/photo'){expect(body.revision).toBe(revision);expect(body.question_key).toBe('1:0');expect(body.photo).toBeTruthy();photos=['1:0'];return{id:12,revision:++revision}}
-  if(key==='checks/complete'){expect(body.revision).toBe(revision);expect(body.answers).toEqual({'0:0':{value:'yes',comment:''},'1:0':{value:'7',comment:'Выше нормы'}});expect(photos).toEqual(['1:0']);expect(body.receipt).toBe(png.toString('base64'));completed=true;return{score:50,violations:1}}
+  if(key==='checks/complete'){expect(body.revision).toBe(revision);expect(body.answers).toEqual({'0:0':{value:'yes',comment:''},'1:0':{value:'7',comment:'Выше нормы'}});expect(photos).toEqual(['1:0']);expect(body.receipt).toBeUndefined();expect(body.receipt_key).toBe(stagedReceipt);expect(stagedReceipt).toBeTruthy();completed=true;return{score:50,violations:1}}
   if(key==='checks/report')return{report:{id:7,definition,restaurant_name:check.restaurant_name,version:1,due_at:check.due_at,completed_at:'2090-01-01T11:00:00Z',score:50,summary:{earned:5,possible:10,passed:1,failed:1,excluded:0,evidence:0,unanswered:0,unknown:0},sections:[{title:'Кухня',earned:5,possible:10,score:50,failed:1,items:[{...definition.sections[0].questions[0],value:'yes',status:'passed'},{...definition.sections[0].questions[1],value:'7',comment:'Выше нормы',status:'failed',photo_id:'12'}]}]}};
   if(key==='checks/report/photo'||key==='checks/draft/photo')return{__response:{contentType:'image/png',body:png}};
-  if(key==='checks/operational/pdf'){expect(body).toEqual({id:7});expect(req.headers().authorization).toBe('Bearer test');return{__response:{contentType:'application/pdf',body:'%PDF-1.4\n%%EOF'}};}
+  if(key==='checks/operational/pdf'){expect(body).toEqual({id:7});expect(req.headers().authorization).toBe('Bearer test');return{__response:{headers:pdfHeaders,body:'%PDF-1.4\n%%EOF'}};}
   if(key==='tasks')return{user_id:2,tasks:[{id:21,assignee_id:2,status:taskStatus,description:'Температура холодильника',restaurant_key:'a',restaurant_name:'Тестовый ресторан',critical:true}]};
   if(key==='tasks/change'){if(body.action==='start')taskStatus='in_progress';else if(body.action==='submit'){expect(body.comment).toBe('Исправлено');expect(body.photo).toBeTruthy();taskStatus='review'}return{ok:true}}
   if(key==='tasks/evidence')return{before:null,after:[],history:[]};
   return error(403,'forbidden');
- });
- await page.addInitScript(()=>sessionStorage.setItem('wokker_control_mobile_token','test'));
- await page.goto('http://control-v3.test/control/mobile');
+ },nativePDF.origin);
+ await page.addInitScript(()=>{sessionStorage.setItem('wokker_control_mobile_token','test');if(navigator.serviceWorker)Object.defineProperty(navigator.serviceWorker,'register',{configurable:true,value:()=>Promise.reject(new Error('Service worker disabled in HTTP attachment fixture'))});});
+ await page.goto(nativePDF.origin+'/control/mobile');
  await page.getByRole('button',{name:'Мои проверки',exact:true}).click();
  await expect(page.getByRole('button',{name:'Начать проверку'})).toBeVisible();
  await fitsViewport(page);
@@ -180,18 +219,26 @@ test('Mobile audit saves, restores, reports and submits correction '+mobileWidth
  await expect(page.locator('#status')).toContainText('Заполните обязательные поля');
  expect(completed).toBe(false);
  const temperatureCard=page.locator('.audit-question-card').filter({has:page.getByRole('heading',{name:'Температура холодильника'})});
- await expect(temperatureCard.locator('input[type=file][capture]')).toHaveCount(0);
- await expect(temperatureCard.locator('input[type=file]:not([hidden])')).toHaveAttribute('accept','image/jpeg,image/png');
- await temperatureCard.locator('input[type=file]:not([hidden])').setInputFiles({name:'evidence.png',mimeType:'image/png',buffer:png});
+ await choosePhoto(page,temperatureCard.getByRole('button',{name:'Добавить фото',exact:true}),{name:'evidence.png',mimeType:'image/png',buffer:png},mobileWidth===390?'camera':'gallery');
 
  await expect(page.locator('#view')).toContainText('Фото загружено');
  await page.getByRole('button',{name:'Завершить проверку'}).click();
  await expect(page.locator('#status')).toContainText('Прикрепите чек');
  expect(completed).toBe(false);
- const receiptInput=page.getByLabel('Прикрепить чек',{exact:true});
- await expect(receiptInput).not.toHaveAttribute('capture',/./);
- await receiptInput.setInputFiles({name:'receipt.png',mimeType:'image/png',buffer:png});
+ const receiptButton=page.getByRole('button',{name:'Прикрепить чек',exact:true});
+ await receiptButton.click();
+ await page.getByRole('dialog',{name:'Источник фотографии'}).getByRole('button',{name:'Отмена',exact:true}).click();
+ await expect(page.getByRole('dialog',{name:'Источник фотографии'})).toHaveCount(0);
+ await choosePhoto(page,receiptButton,{name:'receipt.png',mimeType:'image/png',buffer:png},mobileWidth===390?'gallery':'camera');
+ await expect(page.locator('#view')).toContainText('Чек сохранён');
+ expect(requests.filter(x=>x[0]==='checks/draft/receipt')).toHaveLength(1);
+ expect(completed).toBe(false);
  await page.getByRole('button',{name:'Завершить проверку'}).click();
+ try{
+  await expect(page.locator('#status')).toContainText('Проверка завершена. Отчёт сохранён.');
+  await expect(page.getByRole('button',{name:'Открыть сохранённый отчёт'})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Завершить проверку'})).toHaveCount(0);
+ }finally{releaseHistory()}
  await page.locator('.audit-history-row').click();
  await expect(page.locator('.control-report')).toContainText('50%');
  await expect(page.locator('.control-report')).toContainText('Выше нормы');
@@ -199,9 +246,20 @@ test('Mobile audit saves, restores, reports and submits correction '+mobileWidth
  await expect(page.getByRole('link',{name:'Открыть Operational 3.0'})).toHaveCount(0);
  const download=page.waitForEvent('download');
  await page.getByRole('button',{name:'Скачать PDF',exact:true}).click();
- expect((await download).suggestedFilename()).toBe('WOKKER-Отчёт-7.pdf');
+ const nativeDownload=await download;
+ expect(nativeDownload.suggestedFilename()).toBe(pdfName);
+ expect(nativeDownload.url()).toBe(nativePDF.origin+'/api/control/checks/operational/download');
+ expect(nativePDF.calls).toEqual([{path:'/api/control/checks/operational/download',method:'POST',body:{id:'7',kind:'mobile',session_hint:'test'},auth:undefined}]);
+ expect(requests.filter(([key])=>key==='checks/operational/pdf')).toHaveLength(0);
  await page.getByRole('button',{name:'Поделиться PDF',exact:true}).click();
- await expect.poll(()=>page.evaluate(()=>window.sharedPDF)).toEqual({keys:['files'],name:'WOKKER-Отчёт-7.pdf',type:'application/pdf',bytes:'%PDF-1.4\n%%EOF'});
+ await expect(page.getByRole('button',{name:'Отправить PDF',exact:true})).toBeVisible();
+ expect(await page.evaluate(()=>window.sharedPDF)).toBeUndefined();
+ await page.getByRole('button',{name:'Отправить PDF',exact:true}).click();
+ await expect.poll(()=>page.evaluate(()=>window.sharedPDF)).toEqual({keys:['files'],name:pdfName,type:'application/pdf',bytes:'%PDF-1.4\n%%EOF'});
+ expect(requests.filter(([key])=>key==='checks/operational/pdf')).toHaveLength(1);
+ expect(nativePDF.calls).toEqual([{path:'/api/control/checks/operational/download',method:'POST',body:{id:'7',kind:'mobile',session_hint:'test'},auth:undefined}]);
+ expect(pdfDownloads).toBe(1);
+ await expect(page).toHaveURL(nativePDF.origin+'/control/mobile');
  await expect(page.getByRole('button',{name:'Поделиться ссылкой'})).toHaveCount(0);
  await expect(page.getByRole('button',{name:'Печать базового отчёта'})).toHaveCount(0);
  await fitsViewport(page);
@@ -209,8 +267,7 @@ test('Mobile audit saves, restores, reports and submits correction '+mobileWidth
  await page.locator('#navigation button[data-page=corrections]').click();
  await page.getByRole('button',{name:'Взять в работу'}).click();
  await page.getByLabel('Что исправлено?',{exact:true}).fill('Исправлено');
- await expect(page.locator('input[type=file][capture]')).toHaveCount(0);
- await page.locator('input[type=file]').setInputFiles({name:'after.png',mimeType:'image/png',buffer:png});
+ await choosePhoto(page,page.getByRole('button',{name:'Фото устранения',exact:true}),{name:'after.png',mimeType:'image/png',buffer:png},mobileWidth===390?'camera':'gallery');
  await page.getByRole('button',{name:'Отправить на проверку'}).click();
  await expect(page.locator('#view')).toContainText('Ожидает подтверждения на сайте');
  await expect(page.locator('#status')).toHaveAttribute('data-kind','success');
@@ -483,7 +540,7 @@ test('Mobile serializes evidence uploads across question cards',async({page})=>{
  await page.getByRole('button',{name:'Начать проверку'}).click();
  const first=page.locator('.audit-question-card').filter({has:page.getByRole('heading',{name:'Фото первое',exact:true})});
  const second=page.locator('.audit-question-card').filter({has:page.getByRole('heading',{name:'Фото второе',exact:true})});
- const selectPhoto=card=>card.locator('input[type=file]:not([hidden])').setInputFiles({name:'evidence.png',mimeType:'image/png',buffer:png});
+ const selectPhoto=card=>card.locator('.photo-source-gallery').first().setInputFiles({name:'evidence.png',mimeType:'image/png',buffer:png});
  await selectPhoto(first);
  await pending;
  try{
@@ -530,9 +587,9 @@ test('Mobile gallery confirms uncertain upload, restores five photos and replace
  const evidence=page.locator('.audit-evidence');
  const file={name:'evidence.png',mimeType:'image/png',buffer:png};
  await expect(evidence.locator('.audit-photo-add')).toHaveText('+ Добавить фото');
- await expect(evidence.locator('input[type=file]')).toHaveCount(2);
- await expect(evidence.locator('input[type=file][capture]')).toHaveCount(0);
- const choose=()=>evidence.locator('input[type=file]:not([hidden])').setInputFiles(file);
+ await expect(evidence.locator('input[type=file]')).toHaveCount(4);
+ await expect(evidence.locator('input[type=file][capture=environment]')).toHaveCount(2);
+ const choose=()=>choosePhoto(page,evidence.getByRole('button',{name:'Добавить фото',exact:true}),file,'gallery');
  await choose();
  await expect(evidence.getByRole('button',{name:'Повторить загрузку'})).toBeVisible();
  expect(photos).toHaveLength(1);
@@ -543,7 +600,7 @@ test('Mobile gallery confirms uncertain upload, restores five photos and replace
  expect(attempts[1]).toEqual(attempts[0]);
  for(let i=2;i<=5;i++){await choose();await expect(evidence.locator('summary')).toContainText(i+'/5')}
  await expect(evidence.locator('.audit-photo-thumb')).toHaveCount(5);
- await expect(evidence.locator('input[type=file]:not([hidden])')).toBeDisabled();
+ await expect(evidence.locator('button.audit-photo-add')).toBeDisabled();
  await expect(evidence.locator('.audit-photo-add')).toHaveText('Добавлено 5 из 5 фото');
  await expect.poll(()=>evidence.locator('.audit-photo-thumb img').evaluateAll(imgs=>imgs.every(img=>img.complete&&img.naturalWidth===96))).toBe(true);
  await fitsViewport(page);
@@ -554,9 +611,15 @@ test('Mobile gallery confirms uncertain upload, restores five photos and replace
  await evidence.locator('.audit-photo-thumb').nth(1).click();
  const dialog=page.locator('dialog[open]');
  await expect(dialog).toBeVisible();
- const chooser=page.waitForEvent('filechooser');
  await dialog.getByRole('button',{name:'Заменить фото'}).click();
- await (await chooser).setFiles(file);
+ const sourceMenu=page.getByRole('dialog',{name:'Источник фотографии'});
+ await expect(sourceMenu).toBeVisible();
+ const chooser=page.waitForEvent('filechooser');
+ await sourceMenu.locator('[data-source=camera]').click();
+ const replacement=await chooser;
+ expect(await replacement.element().getAttribute('capture')).toBe('environment');
+ expect(await replacement.element().getAttribute('aria-label')).toBe('Заменить фото — камера');
+ await replacement.setFiles(file);
  await expect(page.locator('#status')).toContainText('Фото сохранено');
  expect(photos.map(p=>p.id)).toEqual(before);
  expect(attempts.at(-1).gallery_slot).toBe(1);
@@ -568,7 +631,7 @@ test('Mobile gallery confirms uncertain upload, restores five photos and replace
  await expect.poll(()=>evidence.locator('.audit-photo-thumb img').evaluateAll(imgs=>imgs.every(img=>img.complete&&img.naturalWidth===96))).toBe(true);
  await expect(evidence.locator('.audit-photo-saved')).toHaveCount(4);
  expect(photos.map(p=>p.id)).toEqual(before.filter((_,i)=>i!==1));
- await expect(evidence.locator('input[type=file]:not([hidden])')).toBeEnabled();
+ await expect(evidence.locator('button.audit-photo-add')).toBeEnabled();
  await fitsViewport(page);
  if(process.env.CI)await capture(page,'mobile-51-gallery');
 });
@@ -924,4 +987,43 @@ test('Authorized manager returns a visit to its original auditor from a separate
  await expect(dialog.getByRole('button',{name:'Вернуть аудитору'})).toHaveCount(0);
  await dialog.getByRole('button',{name:'Закрыть',exact:true}).click();
  await expect(dialog).toHaveCount(0);
+});
+
+
+test('CONTROL email routing is visible only to authorized managers and requires explicit recipient confirmation',async({page})=>{
+ await page.setViewportSize({width:1440,height:960});
+ let privileged=true,saved=null;const requests=[];
+ const settings={enabled:false,resubmit:true,revision:0,rules:[],smtp_configured:false,restaurants:[{key:'a',name:'Океания'}],managers:[{id:'12',name:'ТУ тест'}],history:[]};
+ await mount(page,(key,req)=>{
+  if(key==='me')return{full_name:'CI',client_kind:'desktop',can_manage_reports:privileged};
+  if(key==='restaurants')return{restaurants:settings.restaurants};
+  if(key==='analytics')return{summary:{average_score:null,completed:0,tasks_created:0,critical_tasks:0,overdue_now:0},restaurants:[]};
+  if(key==='analytics/trends')return{current:{average_score:null},previous:{average_score:null},daily:[]};
+  if(key==='settings')return{position:'HR',scope:'network',capabilities:{},rating_weights:{},timezone:'Europe/Moscow'};
+  if(key==='email/settings'){requests.push(key);return settings}
+  if(key==='email/settings/save'){saved=req.postDataJSON();return{...settings,...saved,revision:1}}
+  return{};
+ });
+ await page.addInitScript(()=>sessionStorage.setItem('wokker_control_token','test'));
+ await page.goto('http://control-v3.test/control');
+ await page.locator('#controlSettings').click();
+ const panel=page.locator('.settings-group').filter({has:page.getByRole('heading',{name:'Рассылка отчётов на почту',exact:true})});
+ await expect(panel).toBeVisible();
+ await expect(panel).toContainText('Почтовый сервис не настроен');
+ await panel.getByRole('button',{name:'Добавить получателя'}).click();
+ await panel.getByLabel('Электронная почта').fill('audit@example.com');
+ await panel.getByLabel('Ресторан',{exact:true}).selectOption('a');
+ await panel.getByLabel('Автоматическая отправка завершённых отчётов').check();
+ await panel.getByRole('button',{name:'Сохранить настройки рассылки'}).click();
+ await expect(panel).toContainText('Подтвердите полномочия');
+ expect(saved).toBeNull();
+ await panel.getByLabel('Подтверждаю, что получатели уполномочены',{exact:false}).check();
+ await panel.getByRole('button',{name:'Сохранить настройки рассылки'}).click();
+ await expect(panel).toContainText('Настройки сохранены.');
+ expect(saved).toEqual({enabled:true,resubmit:true,revision:0,rules:[{email:'audit@example.com',scope:'restaurant',restaurant_key:'a',manager_id:'',category:'all'}],acknowledged:true});
+ await fitsViewport(page);await capture(page,'control-email-settings');
+ privileged=false;await page.reload();await page.locator('#controlSettings').click();
+ await expect(page.getByRole('heading',{name:'Ваши права доступа'})).toBeVisible();
+ await expect(panel).toHaveCount(0);
+ expect(requests).toHaveLength(1);
 });

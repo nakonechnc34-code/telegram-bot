@@ -66,6 +66,7 @@ from routes.core import routes as core_routes
 from routes.academy import routes as academy_routes
 from routes.sales import routes as sales_routes
 from routes.control import routes as control_routes, schedule_worker
+from routes.control_email import routes as control_email_routes, email_worker
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
@@ -195,6 +196,8 @@ def run_migrations():
                 cur.execute((migrations / "027_control_report_management.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "028_control_self_start.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "029_control_receipts.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "030_control_email.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "031_control_draft_receipts.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "023_sales_daily_plans.sql").read_text(encoding="utf-8"))
                 cur.execute("SELECT 1 FROM users LIMIT 1")
                 if cur.fetchone() is None:
@@ -575,6 +578,7 @@ app.add_routes(core_routes)
 app.add_routes(academy_routes)
 app.add_routes(sales_routes)
 app.add_routes(control_routes)
+app.add_routes(control_email_routes)
 
 app.router.add_get("/", handle_index)
 app.router.add_get("/admin", handle_admin_page)
@@ -607,13 +611,17 @@ app.router.add_get("/control", handle_control_page)
 app.router.add_get("/control/", handle_control_page)
 
 async def handle_control_mobile_page(request):
-    return await _handle_html("control-mobile-v3.html", _STATIC_FILES_CACHE.setdefault("control-mobile-v3.html", {"data": None, "mtime": 0.0}))
+    response = await _handle_html("control-mobile-v3.html", _STATIC_FILES_CACHE.setdefault("control-mobile-v3.html", {"data": None, "mtime": 0.0}))
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 async def handle_control_mobile_v3_css(request):
     return await _send_static_file("control-mobile-v3.css", "text/css")
 
 async def handle_control_mobile_v3_js(request):
-    return await _send_static_file("control-mobile-v3.js", "application/javascript")
+    response = await _send_static_file("control-mobile-v3.js", "application/javascript")
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 app.router.add_get("/control/mobile", handle_control_mobile_page)
 app.router.add_get("/control/mobile/", handle_control_mobile_page)
@@ -711,12 +719,14 @@ async def main():
     logging.info(f"👤 Admin: {config.ADMIN_LOGIN}")
 
     control_worker = asyncio.create_task(schedule_worker(app))
+    mail_worker = asyncio.create_task(email_worker(app))
     try:
         await asyncio.Event().wait()
     finally:
         logging.info("🛑 Завершение работы сервера...")
         control_worker.cancel()
-        await asyncio.gather(control_worker, return_exceptions=True)
+        mail_worker.cancel()
+        await asyncio.gather(control_worker, mail_worker, return_exceptions=True)
         await runner.cleanup()
         await close_async_pool()
         await asyncio.to_thread(close_pool)

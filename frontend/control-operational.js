@@ -25,7 +25,7 @@ const add=(parent,tag,text='',cls='')=>{const el=document.createElement(tag);el.
 const score=x=>x==null?'Нет данных':Number(x).toLocaleString('ru-RU',{maximumFractionDigits:2})+'%';
 const date=x=>x?new Date(x).toLocaleString('ru-RU',{timeZone:'Europe/Moscow'})+' МСК':'Не указан';
 function status(text='',error=false){$('status').textContent=text;$('status').classList.toggle('error',error)}
-function clear(){generation++;preparedPDF=null;$('share-pdf').hidden=true;controller.abort();controller=new AbortController();for(const url of urls)URL.revokeObjectURL(url);urls=[];$('report').replaceChildren();$('workspace').hidden=true}
+function clear(){generation++;preparedPDF=null;$('share-pdf').hidden=true;$('share-pdf').textContent='Поделиться PDF';controller.abort();controller=new AbortController();for(const url of urls)URL.revokeObjectURL(url);urls=[];$('report').replaceChildren();$('workspace').hidden=true}
 function loginNeeded(message){clear();if(stored(key)===token)store(key,'');token='';$('login').hidden=!valid;status(message,true)}
 async function request(path,body,kind='json',authenticate=true){
  const epoch=generation,session=token;
@@ -69,17 +69,25 @@ async function load(){clear();$('login').hidden=true;status('Проверка д
   if(epoch!==generation)return;
   if(!token){loginNeeded('Войдите для просмотра отчёта.');return}
  }
- const data=await request('checks/operational',{id});if(epoch!==generation)return;render(data.report);$('back-control').href=key===mobileKey?'/control/mobile':'/control';$('workspace').hidden=false;status('')}catch(e){if(epoch===generation)handle(e)}}
+ const data=await request('checks/operational',{id});if(epoch!==generation)return;render(data.report);$('back-control').href=key===mobileKey?'/control/mobile':'/control';$('workspace').hidden=false;$('share-pdf').hidden=!mobile||typeof navigator.share!=='function'||typeof navigator.canShare!=='function';status('')}catch(e){if(epoch===generation)handle(e)}}
 $('login').onsubmit=async e=>{e.preventDefault();const form=e.currentTarget,button=form.querySelector('button'),epoch=generation;button.disabled=true;try{const data=await request(mobile?'mobile/login':'login',{login:form.elements.login.value,password:form.elements.password.value},'json',false);if(epoch!==generation)return;key=data.client_kind==='mobile'?mobileKey:desktopKey;token=data.token;store(key,token);form.reset();await load()}catch(e){if(epoch===generation)handle(e)}finally{form.elements.password.value='';button.disabled=false}};
 $('refresh').onclick=load;
-function supportsFileShare(file){try{return typeof navigator.share==='function'&&typeof navigator.canShare==='function'&&navigator.canShare({files:[file]})}catch{return false}}
-$('download').onclick=async()=>{const epoch=generation,b=$('download');b.disabled=true;try{
- const blob=await request('checks/operational/pdf',{id},'pdf');if(epoch!==generation)return;
- const file=new File([blob],'WOKKER-Отчёт-'+id+'.pdf',{type:'application/pdf'});
- preparedPDF=mobile?file:null;$('share-pdf').hidden=!preparedPDF||!supportsFileShare(preparedPDF);
- const url=URL.createObjectURL(file);urls.push(url);const a=document.createElement('a');a.href=url;a.download=file.name;document.body.append(a);try{a.click()}finally{a.remove()}
-}catch(e){if(epoch===generation)handle(e)}finally{b.disabled=false}};
-$('share-pdf').onclick=async()=>{if(!preparedPDF||$('workspace').hidden||!supportsFileShare(preparedPDF))return;try{await navigator.share({files:[preparedPDF]})}catch(e){if(e.name!=='AbortError')status('Не удалось поделиться файлом. Откройте скачанный PDF в приложении «Файлы».',true)}};
+$('download').onclick=async()=>{const epoch=generation,session=token,b=$('download');b.disabled=true;const current=()=>epoch===generation&&session===token&&!$('workspace').hidden;try{
+ if(mobile){ControlReport.downloadNative(id,session,key===mobileKey?'mobile':'desktop',current);status('Запрошено скачивание PDF.')}
+ else{const file=await ControlReport.pdfFile(id,session,current);if(file&&current())ControlReport.downloadFile(file)}
+}catch(e){if(current())handle(e)}finally{b.disabled=false}};
+$('share-pdf').onclick=async()=>{const epoch=generation,session=token,b=$('share-pdf');const current=()=>epoch===generation&&session===token&&!$('workspace').hidden;if(!current()||b.disabled)return;b.disabled=true;
+ try{
+  if(!preparedPDF){
+   status('Подготовка PDF…');
+   const file=await ControlReport.pdfFile(id,session,current);if(!file||!current())return;
+   if(!ControlReport.fileShareSupported(file)){status('Отправка файлов не поддерживается. Скачайте PDF и отправьте его из «Файлов».',true);return}
+   preparedPDF=file;b.textContent='Отправить PDF';status('PDF готов. Нажмите «Отправить PDF».');return;
+  }
+  await navigator.share({files:[preparedPDF]});
+  if(current()){preparedPDF=null;b.textContent='Поделиться PDF';status('')}
+ }catch(e){if(current()&&e.name!=='AbortError')status(e.message||'Не удалось поделиться PDF.',true)}finally{b.disabled=false}
+};
 $('logout').onclick=async()=>{const epoch=generation;try{await request('logout',{});if(epoch===generation)loginNeeded('Вы вышли из отчёта.')}catch(e){if(epoch===generation)status('Не удалось подтвердить выход. Проверьте соединение и повторите.',true)}};
 window.addEventListener('pagehide',clear);
 window.addEventListener('pageshow',e=>{if(e.persisted)load()});

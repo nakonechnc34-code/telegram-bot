@@ -2,7 +2,6 @@ import os
 import asyncio
 import logging
 import gzip
-import traceback
 import json
 import time
 from datetime import datetime, date
@@ -234,18 +233,11 @@ async def error_middleware(request, handler):
     except web.HTTPException:
         raise
     except Exception as e:
-        # Database exceptions can include failing row contents, even on staging.
-        # Avoid including request identifiers, medical data or tokens in diagnostics.
-        if request.path.startswith(("/api/admin/medbook", "/api/admin/security/", "/api/admin/protected-files/")):
-            logging.error("Restricted API failure (%s)", type(e).__name__)
-            return web.json_response({"error": "internal"}, status=500,
-                                     headers={"Cache-Control": "private, no-store"})
-        logging.error(
-            "Unhandled %s %s: %s\n%s",
-            request.method, request.path, type(e).__name__, traceback.format_exc()
-        )
-        detail = str(e)[:200] if config.APP_ENV != "production" else "Internal Server Error"
-        return web.json_response({"error": "internal", "detail": detail}, status=500)
+        # Exception messages, tracebacks and raw paths can contain confidential
+        # records or credentials in any environment and on any application route.
+        logging.error("Unhandled application failure (%s)", type(e).__name__)
+        return web.json_response({"error": "internal"}, status=500,
+                                 headers={"Cache-Control": "private, no-store"})
 
 
 _GZIP_TYPES = (
@@ -273,7 +265,7 @@ async def gzip_middleware(request, handler):
                     del response.headers["Content-Length"]
                 response.headers["Vary"] = "Accept-Encoding"
         except Exception as e:
-            logging.warning(f"Gzip compression failed: {e}")
+            logging.warning("Gzip compression failed (%s)", type(e).__name__)
     return response
 
 
@@ -521,7 +513,8 @@ async def handle_health(request):
             with conn.cursor() as cur:
                 cur.execute("SELECT 1")
     except Exception as e:
-        db_status = f"error: {str(e)[:100]}"
+        logging.warning("Database health check failed (%s)", type(e).__name__)
+        db_status = "error"
 
     status = "healthy" if db_status == "ok" else "degraded"
     return web.json_response({
@@ -698,7 +691,6 @@ async def main():
     await site.start()
 
     logging.info(f"✅ Server on port {port}")
-    logging.info(f"👤 Admin: {config.ADMIN_LOGIN}")
 
     control_worker = asyncio.create_task(schedule_worker(app))
     mail_worker = asyncio.create_task(email_worker(app))

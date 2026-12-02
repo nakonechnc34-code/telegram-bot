@@ -4,11 +4,50 @@ from db import get_conn, _run
 from utils.auth_helpers import get_auth_user, get_admin_user, denied, require_perm, _is_tu, _sync_get_tu_rests, _is_hr_or_super
 from utils.common import safe_int
 from utils.security import sanitize_html, sanitize_standard_html
+from utils.protected_files import resolve_upload_file
+from psycopg2.errors import UndefinedColumn
 import json
 from utils.standard_docx import convert_standard_docx
 from zipfile import BadZipFile, ZipFile
 
 routes = web.RouteTableDef()
+
+
+class AttachmentReferenceDenied(Exception):
+    """A new local attachment cannot be shared by this actor."""
+
+
+def _check_attachment_reference(cur, actor_id, author_id, value, previous=None):
+    """Validate new direct local references inside the material transaction.
+
+    Existing unchanged references and external URLs retain their current
+    behavior. New local references require a registered, live file belonging
+    to both the acting editor and the material author. Read permissions alone
+    never authorize publishing another person's upload.
+    """
+    if value is None:
+        return
+    if not isinstance(value, str):
+        raise AttachmentReferenceDenied()
+    value = value.strip()
+    if not value or value == (previous or ""):
+        return
+    prefix = next((p for p in ("/uploads/", "/api/download/") if value.startswith(p)), None)
+    if prefix is None:
+        return
+    filename = value[len(prefix):]
+    if actor_id != author_id or resolve_upload_file(filename) is None:
+        raise AttachmentReferenceDenied()
+    cur.execute(
+        "SELECT 1 FROM protected_uploads WHERE filename=%s AND owner_id=%s FOR SHARE",
+        (filename, actor_id),
+    )
+    if not cur.fetchone():
+        raise AttachmentReferenceDenied()
+
+
+def _attachment_denied_response():
+    return web.json_response({"error": "forbidden_attachment"}, status=403)
 
 
 async def _can_manage_content_row(admin, row, allowed_rests):
@@ -68,6 +107,7 @@ async def handle_news_suggest(request):
     def _sync():
         with get_conn() as conn:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                _check_attachment_reference(cur, user["user_id"], user["user_id"], image_url)
                 cur.execute(
                     """INSERT INTO news (title, body, image_url, author_id, restaurant_key, status)
                        VALUES (%s, %s, %s, %s, %s, 'pending') RETURNING id, title, created_at""",
@@ -75,7 +115,10 @@ async def handle_news_suggest(request):
                 )
                 return dict(cur.fetchone())
 
-    item = await _run(_sync)
+    try:
+        item = await _run(_sync)
+    except AttachmentReferenceDenied:
+        return _attachment_denied_response()
     return web.json_response({"ok": True, "item": item})
 
 
@@ -149,14 +192,16 @@ async def handle_admin_news_create(request):
     def _sync():
         with get_conn() as conn:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                _check_attachment_reference(cur, admin["user_id"], admin["user_id"], image_url)
+                cur.execute("SAVEPOINT attachment_write")
                 try:
                     cur.execute(
                         """INSERT INTO news (title, body, image_url, author_id, restaurant_key, status, level, publish_at)
                            VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING *""",
                         (title, text, image_url or None, admin["user_id"], restaurant_key, status, level, publish_at)
                     )
-                except Exception:
-                    conn.rollback()
+                except UndefinedColumn:
+                    cur.execute("ROLLBACK TO SAVEPOINT attachment_write")
                     cur.execute(
                         """INSERT INTO news (title, body, image_url, author_id, restaurant_key, status)
                            VALUES (%s, %s, %s, %s, %s, %s) RETURNING *""",
@@ -164,7 +209,10 @@ async def handle_admin_news_create(request):
                     )
                 return dict(cur.fetchone())
 
-    item = await _run(_sync)
+    try:
+        item = await _run(_sync)
+    except AttachmentReferenceDenied:
+        return _attachment_denied_response()
     return web.json_response({"ok": True, "item": item})
 
 
@@ -214,6 +262,11 @@ async def handle_admin_news_update(request):
     def _sync():
         with get_conn() as conn:
             with conn.cursor() as cur:
+                cur.execute("SELECT author_id, restaurant_key, image_url FROM news WHERE id=%s FOR UPDATE", (nid,))
+                locked = cur.fetchone()
+                if not locked or (allowed_rests is not None and locked[1] not in allowed_rests):
+                    raise AttachmentReferenceDenied()
+                _check_attachment_reference(cur, admin["user_id"], locked[0], image_url, locked[2])
                 if title:
                     cur.execute("UPDATE news SET title = %s WHERE id = %s", (title, nid))
                 if text:
@@ -230,7 +283,10 @@ async def handle_admin_news_update(request):
                 if restaurant_key is not None:
                     cur.execute("UPDATE news SET restaurant_key = %s WHERE id = %s", ((restaurant_key or "").strip() or None, nid))
 
-    await _run(_sync)
+    try:
+        await _run(_sync)
+    except AttachmentReferenceDenied:
+        return _attachment_denied_response()
     return web.json_response({"ok": True})
 
 
@@ -429,6 +485,7 @@ async def handle_standards_suggest(request):
     def _sync():
         with get_conn() as conn:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                _check_attachment_reference(cur, user["user_id"], user["user_id"], file_url)
                 cur.execute(
                     """INSERT INTO standards (title, body, category, file_url, author_id, restaurant_key, status)
                        VALUES (%s, %s, %s, %s, %s, %s, 'pending') RETURNING id, title, created_at""",
@@ -436,7 +493,10 @@ async def handle_standards_suggest(request):
                 )
                 return dict(cur.fetchone())
 
-    item = await _run(_sync)
+    try:
+        item = await _run(_sync)
+    except AttachmentReferenceDenied:
+        return _attachment_denied_response()
     return web.json_response({"ok": True, "item": item})
 
 
@@ -555,6 +615,9 @@ async def handle_admin_standard_add(request):
     def _sync():
         with get_conn() as conn:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                _check_attachment_reference(cur, admin["user_id"], admin["user_id"], image_url)
+                _check_attachment_reference(cur, admin["user_id"], admin["user_id"], file_url)
+                cur.execute("SAVEPOINT attachment_write")
                 try:
                     cur.execute(
                         """INSERT INTO standards
@@ -564,8 +627,8 @@ async def handle_admin_standard_add(request):
                         (title, text, number, group_name, group_name, content_type, content_data_json,
                          image_url, file_url, file_name, admin["user_id"], restaurant_key, status)
                     )
-                except Exception:
-                    conn.rollback()
+                except UndefinedColumn:
+                    cur.execute("ROLLBACK TO SAVEPOINT attachment_write")
                     cur.execute(
                         """INSERT INTO standards
                            (title, body, category, file_url, author_id, restaurant_key, status)
@@ -579,7 +642,10 @@ async def handle_admin_standard_add(request):
                 )
                 return item
 
-    item = await _run(_sync)
+    try:
+        item = await _run(_sync)
+    except AttachmentReferenceDenied:
+        return _attachment_denied_response()
     return web.json_response({"ok": True, "item": item})
 
 
@@ -637,6 +703,12 @@ async def handle_admin_standard_update(request):
     def _sync():
         with get_conn() as conn:
             with conn.cursor() as cur:
+                cur.execute("SELECT author_id, restaurant_key, file_url, image_url FROM standards WHERE id=%s FOR UPDATE", (sid,))
+                locked = cur.fetchone()
+                if not locked or (allowed_rests is not None and locked[1] not in allowed_rests):
+                    raise AttachmentReferenceDenied()
+                _check_attachment_reference(cur, admin["user_id"], locked[0], file_url, locked[2])
+                _check_attachment_reference(cur, admin["user_id"], locked[0], image_url, locked[3])
                 updates = []
                 params = []
                 if title:
@@ -683,13 +755,14 @@ async def handle_admin_standard_update(request):
                     updates.append("restaurant_key = %s"); params.append((restaurant_key or "").strip() or None)
 
                 if updates:
+                    cur.execute("SAVEPOINT attachment_write")
                     try:
                         cur.execute(
                             "UPDATE standards SET " + ", ".join(updates) + " WHERE id = %s",
                             params + [sid]
                         )
-                    except Exception:
-                        conn.rollback()
+                    except UndefinedColumn:
+                        cur.execute("ROLLBACK TO SAVEPOINT attachment_write")
                         # если в БД нет новых колонок — обновим только базовые поля
                         base_updates = []
                         base_params = []
@@ -702,7 +775,10 @@ async def handle_admin_standard_update(request):
                         if base_updates:
                             cur.execute("UPDATE standards SET " + ", ".join(base_updates) + " WHERE id = %s", base_params + [sid])
 
-    await _run(_sync)
+    try:
+        await _run(_sync)
+    except AttachmentReferenceDenied:
+        return _attachment_denied_response()
     return web.json_response({"ok": True})
 
 

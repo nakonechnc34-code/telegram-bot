@@ -1123,7 +1123,15 @@ async def draft_receipt(request):
     if not user:
         return web.json_response({"error":"forbidden"},status=403,headers=NO_STORE)
     try:
-        body=await request.json()
+        binary=request.content_type=="application/octet-stream"
+        if binary:
+            raw_id=request.headers.get("X-Control-Check-Id","")
+            if not raw_id.isascii() or not raw_id.isdecimal() or len(raw_id)>19:
+                raise ValueError()
+            body={"id":int(raw_id),"expected_key":request.headers.get("X-Control-Expected-Key") or None,
+                  "receipt_key":request.headers.get("X-Control-Receipt-Key"),"receipt":await request.read()}
+        else:
+            body=await request.json()
         phase("body_read")
         if not isinstance(body,dict) or not valid_control_id(body.get("id")):
             raise ValueError()
@@ -1135,7 +1143,10 @@ async def draft_receipt(request):
             raise ValueError()
         if set(body)!={"id","expected_key","receipt_key"} | ({"receipt"} if key is not None else set()):
             raise ValueError()
-        if key is not None and (not isinstance(body["receipt"],str) or not body["receipt"] or len(body["receipt"])>6990510):
+        if binary:
+            if key is None or not 0<len(body["receipt"])<=5*1024*1024:
+                raise ValueError()
+        elif key is not None and (not isinstance(body["receipt"],str) or not body["receipt"] or len(body["receipt"])>6990510):
             raise ValueError()
     except (ValueError,TypeError):
         return web.json_response({"error":"invalid_receipt"},status=400,headers=NO_STORE)
@@ -1145,7 +1156,7 @@ async def draft_receipt(request):
     # checked again under the row lock before any evidence is stored.
     if key is not None:
         try:
-            content,mime=await asyncio.to_thread(decode_receipt,body["receipt"])
+            content,mime=await asyncio.to_thread(sanitize_photo if binary else decode_receipt,body["receipt"])
             phase("decoded")
         except (ValueError,TypeError):
             return web.json_response({"error":"invalid_receipt"},status=400,headers=NO_STORE)

@@ -180,23 +180,29 @@ async function stageReceipt(d,file,refresh){
  if(active!==d||d.receiptOperation||d.finishing)return;
  const previous=d.receiptKey,key=file?receiptKey():null;
  d.receiptIssue='';d.receiptLabel=file?.name||'';d.receiptPhase=file?'Подготавливаем изображение…':'Удаляем чек…';
+ const started=performance.now();let encodeMs=0,transferMs=0,recoveryMs=0,encodedBytes=0,outcome='failed';
  const task=(async()=>{
   try{
    const payload={id:d.check.id,expected_key:previous,receipt_key:key};
-   if(file)payload.receipt=await encode(file);
+   if(file){payload.receipt=await encode(file);encodedBytes=payload.receipt.length;}
+   encodeMs=Math.round(performance.now()-started);
    d.receiptPhase=file?'Отправляем чек на сервер…':'Удаляем чек…';refresh();
    if(active!==d)throw Error('stale');
+   const transferStarted=performance.now();
    try{await api('checks/draft/receipt',payload,120000)}
    catch(e){
+    transferMs=Math.round(performance.now()-transferStarted);
     if(!e.uncertain)throw e;
     // A lost response must not cause another upload or overwrite another device.
     d.receiptPhase='Проверяем сохранение чека…';refresh();
-    const remote=await api('checks/draft',{id:d.check.id},10000);
-    if((remote.receipt_key||null)!==key)throw e;
+    const recoveryStarted=performance.now();
+    try{const remote=await api('checks/draft',{id:d.check.id},10000);
+    if((remote.receipt_key||null)!==key)throw e;}finally{recoveryMs=Math.round(performance.now()-recoveryStarted)}
    }
+   if(!transferMs)transferMs=Math.round(performance.now()-transferStarted);
    if(active!==d)return;
-   d.receiptKey=key;d.receiptIssue='';
-  }catch(e){if(active===d)d.receiptIssue=describe(e)}
+   d.receiptKey=key;d.receiptIssue='';outcome='saved';
+  }catch(e){if(active===d)d.receiptIssue=describe(e)}finally{console.info('CONTROL receipt timing',{outcome,encodeMs,transferMs,recoveryMs,totalMs:Math.round(performance.now()-started),originalBytes:file?.size||0,encodedBytes})}
  })();
  d.receiptOperation=task;refresh();
  try{await task}finally{if(d.receiptOperation===task)d.receiptOperation=null;if(active===d)refresh()}

@@ -72,6 +72,11 @@ for(const width of [1440,390]){
     await openAttendanceNavigation(page);
     await page.locator('aside nav [data-page="2"]').click();
     await expect(page.locator('#monthly-accrual-rows tr')).toHaveCount(2);
+    await expect(page.locator('#monthly-accrual-month-label')).toHaveText(/ноябрь 2026/);
+    if(width===390){
+      await expect(page.locator('#monthly-accrual-month-field')).toHaveCSS('grid-column-start','1');
+      await expect(page.locator('#monthly-accrual-month-field')).toHaveCSS('grid-column-end','-1');
+    }
     await expect(page.locator('#monthly-accrual-table')).toBeVisible();
     const table=page.locator('#monthly-accrual-table');
     await expect(table).toHaveAttribute('tabindex','0');
@@ -167,6 +172,7 @@ for(const width of [1440,390]){
     await expect(page.locator('#monthly-accrual-metrics')).toBeEmpty();
     await expect(page.locator('#monthly-accrual-context')).toBeEmpty();
     await expect(page.locator('#monthly-payment-history')).toBeEmpty();
+    await expect(page.locator('#monthly-accrual-month-label')).toHaveText(/октябрь 2026/);
     await expect(page.locator('#monthly-accrual-status')).toHaveText('Начисления не найдены');
     await expect(page.locator('#monthly-accrual-empty')).toBeVisible();
     await expect(page.locator('#monthly-accrual-table')).toBeHidden();

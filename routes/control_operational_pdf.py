@@ -336,11 +336,38 @@ class Layout:
             title=v["text"]
             comment="Комментарий аудитора: "+v["comment"] if v["comment"] else ""
             meta=key_label(v["key"])+" · "+v["section"]+(" · Критическое" if v["critical"] else "")
-            tw=CW-184
+            ids=[pid for pid in (v.get("before_photo_ids") or [v.get("before_photo_id")]) if pid]
+            has_photo=bool(ids)
+            # Compact status row when no evidence or comment was supplied.
+            # Keep critical/repeat metadata and privacy notice without an empty photo panel.
+            if not has_photo and not comment:
+                tw=CW-130
+                compact=key_label(v["key"])+" · "+title
+                note=meta+" · "+label
+                if self.r.get("privacy_pending"):
+                    note+=" · Материалы на согласовании"
+                th=self.paragraph(compact,tw,10,"OpS").wrap(tw,H)[1]
+                mh=self.paragraph(note,tw,8,"OpR",MUTED).wrap(tw,H)[1]
+                height=max(30,th+mh+15)
+                if height>500:
+                    self.flow(compact,font="OpS")
+                    self.flow("Нарушение",size=9,font="OpB",color=RED)
+                    self.flow(note,size=8,color=MUTED)
+                    continue
+                self.ensure(height+3)
+                y=self.y
+                self.rect(M,y,CW,height,"#FFF1F2",r=3)
+                yy=y+5+self.para(M+9,y+5,compact,tw,10,"OpS")
+                self.para(M+9,yy+3,note,tw,8,color=MUTED)
+                self.text(W-M-9,y+8,"Нарушение",9,"OpB",RED,"right")
+                self.line(M,y+height,W-M,y+height)
+                self.y+=height+3
+                continue
+            tw=CW-184 if has_photo else CW-32
             th=self.paragraph(title,tw,11,"OpB").wrap(tw,H)[1]
             ch=self.paragraph(comment,tw,10,"OpR",MUTED).wrap(tw,H)[1] if comment else 0
             mh=self.paragraph(meta,tw,8,"OpR",MUTED).wrap(tw,H)[1]
-            height=max(170,th+ch+mh+66)
+            height=max(170 if has_photo else 0,th+ch+mh+66)
             if height>540:
                 # Long comments remain lossless, with normal page breaks.
                 self.ensure(80)
@@ -348,10 +375,11 @@ class Layout:
                 self.flow(meta,size=9,color=MUTED)
                 self.flow(title,font="OpB",size=11)
                 if comment:self.flow(comment,color=MUTED)
-                self.ensure(138)
-                self.photo(M,self.y,160,130,"before",v["before_photo_id"])
-                self.y+=144
-                self.extra_before_photos(v)
+                if has_photo:
+                    self.ensure(138)
+                    self.photo(M,self.y,160,130,"before",ids[0])
+                    self.y+=144
+                    self.extra_before_photos(v)
                 continue
             self.ensure(height+12)
             y=self.y
@@ -363,9 +391,10 @@ class Layout:
             yy+=self.para(M+16,yy,meta,tw,8,color=MUTED)+6
             yy+=self.para(M+16,yy,title,tw,11,"OpB")+9
             if comment:self.para(M+16,yy,comment,tw,10,color=MUTED)
-            self.photo(W-M-150,y+36,138,height-49,"before",v["before_photo_id"])
+            if has_photo:
+                self.photo(W-M-150,y+36,138,height-49,"before",ids[0])
             self.y+=height+12
-            self.extra_before_photos(v)
+            if has_photo:self.extra_before_photos(v)
         if not self.r["violations"]:self.flow("Нарушений не выявлено.")
 
     def section_band(self,sec,first_row=45):

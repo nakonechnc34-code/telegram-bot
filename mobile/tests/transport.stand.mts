@@ -65,7 +65,7 @@ test('real SALES and Табель workbooks contain the synthetic rows', async (
   assert.equal(sale.sheet, 'Товарооборот');
   assert.equal(sale.row[4], 'Учебная позиция');
   assert.equal(sale.row[7], 340);
-  const timesheet = await api.request('timesheetExcel', { token: fixture.timesheet, query: period });
+  const timesheet = await api.request('timesheetExcel', { token: fixture.timesheet, query: { ...period, only_me: 'true' } });
   const hours = workbook(timesheet.bytes);
   assert.equal(hours.sheet, 'Табель');
   assert.deepEqual(hours.row.slice(1, 6), ['HR', 'Учебный ресторан', 8, 300, 2400]);

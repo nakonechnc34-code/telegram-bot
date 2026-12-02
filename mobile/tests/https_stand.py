@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import secrets
 import ssl
+import string
 import sys
 from contextlib import asynccontextmanager
 
@@ -17,6 +18,10 @@ ROOT = Path(__file__).resolve().parents[2]
 async def seed(pool):
     run_id = secrets.token_hex(5)
     restaurant = f"mobile-{run_id}"
+    from utils.security import hash_password
+
+    login = "".join(secrets.choice(string.ascii_lowercase) for _ in range(3)) + "01"
+    password = secrets.token_hex(14)
     uid = secrets.randbelow(900_000_000) + 1_000_000_000
     tokens = {name: secrets.token_urlsafe(48) for name in ("desktop", "control", "sales", "timesheet")}
     def digest(token):
@@ -25,9 +30,9 @@ async def seed(pool):
     async with pool.acquire() as db, db.transaction():
         await db.execute("INSERT INTO restaurants(key,name) VALUES ($1,'Учебный ресторан')", restaurant)
         await db.execute(
-            """INSERT INTO users(user_id,full_name,login,position,restaurant_key,is_admin,is_super_admin)
-               VALUES ($1,'Тестовый сотрудник',$2,'HR',$3,TRUE,TRUE)""",
-            uid, f"mobile-{run_id}", restaurant,
+            """INSERT INTO users(user_id,full_name,login,position,restaurant_key,is_admin,is_super_admin,password_hash)
+               VALUES ($1,'Тестовый сотрудник',$2,'HR',$3,TRUE,TRUE,$4)""",
+            uid, login, restaurant, hash_password(password),
         )
         for name, kind in (("desktop", "desktop"), ("control", "mobile")):
             await db.execute(
@@ -62,16 +67,17 @@ async def seed(pool):
                VALUES ($1,'2026-01-01',1,$2,'Тестовый сотрудник','HR','Учебный ресторан',300,480,2400)""",
             restaurant, uid,
         )
-    return restaurant, tokens
+    return restaurant, tokens, {"login": login, "password": password}
 
 
 @asynccontextmanager
-async def stand(key, cert):
+async def stand(key, cert, port):
     # Build the DSN in this file. External DATABASE_URL values cannot select the database.
     os.environ.update(
         DATABASE_URL="postgresql://mobile_ci:mobile_ci_fixture@127.0.0.1:54329/wokker_mobile_test",
         ADMIN_PASSWORD=secrets.token_urlsafe(32),
         ENV="development",
+        ENABLE_MOBILE_SESSIONS="true",
     )
     sys.path.insert(0, str(ROOT))
     from app import app, run_migrations
@@ -81,11 +87,11 @@ async def stand(key, cert):
     await init_async_pool()
     runner = web.AppRunner(app, access_log=None)
     try:
-        restaurant, tokens = await seed(get_pool())
+        restaurant, tokens, account = await seed(get_pool())
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(cert, key)
         await runner.setup()
-        site = web.TCPSite(runner, "127.0.0.1", 0, ssl_context=context)
+        site = web.TCPSite(runner, "127.0.0.1", port, ssl_context=context)
         await site.start()
         origin = f"https://127.0.0.1:{runner.addresses[0][1]}"
         tls = ssl.create_default_context(cafile=cert)
@@ -108,7 +114,7 @@ async def stand(key, cert):
                 "restaurant_key": restaurant, "template_id": template["id"], "version": template["version"],
                 "due_at": "2090-01-01T12:00:00+03:00",
             }, tokens["control"], 201)
-        yield {"origin": origin, "restaurant": restaurant, "check": check["id"],
+        yield {"origin": origin, "restaurant": restaurant, "check": check["id"], "account": account,
                **{name: tokens[name] for name in ("control", "sales", "timesheet")}}
     finally:
         await runner.cleanup()
@@ -116,8 +122,8 @@ async def stand(key, cert):
         await asyncio.to_thread(close_pool)
 
 
-async def main(key, cert, ready):
-    async with stand(key, cert) as fixture:
+async def main(key, cert, ready, port="0"):
+    async with stand(key, cert, int(port)) as fixture:
         path = Path(ready)
         pending = path.with_suffix(".tmp")
         pending.write_text(json.dumps(fixture), encoding="utf-8")

@@ -26,39 +26,41 @@
         <div class="card">
           <form id="login-form" aria-describedby="login-note">
             <label for="username">Логин</label>
-            <input id="username" type="text" placeholder="Рабочий логин" disabled>
+            <input id="username" type="text" maxlength="32" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="Рабочий логин" required disabled>
             <label for="password">Пароль</label>
-            <input id="password" type="password" placeholder="Рабочий пароль" disabled>
+            <input id="password" type="password" maxlength="256" autocomplete="current-password" placeholder="Рабочий пароль" required disabled>
             <button type="submit" disabled>Войти</button>
           </form>
-          <p id="login-note" class="note">В этой тестовой сборке вход пока недоступен.</p>
+          <p id="login-note" class="note" role="status">Вход доступен в приложении Android.</p>
+          <div class="session-actions">
+            <button type="button" class="secondary" id="retry" hidden>Повторить подключение</button>
+            <button type="button" class="secondary" id="forget" hidden>Завершить сохранённую сессию</button>
+          </div>
         </div>
       </section>
       <section id="workspace" class="view" aria-labelledby="workspace-title" hidden>
         <div class="welcome compact">
           <h1 id="workspace-title" tabindex="-1">Рабочее пространство</h1>
-          <p>Модули появятся после подключения входа и проверки прав.</p>
+          <p id="workspace-name"></p>
         </div>
         <div class="card locked">
-          <ul aria-label="Модули приложения">
-            <li>CONTROL</li>
-            <li>SALES</li>
-            <li>Табель</li>
-          </ul>
+          <ul id="modules" aria-label="Доступные модули"></ul>
+          <p id="no-modules" hidden>Рабочие модули пока недоступны для вашей роли.</p>
+          <button type="button" class="secondary" id="exit-workspace">Выйти из аккаунта</button>
         </div>
       </section>
       <section id="profile" class="view" aria-labelledby="profile-title" hidden>
         <div class="welcome compact">
           <h1 id="profile-title" tabindex="-1">Профиль</h1>
-          <p>Данные профиля будут доступны после входа.</p>
+          <p id="profile-name"></p>
         </div>
         <div class="card profile-card">
-          <span>Состояние сессии</span><strong>Вход не выполнен</strong>
+          <span id="profile-role"></span>
+          <button type="button" class="secondary" id="exit-profile">Выйти из аккаунта</button>
         </div>
       </section>
     </main>
-    <nav class="tabs" aria-label="Разделы приложения">
-      <a href="#login" aria-current="page"><span class="tab-icon key" aria-hidden="true"></span>Вход</a>
+    <nav class="tabs" aria-label="Разделы приложения" hidden>
       <a href="#workspace"><span class="tab-icon grid" aria-hidden="true"></span>Работа</a>
       <a href="#profile"><span class="tab-icon person" aria-hidden="true"></span>Профиль</a>
     </nav>

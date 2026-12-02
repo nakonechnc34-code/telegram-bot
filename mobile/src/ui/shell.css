@@ -83,3 +83,12 @@ button:disabled { background: #ead9cf; color: #614039; }
 .person::before { width: 6px; height: 6px; top: 0; left: 4px; border-radius: 50%; }
 .person::after { width: 12px; height: 5px; left: 1px; bottom: 0; border-radius: 8px 8px 2px 2px; }
 @media (prefers-reduced-motion: reduce) { .view { animation: none; } }
+
+.tabs { grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); }
+.secondary {
+  margin-top: 12px;
+  background: #f7e9e2;
+  color: var(--brand);
+  border: 1px solid var(--line);
+}
+.note:empty { display: none; }

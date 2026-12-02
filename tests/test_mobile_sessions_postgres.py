@@ -1,0 +1,260 @@
+"""Full router and PostgreSQL exercise on the disposable mobile CI database."""
+import asyncio
+import io
+import json
+import os
+import secrets
+import string
+
+from aiohttp.test_utils import TestClient, TestServer
+from openpyxl import load_workbook
+import pytest
+
+
+DSN = "postgresql://mobile_ci:mobile_ci_fixture@127.0.0.1:54329/wokker_mobile_test"
+PREFIX = "/api/mobile/v1"
+PERIOD = {"date_from": "2026-01-01", "date_to": "2026-01-31"}
+pytestmark = pytest.mark.skipif(os.getenv("MOBILE_TEST_DSN") != DSN, reason="isolated mobile DB required")
+
+
+async def fixture(conn):
+    from utils.security import hash_password
+
+    segment = secrets.token_hex(4)
+    restaurants = {name: f"mobile-{segment}-{name}" for name in ("own", "foreign", "closed")}
+    for label, key in restaurants.items():
+        await conn.execute("""
+            INSERT INTO restaurants(key,name,force_status) VALUES($1,$2,$3)
+        """, key, label, "closed" if label == "closed" else "open")
+    await conn.execute("INSERT INTO restaurants(key,name) VALUES('office','Офис') ON CONFLICT DO NOTHING")
+
+    prefix = "".join(secrets.choice(string.ascii_lowercase) for _ in range(3))
+    password = secrets.token_hex(14)
+    roles = {
+        "super_admin": ("Директор", True, True, {}),
+        "hr": ("HR", True, False, {"control_access": True}),
+        "territory": ("Территориальный управляющий", True, False,
+                      {"sales_access": True, "timesheet_access": True, "control_access": True, "control_view_all": True}),
+        "shift": ("УС", True, False, {"control_access": True, "control_view_all": True, "sales_access": True}),
+        "employee": ("Сотрудник", False, False, {}),
+        "guest": ("Тайный гость", False, False, {"control_access": True, "sales_access": True}),
+        "other": ("Сотрудник", False, False, {}),
+    }
+    users = {}
+    for number, (role, (position, admin, super_admin, perms)) in enumerate(roles.items(), 1):
+        login = prefix + f"{number:02}"
+        name = f"Синтетический {segment} {role}"
+        # The guest shifts are on one site, but access is based on check assignment.
+        restaurant = restaurants["foreign" if role == "other" else "own"]
+        uid = await conn.fetchval("""
+            INSERT INTO users(login,password_hash,full_name,position,restaurant_key,is_admin,is_super_admin,permissions)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING user_id
+        """, login, hash_password(password), name, position, restaurant, admin, super_admin, json.dumps(perms))
+        users[role] = {"id": uid, "login": login, "password": password, "name": name}
+    await conn.execute("UPDATE restaurants SET territory_manager_id=$1 WHERE key=ANY($2::text[])",
+                       users["territory"]["id"], [restaurants["own"], restaurants["closed"]])
+
+    for category in ("audit", "mystery_guest"):
+        title = f"Проверка {segment} {category}"
+        template = await conn.fetchval("INSERT INTO control_templates(title,created_by) VALUES($1,$2) RETURNING id",
+                                      title, users["super_admin"]["id"])
+        definition = {"title": title, "category": category, "sections": [
+            {"title": "Секция", "questions": [{"type": "yes_no_na", "text": "Вопрос", "weight": 1}]}
+        ]}
+        restaurants[category + "_version"] = await conn.fetchval("""
+            INSERT INTO control_template_versions(template_id,version,definition)
+            VALUES($1,1,$2) RETURNING id
+        """, template, json.dumps(definition))
+    checks = {}
+    for case in ("own", "foreign", "closed", "guest"):
+        checks[case] = await conn.fetchval("""
+            INSERT INTO control_checks(restaurant_key,version_id,assigned_by,due_at,completed_at,score,answers,guest_id)
+            VALUES($1,$2,$3,now()+interval '1 day',now(),100,'{}',$4) RETURNING id
+        """, restaurants["own" if case == "guest" else case],
+             restaurants["mystery_guest_version" if case == "guest" else "audit_version"],
+             users["super_admin"]["id"], users["guest"]["id"] if case == "guest" else None)
+
+    import_id = await conn.fetchval("""
+        INSERT INTO sales_imports(restaurant_key,filename,file_path,status)
+        VALUES($1,'synthetic.xlsx','fixture','completed') RETURNING id
+    """, restaurants["closed"])
+    await conn.execute("""
+        INSERT INTO sales_records(import_id,restaurant_key,sale_date,product_name,quantity,total_amount)
+        VALUES($1,$2,'2026-01-15','Синтетическая выручка',1,27)
+    """, import_id, restaurants["closed"])
+    for role, location in (("employee", "own"), ("other", "foreign")):
+        key, uid, name = restaurants[location], users[role]["id"], users[role]["name"]
+        await conn.execute("""
+            INSERT INTO timesheet_approvals(restaurant_key,month_start,status,revision)
+            VALUES($1,'2026-01-01','approved',1)
+        """, key)
+        await conn.execute("""
+            INSERT INTO timesheet_approval_history(restaurant_key,month_start,revision,previous_status,new_status)
+            VALUES($1,'2026-01-01',1,'pending','approved')
+        """, key)
+        await conn.execute("""
+            INSERT INTO timesheet_accrual_snapshots(
+                restaurant_key,month_start,revision,user_id,full_name,position,restaurant_name,rate,worked_minutes,total_salary)
+            VALUES($1,'2026-01-01',1,$2,$3,'Сотрудник',$1,300,480,2400)
+        """, key, uid, name)
+    return users, restaurants, checks
+
+
+def auth(token):
+    return {"Authorization": "Bearer " + token}
+
+
+async def request(client, method, path, status, *, token=None, **options):
+    async with client.request(method, path, headers=auth(token) if token else {}, **options) as response:
+        payload = await (response.json() if response.content_type == "application/json" else response.read())
+        assert response.status == status, (path, response.status, payload if response.status >= 400 else "")
+        if path.startswith(PREFIX) or token and token.startswith("wma_"):
+            assert response.headers["Cache-Control"] == "no-store"
+        return payload
+
+
+async def login(client, user, status=200, path=PREFIX + "/session/login"):
+    return await request(client, "POST", path, status,
+                         json={key: user[key] for key in ("login", "password")})
+
+
+async def authorization(client, pool, users, restaurants, checks):
+    tokens = {role: (await login(client, user))["access_token"] for role, user in users.items()}
+    for role, token in tokens.items():
+        profile = await request(client, "GET", PREFIX + "/me", 200, token=token)
+        assert profile["role"] == ("employee" if role == "other" else role)
+        modules = profile["modules"]
+        assert modules["control"] is (role not in ("employee", "other"))
+        assert modules["sales"] is (role in ("super_admin", "territory", "shift"))
+        assert modules["timesheet"] is (role in ("super_admin", "hr", "territory"))
+        assert modules["workspace"] is (role != "guest")
+        assert modules["personal_timesheet"] is (role != "guest")
+        for module, rows in profile["restaurants"].items():
+            keys = {row["key"] for row in rows}
+            assert restaurants["closed"] not in keys
+            if module != "timesheet":
+                assert "office" not in keys
+            if module == "timesheet" and role in ("super_admin", "hr"):
+                assert "office" in keys
+            if role in ("territory", "shift") and modules[module]:
+                assert keys == {restaurants["own"]}
+        if role == "guest":
+            assert profile["profile"] == {"display_name": "Тайный гость"}
+            assert all(not rows for rows in profile["restaurants"].values())
+    for role in ("super_admin", "hr", "territory", "shift", "guest"):
+        visible = await request(client, "POST", "/api/control/checks", 200, token=tokens[role], json={})
+        ids = {row["id"] for row in visible["checks"]}
+        assert checks["closed"] not in ids
+        assert (checks["foreign"] in ids) is (role in ("super_admin", "hr"))
+        assert (checks["own"] in ids) is (role != "guest")
+        if role == "guest":
+            assert ids == {checks["guest"]}
+    for role in ("territory", "shift", "guest"):
+        await request(client, "POST", "/api/control/checks/operational/pdf", 404,
+                      token=tokens[role], json={"id": checks["foreign"]})
+    await request(client, "POST", "/api/control/settings", 403, token=tokens["super_admin"], json={})
+    await request(client, "POST", "/api/admin/users", 401, token=tokens["super_admin"], json={})
+    await request(client, "POST", "/api/sales/export", 403, token=tokens["shift"],
+                  json={"restaurant_key": restaurants["foreign"]})
+    current = await request(client, "POST", "/api/sales/restaurants", 200, token=tokens["territory"], json={})
+    assert [row["key"] for row in current["data"]] == [restaurants["own"]]
+    historical = await request(client, "POST", "/api/sales/restaurants", 200, token=tokens["territory"], json=PERIOD)
+    assert [row["key"] for row in historical["data"]] == [restaurants["closed"]]
+    export = "/api/timesheet/export_excel"
+    await request(client, "GET", export, 403, token=tokens["employee"], params=PERIOD)
+    await request(client, "GET", export, 403, token=tokens["guest"], params={**PERIOD, "only_me": "true"})
+    data = await request(client, "GET", export, 200, token=tokens["employee"],
+                         params={**PERIOD, "only_me": "true", "user_id": users["other"]["id"]})
+    workbook = load_workbook(io.BytesIO(data), read_only=True)
+    try:
+        assert [row[0] for row in list(workbook.active.values)[1:]] == [users["employee"]["name"]]
+    finally:
+        workbook.close()
+    await request(client, "POST", "/api/timesheet/save_cell", 403, token=tokens["super_admin"], json={})
+    web = await login(client, users["super_admin"], path="/api/admin/login")
+    await request(client, "GET", PREFIX + "/me", 401, token=web["token"])
+    await request(client, "POST", "/api/admin/me", 200, token=web["token"], json={})
+    await request(client, "POST", "/api/admin/mobile-access", 401, token=tokens["super_admin"],
+                  json={"user_id": users["employee"]["id"], "blocked": True})
+    await request(client, "POST", "/api/admin/mobile-access", 200, token=web["token"],
+                  json={"user_id": users["employee"]["id"], "blocked": True})
+    await request(client, "GET", PREFIX + "/me", 401, token=tokens["employee"])
+    await login(client, users["employee"], 401)
+    await request(client, "POST", "/api/admin/mobile-access", 200, token=web["token"],
+                  json={"user_id": users["employee"]["id"], "blocked": False})
+    await request(client, "GET", PREFIX + "/me", 401, token=tokens["employee"])
+    await pool.execute("UPDATE restaurants SET territory_manager_id=NULL WHERE key=$1", restaurants["own"])
+    await request(client, "GET", PREFIX + "/me", 401, token=tokens["territory"])
+
+
+async def lifecycle(client, pool, users):
+    user = users["employee"]
+    first = await login(client, user)
+    access, refresh = first["access_token"], first["refresh_token"]
+    await request(client, "GET", PREFIX + "/me", 401, token=refresh)
+    await request(client, "GET", PREFIX + "/me", 401, token=access[:-1] + ("A" if access[-1] != "A" else "B"))
+    await request(client, "POST", PREFIX + "/session/refresh", 401, json={"refresh_token": access})
+    await request(client, "GET", PREFIX + "/me", 401, params={"token": access})
+    rotated = await request(client, "POST", PREFIX + "/session/refresh", 200, json={"refresh_token": refresh})
+    await request(client, "GET", PREFIX + "/me", 401, token=access)
+    await request(client, "GET", PREFIX + "/me", 200, token=rotated["access_token"])
+    await request(client, "POST", PREFIX + "/session/refresh", 401, json={"refresh_token": refresh})
+    await request(client, "GET", PREFIX + "/me", 401, token=rotated["access_token"])
+
+    pair = await login(client, user)
+    other = await login(client, users["other"])
+    async def concurrent_refresh():
+        async with client.post(PREFIX + "/session/refresh", json={"refresh_token": pair["refresh_token"]}) as response:
+            return response.status, await response.json()
+    results = await asyncio.gather(concurrent_refresh(), concurrent_refresh())
+    assert sorted(status for status, _ in results) == [200, 401]
+    winner = next(body for status, body in results if status == 200)
+    await request(client, "GET", PREFIX + "/me", 401, token=winner["access_token"])
+    await request(client, "GET", PREFIX + "/me", 200, token=other["access_token"])
+    await request(client, "POST", PREFIX + "/session/logout", 200, json={"refresh_token": other["refresh_token"]})
+    await request(client, "GET", PREFIX + "/me", 401, token=other["access_token"])
+
+    fresh = await login(client, user)
+    await pool.execute("UPDATE mobile_sessions SET access_expires_at=now()-interval '1 second' WHERE user_id=$1",
+                       user["id"])
+    await request(client, "GET", PREFIX + "/me", 401, token=fresh["access_token"])
+    await request(client, "POST", PREFIX + "/session/refresh", 200, json={"refresh_token": fresh["refresh_token"]})
+    for field in ("permissions", "password_hash", "is_fired"):
+        fresh = await login(client, user)
+        changes = {
+            "permissions": """UPDATE users SET permissions='{"control_access":true}' WHERE user_id=$1""",
+            "password_hash": """UPDATE users SET password_hash='replaced' WHERE user_id=$1""",
+            "is_fired": """UPDATE users SET is_fired=true WHERE user_id=$1""",
+        }
+        original = await pool.fetchval("SELECT password_hash FROM users WHERE user_id=$1", user["id"])
+        await pool.execute(changes[field], user["id"])
+        await request(client, "GET", PREFIX + "/me", 401, token=fresh["access_token"])
+        await request(client, "POST", PREFIX + "/session/refresh", 401, json={"refresh_token": fresh["refresh_token"]})
+        if field == "password_hash":
+            await pool.execute("UPDATE users SET password_hash=$2 WHERE user_id=$1", user["id"], original)
+    await login(client, user, 401)
+
+
+def test_native_authentication_and_module_isolation(monkeypatch):
+    from app import app, run_migrations
+    import config
+    import db
+
+    # Refuse to run destructive test fixtures if the application's DSN differs.
+    assert db.DB_URL == DSN
+    monkeypatch.setattr(config, "ENABLE_MOBILE_SESSIONS", True)
+    run_migrations()
+    run_migrations()
+
+    async def run():
+        await db.init_async_pool()
+        pool = db.get_pool()
+        try:
+            async with pool.acquire() as conn:
+                users, restaurants, checks = await fixture(conn)
+            async with TestClient(TestServer(app)) as client:
+                await authorization(client, pool, users, restaurants, checks)
+                await lifecycle(client, pool, users)
+        finally:
+            await db.close_async_pool()
+    asyncio.run(run())

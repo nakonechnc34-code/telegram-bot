@@ -4,6 +4,8 @@ const config: CapacitorConfig = {
   appId: 'ru.wokker.one.pilot',
   appName: 'WOKKER ONE',
   webDir: 'dist',
+  loggingBehavior: 'none',
+  android: { webContentsDebuggingEnabled: false },
   server: {
     androidScheme: 'https',
     iosScheme: 'capacitor',

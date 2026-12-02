@@ -17,6 +17,8 @@ from middleware.rate_limit import get_client_ip
 from utils.security import validate_login_data, verify_password, _check_rate_limit, _reset_rate_limit
 from routes.auth import _sync_get_user_by_login
 from utils.auth_helpers import _is_tu, _sync_get_tu_rests, _is_hr_or_super
+from utils.mobile_access import capabilities, role_for
+from utils.mobile_sessions import has_mobile_bearer, resolve_mobile_user
 
 routes = web.RouteTableDef()
 NO_STORE = {"Cache-Control": "no-store"}
@@ -129,6 +131,13 @@ MOBILE_PATHS = frozenset({
 })
 
 
+NATIVE_READ_PATHS = frozenset({
+    "/api/control/me", "/api/control/checks", "/api/control/checks/report",
+    "/api/control/checks/report/photo", "/api/control/checks/operational",
+    "/api/control/checks/operational/pdf",
+})
+
+
 EXECUTION_PATHS = frozenset({
     "/api/control/checks/complete", "/api/control/checks/photo",
     "/api/control/checks/self-catalog", "/api/control/checks/self-start",
@@ -146,14 +155,22 @@ def desktop_session(user):
 
 
 async def control_user(request, *, session_digest=None):
-    digest = session_digest if session_digest is not None else token_hash(request)
-    if not digest:
-        return None
-    async with db.get_pool(request.app).acquire() as conn:
-        row = await conn.fetchrow("""SELECT u.*, s.client_kind AS control_client_kind FROM control_sessions s
-            JOIN users u ON u.user_id=s.user_id
-            WHERE s.token_hash=$1 AND s.expires_at>NOW()""", digest)
-    user = dict(row) if row else None
+    if session_digest is None and has_mobile_bearer(request):
+        if request.method != "POST" or request.path not in NATIVE_READ_PATHS:
+            return None
+        user = await resolve_mobile_user(request)
+        if not user or not capabilities(user)["control"]:
+            return None
+        user["control_client_kind"] = "mobile"
+    else:
+        digest = session_digest if session_digest is not None else token_hash(request)
+        if not digest:
+            return None
+        async with db.get_pool(request.app).acquire() as conn:
+            row = await conn.fetchrow("""SELECT u.*, s.client_kind AS control_client_kind FROM control_sessions s
+                JOIN users u ON u.user_id=s.user_id
+                WHERE s.token_hash=$1 AND s.expires_at>NOW()""", digest)
+        user = dict(row) if row else None
     if not control_allowed(user):
         return None
     if mobile_session(user) and request.path not in MOBILE_PATHS:
@@ -479,7 +496,13 @@ def control_template_edit(user):
 async def restaurant_scope(user):
     if not control_allowed(user) or is_mystery_guest(user):
         return []
-    if control_network_view(user):
+    if user.get("wokker_mobile"):
+        role = role_for(user)
+        if role in ("super_admin", "hr"):
+            return None
+        if role == "territory":
+            return await db._run(_sync_get_tu_rests, user["user_id"])
+    elif control_network_view(user):
         return None
     return [user["restaurant_key"]] if user.get("restaurant_key") else []
 

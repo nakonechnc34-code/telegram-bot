@@ -19,6 +19,8 @@ from zoneinfo import ZoneInfo
 from functools import wraps
 
 from aiohttp import web
+from utils.mobile_access import capabilities, restaurant_rows
+from utils.mobile_sessions import has_mobile_bearer, resolve_mobile_user
 import openpyxl
 from asyncpg.exceptions import UndefinedTableError, LockNotAvailableError, DeadlockDetectedError, QueryCanceledError
 
@@ -58,7 +60,18 @@ def _sales_token(request):
     return token if len(token) >= 32 and len(token) <= 256 else None
 
 
+NATIVE_READ_PATHS = frozenset({
+    "/api/sales/me", "/api/sales/restaurants", "/api/sales/dashboard",
+    "/api/sales/hourly-comparison", "/api/sales/order-type-report", "/api/sales/export",
+})
+
+
 async def _sales_user(request):
+    if has_mobile_bearer(request):
+        if request.method != "POST" or request.path not in NATIVE_READ_PATHS:
+            return None
+        user = await resolve_mobile_user(request)
+        return user if user and capabilities(user)["sales"] else None
     token = _sales_token(request)
     if not token:
         return None
@@ -160,13 +173,20 @@ def _is_sales_office(name, key=None):
 
 async def _sales_restaurant_scope(request, conn=None, *, active_only=False):
     """Sales-only scope; never modify the shared restaurant directory."""
-    allowed = await _allowed_rests(request["admin"])
-    query = "SELECT key, name FROM restaurants" + (" WHERE COALESCE(force_status, 'open') <> 'closed'" if active_only else "")
+    user = request["admin"]
+    mobile = user.get("wokker_mobile")
+    columns = "key,name,territory_manager_id" if mobile else "key, name"
+    query = "SELECT " + columns + " FROM restaurants"
+    if active_only:
+        query += " WHERE COALESCE(force_status, 'open') <> 'closed'"
+    allowed = None if mobile else await _allowed_rests(user)
     if conn is None:
         async with db.get_pool(request.app).acquire() as connection:
             rows = await connection.fetch(query)
     else:
         rows = await conn.fetch(query)
+    if mobile:
+        return [r["key"] for r in restaurant_rows(rows, user)]
     return [r["key"] for r in rows if not _is_sales_office(r["name"], r["key"])
             and (allowed is None or r["key"] in allowed)]
 

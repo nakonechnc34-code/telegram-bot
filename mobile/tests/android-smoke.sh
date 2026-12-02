@@ -2,13 +2,16 @@
 set -euo pipefail
 
 apk="${1:?Pass the APK path}"
+fixture="${2:?Pass the isolated server fixture path}"
+stand_certificate="${3:?Pass the public test certificate}"
 app=ru.wokker.one.pilot
 dump=$(mktemp)
-trap 'rm -f -- "$dump"' EXIT
+trap 'rm -f -- "$dump"; adb reverse --remove tcp:18443 >/dev/null 2>&1 || true' EXIT
 
+adb reverse tcp:18443 tcp:18443
 adb install -r "$apk"
-adb shell svc wifi disable
-adb shell svc data disable
+adb shell run-as "$app" mkdir -p no_backup
+adb shell "run-as $app sh -c 'cat > no_backup/wokker-stand.pem'" < "$stand_certificate"
 adb shell input keyevent 82
 adb shell am start -W -n "$app/.MainActivity"
 
@@ -26,9 +29,14 @@ try:
     tree = ET.parse(sys.argv[1])
 except ET.ParseError:
     raise SystemExit(1)
-for node in tree.iter("node"):
-    if sys.argv[2] not in (node.get("text"), node.get("content-desc")):
-        continue
+label = sys.argv[2]
+nodes = list(tree.iter("node"))
+if label.startswith("edit:"):
+    editable = [node for node in nodes if node.get("class") == "android.widget.EditText" and node.get("enabled") == "true"]
+    nodes = editable[int(label[-1]):int(label[-1]) + 1]
+else:
+    nodes = [node for node in nodes if label in (node.get("text"), node.get("content-desc"))]
+for node in nodes:
     left, top, right, bottom = map(int, re.findall(r"\d+", node.attrib["bounds"]))
     if left < right and top < bottom:
         print((left + right) // 2, (top + bottom) // 2)
@@ -46,11 +54,61 @@ PY
   return 1
 }
 
-find_label 'Вход в WOKKER ONE' >/dev/null
-read -r x y < <(find_label 'Работа')
-adb shell input tap "$x" "$y"
-find_label 'Рабочее пространство' >/dev/null
-find_label 'CONTROL' >/dev/null
+tap_label() {
+  local x y
+  read -r x y < <(find_label "$1")
+  adb shell input tap "$x" "$y"
+}
+
+sign_in() {
+  tap_label 'edit:0'
+  adb shell input text "$login"
+  tap_label 'edit:1'
+  adb shell input text "$password"
+  adb shell input keyevent 4
+  tap_label 'Войти'
+  find_label 'Рабочее пространство' >/dev/null
+  find_label 'Тестовый сотрудник' >/dev/null
+  find_label 'CONTROL' >/dev/null
+}
+
+restart() {
+  adb shell am force-stop "$app"
+  adb shell am start -W -n "$app/.MainActivity"
+}
+
+read -r login password < <(python3 - "$fixture" <<'PYDATA'
+import json
+import sys
+with open(sys.argv[1]) as stream:
+    account = json.load(stream)["account"]
+print(account["login"], account["password"])
+PYDATA
+)
+sign_in
+adb shell run-as "$app" cat shared_prefs/wokker_mobile_session.xml | python3 -c   'import sys; s=sys.stdin.read(); assert "encrypted_refresh" in s and "wmr_" not in s and "wma_" not in s'
+
+tap_label 'Профиль'
+find_label 'Супер-администратор' >/dev/null
 adb shell input keyevent 4
+find_label 'Рабочее пространство' >/dev/null
+
+adb reverse --remove tcp:18443
+restart
+find_label 'Нет связи с сервером. Проверьте подключение и повторите попытку.' >/dev/null
+adb reverse tcp:18443 tcp:18443
+tap_label 'Повторить подключение'
+find_label 'Тестовый сотрудник' >/dev/null
+tap_label 'Выйти из аккаунта'
+find_label 'Вы вышли из аккаунта.' >/dev/null
+if adb shell run-as "$app" grep -q encrypted_refresh shared_prefs/wokker_mobile_session.xml; then
+  printf 'Refresh entry remains after logout.\n' >&2
+  exit 1
+fi
+
+restart
 find_label 'Вход в WOKKER ONE' >/dev/null
-printf 'Installed and verified launch, navigation and back with network off.\n'
+sign_in
+tap_label 'Выйти из аккаунта'
+find_label 'Вы вышли из аккаунта.' >/dev/null
+printf 'Verified native TLS login, encrypted refresh, offline restart, restore, logout and re-login.\n'

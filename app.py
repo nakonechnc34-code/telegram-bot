@@ -66,6 +66,8 @@ from routes.core import routes as core_routes
 from routes.academy import routes as academy_routes
 from routes.sales import routes as sales_routes
 from routes.control import routes as control_routes, schedule_worker
+from routes.mobile_auth import routes as mobile_auth_routes
+from utils.mobile_sessions import has_mobile_bearer
 from routes.control_email import routes as control_email_routes, email_worker
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -195,6 +197,7 @@ def run_migrations():
                 cur.execute((migrations / "030_control_email.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "031_control_draft_receipts.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "032_control_receipt_uploads.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "033_mobile_sessions.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "023_sales_daily_plans.sql").read_text(encoding="utf-8"))
                 cur.execute("SELECT 1 FROM users LIMIT 1")
                 if cur.fetchone() is None:
@@ -260,6 +263,8 @@ async def gzip_middleware(request, handler):
 @web.middleware
 async def security_headers_middleware(request, handler):
     response = await handler(request)
+    if has_mobile_bearer(request):
+        response.headers["Cache-Control"] = "no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
@@ -566,6 +571,7 @@ app = web.Application(
 )
 
 app.add_routes(auth_routes)
+app.add_routes(mobile_auth_routes)
 app.add_routes(users_routes)
 app.add_routes(medbooks_routes)
 app.add_routes(timesheet_routes)

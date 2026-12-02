@@ -22,6 +22,8 @@ from middleware.rate_limit import get_client_ip
 from utils.security import validate_login_data, verify_password, _check_rate_limit, _reset_rate_limit
 from routes.auth import _sync_get_user_by_login
 from utils.auth_helpers import _extract_token
+from utils.mobile_access import capabilities
+from utils.mobile_sessions import has_mobile_bearer, resolve_mobile_user
 
 routes = web.RouteTableDef()
 
@@ -41,6 +43,17 @@ def _timesheet_role_allowed(user):
     return not user.get('is_fired') and not _private_guest(user) and (_is_hr_or_super(user) or _is_tu(user))
 
 async def _timesheet_user(request):
+    if has_mobile_bearer(request):
+        path = (request.method, request.path)
+        if path not in {("POST", "/api/timesheet/restaurants"), ("GET", "/api/timesheet/export_excel")}:
+            return None, 403
+        user = await resolve_mobile_user(request)
+        if not user:
+            return None, 401
+        modules = capabilities(user)
+        if path[0] == "GET" and request.query.get("only_me") == "true":
+            return (user, None) if modules["personal_timesheet"] else (None, 403)
+        return (user, None) if modules["timesheet"] else (None, 403)
     token = await _extract_token(request, allow_query=False)
     user = await _run(_sync_timesheet_session, token) if token else None
     if not user:
@@ -1629,7 +1642,7 @@ async def handle_timesheet_accruals(request):
 @routes.get('/api/timesheet/export_excel')
 async def handle_timesheet_export_excel(request):
     user, err = await _timesheet_user(request)
-    if err and request.query.get("only_me") == "true":
+    if err and request.query.get("only_me") == "true" and not has_mobile_bearer(request):
         user, err = await get_auth_user(request)
     if err:
         return denied(err)

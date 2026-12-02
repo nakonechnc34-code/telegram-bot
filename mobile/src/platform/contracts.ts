@@ -6,6 +6,11 @@ export interface SecureSessionStore {
   clear(): Promise<void>;
 }
 
+/** Future iOS adapter stores the item in this device's unlocked Keychain. */
+export interface IosKeychainSessionStore extends SecureSessionStore {
+  readonly accessibility: 'whenUnlockedThisDeviceOnly';
+}
+
 export interface MediaPicker {
   pick(source: 'camera' | 'gallery'): Promise<Blob | null>;
 }
@@ -49,6 +54,7 @@ export interface AndroidPlatform extends CommonPlatform {
 
 export interface IosPlatform extends CommonPlatform {
   kind: 'ios';
+  session: IosKeychainSessionStore;
   updates: {
     check(): Promise<IosUpdate | null>;
     openDistribution(update: IosUpdate): Promise<void>;

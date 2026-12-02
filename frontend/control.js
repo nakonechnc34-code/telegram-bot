@@ -412,7 +412,7 @@ async function emailSettings(box,current){
   const controls=add(box,'div','','row');
   const plus=add(controls,'button','Добавить получателя','secondary');plus.type='button';
   const empty=add(box,'p','Укажите адреса доверенных получателей и область рассылки.','muted');
-  function selectField(parent,label,options,selected){const wrap=add(parent,'label',label),select=add(wrap,'select');for(const [v,t] of options){const o=add(select,'option',t);o.value=v}select.value=selected;return select}
+  function selectField(parent,label,options,selected){const wrap=add(parent,'label',label),select=add(wrap,'select');select.setAttribute('aria-label',label);for(const [v,t] of options){const o=add(select,'option',t);o.value=v}select.value=selected;return select}
   function ruleRow(rule){
    const item=add(rows,'div','','email-rule');
    const field=add(item,'label','Электронная почта'),email=add(field,'input');email.type='email';email.maxLength=254;email.placeholder='audit@example.com';email.value=rule.email||'';

@@ -860,9 +860,14 @@ def test_private_auditor_receipts():
                 headers.update({"X-Control-Check-Id":str(body["id"]),
                     "X-Control-Expected-Key":body["expected_key"] or "",
                     "X-Control-Receipt-Key":body["receipt_key"]})
+                if "offset" in body:
+                    headers.update({"X-Control-Chunk-Offset":str(body["offset"]),
+                        "X-Control-Upload-Length":str(body["total"]),
+                        "X-Control-Replace-Upload":"1" if body.get("replace") else "0"})
             req=SimpleNamespace(app={},path="/api/control/"+path,
                 headers=headers,content_type="application/octet-stream" if binary else "application/json",
-                json=AsyncMock(return_value=body),read=AsyncMock(return_value=body.get("receipt",b"")))
+                json=AsyncMock(return_value=body),read=AsyncMock(return_value=body.get("receipt",b"")),
+                content_length=len(body.get("receipt",b"")) if binary else None)
             result=await handler(req)
             assert result.status==status,(path,actor,result.status,result.body)
             return json.loads(result.text) if result.content_type=="application/json" else result
@@ -943,7 +948,32 @@ def test_private_auditor_receipts():
                 await call(control.complete_check,"checks/complete","auditor",dict(body,receipt_key="b"*32),409)
                 assert (await call(control.draft_receipt,"checks/draft/receipt","auditor",{"id":cid,"expected_key":"a"*32,"receipt_key":None}))["receipt_key"] is None
                 await call(control.complete_check,"checks/complete","auditor",dict(body,receipt_key="a"*32),409)
-                await call(control.draft_receipt,"checks/draft/receipt","auditor",dict(raw_stage,receipt_key="c"*32),binary=True)
+                # A non-compressible PNG exceeds the transport chunk size.
+                large=io.BytesIO()
+                Image.frombytes("RGB",(512,512),hashlib.shake_256(b"receipt-fixture").digest(512*512*3)).save(large,format="PNG")
+                raw=large.getvalue()
+                limit=control.RECEIPT_CHUNK_BYTES
+                assert limit<len(raw)<2*limit
+                first={"id":cid,"expected_key":None,"receipt_key":"c"*32,"offset":0,"total":len(raw),"receipt":raw[:limit],"replace":True}
+                final={"id":cid,"expected_key":None,"receipt_key":"c"*32,"upload_length":len(raw)}
+                await call(control.draft_receipt,"checks/draft/receipt","foreign",first,403,binary=True)
+                assert (await call(control.draft_receipt,"checks/draft/receipt","auditor",first,binary=True))["offset"]==limit
+                assert (await call(control.draft_receipt,"checks/draft/receipt","auditor",dict(first,replace=False),binary=True))["offset"]==limit
+                await call(control.draft_receipt,"checks/draft/receipt","auditor",dict(first,receipt=b"x"*limit),409,binary=True)
+                await call(control.draft_receipt,"checks/draft/receipt","auditor",dict(first,receipt_key="d"*32,replace=False),409,binary=True)
+                await call(control.draft_receipt,"checks/draft/receipt","auditor",final,409)
+                assert await conn.fetchval("SELECT count(*) FROM control_draft_receipts WHERE check_id=$1",cid)==0
+                assert "receipt_key" not in await call(control.check_draft,"checks/draft","mobile",{"id":cid})
+                await call(control.receipt_file,"receipts/file","admin",{"id":str(cid)},404)
+                second=dict(first,offset=limit,receipt=raw[limit:],replace=False)
+                assert (await call(control.draft_receipt,"checks/draft/receipt","auditor",second,binary=True))["offset"]==len(raw)
+                assert (await call(control.draft_receipt,"checks/draft/receipt","auditor",second,binary=True))["offset"]==len(raw)
+                assert (await call(control.draft_receipt,"checks/draft/receipt","auditor",final))["receipt_key"]=="c"*32
+                assert (await call(control.draft_receipt,"checks/draft/receipt","auditor",final))["receipt_key"]=="c"*32
+                assert await conn.fetchval("SELECT count(*) FROM control_receipt_uploads WHERE check_id=$1",cid)==0
+                stored=await conn.fetchval("SELECT content FROM control_draft_receipts WHERE check_id=$1 AND user_id=983002",cid)
+                with Image.open(io.BytesIO(stored)) as actual, Image.open(io.BytesIO(raw)) as original:
+                    assert actual.size==original.size and actual.tobytes()==original.tobytes()
                 await call(control.complete_check,"checks/complete","auditor",dict(body,receipt_key="c"*32))
                 assert await conn.fetchval("SELECT count(*) FROM control_draft_receipts WHERE check_id=$1",cid)==0
                 assert await conn.fetchval("SELECT count(*) FROM control_check_receipts WHERE check_id=$1",cid)==1

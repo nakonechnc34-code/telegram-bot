@@ -100,3 +100,81 @@ def test_request_logs_use_route_templates_not_request_identifiers(status, caplog
     assert str(status) in caplog.text
     for private in ("synthetic-private-document", "192.0.2.7", "synthetic-private-exception"):
         assert private not in caplog.text
+
+
+def test_sentry_event_uses_allowlist_not_redaction(monkeypatch):
+    import json
+    import app
+
+    monkeypatch.setattr(app.config, "APP_ENV", "staging")
+    marker = "synthetic-confidential-value"
+    original = {
+        "event_id": "a" * 32,
+        "message": marker,
+        "request": {"url": marker, "headers": {"Authorization": marker}, "data": marker},
+        "user": {"id": marker, "ip_address": marker},
+        "exception": {"values": [{"value": marker, "stacktrace": {"frames": [{"vars": {"key": marker}}]}}]},
+        "breadcrumbs": {"values": [{"message": marker}]},
+        "extra": {"secret": marker},
+        "contexts": {"private": marker},
+        "tags": {"private": marker},
+        "unknown_future_field": marker,
+    }
+    safe = app._sentry_safe_event(original, {"private": marker})
+    assert safe == {
+        "event_id": "a" * 32,
+        "platform": "python",
+        "level": "error",
+        "environment": "staging",
+        "release": "app@1.2.0",
+        "message": "WOKKER application error",
+        "fingerprint": ["wokker-sanitized-error"],
+    }
+    assert marker not in json.dumps(safe)
+    assert app._sentry_drop(original, {}) is None
+
+
+def test_sentry_initialization_disables_automatic_collection(monkeypatch):
+    import sentry_sdk
+    from unittest.mock import Mock
+    import app
+
+    init = Mock()
+    monkeypatch.setattr(sentry_sdk, "init", init)
+    monkeypatch.setattr(app.config, "SENTRY_DSN", None)
+    app._init_sentry()
+    init.assert_not_called()
+    monkeypatch.setattr(app.config, "SENTRY_DSN", "synthetic-dsn")
+    app._init_sentry()
+    options = init.call_args.kwargs
+    for name in ("default_integrations", "auto_enabling_integrations", "send_default_pii",
+                 "include_local_variables", "auto_session_tracking"):
+        assert options[name] is False
+    assert options["max_request_body_size"] == "never"
+    assert options["max_breadcrumbs"] == 0
+    assert options["traces_sample_rate"] is None
+    assert options["profiles_sample_rate"] == 0.0
+    assert options["before_send"] is app._sentry_safe_event
+    assert options["before_send_transaction"] is app._sentry_drop
+    assert options["before_breadcrumb"] is app._sentry_drop
+
+
+@pytest.mark.parametrize("configured", [False, True])
+def test_sentry_capture_only_constant_message_and_failure_is_nonfatal(monkeypatch, configured):
+    import sentry_sdk
+    from unittest.mock import Mock
+    import app
+
+    capture = Mock(side_effect=RuntimeError("synthetic transport error"))
+    monkeypatch.setattr(sentry_sdk, "capture_message", capture)
+    monkeypatch.setattr(app.config, "SENTRY_DSN", "synthetic-dsn" if configured else None)
+    response = asyncio.run(app.error_middleware(
+        SimpleNamespace(path="/api/sales/private-id", method="GET"),
+        AsyncMock(side_effect=RuntimeError("synthetic private data")),
+    ))
+    assert response.status == 500
+    assert b"synthetic private data" not in response.body
+    if configured:
+        capture.assert_called_once_with("WOKKER application error", level="error")
+    else:
+        capture.assert_not_called()

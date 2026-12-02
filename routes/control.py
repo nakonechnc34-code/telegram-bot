@@ -1134,6 +1134,7 @@ async def receipt_upload_access(conn, cid, scope, user):
 
 async def receive_receipt_chunk(request,user):
     """Persist acknowledged byte ranges privately; replay never appends twice."""
+    started=time.monotonic()
     try:
         raw=[request.headers.get(h,"") for h in ("X-Control-Check-Id","X-Control-Chunk-Offset","X-Control-Upload-Length")]
         if any(not v.isascii() or not v.isdecimal() or len(v)>19 for v in raw):
@@ -1157,8 +1158,12 @@ async def receive_receipt_chunk(request,user):
         return receipt_upload_error("upload_interrupted",408)
     except (ValueError,TypeError):
         return receipt_upload_error("invalid_receipt",400)
-    scope=await restaurant_scope(user)
+    logging.info("CONTROL receipt chunk read: offset=%d bytes=%d total_bytes=%d elapsed_ms=%d",offset,length,total,round((time.monotonic()-started)*1000))
     uid=user["user_id"]
+    user=await control_user(request)
+    if not user or user["user_id"]!=uid:
+        return receipt_upload_error("forbidden",403)
+    scope=await restaurant_scope(user)
     async with db.get_pool(request.app).acquire() as conn:
         async with conn.transaction():
             _,error=await receipt_upload_access(conn,cid,scope,user)
@@ -1193,6 +1198,7 @@ async def receive_receipt_chunk(request,user):
                     received+=length
                 else:
                     return receipt_upload_error("upload_conflict",409)
+    logging.info("CONTROL receipt chunk acknowledged: offset=%d total_bytes=%d elapsed_ms=%d",received,total,round((time.monotonic()-started)*1000))
     return web.json_response({"offset":received},headers=NO_STORE)
 
 
@@ -1426,6 +1432,7 @@ async def complete_check(request):
             phase("report_and_tasks_written")
             if receipt_required(definition):
                 await conn.execute("DELETE FROM control_draft_receipts WHERE check_id=$1",row["id"])
+                await conn.execute("DELETE FROM control_receipt_uploads WHERE check_id=$1",row["id"])
             phase("commit_transaction")
         phase("transaction_committed")
     logging.info("CONTROL completion committed: elapsed_ms=%d staged_receipt=%s",round((time.monotonic()-started)*1000),bool(body.get("receipt_key")))

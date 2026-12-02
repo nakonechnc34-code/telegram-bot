@@ -91,6 +91,17 @@ for(const width of [1440,390]){
     await expect(page.locator('#monthly-accrual-rows tr').first().locator('td').nth(1)).toContainText('Территория ТУ №10');
     await expect(page.locator('#monthly-accrual-rows tr').first().locator('td').nth(7)).toHaveCSS('white-space','nowrap');
     await expect(page.locator('#monthly-total')).toHaveText(/6\s600,02 ₽/);
+    // Preserve the full financial totals without wrapping at desktop sizes.
+    const totals=page.locator('#monthly-accrual-summary strong');
+    await expect(totals).toHaveCount(3);
+    if(width===1440){
+      for(const total of await totals.all()){
+        await expect(total).toHaveCSS('white-space','nowrap');
+        await expect(total).toHaveCSS('overflow-x','auto');
+        expect(await total.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
+      }
+    }
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     await page.locator('#monthly-accrual-territory').selectOption('20');
     await expect(page.locator('#monthly-accrual-rows tr')).toHaveCount(1);
     await expect(page.locator('#monthly-total')).toHaveText(/3\s300,01 ₽/);

@@ -122,3 +122,17 @@ body{background:var(--control-bg);color:var(--control-ink);font:14px/1.5 system-
 .check-registry-pagination{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:8px 0}
 #checksPanel #checkStatus{min-height:1em;font-size:13px;margin:6px 0;color:var(--control-muted)}
 #checksPanel #checkForm:not([hidden]){margin-top:16px;border-top:1px solid var(--control-line);padding-top:16px}
+
+.email-toggle{display:flex;align-items:flex-start;gap:9px;margin:12px 0;font-weight:600;font-size:13px}
+.email-toggle input[type=checkbox]{width:17px;min-width:17px;height:17px;min-height:17px;margin:2px 0;accent-color:#c91e2b}
+.email-rules{display:grid;gap:10px;margin:14px 0}
+.email-rule{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;padding:12px;border:1px solid #e1e6ed;border-radius:10px;background:#f8f9fb;align-items:end}
+.email-rule label{display:block;font-size:12px;font-weight:600;min-width:0;margin:0}
+.email-rule label input,.email-rule label select{width:100%;margin-top:5px;min-width:0}
+.email-rule button{min-height:38px;align-self:end}
+.email-history{margin-top:12px;max-height:420px;overflow:auto}
+.email-history-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 12px;border-bottom:1px solid #e1e6ed;padding:12px 0;font-size:12px;overflow-wrap:anywhere}
+#controlSettingsContent .email-history-row strong{font-size:13px}
+#controlSettingsContent .email-rule [hidden]{display:none!important}
+#controlSettingsContent h3:not(:first-child){margin-top:20px}
+@media(max-width:850px){.email-rule,.email-history-row{grid-template-columns:1fr}}

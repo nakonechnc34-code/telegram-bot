@@ -978,3 +978,42 @@ test('Authorized manager returns a visit to its original auditor from a separate
  await dialog.getByRole('button',{name:'Закрыть',exact:true}).click();
  await expect(dialog).toHaveCount(0);
 });
+
+
+test('CONTROL email routing is visible only to authorized managers and requires explicit recipient confirmation',async({page})=>{
+ await page.setViewportSize({width:1440,height:960});
+ let privileged=true,saved=null;const requests=[];
+ const settings={enabled:false,resubmit:true,revision:0,rules:[],smtp_configured:false,restaurants:[{key:'a',name:'Океания'}],managers:[{id:'12',name:'ТУ тест'}],history:[]};
+ await mount(page,(key,req)=>{
+  if(key==='me')return{full_name:'CI',client_kind:'desktop',can_manage_reports:privileged};
+  if(key==='restaurants')return{restaurants:settings.restaurants};
+  if(key==='analytics')return{summary:{average_score:null,completed:0,tasks_created:0,critical_tasks:0,overdue_now:0},restaurants:[]};
+  if(key==='analytics/trends')return{current:{average_score:null},previous:{average_score:null},daily:[]};
+  if(key==='settings')return{position:'HR',scope:'network',capabilities:{},rating_weights:{},timezone:'Europe/Moscow'};
+  if(key==='email/settings'){requests.push(key);return settings}
+  if(key==='email/settings/save'){saved=req.postDataJSON();return{...settings,...saved,revision:1}}
+  return{};
+ });
+ await page.addInitScript(()=>sessionStorage.setItem('wokker_control_token','test'));
+ await page.goto('http://control-v3.test/control');
+ await page.locator('#controlSettings').click();
+ const panel=page.locator('.settings-group').filter({has:page.getByRole('heading',{name:'Рассылка отчётов на почту',exact:true})});
+ await expect(panel).toBeVisible();
+ await expect(panel).toContainText('Почтовый сервис не настроен');
+ await panel.getByRole('button',{name:'Добавить получателя'}).click();
+ await panel.getByLabel('Электронная почта').fill('audit@example.com');
+ await panel.getByLabel('Ресторан',{exact:true}).selectOption('a');
+ await panel.getByLabel('Автоматическая отправка завершённых отчётов').check();
+ await panel.getByRole('button',{name:'Сохранить настройки рассылки'}).click();
+ await expect(panel).toContainText('Подтвердите полномочия');
+ expect(saved).toBeNull();
+ await panel.getByLabel('Подтверждаю, что получатели уполномочены',{exact:false}).check();
+ await panel.getByRole('button',{name:'Сохранить настройки рассылки'}).click();
+ await expect(panel).toContainText('Настройки сохранены.');
+ expect(saved).toEqual({enabled:true,resubmit:true,revision:0,rules:[{email:'audit@example.com',scope:'restaurant',restaurant_key:'a',manager_id:'',category:'all'}],acknowledged:true});
+ await fitsViewport(page);await capture(page,'control-email-settings');
+ privileged=false;await page.reload();await page.locator('#controlSettings').click();
+ await expect(page.getByRole('heading',{name:'Ваши права доступа'})).toBeVisible();
+ await expect(panel).toHaveCount(0);
+ expect(requests).toHaveLength(1);
+});

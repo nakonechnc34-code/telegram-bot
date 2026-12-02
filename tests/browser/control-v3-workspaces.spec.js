@@ -176,6 +176,24 @@ test('Mobile audit saves, restores, reports and submits correction '+mobileWidth
   Object.defineProperty(navigator,'share',{configurable:true,value:async data=>{window.sharedPDF={keys:Object.keys(data),name:data.files[0].name,type:data.files[0].type,bytes:await data.files[0].text()}}});
  });
  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0uUAAAAASUVORK5CYII=','base64');
+ // Valid, noisy RGB PNG whose original bytes are larger than one transport chunk.
+ const largeReceipt=(()=>{
+  if(mobileWidth!==320)return png;
+  const {createHash}=require('node:crypto'),{deflateSync}=require('node:zlib');
+  const pixels=createHash('shake256',{outputLength:512*512*3}).update('receipt-test').digest();
+  const scan=Buffer.alloc(512*(512*3+1));
+  for(let y=0;y<512;y++)pixels.copy(scan,y*1537+1,y*1536,(y+1)*1536);
+  function chunk(type,data){
+   const content=Buffer.concat([Buffer.from(type),data]);
+   let crc=0xffffffff;
+   for(const byte of content){crc^=byte;for(let i=0;i<8;i++)crc=(crc>>>1)^((crc&1)?0xedb88320:0)}
+   const head=Buffer.alloc(4),tail=Buffer.alloc(4);
+   head.writeUInt32BE(data.length);tail.writeUInt32BE((crc^0xffffffff)>>>0);
+   return Buffer.concat([head,content,tail]);
+  }
+  const ihdr=Buffer.alloc(13);ihdr.writeUInt32BE(512,0);ihdr.writeUInt32BE(512,4);ihdr[8]=8;ihdr[9]=2;
+  return Buffer.concat([png.subarray(0,8),chunk('IHDR',ihdr),chunk('IDAT',deflateSync(scan)),chunk('IEND',Buffer.alloc(0))]);
+ })();
  const definition={title:'Аудит кухни',receipt_required:true,sections:[{title:'Кухня',questions:[
   {text:'Маркировка',type:'yes_no_na',weight:5,required:true}
  ]},{title:'Температура',questions:[
@@ -188,7 +206,7 @@ test('Mobile audit saves, restores, reports and submits correction '+mobileWidth
  const pdfHeaders={'Content-Type':'application/pdf','Content-Disposition':`attachment; filename="WOKKER-Report-7.pdf"; filename*=UTF-8''${encodeURIComponent(pdfName)}`};
  let pdfDownloads=0;page.on('download',()=>pdfDownloads++);
  const error=(status,error)=>({__response:{status,json:{error}}});
- let receiptAttempts=0;
+ let receiptAttempts=0,chunkKey=null,received=0;const chunkOffsets=[];let lostChunkAck=false;
  const handler=(key,req)=>{
   const headers=req.headers();
   const binary=key==='checks/draft/receipt'&&headers['content-type']==='application/octet-stream';
@@ -197,6 +215,21 @@ test('Mobile audit saves, restores, reports and submits correction '+mobileWidth
   if(key==='checks'){const result={checks:[{...check,completed_at:completed?'2090-01-01T11:00:00Z':null,score:completed?50:null}]};return completed?historyGate.then(()=>result):result}
   if(key==='checks/draft')return completed?error(409,'already_completed'):{draft,revision,photo_keys:photos,...(stagedReceipt?{receipt_key:stagedReceipt}:{})};
   if(key==='checks/draft/receipt'){
+   if(mobileWidth===320&&binary&&headers['x-control-chunk-offset']!==undefined){
+    const offset=Number(headers['x-control-chunk-offset']);chunkOffsets.push(offset);
+    expect(body.expected_key).toBe(null);expect(body.id).toBe(check.id);
+    expect(Number(headers['x-control-upload-length'])).toBe(largeReceipt.length);
+    if(chunkKey===null)chunkKey=body.receipt_key;
+    expect(body.receipt_key).toBe(chunkKey);
+    expect(body.receipt).toEqual(largeReceipt.subarray(offset,Math.min(offset+512*1024,largeReceipt.length)));
+    if(offset===received)received+=body.receipt.length;
+    if(offset>0&&!lostChunkAck){lostChunkAck=true;return error(503,'response_unavailable')}
+    return{offset:received};
+   }
+   if(mobileWidth===320&&!binary&&body.upload_length){
+    expect(body.upload_length).toBe(received);expect(body.receipt_key).toBe(chunkKey);expect(body.expected_key).toBe(null);
+    stagedReceipt=chunkKey;return{receipt_key:stagedReceipt};
+   }
    expect(body.expected_key).toBe(stagedReceipt);
    if(body.receipt_key){expect(binary).toBe(true);expect(body.id).toBe(check.id);expect(body.receipt).toEqual(png);expect(body.receipt_key).toMatch(/^[a-f0-9]{32}$/)}else expect(body.receipt).toBeUndefined();
    receiptAttempts++;
@@ -254,14 +287,15 @@ test('Mobile audit saves, restores, reports and submits correction '+mobileWidth
  await receiptButton.click();
  await page.getByRole('dialog',{name:'Источник фотографии'}).getByRole('button',{name:'Отмена',exact:true}).click();
  await expect(page.getByRole('dialog',{name:'Источник фотографии'})).toHaveCount(0);
- await choosePhoto(page,receiptButton,{name:'receipt.png',mimeType:'image/png',buffer:png},mobileWidth===390?'gallery':'camera');
+ await choosePhoto(page,receiptButton,{name:'receipt.png',mimeType:'image/png',buffer:largeReceipt},mobileWidth===390?'gallery':'camera');
  if(mobileWidth===430){
   await expect(page.locator('#view')).toContainText('Чек изменён в другой сессии');
   expect(requests.filter(x=>x[0]==='checks/draft/receipt')).toHaveLength(1);
   await choosePhoto(page,receiptButton,{name:'receipt.png',mimeType:'image/png',buffer:png},'gallery');
  }
  await expect(page.locator('#view')).toContainText('Чек сохранён');
- expect(requests.filter(x=>x[0]==='checks/draft/receipt')).toHaveLength(mobileWidth===430?2:1);
+ expect(requests.filter(x=>x[0]==='checks/draft/receipt')).toHaveLength(mobileWidth===320?4:mobileWidth===430?2:1);
+ if(mobileWidth===320)expect(chunkOffsets).toEqual([0,512*1024,512*1024]);
  expect(completed).toBe(false);
  await page.getByRole('button',{name:'Завершить проверку'}).click();
  try{

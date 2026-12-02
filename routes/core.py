@@ -624,6 +624,7 @@ async def handle_admin_upload(request):
 
     file_path = None
     created = False
+    completed = False
     try:
         reader = await request.multipart()
         field = await reader.next()
@@ -641,23 +642,38 @@ async def handle_admin_upload(request):
         os.makedirs(upload_dir, exist_ok=True)
         file_path = os.path.join(upload_dir, new_name)
 
-        with open(file_path, "xb") as f:
-            created = True
+        # Multipart streaming must enforce its own byte limit; it does not
+        # rely on request.read() or the claimed Content-Length.
+        max_upload_bytes = 20 * 1024 * 1024
+        size = 0
+        fd = os.open(file_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        created = True
+        with os.fdopen(fd, "wb") as f:
             while True:
                 chunk = await field.read_chunk()
                 if not chunk:
                     break
+                size += len(chunk)
+                if size > max_upload_bytes:
+                    return web.json_response({"error": "file_too_large"}, status=413)
                 f.write(chunk)
+        if not size:
+            return web.json_response({"error": "invalid_file"}, status=400)
         await _run(register_upload_owner, new_name, admin["user_id"])
+        completed = True
         return web.json_response({"ok": True, "url": f"/uploads/{new_name}", "name": filename})
     except Exception as e:
-        if created and file_path:
-            try:
-                os.unlink(file_path)
-            except OSError:
-                logging.warning("Upload cleanup failed")
         logging.error("Upload error: %s", type(e).__name__)
         return web.json_response({"error": "upload_failed"}, status=500)
+    finally:
+        # Also clean up interrupted requests (CancelledError is not Exception).
+        if created and not completed and file_path:
+            try:
+                os.unlink(file_path)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                logging.warning("Upload cleanup failed")
 
 
 @routes.get('/uploads/{filename}')

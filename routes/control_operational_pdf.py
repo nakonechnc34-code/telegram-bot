@@ -338,12 +338,12 @@ class Layout:
             meta=key_label(v["key"])+" · "+v["section"]+(" · Критическое" if v["critical"] else "")
             ids=[pid for pid in (v.get("before_photo_ids") or [v.get("before_photo_id")]) if pid]
             has_photo=bool(ids)
-            # Compact status row when no evidence or comment was supplied.
+            # The chapter heading already identifies every compact row as a violation.
             # Keep critical/repeat metadata and privacy notice without an empty photo panel.
             if not has_photo and not comment:
-                tw=CW-130
+                tw=CW-18
                 compact=key_label(v["key"])+" · "+title
-                note=meta+" · "+label
+                note=v["section"]+(" · Критическое" if v["critical"] else "")+" · "+label
                 if self.r.get("privacy_pending"):
                     note+=" · Материалы на согласовании"
                 th=self.paragraph(compact,tw,10,"OpS").wrap(tw,H)[1]
@@ -351,7 +351,6 @@ class Layout:
                 height=max(30,th+mh+15)
                 if height>500:
                     self.flow(compact,font="OpS")
-                    self.flow("Нарушение",size=9,font="OpB",color=RED)
                     self.flow(note,size=8,color=MUTED)
                     continue
                 self.ensure(height+3)
@@ -359,7 +358,6 @@ class Layout:
                 self.rect(M,y,CW,height,"#FFF1F2",r=3)
                 yy=y+5+self.para(M+9,y+5,compact,tw,10,"OpS")
                 self.para(M+9,yy+3,note,tw,8,color=MUTED)
-                self.text(W-M-9,y+8,"Нарушение",9,"OpB",RED,"right")
                 self.line(M,y+height,W-M,y+height)
                 self.y+=height+3
                 continue

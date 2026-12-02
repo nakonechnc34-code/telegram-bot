@@ -60,7 +60,6 @@ function render(r){
   const line=add(box,'div','','violation-line');
   const number=String(v.key||'').split(':').map(n=>/^\d+$/.test(n)?String(Number(n)+1):n).join('.');
   add(line,'strong',(number?number+' · ':'')+v.text+(v.critical?' · Критическое':''));
-  if(compact)add(line,'span','Нарушение','failed');
   if(v.comment)add(box,'p',v.comment);
   const meta=t?(labels[t.status]||'Нет данных')+' · Срок: '+date(t.due_at)+(t.overdue?' · Просрочено':''):'Сведения об исправлении недоступны.';
   add(box,'p',meta,t?.overdue?'overdue':'muted');

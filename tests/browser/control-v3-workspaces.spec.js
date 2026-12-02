@@ -920,15 +920,16 @@ for(const kind of ['desktop','mobile']){
 test('Private receipt registry shows audit and restaurant, previews and downloads only with access',async({page})=>{
  await page.setViewportSize({width:1440,height:960});
  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0uUAAAAASUVORK5CYII=','base64');
- let allowed=false;const calls=[];
+ let allowed=false,manage=false,deleted=false;const calls=[];const created_at='2026-12-01T10:01:00Z';
  await mount(page,(key,req)=>{
   calls.push(key);
-  if(key==='me')return{full_name:'Тест',client_kind:'desktop',can_view_receipts:allowed};
+  if(key==='me')return{full_name:'Тест',client_kind:'desktop',can_view_receipts:allowed,can_delete_receipts:manage};
   if(key==='restaurants')return{restaurants:[]};
   if(key==='analytics')return{summary:{average_score:null,completed:0,tasks_created:0,critical_tasks:0,overdue_now:0},restaurants:[]};
   if(key==='analytics/trends')return{current:{average_score:null},previous:{average_score:null},daily:[]};
-  if(key==='receipts'){expect(allowed).toBe(true);return{receipts:[{id:'42',title:'Аудит сервиса',restaurant_name:'Ресторан А3',completed_at:'2026-12-01T10:00:00Z'}],more:false}}
+  if(key==='receipts'){expect(allowed).toBe(true);return{receipts:deleted?[]:[{id:'42',title:'Аудит сервиса',restaurant_name:'Ресторан А3',completed_at:'2026-12-01T10:00:00Z',created_at,auditor_name:'Тестовый аудитор'}],more:false}}
   if(key==='receipts/file'){expect(allowed).toBe(true);expect(req.postDataJSON()).toEqual({id:'42'});expect(req.headers().authorization).toBe('Bearer test');return{__response:{contentType:'image/png',body:png}}}
+  if(key==='receipts/delete'){expect(manage).toBe(true);expect(req.postDataJSON()).toEqual({id:'42',created_at});deleted=true;return{ok:true}}
   return{};
  });
  await page.addInitScript(()=>sessionStorage.setItem('wokker_control_token','test'));
@@ -940,13 +941,26 @@ test('Private receipt registry shows audit and restaurant, previews and download
  await page.locator('#receipts').click();
  await expect(page.locator('#receiptsList')).toContainText('Аудит сервиса');
  await expect(page.locator('#receiptsList')).toContainText('Ресторан А3');
- await page.getByRole('button',{name:'Посмотреть',exact:true}).click();
+ await page.locator('#receiptsList tbody tr').click();
+ const modal=page.getByRole('dialog',{name:'Кассовый чек №42'});
+ await expect(modal).toContainText('Тестовый аудитор');
+ await expect(modal).toContainText('13:00');
+ await expect(modal.getByRole('button',{name:'Удалить чек'})).toHaveCount(0);
  await expect(page.getByAltText('Чек аудита №42')).toBeVisible();
  const download=page.waitForEvent('download');
- await page.getByRole('button',{name:'Скачать',exact:true}).click();
+ await page.getByRole('button',{name:'Скачать чек',exact:true}).click();
  expect((await download).suggestedFilename()).toBe('WOKKER-чек-42.png');
+ await page.keyboard.press('Escape');
+ await expect(modal).toHaveCount(0);
  await page.locator('#home').click();
  await expect(page.locator('#receiptPreview img')).toHaveCount(0);
+ manage=true;await page.reload();await page.locator('#receipts').click();
+ await page.getByRole('button',{name:'Открыть чек'}).click();
+ page.once('dialog',d=>d.dismiss());await modal.getByRole('button',{name:'Удалить чек'}).click();
+ expect(deleted).toBe(false);await expect(modal).toBeVisible();
+ page.once('dialog',d=>d.accept());await modal.getByRole('button',{name:'Удалить чек'}).click();
+ await expect(modal).toHaveCount(0);await expect(page.locator('#receiptsStatus')).toContainText('Чек удалён');
+ await expect(page.locator('#receiptsList tbody tr')).toHaveCount(0);
  allowed=false;await page.reload();
  await expect(page.locator('#receipts')).toBeHidden();
 });

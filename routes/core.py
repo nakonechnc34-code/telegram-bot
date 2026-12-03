@@ -11,7 +11,7 @@ from config import (
     CACHE_TTL_RESTAURANTS, CACHE_TTL_MEDBOOK_REF, CACHE_TTL_NEWS
 )
 from utils.auth_helpers import (
-    get_admin_user, get_auth_user, denied, require_perm, _is_hr_or_super, _is_tu, _sync_get_tu_rests, _sync_user_has_perm
+    get_admin_user, get_auth_user, denied, require_perm, _is_hr_or_super, _is_tu, _sync_get_tu_rests, admin_panel_allowed
 )
 from utils.security import hash_password, verify_password
 from routes.medbooks import (
@@ -19,6 +19,7 @@ from routes.medbooks import (
 )
 from routes.users import _sync_dashboard_stats
 from utils.workspace_permissions import workspace_permission_summary
+from routes.timesheet import timesheet_allowed
 from utils.common import safe_int, safe_int as _safe_int
 from middleware.cache import get_cached, set_cached, clear_cache
 
@@ -136,10 +137,10 @@ async def handle_bootstrap(request):
         "restaurant": restaurant_name or "—",
         "restaurant_key": restaurant_key,
         "is_certified": bool(u.get("is_certified")),
-        "is_admin": bool(u.get("is_admin")),
+        "is_admin": admin_panel_allowed(u),
         "hire_date": u.get("hire_date") or "—",
         "citizenship_name": u.get("citizenship_name") or "—",
-        "can_access_timesheet": _sync_user_has_perm(u, "timesheet_access"),
+        "can_access_timesheet": timesheet_allowed(u),
     }
 
     mb = u.get("medbook") or {}
@@ -460,7 +461,9 @@ def _sync_list_admins():
             cur.execute(
                 "SELECT user_id, login, full_name, position, permissions, "
                 "COALESCE(is_admin, FALSE) AS is_admin, COALESCE(is_super_admin, FALSE) AS is_super_admin "
-                "FROM users WHERE COALESCE(is_admin, FALSE) = TRUE AND COALESCE(is_fired, FALSE) = FALSE ORDER BY user_id"
+                "FROM users WHERE (COALESCE(is_admin, FALSE) OR COALESCE(is_super_admin, FALSE)) "
+                "AND COALESCE(is_fired, FALSE) = FALSE "
+                "AND LOWER(BTRIM(COALESCE(position, ''))) <> 'тайный гость' ORDER BY user_id"
             )
             return [dict(r) for r in cur.fetchall()]
 
@@ -520,7 +523,8 @@ async def handle_admin_set_permissions(request):
                     "UPDATE users SET permissions = %s WHERE user_id = %s "
                     "AND COALESCE(is_admin, FALSE) = TRUE "
                     "AND COALESCE(is_super_admin, FALSE) = FALSE "
-                    "AND COALESCE(is_fired, FALSE) = FALSE",
+                    "AND COALESCE(is_fired, FALSE) = FALSE "
+                    "AND LOWER(BTRIM(COALESCE(position, ''))) <> 'тайный гость'",
                     (Json(cleaned), uid),
                 )
                 if cur.rowcount != 1:

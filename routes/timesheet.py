@@ -38,14 +38,32 @@ def _sync_timesheet_session(token):
             return cur.fetchone()
 
 def _timesheet_role_allowed(user):
-    return not user.get('is_fired') and not _private_guest(user) and (_is_hr_or_super(user) or _is_tu(user))
+    return not user.get('is_fired') and not _private_guest(user) and (user.get("is_admin") or _is_hr_or_super(user) or _is_tu(user))
+
+
+def timesheet_allowed(user):
+    return bool(user and _timesheet_role_allowed(user) and _sync_user_has_perm(user, "timesheet_access"))
+
+
+# Delegating platform entry to an ordinary admin must not delegate payroll,
+# staff editing or approval. These entry points already apply scoped reads.
+_BASIC_ADMIN_ATTENDANCE_READS = frozenset({
+    ("GET", "/api/timesheet/workspace"),
+    ("POST", "/api/timesheet/restaurants"),
+    ("POST", "/api/timesheet/matrix"),
+})
+
 
 async def _timesheet_user(request):
     token = await _extract_token(request, allow_query=False)
     user = await _run(_sync_timesheet_session, token) if token else None
     if not user:
         return None, 401
-    if not _timesheet_role_allowed(user) or not _sync_user_has_perm(user, "timesheet_access"):
+    if not timesheet_allowed(user):
+        return None, 403
+    if not (_is_hr_or_super(user) or _is_tu(user)) and (
+        (request.method, request.path) not in _BASIC_ADMIN_ATTENDANCE_READS
+    ):
         return None, 403
     return user, None
 
@@ -74,7 +92,7 @@ async def timesheet_login(request):
     user = await _run(_sync_get_user_by_login, data["login"])
     if not user or not verify_password(data["password"], user.get("password_hash") or ""):
         return web.json_response({"error":"Неверный логин или пароль"}, status=401)
-    if not _timesheet_role_allowed(user) or not _sync_user_has_perm(user,"timesheet_access"):
+    if not timesheet_allowed(user):
         return web.json_response({"error":"Нет доступа к Табелю"}, status=403)
     _reset_rate_limit(ip)
     token = secrets.token_urlsafe(48)
@@ -506,7 +524,7 @@ def _sync_save_cell(user_id, target_uid, work_date, hours, status, restaurant_ke
             if not actor_row:
                 return "forbidden"
             actor = dict(zip([d[0] for d in cur.description], actor_row))
-            if not _timesheet_role_allowed(actor) or not _sync_user_has_perm(actor, "timesheet_access"):
+            if not timesheet_allowed(actor):
                 return "forbidden"
             if not _is_hr_or_super(actor):
                 cur.execute("""SELECT u.restaurant_key FROM users u WHERE u.user_id = %s

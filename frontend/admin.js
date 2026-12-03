@@ -124,12 +124,12 @@ function workspaceAssignedPermission(permissions, key) {
     if(!p||typeof p!=='object'||Array.isArray(p)||!Object.hasOwn(p,key))return false;
     const value=p[key];
     // Sales and CONTROL require literal boolean true. Other grants follow the server's legacy parser.
-    if(['sales_access','control_access','control_view_all','control_manage','control_receipts_view'].includes(key))return value===true;
+    if(['admin_access','academy_access','sales_access','control_access','control_view_all','control_manage','control_receipts_view'].includes(key))return value===true;
     return value===true||value===1||value==='1'||(typeof value==='string'&&value.toLowerCase()==='true');
 }
 function hasPerm(perm) {
     if (!ME) return false;
-    if (['sales_access','timesheet_access','control_access','control_view_all','control_manage'].includes(perm)) {
+    if (['admin_access','academy_access','academy_edit','sales_access','timesheet_access','control_access','control_view_all','control_manage','control_receipts_view'].includes(perm)) {
         return ['role','direct'].includes(workspacePermissionCell(ME,perm));
     }
     if (ME.is_super_admin || isHR()) return true;
@@ -688,9 +688,8 @@ async function openEditUser(uid) {
             <div class="form-group"><label>Табельный номер</label><input class="form-input" id="ed-persnum" value="${esc(user.personnel_number||'')}"></div>
             <div class="form-group"><label>Тип оплаты</label><select class="form-select" id="ed-payment"><option value="hourly" ${user.payment_type==='hourly'?'selected':''}>Почасовая</option><option value="fixed" ${user.payment_type==='fixed'?'selected':''}>Фиксированный оклад</option></select></div>
         </div>
-        ${isSuperAdmin() && !user.is_super_admin ? `<div class="form-group"><label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="ed-isadmin" ${user.is_admin?'checked':''}> Права администратора</label></div>` : ''}
+        ${isSuperAdmin() && !user.is_super_admin ? `<div class="form-group"><label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="ed-isadmin" ${user.is_admin?'checked':''}> Права администратора</label><p class="form-hint">Вход в платформы назначается отдельно в разделе «Администраторы».</p></div>` : ''}
         ${(isSuperAdmin() || isHR()) && !user.is_super_admin && !user.is_fired ? `<div class="form-group" id="ed-guest-control-group" hidden><label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="ed-guest-control" ${user.permissions?.control_access===true?'checked':''}> Доступ к WOKKER CONTROL</label><p class="form-hint">Разрешает вход тайному гостю и назначение проверок. Не выдаёт права администратора.</p></div>` : ''}
-        ${isSuperAdmin() && !user.is_fired ? (user.is_super_admin ? `<div class="form-group"><label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" checked disabled> CONTROL: просмотр и скачивание чеков</label><p class="form-hint">Полный доступ по роли супер-администратора.</p></div>` : `<div class="form-group"><label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="ed-receipts" ${workspaceAssignedPermission(user.permissions,"control_receipts_view")?'checked':''}> CONTROL: просмотр и скачивание чеков</label><p class="form-hint">Отдельное право. Не предоставляет вход в CONTROL или доступ к другим ресторанам.</p></div>`) : ''}
         <div class="form-hint" id="ed-error"></div>
     `, `<button class="btn btn--ghost" onclick="closeModal()">Отмена</button><button class="btn btn--primary" id="ed-save">Сохранить</button>`);
 
@@ -721,7 +720,6 @@ async function openEditUser(uid) {
         const pw = $('ed-password').value; if (pw) updates.password = pw;
         if (isSuperAdmin() && !user.is_super_admin && $('ed-isadmin').checked!==!!user.is_admin) updates.is_admin = $('ed-isadmin').checked;
         if (guestSelected() && $('ed-guest-control')) updates.guest_control_access = $('ed-guest-control').checked;
-        if ($('ed-receipts') && $('ed-receipts').checked!==workspaceAssignedPermission(user.permissions,'control_receipts_view')) updates.control_receipts_view=$('ed-receipts').checked;
         try {
             await api('/api/admin/user/update', { user_id: uid, updates });
             clearCache();
@@ -2255,6 +2253,7 @@ async function loadAdmins() {
     $('page-content').innerHTML = `
         <div class="neu-card">
             <div class="neu-card__header"><div class="neu-card__header-title">Администраторы</div>${isSuperAdmin()?'<button type="button" class="btn btn--outline" id="workspace-permission-matrix">Матрица полномочий</button>':''}</div>
+            <p class="form-hint">Назначь роль в карточке сотрудника, затем выбери «Права» рядом с его именем. У супер-администратора вход во все платформы по роли.</p>
             <div id="admins-list"><div class="loading">Загрузка...</div></div>
         </div>`;
     try {
@@ -2313,7 +2312,7 @@ async function openWorkspacePermissionMatrix() {
         const keys=permissions.permissions;
         const names={role:'По роли',direct:'Назначено',none:'Нет',unknown:'Не подтверждено'};
         openModal('Матрица полномочий',
-            `<p class="workspace-matrix-note">Серверная сводка базовых разрешений и правил входа Sales, Табеля и CONTROL. Не заменяет проверку конкретной операции, территории или сессии.</p>
+            `<p class="workspace-matrix-note">Серверная сводка разрешений и правил входа в платформы WOKKER. Не заменяет проверку конкретной операции, территории или сессии.</p>
             <div class="workspace-matrix-legend"><span>По роли — наследуемое</span><span>Назначено — индивидуальное</span><span>Нет — отсутствует по этим правилам</span></div>
             <input id="wk-matrix-filter" class="form-input" placeholder="Поиск разрешения" aria-label="Поиск разрешения">
             <div class="workspace-matrix-scroll"><table class="t workspace-matrix"><thead><tr><th>Разрешение</th>${admins.map(a=>`<th>${esc(a.full_name||a.login||'—')}</th>`).join('')}</tr></thead><tbody>${keys.map(p=>`<tr data-wk-perm="${esc(p.key)}"><th scope="row">${esc(p.label||p.key)}</th>${admins.map(a=>{const state=workspacePermissionCell(a,p.key);return `<td><span class="wk-matrix-cell wk-matrix-${state}">${names[state]}</span></td>`;}).join('')}</tr>`).join('')}</tbody></table></div>`,
@@ -2343,14 +2342,17 @@ async function openEditPermissions(uid) {
     } catch (e) { toast('Ошибка загрузки списка прав', 'error'); return; }
     // Categories are presentation only. The server remains the source of permission keys.
     const groups = [
+        ['WOKKER User Admin', ['admin_access']],
+        ['WOKKER Sales', ['sales_access']],
+        ['WOKKER Табель', ['timesheet_access']],
+        ['WOKKER CONTROL', ['control_access','control_view_all','control_manage','control_receipts_view']],
+        ['WOKKER Academy', ['academy_access','academy_edit']],
         ['Сотрудники', ['users_create','users_edit','users_fire']],
         ['Медицинские книжки', ['medbook_edit','medbook_doctors_manage','medbook_tests_manage','medbook_vaccines_manage']],
         ['Рестораны и справочники', ['restaurant_tu','restaurant_create','restaurant_edit','positions_edit','citizenships_edit']],
         ['Новости и стандарты', ['news_write','news_edit','news_suggest','standards_edit']],
-        ['Коммуникации и обучение', ['faq_edit','questions_reply','certification_edit','academy_edit']],
-        ['Чек-листы', ['checklist_create','checklist_edit']],
-        ['Доступ к платформам', ['timesheet_access','sales_access']],
-        ['WOKKER CONTROL', ['control_access','control_view_all','control_manage','control_receipts_view']]
+        ['Коммуникации и обучение', ['faq_edit','questions_reply','certification_edit']],
+        ['Чек-листы', ['checklist_create','checklist_edit']]
     ];
     const known = new Set(groups.flatMap(g => g[1]));
     groups.push(['Другие разрешения', permsList.filter(p => !known.has(p.key)).map(p => p.key)]);
@@ -2363,7 +2365,7 @@ async function openEditPermissions(uid) {
             <div class="workspace-perm-grid">${list.map(p => `<label class="workspace-perm-item"><input type="checkbox" class="perm-checkbox" value="${escape(p.key)}" ${before.has(p.key) ? 'checked' : ''}><span>${escape(p.label)}</span></label>`).join('')}</div></fieldset>`;
     }).join('');
     openModal('Настройка прав администратора', `
-        <div class="workspace-perm-heading"><div><strong>${escape(meta.name)}</strong><p>Индивидуальные разрешения. Полномочия, наследуемые по роли, могут действовать независимо от этого списка.</p></div><output id="perm-count" aria-live="polite"></output></div>
+        <div class="workspace-perm-heading"><div><strong>${escape(meta.name)}</strong><p>Вход в каждую платформу назначается отдельно. Просмотр чеков требует также входа в CONTROL. Роль ограничивает действия внутри платформы.</p></div><output id="perm-count" aria-live="polite"></output></div>
         <div class="workspace-perm-toolbar"><input class="form-input" id="perm-search" type="search" placeholder="Поиск разрешений" aria-label="Поиск разрешений"><label><input id="perm-assigned" type="checkbox"> Только назначенные</label></div>
         <div id="perm-groups">${sections}</div><p id="perm-empty" hidden>Разрешения не найдены</p><div class="form-hint error" id="perm-error" role="alert"></div>
         `, `<button class="btn btn--ghost" id="perm-cancel">Отмена</button><button class="btn btn--primary" id="perm-save">Сохранить</button>`, {wide:true});

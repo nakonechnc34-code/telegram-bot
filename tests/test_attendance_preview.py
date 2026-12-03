@@ -534,14 +534,16 @@ def test_timesheet_role_permissions_at_login_and_existing_session_http():
     async def scenario():
         app = web.Application()
         app.router.add_post("/login", timesheet.timesheet_login)
-        app.router.add_get("/restaurants", timesheet.handle_timesheet_restaurants)
-        app.router.add_get("/workspace", timesheet.handle_workspace_settings)
-        app.router.add_post("/workspace", timesheet.handle_workspace_settings)
+        app.router.add_post("/api/timesheet/restaurants", timesheet.handle_timesheet_restaurants)
+        app.router.add_get("/api/timesheet/workspace", timesheet.handle_workspace_settings)
+        app.router.add_post("/api/timesheet/workspace", timesheet.handle_workspace_settings)
         app.router.add_get("/audit", timesheet.handle_workspace_audit)
         app.router.add_get("/reports", timesheet.handle_report_center)
         cases = [
             ("super", {"is_super_admin": True}, True, True),
-            ("hr", {"is_admin": True, "position": "HR"}, True, True),
+            ("hr", {"is_admin": True, "position": "HR", "permissions": {"timesheet_access": True}}, True, True),
+            ("hr_without_permission", {"is_admin": True, "position": "HR"}, False, False),
+            ("explicit_admin", {"is_admin": True, "position": "Менеджер", "permissions": {"timesheet_access": True}}, True, False),
             ("tu", {"position": "Территориальный управляющий", "permissions": {"timesheet_access": True}}, True, False),
             ("tu_without_permission", {"position": "Территориальный управляющий", "permissions": {}}, False, False),
             ("us", {"position": "Управляющий сменой", "permissions": {"timesheet_access": True}}, False, False),
@@ -581,9 +583,9 @@ def test_timesheet_role_permissions_at_login_and_existing_session_http():
                     await response.read()
                     assert calls == ([timesheet._sync_timesheet_create] if allowed else []), label
                     for method, url, permitted, expected_fn, body in [
-                        ("GET", "/restaurants", allowed, timesheet._sync_timesheet_restaurants, None),
-                        ("GET", "/workspace", allowed, timesheet._sync_workspace_settings, None),
-                        ("POST", "/workspace", privileged, timesheet._sync_workspace_settings,
+                        ("POST", "/api/timesheet/restaurants", allowed, timesheet._sync_timesheet_restaurants, None),
+                        ("GET", "/api/timesheet/workspace", allowed, timesheet._sync_workspace_settings, None),
+                        ("POST", "/api/timesheet/workspace", privileged, timesheet._sync_workspace_settings,
                          {"name": "Test", "suggestions": True, "revision": 0, "default_month": None}),
                         ("GET", "/audit", privileged, timesheet._sync_workspace_audit, None),
                         ("GET", "/reports?kind=balances&date_from=2026-11-01&date_to=2026-11-30",
@@ -614,7 +616,8 @@ def test_account_payment_history_http_access_and_validation():
         app.router.add_get("/history", finance.account_history)
         cases = [
             ({"is_super_admin": True}, 200),
-            ({"is_admin": True, "position": "HR"}, 200),
+            ({"is_admin": True, "position": "HR", "permissions": {"timesheet_access": True}}, 200),
+            ({"is_admin": True, "position": "HR"}, 403),
             ({"position": "Территориальный управляющий", "permissions": {"timesheet_access": True}}, 403),
             ({"position": "Управляющий сменой", "permissions": {"timesheet_access": True}}, 403),
             ({"position": "Повар", "permissions": {"timesheet_access": True}}, 403),

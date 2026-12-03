@@ -1,0 +1,29 @@
+name: Medical antivirus integration
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  real-clamd:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      RUN_REAL_CLAMD_TEST: "1"
+      # Package imports validate application configuration. No database is used by these tests.
+      DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/ci_not_connected
+      ADMIN_PASSWORD: ci-only-placeholder-not-used-for-login
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install local scanner
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clamav-daemon
+      - name: Install application and test dependencies
+        run: python -m pip install -r requirements.txt
+      - run: python -m pytest -q tests/test_medical_antivirus.py tests/test_medical_antivirus_real.py

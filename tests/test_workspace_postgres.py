@@ -149,6 +149,24 @@ def test_workspace_medbook_scope_postgres(workspace_db, monkeypatch):
     assert asyncio.run(medbooks.handle_admin_medbook_get(req({"user_id":6}))).status == 200
 
 
+def test_delegated_medbook_access_postgres(workspace_db, monkeypatch):
+    admin = {"user_id":2,"position":"Manager","is_admin":True,
+             "restaurant_key":"a","permissions":{"medbook_edit":True}}
+    monkeypatch.setattr(medbooks,"get_admin_user",AsyncMock(return_value=(admin,None)))
+    payload = {"doctors":{"1":"01.11.2026"}}
+    for uid in (5,6,7,999):
+        assert asyncio.run(medbooks.handle_admin_medbook_get(req({"user_id":uid}))).status == 404
+        assert asyncio.run(medbooks.handle_admin_medbook_save(req({"user_id":uid,"medbook":payload}))).status == 404
+    assert asyncio.run(medbooks.handle_admin_medbook_save(req({"user_id":4,"medbook":payload}))).status == 200
+    response = asyncio.run(medbooks.handle_admin_medbook_get(req({"user_id":4})))
+    assert json.loads(response.body)["medbook"] == payload
+    response = asyncio.run(medbooks.handle_admin_medbooks(req({})))
+    assert [row["user_id"] for row in json.loads(response.body)["users"]] == [4]
+    assert read(workspace_db,"SELECT user_id FROM users WHERE medbook <> '{}'::jsonb") == [(4,)]
+    admin.pop("restaurant_key")
+    assert asyncio.run(medbooks.handle_admin_medbooks(req({}))).status == 403
+
+
 def test_public_content_excludes_closed_restaurants_and_office(workspace_db, monkeypatch):
     with workspace_db() as conn, conn.cursor() as cur:
         cur.execute("""ALTER TABLE restaurants ADD COLUMN force_status text DEFAULT 'open';

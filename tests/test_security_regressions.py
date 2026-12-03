@@ -1,5 +1,6 @@
 """Регрессии контроля доступа, входа, сессий и валидации табеля."""
 import asyncio
+import hashlib
 import json
 from ipaddress import ip_network
 from types import SimpleNamespace
@@ -28,12 +29,12 @@ def request(body=None, headers=(), remote="192.0.2.10"):
 @pytest.mark.parametrize("handler", [auth.handle_auth_login_staff, auth.handle_auth_login_admin])
 def test_login_uses_transport_ip(handler, monkeypatch):
     monkeypatch.setattr(rate_limit.config, "TRUSTED_PROXY_NETWORKS", ())
-    limit = Mock(return_value=False)
-    monkeypatch.setattr(auth, "_check_rate_limit", limit)
+    limit = AsyncMock(return_value=False)
+    monkeypatch.setattr(auth, "_run", limit)
     req = request({"login": "abc01", "password": "secret"},
                   [("X-Forwarded-For", "198.51.100.1"), ("X-Real-IP", "198.51.100.2")])
     assert asyncio.run(handler(req)).status == 429
-    limit.assert_called_once_with("192.0.2.10")
+    limit.assert_awaited_once_with(auth.consume_login_attempt, "192.0.2.10", "abc01")
 
 
 @pytest.mark.parametrize(("headers", "expected"), [
@@ -115,7 +116,9 @@ def test_session_lookup_checks_database_after_revocation(monkeypatch):
     assert cursor.execute.call_count == 2
     query, params = cursor.execute.call_args.args
     assert "last_used_at > NOW()" in query
-    assert params == ("session", auth_helpers.SESSION_TTL_DAYS)
+    expected_hash = "sha256:" + hashlib.sha256(b"session").hexdigest()
+    assert params == (expected_hash, auth_helpers.SESSION_TTL_DAYS)
+    assert params[0] != "session"
 
 
 @pytest.mark.parametrize("bad_fields", [
@@ -534,7 +537,7 @@ def test_individual_rate_authorized(monkeypatch, role):
 @pytest.mark.parametrize(("admin", "allowed"), [
     ({"is_admin": True, "position": "HR"}, True),
     ({"is_super_admin": True}, True),
-    ({"is_admin": True, "position": "Администратор"}, False),
+    ({"is_admin": True, "position": "Администратор", "restaurant_key": "a"}, False),
 ])
 def test_medbook_guest_visibility_query(admin, allowed, monkeypatch):
     admin = {"user_id": 42, "permissions": {"medbook_edit": True}, **admin}
@@ -544,7 +547,7 @@ def test_medbook_guest_visibility_query(admin, allowed, monkeypatch):
     assert asyncio.run(medbooks.handle_admin_medbook_get(request({"user_id": 123}))).status == 404
     query, params = cursor.execute.call_args.args
     assert "тайный гость" in query
-    assert params == (123, allowed)
+    assert params == ((123, allowed) if allowed else (123, allowed, "a"))
 
 
 def test_mystery_guest_cannot_reuse_timesheet_session(monkeypatch):
@@ -827,3 +830,77 @@ def test_approval_transition_denies_before_mutation(user, territory, action, mon
     assert cursor.execute.call_count == 2
     assert all("INSERT" not in call.args[0].upper() and "UPDATE" not in call.args[0].upper()
                for call in cursor.execute.call_args_list)
+
+
+def test_change_password_preserves_current_hashed_session(monkeypatch):
+    admin = {"user_id": 42, "password_hash": "unused"}
+    monkeypatch.setattr(core, "get_admin_user", AsyncMock(return_value=(admin, None)))
+    monkeypatch.setattr(core, "verify_password", Mock(return_value=True))
+    monkeypatch.setattr(core, "hash_password", Mock(return_value="new-hash"))
+    cursor = mock_cursor(core, monkeypatch)
+    req = request({"old_password": "old", "new_password": "new-password"},
+                  [("Authorization", "Bearer current-session")])
+    assert asyncio.run(core.handle_admin_change_password(req)).status == 200
+    query, params = cursor.execute.call_args_list[1].args
+    assert "token != %s" in query
+    assert params == (42, "sha256:" + hashlib.sha256(b"current-session").hexdigest())
+
+
+@pytest.mark.parametrize("key", ["token", "webToken"])
+def test_query_only_credentials_are_rejected(monkeypatch, key):
+    req = request()
+    req.method = "GET"
+    req.query = {key: "fixture-session"}
+    run = AsyncMock()
+    monkeypatch.setattr(auth_helpers, "_run", run)
+    assert asyncio.run(auth_helpers._extract_token(req)) is None
+    assert asyncio.run(auth_helpers._extract_token(req, allow_query=True)) is None
+    assert asyncio.run(auth_helpers.get_auth_user(req)) == (None, 401)
+    run.assert_not_called()
+
+
+@pytest.mark.parametrize("headers", [
+    [("Authorization", "Bearer fixture-session")],
+    [("X-Token", "fixture-session")],
+])
+def test_header_credentials_remain_supported(headers):
+    req = request(headers=headers)
+    req.method = "GET"
+    req.query = {"token": "ignored-value"}
+    assert asyncio.run(auth_helpers._extract_token(req)) == "fixture-session"
+
+
+def test_upload_rejects_query_only_credentials(monkeypatch):
+    req = request()
+    req.query = {"webToken": "fixture-session"}
+    req.multipart = AsyncMock()
+    run = AsyncMock()
+    monkeypatch.setattr(auth_helpers, "_run", run)
+    assert asyncio.run(core.handle_admin_upload(req)).status == 401
+    req.multipart.assert_not_called()
+    run.assert_not_called()
+
+
+@pytest.mark.parametrize("handler", [medbooks.handle_admin_medbooks, medbooks.handle_admin_medbook_get,
+                                     medbooks.handle_admin_medbook_save])
+def test_delegated_medbook_permission_without_restaurant_is_denied(handler, monkeypatch):
+    admin = {"user_id": 42, "is_admin": True, "permissions": {"medbook_edit": True}}
+    monkeypatch.setattr(medbooks, "get_admin_user", AsyncMock(return_value=(admin, None)))
+    run = AsyncMock()
+    monkeypatch.setattr(medbooks, "_run", run)
+    assert asyncio.run(handler(request({"user_id": 123}))).status == 403
+    run.assert_not_called()
+
+
+@pytest.mark.parametrize("handler", [medbooks.handle_admin_medbook_get, medbooks.handle_admin_medbook_save])
+def test_delegated_medbook_access_is_scoped_to_restaurant(handler, monkeypatch):
+    admin = {"user_id": 42, "is_admin": True, "restaurant_key": "a",
+             "permissions": {"medbook_edit": True}}
+    monkeypatch.setattr(medbooks, "get_admin_user", AsyncMock(return_value=(admin, None)))
+    cursor = mock_cursor(medbooks, monkeypatch)
+    cursor.fetchone.return_value = None
+    cursor.rowcount = 0
+    assert asyncio.run(handler(request({"user_id": 123}))).status == 404
+    query, params = cursor.execute.call_args.args
+    assert "restaurant_key = %s" in query
+    assert params[-1] == "a"

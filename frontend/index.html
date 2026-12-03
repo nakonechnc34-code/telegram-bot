@@ -347,30 +347,77 @@ const esc = s => (s == null ? '' : String(s)).replace(/[&<>"']/g, c => ({'&':'&a
 const $ = id => document.getElementById(id);
 
 function getToken() { return localStorage.getItem(TOKEN_KEY) || ''; }
-function setToken(t) { localStorage.setItem(TOKEN_KEY, t); }
-function clearToken() { localStorage.removeItem(TOKEN_KEY); }
+function setToken(t) { clearProtectedMedia(); localStorage.setItem(TOKEN_KEY, t); }
+function clearToken() { localStorage.removeItem(TOKEN_KEY); clearProtectedMedia(); }
 
 function buildProtectedMediaUrl(url) {
-  if (!url) return '';
-  const raw = String(url).trim();
+  const raw = String(url || '').trim();
   if (!raw) return '';
-  if (/^https?:\/\//i.test(raw)) {
-    try {
-      const parsed = new URL(raw, window.location.origin);
-      const token = getToken();
-      if (token && parsed.origin === window.location.origin && !parsed.searchParams.has('token') && !parsed.searchParams.has('webToken')) {
-        parsed.searchParams.set('token', token);
-      }
-      return esc(parsed.toString());
-    } catch (e) {
-      return esc(raw);
+  return esc(raw.startsWith('/') || /^https?:/i.test(raw) ? raw : '/api/download/' + encodeURIComponent(raw.split('/').pop().split('?')[0]));
+}
+
+const protectedMedia = new Map();
+
+function releaseProtectedMedia(img) {
+  const entry = protectedMedia.get(img);
+  if (!entry) return;
+  entry.controller.abort();
+  if (entry.blob) URL.revokeObjectURL(entry.blob);
+  protectedMedia.delete(img);
+  img.removeAttribute('src');
+}
+
+function clearProtectedMedia() {
+  for (const img of protectedMedia.keys()) releaseProtectedMedia(img);
+}
+
+function syncProtectedMedia() {
+  for (const [img, entry] of protectedMedia) {
+    if (!img.isConnected || img.dataset.protectedMedia !== entry.raw || entry.token !== getToken()) {
+      releaseProtectedMedia(img);
     }
   }
-  const cleanPath = raw.startsWith('/') ? raw : `/api/download/${encodeURIComponent(raw.split('/').pop().split('?')[0])}`;
-  const sep = cleanPath.includes('?') ? '&' : '?';
-  const token = getToken();
-  return esc(token ? `${cleanPath}${sep}token=${encodeURIComponent(token)}` : cleanPath);
+  for (const img of document.querySelectorAll('img[data-protected-media]')) {
+    if (protectedMedia.has(img)) continue;
+    const raw = img.dataset.protectedMedia;
+    if (!raw) continue;
+    let url;
+    try {
+      url = new URL(raw, location.origin);
+      if (!['http:', 'https:'].includes(url.protocol)) continue;
+      url.searchParams.delete('token');
+      url.searchParams.delete('webToken');
+    } catch (_) { continue; }
+    const token = getToken();
+    const entry = { raw, token, controller: new AbortController(), blob: null };
+    protectedMedia.set(img, entry);
+    if (url.origin !== location.origin) {
+      img.src = url.href;
+      continue;
+    }
+    if (!token || !/^\/(uploads|api\/download)\//.test(url.pathname)) continue;
+    fetch(url.href, {
+      headers: { Authorization: 'Bearer ' + token },
+      cache: 'no-store', redirect: 'error', signal: entry.controller.signal
+    }).then(response => {
+      if (!response.ok || !/^image\/(jpeg|png|gif|webp|avif|bmp|x-icon|vnd.microsoft.icon)(;|$)/i.test(response.headers.get('Content-Type') || '')) {
+        throw new Error('Invalid image response');
+      }
+      return response.blob();
+    }).then(blob => {
+      if (protectedMedia.get(img) !== entry || !img.isConnected || getToken() !== token || img.dataset.protectedMedia !== raw) return;
+      entry.blob = URL.createObjectURL(blob);
+      img.src = entry.blob;
+    }).catch(() => {});
+  }
 }
+
+new MutationObserver(syncProtectedMedia).observe(document.documentElement, {
+  childList: true, subtree: true, attributes: true, attributeFilter: ['data-protected-media']
+});
+window.addEventListener('storage', event => {
+  if (event.key === TOKEN_KEY || event.key === null) clearProtectedMedia();
+});
 
 function sanitizeStandardHtml(html) {
   if (!html) return '';
@@ -1162,7 +1209,7 @@ function renderNewsFromBoot() {
     else if (lvl === 'important') badgeHtml = '<span class="news-badge important">Важно</span>';
     
     const imageHtml = n.image_url 
-      ? `<img src="${buildProtectedMediaUrl(n.image_url)}" class="news-item-img">` 
+      ? `<img data-protected-media="${buildProtectedMediaUrl(n.image_url)}" class="news-item-img">` 
       : `<div class="news-item-img" style="display:flex;align-items:center;justify-content:center;font-size:32px;background:var(--bg);">📰</div>`;
 
     return `
@@ -1189,7 +1236,7 @@ function showNewsDetail(id) {
   if (lvl === 'urgent') badgeHtml = '<span class="news-badge urgent">Срочно</span>';
   else if (lvl === 'important') badgeHtml = '<span class="news-badge important">Важно</span>';
   
-  const imageHtml = n.image_url ? `<img src="${buildProtectedMediaUrl(n.image_url)}" class="news-detail-img">` : '';
+  const imageHtml = n.image_url ? `<img data-protected-media="${buildProtectedMediaUrl(n.image_url)}" class="news-detail-img">` : '';
 
   $('news-detail-box').innerHTML = `
     <div class="news-detail-header">
@@ -1269,7 +1316,7 @@ function drawStandardsList() {
 
   box.innerHTML = filtered.map(s => {
     const imageHtml = s.image_url 
-      ? `<img src="${buildProtectedMediaUrl(s.image_url)}" class="std-img">` 
+      ? `<img data-protected-media="${buildProtectedMediaUrl(s.image_url)}" class="std-img">` 
       : '';
 
     return `
@@ -1291,9 +1338,9 @@ async function downloadFile(url, filename) {
     showToast('Скачивание началось...');
     const fileName = String(url || '').split('/').pop().split('?')[0];
     const token = getToken();
-    const apiUrl = `/api/download/${encodeURIComponent(fileName)}?token=${encodeURIComponent(token)}&webToken=${encodeURIComponent(token)}`;
+    const apiUrl = `/api/download/${encodeURIComponent(fileName)}`;
     
-    const response = await fetch(apiUrl);
+    const response = await fetch(apiUrl, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' });
     if (!response.ok) throw new Error(`Ошибка сервера (код ${response.status})`);
     
     const blob = await response.blob();
@@ -1316,7 +1363,7 @@ function showStandardDetail(id) {
   const s = (BOOT && BOOT.standards || []).find(x => x.id === id);
   if (!s) return;
 
-  const imageHtml = s.image_url ? `<img src="${buildProtectedMediaUrl(s.image_url)}" class="std-detail-img">` : '';
+  const imageHtml = s.image_url ? `<img data-protected-media="${buildProtectedMediaUrl(s.image_url)}" class="std-detail-img">` : '';
 
   let contentHtml = '';
   if (s.content_type === 'table' && s.content_data) {

@@ -2,7 +2,8 @@ from aiohttp import web
 from middleware.rate_limit import get_client_ip
 from psycopg2.extras import RealDictCursor
 from db import get_conn, _run
-from utils.security import validate_login_data, verify_password, _check_rate_limit, _reset_rate_limit
+from utils.security import validate_login_data, verify_password
+from utils.login_rate_limits import consume_login_attempt
 from utils.auth_helpers import (
     _extract_token, _sync_create_session, _sync_delete_session
 )
@@ -32,14 +33,12 @@ async def handle_auth_login_staff(request):
     login, password = data["login"], data["password"]
     ip = get_client_ip(request)
 
-    if not _check_rate_limit(ip):
+    if not await _run(consume_login_attempt, ip, login):
         return web.json_response({"error": "too_many_attempts"}, status=429)
 
     user = await _run(_sync_get_user_by_login, login)
     if not user or not verify_password(password, user.get("password_hash") or ""):
         return web.json_response({"error": "invalid_credentials"}, status=401)
-
-    _reset_rate_limit(ip)
 
     if user.get("is_fired") or (user.get("position") or "").strip().casefold()=="тайный гость":
         return web.json_response({"error": "fired"}, status=403)
@@ -74,14 +73,12 @@ async def handle_auth_login_admin(request):
     login, password = data["login"], data["password"]
     ip = get_client_ip(request)
 
-    if not _check_rate_limit(ip):
+    if not await _run(consume_login_attempt, ip, login):
         return web.json_response({"error": "too_many_attempts"}, status=429)
 
     user = await _run(_sync_get_user_by_login, login)
     if not user or not verify_password(password, user.get("password_hash") or ""):
         return web.json_response({"error": "invalid_credentials"}, status=401)
-
-    _reset_rate_limit(ip)
 
     if user.get("is_fired") or (user.get("position") or "").strip().casefold()=="тайный гость":
         return web.json_response({"error": "fired"}, status=403)

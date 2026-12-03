@@ -112,28 +112,68 @@ function showToast(text, type) {
 }
 
 // ================== СКАЧИВАНИЕ ФАЙЛОВ ==================
-function downloadProtectedFile(fileUrl) {
+async function downloadProtectedFile(fileUrl) {
     const token = getToken();
     if (!token) {
         showToast('Вы не авторизованы', 'error');
         return;
     }
-    // GET-запрос — токен в URL допустим (backend читает query)
-    const urlWithToken = `${fileUrl}?webToken=${token}`;
-    window.open(urlWithToken, '_blank');
+    try {
+        const url = new URL(fileUrl, location.origin);
+        if (url.origin !== location.origin || !url.pathname.startsWith('/api/download/')) throw new Error('Invalid file URL');
+        url.searchParams.delete('token');
+        url.searchParams.delete('webToken');
+        const res = await fetch(url.href, {headers: {Authorization: 'Bearer ' + token}, cache: 'no-store', redirect: 'error'});
+        if (!res.ok) throw new Error('Download failed');
+        const blob = await res.blob();
+        if (getToken() !== token) return;
+        const href = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = href;
+        link.download = decodeURIComponent(url.pathname.split('/').pop()) || 'file';
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(href), 1000);
+    } catch (_) {
+        showToast('Не удалось скачать файл', 'error');
+    }
 }
 
 function formatContent(content) {
     if (!content) return '';
-    let safe = esc(content);
-    const fileRegex = /(\/uploads\/[^\s<]+)/g;
-    safe = safe.replace(fileRegex, (match) => {
-        const fileName = match.split('/').pop();
-        const apiUrl = '/api/download/' + fileName;
-        return `<br><a href="javascript:void(0)" onclick="downloadProtectedFile('${apiUrl}')" class="file-btn">📄 Скачать: ${fileName}</a>`;
-    });
-    return safe;
+    // Match complete, simple local filenames in raw text, before escaping.
+    // Never interpolate user-controlled strings into JavaScript handlers.
+    const raw = String(content);
+    const fileRegex = /(?:^|\s)(\/(?:uploads|api\/download)\/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,249}\.(?:pdf|docx?|xlsx?|jpe?g|png|gif|webp|txt|csv))(?=\s|$)/gi;
+    const out = document.createElement('div');
+    let offset = 0;
+    for (const match of raw.matchAll(fileRegex)) {
+        const path = match[1];
+        const start = match.index + match[0].length - path.length;
+        out.appendChild(document.createTextNode(raw.slice(offset, start)));
+        const fileName = path.split('/').pop();
+        const link = document.createElement('a');
+        link.href = '/api/download/' + encodeURIComponent(fileName);
+        link.dataset.academyDownload = fileName;
+        link.className = 'file-btn';
+        link.textContent = '📄 Скачать: ' + fileName;
+        out.appendChild(document.createElement('br'));
+        out.appendChild(link);
+        offset = start + path.length;
+    }
+    out.appendChild(document.createTextNode(raw.slice(offset)));
+    return out.innerHTML;
 }
+
+$('course-view').addEventListener('click', event => {
+    const link = event.target.closest('a[data-academy-download]');
+    if (!link || !$('course-view').contains(link)) return;
+    event.preventDefault();
+    const name = link.dataset.academyDownload;
+    if (!/^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,249}\.(?:pdf|docx?|xlsx?|jpe?g|png|gif|webp|txt|csv)$/i.test(name)) return;
+    downloadProtectedFile('/api/download/' + encodeURIComponent(name));
+});
 // =========================================================
 
 // ✅ ИСПРАВЛЕНО: токен теперь в заголовке Authorization, а не в теле

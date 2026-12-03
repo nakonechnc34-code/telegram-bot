@@ -73,7 +73,7 @@ def _run_migration(sql_query, label):
                 cur.execute(sql_query)
         return True
     except Exception as e:
-        logging.error(f"Миграция '{label}': {type(e).__name__}: {str(e)[:150]}")
+        logging.error("Миграция '%s': %s", label, type(e).__name__)
         return False
 
 

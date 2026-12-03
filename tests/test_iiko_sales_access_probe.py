@@ -109,3 +109,92 @@ def test_invalid_json_diagnostic_does_not_log_body(caplog):
     with pytest.raises(probe.ProbeError, match="не удалось прочитать как JSON"):
         probe.iiko_request(InvalidTransport(), 2, {"reportType": "SALES"}, "fixture-token")
     assert "reason=invalid_json" in caplog.text and "fixture-body" not in caplog.text
+
+
+def test_manual_https_trace_distinguishes_headers_and_body(tmp_path, monkeypatch, caplog):
+    import logging
+    import shutil
+    import subprocess
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    if not shutil.which("openssl"):
+        pytest.skip("OpenSSL required for the local HTTPS fixture")
+
+    key = tmp_path / "key.pem"
+    cert = tmp_path / "cert.pem"
+    subprocess.run(
+        ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+         "-keyout", str(key), "-out", str(cert), "-subj", "/CN=localhost",
+         "-addext", "subjectAltName=DNS:localhost"],
+        check=True, capture_output=True,
+    )
+    client_context = probe.ssl.create_default_context(cafile=str(cert))
+    server_context = probe.ssl.SSLContext(probe.ssl.PROTOCOL_TLS_SERVER)
+    server_context.load_cert_chain(cert, key)
+    release = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            if self.server.mode == "headers":
+                release.wait(5)
+                return
+            body = b'{"value":"sample-sensitive-body"}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if self.server.mode == "body":
+                self.wfile.write(body[:1])
+                self.wfile.flush()
+                release.wait(5)
+                return
+            self.wfile.write(body)
+
+        def log_message(self, *_):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        server.socket = server_context.wrap_socket(server.socket, server_side=True)
+        monkeypatch.setattr(probe, "ORIGIN", f"https://localhost:{server.server_port}")
+        monkeypatch.setenv("no_proxy", "localhost,127.0.0.1")
+        monkeypatch.setattr(probe.ssl, "create_default_context", lambda: client_context)
+        caplog.set_level(logging.INFO)
+        opener = probe.manual_opener()
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            server.mode = "ok"
+            assert probe.iiko_request(opener, 2, VALUES, "sample-bearer", timeout=2) == {
+                "value": "sample-sensitive-body",
+            }
+            assert "result=ok phase=decode http_status=200" in caplog.text
+            assert all(f"{phase}:" in caplog.text for phase in ("connect", "write_request", "wait_headers", "read_body"))
+
+            server.mode = "headers"
+            with pytest.raises(probe.ProbeError, match="не ответил вовремя"):
+                probe.iiko_request(opener, 2, VALUES, "sample-bearer", timeout=0.5)
+            assert "result=timeout phase=wait_headers http_status=None" in caplog.text
+
+            server.mode = "body"
+            with pytest.raises(probe.ProbeError, match="не ответил вовремя"):
+                probe.iiko_request(opener, 2, VALUES, "sample-bearer", timeout=0.5)
+            assert "result=timeout phase=read_body http_status=200" in caplog.text
+            assert probe._active_trace.get() is None
+            for secret in (*VALUES.values(), "sample-bearer", "sample-sensitive-body"):
+                assert secret not in caplog.text
+        finally:
+            release.set()
+            server.shutdown()
+
+
+def test_manual_https_trace_identifies_connection_timeout(monkeypatch, caplog):
+    def timeout(_):
+        raise TimeoutError("connection detail not for logs")
+
+    monkeypatch.setattr(probe.http.client.HTTPSConnection, "connect", timeout)
+    with pytest.raises(probe.ProbeError, match="не ответил вовремя"):
+        probe.iiko_request(probe.manual_opener(), 1, VALUES, "test-token")
+    assert "result=timeout phase=connect http_status=None" in caplog.text
+    assert "connection detail not for logs" not in caplog.text
+    assert probe._active_trace.get() is None

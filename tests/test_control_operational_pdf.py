@@ -266,22 +266,22 @@ def test_bundled_fonts_render_pending_guest_report_without_system_fonts(monkeypa
         assert "Тестовый комментарий" not in txt
 
 
-def test_pdf_embeds_all_five_gallery_photos(tmp_path, monkeypatch):
+def test_pdf_embeds_more_than_five_gallery_photos(tmp_path, monkeypatch):
     """Every original is present in violations and details."""
     from collections import Counter
     from io import BytesIO
     from PIL import Image
     from routes import control_operational_pdf as renderer
     data = fixture()
-    ids = [str(n) for n in range(1, 6)]
+    ids = [str(n) for n in range(1, 9)]
     item = data["sections"][0]["items"][0]
     item["photo_ids"] = ids
     data["violations"][0]["before_photo_ids"] = ids
-    data["photo_count"] = 5
+    data["photo_count"] = len(ids)
     raw = {}
     for n, pid in enumerate(ids, 1):
         output = BytesIO()
-        Image.new("RGB", (120+n, 80+n), (n*40, 100, 150)).save(output, format="PNG")
+        Image.new("RGB", (120+n, 80+n), (n*28, 100, 150)).save(output, format="PNG")
         raw[("before", pid)] = output.getvalue()
     calls = []
     original = renderer.Layout.photo
@@ -302,7 +302,7 @@ def test_pdf_embeds_all_five_gallery_photos(tmp_path, monkeypatch):
     if shutil.which("pdfimages"):
         lines = subprocess.check_output(["pdfimages", "-list", str(path)], text=True).splitlines()[2:]
         dimensions = Counter((int(line.split()[3]), int(line.split()[4])) for line in lines)
-        assert dimensions == Counter({(120+n, 80+n): 2 for n in range(1, 6)})
+        assert dimensions == Counter({(120+n, 80+n): 2 for n in range(1, 9)})
     folder = Path("artifacts/operational-report")
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "synthetic-five-photo-gallery.pdf").write_bytes(pdf)

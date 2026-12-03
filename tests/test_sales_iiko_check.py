@@ -29,7 +29,7 @@ def test_superadmin_runs_only_configured_manual_check(monkeypatch):
 
     asyncio.run(run())
     read_credentials.assert_called_once_with(interactive=False)
-    check_access.assert_called_once_with(values, timeout=8)
+    check_access.assert_called_once_with(values, timeout=15)
 
 
 def test_missing_secrets_prevent_network_calls(monkeypatch):

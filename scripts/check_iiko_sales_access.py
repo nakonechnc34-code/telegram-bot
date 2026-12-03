@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import getpass
+import http.client
 import json
+import logging
 import os
+import socket
 import ssl
 import sys
+import time
 import urllib.error
 import urllib.request
 from typing import Any
@@ -15,6 +19,8 @@ import warnings
 
 ORIGIN = "https://api-ru.iiko.services"
 MAX_RESPONSE = 1_048_576
+MANUAL_METADATA_TIMEOUT = 15
+logger = logging.getLogger(__name__)
 CHECKS = (
     ("/api/v2/access_token", "Авторизация"),
     ("/api/1/organizations", "Рестораны"),
@@ -63,24 +69,48 @@ def iiko_request(opener, idx: int, payload: dict[str, Any], token: str | None = 
     request = urllib.request.Request(
         ORIGIN + path, json.dumps(payload).encode("utf-8"), headers, method="POST"
     )
+    started_at = time.monotonic()
+
+    def failure(reason: str, message: str, *, status: int | None = None) -> ProbeError:
+        # Never log exception strings, URLs from the response, headers, or payloads.
+        logger.warning(
+            "iiko_request_failed endpoint=%s reason=%s http_status=%s elapsed_ms=%d timeout_s=%s",
+            path, reason, status, round((time.monotonic() - started_at) * 1000), timeout,
+        )
+        return ProbeError(f"{stage}: {message}")
+
     try:
         with opener.open(request, timeout=timeout) as response:
             if response.headers.get_content_type() != "application/json":
-                raise ProbeError(f"{stage}: ожидался JSON.")
+                raise failure("content_type", "ожидался JSON.")
             body = response.read(MAX_RESPONSE + 1)
             if len(body) > MAX_RESPONSE:
-                raise ProbeError(f"{stage}: ответ превышает допустимый размер.")
-            return json.loads(body, parse_float=Decimal) if idx == 3 else json.loads(body)
+                raise failure("response_too_large", "ответ превышает допустимый размер.")
+            try:
+                return json.loads(body, parse_float=Decimal) if idx == 3 else json.loads(body)
+            except ValueError:
+                raise failure("invalid_json", "iiko вернул ответ, который не удалось прочитать как JSON.") from None
     except urllib.error.HTTPError as error:
+        status = error.code
         tip = {
             401: "проверьте реквизиты приложения и ключ",
             403: "проверьте права ключа и разрешённые IP",
             429: "превышен лимит запросов; повторите позже",
-        }.get(error.code, "проверьте доступность iiko и настройки доступа")
+            503: "метод iiko временно недоступен",
+        }.get(status, "проверьте доступность iiko и настройки доступа")
         error.close()
-        raise ProbeError(f"{stage}: HTTP {error.code}, {tip}.") from None
-    except (OSError, ValueError):
-        raise ProbeError(f"{stage}: нет связи с iiko или неверный формат ответа.") from None
+        raise failure("http_error", f"HTTP {status}, {tip}.", status=status) from None
+    except (OSError, http.client.HTTPException) as error:
+        cause = error.reason if isinstance(error, urllib.error.URLError) else error
+        if isinstance(cause, TimeoutError):
+            raise failure("timeout", f"iiko не ответил вовремя (лимит ожидания {timeout:g} сек.).") from None
+        if isinstance(cause, socket.gaierror):
+            raise failure("dns", "сервер Sales не смог найти адрес iiko.") from None
+        if isinstance(cause, ssl.SSLError):
+            raise failure("tls", "сервер Sales не смог установить защищённое соединение с iiko.") from None
+        if isinstance(cause, http.client.HTTPException):
+            raise failure("protocol", "соединение с iiko завершилось без полного HTTP-ответа.") from None
+        raise failure("network", "ошибка сетевого соединения между Sales и iiko.") from None
 
 
 def report_token(auth):

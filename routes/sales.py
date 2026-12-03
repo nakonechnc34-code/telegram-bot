@@ -162,7 +162,7 @@ async def sales_iiko_check(request: web.Request) -> web.Response:
     _iiko_next_check = now + 60
     _iiko_check_running = True
     try:
-        organizations, fields = await asyncio.to_thread(iiko_probe.check_access, values, timeout=8)
+        organizations, fields = await asyncio.to_thread(iiko_probe.check_access, values, timeout=iiko_probe.MANUAL_METADATA_TIMEOUT)
     except iiko_probe.ProbeError as error:
         # ProbeError is formed locally; iiko response bodies are never exposed.
         return web.json_response({"error": str(error)}, status=502, headers=headers)
@@ -199,7 +199,8 @@ async def sales_iiko_source_preview(request: web.Request) -> web.Response:
     _iiko_check_running = True
     try:
         uid, amount = await asyncio.wait_for(
-            asyncio.to_thread(iiko_sales.preview_daily_revenue, name.strip(), code.strip(), day), timeout=46,
+            asyncio.to_thread(iiko_sales.preview_daily_revenue, name.strip(), code.strip(), day),
+            timeout=iiko_sales.MANUAL_PREVIEW_TIMEOUT,
         )
         return web.json_response({"success": True, "day": day.isoformat(), "department_id": uid, "revenue": amount},
                                  headers=headers)

@@ -87,7 +87,7 @@ def test_source_preview_reads_only_one_department_day(monkeypatch):
     ]
 
     def request(opener, idx, body, token=None, **options):
-        calls.append((idx, body))
+        calls.append((idx, body, options["timeout"]))
         if idx == 0:
             return {"token": "test-token"}
         if idx == 4:
@@ -101,6 +101,8 @@ def test_source_preview_reads_only_one_department_day(monkeypatch):
     monkeypatch.setattr(iiko.access, "iiko_request", request)
     assert iiko.preview_daily_revenue("Беляево", "БЛ", DAY, opener=object()) == (rms, "81941.00")
     assert [request[0] for request in calls] == [0, 4, 2, 3]
+    assert [call[2] for call in calls] == [8, 15, 15, 16]
+    assert sum(call[2] for call in calls) < iiko.MANUAL_PREVIEW_TIMEOUT < 60
     assert calls[-1][1]["filters"][1] == {
         "name": iiko.DEPARTMENT_ID, "filterType": "IncludeValues", "values": [rms],
     }

@@ -159,3 +159,67 @@ def test_source_preview_without_rms_requires_exact_two_filters_and_echo(monkeypa
     with pytest.raises(iiko.SyncError, match="оба фильтра"):
         iiko.preview_daily_revenue("Беляево", "БЛ", DAY, opener=object())
     assert [idx for idx, _ in calls] == [0, 4, 2]
+
+
+@pytest.mark.parametrize("cache_mode", ["fresh", "expired", "different_key", "failed_check", "denied"])
+def test_manual_preview_reuses_only_recent_validated_fields(monkeypatch, cache_mode):
+    access = iiko.access
+    calls = []
+    check_key = {"appId": "fixture-app", "clientSecret": "fixture-secret", "apiKey": "fixture-key"}
+    live_key = dict(check_key)
+    expected_columns = [
+        {"name": name, "canFilter": True, "canGroup": True, "canAggregate": True}
+        for name in (iiko.DAY_FIELD, iiko.DEPARTMENT_ID, "DishDiscountSumInt")
+    ]
+    rms = "3daf2d20-59e7-48f4-a27a-8bbbfb55dca1"
+    auth_denied = False
+    invalid_check = cache_mode == "failed_check"
+    clock = [1000]
+
+    def request(opener, idx, body, token=None, **options):
+        calls.append(idx)
+        if idx == 0:
+            return {} if auth_denied else {"token": "fixture-token"}
+        if idx == 1:
+            return {"organizations": [{"id": "fixture-org"}]}
+        if idx == 2:
+            return [{"name": "duplicate"}, {"name": "duplicate"}] if invalid_check else expected_columns
+        if idx == 4:
+            return [{"children": [{"type": "DEPARTMENT", "name": "Беляево", "code": "БЛ",
+                                   "iikoUid": rms, "children": []}]}]
+        return {"data": [{iiko.DAY_FIELD: DAY.isoformat(), iiko.DEPARTMENT_ID: rms,
+                          "DishDiscountSumInt": Decimal("80000.50")}]}
+
+    monkeypatch.setattr(access, "time", type("FixtureClock", (), {"monotonic": staticmethod(lambda: clock[0])}))
+    monkeypatch.setattr(access, "_manual_fields_cache", None)
+    monkeypatch.setattr(access, "manual_opener", object)
+    monkeypatch.setattr(access, "credentials", lambda **kwargs: live_key)
+    monkeypatch.setattr(access, "iiko_request", request)
+
+    if invalid_check:
+        with pytest.raises(access.ProbeError, match="неоднозначные поля"):
+            access.check_access(check_key)
+        invalid_check = False
+    else:
+        assert access.check_access(check_key) == (1, 3)
+    assert calls == [0, 1, 2]
+    calls.clear()
+
+    if cache_mode == "expired":
+        clock[0] += 300
+    elif cache_mode == "different_key":
+        live_key["apiKey"] = "fixture-other-key"
+    elif cache_mode == "denied":
+        auth_denied = True
+        with pytest.raises(access.ProbeError, match="Авторизация"):
+            iiko.preview_daily_revenue("Беляево", "БЛ", DAY)
+        assert calls == [0]
+        return
+    elif cache_mode == "fresh":
+        clock[0] += 240
+        # Neither the source response nor the returned copy can mutate the stored schema.
+        cached = access.cached_manual_report_columns(check_key)
+        cached[0].clear()
+
+    assert iiko.preview_daily_revenue("Беляево", "БЛ", DAY) == (rms, "80000.50")
+    assert calls == ([0, 4, 3] if cache_mode == "fresh" else [0, 4, 2, 3])

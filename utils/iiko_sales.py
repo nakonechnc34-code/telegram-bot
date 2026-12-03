@@ -252,11 +252,16 @@ def preview_daily_revenue(name: str, code: str, day: date, *, opener=None) -> tu
     """Read one bounded daily aggregate; never approves a mapping or imports records."""
     if opener is None:
         opener = access.manual_opener()
-    auth = access.iiko_request(opener, 0, access.credentials(interactive=False), timeout=_PREVIEW_AUTH_TIMEOUT)
+    values = access.credentials(interactive=False)
+    auth = access.iiko_request(opener, 0, values, timeout=_PREVIEW_AUTH_TIMEOUT)
     token = access.report_token(auth)
     uid = _match_department(access.iiko_request(opener, 4, {}, token, timeout=access.MANUAL_METADATA_TIMEOUT), name, code)
     net = "DishDiscountSumInt"  # iiko's documented SALES example, validated against live metadata.
-    cols = access.report_columns(access.iiko_request(opener, 2, {"reportType": "SALES"}, token, timeout=access.MANUAL_METADATA_TIMEOUT))
+    cols = access.cached_manual_report_columns(values)
+    if cols is None:
+        cols = access.report_columns(access.iiko_request(
+            opener, 2, {"reportType": "SALES"}, token, timeout=access.MANUAL_METADATA_TIMEOUT,
+        ))
     by_name = {c["name"]: c for c in cols}
     if not all(by_name.get(f, {}).get(action) is True for f, action in (
         (DAY_FIELD, "canFilter"), (DAY_FIELD, "canGroup"), (net, "canAggregate"),

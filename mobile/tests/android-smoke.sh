@@ -6,7 +6,13 @@ fixture="${2:?Pass the isolated server fixture path}"
 stand_certificate="${3:?Pass the public test certificate}"
 app=ru.wokker.one.pilot
 dump=$(mktemp)
-trap 'rm -f -- "$dump"; adb reverse --remove tcp:18443 >/dev/null 2>&1 || true' EXIT
+debug_port=''
+cleanup() {
+  rm -f -- "$dump"
+  if [[ -n "$debug_port" ]]; then adb forward --remove "tcp:$debug_port" >/dev/null 2>&1 || true; fi
+  adb reverse --remove tcp:18443 >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
 
 adb reverse tcp:18443 tcp:18443
 adb install -r "$apk"
@@ -95,11 +101,13 @@ screenshot() {
 }
 
 sign_in() {
-  tap_label 'edit:0'
-  adb shell input text "$login"
-  adb shell input keyevent KEYCODE_TAB
-  adb shell input text "$password"
-  adb shell input keyevent 4
+  local pid
+  find_label 'edit:0' >/dev/null
+  pid=$(adb shell pidof "$app" | tr -d '\r')
+  debug_port=$(adb forward tcp:0 "localabstract:webview_devtools_remote_$pid")
+  node "$(dirname "$0")/android-fill-login.mjs" "$debug_port" "$fixture"
+  adb forward --remove "tcp:$debug_port"
+  debug_port=''
   tap_label 'Войти'
   find_label 'Тестовый сотрудник' >/dev/null
   find_label 'Новости компании' >/dev/null
@@ -110,14 +118,6 @@ restart() {
   adb shell am start -W -n "$app/.MainActivity"
 }
 
-read -r login password < <(python3 - "$fixture" <<'PYDATA'
-import json
-import sys
-with open(sys.argv[1]) as stream:
-    account = json.load(stream)["account"]
-print(account["login"], account["password"])
-PYDATA
-)
 find_label 'Вход в WOKKER ONE' >/dev/null
 screenshot 01-login
 sign_in

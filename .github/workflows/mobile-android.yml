@@ -188,6 +188,10 @@ jobs:
         with:
           cmdline-tools-version: '13114758'
           packages: 'emulator platform-tools system-images;android-36;google_apis;x86_64'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: steps.kvm.outputs.available == 'true'
+        with:
+          node-version-file: mobile/.nvmrc
       - name: Verify native mobile authorization and session restore in the installed APK
         if: steps.kvm.outputs.available == 'true'
         shell: bash
@@ -222,6 +226,7 @@ jobs:
           name: wokker-one-android-screens-0.3.0
           path: ${{ runner.temp }}/wokker-screens/
           if-no-files-found: error
+          overwrite: true
           retention-days: 14
       - name: Upload emulator logs on failure
         if: failure()

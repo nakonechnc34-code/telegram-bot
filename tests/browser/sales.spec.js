@@ -69,6 +69,33 @@ test('Only the Sales superadmin sees the manual iiko diagnostic', async ({page})
   expect(called).toBe(1);
 });
 
+test('Source preview accepts the exact iikoChain code without importing Sales', async ({page})=>{
+  await page.addInitScript(()=>sessionStorage.setItem('wokker_sales_token','test-only-token'));
+  let called=0;
+  await page.route('**/api/sales/**', async route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==='/api/sales/me')return route.fulfill({json:{full_name:'Тест',can_check_iiko:true}});
+    if(path==='/api/sales/iiko/source-preview'){
+      called++;
+      expect(route.request().postDataJSON()).toEqual({day:'2026-12-02',name:'Беляево',code:'БЛ'});
+      return route.fulfill({json:{success:true,department_id:'fixture-department',revenue:'81941.00'}});
+    }
+    const data=path==='/api/sales/dashboard'?{overview:{},imports:[]}:path==='/api/sales/order-type-settings'?{}:[];
+    return route.fulfill({json:{success:true,data}});
+  });
+  await page.goto('/sales.html');
+  await page.locator('#sales-sidebar [data-view="settings"]').click();
+  await page.getByText('Проверить выручку одной точки',{exact:true}).click();
+  const form=page.locator('#sales-iiko-source-preview');
+  expect(called).toBe(0);
+  await form.getByLabel('Название').fill('Беляево');
+  await form.getByLabel('Код').fill('БЛ');
+  await form.getByLabel('Закрытый день').fill('2026-12-02');
+  await form.getByRole('button',{name:'Получить выручку iiko'}).click();
+  await expect(form.getByRole('status')).toContainText('Данные Sales не изменились.');
+  expect(called).toBe(1);
+});
+
 test('Pilot preview only runs on explicit submit and reports a mismatch without changing Sales', async ({page})=>{
   await page.addInitScript(()=>sessionStorage.setItem('wokker_sales_token','test-only-token'));
   let called=0;

@@ -42,3 +42,38 @@ def test_missing_secrets_prevent_network_calls(monkeypatch):
     result = asyncio.run(sales.sales_iiko_check({}))
     assert result.status == 503
     check_access.assert_not_called()
+
+
+def test_source_preview_requires_superadmin_and_closed_day(monkeypatch):
+    from datetime import date, datetime
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 3, 10, tzinfo=tz)
+
+    class Request(dict):
+        async def json(self):
+            return self["body"]
+
+    mock = Mock(return_value=("fixture-id", "81941.00"))
+    monkeypatch.setattr(sales, "datetime", Clock)
+    monkeypatch.setattr(sales.iiko_sales, "preview_daily_revenue", mock)
+    monkeypatch.setattr(sales, "_sales_user", AsyncMock(side_effect=[
+        {"is_super_admin": False}, {"is_super_admin": True}, {"is_super_admin": True}, {"is_super_admin": True},
+    ]))
+    monkeypatch.setattr(sales, "_iiko_next_check", 0)
+    monkeypatch.setattr(sales, "_iiko_check_running", False)
+
+    async def run():
+        req = Request(body={"day": "2026-12-03", "name": "Беляево", "code": "БЛ"})
+        assert (await sales.sales_iiko_source_preview(req)).status == 403
+        assert (await sales.sales_iiko_source_preview(req)).status == 400
+        mock.assert_not_called()
+        req["body"]["day"] = "2026-12-02"
+        result = await sales.sales_iiko_source_preview(req)
+        assert result.status == 200 and result.headers["Cache-Control"] == "no-store"
+        assert json.loads(result.text)["revenue"] == "81941.00"
+        assert (await sales.sales_iiko_source_preview(req)).status == 429
+
+    asyncio.run(run())
+    mock.assert_called_once_with("Беляево", "БЛ", date(2026, 12, 2))

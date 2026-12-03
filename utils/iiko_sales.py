@@ -194,3 +194,78 @@ def compare_rows(reference, candidate):
 
     expected, actual = grouped(reference), grouped(candidate)
     return totals(expected), totals(actual), expected == actual
+
+
+def _match_department(tree, name: str, code: str) -> str:
+    """Return only the RMS identifier, never the distinct UOC organization ID."""
+    error = SyncError("iiko не вернул однозначное подразделение с таким названием и кодом.")
+    if not isinstance(tree, list) or not all(isinstance(root, dict) for root in tree):
+        raise error
+    todo = []
+    for root in tree:
+        children = root.get("children") or []
+        if not isinstance(children, list):
+            raise error
+        todo.extend(children)
+    matches = []
+    visited = 0
+    while todo:
+        node = todo.pop()
+        visited += 1
+        if not isinstance(node, dict) or visited > 10000:
+            raise error
+        children = node.get("children") or []
+        if not isinstance(children, list):
+            raise error
+        todo.extend(children)
+        if node.get("type") == "DEPARTMENT" and node.get("name") == name and node.get("code") == code:
+            matches.append(node)
+    if len(matches) != 1:
+        raise error
+    try:
+        uid = UUID(matches[0].get("iikoUid"))
+        if uid.int == 0:
+            raise ValueError
+        return str(uid)
+    except (ValueError, AttributeError, TypeError):
+        raise SyncError("Точка найдена, но iiko не вернул ID подразделения в RMS.") from None
+
+
+def preview_daily_revenue(name: str, code: str, day: date, *, opener=None) -> tuple[str, str]:
+    """Read one bounded daily aggregate; never approves a mapping or imports records."""
+    if opener is None:
+        opener = urllib.request.build_opener(
+            access.NoRedirect(), urllib.request.HTTPSHandler(context=ssl.create_default_context())
+        )
+    auth = access.iiko_request(opener, 0, access.credentials(interactive=False), timeout=8)
+    token = access.report_token(auth)
+    uid = _match_department(access.iiko_request(opener, 4, {}, token, timeout=8), name, code)
+    net = "DishDiscountSumInt"  # iiko's documented SALES example, validated against live metadata.
+    cols = access.report_columns(access.iiko_request(opener, 2, {"reportType": "SALES"}, token, timeout=8))
+    by_name = {c["name"]: c for c in cols}
+    if not all(by_name.get(f, {}).get(action) is True for f, action in (
+        (DAY_FIELD, "canFilter"), (DAY_FIELD, "canGroup"),
+        (DEPARTMENT_ID, "canFilter"), (DEPARTMENT_ID, "canGroup"), (net, "canAggregate"),
+    )):
+        raise SyncError("Точка найдена, но ключ iiko не даёт нужные поля отчёта по подразделению.")
+    report = access.iiko_request(opener, 3, {
+        "reportType": "SALES", "buildSummary": False,
+        "groupByRowFields": [DAY_FIELD, DEPARTMENT_ID], "aggregateFields": [net],
+        "filters": [
+            {"name": DAY_FIELD, "filterType": "DateRange", "periodType": "CUSTOM",
+             "from": day.isoformat(), "to": (day + timedelta(days=1)).isoformat(),
+             "includeLow": True, "includeHigh": False},
+            {"name": DEPARTMENT_ID, "filterType": "IncludeValues", "values": [uid]},
+        ],
+    }, token, timeout=16)
+    try:
+        data = report["data"]
+        if not isinstance(data, list) or len(data) != 1:
+            raise ValueError
+        row = data[0]
+        if row[DAY_FIELD] != day.isoformat() or str(UUID(row[DEPARTMENT_ID])) != uid:
+            raise ValueError
+        value = _amount(row[net])
+    except (TypeError, ValueError, KeyError, AttributeError, ArithmeticError):
+        raise SyncError("iiko не вернул однозначную выручку по выбранным подразделению и дню.") from None
+    return uid, str(value)

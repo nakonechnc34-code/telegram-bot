@@ -171,6 +171,44 @@ async def sales_iiko_check(request: web.Request) -> web.Response:
     return web.json_response({"success": True, "organizations": organizations, "fields": fields}, headers=headers)
 
 
+@routes.post("/api/sales/iiko/source-preview")
+@sales_required
+async def sales_iiko_source_preview(request: web.Request) -> web.Response:
+    """Superadmin-only diagnostic. It does not write or approve Sales data."""
+    global _iiko_next_check, _iiko_check_running
+    headers = {"Cache-Control": "no-store"}
+    if request["user"].get("is_super_admin") is not True:
+        return web.json_response({"error": "Проверка доступна только супер-администратору."}, status=403, headers=headers)
+    try:
+        body = await request.json()
+        raw_date, name, code = body["day"], body["name"], body["code"]
+        day = date.fromisoformat(raw_date)
+        today = datetime.now(ZoneInfo("Europe/Moscow")).date()
+        if raw_date != day.isoformat() or not today - timedelta(days=31) <= day < today:
+            raise ValueError
+        if not all(isinstance(v, str) and 0 < len(v.strip()) <= n and v.isprintable()
+                   for v, n in ((name, 150), (code, 40))):
+            raise ValueError
+    except (KeyError, TypeError, ValueError):
+        return web.json_response({"error": "Укажи название, код точки и закрытый день за последние 31 день."},
+                                 status=400, headers=headers)
+    if _iiko_check_running or time.monotonic() < _iiko_next_check:
+        return web.json_response({"error": "Повтори проверку через минуту."}, status=429,
+                                 headers={**headers, "Retry-After": "60"})
+    _iiko_next_check = time.monotonic() + 60
+    _iiko_check_running = True
+    try:
+        uid, amount = await asyncio.wait_for(
+            asyncio.to_thread(iiko_sales.preview_daily_revenue, name.strip(), code.strip(), day), timeout=46,
+        )
+        return web.json_response({"success": True, "day": day.isoformat(), "department_id": uid, "revenue": amount},
+                                 headers=headers)
+    except (iiko_probe.ProbeError, TimeoutError) as error:
+        return web.json_response({"error": str(error) or "iiko не ответил вовремя."}, status=502, headers=headers)
+    finally:
+        _iiko_check_running = False
+
+
 @routes.post("/api/sales/iiko/preview")
 @sales_required
 async def sales_iiko_preview(request: web.Request) -> web.Response:

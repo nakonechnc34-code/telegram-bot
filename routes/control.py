@@ -3040,7 +3040,11 @@ async def self_start_scope(user):
         # Network-wide restaurant selection is limited to guest self-start.
         # All other guest routes retain their existing ownership checks.
         return None
-    if is_auditor(user) or task_manager(user) or _is_hr_or_super(user):
+    # Standards specialists may conduct network audits when separately granted
+    # network view, without gaining the right to assign work to others.
+    position = " ".join((user.get("position") or "").casefold().split())
+    if (is_auditor(user) or position == "специалист по стандартам"
+            or task_manager(user) or _is_hr_or_super(user)):
         return await restaurant_scope(user)
     # A new executor can start in their own restaurant only, even when they
     # already have broader *read* access to CONTROL.

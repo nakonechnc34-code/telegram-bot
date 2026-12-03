@@ -111,3 +111,7 @@ body{font-family:Arial,system-ui,-apple-system,sans-serif}.audit-toolbar{margin:
 .audit-evidence .audit-photo-more{width:100%;margin:4px 0}
 .audit-evidence .audit-photo-more[hidden]{display:none}
 .audit-photo-dialog button[hidden]{display:none}
+
+
+.receipt-original-option{display:flex;align-items:center;gap:8px;min-height:44px;margin:2px 0;font-size:13px}
+.receipt-original-option input[type=checkbox]{flex:0 0 auto;width:18px;height:18px;min-height:0;margin:0;accent-color:var(--red,#d50920)}

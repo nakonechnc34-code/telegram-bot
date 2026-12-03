@@ -682,6 +682,85 @@ test('Mobile camera upload sends substantially fewer bytes than the legacy JSON 
 });
 
 
+test('Mobile receipt optimizes a camera JPEG and can still send exactly the original bytes',async({page,nativePDF},testInfo)=>{
+ await page.setViewportSize({width:390,height:844});
+ const definition={title:'Проверка чека',receipt_required:true,sections:[{title:'Касса',questions:[{text:'Чек выдан',type:'yes_no_na',weight:1}]}]};
+ let staged=null;const chunks=[];const transfers=[];
+ const handler=(key,req)=>{
+  if(key==='me')return{full_name:'Тест',can_assign:false};
+  if(key==='checks')return{checks:[{id:7,definition,restaurant_name:'Ресторан',restaurant_key:'a',can_complete:true}]};
+  if(key==='checks/draft')return{draft:null,revision:0,photo_keys:[],receipt_key:staged};
+  if(key==='checks/draft/receipt'){
+   const h=req.headers();
+   expect(h['content-type']).toBe('application/octet-stream');
+   expect(h.authorization).toBe('Bearer test');
+   expect(h['x-control-expected-key']).toBe(staged||'');
+   const bytes=req.postDataBuffer(),key=h['x-control-receipt-key'];
+   if(h['x-control-chunk-offset']===undefined){transfers.push(bytes);staged=key;return{receipt_key:key}}
+   expect(Number(h['x-control-chunk-offset'])).toBe(chunks.reduce((sum,c)=>sum+c.length,0));
+   chunks.push(bytes);const offset=chunks.reduce((sum,c)=>sum+c.length,0);
+   if(h['x-control-finalize-upload']==='1'){
+    expect(offset).toBe(Number(h['x-control-upload-length']));
+    transfers.push(Buffer.concat(chunks.splice(0)));staged=key;return{offset,receipt_key:key}
+   }
+   return{offset}
+  }
+  return{__response:{status:404,json:{error:'not_found'}}};
+ };
+ nativePDF.setUploadHandler(handler);
+ await mount(page,handler,nativePDF.origin);
+ await page.addInitScript(()=>{sessionStorage.setItem('wokker_control_mobile_token','test');if(navigator.serviceWorker)Object.defineProperty(navigator.serviceWorker,'register',{configurable:true,value:()=>Promise.reject(new Error('Service worker disabled in HTTP attachment fixture'))});});
+ await page.goto(nativePDF.origin+'/control/mobile');
+ await page.getByRole('button',{name:'Мои проверки',exact:true}).click();
+ await page.getByRole('button',{name:'Начать проверку'}).click();
+ const qrRows=["000000000000000000000000000000000", "000000000000000000000000000000000", "000000000000000000000000000000000", "000000000000000000000000000000000", "000011111110110011110011111110000", "000010000010001100010010000010000", "000010111010110011000010111010000", "000010111010010110010010111010000", "000010111010010000011010111010000", "000010000010100111100010000010000", "000011111110101010101011111110000", "000000000000011101000000000000000", "000010100011000101011001001010000", "000011101101100010000110100110000", "000010000010010011111011111110000", "000011100100111010100100101110000", "000011110011111001111011110010000", "000000110100010001100001010000000", "000011100110111100011111111100000", "000000001100101001001100110110000", "000011001011000111011111100100000", "000000000000111010001000101100000", "000011111110101011101010110010000", "000010000010001110111000101110000", "000010111010010001111111101100000", "000010111010001001100000100000000", "000010111010101100011001010110000", "000010000010000001010010101010000", "000011111110111111000101101110000", "000000000000000000000000000000000", "000000000000000000000000000000000", "000000000000000000000000000000000", "000000000000000000000000000000000"];
+ const jpeg=Buffer.from(await page.evaluate(async rows=>{
+  const c=document.createElement('canvas');c.width=2400;c.height=3200;
+  const g=c.getContext('2d'),image=g.createImageData(c.width,c.height);let seed=19;
+  for(let i=0;i<image.data.length;i+=4){seed=(Math.imul(seed,1664525)+1013904223)|0;const shade=136+(seed>>>25);image.data[i]=shade;image.data[i+1]=shade-18;image.data[i+2]=shade-40;image.data[i+3]=255}
+  g.putImageData(image,0,0);
+  g.fillStyle='#fffcf6';g.fillRect(800,200,1120,3150);
+  g.fillStyle='#191919';g.font='23px monospace';
+  for(let i=0;i<85;i++)g.fillText('WOKKER  TEST  12:45   1 500.00',920,360+i*29);
+  for(let y=0;y<rows.length;y++)for(let x=0;x<rows[y].length;x++)if(rows[y][x]==='1')g.fillRect(1150+x*5,2980+y*5,5,5);
+  const b=await new Promise(r=>c.toBlob(r,'image/jpeg',0.95));
+  return await new Promise(resolve=>{const r=new FileReader();r.onload=()=>resolve(r.result.split(',')[1]);r.readAsDataURL(b)})
+ },qrRows),'base64');
+ expect(jpeg.length).toBeGreaterThan(768*1024);
+ expect(jpeg.length).toBeLessThan(5*1024*1024);
+ const trigger=page.getByRole('button',{name:'Прикрепить чек',exact:true});
+ const file={name:'receipt-camera.jpg',mimeType:'image/jpeg',buffer:jpeg};
+ await choosePhoto(page,trigger,file,'camera');
+ await expect(page.getByText('Чек сохранён · receipt-camera.jpg',{exact:true})).toBeVisible();
+ expect(transfers).toHaveLength(1);
+ expect(transfers[0].length).toBeLessThan(jpeg.length*.75);
+ const quality=await page.evaluate(async ({base64,rows})=>{
+  const blob=new Blob([Uint8Array.from(atob(base64),c=>c.charCodeAt(0))],{type:'image/jpeg'});
+  const bitmap=await createImageBitmap(blob),canvas=document.createElement('canvas');
+  canvas.width=bitmap.width;canvas.height=bitmap.height;
+  const ctx=canvas.getContext('2d');ctx.drawImage(bitmap,0,0);bitmap.close();
+  const scale=canvas.width/2400;
+  const {data}=ctx.getImageData(0,0,canvas.width,canvas.height);
+  let correct=0,total=0;
+  for(let y=0;y<rows.length;y++)for(let x=0;x<rows[y].length;x++){
+   const ix=Math.floor((1150+x*5+2.5)*scale),iy=Math.floor((2980+y*5+2.5)*scale);
+   const v=data[(iy*canvas.width+ix)*4];
+   if((v<125)===(rows[y][x]==='1'))correct++;
+   total++;
+  }
+  return{width:canvas.width,height:canvas.height,correct,total}
+ },{base64:transfers[0].toString('base64'),rows:qrRows});
+ expect(quality).toEqual({width:1800,height:2400,correct:1089,total:1089});
+ fs.writeFileSync(testInfo.outputPath('receipt-original.jpg'),jpeg);
+ fs.writeFileSync(testInfo.outputPath('receipt-optimized.jpg'),transfers[0]);
+ console.log('CONTROL receipt benchmark bytes',JSON.stringify({original:jpeg.length,binary:transfers[0].length}));
+ await page.getByRole('checkbox',{name:'Без уменьшения фото'}).check();
+ await choosePhoto(page,trigger,file,'gallery');
+ await expect(page.getByText('Чек сохранён · receipt-camera.jpg',{exact:true})).toBeVisible();
+ expect(transfers).toHaveLength(2);expect(transfers[1]).toEqual(jpeg);
+});
+
+
 test('Mobile gallery confirms uncertain upload, restores thirteen photos and replaces or deletes individual slots',async({page,nativePDF})=>{
  await page.setViewportSize({width:390,height:844});
  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAGAAAABICAIAAACGBWc0AAABF0lEQVR4nO3csUnEYBiAYU8cxwUcwgmsT7DWQhzgsNBa8GoncAgXEARbF7E7gpx5vCK5Q96nCkkgPy8ff/WTxcfX51F+d7zvBRy6AkGBoEBQICgQFAgKBAWCAkGBoEBwsvXu4/PTzOs4ENeXVz/uNEFQICgQFAi2b9JDD8uLGdaxRzfrl5GnTRAUCAoE3oOG3taridaxcba821zfv75P8Ynb89O/v9wEQYGgQFAgKBAUCAoEBYICQYGgQFAgKBAUCAoEBYICQYGgQFAgKBAUCAoEBYICQYGgQFAg2O3wwvBkwQx2OmUwkSYICgQFAu9B42cc/70mCAoEBYJFv6YY1wRBgaBAUCAoEBQICgQFggJBgaBAUCD4BjrUFX6JSjaZAAAAAElFTkSuQmCC','base64');

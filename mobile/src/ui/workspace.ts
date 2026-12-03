@@ -267,13 +267,14 @@ export function createWorkspace(onLogout: () => void, onUnauthorized: () => void
       return;
     }
     const requested = location.hash.slice(1);
-    const screen = permitted(profile, requested) ? requested : guest ? 'control' : 'home';
+    const fallback = profile.modules.workspace ? 'home' : profile.modules.control ? 'control' : null;
+    const screen = permitted(profile, requested) ? requested : fallback;
     if (view === screen && !force) return;
     view = screen;
     revision++;
     account.textContent = profile.profile.display_name.trim().split(/\s+/).slice(0, 2).map(part => part[0]).join('').toLocaleUpperCase('ru');
     navbar.replaceChildren();
-    if (!guest) {
+    if (!guest && screen !== null) {
       for (const key of entries(navigation)) {
         if (!permitted(profile, key)) continue;
         const [label, glyph] = navigation[key];
@@ -285,13 +286,15 @@ export function createWorkspace(onLogout: () => void, onUnauthorized: () => void
     }
     container.replaceChildren();
     if (moveFocus) window.scrollTo(0, 0);
-    if (!guest && (screen === 'schedule' || Object.hasOwn(systems, screen))) container.append(link('more', 'К разделу «Ещё»', 'back', 'back-link'));
-    if (screen === 'home') {
+    if (screen === null) {
+      container.append(heading('Тайный гость'), panel('Нет доступных рабочих разделов.'));
+    } else if (screen === 'home') {
       const hero = heading(profile.profile.display_name, roles[profile.role]);
       hero.className = 'hero';
       hero.prepend(el('span', 'greeting', 'Здравствуйте'));
       container.append(hero);
     } else {
+      if (!guest && (screen === 'schedule' || Object.hasOwn(systems, screen))) container.append(link('more', 'К разделу «Ещё»', 'back', 'back-link'));
       const name = screen === 'schedule' ? 'Личное расписание'
         : Object.hasOwn(systems, screen) ? systems[screen as System][0]
         : navigation[screen as Tab][0];
@@ -299,7 +302,7 @@ export function createWorkspace(onLogout: () => void, onUnauthorized: () => void
     }
     if (screen === 'more') container.append(...more(profile));
     else if (screen === 'schedule') container.append(panel('График рабочих смен ещё не подключён.'));
-    else {
+    else if (screen !== null) {
       const target = el('div', 'screen-content');
       container.append(target);
       void load(screen, profile, token, target);

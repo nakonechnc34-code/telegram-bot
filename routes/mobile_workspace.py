@@ -29,9 +29,9 @@ async def _published(conn, kind, scope):
     if kind == "news":
         table, fields, limit = "news", "NULL::text AS category", 3
     else:
-        table, fields, limit = "standards", "c.category", 40
+        table, fields, limit = "standards", "left(c.category,100) AS category", 40
     rows = await conn.fetch(f"""
-        SELECT c.title,left(c.body,10000) AS body,c.created_at,{fields}
+        SELECT left(c.title,200) AS title,left(c.body,10000) AS body,c.created_at,{fields}
         FROM {table} c LEFT JOIN restaurants r ON r.key=c.restaurant_key
         WHERE c.status='published' AND
           (NULLIF(c.restaurant_key,'') IS NULL OR

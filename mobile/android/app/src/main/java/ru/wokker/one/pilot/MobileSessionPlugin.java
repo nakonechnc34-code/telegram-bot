@@ -168,9 +168,10 @@ public class MobileSessionPlugin extends Plugin {
                 throw new SessionFailure("server_error");
             }
             try (InputStream input = connection.getInputStream(); ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+                int responseLimit = path.startsWith("/workspace/") ? 2 * 1024 * 1024 : 256 * 1024;
                 byte[] block = new byte[4096];
                 for (int count; (count = input.read(block)) != -1;) {
-                    if (output.size() + count > 256 * 1024) throw new SessionFailure("server_error");
+                    if (output.size() + count > responseLimit) throw new SessionFailure("server_error");
                     output.write(block, 0, count);
                 }
                 return new JSONObject(new String(output.toByteArray(), StandardCharsets.UTF_8));

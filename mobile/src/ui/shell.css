@@ -181,6 +181,11 @@ button:active, .action-link:active, summary:active { background: var(--wash); co
 .i-back { --image: url(/icons/back.png); }
 .i-news { --image: url(/icons/news.png); }
 
+@media (max-height: 480px) {
+  #login:focus-within .welcome { padding-block: 4px 10px; }
+  #login:focus-within .brand-mark { display: none; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before { animation-duration: .001ms !important; transition-duration: .001ms !important; }
 }

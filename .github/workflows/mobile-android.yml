@@ -216,7 +216,7 @@ jobs:
           export WOKKER_SCREENSHOTS_DIR="$RUNNER_TEMP/wokker-screens"
           bash mobile/tests/run-android-stand.sh "$GITHUB_WORKSPACE/apk/wokker-one-pilot-debug.apk"
       - name: Upload real Android screenshots
-        if: steps.kvm.outputs.available == 'true'
+        if: (success() || failure()) && steps.kvm.outputs.available == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: wokker-one-android-screens-0.3.0

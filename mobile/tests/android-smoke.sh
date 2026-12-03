@@ -92,7 +92,7 @@ screenshot() {
 sign_in() {
   tap_label 'edit:0'
   adb shell input text "$login"
-  tap_label 'edit:1'
+  adb shell input keyevent KEYCODE_TAB
   adb shell input text "$password"
   adb shell input keyevent 4
   tap_label 'Войти'

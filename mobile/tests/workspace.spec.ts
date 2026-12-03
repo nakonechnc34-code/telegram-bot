@@ -37,7 +37,7 @@ async function signInFixture(page: Page, role: MobileRole, scenario = 'default')
   const manager = !guest && role !== 'employee';
   const identity: MobileIdentity = {
     role, profile: { display_name: guest ? 'Тайный гость' : 'Мария Иванова' },
-    modules: { workspace: !guest, control: role !== 'employee', sales: role === 'super_admin' || role === 'territory',
+    modules: { workspace: !guest, control: role !== 'employee' && scenario !== 'control_denied', sales: role === 'super_admin' || role === 'territory',
       timesheet: ['super_admin', 'hr', 'territory'].includes(role), personal_timesheet: !guest },
     sections: { home: !guest, people: manager, restaurants: manager, standards: !guest },
     restaurants: { control: [], sales: [], timesheet: [] },
@@ -62,6 +62,7 @@ async function signInFixture(page: Page, role: MobileRole, scenario = 'default')
       Capacitor: {
         PluginHeaders: [{ name: 'MobileSession', methods: ['refresh', 'me', 'workspace', 'logout', 'login'].map(name => ({ name, rtype: 'promise' })) }],
         async nativePromise(_plugin: string, method: Method, input?: { section: keyof WorkspaceData }) {
+          if (method === 'refresh' && scenario === 'signed_out') return { signed_out: true };
           if (method === 'refresh' || method === 'login') return { access_token: 'fixture', expires_in: 900 };
           if (method === 'me') return identity;
           if (method === 'logout') return { server_revoked: true };
@@ -108,6 +109,25 @@ for (const [role, tabs] of roles) {
     }
   });
 }
+
+test('compact sign-in keeps the keyboard focus order', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 360 });
+  await signInFixture(page, 'employee', 'signed_out');
+  await page.getByLabel('Логин', { exact: true }).fill('pilot');
+  await page.keyboard.press('Tab');
+  await expect(page.getByLabel('Пароль', { exact: true })).toBeFocused();
+  await expect(page.getByRole('button', { name: 'Войти', exact: true })).toBeInViewport();
+});
+
+test('guest without CONTROL grant has only sign-out', async ({ page }) => {
+  await signInFixture(page, 'guest', 'control_denied');
+  await page.goto('/#control');
+  await expect(page.getByText('Нет доступных рабочих разделов.')).toBeVisible();
+  await expect(page.getByRole('navigation')).toBeHidden();
+  await expect(page.getByRole('heading', { name: 'CONTROL' })).toHaveCount(0);
+  expect(await page.evaluate(() => (window as Window & { fixtureCalls?: string[] }).fixtureCalls)).toEqual([]);
+  await expect(page.getByRole('button', { name: 'Выйти из аккаунта' })).toBeVisible();
+});
 
 test('news order, actual destination screens, office isolation and bounded layouts', async ({ page }) => {
   await signInFixture(page, 'super_admin');

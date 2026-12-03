@@ -78,7 +78,7 @@ test('Source preview accepts the exact iikoChain code without importing Sales', 
     if(path==='/api/sales/iiko/source-preview'){
       called++;
       expect(route.request().postDataJSON()).toEqual({day:'2026-12-02',name:'Беляево',code:'БЛ'});
-      return route.fulfill({json:{success:true,department_id:'fixture-department',revenue:'81941.00'}});
+      return route.fulfill({json:{success:true,department_id:null,revenue:'81941.00'}});
     }
     const data=path==='/api/sales/dashboard'?{overview:{},imports:[]}:path==='/api/sales/order-type-settings'?{}:[];
     return route.fulfill({json:{success:true,data}});
@@ -92,6 +92,7 @@ test('Source preview accepts the exact iikoChain code without importing Sales', 
   await form.getByLabel('Код').fill('БЛ');
   await form.getByLabel('Закрытый день').fill('2026-12-02');
   await form.getByRole('button',{name:'Получить выручку iiko'}).click();
+  await expect(form.getByRole('status')).toContainText('Сумма получена по названию и коду точки.');
   await expect(form.getByRole('status')).toContainText('Данные Sales не изменились.');
   expect(called).toBe(1);
 });

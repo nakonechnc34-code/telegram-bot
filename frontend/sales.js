@@ -1211,7 +1211,7 @@
                 try {
                     const value=await apiFetch('/api/sales/iiko/source-preview',{method:'POST',body:JSON.stringify(fields)});
                     const amount=Number(value.revenue).toLocaleString('ru-RU',{style:'currency',currency:'RUB'});
-                    result.textContent='Выручка iiko: '+amount+'. ID подразделения: '+value.department_id+'. Данные Sales не изменились.';
+                    result.textContent='Выручка iiko: '+amount+'. '+(value.department_id?'ID подразделения: '+value.department_id+'. ':'Сумма получена по названию и коду точки. ')+'Данные Sales не изменились.';
                 } catch(e) {result.textContent=e.message==='unauthorized'?'Сессия завершена. Войди снова.':e.message;}
                 finally {button.disabled=false;}
             });

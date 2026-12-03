@@ -92,8 +92,8 @@ test('Source preview accepts the exact iikoChain code without importing Sales', 
   await form.getByLabel('Код').fill('БЛ');
   await form.getByLabel('Закрытый день').fill('2026-12-02');
   await form.getByRole('button',{name:'Получить выручку iiko'}).click();
-  await expect(form.getByRole('status')).toContainText('Сумма получена по названию и коду точки.');
-  await expect(form.getByRole('status')).toContainText('Данные Sales не изменились.');
+  await expect(form.locator('#sales-iiko-source-result')).toContainText('Сумма получена по названию и коду точки.');
+  await expect(form.locator('#sales-iiko-source-result')).toContainText('Данные Sales не изменились.');
   expect(called).toBe(1);
 });
 
@@ -987,9 +987,40 @@ test('Direct iiko payment preview renders the payment label and opening hour wit
   await form.getByLabel('Закрытый день').fill('2026-12-02');
   expect(called).toBe(0);
   await form.getByRole('button',{name:'Показать по часам и оплатам'}).click();
-  await expect(form.getByRole('status')).toContainText('Данные Sales не изменились.');
+  await expect(form.locator('#sales-iiko-source-result')).toContainText('Данные Sales не изменились.');
   await expect(form.getByRole('cell',{name:'09:00'})).toBeVisible();
   await expect(form.getByRole('cell',{name:'Карта <b>тест</b>',exact:true})).toBeVisible();
   await expect(form.locator('tbody b')).toHaveCount(0);
   expect(called).toBe(1);
+});
+
+
+test('Sales checks a saved restaurant card without re-entering the iiko name or code', async ({page})=>{
+  await page.addInitScript(()=>sessionStorage.setItem('wokker_sales_token','test-only-token'));
+  let received;
+  await page.route('**/api/sales/**', async route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==='/api/sales/me')return route.fulfill({json:{full_name:'Тест',can_check_iiko:true}});
+    if(path==='/api/sales/iiko/configured-restaurants')return route.fulfill({json:{restaurants:[{key:'a',name:'Беляево'}]}});
+    if(path==='/api/sales/iiko/source-preview'){
+      received=route.request().postDataJSON();
+      return route.fulfill({json:{success:true,day:received.day,restaurant_name:'Беляево',revenue:'81.41',
+        excel_comparison:{status:'matched',different_groups:0},
+        rows:[{hour:10,payment_method:'Карта',revenue:'81.41'}]}});
+    }
+    return route.fulfill({json:{success:true,data:path==='/api/sales/order-type-settings'?{}:[]}});
+  });
+  await page.goto('/sales.html');
+  await page.locator('#sales-sidebar [data-view="settings"]').click();
+  await page.getByText('Проверить выручку одной точки',{exact:true}).click();
+  const form=page.locator('#sales-iiko-source-preview');
+  await form.getByLabel('Название').fill('Не отправлять');
+  await form.getByLabel('Код').fill('XX');
+  await form.getByLabel('Ресторан из карточки').selectOption({label:'Беляево'});
+  await expect(form.getByLabel('Код')).toBeHidden();
+  await form.getByLabel('Закрытый день').fill('2026-12-02');
+  await form.getByRole('button',{name:'Показать по часам и оплатам'}).click();
+  await expect(form).toContainText('Выручка по часам и оплатам совпала с Excel.');
+  await expect(form.getByRole('caption')).toContainText('Беляево');
+  expect(received).toEqual({restaurant_key:'a',day:'2026-12-02',breakdown:true});
 });

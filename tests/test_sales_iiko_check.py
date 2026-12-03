@@ -163,3 +163,89 @@ def test_network_preview_does_not_guess_a_restaurant(monkeypatch):
         req = Request(body={"day": "2026-12-02", **selection})
         assert asyncio.run(sales.sales_iiko_preview(req)).status == 400
     read_db.assert_not_called()
+
+
+def test_saved_card_preview_uses_server_values_and_compares_read_only(monkeypatch):
+    from contextlib import asynccontextmanager
+    from datetime import date, datetime
+    from decimal import Decimal
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 3, 10, tzinfo=tz)
+
+    class Request(dict):
+        app = None
+
+        async def json(self):
+            return self["body"]
+
+    read_card = AsyncMock(side_effect=[None, {"name": "Беляево", "iiko_name": "Беляево iiko", "iiko_code": "БЛ"}])
+    read_excel = AsyncMock(return_value=[{"payment_method": "Карта", "total_amount": Decimal("81.40"),
+                                          "extra_data": {"opening_hour": 10}}])
+    conn = Mock(fetchrow=read_card, fetch=read_excel)
+
+    @asynccontextmanager
+    async def acquire():
+        yield conn
+
+    pg_pool = Mock(return_value=Mock(acquire=acquire))
+    monkeypatch.setattr(sales.db, "get_pool", pg_pool)
+    monkeypatch.setattr(sales, "datetime", Clock)
+    monkeypatch.setattr(sales, "_sales_user", AsyncMock(return_value={"is_super_admin": True}))
+    monkeypatch.setattr(sales, "_iiko_next_check", 0)
+    monkeypatch.setattr(sales, "_iiko_check_running", False)
+    rows = [{"hour": 10, "payment_method": "Карта", "revenue": "81.40"}]
+    fetch = Mock(return_value=sales.iiko_sales.RevenuePreview(None, "81.40", rows))
+    monkeypatch.setattr(sales.iiko_sales, "preview_payment_revenue", fetch)
+
+    def call(**fields):
+        return sales.sales_iiko_source_preview(Request(body={"day": "2026-12-02", "breakdown": True, **fields}))
+
+    async def run():
+        assert (await call(restaurant_key="belyaevo", name="Чужой", code="XX")).status == 400
+        pg_pool.assert_not_called()
+        assert (await call(restaurant_key="closed")).status == 409
+        fetch.assert_not_called()
+        result = await call(restaurant_key="belyaevo")
+        assert result.status == 200 and result.headers["Cache-Control"] == "no-store"
+        assert json.loads(result.text)["restaurant_name"] == "Беляево"
+        assert json.loads(result.text)["excel_comparison"] == {
+            "status": "matched", "excel_revenue": "81.40", "different_groups": 0,
+        }
+        fetch.assert_called_once_with("Беляево iiko", "БЛ", date(2026, 12, 2))
+        read_excel.assert_awaited_once_with(sales._IIKO_EXCEL_REFERENCE, "belyaevo", date(2026, 12, 2))
+        conn.execute.assert_not_called()
+        assert (await call(restaurant_key="belyaevo")).status == 429
+        assert read_card.await_count == 2
+
+    asyncio.run(run())
+
+
+def test_configured_restaurants_denies_non_superadmin_and_hides_internal_fields(monkeypatch):
+    from contextlib import asynccontextmanager
+
+    class Request(dict):
+        app = None
+
+    fetch = AsyncMock(return_value=[{"key": "a", "name": "Беляево", "iiko_name": "Внутреннее имя",
+                                     "iiko_code": "БЛ", "restaurant_email": "branch@example.test"}])
+
+    @asynccontextmanager
+    async def acquire():
+        yield Mock(fetch=fetch)
+
+    monkeypatch.setattr(sales.db, "get_pool", lambda _: Mock(acquire=acquire))
+    monkeypatch.setattr(sales, "_sales_user", AsyncMock(side_effect=[
+        {"is_super_admin": False}, {"is_super_admin": True},
+    ]))
+
+    async def run():
+        assert (await sales.sales_iiko_configured_restaurants(Request())).status == 403
+        fetch.assert_not_called()
+        result = await sales.sales_iiko_configured_restaurants(Request())
+        assert result.status == 200 and result.headers["Cache-Control"] == "no-store"
+        assert json.loads(result.text) == {"restaurants": [{"key": "a", "name": "Беляево"}]}
+
+    asyncio.run(run())

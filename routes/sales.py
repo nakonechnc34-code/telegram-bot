@@ -205,6 +205,28 @@ async def sales_iiko_saved_olap(request: web.Request) -> web.Response:
         _iiko_check_running = False
 
 
+_IIKO_CONFIGURED_RESTAURANTS = """
+    SELECT r.key, r.name, ri.iiko_name, ri.iiko_code
+      FROM restaurants r JOIN restaurant_integrations ri ON ri.restaurant_key = r.key
+     WHERE COALESCE(r.force_status, 'open') <> 'closed'
+       AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис'
+       AND ri.iiko_name IS NOT NULL AND ri.iiko_code IS NOT NULL
+"""
+
+
+@routes.post("/api/sales/iiko/configured-restaurants")
+@sales_required
+async def sales_iiko_configured_restaurants(request: web.Request) -> web.Response:
+    headers = {"Cache-Control": "no-store"}
+    if request["user"].get("is_super_admin") is not True:
+        return web.json_response({"error": "forbidden"}, status=403, headers=headers)
+    pool = db.get_pool(request.app)
+    async with pool.acquire() as conn:
+        rows = await conn.fetch("SELECT key, name FROM (" + _IIKO_CONFIGURED_RESTAURANTS + ") t ORDER BY name, key")
+    return web.json_response({"restaurants": [{"key": row["key"], "name": row["name"]} for row in rows]},
+                             headers=headers)
+
+
 @routes.post("/api/sales/iiko/source-preview")
 @sales_required
 async def sales_iiko_source_preview(request: web.Request) -> web.Response:
@@ -218,20 +240,40 @@ async def sales_iiko_source_preview(request: web.Request) -> web.Response:
         breakdown = body.get("breakdown", False)
         if type(breakdown) is not bool:
             raise ValueError
-        raw_date, name, code = body["day"], body["name"], body["code"]
+        raw_date = body["day"]
+        key = body.get("restaurant_key")
+        if "restaurant_key" in body:
+            if (not isinstance(key, str) or not 1 <= len(key) <= 150 or key.strip() != key
+                    or not key.isprintable() or "name" in body or "code" in body):
+                raise ValueError
+        else:
+            name, code = body["name"], body["code"]
         day = date.fromisoformat(raw_date)
         today = datetime.now(ZoneInfo("Europe/Moscow")).date()
         if raw_date != day.isoformat() or not today - timedelta(days=31) <= day < today:
             raise ValueError
-        if not all(isinstance(v, str) and 0 < len(v.strip()) <= n and v.isprintable()
+        if key is None and not all(isinstance(v, str) and 0 < len(v.strip()) <= n and v.isprintable()
                    for v, n in ((name, 150), (code, 40))):
             raise ValueError
     except (AttributeError, KeyError, TypeError, ValueError):
-        return web.json_response({"error": "Укажи название, код точки и закрытый день за последние 31 день."},
+        return web.json_response({"error": "Выбери ресторан либо укажи название и код точки. Нужен закрытый день за последние 31 день."},
                                  status=400, headers=headers)
     if _iiko_check_running or time.monotonic() < _iiko_next_check:
         return web.json_response({"error": "Повтори проверку через минуту."}, status=429,
                                  headers={**headers, "Retry-After": "60"})
+    meta = {}
+    if key is not None:
+        pool = db.get_pool(request.app)
+        async with pool.acquire() as conn:
+            saved = await conn.fetchrow(_IIKO_CONFIGURED_RESTAURANTS + " AND r.key = $1", key)
+        if saved is None:
+            return web.json_response({"error": "Ресторан закрыт либо его название и код iiko не настроены."},
+                                     status=409, headers=headers)
+        name, code = saved["iiko_name"], saved["iiko_code"]
+        meta["restaurant_name"] = saved["name"]
+        if _iiko_check_running or time.monotonic() < _iiko_next_check:
+            return web.json_response({"error": "Повтори проверку через минуту."}, status=429,
+                                     headers={**headers, "Retry-After": "60"})
     _iiko_next_check = time.monotonic() + 60
     _iiko_check_running = True
     try:
@@ -240,13 +282,17 @@ async def sales_iiko_source_preview(request: web.Request) -> web.Response:
                 asyncio.to_thread(iiko_sales.preview_payment_revenue, name.strip(), code.strip(), day),
                 timeout=iiko_sales.MANUAL_PREVIEW_TIMEOUT,
             )
-            return web.json_response({"success": True, "day": day.isoformat(), "department_id": value.department_id,
+            if key is not None:
+                async with pool.acquire() as conn:
+                    reference = await conn.fetch(_IIKO_EXCEL_REFERENCE, key, day)
+                meta["excel_comparison"] = iiko_sales.compare_preview_revenue(reference, value.rows)
+            return web.json_response({**meta, "success": True, "day": day.isoformat(), "department_id": value.department_id,
                                       "revenue": value.revenue, "rows": value.rows}, headers=headers)
         uid, amount = await asyncio.wait_for(
             asyncio.to_thread(iiko_sales.preview_daily_revenue, name.strip(), code.strip(), day),
             timeout=iiko_sales.MANUAL_PREVIEW_TIMEOUT,
         )
-        return web.json_response({"success": True, "day": day.isoformat(), "department_id": uid, "revenue": amount},
+        return web.json_response({**meta, "success": True, "day": day.isoformat(), "department_id": uid, "revenue": amount},
                                  headers=headers)
     except (iiko_probe.ProbeError, TimeoutError) as error:
         return web.json_response({"error": str(error) or "iiko не ответил вовремя."}, status=502, headers=headers)

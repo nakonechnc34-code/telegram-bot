@@ -35,11 +35,11 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def credentials() -> dict[str, str]:
+def credentials(*, interactive: bool = True) -> dict[str, str]:
     result = {}
     for field, env_name in CREDENTIALS:
         value = os.getenv(env_name, "").strip()
-        if not value and sys.stdin.isatty():
+        if not value and interactive and sys.stdin.isatty():
             try:
                 with warnings.catch_warnings():
                     warnings.simplefilter("error", getpass.GetPassWarning)
@@ -52,7 +52,7 @@ def credentials() -> dict[str, str]:
     return result
 
 
-def iiko_request(opener, idx: int, payload: dict[str, Any], token: str | None = None):
+def iiko_request(opener, idx: int, payload: dict[str, Any], token: str | None = None, *, timeout: int = 15):
     path, stage = CHECKS[idx]
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
     if token is not None:
@@ -61,7 +61,7 @@ def iiko_request(opener, idx: int, payload: dict[str, Any], token: str | None = 
         ORIGIN + path, json.dumps(payload).encode("utf-8"), headers, method="POST"
     )
     try:
-        with opener.open(request, timeout=15) as response:
+        with opener.open(request, timeout=timeout) as response:
             if response.headers.get_content_type() != "application/json":
                 raise ProbeError(f"{stage}: ожидался JSON.")
             body = response.read(MAX_RESPONSE + 1)
@@ -80,18 +80,18 @@ def iiko_request(opener, idx: int, payload: dict[str, Any], token: str | None = 
         raise ProbeError(f"{stage}: нет связи с iiko или неверный формат ответа.") from None
 
 
-def probe(opener, values: dict[str, str]) -> tuple[int, int]:
-    auth = iiko_request(opener, 0, values)
+def probe(opener, values: dict[str, str], *, timeout: int = 15) -> tuple[int, int]:
+    auth = iiko_request(opener, 0, values, timeout=timeout)
     token = auth.get("token") if isinstance(auth, dict) else None
     if not isinstance(token, str) or not token or len(token) > 16_384 or not token.isascii() or any(
         c.isspace() or ord(c) < 33 or ord(c) == 127 for c in token
     ):
         raise ProbeError("Авторизация: iiko не вернул корректный токен.")
-    catalog = iiko_request(opener, 1, {"returnAdditionalInfo": False, "includeDisabled": False}, token)
+    catalog = iiko_request(opener, 1, {"returnAdditionalInfo": False, "includeDisabled": False}, token, timeout=timeout)
     organizations = catalog.get("organizations") if isinstance(catalog, dict) else None
     if not isinstance(organizations, list) or not organizations:
         raise ProbeError("Рестораны: iiko не вернул действующих организаций для этого ключа.")
-    columns = iiko_request(opener, 2, {"reportType": "SALES"}, token)
+    columns = iiko_request(opener, 2, {"reportType": "SALES"}, token, timeout=timeout)
     if not isinstance(columns, list) or not columns or not all(
         isinstance(column, dict) and isinstance(column.get("name"), str) and column["name"]
         for column in columns
@@ -100,13 +100,17 @@ def probe(opener, values: dict[str, str]) -> tuple[int, int]:
     return len(organizations), len(columns)
 
 
+def check_access(values: dict[str, str], *, timeout: int = 15) -> tuple[int, int]:
+    opener = urllib.request.build_opener(
+        NoRedirect(), urllib.request.HTTPSHandler(context=ssl.create_default_context())
+    )
+    return probe(opener, values, timeout=timeout)
+
+
 def main() -> int:
     try:
         values = credentials()
-        opener = urllib.request.build_opener(
-            NoRedirect(), urllib.request.HTTPSHandler(context=ssl.create_default_context())
-        )
-        organizations, columns = probe(opener, values)
+        organizations, columns = check_access(values)
     except (ProbeError, KeyboardInterrupt) as error:
         print(str(error) or "Проверка отменена.", file=sys.stderr)
         return 1

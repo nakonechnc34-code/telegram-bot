@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from datetime import date
 from decimal import Decimal
 import json
@@ -192,7 +193,7 @@ def test_manual_preview_reuses_only_recent_validated_fields(monkeypatch, cache_m
 
     monkeypatch.setattr(access, "time", type("FixtureClock", (), {"monotonic": staticmethod(lambda: clock[0])}))
     monkeypatch.setattr(access, "_manual_fields_cache", None)
-    monkeypatch.setattr(access, "manual_opener", object)
+    monkeypatch.setattr(access, "manual_session", lambda: nullcontext(object()))
     monkeypatch.setattr(access, "credentials", lambda **kwargs: live_key)
     monkeypatch.setattr(access, "iiko_request", request)
 

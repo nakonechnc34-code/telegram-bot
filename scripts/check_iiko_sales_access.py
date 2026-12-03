@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
 
@@ -17,6 +18,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 from typing import Any
 from decimal import Decimal
 import warnings
@@ -104,6 +106,68 @@ def manual_opener():
     )
     opener.iiko_measure_phases = True
     return opener
+
+
+class _ManualHTTPSession:
+    """One direct HTTPS connection scoped to one manual iiko operation."""
+
+    iiko_measure_phases = True
+
+    def __init__(self, origin):
+        endpoint = urlsplit(origin)
+        self.origin = origin
+        self.connection = _MeasuredHTTPSConnection(
+            endpoint.hostname, endpoint.port or 443, context=ssl.create_default_context(),
+        )
+
+    @contextmanager
+    def open(self, request, timeout):
+        path = request.selector
+        if request.full_url != self.origin + path or path not in {p for p, _ in CHECKS}:
+            raise ProbeError("Запрос вне разрешённых методов iiko.")
+        connection = self.connection
+        connection.timeout = timeout
+        if connection.sock is not None:
+            trace = _active_trace.get()
+            if trace is not None:
+                trace.advance("reuse_connection")
+                trace.advance("write_request")
+            connection.sock.settimeout(timeout)
+        headers = dict(request.header_items())
+        headers["User-Agent"] = f"Python-urllib/{sys.version_info.major}.{sys.version_info.minor}"
+        try:
+            connection.request(request.get_method(), path, request.data, headers)
+            with connection.getresponse() as response:
+                if not 200 <= response.status < 300:
+                    # No redirect and no automatic replay of any POST.
+                    raise urllib.error.HTTPError(request.full_url, response.status, "", response.headers, None)
+                yield response
+                if response.length not in (0, None):
+                    raise http.client.IncompleteRead(b"", response.length)
+        except BaseException:
+            connection.close()
+            raise
+
+    def close(self):
+        self.connection.close()
+
+
+@contextmanager
+def manual_session():
+    # Keep configured proxy/NO_PROXY behavior. Do not bypass an outbound proxy
+    # to get reuse; stay on the existing transport when it is required.
+    hostname = urlsplit(ORIGIN).netloc
+    proxies = urllib.request.getproxies()
+    if proxies.get("https") and not urllib.request.proxy_bypass(hostname):
+        logger.info("iiko_manual_transport mode=proxy")
+        yield manual_opener()
+        return
+    logger.info("iiko_manual_transport mode=direct_keepalive")
+    session = _ManualHTTPSession(ORIGIN)
+    try:
+        yield session
+    finally:
+        session.close()
 
 
 def credentials(*, interactive: bool = True) -> dict[str, str]:
@@ -252,7 +316,8 @@ def report_columns(columns):
 
 
 def check_access(values: dict[str, str], *, timeout: int = 15) -> tuple[int, int]:
-    return probe(manual_opener(), values, timeout=timeout, cache_manual_fields=True)
+    with manual_session() as opener:
+        return probe(opener, values, timeout=timeout, cache_manual_fields=True)
 
 
 def main() -> int:

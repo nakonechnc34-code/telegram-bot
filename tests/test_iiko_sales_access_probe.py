@@ -198,3 +198,139 @@ def test_manual_https_trace_identifies_connection_timeout(monkeypatch, caplog):
     assert "result=timeout phase=connect http_status=None" in caplog.text
     assert "connection detail not for logs" not in caplog.text
     assert probe._active_trace.get() is None
+
+
+def test_manual_session_preserves_configured_proxy(monkeypatch, caplog):
+    expected = object()
+    monkeypatch.setattr(probe.urllib.request, "getproxies", lambda: {"https": "http://proxy.example"})
+    monkeypatch.setattr(probe.urllib.request, "proxy_bypass", lambda host: False)
+    monkeypatch.setattr(probe, "manual_opener", lambda: expected)
+
+    def no_direct(*args):
+        raise AssertionError("configured proxy must not be bypassed")
+
+    monkeypatch.setattr(probe, "_ManualHTTPSession", no_direct)
+    with probe.manual_session() as session:
+        assert session is expected
+
+
+def test_manual_preview_and_access_use_one_verified_https_connection(tmp_path, monkeypatch, caplog):
+    from datetime import date
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import logging
+    import shutil
+    import socket
+    import subprocess
+    import threading
+
+    from utils import iiko_sales
+
+    if not shutil.which("openssl"):
+        pytest.skip("OpenSSL required for the local HTTPS fixture")
+
+    key = tmp_path / "key.pem"
+    cert = tmp_path / "cert.pem"
+    subprocess.run(
+        ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+         "-keyout", str(key), "-out", str(cert), "-subj", "/CN=localhost",
+         "-addext", "subjectAltName=DNS:localhost"],
+        check=True, capture_output=True,
+    )
+    client_context = probe.ssl.create_default_context(cafile=str(cert))
+    server_context = probe.ssl.SSLContext(probe.ssl.PROTOCOL_TLS_SERVER)
+    server_context.load_cert_chain(cert, key)
+    rms = "3daf2d20-59e7-48f4-a27a-8bbbfb55dca1"
+    day = date(2026, 12, 2)
+    responses = {
+        0: {"token": "sample-token"},
+        1: {"organizations": [{"id": "sample-org"}]},
+        2: [{"name": n, "canFilter": True, "canGroup": True, "canAggregate": True}
+            for n in ("OpenDate.Typed", "Department.Id", "Department", "Department.Code", "DishDiscountSumInt")],
+        3: {"data": [{"OpenDate.Typed": day.isoformat(), "Department.Id": rms,
+                      "Department": "Беляево", "Department.Code": "БЛ", "DishDiscountSumInt": 81941}]},
+        4: [{"children": [{"type": "DEPARTMENT", "name": "Беляево", "code": "БЛ", "iikoUid": None}]}],
+    }
+    receipt = []
+    observed_connections = []
+
+    class Server(ThreadingHTTPServer):
+        def get_request(self):
+            received = super().get_request()
+            observed_connections.append(received[1])
+            return received
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self):
+            method = [path for path, _ in probe.CHECKS].index(self.path)
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            receipt.append((method, request, self.headers.get("Authorization")))
+            if self.server.mode == "disconnect" and method == 1:
+                self.close_connection = True
+                self.connection.shutdown(socket.SHUT_RDWR)
+                return
+            body = json.dumps(responses[method]).encode()
+            status = 307 if self.server.mode == "redirect" and method == 1 else 200
+            self.send_response(status)
+            if status == 307:
+                self.send_header("Location", "https://example.invalid/")
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            if self.server.mode == "close":
+                self.send_header("Connection", "close")
+                self.close_connection = True
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_):
+            pass
+
+    with Server(("127.0.0.1", 0), Handler) as server:
+        server.socket = server_context.wrap_socket(server.socket, server_side=True)
+        monkeypatch.setattr(probe, "ORIGIN", f"https://localhost:{server.server_port}")
+        monkeypatch.setenv("no_proxy", "localhost,127.0.0.1")
+        monkeypatch.setattr(probe.ssl, "create_default_context", lambda: client_context)
+        monkeypatch.setattr(probe, "_manual_fields_cache", None)
+        monkeypatch.setattr(probe, "credentials", lambda **kwargs: VALUES)
+        monkeypatch.setattr(iiko_sales, "access", probe)
+        caplog.set_level(logging.INFO)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            server.mode = "normal"
+            assert iiko_sales.preview_daily_revenue("Беляево", "БЛ", day) == (rms, "81941")
+            assert len(observed_connections) == 1
+            assert [i for i, _, _ in receipt] == [0, 4, 2, 3]
+            assert receipt[0] == (0, VALUES, None)
+            assert all(bearer == "Bearer sample-token" for _, _, bearer in receipt[1:])
+            assert [f["values"] for f in receipt[-1][1]["filters"][1:]] == [["Беляево"], ["БЛ"]]
+            assert "reuse_connection:" in caplog.text
+            assert not any(v in caplog.text for v in (*VALUES.values(), "sample-token", "81941"))
+
+            receipt.clear()
+            assert probe.check_access(VALUES) == (1, 5)
+            assert len(observed_connections) == 2  # no sharing between operations
+            assert [i for i, _, _ in receipt] == [0, 1, 2]
+
+            receipt.clear()
+            observed_connections.clear()
+            assert probe.probe(probe.manual_opener(), VALUES) == (1, 5)
+            assert len(observed_connections) == 3
+            assert [i for i, _, _ in receipt] == [0, 1, 2]
+
+            for mode in ("close", "redirect", "disconnect"):
+                receipt.clear()
+                observed_connections.clear()
+                server.mode = mode
+                if mode == "close":
+                    assert probe.check_access(VALUES) == (1, 5)
+                    assert len(observed_connections) == 3
+                    assert [i for i, _, _ in receipt] == [0, 1, 2]
+                else:
+                    message = "HTTP 307" if mode == "redirect" else "без полного HTTP-ответа"
+                    with pytest.raises(probe.ProbeError, match=message):
+                        probe.check_access(VALUES)
+                    assert len(observed_connections) == 1
+                    assert [i for i, _, _ in receipt] == [0, 1]  # no replay or redirect
+        finally:
+            server.shutdown()

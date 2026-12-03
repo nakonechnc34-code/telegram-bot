@@ -666,3 +666,67 @@ def test_iiko_pilot_respects_schedule_excel_and_deletion(monkeypatch):
             await dsn_pool.close()
 
     asyncio.run(scenario())
+
+
+def test_restaurant_integrations_persist_separately_and_prevent_duplicate_iiko_codes(monkeypatch):
+    from contextlib import contextmanager
+
+    import psycopg2
+    from psycopg2 import errors, sql
+
+    from routes import core
+
+    schema = "restaurant_int_" + uuid4().hex
+    migration = (ROOT / "database" / "037_restaurant_integrations.sql").read_text(encoding="utf-8")
+
+    @contextmanager
+    def scope():
+        conn = psycopg2.connect(DSN)
+        try:
+            with conn:
+                with conn.cursor() as cur:
+                    cur.execute(sql.SQL("SET LOCAL search_path TO {}").format(sql.Identifier(schema)))
+                yield conn
+        finally:
+            conn.close()
+
+    setup = psycopg2.connect(DSN)
+    try:
+        with setup:
+            with setup.cursor() as cur:
+                cur.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+        monkeypatch.setattr(core, "get_conn", scope)
+        with scope() as conn:
+            with conn.cursor() as cur:
+                cur.execute("""
+                    CREATE TABLE restaurants (key text PRIMARY KEY, name text NOT NULL);
+                    CREATE TABLE admin_audit (admin_id bigint, action text, target_type text, target_id text, details text);
+                    INSERT INTO restaurants VALUES ('a','Беляево'),('b','Вернадка'),('office','Офис');
+                """)
+                cur.execute(migration)
+                cur.execute(migration)
+        load = core._sync_restaurant_integrations
+        assert load("office", "read", (), 1) is None
+        assert load("a", "read", (), 1) == {}
+        load("a", "save_iiko", ("Беляево", "БЛ"), 1)
+        load("a", "save_email", ("branch@example.test",), 1)
+        assert load("a", "check_iiko", (), 1) == {"iiko_name": "Беляево", "iiko_code": "БЛ"}
+        assert load("b", "read", (), 1) == {}
+        with pytest.raises(errors.UniqueViolation) as duplicate:
+            load("b", "save_iiko", ("Вернадка", "бл"), 1)
+        assert duplicate.value.diag.constraint_name == "restaurant_integrations_iiko_code_unique"
+        assert load("a", "save_iiko", (None, None), 1) == {
+            "iiko_name": None, "iiko_code": None, "restaurant_email": "branch@example.test",
+        }
+        load("b", "save_iiko", ("Вернадка", "бл"), 1)
+        with scope() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT * FROM restaurants WHERE key='a'")
+                assert cur.fetchone() == ("a", "Беляево")
+                cur.execute("SELECT details FROM admin_audit")
+                assert {row[0] for row in cur.fetchall()} == {"fields=iiko_name,iiko_code", "fields=restaurant_email"}
+    finally:
+        with setup:
+            with setup.cursor() as cur:
+                cur.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(schema)))
+        setup.close()

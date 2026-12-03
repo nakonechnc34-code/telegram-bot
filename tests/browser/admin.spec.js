@@ -804,3 +804,48 @@ test('employee table filters compose with search, open the correct record and re
   await expect(page.getByRole('button', { name: 'Уволенные', exact: true })).toHaveClass(/active/);
   await expect(count).toHaveText('Показано: 1 из 1');
 });
+
+
+test('restaurant iiko and email tabs save separately and check the saved iiko pair', async ({page}) => {
+  await login(page);
+  await workspaceRecordFixtures(page);
+  const settings = {};
+  const actions = [];
+  await page.route('**/api/admin/restaurant/integrations', route => {
+    const data = route.request().postDataJSON();
+    expect(data.key).toBe('r1');
+    actions.push(data);
+    if(data.action === 'save_iiko') Object.assign(settings,{iiko_name:data.iiko_name,iiko_code:data.iiko_code});
+    if(data.action === 'save_email') Object.assign(settings,{restaurant_email:data.restaurant_email});
+    return route.fulfill({json:data.action === 'check_iiko' ? {ok:true,matched:true} : {ok:true,settings}});
+  });
+  await page.locator('.nav-item[data-page="restaurants"]').click();
+  await page.getByRole('button',{name:'Ресторан Тест 1',exact:true}).click();
+  await page.getByRole('button',{name:'iiko и почта',exact:true}).click();
+  await expect(page.getByRole('tab',{name:'iiko',exact:true})).toHaveAttribute('aria-selected','true');
+  await page.getByLabel('Название точки в iiko').fill('Беляево');
+  await page.getByLabel('Код точки в iiko').fill('БЛ');
+  const save = page.getByRole('button',{name:'Сохранить раздел',exact:true});
+  await save.click();
+  await expect(page.locator('#ri-status')).toHaveText('Настройки сохранены.');
+  await page.getByRole('button',{name:'Проверить точку в iiko'}).click();
+  await expect(page.locator('#ri-status')).toContainText('совпали со справочником');
+  await page.getByRole('tab',{name:'Почта ресторана'}).click();
+  await expect(page.getByLabel('Код точки в iiko')).toBeHidden();
+  await page.getByLabel('Электронная почта ресторана').fill('branch@example.test');
+  await save.click();
+  await expect(page.locator('#ri-status')).toHaveText('Настройки сохранены.');
+  await page.getByRole('button',{name:'Закрыть',exact:true}).last().click();
+  await page.getByRole('button',{name:'Ресторан Тест 1',exact:true}).click();
+  await page.getByRole('button',{name:'iiko и почта',exact:true}).click();
+  await expect(page.getByLabel('Код точки в iiko')).toHaveValue('БЛ');
+  await page.getByRole('tab',{name:'Почта ресторана'}).click();
+  await expect(page.getByLabel('Электронная почта ресторана')).toHaveValue('branch@example.test');
+  expect(actions).toEqual([
+    {key:'r1',action:'read'},
+    {key:'r1',action:'save_iiko',iiko_name:'Беляево',iiko_code:'БЛ'},
+    {key:'r1',action:'check_iiko'},
+    {key:'r1',action:'save_email',restaurant_email:'branch@example.test'},
+    {key:'r1',action:'read'},
+  ]);
+});

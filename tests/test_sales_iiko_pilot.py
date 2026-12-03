@@ -1,6 +1,7 @@
 from contextlib import nullcontext
 from datetime import date
 from decimal import Decimal
+from unittest.mock import Mock
 import json
 
 import pytest
@@ -409,3 +410,16 @@ def test_network_fetch_reconfirms_identity_and_rejects_cross_point_rows(monkeypa
     with pytest.raises(iiko.SyncError):
         iiko.fetch_snapshot(mapping, DAY, opener=object())
     assert calls == [0, 4]
+
+
+def test_verify_restaurant_identity_reads_only_tree(monkeypatch):
+    request = Mock(side_effect=[
+        {"token": "fixture-token"},
+        [{"children": [{"type": "DEPARTMENT", "name": "Беляево", "code": "БЛ"}]}],
+    ])
+    opener = object()
+    monkeypatch.setattr(iiko.access, "manual_session", lambda: nullcontext(opener))
+    monkeypatch.setattr(iiko.access, "credentials", lambda **_: {"appId": "fixture"})
+    monkeypatch.setattr(iiko.access, "iiko_request", request)
+    assert iiko.verify_restaurant_identity("Беляево", "БЛ") is None
+    assert [call.args[1] for call in request.call_args_list] == [0, 4]

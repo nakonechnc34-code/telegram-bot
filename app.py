@@ -206,6 +206,7 @@ def run_migrations():
                 cur.execute((migrations / "034_medbook_test_rules.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "035_control_photo_gallery_capacity.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "036_sales_iiko_pilot.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "037_restaurant_integrations.sql").read_text(encoding="utf-8"))
                 cur.execute("SELECT 1 FROM users LIMIT 1")
                 if cur.fetchone() is None:
                     if not config.LOGIN_RE.fullmatch(config.ADMIN_LOGIN):

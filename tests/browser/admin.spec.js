@@ -359,13 +359,13 @@ test('overview document distribution is based on server counts, including empty 
     await page.route('**/api/admin/dashboard/summary',route=>route.fulfill({json:{stats:{active:16,medbooks_alert:breakdown.expiring+breakdown.invalid},medbook_breakdown:breakdown,questions:[],users:[]}}));
     await page.locator('#sd-refresh').click();
     await expect(page.locator('#wk-doc-chart')).toBeVisible();
-    await expect(page.locator('#wk-doc-percent')).toHaveText('56%');
+    await expect(page.locator('#wk-doc-ring')).toBeVisible();
     await expect(page.locator('#wk-doc-valid-total')).toHaveText('9 из 16');
     await expect(page.locator('#wk-doc-inv')).toHaveText('2');
     breakdown={ok:0,expiring:0,invalid:0};
     await page.locator('#sd-refresh').click();
     await expect(page.locator('#wk-doc-valid-total')).toHaveText('0 из 0');
-    await expect(page.locator('#wk-doc-percent')).toHaveText('—');
+    await expect(page.locator('#wk-doc-ring')).toHaveClass(/wk-doc-empty/);
 });
 
 test('workspace news preview is inert and retains the original save payload',async({page})=>{
@@ -578,6 +578,19 @@ test('workspace overview opens the exact medical status and keeps account exit v
     expect(exit.y+exit.height).toBeLessThanOrEqual(await page.evaluate(()=>innerHeight));
 });
 
+test('desktop menu keeps all existing sections and account actions visible at 1440 × 900', async ({page}) => {
+    await page.setViewportSize({width:1440,height:900});
+    await login(page);
+    const menu=page.locator('#nav');
+    await expect(menu.locator('.nav-item')).toHaveCount(14);
+    await expect.poll(()=>menu.evaluate(nav=>{
+        const items=[...nav.querySelectorAll('.nav-item')];
+        return items.every(item=>item.getBoundingClientRect().bottom<=nav.getBoundingClientRect().bottom);
+    })).toBe(true);
+    await expect(page.locator('#logout-btn')).toBeInViewport();
+    await expect(page.locator('#change-password-btn')).toBeInViewport();
+});
+
 test('workspace network overview opens authorized restaurant and omits audit details',async({page})=>{
     await login(page);
     await workspaceRecordFixtures(page);
@@ -601,10 +614,12 @@ test('workspace restricted overview does not request optional network or audit d
     await page.locator('#login-login').fill('abc12');await page.locator('#login-password').fill('test-password');await page.locator('#login-btn').click();
     await expect(page.locator('#stat-active')).toHaveText('0');
     await expect(page.locator('#wk-network-grid')).toBeHidden();
+    await expect(page.locator('.sd-focus-side')).toBeHidden();
+    await expect(page.locator('#wk-med-metric-card')).toBeHidden();
     expect(extra).toBe(0);
 });
 
-test('workspace critical queue opens the scoped employee record and caps visible tasks',async({page})=>{
+test('workspace focus groups urgent tasks and still opens the exact scoped employee record',async({page})=>{
     await login(page);
     await page.route('**/api/admin/dashboard/summary',route=>route.fulfill({json:{
       stats:{active:3,medbooks_alert:2,news_pending:1,standards_pending:1,questions_open:1},
@@ -616,9 +631,21 @@ test('workspace critical queue opens the scoped employee record and caps visible
       {user_id:12,full_name:'Тест Второй',position:'Повар',medbook_status:'expiring'}
     ],doctors:[],tests:[],vaccines:[]}}));
     await page.locator('#sd-refresh').click();
-    await expect(page.locator('#wk-attention-list button')).toHaveCount(4);
-    await page.locator('#wk-attention-more').click();
-    await expect(page.locator('#wk-attention-list button')).toHaveCount(5);
+    const list = page.locator('#wk-attention-list');
+    await expect(list.getByRole('button')).toHaveCount(5);
+    await expect(list.locator('strong')).toHaveText([
+        'Недействительные медкнижки', 'Документы скоро истекают',
+        'Новости на согласовании', 'Стандарты на проверке', 'Вопросы без ответа',
+    ]);
+    await expect(list).not.toContainText('Тест Первый');
+    await expect(page.locator('#wk-attention-total')).toHaveText('Задач: 5');
+    await expect(page.locator('[data-attention="medbooks"]')).toHaveText('Медкнижки · 2');
+    const order = await page.locator('.sd-dashboard').evaluate(dash =>
+        dash.querySelector('.workspace-attention').getBoundingClientRect().top <
+        dash.querySelector('#sd-summary-title').getBoundingClientRect().top);
+    expect(order).toBe(true);
+    await page.locator('#wk-attention-details').click();
+    await expect(list.getByRole('button')).toHaveCount(2);
     await page.locator('[data-attention="critical"]').click();
     await expect(page.locator('#wk-attention-list button')).toHaveCount(1);
     await page.locator('#wk-attention-list').getByRole('button',{name:/Тест Первый/}).click();

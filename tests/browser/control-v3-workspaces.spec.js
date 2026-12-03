@@ -2,16 +2,17 @@ const {test:base,expect}=require('@playwright/test');
 const http=require('node:http');
 // WebKit's intercepted navigation responses do not reliably emit download events.
 // Exercise the actual HTTP attachment transport on a loopback server instead.
+// WebKit route interception also omits Blob request bodies; receive upload bytes here.
 const test=base.extend({
  nativePDF:async({},use)=>{
-  const calls=[];let receiptHandler;
+  const calls=[];let uploadHandler;
   const name='WOKKER — Тестовый ресторан — Аудит кухни — 2090-01-01 — 7.pdf';
   const server=http.createServer((req,res)=>{
-   if(req.url==='/api/control/checks/draft/receipt'&&req.method==='POST'&&receiptHandler){
-    const chunks=[];req.on('data',chunk=>chunks.push(chunk));req.on('end',()=>{
+   if(['/api/control/checks/draft/receipt','/api/control/checks/photo'].includes(req.url)&&req.method==='POST'&&uploadHandler){
+    const chunks=[];req.on('data',chunk=>chunks.push(chunk));req.on('end',async()=>{
      const bytes=Buffer.concat(chunks);
      try{
-      const result=receiptHandler('checks/draft/receipt',{headers:()=>req.headers,postDataBuffer:()=>bytes,postDataJSON:()=>JSON.parse(bytes.toString('utf8'))});
+      const result=await uploadHandler(req.url.slice(13),{headers:()=>req.headers,postDataBuffer:()=>bytes,postDataJSON:()=>JSON.parse(bytes.toString('utf8'))});
       if(result?.__abort){res.destroy();return}
       const response=result?.__response;
       res.writeHead(response?.status||200,{'Content-Type':'application/json','Cache-Control':'no-store'});
@@ -27,7 +28,7 @@ const test=base.extend({
    });
   });
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
-  try{await use({origin:'http://127.0.0.1:'+server.address().port,calls,name,setReceiptHandler:handler=>{receiptHandler=handler}})}finally{server.closeAllConnections?.();await new Promise(resolve=>server.close(resolve))}
+  try{await use({origin:'http://127.0.0.1:'+server.address().port,calls,name,setUploadHandler:handler=>{uploadHandler=handler}})}finally{server.closeAllConnections?.();await new Promise(resolve=>server.close(resolve))}
  }
 });
 const fs=require('node:fs');const path=require('node:path');
@@ -73,7 +74,7 @@ async function capture(page,name){
 }
 async function mount(page,handler,origin='http://control-v3.test'){await page.route(origin+'/**',async route=>{
  const pathname=new URL(route.request().url()).pathname;
- if(origin!=='http://control-v3.test'&&['/api/control/checks/operational/download','/api/control/checks/draft/receipt'].includes(pathname))return route.continue();
+ if(origin!=='http://control-v3.test'&&['/api/control/checks/operational/download','/api/control/checks/draft/receipt','/api/control/checks/photo'].includes(pathname))return route.continue();
  if(pathname.startsWith('/api/control/')){const result=await handler(pathname.slice(13),route.request());if(result?.__abort)return route.abort('failed');return route.fulfill(result&&result.__response?result.__response:{json:result});}
  const name=pathname==='/control'?'control.html':pathname==='/control/mobile'?'control-mobile-v3.html':pathname==='/control/operational'?'control-operational.html':pathname.slice(1);
  const headers=name==='control-mobile-v3.html'?{'Content-Security-Policy':"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'"}:{};
@@ -251,7 +252,7 @@ test('Mobile audit saves, restores, reports and submits correction '+mobileWidth
    return{receipt_key:stagedReceipt}
   }
   if(key==='checks/draft/save'){if(body.revision!==revision)return error(409,'draft_conflict');draft=body.draft;return{revision:++revision}}
-  if(key==='checks/photo'){expect(body.revision).toBe(revision);expect(body.question_key).toBe('1:0');expect(body.photo).toBeTruthy();photos=['1:0'];return{id:12,revision:++revision}}
+  if(key==='checks/photo'){expect(body.revision).toBe(revision);expect(body.question_key).toBe('1:0');expect(body.photo).toEqual(png);photos=['1:0'];return{id:12,revision:++revision}}
   if(key==='checks/complete'){expect(body.revision).toBe(revision);expect(body.answers).toEqual({'0:0':{value:'yes',comment:''},'1:0':{value:'7',comment:'Выше нормы'}});expect(photos).toEqual(['1:0']);expect(body.receipt).toBeUndefined();expect(body.receipt_key).toBe(stagedReceipt);expect(stagedReceipt).toBeTruthy();completed=true;return{score:50,violations:1}}
   if(key==='checks/report')return{report:{id:7,definition,restaurant_name:check.restaurant_name,version:1,due_at:check.due_at,completed_at:'2090-01-01T11:00:00Z',score:50,summary:{earned:5,possible:10,passed:1,failed:1,excluded:0,evidence:0,unanswered:0,unknown:0},sections:[{title:'Кухня',earned:5,possible:10,score:50,failed:1,items:[{...definition.sections[0].questions[0],value:'yes',status:'passed'},{...definition.sections[0].questions[1],value:'7',comment:'Выше нормы',status:'failed',photo_id:'12'}]}]}};
   if(key==='checks/report/photo'||key==='checks/draft/photo')return{__response:{contentType:'image/png',body:png}};
@@ -261,7 +262,7 @@ test('Mobile audit saves, restores, reports and submits correction '+mobileWidth
   if(key==='tasks/evidence')return{before:null,after:[],history:[]};
   return error(403,'forbidden');
  };
- nativePDF.setReceiptHandler(handler);
+ nativePDF.setUploadHandler(handler);
  await mount(page,handler,nativePDF.origin);
  await page.addInitScript(()=>{sessionStorage.setItem('wokker_control_mobile_token','test');if(navigator.serviceWorker)Object.defineProperty(navigator.serviceWorker,'register',{configurable:true,value:()=>Promise.reject(new Error('Service worker disabled in HTTP attachment fixture'))});});
  await page.goto(nativePDF.origin+'/control/mobile');
@@ -594,13 +595,13 @@ test('Desktop report integrates Operational download, share and authorized onlin
 });
 
 
-test('Mobile serializes evidence uploads across question cards',async({page})=>{
+test('Mobile serializes evidence uploads across question cards',async({page,nativePDF})=>{
  await page.setViewportSize({width:390,height:844});
  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0uUAAAAASUVORK5CYII=','base64');
  const definition={title:'Фотоаудит',sections:[{title:'Кухня',questions:[{text:'Фото первое',type:'yes_no_na',weight:1,photo_required:true},{text:'Фото второе',type:'yes_no_na',weight:1,photo_required:true}]}]};
  let revision=0,draft=null;const photos=[];let release,entered,rejectedBinary=false;
  const gate=new Promise(r=>release=r),pending=new Promise(r=>entered=r);
- await mount(page,async(key,req)=>{
+ const handler=async(key,req)=>{
  const body=auditUploadBody(key,req);
  if(key==='me')return{full_name:'Тест',can_assign:false};
  if(key==='checks')return{checks:[{id:7,definition,restaurant_name:'Ресторан',restaurant_key:'a',can_complete:true,completed_at:null}]};
@@ -609,9 +610,11 @@ test('Mobile serializes evidence uploads across question cards',async({page})=>{
  if(key==='checks/draft/save'){expect(body.revision).toBe(revision);draft=body.draft;return{revision:++revision}}
  if(key==='checks/photo'){if(body.question_key==='0:1'&&!rejectedBinary){expect(req.headers()['content-type']).toBe('application/octet-stream');rejectedBinary=true;return{__response:{status:400,json:{error:'invalid_photo'}}}}if(body.question_key==='0:1'){expect(req.headers()['content-type']).toBe('application/json');expect(Buffer.from(body.photo,'base64')).toEqual(png)}expect(body.revision).toBe(revision);photos.push(body.question_key);if(photos.length===1){entered();await gate}return{revision:++revision,id:photos.length}}
  return{__response:{status:403,json:{error:'forbidden'}}};
- });
- await page.addInitScript(()=>sessionStorage.setItem('wokker_control_mobile_token','test'));
- await page.goto('http://control-v3.test/control/mobile');
+ };
+ nativePDF.setUploadHandler(handler);
+ await mount(page,handler,nativePDF.origin);
+ await page.addInitScript(()=>{sessionStorage.setItem('wokker_control_mobile_token','test');if(navigator.serviceWorker)Object.defineProperty(navigator.serviceWorker,'register',{configurable:true,value:()=>Promise.reject(new Error('Service worker disabled in HTTP attachment fixture'))});});
+ await page.goto(nativePDF.origin+'/control/mobile');
  await page.getByRole('button',{name:'Мои проверки',exact:true}).click();
  await page.getByRole('button',{name:'Начать проверку'}).click();
  const first=page.locator('.audit-question-card').filter({has:page.getByRole('heading',{name:'Фото первое',exact:true})});
@@ -631,11 +634,11 @@ test('Mobile serializes evidence uploads across question cards',async({page})=>{
 });
 
 
-test('Mobile camera upload sends substantially fewer bytes than the legacy JSON payload',async({page})=>{
+test('Mobile camera upload sends substantially fewer bytes than the legacy JSON payload',async({page,nativePDF})=>{
  await page.setViewportSize({width:390,height:844});
  const definition={title:'Фотоаудит',sections:[{title:'Кухня',questions:[{text:'Камера',type:'yes_no_na',weight:1,photo_required:true}]}]};
  let sent;
- await mount(page,(key,req)=>{
+ const handler=(key,req)=>{
   if(key==='me')return{full_name:'Тест',can_assign:false};
   if(key==='checks')return{checks:[{id:7,definition,restaurant_name:'Ресторан',restaurant_key:'a',can_complete:true}]};
   if(key==='checks/draft')return{draft:null,revision:0,photo_keys:[]};
@@ -646,9 +649,11 @@ test('Mobile camera upload sends substantially fewer bytes than the legacy JSON 
    sent=body.photo;return{id:12,revision:1}
   }
   return{__response:{status:404,json:{error:'not_found'}}};
- });
- await page.addInitScript(()=>sessionStorage.setItem('wokker_control_mobile_token','test'));
- await page.goto('http://control-v3.test/control/mobile');
+ };
+ nativePDF.setUploadHandler(handler);
+ await mount(page,handler,nativePDF.origin);
+ await page.addInitScript(()=>{sessionStorage.setItem('wokker_control_mobile_token','test');if(navigator.serviceWorker)Object.defineProperty(navigator.serviceWorker,'register',{configurable:true,value:()=>Promise.reject(new Error('Service worker disabled in HTTP attachment fixture'))});});
+ await page.goto(nativePDF.origin+'/control/mobile');
  await page.getByRole('button',{name:'Мои проверки',exact:true}).click();
  await page.getByRole('button',{name:'Начать проверку'}).click();
  const example=await page.evaluate(async()=>{
@@ -677,12 +682,12 @@ test('Mobile camera upload sends substantially fewer bytes than the legacy JSON 
 });
 
 
-test('Mobile gallery confirms uncertain upload, restores thirteen photos and replaces or deletes individual slots',async({page})=>{
+test('Mobile gallery confirms uncertain upload, restores thirteen photos and replaces or deletes individual slots',async({page,nativePDF})=>{
  await page.setViewportSize({width:390,height:844});
  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAGAAAABICAIAAACGBWc0AAABF0lEQVR4nO3csUnEYBiAYU8cxwUcwgmsT7DWQhzgsNBa8GoncAgXEARbF7E7gpx5vCK5Q96nCkkgPy8ff/WTxcfX51F+d7zvBRy6AkGBoEBQICgQFAgKBAWCAkGBoEBwsvXu4/PTzOs4ENeXVz/uNEFQICgQFAi2b9JDD8uLGdaxRzfrl5GnTRAUCAoE3oOG3taridaxcba821zfv75P8Ynb89O/v9wEQYGgQFAgKBAUCAoEBYICQYGgQFAgKBAUCAoEBYICQYGgQFAgKBAUCAoEBYICQYGgQFAg2O3wwvBkwQx2OmUwkSYICgQFAu9B42cc/70mCAoEBYJFv6YY1wRBgaBAUCAoEBQICgQFggJBgaBAUCD4BjrUFX6JSjaZAAAAAElFTkSuQmCC','base64');
  const definition={title:'Галерея аудита',sections:[{title:'Кухня',questions:[{text:'Фото нарушения',type:'yes_no_na',weight:1,photo_required:true,required:true}]}]};
  let revision=0,draft=null,nextId=1,loseResponse=true,last=null,failPreview=false;const photos=[],attempts=[],previewRequests=[],originalRequests=[];
- await mount(page,(key,req)=>{
+ const handler=(key,req)=>{
   const body=auditUploadBody(key,req);
   if(key==='me')return{full_name:'Тест',can_assign:false};
   if(key==='checks')return{checks:[{id:7,definition,restaurant_name:'Ресторан',restaurant_key:'a',can_complete:true,completed_at:null}]};
@@ -707,9 +712,11 @@ test('Mobile gallery confirms uncertain upload, restores thirteen photos and rep
    return{__response:{contentType:'image/png',body:png}}}
   if(key==='checks/draft/photo/delete'){expect(body.revision).toBe(revision);const i=photos.findIndex(p=>p.id===body.photo_id);expect(i).toBeGreaterThanOrEqual(0);photos.splice(i,1);return{revision:++revision,question_key:'0:0',remaining:photos.length}}
   return{__response:{status:403,json:{error:'forbidden'}}};
- });
- await page.addInitScript(()=>sessionStorage.setItem('wokker_control_mobile_token','test'));
- await page.goto('http://control-v3.test/control/mobile');
+ };
+ nativePDF.setUploadHandler(handler);
+ await mount(page,handler,nativePDF.origin);
+ await page.addInitScript(()=>{sessionStorage.setItem('wokker_control_mobile_token','test');if(navigator.serviceWorker)Object.defineProperty(navigator.serviceWorker,'register',{configurable:true,value:()=>Promise.reject(new Error('Service worker disabled in HTTP attachment fixture'))});});
+ await page.goto(nativePDF.origin+'/control/mobile');
  const start=async()=>{await page.getByRole('button',{name:'Мои проверки',exact:true}).click();await page.getByRole('button',{name:'Начать проверку'}).click()};
  await start();
  const evidence=page.locator('.audit-evidence');

@@ -304,9 +304,24 @@ def test_audit_correction_lifecycle():
                 assert gt["id"] in {r["id"] for r in guest_cat["templates"]}
                 assert all(r["category"]=="mystery_guest" for r in guest_cat["templates"])
                 self_payload={"restaurant_key":"lifecycle-a","template_id":t["id"],"version":t["version"]}
-                for forbidden in ("admin","worker","foreign","denied"):
+                for forbidden in ("admin","denied"):
                     await call(control.self_start_catalog,catalog_path,tokens[forbidden],{},403)
                     await call(control.self_start_check,self_path,tokens[forbidden],self_payload,403)
+                worker_profile = await call(control.me,"me",tokens["worker"],{})
+                assert worker_profile["can_self_start"] and not worker_profile["can_assign"]
+                worker_catalog = await call(control.self_start_catalog,catalog_path,tokens["worker"],{})
+                assert [r["key"] for r in worker_catalog["restaurants"]] == ["lifecycle-a"]
+                assert all(row["category"] != "mystery_guest" for row in worker_catalog["templates"])
+                await call(control.self_start_check,self_path,tokens["foreign"],self_payload,404)
+                staff_start = await call(control.self_start_check,self_path,tokens["worker"],self_payload,201)
+                staff_id = staff_start["check"]["id"]
+                assert await conn.fetchval("SELECT self_started_by FROM control_checks WHERE id=$1",staff_id)==981002
+                staff_resume = await call(control.self_start_check,self_path,tokens["worker"],self_payload)
+                assert staff_resume["resumed"] and staff_resume["check"]["id"]==staff_id
+                sd = await call(control.check_draft,"checks/draft/save",tokens["worker"],{"id":staff_id,"revision":0,
+                    "draft":{"answers":answers,"comments":{"0:0":"Отклонение"},"index":0}})
+                sp = await call(control.upload_check_photo,"checks/photo",tokens["worker"],dict(upload,id=staff_id,revision=sd["revision"]))
+                await call(control.complete_check,"checks/complete",tokens["worker"],{"id":staff_id,"revision":sp["revision"],"answers":answers})
                 await call(control.self_start_check,self_path,tokens["auditor"],dict(self_payload,restaurant_key="lifecycle-b"),404)
                 await call(control.self_start_check,self_path,tokens["guest"],self_payload,404)
                 await call(control.self_start_check,self_path,tokens["auditor"],dict(self_payload,template_id=gt["id"],version=gt["version"]),404)

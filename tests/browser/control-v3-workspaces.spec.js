@@ -1106,3 +1106,34 @@ test('CONTROL email routing is visible only to authorized managers and requires 
  await expect(panel).toHaveCount(0);
  expect(requests).toHaveLength(1);
 });
+
+test('Mobile CONTROL employee starts their own audit from the overview without assignment permissions', async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const definition={title:'Аудит кухни',category:'audit',sections:[{title:'Кухня',questions:[{type:'yes_no_na',text:'Зона убрана?',weight:1,required:true}]}]};
+ const check={id:93,definition,restaurant_key:'a',restaurant_name:'Океания',due_at:'2026-12-01T18:00:00Z',completed_at:null,score:null,can_complete:true,report_state:'active'};
+ const requests=[];
+ await mount(page,(key,req)=>{
+  requests.push(key);
+  if(key==='me')return{full_name:'Тестовый сотрудник',position:'Управляющий сменой',mystery_guest:false,can_assign:false,can_self_start:true,client_kind:'mobile'};
+  if(key==='checks')return{checks:[]};
+  if(key==='tasks')return{tasks:[],user_id:11};
+  if(key==='checks/self-catalog')return{restaurants:[{key:'a',name:'Океания'}],templates:[{id:71,version:2,title:definition.title,category:'audit',question_count:1}]};
+  if(key==='checks/self-start'){expect(req.postDataJSON()).toEqual({restaurant_key:'a',template_id:71,version:2});return{check,resumed:false}}
+  if(key==='checks/draft')return{revision:0,draft:null,photo_keys:[],photos:[]};
+  if(key==='checks/draft/save')return{revision:1};
+  return{};
+ });
+ await page.addInitScript(()=>sessionStorage.setItem('wokker_control_mobile_token','test'));
+ await page.goto('http://control-v3.test/control/mobile');
+ await expect(page.getByRole('heading',{name:'Обзор',exact:true})).toBeVisible();
+ const start=page.getByRole('button',{name:'Начать аудит',exact:true});
+ await expect(start).toBeInViewport();
+ expect(requests).not.toContain('checks/self-catalog');
+ await start.click();
+ await expect(page.getByLabel('Ресторан для аудита')).toHaveValue('a');
+ await expect(page.getByRole('button',{name:'Назначить',exact:true})).toHaveCount(0);
+ await page.getByRole('button',{name:'Начать аудит: Аудит кухни',exact:true}).click();
+ await expect(page.getByText('Зона убрана?',{exact:true})).toBeVisible();
+ expect(requests.filter(k=>k==='checks/self-start')).toHaveLength(1);
+ expect(requests).not.toContain('checks/assign');
+});

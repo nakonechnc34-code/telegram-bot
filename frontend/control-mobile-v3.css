@@ -97,3 +97,6 @@ body{font-family:Arial,system-ui,-apple-system,sans-serif}.audit-toolbar{margin:
 .photo-source-option strong{font-size:15px}
 .photo-source-option span{font-weight:400}
 .photo-source-dialog .secondary{margin-top:12px}
+.self-start-entry{display:grid;gap:6px;border-color:#ecd8d9;background:#fff8f8}
+.self-start-entry h2,.self-start-entry .muted{margin:0}
+.self-start-entry .primary{margin-top:4px;width:100%;min-height:44px}

@@ -157,7 +157,7 @@ def test_source_preview_without_rms_requires_exact_two_filters_and_echo(monkeypa
         rows[0] = original
     cols[-1]["canFilter"] = False
     calls.clear()
-    with pytest.raises(iiko.SyncError, match="оба фильтра"):
+    with pytest.raises(iiko.SyncError, match="Запрос выручки не отправлен"):
         iiko.preview_daily_revenue("Беляево", "БЛ", DAY, opener=object())
     assert [idx for idx, _ in calls] == [0, 4, 2]
 
@@ -285,3 +285,46 @@ def test_direct_payment_preview_is_scoped_to_one_day_and_preserves_groups(monkey
         assert value.rows == [{"hour": 9, "payment_method": "Карта", "revenue": "80000"},
                               {"hour": 9, "payment_method": "Наличные", "revenue": "1941"}]
     assert calls == ([0, 4, 2] if bad_row == "missing_field" else [0, 4, 2, 3])
+
+
+def test_scope_diagnostic_keeps_filter_gate_and_logs_only_bounded_schema(monkeypatch, caplog):
+    from scripts import check_iiko_sales_access as access
+
+    real_name, real_code = "test-restaurant-private", "test-code-private"
+    calls = []
+
+    def req(opener, idx, body, token=None, **options):
+        calls.append(idx)
+        if idx == 0:
+            return {"token": "test-auth-sensitive"}
+        if idx == 4:
+            return [{"children": [{"type": "DEPARTMENT", "name": real_name, "code": real_code, "iikoUid": None}]}]
+        if idx != 2:
+            pytest.fail("No sales request should follow an unresolved restaurant filter")
+        return [
+            {"name": "OpenDate.Typed", "canFilter": True, "canGroup": True},
+            {"name": "DishDiscountSumInt", "canAggregate": True},
+            {"name": "Department", "canFilter": True, "canGroup": True},
+            {"name": "Department.Code", "canFilter": True, "canGroup": False},
+            {"name": "Department.Id", "canFilter": True, "canGroup": True},
+            {"name": "Order.Property", "canFilter": True, "canGroup": True, "displayName": "test-label-sensitive"},
+            {"name": "Department.Bad\nfield", "canFilter": True, "canGroup": True},
+            *({"name": f"Restaurant.Z{i:02d}", "canFilter": False, "canGroup": True}
+              for i in range(25)),
+        ]
+
+    monkeypatch.setattr(access, "credentials", lambda **kwargs: {"apiKey": "test-key-sensitive"})
+    monkeypatch.setattr(access, "cached_manual_report_columns", lambda values: None)
+    monkeypatch.setattr(access, "iiko_request", req)
+    with pytest.raises(iiko.SyncError, match="Запрос выручки не отправлен"):
+        iiko.preview_payment_revenue(real_name, real_code, DAY, opener=object())
+    assert calls == [0, 4, 2]
+    messages = [m for m in caplog.messages if m.startswith("iiko_manual_scope ")]
+    assert len(messages) == 1
+    msg = messages[0]
+    assert "rms_available=0 id_filter=1 id_group=1" in msg
+    assert "name_field_confirmed=1 code_field_confirmed=0 candidates_total=28" in msg
+    assert "Department.Id:f1g1" in msg and "Department.Code:f1g0" in msg
+    assert len(msg.split(" fields=")[1].split(",")) == 12
+    assert not any(v in msg for v in (real_name, real_code, "test-auth-sensitive", "test-key-sensitive",
+                                      "test-label-sensitive", "Department.Bad", "Order.Property"))

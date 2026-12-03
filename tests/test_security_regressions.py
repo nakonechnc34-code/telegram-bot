@@ -142,7 +142,7 @@ def test_save_cell_preserves_zero_hour_removal_and_overnight_shifts(monkeypatch)
     monkeypatch.setattr(timesheet, "_timesheet_user", AsyncMock(return_value=(employee, None)))
     cursor = mock_cursor(timesheet, monkeypatch)
     cursor.description = [("user_id",), ("is_super_admin",)]
-    cursor.fetchone.side_effect = [None, (123, True), None, (123, True)]
+    cursor.fetchone.side_effect = [(123, True), None, (123, True), None]
     body = {"user_id": "123", "work_date": "2026-11-20", "hours": 0}
     assert asyncio.run(timesheet.handle_timesheet_save_cell(request(body))).status == 200
     assert cursor.execute.call_args.args[0].startswith("DELETE")
@@ -253,7 +253,8 @@ def test_imported_day_blocks_manual_write(monkeypatch):
     employee = {"user_id": 123, "is_super_admin": True}
     monkeypatch.setattr(timesheet, "_timesheet_user", AsyncMock(return_value=(employee, None)))
     cursor = mock_cursor(timesheet, monkeypatch)
-    cursor.fetchone.return_value = (1,)
+    cursor.description = [("user_id",), ("is_super_admin",)]
+    cursor.fetchone.side_effect = [(123, True), (1,)]
     body = {"user_id": 123, "work_date": "2026-11-20", "hours": 8}
     assert asyncio.run(timesheet.handle_timesheet_save_cell(request(body))).status == 409
     assert all(call.args[0].startswith("SELECT") for call in cursor.execute.call_args_list)
@@ -304,18 +305,28 @@ def test_personal_export_escapes_formula(monkeypatch):
 @pytest.mark.parametrize("hours,destination", [(0, None), (8, None), (8, "a")])
 def test_save_cell_rejects_existing_foreign_restaurant(monkeypatch, hours, destination):
     cursor = mock_cursor(timesheet, monkeypatch)
-    cursor.description = [("user_id",), ("position",), ("restaurant_key",)]
-    cursor.fetchone.side_effect = [None, (42, "Управляющий сменой", "a"), ("a",), ("b",)]
+    cursor.description = [("user_id",), ("position",), ("restaurant_key",), ("permissions",)]
+    cursor.fetchone.side_effect = [(42, "Территориальный управляющий", "a", {"timesheet_access": True}), ("a",), ("b",)]
+    cursor.fetchall.return_value = [("a",)]
     assert timesheet._sync_save_cell(42, 123, "2026-11-20", hours, "work", destination) == "forbidden"
     assert not any(call.args[0].lstrip().startswith(("DELETE", "INSERT", "UPDATE")) for call in cursor.execute.call_args_list)
 
 
 def test_save_cell_allows_existing_local_restaurant(monkeypatch):
     cursor = mock_cursor(timesheet, monkeypatch)
-    cursor.description = [("user_id",), ("position",), ("restaurant_key",)]
-    cursor.fetchone.side_effect = [None, (42, "Управляющий сменой", "a"), ("a",), ("a",)]
+    cursor.description = [("user_id",), ("position",), ("restaurant_key",), ("permissions",)]
+    cursor.fetchone.side_effect = [(42, "Территориальный управляющий", "a", {"timesheet_access": True}), ("a",), ("a",), None]
+    cursor.fetchall.return_value = [("a",)]
     assert timesheet._sync_save_cell(42, 123, "2026-11-20", 8, "work", "a") is True
     assert cursor.execute.call_args.args[0].startswith("INSERT")
+
+
+def test_save_cell_denies_shift_manager_even_with_permission(monkeypatch):
+    cursor = mock_cursor(timesheet, monkeypatch)
+    cursor.description = [("user_id",), ("position",), ("restaurant_key",), ("permissions",)]
+    cursor.fetchone.return_value = (42, "Управляющий сменой", "a", {"timesheet_access": True})
+    assert timesheet._sync_save_cell(42, 123, "2026-11-20", 8, "work", "a") == "forbidden"
+    assert not any(call.args[0].lstrip().startswith(("INSERT", "DELETE", "UPDATE")) for call in cursor.execute.call_args_list)
 
 
 @pytest.mark.parametrize("position,admin,super_admin,territory,existing,expected", [
@@ -326,8 +337,9 @@ def test_save_cell_allows_existing_local_restaurant(monkeypatch):
 ])
 def test_save_cell_role_scope(monkeypatch, position, admin, super_admin, territory, existing, expected):
     cursor = mock_cursor(timesheet, monkeypatch)
-    cursor.description = [(k,) for k in ("user_id", "position", "restaurant_key", "is_admin", "is_super_admin")]
-    cursor.fetchone.side_effect = [None, (42, position, "a", admin, super_admin), ("a",), (existing,)]
+    cursor.description = [(k,) for k in ("user_id", "position", "restaurant_key", "is_admin", "is_super_admin", "permissions")]
+    actor = (42, position, "a", admin, super_admin, {"timesheet_access": True})
+    cursor.fetchone.side_effect = [actor, None] if admin or super_admin else [actor, ("a",), (existing,), None]
     cursor.fetchall.return_value = territory
     assert timesheet._sync_save_cell(42, 123, "2026-11-20", 8, "work", "a") == expected
     writes = [call for call in cursor.execute.call_args_list if call.args[0].lstrip().startswith(("INSERT", "DELETE", "UPDATE"))]
@@ -721,6 +733,103 @@ def test_workspace_dashboard_new_users_are_territorially_scoped(monkeypatch):
     assert "territory_manager_id = %s" in query
     assert "тайный гость" in query
     assert params == (42,)
+
+
+@pytest.mark.parametrize("user,error,expected", [
+    (None, 401, 401),
+    ({"is_admin": True, "position": "Территориальный управляющий"}, None, 403),
+    ({"is_admin": True, "position": "Управляющий смены", "permissions": {"timesheet_access": True}}, None, 403),
+    ({"position": "Повар", "permissions": {"timesheet_access": True}}, None, 403),
+    ({"is_super_admin": True}, None, 200),
+    ({"is_admin": True, "position": "HR"}, None, 200),
+])
+def test_payment_account_history_api_role_gate(user, error, expected, monkeypatch):
+    from routes import timesheet_payments
+    from datetime import date
+
+    monkeypatch.setattr(timesheet_payments, "_timesheet_user", AsyncMock(return_value=(user, error)))
+    run = AsyncMock(return_value={"entries": []})
+    monkeypatch.setattr(timesheet_payments, "_run", run)
+    req = request()
+    req.query = {"user_id": "7", "restaurant": "a", "month": "2026-11-01"}
+    response = asyncio.run(timesheet_payments.account_history(req))
+    assert response.status == expected
+    if expected == 200:
+        run.assert_awaited_once_with(timesheet_payments.store.account_payment_history, "a", date(2026, 11, 1), 7)
+        assert response.headers["Cache-Control"] == "no-store"
+    else:
+        run.assert_not_called()
+
+
+@pytest.mark.parametrize("handler_name", ["registers", "preview_register", "create_register", "register_details", "register_transition"])
+@pytest.mark.parametrize("user,error,expected", [
+    (None, 401, 401),
+    ({"is_admin": True, "position": "Территориальный управляющий"}, None, 403),
+    ({"is_admin": True, "position": "Управляющий смены", "permissions": {"timesheet_access": True}}, None, 403),
+    ({"position": "Повар", "permissions": {"timesheet_access": True}}, None, 403),
+])
+def test_payment_register_api_denies_unauthorized_roles(handler_name, user, error, expected, monkeypatch):
+    from routes import timesheet_payments
+
+    monkeypatch.setattr(timesheet_payments, "_timesheet_user", AsyncMock(return_value=(user, error)))
+    run = AsyncMock()
+    monkeypatch.setattr(timesheet_payments, "_run", run)
+    req = request()
+    response = asyncio.run(getattr(timesheet_payments, handler_name)(req))
+    assert response.status == expected
+    run.assert_not_called()
+    req.json.assert_not_called()
+
+
+@pytest.mark.parametrize("action", ["approve", "confirm"])
+def test_payment_register_super_admin_without_hr_cannot_approve(action, monkeypatch):
+    from routes import timesheet_payments
+
+    monkeypatch.setattr(timesheet_payments, "_timesheet_user", AsyncMock(return_value=({"is_super_admin": True}, None)))
+    run = AsyncMock()
+    monkeypatch.setattr(timesheet_payments, "_run", run)
+    response = asyncio.run(timesheet_payments.register_transition(request({"action": action})))
+    assert response.status == 403
+    run.assert_not_called()
+
+
+@pytest.mark.parametrize("handler", [timesheet.handle_decide_rate_request, timesheet.handle_accrual_approve, timesheet.handle_accrual_reject])
+@pytest.mark.parametrize("user,error,expected", [
+    (None, 401, 401),
+    ({"is_admin": True, "position": "Территориальный управляющий"}, None, 403),
+    ({"is_admin": True, "position": "Управляющий смены", "permissions": {"timesheet_access": True}}, None, 403),
+    ({"position": "Повар", "permissions": {"timesheet_access": True}}, None, 403),
+])
+def test_financial_decisions_deny_unauthorized_roles(handler, user, error, expected, monkeypatch):
+    monkeypatch.setattr(timesheet, "_timesheet_user", AsyncMock(return_value=(user, error)))
+    run = AsyncMock()
+    monkeypatch.setattr(timesheet, "_run", run)
+    req = request()
+    assert asyncio.run(handler(req)).status == expected
+    run.assert_not_called()
+    req.json.assert_not_called()
+
+
+@pytest.mark.parametrize("user,territory,action", [
+    ({"user_id": 42, "position": "Территориальный управляющий"}, 99, "tu_confirm"),
+    ({"user_id": 42, "position": "Территориальный управляющий"}, 99, "submit"),
+    ({"user_id": 42, "position": "Территориальный управляющий"}, 42, "approve"),
+    ({"user_id": 42, "position": "Территориальный управляющий"}, 42, "reopen"),
+    ({"user_id": 42, "position": "Управляющий смены", "permissions": {"timesheet_access": True}}, 42, "submit"),
+    ({"user_id": 42, "is_super_admin": True}, 42, "approve"),
+    ({"user_id": 42, "is_admin": True, "position": "HR", "is_fired": True}, 42, "approve"),
+])
+def test_approval_transition_denies_before_mutation(user, territory, action, monkeypatch):
+    from datetime import date
+
+    cursor = mock_cursor(timesheet, monkeypatch)
+    cursor.fetchone.return_value = {"territory_manager_id": territory}
+    status, result = timesheet._sync_approval_transition(user, "a", date(2026, 11, 1), action, "reason", 0)
+    assert status == 403
+    assert result["error"] == "forbidden"
+    assert cursor.execute.call_count == 2
+    assert all("INSERT" not in call.args[0].upper() and "UPDATE" not in call.args[0].upper()
+               for call in cursor.execute.call_args_list)
 
 
 def test_change_password_preserves_current_hashed_session(monkeypatch):

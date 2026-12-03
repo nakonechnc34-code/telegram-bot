@@ -4,7 +4,7 @@ import json
 import re
 from datetime import date, datetime
 from decimal import Decimal
-from uuid import UUID
+from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 from aiohttp import web
@@ -100,7 +100,73 @@ async def accounts(request):
     user, err = await _timesheet_user(request)
     if err or not _is_hr_or_super(user):
         return denied(err or 403)
-    return _json({"accounts": await _run(store.recent_accounts)})
+    if "month" not in request.query:
+        return _json({"accounts": await _run(store.recent_accounts)})
+    try:
+        month = _month(request.query["month"])
+        restaurant = request.query.get("restaurant", "")
+        territory = request.query.get("territory", "")
+        search = request.query.get("search", "").strip().casefold()
+        sort = request.query.get("sort", "name")
+        if len(restaurant)>255 or len(search)>200 or len(territory)>32 or sort not in ("name","amount","debt"):
+            raise ValueError
+        if territory and not re.fullmatch(r"(?:[0-9]{1,19}|unassigned)",territory):
+            raise ValueError
+    except (ValueError,TypeError):
+        return _bad_input()
+    rows = await _run(store.recent_accounts, month)
+    rows = [row for row in rows if (not restaurant or row["restaurant_key"]==restaurant)
+            and (not territory or row["territory_key"]==territory)
+            and (not search or search in row["full_name"].casefold() or search==str(row["user_id"]))]
+    rows.sort(key=lambda row: (-(row["total_salary"]+row["extra"]) if sort=="amount" else -row["debt"] if sort=="debt" else 0,
+                               row["full_name"].casefold(),row["restaurant_key"],row["user_id"]))
+    if request.query.get("format") == "xlsx":
+        return web.Response(body=await _run(_monthly_accounts_excel,rows),
+                            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                            headers={"Cache-Control":"no-store","Content-Disposition":f'attachment; filename="accruals-{month:%Y-%m}.xlsx"'})
+    return _json({"accounts": rows})
+
+
+@routes.get(PREFIX + "/account-history")
+async def account_history(request):
+    user, err = await _timesheet_user(request)
+    if err or not _is_hr_or_super(user):
+        return denied(err or 403)
+    try:
+        employee = _identifier(int(request.query["user_id"]))
+        restaurant = _text(request.query["restaurant"])
+        month = _month(request.query["month"])
+    except (KeyError, ValueError, TypeError, OverflowError):
+        return _bad_input()
+    result = await _run(store.account_payment_history, restaurant, month, employee)
+    if result is None:
+        return _json({"error": "Утверждённый счёт не найден"}, 404)
+    return _json(result)
+
+
+def _monthly_accounts_excel(rows):
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "Начисления"
+    sheet.append(["Сотрудник","ID","Ресторан","Период","Часы HR","Ставка","За часы","Доплаты",
+                  "Начислено","Выплачено","Резерв","Долг","Доступно","Статус"])
+    for row in rows:
+        status = ("Требуется сверка" if row["needs_reconciliation"] or row["debt"]<0 else
+                  "Выплачено" if row["debt"]==0 else "Есть резерв" if row["reserved"]>0 else "Готово к выплате")
+        sheet.append([row["full_name"],str(row["user_id"]),row["restaurant_name"],str(row["month_start"]),
+                      row["worked_minutes"]/60,row["rate"],row["total_salary"],row["extra"],
+                      row["total_salary"]+row["extra"],row["paid"],row["reserved"],row["debt"],row["available"],status])
+        for column in (1,2,3,4,14):
+            sheet.cell(sheet.max_row,column).data_type="s"
+        for cell in sheet[sheet.max_row][4:13]:
+            cell.number_format="0.00"
+    sheet.freeze_panes="D2"
+    sheet.auto_filter.ref=sheet.dimensions
+    for cell in sheet[1]:
+        sheet.column_dimensions[cell.column_letter].width=24 if cell.column in (1,3,14) else 15
+    output=BytesIO()
+    book.save(output)
+    return output.getvalue()
 
 
 @routes.get(PREFIX + "/legacy-periods")
@@ -136,27 +202,49 @@ async def assign_legacy_period(request):
     return _json({"ok": True}, 201)
 
 
+def _register_fields(body):
+    inputs=body["lines"]
+    if not isinstance(inputs,list) or not 1<=len(inputs)<=200:
+        raise ValueError
+    lines=[(_text(row["restaurant_key"]),_month(row["month_start"]),_identifier(row["user_id"]),
+            _amount(row["amount"])) for row in inputs]
+    if len({row[:3] for row in lines})!=len(lines):
+        raise ValueError
+    return _identifier(body["company_id"]),date.fromisoformat(body["planned_date"]),lines
+
+
+@routes.post(PREFIX + "/preview")
+async def preview_register(request):
+    user,err=await _timesheet_user(request)
+    if err or not _is_hr_or_super(user):
+        return denied(err or 403)
+    try:
+        fields=_register_fields(await request.json())
+        return _json(await _run(store.preview_register,*fields))
+    except store.RegisterConflict as exc:
+        return _json({"error":str(exc)},409)
+    except (KeyError,ValueError,TypeError,OverflowError):
+        return _bad_input()
+
+
 @routes.post(PREFIX)
 async def create_register(request):
     user, err = await _timesheet_user(request)
     if err or not _is_hr_or_super(user):
         return denied(err or 403)
     try:
-        body = await request.json()
-        inputs = body["lines"]
-        if not isinstance(inputs, list) or not 1 <= len(inputs) <= 200:
+        body=await request.json()
+        company,planned_date,lines=_register_fields(body)
+        fingerprint=body.get("preview_fingerprint")
+        if fingerprint is not None and (not isinstance(fingerprint,str) or not re.fullmatch(r"[a-f0-9]{64}",fingerprint)):
             raise ValueError
-        lines = [(_text(row["restaurant_key"]), _month(row["month_start"]),
-                  _identifier(row["user_id"]), _amount(row["amount"])) for row in inputs]
-        if len({row[:3] for row in lines}) != len(lines):
-            raise ValueError
-        result = await _run(store.create_register, user["user_id"], _uuid(body["request_id"]),
-                            _identifier(body["company_id"]), date.fromisoformat(body["planned_date"]), lines)
+        result=await _run(store.create_register,user["user_id"],_uuid(body["request_id"]),
+                          company,planned_date,lines,fingerprint)
     except store.RegisterConflict as exc:
-        return _json({"error": str(exc)}, 409)
-    except (KeyError, ValueError, TypeError):
+        return _json({"error":str(exc)},409)
+    except (KeyError,ValueError,TypeError,OverflowError):
         return _bad_input()
-    return _json(result, 201)
+    return _json(result,201)
 
 
 @routes.get(PREFIX + r"/{register_id:\d+}")
@@ -261,6 +349,7 @@ async def register_transition(request):
 @routes.get(PREFIX + "/companies")
 @routes.post(PREFIX + "/companies")
 @routes.post(PREFIX + r"/companies/{company_id:\d+}/coefficients")
+@routes.post(PREFIX + r"/companies/{company_id:\d+}/edit")
 async def companies(request):
     user, err = await _timesheet_user(request)
     if err or not _is_hr_or_super(user):
@@ -269,6 +358,14 @@ async def companies(request):
         return _json({"companies": await _run(store.companies)})
     try:
         body = await request.json()
+        if request.path.endswith("/edit"):
+            company=_identifier(int(request.match_info["company_id"]))
+            name,tax,comment=_company_metadata(body)
+            if type(body["active"]) is not bool:
+                raise ValueError
+            await _run(store.edit_company,user["user_id"],company,_supplement_revision(body["revision"]),
+                       name,tax,comment,body["active"])
+            return _json({"id":company})
         day, coefficient = date.fromisoformat(body["effective_from"]), _amount(body["coefficient"], 4)
         if coefficient >= Decimal("1000000"):
             raise ValueError
@@ -276,7 +373,8 @@ async def companies(request):
             company = _identifier(int(request.match_info["company_id"]))
             await _run(store.add_coefficient, user["user_id"], company, day, coefficient)
         else:
-            company = await _run(store.add_company, user["user_id"], _text(body["name"], 150), day, coefficient)
+            name,tax,comment=_company_metadata(body)
+            company = await _run(store.add_company,user["user_id"],name,day,coefficient,tax,comment)
         return _json({"id": company}, 201)
     except store.RegisterConflict as exc:
         return _json({"error": str(exc)}, 409)
@@ -284,34 +382,95 @@ async def companies(request):
         return _bad_input()
 
 
+def _company_metadata(body):
+    tax=body.get("tax_id","")
+    comment=body.get("comment","")
+    if not isinstance(tax,str) or (tax and not re.fullmatch(r"[0-9]{10}|[0-9]{12}",tax)):
+        raise ValueError
+    if not isinstance(comment,str) or len(comment)>300:
+        raise ValueError
+    return _text(body["name"],150),tax or None,comment.strip()
+
+
+@routes.get(PREFIX + "/supplement-kinds")
+@routes.post(PREFIX + "/supplement-kinds")
+@routes.post(PREFIX + "/supplement-kinds/{kind_id}/edit")
+async def supplement_kinds(request):
+    user,err=await _timesheet_user(request)
+    if err or not _is_hr_or_super(user):
+        return denied(err or 403)
+    if request.method=="GET":
+        return _json(await _run(store.supplement_options))
+    try:
+        body=await request.json()
+        active=body["active"]
+        if type(active) is not bool:
+            raise ValueError
+        editing="kind_id" in request.match_info
+        id=_text(request.match_info["kind_id"],90) if editing else str(uuid4())
+        revision=_supplement_revision(body["revision"]) if editing else None
+        await _run(store.save_supplement_kind,user["user_id"],id,_text(body["name"],90),active,revision)
+        return _json({"id":id})
+    except store.RegisterConflict as exc:
+        return _json({"error":str(exc)},409)
+    except (KeyError,ValueError,TypeError):
+        return _bad_input()
+
+
+def _supplement_revision(value):
+    if type(value) is not int or not 0 <= value < 2147483647:
+        raise ValueError
+    return value
+
+
+def _supplement_fields(body):
+    return (_text(body["restaurant_key"]),_month(body["month_start"]),_identifier(body["user_id"]),
+            _amount(body["amount"]),_text(body["reason"],1000),_text(body["kind_id"],90),
+            date.fromisoformat(body["planned_date"]) if body.get("planned_date") else None)
+
+
 @routes.get(PREFIX + "/supplements")
 @routes.post(PREFIX + "/supplements")
 @routes.post(PREFIX + r"/supplements/{supplement_id:\d+}/decision")
+@routes.post(PREFIX + r"/supplements/{supplement_id:\d+}/edit")
+@routes.post(PREFIX + r"/supplements/{supplement_id:\d+}/submit")
 async def supplements(request):
     user, err = await _timesheet_user(request)
     if err:
         return denied(err)
+    tu = _is_tu(user) and not _is_hr_or_super(user)
+    actor = user["user_id"]
     if request.method == "GET":
-        return _json({"can_create": _is_tu(user), "can_decide": _finance_hr(user),
-                      "supplements": await _run(store.supplements, user["user_id"] if _is_tu(user) else None)})
+        scope = actor if tu else None
+        return _json({"can_create":tu,"can_decide":_finance_hr(user),
+                      "supplements":await _run(store.supplements,scope),
+                      **await _run(store.supplement_options,scope)})
     try:
-        body = await request.json()
+        body=await request.json()
         if "supplement_id" in request.match_info:
-            if not _finance_hr(user):
+            id=_identifier(int(request.match_info["supplement_id"]))
+            revision=_supplement_revision(body["revision"])
+            if request.path.endswith("/decision"):
+                if not _finance_hr(user):
+                    return denied(403)
+                decision=body["decision"]
+                if decision not in ("approved","rejected","returned"):
+                    raise ValueError
+                reason=_text(body["reason"],1000) if decision!="approved" or body.get("reason") else ""
+                await _run(store.decide_supplement,actor,id,decision,reason,revision)
+            elif not tu:
                 return denied(403)
-            decision = body["decision"]
-            if decision not in ("approved","rejected"):
-                raise ValueError
-            await _run(store.decide_supplement, user["user_id"],
-                       _identifier(int(request.match_info["supplement_id"])), decision, _text(body["reason"],1000))
-            return _json({"ok": True})
-        if not _is_tu(user):
+            elif request.path.endswith("/edit"):
+                await _run(store.edit_supplement,actor,id,revision,*_supplement_fields(body))
+            else:
+                reason=_text(body["reason"],1000) if body.get("reason") else ""
+                await _run(store.submit_supplement,actor,id,revision,reason)
+            return _json({"ok":True})
+        if not tu:
             return denied(403)
-        result = await _run(store.create_supplement, user["user_id"], _uuid(body["request_id"]),
-                            _text(body["restaurant_key"]), _month(body["month_start"]),
-                            _identifier(body["user_id"]), _amount(body["amount"]), _text(body["reason"],1000))
-        return _json({"id": result}, 201)
+        id=await _run(store.create_supplement,actor,_uuid(body["request_id"]),*_supplement_fields(body))
+        return _json({"id":id},201)
     except store.RegisterConflict as exc:
-        return _json({"error": str(exc)}, 409)
-    except (KeyError, ValueError, TypeError):
+        return _json({"error":str(exc)},409)
+    except (KeyError,ValueError,TypeError,OverflowError):
         return _bad_input()

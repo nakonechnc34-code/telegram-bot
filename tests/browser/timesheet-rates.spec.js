@@ -1,3 +1,4 @@
+const {openAttendanceNavigation}=require('./attendance-navigation');
 const {test,expect}=require('@playwright/test');
 for(const role of ['HR','TU','super']){
  test('hourly rate controls '+role,async({page})=>{
@@ -16,7 +17,8 @@ for(const role of ['HR','TU','super']){
    await route.fulfill({json:data[path]||{}});
   });
   await page.goto('/timesheet.html');
-  await page.locator('nav [data-page="7"]').click();
+  await openAttendanceNavigation(page);
+  await page.locator('aside nav [data-page="7"]').click();
   const row=page.locator('#rates-rows tr');
   await expect(row).toContainText('Тест Сотрудник · Оклад');
   await expect(row).toContainText('400');
@@ -25,6 +27,13 @@ for(const role of ['HR','TU','super']){
   await row.getByRole('button',{name:role==='TU'?'Запросить':'Изменить',exact:true}).click();
   const dialog=page.locator('dialog[open]');
   await expect(dialog).toBeVisible();
+  await dialog.locator('input[type=number]').fill('450.50');
+  if(role==='TU')await dialog.locator('textarea').fill('Повышение квалификации');
+  await page.evaluate(()=>loadRates());
+  await dialog.getByRole('button',{name:'Подтвердить'}).click();
+  await expect(page.locator('#rates-status')).toHaveText('Данные обновились. Откройте форму повторно.');
+  expect(writes).toHaveLength(0);
+  await row.getByRole('button',{name:role==='TU'?'Запросить':'Изменить',exact:true}).click();
   await dialog.locator('input[type=number]').fill('450.50');
   if(role==='TU')await dialog.locator('textarea').fill('Повышение квалификации');
   await dialog.getByRole('button',{name:'Подтвердить'}).click();
@@ -52,7 +61,8 @@ for(const decision of ['approved','rejected']){
    await route.fulfill({json:data[endpoint]||{}});
   });
   await page.goto('/timesheet.html');
-  await page.locator('nav [data-page="7"]').click();
+  await openAttendanceNavigation(page);
+  await page.locator('aside nav [data-page="7"]').click();
   const row=page.locator('#rate-request-rows tr');
   await expect(row).toContainText('На рассмотрении');
   await row.getByRole('button',{name:decision==='approved'?'Согласовать':'Отклонить',exact:true}).click();
@@ -81,11 +91,12 @@ test('approval blocked by missing rate links to employee rates',async({page})=>{
     await route.fulfill({json:data[endpoint]||{}});
   });
   await page.goto('/timesheet.html');
+  await openAttendanceNavigation(page);
   await page.locator('nav [data-page="4"]').click();
   await page.locator('#approval-restaurant').selectOption('a');
-  await expect(page.locator('#approval-status')).toHaveText('На согласовании');
+  await expect(page.locator('#approval-badge')).toHaveText('На согласовании HR');
   page.once('dialog',dialog=>dialog.accept());
-  await page.locator('#approval-actions').getByRole('button',{name:'Утвердить',exact:true}).click();
+  await page.locator('#approval-actions').getByRole('button',{name:'Утвердить HR',exact:true}).click();
   await expect(page.locator('#approval-status')).toContainText('не назначена почасовая ставка');
   await expect(page.locator('#approval-status')).toContainText('Тест Сотрудник');
   await page.getByRole('button',{name:'Перейти к ставкам сотрудников'}).click();

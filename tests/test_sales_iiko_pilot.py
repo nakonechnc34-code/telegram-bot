@@ -226,19 +226,27 @@ def test_manual_preview_reuses_only_recent_validated_fields(monkeypatch, cache_m
     assert calls == ([0, 4, 3] if cache_mode == "fresh" else [0, 4, 2, 3])
 
 
-@pytest.mark.parametrize("bad_row", [None, "restaurant", "day", "duplicate", "hour", "payment", "missing_field"])
-def test_direct_payment_preview_is_scoped_to_one_day_and_preserves_groups(monkeypatch, bad_row):
+@pytest.mark.parametrize("org_field, code_field, id_field", [
+    ("Department", "DeptCode", "Department.Id"),
+    ("Organization", "Organization.Code", "Organization.Id"),
+])
+@pytest.mark.parametrize("bad_row", [None, "restaurant", "name", "missing_code", "day", "duplicate", "hour", "payment", "missing_field"])
+def test_direct_payment_preview_is_scoped_to_one_day_and_preserves_groups(monkeypatch, bad_row, org_field, code_field, id_field):
     from scripts import check_iiko_sales_access as access
 
     rms = "3daf2d20-59e7-48f4-a27a-8bbbfb55dca1"
     output = [
-        {"OpenDate.Typed": DAY.isoformat(), "Department": "Беляево", "DeptCode": "БЛ",
-         "Department.Id": rms, "OpeningHour": "09", "ReceiptPayTypes": "Карта", "DishDiscountSumInt": Decimal("80000")},
-        {"OpenDate.Typed": DAY.isoformat(), "Department": "Беляево", "DeptCode": "БЛ",
-         "Department.Id": rms, "OpeningHour": 9, "ReceiptPayTypes": "Наличные", "DishDiscountSumInt": Decimal("1941")},
+        {"OpenDate.Typed": DAY.isoformat(), org_field: "Беляево", code_field: "БЛ",
+         id_field: rms, "OpeningHour": "09", "ReceiptPayTypes": "Карта", "DishDiscountSumInt": Decimal("80000")},
+        {"OpenDate.Typed": DAY.isoformat(), org_field: "Беляево", code_field: "БЛ",
+         id_field: rms, "OpeningHour": 9, "ReceiptPayTypes": "Наличные", "DishDiscountSumInt": Decimal("1941")},
     ]
     if bad_row == "restaurant":
-        output[-1]["DeptCode"] = "ДР"
+        output[-1][code_field] = "ДР"
+    if bad_row == "name":
+        output[-1][org_field] = "Другой ресторан"
+    if bad_row == "missing_code":
+        del output[-1][code_field]
     if bad_row == "day":
         output[-1]["OpenDate.Typed"] = "2026-12-02"
     if bad_row == "duplicate":
@@ -250,8 +258,9 @@ def test_direct_payment_preview_is_scoped_to_one_day_and_preserves_groups(monkey
     cols = [
         {"name": name, "displayName": label, "canGroup": True, "canFilter": True, "canAggregate": True}
         for name, label in [
-            ("OpenDate.Typed", "Учётный день"), ("Department", "Торговое предприятие"),
-            ("DeptCode", "Код подразделения"), ("Department.Id", "ID подразделения"),
+            ("OpenDate.Typed", "Учётный день"), (org_field, "Торговое предприятие"),
+            (code_field, "Код подразделения" if code_field == "DeptCode" else "Код организации"),
+            (id_field, "ID подразделения"),
             ("OpeningHour", "Час открытия"), ("ReceiptPayTypes", "Тип оплаты"), ("DishDiscountSumInt", "Выручка"),
         ] if bad_row != "missing_field" or name != "ReceiptPayTypes"
     ]
@@ -266,9 +275,14 @@ def test_direct_payment_preview_is_scoped_to_one_day_and_preserves_groups(monkey
         if idx == 2:
             return cols
         assert idx == 3
-        assert payload["groupByRowFields"] == ["OpenDate.Typed", "Department", "DeptCode", "Department.Id",
-                                               "OpeningHour", "ReceiptPayTypes"]
-        assert [f["values"] for f in payload["filters"][1:]] == [["Беляево"], ["БЛ"]]
+        assert payload["groupByRowFields"] == [
+            "OpenDate.Typed", org_field, code_field,
+            *(["Department.Id"] if id_field == "Department.Id" else []),
+            "OpeningHour", "ReceiptPayTypes",
+        ]
+        assert [(f["name"], f["filterType"], f["values"]) for f in payload["filters"][1:]] == [
+            (org_field, "IncludeValues", ["Беляево"]), (code_field, "IncludeValues", ["БЛ"]),
+        ]
         assert payload["filters"][0]["includeHigh"] is False
         return {"data": output}
 
@@ -281,7 +295,7 @@ def test_direct_payment_preview_is_scoped_to_one_day_and_preserves_groups(monkey
     else:
         value = iiko.preview_payment_revenue("Беляево", "БЛ", DAY, opener=object())
         assert value.revenue == "81941"
-        assert value.department_id == rms
+        assert value.department_id == (rms if id_field == "Department.Id" else None)
         assert value.rows == [{"hour": 9, "payment_method": "Карта", "revenue": "80000"},
                               {"hour": 9, "payment_method": "Наличные", "revenue": "1941"}]
     assert calls == ([0, 4, 2] if bad_row == "missing_field" else [0, 4, 2, 3])

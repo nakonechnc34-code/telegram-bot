@@ -248,15 +248,39 @@ _PREVIEW_REPORT_TIMEOUT = 16
 MANUAL_PREVIEW_TIMEOUT = _PREVIEW_AUTH_TIMEOUT + 2 * access.MANUAL_METADATA_TIMEOUT + _PREVIEW_REPORT_TIMEOUT + 4
 
 
+@dataclass(frozen=True)
+class RevenuePreview:
+    department_id: str | None
+    revenue: str
+    rows: list[dict]
+
+
 def preview_daily_revenue(name: str, code: str, day: date, *, opener=None) -> tuple[str | None, str]:
     """Read one bounded daily aggregate; never approves a mapping or imports records."""
+    value = _manual_revenue(name, code, day, opener=opener, breakdown=False)
+    return value.department_id, value.revenue
+
+
+def preview_payment_revenue(name: str, code: str, day: date, *, opener=None) -> RevenuePreview:
+    """Read opening-hour and payment groupings on a single closed day, without writes."""
+    return _manual_revenue(name, code, day, opener=opener, breakdown=True)
+
+
+def _manual_revenue(name, code, day, *, opener, breakdown):
     if opener is not None:
-        return _preview_daily_revenue(opener, name, code, day)
+        return _preview_daily_revenue(opener, name, code, day, breakdown=breakdown)
     with access.manual_session() as session:
-        return _preview_daily_revenue(session, name, code, day)
+        return _preview_daily_revenue(session, name, code, day, breakdown=breakdown)
 
 
-def _preview_daily_revenue(opener, name: str, code: str, day: date) -> tuple[str | None, str]:
+def _group_by_labels(columns, labels):
+    fields = [c["name"] for c in columns
+              if c.get("canGroup") is True and FIELD_NAME.fullmatch(c["name"])
+              and isinstance(c.get("displayName"), str) and c["displayName"].strip().casefold() in labels]
+    return fields[0] if len(fields) == 1 else None
+
+
+def _preview_daily_revenue(opener, name: str, code: str, day: date, *, breakdown: bool) -> RevenuePreview:
     values = access.credentials(interactive=False)
     auth = access.iiko_request(opener, 0, values, timeout=_PREVIEW_AUTH_TIMEOUT)
     token = access.report_token(auth)
@@ -289,9 +313,21 @@ def _preview_daily_revenue(opener, name: str, code: str, day: date) -> tuple[str
             raise SyncError("Точка найдена, но iiko не даёт оба фильтра: название и код подразделения.")
         scope = {name_field: name, code_field: code}
     include_echoed_id = not use_rms_id and id_meta.get("canGroup") is True
+    groups = [DAY_FIELD, *scope] + ([DEPARTMENT_ID] if include_echoed_id else [])
+    hour_field = payment_field = None
+    if breakdown:
+        # Match the existing Excel basis: hour of opening. Do not silently substitute hour of closing.
+        hour_field = _group_by_labels(cols, {"час открытия", "opening hour", "hour of opening"})
+        payment_field = _group_by_labels(
+            cols, {"тип оплаты", "типы оплат", "типы оплаты", "способ оплаты", "payment type", "payment types", "payment method"},
+        )
+        if (not hour_field or not payment_field or hour_field == payment_field
+                or {hour_field, payment_field} & {*groups, DEPARTMENT_ID, net}):
+            raise SyncError("iiko не подтвердил однозначные поля «Час открытия» и «Способ оплаты».")
+        groups.extend((hour_field, payment_field))
     report = access.iiko_request(opener, 3, {
         "reportType": "SALES", "buildSummary": False,
-        "groupByRowFields": [DAY_FIELD, *scope] + ([DEPARTMENT_ID] if include_echoed_id else []),
+        "groupByRowFields": groups,
         "aggregateFields": [net],
         "filters": [
             {"name": DAY_FIELD, "filterType": "DateRange", "periodType": "CUSTOM",
@@ -303,20 +339,33 @@ def _preview_daily_revenue(opener, name: str, code: str, day: date) -> tuple[str
     }, token, timeout=_PREVIEW_REPORT_TIMEOUT)
     try:
         data = report["data"]
-        if not isinstance(data, list) or len(data) != 1:
+        if not isinstance(data, list) or not 1 <= len(data) <= (500 if breakdown else 1):
             raise ValueError
-        row = data[0]
-        if row[DAY_FIELD] != day.isoformat():
+        checked_uids = set()
+        seen = set()
+        rows = []
+        total = Decimal(0)
+        for row in data:
+            if row[DAY_FIELD] != day.isoformat() or (not use_rms_id and any(row[field] != expected for field, expected in scope.items())):
+                raise ValueError
+            checked_uids.add(_nonzero_uuid(row.get(DEPARTMENT_ID)) if use_rms_id or include_echoed_id else None)
+            amount = _amount(row[net])
+            total += amount
+            if breakdown:
+                hour, payment = row[hour_field], row[payment_field]
+                if isinstance(hour, str) and re.fullmatch(r"[0-9]{1,2}", hour):
+                    hour = int(hour)
+                if (type(hour) is not int or not 0 <= hour <= 23 or not isinstance(payment, str)
+                        or not 1 <= len(payment) <= 150 or payment.strip() != payment or not payment.isprintable()
+                        or (hour, payment) in seen):
+                    raise ValueError
+                seen.add((hour, payment))
+                rows.append({"hour": hour, "payment_method": payment, "revenue": str(amount)})
+        if len(checked_uids) != 1:
             raise ValueError
-        if use_rms_id:
-            if _nonzero_uuid(row[DEPARTMENT_ID]) != uid:
-                raise ValueError
-            checked_uid = uid
-        else:
-            if any(row[field] != expected for field, expected in scope.items()):
-                raise ValueError
-            checked_uid = _nonzero_uuid(row.get(DEPARTMENT_ID)) if include_echoed_id else None
-        value = _amount(row[net])
+        checked_uid = next(iter(checked_uids))
+        if use_rms_id and checked_uid != uid:
+            raise ValueError
+        return RevenuePreview(checked_uid, str(_amount(total)), sorted(rows, key=lambda row: (row["hour"], row["payment_method"])))
     except (TypeError, ValueError, KeyError, AttributeError, ArithmeticError):
         raise SyncError("iiko не вернул однозначную выручку по выбранным подразделению и дню.") from None
-    return checked_uid, str(value)

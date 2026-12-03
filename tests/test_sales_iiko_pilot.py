@@ -224,3 +224,64 @@ def test_manual_preview_reuses_only_recent_validated_fields(monkeypatch, cache_m
 
     assert iiko.preview_daily_revenue("Беляево", "БЛ", DAY) == (rms, "80000.50")
     assert calls == ([0, 4, 3] if cache_mode == "fresh" else [0, 4, 2, 3])
+
+
+@pytest.mark.parametrize("bad_row", [None, "restaurant", "day", "duplicate", "hour", "payment", "missing_field"])
+def test_direct_payment_preview_is_scoped_to_one_day_and_preserves_groups(monkeypatch, bad_row):
+    from scripts import check_iiko_sales_access as access
+
+    rms = "3daf2d20-59e7-48f4-a27a-8bbbfb55dca1"
+    output = [
+        {"OpenDate.Typed": DAY.isoformat(), "Department": "Беляево", "DeptCode": "БЛ",
+         "Department.Id": rms, "OpeningHour": "09", "ReceiptPayTypes": "Карта", "DishDiscountSumInt": Decimal("80000")},
+        {"OpenDate.Typed": DAY.isoformat(), "Department": "Беляево", "DeptCode": "БЛ",
+         "Department.Id": rms, "OpeningHour": 9, "ReceiptPayTypes": "Наличные", "DishDiscountSumInt": Decimal("1941")},
+    ]
+    if bad_row == "restaurant":
+        output[-1]["DeptCode"] = "ДР"
+    if bad_row == "day":
+        output[-1]["OpenDate.Typed"] = "2026-12-02"
+    if bad_row == "duplicate":
+        output[-1]["ReceiptPayTypes"] = "Карта"
+    if bad_row == "hour":
+        output[-1]["OpeningHour"] = 24
+    if bad_row == "payment":
+        output[-1]["ReceiptPayTypes"] = {"name": "Карта"}
+    cols = [
+        {"name": name, "displayName": label, "canGroup": True, "canFilter": True, "canAggregate": True}
+        for name, label in [
+            ("OpenDate.Typed", "Учётный день"), ("Department", "Торговое предприятие"),
+            ("DeptCode", "Код подразделения"), ("Department.Id", "ID подразделения"),
+            ("OpeningHour", "Час открытия"), ("ReceiptPayTypes", "Тип оплаты"), ("DishDiscountSumInt", "Выручка"),
+        ] if bad_row != "missing_field" or name != "ReceiptPayTypes"
+    ]
+    calls = []
+
+    def iiko_request(opener, idx, payload, token=None, **options):
+        calls.append(idx)
+        if idx == 0:
+            return {"token": "test-token"}
+        if idx == 4:
+            return [{"children": [{"type": "DEPARTMENT", "name": "Беляево", "code": "БЛ", "iikoUid": None}]}]
+        if idx == 2:
+            return cols
+        assert idx == 3
+        assert payload["groupByRowFields"] == ["OpenDate.Typed", "Department", "DeptCode", "Department.Id",
+                                               "OpeningHour", "ReceiptPayTypes"]
+        assert [f["values"] for f in payload["filters"][1:]] == [["Беляево"], ["БЛ"]]
+        assert payload["filters"][0]["includeHigh"] is False
+        return {"data": output}
+
+    monkeypatch.setattr(access, "credentials", lambda **kwargs: {})
+    monkeypatch.setattr(access, "cached_manual_report_columns", lambda values: None)
+    monkeypatch.setattr(access, "iiko_request", iiko_request)
+    if bad_row:
+        with pytest.raises(iiko.SyncError):
+            iiko.preview_payment_revenue("Беляево", "БЛ", DAY, opener=object())
+    else:
+        value = iiko.preview_payment_revenue("Беляево", "БЛ", DAY, opener=object())
+        assert value.revenue == "81941"
+        assert value.department_id == rms
+        assert value.rows == [{"hour": 9, "payment_method": "Карта", "revenue": "80000"},
+                              {"hour": 9, "payment_method": "Наличные", "revenue": "1941"}]
+    assert calls == ([0, 4, 2] if bad_row == "missing_field" else [0, 4, 2, 3])

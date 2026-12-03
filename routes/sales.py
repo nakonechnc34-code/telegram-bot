@@ -208,6 +208,9 @@ async def sales_iiko_source_preview(request: web.Request) -> web.Response:
         return web.json_response({"error": "Проверка доступна только супер-администратору."}, status=403, headers=headers)
     try:
         body = await request.json()
+        breakdown = body.get("breakdown", False)
+        if type(breakdown) is not bool:
+            raise ValueError
         raw_date, name, code = body["day"], body["name"], body["code"]
         day = date.fromisoformat(raw_date)
         today = datetime.now(ZoneInfo("Europe/Moscow")).date()
@@ -216,7 +219,7 @@ async def sales_iiko_source_preview(request: web.Request) -> web.Response:
         if not all(isinstance(v, str) and 0 < len(v.strip()) <= n and v.isprintable()
                    for v, n in ((name, 150), (code, 40))):
             raise ValueError
-    except (KeyError, TypeError, ValueError):
+    except (AttributeError, KeyError, TypeError, ValueError):
         return web.json_response({"error": "Укажи название, код точки и закрытый день за последние 31 день."},
                                  status=400, headers=headers)
     if _iiko_check_running or time.monotonic() < _iiko_next_check:
@@ -225,6 +228,13 @@ async def sales_iiko_source_preview(request: web.Request) -> web.Response:
     _iiko_next_check = time.monotonic() + 60
     _iiko_check_running = True
     try:
+        if breakdown:
+            value = await asyncio.wait_for(
+                asyncio.to_thread(iiko_sales.preview_payment_revenue, name.strip(), code.strip(), day),
+                timeout=iiko_sales.MANUAL_PREVIEW_TIMEOUT,
+            )
+            return web.json_response({"success": True, "day": day.isoformat(), "department_id": value.department_id,
+                                      "revenue": value.revenue, "rows": value.rows}, headers=headers)
         uid, amount = await asyncio.wait_for(
             asyncio.to_thread(iiko_sales.preview_daily_revenue, name.strip(), code.strip(), day),
             timeout=iiko_sales.MANUAL_PREVIEW_TIMEOUT,

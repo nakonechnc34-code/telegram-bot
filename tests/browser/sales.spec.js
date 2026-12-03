@@ -956,3 +956,34 @@ test('Saved OLAP reports list names only after an authorized click', async ({pag
   await expect(list.locator('b')).toHaveCount(0);
   expect(called).toBe(1);
 });
+
+test('Direct iiko payment preview renders the payment label and opening hour without importing', async ({page})=>{
+  await page.addInitScript(()=>sessionStorage.setItem('wokker_sales_token','test-only-token'));
+  let called=0;
+  await page.route('**/api/sales/**', async route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==='/api/sales/me')return route.fulfill({json:{full_name:'Тест',can_check_iiko:true}});
+    if(path==='/api/sales/iiko/source-preview'){
+      called++;
+      expect(route.request().postDataJSON()).toEqual({day:'2026-12-02',name:'Беляево',code:'БЛ',breakdown:true});
+      return route.fulfill({json:{success:true,day:'2026-12-02',revenue:'81941',
+        rows:[{hour:9,payment_method:'Карта <b>тест</b>',revenue:'81941'}]}});
+    }
+    const data=path==='/api/sales/dashboard'?{overview:{},imports:[]}:path==='/api/sales/order-type-settings'?{}:[];
+    return route.fulfill({json:{success:true,data}});
+  });
+  await page.goto('/sales.html');
+  await page.locator('#sales-sidebar [data-view="settings"]').click();
+  await page.getByText('Проверить выручку одной точки',{exact:true}).click();
+  const form=page.locator('#sales-iiko-source-preview');
+  await form.getByLabel('Название').fill('Беляево');
+  await form.getByLabel('Код').fill('БЛ');
+  await form.getByLabel('Закрытый день').fill('2026-12-02');
+  expect(called).toBe(0);
+  await form.getByRole('button',{name:'Показать по часам и оплатам'}).click();
+  await expect(form.getByRole('status')).toContainText('Данные Sales не изменились.');
+  await expect(form.getByRole('cell',{name:'09:00'})).toBeVisible();
+  await expect(form.getByRole('cell',{name:'Карта <b>тест</b>',exact:true})).toBeVisible();
+  await expect(form.locator('tbody b')).toHaveCount(0);
+  expect(called).toBe(1);
+});

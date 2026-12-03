@@ -104,3 +104,36 @@ def test_saved_olap_requires_superadmin_and_reuses_manual_rate_limit(monkeypatch
         listing.assert_called_once_with(values)
 
     asyncio.run(run())
+
+
+def test_direct_payment_preview_is_opt_in(monkeypatch):
+    from datetime import date, datetime
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 3, 10, tzinfo=tz)
+
+    class Request(dict):
+        async def json(self):
+            return self["body"]
+
+    rows = [{"hour": 9, "payment_method": "Карта", "revenue": "81941"}]
+    mocked = Mock(return_value=sales.iiko_sales.RevenuePreview(None, "81941", rows))
+    monkeypatch.setattr(sales, "datetime", Clock)
+    monkeypatch.setattr(sales, "_iiko_next_check", 0)
+    monkeypatch.setattr(sales, "_iiko_check_running", False)
+    monkeypatch.setattr(sales, "_sales_user", AsyncMock(return_value={"is_super_admin": True}))
+    monkeypatch.setattr(sales.iiko_sales, "preview_payment_revenue", mocked)
+
+    async def run():
+        req = Request(body={"day": "2026-12-02", "name": "Беляево", "code": "БЛ", "breakdown": "true"})
+        assert (await sales.sales_iiko_source_preview(req)).status == 400
+        mocked.assert_not_called()
+        req["body"]["breakdown"] = True
+        result = await sales.sales_iiko_source_preview(req)
+        assert result.status == 200 and result.headers["Cache-Control"] == "no-store"
+        assert json.loads(result.text)["rows"] == rows
+
+    asyncio.run(run())
+    mocked.assert_called_once_with("Беляево", "БЛ", date(2026, 12, 2))

@@ -334,3 +334,40 @@ def test_manual_preview_and_access_use_one_verified_https_connection(tmp_path, m
                     assert [i for i, _, _ in receipt] == [0, 1]  # no replay or redirect
         finally:
             server.shutdown()
+
+
+def test_saved_olap_only_lists_names_without_requesting_report(monkeypatch):
+    from contextlib import nullcontext
+
+    fixture = Transport({"token": "test-token"}, [
+        {"name": "Почасовая выручка", "presetId": "fixture-preset-2"},
+        {"name": "Беляево", "presetId": "fixture-preset-1", "data": ["ignored"]},
+    ])
+    monkeypatch.setattr(probe, "manual_session", lambda: nullcontext(fixture))
+    assert probe.check_saved_olap(VALUES) == (2, ["Беляево", "Почасовая выручка"])
+    requests = [r for r, _ in fixture.calls]
+    assert [r.selector for r in requests] == ["/api/v2/access_token", "/api/reporting/v1/olap/presets/list"]
+    assert all(r.get_method() == "POST" for r in requests)
+    assert json.loads(requests[1].data) == {}
+    assert requests[1].get_header("Authorization") == "Bearer test-token"
+
+
+@pytest.mark.parametrize("reply,valid", [
+    ([], True),
+    ([{"name": f"Report {i:03d}", "presetId": str(i)} for i in range(51)], True),
+    ({"presets": []}, False),
+    ([{"name": "A", "presetId": ""}], False),
+    ([{"name": "A", "presetId": "id"}, {"name": "B", "presetId": "id"}], False),
+])
+def test_saved_olap_validates_shape_and_bounds_the_list(monkeypatch, reply, valid):
+    from contextlib import nullcontext
+
+    fixture = Transport({"token": "test-token"}, reply)
+    monkeypatch.setattr(probe, "manual_session", lambda: nullcontext(fixture))
+    if valid:
+        count, names = probe.check_saved_olap(VALUES)
+        assert count == len(reply)
+        assert len(names) == min(count, 50)
+    else:
+        with pytest.raises(probe.ProbeError, match="Сохранённые OLAP-отчёты"):
+            probe.check_saved_olap(VALUES)

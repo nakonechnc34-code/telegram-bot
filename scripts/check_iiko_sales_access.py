@@ -36,6 +36,7 @@ CHECKS = (
     ("/api/reporting/v1/olap/columns/get", "Поля отчёта продаж"),
     ("/api/reporting/v1/olap/get", "Отчёт продаж"),
     ("/api/inventory/v2/organizations/tree", "Структура сети iiko"),
+    ("/api/reporting/v1/olap/presets/list", "Сохранённые OLAP-отчёты"),
 )
 CREDENTIALS = (
     ("appId", "IIKO_CLOUD_APP_ID"),
@@ -318,6 +319,30 @@ def report_columns(columns):
 def check_access(values: dict[str, str], *, timeout: int = 15) -> tuple[int, int]:
     with manual_session() as opener:
         return probe(opener, values, timeout=timeout, cache_manual_fields=True)
+
+
+def check_saved_olap(values: dict[str, str]) -> tuple[int, list[str]]:
+    """Read template names only, without retrieving report rows."""
+    with manual_session() as opener:
+        token = report_token(iiko_request(opener, 0, values, timeout=MANUAL_METADATA_TIMEOUT))
+        presets = iiko_request(opener, 5, {}, token, timeout=MANUAL_METADATA_TIMEOUT)
+    if not isinstance(presets, list):
+        raise ProbeError("Сохранённые OLAP-отчёты: iiko не вернул ожидаемый список.")
+    names = []
+    ids = set()
+    for preset in presets:
+        if not isinstance(preset, dict):
+            raise ProbeError("Сохранённые OLAP-отчёты: iiko вернул некорректную запись.")
+        name, identifier = preset.get("name"), preset.get("presetId")
+        if not isinstance(name, str) or not name.strip() or not name.isprintable() or (
+            not isinstance(identifier, str) or not identifier.strip() or not identifier.isprintable()
+            or identifier != identifier.strip() or identifier in ids
+        ):
+            raise ProbeError("Сохранённые OLAP-отчёты: iiko вернул некорректную запись.")
+        ids.add(identifier)
+        names.append(name.strip())
+    names.sort(key=str.casefold)
+    return len(names), [name[:200] for name in names[:50]]
 
 
 def main() -> int:

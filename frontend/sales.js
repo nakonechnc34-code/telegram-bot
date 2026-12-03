@@ -1180,7 +1180,8 @@
             const hasAmount=m=>Object.prototype.hasOwnProperty.call(amounts,m);
             const iikoPreview=state.canPreviewIiko?'<div><label for="sales-iiko-day">Завершённый день с Excel-отчётом</label> <input type="date" id="sales-iiko-day"> <button class="btn" id="sales-iiko-preview" type="button">Сверить iiko с Excel</button><p class="section-note" id="sales-iiko-preview-result" role="status"></p></div>':'';
             const iikoSourcePreview='<details><summary>Проверить выручку одной точки</summary><form id="sales-iiko-source-preview"><p class="section-note">Введи название и код из iikoChain. Это проверка суммы без импорта.</p><label>Название <input type="text" name="name" maxlength="150" required></label> <label>Код <input type="text" name="code" maxlength="40" required></label> <label>Закрытый день <input type="date" name="day" required></label> <button class="btn" type="submit">Получить выручку iiko</button><p class="section-note" id="sales-iiko-source-result" role="status"></p></form></details>';
-            const iikoPanel=state.canCheckIiko?'<section class="panel"><h3>Подключение iiko</h3><p class="section-note">Проверка ключа, ресторанов и доступных полей отчёта. Не загружает продажи и не меняет данные.</p><button class="btn btn-primary" id="sales-iiko-check" type="button">Проверить доступ к iiko</button><p class="section-note" id="sales-iiko-check-status" role="status"></p>'+iikoSourcePreview+iikoPreview+'</section>':'';
+            const iikoSavedOlap='<details><summary>Сохранённые OLAP-отчёты</summary><p class="section-note">Показывает названия шаблонов из iiko. Без загрузки продаж.</p><button class="btn" id="sales-iiko-saved-olap" type="button">Показать сохранённые отчёты</button><p class="section-note" id="sales-iiko-saved-olap-status" role="status"></p><ul id="sales-iiko-saved-olap-list" hidden></ul></details>';
+            const iikoPanel=state.canCheckIiko?'<section class="panel"><h3>Подключение iiko</h3><p class="section-note">Проверка ключа, ресторанов и доступных полей отчёта. Не загружает продажи и не меняет данные.</p><button class="btn btn-primary" id="sales-iiko-check" type="button">Проверить доступ к iiko</button><p class="section-note" id="sales-iiko-check-status" role="status"></p>'+iikoSavedOlap+iikoSourcePreview+iikoPreview+'</section>':'';
             DOM.content.innerHTML='<div class="intro"><div><h2>Типы заказов</h2><p>Назначьте канал каждому способу оплаты iiko. Изменения применяются к ранее загруженным данным.</p></div></div>'+iikoPanel+
                 '<section class="panel"><h3>Товарооборот по каналам</h3><p class="section-note">'+esc(formatDate(from)+' — '+formatDate(to))+' · Все доступные рестораны. Предварительный расчёт до сохранения.</p><div class="executive-channel-summary" id="executive-channel-summary" aria-live="polite"></div></section>'+
                 '<section class="panel"><h3>Распределение способов оплаты</h3><p class="section-note">Неизвестные способы оплаты остаются нераспределёнными. «—» означает отсутствие записей за период.</p>'+
@@ -1199,6 +1200,26 @@
                     result.textContent='Доступ подтверждён: организаций '+value.organizations+', полей отчёта продаж '+value.fields+'. Продажи не загружены.';
                 } catch(e) {result.textContent=e.message==='unauthorized'?'Сессия завершена. Войди снова.':e.message;}
                 finally {iikoButton.disabled=false;}
+            });
+            const iikoSavedButton=document.getElementById('sales-iiko-saved-olap');
+            if(iikoSavedButton)iikoSavedButton.addEventListener('click',async()=>{
+                if(iikoSavedButton.disabled)return;
+                const result=document.getElementById('sales-iiko-saved-olap-status');
+                const list=document.getElementById('sales-iiko-saved-olap-list');
+                list.replaceChildren();list.hidden=true;
+                iikoSavedButton.disabled=true;result.textContent='Запрашиваю список отчётов…';
+                try {
+                    const value=await apiFetch('/api/sales/iiko/saved-olap',{method:'POST',body:'{}'});
+                    const names=value.names||[];
+                    result.textContent=value.count===0?'iiko не вернул сохранённых отчётов для этого подключения.':
+                        'Сохранённых отчётов: '+value.count+'.'+(value.count>names.length?' Показаны первые '+names.length+' по алфавиту.':'');
+                    for(const name of names){
+                        const item=document.createElement('li');
+                        item.textContent=name;list.append(item);
+                    }
+                    list.hidden=names.length===0;
+                } catch(e) {result.textContent=e.message==='unauthorized'?'Сессия завершена. Войди снова.':e.message;}
+                finally {iikoSavedButton.disabled=false;}
             });
             const iikoSourceForm=document.getElementById('sales-iiko-source-preview');
             if(iikoSourceForm)iikoSourceForm.addEventListener('submit',async(event)=>{

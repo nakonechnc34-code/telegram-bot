@@ -196,7 +196,7 @@ def compare_rows(reference, candidate):
     return totals(expected), totals(actual), expected == actual
 
 
-def _match_department(tree, name: str, code: str) -> str:
+def _match_department(tree, name: str, code: str) -> str | None:
     """Return only the RMS identifier, never the distinct UOC organization ID."""
     error = SyncError("iiko не вернул однозначное подразделение с таким названием и кодом.")
     if not isinstance(tree, list) or not all(isinstance(root, dict) for root in tree):
@@ -222,16 +222,28 @@ def _match_department(tree, name: str, code: str) -> str:
             matches.append(node)
     if len(matches) != 1:
         raise error
+    return _nonzero_uuid(matches[0].get("iikoUid"))
+
+
+def _nonzero_uuid(value) -> str | None:
     try:
-        uid = UUID(matches[0].get("iikoUid"))
-        if uid.int == 0:
-            raise ValueError
-        return str(uid)
+        uid = UUID(value)
+        return str(uid) if uid.int else None
     except (ValueError, AttributeError, TypeError):
-        raise SyncError("Точка найдена, но iiko не вернул ID подразделения в RMS.") from None
+        return None
 
 
-def preview_daily_revenue(name: str, code: str, day: date, *, opener=None) -> tuple[str, str]:
+def _scope_field(columns, names, labels):
+    choices = []
+    for c in columns:
+        label = c.get("displayName")
+        if (FIELD_NAME.fullmatch(c["name"]) and c.get("canGroup") is True and c.get("canFilter") is True
+                and (c["name"] in names or (isinstance(label, str) and label.strip().casefold() in labels))):
+            choices.append(c["name"])
+    return choices[0] if len(choices) == 1 else None
+
+
+def preview_daily_revenue(name: str, code: str, day: date, *, opener=None) -> tuple[str | None, str]:
     """Read one bounded daily aggregate; never approves a mapping or imports records."""
     if opener is None:
         opener = urllib.request.build_opener(
@@ -244,18 +256,36 @@ def preview_daily_revenue(name: str, code: str, day: date, *, opener=None) -> tu
     cols = access.report_columns(access.iiko_request(opener, 2, {"reportType": "SALES"}, token, timeout=8))
     by_name = {c["name"]: c for c in cols}
     if not all(by_name.get(f, {}).get(action) is True for f, action in (
-        (DAY_FIELD, "canFilter"), (DAY_FIELD, "canGroup"),
-        (DEPARTMENT_ID, "canFilter"), (DEPARTMENT_ID, "canGroup"), (net, "canAggregate"),
+        (DAY_FIELD, "canFilter"), (DAY_FIELD, "canGroup"), (net, "canAggregate"),
     )):
-        raise SyncError("Точка найдена, но ключ iiko не даёт нужные поля отчёта по подразделению.")
+        raise SyncError("Точка найдена, но iiko не даёт нужные поля даты и выручки.")
+    id_meta = by_name.get(DEPARTMENT_ID, {})
+    use_rms_id = uid is not None and id_meta.get("canFilter") is True and id_meta.get("canGroup") is True
+    if use_rms_id:
+        scope = {DEPARTMENT_ID: uid}
+    else:
+        # Some iikoChain catalog entries have no RMS UUID. Do not substitute
+        # the UOC ID or query the chain. Require both exact per-venue dimensions.
+        name_field = _scope_field(cols, {"Department"}, {"торговое предприятие", "department"})
+        code_field = _scope_field(
+            cols, {"Department.Code", "DepartmentCode"},
+            {"код подразделения", "код торгового предприятия", "department code"},
+        )
+        if (not name_field or not code_field or name_field == code_field
+                or {name_field, code_field} & {DAY_FIELD, DEPARTMENT_ID, net}):
+            raise SyncError("Точка найдена, но iiko не даёт оба фильтра: название и код подразделения.")
+        scope = {name_field: name, code_field: code}
+    include_echoed_id = not use_rms_id and id_meta.get("canGroup") is True
     report = access.iiko_request(opener, 3, {
         "reportType": "SALES", "buildSummary": False,
-        "groupByRowFields": [DAY_FIELD, DEPARTMENT_ID], "aggregateFields": [net],
+        "groupByRowFields": [DAY_FIELD, *scope] + ([DEPARTMENT_ID] if include_echoed_id else []),
+        "aggregateFields": [net],
         "filters": [
             {"name": DAY_FIELD, "filterType": "DateRange", "periodType": "CUSTOM",
              "from": day.isoformat(), "to": (day + timedelta(days=1)).isoformat(),
              "includeLow": True, "includeHigh": False},
-            {"name": DEPARTMENT_ID, "filterType": "IncludeValues", "values": [uid]},
+            *({"name": field, "filterType": "IncludeValues", "values": [expected]}
+              for field, expected in scope.items()),
         ],
     }, token, timeout=16)
     try:
@@ -263,9 +293,17 @@ def preview_daily_revenue(name: str, code: str, day: date, *, opener=None) -> tu
         if not isinstance(data, list) or len(data) != 1:
             raise ValueError
         row = data[0]
-        if row[DAY_FIELD] != day.isoformat() or str(UUID(row[DEPARTMENT_ID])) != uid:
+        if row[DAY_FIELD] != day.isoformat():
             raise ValueError
+        if use_rms_id:
+            if _nonzero_uuid(row[DEPARTMENT_ID]) != uid:
+                raise ValueError
+            checked_uid = uid
+        else:
+            if any(row[field] != expected for field, expected in scope.items()):
+                raise ValueError
+            checked_uid = _nonzero_uuid(row.get(DEPARTMENT_ID)) if include_echoed_id else None
         value = _amount(row[net])
     except (TypeError, ValueError, KeyError, AttributeError, ArithmeticError):
         raise SyncError("iiko не вернул однозначную выручку по выбранным подразделению и дню.") from None
-    return uid, str(value)
+    return checked_uid, str(value)

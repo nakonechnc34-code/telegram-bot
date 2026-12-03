@@ -112,5 +112,48 @@ def test_source_preview_reads_only_one_department_day(monkeypatch):
     assert [request[0] for request in calls] == [0, 4]
     with pytest.raises(iiko.SyncError, match="однозначное подразделение"):
         iiko._match_department([{"children": [node, node | {"iikoUid": uoc}]}], "Беляево", "БЛ")
-    with pytest.raises(iiko.SyncError, match="ID подразделения"):
-        iiko._match_department([{"children": [node | {"iikoUid": None}]}], "Беляево", "БЛ")
+    assert iiko._match_department([{"children": [node | {"iikoUid": None}]}], "Беляево", "БЛ") is None
+
+
+def test_source_preview_without_rms_requires_exact_two_filters_and_echo(monkeypatch):
+    calls = []
+    uoc = "1939679e-f768-4f4d-be4c-44f33fd5cc0d"
+    cols = [
+        {"name": name, "canFilter": True, "canGroup": True, "canAggregate": True}
+        for name in (iiko.DAY_FIELD, "Department", "DishDiscountSumInt")
+    ] + [{"name": "ProviderVenueCode", "displayName": "Код подразделения", "canFilter": True, "canGroup": True}]
+    rows = [{iiko.DAY_FIELD: DAY.isoformat(), "Department": "Беляево",
+             "ProviderVenueCode": "БЛ", "DishDiscountSumInt": Decimal("81941.00")}]
+
+    def request(opener, idx, body, token=None, **options):
+        calls.append((idx, body))
+        if idx == 0:
+            return {"token": "test-token"}
+        if idx == 4:
+            return [{"children": [{"type": "DEPARTMENT", "name": "Беляево", "code": "БЛ",
+                                   "iikoUid": None, "organizationId": uoc, "children": []}]}]
+        if idx == 2:
+            return cols
+        return {"data": rows}
+
+    monkeypatch.setattr(iiko.access, "credentials", lambda **kwargs: {})
+    monkeypatch.setattr(iiko.access, "iiko_request", request)
+    assert iiko.preview_daily_revenue("Беляево", "БЛ", DAY, opener=object()) == (None, "81941.00")
+    report = calls[-1][1]
+    assert report["groupByRowFields"] == [iiko.DAY_FIELD, "Department", "ProviderVenueCode"]
+    assert report["filters"][1:] == [
+        {"name": "Department", "filterType": "IncludeValues", "values": ["Беляево"]},
+        {"name": "ProviderVenueCode", "filterType": "IncludeValues", "values": ["БЛ"]},
+    ]
+    assert uoc not in str(report)
+    for wrong in ({"ProviderVenueCode": "СР"}, {"Department": "Другая точка"}, {iiko.DAY_FIELD: "2026-12-03"}):
+        original = rows[0]
+        rows[0] = original | wrong
+        with pytest.raises(iiko.SyncError, match="однозначную выручку"):
+            iiko.preview_daily_revenue("Беляево", "БЛ", DAY, opener=object())
+        rows[0] = original
+    cols[-1]["canFilter"] = False
+    calls.clear()
+    with pytest.raises(iiko.SyncError, match="оба фильтра"):
+        iiko.preview_daily_revenue("Беляево", "БЛ", DAY, opener=object())
+    assert [idx for idx, _ in calls] == [0, 4, 2]

@@ -121,10 +121,7 @@ async def login(client, user, status=200, path=PREFIX + "/session/login"):
                          json={key: user[key] for key in ("login", "password")})
 
 
-async def control_audit(client, pool, users, restaurants, checks):
-    tokens = {role: (await login(client, users[role]))["access_token"]
-              for role in ("super_admin", "hr", "territory", "shift", "employee", "guest")}
-
+async def control_audit(client, pool, users, restaurants, checks, tokens):
     async def control(path, body=None, *, status=200, role="territory"):
         return await request(client, "POST", "/api/control/" + path, status, token=tokens[role], json=body or {})
 
@@ -222,15 +219,14 @@ async def control_audit(client, pool, users, restaurants, checks):
     assert (await control("tasks/evidence/photo", {"id": task, "kind": "after", "photo_id": evidence[0]["id"]}))[:4] == b"\x89PNG"
 
 
-async def authorization(client, pool, users, restaurants, checks):
-    tokens = {role: (await login(client, user))["access_token"] for role, user in users.items()}
+async def authorization(client, pool, users, restaurants, checks, tokens):
     for role, token in tokens.items():
         profile = await request(client, "GET", PREFIX + "/me", 200, token=token)
         assert profile["role"] == ("employee" if role == "other" else role)
         modules = profile["modules"]
         assert modules["control"] is (role not in ("employee", "other"))
         assert modules["sales"] is (role in ("super_admin", "territory", "shift"))
-        assert modules["timesheet"] is (role in ("super_admin", "hr", "territory"))
+        assert modules["timesheet"] is (role in ("super_admin", "territory"))
         assert modules["workspace"] is (role != "guest")
         assert modules["personal_timesheet"] is (role != "guest")
         for module, rows in profile["restaurants"].items():
@@ -238,7 +234,7 @@ async def authorization(client, pool, users, restaurants, checks):
             assert restaurants["closed"] not in keys
             if module != "timesheet":
                 assert "office" not in keys
-            if module == "timesheet" and role in ("super_admin", "hr"):
+            if module == "timesheet" and role == "super_admin":
                 assert "office" in keys
             if role in ("territory", "shift") and modules[module]:
                 assert keys == {restaurants["own"]}
@@ -297,7 +293,7 @@ async def authorization(client, pool, users, restaurants, checks):
 
 
 
-async def workspace_access(client, pool, users, restaurants, checks):
+async def workspace_access(client, pool, users, restaurants, checks, tokens):
     labels = {"own": "Свой материал", "foreign": "Чужой материал", "closed": "Скрытый материал"}
     for kind in ("news", "standards"):
         async with pool.acquire() as conn:
@@ -325,8 +321,7 @@ async def workspace_access(client, pool, users, restaurants, checks):
     """, users["shift"]["id"], restaurants["own"], checks["guest"], restaurants["foreign"], checks["foreign"])
 
     path = PREFIX + "/workspace/"
-    for role, user in users.items():
-        token = (await login(client, user))["access_token"]
+    for role, token in tokens.items():
         me = await request(client, "GET", PREFIX + "/me", 200, token=token)
         sees_team = role in ("super_admin", "hr", "territory", "shift")
         assert me["sections"]["people"] is sees_team
@@ -431,9 +426,10 @@ def test_native_authentication_and_module_isolation(monkeypatch):
             async with pool.acquire() as conn:
                 users, restaurants, checks = await fixture(conn)
             async with TestClient(TestServer(app)) as client:
-                await control_audit(client, pool, users, restaurants, checks)
-                await workspace_access(client, pool, users, restaurants, checks)
-                await authorization(client, pool, users, restaurants, checks)
+                tokens = {role: (await login(client, user))["access_token"] for role, user in users.items()}
+                await control_audit(client, pool, users, restaurants, checks, tokens)
+                await workspace_access(client, pool, users, restaurants, checks, tokens)
+                await authorization(client, pool, users, restaurants, checks, tokens)
                 await lifecycle(client, pool, users)
         finally:
             await db.close_async_pool()

@@ -13,7 +13,13 @@ const test=base.extend({
      const bytes=Buffer.concat(chunks);
      try{
       const result=await uploadHandler(req.url.slice(13),{headers:()=>req.headers,postDataBuffer:()=>bytes,postDataJSON:()=>JSON.parse(bytes.toString('utf8'))});
-      if(result?.__abort){res.destroy();return}
+      if(result?.__abort){
+       // End an incomplete response after sending headers. A closed idle socket
+       // can cause Chromium to transparently resend the entire POST.
+       res.writeHead(200,{'Content-Type':'application/json','Content-Length':'16','Connection':'close'});
+       res.write('{',()=>res.destroy());
+       return;
+      }
       const response=result?.__response;
       res.writeHead(response?.status||200,{'Content-Type':'application/json','Cache-Control':'no-store'});
       res.end(JSON.stringify(response?.json??result));

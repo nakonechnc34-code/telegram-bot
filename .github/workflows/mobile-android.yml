@@ -1,0 +1,237 @@
+name: WOKKER ONE Android pilot
+
+on:
+  push:
+    branches: [feature/wokker-one-native]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wokker-mobile-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    if: github.ref == 'refs/heads/feature/wokker-one-native'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: mobile/.nvmrc
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck && npm test
+      - run: npm exec -- playwright install --with-deps chromium webkit
+      - run: npm run test:browser
+
+  https-stand:
+    if: github.ref == 'refs/heads/feature/wokker-one-native'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: mobile_ci
+          POSTGRES_PASSWORD: mobile_ci_fixture
+          POSTGRES_DB: wokker_mobile_test
+        ports:
+          - 54329:5432
+        options: >-
+          --health-cmd "pg_isready -U mobile_ci -d wokker_mobile_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+
+    env:
+      DATABASE_URL: postgresql://mobile_ci:mobile_ci_fixture@127.0.0.1:54329/wokker_mobile_test
+      MOBILE_TEST_DSN: postgresql://mobile_ci:mobile_ci_fixture@127.0.0.1:54329/wokker_mobile_test
+      ADMIN_PASSWORD: mobile-ci-bootstrap-fixture
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: mobile/.nvmrc
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.11'
+          cache: pip
+      - run: python -m pip install -r requirements.txt
+      - name: Verify mobile migrations, session concurrency and module isolation
+        run: python -m pytest -q tests/test_mobile_sessions_postgres.py
+      - run: npm run test:stand
+        working-directory: mobile
+
+  build-apk:
+    if: github.ref == 'refs/heads/feature/wokker-one-native'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: mobile
+    outputs:
+      artifact-url: ${{ steps.upload.outputs.artifact-url }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: mobile/.nvmrc
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - name: Install pinned Temurin JDK
+        shell: bash
+        run: |
+          jdk="$RUNNER_TEMP/wokker-jdk"
+          archive="$RUNNER_TEMP/wokker-jdk.tar.gz"
+          mkdir -p "$jdk"
+          curl -fsSL --retry 3 'https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_linux_hotspot_21.0.13.1_2.tar.gz' -o "$archive"
+          echo "bb8a93f9ae6e7a693b2b721e85dbeff26ae1a77447985a8d7afcdd9c7cf6222e  $archive" | sha256sum --check
+          tar --extract --gzip --file "$archive" --directory "$jdk" --strip-components=1
+          echo "JAVA_HOME=$jdk" >> "$GITHUB_ENV"
+          echo "$jdk/bin" >> "$GITHUB_PATH"
+      - name: Install pinned Android SDK packages
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with:
+          cmdline-tools-version: '13114758'
+          packages: 'platforms;android-36 build-tools;35.0.0 build-tools;36.0.0 platform-tools'
+      - run: npm ci --no-audit --no-fund
+      - run: npm run android:sync
+      - name: Build and lint Android debug APK
+        working-directory: mobile/android
+        run: ./gradlew --no-daemon :app:assembleDebug :app:lintDebug
+      - name: Verify and package APK
+        shell: bash
+        run: |
+          mkdir -p artifact
+          apk=artifact/wokker-one-pilot-debug.apk
+          cp android/app/build/outputs/apk/debug/app-debug.apk "$apk"
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          "$tools/apksigner" verify --verbose --print-certs "$apk" > artifact/signature.txt
+          "$tools/aapt" dump badging "$apk" > artifact/package.txt
+          grep -F "package: name='ru.wokker.one.pilot' versionCode='4' versionName='0.4.0'" artifact/package.txt
+          grep -Fx 'application-debuggable' artifact/package.txt
+          printf '%s\n' "$GITHUB_SHA" > artifact/commit.txt
+          (cd artifact && sha256sum wokker-one-pilot-debug.apk > SHA256SUMS)
+      - name: Upload APK
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: wokker-one-pilot-android-debug
+          path: mobile/artifact/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Link APK
+        env:
+          APK_ARTIFACT: ${{ steps.upload.outputs.artifact-url }}
+        run: printf '[WOKKER ONE Android pilot APK](%s)\n' "$APK_ARTIFACT" >> "$GITHUB_STEP_SUMMARY"
+
+  emulator:
+    needs: build-apk
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: mobile_ci
+          POSTGRES_PASSWORD: mobile_ci_fixture
+          POSTGRES_DB: wokker_mobile_test
+        ports:
+          - 54329:5432
+        options: >-
+          --health-cmd "pg_isready -U mobile_ci -d wokker_mobile_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: wokker-one-pilot-android-debug
+          path: apk
+      - name: Verify KVM access
+        id: kvm
+        run: |
+          if [ -c /dev/kvm ]; then
+            sudo chmod a+rw /dev/kvm
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo '::warning::Emulator smoke skipped because /dev/kvm is unavailable.'
+            echo 'Emulator smoke skipped because /dev/kvm is unavailable.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        if: steps.kvm.outputs.available == 'true'
+        with:
+          python-version: '3.11'
+          cache: pip
+      - run: python -m pip install -r requirements.txt
+        if: steps.kvm.outputs.available == 'true'
+      - name: Install Android emulator and SDK
+        if: steps.kvm.outputs.available == 'true'
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with:
+          cmdline-tools-version: '13114758'
+          packages: 'emulator platform-tools system-images;android-36;google_apis;x86_64'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: steps.kvm.outputs.available == 'true'
+        with:
+          node-version-file: mobile/.nvmrc
+      - name: Verify native mobile authorization and session restore in the installed APK
+        if: steps.kvm.outputs.available == 'true'
+        shell: bash
+        run: |
+          export ANDROID_USER_HOME="$RUNNER_TEMP/wokker-android"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          avd=wokker-one-api36
+          echo no | avdmanager create avd --name "$avd" \
+            --path "$ANDROID_AVD_HOME/$avd.avd" --package 'system-images;android-36;google_apis;x86_64'
+          emulator="$ANDROID_HOME/emulator/emulator"
+          "$emulator" -list-avds | grep -Fx "$avd"
+          log="$RUNNER_TEMP/wokker-emulator.log"
+          "$emulator" -avd "$avd" -no-window -no-audio -no-snapshot \
+            -no-boot-anim -gpu swiftshader_indirect > "$log" 2>&1 &
+          emulator_pid=$!
+          trap 'adb emu kill >/dev/null 2>&1 || kill "$emulator_pid" 2>/dev/null || true' EXIT
+          deadline=$((SECONDS + 240))
+          while [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r" || true)" != 1 ]]; do
+            if ! kill -0 "$emulator_pid" 2>/dev/null || (( SECONDS >= deadline )); then
+              tail -80 "$log" >&2
+              exit 1
+            fi
+            sleep 2
+          done
+          export WOKKER_SCREENSHOTS_DIR="$RUNNER_TEMP/wokker-screens"
+          bash mobile/tests/run-android-stand.sh "$GITHUB_WORKSPACE/apk/wokker-one-pilot-debug.apk"
+      - name: Upload real Android screenshots
+        if: (success() || failure()) && steps.kvm.outputs.available == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: wokker-one-android-screens-0.4.0
+          path: ${{ runner.temp }}/wokker-screens/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+      - name: Upload emulator logs on failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: wokker-one-emulator-log
+          path: ${{ runner.temp }}/wokker-emulator.log
+          if-no-files-found: ignore

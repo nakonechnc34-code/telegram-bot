@@ -34,6 +34,7 @@ APP_ENV = os.getenv("ENV", "development").lower()
 SENTRY_DSN = os.getenv("SENTRY_DSN")  # Optional: https://sentry.io/dsn
 LOGIN_RE = re.compile(r"^[a-z]{3}\d{2}$")
 SESSION_TTL_DAYS = 30
+ENABLE_MOBILE_SESSIONS = os.getenv("ENABLE_MOBILE_SESSIONS", "").lower() == "true"
 # Указывайте только сети прокси, которые дописывают IP клиента в X-Forwarded-For.
 TRUSTED_PROXY_NETWORKS = tuple(
     ip_network(value.strip())

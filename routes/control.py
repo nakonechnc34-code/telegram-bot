@@ -17,6 +17,8 @@ from middleware.rate_limit import get_client_ip
 from utils.security import validate_login_data, verify_password, _check_rate_limit, _reset_rate_limit
 from routes.auth import _sync_get_user_by_login
 from utils.auth_helpers import _is_tu, _sync_get_tu_rests, _is_hr_or_super
+from utils.mobile_access import capabilities, role_for
+from utils.mobile_sessions import has_mobile_bearer, resolve_mobile_user
 
 routes = web.RouteTableDef()
 NO_STORE = {"Cache-Control": "no-store"}
@@ -129,6 +131,19 @@ MOBILE_PATHS = frozenset({
 })
 
 
+NATIVE_PATHS = frozenset({
+    "/api/control/me", "/api/control/checks", "/api/control/checks/report",
+    "/api/control/checks/report/photo", "/api/control/checks/operational",
+    "/api/control/checks/operational/pdf", "/api/control/checks/operational/evidence", "/api/control/checks/draft",
+    "/api/control/checks/draft/save", "/api/control/checks/draft/photo",
+    "/api/control/checks/draft/photo/delete", "/api/control/checks/draft/receipt",
+    "/api/control/checks/photo", "/api/control/checks/complete",
+    "/api/control/checks/self-catalog", "/api/control/checks/self-start",
+    "/api/control/tasks", "/api/control/tasks/change", "/api/control/tasks/evidence",
+    "/api/control/tasks/evidence/photo",
+})
+
+
 EXECUTION_PATHS = frozenset({
     "/api/control/checks/complete", "/api/control/checks/photo",
     "/api/control/checks/self-catalog", "/api/control/checks/self-start",
@@ -146,14 +161,22 @@ def desktop_session(user):
 
 
 async def control_user(request, *, session_digest=None):
-    digest = session_digest if session_digest is not None else token_hash(request)
-    if not digest:
-        return None
-    async with db.get_pool(request.app).acquire() as conn:
-        row = await conn.fetchrow("""SELECT u.*, s.client_kind AS control_client_kind FROM control_sessions s
-            JOIN users u ON u.user_id=s.user_id
-            WHERE s.token_hash=$1 AND s.expires_at>NOW()""", digest)
-    user = dict(row) if row else None
+    if session_digest is None and has_mobile_bearer(request):
+        if request.method != "POST" or request.path not in NATIVE_PATHS:
+            return None
+        user = await resolve_mobile_user(request)
+        if not user or not capabilities(user)["control"]:
+            return None
+        user["control_client_kind"] = "mobile"
+    else:
+        digest = session_digest if session_digest is not None else token_hash(request)
+        if not digest:
+            return None
+        async with db.get_pool(request.app).acquire() as conn:
+            row = await conn.fetchrow("""SELECT u.*, s.client_kind AS control_client_kind FROM control_sessions s
+                JOIN users u ON u.user_id=s.user_id
+                WHERE s.token_hash=$1 AND s.expires_at>NOW()""", digest)
+        user = dict(row) if row else None
     if not control_allowed(user):
         return None
     if mobile_session(user) and request.path not in MOBILE_PATHS:
@@ -479,7 +502,13 @@ def control_template_edit(user):
 async def restaurant_scope(user):
     if not control_allowed(user) or is_mystery_guest(user):
         return []
-    if control_network_view(user):
+    if user.get("wokker_mobile"):
+        role = role_for(user)
+        if role in ("super_admin", "hr"):
+            return None
+        if role == "territory":
+            return await db._run(_sync_get_tu_rests, user["user_id"])
+    elif control_network_view(user):
         return None
     return [user["restaurant_key"]] if user.get("restaurant_key") else []
 
@@ -669,16 +698,24 @@ async def list_checks(request):
         return web.json_response({"error":"Доступ запрещён"},status=403,headers=NO_STORE)
     scope = await restaurant_scope(user)
     async with db.get_pool(request.app).acquire() as conn:
-        rows = await conn.fetch("""SELECT c.id,c.restaurant_key,c.due_at,c.completed_at,c.score,v.definition,
+        rows = await conn.fetch("""SELECT c.id,c.restaurant_key,c.due_at,c.completed_at,c.score,
+            CASE WHEN $5 THEN jsonb_build_object('title',v.definition->>'title') ELSE v.definition END AS definition,
             r.name AS restaurant_name, (($2::bigint IS NOT NULL OR c.guest_id IS NULL) AND (c.self_started_by IS NULL OR c.self_started_by=$4)) AS can_complete,
-            c.report_state, CASE WHEN c.report_state='rework' AND c.rework_by=$4 THEN
+            c.report_state, CASE WHEN $5 AND c.completed_at IS NULL THEN
+              (COALESCE(c.self_started_by=$4,FALSE) OR c.report_state='rework' OR EXISTS
+                (SELECT 1 FROM control_check_drafts d WHERE d.check_id=c.id AND d.user_id=$4)) END AS in_progress,
+            CASE WHEN c.report_state='rework' AND c.rework_by=$4 THEN
               (SELECT h.reason FROM control_report_versions h WHERE h.check_id=c.id AND h.action='rework' ORDER BY h.revision DESC LIMIT 1) END AS rework_reason
             FROM control_checks c JOIN control_template_versions v ON v.id=c.version_id
             JOIN restaurants r ON r.key=c.restaurant_key AND COALESCE(r.force_status, 'open') <> 'closed' AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис'
-            WHERE (c.report_state='active' OR (c.report_state='rework' AND c.rework_by=$4)) AND (c.completed_at IS NOT NULL OR c.self_started_by IS NULL OR c.self_started_by=$4) AND (CASE WHEN $2::bigint IS NOT NULL THEN c.guest_id=$2 AND v.definition->>'category'='mystery_guest' ELSE ($1::text[] IS NULL OR c.restaurant_key=ANY($1) OR ($3::boolean AND c.completed_at IS NOT NULL)) END) ORDER BY c.due_at DESC LIMIT 200""",scope,user['user_id'] if is_mystery_guest(user) else None,_is_hr_or_super(user) and not is_mystery_guest(user),user["user_id"])
+            WHERE (c.report_state='active' OR (c.report_state='rework' AND c.rework_by=$4)) AND (c.completed_at IS NOT NULL OR c.self_started_by IS NULL OR c.self_started_by=$4)
+              AND (NOT $5 OR $2::bigint IS NOT NULL OR c.guest_id IS NULL OR c.completed_at IS NOT NULL)
+              AND (CASE WHEN $2::bigint IS NOT NULL THEN c.guest_id=$2 AND v.definition->>'category'='mystery_guest' ELSE ($1::text[] IS NULL OR c.restaurant_key=ANY($1) OR ($3::boolean AND c.completed_at IS NOT NULL)) END) ORDER BY c.due_at DESC LIMIT 200""",scope,user['user_id'] if is_mystery_guest(user) else None,_is_hr_or_super(user) and not is_mystery_guest(user),user["user_id"],bool(user.get("wokker_mobile")))
     items=[]
     for row in rows:
         item=dict(row)
+        if not user.get("wokker_mobile"):
+            item.pop("in_progress", None)
         for key in ("due_at","completed_at"):
             item[key]=item[key].isoformat() if item[key] else None
         item["score"]=float(item["score"]) if item["score"] is not None else None
@@ -1100,7 +1137,8 @@ async def check_draft(request):
             definition = json.loads(row["definition"]) if isinstance(row["definition"], str) else row["definition"]
             if receipt_required(definition) and not retained_receipt:
                 staged_key = await conn.fetchval("SELECT receipt_key FROM control_draft_receipts WHERE check_id=$1 AND user_id=$2",row["id"],user["user_id"])
-            return web.json_response({"revision": revision, "draft": draft, **({"retained_receipt": True} if retained_receipt else {}),
+            return web.json_response({"revision": revision, "draft": draft, **({"definition": definition} if user.get("wokker_mobile") else {}),
+                                      **({"retained_receipt": True} if retained_receipt else {}),
                                       **({"receipt_key": staged_key} if staged_key else {}),
                                       "photo_keys": list(dict.fromkeys(p["question_key"] for p in photos)),
                                       "photos": [{"id": str(p["id"]), "question_key": p["question_key"], "gallery_slot": p["gallery_slot"]} for p in photos]}, headers=NO_STORE)
@@ -3149,7 +3187,12 @@ async def self_start_check(request):
             actor=await conn.fetchrow("SELECT * FROM users WHERE user_id=$1 FOR UPDATE",user["user_id"])
             if not actor:
                 return report_error("forbidden",403)
+            native = user.get("wokker_mobile")
             user=dict(actor,control_client_kind=user["control_client_kind"])
+            if native:
+                if user["mobile_access_blocked"] or not capabilities(user)["control"]:
+                    return report_error("forbidden",403)
+                user["wokker_mobile"] = True
             if not can_self_start(user):
                 return report_error("forbidden",403)
             scope=await self_start_scope(user)
@@ -3183,7 +3226,8 @@ async def self_start_check(request):
                 definition=report_json(pending["definition"])
                 if not self_template_allowed(user,definition):
                     return report_error("not_found",404)
-                return web.json_response({"check":{"id":pending["id"],"definition":definition,"restaurant_key":key,
+                summary = {"title": definition["title"]} if native else definition
+                return web.json_response({"check":{"id":pending["id"],"definition":summary,"restaurant_key":key,
                     "restaurant_name":restaurant["name"],"due_at":pending["due_at"].isoformat(),"completed_at":None,
                     "score":None,"can_complete":True,"report_state":pending["report_state"],
                     "rework_reason":pending["rework_reason"]},"resumed":True},headers=NO_STORE)
@@ -3193,7 +3237,8 @@ async def self_start_check(request):
                 (restaurant_key,version_id,assigned_by,due_at,guest_id,self_started_by)
                 VALUES($1,$2,$3,clock_timestamp()+INTERVAL '24 hours',$4,$3)
                 RETURNING id,due_at""",key,row["id"],user["user_id"],guest)
-    return web.json_response({"check":{"id":created["id"],"definition":definition,"restaurant_key":key,
+    summary = {"title": definition["title"]} if native else definition
+    return web.json_response({"check":{"id":created["id"],"definition":summary,"restaurant_key":key,
         "restaurant_name":restaurant["name"],"due_at":created["due_at"].isoformat(),"completed_at":None,
         "score":None,"can_complete":True,"report_state":"active"},"resumed":False},status=201,headers=NO_STORE)
 

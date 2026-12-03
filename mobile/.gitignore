@@ -1,0 +1,11 @@
+node_modules/
+dist/
+playwright-report/
+test-results/
+.env
+.env.*
+*.jks
+*.keystore
+*.p12
+google-services.json
+artifact/

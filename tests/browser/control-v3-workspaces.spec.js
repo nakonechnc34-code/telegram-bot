@@ -33,6 +33,11 @@ const test=base.extend({
 const fs=require('node:fs');const path=require('node:path');
 const root=path.resolve(__dirname,'../../frontend');
 const captures=path.resolve(__dirname,'control-visual-review');
+function auditUploadBody(key,request){
+ const h=request.headers();
+ if(key!=='checks/photo'||h['content-type']!=='application/octet-stream')return request.postDataJSON();
+ return {id:Number(h['x-control-check-id']),question_key:h['x-control-question-key'],gallery_slot:Number(h['x-control-gallery-slot']),revision:Number(h['x-control-revision']),request_id:h['x-control-request-id'],photo:request.postDataBuffer()}
+}
 async function choosePhoto(page,trigger,file,source){
  await trigger.click();
  const menu=page.getByRole('dialog',{name:'Источник фотографии'});
@@ -212,7 +217,7 @@ test('Mobile audit saves, restores, reports and submits correction '+mobileWidth
  const handler=(key,req)=>{
   const headers=req.headers();
   const binary=key==='checks/draft/receipt'&&headers['content-type']==='application/octet-stream';
-  const body=binary?{id:Number(headers['x-control-check-id']),expected_key:headers['x-control-expected-key']||null,receipt_key:headers['x-control-receipt-key'],receipt:req.postDataBuffer()}:req.postDataJSON();requests.push([key,body]);
+  const body=binary?{id:Number(headers['x-control-check-id']),expected_key:headers['x-control-expected-key']||null,receipt_key:headers['x-control-receipt-key'],receipt:req.postDataBuffer()}:auditUploadBody(key,req);requests.push([key,body]);
   if(key==='me')return{full_name:'Тест',can_assign:false,client_kind:'mobile'};
   if(key==='checks'){const result={checks:[{...check,completed_at:completed?'2090-01-01T11:00:00Z':null,score:completed?50:null}]};return completed?historyGate.then(()=>result):result}
   if(key==='checks/draft')return completed?error(409,'already_completed'):{draft,revision,photo_keys:photos,...(stagedReceipt?{receipt_key:stagedReceipt}:{})};
@@ -225,7 +230,12 @@ test('Mobile audit saves, restores, reports and submits correction '+mobileWidth
     expect(body.receipt_key).toBe(chunkKey);
     expect(body.receipt).toEqual(largeReceipt.subarray(offset,Math.min(offset+512*1024,largeReceipt.length)));
     if(offset===received)received+=body.receipt.length;
-    if(offset>0&&!lostChunkAck){lostChunkAck=true;return error(503,'response_unavailable')}
+    expect(headers['x-control-finalize-upload']).toBe(offset>0?'1':undefined);
+    if(offset>0){
+     stagedReceipt=chunkKey;
+     if(!lostChunkAck){lostChunkAck=true;return error(503,'response_unavailable')}
+     return{offset:received,receipt_key:stagedReceipt}
+    }
     return{offset:received};
    }
    if(mobileWidth===320&&!binary&&body.upload_length){
@@ -296,7 +306,7 @@ test('Mobile audit saves, restores, reports and submits correction '+mobileWidth
   await choosePhoto(page,receiptButton,{name:'receipt.png',mimeType:'image/png',buffer:png},'gallery');
  }
  await expect(page.locator('#view')).toContainText('Чек сохранён');
- expect(requests.filter(x=>x[0]==='checks/draft/receipt')).toHaveLength(mobileWidth===320?4:mobileWidth===430?2:1);
+ expect(requests.filter(x=>x[0]==='checks/draft/receipt')).toHaveLength(mobileWidth===320?3:mobileWidth===430?2:1);
  if(mobileWidth===320)expect(chunkOffsets).toEqual([0,512*1024,512*1024]);
  expect(completed).toBe(false);
  await page.getByRole('button',{name:'Завершить проверку'}).click();
@@ -588,16 +598,16 @@ test('Mobile serializes evidence uploads across question cards',async({page})=>{
  await page.setViewportSize({width:390,height:844});
  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0uUAAAAASUVORK5CYII=','base64');
  const definition={title:'Фотоаудит',sections:[{title:'Кухня',questions:[{text:'Фото первое',type:'yes_no_na',weight:1,photo_required:true},{text:'Фото второе',type:'yes_no_na',weight:1,photo_required:true}]}]};
- let revision=0,draft=null;const photos=[];let release,entered;
+ let revision=0,draft=null;const photos=[];let release,entered,rejectedBinary=false;
  const gate=new Promise(r=>release=r),pending=new Promise(r=>entered=r);
  await mount(page,async(key,req)=>{
- const body=req.postDataJSON();
+ const body=auditUploadBody(key,req);
  if(key==='me')return{full_name:'Тест',can_assign:false};
  if(key==='checks')return{checks:[{id:7,definition,restaurant_name:'Ресторан',restaurant_key:'a',can_complete:true,completed_at:null}]};
  if(key==='tasks')return{tasks:[],user_id:2};
  if(key==='checks/draft')return{draft,revision,photo_keys:photos};
  if(key==='checks/draft/save'){expect(body.revision).toBe(revision);draft=body.draft;return{revision:++revision}}
- if(key==='checks/photo'){expect(body.revision).toBe(revision);photos.push(body.question_key);if(photos.length===1){entered();await gate}return{revision:++revision,id:photos.length}}
+ if(key==='checks/photo'){if(body.question_key==='0:1'&&!rejectedBinary){expect(req.headers()['content-type']).toBe('application/octet-stream');rejectedBinary=true;return{__response:{status:400,json:{error:'invalid_photo'}}}}if(body.question_key==='0:1'){expect(req.headers()['content-type']).toBe('application/json');expect(Buffer.from(body.photo,'base64')).toEqual(png)}expect(body.revision).toBe(revision);photos.push(body.question_key);if(photos.length===1){entered();await gate}return{revision:++revision,id:photos.length}}
  return{__response:{status:403,json:{error:'forbidden'}}};
  });
  await page.addInitScript(()=>sessionStorage.setItem('wokker_control_mobile_token','test'));
@@ -621,13 +631,59 @@ test('Mobile serializes evidence uploads across question cards',async({page})=>{
 });
 
 
+test('Mobile camera upload sends substantially fewer bytes than the legacy JSON payload',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const definition={title:'Фотоаудит',sections:[{title:'Кухня',questions:[{text:'Камера',type:'yes_no_na',weight:1,photo_required:true}]}]};
+ let sent;
+ await mount(page,(key,req)=>{
+  if(key==='me')return{full_name:'Тест',can_assign:false};
+  if(key==='checks')return{checks:[{id:7,definition,restaurant_name:'Ресторан',restaurant_key:'a',can_complete:true}]};
+  if(key==='checks/draft')return{draft:null,revision:0,photo_keys:[]};
+  if(key==='checks/photo'){
+   expect(req.headers()['content-type']).toBe('application/octet-stream');
+   const body=auditUploadBody(key,req);
+   expect(body.question_key).toBe('0:0');expect(body.revision).toBe(0);
+   sent=body.photo;return{id:12,revision:1}
+  }
+  return{__response:{status:404,json:{error:'not_found'}}};
+ });
+ await page.addInitScript(()=>sessionStorage.setItem('wokker_control_mobile_token','test'));
+ await page.goto('http://control-v3.test/control/mobile');
+ await page.getByRole('button',{name:'Мои проверки',exact:true}).click();
+ await page.getByRole('button',{name:'Начать проверку'}).click();
+ const example=await page.evaluate(async()=>{
+  const canvas=document.createElement('canvas');canvas.width=2800;canvas.height=1800;
+  const g=canvas.getContext('2d');const image=g.createImageData(canvas.width,canvas.height);let seed=17;
+  for(let i=0;i<image.data.length;i+=4){seed=(Math.imul(seed,1664525)+1013904223)|0;image.data[i]=seed>>>24;image.data[i+1]=seed>>>16;image.data[i+2]=seed>>>8;image.data[i+3]=255}
+  g.putImageData(image,0,0);
+  const original=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',0.92));
+  const decoded=await createImageBitmap(original);
+  g.drawImage(decoded,0,0);decoded.close();
+  const old=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',0.88));
+  const oldImageSize=old.size<original.size*0.85?old.size:original.size;
+  const data=await new Promise(resolve=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result.split(',')[1]);reader.readAsDataURL(original)});
+  return {data,legacyBodyBytes:4*Math.ceil(oldImageSize/3),originalBytes:original.size}
+ });
+ expect(example.originalBytes).toBeLessThan(5*1024*1024);
+ await choosePhoto(page,page.getByRole('button',{name:'Добавить фото',exact:true}),{name:'camera.jpg',mimeType:'image/jpeg',buffer:Buffer.from(example.data,'base64')},'camera');
+ await expect(page.getByText('Фото загружено',{exact:true})).toBeVisible();
+ expect(sent.length).toBeLessThan(example.legacyBodyBytes*0.67);
+ const size=await page.evaluate(async base64=>{
+  const blob=new Blob([Uint8Array.from(atob(base64),c=>c.charCodeAt(0))],{type:'image/jpeg'});
+  const bitmap=await createImageBitmap(blob);const dimensions=[bitmap.width,bitmap.height];bitmap.close();return dimensions
+ },sent.toString('base64'));
+ expect(size).toEqual([1800,1157]);
+ console.log('CONTROL JPEG benchmark bytes',JSON.stringify({original:example.originalBytes,legacyBase64:example.legacyBodyBytes,binary:sent.length}));
+});
+
+
 test('Mobile gallery confirms uncertain upload, restores thirteen photos and replaces or deletes individual slots',async({page})=>{
  await page.setViewportSize({width:390,height:844});
  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAGAAAABICAIAAACGBWc0AAABF0lEQVR4nO3csUnEYBiAYU8cxwUcwgmsT7DWQhzgsNBa8GoncAgXEARbF7E7gpx5vCK5Q96nCkkgPy8ff/WTxcfX51F+d7zvBRy6AkGBoEBQICgQFAgKBAWCAkGBoEBwsvXu4/PTzOs4ENeXVz/uNEFQICgQFAi2b9JDD8uLGdaxRzfrl5GnTRAUCAoE3oOG3taridaxcba821zfv75P8Ynb89O/v9wEQYGgQFAgKBAUCAoEBYICQYGgQFAgKBAUCAoEBYICQYGgQFAgKBAUCAoEBYICQYGgQFAg2O3wwvBkwQx2OmUwkSYICgQFAu9B42cc/70mCAoEBYJFv6YY1wRBgaBAUCAoEBQICgQFggJBgaBAUCD4BjrUFX6JSjaZAAAAAElFTkSuQmCC','base64');
  const definition={title:'Галерея аудита',sections:[{title:'Кухня',questions:[{text:'Фото нарушения',type:'yes_no_na',weight:1,photo_required:true,required:true}]}]};
  let revision=0,draft=null,nextId=1,loseResponse=true,last=null,failPreview=false;const photos=[],attempts=[],previewRequests=[],originalRequests=[];
  await mount(page,(key,req)=>{
-  const body=req.postDataJSON();
+  const body=auditUploadBody(key,req);
   if(key==='me')return{full_name:'Тест',can_assign:false};
   if(key==='checks')return{checks:[{id:7,definition,restaurant_name:'Ресторан',restaurant_key:'a',can_complete:true,completed_at:null}]};
   if(key==='tasks')return{tasks:[],user_id:2};

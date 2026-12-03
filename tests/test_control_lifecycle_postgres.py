@@ -87,8 +87,27 @@ def test_audit_correction_lifecycle():
                 await call(control.complete_check,"checks/complete",tokens["worker"],{"id":cid,"revision":1,"answers":answers},400)
                 upload = {"id":cid,"revision":1,"question_key":"0:0","photo":photo,
                           "gallery_slot":0,"request_id":"a"*32}
-                p = await call(control.upload_check_photo,"checks/photo",tokens["worker"],upload)
+                async def upload_binary(payload, token=tokens["worker"], status=200, raw=None):
+                    raw = base64.b64decode(payload["photo"]) if raw is None else raw
+                    headers = {"Authorization": "Bearer " + token,
+                               "X-Control-Check-Id": str(payload["id"]),
+                               "X-Control-Question-Key": payload["question_key"],
+                               "X-Control-Gallery-Slot": str(payload["gallery_slot"]),
+                               "X-Control-Revision": str(payload["revision"]),
+                               "X-Control-Request-Id": payload["request_id"]}
+                    req = SimpleNamespace(app={},path="/api/control/checks/photo",
+                                          headers=headers,content_type="application/octet-stream",
+                                          content_length=len(raw),read=AsyncMock(return_value=raw))
+                    result=await control.upload_check_photo(req)
+                    assert result.status==status,(result.status,result.body)
+                    return json.loads(result.text)
+
+                p = await upload_binary(upload)
                 assert p["revision"] == 2
+                assert await upload_binary(upload) == p
+                await upload_binary(upload,tokens["foreign"],404)
+                await upload_binary(upload,status=400,raw=b"invalid data")
+                await upload_binary(upload,status=413,raw=b"x"*(5*1024*1024+1))
                 assert await call(control.upload_check_photo,"checks/photo",tokens["worker"],upload) == p
                 await call(control.upload_check_photo,"checks/photo",tokens["worker"],dict(upload,request_id="b"*32),409)
                 await call(control.upload_check_photo,"checks/photo",tokens["worker"],dict(upload,revision=2,gallery_slot=-1),400)
@@ -921,7 +940,8 @@ def test_private_auditor_receipts():
                 if "offset" in body:
                     headers.update({"X-Control-Chunk-Offset":str(body["offset"]),
                         "X-Control-Upload-Length":str(body["total"]),
-                        "X-Control-Replace-Upload":"1" if body.get("replace") else "0"})
+                        "X-Control-Replace-Upload":"1" if body.get("replace") else "0",
+                        "X-Control-Finalize-Upload":"1" if body.get("finalize") else "0"})
             req=SimpleNamespace(app={},path="/api/control/"+path,
                 headers=headers,content_type="application/octet-stream" if binary else "application/json",
                 json=AsyncMock(return_value=body),read=AsyncMock(return_value=body.get("receipt",b"")),
@@ -1013,6 +1033,7 @@ def test_private_auditor_receipts():
                 limit=control.RECEIPT_CHUNK_BYTES
                 assert limit<len(raw)<2*limit
                 first={"id":cid,"expected_key":None,"receipt_key":"c"*32,"offset":0,"total":len(raw),"receipt":raw[:limit],"replace":True}
+                await call(control.draft_receipt,"checks/draft/receipt","auditor",dict(first,finalize=True),400,binary=True)
                 final={"id":cid,"expected_key":None,"receipt_key":"c"*32,"upload_length":len(raw)}
                 await call(control.draft_receipt,"checks/draft/receipt","foreign",first,403,binary=True)
                 assert (await call(control.draft_receipt,"checks/draft/receipt","auditor",first,binary=True))["offset"]==limit
@@ -1024,8 +1045,10 @@ def test_private_auditor_receipts():
                 assert "receipt_key" not in await call(control.check_draft,"checks/draft","mobile",{"id":cid})
                 await call(control.receipt_file,"receipts/file","admin",{"id":str(cid)},404)
                 second=dict(first,offset=limit,receipt=raw[limit:],replace=False)
-                assert (await call(control.draft_receipt,"checks/draft/receipt","auditor",second,binary=True))["offset"]==len(raw)
-                assert (await call(control.draft_receipt,"checks/draft/receipt","auditor",second,binary=True))["offset"]==len(raw)
+                second["finalize"]=True
+                ack={"offset":len(raw),"receipt_key":"c"*32}
+                assert await call(control.draft_receipt,"checks/draft/receipt","auditor",second,binary=True)==ack
+                assert await call(control.draft_receipt,"checks/draft/receipt","auditor",second,binary=True)==ack
                 assert (await call(control.draft_receipt,"checks/draft/receipt","auditor",final))["receipt_key"]=="c"*32
                 assert (await call(control.draft_receipt,"checks/draft/receipt","auditor",final))["receipt_key"]=="c"*32
                 assert await conn.fetchval("SELECT count(*) FROM control_receipt_uploads WHERE check_id=$1",cid)==0

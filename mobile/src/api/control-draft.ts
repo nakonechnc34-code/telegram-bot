@@ -184,11 +184,11 @@ export class ControlDraft {
     });
   }
 
-  async receipt(file: File) {
+  async receipt(file: File, keepSize = false) {
     await this.exclusive(async () => {
       if (this.pending) throw new Error('pending_attachment');
       this.update('Готовим чек…');
-      const prepared = await prepareControlImage(file, true);
+      const prepared = await prepareControlImage(file, true, keepSize);
       const expected = this.remote.receipt_key ?? null;
       const key = await receiptUploadKey(this.check.id, expected, prepared);
       this.pending = { kind: 'receipt', file: prepared, key, expected, offset: 0, replace: false };
@@ -220,27 +220,32 @@ export class ControlDraft {
     } else {
       if (pending.offset === 0) await this.flush();
       const body = { id, expected_key: pending.expected, receipt_key: pending.key, upload_length: pending.file.size };
+      let finalized = false;
       while (pending.offset < pending.file.size) {
         this.assertLive();
         const offset = pending.offset;
         const chunk = await encodeControlImage(pending.file.slice(offset, offset + RECEIPT_CHUNK));
         this.assertLive();
         this.update(`Отправляем чек · ${Math.floor(offset / pending.file.size * 100)}%`);
-        const response = await this.request('receiptChunk', { ...body, offset, chunk, replace: offset === 0 && pending.replace });
+        const response = await this.request('receiptChunk', { ...body, offset, chunk, replace: offset === 0 && pending.replace,
+          finalize: offset + RECEIPT_CHUNK >= pending.file.size });
         if (!Number.isInteger(response.offset) || response.offset <= offset || response.offset > pending.file.size ||
           (response.offset !== pending.file.size && response.offset % RECEIPT_CHUNK !== 0)) throw new Error('server_error');
         pending.offset = response.offset;
+        finalized = response.offset === pending.file.size && response.receipt_key === pending.key;
       }
       this.update('Сохраняем чек · 100%');
       this.assertLive();
-      try {
-        const result = await this.request('receipt', body);
-        if (result.receipt_key !== pending.key) throw new Error('server_error');
-      } catch (error) {
-        if (!(error instanceof Error) || error.message !== 'network') throw error;
-        this.assertLive();
-        const remote = await this.request('draft', { id });
-        if (remote.receipt_key !== pending.key) throw error;
+      if (!finalized) {
+        try {
+          const result = await this.request('receipt', body);
+          if (result.receipt_key !== pending.key) throw new Error('server_error');
+        } catch (error) {
+          if (!(error instanceof Error) || error.message !== 'network') throw error;
+          this.assertLive();
+          const remote = await this.request('draft', { id });
+          if (remote.receipt_key !== pending.key) throw error;
+        }
       }
       this.assertLive();
       this.remote.receipt_key = pending.key;

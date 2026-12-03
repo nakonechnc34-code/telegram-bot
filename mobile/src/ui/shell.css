@@ -204,6 +204,8 @@ button:active, .action-link:active { background: var(--wash); color: var(--ink);
 .control-field textarea { min-height: 68px; resize: vertical; }
 .control-field input[type="file"] { max-width: 100%; padding: 5px; font-size: .82rem; }
 .control-field input::file-selector-button { margin: 0 7px 0 0; padding: 7px; border: 0; border-radius: 6px; background: var(--wash); color: var(--ink); }
+.control-check-option { min-height: 34px; display: flex; align-items: center; gap: 7px; font-size: .85rem; }
+.control-check-option input { width: 18px; height: 18px; accent-color: var(--accent); }
 .control-list { margin: 0; padding-inline-start: 20px; }
 .control-list li { padding-block: 3px; }
 .control-notice { font-size: .88rem; }

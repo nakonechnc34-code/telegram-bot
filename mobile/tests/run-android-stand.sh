@@ -50,8 +50,10 @@ fi
 # Check server-side logout for both logins without exposing tokens or passwords.
 python3 - "$fixture/ready.json" <<'PY'
 import json
+import io
 import sys
 import psycopg2
+from PIL import Image
 with open(sys.argv[1]) as handle:
     fixture = json.load(handle)
 login = fixture["account"]["login"]
@@ -72,5 +74,11 @@ with psycopg2.connect("postgresql://mobile_ci:mobile_ci_fixture@127.0.0.1:54329/
             WHERE v.template_id=%s AND u.login=%s
         """, (fixture["audit_template"], login))
         assert cursor.fetchall() == [(True, 0, 'Изменение без сети и после конфликта', 1, 1, 1)]
+        cursor.execute("""
+            SELECT r.content FROM control_check_receipts r JOIN control_checks c ON c.id=r.check_id
+            JOIN control_template_versions v ON v.id=c.version_id JOIN users u ON u.user_id=c.self_started_by
+            WHERE v.template_id=%s AND u.login=%s
+        """, (fixture["audit_template"], login))
+        assert Image.open(io.BytesIO(cursor.fetchone()[0])).size == (400, 900)
 print("Android audit published exactly once with the recovered comment, one photo, one receipt and one task. Both sessions revoked.")
 PY

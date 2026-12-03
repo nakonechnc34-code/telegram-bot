@@ -213,17 +213,20 @@ export function createControlView(access: () => string | null, identity: () => M
   function imageViewer(title: string, operation: 'draftPhoto' | 'reportPhoto' | 'taskPhoto' | 'correctionPhoto', body: Record<string, unknown>, valid: () => boolean) {
     const holder = node('div', '', 'control-image');
     const output = notice('');
-    let cached: ControlOutput['draftPhoto'] | undefined;
-    const load = button(title, async () => {
-      const asset = cached ?? await api(operation, body);
+    const cache = new Map<boolean, ControlOutput['draftPhoto']>();
+    const preview = operation === 'draftPhoto';
+    async function show(thumbnail: boolean) {
+      const asset = cache.get(thumbnail) ?? await api(operation, thumbnail ? { ...body, thumbnail: true } : body);
       if (!valid() || !holder.isConnected) return;
-      cached = asset;
+      cache.set(thumbnail, asset);
       const image = node('img');
       image.alt = title;
       image.decoding = 'async';
       image.src = `data:${asset.mime};base64,${asset.base64}`;
-      holder.replaceChildren(image, button('Скрыть фотографию', () => holder.replaceChildren(load, output), errorTo(output)));
-    }, errorTo(output));
+      holder.replaceChildren(image, ...(thumbnail ? [button('Открыть оригинал', () => show(false), errorTo(output))] : []),
+        button('Скрыть фотографию', () => holder.replaceChildren(load, output), errorTo(output)), output);
+    }
+    const load = button(title, () => show(preview), errorTo(output));
     holder.append(load, output);
     return holder;
   }
@@ -268,19 +271,23 @@ export function createControlView(access: () => string | null, identity: () => M
       comment.value = draft.payload.comments[key] ?? '';
       comment.addEventListener('input', () => draft.comment(key, comment.value));
       const photos = node('div', '', 'control-photos');
+      const galleryBatch = 6;
+      let photoLimit = galleryBatch;
       const attach = picker(question.photo_required || question.type === 'photo' ? 'Фото обязательно' : 'Добавить фото', file => {
-        const slot = [0, 1, 2, 3, 4].find(index => !draft.remote.photos.some(photo => photo.question_key === key && photo.gallery_slot === index));
-        if (slot !== undefined) void draft.photo(file, key, slot).catch(() => undefined);
+        const occupied = new Set(draft.remote.photos.filter(photo => photo.question_key === key).map(photo => photo.gallery_slot));
+        let slot = 0;
+        while (occupied.has(slot)) slot++;
+        if (slot <= 32767) void draft.photo(file, key, slot).catch(() => undefined);
       });
       attach.label.classList.add('control-photo-picker');
       let photoStamp = '';
-      affected.push({ refresh() {
+      function refreshPhotos() {
         const items = draft.remote.photos.filter(photo => photo.question_key === key);
-        attach.input.disabled = draft.busy || draft.pending !== null || draft.conflict || items.length >= 5;
-        const stamp = items.map(photo => `${photo.id}:${photo.gallery_slot}`).join(',') + `:${draft.busy || !!draft.pending || draft.conflict}`;
+        attach.input.disabled = draft.busy || draft.pending !== null || draft.conflict || items.length >= 32768;
+        const stamp = items.map(photo => `${photo.id}:${photo.gallery_slot}`).join(',') + `:${draft.busy || !!draft.pending || draft.conflict}:${photoLimit}`;
         if (stamp === photoStamp) return;
         photoStamp = stamp;
-        photos.replaceChildren(...items.sort((a, b) => a.gallery_slot - b.gallery_slot).map(photo => {
+        photos.replaceChildren(...items.sort((a, b) => a.gallery_slot - b.gallery_slot).slice(0, photoLimit).map(photo => {
           const replacement = picker(`Заменить фото ${photo.gallery_slot + 1}`, file => void draft.photo(file, key, photo.gallery_slot).catch(() => undefined));
           const remove = button(`Удалить фото ${photo.gallery_slot + 1}`, async () => {
             if (window.confirm('Удалить фотографию из черновика?')) await draft.removePhoto(photo.id);
@@ -288,7 +295,9 @@ export function createControlView(access: () => string | null, identity: () => M
           replacement.input.disabled = remove.disabled = draft.busy || draft.pending !== null || draft.conflict;
           return card('', imageViewer(`Показать фото ${photo.gallery_slot + 1}`, 'draftPhoto', { id: draft.check.id, photo_id: photo.id }, valid), replacement.label, remove);
         }));
-      } });
+        if (items.length > photoLimit) photos.append(button('Показать ещё фото', () => { photoLimit += galleryBatch; refreshPhotos(); }, errorTo(status)));
+      }
+      affected.push({ refresh: refreshPhotos });
       const marker = [question.required || question.critical ? 'Обязательно' : '', question.critical ? 'Критический вопрос' : ''].filter(Boolean).join(' · ');
       fields.append(card(question.text, ...(marker ? [node('span', marker, 'muted')] : []), answer(draft, key, question),
         field(question.comment_required ? 'Комментарий обязателен' : 'Комментарий', comment), photos, attach.label));
@@ -296,7 +305,11 @@ export function createControlView(access: () => string | null, identity: () => M
     if (section > 0) buttons.append(button('Предыдущая категория', () => { draft.selectSection(section - 1); refresh(); }, errorTo(status)));
     if (section < definition.sections.length - 1) buttons.append(button('Следующая категория', () => { draft.selectSection(section + 1); refresh(); }, errorTo(status)));
     const receiptStatus = notice('');
-    const receipt = picker('Прикрепить чек', file => void draft.receipt(file).catch(() => undefined));
+    const keepReceiptSize = node('input');
+    keepReceiptSize.type = 'checkbox';
+    const receiptSizeLabel = node('label', '', 'control-check-option');
+    receiptSizeLabel.append(keepReceiptSize, node('span', 'Сохранить полное разрешение чека'));
+    const receipt = picker('Прикрепить чек', file => void draft.receipt(file, keepReceiptSize.checked).catch(() => undefined));
     receipt.input.id = 'control-receipt-file';
     const retry = button('Повторить отправку вложения', () => draft.retryAttachment(), errorTo(status));
     const save = button('Сохранить сейчас', () => draft.save(), errorTo(status));
@@ -332,7 +345,7 @@ export function createControlView(access: () => string | null, identity: () => M
     }, errorTo(status), false);
     target.replaceChildren(link('К проверкам', ''), card(definition.title, node('p', draft.check.restaurant_name, 'muted'),
       ...(draft.check.rework_reason ? [notice(draft.check.rework_reason)] : []), progress, field('Категория вопросов', sectionPicker)),
-      fields, buttons, ...(definition.receipt_required ? [card('Обязательный чек', receiptStatus, receipt.label)] : []),
+      fields, buttons, ...(definition.receipt_required ? [card('Обязательный чек', receiptStatus, receiptSizeLabel, receipt.label)] : []),
       card('Сохранение', status, retry, conflict, save, finish), acceptRemote.dialog, keepLocal.dialog, commit.dialog);
     draft.onChange = () => {
       if (!valid()) return;
@@ -340,7 +353,9 @@ export function createControlView(access: () => string | null, identity: () => M
       status.textContent = draft.status;
       receiptStatus.textContent = draft.remote.retained_receipt || draft.remote.receipt_key ? 'Чек сохранён на сервере' : 'JPG или PNG до 5 МБ';
       receipt.label.hidden = !!draft.remote.retained_receipt;
+      receiptSizeLabel.hidden = receipt.label.hidden;
       receipt.input.disabled = draft.busy || draft.pending !== null || draft.conflict;
+      keepReceiptSize.disabled = receipt.input.disabled;
       retry.hidden = !draft.pending || draft.conflict;
       retry.disabled = draft.busy;
       finish.disabled = draft.busy || draft.pending !== null || draft.conflict;

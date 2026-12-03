@@ -90,7 +90,7 @@ export interface ControlOutput {
   photo: { id: number; revision: number };
   removePhoto: { revision: number };
   receipt: { receipt_key: string | null };
-  receiptChunk: { offset: number };
+  receiptChunk: { offset: number; receipt_key?: string };
   complete: { score: number | null; violations: number };
   report: { report: Report };
   pdf: { name: string; size: number };
@@ -122,25 +122,28 @@ export function createControlRequest(access: () => string | null, onUnauthorized
 export const RECEIPT_CHUNK = 512 * 1024;
 const MAX_IMAGE = 5 * 1024 * 1024;
 
-export async function prepareControlImage(file: File, receipt = false): Promise<Blob> {
+export async function prepareControlImage(file: File, receipt = false, keepSize = false): Promise<Blob> {
   if (!file.size || file.size > MAX_IMAGE || !['image/png', 'image/jpeg'].includes(file.type)) throw new Error('invalid_image');
-  // Receipt dimensions and JPEG compression are preserved. For PNG receipts, only try lossless re-encoding.
-  if (file.size <= RECEIPT_CHUNK || (receipt ? file.type !== 'image/png' : file.type !== 'image/jpeg')) return file;
+  // Match CONTROL's receipt safeguards and ordinary evidence thresholds.
+  if (file.type !== 'image/jpeg' || keepSize || (receipt ? file.size < 768 * 1024 : file.size <= 384 * 1024)) return file;
   let bitmap: ImageBitmap | undefined;
   try {
-    bitmap = await createImageBitmap(file);
-    const scale = receipt ? 1 : Math.min(1, Math.max(1800 / Math.min(bitmap.width, bitmap.height), 3600 / Math.max(bitmap.width, bitmap.height)));
+    bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+    const short = Math.min(bitmap.width, bitmap.height);
+    const long = Math.max(bitmap.width, bitmap.height);
+    if (receipt && (short <= 1800 || long / short >= 3 || bitmap.width * bitmap.height > 20_000_000)) return file;
+    const scale = receipt ? 1800 / short : Math.min(1, (long > short * 2.5 ? 3000 : 1800) / long);
     const width = Math.max(1, Math.round(bitmap.width * scale));
     const height = Math.max(1, Math.round(bitmap.height * scale));
-    if (width * height > (receipt ? 20_000_000 : 24_000_000)) return file;
     const canvas = document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;
     const context = canvas.getContext('2d');
     if (!context) return file;
+    if (receipt) context.imageSmoothingQuality = 'high';
     context.drawImage(bitmap, 0, 0, width, height);
-    const candidate = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, file.type, 0.88));
-    return candidate && candidate.size > 0 && candidate.size < file.size * 0.85 ? candidate : file;
+    const candidate = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/jpeg', receipt ? 0.93 : 0.85));
+    return candidate?.type === 'image/jpeg' && candidate.size > 0 && candidate.size < file.size * (receipt ? 0.75 : 0.85) ? candidate : file;
   } catch {
     return file;
   } finally {

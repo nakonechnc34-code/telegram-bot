@@ -52,9 +52,12 @@ async function fixture(page: Page) {
           if (input.operation === 'receiptChunk') {
             harness.offsets.push(Number(body.offset));
             if (harness.mode === 'receipt_interrupted') { harness.mode = ''; throw { code: 'network' }; }
-            return { offset: Math.min(Number(body.upload_length), Number(body.offset) + 512 * 1024) };
+            if (body.finalize) {
+              remote.receipt_key = String(body.receipt_key);
+              return { offset: Number(body.upload_length), receipt_key: remote.receipt_key };
+            }
+            return { offset: Number(body.offset) + 512 * 1024 };
           }
-          if (input.operation === 'receipt') { remote.receipt_key = String(body.receipt_key); return { receipt_key: remote.receipt_key }; }
           if (input.operation === 'complete') { harness.completions++; check.completed_at = '2027-01-01T10:00:00Z'; return { score: 0, violations: 1 }; }
           if (input.operation === 'report') return { report: { title: check.definition.title, restaurant_name: check.restaurant_name,
             completed_at: check.completed_at, score: 0, privacy_pending: false, history: [], sections: [],

@@ -161,12 +161,21 @@ async def control_audit(client, pool, users, restaurants, checks):
     assert (await control("checks/draft", case))["draft"] == draft
 
     photo = io.BytesIO()
-    Image.new("RGB", (40, 40), "tan").save(photo, "PNG")
-    upload = dict(case, question_key="0:0", gallery_slot=0, revision=saved["revision"],
+    Image.new("RGB", (480, 320), "tan").save(photo, "PNG")
+    upload = dict(case, question_key="0:0", gallery_slot=5, revision=saved["revision"],
                   request_id=secrets.token_hex(16), photo=base64.b64encode(photo.getvalue()).decode())
-    result = await control("checks/photo", upload)
+    photo_headers = {**auth(tokens["territory"]), "Content-Type": "application/octet-stream",
+                     "X-Control-Check-Id": str(cid), "X-Control-Question-Key": "0:0",
+                     "X-Control-Gallery-Slot": "5", "X-Control-Revision": str(saved["revision"]),
+                     "X-Control-Request-Id": upload["request_id"]}
+    async with client.post("/api/control/checks/photo", data=photo.getvalue(), headers=photo_headers) as response:
+        assert response.status == 200
+        result = await response.json()
     assert await control("checks/photo", upload) == result
-    assert (await control("checks/draft/photo", dict(case, photo_id=str(result["id"]))))[:4] == b"\x89PNG"
+    original = await control("checks/draft/photo", dict(case, photo_id=str(result["id"])))
+    thumbnail = await control("checks/draft/photo", dict(case, photo_id=str(result["id"]), thumbnail=True))
+    assert Image.open(io.BytesIO(original)).size == (480, 320)
+    assert Image.open(io.BytesIO(thumbnail)).size == (240, 160)
     await control("checks/draft/photo", dict(case, photo_id=str(result["id"])), role="guest", status=404)
 
     receipt = io.BytesIO()
@@ -177,12 +186,15 @@ async def control_audit(client, pool, users, restaurants, checks):
     headers = {**auth(tokens["territory"]), "Content-Type": "application/octet-stream",
                "X-Control-Check-Id": str(cid), "X-Control-Upload-Length": str(len(content)), "X-Control-Receipt-Key": receipt_key}
     async def chunk(offset):
+        chunk_headers = {**headers, "X-Control-Chunk-Offset": str(offset)}
+        if offset:
+            chunk_headers["X-Control-Finalize-Upload"] = "1"
         async with client.post("/api/control/checks/draft/receipt", data=content[offset:offset + 512 * 1024],
-                               headers={**headers, "X-Control-Chunk-Offset": str(offset)}) as response:
+                               headers=chunk_headers) as response:
             assert response.status == 200
-            return (await response.json())["offset"]
-    assert await chunk(0) == await chunk(0) == 512 * 1024
-    assert await chunk(512 * 1024) == len(content)
+            return await response.json()
+    assert await chunk(0) == await chunk(0) == {"offset": 512 * 1024}
+    assert await chunk(512 * 1024) == await chunk(512 * 1024) == {"offset": len(content), "receipt_key": receipt_key}
     staged = dict(case, expected_key=None, receipt_key=receipt_key, upload_length=len(content))
     assert await control("checks/draft/receipt", staged) == await control("checks/draft/receipt", staged)
     assert (await control("checks/draft", case))["receipt_key"] == receipt_key
@@ -190,6 +202,8 @@ async def control_audit(client, pool, users, restaurants, checks):
     assert await control("checks/complete", finish) == {"score": 0.0, "violations": 1}
     await control("checks/complete", finish, status=409)
     assert await pool.fetchval("SELECT count(*) FROM control_tasks WHERE check_id=$1", cid) == 1
+    stored_receipt = await pool.fetchval("SELECT content FROM control_check_receipts WHERE check_id=$1", cid)
+    assert Image.open(io.BytesIO(stored_receipt)).size == (600, 400)
     report = (await control("checks/operational", case))["report"]
     assert report["violations"][0]["comment"] == answer["comment"] and report["auditor_identity"] == "hidden"
     assert (await control("checks/operational/pdf", case)).startswith(b"%PDF-")

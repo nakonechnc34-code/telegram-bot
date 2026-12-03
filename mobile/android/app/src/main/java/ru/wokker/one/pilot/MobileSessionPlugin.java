@@ -209,25 +209,40 @@ public class MobileSessionPlugin extends Plugin {
     private JSObject controlRequest(String operation, String path, JSObject body, String access) throws Exception {
         boolean photo = operation.endsWith("Photo") && !operation.equals("removePhoto");
         boolean pdf = operation.equals("pdf");
+        int timeout = operation.equals("photo") ? 90_000 : pdf ? 45_000 : operation.equals("receiptChunk") ? 30_000 : 20_000;
         HttpsURLConnection connection = connect("/api/control" + path, access,
-            pdf ? "application/pdf" : photo ? "image/jpeg, image/png" : "application/json", pdf ? 45_000 : 20_000);
+            pdf ? "application/pdf" : photo ? "image/jpeg, image/png" : "application/json", timeout);
         try {
             byte[] payload;
             if (operation.equals("receiptChunk")) {
                 String key = body.optString("receipt_key");
                 String expected = body.isNull("expected_key") ? "" : body.optString("expected_key");
-                String encoded = body.optString("chunk");
-                if (!key.matches("[a-f0-9]{32}") || (!expected.isEmpty() && !expected.matches("[a-f0-9]{32}"))
-                        || encoded.length() > 700_000) throw new SessionFailure("invalid_receipt");
-                try { payload = Base64.decode(encoded, Base64.NO_WRAP); }
-                catch (IllegalArgumentException error) { throw new SessionFailure("invalid_receipt"); }
-                if (payload.length == 0 || payload.length > 512 * 1024) throw new SessionFailure("invalid_receipt");
+                if (!key.matches("[a-f0-9]{32}") || (!expected.isEmpty() && !expected.matches("[a-f0-9]{32}"))) {
+                    throw new SessionFailure("invalid_receipt");
+                }
+                payload = decodeBinary(body.optString("chunk"), 512 * 1024, "invalid_receipt");
                 connection.setRequestProperty("X-Control-Check-Id", Long.toString(body.getLong("id")));
                 connection.setRequestProperty("X-Control-Chunk-Offset", Long.toString(body.getLong("offset")));
                 connection.setRequestProperty("X-Control-Upload-Length", Long.toString(body.getLong("upload_length")));
                 connection.setRequestProperty("X-Control-Receipt-Key", key);
                 if (!expected.isEmpty()) connection.setRequestProperty("X-Control-Expected-Key", expected);
                 if (body.optBoolean("replace")) connection.setRequestProperty("X-Control-Replace-Upload", "1");
+                if (body.optBoolean("finalize")) connection.setRequestProperty("X-Control-Finalize-Upload", "1");
+                writeBody(connection, payload, "application/octet-stream");
+            } else if (operation.equals("photo")) {
+                String key = body.optString("question_key");
+                String requestId = body.optString("request_id");
+                long slot = body.optLong("gallery_slot", -1);
+                long revision = body.optLong("revision", -1);
+                long id = body.optLong("id", -1);
+                if (!key.matches("[0-9]{1,3}:[0-9]{1,3}") || !requestId.matches("[a-f0-9]{32}") ||
+                        slot < 0 || slot > 32767 || revision < 0 || id <= 0) throw new SessionFailure("invalid_photo");
+                payload = decodeBinary(body.optString("photo"), 5 * MIB, "invalid_photo");
+                connection.setRequestProperty("X-Control-Check-Id", Long.toString(id));
+                connection.setRequestProperty("X-Control-Question-Key", key);
+                connection.setRequestProperty("X-Control-Revision", Long.toString(revision));
+                connection.setRequestProperty("X-Control-Gallery-Slot", Long.toString(slot));
+                connection.setRequestProperty("X-Control-Request-Id", requestId);
                 writeBody(connection, payload, "application/octet-stream");
             } else {
                 payload = body.toString().getBytes(StandardCharsets.UTF_8);
@@ -257,6 +272,17 @@ public class MobileSessionPlugin extends Plugin {
             }
         } finally {
             connection.disconnect();
+        }
+    }
+
+    private static byte[] decodeBinary(String encoded, int limit, String code) throws SessionFailure {
+        if (encoded.isEmpty() || encoded.length() > ((limit + 2) / 3) * 4) throw new SessionFailure(code);
+        try {
+            byte[] data = Base64.decode(encoded, Base64.NO_WRAP);
+            if (data.length == 0 || data.length > limit) throw new SessionFailure(code);
+            return data;
+        } catch (IllegalArgumentException error) {
+            throw new SessionFailure(code);
         }
     }
 

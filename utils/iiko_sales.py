@@ -24,7 +24,7 @@ PRESET_ENV = "IIKO_SALES_PILOT"
 logger = logging.getLogger(__name__)
 _SCOPE_NAME_FIELDS = {"Department"}
 _SCOPE_NAME_LABELS = {"торговое предприятие", "department"}
-_SCOPE_CODE_FIELDS = {"Department.Code", "DepartmentCode"}
+_SCOPE_CODE_FIELDS = {"Department.Code", "DepartmentCode", "Organization.Code"}
 _SCOPE_CODE_LABELS = {"код подразделения", "код торгового предприятия", "department code"}
 
 

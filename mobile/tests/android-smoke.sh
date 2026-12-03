@@ -36,7 +36,11 @@ if label.startswith("edit:"):
     editable = [node for node in nodes if node.get("class") == "android.widget.EditText" and node.get("enabled") == "true"]
     nodes = editable[int(label[-1]):int(label[-1]) + 1]
 else:
-    nodes = [node for node in nodes if label in (node.get("text"), node.get("content-desc"))]
+    def normalized(value):
+        return " ".join((value or "").split())
+    nodes = [node for node in nodes if any(
+        label == normalized(node.get(attribute)) for attribute in ("text", "content-desc")
+    )]
 for node in nodes:
     left, top, right, bottom = map(int, re.findall(r"\d+", node.attrib["bounds"]))
     if left < right and top < bottom:
@@ -62,6 +66,7 @@ PY
     sleep 1
   done
   printf 'Label not found on Android: %s\n' "$label" >&2
+  if [[ -n "${WOKKER_SCREENSHOTS_DIR:-}" && "$label" != edit:* ]]; then screenshot failure; fi
   # Print only visible text that belongs to the test UI, never editable values.
   python3 - "$dump" <<'PYUI' >&2 || true
 import sys
@@ -69,7 +74,7 @@ import xml.etree.ElementTree as ET
 for node in ET.parse(sys.argv[1]).iter("node"):
     if node.get("class") not in ("android.widget.Button", "android.widget.TextView"):
         continue
-    label = node.get("text", "")
+    label = node.get("text") or node.get("content-desc")
     if label and not node.get("password") == "true":
         print(label)
 PYUI
@@ -128,7 +133,8 @@ screenshot 04-restaurants
 adb shell input keyevent 4
 find_label 'Сотрудник А' >/dev/null
 tap_label 'Стандарты'
-find_label 'Открытие ресторана' >/dev/null
+tap_label 'Открытие ресторана'
+find_label 'Подготовьте зал и проверьте кассу перед открытием.' >/dev/null
 screenshot 05-standards
 tap_label 'Ещё'
 tap_label 'Тёмная'

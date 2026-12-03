@@ -100,16 +100,25 @@ function date(value: string | null) {
 }
 
 function publication(item: Publication, lead = false) {
-  const details = el('details', 'card publication' + (lead ? ' news-lead' : ''));
-  const summary = el('summary');
-  const body = el('div', 'publication-summary');
+  const card = el('article', 'card publication' + (lead ? ' news-lead' : ''));
+  const toggle = el('button', 'publication-toggle');
+  toggle.type = 'button';
+  toggle.setAttribute('aria-label', item.title);
+  toggle.setAttribute('aria-expanded', 'false');
+  const body = el('span', 'publication-summary');
   const meta = [item.category, date(item.date)].filter(Boolean).join(' · ');
   if (meta) body.append(el('span', 'publication-meta', meta));
   body.append(el('strong', '', item.title));
-  if (lead && item.body) body.append(el('p', 'news-preview', item.body.slice(0, 144) + (item.body.length > 144 ? '…' : '')));
-  summary.append(body, icon('arrow'));
-  details.append(summary, el('p', 'publication-text', item.body || 'Текст недоступен.'));
-  return details;
+  if (lead && item.body) body.append(el('span', 'news-preview', item.body.slice(0, 144) + (item.body.length > 144 ? '…' : '')));
+  toggle.append(body, icon('arrow'));
+  const text = el('p', 'publication-text', item.body || 'Текст недоступен.');
+  text.hidden = true;
+  toggle.addEventListener('click', () => {
+    text.hidden = !text.hidden;
+    toggle.setAttribute('aria-expanded', String(!text.hidden));
+  });
+  card.append(toggle, text);
+  return card;
 }
 
 function moduleLinks(identity: MobileIdentity, compact = false) {
@@ -196,6 +205,7 @@ function more(identity: MobileIdentity) {
     radio.name = 'appearance';
     radio.value = value;
     radio.checked = theme === value;
+    radio.setAttribute('aria-label', themes[value]);
     radio.addEventListener('change', () => setTheme(radio.value as Theme));
     label.append(radio, el('span', '', themes[value]));
     chooser.append(label);

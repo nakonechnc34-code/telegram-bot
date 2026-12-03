@@ -148,7 +148,7 @@ test('news order, actual destination screens, office isolation and bounded layou
     expect(dimensions.navBottom).toBeLessThanOrEqual(640);
   }
   await nav.getByRole('link', { name: 'Стандарты' }).click();
-  await page.getByText('Открытие ресторана', { exact: true }).click();
+  await page.getByRole('button', { name: 'Открытие ресторана', exact: true }).click();
   await expect(page.getByText('Подготовьте зал и проверьте кассу перед открытием.')).toBeVisible();
   await capture(page, 'standards');
   await nav.getByRole('link', { name: 'Рестораны' }).click();

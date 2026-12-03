@@ -2,7 +2,7 @@ import json
 from aiohttp import web
 from psycopg2.extras import RealDictCursor
 from db import get_conn, _run
-from utils.auth_helpers import get_auth_user, get_admin_user, denied, require_perm
+from utils.auth_helpers import get_auth_user, denied, academy_allowed, academy_manage_allowed
 from utils.common import safe_int
 
 routes = web.RouteTableDef()
@@ -27,6 +27,8 @@ async def handle_academy_courses(request):
     user, err = await get_auth_user(request)
     if err:
         return denied(err)
+    if not academy_allowed(user):
+        return denied(403)
 
     def _sync():
         with get_conn() as conn:
@@ -53,6 +55,8 @@ async def handle_academy_course_detail(request):
     user, err = await get_auth_user(request)
     if err:
         return denied(err)
+    if not academy_allowed(user):
+        return denied(403)
     try:
         body = await request.json()
     except Exception:
@@ -92,6 +96,8 @@ async def handle_academy_submit_test(request):
     user, err = await get_auth_user(request)
     if err:
         return denied(err)
+    if not academy_allowed(user):
+        return denied(403)
     try:
         body = await request.json()
     except Exception:
@@ -151,12 +157,11 @@ async def handle_academy_submit_test(request):
 # ================== АДМИН: АКАДЕМИЯ ==================
 @routes.post('/api/admin/academy/courses')
 async def handle_admin_academy_courses(request):
-    admin, err = await get_admin_user(request)
+    admin, err = await get_auth_user(request)
     if err:
         return denied(err)
-    perm_err = require_perm(admin, "academy_edit")
-    if perm_err:
-        return perm_err
+    if not academy_manage_allowed(admin):
+        return denied(403)
 
     def _sync():
         with get_conn() as conn:
@@ -179,12 +184,11 @@ async def handle_admin_academy_courses(request):
 
 @routes.post('/api/admin/academy/course/save')
 async def handle_admin_academy_course_save(request):
-    admin, err = await get_admin_user(request)
+    admin, err = await get_auth_user(request)
     if err:
         return denied(err)
-    perm_err = require_perm(admin, "academy_edit")
-    if perm_err:
-        return perm_err
+    if not academy_manage_allowed(admin):
+        return denied(403)
     try:
         body = await request.json()
     except Exception:
@@ -225,12 +229,11 @@ async def handle_admin_academy_course_save(request):
 
 @routes.post('/api/admin/academy/course/delete')
 async def handle_admin_academy_course_delete(request):
-    admin, err = await get_admin_user(request)
+    admin, err = await get_auth_user(request)
     if err:
         return denied(err)
-    perm_err = require_perm(admin, "academy_edit")
-    if perm_err:
-        return perm_err
+    if not academy_manage_allowed(admin):
+        return denied(403)
     try:
         body = await request.json()
     except Exception:
@@ -256,12 +259,11 @@ async def handle_admin_academy_course_delete(request):
 
 @routes.post('/api/admin/academy/lesson/save')
 async def handle_admin_academy_lesson_save(request):
-    admin, err = await get_admin_user(request)
+    admin, err = await get_auth_user(request)
     if err:
         return denied(err)
-    perm_err = require_perm(admin, "academy_edit")
-    if perm_err:
-        return perm_err
+    if not academy_manage_allowed(admin):
+        return denied(403)
     try:
         body = await request.json()
     except Exception:
@@ -297,12 +299,11 @@ async def handle_admin_academy_lesson_save(request):
 
 @routes.post('/api/admin/academy/lesson/delete')
 async def handle_admin_academy_lesson_delete(request):
-    admin, err = await get_admin_user(request)
+    admin, err = await get_auth_user(request)
     if err:
         return denied(err)
-    perm_err = require_perm(admin, "academy_edit")
-    if perm_err:
-        return perm_err
+    if not academy_manage_allowed(admin):
+        return denied(403)
     try:
         body = await request.json()
     except Exception:
@@ -322,12 +323,11 @@ async def handle_admin_academy_lesson_delete(request):
 
 @routes.post('/api/admin/academy/question/save')
 async def handle_admin_academy_question_save(request):
-    admin, err = await get_admin_user(request)
+    admin, err = await get_auth_user(request)
     if err:
         return denied(err)
-    perm_err = require_perm(admin, "academy_edit")
-    if perm_err:
-        return perm_err
+    if not academy_manage_allowed(admin):
+        return denied(403)
     try:
         body = await request.json()
     except Exception:
@@ -364,12 +364,11 @@ async def handle_admin_academy_question_save(request):
 
 @routes.post('/api/admin/academy/question/delete')
 async def handle_admin_academy_question_delete(request):
-    admin, err = await get_admin_user(request)
+    admin, err = await get_auth_user(request)
     if err:
         return denied(err)
-    perm_err = require_perm(admin, "academy_edit")
-    if perm_err:
-        return perm_err
+    if not academy_manage_allowed(admin):
+        return denied(403)
     try:
         body = await request.json()
     except Exception:

@@ -4,7 +4,7 @@ from psycopg2.extras import RealDictCursor
 from db import get_conn, _run
 from utils.security import validate_login_data, verify_password, _check_rate_limit, _reset_rate_limit
 from utils.auth_helpers import (
-    _extract_token, _sync_create_session, _sync_delete_session
+    _extract_token, _sync_create_session, _sync_delete_session, admin_panel_allowed
 )
 from middleware.auth import require_admin
 from utils.workspace_permissions import workspace_permission_summary
@@ -48,7 +48,7 @@ async def handle_auth_login_staff(request):
     return web.json_response({
         "ok": True,
         "token": token,
-        "is_admin": bool(user.get("is_admin") or user.get("is_super_admin"))
+        "is_admin": admin_panel_allowed(user)
     }, headers={"Cache-Control": "no-store"})
 
 @routes.post('/api/auth/logout')
@@ -86,7 +86,7 @@ async def handle_auth_login_admin(request):
     if user.get("is_fired") or (user.get("position") or "").strip().casefold()=="тайный гость":
         return web.json_response({"error": "fired"}, status=403)
 
-    if not (user.get("is_admin") or user.get("is_super_admin")):
+    if not admin_panel_allowed(user):
         return web.json_response({"error": "not_admin"}, status=403)
 
     token = await _run(_sync_create_session, user["user_id"])

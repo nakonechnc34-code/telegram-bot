@@ -58,6 +58,7 @@ def workspace_db(monkeypatch):
                   (5,'Staff B','Cook','b','aaa05',false,false,false,'{}','{}'),
                   (6,'Guest','Тайный гость','a','aaa06',false,false,false,'{}','{}'),
                   (7,'Former staff','Cook','a','aaa07',false,false,true,'{}','{}');
+                ALTER TABLE users ADD COLUMN citizenship_id integer;
                 """)
         for module in (content, core, medbooks):
             monkeypatch.setattr(module, "get_conn", connect)
@@ -124,7 +125,7 @@ def test_workspace_single_moderation_replay(workspace_db, monkeypatch, handler, 
 def test_workspace_all_permissions_postgres(workspace_db, monkeypatch):
     superadmin(monkeypatch, core)
     grants = dict.fromkeys(PERM_KEYS, True)
-    assert len(grants) == 28 and grants["control_receipts_view"] is True
+    assert len(grants) == 30 and grants["control_receipts_view"] is True
     assert asyncio.run(core.handle_admin_set_permissions(req({"user_id":2,"permissions":grants}))).status == 200
     assert read(workspace_db,"SELECT permissions FROM users WHERE user_id=2") == [(grants,)]
     for target in (1,3,4,999):
@@ -190,3 +191,83 @@ def test_closed_restaurant_rejects_new_staff_assignment(workspace_db, monkeypatc
     with workspace_db() as conn, conn.cursor() as cur:
         cur.execute("UPDATE restaurants SET force_status='open' WHERE key='b'")
     assert users._sync_update_user(4, {"restaurant_key": "b"}) is None
+
+
+def test_platform_backfill_preserves_legacy_access_once(workspace_db):
+    from pathlib import Path
+
+    migration = (Path(__file__).resolve().parents[1] / "database/033_admin_platform_grants.sql").read_text()
+    with workspace_db() as conn, conn.cursor() as cur:
+        cur.execute("""INSERT INTO users VALUES
+            (8,'HR',' hr ','a','aaa08',true,false,false,'{"control_access":true,"sales_access":true}','{}');
+            UPDATE users SET permissions='{"control_access":true}' WHERE user_id=2;""")
+        cur.execute(migration)
+    assert read(workspace_db, "SELECT user_id, permissions FROM users ORDER BY user_id") == [
+        (1, {}), (2, {"admin_access": True, "academy_access": True, "control_access": True}),
+        (3, {}), (4, {}), (5, {}), (6, {}), (7, {}),
+        (8, {"admin_access": True, "academy_access": True, "academy_edit": True,
+             "timesheet_access": True, "control_access": True, "sales_access": True}),
+    ]
+    with workspace_db() as conn, conn.cursor() as cur:
+        cur.execute("""UPDATE users SET permissions=permissions-'admin_access'-'timesheet_access' WHERE user_id=8;
+            UPDATE users SET is_admin=true WHERE user_id=4;""")
+        cur.execute(migration)
+    assert read(workspace_db, "SELECT user_id, permissions FROM users WHERE user_id IN (4,8) ORDER BY user_id") == [
+        (4, {}), (8, {"academy_access": True, "academy_edit": True, "control_access": True, "sales_access": True}),
+    ]
+
+
+def test_medbook_citizenship_rules_postgres(workspace_db, monkeypatch):
+    from pathlib import Path
+    from psycopg2.extras import RealDictCursor
+
+    migration = (Path(__file__).resolve().parents[1] / "database/034_medbook_test_rules.sql").read_text()
+    with workspace_db() as conn, conn.cursor() as cur:
+        cur.execute("""
+            CREATE TABLE citizenships(id serial PRIMARY KEY, name text NOT NULL);
+            CREATE TABLE medbook_tests(id serial PRIMARY KEY, name text NOT NULL,
+                required boolean NOT NULL DEFAULT FALSE, validity_months integer NOT NULL DEFAULT 12,
+                sort integer NOT NULL DEFAULT 0);
+            CREATE TABLE medbook_doctors (LIKE medbook_tests);
+            CREATE TABLE medbook_vaccines (LIKE medbook_tests);
+            INSERT INTO citizenships(name) VALUES ('Тест А'), ('Тест Б');
+            ALTER TABLE users ADD FOREIGN KEY (citizenship_id) REFERENCES citizenships(id);
+            UPDATE users SET citizenship_id = 1 WHERE user_id = 4;
+            UPDATE users SET citizenship_id = 2 WHERE user_id = 5;
+            INSERT INTO medbook_tests(name, validity_months) VALUES ('Прежнее правило', 24);
+            UPDATE users SET medbook = '{"tests":{"1":"01.01.2099"}}' WHERE user_id IN (4,5);
+        """)
+        cur.execute(migration)
+    assert read(workspace_db, "SELECT requirement_scope, validity_months FROM medbook_tests") == [("legacy", 24)]
+
+    def refs():
+        with workspace_db() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+            return medbooks._read_medbook_refs(cur)
+
+    monkeypatch.setattr(medbooks, "_sync_get_medbook_refs", refs)
+    superadmin(monkeypatch, medbooks)
+    rule = {"type": "test", "name": "Проверочный анализ", "validity_months": None,
+            "requirement_scope": "selected", "citizenship_ids": [1]}
+    assert asyncio.run(medbooks.handle_admin_medbook_ref_add(req(rule))).status == 200
+    assert asyncio.run(medbooks.handle_admin_medbook_ref_update(req({
+        **rule, "id": 2, "citizenship_ids": [999],
+    }))).status == 400
+    with workspace_db() as conn, conn.cursor() as cur:
+        cur.execute(migration)
+    assert read(workspace_db, "SELECT validity_months, no_expiry FROM medbook_tests WHERE id = 2") == [(12, True)]
+    assert read(workspace_db, "SELECT * FROM medbook_test_citizenships") == [(2, 1)]
+
+    def card(uid):
+        response = asyncio.run(medbooks.handle_admin_medbook_get(req({"user_id": uid})))
+        assert response.status == 200
+        return next(t for t in json.loads(response.body)["tests"] if t["id"] == 2)
+
+    assert card(4)["required"] and card(4)["status"] == "missing"
+    assert not card(5)["required"]
+    _, _, _, staff = medbooks._sync_medbooks_full(1, False)
+    statuses = {u["user_id"]: u["medbook_status"] for u in staff}
+    assert [statuses[uid] for uid in (4, 5)] == ["invalid", "ok"]
+    assert asyncio.run(medbooks.handle_admin_medbook_save(req({
+        "user_id": 4, "medbook": {"tests": {"1": "01.01.2099", "2": "01.01.2000"}},
+    }))).status == 200
+    assert card(4)["status"] == "ok" and card(4)["validity_months"] is None

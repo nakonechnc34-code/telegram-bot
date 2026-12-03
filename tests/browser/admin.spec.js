@@ -3,7 +3,7 @@ const { test, expect } = require('@playwright/test');
 const admin = {
   full_name: 'Тестовый администратор', login: 'abc12',
   is_super_admin: true, permissions: {},
-  workspace_permissions:{sales_access:'role',timesheet_access:'role',control_access:'role'},
+  workspace_permissions:{admin_access:'role',academy_access:'role',sales_access:'role',timesheet_access:'role',control_access:'role'},
 };
 async function mockBackend(page) {
   await page.route('**/api/admin/**', async route => {
@@ -40,6 +40,47 @@ test('login and employee tabs work with mocked API', async ({ page }) => {
   await page.locator('[data-tab="fired"]').click();
   await expect(page.locator('[data-tab="fired"]')).toHaveClass(/active/);
   await expect(page.locator('#page-content')).toHaveAttribute('data-page', 'users');
+});
+
+test('medbook test rules support no expiry and selected citizenships', async ({ page }) => {
+  await login(page);
+  const employees = [
+    { user_id: 11, full_name: 'Тест Первый', position: 'Повар', medbook_status: 'invalid', medbook_issue_reasons: ['missing'] },
+  ];
+  const analysis = { id: 8, name: "Анализ «Тест»", validity_months: 12, requirement_scope: 'legacy', required: false };
+  let saved;
+  await page.route('**/api/admin/medbooks', r => r.fulfill({ json: { users: employees, tests: [analysis] } }));
+  await page.route('**/api/admin/citizenships', r => r.fulfill({ json: { citizenships: [
+    { id: 2, name: 'Тестовое гражданство 1' }, { id: 4, name: 'Тестовое гражданство 2' },
+  ] } }));
+  await page.route('**/api/admin/medbook/reference/update', r => {
+    saved = r.request().postDataJSON();
+    Object.assign(analysis, saved);
+    return r.fulfill({ json: { ok: true } });
+  });
+  await page.route('**/api/admin/medbook/get', r => r.fulfill({ json: {
+    user: employees[0], medbook: {}, tests: [{ ...analysis, required: true, status: 'missing' }],
+  } }));
+  await page.locator('.nav-item[data-page="medbooks"]').click();
+  await page.getByRole('button', { name: 'Анализы', exact: true }).click();
+  await page.getByRole('button', { name: 'Изменить', exact: true }).click();
+  await expect(page.getByLabel('Кому обязателен')).toHaveValue('all');
+  await page.getByLabel('Кому обязателен').selectOption('selected');
+  await page.getByLabel('Без срока действия').check();
+  await expect(page.getByLabel('Срок действия (месяцев)')).toBeDisabled();
+  await page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+  await expect(page.locator('#med-dir-error')).toHaveText('Выберите хотя бы одно гражданство');
+  expect(saved).toBeUndefined();
+  await page.getByRole('checkbox', { name: 'Тестовое гражданство 2' }).check();
+  await page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+  await expect(page.locator('#med-content')).toContainText('По гражданству (1)');
+  await expect(page.locator('#med-content')).toContainText('Без срока');
+  expect(saved).toEqual({ type: 'test', id: 8, name: 'Анализ «Тест»', validity_months: null, requirement_scope: 'selected', citizenship_ids: [4] });
+  await page.locator('[data-mt="staff"]').click();
+  await page.getByRole('button', { name: 'Изменить', exact: true }).click();
+  await expect(page.getByLabel('Анализ «Тест» *', { exact: true })).toBeVisible();
+  await expect(page.locator('#modal-body')).toContainText('Обязательный анализ не внесён');
+  await expect(page.locator('#modal-body')).toContainText('Без срока действия');
 });
 
 test('medical book tabs and empty states render', async ({ page }) => {
@@ -112,7 +153,11 @@ test('Workspace navigation does not open on login screen', async ({ page }) => {
   await expect(page.getByRole('dialog', { name: 'Поиск разделов' })).not.toBeVisible();
 });
 
-const workspacePermissions = [{"key":"users_create","label":"Добавлять сотрудников"},{"key":"users_edit","label":"Редактировать сотрудников"},{"key":"users_fire","label":"Увольнять сотрудников"},{"key":"citizenships_edit","label":"Управлять гражданствами"},{"key":"medbook_edit","label":"Заполнять медкнижки"},{"key":"medbook_doctors_manage","label":"Врачи: добавление и сроки"},{"key":"medbook_tests_manage","label":"Анализы: добавление и сроки"},{"key":"medbook_vaccines_manage","label":"Прививки: добавление и сроки"},{"key":"restaurant_tu","label":"Менять ТУ у ресторанов"},{"key":"restaurant_create","label":"Добавлять рестораны"},{"key":"restaurant_edit","label":"Редактировать рестораны"},{"key":"standards_edit","label":"Предлагать стандарты"},{"key":"checklist_create","label":"Создавать чек-листы"},{"key":"checklist_edit","label":"Редактировать чек-листы"},{"key":"news_write","label":"Писать новости"},{"key":"news_edit","label":"Редактировать новости"},{"key":"news_suggest","label":"Предлагать новости"},{"key":"faq_edit","label":"Редактировать FAQ"},{"key":"positions_edit","label":"Управлять должностями"},{"key":"questions_reply","label":"Отвечать на вопросы"},{"key":"certification_edit","label":"Управлять вопросами сертификации"},{"key":"academy_edit","label":"Управлять Академией"},{"key":"timesheet_access","label":"Доступ к Табелю"},{"key":"sales_access","label":"Доступ к WOKKER Sales"},{"key":"control_access","label":"Доступ к WOKKER CONTROL"},{"key":"control_view_all","label":"CONTROL: просмотр всех ресторанов"},{"key":"control_manage","label":"CONTROL: управление в пределах своих ресторанов"}];
+const workspacePermissions = [{"key":"users_create","label":"Добавлять сотрудников"},{"key":"users_edit","label":"Редактировать сотрудников"},{"key":"users_fire","label":"Увольнять сотрудников"},{"key":"citizenships_edit","label":"Управлять гражданствами"},{"key":"medbook_edit","label":"Заполнять медкнижки"},{"key":"medbook_doctors_manage","label":"Врачи: добавление и сроки"},{"key":"medbook_tests_manage","label":"Анализы: добавление и сроки"},{"key":"medbook_vaccines_manage","label":"Прививки: добавление и сроки"},{"key":"restaurant_tu","label":"Менять ТУ у ресторанов"},{"key":"restaurant_create","label":"Добавлять рестораны"},{"key":"restaurant_edit","label":"Редактировать рестораны"},{"key":"standards_edit","label":"Предлагать стандарты"},{"key":"checklist_create","label":"Создавать чек-листы"},{"key":"checklist_edit","label":"Редактировать чек-листы"},{"key":"news_write","label":"Писать новости"},{"key":"news_edit","label":"Редактировать новости"},{"key":"news_suggest","label":"Предлагать новости"},{"key":"faq_edit","label":"Редактировать FAQ"},{"key":"positions_edit","label":"Управлять должностями"},{"key":"questions_reply","label":"Отвечать на вопросы"},{"key":"certification_edit","label":"Управлять вопросами сертификации"},{"key":"academy_edit","label":"Управлять Академией"},{"key":"timesheet_access","label":"Доступ к Табелю"},{"key":"sales_access","label":"Доступ к WOKKER Sales"},{"key":"control_access","label":"Доступ к WOKKER CONTROL"},{"key":"control_view_all","label":"CONTROL: просмотр всех ресторанов"},{"key":"control_manage","label":"CONTROL: управление в пределах своих ресторанов"}].concat([
+  {key:'admin_access',label:'Вход в WOKKER User Admin'},
+  {key:'academy_access',label:'Вход в WOKKER Academy'},
+  {key:'control_receipts_view',label:'CONTROL: просмотр и скачивание чеков'}
+]);
 test('permission editor keeps hidden selections and submits existing server keys only', async ({ page }) => {
   await login(page);
   await page.route('**/api/admin/admins', route => route.fulfill({ json: { admins: [
@@ -125,16 +170,16 @@ test('permission editor keeps hidden selections and submits existing server keys
   await page.locator('.nav-item[data-page="admins"]').click();
   await expect(page.getByRole('button',{name:'Права',exact:true})).toHaveCount(1);
   await page.getByRole('button',{name:'Права',exact:true}).click();
-  await expect(page.locator('.perm-checkbox')).toHaveCount(27);
-  await expect(page.locator('#perm-count')).toHaveText('Назначено 2 из 27');
+  await expect(page.locator('.perm-checkbox')).toHaveCount(30);
+  await expect(page.locator('#perm-count')).toHaveText('Назначено 2 из 30');
   await expect(page.locator('#perm-save')).toBeDisabled();
   await page.locator('#perm-search').fill('доступ к wokker sales');
   await page.locator('.perm-checkbox[value="sales_access"]').check();
-  await expect(page.locator('#perm-count')).toHaveText('Назначено 3 из 27');
+  await expect(page.locator('#perm-count')).toHaveText('Назначено 3 из 30');
   await page.locator('#perm-search').clear();
   await page.locator('#perm-assigned').check();
   await page.locator('.perm-checkbox[value="users_create"]').uncheck();
-  await expect(page.locator('#perm-count')).toHaveText('Назначено 2 из 27');
+  await expect(page.locator('#perm-count')).toHaveText('Назначено 2 из 30');
   page.once('dialog', d=>d.accept());
   await page.locator('#perm-save').click();
   await expect.poll(()=>saved).toEqual({user_id:17,permissions:{news_write:true,sales_access:true}});
@@ -176,10 +221,10 @@ test('linked cards use server records and restaurant key filter',async({page})=>
   await expect(page.locator('#modal-title')).toHaveText('Карточка ресторана');
   await expect(page.locator('#modal-body')).toContainText('Тестовый адрес');
   await page.locator('#workspace-restaurant-team').click();
-  await expect(page.locator('#users-restaurant-scope')).toContainText('Ресторан Тест 1');
+  await expect(page.getByRole('combobox',{name:'Ресторан',exact:true})).toHaveValue('r1');
   await expect(page.getByRole('button',{name:'Тест Первый',exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'Тест Второй',exact:true})).toHaveCount(0);
-  await page.locator('#users-clear-restaurant').click();
+  await page.locator('#users-reset-filters').click();
   await expect(page.getByRole('button',{name:'Тест Второй',exact:true})).toBeVisible();
 });
 test('linked cards never fabricate missing restaurants or grant edit rights',async({page})=>{
@@ -314,13 +359,13 @@ test('overview document distribution is based on server counts, including empty 
     await page.route('**/api/admin/dashboard/summary',route=>route.fulfill({json:{stats:{active:16,medbooks_alert:breakdown.expiring+breakdown.invalid},medbook_breakdown:breakdown,questions:[],users:[]}}));
     await page.locator('#sd-refresh').click();
     await expect(page.locator('#wk-doc-chart')).toBeVisible();
-    await expect(page.locator('#wk-doc-percent')).toHaveText('56%');
+    await expect(page.locator('#wk-doc-ring')).toBeVisible();
     await expect(page.locator('#wk-doc-valid-total')).toHaveText('9 из 16');
     await expect(page.locator('#wk-doc-inv')).toHaveText('2');
     breakdown={ok:0,expiring:0,invalid:0};
     await page.locator('#sd-refresh').click();
     await expect(page.locator('#wk-doc-valid-total')).toHaveText('0 из 0');
-    await expect(page.locator('#wk-doc-percent')).toHaveText('—');
+    await expect(page.locator('#wk-doc-ring')).toHaveClass(/wk-doc-empty/);
 });
 
 test('workspace news preview is inert and retains the original save payload',async({page})=>{
@@ -351,29 +396,29 @@ test('workspace standard table preview follows pasted data and cell edits',async
 });
 test('workspace employee directory search forwards query to existing server list',async({page})=>{
     await login(page);
-    let search;
-    await page.route('**/api/admin/users',route=>{search=route.request().postDataJSON();return route.fulfill({json:{users:[]}});});
+    const searches = [];
+    await page.route('**/api/admin/users',route=>{searches.push(route.request().postDataJSON().search);return route.fulfill({json:{users:[]}});});
     await page.keyboard.press('Control+k');
     await page.locator('[data-wk-search-mode="users"]').click();
     await page.getByRole('searchbox').fill('Иванов');
     await page.getByRole('button',{name:'Найти сотрудников: Иванов'}).click();
     await expect(page.locator('#users-search')).toHaveValue('Иванов');
-    await expect.poll(()=>search?.search).toBe('Иванов');
+    await expect.poll(()=>searches).toContain('Иванов');
 });
 
 test('workspace matrix distinguishes HR inherited rights from explicit Sales access',async({page})=>{
     await login(page);
     await page.route('**/api/admin/admins',route=>route.fulfill({json:{admins:[
         {user_id:1,full_name:'Тест Супер',is_super_admin:true,permissions:{},workspace_permissions:{sales_access:'role',timesheet_access:'role'}},
-        {user_id:2,full_name:'Тест HR',position:'HR',permissions:{},workspace_permissions:{sales_access:'none',timesheet_access:'role'}},
-        {user_id:3,full_name:'Тест Менеджер',position:'Менеджер',permissions:{sales_access:true,timesheet_access:true},workspace_permissions:{sales_access:'direct',timesheet_access:'none'}}
+        {user_id:2,full_name:'Тест HR',position:'HR',permissions:{},workspace_permissions:{sales_access:'none',timesheet_access:'none'}},
+        {user_id:3,full_name:'Тест Менеджер',position:'Менеджер',permissions:{sales_access:true,timesheet_access:true},workspace_permissions:{sales_access:'direct',timesheet_access:'direct'}}
     ]}}));
     await page.route('**/api/admin/permissions-list',route=>route.fulfill({json:{permissions:workspacePermissions}}));
     await page.locator('.nav-item[data-page="admins"]').click();
     await page.locator('#workspace-permission-matrix').click();
-    await expect(page.locator('.workspace-matrix tbody tr')).toHaveCount(27);
+    await expect(page.locator('.workspace-matrix tbody tr')).toHaveCount(30);
     await expect(page.locator('[data-wk-perm="sales_access"] td')).toHaveText(['По роли','Нет','Назначено']);
-    await expect(page.locator('[data-wk-perm="timesheet_access"] td')).toHaveText(['По роли','По роли','Нет']);
+    await expect(page.locator('[data-wk-perm="timesheet_access"] td')).toHaveText(['По роли','Нет','Назначено']);
     await page.locator('#wk-matrix-filter').fill('sales_access');
     await expect(page.locator('.workspace-matrix tbody tr:visible')).toHaveCount(1);
 });
@@ -388,7 +433,7 @@ test('workspace platform launcher uses independent URLs without transferring tok
 });
 test('workspace platform launcher does not inherit Sales access for HR',async({page})=>{
     await mockBackend(page);
-    await page.route('**/api/admin/me',route=>route.fulfill({json:{profile:{...admin,is_super_admin:false,position:'HR',is_hr:true,permissions:{},workspace_permissions:{sales_access:'none',timesheet_access:'role',control_access:'none'}}}}));
+    await page.route('**/api/admin/me',route=>route.fulfill({json:{profile:{...admin,is_super_admin:false,position:'HR',is_hr:true,permissions:{},workspace_permissions:{admin_access:'direct',academy_access:'none',sales_access:'none',timesheet_access:'direct',control_access:'none'}}}}));
     await page.goto('/admin.html');
     await page.locator('#login-login').fill('abc12');await page.locator('#login-password').fill('test-password');await page.locator('#login-btn').click();
     await expect(page.locator('#app')).toBeVisible();
@@ -487,7 +532,7 @@ test('workspace launcher fails closed if the server permission summary is absent
     await page.locator('#workspace-platforms').click();
     const dialog=page.getByRole('dialog',{name:'Платформы WOKKER'});
     await expect(dialog.getByRole('link',{name:/WOKKER (Sales|Табель|Control)/})).toHaveCount(0);
-    await expect(dialog.getByText('Доступ не подтверждён')).toHaveCount(3);
+    await expect(dialog.getByText('Доступ не подтверждён')).toHaveCount(4);
 });
 
 test('workspace batch moderation sends only selected pending items',async({page})=>{
@@ -533,6 +578,19 @@ test('workspace overview opens the exact medical status and keeps account exit v
     expect(exit.y+exit.height).toBeLessThanOrEqual(await page.evaluate(()=>innerHeight));
 });
 
+test('desktop menu keeps all existing sections and account actions visible at 1440 × 900', async ({page}) => {
+    await page.setViewportSize({width:1440,height:900});
+    await login(page);
+    const menu=page.locator('#nav');
+    await expect(menu.locator('.nav-item')).toHaveCount(14);
+    await expect.poll(()=>menu.evaluate(nav=>{
+        const items=[...nav.querySelectorAll('.nav-item')];
+        return items.every(item=>item.getBoundingClientRect().bottom<=nav.getBoundingClientRect().bottom);
+    })).toBe(true);
+    await expect(page.locator('#logout-btn')).toBeInViewport();
+    await expect(page.locator('#change-password-btn')).toBeInViewport();
+});
+
 test('workspace network overview opens authorized restaurant and omits audit details',async({page})=>{
     await login(page);
     await workspaceRecordFixtures(page);
@@ -556,10 +614,12 @@ test('workspace restricted overview does not request optional network or audit d
     await page.locator('#login-login').fill('abc12');await page.locator('#login-password').fill('test-password');await page.locator('#login-btn').click();
     await expect(page.locator('#stat-active')).toHaveText('0');
     await expect(page.locator('#wk-network-grid')).toBeHidden();
+    await expect(page.locator('.sd-focus-side')).toBeHidden();
+    await expect(page.locator('#wk-med-metric-card')).toBeHidden();
     expect(extra).toBe(0);
 });
 
-test('workspace critical queue opens the scoped employee record and caps visible tasks',async({page})=>{
+test('workspace focus groups urgent tasks and still opens the exact scoped employee record',async({page})=>{
     await login(page);
     await page.route('**/api/admin/dashboard/summary',route=>route.fulfill({json:{
       stats:{active:3,medbooks_alert:2,news_pending:1,standards_pending:1,questions_open:1},
@@ -571,9 +631,21 @@ test('workspace critical queue opens the scoped employee record and caps visible
       {user_id:12,full_name:'Тест Второй',position:'Повар',medbook_status:'expiring'}
     ],doctors:[],tests:[],vaccines:[]}}));
     await page.locator('#sd-refresh').click();
-    await expect(page.locator('#wk-attention-list button')).toHaveCount(4);
-    await page.locator('#wk-attention-more').click();
-    await expect(page.locator('#wk-attention-list button')).toHaveCount(5);
+    const list = page.locator('#wk-attention-list');
+    await expect(list.getByRole('button')).toHaveCount(5);
+    await expect(list.locator('strong')).toHaveText([
+        'Недействительные медкнижки', 'Документы скоро истекают',
+        'Новости на согласовании', 'Стандарты на проверке', 'Вопросы без ответа',
+    ]);
+    await expect(list).not.toContainText('Тест Первый');
+    await expect(page.locator('#wk-attention-total')).toHaveText('Задач: 5');
+    await expect(page.locator('[data-attention="medbooks"]')).toHaveText('Медкнижки · 2');
+    const order = await page.locator('.sd-dashboard').evaluate(dash =>
+        dash.querySelector('.workspace-attention').getBoundingClientRect().top <
+        dash.querySelector('#sd-summary-title').getBoundingClientRect().top);
+    expect(order).toBe(true);
+    await page.locator('#wk-attention-details').click();
+    await expect(list.getByRole('button')).toHaveCount(2);
     await page.locator('[data-attention="critical"]').click();
     await expect(page.locator('#wk-attention-list button')).toHaveCount(1);
     await page.locator('#wk-attention-list').getByRole('button',{name:/Тест Первый/}).click();
@@ -629,4 +701,106 @@ test('workspace permission controls respect legacy server values',async({page})=
     await expect(page.locator('#wk-overview-new-user')).toBeHidden();
     await expect(page.locator('.workspace-doc-summary')).toBeHidden();
     expect(await page.evaluate(()=>hasPerm('users_edit'))).toBe(true);
+});
+
+test('employee card grants only the role; the administrator editor assigns each platform and receipt access', async ({page}) => {
+  await login(page);
+  const employee={user_id:17,full_name:'Тестовый сотрудник',login:'test17',position:'Повар',is_admin:false,permissions:{}};
+  await page.route('**/api/admin/users',r=>r.fulfill({json:{users:[employee]}}));
+  await page.route('**/api/admin/user/get',r=>r.fulfill({json:{user:employee}}));
+  await page.route('**/api/admin/positions',r=>r.fulfill({json:{positions:[{name:'Повар'}]}}));
+  let employeeUpdate;
+  await page.route('**/api/admin/user/update',r=>{
+    employeeUpdate=r.request().postDataJSON().updates;
+    employee.is_admin=employeeUpdate.is_admin;
+    return r.fulfill({json:{ok:true,user:employee}});
+  });
+  await page.route('**/api/admin/admins',r=>r.fulfill({json:{admins:employee.is_admin?[employee]:[]}}));
+  await page.route('**/api/admin/permissions-list',r=>r.fulfill({json:{permissions:workspacePermissions}}));
+  let saved;
+  await page.route('**/api/admin/set-permissions',r=>{
+    saved=r.request().postDataJSON();
+    employee.permissions=saved.permissions;
+    return r.fulfill({json:{ok:true}});
+  });
+  await page.locator('.nav-item[data-page="users"]').click();
+  await expect(page.getByText('Тестовый сотрудник',{exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Изменить',exact:true}).click();
+  await expect(page.locator('#ed-isadmin')).toBeVisible();
+  await expect(page.locator('#modal-body')).not.toContainText('просмотр и скачивание чеков');
+  await page.locator('#ed-isadmin').check();
+  await page.locator('#ed-save').click();
+  await expect.poll(()=>employeeUpdate?.is_admin).toBe(true);
+  expect(employeeUpdate).not.toHaveProperty('control_receipts_view');
+  await expect(page.locator('#modal-overlay')).toBeHidden();
+  await page.locator('.nav-item[data-page="admins"]').click();
+  await page.getByRole('button',{name:'Права',exact:true}).click();
+  for(const name of ['WOKKER User Admin','WOKKER Sales','WOKKER Табель','WOKKER CONTROL','WOKKER Academy']){
+    await expect(page.getByRole('group',{name,exact:true})).toBeVisible();
+  }
+  const access=page.locator('.perm-checkbox[value="control_access"]');
+  const receipts=page.getByRole('checkbox',{name:'CONTROL: просмотр и скачивание чеков'});
+  await access.check();
+  await expect(receipts).not.toBeChecked();
+  page.once('dialog',d=>d.accept());
+  await page.locator('#perm-save').click();
+  await expect.poll(()=>saved?.permissions).toEqual({control_access:true});
+  await expect(page.locator('#modal-overlay')).toBeHidden();
+  await page.getByRole('button',{name:'Права',exact:true}).click();
+  await expect(access).toBeChecked();
+  await receipts.check();
+  page.once('dialog',d=>d.accept());
+  await page.locator('#perm-save').click();
+  await expect.poll(()=>saved?.permissions).toEqual({control_access:true,control_receipts_view:true});
+});
+
+test('employee table filters compose with search, open the correct record and reset', async ({ page }) => {
+  await login(page);
+  const employees = [
+    ...workspaceUsers,
+    { ...workspaceUsers[0], user_id: 13, login: 'ccc13', full_name: 'Тест Третий', restaurant_key: 'r2', restaurant_name: 'Ресторан Тест 2' },
+    { ...workspaceUsers[1], user_id: 14, login: 'ddd14', full_name: 'Тест Четвёртый', position: 'Кассир <тест>', is_fired: true },
+  ];
+  await page.route('**/api/admin/users', route => {
+    const { search, fired } = route.request().postDataJSON();
+    return route.fulfill({ json: { users: employees.filter(user => !!user.is_fired === fired
+      && [user.full_name, user.login].some(text => text.toLowerCase().includes(search.toLowerCase()))) } });
+  });
+  await page.locator('.nav-item[data-page="users"]').click();
+  const positions = page.getByRole('combobox', { name: 'Должность', exact: true });
+  const restaurants = page.getByRole('combobox', { name: 'Ресторан', exact: true });
+  const count = page.locator('#users-result-count');
+  const search = page.getByRole('textbox', { name: 'Поиск сотрудников' });
+  const reset = page.getByRole('button', { name: 'Сбросить фильтры' });
+  await expect(count).toHaveText('Показано: 3 из 3');
+  await expect(positions.locator('option')).toHaveText(['Все должности', 'Кассир', 'Повар']);
+  await expect(reset).toBeDisabled();
+
+  await positions.selectOption('Повар');
+  await expect(count).toHaveText('Показано: 2 из 3');
+  await restaurants.selectOption('r2');
+  await expect(count).toHaveText('Показано: 1 из 3');
+  await page.getByRole('button', { name: 'Тест Третий', exact: true }).click();
+  await expect(page.locator('#modal-body')).toContainText('Тест Третий');
+  await page.getByRole('button', { name: 'Закрыть', exact: true }).last().click();
+
+  await search.fill('bbb12');
+  await expect(page.locator('#users-table')).toContainText('По заданным условиям сотрудники не найдены');
+  await expect(positions.locator('option')).toHaveText(['Все должности', 'Кассир', 'Повар']);
+  await positions.selectOption('Кассир');
+  await expect(page.getByRole('button', { name: 'Тест Второй', exact: true })).toBeVisible();
+
+  await reset.click();
+  await expect(search).toHaveValue('');
+  await expect(positions).toHaveValue('');
+  await expect(restaurants).toHaveValue('');
+  await expect(count).toHaveText('Показано: 3 из 3');
+
+  await page.getByRole('button', { name: 'Уволенные', exact: true }).click();
+  await expect(positions.locator('option')).toHaveText(['Все должности', 'Кассир <тест>']);
+  await positions.selectOption('Кассир <тест>');
+  await expect(page.getByRole('button', { name: 'Тест Четвёртый', exact: true })).toBeVisible();
+  await reset.click();
+  await expect(page.getByRole('button', { name: 'Уволенные', exact: true })).toHaveClass(/active/);
+  await expect(count).toHaveText('Показано: 1 из 1');
 });

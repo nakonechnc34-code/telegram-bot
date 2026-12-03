@@ -2,16 +2,17 @@ const {test:base,expect}=require('@playwright/test');
 const http=require('node:http');
 // WebKit's intercepted navigation responses do not reliably emit download events.
 // Exercise the actual HTTP attachment transport on a loopback server instead.
+// WebKit route interception also omits Blob request bodies; receive upload bytes here.
 const test=base.extend({
  nativePDF:async({},use)=>{
-  const calls=[];let receiptHandler;
+  const calls=[];let uploadHandler;
   const name='WOKKER — Тестовый ресторан — Аудит кухни — 2090-01-01 — 7.pdf';
   const server=http.createServer((req,res)=>{
-   if(req.url==='/api/control/checks/draft/receipt'&&req.method==='POST'&&receiptHandler){
-    const chunks=[];req.on('data',chunk=>chunks.push(chunk));req.on('end',()=>{
+   if(['/api/control/checks/draft/receipt','/api/control/checks/photo'].includes(req.url)&&req.method==='POST'&&uploadHandler){
+    const chunks=[];req.on('data',chunk=>chunks.push(chunk));req.on('end',async()=>{
      const bytes=Buffer.concat(chunks);
      try{
-      const result=receiptHandler('checks/draft/receipt',{headers:()=>req.headers,postDataBuffer:()=>bytes,postDataJSON:()=>JSON.parse(bytes.toString('utf8'))});
+      const result=await uploadHandler(req.url.slice(13),{headers:()=>req.headers,postDataBuffer:()=>bytes,postDataJSON:()=>JSON.parse(bytes.toString('utf8'))});
       if(result?.__abort){res.destroy();return}
       const response=result?.__response;
       res.writeHead(response?.status||200,{'Content-Type':'application/json','Cache-Control':'no-store'});
@@ -27,12 +28,17 @@ const test=base.extend({
    });
   });
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
-  try{await use({origin:'http://127.0.0.1:'+server.address().port,calls,name,setReceiptHandler:handler=>{receiptHandler=handler}})}finally{server.closeAllConnections?.();await new Promise(resolve=>server.close(resolve))}
+  try{await use({origin:'http://127.0.0.1:'+server.address().port,calls,name,setUploadHandler:handler=>{uploadHandler=handler}})}finally{server.closeAllConnections?.();await new Promise(resolve=>server.close(resolve))}
  }
 });
 const fs=require('node:fs');const path=require('node:path');
 const root=path.resolve(__dirname,'../../frontend');
 const captures=path.resolve(__dirname,'control-visual-review');
+function auditUploadBody(key,request){
+ const h=request.headers();
+ if(key!=='checks/photo'||h['content-type']!=='application/octet-stream')return request.postDataJSON();
+ return {id:Number(h['x-control-check-id']),question_key:h['x-control-question-key'],gallery_slot:Number(h['x-control-gallery-slot']),revision:Number(h['x-control-revision']),request_id:h['x-control-request-id'],photo:request.postDataBuffer()}
+}
 async function choosePhoto(page,trigger,file,source){
  await trigger.click();
  const menu=page.getByRole('dialog',{name:'Источник фотографии'});
@@ -68,10 +74,11 @@ async function capture(page,name){
 }
 async function mount(page,handler,origin='http://control-v3.test'){await page.route(origin+'/**',async route=>{
  const pathname=new URL(route.request().url()).pathname;
- if(origin!=='http://control-v3.test'&&['/api/control/checks/operational/download','/api/control/checks/draft/receipt'].includes(pathname))return route.continue();
+ if(origin!=='http://control-v3.test'&&['/api/control/checks/operational/download','/api/control/checks/draft/receipt','/api/control/checks/photo'].includes(pathname))return route.continue();
  if(pathname.startsWith('/api/control/')){const result=await handler(pathname.slice(13),route.request());if(result?.__abort)return route.abort('failed');return route.fulfill(result&&result.__response?result.__response:{json:result});}
  const name=pathname==='/control'?'control.html':pathname==='/control/mobile'?'control-mobile-v3.html':pathname==='/control/operational'?'control-operational.html':pathname.slice(1);
- return route.fulfill({body:fs.readFileSync(path.join(root,name)),contentType:name.endsWith('.css')?'text/css':name.endsWith('.js')?'application/javascript':'text/html'});
+ const headers=name==='control-mobile-v3.html'?{'Content-Security-Policy':"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'"}:{};
+ return route.fulfill({headers,body:fs.readFileSync(path.join(root,name)),contentType:name.endsWith('.css')?'text/css':name.endsWith('.js')?'application/javascript':'text/html'});
 });}
 test('Desktop dashboard uses API data and opens checks without execution controls',async({page})=>{
  await page.setViewportSize({width:1440,height:960});
@@ -157,7 +164,8 @@ test('Desktop analytics shows correction cohorts and recurring tasks for chosen 
  await page.addInitScript(()=>sessionStorage.setItem('wokker_control_token','test'));
  await page.goto('http://control-v3.test/control');
  await page.locator('#analytics').click();
- await expect(page.getByRole('heading',{name:'Устранение нарушений',exact:true})).toBeVisible();
+ await page.getByRole('tab',{name:'Устранение'}).click();
+ await expect(page.getByRole('heading',{level:1,name:'Устранение нарушений',exact:true})).toBeVisible();
  await expect(page.locator('.analytics-corrections')).toContainText('50%');
  await expect(page.locator('.analytics-table')).toContainText('Маркировка');
  await capture(page,'03-desktop-analytics');
@@ -210,7 +218,7 @@ test('Mobile audit saves, restores, reports and submits correction '+mobileWidth
  const handler=(key,req)=>{
   const headers=req.headers();
   const binary=key==='checks/draft/receipt'&&headers['content-type']==='application/octet-stream';
-  const body=binary?{id:Number(headers['x-control-check-id']),expected_key:headers['x-control-expected-key']||null,receipt_key:headers['x-control-receipt-key'],receipt:req.postDataBuffer()}:req.postDataJSON();requests.push([key,body]);
+  const body=binary?{id:Number(headers['x-control-check-id']),expected_key:headers['x-control-expected-key']||null,receipt_key:headers['x-control-receipt-key'],receipt:req.postDataBuffer()}:auditUploadBody(key,req);requests.push([key,body]);
   if(key==='me')return{full_name:'Тест',can_assign:false,client_kind:'mobile'};
   if(key==='checks'){const result={checks:[{...check,completed_at:completed?'2090-01-01T11:00:00Z':null,score:completed?50:null}]};return completed?historyGate.then(()=>result):result}
   if(key==='checks/draft')return completed?error(409,'already_completed'):{draft,revision,photo_keys:photos,...(stagedReceipt?{receipt_key:stagedReceipt}:{})};
@@ -223,7 +231,12 @@ test('Mobile audit saves, restores, reports and submits correction '+mobileWidth
     expect(body.receipt_key).toBe(chunkKey);
     expect(body.receipt).toEqual(largeReceipt.subarray(offset,Math.min(offset+512*1024,largeReceipt.length)));
     if(offset===received)received+=body.receipt.length;
-    if(offset>0&&!lostChunkAck){lostChunkAck=true;return error(503,'response_unavailable')}
+    expect(headers['x-control-finalize-upload']).toBe(offset>0?'1':undefined);
+    if(offset>0){
+     stagedReceipt=chunkKey;
+     if(!lostChunkAck){lostChunkAck=true;return error(503,'response_unavailable')}
+     return{offset:received,receipt_key:stagedReceipt}
+    }
     return{offset:received};
    }
    if(mobileWidth===320&&!binary&&body.upload_length){
@@ -239,7 +252,7 @@ test('Mobile audit saves, restores, reports and submits correction '+mobileWidth
    return{receipt_key:stagedReceipt}
   }
   if(key==='checks/draft/save'){if(body.revision!==revision)return error(409,'draft_conflict');draft=body.draft;return{revision:++revision}}
-  if(key==='checks/photo'){expect(body.revision).toBe(revision);expect(body.question_key).toBe('1:0');expect(body.photo).toBeTruthy();photos=['1:0'];return{id:12,revision:++revision}}
+  if(key==='checks/photo'){expect(body.revision).toBe(revision);expect(body.question_key).toBe('1:0');expect(body.photo).toEqual(png);photos=['1:0'];return{id:12,revision:++revision}}
   if(key==='checks/complete'){expect(body.revision).toBe(revision);expect(body.answers).toEqual({'0:0':{value:'yes',comment:''},'1:0':{value:'7',comment:'Выше нормы'}});expect(photos).toEqual(['1:0']);expect(body.receipt).toBeUndefined();expect(body.receipt_key).toBe(stagedReceipt);expect(stagedReceipt).toBeTruthy();completed=true;return{score:50,violations:1}}
   if(key==='checks/report')return{report:{id:7,definition,restaurant_name:check.restaurant_name,version:1,due_at:check.due_at,completed_at:'2090-01-01T11:00:00Z',score:50,summary:{earned:5,possible:10,passed:1,failed:1,excluded:0,evidence:0,unanswered:0,unknown:0},sections:[{title:'Кухня',earned:5,possible:10,score:50,failed:1,items:[{...definition.sections[0].questions[0],value:'yes',status:'passed'},{...definition.sections[0].questions[1],value:'7',comment:'Выше нормы',status:'failed',photo_id:'12'}]}]}};
   if(key==='checks/report/photo'||key==='checks/draft/photo')return{__response:{contentType:'image/png',body:png}};
@@ -249,7 +262,7 @@ test('Mobile audit saves, restores, reports and submits correction '+mobileWidth
   if(key==='tasks/evidence')return{before:null,after:[],history:[]};
   return error(403,'forbidden');
  };
- nativePDF.setReceiptHandler(handler);
+ nativePDF.setUploadHandler(handler);
  await mount(page,handler,nativePDF.origin);
  await page.addInitScript(()=>{sessionStorage.setItem('wokker_control_mobile_token','test');if(navigator.serviceWorker)Object.defineProperty(navigator.serviceWorker,'register',{configurable:true,value:()=>Promise.reject(new Error('Service worker disabled in HTTP attachment fixture'))});});
  await page.goto(nativePDF.origin+'/control/mobile');
@@ -294,7 +307,7 @@ test('Mobile audit saves, restores, reports and submits correction '+mobileWidth
   await choosePhoto(page,receiptButton,{name:'receipt.png',mimeType:'image/png',buffer:png},'gallery');
  }
  await expect(page.locator('#view')).toContainText('Чек сохранён');
- expect(requests.filter(x=>x[0]==='checks/draft/receipt')).toHaveLength(mobileWidth===320?4:mobileWidth===430?2:1);
+ expect(requests.filter(x=>x[0]==='checks/draft/receipt')).toHaveLength(mobileWidth===320?3:mobileWidth===430?2:1);
  if(mobileWidth===320)expect(chunkOffsets).toEqual([0,512*1024,512*1024]);
  expect(completed).toBe(false);
  await page.getByRole('button',{name:'Завершить проверку'}).click();
@@ -582,24 +595,26 @@ test('Desktop report integrates Operational download, share and authorized onlin
 });
 
 
-test('Mobile serializes evidence uploads across question cards',async({page})=>{
+test('Mobile serializes evidence uploads across question cards',async({page,nativePDF})=>{
  await page.setViewportSize({width:390,height:844});
  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0uUAAAAASUVORK5CYII=','base64');
  const definition={title:'Фотоаудит',sections:[{title:'Кухня',questions:[{text:'Фото первое',type:'yes_no_na',weight:1,photo_required:true},{text:'Фото второе',type:'yes_no_na',weight:1,photo_required:true}]}]};
- let revision=0,draft=null;const photos=[];let release,entered;
+ let revision=0,draft=null;const photos=[];let release,entered,rejectedBinary=false;
  const gate=new Promise(r=>release=r),pending=new Promise(r=>entered=r);
- await mount(page,async(key,req)=>{
- const body=req.postDataJSON();
+ const handler=async(key,req)=>{
+ const body=auditUploadBody(key,req);
  if(key==='me')return{full_name:'Тест',can_assign:false};
  if(key==='checks')return{checks:[{id:7,definition,restaurant_name:'Ресторан',restaurant_key:'a',can_complete:true,completed_at:null}]};
  if(key==='tasks')return{tasks:[],user_id:2};
  if(key==='checks/draft')return{draft,revision,photo_keys:photos};
  if(key==='checks/draft/save'){expect(body.revision).toBe(revision);draft=body.draft;return{revision:++revision}}
- if(key==='checks/photo'){expect(body.revision).toBe(revision);photos.push(body.question_key);if(photos.length===1){entered();await gate}return{revision:++revision,id:photos.length}}
+ if(key==='checks/photo'){if(body.question_key==='0:1'&&!rejectedBinary){expect(req.headers()['content-type']).toBe('application/octet-stream');rejectedBinary=true;return{__response:{status:400,json:{error:'invalid_photo'}}}}if(body.question_key==='0:1'){expect(req.headers()['content-type']).toBe('application/json');expect(Buffer.from(body.photo,'base64')).toEqual(png)}expect(body.revision).toBe(revision);photos.push(body.question_key);if(photos.length===1){entered();await gate}return{revision:++revision,id:photos.length}}
  return{__response:{status:403,json:{error:'forbidden'}}};
- });
- await page.addInitScript(()=>sessionStorage.setItem('wokker_control_mobile_token','test'));
- await page.goto('http://control-v3.test/control/mobile');
+ };
+ nativePDF.setUploadHandler(handler);
+ await mount(page,handler,nativePDF.origin);
+ await page.addInitScript(()=>{sessionStorage.setItem('wokker_control_mobile_token','test');if(navigator.serviceWorker)Object.defineProperty(navigator.serviceWorker,'register',{configurable:true,value:()=>Promise.reject(new Error('Service worker disabled in HTTP attachment fixture'))});});
+ await page.goto(nativePDF.origin+'/control/mobile');
  await page.getByRole('button',{name:'Мои проверки',exact:true}).click();
  await page.getByRole('button',{name:'Начать проверку'}).click();
  const first=page.locator('.audit-question-card').filter({has:page.getByRole('heading',{name:'Фото первое',exact:true})});
@@ -619,13 +634,140 @@ test('Mobile serializes evidence uploads across question cards',async({page})=>{
 });
 
 
-test('Mobile gallery confirms uncertain upload, restores five photos and replaces or deletes individual slots',async({page})=>{
+test('Mobile camera upload sends substantially fewer bytes than the legacy JSON payload',async({page,nativePDF})=>{
+ await page.setViewportSize({width:390,height:844});
+ const definition={title:'Фотоаудит',sections:[{title:'Кухня',questions:[{text:'Камера',type:'yes_no_na',weight:1,photo_required:true}]}]};
+ let sent;
+ const handler=(key,req)=>{
+  if(key==='me')return{full_name:'Тест',can_assign:false};
+  if(key==='checks')return{checks:[{id:7,definition,restaurant_name:'Ресторан',restaurant_key:'a',can_complete:true}]};
+  if(key==='checks/draft')return{draft:null,revision:0,photo_keys:[]};
+  if(key==='checks/photo'){
+   expect(req.headers()['content-type']).toBe('application/octet-stream');
+   const body=auditUploadBody(key,req);
+   expect(body.question_key).toBe('0:0');expect(body.revision).toBe(0);
+   sent=body.photo;return{id:12,revision:1}
+  }
+  return{__response:{status:404,json:{error:'not_found'}}};
+ };
+ nativePDF.setUploadHandler(handler);
+ await mount(page,handler,nativePDF.origin);
+ await page.addInitScript(()=>{sessionStorage.setItem('wokker_control_mobile_token','test');if(navigator.serviceWorker)Object.defineProperty(navigator.serviceWorker,'register',{configurable:true,value:()=>Promise.reject(new Error('Service worker disabled in HTTP attachment fixture'))});});
+ await page.goto(nativePDF.origin+'/control/mobile');
+ await page.getByRole('button',{name:'Мои проверки',exact:true}).click();
+ await page.getByRole('button',{name:'Начать проверку'}).click();
+ const example=await page.evaluate(async()=>{
+  const canvas=document.createElement('canvas');canvas.width=2800;canvas.height=1800;
+  const g=canvas.getContext('2d');const image=g.createImageData(canvas.width,canvas.height);let seed=17;
+  for(let i=0;i<image.data.length;i+=4){seed=(Math.imul(seed,1664525)+1013904223)|0;image.data[i]=seed>>>24;image.data[i+1]=seed>>>16;image.data[i+2]=seed>>>8;image.data[i+3]=255}
+  g.putImageData(image,0,0);
+  const original=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',0.92));
+  const decoded=await createImageBitmap(original);
+  g.drawImage(decoded,0,0);decoded.close();
+  const old=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',0.88));
+  const oldImageSize=old.size<original.size*0.85?old.size:original.size;
+  const data=await new Promise(resolve=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result.split(',')[1]);reader.readAsDataURL(original)});
+  return {data,legacyBodyBytes:4*Math.ceil(oldImageSize/3),originalBytes:original.size}
+ });
+ expect(example.originalBytes).toBeLessThan(5*1024*1024);
+ await choosePhoto(page,page.getByRole('button',{name:'Добавить фото',exact:true}),{name:'camera.jpg',mimeType:'image/jpeg',buffer:Buffer.from(example.data,'base64')},'camera');
+ await expect(page.getByText('Фото загружено',{exact:true})).toBeVisible();
+ expect(sent.length).toBeLessThan(example.legacyBodyBytes*0.67);
+ const size=await page.evaluate(async base64=>{
+  const blob=new Blob([Uint8Array.from(atob(base64),c=>c.charCodeAt(0))],{type:'image/jpeg'});
+  const bitmap=await createImageBitmap(blob);const dimensions=[bitmap.width,bitmap.height];bitmap.close();return dimensions
+ },sent.toString('base64'));
+ expect(size).toEqual([1800,1157]);
+ console.log('CONTROL JPEG benchmark bytes',JSON.stringify({original:example.originalBytes,legacyBase64:example.legacyBodyBytes,binary:sent.length}));
+});
+
+
+test('Mobile receipt optimizes a camera JPEG and can still send exactly the original bytes',async({page,nativePDF},testInfo)=>{
+ await page.setViewportSize({width:390,height:844});
+ const definition={title:'Проверка чека',receipt_required:true,sections:[{title:'Касса',questions:[{text:'Чек выдан',type:'yes_no_na',weight:1}]}]};
+ let staged=null;const chunks=[];const transfers=[];
+ const handler=(key,req)=>{
+  if(key==='me')return{full_name:'Тест',can_assign:false};
+  if(key==='checks')return{checks:[{id:7,definition,restaurant_name:'Ресторан',restaurant_key:'a',can_complete:true}]};
+  if(key==='checks/draft')return{draft:null,revision:0,photo_keys:[],receipt_key:staged};
+  if(key==='checks/draft/receipt'){
+   const h=req.headers();
+   expect(h['content-type']).toBe('application/octet-stream');
+   expect(h.authorization).toBe('Bearer test');
+   expect(h['x-control-expected-key']).toBe(staged||'');
+   const bytes=req.postDataBuffer(),key=h['x-control-receipt-key'];
+   if(h['x-control-chunk-offset']===undefined){transfers.push(bytes);staged=key;return{receipt_key:key}}
+   expect(Number(h['x-control-chunk-offset'])).toBe(chunks.reduce((sum,c)=>sum+c.length,0));
+   chunks.push(bytes);const offset=chunks.reduce((sum,c)=>sum+c.length,0);
+   if(h['x-control-finalize-upload']==='1'){
+    expect(offset).toBe(Number(h['x-control-upload-length']));
+    transfers.push(Buffer.concat(chunks.splice(0)));staged=key;return{offset,receipt_key:key}
+   }
+   return{offset}
+  }
+  return{__response:{status:404,json:{error:'not_found'}}};
+ };
+ nativePDF.setUploadHandler(handler);
+ await mount(page,handler,nativePDF.origin);
+ await page.addInitScript(()=>{sessionStorage.setItem('wokker_control_mobile_token','test');if(navigator.serviceWorker)Object.defineProperty(navigator.serviceWorker,'register',{configurable:true,value:()=>Promise.reject(new Error('Service worker disabled in HTTP attachment fixture'))});});
+ await page.goto(nativePDF.origin+'/control/mobile');
+ await page.getByRole('button',{name:'Мои проверки',exact:true}).click();
+ await page.getByRole('button',{name:'Начать проверку'}).click();
+ const qrRows=["000000000000000000000000000000000", "000000000000000000000000000000000", "000000000000000000000000000000000", "000000000000000000000000000000000", "000011111110110011110011111110000", "000010000010001100010010000010000", "000010111010110011000010111010000", "000010111010010110010010111010000", "000010111010010000011010111010000", "000010000010100111100010000010000", "000011111110101010101011111110000", "000000000000011101000000000000000", "000010100011000101011001001010000", "000011101101100010000110100110000", "000010000010010011111011111110000", "000011100100111010100100101110000", "000011110011111001111011110010000", "000000110100010001100001010000000", "000011100110111100011111111100000", "000000001100101001001100110110000", "000011001011000111011111100100000", "000000000000111010001000101100000", "000011111110101011101010110010000", "000010000010001110111000101110000", "000010111010010001111111101100000", "000010111010001001100000100000000", "000010111010101100011001010110000", "000010000010000001010010101010000", "000011111110111111000101101110000", "000000000000000000000000000000000", "000000000000000000000000000000000", "000000000000000000000000000000000", "000000000000000000000000000000000"];
+ const jpeg=Buffer.from(await page.evaluate(async rows=>{
+  const c=document.createElement('canvas');c.width=2400;c.height=3200;
+  const g=c.getContext('2d'),image=g.createImageData(c.width,c.height);let seed=19;
+  for(let i=0;i<image.data.length;i+=4){seed=(Math.imul(seed,1664525)+1013904223)|0;const shade=136+(seed>>>25);image.data[i]=shade;image.data[i+1]=shade-18;image.data[i+2]=shade-40;image.data[i+3]=255}
+  g.putImageData(image,0,0);
+  g.fillStyle='#fffcf6';g.fillRect(800,200,1120,3150);
+  g.fillStyle='#191919';g.font='23px monospace';
+  for(let i=0;i<85;i++)g.fillText('WOKKER  TEST  12:45   1 500.00',920,360+i*29);
+  for(let y=0;y<rows.length;y++)for(let x=0;x<rows[y].length;x++)if(rows[y][x]==='1')g.fillRect(1150+x*5,2980+y*5,5,5);
+  const b=await new Promise(r=>c.toBlob(r,'image/jpeg',0.95));
+  return await new Promise(resolve=>{const r=new FileReader();r.onload=()=>resolve(r.result.split(',')[1]);r.readAsDataURL(b)})
+ },qrRows),'base64');
+ expect(jpeg.length).toBeGreaterThan(768*1024);
+ expect(jpeg.length).toBeLessThan(5*1024*1024);
+ const trigger=page.getByRole('button',{name:'Прикрепить чек',exact:true});
+ const file={name:'receipt-camera.jpg',mimeType:'image/jpeg',buffer:jpeg};
+ await choosePhoto(page,trigger,file,'camera');
+ await expect(page.getByText('Чек сохранён · receipt-camera.jpg',{exact:true})).toBeVisible();
+ expect(transfers).toHaveLength(1);
+ expect(transfers[0].length).toBeLessThan(jpeg.length*.75);
+ const quality=await page.evaluate(async ({base64,rows})=>{
+  const blob=new Blob([Uint8Array.from(atob(base64),c=>c.charCodeAt(0))],{type:'image/jpeg'});
+  const bitmap=await createImageBitmap(blob),canvas=document.createElement('canvas');
+  canvas.width=bitmap.width;canvas.height=bitmap.height;
+  const ctx=canvas.getContext('2d');ctx.drawImage(bitmap,0,0);bitmap.close();
+  const scale=canvas.width/2400;
+  const {data}=ctx.getImageData(0,0,canvas.width,canvas.height);
+  let correct=0,total=0;
+  for(let y=0;y<rows.length;y++)for(let x=0;x<rows[y].length;x++){
+   const ix=Math.floor((1150+x*5+2.5)*scale),iy=Math.floor((2980+y*5+2.5)*scale);
+   const v=data[(iy*canvas.width+ix)*4];
+   if((v<125)===(rows[y][x]==='1'))correct++;
+   total++;
+  }
+  return{width:canvas.width,height:canvas.height,correct,total}
+ },{base64:transfers[0].toString('base64'),rows:qrRows});
+ expect(quality).toEqual({width:1800,height:2400,correct:1089,total:1089});
+ fs.writeFileSync(testInfo.outputPath('receipt-original.jpg'),jpeg);
+ fs.writeFileSync(testInfo.outputPath('receipt-optimized.jpg'),transfers[0]);
+ console.log('CONTROL receipt benchmark bytes',JSON.stringify({original:jpeg.length,binary:transfers[0].length}));
+ await page.getByRole('checkbox',{name:'Без уменьшения фото'}).check();
+ await choosePhoto(page,trigger,file,'gallery');
+ await expect(page.getByText('Чек сохранён · receipt-camera.jpg',{exact:true})).toBeVisible();
+ expect(transfers).toHaveLength(2);expect(transfers[1]).toEqual(jpeg);
+});
+
+
+test('Mobile gallery confirms uncertain upload, restores thirteen photos and replaces or deletes individual slots',async({page,nativePDF})=>{
  await page.setViewportSize({width:390,height:844});
  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAGAAAABICAIAAACGBWc0AAABF0lEQVR4nO3csUnEYBiAYU8cxwUcwgmsT7DWQhzgsNBa8GoncAgXEARbF7E7gpx5vCK5Q96nCkkgPy8ff/WTxcfX51F+d7zvBRy6AkGBoEBQICgQFAgKBAWCAkGBoEBwsvXu4/PTzOs4ENeXVz/uNEFQICgQFAi2b9JDD8uLGdaxRzfrl5GnTRAUCAoE3oOG3taridaxcba821zfv75P8Ynb89O/v9wEQYGgQFAgKBAUCAoEBYICQYGgQFAgKBAUCAoEBYICQYGgQFAgKBAUCAoEBYICQYGgQFAg2O3wwvBkwQx2OmUwkSYICgQFAu9B42cc/70mCAoEBYJFv6YY1wRBgaBAUCAoEBQICgQFggJBgaBAUCD4BjrUFX6JSjaZAAAAAElFTkSuQmCC','base64');
  const definition={title:'Галерея аудита',sections:[{title:'Кухня',questions:[{text:'Фото нарушения',type:'yes_no_na',weight:1,photo_required:true,required:true}]}]};
- let revision=0,draft=null,nextId=1,loseResponse=true,last=null;const photos=[],attempts=[];
- await mount(page,(key,req)=>{
-  const body=req.postDataJSON();
+ let revision=0,draft=null,nextId=1,loseResponse=true,last=null,failPreview=false;const photos=[],attempts=[],previewRequests=[],originalRequests=[];
+ const handler=(key,req)=>{
+  const body=auditUploadBody(key,req);
   if(key==='me')return{full_name:'Тест',can_assign:false};
   if(key==='checks')return{checks:[{id:7,definition,restaurant_name:'Ресторан',restaurant_key:'a',can_complete:true,completed_at:null}]};
   if(key==='tasks')return{tasks:[],user_id:2};
@@ -640,12 +782,20 @@ test('Mobile gallery confirms uncertain upload, restores five photos and replace
    const result={id:item.id,revision:++revision};last={request_id:body.request_id,body,result};
    if(loseResponse){loseResponse=false;return{__abort:true}}return result;
   }
-  if(key==='checks/draft/photo'){expect(photos.some(p=>p.id===body.photo_id)).toBeTruthy();return{__response:{contentType:'image/png',body:png}}}
+  if(key==='checks/draft/photo'){
+   expect(photos.some(p=>p.id===body.photo_id)).toBeTruthy();
+   expect(req.headers().authorization).toBe('Bearer test');
+   expect(typeof body.thumbnail).toBe('boolean');
+   (body.thumbnail?previewRequests:originalRequests).push(body.photo_id);
+   if(body.thumbnail&&failPreview&&body.photo_id===photos[12].id){failPreview=false;return{__response:{contentType:'image/png',body:Buffer.from('not a decodable image')}}}
+   return{__response:{contentType:'image/png',body:png}}}
   if(key==='checks/draft/photo/delete'){expect(body.revision).toBe(revision);const i=photos.findIndex(p=>p.id===body.photo_id);expect(i).toBeGreaterThanOrEqual(0);photos.splice(i,1);return{revision:++revision,question_key:'0:0',remaining:photos.length}}
   return{__response:{status:403,json:{error:'forbidden'}}};
- });
- await page.addInitScript(()=>sessionStorage.setItem('wokker_control_mobile_token','test'));
- await page.goto('http://control-v3.test/control/mobile');
+ };
+ nativePDF.setUploadHandler(handler);
+ await mount(page,handler,nativePDF.origin);
+ await page.addInitScript(()=>{sessionStorage.setItem('wokker_control_mobile_token','test');if(navigator.serviceWorker)Object.defineProperty(navigator.serviceWorker,'register',{configurable:true,value:()=>Promise.reject(new Error('Service worker disabled in HTTP attachment fixture'))});});
+ await page.goto(nativePDF.origin+'/control/mobile');
  const start=async()=>{await page.getByRole('button',{name:'Мои проверки',exact:true}).click();await page.getByRole('button',{name:'Начать проверку'}).click()};
  await start();
  const evidence=page.locator('.audit-evidence');
@@ -660,21 +810,33 @@ test('Mobile gallery confirms uncertain upload, restores five photos and replace
  await page.getByRole('button',{name:'Завершить проверку'}).click();
  await expect(page.locator('#status')).toContainText('Дождитесь сохранения');
  await evidence.getByRole('button',{name:'Повторить загрузку'}).click();
- await expect(evidence.locator('summary')).toContainText('1/5');
+ await expect(evidence.locator('summary')).toHaveText('Фото · 1');
  expect(attempts[1]).toEqual(attempts[0]);
- for(let i=2;i<=5;i++){await choose();await expect(evidence.locator('summary')).toContainText(i+'/5')}
- await expect(evidence.locator('.audit-photo-thumb')).toHaveCount(5);
- await expect(evidence.locator('button.audit-photo-add')).toBeDisabled();
- await expect(evidence.locator('.audit-photo-add')).toHaveText('Добавлено 5 из 5 фото');
+ for(let i=2;i<=13;i++){await choose();await expect(evidence.locator('summary')).toHaveText('Фото · '+i)}
+ await expect(evidence.locator('.audit-photo-thumb')).toHaveCount(12);
+ await expect(evidence.locator('button.audit-photo-add')).toBeEnabled();
+ expect(photos.map(p=>p.gallery_slot)).toEqual(Array.from({length:13},(_,i)=>i));
+ await evidence.getByRole('button',{name:'Показать ещё фото'}).click();
+ await expect(evidence.locator('.audit-photo-thumb')).toHaveCount(13);
  await expect.poll(()=>evidence.locator('.audit-photo-thumb img').evaluateAll(imgs=>imgs.every(img=>img.complete&&img.naturalWidth===96))).toBe(true);
+ expect(previewRequests).toEqual(photos.map(p=>p.id));
+ expect(originalRequests).toHaveLength(0);
  await fitsViewport(page);
+ failPreview=true;
  await page.reload();await start();
  if(!(await evidence.evaluate(el=>el.open)))await evidence.locator('summary').click();
- await expect(evidence.locator('.audit-photo-thumb')).toHaveCount(5);
+ await expect(evidence.locator('.audit-photo-thumb')).toHaveCount(12);
+ await evidence.getByRole('button',{name:'Показать ещё фото'}).click();
+ await expect(evidence.getByText('Не удалось показать фото')).toBeVisible();
+ await expect(evidence.locator('.audit-photo-thumb')).toHaveCount(12);
+ await evidence.getByRole('button',{name:'Обновить фото'}).click();
+ await expect(evidence.locator('.audit-photo-thumb')).toHaveCount(13);
  const before=photos.map(p=>p.id);
- await evidence.locator('.audit-photo-thumb').nth(1).click();
+ await evidence.locator('.audit-photo-thumb').nth(12).click();
  const dialog=page.locator('dialog[open]');
  await expect(dialog).toBeVisible();
+ await expect.poll(()=>originalRequests.slice()).toEqual([photos[12].id]);
+ await expect(dialog.getByRole('status')).toHaveText('');
  await dialog.getByRole('button',{name:'Заменить фото'}).click();
  const sourceMenu=page.getByRole('dialog',{name:'Источник фотографии'});
  await expect(sourceMenu).toBeVisible();
@@ -686,15 +848,15 @@ test('Mobile gallery confirms uncertain upload, restores five photos and replace
  await replacement.setFiles(file);
  await expect(page.locator('#status')).toContainText('Фото сохранено');
  expect(photos.map(p=>p.id)).toEqual(before);
- expect(attempts.at(-1).gallery_slot).toBe(1);
- await evidence.locator('.audit-photo-thumb').nth(1).click();
+ expect(attempts.at(-1).gallery_slot).toBe(12);
+ await evidence.locator('.audit-photo-thumb').nth(12).click();
  page.once('dialog',d=>d.accept());
  await dialog.getByRole('button',{name:'Удалить фото'}).click();
- await expect(evidence.locator('summary')).toContainText('4/5');
- await expect(evidence.locator('.audit-photo-thumb')).toHaveCount(4);
+ await expect(evidence.locator('summary')).toContainText('Фото · 12');
+ await expect(evidence.locator('.audit-photo-thumb')).toHaveCount(12);
  await expect.poll(()=>evidence.locator('.audit-photo-thumb img').evaluateAll(imgs=>imgs.every(img=>img.complete&&img.naturalWidth===96))).toBe(true);
- await expect(evidence.locator('.audit-photo-saved')).toHaveCount(4);
- expect(photos.map(p=>p.id)).toEqual(before.filter((_,i)=>i!==1));
+ await expect(evidence.locator('.audit-photo-saved')).toHaveCount(12);
+ expect(photos.map(p=>p.id)).toEqual(before.filter((_,i)=>i!==12));
  await expect(evidence.locator('button.audit-photo-add')).toBeEnabled();
  await fitsViewport(page);
  if(process.env.CI)await capture(page,'mobile-51-gallery');
@@ -1104,4 +1266,35 @@ test('CONTROL email routing is visible only to authorized managers and requires 
  await expect(page.getByRole('heading',{name:'Ваши права доступа'})).toBeVisible();
  await expect(panel).toHaveCount(0);
  expect(requests).toHaveLength(1);
+});
+
+test('Mobile CONTROL employee starts their own audit from the overview without assignment permissions', async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const definition={title:'Аудит кухни',category:'audit',sections:[{title:'Кухня',questions:[{type:'yes_no_na',text:'Зона убрана?',weight:1,required:true}]}]};
+ const check={id:93,definition,restaurant_key:'a',restaurant_name:'Океания',due_at:'2026-12-01T18:00:00Z',completed_at:null,score:null,can_complete:true,report_state:'active'};
+ const requests=[];
+ await mount(page,(key,req)=>{
+  requests.push(key);
+  if(key==='me')return{full_name:'Тестовый сотрудник',position:'Управляющий сменой',mystery_guest:false,can_assign:false,can_self_start:true,client_kind:'mobile'};
+  if(key==='checks')return{checks:[]};
+  if(key==='tasks')return{tasks:[],user_id:11};
+  if(key==='checks/self-catalog')return{restaurants:[{key:'a',name:'Океания'}],templates:[{id:71,version:2,title:definition.title,category:'audit',question_count:1}]};
+  if(key==='checks/self-start'){expect(req.postDataJSON()).toEqual({restaurant_key:'a',template_id:71,version:2});return{check,resumed:false}}
+  if(key==='checks/draft')return{revision:0,draft:null,photo_keys:[],photos:[]};
+  if(key==='checks/draft/save')return{revision:1};
+  return{};
+ });
+ await page.addInitScript(()=>sessionStorage.setItem('wokker_control_mobile_token','test'));
+ await page.goto('http://control-v3.test/control/mobile');
+ await expect(page.getByRole('heading',{name:'Обзор',exact:true})).toBeVisible();
+ const start=page.getByRole('button',{name:'Начать аудит',exact:true});
+ await expect(start).toBeInViewport();
+ expect(requests).not.toContain('checks/self-catalog');
+ await start.click();
+ await expect(page.getByLabel('Ресторан для аудита')).toHaveValue('a');
+ await expect(page.getByRole('button',{name:'Назначить',exact:true})).toHaveCount(0);
+ await page.getByRole('button',{name:'Начать аудит: Аудит кухни',exact:true}).click();
+ await expect(page.getByText('Зона убрана?',{exact:true})).toBeVisible();
+ expect(requests.filter(k=>k==='checks/self-start')).toHaveLength(1);
+ expect(requests).not.toContain('checks/assign');
 });

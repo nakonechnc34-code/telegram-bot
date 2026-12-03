@@ -131,7 +131,7 @@ async def handle_admin_users(request):
         if not can_read_medbooks or u.get("is_admin"):
             u["medbook_status"] = "—"
         else:
-            u["medbook_status"] = compute_medbook_status(mb, doctors, tests, vaccines)
+            u["medbook_status"] = compute_medbook_status(mb, doctors, tests, vaccines, u.get("citizenship_id"))
 
     return web.json_response({"users": users})
 
@@ -251,7 +251,7 @@ def _sync_update_user(uid, updates):
                 if not cur.fetchone():
                     return "invalid_restaurant"
             # Serialize role and permission changes for the same employee.
-            if "position" in updates or "guest_control_access" in updates or "control_receipts_view" in updates:
+            if "position" in updates or "guest_control_access" in updates:
                 cur.execute("SELECT position, COALESCE(is_fired,FALSE), COALESCE(is_super_admin,FALSE) FROM users WHERE user_id = %s FOR UPDATE", (uid,))
                 current = cur.fetchone()
                 if not current:
@@ -260,8 +260,6 @@ def _sync_update_user(uid, updates):
                 effective_guest = _private_guest_position(updates.get("position", current[0]))
                 if "guest_control_access" in updates and (type(updates["guest_control_access"]) is not bool or not effective_guest or current[1] or current[2]):
                     return "invalid_guest_control_access"
-                if "control_receipts_view" in updates and (type(updates["control_receipts_view"]) is not bool or current[1] or (effective_guest and updates["control_receipts_view"])):
-                    return "invalid_receipts_access"
                 if previous_guest and not effective_guest:
                     cur.execute("UPDATE users SET permissions = COALESCE(permissions,'{}'::jsonb) - 'control_access' WHERE user_id = %s", (uid,))
             for k, v in updates.items():
@@ -289,11 +287,6 @@ def _sync_update_user(uid, updates):
                         '{control_access}', 'true'::jsonb, true) WHERE user_id = %s""", (uid,))
                 else:
                     cur.execute("UPDATE users SET permissions = COALESCE(permissions,'{}'::jsonb) - 'control_access' WHERE user_id = %s", (uid,))
-            if "control_receipts_view" in updates:
-                if updates["control_receipts_view"]:
-                    cur.execute("UPDATE users SET permissions=jsonb_set(COALESCE(permissions,'{}'::jsonb), '{control_receipts_view}', 'true'::jsonb,true) WHERE user_id=%s", (uid,))
-                else:
-                    cur.execute("UPDATE users SET permissions=COALESCE(permissions,'{}'::jsonb)-'control_receipts_view' WHERE user_id=%s", (uid,))
     return None
 
 
@@ -319,10 +312,8 @@ async def handle_admin_user_update(request):
     updates = body.get("updates") or {}
     if not isinstance(updates, dict):
         return web.json_response({"error": "invalid_updates"}, status=400)
-    if "control_receipts_view" in updates and not admin.get("is_super_admin"):
-        return denied(403)
-    if "control_receipts_view" in updates and type(updates["control_receipts_view"]) is not bool:
-        return web.json_response({"error":"invalid_receipts_access"},status=400)
+    if "control_receipts_view" in updates:
+        return web.json_response({"error": "assign_receipts_in_admin_permissions"}, status=400)
     if "guest_control_access" in updates and not _is_hr_or_super(admin):
         return denied(403)
     if "guest_control_access" in updates and type(updates["guest_control_access"]) is not bool:
@@ -459,7 +450,7 @@ def _sync_dashboard_stats(admin):
             mb_alerts = 0
             if _can_read_medbooks(admin):
                 doctors, tests, vaccines = _sync_get_medbook_refs()
-                query = ("SELECT medbook FROM users WHERE login IS NOT NULL "
+                query = ("SELECT medbook, citizenship_id FROM users WHERE login IS NOT NULL "
                          "AND COALESCE(is_fired, FALSE) = FALSE AND COALESCE(is_admin, FALSE) = FALSE "
                          "AND COALESCE(is_super_admin, FALSE) = FALSE")
                 if not _is_hr_or_super(admin):
@@ -471,7 +462,7 @@ def _sync_dashboard_stats(admin):
                     params = (admin["user_id"],)
                 cur.execute(query, params)
                 for row in cur.fetchall():
-                    status = compute_medbook_status(row[0] or {}, doctors, tests, vaccines)
+                    status = compute_medbook_status(row[0] or {}, doctors, tests, vaccines, row[1])
                     if status in ("invalid", "expiring"):
                         mb_alerts += 1
     return {
@@ -554,7 +545,7 @@ async def handle_admin_dashboard_summary(request):
                 if _can_read_medbooks(user):
                     doctors, tests, vaccines = _sync_get_medbook_refs()
                     mb_breakdown = {"ok": 0, "expiring": 0, "invalid": 0}
-                    query = ("SELECT user_id, full_name, medbook FROM users WHERE login IS NOT NULL "
+                    query = ("SELECT user_id, full_name, medbook, citizenship_id FROM users WHERE login IS NOT NULL "
                              "AND COALESCE(is_fired, FALSE) = FALSE AND COALESCE(is_admin, FALSE) = FALSE "
                              "AND COALESCE(is_super_admin, FALSE) = FALSE")
                     query += guest_filter
@@ -566,7 +557,7 @@ async def handle_admin_dashboard_summary(request):
                     cur.execute(query + " ORDER BY user_id", params)
                     prioritized = {"invalid": [], "expiring": []}
                     for employee in cur.fetchall():
-                        status = compute_medbook_status(employee["medbook"] or {}, doctors, tests, vaccines)
+                        status = compute_medbook_status(employee["medbook"] or {}, doctors, tests, vaccines, employee.get("citizenship_id"))
                         mb_breakdown[status] += 1
                         if status in prioritized:
                             total_mb_alerts += 1

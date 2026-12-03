@@ -1178,7 +1178,8 @@
             const d=res.data||{}, mapping=d.mapping||{}, methods=d.methods||[], turnover=d.turnover||{}, amounts=turnover.methods||{};
             const channels=['Зал','Доставка','Не распределено'];
             const hasAmount=m=>Object.prototype.hasOwnProperty.call(amounts,m);
-            DOM.content.innerHTML='<div class="intro"><div><h2>Типы заказов</h2><p>Назначьте канал каждому способу оплаты iiko. Изменения применяются к ранее загруженным данным.</p></div></div>'+
+            const iikoPanel=state.canCheckIiko?'<section class="panel"><h3>Подключение iiko</h3><p class="section-note">Проверка ключа, ресторанов и доступных полей отчёта. Не загружает продажи и не меняет данные.</p><button class="btn btn-primary" id="sales-iiko-check" type="button">Проверить доступ к iiko</button><p class="section-note" id="sales-iiko-check-status" role="status"></p></section>':'';
+            DOM.content.innerHTML='<div class="intro"><div><h2>Типы заказов</h2><p>Назначьте канал каждому способу оплаты iiko. Изменения применяются к ранее загруженным данным.</p></div></div>'+iikoPanel+
                 '<section class="panel"><h3>Товарооборот по каналам</h3><p class="section-note">'+esc(formatDate(from)+' — '+formatDate(to))+' · Все доступные рестораны. Предварительный расчёт до сохранения.</p><div class="executive-channel-summary" id="executive-channel-summary" aria-live="polite"></div></section>'+
                 '<section class="panel"><h3>Распределение способов оплаты</h3><p class="section-note">Неизвестные способы оплаты остаются нераспределёнными. «—» означает отсутствие записей за период.</p>'+
                 '<label class="executive-method-search">Поиск способа оплаты<input class="form-input" type="search" id="executive-method-search" placeholder="Например, Наличные"></label>'+
@@ -1187,6 +1188,16 @@
                     channels.map(t=>'<option value="'+t+'" '+((mapping[m]||'Не распределено')===t?'selected':'')+'>'+t+'</option>').join('')+'</select></td></tr>').join('')+
                 (turnover.unidentified_sales?'<tr><td>Способ оплаты не указан</td><td class="executive-amount">'+money(turnover.unidentified_sales)+'</td><td>Не распределено</td></tr>':'')+
                 '</tbody></table></div>'+(d.can_edit?'<button class="btn btn-primary" id="save-order-types">Сохранить настройки</button>':'<p class="section-note">Редактирование доступно администратору сети.</p>')+'</section>';
+            const iikoButton=document.getElementById('sales-iiko-check');
+            if(iikoButton)iikoButton.addEventListener('click',async()=>{
+                const result=document.getElementById('sales-iiko-check-status');
+                iikoButton.disabled=true;result.textContent='Проверяю доступ…';
+                try {
+                    const value=await apiFetch('/api/sales/iiko/check',{method:'POST',body:'{}'});
+                    result.textContent='Доступ подтверждён: организаций '+value.organizations+', полей отчёта продаж '+value.fields+'. Продажи не загружены.';
+                } catch(e) {result.textContent=e.message==='unauthorized'?'Сессия завершена. Войди снова.':e.message;}
+                finally {iikoButton.disabled=false;}
+            });
             const selects=Array.from(DOM.content.querySelectorAll('.order-type-select'));
             const preview=()=>{
                 const totals=Object.fromEntries(channels.map(c=>[c,0]));
@@ -1621,6 +1632,7 @@
         if (!state.token) { showSalesLogin(); return; }
         try {
             const meRes = await apiFetch('/api/sales/me', {method:'POST',body:'{}'});
+            state.canCheckIiko=meRes.can_check_iiko===true;
             executiveLayoutScope=typeof meRes.layout_scope==='string'&&/^[0-9]+$/.test(meRes.layout_scope)?meRes.layout_scope:'legacy';
             DOM.adminAvatar.textContent = (meRes.full_name || 'W').charAt(0).toUpperCase();
         } catch (_) { showSalesLogin('Войдите по логину и паролю'); return; }

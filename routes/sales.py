@@ -13,6 +13,7 @@ import secrets
 import hashlib
 import logging
 import math
+import time
 from datetime import datetime, date, timedelta
 from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
@@ -29,6 +30,8 @@ from middleware.rate_limit import get_client_ip
 from utils.security import validate_login_data, verify_password, _check_rate_limit, _reset_rate_limit
 from routes.auth import _sync_get_user_by_login
 from utils.auth_helpers import _is_tu, _sync_get_tu_rests
+
+from scripts import check_iiko_sales_access as iiko_probe
 
 routes = web.RouteTableDef()
 
@@ -141,7 +144,38 @@ async def sales_logout(request: web.Request) -> web.Response:
 @sales_required
 async def sales_me(request: web.Request) -> web.Response:
     user = request["user"]
-    return web.json_response({"success": True, "full_name": user.get("full_name") or "", "layout_scope": str(user["user_id"])}, headers={"Cache-Control": "no-store"})
+    return web.json_response({"success": True, "full_name": user.get("full_name") or "", "layout_scope": str(user["user_id"]), "can_check_iiko": user.get("is_super_admin") is True}, headers={"Cache-Control": "no-store"})
+
+
+# This endpoint is opt-in per click and never runs at startup or writes Sales data.
+_iiko_next_check = 0.0
+_iiko_check_running = False
+
+
+@routes.post("/api/sales/iiko/check")
+@sales_required
+async def sales_iiko_check(request: web.Request) -> web.Response:
+    global _iiko_next_check, _iiko_check_running
+    headers = {"Cache-Control": "no-store"}
+    if request["user"].get("is_super_admin") is not True:
+        return web.json_response({"error": "Проверка доступна только супер-администратору."}, status=403, headers=headers)
+    now = time.monotonic()
+    if _iiko_check_running or now < _iiko_next_check:
+        return web.json_response({"error": "Проверка только что запускалась. Повторите через минуту."}, status=429, headers={**headers, "Retry-After": "60"})
+    try:
+        values = iiko_probe.credentials(interactive=False)
+    except iiko_probe.ProbeError:
+        return web.json_response({"error": "Контейнер не получил все три секрета iiko."}, status=503, headers=headers)
+    _iiko_next_check = now + 60
+    _iiko_check_running = True
+    try:
+        organizations, fields = await asyncio.to_thread(iiko_probe.check_access, values, timeout=8)
+    except iiko_probe.ProbeError as error:
+        # ProbeError is formed locally; iiko response bodies are never exposed.
+        return web.json_response({"error": str(error)}, status=502, headers=headers)
+    finally:
+        _iiko_check_running = False
+    return web.json_response({"success": True, "organizations": organizations, "fields": fields}, headers=headers)
 
 
 def _to_date(val):

@@ -171,6 +171,10 @@ def run_migrations():
                 cur.execute((migrations / "020_timesheet_legacy_payout_periods.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "021_timesheet_cell_edits.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "022_timesheet_payment_policy_hold.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "024_timesheet_tu_approval.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "025_timesheet_supplement_workflow.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "026_timesheet_finance_directories.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "027_timesheet_workspace_settings.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "007_control_sessions.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "008_control_templates.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "009_control_checks.sql").read_text(encoding="utf-8"))
@@ -200,6 +204,9 @@ def run_migrations():
                 cur.execute((migrations / "032_control_receipt_uploads.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "033_mobile_sessions.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "023_sales_daily_plans.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "033_admin_platform_grants.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "034_medbook_test_rules.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "035_control_photo_gallery_capacity.sql").read_text(encoding="utf-8"))
                 cur.execute("SELECT 1 FROM users LIMIT 1")
                 if cur.fetchone() is None:
                     if not config.LOGIN_RE.fullmatch(config.ADMIN_LOGIN):
@@ -278,6 +285,9 @@ async def security_headers_middleware(request, handler):
         "connect-src 'self' https://fonts.googleapis.com; "
         "frame-ancestors 'none'; child-src 'none';"
     )
+    if request.path in ("/control/mobile", "/control/mobile/"):
+        # Authenticated evidence is rendered from same-document object URLs.
+        csp = csp.replace("img-src 'self' data:", "img-src 'self' data: blob:")
     if request.path == "/control/operational":
         csp = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; "
                "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self';")

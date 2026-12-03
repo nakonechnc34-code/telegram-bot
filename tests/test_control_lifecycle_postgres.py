@@ -51,7 +51,7 @@ def test_audit_correction_lifecycle():
                 await conn.execute("INSERT INTO control_sessions(token_hash,user_id,client_kind) VALUES($1,$2,$3)",
                                    hashlib.sha256(tokens[name].encode()).hexdigest(),uid,kind)
             image = io.BytesIO()
-            Image.new("RGB",(16,16),"white").save(image,format="PNG")
+            Image.new("RGB",(640,320),"white").save(image,format="PNG")
             photo = base64.b64encode(image.getvalue()).decode()
             definition = {"title":"CI аудит","category":"audit","sections":[{"title":"Кухня","questions":[
                 {"text":"Температура","type":"temperature","weight":5,"lower":0,"upper":5,
@@ -87,26 +87,54 @@ def test_audit_correction_lifecycle():
                 await call(control.complete_check,"checks/complete",tokens["worker"],{"id":cid,"revision":1,"answers":answers},400)
                 upload = {"id":cid,"revision":1,"question_key":"0:0","photo":photo,
                           "gallery_slot":0,"request_id":"a"*32}
-                p = await call(control.upload_check_photo,"checks/photo",tokens["worker"],upload)
+                async def upload_binary(payload, token=tokens["worker"], status=200, raw=None):
+                    raw = base64.b64decode(payload["photo"]) if raw is None else raw
+                    headers = {"Authorization": "Bearer " + token,
+                               "X-Control-Check-Id": str(payload["id"]),
+                               "X-Control-Question-Key": payload["question_key"],
+                               "X-Control-Gallery-Slot": str(payload["gallery_slot"]),
+                               "X-Control-Revision": str(payload["revision"]),
+                               "X-Control-Request-Id": payload["request_id"]}
+                    req = SimpleNamespace(app={},path="/api/control/checks/photo",
+                                          headers=headers,content_type="application/octet-stream",
+                                          content_length=len(raw),read=AsyncMock(return_value=raw))
+                    result=await control.upload_check_photo(req)
+                    assert result.status==status,(result.status,result.body)
+                    return json.loads(result.text)
+
+                p = await upload_binary(upload)
                 assert p["revision"] == 2
+                assert await upload_binary(upload) == p
+                await upload_binary(upload,tokens["foreign"],404)
+                await upload_binary(upload,status=400,raw=b"invalid data")
+                await upload_binary(upload,status=413,raw=b"x"*(5*1024*1024+1))
                 assert await call(control.upload_check_photo,"checks/photo",tokens["worker"],upload) == p
                 await call(control.upload_check_photo,"checks/photo",tokens["worker"],dict(upload,request_id="b"*32),409)
-                await call(control.upload_check_photo,"checks/photo",tokens["worker"],dict(upload,revision=2,gallery_slot=5),400)
+                await call(control.upload_check_photo,"checks/photo",tokens["worker"],dict(upload,revision=2,gallery_slot=-1),400)
+                await call(control.upload_check_photo,"checks/photo",tokens["worker"],dict(upload,revision=2,gallery_slot=32768),400)
                 revision = 2
                 ids = [str(p["id"])]
-                for slot in range(1,5):
+                for slot in range(1,13):
                     added = await call(control.upload_check_photo,"checks/photo",tokens["worker"],
                         dict(upload,revision=revision,gallery_slot=slot,request_id=format(slot,"032x")))
                     revision += 1
                     assert added["revision"] == revision
                     ids.append(str(added["id"]))
-                assert len(set(ids)) == 5
+                assert len(set(ids)) == 13
                 restored = await call(control.check_draft,"checks/draft",tokens["worker"],{"id":cid})
                 assert restored["photo_keys"] == ["0:0"]
                 assert [item["id"] for item in restored["photos"]] == ids
-                assert [item["gallery_slot"] for item in restored["photos"]] == list(range(5))
-                preview = {"id":cid,"photo_id":ids[1]}
-                assert (await call(control.draft_check_photo,"checks/draft/photo",tokens["worker"],preview)).content_type == "image/png"
+                assert [item["gallery_slot"] for item in restored["photos"]] == list(range(13))
+                preview = {"id":cid,"photo_id":ids[12]}
+                original = await call(control.draft_check_photo,"checks/draft/photo",tokens["worker"],preview)
+                assert original.content_type == "image/png"
+                assert Image.open(io.BytesIO(original.body)).size == (640, 320)
+                thumb_request = dict(preview, thumbnail=True)
+                thumbnail = await call(control.draft_check_photo,"checks/draft/photo",tokens["worker"],thumb_request)
+                assert Image.open(io.BytesIO(thumbnail.body)).size == (240, 120)
+                assert "no-store" in thumbnail.headers["Cache-Control"]
+                await call(control.draft_check_photo,"checks/draft/photo",tokens["worker"],dict(preview,thumbnail="true"),400)
+                await call(control.draft_check_photo,"checks/draft/photo",tokens["foreign"],thumb_request,404)
                 await call(control.draft_check_photo,"checks/draft/photo",tokens["foreign"],preview,404)
                 await call(control.draft_check_photo,"checks/draft/photo",tokens["guest"],preview,404)
                 await call(control.draft_check_photo,"checks/draft/photo",tokens["admin"],preview,403)
@@ -114,9 +142,9 @@ def test_audit_correction_lifecycle():
                 Image.new("RGB",(16,16),"red").save(other_image,format="PNG")
                 other_photo = base64.b64encode(other_image.getvalue()).decode()
                 replaced = await call(control.upload_check_photo,"checks/photo",tokens["worker"],
-                    dict(upload,revision=revision,gallery_slot=1,request_id="c"*32,photo=other_photo))
+                    dict(upload,revision=revision,gallery_slot=12,request_id="c"*32,photo=other_photo))
                 revision += 1
-                assert str(replaced["id"]) == ids[1] and replaced["revision"] == revision
+                assert str(replaced["id"]) == ids[12] and replaced["revision"] == revision
                 assert (await call(control.draft_check_photo,"checks/draft/photo",tokens["worker"],preview)).body != (await call(control.draft_check_photo,"checks/draft/photo",tokens["worker"],{"id":cid,"photo_id":ids[0]})).body
                 removal = {"id":cid,"photo_id":ids[2],"revision":revision}
                 await call(control.delete_draft_check_photo,"checks/draft/photo/delete",tokens["foreign"],removal,404)
@@ -125,14 +153,14 @@ def test_audit_correction_lifecycle():
                 await call(control.delete_draft_check_photo,"checks/draft/photo/delete",tokens["worker"],dict(removal,revision=revision-1),409)
                 removed = await call(control.delete_draft_check_photo,"checks/draft/photo/delete",tokens["worker"],removal)
                 revision += 1
-                assert removed == {"revision":revision,"question_key":"0:0","remaining":4}
+                assert removed == {"revision":revision,"question_key":"0:0","remaining":12}
                 await call(control.draft_check_photo,"checks/draft/photo",tokens["worker"],{"id":cid,"photo_id":ids[2]},404)
                 added = await call(control.upload_check_photo,"checks/photo",tokens["worker"],
                     dict(upload,revision=revision,gallery_slot=2,request_id="d"*32))
                 revision += 1
                 assert str(added["id"]) != ids[2]
                 ids[2] = str(added["id"])
-                assert await conn.fetchval("SELECT count(*) FROM control_check_photos WHERE check_id=$1",cid) == 5
+                assert await conn.fetchval("SELECT count(*) FROM control_check_photos WHERE check_id=$1",cid) == 13
                 await call(control.complete_check,"checks/complete",tokens["worker"],{"id":cid,"revision":revision-1,"answers":answers},409)
                 result = await call(control.complete_check,"checks/complete",tokens["worker"],{"id":cid,"revision":revision,"answers":answers})
                 assert result == {"score":0,"violations":1}
@@ -249,7 +277,7 @@ def test_audit_correction_lifecycle():
                 new_task=await conn.fetchval("SELECT id FROM control_tasks WHERE check_id=$1 AND report_active",cid)
                 assert new_task!=tid
                 assert await conn.fetchval("SELECT count(*) FROM control_report_versions WHERE check_id=$1",cid)==6
-                assert await conn.fetchval("SELECT count(*) FROM control_report_version_photos p JOIN control_report_versions v ON v.id=p.version_id WHERE v.check_id=$1",cid)==30
+                assert await conn.fetchval("SELECT count(*) FROM control_report_version_photos p JOIN control_report_versions v ON v.id=p.version_id WHERE v.check_id=$1",cid)==6*len(ids)
                 print("CONTROL 5.2 report revisions, archival, photo history, HR access and exclusive auditor rework verified")
                 # A guest audit must remain private on rework, even for an administrator's mobile session.
                 guest_definition={"title":"CI гостевой визит","category":"mystery_guest","sections":[{"title":"Сервис","questions":[
@@ -304,9 +332,24 @@ def test_audit_correction_lifecycle():
                 assert gt["id"] in {r["id"] for r in guest_cat["templates"]}
                 assert all(r["category"]=="mystery_guest" for r in guest_cat["templates"])
                 self_payload={"restaurant_key":"lifecycle-a","template_id":t["id"],"version":t["version"]}
-                for forbidden in ("admin","worker","foreign","denied"):
+                for forbidden in ("admin","denied"):
                     await call(control.self_start_catalog,catalog_path,tokens[forbidden],{},403)
                     await call(control.self_start_check,self_path,tokens[forbidden],self_payload,403)
+                worker_profile = await call(control.me,"me",tokens["worker"],{})
+                assert worker_profile["can_self_start"] and not worker_profile["can_assign"]
+                worker_catalog = await call(control.self_start_catalog,catalog_path,tokens["worker"],{})
+                assert [r["key"] for r in worker_catalog["restaurants"]] == ["lifecycle-a"]
+                assert all(row["category"] != "mystery_guest" for row in worker_catalog["templates"])
+                await call(control.self_start_check,self_path,tokens["foreign"],self_payload,404)
+                staff_start = await call(control.self_start_check,self_path,tokens["worker"],self_payload,201)
+                staff_id = staff_start["check"]["id"]
+                assert await conn.fetchval("SELECT self_started_by FROM control_checks WHERE id=$1",staff_id)==981002
+                staff_resume = await call(control.self_start_check,self_path,tokens["worker"],self_payload)
+                assert staff_resume["resumed"] and staff_resume["check"]["id"]==staff_id
+                sd = await call(control.check_draft,"checks/draft/save",tokens["worker"],{"id":staff_id,"revision":0,
+                    "draft":{"answers":answers,"comments":{"0:0":"Отклонение"},"index":0}})
+                sp = await call(control.upload_check_photo,"checks/photo",tokens["worker"],dict(upload,id=staff_id,revision=sd["revision"]))
+                await call(control.complete_check,"checks/complete",tokens["worker"],{"id":staff_id,"revision":sp["revision"],"answers":answers})
                 await call(control.self_start_check,self_path,tokens["auditor"],dict(self_payload,restaurant_key="lifecycle-b"),404)
                 await call(control.self_start_check,self_path,tokens["guest"],self_payload,404)
                 await call(control.self_start_check,self_path,tokens["auditor"],dict(self_payload,template_id=gt["id"],version=gt["version"]),404)
@@ -441,6 +484,40 @@ def test_audit_correction_lifecycle():
                 assert result=={"score":0,"violations":1}
                 assert await conn.fetchval("SELECT count(*) FROM control_check_drafts WHERE check_id=$1",lid)==0
                 print("CONTROL 2.0 upgrade: separate legacy drafts restored, no cross-user overwrite, completion cleanup verified")
+                # A standards specialist without a home restaurant can self-start
+                # with the existing network grant, but cannot assign other people.
+                await conn.execute("""
+                    INSERT INTO users(user_id,full_name,login,position,permissions)
+                    VALUES (981009,'CI standards specialist','lifecycle-standards','Специалист по стандартам',
+                        '{"control_access":true,"control_view_all":true}')
+                """)
+                specialist_token = "m"*64
+                await conn.execute("INSERT INTO control_sessions(token_hash,user_id,client_kind) VALUES($1,981009,'mobile')",
+                    hashlib.sha256(specialist_token.encode()).hexdigest())
+                specialist = await call(control.me,"me",specialist_token,{})
+                assert specialist["can_self_start"] and not specialist["can_assign"]
+                await conn.execute("""
+                    INSERT INTO restaurants(key,name,force_status)
+                    VALUES ('lifecycle-closed','CI closed','closed'),('lifecycle-office','Офис','open')
+                """)
+                catalog = await call(control.self_start_catalog,catalog_path,specialist_token,{})
+                keys = {r["key"] for r in catalog["restaurants"]}
+                assert {"lifecycle-a","lifecycle-b"} <= keys
+                assert not keys & {"lifecycle-closed","lifecycle-office"}
+                assert legacy_template["id"] in {r["id"] for r in catalog["templates"]}
+                assert all(r["category"]!="mystery_guest" for r in catalog["templates"])
+                body = {"restaurant_key":"lifecycle-b","template_id":legacy_template["id"],"version":legacy_template["version"]}
+                result = await call(control.self_start_check,self_path,specialist_token,body,201)
+                own_id = result["check"]["id"]
+                assert await conn.fetchval("SELECT self_started_by FROM control_checks WHERE id=$1",own_id)==981009
+                await call(control.check_draft,"checks/draft",tokens["foreign"],{"id":own_id},404)
+                staff_answers = {"0:0":{"value":"yes","comment":""}}
+                staff_draft = await call(control.check_draft,"checks/draft/save",specialist_token,
+                    {"id":own_id,"revision":0,"draft":{"answers":staff_answers,"comments":{},"index":0}})
+                done = await call(control.complete_check,"checks/complete",specialist_token,
+                    {"id":own_id,"revision":staff_draft["revision"],"answers":staff_answers})
+                assert done["score"]==100
+
 
         finally:
             await tx.rollback()
@@ -863,7 +940,8 @@ def test_private_auditor_receipts():
                 if "offset" in body:
                     headers.update({"X-Control-Chunk-Offset":str(body["offset"]),
                         "X-Control-Upload-Length":str(body["total"]),
-                        "X-Control-Replace-Upload":"1" if body.get("replace") else "0"})
+                        "X-Control-Replace-Upload":"1" if body.get("replace") else "0",
+                        "X-Control-Finalize-Upload":"1" if body.get("finalize") else "0"})
             req=SimpleNamespace(app={},path="/api/control/"+path,
                 headers=headers,content_type="application/octet-stream" if binary else "application/json",
                 json=AsyncMock(return_value=body),read=AsyncMock(return_value=body.get("receipt",b"")),
@@ -955,6 +1033,7 @@ def test_private_auditor_receipts():
                 limit=control.RECEIPT_CHUNK_BYTES
                 assert limit<len(raw)<2*limit
                 first={"id":cid,"expected_key":None,"receipt_key":"c"*32,"offset":0,"total":len(raw),"receipt":raw[:limit],"replace":True}
+                await call(control.draft_receipt,"checks/draft/receipt","auditor",dict(first,finalize=True),400,binary=True)
                 final={"id":cid,"expected_key":None,"receipt_key":"c"*32,"upload_length":len(raw)}
                 await call(control.draft_receipt,"checks/draft/receipt","foreign",first,403,binary=True)
                 assert (await call(control.draft_receipt,"checks/draft/receipt","auditor",first,binary=True))["offset"]==limit
@@ -966,8 +1045,10 @@ def test_private_auditor_receipts():
                 assert "receipt_key" not in await call(control.check_draft,"checks/draft","mobile",{"id":cid})
                 await call(control.receipt_file,"receipts/file","admin",{"id":str(cid)},404)
                 second=dict(first,offset=limit,receipt=raw[limit:],replace=False)
-                assert (await call(control.draft_receipt,"checks/draft/receipt","auditor",second,binary=True))["offset"]==len(raw)
-                assert (await call(control.draft_receipt,"checks/draft/receipt","auditor",second,binary=True))["offset"]==len(raw)
+                second["finalize"]=True
+                ack={"offset":len(raw),"receipt_key":"c"*32}
+                assert await call(control.draft_receipt,"checks/draft/receipt","auditor",second,binary=True)==ack
+                assert await call(control.draft_receipt,"checks/draft/receipt","auditor",second,binary=True)==ack
                 assert (await call(control.draft_receipt,"checks/draft/receipt","auditor",final))["receipt_key"]=="c"*32
                 assert (await call(control.draft_receipt,"checks/draft/receipt","auditor",final))["receipt_key"]=="c"*32
                 assert await conn.fetchval("SELECT count(*) FROM control_receipt_uploads WHERE check_id=$1",cid)==0

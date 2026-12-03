@@ -124,12 +124,12 @@ function workspaceAssignedPermission(permissions, key) {
     if(!p||typeof p!=='object'||Array.isArray(p)||!Object.hasOwn(p,key))return false;
     const value=p[key];
     // Sales and CONTROL require literal boolean true. Other grants follow the server's legacy parser.
-    if(['sales_access','control_access','control_view_all','control_manage','control_receipts_view'].includes(key))return value===true;
+    if(['admin_access','academy_access','sales_access','control_access','control_view_all','control_manage','control_receipts_view'].includes(key))return value===true;
     return value===true||value===1||value==='1'||(typeof value==='string'&&value.toLowerCase()==='true');
 }
 function hasPerm(perm) {
     if (!ME) return false;
-    if (['sales_access','timesheet_access','control_access','control_view_all','control_manage'].includes(perm)) {
+    if (['admin_access','academy_access','academy_edit','sales_access','timesheet_access','control_access','control_view_all','control_manage','control_receipts_view'].includes(perm)) {
         return ['role','direct'].includes(workspacePermissionCell(ME,perm));
     }
     if (ME.is_super_admin || isHR()) return true;
@@ -431,7 +431,7 @@ function workspaceUserColumns(table, hidden) {
 }
 
 async function loadUsers(options = {}) {
-    let restaurantKey = typeof options?.restaurantKey === 'string' ? options.restaurantKey : '';
+    const initialRestaurantKey = typeof options?.restaurantKey === 'string' ? options.restaurantKey : '';
     const restaurantName = typeof options?.restaurantName === 'string' ? options.restaurantName : '';
     const canCreate = hasPerm('users_create');
 
@@ -443,14 +443,17 @@ async function loadUsers(options = {}) {
                     <button class="subtab" data-tab="fired">Уволенные</button>
                 </div>
                 <div style="display:flex;gap:12px;">
-                    <input class="form-input" id="users-search" placeholder="Поиск по ФИО, логину..." style="width:280px; border-radius:30px; padding:12px 20px;">
+                    <input class="form-input" id="users-search" aria-label="Поиск сотрудников" placeholder="Поиск по ФИО, логину..." style="width:280px; border-radius:30px; padding:12px 20px;">
                     ${canCreate ? '<button class="btn btn--primary" onclick="openAddUser()">Добавить</button>' : ''}
                 </div>
             </div>
             <div class="workspace-view-toolbar">
+                <select class="form-select" id="users-position-filter" aria-label="Должность" disabled><option value="">Все должности</option></select>
+                <select class="form-select" id="users-restaurant-filter" aria-label="Ресторан" disabled><option value="">Все рестораны</option></select>
+                <button type="button" class="btn btn--sm btn--ghost" id="users-reset-filters" disabled>Сбросить фильтры</button>
+                <span id="users-result-count" class="workspace-audit-count" role="status"></span>
                 <details id="wk-users-columns"><summary>Столбцы</summary><div class="workspace-column-options">${[[0,'Логин'],[2,'Должность'],[3,'Ресторан'],[4,'Статус']].map(([i,label])=>`<label><input type="checkbox" data-wk-column="${i}"> ${label}</label>`).join('')}<button type="button" class="btn btn--sm btn--ghost" id="wk-users-columns-reset">Все столбцы</button></div></details>
             </div>
-            ${restaurantKey ? `<div class="workspace-scope" id="users-restaurant-scope"><span>Ресторан: <strong>${esc(restaurantName || restaurantKey)}</strong></span><button type="button" class="btn btn--sm btn--ghost" id="users-clear-restaurant">Сбросить фильтр</button></div>` : ''}
             <div class="table-wrap">
                 <table class="t">
                     <thead>
@@ -471,6 +474,15 @@ async function loadUsers(options = {}) {
     let currentTab = 'active';
     let hiddenColumns = workspaceReadColumns();
     let currentSearch = typeof options?.search === 'string' ? options.search.slice(0,100) : '';
+    let linkedRestaurantKey = initialRestaurantKey;
+    let restaurantKey = initialRestaurantKey;
+    let position = '';
+    const positionFilter = $('users-position-filter');
+    const restaurantFilter = $('users-restaurant-filter');
+    const resetFilters = $('users-reset-filters');
+    const resultCount = $('users-result-count');
+    const searchInput = $('users-search');
+    let timer = null;
     const table = $('users-table');
     const sessionToken = getToken();
     let requestId = 0;
@@ -485,27 +497,46 @@ async function loadUsers(options = {}) {
         workspaceSaveColumns(hiddenColumns);syncColumns();
     });
     $('wk-users-columns-reset').addEventListener('click',()=>{hiddenColumns=[];workspaceSaveColumns([]);syncColumns();});
-    $('users-clear-restaurant')?.addEventListener('click', () => {
-        restaurantKey = '';
-        $('users-restaurant-scope')?.remove();
-        loadUsersTable();
+    const updateReset = () => {
+        resetFilters.disabled = !currentSearch && !position && !restaurantKey;
+    };
+    const reload = () => {
+        clearTimeout(timer);
+        updateReset();
+        return loadUsersTable();
+    };
+    positionFilter.addEventListener('change', () => {
+        position = positionFilter.value;
+        reload();
+    });
+    restaurantFilter.addEventListener('change', () => {
+        restaurantKey = restaurantFilter.value;
+        linkedRestaurantKey = '';
+        reload();
+    });
+    resetFilters.addEventListener('click', () => {
+        position = restaurantKey = linkedRestaurantKey = currentSearch = '';
+        positionFilter.value = restaurantFilter.value = searchInput.value = '';
+        searchInput.focus();
+        reload();
     });
 
-    document.querySelectorAll('[data-tab]').forEach(btn => {
+    const tabs = [...$('page-content').querySelectorAll('[data-tab]')];
+    tabs.forEach(btn => {
         btn.addEventListener('click', () => {
-            document.querySelectorAll('[data-tab]').forEach(b => b.classList.remove('active'));
-            btn.classList.add('active');
+            tabs.forEach(b => b.classList.toggle('active', b === btn));
             currentTab = btn.dataset.tab;
-            loadUsersTable();
+            reload();
         });
     });
 
-    const searchInput = $('users-search');
     searchInput.value = currentSearch;
-    let timer = null;
+    updateReset();
     searchInput.addEventListener('input', () => {
         currentSearch = searchInput.value;
+        ++requestId;
         clearTimeout(timer);
+        updateReset();
         timer = setTimeout(loadUsersTable, 250);
     });
 
@@ -515,9 +546,43 @@ async function loadUsers(options = {}) {
         const ticket = ++requestId;
         if (!table.isConnected || getToken() !== sessionToken) return;
         try {
-            const data = await cachedApi('/api/admin/users', { search: currentSearch, fired: currentTab === 'fired' }, 5000);
+            const search = currentSearch.trim();
+            const fired = currentTab === 'fired';
+            // Build choices from the authorized list for this tab, not just the search hits.
+            const allRows = cachedApi('/api/admin/users', { search: '', fired }, 5000);
+            const [all, data] = await Promise.all([
+                allRows,
+                search ? cachedApi('/api/admin/users', { search, fired }, 5000) : allRows,
+            ]);
             if (!table.isConnected || ticket !== requestId || getToken() !== sessionToken) return;
-            const users = (data.users || []).filter(u => !restaurantKey || u.restaurant_key === restaurantKey);
+
+            const positions = new Map();
+            const restaurants = new Map();
+            for (const user of all.users || []) {
+                if (user.position) positions.set(user.position, user.position);
+                if (user.restaurant_key && user.restaurant_name) {
+                    restaurants.set(user.restaurant_key, user.restaurant_name);
+                }
+            }
+            if (linkedRestaurantKey && !restaurants.has(linkedRestaurantKey)) {
+                restaurants.set(linkedRestaurantKey, restaurantName || linkedRestaurantKey);
+            }
+            function setChoices(select, choices, defaultLabel, selected) {
+                const sorted = [...choices].sort((a, b) => a[1].localeCompare(b[1], 'ru'));
+                select.replaceChildren(new Option(defaultLabel, ''),
+                    ...sorted.map(([key, name]) => new Option(name, key)));
+                select.value = choices.has(selected) ? selected : '';
+                select.disabled = !choices.size;
+                return select.value;
+            }
+            position = setChoices(positionFilter, positions, 'Все должности', position);
+            restaurantKey = setChoices(restaurantFilter, restaurants, 'Все рестораны', restaurantKey);
+            updateReset();
+
+            const matchingFilters = user => (!position || user.position === position)
+                && (!restaurantKey || user.restaurant_key === restaurantKey);
+            const users = (data.users || []).filter(matchingFilters);
+            resultCount.textContent = `Показано: ${users.length} из ${(all.users || []).length}`;
             const tbody = table;
 
             tbody.innerHTML = users.map((u, i) => {
@@ -560,13 +625,14 @@ async function loadUsers(options = {}) {
                         </div>
                     </td>
                 </tr>`;
-            }).join('') || '<tr><td colspan="6" style="text-align:center;color:var(--text-sec);padding:40px;">Нет сотрудников</td></tr>';
+            }).join('') || `<tr><td colspan="6" style="text-align:center;color:var(--text-sec);padding:40px;">${search || position || restaurantKey ? 'По заданным условиям сотрудники не найдены' : 'Нет сотрудников'}</td></tr>`;
             syncColumns();
             tbody.querySelectorAll('[data-user-card]').forEach(button => button.addEventListener('click', () => {
                 if (table.isConnected && getToken() === sessionToken) openWorkspaceUserCard(users[Number(button.dataset.userCard)]);
             }));
         } catch (e) {
             if (!table.isConnected || ticket !== requestId || getToken() !== sessionToken) return;
+            resultCount.textContent = '';
             table.innerHTML = `<tr><td colspan="6" style="text-align:center;color:var(--text-sec);padding:40px;">Ошибка: ${esc(e.message)}</td></tr>`;
         }
     }
@@ -688,9 +754,8 @@ async function openEditUser(uid) {
             <div class="form-group"><label>Табельный номер</label><input class="form-input" id="ed-persnum" value="${esc(user.personnel_number||'')}"></div>
             <div class="form-group"><label>Тип оплаты</label><select class="form-select" id="ed-payment"><option value="hourly" ${user.payment_type==='hourly'?'selected':''}>Почасовая</option><option value="fixed" ${user.payment_type==='fixed'?'selected':''}>Фиксированный оклад</option></select></div>
         </div>
-        ${isSuperAdmin() && !user.is_super_admin ? `<div class="form-group"><label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="ed-isadmin" ${user.is_admin?'checked':''}> Права администратора</label></div>` : ''}
+        ${isSuperAdmin() && !user.is_super_admin ? `<div class="form-group"><label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="ed-isadmin" ${user.is_admin?'checked':''}> Права администратора</label><p class="form-hint">Вход в платформы назначается отдельно в разделе «Администраторы».</p></div>` : ''}
         ${(isSuperAdmin() || isHR()) && !user.is_super_admin && !user.is_fired ? `<div class="form-group" id="ed-guest-control-group" hidden><label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="ed-guest-control" ${user.permissions?.control_access===true?'checked':''}> Доступ к WOKKER CONTROL</label><p class="form-hint">Разрешает вход тайному гостю и назначение проверок. Не выдаёт права администратора.</p></div>` : ''}
-        ${isSuperAdmin() && !user.is_fired ? (user.is_super_admin ? `<div class="form-group"><label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" checked disabled> CONTROL: просмотр и скачивание чеков</label><p class="form-hint">Полный доступ по роли супер-администратора.</p></div>` : `<div class="form-group"><label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="ed-receipts" ${workspaceAssignedPermission(user.permissions,"control_receipts_view")?'checked':''}> CONTROL: просмотр и скачивание чеков</label><p class="form-hint">Отдельное право. Не предоставляет вход в CONTROL или доступ к другим ресторанам.</p></div>`) : ''}
         <div class="form-hint" id="ed-error"></div>
     `, `<button class="btn btn--ghost" onclick="closeModal()">Отмена</button><button class="btn btn--primary" id="ed-save">Сохранить</button>`);
 
@@ -721,7 +786,6 @@ async function openEditUser(uid) {
         const pw = $('ed-password').value; if (pw) updates.password = pw;
         if (isSuperAdmin() && !user.is_super_admin && $('ed-isadmin').checked!==!!user.is_admin) updates.is_admin = $('ed-isadmin').checked;
         if (guestSelected() && $('ed-guest-control')) updates.guest_control_access = $('ed-guest-control').checked;
-        if ($('ed-receipts') && $('ed-receipts').checked!==workspaceAssignedPermission(user.permissions,'control_receipts_view')) updates.control_receipts_view=$('ed-receipts').checked;
         try {
             await api('/api/admin/user/update', { user_id: uid, updates });
             clearCache();
@@ -865,20 +929,27 @@ async function loadMedbooks(options = {}) {
             const type = typeMap[_medTab];
             $('med-content').innerHTML = `
                 <div style="margin-bottom:16px;">
-                    ${canManage ? `<button class="btn btn--primary" onclick="openAddMedDir('${type}')">Добавить ${typeLabel[_medTab].toLowerCase()}</button>` : ''}
+                    ${canManage ? `<button type="button" class="btn btn--primary" id="med-dir-add">Добавить ${typeLabel[_medTab].toLowerCase()}</button>` : ''}
                 </div>
                 <div class="table-wrap">
-                    <table class="t"><thead><tr><th>Название</th><th>Срок (мес)</th><th>Обяз.</th><th>Действия</th></tr></thead>
-                    <tbody>${list.map(item => `<tr>
-                        <td style="font-weight:600;">${esc(item.name)}</td><td>${item.validity_months||'—'}</td>
-                        <td>${item.required ? '<span class="tag tag--green">Да</span>' : '<span class="tag tag--amber">Нет</span>'}</td>
+                    <table class="t"><thead><tr><th>Название</th><th>Срок действия</th><th>Обязательность</th><th>Действия</th></tr></thead>
+                    <tbody>${list.map((item, index) => `<tr>
+                        <td style="font-weight:600;">${esc(item.name)}</td><td>${type === 'test' && item.validity_months === null ? 'Без срока' : esc(item.validity_months ? item.validity_months + ' мес.' : '—')}</td>
+                        <td>${type === 'test'
+                            ? esc(item.requirement_scope === 'selected' ? `По гражданству (${item.citizenship_ids?.length || 0})`
+                                : item.requirement_scope === 'optional' ? 'Нет' : 'Для всех')
+                            : item.required ? '<span class="tag tag--green">Да</span>' : '<span class="tag tag--amber">Нет</span>'}</td>
                         <td>
                             <div style="display:flex; gap:8px; white-space:nowrap;">
-                                ${canManage ? `<button class="btn btn--sm btn--outline" onclick="editMedDirItem(${item.id},'${type}','${esc(item.name)}',${item.validity_months||0},${item.required})">Изменить</button>
+                                ${canManage ? `<button type="button" class="btn btn--sm btn--outline" data-med-dir-edit="${index}">Изменить</button>
                                 <button class="btn btn--sm btn--outline-danger" onclick="deleteMedDirItem('${type}',${item.id})">Удалить</button>` : ''}
                             </div>
                         </td>
                     </tr>`).join('') || '<tr><td colspan="4" style="text-align:center;padding:40px;">Пусто</td></tr>'}</tbody></table></div>`;
+            $('med-dir-add')?.addEventListener('click', () => openMedReference(type));
+            $('med-content').querySelectorAll('[data-med-dir-edit]').forEach(button => {
+                button.addEventListener('click', () => openMedReference(type, list[Number(button.dataset.medDirEdit)]));
+            });
         }
     }
 }
@@ -893,9 +964,16 @@ async function openEditMedbook(uid) {
 
     const renderSection = (list, source) => list.map(item => {
         const dateStr = (medbook[source] && medbook[source][item.id]) || '';
-        return `<div class="form-group"><label>${esc(item.name)}${item.required ? ' *' : ''}</label>
-            <input class="form-input med-date" data-src="${source}" data-id="${item.id}" value="${esc(dateStr)}" placeholder="ДД.ММ.ГГГГ">
-            <div class="form-hint med-status" data-msrc="${source}" data-mid="${item.id}"></div></div>`;
+        const isTest = source === 'tests';
+        const hints = {expired:'Просрочен', expiring:'Скоро истекает', invalid_date:'Некорректная дата'};
+        const status = isTest && (item.status === 'missing'
+            ? (item.required ? 'Обязательный анализ не внесён' : 'Не обязателен')
+            : hints[item.status]);
+        const labelId = `med-date-${source}-${Number(item.id)}`;
+        return `<div class="form-group"><label for="${labelId}">${esc(item.name)}${item.required ? ' *' : ''}</label>
+            <input id="${labelId}" class="form-input med-date" data-src="${source}" data-id="${Number(item.id)}" value="${esc(dateStr)}" placeholder="ДД.ММ.ГГГГ">
+            ${isTest && item.validity_months === null ? '<div class="form-hint">Без срока действия</div>' : ''}
+            ${status ? `<div class="form-hint med-status ${item.required ? 'error' : ''}">${status}</div>` : ''}</div>`;
     }).join('');
 
     openModal('Медкнижка: ' + (user.full_name||''), `
@@ -924,43 +1002,81 @@ async function openEditMedbook(uid) {
     });
 }
 
-async function openAddMedDir(type) {
-    const labels = { doctor:'Врача', test:'Анализ', vaccine:'Вакцину' };
-    openModal(`Добавить ${labels[type]}`, `
-        <div class="form-group"><label>Название</label><input class="form-input" id="med-dir-name" maxlength="100"></div>
-        <div class="form-group"><label>Срок действия (месяцев)</label><input class="form-input" id="med-dir-months" type="number" value="12" min="1" max="120"></div>
-        <label style="display:flex;align-items:center;gap:8px;margin-bottom:16px;cursor:pointer;"><input type="checkbox" id="med-dir-required" checked> <span>Обязательный</span></label>
-        <div class="form-hint" id="med-dir-error"></div>
-    `, `<button class="btn btn--ghost" onclick="closeModal()">Отмена</button><button class="btn btn--primary" id="med-dir-save">Сохранить</button>`);
-    $('med-dir-save').addEventListener('click', async () => {
-        const errEl = $('med-dir-error'); errEl.textContent = '';
+async function openMedReference(type, item = null) {
+    const labels = { doctor:['Добавить врача','Редактировать врача'], test:['Добавить анализ','Редактировать анализ'], vaccine:['Добавить вакцину','Редактировать вакцину'] };
+    const isTest = type === 'test';
+    const root = $('med-content');
+    const token = getToken();
+    let citizenships = [];
+    if (isTest) {
+        try {
+            citizenships = (await api('/api/admin/citizenships', {})).citizenships || [];
+        } catch (e) {
+            if (root?.isConnected && token === getToken()) toast('Не удалось загрузить список гражданств', 'error');
+            return;
+        }
+        if (!root?.isConnected || token !== getToken() || _medTab !== 'tests') return;
+    }
+    const withoutExpiry = isTest && item?.validity_months === null;
+    const scope = item?.requirement_scope === 'legacy' ? 'all' : (item?.requirement_scope || 'all');
+    const selectedIds = new Set(item?.citizenship_ids || []);
+    openModal(labels[type][item ? 1 : 0], `
+        <div class="form-group"><label for="med-dir-name">Название</label><input class="form-input" id="med-dir-name" value="${esc(item?.name || '')}" maxlength="100"></div>
+        <div class="form-group"><label for="med-dir-months">Срок действия (месяцев)</label><input class="form-input" id="med-dir-months" type="number" value="${esc(item?.validity_months ?? (withoutExpiry ? '' : 12))}" min="1" max="120" ${withoutExpiry ? 'disabled' : ''}></div>
+        ${isTest ? `
+            <div class="form-group"><label><input type="checkbox" id="med-dir-no-expiry" ${withoutExpiry ? 'checked' : ''}> Без срока действия</label></div>
+            <div class="form-group"><label for="med-dir-scope">Кому обязателен</label>
+                <select class="form-select" id="med-dir-scope">
+                    ${[['all','Всем сотрудникам'],['selected','Только выбранным гражданствам'],['optional','Никому (необязательный)']].map(([value,label]) =>
+                        `<option value="${value}" ${scope === value ? 'selected' : ''}>${label}</option>`).join('')}
+                </select>
+            </div>
+            <fieldset id="med-dir-citizenships" class="form-group" ${scope === 'selected' ? '' : 'hidden'}>
+                <legend>Гражданства</legend>
+                ${citizenships.map(c => `<label class="med-rule-citizenship"><input type="checkbox" name="med-dir-citizenship" value="${esc(c.id)}" ${selectedIds.has(c.id) ? 'checked' : ''}> ${esc(c.name)}</label>`).join('')
+                    || '<p class="form-hint">Сначала добавьте гражданства в справочник.</p>'}
+                <p class="form-hint">Сотрудникам без указанного гражданства это правило не применяется.</p>
+            </fieldset>` : `
+            <div class="form-group"><label><input type="checkbox" id="med-dir-required" ${!item || item.required ? 'checked' : ''}> Обязательный</label></div>`}
+        <div class="form-hint error" id="med-dir-error" role="alert"></div>
+    `, '<button class="btn btn--ghost" onclick="closeModal()">Отмена</button><button class="btn btn--primary" id="med-dir-save">Сохранить</button>');
+    const months = $('med-dir-months');
+    const noExpiry = $('med-dir-no-expiry');
+    const scopeField = $('med-dir-scope');
+    const save = $('med-dir-save');
+    noExpiry?.addEventListener('change', () => { months.disabled = noExpiry.checked; });
+    scopeField?.addEventListener('change', () => { $('med-dir-citizenships').hidden = scopeField.value !== 'selected'; });
+    save.addEventListener('click', async () => {
+        const errEl = $('med-dir-error');
+        errEl.textContent = '';
         const name = $('med-dir-name').value.trim();
         if (!name) { errEl.textContent = 'Введите название'; return; }
+        const validity = noExpiry?.checked ? null : months.valueAsNumber;
+        if (validity !== null && (!Number.isInteger(validity) || validity < 1 || validity > 120)) {
+            errEl.textContent = 'Укажите срок от 1 до 120 месяцев'; return;
+        }
+        const payload = { type, name, validity_months: validity };
+        if (item) payload.id = item.id;
+        if (isTest) {
+            payload.requirement_scope = scopeField.value;
+            payload.citizenship_ids = scopeField.value === 'selected'
+                ? [...$('med-dir-citizenships').querySelectorAll('input:checked')].map(input => Number(input.value))
+                : [];
+            if (scopeField.value === 'selected' && !payload.citizenship_ids.length) {
+                errEl.textContent = 'Выберите хотя бы одно гражданство'; return;
+            }
+        } else payload.required = $('med-dir-required').checked;
+        save.disabled = true;
         try {
-            await api('/api/admin/medbook/reference/add', { type, name, validity_months: parseInt($('med-dir-months').value)||12, required: $('med-dir-required').checked });
+            await api('/api/admin/medbook/reference/' + (item ? 'update' : 'add'), payload);
             clearCache();
-            toast('Добавлено', 'success'); closeModal(); loadMedbooks();
-        } catch (e) { errEl.textContent = 'Ошибка: ' + e.message; }
-    });
-}
-
-async function editMedDirItem(id, type, name, months, required) {
-    const labels = { doctor:'Врача', test:'Анализ', vaccine:'Вакцину' };
-    openModal(`Редактировать ${labels[type]}`, `
-        <div class="form-group"><label>Название</label><input class="form-input" id="ed-med-dir-name" value="${esc(name)}" maxlength="100"></div>
-        <div class="form-group"><label>Срок (месяцев)</label><input class="form-input" id="ed-med-dir-months" type="number" value="${months}" min="1" max="120"></div>
-        <label style="display:flex;align-items:center;gap:8px;margin-bottom:16px;cursor:pointer;"><input type="checkbox" id="ed-med-dir-required" ${required?'checked':''}> <span>Обязательный</span></label>
-        <div class="form-hint" id="ed-med-dir-error"></div>
-    `, `<button class="btn btn--ghost" onclick="closeModal()">Отмена</button><button class="btn btn--primary" id="ed-med-dir-save">Сохранить</button>`);
-    $('ed-med-dir-save').addEventListener('click', async () => {
-        const errEl = $('ed-med-dir-error'); errEl.textContent = '';
-        const nameVal = $('ed-med-dir-name').value.trim();
-        if (!nameVal) { errEl.textContent = 'Введите название'; return; }
-        try {
-            await api('/api/admin/medbook/reference/update', { type, id, name: nameVal, validity_months: parseInt($('ed-med-dir-months').value)||12, required: $('ed-med-dir-required').checked });
-            clearCache();
-            toast('Сохранено', 'success'); closeModal(); loadMedbooks();
-        } catch (e) { errEl.textContent = 'Ошибка: ' + e.message; }
+            if (save.isConnected && root?.isConnected && token === getToken()) {
+                toast(item ? 'Сохранено' : 'Добавлено', 'success'); closeModal(); loadMedbooks();
+            }
+        } catch (e) {
+            errEl.textContent = e.message === 'invalid_citizenships'
+                ? 'Список гражданств изменился. Откройте настройки анализа заново.' : 'Ошибка: ' + e.message;
+        } finally { save.disabled = false; }
     });
 }
 
@@ -2046,7 +2162,13 @@ function openAddCitizenship() {
 async function deleteCitizenship(id) {
     if (!confirm('Удалить?')) return;
     try { await api('/api/admin/citizenship/delete', { id }); clearCache(); toast('Удалено', 'success'); loadCitizenships(); }
-    catch (e) { toast('Ошибка: ' + e.message, 'error'); }
+    catch (e) {
+        const messages = {
+            citizenship_used_in_medbook_rules: 'Гражданство используется в правилах анализов. Сначала измените правило.',
+            citizenship_in_use: 'Гражданство используется в карточках сотрудников.',
+        };
+        toast(messages[e.message] || 'Ошибка: ' + e.message, 'error');
+    }
 }
 
 // ═══════════════════════════════════════════
@@ -2255,6 +2377,7 @@ async function loadAdmins() {
     $('page-content').innerHTML = `
         <div class="neu-card">
             <div class="neu-card__header"><div class="neu-card__header-title">Администраторы</div>${isSuperAdmin()?'<button type="button" class="btn btn--outline" id="workspace-permission-matrix">Матрица полномочий</button>':''}</div>
+            <p class="form-hint">Назначь роль в карточке сотрудника, затем выбери «Права» рядом с его именем. У супер-администратора вход во все платформы по роли.</p>
             <div id="admins-list"><div class="loading">Загрузка...</div></div>
         </div>`;
     try {
@@ -2313,7 +2436,7 @@ async function openWorkspacePermissionMatrix() {
         const keys=permissions.permissions;
         const names={role:'По роли',direct:'Назначено',none:'Нет',unknown:'Не подтверждено'};
         openModal('Матрица полномочий',
-            `<p class="workspace-matrix-note">Серверная сводка базовых разрешений и правил входа Sales, Табеля и CONTROL. Не заменяет проверку конкретной операции, территории или сессии.</p>
+            `<p class="workspace-matrix-note">Серверная сводка разрешений и правил входа в платформы WOKKER. Не заменяет проверку конкретной операции, территории или сессии.</p>
             <div class="workspace-matrix-legend"><span>По роли — наследуемое</span><span>Назначено — индивидуальное</span><span>Нет — отсутствует по этим правилам</span></div>
             <input id="wk-matrix-filter" class="form-input" placeholder="Поиск разрешения" aria-label="Поиск разрешения">
             <div class="workspace-matrix-scroll"><table class="t workspace-matrix"><thead><tr><th>Разрешение</th>${admins.map(a=>`<th>${esc(a.full_name||a.login||'—')}</th>`).join('')}</tr></thead><tbody>${keys.map(p=>`<tr data-wk-perm="${esc(p.key)}"><th scope="row">${esc(p.label||p.key)}</th>${admins.map(a=>{const state=workspacePermissionCell(a,p.key);return `<td><span class="wk-matrix-cell wk-matrix-${state}">${names[state]}</span></td>`;}).join('')}</tr>`).join('')}</tbody></table></div>`,
@@ -2343,14 +2466,17 @@ async function openEditPermissions(uid) {
     } catch (e) { toast('Ошибка загрузки списка прав', 'error'); return; }
     // Categories are presentation only. The server remains the source of permission keys.
     const groups = [
+        ['WOKKER User Admin', ['admin_access']],
+        ['WOKKER Sales', ['sales_access']],
+        ['WOKKER Табель', ['timesheet_access']],
+        ['WOKKER CONTROL', ['control_access','control_view_all','control_manage','control_receipts_view']],
+        ['WOKKER Academy', ['academy_access','academy_edit']],
         ['Сотрудники', ['users_create','users_edit','users_fire']],
         ['Медицинские книжки', ['medbook_edit','medbook_doctors_manage','medbook_tests_manage','medbook_vaccines_manage']],
         ['Рестораны и справочники', ['restaurant_tu','restaurant_create','restaurant_edit','positions_edit','citizenships_edit']],
         ['Новости и стандарты', ['news_write','news_edit','news_suggest','standards_edit']],
-        ['Коммуникации и обучение', ['faq_edit','questions_reply','certification_edit','academy_edit']],
-        ['Чек-листы', ['checklist_create','checklist_edit']],
-        ['Доступ к платформам', ['timesheet_access','sales_access']],
-        ['WOKKER CONTROL', ['control_access','control_view_all','control_manage','control_receipts_view']]
+        ['Коммуникации и обучение', ['faq_edit','questions_reply','certification_edit']],
+        ['Чек-листы', ['checklist_create','checklist_edit']]
     ];
     const known = new Set(groups.flatMap(g => g[1]));
     groups.push(['Другие разрешения', permsList.filter(p => !known.has(p.key)).map(p => p.key)]);
@@ -2363,7 +2489,7 @@ async function openEditPermissions(uid) {
             <div class="workspace-perm-grid">${list.map(p => `<label class="workspace-perm-item"><input type="checkbox" class="perm-checkbox" value="${escape(p.key)}" ${before.has(p.key) ? 'checked' : ''}><span>${escape(p.label)}</span></label>`).join('')}</div></fieldset>`;
     }).join('');
     openModal('Настройка прав администратора', `
-        <div class="workspace-perm-heading"><div><strong>${escape(meta.name)}</strong><p>Индивидуальные разрешения. Полномочия, наследуемые по роли, могут действовать независимо от этого списка.</p></div><output id="perm-count" aria-live="polite"></output></div>
+        <div class="workspace-perm-heading"><div><strong>${escape(meta.name)}</strong><p>Вход в каждую платформу назначается отдельно. Просмотр чеков требует также входа в CONTROL. Роль ограничивает действия внутри платформы.</p></div><output id="perm-count" aria-live="polite"></output></div>
         <div class="workspace-perm-toolbar"><input class="form-input" id="perm-search" type="search" placeholder="Поиск разрешений" aria-label="Поиск разрешений"><label><input id="perm-assigned" type="checkbox"> Только назначенные</label></div>
         <div id="perm-groups">${sections}</div><p id="perm-empty" hidden>Разрешения не найдены</p><div class="form-hint error" id="perm-error" role="alert"></div>
         `, `<button class="btn btn--ghost" id="perm-cancel">Отмена</button><button class="btn btn--primary" id="perm-save">Сохранить</button>`, {wide:true});

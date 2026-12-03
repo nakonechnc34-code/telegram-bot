@@ -75,3 +75,30 @@ def test_ordinary_employee_access_flag_alone_is_insufficient(role):
 def test_super_admin_access_and_revocation():
     assert control_allowed({"is_super_admin":True})
     assert not control_allowed({"is_super_admin":True,"is_fired":True})
+
+
+@pytest.mark.parametrize(("role", "expected", "scope"), [
+    ({"is_admin": True}, True, ["a"]),
+    ({"position": "УС"}, True, ["a"]),
+    ({"position": "Аудитор"}, True, ["a"]),
+    ({"position": " Специалист  по стандартам ", "restaurant_key": None,
+      "permissions": {"control_access": True, "control_view_all": True}}, True, None),
+    ({"position": "Специалист по стандартам", "is_admin": True}, True, ["a"]),
+    ({"position": "Специалист по стандартам",
+      "permissions": {"control_view_all": True}}, False, []),
+    ({"position": "УС", "permissions": {"control_access": True, "control_view_all": True}}, True, ["a"]),
+    ({"position": "Повар", "permissions": {"control_access": True}}, False, []),
+    ({"position": "Операционный сотрудник", "permissions": {"control_access": True, "control_view_all": True}}, True, ["a"]),
+    ({"position": "Тайный гость"}, True, None),
+    ({"is_admin": True, "restaurant_key": None}, True, []),
+    ({"is_admin": True, "permissions": {}}, False, []),
+    ({"is_admin": True, "is_fired": True}, False, []),
+    ({"is_super_admin": True, "control_client_kind": "desktop"}, False, []),
+])
+def test_self_start_uses_existing_mobile_access_without_expanding_start_scope(role, expected, scope):
+    from routes.control import can_self_start, self_start_scope
+    user = {"restaurant_key": "a", "control_client_kind": "mobile",
+            "permissions": {"control_access": True}, **role}
+    assert can_self_start(user) is expected
+    if expected:
+        assert asyncio.run(self_start_scope(user)) == scope

@@ -348,3 +348,21 @@ def test_pdf_filename_contains_restaurant_audit_date_and_id_without_header_injec
     name=unquote(header.split("filename*=UTF-8''",1)[1])
     assert name=="WOKKER — Океания — Гостевой визит — 2026-11-29 — 42.pdf"
     assert not any(c in name for c in "/\\\r\n")
+
+def test_only_control_mobile_page_allows_blob_images():
+    from aiohttp import web
+    from app import security_headers_middleware
+
+    async def page(_request):
+        return web.Response(text="<html></html>", content_type="text/html")
+
+    async def run():
+        for path in ("/control/mobile", "/control/mobile/", "/control", "/control/operational", "/"):
+            response = await security_headers_middleware(SimpleNamespace(path=path), page)
+            csp = response.headers["Content-Security-Policy"]
+            directives = dict(item.strip().split(maxsplit=1) for item in csp.split(";") if item.strip())
+            assert ("blob:" in directives["img-src"].split()) == (path in ("/control/mobile", "/control/mobile/"))
+            assert all("blob:" not in value for name, value in directives.items() if name != "img-src")
+            assert "no-store" in response.headers["Cache-Control"]
+
+    asyncio.run(run())

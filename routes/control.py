@@ -1187,11 +1187,14 @@ async def receive_receipt_chunk(request,user):
         key=request.headers.get("X-Control-Receipt-Key")
         expected=request.headers.get("X-Control-Expected-Key") or None
         replace=request.headers.get("X-Control-Replace-Upload")=="1"
+        finalize=request.headers.get("X-Control-Finalize-Upload")=="1"
         if not valid_control_id(cid) or not valid_receipt_key(key) or (expected is not None and not valid_receipt_key(expected)):
             raise ValueError()
         if not 0<total<=RECEIPT_MAX_BYTES or not 0<=offset<total or offset%RECEIPT_CHUNK_BYTES:
             raise ValueError()
         length=min(RECEIPT_CHUNK_BYTES,total-offset)
+        if finalize and offset+length!=total:
+            raise ValueError()
         if request.content_length is not None and request.content_length!=length:
             raise ValueError()
         data=await request.read()
@@ -1243,6 +1246,13 @@ async def receive_receipt_chunk(request,user):
                 else:
                     return receipt_upload_error("upload_conflict",409)
     logging.info("CONTROL receipt chunk acknowledged: offset=%d total_bytes=%d elapsed_ms=%d",received,total,round((time.monotonic()-started)*1000))
+    if finalize:
+        # The last chunk is already durable. Replays can finalize without
+        # resending prior chunks, and older clients can still finalize separately.
+        result=await finish_receipt_upload(request,user,{"id":cid,"receipt_key":key,"expected_key":expected,"upload_length":total})
+        if result.status!=200:
+            return result
+        return web.json_response({"offset":received,"receipt_key":key},headers=NO_STORE)
     return web.json_response({"offset":received},headers=NO_STORE)
 
 
@@ -2193,7 +2203,7 @@ def photo_content_type(data):
         return "image/png"
     raise ValueError("invalid_photo_type")
 
-def sanitize_photo(data):
+def sanitize_photo(data, *, thumbnail=False):
     from io import BytesIO
     from PIL import Image, ImageOps
     mime = photo_content_type(data)
@@ -2202,8 +2212,12 @@ def sanitize_photo(data):
         with Image.open(BytesIO(data)) as source:
             if source.format != expected or source.width * source.height > 20_000_000 or getattr(source, "n_frames", 1) != 1:
                 raise ValueError("invalid_photo")
+            if thumbnail and expected == "JPEG":
+                source.draft("RGB", (240, 240))
             source.load()
             oriented = ImageOps.exif_transpose(source).convert("RGB")
+            if thumbnail:
+                oriented.thumbnail((240, 240), Image.Resampling.LANCZOS)
             clean = Image.new("RGB", oriented.size)
             clean.paste(oriented)
             output = BytesIO()
@@ -2214,9 +2228,9 @@ def sanitize_photo(data):
     except (OSError, SyntaxError, Image.DecompressionBombError) as exc:
         raise ValueError("invalid_photo") from exc
 
-async def safe_photo_response(data):
+async def safe_photo_response(data, *, thumbnail=False):
     try:
-        clean, mime = await asyncio.to_thread(sanitize_photo, bytes(data))
+        clean, mime = await asyncio.to_thread(sanitize_photo, bytes(data), thumbnail=thumbnail)
     except (ValueError, TypeError):
         return web.Response(status=404, headers=NO_STORE)
     return web.Response(body=clean, content_type=mime,
@@ -2231,6 +2245,9 @@ async def draft_check_photo(request):
         body = await request.json()
         cid = body["id"]
         raw = body["photo_id"]
+        thumbnail = body.get("thumbnail", False)
+        if type(thumbnail) is not bool:
+            raise ValueError()
         if not valid_control_id(cid) or not isinstance(raw, str) or not raw.isascii() or not raw.isdecimal() or len(raw)>19 or not valid_control_id(int(raw)):
             raise ValueError()
     except (ValueError, TypeError, KeyError):
@@ -2244,7 +2261,7 @@ async def draft_check_photo(request):
             photo = await conn.fetchrow("SELECT content FROM control_check_photos WHERE check_id=$1 AND id=$2", cid, int(raw))
     if not photo:
         return web.Response(status=404, headers=NO_STORE)
-    return await safe_photo_response(photo["content"])
+    return await safe_photo_response(photo["content"], thumbnail=thumbnail)
 
 
 @routes.post("/api/control/checks/draft/photo/delete")
@@ -2277,6 +2294,11 @@ async def delete_draft_check_photo(request):
     return web.json_response({"revision": revision, "question_key": removed, "remaining": remaining}, headers=NO_STORE)
 
 
+def valid_photo_slot(value):
+    # Gallery and historical versions store slots as PostgreSQL SMALLINT.
+    return type(value) is int and 0 <= value <= 32767
+
+
 @routes.post("/api/control/checks/photo")
 async def upload_check_photo(request):
     import base64
@@ -2284,20 +2306,47 @@ async def upload_check_photo(request):
     if not user:
         return web.json_response({"error":"forbidden"},status=403,headers=NO_STORE)
     try:
-        body=await request.json()
-        cid,key,encoded=body["id"],body["question_key"],body["photo"]
+        binary=getattr(request,"content_type",None)=="application/octet-stream"
+        if binary:
+            fields={"id":"X-Control-Check-Id","revision":"X-Control-Revision","gallery_slot":"X-Control-Gallery-Slot"}
+            integers={key:request.headers.get(header,"") for key,header in fields.items()}
+            if any(not value.isascii() or not value.isdecimal() or len(value)>19 for value in integers.values()):
+                raise ValueError("invalid_photo")
+            body={name:int(value) for name,value in integers.items()}
+            body.update(question_key=request.headers.get("X-Control-Question-Key"),request_id=request.headers.get("X-Control-Request-Id"))
+            if not valid_draft_revision(body["revision"]) or body["request_id"] is None:
+                raise ValueError("invalid_photo")
+        else:
+            body=await request.json()
+        cid,key=body["id"],body["question_key"]
         slot=body.get("gallery_slot",0)
         request_id=body.get("request_id")
         if request_id is not None and (not isinstance(request_id,str) or len(request_id)!=32 or any(ch not in "0123456789abcdef" for ch in request_id)):
             raise ValueError("invalid_request_id")
-        if type(slot) is not int or not 0 <= slot <= 4:
+        if not valid_photo_slot(slot):
             raise ValueError("invalid_photo_slot")
-        if not valid_control_id(cid) or not isinstance(key,str) or not isinstance(encoded,str) or len(encoded)>6990510:
+        if not valid_control_id(cid) or not isinstance(key,str) or len(key)>32:
             raise ValueError("invalid_photo")
-        data=base64.b64decode(encoded,validate=True)
+        if binary:
+            if request.content_length is not None and not 0<request.content_length<=5*1024*1024:
+                return receipt_upload_error("invalid_photo",413)
+            data=await request.read()
+        else:
+            encoded=body["photo"]
+            if not isinstance(encoded,str) or len(encoded)>6990510:
+                raise ValueError("invalid_photo")
+            data=base64.b64decode(encoded,validate=True)
         data,mime=await asyncio.to_thread(sanitize_photo,data)
+    except ConnectionError:
+        return receipt_upload_error("upload_interrupted",408)
     except (ValueError,TypeError,KeyError):
         return web.json_response({"error":"invalid_photo"},status=400,headers=NO_STORE)
+    if binary:
+        # The session may have been revoked while the device uploaded the body.
+        refreshed=await control_user(request)
+        if not refreshed or refreshed["user_id"]!=user["user_id"]:
+            return receipt_upload_error("forbidden",403)
+        user=refreshed
     scope=await restaurant_scope(user)
     async with db.get_pool(request.app).acquire() as conn:
         async with conn.transaction():
@@ -2954,7 +3003,7 @@ async def _apply_report_change(request, *, allow_legacy=False):
         photo=body.get("photo_change")
         clean=mime=None
         if photo is not None:
-            if action!="edit" or not isinstance(photo,dict) or photo.get("action") not in ("add","replace","remove") or not isinstance(photo.get("question_key"),str) or type(photo.get("gallery_slot")) is not int or not 0<=photo["gallery_slot"]<=4:
+            if action!="edit" or not isinstance(photo,dict) or photo.get("action") not in ("add","replace","remove") or not isinstance(photo.get("question_key"),str) or not valid_photo_slot(photo.get("gallery_slot")):
                 raise ValueError()
             if photo["action"]!="remove":
                 encoded=photo["photo"]
@@ -3069,16 +3118,24 @@ async def _apply_report_change(request, *, allow_legacy=False):
 
 # CONTROL 5.3 — self-start uses existing published, executable templates only.
 def can_self_start(user):
-    return bool(control_allowed(user) and mobile_session(user)
-                and (is_mystery_guest(user) or is_auditor(user) or task_manager(user) or _is_hr_or_super(user)))
+    # Self-start is a mobile executor action, not permission to assign to others.
+    return bool(control_allowed(user) and mobile_session(user))
 
 
-async def self_start_scope(conn, user):
+async def self_start_scope(user):
     if is_mystery_guest(user):
         # Network-wide restaurant selection is limited to guest self-start.
         # All other guest routes retain their existing ownership checks.
         return None
-    return await restaurant_scope(user)
+    # Standards specialists may conduct network audits when separately granted
+    # network view, without gaining the right to assign work to others.
+    position = " ".join((user.get("position") or "").casefold().split())
+    if (is_auditor(user) or position == "специалист по стандартам"
+            or task_manager(user) or _is_hr_or_super(user)):
+        return await restaurant_scope(user)
+    # A new executor can start in their own restaurant only, even when they
+    # already have broader *read* access to CONTROL.
+    return [user["restaurant_key"]] if user.get("restaurant_key") else []
 
 
 def self_template_allowed(user, definition):
@@ -3092,7 +3149,7 @@ async def self_start_catalog(request):
     if not can_self_start(user):
         return report_error("forbidden",403)
     async with db.get_pool(request.app).acquire() as conn:
-        scope=await self_start_scope(conn,user)
+        scope=await self_start_scope(user)
         restaurants=await conn.fetch("""SELECT key,name FROM restaurants
             WHERE COALESCE(force_status, 'open') <> 'closed' AND lower(btrim(key)) <> 'office' AND lower(btrim(name)) <> 'офис' AND ($1::text[] IS NULL OR key=ANY($1)) ORDER BY name,key""",scope)
         rows=await conn.fetch("""SELECT t.id,t.title,v.version,v.definition
@@ -3138,7 +3195,7 @@ async def self_start_check(request):
                 user["wokker_mobile"] = True
             if not can_self_start(user):
                 return report_error("forbidden",403)
-            scope=await self_start_scope(conn,user)
+            scope=await self_start_scope(user)
             if scope is not None and key not in scope:
                 return report_error("not_found",404)
             restaurant=await conn.fetchrow("SELECT key,name FROM restaurants WHERE key=$1 AND COALESCE(force_status, 'open') <> 'closed' AND lower(btrim(key)) <> 'office' AND lower(btrim(name)) <> 'офис'",key)

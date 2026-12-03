@@ -97,3 +97,21 @@ body{font-family:Arial,system-ui,-apple-system,sans-serif}.audit-toolbar{margin:
 .photo-source-option strong{font-size:15px}
 .photo-source-option span{font-weight:400}
 .photo-source-dialog .secondary{margin-top:12px}
+.self-start-entry{display:grid;gap:6px;border-color:#ecd8d9;background:#fff8f8}
+.self-start-entry h2,.self-start-entry .muted{margin:0}
+.self-start-entry .primary{margin-top:4px;width:100%;min-height:44px}
+
+/* Saved evidence: readable thumbnails, with a stable cell while loading or retrying. */
+.audit-photo-preview{grid-template-columns:repeat(auto-fill,minmax(78px,1fr));gap:8px;margin:8px 0}
+.audit-photo-cell{min-width:0;min-height:64px;border-radius:10px;background:#f2f3f5}
+.audit-photo-preview .audit-photo-thumb{border-radius:10px}
+.audit-photo-thumb:focus-visible{outline:2px solid #b3081a;outline-offset:2px}
+.audit-photo-cell>.muted{padding:6px;color:#434b55}
+.audit-photo-cell>button:not(.audit-photo-thumb){min-height:36px;font-size:12px}
+.audit-evidence .audit-photo-more{width:100%;margin:4px 0}
+.audit-evidence .audit-photo-more[hidden]{display:none}
+.audit-photo-dialog button[hidden]{display:none}
+
+
+.receipt-original-option{display:flex;align-items:center;gap:8px;min-height:44px;margin:2px 0;font-size:13px}
+.receipt-original-option input[type=checkbox]{flex:0 0 auto;width:18px;height:18px;min-height:0;margin:0;accent-color:var(--red,#d50920)}

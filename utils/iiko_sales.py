@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import ssl
 import urllib.request
@@ -20,6 +21,11 @@ DAY_FIELD = "OpenDate.Typed"
 FIELD_NAME = re.compile(r"[A-Za-z][A-Za-z0-9._]{0,80}\Z")
 DEPARTMENT_ID = "Department.Id"
 PRESET_ENV = "IIKO_SALES_PILOT"
+logger = logging.getLogger(__name__)
+_SCOPE_NAME_FIELDS = {"Department"}
+_SCOPE_NAME_LABELS = {"торговое предприятие", "department"}
+_SCOPE_CODE_FIELDS = {"Department.Code", "DepartmentCode"}
+_SCOPE_CODE_LABELS = {"код подразделения", "код торгового предприятия", "department code"}
 
 
 class SyncError(access.ProbeError):
@@ -243,6 +249,35 @@ def _scope_field(columns, names, labels):
     return choices[0] if len(choices) == 1 else None
 
 
+def _log_scope_mismatch(columns, *, rms_available: bool, id_meta, name_found: bool, code_found: bool):
+    """Emit bounded schema evidence, not organization values or response bodies."""
+    selected = []
+    for column in columns:
+        field = column["name"]
+        if not FIELD_NAME.fullmatch(field):
+            continue
+        label = column.get("displayName")
+        label = label.strip().casefold() if isinstance(label, str) else ""
+        if (
+            field == DEPARTMENT_ID or field in _SCOPE_NAME_FIELDS or field in _SCOPE_CODE_FIELDS
+            or label in _SCOPE_NAME_LABELS or label in _SCOPE_CODE_LABELS
+            or any(part in field.casefold() for part in ("department", "restaurant", "organization", "division"))
+            or any(part in label for part in ("подразделен", "предприят", "ресторан"))
+        ):
+            selected.append((field, column.get("canFilter") is True, column.get("canGroup") is True))
+    selected.sort(key=lambda col: (col[0] != DEPARTMENT_ID, col[0].casefold(), col[0]))
+    fields = ",".join(
+        f"{field}:f{int(can_filter)}g{int(can_group)}"
+        for field, can_filter, can_group in selected[:12]
+    )
+    logger.warning(
+        "iiko_manual_scope result=not_resolved rms_available=%s id_filter=%s id_group=%s "
+        "name_field_confirmed=%s code_field_confirmed=%s candidates_total=%d fields=%s",
+        int(rms_available), int(id_meta.get("canFilter") is True), int(id_meta.get("canGroup") is True),
+        int(name_found), int(code_found), len(selected), fields or "-",
+    )
+
+
 _PREVIEW_AUTH_TIMEOUT = 8
 _PREVIEW_REPORT_TIMEOUT = 16
 MANUAL_PREVIEW_TIMEOUT = _PREVIEW_AUTH_TIMEOUT + 2 * access.MANUAL_METADATA_TIMEOUT + _PREVIEW_REPORT_TIMEOUT + 4
@@ -303,14 +338,13 @@ def _preview_daily_revenue(opener, name: str, code: str, day: date, *, breakdown
     else:
         # Some iikoChain catalog entries have no RMS UUID. Do not substitute
         # the UOC ID or query the chain. Require both exact per-venue dimensions.
-        name_field = _scope_field(cols, {"Department"}, {"торговое предприятие", "department"})
-        code_field = _scope_field(
-            cols, {"Department.Code", "DepartmentCode"},
-            {"код подразделения", "код торгового предприятия", "department code"},
-        )
+        name_field = _scope_field(cols, _SCOPE_NAME_FIELDS, _SCOPE_NAME_LABELS)
+        code_field = _scope_field(cols, _SCOPE_CODE_FIELDS, _SCOPE_CODE_LABELS)
         if (not name_field or not code_field or name_field == code_field
                 or {name_field, code_field} & {DAY_FIELD, DEPARTMENT_ID, net}):
-            raise SyncError("Точка найдена, но iiko не даёт оба фильтра: название и код подразделения.")
+            _log_scope_mismatch(cols, rms_available=uid is not None, id_meta=id_meta,
+                                name_found=name_field is not None, code_found=code_field is not None)
+            raise SyncError("Точка найдена, но Sales не подтвердил фильтр по этому ресторану. Запрос выручки не отправлен.")
         scope = {name_field: name, code_field: code}
     include_echoed_id = not use_rms_id and id_meta.get("canGroup") is True
     groups = [DAY_FIELD, *scope] + ([DEPARTMENT_ID] if include_echoed_id else [])

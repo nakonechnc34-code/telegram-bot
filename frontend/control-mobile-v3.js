@@ -271,7 +271,25 @@ async function transferReceipt(d,payload,file,refresh){
  d.receiptPhase='100% передано. Проверяем и сохраняем чек…';refresh();
  return commitReceipt(d,payload,{...payload,upload_length:file.size},null,refresh);
 }
-async function stageReceipt(d,file,refresh){
+async function prepareReceiptPhoto(file,keepSize){
+ // Keep PNG, small files and narrow scans unchanged. Only high-resolution camera JPEGs benefit.
+ if(keepSize||file.type!=='image/jpeg'||file.size<768*1024)return file;
+ let bitmap;
+ try{
+  bitmap=await createImageBitmap(file,{imageOrientation:'from-image'});
+  const short=Math.min(bitmap.width,bitmap.height),long=Math.max(bitmap.width,bitmap.height);
+  if(short<=1800||long/short>=3||bitmap.width*bitmap.height>20000000)return file;
+  const scale=1800/short;
+  const canvas=document.createElement('canvas');
+  canvas.width=Math.round(bitmap.width*scale);canvas.height=Math.round(bitmap.height*scale);
+  const ctx=canvas.getContext('2d');if(!ctx)return file;
+  ctx.imageSmoothingQuality='high';
+  ctx.drawImage(bitmap,0,0,canvas.width,canvas.height);
+  const candidate=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',0.93));
+  return candidate?.type==='image/jpeg'&&candidate.size>0&&candidate.size<file.size*0.75?candidate:file
+ }catch{return file}finally{bitmap?.close()}
+}
+async function stageReceipt(d,file,refresh,keepSize=false){
  if(active!==d||d.receiptOperation||d.finishing)return;
  const previous=d.receiptKey;let key=file?receiptKey():null;
  d.receiptIssue='';d.receiptLabel=file?.name||'';d.receiptPhase=file?'Подготавливаем изображение…':'Удаляем чек…';
@@ -279,7 +297,7 @@ async function stageReceipt(d,file,refresh){
  const task=(async()=>{
   try{
    const payload={id:d.check.id,expected_key:previous,receipt_key:key};let prepared=file;
-   if(file){if(!['image/jpeg','image/png'].includes(file.type)||file.size<=0||file.size>5*1024*1024)throw Error('Выберите JPG или PNG до 5 МБ.');encodedBytes=file.size;
+   if(file){if(!['image/jpeg','image/png'].includes(file.type)||file.size<=0||file.size>5*1024*1024)throw Error('Выберите JPG или PNG до 5 МБ.');prepared=await prepareReceiptPhoto(file,keepSize);encodedBytes=prepared.size;if(active!==d)throw Error('stale');
     if(prepared.size>RECEIPT_CHUNK_BYTES&&crypto.subtle){
      // Reselecting the same bytes after a refresh resumes the same private transfer.
      const prefix=new TextEncoder().encode(String(d.check.id)+':'+(previous||'')+':');
@@ -313,6 +331,25 @@ async function stageReceipt(d,file,refresh){
  d.receiptOperation=task;refresh();
  try{await task}finally{if(d.receiptOperation===task)d.receiptOperation=null;if(active===d)refresh()}
 }
+function renderReceiptPicker(d,parent){
+ const box=add(parent,'div','','audit-compact-panel');
+ add(box,'h2','Чек (обязательно)');
+ note(box,'Прикрепите чек из галереи или камеры. Он доступен только пользователям с отдельным разрешением.');
+ const picker=photoPicker(box,'Прикрепить чек',file=>{void stageReceipt(d,file,refresh,keep.checked)});
+ const keepLabel=add(box,'label','','receipt-original-option');
+ const keep=add(keepLabel,'input');keep.type='checkbox';keep.checked=!!d.keepReceiptSize;
+ add(keepLabel,'span','Без уменьшения фото');
+ keep.addEventListener('change',()=>{d.keepReceiptSize=keep.checked});
+ const status=note(box,'');status.setAttribute('role','status');
+ const remove=btn(box,'Удалить выбранный чек',()=>stageReceipt(d,null,refresh),'secondary');
+ function refresh(){
+  if(!box.isConnected)return;
+  picker.trigger.disabled=keep.disabled=remove.disabled=!!d.receiptOperation||d.finishing;
+  remove.hidden=!d.receiptKey&&!d.receiptIssue;
+  status.textContent=d.receiptOperation?(d.receiptPhase||'Чек загружается…'):d.receiptIssue?'Не удалось сохранить чек. '+d.receiptIssue+' Выберите его повторно.':d.receiptKey?'Чек сохранён'+(d.receiptLabel?' · '+d.receiptLabel:''):'JPG или PNG до 5 МБ'
+ }
+ refresh()
+}
 function finishSaved(d){
  if(active!==d)return;
  clearTimeout(d.timer);active=null;view.removeAttribute('inert');
@@ -333,7 +370,7 @@ const op=api('checks/photo',payload,90000,prepared).catch(async e=>{
  // Older server replicas only understand JSON. An explicit rejection guarantees no write.
  if(e.status!==400||e.message!=='invalid_photo'||active!==d)throw e;
  return api('checks/photo',{...payload,photo:await photoBase64(prepared)},90000)
-});d.operation=op;try{const result=await op;d.revision=result.revision;d.uncertainPhoto=false;if(active===d){d.photos[key]=true;d.photoMeta=d.photoMeta.filter(p=>p.question_key!==key||p.gallery_slot!==slot);d.photoMeta.push({id:String(result.id),question_key:key,gallery_slot:slot});refreshPhotos();delete d.pendingPhotos[key];if(q.type==='photo')setAnswer(d,key,'photo');photoStatus.textContent='Фото загружено';refreshProgress();message('Фото сохранено.','success')}}catch(e){if(e.uncertain||e.status===408)d.uncertainPhoto=true;else if(e.message==='draft_conflict')d.conflict=true;else{delete pending.attempt;d.uncertainPhoto=false}throw e}finally{d.operation=null}}catch(e){photoStatus.textContent='Не удалось сохранить фото. Повторите загрузку.';retry.hidden=false;throw e}finally{d.photoBusy=false;photo.disabled=!!d.uncertainPhoto}};const retry=btn(evidence,'Повторить загрузку',upload,'secondary');retry.hidden=true;photoStatus.setAttribute('role','status');function replaceAuditPhoto(file){if(active!==d||replaceSlot===null)return;const slot=replaceSlot;replaceSlot=null;if(photoPending(d)){message('Сначала завершите сохранение фотографий.');return}d.pendingPhotos??={};d.pendingPhotos[key]={file,slot};upload().catch(e=>{photoStatus.textContent='Не удалось заменить фото: '+describe(e);retry.hidden=false})}function selectAuditPhoto(file){if(active!==d)return;d.pendingPhotos??={};if(d.photoBusy||d.uncertainPhoto){message('Дождитесь сохранения текущего фото.');return}const used=new Set(d.photoMeta.filter(p=>p.question_key===key).map(p=>p.gallery_slot));let slot=0;while(used.has(slot))slot++;d.pendingPhotos[key]={file,slot};upload().catch(e=>{photoStatus.textContent='Не удалось сохранить фото: '+describe(e);retry.hidden=false})}}const controls=card();controls.classList.add('audit-controls');const row2=add(controls,'div','','row');const sectionStart=d.questions.findIndex(x=>x.section===section);const nextSection=d.questions.findIndex((x,i)=>i>sectionStart&&x.section!==section);if(nextSection<0&&d.check.definition.receipt_required===true&&d.retainedReceipt)note(controls,'Ранее прикреплённый чек сохранён. Повторно загружать его не требуется.');if(nextSection<0&&d.check.definition.receipt_required===true&&!d.retainedReceipt){const receiptBox=add(controls,'div','','audit-compact-panel');add(receiptBox,'h2','Чек (обязательно)');note(receiptBox,'Прикрепите чек из галереи или камеры. Он доступен только пользователям с отдельным разрешением.');const picker=photoPicker(receiptBox,'Прикрепить чек',file=>{void stageReceipt(d,file,refreshReceipt)});const receiptStatus=note(receiptBox,'');receiptStatus.setAttribute('role','status');const remove=btn(receiptBox,'Удалить выбранный чек',()=>stageReceipt(d,null,refreshReceipt),'secondary');function refreshReceipt(){if(!receiptBox.isConnected)return;picker.trigger.disabled=!!d.receiptOperation||d.finishing;remove.disabled=!!d.receiptOperation||d.finishing;remove.hidden=!d.receiptKey&&!d.receiptIssue;receiptStatus.textContent=d.receiptOperation?(d.receiptPhase||'Чек загружается…'):d.receiptIssue?'Не удалось сохранить чек. '+d.receiptIssue+' Выберите его повторно.':d.receiptKey?'Чек сохранён'+(d.receiptLabel?' · '+d.receiptLabel:''):'JPG или PNG до 5 МБ'}refreshReceipt()}function moveTo(index){d.index=index;changed(d);renderQuestion();window.scrollTo(0,0)}if(sectionStart>0)btn(row2,'Назад',async()=>{if(photoPending(d))throw Error('Сначала сохраните фотографии.');const previous=d.questions[sectionStart-1].section;moveTo(d.questions.findIndex(x=>x.section===previous));await saveDraft(d)},'secondary');btn(controls,nextSection<0?'Завершить проверку':'Следующая группа',async()=>{if(photoPending(d))throw Error('Дождитесь сохранения всех фотографий или повторите загрузку.');const invalid=d.questions.findIndex(x=> (nextSection<0||x.section===section)&&!valid(d,x));if(invalid>=0){moveTo(invalid);const cards=view.querySelectorAll('.audit-question-card');const offset=d.questions.slice(0,invalid).filter(x=>x.section===d.questions[invalid].section).length;cards[offset]?.scrollIntoView({block:'center'});throw Error('Заполните обязательные поля вопроса.')}if(nextSection>=0){moveTo(nextSection);await saveDraft(d);return}if(d.check.definition.receipt_required===true&&!d.retainedReceipt&&(!d.receiptKey||d.receiptIssue))throw Error('receipt_required');if(d.finishing)return;d.finishing=true;view.setAttribute('inert','');const progress=note(controls,'Сохраняем последние ответы…');progress.setAttribute('role','status');try{
+});d.operation=op;try{const result=await op;d.revision=result.revision;d.uncertainPhoto=false;if(active===d){d.photos[key]=true;d.photoMeta=d.photoMeta.filter(p=>p.question_key!==key||p.gallery_slot!==slot);d.photoMeta.push({id:String(result.id),question_key:key,gallery_slot:slot});refreshPhotos();delete d.pendingPhotos[key];if(q.type==='photo')setAnswer(d,key,'photo');photoStatus.textContent='Фото загружено';refreshProgress();message('Фото сохранено.','success')}}catch(e){if(e.uncertain||e.status===408)d.uncertainPhoto=true;else if(e.message==='draft_conflict')d.conflict=true;else{delete pending.attempt;d.uncertainPhoto=false}throw e}finally{d.operation=null}}catch(e){photoStatus.textContent='Не удалось сохранить фото. Повторите загрузку.';retry.hidden=false;throw e}finally{d.photoBusy=false;photo.disabled=!!d.uncertainPhoto}};const retry=btn(evidence,'Повторить загрузку',upload,'secondary');retry.hidden=true;photoStatus.setAttribute('role','status');function replaceAuditPhoto(file){if(active!==d||replaceSlot===null)return;const slot=replaceSlot;replaceSlot=null;if(photoPending(d)){message('Сначала завершите сохранение фотографий.');return}d.pendingPhotos??={};d.pendingPhotos[key]={file,slot};upload().catch(e=>{photoStatus.textContent='Не удалось заменить фото: '+describe(e);retry.hidden=false})}function selectAuditPhoto(file){if(active!==d)return;d.pendingPhotos??={};if(d.photoBusy||d.uncertainPhoto){message('Дождитесь сохранения текущего фото.');return}const used=new Set(d.photoMeta.filter(p=>p.question_key===key).map(p=>p.gallery_slot));let slot=0;while(used.has(slot))slot++;d.pendingPhotos[key]={file,slot};upload().catch(e=>{photoStatus.textContent='Не удалось сохранить фото: '+describe(e);retry.hidden=false})}}const controls=card();controls.classList.add('audit-controls');const row2=add(controls,'div','','row');const sectionStart=d.questions.findIndex(x=>x.section===section);const nextSection=d.questions.findIndex((x,i)=>i>sectionStart&&x.section!==section);if(nextSection<0&&d.check.definition.receipt_required===true&&d.retainedReceipt)note(controls,'Ранее прикреплённый чек сохранён. Повторно загружать его не требуется.');if(nextSection<0&&d.check.definition.receipt_required===true&&!d.retainedReceipt)renderReceiptPicker(d,controls);function moveTo(index){d.index=index;changed(d);renderQuestion();window.scrollTo(0,0)}if(sectionStart>0)btn(row2,'Назад',async()=>{if(photoPending(d))throw Error('Сначала сохраните фотографии.');const previous=d.questions[sectionStart-1].section;moveTo(d.questions.findIndex(x=>x.section===previous));await saveDraft(d)},'secondary');btn(controls,nextSection<0?'Завершить проверку':'Следующая группа',async()=>{if(photoPending(d))throw Error('Дождитесь сохранения всех фотографий или повторите загрузку.');const invalid=d.questions.findIndex(x=> (nextSection<0||x.section===section)&&!valid(d,x));if(invalid>=0){moveTo(invalid);const cards=view.querySelectorAll('.audit-question-card');const offset=d.questions.slice(0,invalid).filter(x=>x.section===d.questions[invalid].section).length;cards[offset]?.scrollIntoView({block:'center'});throw Error('Заполните обязательные поля вопроса.')}if(nextSection>=0){moveTo(nextSection);await saveDraft(d);return}if(d.check.definition.receipt_required===true&&!d.retainedReceipt&&(!d.receiptKey||d.receiptIssue))throw Error('receipt_required');if(d.finishing)return;d.finishing=true;view.setAttribute('inert','');const progress=note(controls,'Сохраняем последние ответы…');progress.setAttribute('role','status');try{
  await saveDraft(d);if(active!==d)return;
  progress.textContent='Закрываем аудит на сервере…';
  const payload={id:d.check.id,answers:d.answers,revision:d.revision};

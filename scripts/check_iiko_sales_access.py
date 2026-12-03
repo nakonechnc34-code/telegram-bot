@@ -10,6 +10,7 @@ import sys
 import urllib.error
 import urllib.request
 from typing import Any
+from decimal import Decimal
 import warnings
 
 ORIGIN = "https://api-ru.iiko.services"
@@ -18,6 +19,7 @@ CHECKS = (
     ("/api/v2/access_token", "Авторизация"),
     ("/api/1/organizations", "Рестораны"),
     ("/api/reporting/v1/olap/columns/get", "Поля отчёта продаж"),
+    ("/api/reporting/v1/olap/get", "Отчёт продаж"),
 )
 CREDENTIALS = (
     ("appId", "IIKO_CLOUD_APP_ID"),
@@ -67,7 +69,7 @@ def iiko_request(opener, idx: int, payload: dict[str, Any], token: str | None = 
             body = response.read(MAX_RESPONSE + 1)
             if len(body) > MAX_RESPONSE:
                 raise ProbeError(f"{stage}: ответ превышает допустимый размер.")
-            return json.loads(body)
+            return json.loads(body, parse_float=Decimal) if idx == 3 else json.loads(body)
     except urllib.error.HTTPError as error:
         tip = {
             401: "проверьте реквизиты приложения и ключ",
@@ -80,24 +82,34 @@ def iiko_request(opener, idx: int, payload: dict[str, Any], token: str | None = 
         raise ProbeError(f"{stage}: нет связи с iiko или неверный формат ответа.") from None
 
 
-def probe(opener, values: dict[str, str], *, timeout: int = 15) -> tuple[int, int]:
-    auth = iiko_request(opener, 0, values, timeout=timeout)
+def report_token(auth):
     token = auth.get("token") if isinstance(auth, dict) else None
     if not isinstance(token, str) or not token or len(token) > 16_384 or not token.isascii() or any(
         c.isspace() or ord(c) < 33 or ord(c) == 127 for c in token
     ):
         raise ProbeError("Авторизация: iiko не вернул корректный токен.")
+    return token
+
+
+def probe(opener, values: dict[str, str], *, timeout: int = 15) -> tuple[int, int]:
+    token = report_token(iiko_request(opener, 0, values, timeout=timeout))
     catalog = iiko_request(opener, 1, {"returnAdditionalInfo": False, "includeDisabled": False}, token, timeout=timeout)
     organizations = catalog.get("organizations") if isinstance(catalog, dict) else None
     if not isinstance(organizations, list) or not organizations:
         raise ProbeError("Рестораны: iiko не вернул действующих организаций для этого ключа.")
     columns = iiko_request(opener, 2, {"reportType": "SALES"}, token, timeout=timeout)
+    return len(organizations), len(report_columns(columns))
+
+
+def report_columns(columns):
     if not isinstance(columns, list) or not columns or not all(
         isinstance(column, dict) and isinstance(column.get("name"), str) and column["name"]
         for column in columns
     ):
         raise ProbeError("Поля отчёта продаж: iiko не вернул ожидаемый список.")
-    return len(organizations), len(columns)
+    if len({c["name"] for c in columns}) != len(columns):
+        raise ProbeError("Поля отчёта продаж: iiko вернул неоднозначные поля.")
+    return columns
 
 
 def check_access(values: dict[str, str], *, timeout: int = 15) -> tuple[int, int]:

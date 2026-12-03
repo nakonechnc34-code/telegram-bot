@@ -1178,7 +1178,8 @@
             const d=res.data||{}, mapping=d.mapping||{}, methods=d.methods||[], turnover=d.turnover||{}, amounts=turnover.methods||{};
             const channels=['Зал','Доставка','Не распределено'];
             const hasAmount=m=>Object.prototype.hasOwnProperty.call(amounts,m);
-            const iikoPanel=state.canCheckIiko?'<section class="panel"><h3>Подключение iiko</h3><p class="section-note">Проверка ключа, ресторанов и доступных полей отчёта. Не загружает продажи и не меняет данные.</p><button class="btn btn-primary" id="sales-iiko-check" type="button">Проверить доступ к iiko</button><p class="section-note" id="sales-iiko-check-status" role="status"></p></section>':'';
+            const iikoPreview=state.canPreviewIiko?'<div><label for="sales-iiko-day">Завершённый день с Excel-отчётом</label> <input type="date" id="sales-iiko-day"> <button class="btn" id="sales-iiko-preview" type="button">Сверить iiko с Excel</button><p class="section-note" id="sales-iiko-preview-result" role="status"></p></div>':'';
+            const iikoPanel=state.canCheckIiko?'<section class="panel"><h3>Подключение iiko</h3><p class="section-note">Проверка ключа, ресторанов и доступных полей отчёта. Не загружает продажи и не меняет данные.</p><button class="btn btn-primary" id="sales-iiko-check" type="button">Проверить доступ к iiko</button><p class="section-note" id="sales-iiko-check-status" role="status"></p>'+iikoPreview+'</section>':'';
             DOM.content.innerHTML='<div class="intro"><div><h2>Типы заказов</h2><p>Назначьте канал каждому способу оплаты iiko. Изменения применяются к ранее загруженным данным.</p></div></div>'+iikoPanel+
                 '<section class="panel"><h3>Товарооборот по каналам</h3><p class="section-note">'+esc(formatDate(from)+' — '+formatDate(to))+' · Все доступные рестораны. Предварительный расчёт до сохранения.</p><div class="executive-channel-summary" id="executive-channel-summary" aria-live="polite"></div></section>'+
                 '<section class="panel"><h3>Распределение способов оплаты</h3><p class="section-note">Неизвестные способы оплаты остаются нераспределёнными. «—» означает отсутствие записей за период.</p>'+
@@ -1197,6 +1198,19 @@
                     result.textContent='Доступ подтверждён: организаций '+value.organizations+', полей отчёта продаж '+value.fields+'. Продажи не загружены.';
                 } catch(e) {result.textContent=e.message==='unauthorized'?'Сессия завершена. Войди снова.':e.message;}
                 finally {iikoButton.disabled=false;}
+            });
+            const iikoPreviewButton=document.getElementById('sales-iiko-preview');
+            if(iikoPreviewButton)iikoPreviewButton.addEventListener('click',async()=>{
+                const result=document.getElementById('sales-iiko-preview-result');
+                const day=document.getElementById('sales-iiko-day').value;
+                if(!day){result.textContent='Выбери дату.';return;}
+                iikoPreviewButton.disabled=true;result.textContent='Сверяю отчёты…';
+                try {
+                    const value=await apiFetch('/api/sales/iiko/preview',{method:'POST',body:JSON.stringify({day})});
+                    const summary=(name, data)=>name+': '+money(Number(data.revenue))+' выручка, '+data.checks+' чеков, '+money(Number(data.discount))+' скидки.';
+                    result.textContent=(value.matches?'По часам и типам оплаты расхождений нет. ':'Данные расходятся. ')+summary('iiko',value.iiko)+' '+summary('Excel',value.excel)+' Данные Sales не изменились.';
+                } catch(e) {result.textContent=e.message==='unauthorized'?'Сессия завершена. Войди снова.':e.message;}
+                finally {iikoPreviewButton.disabled=false;}
             });
             const selects=Array.from(DOM.content.querySelectorAll('.order-type-select'));
             const preview=()=>{
@@ -1633,6 +1647,7 @@
         try {
             const meRes = await apiFetch('/api/sales/me', {method:'POST',body:'{}'});
             state.canCheckIiko=meRes.can_check_iiko===true;
+            state.canPreviewIiko=meRes.can_preview_iiko===true;
             executiveLayoutScope=typeof meRes.layout_scope==='string'&&/^[0-9]+$/.test(meRes.layout_scope)?meRes.layout_scope:'legacy';
             DOM.adminAvatar.textContent = (meRes.full_name || 'W').charAt(0).toUpperCase();
         } catch (_) { showSalesLogin('Войдите по логину и паролю'); return; }

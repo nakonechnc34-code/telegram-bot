@@ -12,7 +12,7 @@ from pathlib import Path
 from aiohttp import web
 
 import config
-from db import init_pool, close_pool, get_conn, init_async_pool, close_async_pool
+from db import init_pool, close_pool, get_conn, get_pool, init_async_pool, close_async_pool
 from middleware.cache import clear_cache
 from utils.auth_helpers import _sync_get_session_user, _sync_get_user
 from utils.security import hash_password
@@ -64,7 +64,9 @@ from routes.timesheet_payments import routes as timesheet_payment_routes
 from routes.content import routes as content_routes
 from routes.core import routes as core_routes
 from routes.academy import routes as academy_routes
+from routes.sales import _recalc_summary as sales_recalc_summary, _save_records as sales_save_records
 from routes.sales import routes as sales_routes
+from utils import iiko_sales, iiko_sales_worker
 from routes.control import routes as control_routes, schedule_worker
 from routes.control_email import routes as control_email_routes, email_worker
 
@@ -203,6 +205,7 @@ def run_migrations():
                 cur.execute((migrations / "033_admin_platform_grants.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "034_medbook_test_rules.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "035_control_photo_gallery_capacity.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "036_sales_iiko_pilot.sql").read_text(encoding="utf-8"))
                 cur.execute("SELECT 1 FROM users LIMIT 1")
                 if cur.fetchone() is None:
                     if not config.LOGIN_RE.fullmatch(config.ADMIN_LOGIN):
@@ -727,13 +730,25 @@ async def main():
 
     control_worker = asyncio.create_task(schedule_worker(app))
     mail_worker = asyncio.create_task(email_worker(app))
+    workers = [control_worker, mail_worker]
+    if os.getenv("IIKO_SALES_ENABLE_PILOT", "").lower() == "true":
+        try:
+            pilot = iiko_sales.pilot_config(os.environ)
+            if pilot is None:
+                logging.warning("Sales iiko pilot: restaurant mapping is missing; worker not started")
+            else:
+                workers.append(asyncio.create_task(iiko_sales_worker.worker(
+                    get_pool(app), pilot, save_records=sales_save_records, recalc_summary=sales_recalc_summary,
+                )))
+        except iiko_sales.SyncError:
+            logging.warning("Sales iiko pilot: invalid restaurant mapping; worker not started")
     try:
         await asyncio.Event().wait()
     finally:
         logging.info("🛑 Завершение работы сервера...")
-        control_worker.cancel()
-        mail_worker.cancel()
-        await asyncio.gather(control_worker, mail_worker, return_exceptions=True)
+        for worker in workers:
+            worker.cancel()
+        await asyncio.gather(*workers, return_exceptions=True)
         await runner.cleanup()
         await close_async_pool()
         await asyncio.to_thread(close_pool)

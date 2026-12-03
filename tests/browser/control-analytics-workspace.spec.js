@@ -72,5 +72,17 @@ test('analytics keeps restricted menu entries hidden and represents missing data
  await expect(page.locator('aside #receipts')).toBeHidden();await expect(page.locator('aside #templates')).toBeHidden();
  await expect(page.getByText('Нет оценок за доступные периоды.',{exact:true})).toBeVisible();
  await page.getByRole('tab',{name:'Сравнение'}).click();
- await expect(page.getByText('Нет доступных ресторанов.',{exact:true})).toBeVisible();
+ await expect(page.getByRole('tabpanel',{name:'Сравнение'}).getByText('Нет доступных ресторанов.',{exact:true})).toBeVisible();
+});
+
+test('leaving analytics discards a pending previous-period response',async({page})=>{
+ const {requests,releasePrior}=await open(page,{delayPrior:true});
+ await page.locator('aside #analytics').click();
+ await expect.poll(()=>requests.some(r=>r.action==='analytics/trends'&&r.start==='2026-10-02')).toBe(true);
+ await page.locator('aside #home').click();
+ releasePrior();
+ await expect(page.locator('#analyticsPanel')).toBeHidden();
+ await expect(page.locator('#analyticsResults')).toBeEmpty();
+ await page.locator('aside #analytics').click();
+ await expect(page.getByRole('img',{name:/Динамика/})).toBeVisible();
 });

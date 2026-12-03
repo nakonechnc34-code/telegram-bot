@@ -97,15 +97,15 @@ test('Source preview accepts the exact iikoChain code without importing Sales', 
   expect(called).toBe(1);
 });
 
-test('Pilot preview only runs on explicit submit and reports a mismatch without changing Sales', async ({page})=>{
+for (const network of [false,true]) test((network?'Network':'Pilot')+' preview runs only on explicit submit without changing Sales', async ({page})=>{
   await page.addInitScript(()=>sessionStorage.setItem('wokker_sales_token','test-only-token'));
   let called=0;
   await page.route('**/api/sales/**', async route=>{
     const path=new URL(route.request().url()).pathname;
-    if(path==='/api/sales/me')return route.fulfill({json:{full_name:'Тест',can_check_iiko:true,can_preview_iiko:true}});
+    if(path==='/api/sales/me')return route.fulfill({json:{full_name:'Тест',can_check_iiko:true,can_preview_iiko:true,iiko_restaurant_keys:network?['belyaevo','other']:['belyaevo']}});
     if(path==='/api/sales/iiko/preview'){
       called++;
-      expect(route.request().postDataJSON()).toEqual({day:'2026-12-01'});
+      expect(route.request().postDataJSON()).toEqual(network?{day:'2026-12-01',restaurant_key:'other'}:{day:'2026-12-01'});
       return route.fulfill({json:{success:true,matches:false,
         iiko:{revenue:'161.97',checks:2,discount:'15.00'},excel:{revenue:'181.97',checks:2,discount:'15.00'}}});
     }
@@ -121,6 +121,12 @@ test('Pilot preview only runs on explicit submit and reports a mismatch without 
   await expect(page.getByText('Выбери дату.',{exact:true})).toBeVisible();
   expect(called).toBe(0);
   await page.getByLabel('Завершённый день с Excel-отчётом').fill('2026-12-01');
+  if(network){
+    await preview.click();
+    await expect(page.locator('#sales-iiko-preview-result')).toHaveText('Выбери ресторан.');
+    expect(called).toBe(0);
+    await page.locator('#sales-iiko-restaurant').selectOption('other');
+  }
   await preview.click();
   await expect(page.locator('#sales-iiko-preview-result')).toContainText('Данные расходятся');
   await expect(page.locator('#sales-iiko-preview-result')).toContainText('Данные Sales не изменились.');

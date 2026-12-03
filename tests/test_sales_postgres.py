@@ -522,6 +522,7 @@ def test_sales_session_revocation_and_isolation_postgres(monkeypatch):
 
 
 def test_iiko_pilot_respects_schedule_excel_and_deletion(monkeypatch):
+    from dataclasses import replace
     from datetime import date, timedelta
     from decimal import Decimal
     from utils import iiko_sales, iiko_sales_worker as worker
@@ -546,6 +547,7 @@ def test_iiko_pilot_respects_schedule_excel_and_deletion(monkeypatch):
         day = date(2026, 12, 1)
         pilot = iiko_sales.Pilot("a", "Department.Id", "3daf2d20-59e7-48f4-a27a-8bbbfb55dca1", "HourOpen", "PayTypes",
                                  "DishDiscountSumInt", "UniqOrderId", "DiscountSum")
+        second = replace(pilot, restaurant_key="b", department_value="3daf2d20-59e7-48f4-a27a-8bbbfb55dcb2")
         rows = [{"sale_date": day, "quantity": 3, "total_amount": Decimal("523.72"),
                  "payment_method": "Карта", "opening_hour": 16, "check_count": 3, "reported_discount": 37.5}]
         attempts = 0
@@ -596,7 +598,7 @@ def test_iiko_pilot_respects_schedule_excel_and_deletion(monkeypatch):
                 app = None
 
                 async def json(self):
-                    return {"day": reference_day.isoformat()}
+                    return {"day": reference_day.isoformat(), "restaurant_key": self.get("restaurant_key", "a")}
 
             async def admin(request):
                 return {"is_super_admin": request["is_super_admin"]}
@@ -606,7 +608,8 @@ def test_iiko_pilot_respects_schedule_excel_and_deletion(monkeypatch):
             monkeypatch.setattr(sales.db, "get_pool", lambda app: pool)
             monkeypatch.setattr(sales, "_iiko_next_check", 0)
             monkeypatch.setattr(sales, "_iiko_check_running", False)
-            monkeypatch.setenv(iiko_sales.PRESET_ENV, json.dumps(pilot.__dict__))
+            monkeypatch.delenv(iiko_sales.PRESET_ENV, raising=False)
+            monkeypatch.setenv(iiko_sales.MAPPINGS_ENV, json.dumps([pilot.__dict__, second.__dict__]))
             monkeypatch.setattr(iiko_sales, "fetch_snapshot", lambda cfg, day: [rows[0] | {"total_amount": Decimal("513.72")}])
             assert (await sales.sales_iiko_preview(PreviewRequest(is_super_admin=False))).status == 403
             incorrect = await sales.sales_iiko_preview(PreviewRequest(is_super_admin=True))
@@ -614,11 +617,16 @@ def test_iiko_pilot_respects_schedule_excel_and_deletion(monkeypatch):
             assert await run() == "not_due"
             monkeypatch.setattr(sales, "_iiko_next_check", 0)
             monkeypatch.setattr(iiko_sales, "fetch_snapshot", lambda cfg, day: [rows[0] | {"sale_date": day}])
+            other = await sales.sales_iiko_preview(PreviewRequest(is_super_admin=True, restaurant_key="b"))
+            assert other.status == 409  # point a's Excel cannot verify point b
             preview = await sales.sales_iiko_preview(PreviewRequest(is_super_admin=True))
             assert preview.status == 200 and json.loads(preview.text)["matches"] is True
             assert sorted(await asyncio.gather(run(), run())) == ["imported", "not_due"]
             assert attempts == 1
+            assert await worker.run_once(pool, second, day, save_records=sales._save_records,
+                                         recalc_summary=sales._recalc_summary, fetch=fetch) == "not_due"
             async with pool.acquire() as conn:
+                assert await conn.fetchval("SELECT count(*) FROM sales_iiko_verified WHERE restaurant_key='b'") == 0
                 assert await total(conn) == Decimal("523.72")
                 interval = await conn.fetchval("SELECT next_attempt-NOW() FROM sales_iiko_schedule")
                 assert 590 < interval.total_seconds() <= 600

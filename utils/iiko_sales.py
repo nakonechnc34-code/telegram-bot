@@ -6,8 +6,6 @@ import hashlib
 import json
 import logging
 import re
-import ssl
-import urllib.request
 from dataclasses import asdict, dataclass
 from datetime import date, timedelta
 from decimal import Decimal
@@ -21,6 +19,7 @@ DAY_FIELD = "OpenDate.Typed"
 FIELD_NAME = re.compile(r"[A-Za-z][A-Za-z0-9._]{0,80}\Z")
 DEPARTMENT_ID = "Department.Id"
 PRESET_ENV = "IIKO_SALES_PILOT"
+MAPPINGS_ENV = "IIKO_SALES_MAPPINGS"
 logger = logging.getLogger(__name__)
 _SCOPE_NAME_FIELDS = {"Department"}
 _SCOPE_NAME_LABELS = {"торговое предприятие", "department"}
@@ -42,18 +41,44 @@ class Pilot:
     net_field: str
     checks_field: str
     discount_field: str
+    organization_name: str | None = None
 
     @property
     def digest(self):
-        return hashlib.sha256(json.dumps(asdict(self), sort_keys=True).encode()).hexdigest()
+        return hashlib.sha256(json.dumps({k: v for k, v in asdict(self).items() if v is not None}, sort_keys=True).encode()).hexdigest()
 
     @property
     def groups(self):
-        return [DAY_FIELD, self.department_field, self.hour_field, self.payment_field]
+        return [DAY_FIELD, *self.identity, self.hour_field, self.payment_field]
+
+    @property
+    def identity(self):
+        if self.organization_name is not None:
+            return {"Organization": self.organization_name, self.department_field: self.department_value}
+        return {self.department_field: self.department_value}
 
     @property
     def aggregates(self):
         return [self.net_field, self.checks_field, self.discount_field]
+
+
+def _parse_mapping(mapping) -> Pilot:
+    pilot = Pilot(**mapping)
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,100}", pilot.restaurant_key):
+        raise ValueError
+    if pilot.organization_name is None:
+        if pilot.department_field != DEPARTMENT_ID or not isinstance(pilot.department_value, str) or _nonzero_uuid(pilot.department_value) != pilot.department_value:
+            raise ValueError
+    else:
+        if pilot.department_field != "Organization.Code" or not all(
+            isinstance(value, str) and 0 < len(value) <= limit and value.strip() == value and value.isprintable()
+            for value, limit in ((pilot.organization_name, 150), (pilot.department_value, 40))
+        ):
+            raise ValueError
+    fields = pilot.groups + pilot.aggregates
+    if len(set(fields)) != len(fields) or not all(FIELD_NAME.fullmatch(f) for f in fields):
+        raise ValueError
+    return pilot
 
 
 def pilot_config(environ: Mapping[str, str]) -> Pilot | None:
@@ -63,25 +88,36 @@ def pilot_config(environ: Mapping[str, str]) -> Pilot | None:
     try:
         if len(raw) > 2048:
             raise ValueError
-        pilot = Pilot(**json.loads(raw))
-        if not re.fullmatch(r"[a-zA-Z0-9_-]{1,100}", pilot.restaurant_key):
-            raise ValueError
-        if pilot.department_field != DEPARTMENT_ID:
-            raise ValueError
-        if str(UUID(pilot.department_value)) != pilot.department_value:
-            raise ValueError
-        fields = pilot.groups + pilot.aggregates
-        if len(set(fields)) != len(fields) or not all(FIELD_NAME.fullmatch(f) for f in fields):
-            raise ValueError
-        return pilot
+        return _parse_mapping(json.loads(raw))
     except (ValueError, TypeError, AttributeError):
         raise SyncError("Некорректное сопоставление ресторана и полей iiko.") from None
+
+
+def sales_mappings(environ: Mapping[str, str]) -> tuple[Pilot, ...]:
+    raw = environ.get(MAPPINGS_ENV, "").strip()
+    if not raw:
+        legacy = pilot_config(environ)
+        return (legacy,) if legacy else ()
+    try:
+        if environ.get(PRESET_ENV, "").strip() or len(raw) > 100_000:
+            raise ValueError
+        parsed = json.loads(raw)
+        if not isinstance(parsed, list) or not 1 <= len(parsed) <= 150:
+            raise ValueError
+        mappings = tuple(_parse_mapping(item) for item in parsed)
+        if (len({item.restaurant_key for item in mappings}) != len(mappings)
+                or len({item.department_value for item in mappings}) != len(mappings)
+                or len({item.department_field for item in mappings}) != 1):
+            raise ValueError
+        return mappings
+    except (ValueError, TypeError, AttributeError):
+        raise SyncError("Настройка iiko должна однозначно сопоставлять каждый ресторан с одной точкой iiko.") from None
 
 
 def report_payload(pilot: Pilot, day: date, columns: list[dict]) -> dict:
     by_name = {c["name"]: c for c in columns}
     allowed = [(f, "canGroup") for f in pilot.groups] + [(f, "canAggregate") for f in pilot.aggregates]
-    allowed += [(DAY_FIELD, "canFilter"), (pilot.department_field, "canFilter")]
+    allowed += [(field, "canFilter") for field in (DAY_FIELD, *pilot.identity)]
     if not all(by_name.get(f, {}).get(action) is True for f, action in allowed):
         raise SyncError("iiko не подтвердил поля или обязательные фильтры отчёта.")
     return {
@@ -95,10 +131,8 @@ def report_payload(pilot: Pilot, day: date, columns: list[dict]) -> dict:
                 "from": day.isoformat(), "to": (day + timedelta(days=1)).isoformat(),
                 "includeLow": True, "includeHigh": False,
             },
-            {
-                "name": pilot.department_field, "filterType": "IncludeValues",
-                "values": [pilot.department_value],
-            },
+            *({"name": field, "filterType": "IncludeValues", "values": [value]}
+              for field, value in pilot.identity.items()),
         ],
     }
 
@@ -123,9 +157,16 @@ def parse_report(pilot: Pilot, day: date, report: object) -> list[dict]:
         for row in data:
             # Do not silently drop unexpected rows (different restaurant or date),
             # because that would make incomplete data look authoritative.
-            if row[DAY_FIELD] != day.isoformat() or str(UUID(row[pilot.department_field])) != pilot.department_value:
+            if row[DAY_FIELD] != day.isoformat():
+                raise ValueError
+            if pilot.organization_name is None:
+                if _nonzero_uuid(row[pilot.department_field]) != pilot.department_value:
+                    raise ValueError
+            elif any(row[field] != expected for field, expected in pilot.identity.items()):
                 raise ValueError
             hour, payment, checks = (row[f] for f in (pilot.hour_field, pilot.payment_field, pilot.checks_field))
+            if isinstance(hour, str) and re.fullmatch(r"[0-9]{1,2}", hour):
+                hour = int(hour)
             if type(hour) is not int or not 0 <= hour <= 23 or type(checks) is not int or not 0 <= checks <= 2147483647:
                 raise ValueError
             if (not isinstance(payment, str) or not 0 < len(payment) <= 150 or payment.strip() != payment
@@ -148,14 +189,16 @@ def parse_report(pilot: Pilot, day: date, report: object) -> list[dict]:
 
 def fetch_snapshot(pilot: Pilot, day: date, *, opener=None) -> list[dict]:
     if opener is None:
-        opener = urllib.request.build_opener(
-            access.NoRedirect(), urllib.request.HTTPSHandler(context=ssl.create_default_context())
-        )
-    auth = access.iiko_request(opener, 0, access.credentials(interactive=False), timeout=12)
+        with access.manual_session() as session:
+            return fetch_snapshot(pilot, day, opener=session)
+    auth = access.iiko_request(opener, 0, access.credentials(interactive=False), timeout=8)
     token = access.report_token(auth)
+    if pilot.organization_name is not None:
+        tree = access.iiko_request(opener, 4, {}, token, timeout=12)
+        _match_department(tree, pilot.organization_name, pilot.department_value)
     columns = access.report_columns(access.iiko_request(opener, 2, {"reportType": "SALES"}, token, timeout=12))
     payload = report_payload(pilot, day, columns)
-    report = access.iiko_request(opener, 3, payload, token, timeout=20)
+    report = access.iiko_request(opener, 3, payload, token, timeout=16)
     return parse_report(pilot, day, report)
 
 

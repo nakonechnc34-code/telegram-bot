@@ -731,14 +731,16 @@ async def main():
     control_worker = asyncio.create_task(schedule_worker(app))
     mail_worker = asyncio.create_task(email_worker(app))
     workers = [control_worker, mail_worker]
-    if os.getenv("IIKO_SALES_ENABLE_PILOT", "").lower() == "true":
+    network_configured = bool(os.getenv(iiko_sales.MAPPINGS_ENV, "").strip())
+    enable_iiko = "IIKO_SALES_ENABLE_NETWORK" if network_configured else "IIKO_SALES_ENABLE_PILOT"
+    if os.getenv(enable_iiko, "").lower() == "true":
         try:
-            pilot = iiko_sales.pilot_config(os.environ)
-            if pilot is None:
+            mappings = iiko_sales.sales_mappings(os.environ)
+            if not mappings:
                 logging.warning("Sales iiko pilot: restaurant mapping is missing; worker not started")
             else:
                 workers.append(asyncio.create_task(iiko_sales_worker.worker(
-                    get_pool(app), pilot, save_records=sales_save_records, recalc_summary=sales_recalc_summary,
+                    get_pool(app), mappings, save_records=sales_save_records, recalc_summary=sales_recalc_summary,
                 )))
         except iiko_sales.SyncError:
             logging.warning("Sales iiko pilot: invalid restaurant mapping; worker not started")

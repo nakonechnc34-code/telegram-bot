@@ -137,3 +137,29 @@ def test_direct_payment_preview_is_opt_in(monkeypatch):
 
     asyncio.run(run())
     mocked.assert_called_once_with("Беляево", "БЛ", date(2026, 12, 2))
+
+
+def test_network_preview_does_not_guess_a_restaurant(monkeypatch):
+    from datetime import datetime
+    from types import SimpleNamespace
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 3, 10, tzinfo=tz)
+
+    class Request(dict):
+        async def json(self):
+            return self["body"]
+
+    read_db = Mock()
+    monkeypatch.setattr(sales, "datetime", Clock)
+    monkeypatch.setattr(sales, "_sales_user", AsyncMock(return_value={"is_super_admin": True}))
+    monkeypatch.setattr(sales.db, "get_pool", read_db)
+    monkeypatch.setattr(sales.iiko_sales, "sales_mappings", lambda _: (
+        SimpleNamespace(restaurant_key="belyaevo"), SimpleNamespace(restaurant_key="other"),
+    ))
+    for selection in ({}, {"restaurant_key": "unmapped"}, {"restaurant_key": ["other"]}):
+        req = Request(body={"day": "2026-12-02", **selection})
+        assert asyncio.run(sales.sales_iiko_preview(req)).status == 400
+    read_db.assert_not_called()

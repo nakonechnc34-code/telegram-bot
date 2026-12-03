@@ -34,6 +34,41 @@ test('Sales desktop sidebar shows the current section and restores reports navig
   await expect(page.getByText('История загрузок', { exact: true })).toBeVisible();
 });
 
+test('Only the Sales superadmin sees the manual iiko diagnostic', async ({page})=>{
+  await page.addInitScript(()=>sessionStorage.setItem('wokker_sales_token','test-only-token'));
+  let superadmin=false, called=0, release;
+  const gate=new Promise(resolve=>{release=resolve});
+  await page.route('**/api/sales/**', async route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==='/api/sales/me')return route.fulfill({json:{full_name:'Тест',can_check_iiko:superadmin}});
+    if(path==='/api/sales/iiko/check'){
+      called++;
+      expect(route.request().method()).toBe('POST');
+      expect(route.request().headers().authorization).toBe('Bearer test-only-token');
+      await gate;
+      return route.fulfill({json:{success:true,organizations:1,fields:21}});
+    }
+    const data=path==='/api/sales/dashboard'?{overview:{},imports:[]}:path==='/api/sales/order-type-settings'?{}:[];
+    return route.fulfill({json:{success:true,data}});
+  });
+  const settings=page.locator('#sales-sidebar [data-view="settings"]');
+  const check=page.getByRole('button',{name:'Проверить доступ к iiko',exact:true});
+  await page.goto('/sales.html');
+  await settings.click();
+  await expect(page.getByRole('heading',{name:'Товарооборот по каналам',exact:true})).toBeVisible();
+  await expect(check).toHaveCount(0);
+  superadmin=true;
+  await page.reload();
+  await settings.click();
+  await expect(check).toBeVisible();
+  expect(called).toBe(0);
+  await check.click();
+  await expect(check).toBeDisabled();
+  release();
+  await expect(page.getByRole('status')).toContainText('Доступ подтверждён: организаций 1, полей отчёта продаж 21');
+  expect(called).toBe(1);
+});
+
 test('Sales mobile drawer closes by backdrop, Escape and section selection', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await openSales(page);

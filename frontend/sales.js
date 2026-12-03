@@ -1181,7 +1181,13 @@
             const iikoKeys=state.iikoRestaurantKeys||[];
             const iikoRestaurantSelect=iikoKeys.length>1?'<label for="sales-iiko-restaurant">Ресторан</label> <select id="sales-iiko-restaurant"><option value="">Выбери ресторан</option>'+iikoKeys.map(key=>'<option value="'+esc(key)+'">'+esc((state.restaurants||[]).find(item=>item.key===key)?.name||key)+'</option>').join('')+'</select> ':'';
             const iikoPreview=state.canPreviewIiko?'<div>'+iikoRestaurantSelect+'<label for="sales-iiko-day">Завершённый день с Excel-отчётом</label> <input type="date" id="sales-iiko-day"> <button class="btn" id="sales-iiko-preview" type="button">Сверить iiko с Excel</button><p class="section-note" id="sales-iiko-preview-result" role="status"></p></div>':'';
-            const iikoSourcePreview='<details><summary>Проверить выручку одной точки</summary><form id="sales-iiko-source-preview"><p class="section-note">Введи название и код из iikoChain. Это проверка суммы без импорта.</p><label>Название <input type="text" name="name" maxlength="150" required></label> <label>Код <input type="text" name="code" maxlength="40" required></label> <label>Закрытый день <input type="date" name="day" required></label> <button class="btn" type="submit">Получить выручку iiko</button> <button class="btn" type="submit" value="breakdown">Показать по часам и оплатам</button><p class="section-note" id="sales-iiko-source-result" role="status"></p><div class="table-wrap" id="sales-iiko-source-breakdown" hidden></div></form></details>';
+            const iikoSourcePreview=`<details id="sales-iiko-source"><summary>Проверить выручку одной точки</summary><form id="sales-iiko-source-preview">
+                <p class="section-note">Выбери ресторан с настройками iiko или введи название и код вручную. Продажи не изменятся.</p>
+                <label for="sales-iiko-card">Ресторан из карточки</label> <select id="sales-iiko-card" name="restaurant_key"><option value="">Ввести название и код вручную</option></select>
+                <p class="section-note" id="sales-iiko-card-status" role="status"></p>
+                <fieldset id="sales-iiko-manual"><label>Название <input type="text" name="name" maxlength="150" required></label> <label>Код <input type="text" name="code" maxlength="40" required></label></fieldset>
+                <label>Закрытый день <input type="date" name="day" required></label> <button class="btn" type="submit">Получить выручку iiko</button> <button class="btn" type="submit" value="breakdown">Показать по часам и оплатам</button>
+                <p class="section-note" id="sales-iiko-source-result" role="status"></p><div class="table-wrap" id="sales-iiko-source-breakdown" hidden></div></form></details>`;
             const iikoSavedOlap='<details><summary>Сохранённые OLAP-отчёты</summary><p class="section-note">Показывает названия шаблонов из iiko. Без загрузки продаж.</p><button class="btn" id="sales-iiko-saved-olap" type="button">Показать сохранённые отчёты</button><p class="section-note" id="sales-iiko-saved-olap-status" role="status"></p><ul id="sales-iiko-saved-olap-list" hidden></ul></details>';
             const iikoPanel=state.canCheckIiko?'<section class="panel"><h3>Подключение iiko</h3><p class="section-note">Проверка ключа, ресторанов и доступных полей отчёта. Не загружает продажи и не меняет данные.</p><button class="btn btn-primary" id="sales-iiko-check" type="button">Проверить доступ к iiko</button><p class="section-note" id="sales-iiko-check-status" role="status"></p>'+iikoSavedOlap+iikoSourcePreview+iikoPreview+'</section>':'';
             DOM.content.innerHTML='<div class="intro"><div><h2>Типы заказов</h2><p>Назначьте канал каждому способу оплаты iiko. Изменения применяются к ранее загруженным данным.</p></div></div>'+iikoPanel+
@@ -1224,6 +1230,40 @@
                 finally {iikoSavedButton.disabled=false;}
             });
             const iikoSourceForm=document.getElementById('sales-iiko-source-preview');
+            const iikoCard=document.getElementById('sales-iiko-card');
+            const iikoManual=document.getElementById('sales-iiko-manual');
+            const iikoSourceDetails=document.getElementById('sales-iiko-source');
+            if(iikoSourceDetails){
+                const cardStatus=document.getElementById('sales-iiko-card-status');
+                let loadingCards=false;
+                const syncCardMode=()=>{
+                    iikoManual.disabled=Boolean(iikoCard.value);
+                    iikoManual.hidden=iikoManual.disabled;
+                };
+                iikoCard.addEventListener('change',()=>{
+                    syncCardMode();
+                    document.getElementById('sales-iiko-source-result').textContent='';
+                    const table=document.getElementById('sales-iiko-source-breakdown');
+                    table.replaceChildren();table.hidden=true;
+                });
+                iikoSourceDetails.addEventListener('toggle',async()=>{
+                    if(!iikoSourceDetails.open||loadingCards)return;
+                    loadingCards=true;
+                    cardStatus.textContent='Загружаю рестораны из карточек…';
+                    try{
+                        const value=await apiFetch('/api/sales/iiko/configured-restaurants',{method:'POST',body:'{}'});
+                        if(!iikoCard.isConnected)return;
+                        const current=iikoCard.value;
+                        const items=Array.isArray(value.restaurants)?value.restaurants:[];
+                        iikoCard.replaceChildren(new Option('Ввести название и код вручную',''));
+                        for(const {key,name} of items)iikoCard.add(new Option(name,key));
+                        if(items.some(item=>item.key===current))iikoCard.value=current;
+                        syncCardMode();
+                        cardStatus.textContent=items.length?'':'В карточках пока нет заполненных данных iiko.';
+                    }catch(e){if(iikoCard.isConnected)cardStatus.textContent='Не удалось загрузить список ресторанов. Можно ввести данные вручную.';}
+                    finally{loadingCards=false;}
+                });
+            }
             if(iikoSourceForm)iikoSourceForm.addEventListener('submit',async(event)=>{
                 event.preventDefault();
                 const buttons=[...iikoSourceForm.querySelectorAll('button[type="submit"]')];
@@ -1231,17 +1271,24 @@
                 const result=document.getElementById('sales-iiko-source-result');
                 const breakdown=document.getElementById('sales-iiko-source-breakdown');
                 const fields=Object.fromEntries(new FormData(iikoSourceForm));
+                if(!fields.restaurant_key)delete fields.restaurant_key;
                 if(event.submitter?.value==='breakdown')fields.breakdown=true;
                 breakdown.replaceChildren();breakdown.hidden=true;
+                iikoCard.disabled=true;
                 buttons.forEach(button=>button.disabled=true);result.textContent='Запрашиваю выручку в iiko…';
                 try {
                     const value=await apiFetch('/api/sales/iiko/source-preview',{method:'POST',body:JSON.stringify(fields)});
                     const amount=Number(value.revenue).toLocaleString('ru-RU',{style:'currency',currency:'RUB'});
                     result.textContent='Выручка iiko: '+amount+'. '+(value.department_id?'ID подразделения: '+value.department_id+'. ':'Сумма получена по названию и коду точки. ')+'Данные Sales не изменились.';
+                    const comparison=value.excel_comparison;
+                    if(comparison?.status==='matched')result.textContent+=' Выручка по часам и оплатам совпала с Excel.';
+                    if(comparison?.status==='different')result.textContent+=' Расхождения с Excel в '+comparison.different_groups+' группах (час и способ оплаты).';
+                    if(comparison?.status==='no_reference')result.textContent+=' Для этой точки и даты нет загруженного Excel.';
+                    if(comparison?.status==='unavailable')result.textContent+=' В загруженном Excel не удалось подтвердить разбивку выручки.';
                     if(Array.isArray(value.rows)&&value.rows.length){
                         const table=document.createElement('table');
                         table.className='table';
-                        table.createCaption().textContent=fields.name.trim()+' · '+formatDate(value.day);
+                        table.createCaption().textContent=(value.restaurant_name || fields.name?.trim() || 'Ресторан')+' · '+formatDate(value.day);
                         const header=table.createTHead().insertRow();
                         for(const title of ['Час открытия','Способ оплаты iiko','Выручка']){
                             const th=document.createElement('th');th.scope='col';th.textContent=title;header.append(th);
@@ -1256,7 +1303,7 @@
                         breakdown.append(table);breakdown.hidden=false;
                     }
                 } catch(e) {result.textContent=e.message==='unauthorized'?'Сессия завершена. Войди снова.':e.message;}
-                finally {buttons.forEach(button=>button.disabled=false);}
+                finally {iikoCard.disabled=false;buttons.forEach(button=>button.disabled=false);}
             });
             const iikoPreviewButton=document.getElementById('sales-iiko-preview');
             if(iikoPreviewButton)iikoPreviewButton.addEventListener('click',async()=>{

@@ -699,9 +699,10 @@ def test_restaurant_integrations_persist_separately_and_prevent_duplicate_iiko_c
         with scope() as conn:
             with conn.cursor() as cur:
                 cur.execute("""
-                    CREATE TABLE restaurants (key text PRIMARY KEY, name text NOT NULL);
+                    CREATE TABLE restaurants (key text PRIMARY KEY, name text NOT NULL, force_status text);
                     CREATE TABLE admin_audit (admin_id bigint, action text, target_type text, target_id text, details text);
-                    INSERT INTO restaurants VALUES ('a','Беляево'),('b','Вернадка'),('office','Офис');
+                    INSERT INTO restaurants VALUES ('a','Беляево','open'),('b','Вернадка','open'),
+                        ('office','Офис','open'),('closed','Закрытая точка','closed'),('unmapped','Без настройки','open');
                 """)
                 cur.execute(migration)
                 cur.execute(migration)
@@ -719,10 +720,13 @@ def test_restaurant_integrations_persist_separately_and_prevent_duplicate_iiko_c
             "iiko_name": None, "iiko_code": None, "restaurant_email": "branch@example.test",
         }
         load("b", "save_iiko", ("Вернадка", "бл"), 1)
+        load("closed", "save_iiko", ("Закрытая точка", "ЗК"), 1)
         with scope() as conn:
             with conn.cursor() as cur:
                 cur.execute("SELECT * FROM restaurants WHERE key='a'")
-                assert cur.fetchone() == ("a", "Беляево")
+                assert cur.fetchone() == ("a", "Беляево", "open")
+                cur.execute(sales._IIKO_CONFIGURED_RESTAURANTS + " ORDER BY r.key")
+                assert cur.fetchall() == [("b", "Вернадка", "Вернадка", "бл")]
                 cur.execute("SELECT details FROM admin_audit")
                 assert {row[0] for row in cur.fetchall()} == {"fields=iiko_name,iiko_code", "fields=restaurant_email"}
     finally:

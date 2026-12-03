@@ -423,3 +423,15 @@ def test_verify_restaurant_identity_reads_only_tree(monkeypatch):
     monkeypatch.setattr(iiko.access, "iiko_request", request)
     assert iiko.verify_restaurant_identity("Беляево", "БЛ") is None
     assert [call.args[1] for call in request.call_args_list] == [0, 4]
+
+
+def test_manual_card_comparison_requires_exact_hour_payment_buckets_not_only_total():
+    reference = [{"payment_method": "Карта", "total_amount": Decimal("81.41"), "extra_data": {"opening_hour": 10}}]
+    rows = [{"hour": 10, "payment_method": "Карта", "revenue": "81.41"}]
+    assert iiko.compare_preview_revenue(reference, rows)["status"] == "matched"
+    assert iiko.compare_preview_revenue(reference, [{**rows[0], "hour": 11}]) == {
+        "status": "different", "excel_revenue": "81.41", "different_groups": 2,
+    }
+    assert iiko.compare_preview_revenue(reference, [{**rows[0], "payment_method": "Наличные"}])["status"] == "different"
+    assert iiko.compare_preview_revenue([], rows) == {"status": "no_reference"}
+    assert iiko.compare_preview_revenue([{**reference[0], "extra_data": None}], rows) == {"status": "unavailable"}

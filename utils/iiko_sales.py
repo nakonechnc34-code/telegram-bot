@@ -245,6 +245,37 @@ def compare_rows(reference, candidate):
     return totals(expected), totals(actual), expected == actual
 
 
+
+def compare_preview_revenue(reference, preview_rows):
+    """Compare only net revenue; never record proof for checks or discounts."""
+    if not reference:
+        return {"status": "no_reference"}
+    if len(reference) > 2000:
+        return {"status": "unavailable"}
+    try:
+        excel = {}
+        for record in reference:
+            extra = record["extra_data"]
+            if isinstance(extra, str):
+                extra = json.loads(extra, parse_float=Decimal)
+            hour, payment = extra["opening_hour"], record["payment_method"]
+            if (type(hour) is not int or not 0 <= hour <= 23
+                    or not isinstance(payment, str) or not payment.strip()):
+                raise ValueError
+            key = (hour, payment)
+            excel[key] = excel.get(key, Decimal(0)) + _amount(record["total_amount"])
+        received = {(row["hour"], row["payment_method"]): _amount(Decimal(row["revenue"]))
+                    for row in preview_rows}
+        if len(received) != len(preview_rows):
+            raise ValueError
+    except (AttributeError, KeyError, TypeError, ValueError, ArithmeticError):
+        return {"status": "unavailable"}
+    return {
+        "status": "matched" if excel == received else "different",
+        "excel_revenue": str(sum(excel.values(), Decimal(0))),
+        "different_groups": sum(excel.get(k) != received.get(k) for k in excel.keys() | received.keys()),
+    }
+
 def _match_department(tree, name: str, code: str) -> str | None:
     """Return only the RMS identifier, never the distinct UOC organization ID."""
     error = SyncError("iiko не вернул однозначное подразделение с таким названием и кодом.")

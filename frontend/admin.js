@@ -1071,22 +1071,50 @@ const STANDARD_GROUPS = ['Пищевая Безопасность', 'Касса'
 
 function cleanHTML(html) {
     if (!html) return '';
-    let clean = String(html);
-    clean = clean.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
-    clean = clean.replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '');
-    clean = clean.replace(/<iframe\b[^>]*>[\s\S]*?<\/iframe>/gi, '');
-    clean = clean.replace(/<object\b[^>]*>[\s\S]*?<\/object>/gi, '');
-    clean = clean.replace(/<embed\b[^>]*\/?>/gi, '');
-    clean = clean.replace(/<form\b[^>]*>[\s\S]*?<\/form>/gi, '');
-    clean = clean.replace(/\s+on\w+\s*=\s*"[^"]*"/gi, '');
-    clean = clean.replace(/\s+on\w+\s*=\s*'[^']*'/gi, '');
-    clean = clean.replace(/\s+on\w+\s*=\s*[^\s>]+/gi, '');
-    clean = clean.replace(/href\s*=\s*["']?\s*javascript:[^"'\s>]*/gi, 'href="#"');
-    clean = clean.replace(/src\s*=\s*["']?\s*javascript:[^"'\s>]*/gi, '');
-    clean = clean.replace(/<meta[^>]*>/gi, '');
-    clean = clean.replace(/<link[^>]*>/gi, '');
-    clean = clean.replace(/\s*(class|id)="[^"]*"/gi, '');
-    return clean.trim();
+    const allowed = new Set([
+        'P','BR','DIV','SPAN','B','STRONG','I','EM','U','H1','H2','H3','H4','H5','H6',
+        'UL','OL','LI','TABLE','THEAD','TBODY','TR','TH','TD','BLOCKQUOTE','FONT'
+    ]);
+    const styles = new Set([
+        'color','background-color','font-size','font-weight','font-style','font-family',
+        'text-align','text-decoration','line-height','white-space','margin','margin-top',
+        'margin-bottom','padding','padding-left','text-indent'
+    ]);
+    const discarded = new Set(['SCRIPT','STYLE','IFRAME','OBJECT','EMBED','FORM','TEMPLATE','SVG','MATH']);
+    const template = document.createElement('template');
+    template.innerHTML = String(html);
+    function rebuild(node) {
+        if (node.nodeType === Node.TEXT_NODE) return document.createTextNode(node.textContent || '');
+        const fragment = document.createDocumentFragment();
+        if (node.nodeType !== Node.ELEMENT_NODE) return fragment;
+        const tag = node.tagName.toUpperCase();
+        if (node.namespaceURI !== 'http://www.w3.org/1999/xhtml' || discarded.has(tag)) return fragment;
+        const el = allowed.has(tag) ? document.createElement(tag.toLowerCase()) : fragment;
+        if (allowed.has(tag)) {
+            for (const property of styles) {
+                const value = node.style.getPropertyValue(property);
+                if (!value || /[<>\\]/.test(value) || /url\s*\(|expression\s*\(|@import/i.test(value)) continue;
+                el.style.setProperty(property, value);
+            }
+            if (tag === 'FONT') {
+                const color = node.getAttribute('color') || '';
+                if (/^(?:#[0-9a-f]{3,8}|[a-z]{1,24}|rgb\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*\))$/i.test(color)) {
+                    el.style.setProperty('color', color);
+                }
+            }
+            if (tag === 'TD' || tag === 'TH') {
+                for (const attr of ['colspan', 'rowspan']) {
+                    const value = node.getAttribute(attr) || '';
+                    if (/^[1-9]\d{0,2}$/.test(value)) el.setAttribute(attr, value);
+                }
+            }
+        }
+        for (const child of node.childNodes) el.appendChild(rebuild(child));
+        return el;
+    }
+    const result = document.createElement('div');
+    for (const child of template.content.childNodes) result.appendChild(rebuild(child));
+    return result.innerHTML.trim();
 }
 
 // Convert Word clipboard class-based text colors into inline styles before insertion.

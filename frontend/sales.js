@@ -1357,7 +1357,7 @@
                 try {
                     const value=await apiFetch('/api/sales/iiko/preview',{method:'POST',body:JSON.stringify(restaurant?{day,restaurant_key:restaurant.value, ...(iikoFullCard?{by_card:true}:{})}:{day})});
                     const summary=(name, data)=>name+': '+money(Number(data.revenue))+' выручка, '+data.checks+' чеков, '+money(Number(data.discount))+' скидки.';
-                    result.textContent=(value.matches?'По часам и типам оплаты расхождений нет. ':'Данные расходятся. ')+summary('iiko',value.iiko)+' '+summary('Excel',value.excel)+(iikoFullCard&&value.matches?' Сопоставление подтверждено; продажи не изменены.':' Продажи не изменены.');
+                    result.textContent=(value.matches?'По часам и типам оплаты расхождений нет. ':'Данные расходятся. ')+summary('iiko',value.iiko)+' '+summary('Excel',value.excel)+(iikoFullCard&&value.matches?' Сопоставление подтверждено; продажи не изменены.':' Данные Sales не изменились.');
                 } catch(e) {result.textContent=e.message==='unauthorized'?'Сессия завершена. Войди снова.':e.message;}
                 finally {iikoPreviewButton.disabled=false;}
             });

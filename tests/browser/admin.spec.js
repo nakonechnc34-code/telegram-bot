@@ -180,10 +180,10 @@ test('linked cards use server records and restaurant key filter',async({page})=>
   await expect(page.locator('#modal-title')).toHaveText('Карточка ресторана');
   await expect(page.locator('#modal-body')).toContainText('Тестовый адрес');
   await page.locator('#workspace-restaurant-team').click();
-  await expect(page.locator('#users-restaurant-scope')).toContainText('Ресторан Тест 1');
+  await expect(page.getByRole('combobox',{name:'Ресторан',exact:true})).toHaveValue('r1');
   await expect(page.getByRole('button',{name:'Тест Первый',exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'Тест Второй',exact:true})).toHaveCount(0);
-  await page.locator('#users-clear-restaurant').click();
+  await page.locator('#users-reset-filters').click();
   await expect(page.getByRole('button',{name:'Тест Второй',exact:true})).toBeVisible();
 });
 test('linked cards never fabricate missing restaurants or grant edit rights',async({page})=>{
@@ -355,14 +355,14 @@ test('workspace standard table preview follows pasted data and cell edits',async
 });
 test('workspace employee directory search forwards query to existing server list',async({page})=>{
     await login(page);
-    let search;
-    await page.route('**/api/admin/users',route=>{search=route.request().postDataJSON();return route.fulfill({json:{users:[]}});});
+    const searches = [];
+    await page.route('**/api/admin/users',route=>{searches.push(route.request().postDataJSON().search);return route.fulfill({json:{users:[]}});});
     await page.keyboard.press('Control+k');
     await page.locator('[data-wk-search-mode="users"]').click();
     await page.getByRole('searchbox').fill('Иванов');
     await page.getByRole('button',{name:'Найти сотрудников: Иванов'}).click();
     await expect(page.locator('#users-search')).toHaveValue('Иванов');
-    await expect.poll(()=>search?.search).toBe('Иванов');
+    await expect.poll(()=>searches).toContain('Иванов');
 });
 
 test('workspace matrix distinguishes HR inherited rights from explicit Sales access',async({page})=>{
@@ -684,4 +684,55 @@ test('employee card grants only the role; the administrator editor assigns each 
   page.once('dialog',d=>d.accept());
   await page.locator('#perm-save').click();
   await expect.poll(()=>saved?.permissions).toEqual({control_access:true,control_receipts_view:true});
+});
+
+test('employee table filters compose with search, open the correct record and reset', async ({ page }) => {
+  await login(page);
+  const employees = [
+    ...workspaceUsers,
+    { ...workspaceUsers[0], user_id: 13, login: 'ccc13', full_name: 'Тест Третий', restaurant_key: 'r2', restaurant_name: 'Ресторан Тест 2' },
+    { ...workspaceUsers[1], user_id: 14, login: 'ddd14', full_name: 'Тест Четвёртый', position: 'Кассир <тест>', is_fired: true },
+  ];
+  await page.route('**/api/admin/users', route => {
+    const { search, fired } = route.request().postDataJSON();
+    return route.fulfill({ json: { users: employees.filter(user => !!user.is_fired === fired
+      && [user.full_name, user.login].some(text => text.toLowerCase().includes(search.toLowerCase()))) } });
+  });
+  await page.locator('.nav-item[data-page="users"]').click();
+  const positions = page.getByRole('combobox', { name: 'Должность', exact: true });
+  const restaurants = page.getByRole('combobox', { name: 'Ресторан', exact: true });
+  const count = page.locator('#users-result-count');
+  const search = page.getByRole('textbox', { name: 'Поиск сотрудников' });
+  const reset = page.getByRole('button', { name: 'Сбросить фильтры' });
+  await expect(count).toHaveText('Показано: 3 из 3');
+  await expect(positions.locator('option')).toHaveText(['Все должности', 'Кассир', 'Повар']);
+  await expect(reset).toBeDisabled();
+
+  await positions.selectOption('Повар');
+  await expect(count).toHaveText('Показано: 2 из 3');
+  await restaurants.selectOption('r2');
+  await expect(count).toHaveText('Показано: 1 из 3');
+  await page.getByRole('button', { name: 'Тест Третий', exact: true }).click();
+  await expect(page.locator('#modal-body')).toContainText('Тест Третий');
+  await page.getByRole('button', { name: 'Закрыть', exact: true }).last().click();
+
+  await search.fill('bbb12');
+  await expect(page.locator('#users-table')).toContainText('По заданным условиям сотрудники не найдены');
+  await expect(positions.locator('option')).toHaveText(['Все должности', 'Кассир', 'Повар']);
+  await positions.selectOption('Кассир');
+  await expect(page.getByRole('button', { name: 'Тест Второй', exact: true })).toBeVisible();
+
+  await reset.click();
+  await expect(search).toHaveValue('');
+  await expect(positions).toHaveValue('');
+  await expect(restaurants).toHaveValue('');
+  await expect(count).toHaveText('Показано: 3 из 3');
+
+  await page.getByRole('button', { name: 'Уволенные', exact: true }).click();
+  await expect(positions.locator('option')).toHaveText(['Все должности', 'Кассир <тест>']);
+  await positions.selectOption('Кассир <тест>');
+  await expect(page.getByRole('button', { name: 'Тест Четвёртый', exact: true })).toBeVisible();
+  await reset.click();
+  await expect(page.getByRole('button', { name: 'Уволенные', exact: true })).toHaveClass(/active/);
+  await expect(count).toHaveText('Показано: 1 из 1');
 });

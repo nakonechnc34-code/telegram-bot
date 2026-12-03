@@ -431,7 +431,7 @@ function workspaceUserColumns(table, hidden) {
 }
 
 async function loadUsers(options = {}) {
-    let restaurantKey = typeof options?.restaurantKey === 'string' ? options.restaurantKey : '';
+    const initialRestaurantKey = typeof options?.restaurantKey === 'string' ? options.restaurantKey : '';
     const restaurantName = typeof options?.restaurantName === 'string' ? options.restaurantName : '';
     const canCreate = hasPerm('users_create');
 
@@ -443,14 +443,17 @@ async function loadUsers(options = {}) {
                     <button class="subtab" data-tab="fired">Уволенные</button>
                 </div>
                 <div style="display:flex;gap:12px;">
-                    <input class="form-input" id="users-search" placeholder="Поиск по ФИО, логину..." style="width:280px; border-radius:30px; padding:12px 20px;">
+                    <input class="form-input" id="users-search" aria-label="Поиск сотрудников" placeholder="Поиск по ФИО, логину..." style="width:280px; border-radius:30px; padding:12px 20px;">
                     ${canCreate ? '<button class="btn btn--primary" onclick="openAddUser()">Добавить</button>' : ''}
                 </div>
             </div>
             <div class="workspace-view-toolbar">
+                <select class="form-select" id="users-position-filter" aria-label="Должность" disabled><option value="">Все должности</option></select>
+                <select class="form-select" id="users-restaurant-filter" aria-label="Ресторан" disabled><option value="">Все рестораны</option></select>
+                <button type="button" class="btn btn--sm btn--ghost" id="users-reset-filters" disabled>Сбросить фильтры</button>
+                <span id="users-result-count" class="workspace-audit-count" role="status"></span>
                 <details id="wk-users-columns"><summary>Столбцы</summary><div class="workspace-column-options">${[[0,'Логин'],[2,'Должность'],[3,'Ресторан'],[4,'Статус']].map(([i,label])=>`<label><input type="checkbox" data-wk-column="${i}"> ${label}</label>`).join('')}<button type="button" class="btn btn--sm btn--ghost" id="wk-users-columns-reset">Все столбцы</button></div></details>
             </div>
-            ${restaurantKey ? `<div class="workspace-scope" id="users-restaurant-scope"><span>Ресторан: <strong>${esc(restaurantName || restaurantKey)}</strong></span><button type="button" class="btn btn--sm btn--ghost" id="users-clear-restaurant">Сбросить фильтр</button></div>` : ''}
             <div class="table-wrap">
                 <table class="t">
                     <thead>
@@ -471,6 +474,15 @@ async function loadUsers(options = {}) {
     let currentTab = 'active';
     let hiddenColumns = workspaceReadColumns();
     let currentSearch = typeof options?.search === 'string' ? options.search.slice(0,100) : '';
+    let linkedRestaurantKey = initialRestaurantKey;
+    let restaurantKey = initialRestaurantKey;
+    let position = '';
+    const positionFilter = $('users-position-filter');
+    const restaurantFilter = $('users-restaurant-filter');
+    const resetFilters = $('users-reset-filters');
+    const resultCount = $('users-result-count');
+    const searchInput = $('users-search');
+    let timer = null;
     const table = $('users-table');
     const sessionToken = getToken();
     let requestId = 0;
@@ -485,27 +497,46 @@ async function loadUsers(options = {}) {
         workspaceSaveColumns(hiddenColumns);syncColumns();
     });
     $('wk-users-columns-reset').addEventListener('click',()=>{hiddenColumns=[];workspaceSaveColumns([]);syncColumns();});
-    $('users-clear-restaurant')?.addEventListener('click', () => {
-        restaurantKey = '';
-        $('users-restaurant-scope')?.remove();
-        loadUsersTable();
+    const updateReset = () => {
+        resetFilters.disabled = !currentSearch && !position && !restaurantKey;
+    };
+    const reload = () => {
+        clearTimeout(timer);
+        updateReset();
+        return loadUsersTable();
+    };
+    positionFilter.addEventListener('change', () => {
+        position = positionFilter.value;
+        reload();
+    });
+    restaurantFilter.addEventListener('change', () => {
+        restaurantKey = restaurantFilter.value;
+        linkedRestaurantKey = '';
+        reload();
+    });
+    resetFilters.addEventListener('click', () => {
+        position = restaurantKey = linkedRestaurantKey = currentSearch = '';
+        positionFilter.value = restaurantFilter.value = searchInput.value = '';
+        searchInput.focus();
+        reload();
     });
 
-    document.querySelectorAll('[data-tab]').forEach(btn => {
+    const tabs = [...$('page-content').querySelectorAll('[data-tab]')];
+    tabs.forEach(btn => {
         btn.addEventListener('click', () => {
-            document.querySelectorAll('[data-tab]').forEach(b => b.classList.remove('active'));
-            btn.classList.add('active');
+            tabs.forEach(b => b.classList.toggle('active', b === btn));
             currentTab = btn.dataset.tab;
-            loadUsersTable();
+            reload();
         });
     });
 
-    const searchInput = $('users-search');
     searchInput.value = currentSearch;
-    let timer = null;
+    updateReset();
     searchInput.addEventListener('input', () => {
         currentSearch = searchInput.value;
+        ++requestId;
         clearTimeout(timer);
+        updateReset();
         timer = setTimeout(loadUsersTable, 250);
     });
 
@@ -515,9 +546,43 @@ async function loadUsers(options = {}) {
         const ticket = ++requestId;
         if (!table.isConnected || getToken() !== sessionToken) return;
         try {
-            const data = await cachedApi('/api/admin/users', { search: currentSearch, fired: currentTab === 'fired' }, 5000);
+            const search = currentSearch.trim();
+            const fired = currentTab === 'fired';
+            // Build choices from the authorized list for this tab, not just the search hits.
+            const allRows = cachedApi('/api/admin/users', { search: '', fired }, 5000);
+            const [all, data] = await Promise.all([
+                allRows,
+                search ? cachedApi('/api/admin/users', { search, fired }, 5000) : allRows,
+            ]);
             if (!table.isConnected || ticket !== requestId || getToken() !== sessionToken) return;
-            const users = (data.users || []).filter(u => !restaurantKey || u.restaurant_key === restaurantKey);
+
+            const positions = new Map();
+            const restaurants = new Map();
+            for (const user of all.users || []) {
+                if (user.position) positions.set(user.position, user.position);
+                if (user.restaurant_key && user.restaurant_name) {
+                    restaurants.set(user.restaurant_key, user.restaurant_name);
+                }
+            }
+            if (linkedRestaurantKey && !restaurants.has(linkedRestaurantKey)) {
+                restaurants.set(linkedRestaurantKey, restaurantName || linkedRestaurantKey);
+            }
+            function setChoices(select, choices, defaultLabel, selected) {
+                const sorted = [...choices].sort((a, b) => a[1].localeCompare(b[1], 'ru'));
+                select.replaceChildren(new Option(defaultLabel, ''),
+                    ...sorted.map(([key, name]) => new Option(name, key)));
+                select.value = choices.has(selected) ? selected : '';
+                select.disabled = !choices.size;
+                return select.value;
+            }
+            position = setChoices(positionFilter, positions, 'Все должности', position);
+            restaurantKey = setChoices(restaurantFilter, restaurants, 'Все рестораны', restaurantKey);
+            updateReset();
+
+            const matchingFilters = user => (!position || user.position === position)
+                && (!restaurantKey || user.restaurant_key === restaurantKey);
+            const users = (data.users || []).filter(matchingFilters);
+            resultCount.textContent = `Показано: ${users.length} из ${(all.users || []).length}`;
             const tbody = table;
 
             tbody.innerHTML = users.map((u, i) => {
@@ -560,13 +625,14 @@ async function loadUsers(options = {}) {
                         </div>
                     </td>
                 </tr>`;
-            }).join('') || '<tr><td colspan="6" style="text-align:center;color:var(--text-sec);padding:40px;">Нет сотрудников</td></tr>';
+            }).join('') || `<tr><td colspan="6" style="text-align:center;color:var(--text-sec);padding:40px;">${search || position || restaurantKey ? 'По заданным условиям сотрудники не найдены' : 'Нет сотрудников'}</td></tr>`;
             syncColumns();
             tbody.querySelectorAll('[data-user-card]').forEach(button => button.addEventListener('click', () => {
                 if (table.isConnected && getToken() === sessionToken) openWorkspaceUserCard(users[Number(button.dataset.userCard)]);
             }));
         } catch (e) {
             if (!table.isConnected || ticket !== requestId || getToken() !== sessionToken) return;
+            resultCount.textContent = '';
             table.innerHTML = `<tr><td colspan="6" style="text-align:center;color:var(--text-sec);padding:40px;">Ошибка: ${esc(e.message)}</td></tr>`;
         }
     }

@@ -2155,7 +2155,7 @@ def photo_content_type(data):
         return "image/png"
     raise ValueError("invalid_photo_type")
 
-def sanitize_photo(data):
+def sanitize_photo(data, *, thumbnail=False):
     from io import BytesIO
     from PIL import Image, ImageOps
     mime = photo_content_type(data)
@@ -2164,8 +2164,12 @@ def sanitize_photo(data):
         with Image.open(BytesIO(data)) as source:
             if source.format != expected or source.width * source.height > 20_000_000 or getattr(source, "n_frames", 1) != 1:
                 raise ValueError("invalid_photo")
+            if thumbnail and expected == "JPEG":
+                source.draft("RGB", (240, 240))
             source.load()
             oriented = ImageOps.exif_transpose(source).convert("RGB")
+            if thumbnail:
+                oriented.thumbnail((240, 240), Image.Resampling.LANCZOS)
             clean = Image.new("RGB", oriented.size)
             clean.paste(oriented)
             output = BytesIO()
@@ -2176,9 +2180,9 @@ def sanitize_photo(data):
     except (OSError, SyntaxError, Image.DecompressionBombError) as exc:
         raise ValueError("invalid_photo") from exc
 
-async def safe_photo_response(data):
+async def safe_photo_response(data, *, thumbnail=False):
     try:
-        clean, mime = await asyncio.to_thread(sanitize_photo, bytes(data))
+        clean, mime = await asyncio.to_thread(sanitize_photo, bytes(data), thumbnail=thumbnail)
     except (ValueError, TypeError):
         return web.Response(status=404, headers=NO_STORE)
     return web.Response(body=clean, content_type=mime,
@@ -2193,6 +2197,9 @@ async def draft_check_photo(request):
         body = await request.json()
         cid = body["id"]
         raw = body["photo_id"]
+        thumbnail = body.get("thumbnail", False)
+        if type(thumbnail) is not bool:
+            raise ValueError()
         if not valid_control_id(cid) or not isinstance(raw, str) or not raw.isascii() or not raw.isdecimal() or len(raw)>19 or not valid_control_id(int(raw)):
             raise ValueError()
     except (ValueError, TypeError, KeyError):
@@ -2206,7 +2213,7 @@ async def draft_check_photo(request):
             photo = await conn.fetchrow("SELECT content FROM control_check_photos WHERE check_id=$1 AND id=$2", cid, int(raw))
     if not photo:
         return web.Response(status=404, headers=NO_STORE)
-    return await safe_photo_response(photo["content"])
+    return await safe_photo_response(photo["content"], thumbnail=thumbnail)
 
 
 @routes.post("/api/control/checks/draft/photo/delete")

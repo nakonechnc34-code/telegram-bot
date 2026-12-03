@@ -110,3 +110,4 @@ body{font-family:Arial,system-ui,-apple-system,sans-serif}.audit-toolbar{margin:
 .audit-photo-cell>button:not(.audit-photo-thumb){min-height:36px;font-size:12px}
 .audit-evidence .audit-photo-more{width:100%;margin:4px 0}
 .audit-evidence .audit-photo-more[hidden]{display:none}
+.audit-photo-dialog button[hidden]{display:none}

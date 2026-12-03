@@ -625,7 +625,7 @@ test('Mobile gallery confirms uncertain upload, restores thirteen photos and rep
  await page.setViewportSize({width:390,height:844});
  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAGAAAABICAIAAACGBWc0AAABF0lEQVR4nO3csUnEYBiAYU8cxwUcwgmsT7DWQhzgsNBa8GoncAgXEARbF7E7gpx5vCK5Q96nCkkgPy8ff/WTxcfX51F+d7zvBRy6AkGBoEBQICgQFAgKBAWCAkGBoEBwsvXu4/PTzOs4ENeXVz/uNEFQICgQFAi2b9JDD8uLGdaxRzfrl5GnTRAUCAoE3oOG3taridaxcba821zfv75P8Ynb89O/v9wEQYGgQFAgKBAUCAoEBYICQYGgQFAgKBAUCAoEBYICQYGgQFAgKBAUCAoEBYICQYGgQFAg2O3wwvBkwQx2OmUwkSYICgQFAu9B42cc/70mCAoEBYJFv6YY1wRBgaBAUCAoEBQICgQFggJBgaBAUCD4BjrUFX6JSjaZAAAAAElFTkSuQmCC','base64');
  const definition={title:'Галерея аудита',sections:[{title:'Кухня',questions:[{text:'Фото нарушения',type:'yes_no_na',weight:1,photo_required:true,required:true}]}]};
- let revision=0,draft=null,nextId=1,loseResponse=true,last=null,failPreview=false;const photos=[],attempts=[],previewRequests=[];
+ let revision=0,draft=null,nextId=1,loseResponse=true,last=null,failPreview=false;const photos=[],attempts=[],previewRequests=[],originalRequests=[];
  await mount(page,(key,req)=>{
   const body=req.postDataJSON();
   if(key==='me')return{full_name:'Тест',can_assign:false};
@@ -645,8 +645,9 @@ test('Mobile gallery confirms uncertain upload, restores thirteen photos and rep
   if(key==='checks/draft/photo'){
    expect(photos.some(p=>p.id===body.photo_id)).toBeTruthy();
    expect(req.headers().authorization).toBe('Bearer test');
-   previewRequests.push(body.photo_id);
-   if(failPreview&&body.photo_id===photos[12].id){failPreview=false;return{__response:{contentType:'image/png',body:Buffer.from('not a decodable image')}}}
+   expect(typeof body.thumbnail).toBe('boolean');
+   (body.thumbnail?previewRequests:originalRequests).push(body.photo_id);
+   if(body.thumbnail&&failPreview&&body.photo_id===photos[12].id){failPreview=false;return{__response:{contentType:'image/png',body:Buffer.from('not a decodable image')}}}
    return{__response:{contentType:'image/png',body:png}}}
   if(key==='checks/draft/photo/delete'){expect(body.revision).toBe(revision);const i=photos.findIndex(p=>p.id===body.photo_id);expect(i).toBeGreaterThanOrEqual(0);photos.splice(i,1);return{revision:++revision,question_key:'0:0',remaining:photos.length}}
   return{__response:{status:403,json:{error:'forbidden'}}};
@@ -677,6 +678,7 @@ test('Mobile gallery confirms uncertain upload, restores thirteen photos and rep
  await expect(evidence.locator('.audit-photo-thumb')).toHaveCount(13);
  await expect.poll(()=>evidence.locator('.audit-photo-thumb img').evaluateAll(imgs=>imgs.every(img=>img.complete&&img.naturalWidth===96))).toBe(true);
  expect(previewRequests).toEqual(photos.map(p=>p.id));
+ expect(originalRequests).toHaveLength(0);
  await fitsViewport(page);
  failPreview=true;
  await page.reload();await start();
@@ -691,6 +693,8 @@ test('Mobile gallery confirms uncertain upload, restores thirteen photos and rep
  await evidence.locator('.audit-photo-thumb').nth(12).click();
  const dialog=page.locator('dialog[open]');
  await expect(dialog).toBeVisible();
+ await expect.poll(()=>originalRequests.slice()).toEqual([photos[12].id]);
+ await expect(dialog.getByRole('status')).toHaveText('');
  await dialog.getByRole('button',{name:'Заменить фото'}).click();
  const sourceMenu=page.getByRole('dialog',{name:'Источник фотографии'});
  await expect(sourceMenu).toBeVisible();

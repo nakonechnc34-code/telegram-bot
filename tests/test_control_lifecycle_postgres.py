@@ -51,7 +51,7 @@ def test_audit_correction_lifecycle():
                 await conn.execute("INSERT INTO control_sessions(token_hash,user_id,client_kind) VALUES($1,$2,$3)",
                                    hashlib.sha256(tokens[name].encode()).hexdigest(),uid,kind)
             image = io.BytesIO()
-            Image.new("RGB",(16,16),"white").save(image,format="PNG")
+            Image.new("RGB",(640,320),"white").save(image,format="PNG")
             photo = base64.b64encode(image.getvalue()).decode()
             definition = {"title":"CI аудит","category":"audit","sections":[{"title":"Кухня","questions":[
                 {"text":"Температура","type":"temperature","weight":5,"lower":0,"upper":5,
@@ -107,7 +107,15 @@ def test_audit_correction_lifecycle():
                 assert [item["id"] for item in restored["photos"]] == ids
                 assert [item["gallery_slot"] for item in restored["photos"]] == list(range(13))
                 preview = {"id":cid,"photo_id":ids[12]}
-                assert (await call(control.draft_check_photo,"checks/draft/photo",tokens["worker"],preview)).content_type == "image/png"
+                original = await call(control.draft_check_photo,"checks/draft/photo",tokens["worker"],preview)
+                assert original.content_type == "image/png"
+                assert Image.open(io.BytesIO(original.body)).size == (640, 320)
+                thumb_request = dict(preview, thumbnail=True)
+                thumbnail = await call(control.draft_check_photo,"checks/draft/photo",tokens["worker"],thumb_request)
+                assert Image.open(io.BytesIO(thumbnail.body)).size == (240, 120)
+                assert "no-store" in thumbnail.headers["Cache-Control"]
+                await call(control.draft_check_photo,"checks/draft/photo",tokens["worker"],dict(preview,thumbnail="true"),400)
+                await call(control.draft_check_photo,"checks/draft/photo",tokens["foreign"],thumb_request,404)
                 await call(control.draft_check_photo,"checks/draft/photo",tokens["foreign"],preview,404)
                 await call(control.draft_check_photo,"checks/draft/photo",tokens["guest"],preview,404)
                 await call(control.draft_check_photo,"checks/draft/photo",tokens["admin"],preview,403)

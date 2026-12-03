@@ -155,6 +155,15 @@ async function start(c){if(c.definition.sections.some(s=>s.questions.some(q=>!su
 function provisionalAuditScore(d){let earned=0,possible=0,violations=0;for(const {q,key} of d.questions){const value=valueOf(d,key);let passed;if(q.type==='yes_no_na'){if(!['yes','no'].includes(value))continue;passed=value==='yes'}else if(['number','temperature'].includes(q.type)){if(!validNumber(value))continue;passed=Number(value)>=Number(q.lower)&&Number(value)<=Number(q.upper)}else continue;const weight=Number(q.weight);if(!Number.isFinite(weight)||weight<0)continue;possible+=weight;if(passed)earned+=weight;else violations++}return {score:possible?(100*earned/possible).toFixed(2)+'%':'—',violations}}
 const DRAFT_GALLERY_BATCH=12;
 const draftPhotoCells=new WeakMap();
+let pendingThumbnails=0;
+const thumbnailQueue=[];
+function runThumbnailQueue(){
+ while(pendingThumbnails<3&&thumbnailQueue.length){
+  const job=thumbnailQueue.shift();pendingThumbnails++;
+  void job.run().then(job.resolve,job.reject).finally(()=>{pendingThumbnails--;runThumbnailQueue()})
+ }
+}
+function queueThumbnail(run){return new Promise((resolve,reject)=>{thumbnailQueue.push({run,resolve,reject});runThumbnailQueue()})}
 function releaseDraftPhoto(target){
  const url=target.dataset.url;if(!url)return;
  URL.revokeObjectURL(url);draftPhotoUrls.delete(url);delete target.dataset.url
@@ -162,31 +171,55 @@ function releaseDraftPhoto(target){
 function renderDraftGallery(d,key,target,actions,limit){
  const photos=d.photoMeta.filter(p=>p.question_key===key).sort((a,b)=>a.gallery_slot-b.gallery_slot).slice(0,limit);
  const cells=new Map(Array.from(target.children,cell=>[draftPhotoCells.get(cell),cell]));
- for(const [meta,cell] of cells)if(!photos.includes(meta)){releaseDraftPhoto(cell);cell.remove();cells.delete(meta)}
+ for(const [meta,cell] of cells)if(!photos.includes(meta)){cell.querySelector('dialog[open]')?.close();releaseDraftPhoto(cell);cell.remove();cells.delete(meta)}
  photos.forEach((meta,index)=>{
   let cell=cells.get(meta);
   if(!cell){cell=document.createElement('div');cell.className='audit-photo-cell';draftPhotoCells.set(cell,meta)}
   if(target.children[index]!==cell)target.insertBefore(cell,target.children[index]||null);
-  if(!cells.has(meta))void renderDraftPhoto(d,key,cell,meta,actions)
+  if(!cells.has(meta))void renderDraftPhoto(d,cell,meta,actions)
  });
 }
-async function renderDraftPhoto(d,key,target,meta,actions){
- releaseDraftPhoto(target)
+async function draftPhotoBlob(d,meta,session,thumbnail,signal){
+ const response=await fetch('/api/control/checks/draft/photo',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+session},body:JSON.stringify({id:d.check.id,photo_id:String(meta.id),thumbnail}),cache:'no-store',signal});
+ if(!response.ok)throw Error('Не удалось открыть фото.');
+ const blob=await response.blob();if(!['image/jpeg','image/png'].includes(blob.type))throw Error('Некорректное изображение.');
+ return blob
+}
+async function renderDraftPhoto(d,target,meta,actions){
+ releaseDraftPhoto(target);
  target.replaceChildren();if(!meta)return;
  const loading=note(target,'Загрузка миниатюры…');const session=token;
  try{
-  const response=await fetch('/api/control/checks/draft/photo',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+session},body:JSON.stringify({id:d.check.id,photo_id:String(meta.id)}),cache:'no-store'});
-  if(!response.ok)throw Error('Не удалось открыть фото.');
-  const blob=await response.blob();if(!['image/jpeg','image/png'].includes(blob.type))throw Error('Некорректное изображение.');
-  if(active!==d||session!==token||!target.isConnected||!loading.isConnected)return;
+  const blob=await queueThumbnail(()=>active===d&&session===token&&loading.isConnected?draftPhotoBlob(d,meta,session,true):Promise.resolve(null));
+  if(!blob||active!==d||session!==token||!loading.isConnected)return;
   const url=URL.createObjectURL(blob);draftPhotoUrls.add(url);target.dataset.url=url;
   const img=new Image();img.alt='';img.src=url;
   await img.decode();
   if(active!==d||session!==token||!loading.isConnected){releaseDraftPhoto(target);return}
   target.replaceChildren();
-  const thumb=add(target,'button','','audit-photo-thumb');thumb.type='button';thumb.setAttribute('aria-label','Открыть сохранённое фото');thumb.append(img);const savedMark=badge(thumb,'✓','good audit-photo-saved');savedMark.title='Сохранено на сервере';savedMark.setAttribute('aria-hidden','true');
-  const dialog=add(target,'dialog','','audit-photo-dialog');const full=add(dialog,'img');full.src=url;full.alt='Фотография проверки';btn(dialog,'Заменить фото',()=>{if(photoPending(d))throw Error('Сначала завершите сохранение фотографий.');dialog.close();actions.replace(meta)},'secondary');btn(dialog,'Удалить фото',async()=>{if(photoPending(d))throw Error('Сначала завершите сохранение фотографий.');if(!window.confirm('Удалить эту фотографию?'))return;await actions.remove(meta);if(dialog.open)dialog.close()},'secondary');btn(dialog,'Закрыть',()=>dialog.close(),'secondary');thumb.onclick=()=>dialog.showModal();dialog.setAttribute('aria-label','Фотография проверки');
- }catch(e){if(active===d&&session===token&&loading.isConnected){releaseDraftPhoto(target);loading.textContent='Не удалось показать фото';btn(target,'Обновить фото',()=>renderDraftPhoto(d,key,target,meta,actions),'secondary')}}
+  const thumb=add(target,'button','','audit-photo-thumb');thumb.type='button';thumb.setAttribute('aria-label','Открыть сохранённое фото');thumb.append(img);
+  const savedMark=badge(thumb,'✓','good audit-photo-saved');savedMark.title='Сохранено на сервере';savedMark.setAttribute('aria-hidden','true');
+  const dialog=add(target,'dialog','','audit-photo-dialog');dialog.setAttribute('aria-label','Фотография проверки');
+  const full=add(dialog,'img');full.alt='Фотография проверки';
+  const fullStatus=note(dialog,'');fullStatus.setAttribute('role','status');
+  let fullRequest=null;
+  const stopFull=()=>{fullRequest?.abort();fullRequest=null;releaseDraftPhoto(full);full.removeAttribute('src')};
+  dialog.addEventListener('close',stopFull);
+  async function loadFull(){
+   stopFull();const request=new AbortController();fullRequest=request;full.src=url;fullStatus.textContent='Загружаем оригинал…';retryFull.hidden=true;
+   try{
+    const original=await draftPhotoBlob(d,meta,session,false,request.signal);
+    if(request.signal.aborted||active!==d||session!==token||!dialog.open||!dialog.isConnected)return;
+    const originalUrl=URL.createObjectURL(original);draftPhotoUrls.add(originalUrl);full.dataset.url=originalUrl;full.src=originalUrl;
+    await full.decode();
+    if(fullRequest===request)fullStatus.textContent='';
+   }catch(e){if(!request.signal.aborted&&dialog.isConnected&&dialog.open){releaseDraftPhoto(full);full.src=url;fullStatus.textContent='Оригинал не загрузился';retryFull.hidden=false}}
+  }
+  const retryFull=btn(dialog,'Загрузить оригинал повторно',loadFull,'secondary');retryFull.hidden=true;
+  btn(dialog,'Заменить фото',()=>{if(photoPending(d))throw Error('Сначала завершите сохранение фотографий.');dialog.close();actions.replace(meta)},'secondary');
+  btn(dialog,'Удалить фото',async()=>{if(photoPending(d))throw Error('Сначала завершите сохранение фотографий.');if(!window.confirm('Удалить эту фотографию?'))return;await actions.remove(meta);if(dialog.open)dialog.close()},'secondary');
+  btn(dialog,'Закрыть',()=>dialog.close(),'secondary');thumb.onclick=()=>{dialog.showModal();void loadFull()};
+ }catch(e){if(active===d&&session===token&&loading.isConnected){releaseDraftPhoto(target);loading.textContent='Не удалось показать фото';btn(target,'Обновить фото',()=>renderDraftPhoto(d,target,meta,actions),'secondary')}}
 }
 function photoPending(d){return !!(d.photoBusy||d.receiptOperation||Object.keys(d.pendingPhotos||{}).length)}
 window.addEventListener('beforeunload',event=>{if(active&&(photoPending(active)||active.finishing||active.receiptIssue)){event.preventDefault();event.returnValue=''}});

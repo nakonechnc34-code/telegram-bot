@@ -456,6 +456,40 @@ def test_audit_correction_lifecycle():
                 assert result=={"score":0,"violations":1}
                 assert await conn.fetchval("SELECT count(*) FROM control_check_drafts WHERE check_id=$1",lid)==0
                 print("CONTROL 2.0 upgrade: separate legacy drafts restored, no cross-user overwrite, completion cleanup verified")
+                # A standards specialist without a home restaurant can self-start
+                # with the existing network grant, but cannot assign other people.
+                await conn.execute("""
+                    INSERT INTO users(user_id,full_name,login,position,permissions)
+                    VALUES (981009,'CI standards specialist','lifecycle-standards','Специалист по стандартам',
+                        '{"control_access":true,"control_view_all":true}')
+                """)
+                specialist_token = "m"*64
+                await conn.execute("INSERT INTO control_sessions(token_hash,user_id,client_kind) VALUES($1,981009,'mobile')",
+                    hashlib.sha256(specialist_token.encode()).hexdigest())
+                specialist = await call(control.me,"me",specialist_token,{})
+                assert specialist["can_self_start"] and not specialist["can_assign"]
+                await conn.execute("""
+                    INSERT INTO restaurants(key,name,force_status)
+                    VALUES ('lifecycle-closed','CI closed','closed'),('lifecycle-office','Офис','open')
+                """)
+                catalog = await call(control.self_start_catalog,catalog_path,specialist_token,{})
+                keys = {r["key"] for r in catalog["restaurants"]}
+                assert {"lifecycle-a","lifecycle-b"} <= keys
+                assert not keys & {"lifecycle-closed","lifecycle-office"}
+                assert legacy_template["id"] in {r["id"] for r in catalog["templates"]}
+                assert all(r["category"]!="mystery_guest" for r in catalog["templates"])
+                body = {"restaurant_key":"lifecycle-b","template_id":legacy_template["id"],"version":legacy_template["version"]}
+                result = await call(control.self_start_check,self_path,specialist_token,body,201)
+                own_id = result["check"]["id"]
+                assert await conn.fetchval("SELECT self_started_by FROM control_checks WHERE id=$1",own_id)==981009
+                await call(control.check_draft,"checks/draft",tokens["foreign"],{"id":own_id},404)
+                staff_answers = {"0:0":{"value":"yes","comment":""}}
+                staff_draft = await call(control.check_draft,"checks/draft/save",specialist_token,
+                    {"id":own_id,"revision":0,"draft":{"answers":staff_answers,"comments":{},"index":0}})
+                done = await call(control.complete_check,"checks/complete",specialist_token,
+                    {"id":own_id,"revision":staff_draft["revision"],"answers":staff_answers})
+                assert done["score"]==100
+
 
         finally:
             await tx.rollback()

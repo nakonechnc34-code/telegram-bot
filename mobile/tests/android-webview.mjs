@@ -27,7 +27,8 @@ async function connect() {
 function locate({ selector, label, action }) {
   const normalize = value => value.trim().replace(/\s+/g, ' ');
   const element = Array.from(document.querySelectorAll(selector)).find(node =>
-    (!label || normalize(node.textContent) === label) && node.getClientRects().length && !node.matches(':disabled'),
+    (!label || node.getAttribute('aria-label') === label || normalize(node.textContent) === label)
+      && node.getClientRects().length && !node.matches(':disabled'),
   );
   if (!element) return null;
   if (action === 'tap') element.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });

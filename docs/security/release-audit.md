@@ -1,4 +1,13 @@
-# Security release audit (stage 43)
+# Security release audit
+
+## Current integration status: NO-GO (2026-12-03)
+
+- Active integration candidate: draft [PR #125](https://github.com/nakonechnc34-code/telegram-bot/pull/125). The baseline `70749408137192b7f2178c59a51938e11059c825` incorporated current `main` after [PR #139](https://github.com/nakonechnc34-code/telegram-bot/pull/139) without changing the branch's file tree.
+- At that baseline, seven GitHub Actions workflows passed. In [Secret scan](https://github.com/nakonechnc34-code/telegram-bot/actions/runs/47042899700/job/144035449280), strict scanning of the PR commits passed; full-history scanning failed. These results belong to the baseline, not to any subsequent commit.
+- PR #139 delivered the browser subscription update, not key replacement. Key status and real delivery after rotation have not been verified. Do not copy secret material into this record or suppress outstanding historical findings.
+- Before release: re-check the exact candidate SHA; document provider-side key status, authorized attachment inventory, medical encryption and ClamAV on staging, and recovery on an isolated copy. Keep the candidate draft until these gates and separate merge approval are addressed.
+
+## Historical stage 43 snapshot
 
 ## Decision: NO-GO
 

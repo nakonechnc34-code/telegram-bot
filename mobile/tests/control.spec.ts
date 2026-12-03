@@ -96,8 +96,8 @@ test('CONTROL offers an explicit revision choice and supports receipt retries an
   await page.getByRole('combobox', { name: 'Ответ', exact: true }).selectOption('no');
   await page.getByLabel('Комментарий обязателен').fill('Исправить');
   await expect(page.getByText('Ревизия черновика изменилась.', { exact: false })).toBeVisible();
-  page.on('dialog', dialog => dialog.accept());
   await page.getByRole('button', { name: 'Сохранить мои изменения' }).click();
+  await page.getByRole('button', { name: 'Сохранить мою версию' }).click();
   await expect(page.getByText('Черновик сохранён', { exact: true })).toBeVisible();
   await page.getByLabel('Фото обязательно').setInputFiles({ name: 'audit.png', buffer: png, mimeType: 'image/png' });
   await expect(page.getByText('Фото сохранено', { exact: true })).toBeVisible();
@@ -107,6 +107,7 @@ test('CONTROL offers an explicit revision choice and supports receipt retries an
   await expect(page.getByText('Чек сохранён на сервере')).toBeVisible();
   expect(await page.evaluate(() => window.auditHarness.offsets)).toEqual([0, 0, 512 * 1024]);
   await page.getByRole('button', { name: 'Завершить проверку' }).click();
+  await page.getByRole('button', { name: 'Подтвердить завершение' }).click();
   await expect(page.getByRole('heading', { name: 'Итоговый отчёт' })).toBeVisible();
   await page.getByRole('button', { name: 'Получить PDF' }).click();
   await expect(page.getByRole('button', { name: 'Открыть загруженный PDF' })).toBeVisible();

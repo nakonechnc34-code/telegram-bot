@@ -71,6 +71,6 @@ with psycopg2.connect("postgresql://mobile_ci:mobile_ci_fixture@127.0.0.1:54329/
             JOIN users u ON u.user_id=c.self_started_by
             WHERE v.template_id=%s AND u.login=%s
         """, (fixture["audit_template"], login))
-        assert cursor.fetchall() == [(True, 0, 'Изменение без сети', 1, 1, 1)]
+        assert cursor.fetchall() == [(True, 0, 'Изменение без сети и после конфликта', 1, 1, 1)]
 print("Android audit published exactly once with the recovered comment, one photo, one receipt and one task. Both sessions revoked.")
 PY

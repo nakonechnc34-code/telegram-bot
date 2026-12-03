@@ -210,6 +210,9 @@ button:active, .action-link:active { background: var(--wash); color: var(--ink);
 .control-score { font-size: 1.85rem; }
 .control-photos, .control-image { display: grid; min-width: 0; gap: 6px; }
 .control-image img { display: block; max-width: 100%; max-height: 55dvh; object-fit: contain; border-radius: 7px; }
+.control-dialog { width: min(390px, calc(100% - 34px)); color: var(--ink); padding: 16px; }
+.control-dialog[open] { display: grid; gap: 12px; }
+.control-dialog::backdrop { background: #171718a6; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before { animation-duration: .001ms !important; transition-duration: .001ms !important; }

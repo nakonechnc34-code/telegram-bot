@@ -71,6 +71,36 @@ open_control() {
   ui wait '#workspace h2' 'Назначенные проверки · 1'
 }
 
+change_server_revision() {
+  python3 - "$fixture" "$stand_certificate" <<'PYREVISION'
+import json
+import ssl
+import sys
+from urllib.request import Request, urlopen
+
+with open(sys.argv[1]) as file:
+    fixture = json.load(file)
+tls = ssl.create_default_context(cafile=sys.argv[2])
+headers = {'Authorization': 'Bearer ' + fixture['control'], 'Content-Type': 'application/json'}
+
+def post(path, body):
+    request = Request(fixture['origin'] + '/api/control/' + path,
+                      data=json.dumps(body).encode(), headers=headers)
+    with urlopen(request, context=tls, timeout=5) as response:
+        return json.load(response)
+
+drafts = [row for row in post('checks', {})['checks'] if row['restaurant_key'] == fixture['restaurant']
+          and row['completed_at'] is None and row['definition']['title'].startswith('Пилотный аудит CONTROL ')]
+assert len(drafts) == 1
+check = drafts[0]['id']
+state = post('checks/draft', {'id': check})
+state['draft']['answers']['0:0']['comment'] = 'Версия другого клиента'
+state['draft']['comments']['0:0'] = 'Версия другого клиента'
+saved = post('checks/draft/save', {'id': check, 'revision': state['revision'], 'draft': state['draft']})
+assert saved['revision'] == state['revision'] + 1
+PYREVISION
+}
+
 audit_cycle() {
   local restaurant template
   read -r restaurant template < <(python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); print(p["restaurant"],p["audit_template"])' "$fixture")
@@ -96,6 +126,12 @@ audit_cycle() {
   open_control
   ui tap '#workspace a' 'Продолжить проверку'
   ui checkValue '#workspace textarea' 'Изменение без сети'
+  change_server_revision
+  ui value '#workspace textarea' 'Изменение без сети и после конфликта'
+  ui wait '#workspace .control-notice' 'Ревизия черновика изменилась. Выберите, какую версию оставить.'
+  ui tap '#workspace button' 'Сохранить мои изменения'
+  ui tap '#workspace dialog[open] button' 'Сохранить мою версию'
+  ui wait '#workspace .control-notice' 'Черновик сохранён'
   adb reverse --remove tcp:18443
   ui file '#workspace .control-photo-picker input[type=file]' "$private_files/audit-photo.png"
   ui wait '#workspace .control-notice' 'Связь прервалась. Изменения остались на этом экране. Повторите после подключения.'
@@ -113,7 +149,8 @@ audit_cycle() {
   ui tap '#workspace button' 'Повторить отправку вложения'
   ui wait '#workspace .control-notice' 'Чек сохранён на сервере'
   screenshot 10-receipt
-  ui confirm '#workspace button' 'Завершить проверку'
+  ui tap '#workspace button' 'Завершить проверку'
+  ui tap '#workspace dialog[open] button' 'Подтвердить завершение'
   ui wait '#workspace h2' 'Итоговый отчёт'
   ui wait '#workspace .control-score' '0%'
   ui tap '#workspace button' 'Получить PDF'

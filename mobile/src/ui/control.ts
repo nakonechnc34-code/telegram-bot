@@ -80,6 +80,18 @@ function notice(text: string) {
   return output;
 }
 
+function confirmation(title: string, text: string, confirmLabel: string, action: () => Promise<void>, error: (error: unknown) => void) {
+  const dialog = node('dialog', '', 'card control-dialog');
+  dialog.setAttribute('aria-label', title);
+  const cancel = button('Отмена', () => dialog.close(), error);
+  cancel.autofocus = true;
+  const accept = button(confirmLabel, async () => { dialog.close(); await action(); }, error, false);
+  const actions = node('div', '', 'control-actions');
+  actions.append(cancel, accept);
+  dialog.append(node('h2', title), node('p', text, 'muted'), actions);
+  return { dialog, open: () => dialog.showModal() };
+}
+
 export function createControlView(access: () => string | null, identity: () => MobileIdentity | null, onUnauthorized: () => void) {
   const api = createControlRequest(access, onUnauthorized);
   const drafts = new Map<number, ControlDraft>();
@@ -289,14 +301,21 @@ export function createControlView(access: () => string | null, identity: () => M
     const retry = button('Повторить отправку вложения', () => draft.retryAttachment(), errorTo(status));
     const save = button('Сохранить сейчас', () => draft.save(), errorTo(status));
     const conflict = node('div', '', 'control-actions');
-    conflict.append(button('Взять серверную версию', async () => {
-      if (!window.confirm('Заменить локальные изменения серверным черновиком?')) return;
-      await draft.replaceWithServer(false); refresh();
-    }, errorTo(status)), button('Сохранить мои изменения', async () => {
-      if (!window.confirm('Сохранить ваши ответы поверх серверного черновика?')) return;
-      await draft.replaceWithServer(true); refresh();
-    }, errorTo(status)));
-    const finish = button('Завершить проверку', async () => {
+    const acceptRemote = confirmation('Взять серверную версию?', 'Несохранённые ответы и вложения будут заменены серверным черновиком.', 'Взять версию',
+      async () => { await draft.replaceWithServer(false); refresh(); }, errorTo(status));
+    const keepLocal = confirmation('Сохранить мои изменения?', 'Ваши ответы будут отправлены поверх полученной серверной версии.', 'Сохранить мою версию',
+      async () => { await draft.replaceWithServer(true); refresh(); }, errorTo(status));
+    conflict.append(button('Взять серверную версию', acceptRemote.open, errorTo(status)),
+      button('Сохранить мои изменения', keepLocal.open, errorTo(status)));
+    const commit = confirmation('Завершить проверку?', 'Сервер зафиксирует ответы, оценку и задачи по нарушениям.', 'Подтвердить завершение', async () => {
+      if (await draft.finish()) {
+        draft.dispose();
+        drafts.delete(draft.check.id);
+        knownChecks = null;
+        if (valid()) location.replace(`#control/report/${draft.check.id}`);
+      }
+    }, errorTo(status));
+    const finish = button('Завершить проверку', () => {
       const invalid = draft.invalidQuestion();
       if (invalid) {
         draft.selectSection(invalid.section);
@@ -309,18 +328,12 @@ export function createControlView(access: () => string | null, identity: () => M
         status.textContent = 'Прикрепите обязательный чек.';
         return;
       }
-      if (!window.confirm('Завершить проверку и сформировать итоговый отчёт?')) return;
-      if (await draft.finish()) {
-        draft.dispose();
-        drafts.delete(draft.check.id);
-        knownChecks = null;
-        if (valid()) location.replace(`#control/report/${draft.check.id}`);
-      }
+      commit.open();
     }, errorTo(status), false);
     target.replaceChildren(link('К проверкам', ''), card(definition.title, node('p', draft.check.restaurant_name, 'muted'),
       ...(draft.check.rework_reason ? [notice(draft.check.rework_reason)] : []), progress, field('Категория вопросов', sectionPicker)),
       fields, buttons, ...(definition.receipt_required ? [card('Обязательный чек', receiptStatus, receipt.label)] : []),
-      card('Сохранение', status, retry, conflict, save, finish));
+      card('Сохранение', status, retry, conflict, save, finish), acceptRemote.dialog, keepLocal.dialog, commit.dialog);
     draft.onChange = () => {
       if (!valid()) return;
       progress.textContent = `Ответы · ${Object.keys(draft.payload.answers).length} из ${draft.questions.length}`;

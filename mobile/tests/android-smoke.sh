@@ -77,6 +77,7 @@ audit_cycle() {
   open_control
   screenshot 08-control
   ui tap '#workspace a[href="#control/start"]' 'Начать аудит'
+  ui wait '#workspace h2' 'Новый аудит'
   ui value '#workspace label:nth-of-type(1) select' "$restaurant"
   ui value '#workspace label:nth-of-type(2) select' "$template"
   ui tap '#workspace button' 'Начать проверку'
@@ -103,9 +104,15 @@ audit_cycle() {
   ui wait '#workspace .control-notice' 'Фото сохранено'
   ui file '#workspace .control-photos input[type=file]' "$private_files/audit-photo.png"
   ui wait '#workspace .control-notice' 'Фото сохранено'
-  ui file '#control-receipt-file' "$private_files/audit-receipt.png"
-  ui wait '#workspace .control-notice' 'Чек сохранён на сервере'
+  ui wait '#workspace h2' 'Чистые столы'
   screenshot 09-audit
+  adb reverse --remove tcp:18443
+  ui file '#control-receipt-file' "$private_files/audit-receipt.png"
+  ui wait '#workspace .control-notice' 'Связь прервалась. Изменения остались на этом экране. Повторите после подключения.'
+  adb reverse tcp:18443 tcp:18443
+  ui tap '#workspace button' 'Повторить отправку вложения'
+  ui wait '#workspace .control-notice' 'Чек сохранён на сервере'
+  screenshot 10-receipt
   ui confirm '#workspace button' 'Завершить проверку'
   ui wait '#workspace h2' 'Итоговый отчёт'
   ui wait '#workspace .control-score' '0%'
@@ -113,7 +120,7 @@ audit_cycle() {
   ui wait '#workspace button' 'Открыть загруженный PDF'
   adb exec-out run-as "$app" cat cache/control-reports/WOKKER-Control.pdf | python3 -c \
     'import sys; body=sys.stdin.buffer.read(); assert body.startswith(b"%PDF-") and len(body)>100'
-  screenshot 10-report
+  screenshot 11-report
   ui tap '.tabs a[href="#home"]' 'Главная'
   ui wait '#workspace h2' 'Новости компании'
 }

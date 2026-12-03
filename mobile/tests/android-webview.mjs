@@ -24,18 +24,23 @@ async function connect() {
   throw new Error('WebView unavailable');
 }
 
-function locate({ selector, label, action }) {
+function locate({ selector, label }) {
   const normalize = value => value.trim().replace(/\s+/g, ' ');
   const element = Array.from(document.querySelectorAll(selector)).find(node =>
     (!label || node.getAttribute('aria-label') === label || normalize(node.textContent) === label)
       && node.getClientRects().length && !node.matches(':disabled'),
   );
   if (!element) return null;
-  if (action === 'tap') element.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
-  const rect = element.getBoundingClientRect();
-  const x = (rect.left + rect.right) / 2;
-  const y = (rect.top + rect.bottom) / 2;
-  return element.contains(document.elementFromPoint(x, y)) ? { x, y } : null;
+  const hit = () => {
+    const rect = element.getBoundingClientRect();
+    const x = (rect.left + rect.right) / 2;
+    const y = (rect.top + rect.bottom) / 2;
+    return element.contains(document.elementFromPoint(x, y)) ? { x, y } : null;
+  };
+  const visible = hit();
+  if (visible) return visible;
+  element.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+  return hit();
 }
 
 function value({ selector, label, action }) {

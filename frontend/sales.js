@@ -1178,7 +1178,9 @@
             const d=res.data||{}, mapping=d.mapping||{}, methods=d.methods||[], turnover=d.turnover||{}, amounts=turnover.methods||{};
             const channels=['Зал','Доставка','Не распределено'];
             const hasAmount=m=>Object.prototype.hasOwnProperty.call(amounts,m);
-            const iikoPreview=state.canPreviewIiko?'<div><label for="sales-iiko-day">Завершённый день с Excel-отчётом</label> <input type="date" id="sales-iiko-day"> <button class="btn" id="sales-iiko-preview" type="button">Сверить iiko с Excel</button><p class="section-note" id="sales-iiko-preview-result" role="status"></p></div>':'';
+            const iikoKeys=state.iikoRestaurantKeys||[];
+            const iikoRestaurantSelect=iikoKeys.length>1?'<label for="sales-iiko-restaurant">Ресторан</label> <select id="sales-iiko-restaurant"><option value="">Выбери ресторан</option>'+iikoKeys.map(key=>'<option value="'+esc(key)+'">'+esc((state.restaurants||[]).find(item=>item.key===key)?.name||key)+'</option>').join('')+'</select> ':'';
+            const iikoPreview=state.canPreviewIiko?'<div>'+iikoRestaurantSelect+'<label for="sales-iiko-day">Завершённый день с Excel-отчётом</label> <input type="date" id="sales-iiko-day"> <button class="btn" id="sales-iiko-preview" type="button">Сверить iiko с Excel</button><p class="section-note" id="sales-iiko-preview-result" role="status"></p></div>':'';
             const iikoSourcePreview='<details><summary>Проверить выручку одной точки</summary><form id="sales-iiko-source-preview"><p class="section-note">Введи название и код из iikoChain. Это проверка суммы без импорта.</p><label>Название <input type="text" name="name" maxlength="150" required></label> <label>Код <input type="text" name="code" maxlength="40" required></label> <label>Закрытый день <input type="date" name="day" required></label> <button class="btn" type="submit">Получить выручку iiko</button> <button class="btn" type="submit" value="breakdown">Показать по часам и оплатам</button><p class="section-note" id="sales-iiko-source-result" role="status"></p><div class="table-wrap" id="sales-iiko-source-breakdown" hidden></div></form></details>';
             const iikoSavedOlap='<details><summary>Сохранённые OLAP-отчёты</summary><p class="section-note">Показывает названия шаблонов из iiko. Без загрузки продаж.</p><button class="btn" id="sales-iiko-saved-olap" type="button">Показать сохранённые отчёты</button><p class="section-note" id="sales-iiko-saved-olap-status" role="status"></p><ul id="sales-iiko-saved-olap-list" hidden></ul></details>';
             const iikoPanel=state.canCheckIiko?'<section class="panel"><h3>Подключение iiko</h3><p class="section-note">Проверка ключа, ресторанов и доступных полей отчёта. Не загружает продажи и не меняет данные.</p><button class="btn btn-primary" id="sales-iiko-check" type="button">Проверить доступ к iiko</button><p class="section-note" id="sales-iiko-check-status" role="status"></p>'+iikoSavedOlap+iikoSourcePreview+iikoPreview+'</section>':'';
@@ -1261,9 +1263,11 @@
                 const result=document.getElementById('sales-iiko-preview-result');
                 const day=document.getElementById('sales-iiko-day').value;
                 if(!day){result.textContent='Выбери дату.';return;}
+                const restaurant=document.getElementById('sales-iiko-restaurant');
+                if(restaurant&&!restaurant.value){result.textContent='Выбери ресторан.';return;}
                 iikoPreviewButton.disabled=true;result.textContent='Сверяю отчёты…';
                 try {
-                    const value=await apiFetch('/api/sales/iiko/preview',{method:'POST',body:JSON.stringify({day})});
+                    const value=await apiFetch('/api/sales/iiko/preview',{method:'POST',body:JSON.stringify(restaurant?{day,restaurant_key:restaurant.value}:{day})});
                     const summary=(name, data)=>name+': '+money(Number(data.revenue))+' выручка, '+data.checks+' чеков, '+money(Number(data.discount))+' скидки.';
                     result.textContent=(value.matches?'По часам и типам оплаты расхождений нет. ':'Данные расходятся. ')+summary('iiko',value.iiko)+' '+summary('Excel',value.excel)+' Данные Sales не изменились.';
                 } catch(e) {result.textContent=e.message==='unauthorized'?'Сессия завершена. Войди снова.':e.message;}
@@ -1705,6 +1709,7 @@
             const meRes = await apiFetch('/api/sales/me', {method:'POST',body:'{}'});
             state.canCheckIiko=meRes.can_check_iiko===true;
             state.canPreviewIiko=meRes.can_preview_iiko===true;
+            state.iikoRestaurantKeys=Array.isArray(meRes.iiko_restaurant_keys)?meRes.iiko_restaurant_keys:[];
             executiveLayoutScope=typeof meRes.layout_scope==='string'&&/^[0-9]+$/.test(meRes.layout_scope)?meRes.layout_scope:'legacy';
             DOM.adminAvatar.textContent = (meRes.full_name || 'W').charAt(0).toUpperCase();
         } catch (_) { showSalesLogin('Войдите по логину и паролю'); return; }

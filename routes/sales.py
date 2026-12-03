@@ -134,9 +134,16 @@ async def sales_logout(request: web.Request) -> web.Response:
 async def sales_me(request: web.Request) -> web.Response:
     user = request["user"]
     superadmin = user.get("is_super_admin") is True
+    mappings = ()
+    if superadmin:
+        try:
+            mappings = iiko_sales.sales_mappings(os.environ)
+        except iiko_sales.SyncError:
+            pass
     return web.json_response({
         "success": True, "full_name": user.get("full_name") or "", "layout_scope": str(user["user_id"]),
-        "can_check_iiko": superadmin, "can_preview_iiko": superadmin and bool(os.getenv(iiko_sales.PRESET_ENV, "").strip()),
+        "can_check_iiko": superadmin, "can_preview_iiko": bool(mappings),
+        "iiko_restaurant_keys": [mapping.restaurant_key for mapping in mappings],
     }, headers={"Cache-Control": "no-store"})
 
 
@@ -247,6 +254,15 @@ async def sales_iiko_source_preview(request: web.Request) -> web.Response:
         _iiko_check_running = False
 
 
+_IIKO_EXCEL_REFERENCE = """
+            SELECT sr.payment_method, sr.total_amount, sr.extra_data
+              FROM sales_records sr
+             WHERE sr.restaurant_key=$1 AND sr.sale_date=$2
+               AND NOT EXISTS (SELECT 1 FROM sales_iiko_snapshots s WHERE s.import_id=sr.import_id)
+             LIMIT 2001
+            """
+
+
 @routes.post("/api/sales/iiko/preview")
 @sales_required
 async def sales_iiko_preview(request: web.Request) -> web.Response:
@@ -258,18 +274,26 @@ async def sales_iiko_preview(request: web.Request) -> web.Response:
     try:
         body = await request.json()
         raw_date = body["day"]
+        key = body.get("restaurant_key")
+        if key is not None and (not isinstance(key, str) or len(key) > 100):
+            raise ValueError
         day = date.fromisoformat(raw_date)
         today = datetime.now(ZoneInfo("Europe/Moscow")).date()
         if raw_date != day.isoformat() or not today - timedelta(days=31) <= day < today:
             raise ValueError
-    except (KeyError, TypeError, ValueError):
+    except (AttributeError, KeyError, TypeError, ValueError):
         return web.json_response({"error": "Выбери завершённый день за последние 31 день."}, status=400, headers=headers)
     try:
-        pilot = iiko_sales.pilot_config(os.environ)
+        mappings = iiko_sales.sales_mappings(os.environ)
     except iiko_sales.SyncError as error:
         return web.json_response({"error": str(error)}, status=503, headers=headers)
+    if not mappings:
+        return web.json_response({"error": "Сопоставление ресторанов iiko ещё не настроено."}, status=503, headers=headers)
+    pilot = mappings[0] if key is None and len(mappings) == 1 else next(
+        (mapping for mapping in mappings if mapping.restaurant_key == key), None,
+    )
     if pilot is None:
-        return web.json_response({"error": "Сопоставление ресторана iiko ещё не настроено."}, status=503, headers=headers)
+        return web.json_response({"error": "Выбери ресторан с настроенным подключением iiko."}, status=400, headers=headers)
     now = time.monotonic()
     if _iiko_check_running or now < _iiko_next_check:
         return web.json_response({"error": "Повтори сверку через минуту."}, status=429,
@@ -278,13 +302,7 @@ async def sales_iiko_preview(request: web.Request) -> web.Response:
     async with pool.acquire() as conn:
         if not await conn.fetchval(RESTAURANT_ACTIVE, pilot.restaurant_key):
             return web.json_response({"error": "Пилотный ресторан недоступен."}, status=409, headers=headers)
-        reference = await conn.fetch("""
-            SELECT sr.payment_method, sr.total_amount, sr.extra_data
-              FROM sales_records sr
-             WHERE sr.restaurant_key=$1 AND sr.sale_date=$2
-               AND NOT EXISTS (SELECT 1 FROM sales_iiko_snapshots s WHERE s.import_id=sr.import_id)
-             LIMIT 2001
-            """, pilot.restaurant_key, day)
+        reference = await conn.fetch(_IIKO_EXCEL_REFERENCE, pilot.restaurant_key, day)
         if not reference or len(reference) > 2000:
             return web.json_response({"error": "Нужен сводный Excel-отчёт Sales по этой точке и дню."}, status=409, headers=headers)
     # Re-check after the DB await; the same cooldown also covers diagnostics.
@@ -301,12 +319,22 @@ async def sales_iiko_preview(request: web.Request) -> web.Response:
         expected, actual, matches = iiko_sales.compare_rows(baseline, rows)
         if matches:
             async with pool.acquire() as conn:
-                await conn.execute("""
-                    INSERT INTO sales_iiko_verified (restaurant_key,mapping_sha256,reference_day)
-                    VALUES ($1,$2,$3)
-                    ON CONFLICT (restaurant_key) DO UPDATE SET mapping_sha256=EXCLUDED.mapping_sha256,
-                        reference_day=EXCLUDED.reference_day, verified_at=NOW()
-                    """, pilot.restaurant_key, pilot.digest, day)
+                async with conn.transaction():
+                    await conn.execute("SET LOCAL lock_timeout = '5s'")
+                    await conn.execute("SELECT pg_advisory_xact_lock(814726, 1)")
+                    if not await conn.fetchval(RESTAURANT_ACTIVE + " FOR NO KEY UPDATE", pilot.restaurant_key):
+                        return web.json_response({"error": "Ресторан больше недоступен."}, status=409, headers=headers)
+                    latest = await conn.fetch(_IIKO_EXCEL_REFERENCE, pilot.restaurant_key, day)
+                    if not latest or len(latest) > 2000 or not iiko_sales.compare_rows(
+                        iiko_sales.reference_rows(latest), rows,
+                    )[2]:
+                        return web.json_response({"error": "Excel изменился во время сверки."}, status=409, headers=headers)
+                    await conn.execute("""
+                        INSERT INTO sales_iiko_verified (restaurant_key,mapping_sha256,reference_day)
+                        VALUES ($1,$2,$3)
+                        ON CONFLICT (restaurant_key) DO UPDATE SET mapping_sha256=EXCLUDED.mapping_sha256,
+                            reference_day=EXCLUDED.reference_day, verified_at=NOW()
+                        """, pilot.restaurant_key, pilot.digest, day)
         return web.json_response({
             "success": True, "day": day.isoformat(), "matches": matches, "excel": expected, "iiko": actual,
         }, headers=headers)

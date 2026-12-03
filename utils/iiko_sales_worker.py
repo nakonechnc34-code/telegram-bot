@@ -136,16 +136,22 @@ async def run_once(pool, pilot, day, *, save_records, recalc_summary, fetch=fetc
         raise
 
 
-async def worker(pool, pilot, *, save_records, recalc_summary):
-    logging.info("Sales iiko pilot: interval=%s seconds", INTERVAL_SECONDS)
-    while True:
+async def worker(pool, mappings, *, save_records, recalc_summary):
+    logging.info("Sales iiko: restaurants=%s interval=%s seconds", len(mappings), INTERVAL_SECONDS)
+
+    async def sync_point(mapping):
         try:
-            state = await run_once(pool, pilot, datetime.now(CLOCK).date(),
+            state = await run_once(pool, mapping, datetime.now(CLOCK).date(),
                                    save_records=save_records, recalc_summary=recalc_summary)
             if state not in {"not_due", "unchanged"}:
-                logging.info("Sales iiko pilot: state=%s", state)
+                logging.info("Sales iiko: state=%s", state)
         except Exception as exc:
             # Do not log SQL parameter values, API response details or credentials.
-            logging.warning("Sales iiko pilot: internal error type=%s", type(exc).__name__)
-        # Poll quickly while DB claims enforce one attempt per 600 seconds across replicas.
+            logging.warning("Sales iiko: internal error type=%s", type(exc).__name__)
+
+    while True:
+        # Keep outbound report concurrency bounded. Database leases enforce
+        # minimum ten-minute spacing independently for each restaurant.
+        for offset in range(0, len(mappings), 2):
+            await asyncio.gather(*(sync_point(mapping) for mapping in mappings[offset:offset + 2]))
         await asyncio.sleep(10)

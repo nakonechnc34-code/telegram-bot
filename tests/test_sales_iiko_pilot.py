@@ -342,3 +342,70 @@ def test_scope_diagnostic_keeps_filter_gate_and_logs_only_bounded_schema(monkeyp
     assert len(msg.split(" fields=")[1].split(",")) == 12
     assert not any(v in msg for v in (real_name, real_code, "test-auth-sensitive", "test-key-sensitive",
                                       "test-label-sensitive", "Department.Bad", "Order.Property"))
+
+
+def test_network_mappings_are_unique_and_legacy_digest_is_unchanged():
+    from hashlib import sha256
+
+    legacy = {key: value for key, value in PILOT.__dict__.items() if value is not None}
+    assert iiko.pilot_config({iiko.PRESET_ENV: json.dumps(legacy)}).digest == sha256(
+        json.dumps(legacy, sort_keys=True).encode()
+    ).hexdigest()
+    a = {**legacy, "department_field": "Organization.Code", "department_value": "БЛ",
+         "organization_name": "Беляево"}
+    b = {**a, "restaurant_key": "b", "department_value": "ВР", "organization_name": "Вернадка"}
+    assert tuple(p.restaurant_key for p in iiko.sales_mappings({iiko.MAPPINGS_ENV: json.dumps([a, b])})) == ("a", "b")
+    for bad in ([a, a], [a, {**b, "department_value": "БЛ"}],
+                [a, {**legacy, "restaurant_key": "b"}],
+                [{**a, "department_value": ""}], [{**a, "organization_name": " Беляево"}],
+                [{**legacy, "department_value": None}]):
+        with pytest.raises(iiko.SyncError):
+            iiko.sales_mappings({iiko.MAPPINGS_ENV: json.dumps(bad)})
+    with pytest.raises(iiko.SyncError):
+        iiko.sales_mappings({iiko.MAPPINGS_ENV: json.dumps([a]), iiko.PRESET_ENV: json.dumps(legacy)})
+
+
+def test_network_fetch_reconfirms_identity_and_rejects_cross_point_rows(monkeypatch):
+    from dataclasses import replace
+    mapping = replace(PILOT, department_field="Organization.Code", department_value="БЛ",
+                      organization_name="Беляево")
+    columns = [
+        {"name": name, "canFilter": True, "canGroup": name in mapping.groups,
+         "canAggregate": name in mapping.aggregates}
+        for name in mapping.groups + mapping.aggregates
+    ]
+    calls = []
+    node = {"type": "DEPARTMENT", "name": "Беляево", "code": "БЛ",
+            "organizationId": "1939679e-f768-4f4d-be4c-44f33fd5cc0d"}
+    row = report_row(Organization="Беляево", **{"Organization.Code": "БЛ", "HourOpen": "14"})
+    nodes = [node]
+
+    def request(opener, idx, payload, token=None, **options):
+        calls.append(idx)
+        if idx == 0:
+            return {"token": "test-token"}
+        if idx == 4:
+            return [{"children": nodes}]
+        if idx == 2:
+            return columns
+        assert payload["groupByRowFields"] == mapping.groups
+        assert [(f["name"], f["values"]) for f in payload["filters"][1:]] == [
+            ("Organization", ["Беляево"]), ("Organization.Code", ["БЛ"]),
+        ]
+        return {"data": [row]}
+
+    monkeypatch.setattr(iiko.access, "credentials", lambda **kwargs: {})
+    monkeypatch.setattr(iiko.access, "iiko_request", request)
+    assert iiko.fetch_snapshot(mapping, DAY, opener=object())[0]["opening_hour"] == 14
+    assert calls == [0, 4, 2, 3]
+    for field, foreign in (("Organization", "Вернадка"), ("Organization.Code", "ВР")):
+        original = row[field]
+        row[field] = foreign
+        with pytest.raises(iiko.SyncError):
+            iiko.fetch_snapshot(mapping, DAY, opener=object())
+        row[field] = original
+    calls.clear()
+    nodes.append(dict(node))
+    with pytest.raises(iiko.SyncError):
+        iiko.fetch_snapshot(mapping, DAY, opener=object())
+    assert calls == [0, 4]

@@ -490,11 +490,12 @@ document.addEventListener('DOMContentLoaded',()=>{
         const sales=granted('sales_access');
         const tab=granted('timesheet_access');
         const control=granted('control_access');
+        const academy=granted('academy_access');
         const entries=[
             ['WOKKER Admin','Текущее рабочее пространство',null],
             ['WOKKER Sales',sales?'Отдельный вход по логину и паролю':workspacePermissionCell(ME,'sales_access')==='unknown'?'Доступ не подтверждён':'Нет назначенного доступа',sales?'/sales':null],
             ['WOKKER Табель',tab?'Отдельная сессия Табеля':workspacePermissionCell(ME,'timesheet_access')==='unknown'?'Доступ не подтверждён':'Нет доступа по текущим правилам',tab?'/timesheet':null],
-            ['WOKKER Academy','Вход через учётную запись сотрудника','/academy'],
+            ['WOKKER Academy',academy?'Вход через учётную запись сотрудника':workspacePermissionCell(ME,'academy_access')==='unknown'?'Доступ не подтверждён':'Нет назначенного доступа',academy?'/academy':null],
             ['WOKKER Control',control?'Отдельная сессия CONTROL':workspacePermissionCell(ME,'control_access')==='unknown'?'Доступ не подтверждён':'Нет назначенного доступа',control?'/control':null]
         ];
         for(const [name,detail,url] of entries){

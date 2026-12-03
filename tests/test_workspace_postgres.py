@@ -124,7 +124,7 @@ def test_workspace_single_moderation_replay(workspace_db, monkeypatch, handler, 
 def test_workspace_all_permissions_postgres(workspace_db, monkeypatch):
     superadmin(monkeypatch, core)
     grants = dict.fromkeys(PERM_KEYS, True)
-    assert len(grants) == 28 and grants["control_receipts_view"] is True
+    assert len(grants) == 30 and grants["control_receipts_view"] is True
     assert asyncio.run(core.handle_admin_set_permissions(req({"user_id":2,"permissions":grants}))).status == 200
     assert read(workspace_db,"SELECT permissions FROM users WHERE user_id=2") == [(grants,)]
     for target in (1,3,4,999):
@@ -190,3 +190,27 @@ def test_closed_restaurant_rejects_new_staff_assignment(workspace_db, monkeypatc
     with workspace_db() as conn, conn.cursor() as cur:
         cur.execute("UPDATE restaurants SET force_status='open' WHERE key='b'")
     assert users._sync_update_user(4, {"restaurant_key": "b"}) is None
+
+
+def test_platform_backfill_preserves_legacy_access_once(workspace_db):
+    from pathlib import Path
+
+    migration = (Path(__file__).resolve().parents[1] / "database/033_admin_platform_grants.sql").read_text()
+    with workspace_db() as conn, conn.cursor() as cur:
+        cur.execute("""INSERT INTO users VALUES
+            (8,'HR',' hr ','a','aaa08',true,false,false,'{"control_access":true,"sales_access":true}','{}');
+            UPDATE users SET permissions='{"control_access":true}' WHERE user_id=2;""")
+        cur.execute(migration)
+    assert read(workspace_db, "SELECT user_id, permissions FROM users ORDER BY user_id") == [
+        (1, {}), (2, {"admin_access": True, "academy_access": True, "control_access": True}),
+        (3, {}), (4, {}), (5, {}), (6, {}), (7, {}),
+        (8, {"admin_access": True, "academy_access": True, "academy_edit": True,
+             "timesheet_access": True, "control_access": True, "sales_access": True}),
+    ]
+    with workspace_db() as conn, conn.cursor() as cur:
+        cur.execute("""UPDATE users SET permissions=permissions-'admin_access'-'timesheet_access' WHERE user_id=8;
+            UPDATE users SET is_admin=true WHERE user_id=4;""")
+        cur.execute(migration)
+    assert read(workspace_db, "SELECT user_id, permissions FROM users WHERE user_id IN (4,8) ORDER BY user_id") == [
+        (4, {}), (8, {"academy_access": True, "academy_edit": True, "control_access": True, "sales_access": True}),
+    ]

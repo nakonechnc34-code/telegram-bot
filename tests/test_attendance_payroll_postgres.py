@@ -244,7 +244,7 @@ def test_matrix_restaurant_scope_postgres(monkeypatch):
                 CREATE TEMP TABLE control_guest_identity_history (user_id bigint);
                 INSERT INTO control_guest_identity_history VALUES (4);
                 ALTER TABLE users ADD COLUMN permissions jsonb;
-                UPDATE users SET permissions='{"timesheet_access":true}' WHERE user_id IN (10,99);
+                UPDATE users SET permissions='{"timesheet_access":true}' WHERE user_id IN (10,30,99);
                 CREATE TEMP TABLE timesheet_cell_edits (id bigint,user_id bigint,work_date date,actor_name text,
                     created_at timestamp,reason text,before_cell jsonb,after_cell jsonb,old_restaurant text,new_restaurant text);
                 INSERT INTO timesheet_cell_edits VALUES

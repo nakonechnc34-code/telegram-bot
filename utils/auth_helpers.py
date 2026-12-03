@@ -44,27 +44,57 @@ def _sync_delete_session(token):
             return cur.rowcount > 0
 
 
-def _sync_user_has_perm(user, perm):
-    if not user:
-        return False
+# Platform gates are never inherited from HR. The superadmin is the recovery role.
+PLATFORM_GRANTS = frozenset({"admin_access", "academy_access", "academy_edit", "timesheet_access"})
 
-    if _is_hr_or_super(user):
-        return True
 
+def _explicit_permission(user, perm):
     perms = user.get("permissions")
     if isinstance(perms, str):
         try:
             perms = json.loads(perms)
-        except Exception:
-            perms = {}
-
+        except (ValueError, TypeError):
+            return False
     if not isinstance(perms, dict):
         return False
+    value = perms.get(perm)
+    if perm in {"timesheet_access", "academy_edit"} or perm not in PLATFORM_GRANTS:
+        return value is True or value == 1 or value == "1" or (
+            isinstance(value, str) and value.lower() == "true"
+        )
+    return value is True
 
-    val = perms.get(perm)
-    if val is True or val == 1 or val == "1" or (isinstance(val, str) and val.lower() == "true"):
+
+def _sync_user_has_perm(user, perm):
+    if not user:
+        return False
+    if user.get("is_super_admin"):
         return True
-    return False
+    if perm not in PLATFORM_GRANTS and _is_hr_or_super(user):
+        return True
+    return _explicit_permission(user, perm)
+
+
+def _admin_role_allowed(user):
+    return bool(user and not user.get("is_fired")
+                and (user.get("position") or "").strip().casefold() != "тайный гость"
+                and (user.get("is_admin") or user.get("is_super_admin")))
+
+
+def admin_panel_allowed(user):
+    return bool(_admin_role_allowed(user) and _sync_user_has_perm(user, "admin_access"))
+
+
+def academy_allowed(user):
+    if not user or user.get("is_fired") or (user.get("position") or "").strip().casefold() == "тайный гость":
+        return False
+    # Personal learning stays available to employees. An administrator's platform access is explicit.
+    return not _admin_role_allowed(user) or _sync_user_has_perm(user, "academy_access")
+
+
+def academy_manage_allowed(user):
+    return bool(_admin_role_allowed(user) and academy_allowed(user)
+                and _sync_user_has_perm(user, "academy_edit"))
 
 
 def _is_hr_position(position):
@@ -174,6 +204,6 @@ async def get_admin_user(request):
     user, err = await get_auth_user(request)
     if err:
         return None, err
-    if not (user.get("is_admin") or user.get("is_super_admin")):
+    if not admin_panel_allowed(user):
         return None, 403
     return user, None

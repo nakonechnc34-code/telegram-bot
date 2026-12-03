@@ -591,3 +591,6 @@ html[data-workspace-theme="dark"] #app .workspace-overview-column .workspace-qui
 @media(max-width:980px){.workspace-overview-columns{grid-template-columns:minmax(0,1fr)}}
 
 .workspace-med-reason{display:block;color:var(--text-sec);font-size:11px;margin-top:3px}
+
+#med-dir-citizenships { max-height: 220px; overflow: auto; padding: 8px 12px; border: 1px solid var(--border); border-radius: 6px; }
+#med-dir-citizenships .med-rule-citizenship { display: flex; align-items: center; gap: 8px; padding: 4px 0; }

@@ -4,7 +4,7 @@ import json
 import logging
 from aiohttp import web
 from psycopg2.extras import RealDictCursor, Json
-from psycopg2 import sql
+from psycopg2 import sql, errors
 from db import get_conn, _run
 from config import (
     ALLOWED_EXTENSIONS, IMAGE_EXTENSIONS, ENABLE_PUSH, VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, VAPID_CLAIMS, PERM_KEYS, PERMISSIONS_LIST,
@@ -15,7 +15,7 @@ from utils.auth_helpers import (
 )
 from utils.security import hash_password, verify_password
 from routes.medbooks import (
-    compute_medbook_status, entry_status, _mb_items, _sync_get_medbook_refs
+    compute_medbook_status, entry_status, _mb_items, _read_medbook_refs, _test_required, _medbook_dict, _entry_date
 )
 from routes.users import _sync_dashboard_stats
 from utils.workspace_permissions import workspace_permission_summary
@@ -32,8 +32,8 @@ except ImportError:
 routes = web.RouteTableDef()
 
 
-def _medbook_missing_count(medbook, doctors, tests, vaccines):
-    items = _mb_items(medbook, doctors, tests, vaccines)
+def _medbook_missing_count(medbook, doctors, tests, vaccines, citizenship_id=None):
+    items = _mb_items(medbook, doctors, tests, vaccines, citizenship_id)
     missing = sum(1 for date_str, v in items if entry_status(date_str, v) in ("missing", "invalid_date", "expired"))
     return missing, len(items)
 
@@ -67,12 +67,7 @@ def _sync_bootstrap(user_id):
                 cur.execute("SELECT r.*, CASE WHEN EXISTS (SELECT 1 FROM users g WHERE g.user_id = r.territory_manager_id AND lower(btrim(COALESCE(g.position, ''))) = 'тайный гость') THEN NULL ELSE r.territory_manager_id END AS territory_manager_id FROM restaurants r WHERE COALESCE(r.force_status, 'open') <> 'closed' AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис' ORDER BY sort, name")
             rest_rows = [dict(r) for r in cur.fetchall()]
 
-            cur.execute("SELECT * FROM medbook_doctors ORDER BY sort, id")
-            doctors = [dict(r) for r in cur.fetchall()]
-            cur.execute("SELECT * FROM medbook_tests ORDER BY sort, id")
-            tests = [dict(r) for r in cur.fetchall()]
-            cur.execute("SELECT * FROM medbook_vaccines ORDER BY sort, id")
-            vaccines = [dict(r) for r in cur.fetchall()]
+            doctors, tests, vaccines = _read_medbook_refs(cur)
 
             pos_lower = (user.get("position") or "").lower()
             is_hr = _is_hr_or_super(user)
@@ -85,7 +80,7 @@ def _sync_bootstrap(user_id):
                 cur.execute("""
                     SELECT u.user_id, u.full_name, u.position, u.phone, u.restaurant_key, r.name AS restaurant_name,
                            COALESCE(u.is_certified, FALSE) AS is_certified, u.medbook, CASE WHEN %s OR lower(btrim(COALESCE(mgr.position, ''))) <> 'тайный гость' THEN mgr.full_name ELSE NULL END AS manager_name,
-                           c.name AS citizenship_name, u.hire_date
+                           c.name AS citizenship_name, u.citizenship_id, u.hire_date
                     FROM users u
                     LEFT JOIN restaurants r ON u.restaurant_key = r.key
                     LEFT JOIN users mgr ON r.territory_manager_id = mgr.user_id
@@ -143,30 +138,26 @@ async def handle_bootstrap(request):
         "can_access_timesheet": timesheet_allowed(u),
     }
 
-    mb = u.get("medbook") or {}
-    if isinstance(mb, str):
-        try:
-            mb = json.loads(mb)
-        except Exception:
-            mb = {}
+    mb = _medbook_dict(u.get("medbook"))
+    citizenship_id = u.get("citizenship_id")
 
     def build_section(items, source):
         out = []
         for it in items:
-            date_str = mb.get(source, {}).get(str(it["id"]), "")
+            date_str = _entry_date(mb, source, it["id"])
             st = entry_status(date_str, it["validity_months"])
             out.append({
                 "id": it["id"],
                 "name": it["name"],
-                "required": bool(it.get("required")),
+                "required": _test_required(it, citizenship_id) if source == "tests" else bool(it.get("required")),
                 "validity_months": it["validity_months"],
                 "date": date_str,
                 "status": st,
             })
         return out
 
-    medbook_status = compute_medbook_status(mb, doctors, tests, vaccines)
-    missing, total = _medbook_missing_count(mb, doctors, tests, vaccines)
+    medbook_status = compute_medbook_status(mb, doctors, tests, vaccines, citizenship_id)
+    missing, total = _medbook_missing_count(mb, doctors, tests, vaccines, citizenship_id)
 
     medbook_payload = {
         "status": medbook_status,
@@ -179,12 +170,6 @@ async def handle_bootstrap(request):
 
     team_list = []
     for t in team_rows:
-        tmb = t.get("medbook") or {}
-        if isinstance(tmb, str):
-            try:
-                tmb = json.loads(tmb)
-            except Exception:
-                tmb = {}
         team_list.append({
             "user_id": t["user_id"],
             "full_name": t["full_name"] or "",
@@ -194,7 +179,7 @@ async def handle_bootstrap(request):
             "restaurant_name": t.get("restaurant_name") or "",
             "manager_name": t.get("manager_name") or "",
             "is_certified": bool(t.get("is_certified")),
-            "medbook_status": compute_medbook_status(tmb, doctors, tests, vaccines),
+            "medbook_status": compute_medbook_status(t.get("medbook"), doctors, tests, vaccines, t.get("citizenship_id")),
             "hire_date": t.get("hire_date") or "—",
             "citizenship_name": t.get("citizenship_name") or "—",
         })
@@ -443,7 +428,7 @@ async def handle_admin_citizenship_delete(request):
         body = await request.json()
     except Exception:
         return web.json_response({"error": "invalid_json"}, status=400)
-    cid = int(body.get("id", 0))
+    cid = safe_int(body.get("id")) if isinstance(body, dict) else 0
     if cid <= 0:
         return web.json_response({"error": "invalid_id"}, status=400)
 
@@ -451,7 +436,13 @@ async def handle_admin_citizenship_delete(request):
         with get_conn() as conn:
             with conn.cursor() as cur:
                 cur.execute("DELETE FROM citizenships WHERE id = %s", (cid,))
-    await _run(_sync)
+    try:
+        await _run(_sync)
+    except errors.ForeignKeyViolation as exc:
+        error = ("citizenship_used_in_medbook_rules"
+                 if exc.diag.constraint_name == "medbook_test_citizenships_citizenship_fk"
+                 else "citizenship_in_use")
+        return web.json_response({"error": error}, status=409)
     return web.json_response({"ok": True})
 
 

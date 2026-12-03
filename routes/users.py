@@ -131,7 +131,7 @@ async def handle_admin_users(request):
         if not can_read_medbooks or u.get("is_admin"):
             u["medbook_status"] = "—"
         else:
-            u["medbook_status"] = compute_medbook_status(mb, doctors, tests, vaccines)
+            u["medbook_status"] = compute_medbook_status(mb, doctors, tests, vaccines, u.get("citizenship_id"))
 
     return web.json_response({"users": users})
 
@@ -450,7 +450,7 @@ def _sync_dashboard_stats(admin):
             mb_alerts = 0
             if _can_read_medbooks(admin):
                 doctors, tests, vaccines = _sync_get_medbook_refs()
-                query = ("SELECT medbook FROM users WHERE login IS NOT NULL "
+                query = ("SELECT medbook, citizenship_id FROM users WHERE login IS NOT NULL "
                          "AND COALESCE(is_fired, FALSE) = FALSE AND COALESCE(is_admin, FALSE) = FALSE "
                          "AND COALESCE(is_super_admin, FALSE) = FALSE")
                 if not _is_hr_or_super(admin):
@@ -462,7 +462,7 @@ def _sync_dashboard_stats(admin):
                     params = (admin["user_id"],)
                 cur.execute(query, params)
                 for row in cur.fetchall():
-                    status = compute_medbook_status(row[0] or {}, doctors, tests, vaccines)
+                    status = compute_medbook_status(row[0] or {}, doctors, tests, vaccines, row[1])
                     if status in ("invalid", "expiring"):
                         mb_alerts += 1
     return {
@@ -545,7 +545,7 @@ async def handle_admin_dashboard_summary(request):
                 if _can_read_medbooks(user):
                     doctors, tests, vaccines = _sync_get_medbook_refs()
                     mb_breakdown = {"ok": 0, "expiring": 0, "invalid": 0}
-                    query = ("SELECT user_id, full_name, medbook FROM users WHERE login IS NOT NULL "
+                    query = ("SELECT user_id, full_name, medbook, citizenship_id FROM users WHERE login IS NOT NULL "
                              "AND COALESCE(is_fired, FALSE) = FALSE AND COALESCE(is_admin, FALSE) = FALSE "
                              "AND COALESCE(is_super_admin, FALSE) = FALSE")
                     query += guest_filter
@@ -557,7 +557,7 @@ async def handle_admin_dashboard_summary(request):
                     cur.execute(query + " ORDER BY user_id", params)
                     prioritized = {"invalid": [], "expiring": []}
                     for employee in cur.fetchall():
-                        status = compute_medbook_status(employee["medbook"] or {}, doctors, tests, vaccines)
+                        status = compute_medbook_status(employee["medbook"] or {}, doctors, tests, vaccines, employee.get("citizenship_id"))
                         mb_breakdown[status] += 1
                         if status in prioritized:
                             total_mb_alerts += 1

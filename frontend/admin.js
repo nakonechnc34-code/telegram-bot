@@ -929,20 +929,27 @@ async function loadMedbooks(options = {}) {
             const type = typeMap[_medTab];
             $('med-content').innerHTML = `
                 <div style="margin-bottom:16px;">
-                    ${canManage ? `<button class="btn btn--primary" onclick="openAddMedDir('${type}')">Добавить ${typeLabel[_medTab].toLowerCase()}</button>` : ''}
+                    ${canManage ? `<button type="button" class="btn btn--primary" id="med-dir-add">Добавить ${typeLabel[_medTab].toLowerCase()}</button>` : ''}
                 </div>
                 <div class="table-wrap">
-                    <table class="t"><thead><tr><th>Название</th><th>Срок (мес)</th><th>Обяз.</th><th>Действия</th></tr></thead>
-                    <tbody>${list.map(item => `<tr>
-                        <td style="font-weight:600;">${esc(item.name)}</td><td>${item.validity_months||'—'}</td>
-                        <td>${item.required ? '<span class="tag tag--green">Да</span>' : '<span class="tag tag--amber">Нет</span>'}</td>
+                    <table class="t"><thead><tr><th>Название</th><th>Срок действия</th><th>Обязательность</th><th>Действия</th></tr></thead>
+                    <tbody>${list.map((item, index) => `<tr>
+                        <td style="font-weight:600;">${esc(item.name)}</td><td>${type === 'test' && item.validity_months === null ? 'Без срока' : esc(item.validity_months ? item.validity_months + ' мес.' : '—')}</td>
+                        <td>${type === 'test'
+                            ? esc(item.requirement_scope === 'selected' ? `По гражданству (${item.citizenship_ids?.length || 0})`
+                                : item.requirement_scope === 'optional' ? 'Нет' : 'Для всех')
+                            : item.required ? '<span class="tag tag--green">Да</span>' : '<span class="tag tag--amber">Нет</span>'}</td>
                         <td>
                             <div style="display:flex; gap:8px; white-space:nowrap;">
-                                ${canManage ? `<button class="btn btn--sm btn--outline" onclick="editMedDirItem(${item.id},'${type}','${esc(item.name)}',${item.validity_months||0},${item.required})">Изменить</button>
+                                ${canManage ? `<button type="button" class="btn btn--sm btn--outline" data-med-dir-edit="${index}">Изменить</button>
                                 <button class="btn btn--sm btn--outline-danger" onclick="deleteMedDirItem('${type}',${item.id})">Удалить</button>` : ''}
                             </div>
                         </td>
                     </tr>`).join('') || '<tr><td colspan="4" style="text-align:center;padding:40px;">Пусто</td></tr>'}</tbody></table></div>`;
+            $('med-dir-add')?.addEventListener('click', () => openMedReference(type));
+            $('med-content').querySelectorAll('[data-med-dir-edit]').forEach(button => {
+                button.addEventListener('click', () => openMedReference(type, list[Number(button.dataset.medDirEdit)]));
+            });
         }
     }
 }
@@ -957,9 +964,16 @@ async function openEditMedbook(uid) {
 
     const renderSection = (list, source) => list.map(item => {
         const dateStr = (medbook[source] && medbook[source][item.id]) || '';
-        return `<div class="form-group"><label>${esc(item.name)}${item.required ? ' *' : ''}</label>
-            <input class="form-input med-date" data-src="${source}" data-id="${item.id}" value="${esc(dateStr)}" placeholder="ДД.ММ.ГГГГ">
-            <div class="form-hint med-status" data-msrc="${source}" data-mid="${item.id}"></div></div>`;
+        const isTest = source === 'tests';
+        const hints = {expired:'Просрочен', expiring:'Скоро истекает', invalid_date:'Некорректная дата'};
+        const status = isTest && (item.status === 'missing'
+            ? (item.required ? 'Обязательный анализ не внесён' : 'Не обязателен')
+            : hints[item.status]);
+        const labelId = `med-date-${source}-${Number(item.id)}`;
+        return `<div class="form-group"><label for="${labelId}">${esc(item.name)}${item.required ? ' *' : ''}</label>
+            <input id="${labelId}" class="form-input med-date" data-src="${source}" data-id="${Number(item.id)}" value="${esc(dateStr)}" placeholder="ДД.ММ.ГГГГ">
+            ${isTest && item.validity_months === null ? '<div class="form-hint">Без срока действия</div>' : ''}
+            ${status ? `<div class="form-hint med-status ${item.required ? 'error' : ''}">${status}</div>` : ''}</div>`;
     }).join('');
 
     openModal('Медкнижка: ' + (user.full_name||''), `
@@ -988,43 +1002,81 @@ async function openEditMedbook(uid) {
     });
 }
 
-async function openAddMedDir(type) {
-    const labels = { doctor:'Врача', test:'Анализ', vaccine:'Вакцину' };
-    openModal(`Добавить ${labels[type]}`, `
-        <div class="form-group"><label>Название</label><input class="form-input" id="med-dir-name" maxlength="100"></div>
-        <div class="form-group"><label>Срок действия (месяцев)</label><input class="form-input" id="med-dir-months" type="number" value="12" min="1" max="120"></div>
-        <label style="display:flex;align-items:center;gap:8px;margin-bottom:16px;cursor:pointer;"><input type="checkbox" id="med-dir-required" checked> <span>Обязательный</span></label>
-        <div class="form-hint" id="med-dir-error"></div>
-    `, `<button class="btn btn--ghost" onclick="closeModal()">Отмена</button><button class="btn btn--primary" id="med-dir-save">Сохранить</button>`);
-    $('med-dir-save').addEventListener('click', async () => {
-        const errEl = $('med-dir-error'); errEl.textContent = '';
+async function openMedReference(type, item = null) {
+    const labels = { doctor:['Добавить врача','Редактировать врача'], test:['Добавить анализ','Редактировать анализ'], vaccine:['Добавить вакцину','Редактировать вакцину'] };
+    const isTest = type === 'test';
+    const root = $('med-content');
+    const token = getToken();
+    let citizenships = [];
+    if (isTest) {
+        try {
+            citizenships = (await api('/api/admin/citizenships', {})).citizenships || [];
+        } catch (e) {
+            if (root?.isConnected && token === getToken()) toast('Не удалось загрузить список гражданств', 'error');
+            return;
+        }
+        if (!root?.isConnected || token !== getToken() || _medTab !== 'tests') return;
+    }
+    const withoutExpiry = isTest && item?.validity_months === null;
+    const scope = item?.requirement_scope === 'legacy' ? 'all' : (item?.requirement_scope || 'all');
+    const selectedIds = new Set(item?.citizenship_ids || []);
+    openModal(labels[type][item ? 1 : 0], `
+        <div class="form-group"><label for="med-dir-name">Название</label><input class="form-input" id="med-dir-name" value="${esc(item?.name || '')}" maxlength="100"></div>
+        <div class="form-group"><label for="med-dir-months">Срок действия (месяцев)</label><input class="form-input" id="med-dir-months" type="number" value="${esc(item?.validity_months ?? (withoutExpiry ? '' : 12))}" min="1" max="120" ${withoutExpiry ? 'disabled' : ''}></div>
+        ${isTest ? `
+            <div class="form-group"><label><input type="checkbox" id="med-dir-no-expiry" ${withoutExpiry ? 'checked' : ''}> Без срока действия</label></div>
+            <div class="form-group"><label for="med-dir-scope">Кому обязателен</label>
+                <select class="form-select" id="med-dir-scope">
+                    ${[['all','Всем сотрудникам'],['selected','Только выбранным гражданствам'],['optional','Никому (необязательный)']].map(([value,label]) =>
+                        `<option value="${value}" ${scope === value ? 'selected' : ''}>${label}</option>`).join('')}
+                </select>
+            </div>
+            <fieldset id="med-dir-citizenships" class="form-group" ${scope === 'selected' ? '' : 'hidden'}>
+                <legend>Гражданства</legend>
+                ${citizenships.map(c => `<label class="med-rule-citizenship"><input type="checkbox" name="med-dir-citizenship" value="${esc(c.id)}" ${selectedIds.has(c.id) ? 'checked' : ''}> ${esc(c.name)}</label>`).join('')
+                    || '<p class="form-hint">Сначала добавьте гражданства в справочник.</p>'}
+                <p class="form-hint">Сотрудникам без указанного гражданства это правило не применяется.</p>
+            </fieldset>` : `
+            <div class="form-group"><label><input type="checkbox" id="med-dir-required" ${!item || item.required ? 'checked' : ''}> Обязательный</label></div>`}
+        <div class="form-hint error" id="med-dir-error" role="alert"></div>
+    `, '<button class="btn btn--ghost" onclick="closeModal()">Отмена</button><button class="btn btn--primary" id="med-dir-save">Сохранить</button>');
+    const months = $('med-dir-months');
+    const noExpiry = $('med-dir-no-expiry');
+    const scopeField = $('med-dir-scope');
+    const save = $('med-dir-save');
+    noExpiry?.addEventListener('change', () => { months.disabled = noExpiry.checked; });
+    scopeField?.addEventListener('change', () => { $('med-dir-citizenships').hidden = scopeField.value !== 'selected'; });
+    save.addEventListener('click', async () => {
+        const errEl = $('med-dir-error');
+        errEl.textContent = '';
         const name = $('med-dir-name').value.trim();
         if (!name) { errEl.textContent = 'Введите название'; return; }
+        const validity = noExpiry?.checked ? null : months.valueAsNumber;
+        if (validity !== null && (!Number.isInteger(validity) || validity < 1 || validity > 120)) {
+            errEl.textContent = 'Укажите срок от 1 до 120 месяцев'; return;
+        }
+        const payload = { type, name, validity_months: validity };
+        if (item) payload.id = item.id;
+        if (isTest) {
+            payload.requirement_scope = scopeField.value;
+            payload.citizenship_ids = scopeField.value === 'selected'
+                ? [...$('med-dir-citizenships').querySelectorAll('input:checked')].map(input => Number(input.value))
+                : [];
+            if (scopeField.value === 'selected' && !payload.citizenship_ids.length) {
+                errEl.textContent = 'Выберите хотя бы одно гражданство'; return;
+            }
+        } else payload.required = $('med-dir-required').checked;
+        save.disabled = true;
         try {
-            await api('/api/admin/medbook/reference/add', { type, name, validity_months: parseInt($('med-dir-months').value)||12, required: $('med-dir-required').checked });
+            await api('/api/admin/medbook/reference/' + (item ? 'update' : 'add'), payload);
             clearCache();
-            toast('Добавлено', 'success'); closeModal(); loadMedbooks();
-        } catch (e) { errEl.textContent = 'Ошибка: ' + e.message; }
-    });
-}
-
-async function editMedDirItem(id, type, name, months, required) {
-    const labels = { doctor:'Врача', test:'Анализ', vaccine:'Вакцину' };
-    openModal(`Редактировать ${labels[type]}`, `
-        <div class="form-group"><label>Название</label><input class="form-input" id="ed-med-dir-name" value="${esc(name)}" maxlength="100"></div>
-        <div class="form-group"><label>Срок (месяцев)</label><input class="form-input" id="ed-med-dir-months" type="number" value="${months}" min="1" max="120"></div>
-        <label style="display:flex;align-items:center;gap:8px;margin-bottom:16px;cursor:pointer;"><input type="checkbox" id="ed-med-dir-required" ${required?'checked':''}> <span>Обязательный</span></label>
-        <div class="form-hint" id="ed-med-dir-error"></div>
-    `, `<button class="btn btn--ghost" onclick="closeModal()">Отмена</button><button class="btn btn--primary" id="ed-med-dir-save">Сохранить</button>`);
-    $('ed-med-dir-save').addEventListener('click', async () => {
-        const errEl = $('ed-med-dir-error'); errEl.textContent = '';
-        const nameVal = $('ed-med-dir-name').value.trim();
-        if (!nameVal) { errEl.textContent = 'Введите название'; return; }
-        try {
-            await api('/api/admin/medbook/reference/update', { type, id, name: nameVal, validity_months: parseInt($('ed-med-dir-months').value)||12, required: $('ed-med-dir-required').checked });
-            clearCache();
-            toast('Сохранено', 'success'); closeModal(); loadMedbooks();
-        } catch (e) { errEl.textContent = 'Ошибка: ' + e.message; }
+            if (save.isConnected && root?.isConnected && token === getToken()) {
+                toast(item ? 'Сохранено' : 'Добавлено', 'success'); closeModal(); loadMedbooks();
+            }
+        } catch (e) {
+            errEl.textContent = e.message === 'invalid_citizenships'
+                ? 'Список гражданств изменился. Откройте настройки анализа заново.' : 'Ошибка: ' + e.message;
+        } finally { save.disabled = false; }
     });
 }
 
@@ -2110,7 +2162,13 @@ function openAddCitizenship() {
 async function deleteCitizenship(id) {
     if (!confirm('Удалить?')) return;
     try { await api('/api/admin/citizenship/delete', { id }); clearCache(); toast('Удалено', 'success'); loadCitizenships(); }
-    catch (e) { toast('Ошибка: ' + e.message, 'error'); }
+    catch (e) {
+        const messages = {
+            citizenship_used_in_medbook_rules: 'Гражданство используется в правилах анализов. Сначала измените правило.',
+            citizenship_in_use: 'Гражданство используется в карточках сотрудников.',
+        };
+        toast(messages[e.message] || 'Ошибка: ' + e.message, 'error');
+    }
 }
 
 // ═══════════════════════════════════════════

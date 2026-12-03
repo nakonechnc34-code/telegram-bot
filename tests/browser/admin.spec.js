@@ -42,6 +42,47 @@ test('login and employee tabs work with mocked API', async ({ page }) => {
   await expect(page.locator('#page-content')).toHaveAttribute('data-page', 'users');
 });
 
+test('medbook test rules support no expiry and selected citizenships', async ({ page }) => {
+  await login(page);
+  const employees = [
+    { user_id: 11, full_name: 'Тест Первый', position: 'Повар', medbook_status: 'invalid', medbook_issue_reasons: ['missing'] },
+  ];
+  const analysis = { id: 8, name: "Анализ «Тест»", validity_months: 12, requirement_scope: 'legacy', required: false };
+  let saved;
+  await page.route('**/api/admin/medbooks', r => r.fulfill({ json: { users: employees, tests: [analysis] } }));
+  await page.route('**/api/admin/citizenships', r => r.fulfill({ json: { citizenships: [
+    { id: 2, name: 'Тестовое гражданство 1' }, { id: 4, name: 'Тестовое гражданство 2' },
+  ] } }));
+  await page.route('**/api/admin/medbook/reference/update', r => {
+    saved = r.request().postDataJSON();
+    Object.assign(analysis, saved);
+    return r.fulfill({ json: { ok: true } });
+  });
+  await page.route('**/api/admin/medbook/get', r => r.fulfill({ json: {
+    user: employees[0], medbook: {}, tests: [{ ...analysis, required: true, status: 'missing' }],
+  } }));
+  await page.locator('.nav-item[data-page="medbooks"]').click();
+  await page.getByRole('button', { name: 'Анализы', exact: true }).click();
+  await page.getByRole('button', { name: 'Изменить', exact: true }).click();
+  await expect(page.getByLabel('Кому обязателен')).toHaveValue('all');
+  await page.getByLabel('Кому обязателен').selectOption('selected');
+  await page.getByLabel('Без срока действия').check();
+  await expect(page.getByLabel('Срок действия (месяцев)')).toBeDisabled();
+  await page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+  await expect(page.locator('#med-dir-error')).toHaveText('Выберите хотя бы одно гражданство');
+  expect(saved).toBeUndefined();
+  await page.getByRole('checkbox', { name: 'Тестовое гражданство 2' }).check();
+  await page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+  await expect(page.locator('#med-content')).toContainText('По гражданству (1)');
+  await expect(page.locator('#med-content')).toContainText('Без срока');
+  expect(saved).toEqual({ type: 'test', id: 8, name: 'Анализ «Тест»', validity_months: null, requirement_scope: 'selected', citizenship_ids: [4] });
+  await page.locator('[data-mt="staff"]').click();
+  await page.getByRole('button', { name: 'Изменить', exact: true }).click();
+  await expect(page.getByLabel('Анализ «Тест» *', { exact: true })).toBeVisible();
+  await expect(page.locator('#modal-body')).toContainText('Обязательный анализ не внесён');
+  await expect(page.locator('#modal-body')).toContainText('Без срока действия');
+});
+
 test('medical book tabs and empty states render', async ({ page }) => {
   await login(page);
   await page.locator('.nav-item[data-page="medbooks"]').click();

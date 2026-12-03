@@ -748,12 +748,12 @@ function renderProfileFromBoot() {
     if (mb.status === 'ok') { statusClass = 'ok'; statusText = '✅ Действительна'; }
     else if (mb.status === 'expiring') { statusClass = 'expiring'; statusText = '⚠️ Скоро истекает'; }
 
-    const renderItems = (items) => items.map(it => {
+    const renderItems = (items, isTests = false) => items.map(it => {
       let stText = '', stClass = '';
-      if (it.status === 'ok') { stText = 'OK'; stClass = 'ok'; }
+      if (it.status === 'ok') { stText = it.validity_months === null ? 'Без срока' : 'OK'; stClass = 'ok'; }
       else if (it.status === 'expiring') { stText = 'Скоро'; stClass = 'expiring'; }
       else if (it.status === 'expired') { stText = 'Просроч.'; stClass = 'expired'; }
-      else if (it.status === 'missing') { stText = 'Нет'; stClass = 'missing'; }
+      else if (it.status === 'missing') { stText = isTests && !it.required ? 'Не требуется' : 'Нет'; stClass = isTests && !it.required ? '' : 'missing'; }
       else { stText = 'Ошибка'; stClass = 'invalid_date'; }
       const dateStr = it.date || '—';
       return `
@@ -770,16 +770,16 @@ function renderProfileFromBoot() {
           <h3>🩺 Медкнижка</h3>
           <span class="medbook-status ${statusClass}">${statusText}</span>
         </div>
-        <div class="medbook-sub">${mb.missing > 0 ? `Не заполнено ${mb.missing} из ${mb.total}` : `Все пункты заполнены (${mb.total})`}</div>
+        <div class="medbook-sub">${mb.missing > 0 ? `Требуют внимания: ${mb.missing} из ${mb.total}` : `Нет проблем с обязательными пунктами (${mb.total})`}</div>
         <details>
-          <summary>Показать все пункты (${mb.total})</summary>
+          <summary>Показать все пункты</summary>
           <div class="medbook-block">
             <h4>👨‍⚕️ Врачи</h4>
             ${renderItems(mb.doctors || [])}
           </div>
           <div class="medbook-block">
             <h4>🧪 Анализы</h4>
-            ${renderItems(mb.tests || [])}
+            ${renderItems(mb.tests || [], true)}
           </div>
           <div class="medbook-block">
             <h4>💉 Прививки</h4>

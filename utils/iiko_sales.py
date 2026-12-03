@@ -243,17 +243,22 @@ def _scope_field(columns, names, labels):
     return choices[0] if len(choices) == 1 else None
 
 
+_PREVIEW_AUTH_TIMEOUT = 8
+_PREVIEW_REPORT_TIMEOUT = 16
+MANUAL_PREVIEW_TIMEOUT = _PREVIEW_AUTH_TIMEOUT + 2 * access.MANUAL_METADATA_TIMEOUT + _PREVIEW_REPORT_TIMEOUT + 4
+
+
 def preview_daily_revenue(name: str, code: str, day: date, *, opener=None) -> tuple[str | None, str]:
     """Read one bounded daily aggregate; never approves a mapping or imports records."""
     if opener is None:
         opener = urllib.request.build_opener(
             access.NoRedirect(), urllib.request.HTTPSHandler(context=ssl.create_default_context())
         )
-    auth = access.iiko_request(opener, 0, access.credentials(interactive=False), timeout=8)
+    auth = access.iiko_request(opener, 0, access.credentials(interactive=False), timeout=_PREVIEW_AUTH_TIMEOUT)
     token = access.report_token(auth)
-    uid = _match_department(access.iiko_request(opener, 4, {}, token, timeout=8), name, code)
+    uid = _match_department(access.iiko_request(opener, 4, {}, token, timeout=access.MANUAL_METADATA_TIMEOUT), name, code)
     net = "DishDiscountSumInt"  # iiko's documented SALES example, validated against live metadata.
-    cols = access.report_columns(access.iiko_request(opener, 2, {"reportType": "SALES"}, token, timeout=8))
+    cols = access.report_columns(access.iiko_request(opener, 2, {"reportType": "SALES"}, token, timeout=access.MANUAL_METADATA_TIMEOUT))
     by_name = {c["name"]: c for c in cols}
     if not all(by_name.get(f, {}).get(action) is True for f, action in (
         (DAY_FIELD, "canFilter"), (DAY_FIELD, "canGroup"), (net, "canAggregate"),
@@ -287,7 +292,7 @@ def preview_daily_revenue(name: str, code: str, day: date, *, opener=None) -> tu
             *({"name": field, "filterType": "IncludeValues", "values": [expected]}
               for field, expected in scope.items()),
         ],
-    }, token, timeout=16)
+    }, token, timeout=_PREVIEW_REPORT_TIMEOUT)
     try:
         data = report["data"]
         if not isinstance(data, list) or len(data) != 1:

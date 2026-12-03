@@ -77,3 +77,35 @@ def test_reports_denied_without_exposing_response():
 
 def test_does_not_follow_redirects():
     assert probe.NoRedirect().redirect_request(None, None, 307, "", {}, "https://example.org") is None
+
+
+@pytest.mark.parametrize(("error", "reason", "message"), [
+    (TimeoutError("fixture-body"), "timeout", "iiko не ответил вовремя"),
+    (urllib.error.URLError(TimeoutError("fixture-body")), "timeout", "лимит ожидания 15 сек."),
+    (urllib.error.URLError(probe.socket.gaierror(-2, "fixture-body")), "dns", "не смог найти адрес"),
+    (urllib.error.URLError(probe.ssl.SSLError("fixture-body")), "tls", "защищённое соединение"),
+    (probe.http.client.RemoteDisconnected("fixture-body"), "protocol", "без полного HTTP-ответа"),
+    (ConnectionResetError("fixture-body"), "network", "ошибка сетевого соединения"),
+])
+def test_transport_diagnostics_are_specific_and_do_not_leak(error, reason, message, caplog):
+    with pytest.raises(probe.ProbeError, match=message) as exc:
+        probe.iiko_request(Transport(error), 1, VALUES, "fixture-token")
+    assert str(exc.value).startswith("Рестораны:")
+    assert "endpoint=/api/1/organizations" in caplog.text
+    assert f"reason={reason}" in caplog.text and "timeout_s=15" in caplog.text
+    for secret in (*VALUES.values(), "fixture-body", "fixture-token"):
+        assert secret not in caplog.text and secret not in str(exc.value)
+
+
+def test_invalid_json_diagnostic_does_not_log_body(caplog):
+    response = Reply({})
+    response.write(b"fixture-body")
+    response.seek(0)
+
+    class InvalidTransport:
+        def open(self, request, timeout):
+            return response
+
+    with pytest.raises(probe.ProbeError, match="не удалось прочитать как JSON"):
+        probe.iiko_request(InvalidTransport(), 2, {"reportType": "SALES"}, "fixture-token")
+    assert "reason=invalid_json" in caplog.text and "fixture-body" not in caplog.text

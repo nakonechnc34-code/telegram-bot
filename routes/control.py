@@ -3031,16 +3031,20 @@ async def _apply_report_change(request, *, allow_legacy=False):
 
 # CONTROL 5.3 — self-start uses existing published, executable templates only.
 def can_self_start(user):
-    return bool(control_allowed(user) and mobile_session(user)
-                and (is_mystery_guest(user) or is_auditor(user) or task_manager(user) or _is_hr_or_super(user)))
+    # Self-start is a mobile executor action, not permission to assign to others.
+    return bool(control_allowed(user) and mobile_session(user))
 
 
-async def self_start_scope(conn, user):
+async def self_start_scope(user):
     if is_mystery_guest(user):
         # Network-wide restaurant selection is limited to guest self-start.
         # All other guest routes retain their existing ownership checks.
         return None
-    return await restaurant_scope(user)
+    if is_auditor(user) or task_manager(user) or _is_hr_or_super(user):
+        return await restaurant_scope(user)
+    # A new executor can start in their own restaurant only, even when they
+    # already have broader *read* access to CONTROL.
+    return [user["restaurant_key"]] if user.get("restaurant_key") else []
 
 
 def self_template_allowed(user, definition):
@@ -3054,7 +3058,7 @@ async def self_start_catalog(request):
     if not can_self_start(user):
         return report_error("forbidden",403)
     async with db.get_pool(request.app).acquire() as conn:
-        scope=await self_start_scope(conn,user)
+        scope=await self_start_scope(user)
         restaurants=await conn.fetch("""SELECT key,name FROM restaurants
             WHERE COALESCE(force_status, 'open') <> 'closed' AND lower(btrim(key)) <> 'office' AND lower(btrim(name)) <> 'офис' AND ($1::text[] IS NULL OR key=ANY($1)) ORDER BY name,key""",scope)
         rows=await conn.fetch("""SELECT t.id,t.title,v.version,v.definition
@@ -3095,7 +3099,7 @@ async def self_start_check(request):
             user=dict(actor,control_client_kind=user["control_client_kind"])
             if not can_self_start(user):
                 return report_error("forbidden",403)
-            scope=await self_start_scope(conn,user)
+            scope=await self_start_scope(user)
             if scope is not None and key not in scope:
                 return report_error("not_found",404)
             restaurant=await conn.fetchrow("SELECT key,name FROM restaurants WHERE key=$1 AND COALESCE(force_status, 'open') <> 'closed' AND lower(btrim(key)) <> 'office' AND lower(btrim(name)) <> 'офис'",key)

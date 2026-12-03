@@ -121,6 +121,27 @@ class _ManualHTTPSession:
             endpoint.hostname, endpoint.port or 443, context=ssl.create_default_context(),
         )
 
+    def _connect_before_auth(self, timeout):
+        """Retry only a timed-out handshake, before sending credentials."""
+        connection = self.connection
+        deadline = time.monotonic() + timeout
+        connection.timeout = timeout / 2
+        try:
+            connection.connect()
+        except TimeoutError:
+            connection.close()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise
+            logger.info("iiko_manual_transport event=retry_before_auth_write")
+            connection.timeout = remaining
+            connection.connect()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        connection.timeout = remaining
+        connection.sock.settimeout(remaining)
+
     @contextmanager
     def open(self, request, timeout):
         path = request.selector
@@ -137,6 +158,8 @@ class _ManualHTTPSession:
         headers = dict(request.header_items())
         headers["User-Agent"] = f"Python-urllib/{sys.version_info.major}.{sys.version_info.minor}"
         try:
+            if connection.sock is None and path == CHECKS[0][0]:
+                self._connect_before_auth(timeout)
             connection.request(request.get_method(), path, request.data, headers)
             with connection.getresponse() as response:
                 if not 200 <= response.status < 300:

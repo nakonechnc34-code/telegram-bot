@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from contextvars import ContextVar
+
 import getpass
 import http.client
 import json
@@ -44,6 +46,61 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+class _RequestTrace:
+    def __init__(self):
+        self.started = self.last = time.monotonic()
+        self.phase = "prepare"
+        self.elapsed = {}
+        self.status = None
+
+    def advance(self, phase):
+        now = time.monotonic()
+        self.elapsed[self.phase] = round((now - self.last) * 1000)
+        self.phase, self.last = phase, now
+
+    def summary(self):
+        elapsed = dict(self.elapsed)
+        elapsed[self.phase] = round((time.monotonic() - self.last) * 1000)
+        return ",".join(f"{key}:{ms}" for key, ms in elapsed.items())
+
+
+_active_trace: ContextVar[_RequestTrace | None] = ContextVar("iiko_manual_request_trace", default=None)
+
+
+class _MeasuredHTTPSConnection(http.client.HTTPSConnection):
+    def connect(self):
+        trace = _active_trace.get()
+        if trace is not None:
+            trace.advance("connect")
+        super().connect()
+        if trace is not None:
+            trace.advance("write_request")
+
+    def getresponse(self):
+        trace = _active_trace.get()
+        if trace is not None:
+            trace.advance("wait_headers")
+        response = super().getresponse()
+        if trace is not None:
+            trace.status = response.status
+            trace.advance("headers_received")
+        return response
+
+
+class _MeasuredHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, request):
+        return self.do_open(_MeasuredHTTPSConnection, request, context=self._context)
+
+
+def manual_opener():
+    # Keep the same TLS verification, proxy discovery and redirect policy.
+    opener = urllib.request.build_opener(
+        NoRedirect(), _MeasuredHTTPSHandler(context=ssl.create_default_context())
+    )
+    opener.iiko_measure_phases = True
+    return opener
+
+
 def credentials(*, interactive: bool = True) -> dict[str, str]:
     result = {}
     for field, env_name in CREDENTIALS:
@@ -70,6 +127,8 @@ def iiko_request(opener, idx: int, payload: dict[str, Any], token: str | None = 
         ORIGIN + path, json.dumps(payload).encode("utf-8"), headers, method="POST"
     )
     started_at = time.monotonic()
+    trace = _RequestTrace() if getattr(opener, "iiko_measure_phases", False) is True else None
+    context_token = _active_trace.set(trace) if trace is not None else None
 
     def failure(reason: str, message: str, *, status: int | None = None) -> ProbeError:
         # Never log exception strings, URLs from the response, headers, or payloads.
@@ -77,19 +136,34 @@ def iiko_request(opener, idx: int, payload: dict[str, Any], token: str | None = 
             "iiko_request_failed endpoint=%s reason=%s http_status=%s elapsed_ms=%d timeout_s=%s",
             path, reason, status, round((time.monotonic() - started_at) * 1000), timeout,
         )
+        if trace is not None:
+            logger.warning(
+                "iiko_manual_phase endpoint=%s result=%s phase=%s http_status=%s phases_ms=%s",
+                path, reason, trace.phase, trace.status, trace.summary(),
+            )
         return ProbeError(f"{stage}: {message}")
 
     try:
         with opener.open(request, timeout=timeout) as response:
             if response.headers.get_content_type() != "application/json":
                 raise failure("content_type", "ожидался JSON.")
+            if trace is not None:
+                trace.advance("read_body")
             body = response.read(MAX_RESPONSE + 1)
             if len(body) > MAX_RESPONSE:
                 raise failure("response_too_large", "ответ превышает допустимый размер.")
             try:
-                return json.loads(body, parse_float=Decimal) if idx == 3 else json.loads(body)
+                if trace is not None:
+                    trace.advance("decode")
+                payload_value = json.loads(body, parse_float=Decimal) if idx == 3 else json.loads(body)
             except ValueError:
                 raise failure("invalid_json", "iiko вернул ответ, который не удалось прочитать как JSON.") from None
+            if trace is not None:
+                logger.info(
+                    "iiko_manual_phase endpoint=%s result=ok phase=%s http_status=%s phases_ms=%s",
+                    path, trace.phase, trace.status, trace.summary(),
+                )
+            return payload_value
     except urllib.error.HTTPError as error:
         status = error.code
         tip = {
@@ -111,6 +185,9 @@ def iiko_request(opener, idx: int, payload: dict[str, Any], token: str | None = 
         if isinstance(cause, http.client.HTTPException):
             raise failure("protocol", "соединение с iiko завершилось без полного HTTP-ответа.") from None
         raise failure("network", "ошибка сетевого соединения между Sales и iiko.") from None
+    finally:
+        if context_token is not None:
+            _active_trace.reset(context_token)
 
 
 def report_token(auth):
@@ -144,10 +221,7 @@ def report_columns(columns):
 
 
 def check_access(values: dict[str, str], *, timeout: int = 15) -> tuple[int, int]:
-    opener = urllib.request.build_opener(
-        NoRedirect(), urllib.request.HTTPSHandler(context=ssl.create_default_context())
-    )
-    return probe(opener, values, timeout=timeout)
+    return probe(manual_opener(), values, timeout=timeout)
 
 
 def main() -> int:

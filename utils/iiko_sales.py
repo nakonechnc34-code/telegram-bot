@@ -251,9 +251,7 @@ MANUAL_PREVIEW_TIMEOUT = _PREVIEW_AUTH_TIMEOUT + 2 * access.MANUAL_METADATA_TIME
 def preview_daily_revenue(name: str, code: str, day: date, *, opener=None) -> tuple[str | None, str]:
     """Read one bounded daily aggregate; never approves a mapping or imports records."""
     if opener is None:
-        opener = urllib.request.build_opener(
-            access.NoRedirect(), urllib.request.HTTPSHandler(context=ssl.create_default_context())
-        )
+        opener = access.manual_opener()
     auth = access.iiko_request(opener, 0, access.credentials(interactive=False), timeout=_PREVIEW_AUTH_TIMEOUT)
     token = access.report_token(auth)
     uid = _match_department(access.iiko_request(opener, 4, {}, token, timeout=access.MANUAL_METADATA_TIMEOUT), name, code)

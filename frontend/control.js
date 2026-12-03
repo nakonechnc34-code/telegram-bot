@@ -258,11 +258,228 @@ async function showCheckPhotos(c){const form=$('checkForm');form.replaceChildren
 
 async function showTaskPhotos(t,box){const session=token;try{const data=await api('tasks/photos',{id:t.id});if(session!==token||!box.isConnected)return;const panel=document.createElement('div');box.append(panel);const items=[...(data.before_photos||(data.before?[data.before]:[])).map(p=>({...p,label:'До устранения',path:'photos/'})),...data.after.map(p=>({...p,label:'После устранения',path:'task-photos/'}))];if(!items.length)panel.textContent='Фотографий нет';for(const p of items){const row=document.createElement('p');row.textContent=p.label+' · '+new Date(p.created_at).toLocaleString()+' · ID автора: '+p.uploaded_by;panel.append(row);action(row,'Посмотреть',async()=>{try{if(session!==token)return;const r=await fetch('/api/control/'+p.path+p.id,{headers:{Authorization:'Bearer '+session}});if(!r.ok)throw new Error('Фото недоступно');const blob=await r.blob();const encoded=await fileBase64(blob);if(session!==token||!row.isConnected)return;const img=document.createElement('img');img.alt=p.label;img.style.maxWidth='100%';img.src='data:'+blob.type+';base64,'+encoded;row.append(img)}catch(e){$('taskStatus').textContent=e.message}})}}catch(e){$('taskStatus').textContent=e.message}}
 
-$('analytics').onclick=async()=>{for(const el of document.querySelectorAll('main > section[id]'))el.hidden=true;$('analyticsPanel').hidden=false;$('title').textContent='Аналитика';$('analyticsResults').replaceChildren();const today=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Moscow'}).format(new Date());$('analyticsStart').value=today.slice(0,8)+'01';$('analyticsEnd').value=today;const session=token;try{const r=await api('restaurants');if(session!==token)return;options($('analyticsRest'),[['','Все доступные рестораны'],...r.restaurants.map(x=>[x.key,x.name])]);await refreshAnalytics()}catch(e){$('analyticsStatus').textContent=e.message}};
-for(const el of document.querySelectorAll('aside button:not(#analytics)'))el.addEventListener('click',()=>{$('analyticsPanel').hidden=true;$('analyticsResults').replaceChildren()});
-$('analyticsRefresh').onclick=refreshAnalytics;
-let analyticsGeneration=0;
-async function refreshAnalytics(){const session=token,generation=++analyticsGeneration;const out=$('analyticsResults');out.replaceChildren();$('analyticsStatus').textContent='Загрузка…';try{const filter={start:$('analyticsStart').value,end:$('analyticsEnd').value,restaurant_key:$('analyticsRest').value||null};const [data,trends,rating,corrections]=await Promise.all([api('analytics',filter),api('analytics/trends',filter),api('analytics/rating',filter),api('analytics/corrections',filter)]);if(session!==token||generation!==analyticsGeneration||$('analyticsPanel').hidden)return;const score=v=>v===null?'Нет оценок':v+'%';const cards=document.createElement('div');cards.style.cssText='display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px';for(const [label,value] of [['Средняя оценка',score(data.summary.average_score)],['Завершённые проверки',data.summary.completed],['Созданные задачи',data.summary.tasks_created],['Критические задачи',data.summary.critical_tasks],['Просрочено сейчас',data.summary.overdue_now]]){const card=document.createElement('fieldset');const h=document.createElement('legend');h.textContent=label;const v=document.createElement('h2');v.textContent=value;card.append(h,v);cards.append(card)}out.append(cards);const h=document.createElement('h3');h.textContent='Рейтинг по средней оценке проверок';out.append(h);for(const r of data.restaurants){const p=document.createElement('p');p.textContent=r.name+' · '+score(r.average_score)+' · проверок: '+r.completed+' · задач: '+r.tasks_created+' · просрочено сейчас: '+r.overdue_now;out.append(p);if(r.average_score!==null){const bar=document.createElement('progress');bar.max=100;bar.value=r.average_score;bar.style.width='100%';out.append(bar)}}renderTerritoryAnalytics(out,data);renderAnalyticsTrends(out,trends);renderControlRating(out,rating);renderCorrectionAnalytics(out,corrections);$('analyticsStatus').textContent='Проверки — за выбранный период. Статусы и сроки устранения — на текущий момент.'}catch(e){if(session===token&&generation===analyticsGeneration&&!$('analyticsPanel').hidden)$('analyticsStatus').textContent=e.message}}
+const analyticsViews={
+ overview:['Оперативный обзор','Оценки, проверки и то, что требует внимания.'],
+ comparison:['Сравнение','Оценки ресторанов и территорий за одинаковые по длине периоды.'],
+ corrections:['Устранение нарушений','Исправления по задачам, созданным за выбранный период.']
+};
+const analyticsTabs=[...document.querySelectorAll('#analyticsPanel [data-analytics-view]')];
+const analyticsFormat=new Intl.NumberFormat('ru-RU',{maximumFractionDigits:2});
+let analyticsGeneration=0,analyticsView='overview',analyticsData=null,analyticsSort='risk';
+function analyticsElement(parent,tag,text='',cls=''){
+ const e=document.createElement(tag);e.textContent=text;if(cls)e.className=cls;parent.append(e);return e;
+}
+const analyticsNumber=v=>typeof v==='number'&&Number.isFinite(v);
+const analyticsValue=(v,suffix='')=>analyticsNumber(v)?analyticsFormat.format(v)+suffix:'Нет данных';
+function analyticsDelta(a,b,suffix=''){
+ if(!analyticsNumber(a)||!analyticsNumber(b))return 'Нет сравнения';
+ const n=Math.round((a-b)*100)/100;
+ return (n>0?'+':n<0?'−':'')+analyticsFormat.format(Math.abs(n))+suffix;
+}
+function analyticsActive(session,generation){
+ return !!session&&session===token&&generation===analyticsGeneration&&!$('analyticsPanel').hidden;
+}
+function selectAnalytics(view,focus=false){
+ if(!Object.hasOwn(analyticsViews,view))return;
+ analyticsView=view;
+ $('analyticsHeading').textContent=analyticsViews[view][0];
+ $('analyticsDescription').textContent=analyticsViews[view][1];
+ for(const tab of analyticsTabs){
+  const active=tab.dataset.analyticsView===view;
+  tab.setAttribute('aria-selected',String(active));tab.tabIndex=active?0:-1;
+  if(active){$('analyticsResults').setAttribute('aria-labelledby',tab.id);if(focus)tab.focus();}
+ }
+ renderAnalyticsView();
+}
+for(const [i,tab] of analyticsTabs.entries()){
+ tab.addEventListener('click',()=>selectAnalytics(tab.dataset.analyticsView));
+ tab.addEventListener('keydown',e=>{
+  const last=analyticsTabs.length-1;
+  const target={ArrowLeft:(i+last)%analyticsTabs.length,ArrowRight:(i+1)%analyticsTabs.length,Home:0,End:last}[e.key];
+  if(target===undefined)return;e.preventDefault();selectAnalytics(analyticsTabs[target].dataset.analyticsView,true);
+ });
+}
+$('analytics').onclick=async()=>{
+ for(const element of document.querySelectorAll('main > section[id]'))element.hidden=true;
+ $('analyticsPanel').hidden=false;$('title').textContent='Аналитика';
+ const today=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Moscow'}).format(new Date());
+ $('analyticsStart').value=today.slice(0,8)+'01';$('analyticsEnd').value=today;
+ const session=token,generation=++analyticsGeneration;
+ analyticsData=null;analyticsSort='risk';$('analyticsResults').removeAttribute('aria-busy');selectAnalytics('overview');
+ $('analyticsStatus').textContent='Загрузка…';$('analyticsRest').disabled=true;$('analyticsRefresh').disabled=true;
+ try{
+  const catalog=await api('restaurants');
+  if(!analyticsActive(session,generation))return;
+  options($('analyticsRest'),[['','Все доступные рестораны'],...catalog.restaurants.map(x=>[x.key,x.name])]);
+  $('analyticsRest').disabled=false;
+  await refreshAnalytics();
+ }catch(e){if(analyticsActive(session,generation)){$('analyticsStatus').textContent=e.message;$('analyticsRefresh').disabled=false;}}
+};
+for(const el of document.querySelectorAll('aside button:not(#analytics)'))el.addEventListener('click',()=>{
+ analyticsGeneration++;analyticsData=null;$('analyticsPanel').hidden=true;$('analyticsResults').replaceChildren();
+});
+$('analyticsFilters').addEventListener('submit',e=>{e.preventDefault();refreshAnalytics();});
+async function refreshAnalytics(){
+ const session=token,generation=++analyticsGeneration;
+ analyticsData=null;renderAnalyticsView();$('analyticsStatus').textContent='Загрузка…';
+ $('analyticsRefresh').disabled=true;$('analyticsResults').setAttribute('aria-busy','true');
+ const filter={start:$('analyticsStart').value,end:$('analyticsEnd').value,restaurant_key:$('analyticsRest').value||null};
+ try{
+  const [data,trends,rating,corrections]=await Promise.all([api('analytics',filter),api('analytics/trends',filter),api('analytics/rating',filter),api('analytics/corrections',filter)]);
+  if(!analyticsActive(session,generation))return;
+  const previousFilter={...filter,start:trends.previous_start,end:trends.previous_end};
+  const prior={summary:null,trends:null};
+  if(previousFilter.start&&previousFilter.end){
+   const [summary,trend]=await Promise.allSettled([api('analytics',previousFilter),api('analytics/trends',previousFilter)]);
+   if(!analyticsActive(session,generation))return;
+   prior.summary=summary.status==='fulfilled'?summary.value:null;
+   prior.trends=trend.status==='fulfilled'?trend.value:null;
+  }
+  analyticsData={data,trends,rating,corrections,prior};
+  $('analyticsStatus').textContent='Проверки — за выбранный период. Просрочено сейчас — на текущий момент.';
+  renderAnalyticsView();
+ }catch(e){if(analyticsActive(session,generation))$('analyticsStatus').textContent=e.message;}
+ finally{
+  if(analyticsActive(session,generation)){$('analyticsRefresh').disabled=false;$('analyticsResults').removeAttribute('aria-busy');}
+ }
+}
+function analyticsKpis(out,summary,trends){
+ const grid=analyticsElement(out,'div','','analytics-metric-grid analytics-kpi-grid');
+ const metrics=[
+  ['Средняя оценка',analyticsValue(summary.average_score,'%'),analyticsNumber(trends.current.average_score)&&analyticsNumber(trends.previous.average_score)?analyticsDelta(trends.current.average_score,trends.previous.average_score,' п.п.')+' · к прошлому периоду':'Нет сравнения',''],
+  ['Проверки за период',analyticsValue(summary.completed),analyticsDelta(trends.current.completed,trends.previous.completed)+' · к прошлому периоду',''],
+  ['Критические задачи',analyticsValue(summary.critical_tasks),'Созданы за период',summary.critical_tasks>0?'analytics-risk':''],
+  ['Просрочено сейчас',analyticsValue(summary.overdue_now),'Все незакрытые с истёкшим сроком',summary.overdue_now>0?'analytics-risk':'']
+ ];
+ for(const [name,value,note,tone] of metrics){
+  const card=analyticsElement(grid,'div','','analytics-metric '+tone);
+  analyticsElement(card,'span',name,'muted');
+  analyticsElement(card,'strong',value);
+  analyticsElement(card,'small',note,'muted');
+ }
+}
+function analyticsPlot(parent,current,previous){
+ analyticsElement(parent,'h3','Динамика оценок');
+ const have=rows=>rows.some(row=>analyticsNumber(row.average_score));
+ if(!have(current)&&!have(previous)){analyticsElement(parent,'p','Нет оценок за доступные периоды.','analytics-empty');return;}
+ const legend=analyticsElement(parent,'div','','analytics-legend');
+ analyticsElement(legend,'span','Этот период','analytics-key-current');
+ if(have(previous))analyticsElement(legend,'span','Прошлый период','analytics-key-previous');
+ const ns='http://www.w3.org/2000/svg';
+ function add(tag,attrs={},label=''){
+  const e=document.createElementNS(ns,tag);for(const [key,value] of Object.entries(attrs))e.setAttribute(key,String(value));
+  if(label)e.textContent=label;svg.append(e);return e;
+ }
+ const svg=document.createElementNS(ns,'svg');
+ svg.setAttribute('viewBox','0 0 640 230');svg.setAttribute('role','img');
+ svg.setAttribute('aria-label','Динамика средней оценки в процентах по дням периода. Пропуски означают отсутствие оценок.');
+ svg.classList.add('analytics-line-chart');parent.append(svg);
+ const last=Math.max(current.length,previous.length)-1,x=i=>last>0?48+i*570/last:333,y=v=>188-Math.max(0,Math.min(100,v))*1.68;
+ for(const v of [0,25,50,75,100]){
+  add('line',{x1:48,x2:618,y1:y(v),y2:y(v),class:'analytics-chart-grid'});
+  add('text',{x:40,y:y(v)+4,'text-anchor':'end',class:'analytics-chart-label'},v+'%');
+ }
+ for(const i of new Set([0,Math.floor(last/2),last])){
+  const day=current[i]?.date;
+  if(day)add('text',{x:x(i),y:217,'text-anchor':'middle',class:'analytics-chart-label'},day.slice(8)+'.'+day.slice(5,7));
+ }
+ function series(rows,cls){
+  let run=[];
+  function flush(){
+   if(run.length===1){const [cx,cy]=run[0];add('circle',{cx,cy,r:3,class:cls});}
+   if(run.length>1)add('polyline',{points:run.map(p=>p.join(',')).join(' '),class:cls});
+   run=[];
+  }
+  rows.forEach((v,i)=>{if(analyticsNumber(v.average_score))run.push([x(i),y(v.average_score)]);else flush();});flush();
+ }
+ series(previous,'analytics-chart-previous');series(current,'analytics-chart-current');
+ const summary=analyticsElement(parent,'p','','muted analytics-trend-summary');
+ summary.textContent='Средняя оценка менялась в дни, когда были проверки. Пропуски не считаются нулём.';
+}
+function analyticsRestaurantButton(cell,row){
+ const button=analyticsElement(cell,'button',row.name,'analytics-inline-action');button.type='button';
+ button.addEventListener('click',()=>{
+  const select=$('analyticsRest');
+  if([...select.options].some(o=>o.value===row.restaurant_key)){
+   select.value=row.restaurant_key;selectAnalytics('comparison');refreshAnalytics();
+  }
+ });
+}
+function analyticsAttention(parent,rows){
+ analyticsElement(parent,'h3','Требует внимания');
+ analyticsElement(parent,'p','Просроченные задачи по ресторанам сейчас','muted');
+ const risky=rows.filter(r=>r.overdue_now>0).sort((a,b)=>b.overdue_now-a.overdue_now||a.name.localeCompare(b.name,'ru')).slice(0,5);
+ if(!risky.length){analyticsElement(parent,'p','Нет просроченных задач.','analytics-empty');return;}
+ const list=analyticsElement(parent,'ul','','analytics-attention-list');
+ for(const row of risky){
+  const li=analyticsElement(list,'li');
+  analyticsRestaurantButton(li,row);
+  analyticsElement(li,'strong',String(row.overdue_now),'analytics-danger');
+ }
+}
+function analyticsRestaurants(parent,rows,priorRows,compact=false){
+ analyticsElement(parent,'h3',compact?'Точки с проверками':'Рейтинг по средней оценке проверок');
+ if(!rows.length){analyticsElement(parent,'p','Нет доступных ресторанов.','analytics-empty');return;}
+ const prior=new Map(priorRows.map(r=>[r.restaurant_key,r.average_score]));
+ let ordered=[...rows];
+ if(compact)ordered=ordered.filter(r=>r.completed>0||r.overdue_now>0);
+ const scoreSort=(a,b)=>Number(!analyticsNumber(a.average_score))-Number(!analyticsNumber(b.average_score))||
+                         (b.average_score??0)-(a.average_score??0)||a.name.localeCompare(b.name,'ru');
+ ordered.sort(analyticsSort==='score'&&!compact?scoreSort:(a,b)=>b.overdue_now-a.overdue_now||b.critical_tasks-a.critical_tasks||scoreSort(a,b));
+ if(compact)ordered=ordered.slice(0,6);
+ if(!ordered.length){analyticsElement(parent,'p','За период нет проверок и текущих просрочек.','analytics-empty');return;}
+ if(!compact){
+  const label=analyticsElement(parent,'label','Сортировка ','analytics-sort');
+  const select=analyticsElement(label,'select');
+  options(select,[['risk','Сначала просроченные'],['score','Сначала высокая оценка']]);select.value=analyticsSort;
+  select.addEventListener('change',()=>{analyticsSort=select.value;renderAnalyticsView();$('analyticsResults').querySelector('.analytics-sort select')?.focus();});
+ }
+ const wrap=analyticsElement(parent,'div','','analytics-table-wrap');wrap.tabIndex=0;
+ wrap.setAttribute('role','region');wrap.setAttribute('aria-label','Таблица ресторанов');
+ const table=analyticsElement(wrap,'table','','analytics-table'),head=analyticsElement(analyticsElement(table,'thead'),'tr');
+ for(const title of ['Ресторан','Оценка','К прошлому периоду','Проверки','Критические','Просрочено сейчас']){
+  analyticsElement(head,'th',title).scope='col';
+ }
+ const body=analyticsElement(table,'tbody');
+ for(const row of ordered){
+  const tr=analyticsElement(body,'tr');const cell=analyticsElement(tr,'th');cell.scope='row';analyticsRestaurantButton(cell,row);
+  analyticsElement(tr,'td',analyticsValue(row.average_score,'%'));
+  analyticsElement(tr,'td',analyticsDelta(row.average_score,prior.get(row.restaurant_key),' п.п.'));
+  analyticsElement(tr,'td',analyticsValue(row.completed));analyticsElement(tr,'td',analyticsValue(row.critical_tasks),row.critical_tasks>0?'analytics-danger':'');
+  analyticsElement(tr,'td',analyticsValue(row.overdue_now),row.overdue_now>0?'analytics-danger':'');
+ }
+}
+function analyticsDetail(out,title){
+ const details=analyticsElement(out,'details','','analytics-surface analytics-details');analyticsElement(details,'summary',title);return details;
+}
+function renderAnalyticsView(){
+ const out=$('analyticsResults');
+ out.replaceChildren();
+ if(!analyticsData||$('analyticsPanel').hidden)return;
+ const {data,trends,rating,corrections,prior}=analyticsData;
+ const priorRows=prior.summary?.restaurants??[];
+ if(analyticsView==='overview'){
+  analyticsKpis(out,data.summary,trends);
+  const split=analyticsElement(out,'div','','analytics-split');
+  analyticsPlot(analyticsElement(split,'section','','analytics-surface'),trends.daily??[],prior.trends?.daily??[]);
+  analyticsAttention(analyticsElement(split,'section','','analytics-surface analytics-attention'),data.restaurants);
+  analyticsRestaurants(analyticsElement(out,'section','','analytics-surface'),data.restaurants,priorRows,true);
+ }else if(analyticsView==='comparison'){
+  analyticsRestaurants(analyticsElement(out,'section','','analytics-surface'),data.restaurants,priorRows);
+  renderTerritoryAnalytics(analyticsDetail(out,'Территории'),data);
+  renderControlRating(analyticsDetail(out,'Комплексный рейтинг'),rating);
+  const trendsDetail=analyticsDetail(out,'Показатели ХАССП');
+  for(const [key,label] of [['readings','Записи ХАССП'],['deviations','Отклонения ХАССП']]){
+   analyticsElement(trendsDetail,'p',label+': '+analyticsValue(trends.current[key])+' · ранее '+analyticsValue(trends.previous[key]));
+  }
+ }else{
+  renderCorrectionAnalytics(analyticsElement(out,'section','','analytics-surface'),corrections);
+  const overdue=analyticsElement(out,'section','','analytics-surface analytics-attention');
+  analyticsAttention(overdue,data.restaurants);
+  const tasks=analyticsElement(overdue,'button','Открыть задачи','analytics-inline-action');tasks.type='button';
+  tasks.addEventListener('click',()=>$('tasks').click());
+ }
+}
 
 function renderCorrectionAnalytics(out,data){
  const el=(parent,tag,text='',cls='')=>{const x=document.createElement(tag);x.textContent=text;if(cls)x.className=cls;parent.append(x);return x};
@@ -278,8 +495,6 @@ function renderCorrectionAnalytics(out,data){
  for(const name of ['Ресторан','Нарушение','Проверок','Критических задач','Не закрыто'])el(head,'th',name);
  const tbody=el(table,'tbody');for(const r of data.repeated){const row=el(tbody,'tr');for(const v of [r.name,r.description,r.checks,r.critical,r.unclosed])el(row,'td',String(v))}
 }
-
-function renderAnalyticsTrends(out,data){const h=document.createElement('h3');h.textContent='Сравнение с '+data.previous_start+' — '+data.previous_end;out.append(h);for(const [key,label,suffix] of [['average_score','Средняя оценка','%'],['completed','Проверки',''],['readings','Записи ХАССП',''],['deviations','Отклонения ХАССП','']]){const p=document.createElement('p');const a=data.current[key],b=data.previous[key];const delta=a===null||b===null?null:Math.round((a-b)*100)/100;p.textContent=label+': '+(a===null?'нет данных':a+suffix)+' / ранее '+(b===null?'нет данных':b+suffix)+(delta===null?'':' · изменение '+(delta>0?'+':'')+delta+(suffix?' п.п.':''));out.append(p)}const title=document.createElement('h3');title.textContent='Динамика оценок по дням';out.append(title);const wrap=document.createElement('div');wrap.style.overflowX='auto';const chart=document.createElement('div');chart.style.cssText='display:flex;align-items:flex-end;gap:4px;min-height:170px;width:max-content';for(const d of data.daily){const col=document.createElement('div');col.style.cssText='width:42px;text-align:center;font-size:11px';const val=document.createElement('div');val.textContent=d.average_score===null?'—':d.average_score+'%';const bar=document.createElement('div');bar.style.cssText='margin:3px auto;width:22px;border-radius:4px;background:#d71920;height:'+(d.average_score===null?0:Math.max(2,d.average_score*1.2))+'px';const date=document.createElement('div');date.textContent=d.date.slice(8)+'.'+d.date.slice(5,7);col.append(val,bar,date);chart.append(col)}wrap.append(chart);out.append(wrap)}
 
 function renderControlRating(out,data){const h=document.createElement('h3');h.textContent='Комплексный рейтинг ресторанов';out.append(h);const notice=document.createElement('p');notice.textContent='Академия — в разработке. Вес обучения 5% временно не учитывается; итоговый рейтинг недоступен до подключения всех направлений.';out.append(notice);const labels={audits:'Аудиты',checklists:'Чек-листы',haccp:'ХАССП',tasks:'Задачи в срок',learning:'Обучение — в разработке',mystery_guest:'Тайный гость'};for(const r of data.restaurants){const box=document.createElement('fieldset');const title=document.createElement('legend');title.textContent=r.name;box.append(title);const p=document.createElement('p');p.textContent=r.rating!==null?'Итоговый рейтинг: '+r.rating+'%':r.provisional===null?'Нет данных':'Предварительная оценка: '+r.provisional+'% (не итоговый рейтинг)';box.append(p);const coverage=document.createElement('p');coverage.textContent='Покрытие показателей: '+r.coverage+'%';box.append(coverage);for(const [key,weight] of Object.entries(data.weights)){const line=document.createElement('p');line.textContent=labels[key]+' (вес '+weight+'%): '+(r.components[key]===null?'Нет данных':r.components[key]+'%');box.append(line)}out.append(box)}}
 

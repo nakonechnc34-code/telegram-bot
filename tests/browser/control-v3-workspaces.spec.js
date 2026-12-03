@@ -157,7 +157,8 @@ test('Desktop analytics shows correction cohorts and recurring tasks for chosen 
  await page.addInitScript(()=>sessionStorage.setItem('wokker_control_token','test'));
  await page.goto('http://control-v3.test/control');
  await page.locator('#analytics').click();
- await expect(page.getByRole('heading',{name:'Устранение нарушений',exact:true})).toBeVisible();
+ await page.getByRole('tab',{name:'Устранение'}).click();
+ await expect(page.getByRole('heading',{level:1,name:'Устранение нарушений',exact:true})).toBeVisible();
  await expect(page.locator('.analytics-corrections')).toContainText('50%');
  await expect(page.locator('.analytics-table')).toContainText('Маркировка');
  await capture(page,'03-desktop-analytics');

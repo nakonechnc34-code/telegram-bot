@@ -73,3 +73,44 @@ def test_setting_empty_disabled_and_unsafe_scope_rejected():
                     {"net_field": "HourOpen"}, {"restaurant_key": "a\nb"}):
         with pytest.raises(iiko.SyncError):
             iiko.pilot_config({iiko.PRESET_ENV: json.dumps(PILOT.__dict__ | changes)})
+
+
+def test_source_preview_reads_only_one_department_day(monkeypatch):
+    calls = []
+    rms = "3daf2d20-59e7-48f4-a27a-8bbbfb55dca1"
+    uoc = "1939679e-f768-4f4d-be4c-44f33fd5cc0d"
+    node = {"type": "DEPARTMENT", "name": "Беляево", "code": "БЛ",
+            "organizationId": uoc, "iikoUid": rms, "children": []}
+    cols = [
+        {"name": name, "canFilter": True, "canGroup": True, "canAggregate": True}
+        for name in (iiko.DAY_FIELD, iiko.DEPARTMENT_ID, "DishDiscountSumInt")
+    ]
+
+    def request(opener, idx, body, token=None, **options):
+        calls.append((idx, body))
+        if idx == 0:
+            return {"token": "test-token"}
+        if idx == 4:
+            return [{"children": [node]}]
+        if idx == 2:
+            return cols
+        return {"data": [{iiko.DAY_FIELD: DAY.isoformat(), iiko.DEPARTMENT_ID: rms,
+                          "DishDiscountSumInt": Decimal("81941.00")}]}
+
+    monkeypatch.setattr(iiko.access, "credentials", lambda **kwargs: {})
+    monkeypatch.setattr(iiko.access, "iiko_request", request)
+    assert iiko.preview_daily_revenue("Беляево", "БЛ", DAY, opener=object()) == (rms, "81941.00")
+    assert [request[0] for request in calls] == [0, 4, 2, 3]
+    assert calls[-1][1]["filters"][1] == {
+        "name": iiko.DEPARTMENT_ID, "filterType": "IncludeValues", "values": [rms],
+    }
+    assert calls[-1][1]["aggregateFields"] == ["DishDiscountSumInt"]
+    assert uoc not in str(calls[-1])
+    calls.clear()
+    with pytest.raises(iiko.SyncError, match="однозначное подразделение"):
+        iiko.preview_daily_revenue("Беляево", "BL", DAY, opener=object())
+    assert [request[0] for request in calls] == [0, 4]
+    with pytest.raises(iiko.SyncError, match="однозначное подразделение"):
+        iiko._match_department([{"children": [node, node | {"iikoUid": uoc}]}], "Беляево", "БЛ")
+    with pytest.raises(iiko.SyncError, match="ID подразделения"):
+        iiko._match_department([{"children": [node | {"iikoUid": None}]}], "Беляево", "БЛ")

@@ -20,6 +20,7 @@ CHECKS = (
     ("/api/1/organizations", "Рестораны"),
     ("/api/reporting/v1/olap/columns/get", "Поля отчёта продаж"),
     ("/api/reporting/v1/olap/get", "Отчёт продаж"),
+    ("/api/inventory/v2/organizations/tree", "Структура сети iiko"),
 )
 CREDENTIALS = (
     ("appId", "IIKO_CLOUD_APP_ID"),

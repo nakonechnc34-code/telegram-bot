@@ -2239,6 +2239,11 @@ async def delete_draft_check_photo(request):
     return web.json_response({"revision": revision, "question_key": removed, "remaining": remaining}, headers=NO_STORE)
 
 
+def valid_photo_slot(value):
+    # Gallery and historical versions store slots as PostgreSQL SMALLINT.
+    return type(value) is int and 0 <= value <= 32767
+
+
 @routes.post("/api/control/checks/photo")
 async def upload_check_photo(request):
     import base64
@@ -2252,7 +2257,7 @@ async def upload_check_photo(request):
         request_id=body.get("request_id")
         if request_id is not None and (not isinstance(request_id,str) or len(request_id)!=32 or any(ch not in "0123456789abcdef" for ch in request_id)):
             raise ValueError("invalid_request_id")
-        if type(slot) is not int or not 0 <= slot <= 4:
+        if not valid_photo_slot(slot):
             raise ValueError("invalid_photo_slot")
         if not valid_control_id(cid) or not isinstance(key,str) or not isinstance(encoded,str) or len(encoded)>6990510:
             raise ValueError("invalid_photo")
@@ -2916,7 +2921,7 @@ async def _apply_report_change(request, *, allow_legacy=False):
         photo=body.get("photo_change")
         clean=mime=None
         if photo is not None:
-            if action!="edit" or not isinstance(photo,dict) or photo.get("action") not in ("add","replace","remove") or not isinstance(photo.get("question_key"),str) or type(photo.get("gallery_slot")) is not int or not 0<=photo["gallery_slot"]<=4:
+            if action!="edit" or not isinstance(photo,dict) or photo.get("action") not in ("add","replace","remove") or not isinstance(photo.get("question_key"),str) or not valid_photo_slot(photo.get("gallery_slot")):
                 raise ValueError()
             if photo["action"]!="remove":
                 encoded=photo["photo"]

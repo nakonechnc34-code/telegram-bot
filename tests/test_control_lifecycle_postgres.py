@@ -91,21 +91,22 @@ def test_audit_correction_lifecycle():
                 assert p["revision"] == 2
                 assert await call(control.upload_check_photo,"checks/photo",tokens["worker"],upload) == p
                 await call(control.upload_check_photo,"checks/photo",tokens["worker"],dict(upload,request_id="b"*32),409)
-                await call(control.upload_check_photo,"checks/photo",tokens["worker"],dict(upload,revision=2,gallery_slot=5),400)
+                await call(control.upload_check_photo,"checks/photo",tokens["worker"],dict(upload,revision=2,gallery_slot=-1),400)
+                await call(control.upload_check_photo,"checks/photo",tokens["worker"],dict(upload,revision=2,gallery_slot=32768),400)
                 revision = 2
                 ids = [str(p["id"])]
-                for slot in range(1,5):
+                for slot in range(1,13):
                     added = await call(control.upload_check_photo,"checks/photo",tokens["worker"],
                         dict(upload,revision=revision,gallery_slot=slot,request_id=format(slot,"032x")))
                     revision += 1
                     assert added["revision"] == revision
                     ids.append(str(added["id"]))
-                assert len(set(ids)) == 5
+                assert len(set(ids)) == 13
                 restored = await call(control.check_draft,"checks/draft",tokens["worker"],{"id":cid})
                 assert restored["photo_keys"] == ["0:0"]
                 assert [item["id"] for item in restored["photos"]] == ids
-                assert [item["gallery_slot"] for item in restored["photos"]] == list(range(5))
-                preview = {"id":cid,"photo_id":ids[1]}
+                assert [item["gallery_slot"] for item in restored["photos"]] == list(range(13))
+                preview = {"id":cid,"photo_id":ids[12]}
                 assert (await call(control.draft_check_photo,"checks/draft/photo",tokens["worker"],preview)).content_type == "image/png"
                 await call(control.draft_check_photo,"checks/draft/photo",tokens["foreign"],preview,404)
                 await call(control.draft_check_photo,"checks/draft/photo",tokens["guest"],preview,404)
@@ -114,9 +115,9 @@ def test_audit_correction_lifecycle():
                 Image.new("RGB",(16,16),"red").save(other_image,format="PNG")
                 other_photo = base64.b64encode(other_image.getvalue()).decode()
                 replaced = await call(control.upload_check_photo,"checks/photo",tokens["worker"],
-                    dict(upload,revision=revision,gallery_slot=1,request_id="c"*32,photo=other_photo))
+                    dict(upload,revision=revision,gallery_slot=12,request_id="c"*32,photo=other_photo))
                 revision += 1
-                assert str(replaced["id"]) == ids[1] and replaced["revision"] == revision
+                assert str(replaced["id"]) == ids[12] and replaced["revision"] == revision
                 assert (await call(control.draft_check_photo,"checks/draft/photo",tokens["worker"],preview)).body != (await call(control.draft_check_photo,"checks/draft/photo",tokens["worker"],{"id":cid,"photo_id":ids[0]})).body
                 removal = {"id":cid,"photo_id":ids[2],"revision":revision}
                 await call(control.delete_draft_check_photo,"checks/draft/photo/delete",tokens["foreign"],removal,404)
@@ -125,14 +126,14 @@ def test_audit_correction_lifecycle():
                 await call(control.delete_draft_check_photo,"checks/draft/photo/delete",tokens["worker"],dict(removal,revision=revision-1),409)
                 removed = await call(control.delete_draft_check_photo,"checks/draft/photo/delete",tokens["worker"],removal)
                 revision += 1
-                assert removed == {"revision":revision,"question_key":"0:0","remaining":4}
+                assert removed == {"revision":revision,"question_key":"0:0","remaining":12}
                 await call(control.draft_check_photo,"checks/draft/photo",tokens["worker"],{"id":cid,"photo_id":ids[2]},404)
                 added = await call(control.upload_check_photo,"checks/photo",tokens["worker"],
                     dict(upload,revision=revision,gallery_slot=2,request_id="d"*32))
                 revision += 1
                 assert str(added["id"]) != ids[2]
                 ids[2] = str(added["id"])
-                assert await conn.fetchval("SELECT count(*) FROM control_check_photos WHERE check_id=$1",cid) == 5
+                assert await conn.fetchval("SELECT count(*) FROM control_check_photos WHERE check_id=$1",cid) == 13
                 await call(control.complete_check,"checks/complete",tokens["worker"],{"id":cid,"revision":revision-1,"answers":answers},409)
                 result = await call(control.complete_check,"checks/complete",tokens["worker"],{"id":cid,"revision":revision,"answers":answers})
                 assert result == {"score":0,"violations":1}
@@ -249,7 +250,7 @@ def test_audit_correction_lifecycle():
                 new_task=await conn.fetchval("SELECT id FROM control_tasks WHERE check_id=$1 AND report_active",cid)
                 assert new_task!=tid
                 assert await conn.fetchval("SELECT count(*) FROM control_report_versions WHERE check_id=$1",cid)==6
-                assert await conn.fetchval("SELECT count(*) FROM control_report_version_photos p JOIN control_report_versions v ON v.id=p.version_id WHERE v.check_id=$1",cid)==30
+                assert await conn.fetchval("SELECT count(*) FROM control_report_version_photos p JOIN control_report_versions v ON v.id=p.version_id WHERE v.check_id=$1",cid)==6*len(ids)
                 print("CONTROL 5.2 report revisions, archival, photo history, HR access and exclusive auditor rework verified")
                 # A guest audit must remain private on rework, even for an administrator's mobile session.
                 guest_definition={"title":"CI гостевой визит","category":"mystery_guest","sections":[{"title":"Сервис","questions":[

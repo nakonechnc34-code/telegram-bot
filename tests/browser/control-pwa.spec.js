@@ -17,7 +17,7 @@ test('CONTROL worker isolates public shell from APIs and other products',async()
  expect(request('/control/mobile','POST').intercepted).toBe(false);expect(request('/control/mobile','GET',true).intercepted).toBe(false);expect(await request('/control/mobile/').response).toBe('/control/mobile');
 });
 test('Root portal worker preserves CONTROL caches',async()=>{
- const handlers={},deleted=[];vm.runInNewContext(fs.readFileSync(path.join(root,'sw.js'),'utf8'),{URL,self:{addEventListener:(n,f)=>handlers[n]=f,clients:{claim:()=>{}}},caches:{keys:async()=>['wokker-cache-v4','wokker-cache-v5','wokker-control-shell-v1','other'],delete:async k=>deleted.push(k)}});
- let promise;handlers.activate({waitUntil:p=>promise=p});await promise;expect(deleted).toEqual(['wokker-cache-v4']);
+ const handlers={},deleted=[];vm.runInNewContext(fs.readFileSync(path.join(root,'sw.js'),'utf8'),{URL,self:{addEventListener:(n,f)=>handlers[n]=f,clients:{claim:()=>{}}},caches:{keys:async()=>['wokker-cache-v4','wokker-cache-v5','wokker-cache-v6','wokker-control-shell-v1','other'],delete:async k=>deleted.push(k)}});
+ let promise;handlers.activate({waitUntil:p=>promise=p});await promise;expect(deleted).toEqual(['wokker-cache-v4','wokker-cache-v5']);
  let intercept=false;handlers.fetch({request:{url:'https://example.test/control/mobile'},respondWith:()=>intercept=true});expect(intercept).toBe(false);
 });

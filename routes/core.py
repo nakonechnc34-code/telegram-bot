@@ -7,7 +7,7 @@ from psycopg2.extras import RealDictCursor, Json
 from psycopg2 import sql
 from db import get_conn, _run
 from config import (
-    ALLOWED_EXTENSIONS, IMAGE_EXTENSIONS, ENABLE_PUSH, VAPID_PRIVATE_KEY, VAPID_CLAIMS, PERM_KEYS, PERMISSIONS_LIST,
+    ALLOWED_EXTENSIONS, IMAGE_EXTENSIONS, ENABLE_PUSH, VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, VAPID_CLAIMS, PERM_KEYS, PERMISSIONS_LIST,
     CACHE_TTL_RESTAURANTS, CACHE_TTL_MEDBOOK_REF, CACHE_TTL_NEWS
 )
 from utils.auth_helpers import (
@@ -207,6 +207,8 @@ async def handle_bootstrap(request):
         "restaurants": rest_rows,
         "team": team_list,
         "can_see_team": can_see_team,
+        # Only the public key is sent to clients; rotation does not require a frontend rebuild.
+        "push_public_key": VAPID_PUBLIC_KEY if ENABLE_PUSH else None,
     })
 
 

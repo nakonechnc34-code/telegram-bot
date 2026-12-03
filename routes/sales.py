@@ -171,6 +171,33 @@ async def sales_iiko_check(request: web.Request) -> web.Response:
     return web.json_response({"success": True, "organizations": organizations, "fields": fields}, headers=headers)
 
 
+@routes.post("/api/sales/iiko/saved-olap")
+@sales_required
+async def sales_iiko_saved_olap(request: web.Request) -> web.Response:
+    """List saved iiko report templates on explicit superadmin request."""
+    global _iiko_next_check, _iiko_check_running
+    headers = {"Cache-Control": "no-store"}
+    if request["user"].get("is_super_admin") is not True:
+        return web.json_response({"error": "Проверка доступна только супер-администратору."}, status=403, headers=headers)
+    now = time.monotonic()
+    if _iiko_check_running or now < _iiko_next_check:
+        return web.json_response({"error": "Повтори проверку через минуту."}, status=429,
+                                 headers={**headers, "Retry-After": "60"})
+    try:
+        values = iiko_probe.credentials(interactive=False)
+    except iiko_probe.ProbeError:
+        return web.json_response({"error": "Контейнер не получил все три секрета iiko."}, status=503, headers=headers)
+    _iiko_next_check = now + 60
+    _iiko_check_running = True
+    try:
+        count, names = await asyncio.to_thread(iiko_probe.check_saved_olap, values)
+        return web.json_response({"success": True, "count": count, "names": names}, headers=headers)
+    except iiko_probe.ProbeError as error:
+        return web.json_response({"error": str(error)}, status=502, headers=headers)
+    finally:
+        _iiko_check_running = False
+
+
 @routes.post("/api/sales/iiko/source-preview")
 @sales_required
 async def sales_iiko_source_preview(request: web.Request) -> web.Response:

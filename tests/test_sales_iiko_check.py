@@ -77,3 +77,30 @@ def test_source_preview_requires_superadmin_and_closed_day(monkeypatch):
 
     asyncio.run(run())
     mock.assert_called_once_with("Беляево", "БЛ", date(2026, 12, 2))
+
+
+def test_saved_olap_requires_superadmin_and_reuses_manual_rate_limit(monkeypatch):
+    values = {"apiKey": "fixture"}
+    read = Mock(return_value=values)
+    listing = Mock(return_value=(1, ["Беляево"]))
+    verify_session = AsyncMock(side_effect=[
+        None, {"is_super_admin": False}, {"is_super_admin": True}, {"is_super_admin": True},
+    ])
+    monkeypatch.setattr(sales, "_sales_user", verify_session)
+    monkeypatch.setattr(sales.iiko_probe, "credentials", read)
+    monkeypatch.setattr(sales.iiko_probe, "check_saved_olap", listing)
+    monkeypatch.setattr(sales, "_iiko_next_check", 0)
+    monkeypatch.setattr(sales, "_iiko_check_running", False)
+
+    async def run():
+        for _ in range(2):
+            assert (await sales.sales_iiko_saved_olap({})).status == 403
+        read.assert_not_called()
+        result = await sales.sales_iiko_saved_olap({})
+        assert result.status == 200 and result.headers["Cache-Control"] == "no-store"
+        assert json.loads(result.text) == {"success": True, "count": 1, "names": ["Беляево"]}
+        blocked = await sales.sales_iiko_check({})
+        assert blocked.status == 429 and blocked.headers["Retry-After"] == "60"
+        listing.assert_called_once_with(values)
+
+    asyncio.run(run())

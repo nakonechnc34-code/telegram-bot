@@ -923,3 +923,36 @@ test('V4.7 passport groups restaurants by territory and calculates weighted tota
   await expect(result.locator('.v47-passport-link')).toHaveCount(1);
   await expect(totals.first().locator('td').nth(5)).toHaveText('100.0%');
 });
+
+test('Saved OLAP reports list names only after an authorized click', async ({page})=>{
+  await page.addInitScript(()=>sessionStorage.setItem('wokker_sales_token','test-only-token'));
+  let superadmin=false, called=0;
+  await page.route('**/api/sales/**', async route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==='/api/sales/me')return route.fulfill({json:{full_name:'Тест',can_check_iiko:superadmin}});
+    if(path==='/api/sales/iiko/saved-olap'){
+      called++;
+      expect(route.request().method()).toBe('POST');
+      expect(route.request().postDataJSON()).toEqual({});
+      return route.fulfill({json:{success:true,count:2,names:['Беляево','<b>Шаблон</b>']}});
+    }
+    const data=path==='/api/sales/dashboard'?{overview:{},imports:[]}:path==='/api/sales/order-type-settings'?{}:[];
+    return route.fulfill({json:{success:true,data}});
+  });
+  const settings=page.locator('#sales-sidebar [data-view="settings"]');
+  const section=page.getByText('Сохранённые OLAP-отчёты',{exact:true});
+  await page.goto('/sales.html');
+  await settings.click();
+  await expect(page.getByRole('heading',{name:'Товарооборот по каналам',exact:true})).toBeVisible();
+  await expect(section).toHaveCount(0);
+  superadmin=true;
+  await page.reload();
+  await settings.click();
+  await section.click();
+  expect(called).toBe(0);
+  await page.getByRole('button',{name:'Показать сохранённые отчёты'}).click();
+  const list=page.locator('#sales-iiko-saved-olap-list');
+  await expect(list.getByRole('listitem')).toHaveText(['Беляево','<b>Шаблон</b>']);
+  await expect(list.locator('b')).toHaveCount(0);
+  expect(called).toBe(1);
+});

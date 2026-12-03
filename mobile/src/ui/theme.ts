@@ -1,9 +1,10 @@
-import { Capacitor, SystemBars, SystemBarsStyle } from '@capacitor/core';
+import { Capacitor, registerPlugin, SystemBars, SystemBarsStyle } from '@capacitor/core';
 
 export const themes = { system: 'Системная', light: 'Светлая', dark: 'Тёмная' } as const;
 export type Theme = keyof typeof themes;
 const savedKey = 'wokker:appearance';
 const device = matchMedia('(prefers-color-scheme: dark)');
+const androidAppearance = registerPlugin<{ setTheme(options: { dark: boolean }): Promise<void> }>('MobileAppearance');
 
 function readTheme(): Theme {
   try {
@@ -20,7 +21,14 @@ function applyTheme() {
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#262728' : '#f6f1e8');
   if (Capacitor.isNativePlatform()) {
-    void SystemBars.setStyle({ style: dark ? SystemBarsStyle.Dark : SystemBarsStyle.Light }).catch(() => undefined);
+    void applyNativeTheme(dark).catch(() => undefined);
+  }
+}
+
+async function applyNativeTheme(dark: boolean) {
+  await SystemBars.setStyle({ style: dark ? SystemBarsStyle.Dark : SystemBarsStyle.Light });
+  if (Capacitor.getPlatform() === 'android' && Capacitor.isPluginAvailable('MobileAppearance')) {
+    await androidAppearance.setTheme({ dark });
   }
 }
 

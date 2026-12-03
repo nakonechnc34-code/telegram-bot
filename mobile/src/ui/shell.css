@@ -20,6 +20,7 @@
   --inset-right: var(--safe-area-inset-right, env(safe-area-inset-right, 0px));
   background: var(--canvas);
   color: var(--ink);
+  scroll-padding-bottom: calc(60px + var(--inset-bottom));
 }
 
 :root[data-theme="dark"] {

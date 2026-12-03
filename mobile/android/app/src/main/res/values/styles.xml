@@ -1,10 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="AppTheme.Base" parent="Theme.AppCompat.Light.NoActionBar">
-        <item name="android:windowBackground">@color/ic_launcher_background</item>
+        <item name="android:windowBackground">@color/wokker_light_canvas</item>
         <item name="android:windowLightStatusBar">true</item>
     </style>
     <style name="AppTheme" parent="AppTheme.Base" />
+    <style name="AppTheme.Dark" parent="AppTheme.Base">
+        <item name="android:windowBackground">@color/wokker_dark_canvas</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
     <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
         <item name="windowSplashScreenBackground">@color/ic_launcher_background</item>
         <item name="windowSplashScreenAnimatedIcon">@drawable/wokker_mark</item>

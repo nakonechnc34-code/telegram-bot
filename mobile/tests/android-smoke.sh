@@ -23,7 +23,7 @@ adb shell am start -W -n "$app/.MainActivity"
 
 find_label() {
   local label="$1"
-  local attempt size width height
+  local attempt
   for attempt in {1..20}; do
     if adb shell uiautomator dump /data/local/tmp/wokker-one-ui.xml >/dev/null 2>&1 &&
         adb exec-out cat /data/local/tmp/wokker-one-ui.xml > "$dump"; then
@@ -60,13 +60,8 @@ PY
       fi
     fi
     case "$label" in
-      'Версия приложения 0.3.0'|'Тёмная'|'Выйти из аккаунта')
-        if [[ "$attempt" == 3 ]]; then
-          size=$(adb shell wm size | tail -1 | awk '{print $NF}')
-          width=${size%x*}
-          height=${size#*x}
-          adb shell input swipe "$((width / 2))" "$((height * 3 / 4))" "$((width / 2))" "$((height / 3))" 320
-        fi
+      'Версия приложения 0.3.0'|'Тёмная')
+        if [[ "$attempt" == 3 ]]; then scroll_to_bottom; fi
         ;;
     esac
     sleep 1
@@ -93,11 +88,27 @@ tap_label() {
   adb shell input tap "$x" "$y"
 }
 
+scroll_to_bottom() {
+  local size width height
+  size=$(adb shell wm size | tr -d '\r' | tail -1 | awk '{print $NF}')
+  width=${size%x*}
+  height=${size#*x}
+  adb shell input swipe "$((width / 2))" "$((height * 3 / 4))" "$((width / 2))" "$((height / 3))" 320
+}
+
 screenshot() {
   if [[ -n "${WOKKER_SCREENSHOTS_DIR:-}" ]]; then
     mkdir -p "$WOKKER_SCREENSHOTS_DIR"
     adb exec-out screencap -p > "$WOKKER_SCREENSHOTS_DIR/$1.png"
   fi
+}
+
+sign_out() {
+  tap_label 'Ещё'
+  find_label 'Настройки приложения' >/dev/null
+  scroll_to_bottom
+  tap_label 'Выйти из аккаунта'
+  find_label 'Вы вышли из аккаунта.' >/dev/null
 }
 
 sign_in() {
@@ -138,11 +149,22 @@ find_label 'Подготовьте зал и проверьте кассу пе�
 screenshot 05-standards
 tap_label 'Ещё'
 tap_label 'Тёмная'
-screenshot 06-more-dark
 find_label 'Версия приложения 0.3.0' >/dev/null
+screenshot 06-more-dark
 tap_label 'Главная'
 find_label 'Новости компании' >/dev/null
 screenshot 07-home-dark
+if [[ -n "${WOKKER_SCREENSHOTS_DIR:-}" ]]; then
+  python3 - "$WOKKER_SCREENSHOTS_DIR/07-home-dark.png" <<'PYTHEME'
+import sys
+
+from PIL import Image
+
+with Image.open(sys.argv[1]) as image:
+    for y in (3, image.height - 4):
+        assert max(image.getpixel((3, y))[:3]) < 100, 'Android system bars must use the dark background'
+PYTHEME
+fi
 
 printf 'Valid HTTPS login and encrypted refresh verified. Testing offline restart.\n'
 adb reverse --remove tcp:18443
@@ -151,9 +173,7 @@ find_label 'Нет связи с сервером. Проверьте подкл
 adb reverse tcp:18443 tcp:18443
 tap_label 'Повторить подключение'
 find_label 'Тестовый сотрудник' >/dev/null
-tap_label 'Ещё'
-tap_label 'Выйти из аккаунта'
-find_label 'Вы вышли из аккаунта.' >/dev/null
+sign_out
 if adb shell run-as "$app" grep -q encrypted_refresh shared_prefs/wokker_mobile_session.xml; then
   printf 'Refresh entry remains after logout.\n' >&2
   exit 1
@@ -162,7 +182,5 @@ fi
 restart
 find_label 'Вход в WOKKER ONE' >/dev/null
 sign_in
-tap_label 'Ещё'
-tap_label 'Выйти из аккаунта'
-find_label 'Вы вышли из аккаунта.' >/dev/null
+sign_out
 printf 'Verified native navigation, system Back, theme selection, TLS login, encrypted refresh, offline restart, restore, logout and re-login.\n'

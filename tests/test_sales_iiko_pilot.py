@@ -348,7 +348,7 @@ def test_scope_diagnostic_keeps_filter_gate_and_logs_only_bounded_schema(monkeyp
 def test_network_mappings_are_unique_and_legacy_digest_is_unchanged():
     from hashlib import sha256
 
-    legacy = {key: value for key, value in PILOT.__dict__.items() if value is not None}
+    legacy = {key: value for key, value in PILOT.__dict__.items() if value is not None and key != "card_bound"}
     assert iiko.pilot_config({iiko.PRESET_ENV: json.dumps(legacy)}).digest == sha256(
         json.dumps(legacy, sort_keys=True).encode()
     ).hexdigest()

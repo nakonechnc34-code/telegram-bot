@@ -20,6 +20,7 @@ FIELD_NAME = re.compile(r"[A-Za-z][A-Za-z0-9._]{0,80}\Z")
 DEPARTMENT_ID = "Department.Id"
 PRESET_ENV = "IIKO_SALES_PILOT"
 MAPPINGS_ENV = "IIKO_SALES_MAPPINGS"
+CARD_SYNC_ENV = "IIKO_SALES_ENABLE_CARD_SYNC"
 logger = logging.getLogger(__name__)
 _SCOPE_NAME_FIELDS = {"Department"}
 _SCOPE_NAME_LABELS = {"торговое предприятие", "department"}
@@ -42,10 +43,15 @@ class Pilot:
     checks_field: str
     discount_field: str
     organization_name: str | None = None
+    card_bound: bool = False
+
+    def to_mapping(self):
+        return {k: v for k, v in asdict(self).items()
+                if v is not None and (k != "card_bound" or v)}
 
     @property
     def digest(self):
-        return hashlib.sha256(json.dumps({k: v for k, v in asdict(self).items() if v is not None}, sort_keys=True).encode()).hexdigest()
+        return hashlib.sha256(json.dumps(self.to_mapping(), sort_keys=True).encode()).hexdigest()
 
     @property
     def groups(self):
@@ -64,6 +70,8 @@ class Pilot:
 
 def _parse_mapping(mapping) -> Pilot:
     pilot = Pilot(**mapping)
+    if type(pilot.card_bound) is not bool or (pilot.card_bound and pilot.organization_name is None):
+        raise ValueError
     if not re.fullmatch(r"[a-zA-Z0-9_-]{1,100}", pilot.restaurant_key):
         raise ValueError
     if pilot.organization_name is None:
@@ -88,7 +96,10 @@ def pilot_config(environ: Mapping[str, str]) -> Pilot | None:
     try:
         if len(raw) > 2048:
             raise ValueError
-        return _parse_mapping(json.loads(raw))
+        result = _parse_mapping(json.loads(raw))
+        if result.card_bound:
+            raise ValueError
+        return result
     except (ValueError, TypeError, AttributeError):
         raise SyncError("Некорректное сопоставление ресторана и полей iiko.") from None
 
@@ -105,13 +116,59 @@ def sales_mappings(environ: Mapping[str, str]) -> tuple[Pilot, ...]:
         if not isinstance(parsed, list) or not 1 <= len(parsed) <= 150:
             raise ValueError
         mappings = tuple(_parse_mapping(item) for item in parsed)
-        if (len({item.restaurant_key for item in mappings}) != len(mappings)
+        if (any(item.card_bound for item in mappings)
+                or len({item.restaurant_key for item in mappings}) != len(mappings)
                 or len({item.department_value for item in mappings}) != len(mappings)
                 or len({item.department_field for item in mappings}) != 1):
             raise ValueError
         return mappings
     except (ValueError, TypeError, AttributeError):
         raise SyncError("Настройка iiko должна однозначно сопоставлять каждый ресторан с одной точкой iiko.") from None
+
+
+def read_verified_card_mapping(raw, key, name, code, digest):
+    try:
+        pilot = _parse_mapping(json.loads(raw))
+        if (not pilot.card_bound or pilot.restaurant_key != key or pilot.organization_name != name
+                or pilot.department_value != code or pilot.digest != digest):
+            raise ValueError
+        return pilot
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def fetch_card_reference(key, name, code, day, *, opener=None):
+    """Derive fields from the actual account; write nothing before reconciliation."""
+    if opener is None:
+        with access.manual_session() as session:
+            return fetch_card_reference(key, name, code, day, opener=session)
+    values = access.credentials(interactive=False)
+    token = access.report_token(access.iiko_request(opener, 0, values, timeout=8))
+    _match_department(access.iiko_request(opener, 4, {}, token, timeout=12), name, code)
+    columns = access.sales_report_columns(opener, token, timeout=12, cache_for=values)
+    hour = _field_by_labels(columns, {"час открытия", "opening hour", "hour of opening"}, "canGroup")
+    payment = _field_by_labels(
+        columns, {"тип оплаты", "типы оплат", "типы оплаты", "способ оплаты",
+                  "payment type", "payment types", "payment method"}, "canGroup")
+    checks = _field_by_labels(
+        columns, {"чеков", "количество чеков", "кол-во чеков", "число чеков",
+                  "number of receipts", "check count", "receipt count"}, "canAggregate")
+    discount = _field_by_labels(
+        columns, {"сумма скидки", "сумма скидки, р.", "сумма скидок", "discount amount",
+                  "discount sum"}, "canAggregate")
+    if not all((hour, payment, checks, discount)):
+        raise SyncError("В iiko не удалось однозначно определить час открытия, оплату, количество чеков и сумму скидок.")
+    try:
+        pilot = _parse_mapping({
+            "restaurant_key": key, "department_field": "Organization.Code",
+            "department_value": code, "organization_name": name,
+            "hour_field": hour, "payment_field": payment, "net_field": "DishDiscountSumInt",
+            "checks_field": checks, "discount_field": discount, "card_bound": True,
+        })
+    except (ValueError, TypeError, AttributeError):
+        raise SyncError("Данные карточки или поля отчёта iiko не подходят для автоматического импорта.") from None
+    report = access.iiko_request(opener, 3, report_payload(pilot, day, columns), token, timeout=16)
+    return pilot, parse_report(pilot, day, report)
 
 
 def report_payload(pilot: Pilot, day: date, columns: list[dict]) -> dict:
@@ -410,11 +467,15 @@ def _manual_revenue(name, code, day, *, opener, breakdown):
         return _preview_daily_revenue(session, name, code, day, breakdown=breakdown)
 
 
-def _group_by_labels(columns, labels):
+def _field_by_labels(columns, labels, capability):
     fields = [c["name"] for c in columns
-              if c.get("canGroup") is True and FIELD_NAME.fullmatch(c["name"])
+              if c.get(capability) is True and FIELD_NAME.fullmatch(c["name"])
               and isinstance(c.get("displayName"), str) and c["displayName"].strip().casefold() in labels]
     return fields[0] if len(fields) == 1 else None
+
+
+def _group_by_labels(columns, labels):
+    return _field_by_labels(columns, labels, "canGroup")
 
 
 def _preview_daily_revenue(opener, name: str, code: str, day: date, *, breakdown: bool) -> RevenuePreview:
@@ -425,7 +486,7 @@ def _preview_daily_revenue(opener, name: str, code: str, day: date, *, breakdown
     net = "DishDiscountSumInt"  # iiko's documented SALES example, validated against live metadata.
     cols = access.cached_manual_report_columns(values)
     if cols is None:
-        cols = access.sales_report_columns(opener, token, timeout=access.MANUAL_METADATA_TIMEOUT)
+        cols = access.sales_report_columns(opener, token, timeout=access.MANUAL_METADATA_TIMEOUT, cache_for=values)
     by_name = {c["name"]: c for c in cols}
     if not all(by_name.get(f, {}).get(action) is True for f, action in (
         (DAY_FIELD, "canFilter"), (DAY_FIELD, "canGroup"), (net, "canAggregate"),

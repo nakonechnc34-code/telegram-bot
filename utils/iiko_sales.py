@@ -274,6 +274,15 @@ def _match_department(tree, name: str, code: str) -> str | None:
     return _nonzero_uuid(matches[0].get("iikoUid"))
 
 
+
+def verify_restaurant_identity(name: str, code: str) -> None:
+    """Confirm one exact name+code in iiko without querying or importing sales."""
+    values = access.credentials(interactive=False)
+    with access.manual_session() as session:
+        token = access.report_token(access.iiko_request(session, 0, values, timeout=8))
+        tree = access.iiko_request(session, 4, {}, token, timeout=access.MANUAL_METADATA_TIMEOUT)
+    _match_department(tree, name, code)
+
 def _nonzero_uuid(value) -> str | None:
     try:
         uid = UUID(value)

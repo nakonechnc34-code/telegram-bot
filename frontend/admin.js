@@ -2232,11 +2232,12 @@ function openWorkspaceRestaurantCard(restaurant) {
     if (!restaurant || !getToken() || $('page-content').dataset.page !== 'restaurants') return;
     const token = getToken();
     const closed = restaurant.force_status === 'closed';
+    const canManageIntegrations = (isSuperAdmin() || isHR()) && !['office', 'офис'].includes(String(restaurant.key || '').trim().toLowerCase()) && String(restaurant.name || '').trim().toLowerCase() !== 'офис';
     openModal('Карточка ресторана',
         `<div class="workspace-record-header"><div class="workspace-record-avatar">W</div><div><h3>${esc(restaurant.name || restaurant.key)}</h3><p>${esc(restaurant.address || 'Адрес не указан')}</p></div><span class="tag ${closed ? 'tag--pink' : 'tag--green'}">${closed ? 'Закрыт' : 'Открыт'}</span></div>
         <h4 class="workspace-record-section">Основные сведения</h4>${workspaceCardFields([['Ключ ресторана',restaurant.key],['Территориальный управляющий',restaurant.territory_manager_name],['Адрес',restaurant.address],['Телефон',restaurant.phone],['Часы работы',restaurant.hours],['Организация',restaurant.org]])}
         <button class="btn btn--outline" type="button" id="workspace-restaurant-team">Сотрудники ресторана →</button>`,
-        `<button class="btn btn--ghost" onclick="closeModal()">Закрыть</button>${hasPerm('restaurant_tu') ? '<button type="button" class="btn btn--outline" id="workspace-restaurant-tu">Назначить ТУ</button>' : ''}${hasPerm('restaurant_edit') ? '<button type="button" class="btn btn--primary" id="workspace-restaurant-edit">Редактировать</button>' : ''}`, {wide:true,drawer:true});
+        `<button class="btn btn--ghost" onclick="closeModal()">Закрыть</button>${hasPerm('restaurant_tu') ? '<button type="button" class="btn btn--outline" id="workspace-restaurant-tu">Назначить ТУ</button>' : ''}${canManageIntegrations ? '<button type="button" class="btn btn--outline" id="workspace-restaurant-integrations">iiko и почта</button>' : ''}${hasPerm('restaurant_edit') ? '<button type="button" class="btn btn--primary" id="workspace-restaurant-edit">Редактировать</button>' : ''}`, {wide:true,drawer:true});
     const valid = () => token === getToken() && $('page-content').dataset.page === 'restaurants';
     $('workspace-restaurant-team').addEventListener('click', () => {
         if (!valid()) return;
@@ -2245,9 +2246,125 @@ function openWorkspaceRestaurantCard(restaurant) {
     $('workspace-restaurant-edit')?.addEventListener('click', () => {
         if (valid() && hasPerm('restaurant_edit')) openEditRestaurant(restaurant.key);
     });
+    $('workspace-restaurant-integrations')?.addEventListener('click', () => {
+        if (valid() && canManageIntegrations) openRestaurantIntegrations(restaurant);
+    });
     $('workspace-restaurant-tu')?.addEventListener('click', () => {
         if (valid() && hasPerm('restaurant_tu')) openTURestaurant(restaurant.key, restaurant.territory_manager_id);
     });
+}
+
+async function openRestaurantIntegrations(restaurant) {
+    const token = getToken(), previous = workspaceFormRevision;
+    const call = (action, data={}) => api('/api/admin/restaurant/integrations', {action, key:restaurant.key, ...data});
+    const samePage = () => token === getToken() && $('page-content').dataset.page === 'restaurants';
+    let saved;
+    try {
+        saved = (await call('read')).settings || {};
+    } catch (e) {
+        if (samePage() && previous === workspaceFormRevision) toast(e.message, 'error');
+        return;
+    }
+    if (!samePage() || previous !== workspaceFormRevision || !$('modal-overlay')?.classList.contains('show')) return;
+    openModal('Настройки ресторана: ' + (restaurant.name || restaurant.key), `
+        <div role="tablist" aria-label="Интеграции ресторана" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px">
+            <button type="button" class="btn btn--outline" role="tab" id="ri-iiko-tab" aria-controls="ri-iiko-panel" aria-selected="true">iiko</button>
+            <button type="button" class="btn btn--outline" role="tab" id="ri-email-tab" aria-controls="ri-email-panel" aria-selected="false" tabindex="-1">Почта ресторана</button>
+        </div>
+        <section id="ri-iiko-panel" role="tabpanel" aria-labelledby="ri-iiko-tab">
+            <p class="form-hint">Название и код должны совпадать со справочником iikoChain. Автоимпорт здесь не включается.</p>
+            <div class="form-group"><label for="ri-iiko-name">Название точки в iiko</label><input id="ri-iiko-name" class="form-input" maxlength="150" value="${esc(saved.iiko_name || '')}"></div>
+            <div class="form-group"><label for="ri-iiko-code">Код точки в iiko</label><input id="ri-iiko-code" class="form-input" maxlength="40" value="${esc(saved.iiko_code || '')}"></div>
+            <button id="ri-check" type="button" class="btn btn--outline">Проверить точку в iiko</button>
+        </section>
+        <section id="ri-email-panel" role="tabpanel" aria-labelledby="ri-email-tab" hidden>
+            <p class="form-hint">Адрес для будущих уведомлений WOKKER Control. Сохранение не отправляет письма.</p>
+            <div class="form-group"><label for="ri-email">Электронная почта ресторана</label><input id="ri-email" type="email" autocomplete="off" class="form-input" maxlength="254" value="${esc(saved.restaurant_email || '')}"></div>
+        </section>
+        <p class="form-hint" id="ri-status" role="status"></p>
+        `, '<button class="btn btn--ghost" type="button" onclick="closeModal()">Закрыть</button><button class="btn btn--primary" type="button" id="ri-save">Сохранить раздел</button>');
+    const revision = workspaceFormRevision, valid = () => samePage() && revision === workspaceFormRevision;
+    const tabs = [$('ri-iiko-tab'), $('ri-email-tab')];
+    const panels = [$('ri-iiko-panel'), $('ri-email-panel')];
+    const status = $('ri-status'), save = $('ri-save'), check = $('ri-check');
+    let active = 0, pending = false;
+    const inputValues = () => [
+        {iiko_name:$('ri-iiko-name').value.trim(), iiko_code:$('ri-iiko-code').value.trim()},
+        {restaurant_email:$('ri-email').value.trim()},
+    ];
+    const savedValues = () => [
+        {iiko_name:saved.iiko_name || '', iiko_code:saved.iiko_code || ''},
+        {restaurant_email:saved.restaurant_email || ''},
+    ];
+    const clean = (i) => JSON.stringify(inputValues()[i]) === JSON.stringify(savedValues()[i]);
+    const refresh = () => {
+        save.disabled = pending || clean(active);
+        check.disabled = pending || !clean(0) || !saved.iiko_code;
+    };
+    const activate = (index, focus=false) => {
+        active = index;
+        tabs.forEach((tab, i) => {
+            tab.tabIndex = i === active ? 0 : -1;
+            tab.setAttribute('aria-selected', String(i === active));
+            panels[i].hidden = i !== active;
+        });
+        if (focus) tabs[index].focus();
+        status.textContent = '';
+        refresh();
+    };
+    tabs.forEach((tab, index) => {
+        tab.addEventListener('click', () => { if (!pending) activate(index); });
+        tab.addEventListener('keydown', (event) => {
+            if (!pending && ['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) {
+                event.preventDefault();
+                activate(event.key === 'Home' ? 0 : event.key === 'End' ? 1 : 1 - index, true);
+            }
+        });
+    });
+    panels.forEach(panel => panel.addEventListener('input', () => {
+        status.textContent = !clean(0) && active === 0 ? 'Сначала сохрани изменения, затем проверь точку.' : '';
+        refresh();
+    }));
+    $('modal-footer').querySelector('.btn--ghost').onclick = () => {
+        if (!pending && (clean(0) && clean(1) || window.confirm('Есть несохранённые изменения. Закрыть настройки?'))) closeModal();
+    };
+    const setPending = (value) => {
+        pending = value;
+        panels.forEach(panel => panel.querySelectorAll('input').forEach(input => {input.disabled = value;}));
+        refresh();
+    };
+    save.addEventListener('click', async () => {
+        if (pending || clean(active)) return;
+        const section = active, values = inputValues()[section];
+        if (section === 0 && Boolean(values.iiko_name) !== Boolean(values.iiko_code)) {
+            status.textContent = 'Укажи название и код точки вместе.';
+            return;
+        }
+        if (section === 1 && !$('ri-email').reportValidity()) return;
+        setPending(true);
+        try {
+            saved = (await call(section === 0 ? 'save_iiko' : 'save_email', values)).settings;
+            if (!valid()) return;
+            if (section === 0) {
+                $('ri-iiko-name').value = saved.iiko_name || '';
+                $('ri-iiko-code').value = saved.iiko_code || '';
+            } else $('ri-email').value = saved.restaurant_email || '';
+            status.textContent = 'Настройки сохранены.';
+            if (clean(0) && clean(1)) workspaceFormBaseline = workspaceFormSnapshot();
+        } catch (e) { if (valid()) status.textContent = e.message; }
+        finally { if (valid()) setPending(false); }
+    });
+    check.addEventListener('click', async () => {
+        if (pending || !clean(0) || !saved.iiko_code) return;
+        setPending(true);
+        status.textContent = 'Ищу точку в iiko…';
+        try {
+            const result = await call('check_iiko');
+            if (valid()) status.textContent = result.matched ? 'Название и код совпали со справочником iiko.' : 'Точка не подтверждена.';
+        } catch (e) { if (valid()) status.textContent = e.message; }
+        finally { if (valid()) setPending(false); }
+    });
+    activate(0);
 }
 
 function openAddRestaurant() {

@@ -1,3 +1,5 @@
+import asyncio
+import time
 import os
 import uuid
 import json
@@ -18,6 +20,9 @@ from routes.medbooks import (
     compute_medbook_status, entry_status, _mb_items, _read_medbook_refs, _test_required, _medbook_dict, _entry_date
 )
 from routes.users import _sync_dashboard_stats
+from routes.control_email import email_address
+from utils.iiko_sales import verify_restaurant_identity
+from scripts.check_iiko_sales_access import ProbeError
 from utils.workspace_permissions import workspace_permission_summary
 from routes.timesheet import timesheet_allowed
 from utils.common import safe_int, safe_int as _safe_int
@@ -309,6 +314,110 @@ async def handle_admin_restaurant_update(request):
     await _run(_sync)
     clear_cache("restaurants_all")
     return web.json_response({"ok": True})
+
+
+_RESTAURANT_INTEGRATIONS_HEADERS = {"Cache-Control": "no-store"}
+_IIKO_IDENTITY_NEXT_CHECK = 0.0
+
+
+def _optional_setting(value, limit):
+    if not isinstance(value, str) or len(value) > limit or any(not c.isprintable() for c in value):
+        raise ValueError
+    return value.strip() or None
+
+
+def _restaurant_integration_values(action, body):
+    if action == "save_iiko":
+        name = _optional_setting(body["iiko_name"], 150)
+        code = _optional_setting(body["iiko_code"], 40)
+        if (name is None) != (code is None):
+            raise ValueError
+        return name, code
+    if action == "save_email":
+        value = _optional_setting(body["restaurant_email"], 254)
+        return (email_address(value) if value else None,)
+    return ()
+
+
+def _sync_restaurant_integrations(key, action, values, user_id):
+    opts = {
+        "save_iiko": (("iiko_name", "iiko_code"), "restaurant_iiko_settings"),
+        "save_email": (("restaurant_email",), "restaurant_email_settings"),
+    }
+    with get_conn() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("""SELECT key FROM restaurants WHERE key = %s
+                AND lower(btrim(key)) <> 'office' AND lower(btrim(name)) <> 'офис'
+                FOR KEY SHARE""", (key,))
+            if cur.fetchone() is None:
+                return None
+            if action in opts:
+                columns, audit_action = opts[action]
+                assignments = sql.SQL(", ").join(sql.SQL("{0} = EXCLUDED.{0}").format(sql.Identifier(col))
+                                                 for col in columns)
+                cur.execute(sql.SQL("""
+                    INSERT INTO restaurant_integrations (restaurant_key, {columns})
+                    VALUES ({params})
+                    ON CONFLICT (restaurant_key) DO UPDATE SET {assignments}
+                """).format(
+                    columns=sql.SQL(", ").join(map(sql.Identifier, columns)),
+                    params=sql.SQL(", ").join(sql.Placeholder() for _ in range(len(values) + 1)),
+                    assignments=assignments,
+                ), (key, *values))
+                cur.execute("""
+                    INSERT INTO admin_audit (admin_id, action, target_type, target_id, details)
+                    VALUES (%s, %s, 'restaurant', %s, %s)
+                """, (user_id, audit_action, key, "fields=" + ",".join(columns)))
+            fields = "iiko_name, iiko_code" if action == "check_iiko" else "iiko_name, iiko_code, restaurant_email"
+            cur.execute(sql.SQL("SELECT {} FROM restaurant_integrations WHERE restaurant_key = %s").format(
+                sql.SQL(fields)
+            ), (key,))
+            return dict(cur.fetchone() or {})
+
+
+@routes.post('/api/admin/restaurant/integrations')
+async def handle_admin_restaurant_integrations(request):
+    global _IIKO_IDENTITY_NEXT_CHECK
+    headers = _RESTAURANT_INTEGRATIONS_HEADERS
+    admin, err = await get_admin_user(request)
+    if err:
+        return denied(err)
+    if not _is_hr_or_super(admin) or require_perm(admin, "restaurant_edit") is not None:
+        return web.json_response({"error": "forbidden"}, status=403, headers=headers)
+    try:
+        body = await request.json()
+        action, key = body["action"], body["key"]
+        if action not in ("read", "save_iiko", "save_email", "check_iiko") or not _optional_setting(key, 150):
+            raise ValueError
+        if key.strip() != key:
+            raise ValueError
+        values = _restaurant_integration_values(action, body)
+    except (KeyError, TypeError, ValueError):
+        return web.json_response({"error": "Проверь название и код точки либо адрес электронной почты."},
+                                 status=400, headers=headers)
+    try:
+        data = await _run(_sync_restaurant_integrations, key, action, values, admin["user_id"])
+    except errors.UniqueViolation as exc:
+        if exc.diag.constraint_name != "restaurant_integrations_iiko_code_unique":
+            raise
+        return web.json_response({"error": "Этот код iiko уже привязан к другому ресторану."},
+                                 status=409, headers=headers)
+    if data is None:
+        return web.json_response({"error": "Ресторан не найден или недоступен."}, status=404, headers=headers)
+    if action != "check_iiko":
+        return web.json_response({"ok": True, "settings": data}, headers=headers)
+    if not data.get("iiko_name") or not data.get("iiko_code"):
+        return web.json_response({"error": "Сначала сохрани название и код точки iiko."}, status=409, headers=headers)
+    now = time.monotonic()
+    if now < _IIKO_IDENTITY_NEXT_CHECK:
+        return web.json_response({"error": "Повтори проверку через минуту."}, status=429,
+                                 headers={**headers, "Retry-After": "60"})
+    _IIKO_IDENTITY_NEXT_CHECK = now + 60
+    try:
+        await asyncio.wait_for(_run(verify_restaurant_identity, data["iiko_name"], data["iiko_code"]), timeout=28)
+    except (ProbeError, TimeoutError) as error:
+        return web.json_response({"error": str(error) or "iiko не ответил вовремя."}, status=502, headers=headers)
+    return web.json_response({"ok": True, "matched": True}, headers=headers)
 
 
 @routes.post('/api/admin/restaurant/tu')

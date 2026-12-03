@@ -266,7 +266,7 @@ def test_manual_preview_and_access_use_one_verified_https_connection(tmp_path, m
             method = [path for path, _ in probe.CHECKS].index(self.path)
             request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             receipt.append((method, request, self.headers.get("Authorization")))
-            if self.server.mode == "disconnect" and method == 1:
+            if (self.server.mode, method) in {("disconnect", 1), ("disconnect_auth", 0)}:
                 self.close_connection = True
                 self.connection.shutdown(socket.SHUT_RDWR)
                 return
@@ -312,13 +312,51 @@ def test_manual_preview_and_access_use_one_verified_https_connection(tmp_path, m
             assert len(observed_connections) == 2  # no sharing between operations
             assert [i for i, _, _ in receipt] == [0, 1, 2]
 
+            connect = probe.http.client.HTTPSConnection.connect
+            attempts = []
+
+            def first_handshake_times_out(connection):
+                attempts.append(connection.timeout)
+                if len(attempts) == 1:
+                    raise TimeoutError("test handshake")
+                return connect(connection)
+
+            receipt.clear()
+            observed_connections.clear()
+            with monkeypatch.context() as patch:
+                patch.setattr(probe.http.client.HTTPSConnection, "connect", first_handshake_times_out)
+                patch.setattr(probe, "_manual_fields_cache", None)
+                assert iiko_sales.preview_daily_revenue("Беляево", "БЛ", day) == (rms, "81941")
+            assert len(attempts) == 2
+            assert len(observed_connections) == 1
+            assert [i for i, _, _ in receipt] == [0, 4, 2, 3]
+            assert "event=retry_before_auth_write" in caplog.text
+
+            for failure, expected, message in (
+                (TimeoutError, 2, "не ответил вовремя"),
+                (probe.ssl.SSLCertVerificationError, 1, "защищённое соединение"),
+            ):
+                attempts.clear()
+                receipt.clear()
+
+                def failed_handshake(connection):
+                    attempts.append(connection.timeout)
+                    raise failure("fixture detail")
+
+                with monkeypatch.context() as patch:
+                    patch.setattr(probe.http.client.HTTPSConnection, "connect", failed_handshake)
+                    with pytest.raises(probe.ProbeError, match=message):
+                        probe.check_access(VALUES)
+                assert len(attempts) == expected
+                assert not receipt
+
             receipt.clear()
             observed_connections.clear()
             assert probe.probe(probe.manual_opener(), VALUES) == (1, 5)
             assert len(observed_connections) == 3
             assert [i for i, _, _ in receipt] == [0, 1, 2]
 
-            for mode in ("close", "redirect", "disconnect"):
+            for mode in ("close", "redirect", "disconnect", "disconnect_auth"):
                 receipt.clear()
                 observed_connections.clear()
                 server.mode = mode
@@ -331,7 +369,9 @@ def test_manual_preview_and_access_use_one_verified_https_connection(tmp_path, m
                     with pytest.raises(probe.ProbeError, match=message):
                         probe.check_access(VALUES)
                     assert len(observed_connections) == 1
-                    assert [i for i, _, _ in receipt] == [0, 1]  # no replay or redirect
+                    assert [i for i, _, _ in receipt] == (
+                        [0] if mode == "disconnect_auth" else [0, 1]
+                    )  # no replay or redirect
         finally:
             server.shutdown()
 

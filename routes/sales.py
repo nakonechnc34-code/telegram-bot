@@ -30,6 +30,8 @@ from routes.auth import _sync_get_user_by_login
 from utils.auth_helpers import _is_tu, _sync_get_tu_rests
 
 from scripts import check_iiko_sales_access as iiko_probe
+from utils import iiko_sales
+from utils.iiko_sales_worker import RESTAURANT_ACTIVE
 
 routes = web.RouteTableDef()
 
@@ -131,7 +133,11 @@ async def sales_logout(request: web.Request) -> web.Response:
 @sales_required
 async def sales_me(request: web.Request) -> web.Response:
     user = request["user"]
-    return web.json_response({"success": True, "full_name": user.get("full_name") or "", "layout_scope": str(user["user_id"]), "can_check_iiko": user.get("is_super_admin") is True}, headers={"Cache-Control": "no-store"})
+    superadmin = user.get("is_super_admin") is True
+    return web.json_response({
+        "success": True, "full_name": user.get("full_name") or "", "layout_scope": str(user["user_id"]),
+        "can_check_iiko": superadmin, "can_preview_iiko": superadmin and bool(os.getenv(iiko_sales.PRESET_ENV, "").strip()),
+    }, headers={"Cache-Control": "no-store"})
 
 
 # This endpoint is opt-in per click and never runs at startup or writes Sales data.
@@ -163,6 +169,75 @@ async def sales_iiko_check(request: web.Request) -> web.Response:
     finally:
         _iiko_check_running = False
     return web.json_response({"success": True, "organizations": organizations, "fields": fields}, headers=headers)
+
+
+@routes.post("/api/sales/iiko/preview")
+@sales_required
+async def sales_iiko_preview(request: web.Request) -> web.Response:
+    """Compare one historical daily snapshot to an existing manual Sales report."""
+    global _iiko_next_check, _iiko_check_running
+    headers = {"Cache-Control": "no-store"}
+    if request["user"].get("is_super_admin") is not True:
+        return web.json_response({"error": "Сверка доступна только супер-администратору."}, status=403, headers=headers)
+    try:
+        body = await request.json()
+        raw_date = body["day"]
+        day = date.fromisoformat(raw_date)
+        today = datetime.now(ZoneInfo("Europe/Moscow")).date()
+        if raw_date != day.isoformat() or not today - timedelta(days=31) <= day < today:
+            raise ValueError
+    except (KeyError, TypeError, ValueError):
+        return web.json_response({"error": "Выбери завершённый день за последние 31 день."}, status=400, headers=headers)
+    try:
+        pilot = iiko_sales.pilot_config(os.environ)
+    except iiko_sales.SyncError as error:
+        return web.json_response({"error": str(error)}, status=503, headers=headers)
+    if pilot is None:
+        return web.json_response({"error": "Сопоставление ресторана iiko ещё не настроено."}, status=503, headers=headers)
+    now = time.monotonic()
+    if _iiko_check_running or now < _iiko_next_check:
+        return web.json_response({"error": "Повтори сверку через минуту."}, status=429,
+                                 headers={**headers, "Retry-After": "60"})
+    pool = db.get_pool(request.app)
+    async with pool.acquire() as conn:
+        if not await conn.fetchval(RESTAURANT_ACTIVE, pilot.restaurant_key):
+            return web.json_response({"error": "Пилотный ресторан недоступен."}, status=409, headers=headers)
+        reference = await conn.fetch("""
+            SELECT sr.payment_method, sr.total_amount, sr.extra_data
+              FROM sales_records sr
+             WHERE sr.restaurant_key=$1 AND sr.sale_date=$2
+               AND NOT EXISTS (SELECT 1 FROM sales_iiko_snapshots s WHERE s.import_id=sr.import_id)
+             LIMIT 2001
+            """, pilot.restaurant_key, day)
+        if not reference or len(reference) > 2000:
+            return web.json_response({"error": "Нужен сводный Excel-отчёт Sales по этой точке и дню."}, status=409, headers=headers)
+    # Re-check after the DB await; the same cooldown also covers diagnostics.
+    if _iiko_check_running or time.monotonic() < _iiko_next_check:
+        return web.json_response({"error": "Повтори сверку через минуту."}, status=429,
+                                 headers={**headers, "Retry-After": "60"})
+    _iiko_next_check = time.monotonic() + 60
+    _iiko_check_running = True
+    try:
+        baseline = iiko_sales.reference_rows(reference)
+        rows = await asyncio.wait_for(asyncio.to_thread(iiko_sales.fetch_snapshot, pilot, day), timeout=58)
+        if not rows:
+            raise iiko_sales.SyncError("iiko не вернул строки. Сверка не выполнена.")
+        expected, actual, matches = iiko_sales.compare_rows(baseline, rows)
+        if matches:
+            async with pool.acquire() as conn:
+                await conn.execute("""
+                    INSERT INTO sales_iiko_verified (restaurant_key,mapping_sha256,reference_day)
+                    VALUES ($1,$2,$3)
+                    ON CONFLICT (restaurant_key) DO UPDATE SET mapping_sha256=EXCLUDED.mapping_sha256,
+                        reference_day=EXCLUDED.reference_day, verified_at=NOW()
+                    """, pilot.restaurant_key, pilot.digest, day)
+        return web.json_response({
+            "success": True, "day": day.isoformat(), "matches": matches, "excel": expected, "iiko": actual,
+        }, headers=headers)
+    except (iiko_probe.ProbeError, TimeoutError) as error:
+        return web.json_response({"error": str(error) or "iiko не ответил вовремя."}, status=502, headers=headers)
+    finally:
+        _iiko_check_running = False
 
 
 def _to_date(val):

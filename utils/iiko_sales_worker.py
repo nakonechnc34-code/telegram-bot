@@ -1,0 +1,151 @@
+"""Opt-in Sales pilot. All DB writes use the same lock as manual imports."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+from datetime import datetime
+from uuid import uuid4
+from zoneinfo import ZoneInfo
+
+from scripts.check_iiko_sales_access import ProbeError
+from utils.iiko_sales import INTERVAL_SECONDS, fetch_snapshot
+
+RESTAURANT_ACTIVE = """
+    SELECT key FROM restaurants WHERE key=$1 AND COALESCE(force_status, 'open') <> 'closed'
+    AND lower(btrim(key)) <> 'office' AND lower(btrim(name)) <> 'офис'
+"""
+CLOCK = ZoneInfo("Europe/Moscow")
+
+
+async def _claim(pool, key, mapping_sha256, *, seconds=INTERVAL_SECONDS):
+    attempt = uuid4()
+    async with pool.acquire() as conn:
+        return await conn.fetchval(
+            """
+            INSERT INTO sales_iiko_schedule (restaurant_key,next_attempt,attempt_id,state,updated_at)
+            SELECT key,NOW()+make_interval(secs=>$2),$3,'running',NOW()
+              FROM (""" + RESTAURANT_ACTIVE + """) r
+            WHERE EXISTS (SELECT 1 FROM sales_iiko_verified v
+                          WHERE v.restaurant_key=r.key AND v.mapping_sha256=$4)
+            ON CONFLICT (restaurant_key) DO UPDATE SET
+                next_attempt=EXCLUDED.next_attempt, attempt_id=EXCLUDED.attempt_id,
+                state='running', updated_at=NOW()
+            WHERE sales_iiko_schedule.next_attempt<=NOW()
+            RETURNING attempt_id
+            """, key, seconds, attempt, mapping_sha256,
+        )
+
+
+async def _finish(conn, key, attempt, state, *, success=False, defer=False):
+    await conn.execute("""
+        UPDATE sales_iiko_schedule
+        SET state=$3, updated_at=NOW(), last_success=CASE WHEN $4 THEN NOW() ELSE last_success END,
+            next_attempt=CASE WHEN $5 THEN GREATEST(next_attempt,NOW()+INTERVAL '30 minutes') ELSE next_attempt END
+        WHERE restaurant_key=$1 AND attempt_id=$2
+        """, key, attempt, state, success, defer)
+
+
+def _fingerprint(rows):
+    return hashlib.sha256(json.dumps(rows, sort_keys=True, default=str).encode()).hexdigest()
+
+
+async def _save(pool, key, mapping_sha256, day, attempt, rows, *, save_records, recalc_summary):
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            await conn.execute("SET LOCAL lock_timeout = '5s'")
+            await conn.execute("SELECT pg_advisory_xact_lock(814726, 1)")
+            # Protect against a delayed/expired run overwriting a newer run.
+            lease = await conn.fetchval(
+                """SELECT attempt_id FROM sales_iiko_schedule
+                WHERE restaurant_key=$1 AND next_attempt > NOW() FOR UPDATE""", key,
+            )
+            if lease != attempt:
+                return "expired"
+            if not await conn.fetchval("""SELECT 1 FROM sales_iiko_verified
+                WHERE restaurant_key=$1 AND mapping_sha256=$2 FOR SHARE""", key, mapping_sha256):
+                state = "not_verified"
+            elif not await conn.fetchval(RESTAURANT_ACTIVE + " FOR NO KEY UPDATE", key):
+                state = "inactive"
+            elif not rows:
+                # An empty/recovering provider must never clear existing data.
+                state = "empty"
+            else:
+                source = await conn.fetchrow("""
+                    SELECT import_id,fingerprint FROM sales_iiko_snapshots
+                    WHERE restaurant_key=$1 AND sale_date=$2
+                    """, key, day)
+                previous = source["import_id"] if source else None
+                if source and previous is None:
+                    # Explicitly deleted in Sales: do not recreate on the next tick.
+                    state = "deleted"
+                elif await conn.fetchval("""
+                    SELECT EXISTS(SELECT 1 FROM sales_records WHERE restaurant_key=$1 AND sale_date=$2
+                      AND import_id IS DISTINCT FROM $3)
+                    """, key, day, previous):
+                    state = "excel"
+                elif source and source["fingerprint"] == _fingerprint(rows) and await conn.fetchval("""
+                    SELECT EXISTS (SELECT 1 FROM sales_records WHERE restaurant_key=$1 AND sale_date=$2 AND import_id=$3)
+                    """, key, day, previous):
+                    state = "unchanged"
+                else:
+                    if previous is None:
+                        previous = await conn.fetchval("""
+                            INSERT INTO sales_imports (restaurant_key,filename,file_path,status,rows_count,processed_at)
+                            VALUES ($1,'Автоимпорт iikoCloud','', 'completed',$2,NOW()) RETURNING id
+                            """, key, len(rows))
+                        await conn.execute("""
+                            INSERT INTO sales_iiko_snapshots (restaurant_key,sale_date,import_id,fingerprint)
+                            VALUES ($1,$2,$3,$4)
+                            """, key, day, previous, _fingerprint(rows))
+                    else:
+                        await conn.execute("""
+                            DELETE FROM sales_records WHERE restaurant_key=$1 AND sale_date=$2 AND import_id=$3
+                            """, key, day, previous)
+                        await conn.execute("""
+                            UPDATE sales_imports SET status='completed',rows_count=$2,processed_at=NOW() WHERE id=$1
+                            """, previous, len(rows))
+                        await conn.execute("""
+                            UPDATE sales_iiko_snapshots SET fingerprint=$3 WHERE restaurant_key=$1 AND sale_date=$2
+                            """, key, day, _fingerprint(rows))
+                    await save_records(conn, previous, key, rows)
+                    await recalc_summary(conn, key)
+                    state = "imported"
+            await _finish(conn, key, attempt, state, success=state in {"imported","unchanged"})
+            return state
+
+
+async def run_once(pool, pilot, day, *, save_records, recalc_summary, fetch=fetch_snapshot):
+    attempt = await _claim(pool, pilot.restaurant_key, pilot.digest)
+    if attempt is None:
+        return "not_due"
+    try:
+        # HTTP is outside of a database connection/transaction; do not hold locks over iiko.
+        rows = await asyncio.wait_for(asyncio.to_thread(fetch, pilot, day), timeout=58)
+        return await _save(pool, pilot.restaurant_key, pilot.digest, day, attempt, rows,
+                           save_records=save_records, recalc_summary=recalc_summary)
+    except (ProbeError, TimeoutError):
+        async with pool.acquire() as conn:
+            await _finish(conn, pilot.restaurant_key, attempt, "provider_error", defer=True)
+        return "provider_error"
+    except Exception:
+        async with pool.acquire() as conn:
+            await _finish(conn, pilot.restaurant_key, attempt, "internal_error", defer=True)
+        raise
+
+
+async def worker(pool, pilot, *, save_records, recalc_summary):
+    logging.info("Sales iiko pilot: interval=%s seconds", INTERVAL_SECONDS)
+    while True:
+        try:
+            state = await run_once(pool, pilot, datetime.now(CLOCK).date(),
+                                   save_records=save_records, recalc_summary=recalc_summary)
+            if state not in {"not_due", "unchanged"}:
+                logging.info("Sales iiko pilot: state=%s", state)
+        except Exception as exc:
+            # Do not log SQL parameter values, API response details or credentials.
+            logging.warning("Sales iiko pilot: internal error type=%s", type(exc).__name__)
+        # Poll quickly while DB claims enforce one attempt per 600 seconds across replicas.
+        await asyncio.sleep(10)

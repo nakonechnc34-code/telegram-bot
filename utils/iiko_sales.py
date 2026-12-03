@@ -1,0 +1,196 @@
+"""One explicitly mapped restaurant and business day per iikoCloud request."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import ssl
+import urllib.request
+from dataclasses import asdict, dataclass
+from datetime import date, timedelta
+from decimal import Decimal
+from typing import Mapping
+from uuid import UUID
+
+from scripts import check_iiko_sales_access as access
+
+INTERVAL_SECONDS = 600
+DAY_FIELD = "OpenDate.Typed"
+FIELD_NAME = re.compile(r"[A-Za-z][A-Za-z0-9._]{0,80}\Z")
+DEPARTMENT_ID = "Department.Id"
+PRESET_ENV = "IIKO_SALES_PILOT"
+
+
+class SyncError(access.ProbeError):
+    """Sanitized failure; do not log the response or report contents."""
+
+
+@dataclass(frozen=True)
+class Pilot:
+    restaurant_key: str
+    department_field: str
+    department_value: str
+    hour_field: str
+    payment_field: str
+    net_field: str
+    checks_field: str
+    discount_field: str
+
+    @property
+    def digest(self):
+        return hashlib.sha256(json.dumps(asdict(self), sort_keys=True).encode()).hexdigest()
+
+    @property
+    def groups(self):
+        return [DAY_FIELD, self.department_field, self.hour_field, self.payment_field]
+
+    @property
+    def aggregates(self):
+        return [self.net_field, self.checks_field, self.discount_field]
+
+
+def pilot_config(environ: Mapping[str, str]) -> Pilot | None:
+    raw = environ.get(PRESET_ENV, "").strip()
+    if not raw:
+        return None
+    try:
+        if len(raw) > 2048:
+            raise ValueError
+        pilot = Pilot(**json.loads(raw))
+        if not re.fullmatch(r"[a-zA-Z0-9_-]{1,100}", pilot.restaurant_key):
+            raise ValueError
+        if pilot.department_field != DEPARTMENT_ID:
+            raise ValueError
+        if str(UUID(pilot.department_value)) != pilot.department_value:
+            raise ValueError
+        fields = pilot.groups + pilot.aggregates
+        if len(set(fields)) != len(fields) or not all(FIELD_NAME.fullmatch(f) for f in fields):
+            raise ValueError
+        return pilot
+    except (ValueError, TypeError, AttributeError):
+        raise SyncError("Некорректное сопоставление ресторана и полей iiko.") from None
+
+
+def report_payload(pilot: Pilot, day: date, columns: list[dict]) -> dict:
+    by_name = {c["name"]: c for c in columns}
+    allowed = [(f, "canGroup") for f in pilot.groups] + [(f, "canAggregate") for f in pilot.aggregates]
+    allowed += [(DAY_FIELD, "canFilter"), (pilot.department_field, "canFilter")]
+    if not all(by_name.get(f, {}).get(action) is True for f, action in allowed):
+        raise SyncError("iiko не подтвердил поля или обязательные фильтры отчёта.")
+    return {
+        "reportType": "SALES",
+        "buildSummary": False,
+        "groupByRowFields": pilot.groups,
+        "aggregateFields": pilot.aggregates,
+        "filters": [
+            {
+                "name": DAY_FIELD, "filterType": "DateRange", "periodType": "CUSTOM",
+                "from": day.isoformat(), "to": (day + timedelta(days=1)).isoformat(),
+                "includeLow": True, "includeHigh": False,
+            },
+            {
+                "name": pilot.department_field, "filterType": "IncludeValues",
+                "values": [pilot.department_value],
+            },
+        ],
+    }
+
+
+def _amount(value):
+    if type(value) not in (int, float, Decimal):
+        raise ValueError
+    v = Decimal(str(value))
+    if not v.is_finite() or abs(v) >= Decimal("10000000000") or v != v.quantize(Decimal("0.01")):
+        raise ValueError
+    return v
+
+
+def parse_report(pilot: Pilot, day: date, report: object) -> list[dict]:
+    """Accept aggregate rows only. A scope mismatch rejects the entire snapshot."""
+    try:
+        data = report["data"]
+        if not isinstance(data, list) or len(data) > 2000:
+            raise ValueError
+        seen = set()
+        result = []
+        for row in data:
+            # Do not silently drop unexpected rows (different restaurant or date),
+            # because that would make incomplete data look authoritative.
+            if row[DAY_FIELD] != day.isoformat() or str(UUID(row[pilot.department_field])) != pilot.department_value:
+                raise ValueError
+            hour, payment, checks = (row[f] for f in (pilot.hour_field, pilot.payment_field, pilot.checks_field))
+            if type(hour) is not int or not 0 <= hour <= 23 or type(checks) is not int or not 0 <= checks <= 2147483647:
+                raise ValueError
+            if (not isinstance(payment, str) or not 0 < len(payment) <= 150 or payment.strip() != payment
+                    or not all(c.isprintable() for c in payment) or (hour, payment) in seen):
+                raise ValueError
+            seen.add((hour, payment))
+            result.append({
+                "sale_date": day,
+                "payment_method": payment,
+                "opening_hour": hour,
+                "quantity": checks,
+                "check_count": checks,
+                "total_amount": _amount(row[pilot.net_field]),
+                "reported_discount": float(_amount(row[pilot.discount_field])),
+            })
+        return sorted(result, key=lambda row: (row["opening_hour"], row["payment_method"]))
+    except (KeyError, ValueError, TypeError, ArithmeticError, AttributeError):
+        raise SyncError("iiko вернул неожиданные строки или данные за пределами выбранной точки и дня.") from None
+
+
+def fetch_snapshot(pilot: Pilot, day: date, *, opener=None) -> list[dict]:
+    if opener is None:
+        opener = urllib.request.build_opener(
+            access.NoRedirect(), urllib.request.HTTPSHandler(context=ssl.create_default_context())
+        )
+    auth = access.iiko_request(opener, 0, access.credentials(interactive=False), timeout=12)
+    token = access.report_token(auth)
+    columns = access.report_columns(access.iiko_request(opener, 2, {"reportType": "SALES"}, token, timeout=12))
+    payload = report_payload(pilot, day, columns)
+    report = access.iiko_request(opener, 3, payload, token, timeout=20)
+    return parse_report(pilot, day, report)
+
+
+def reference_rows(records) -> list[dict]:
+    """Reject references without complete hour/payment/count/discount measures."""
+    try:
+        out = []
+        for record in records:
+            extra = record["extra_data"]
+            if isinstance(extra, str):
+                extra = json.loads(extra, parse_float=Decimal)
+            payment = record["payment_method"]
+            checks, hour = extra["check_count"], extra["opening_hour"]
+            if (not isinstance(payment, str) or not payment or type(checks) is not int or checks < 0
+                    or type(hour) is not int or not 0 <= hour <= 23):
+                raise ValueError
+            out.append({
+                "payment_method": payment, "opening_hour": hour, "check_count": checks,
+                "total_amount": _amount(record["total_amount"]),
+                "reported_discount": _amount(extra["reported_discount"]),
+            })
+        return out
+    except (KeyError, ValueError, TypeError, ArithmeticError, AttributeError):
+        raise SyncError("В Excel-отчёте не хватает часа, оплаты, выручки, скидок или количества чеков.") from None
+
+
+def compare_rows(reference, candidate):
+    """Match exact hour/payment buckets, not only a coincidentally equal day total."""
+    def grouped(rows):
+        result = {}
+        for row in rows:
+            k = (row["opening_hour"], row["payment_method"])
+            amount, checks, discount = result.get(k, (Decimal(0), 0, Decimal(0)))
+            result[k] = (amount + _amount(row["total_amount"]), checks + row["check_count"],
+                         discount + _amount(row["reported_discount"]))
+        return result
+
+    def totals(groups):
+        return {"revenue": str(sum((g[0] for g in groups.values()), Decimal(0))),
+                "checks": sum(g[1] for g in groups.values()),
+                "discount": str(sum((g[2] for g in groups.values()), Decimal(0)))}
+
+    expected, actual = grouped(reference), grouped(candidate)
+    return totals(expected), totals(actual), expected == actual

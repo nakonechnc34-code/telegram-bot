@@ -519,3 +519,142 @@ def test_sales_session_revocation_and_isolation_postgres(monkeypatch):
             await conn.close()
 
     asyncio.run(scenario())
+
+
+def test_iiko_pilot_respects_schedule_excel_and_deletion(monkeypatch):
+    from datetime import date, timedelta
+    from decimal import Decimal
+    from utils import iiko_sales, iiko_sales_worker as worker
+
+    class Pool:
+        def __init__(self, value):
+            self.value = value
+
+        @asynccontextmanager
+        async def acquire(self):
+            async with self.value.acquire() as conn:
+                await conn.execute(f'SET search_path TO "{schema}"')
+                yield conn
+
+    schema = "sales_iiko_" + uuid4().hex
+
+    async def scenario():
+        dsn_pool = await asyncpg.create_pool(DSN, min_size=1, max_size=4)
+        pool = Pool(dsn_pool)
+        async with dsn_pool.acquire() as conn:
+            await conn.execute(f'CREATE SCHEMA "{schema}"')
+        day = date(2026, 12, 1)
+        pilot = iiko_sales.Pilot("a", "Department.Id", "3daf2d20-59e7-48f4-a27a-8bbbfb55dca1", "HourOpen", "PayTypes",
+                                 "DishDiscountSumInt", "UniqOrderId", "DiscountSum")
+        rows = [{"sale_date": day, "quantity": 3, "total_amount": Decimal("523.72"),
+                 "payment_method": "Карта", "opening_hour": 16, "check_count": 3, "reported_discount": 37.5}]
+        attempts = 0
+
+        def fetch(cfg, day):
+            nonlocal attempts
+            assert cfg == pilot
+            attempts += 1
+            return rows
+
+        async def run(fetcher=fetch):
+            return await worker.run_once(pool, pilot, day, save_records=sales._save_records,
+                                         recalc_summary=sales._recalc_summary, fetch=fetcher)
+
+        async def due(conn):
+            await conn.execute("UPDATE sales_iiko_schedule SET next_attempt = NOW() - INTERVAL '1 second'")
+
+        async def total(conn):
+            return await conn.fetchval("SELECT sum(total_amount) FROM sales_records WHERE restaurant_key='a' AND sale_date=$1", day)
+
+        try:
+            async with pool.acquire() as conn:
+                await conn.execute("""
+                    CREATE TABLE restaurants (key text PRIMARY KEY, name text NOT NULL, force_status text DEFAULT 'open');
+                    CREATE TABLE users (user_id bigint PRIMARY KEY);
+                    INSERT INTO restaurants (key,name) VALUES ('a','A'),('b','B');
+                """)
+                for name in ("002_create_sales_tables.sql", "036_sales_iiko_pilot.sql"):
+                    sql = (ROOT / "database" / name).read_text(encoding="utf-8")
+                    await conn.execute(sql)
+                    await conn.execute(sql)
+            assert await run() == "not_due"
+            assert attempts == 0
+            reference_day = day - timedelta(days=1)
+            async with pool.acquire() as conn:
+                reference_import = await conn.fetchval("""
+                    INSERT INTO sales_imports (restaurant_key,filename,file_path,status)
+                    VALUES ('a','baseline.xlsx','test','completed') RETURNING id
+                    """)
+                await sales._save_records(conn, reference_import, "a", [rows[0] | {"sale_date": reference_day}])
+
+            class FixedClock(datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    return datetime(2026, 12, 1, 16, tzinfo=tz)
+
+            class PreviewRequest(dict):
+                app = None
+
+                async def json(self):
+                    return {"day": reference_day.isoformat()}
+
+            async def admin(request):
+                return {"is_super_admin": request["is_super_admin"]}
+
+            monkeypatch.setattr(sales, "datetime", FixedClock)
+            monkeypatch.setattr(sales, "_sales_user", admin)
+            monkeypatch.setattr(sales.db, "get_pool", lambda app: pool)
+            monkeypatch.setattr(sales, "_iiko_next_check", 0)
+            monkeypatch.setattr(sales, "_iiko_check_running", False)
+            monkeypatch.setenv(iiko_sales.PRESET_ENV, json.dumps(pilot.__dict__))
+            monkeypatch.setattr(iiko_sales, "fetch_snapshot", lambda cfg, day: [rows[0] | {"total_amount": Decimal("513.72")}])
+            assert (await sales.sales_iiko_preview(PreviewRequest(is_super_admin=False))).status == 403
+            incorrect = await sales.sales_iiko_preview(PreviewRequest(is_super_admin=True))
+            assert incorrect.status == 200 and json.loads(incorrect.text)["matches"] is False
+            assert await run() == "not_due"
+            monkeypatch.setattr(sales, "_iiko_next_check", 0)
+            monkeypatch.setattr(iiko_sales, "fetch_snapshot", lambda cfg, day: [rows[0] | {"sale_date": day}])
+            preview = await sales.sales_iiko_preview(PreviewRequest(is_super_admin=True))
+            assert preview.status == 200 and json.loads(preview.text)["matches"] is True
+            assert sorted(await asyncio.gather(run(), run())) == ["imported", "not_due"]
+            assert attempts == 1
+            async with pool.acquire() as conn:
+                assert await total(conn) == Decimal("523.72")
+                interval = await conn.fetchval("SELECT next_attempt-NOW() FROM sales_iiko_schedule")
+                assert 590 < interval.total_seconds() <= 600
+                await due(conn)
+            assert await run() == "unchanged"
+            async with pool.acquire() as conn:
+                await due(conn)
+            assert await run(lambda p, d: []) == "empty"
+            async with pool.acquire() as conn:
+                assert await total(conn) == Decimal("523.72")
+                await due(conn)
+            rows[0]["total_amount"] = Decimal("721.37")
+            assert await run() == "imported"
+            async with pool.acquire() as conn:
+                assert await conn.fetchval("SELECT count(*) FROM sales_imports WHERE filename='Автоимпорт iikoCloud'") == 1
+                assert await total(conn) == Decimal("721.37")
+                await conn.execute("DELETE FROM sales_records WHERE restaurant_key='a' AND sale_date=$1", day)
+                manual = await conn.fetchval("""INSERT INTO sales_imports (restaurant_key,filename,file_path,status)
+                       VALUES ('a','report.xlsx','test','completed') RETURNING id""")
+                await sales._save_records(conn, manual, "a", [rows[0] | {"total_amount": Decimal("112.34")}])
+                await due(conn)
+            assert await run() == "excel"
+            async with pool.acquire() as conn:
+                assert await total(conn) == Decimal("112.34")
+                await conn.execute("DELETE FROM sales_imports WHERE filename='Автоимпорт iikoCloud'")
+                await conn.execute("DELETE FROM sales_imports WHERE filename='report.xlsx'")
+                await due(conn)
+            assert await run() == "deleted"
+            async with pool.acquire() as conn:
+                assert await total(conn) is None
+                await conn.execute("UPDATE restaurants SET force_status='closed' WHERE key='a'")
+                await due(conn)
+            assert await run() == "not_due"
+        finally:
+            async with dsn_pool.acquire() as conn:
+                await conn.execute(f'DROP SCHEMA "{schema}" CASCADE')
+            await dsn_pool.close()
+
+    asyncio.run(scenario())

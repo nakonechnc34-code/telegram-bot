@@ -69,6 +69,36 @@ test('Only the Sales superadmin sees the manual iiko diagnostic', async ({page})
   expect(called).toBe(1);
 });
 
+test('Pilot preview only runs on explicit submit and reports a mismatch without changing Sales', async ({page})=>{
+  await page.addInitScript(()=>sessionStorage.setItem('wokker_sales_token','test-only-token'));
+  let called=0;
+  await page.route('**/api/sales/**', async route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==='/api/sales/me')return route.fulfill({json:{full_name:'Тест',can_check_iiko:true,can_preview_iiko:true}});
+    if(path==='/api/sales/iiko/preview'){
+      called++;
+      expect(route.request().postDataJSON()).toEqual({day:'2026-12-01'});
+      return route.fulfill({json:{success:true,matches:false,
+        iiko:{revenue:'161.97',checks:2,discount:'15.00'},excel:{revenue:'181.97',checks:2,discount:'15.00'}}});
+    }
+    const data=path==='/api/sales/dashboard'?{overview:{},imports:[]}:path==='/api/sales/order-type-settings'?{}:[];
+    return route.fulfill({json:{success:true,data}});
+  });
+  await page.goto('/sales.html');
+  await page.locator('#sales-sidebar [data-view="settings"]').click();
+  const preview=page.getByRole('button',{name:'Сверить iiko с Excel',exact:true});
+  await expect(preview).toBeVisible();
+  expect(called).toBe(0);
+  await preview.click();
+  await expect(page.getByText('Выбери дату.',{exact:true})).toBeVisible();
+  expect(called).toBe(0);
+  await page.getByLabel('Завершённый день с Excel-отчётом').fill('2026-12-01');
+  await preview.click();
+  await expect(page.locator('#sales-iiko-preview-result')).toContainText('Данные расходятся');
+  await expect(page.locator('#sales-iiko-preview-result')).toContainText('Данные Sales не изменились.');
+  expect(called).toBe(1);
+});
+
 test('Sales mobile drawer closes by backdrop, Escape and section selection', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await openSales(page);

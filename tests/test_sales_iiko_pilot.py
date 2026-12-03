@@ -435,3 +435,31 @@ def test_manual_card_comparison_requires_exact_hour_payment_buckets_not_only_tot
     assert iiko.compare_preview_revenue(reference, [{**rows[0], "payment_method": "Наличные"}])["status"] == "different"
     assert iiko.compare_preview_revenue([], rows) == {"status": "no_reference"}
     assert iiko.compare_preview_revenue([{**reference[0], "extra_data": None}], rows) == {"status": "unavailable"}
+
+
+@pytest.mark.parametrize("hour", [0, 13, 23])
+def test_additional_zero_without_payment_is_not_a_revenue_difference(hour):
+    excel = [{"payment_method": "Карта", "total_amount": Decimal("81.41"), "extra_data": {"opening_hour": 13}}]
+    rows = [{"hour": 13, "payment_method": "Карта", "revenue": "81.41"}]
+    extra = {"hour": hour, "payment_method": "Без оплаты", "revenue": "0.00"}
+    assert iiko.compare_preview_revenue(excel, [*rows, extra]) == {
+        "status": "matched", "excel_revenue": "81.41", "different_groups": 0, "ignored_zero_rows": 1,
+    }
+    assert iiko.compare_preview_revenue(excel, [*rows, {**extra, "revenue": "0.01"}])["status"] == "different"
+    assert iiko.compare_preview_revenue(excel, [*rows, {**extra, "revenue": "-0.01"}])["status"] == "different"
+    ref = [*excel, {"payment_method": "Без оплаты", "total_amount": Decimal("2.50"),
+                     "extra_data": {"opening_hour": hour}}]
+    assert iiko.compare_preview_revenue(ref, [*rows, extra])["status"] == "different"
+
+
+def test_full_import_comparison_keeps_checks_discounts_and_offsetting_values():
+    reference = [{"payment_method": "Карта", "opening_hour": 13, "total_amount": Decimal("84.10"),
+                  "check_count": 1, "reported_discount": Decimal("10")}]
+    zero = {"payment_method": "Без оплаты", "opening_hour": 13, "total_amount": Decimal("0"),
+            "check_count": 0, "reported_discount": Decimal("0")}
+    assert iiko.compare_rows(reference, [*reference, zero])[2]
+    for changes in ({"check_count": 1}, {"reported_discount": Decimal("1.11")}, {"total_amount": Decimal("0.01")},
+                    {"total_amount": Decimal("-0.01")}):
+        assert not iiko.compare_rows(reference, [*reference, {**zero, **changes}])[2]
+    assert not iiko.compare_rows(reference, [*reference, {**zero, "total_amount": Decimal("1")},
+                                                 {**zero, "total_amount": Decimal("-1")}])[2]

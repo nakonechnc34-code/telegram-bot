@@ -196,7 +196,7 @@ def fetch_snapshot(pilot: Pilot, day: date, *, opener=None) -> list[dict]:
     if pilot.organization_name is not None:
         tree = access.iiko_request(opener, 4, {}, token, timeout=12)
         _match_department(tree, pilot.organization_name, pilot.department_value)
-    columns = access.report_columns(access.iiko_request(opener, 2, {"reportType": "SALES"}, token, timeout=12))
+    columns = access.sales_report_columns(opener, token, timeout=12)
     payload = report_payload(pilot, day, columns)
     report = access.iiko_request(opener, 3, payload, token, timeout=16)
     return parse_report(pilot, day, report)
@@ -225,6 +225,10 @@ def reference_rows(records) -> list[dict]:
         raise SyncError("В Excel-отчёте не хватает часа, оплаты, выручки, скидок или количества чеков.") from None
 
 
+def _without_payment(label):
+    return " ".join(label.casefold().split()) == "без оплаты"
+
+
 def compare_rows(reference, candidate):
     """Match exact hour/payment buckets, not only a coincidentally equal day total."""
     def grouped(rows):
@@ -241,7 +245,17 @@ def compare_rows(reference, candidate):
                 "checks": sum(g[1] for g in groups.values()),
                 "discount": str(sum((g[2] for g in groups.values()), Decimal(0)))}
 
+    reference, candidate = list(reference), list(candidate)
     expected, actual = grouped(reference), grouped(candidate)
+    all_zero = {}
+    for row in candidate:
+        key = (row["opening_hour"], row["payment_method"])
+        pure_zero = (_amount(row["total_amount"]) == 0 and row["check_count"] == 0
+                     and _amount(row["reported_discount"]) == 0)
+        all_zero[key] = all_zero.get(key, True) and pure_zero
+    for key in actual.keys() - expected.keys():
+        if _without_payment(key[1]) and all_zero[key]:
+            del actual[key]
     return totals(expected), totals(actual), expected == actual
 
 
@@ -270,11 +284,16 @@ def compare_preview_revenue(reference, preview_rows):
             raise ValueError
     except (AttributeError, KeyError, TypeError, ValueError, ArithmeticError):
         return {"status": "unavailable"}
-    return {
-        "status": "matched" if excel == received else "different",
+    ignored = {key for key in received.keys() - excel.keys() if _without_payment(key[1]) and received[key] == 0}
+    compared = {key: value for key, value in received.items() if key not in ignored}
+    result = {
+        "status": "matched" if excel == compared else "different",
         "excel_revenue": str(sum(excel.values(), Decimal(0))),
-        "different_groups": sum(excel.get(k) != received.get(k) for k in excel.keys() | received.keys()),
+        "different_groups": sum(excel.get(k) != compared.get(k) for k in excel.keys() | compared.keys()),
     }
+    if ignored:
+        result["ignored_zero_rows"] = len(ignored)
+    return result
 
 def _match_department(tree, name: str, code: str) -> str | None:
     """Return only the RMS identifier, never the distinct UOC organization ID."""
@@ -406,9 +425,7 @@ def _preview_daily_revenue(opener, name: str, code: str, day: date, *, breakdown
     net = "DishDiscountSumInt"  # iiko's documented SALES example, validated against live metadata.
     cols = access.cached_manual_report_columns(values)
     if cols is None:
-        cols = access.report_columns(access.iiko_request(
-            opener, 2, {"reportType": "SALES"}, token, timeout=access.MANUAL_METADATA_TIMEOUT,
-        ))
+        cols = access.sales_report_columns(opener, token, timeout=access.MANUAL_METADATA_TIMEOUT)
     by_name = {c["name"]: c for c in cols}
     if not all(by_name.get(f, {}).get(action) is True for f, action in (
         (DAY_FIELD, "canFilter"), (DAY_FIELD, "canGroup"), (net, "canAggregate"),

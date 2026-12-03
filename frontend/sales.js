@@ -1285,6 +1285,7 @@
                     if(comparison?.status==='different')result.textContent+=' Расхождения с Excel в '+comparison.different_groups+' группах (час и способ оплаты).';
                     if(comparison?.status==='no_reference')result.textContent+=' Для этой точки и даты нет загруженного Excel.';
                     if(comparison?.status==='unavailable')result.textContent+=' В загруженном Excel не удалось подтвердить разбивку выручки.';
+                    if(comparison?.ignored_zero_rows>0)result.textContent+=' Нулевые строки «Без оплаты», которых нет в Excel, не считаются расхождением: '+comparison.ignored_zero_rows+'.';
                     if(Array.isArray(value.rows)&&value.rows.length){
                         const table=document.createElement('table');
                         table.className='table';

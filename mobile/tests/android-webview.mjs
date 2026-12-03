@@ -38,6 +38,16 @@ function locate({ selector, label, action }) {
   return element.contains(document.elementFromPoint(x, y)) ? { x, y } : null;
 }
 
+function value({ selector, label, action }) {
+  const field = document.querySelector(selector);
+  if (!field || field.disabled || !field.getClientRects().length) return false;
+  if (action === 'checkValue') return field.value === label;
+  field.value = label;
+  field.dispatchEvent(new Event('input', { bubbles: true }));
+  field.dispatchEvent(new Event('change', { bubbles: true }));
+  return field.value === label;
+}
+
 function fill(account) {
   const username = document.getElementById('username');
   const password = document.getElementById('password');
@@ -63,13 +73,26 @@ async function run(socket) {
       socket.send(JSON.stringify({ id, method, params }));
     });
   }
+  const gesture = action === 'confirm' ? 'tap' : action;
+  if (action === 'confirm') {
+    await call('Page.enable', {});
+    socket.addEventListener('message', ({ data }) => {
+      if (JSON.parse(data).method === 'Page.javascriptDialogOpening') void call('Page.handleJavaScriptDialog', { accept: true });
+    });
+  }
   const expression = action === 'fill'
     ? `(${fill})(${JSON.stringify(JSON.parse(await readFile(selector, 'utf8')).account)})`
-    : `(${locate})(${JSON.stringify({ selector, label, action })})`;
+    : action === 'file'
+      ? `document.querySelector(${JSON.stringify(selector)})`
+      : `(${action === 'value' || action === 'checkValue' ? value : locate})(${JSON.stringify({ selector, label, action: gesture })})`;
   while (Date.now() < deadline) {
-    const { result } = await call('Runtime.evaluate', { expression, returnByValue: true });
+    const { result } = await call('Runtime.evaluate', { expression, returnByValue: action !== 'file' });
+    if (action === 'file' && result.objectId) {
+      await call('DOM.setFileInputFiles', { files: [label], objectId: result.objectId });
+      return;
+    }
     if (result.value) {
-      if (action === 'tap') {
+      if (gesture === 'tap') {
         await call('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [result.value] });
         await call('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
       }

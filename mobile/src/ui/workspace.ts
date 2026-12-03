@@ -4,6 +4,7 @@ import type { MobileIdentity, SessionAccess } from '../platform/session.ts';
 import type { Publication, Restaurant, WorkspaceData, WorkspaceSection } from '../platform/workspace-data.ts';
 import { setTheme, theme, themes } from './theme.ts';
 import type { Theme } from './theme.ts';
+import { createControlView } from './control.ts';
 
 const container = document.querySelector<HTMLElement>('#workspace')!;
 const loginScreen = document.querySelector<HTMLElement>('#login')!;
@@ -230,7 +231,9 @@ export function createWorkspace(onLogout: () => void, onUnauthorized: () => void
   let identity: MobileIdentity | null = null;
   let access: SessionAccess | null = null;
   let view: Screen | null = null;
+  let controlPath = '';
   let revision = 0;
+  const control = createControlView(() => access?.access_token ?? null, () => identity, onUnauthorized);
 
   async function load<K extends WorkspaceSection>(screen: K, profile: MobileIdentity, token: SessionAccess, target: HTMLElement) {
     const pending = ++revision;
@@ -269,6 +272,7 @@ export function createWorkspace(onLogout: () => void, onUnauthorized: () => void
     account.hidden = !profile || guest;
     brand.href = profile ? guest ? '#control' : '#home' : '#login';
     if (!profile || !token) {
+      control.clear();
       revision++;
       view = null;
       container.replaceChildren();
@@ -277,9 +281,14 @@ export function createWorkspace(onLogout: () => void, onUnauthorized: () => void
       return;
     }
     const requested = location.hash.slice(1);
+    const subroute = requested.startsWith('control/') && profile.modules.control ? requested.slice(8) : '';
+    const requestedScreen = subroute ? 'control' : requested;
     const fallback = profile.modules.workspace ? 'home' : profile.modules.control ? 'control' : null;
-    const screen = permitted(profile, requested) ? requested : fallback;
-    if (view === screen && !force) return;
+    const screen = permitted(profile, requestedScreen) ? requestedScreen : fallback;
+    if (view === screen && !force && (screen !== 'control' || subroute === controlPath)) return;
+    controlPath = subroute;
+    if (!profile.modules.control) control.clear();
+    else if (screen !== 'control') control.detach();
     view = screen;
     revision++;
     account.textContent = profile.profile.display_name.trim().split(/\s+/).slice(0, 2).map(part => part[0]).join('').toLocaleUpperCase('ru');
@@ -315,7 +324,8 @@ export function createWorkspace(onLogout: () => void, onUnauthorized: () => void
     else if (screen !== null) {
       const target = el('div', 'screen-content');
       container.append(target);
-      void load(screen, profile, token, target);
+      if (screen === 'control') control.show(target, subroute);
+      else void load(screen, profile, token, target);
     }
     if (guest || screen === 'more') {
       const logout = el('button', 'secondary logout', 'Выйти из аккаунта');
@@ -327,6 +337,7 @@ export function createWorkspace(onLogout: () => void, onUnauthorized: () => void
 
   return {
     show,
+    hasPendingControlChanges: control.hasLocalChanges,
     setIdentity(profile: MobileIdentity | null, token: SessionAccess | null, focus = false) {
       const changed = JSON.stringify(identity) !== JSON.stringify(profile) || access !== token;
       identity = profile;

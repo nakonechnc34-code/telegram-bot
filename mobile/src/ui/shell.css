@@ -187,6 +187,30 @@ button:active, .action-link:active { background: var(--wash); color: var(--ink);
   #login:focus-within .brand-mark { display: none; }
 }
 
+.control-card { min-width: 0; display: grid; gap: 8px; padding: 11px 12px; }
+.control-card h3 { margin: 0; font-size: .99rem; line-height: 1.24; overflow-wrap: anywhere; }
+.control-card > .card { box-shadow: none; }
+.control-card[open] > summary { margin-bottom: 5px; }
+.control-card > summary { font-weight: 720; cursor: pointer; }
+.control-check .control-link { min-height: 43px; }
+.control-link { padding-inline: 10px; }
+.control-actions { display: grid; min-width: 0; gap: 7px; }
+.control-actions:empty, .control-notice:empty { display: none; }
+.control-field { display: grid; min-width: 0; gap: 4px; font-size: .88rem; font-weight: 650; }
+.control-field :is(input, select, textarea) {
+  appearance: auto; min-width: 0; width: 100%; padding: 8px 9px; border: 1px solid var(--line);
+  border-radius: 8px; background: var(--canvas); color: var(--ink); font: inherit; font-size: 16px; min-height: 44px;
+}
+.control-field textarea { min-height: 68px; resize: vertical; }
+.control-field input[type="file"] { max-width: 100%; padding: 5px; font-size: .82rem; }
+.control-field input::file-selector-button { margin: 0 7px 0 0; padding: 7px; border: 0; border-radius: 6px; background: var(--wash); color: var(--ink); }
+.control-list { margin: 0; padding-inline-start: 20px; }
+.control-list li { padding-block: 3px; }
+.control-notice { font-size: .88rem; }
+.control-score { font-size: 1.85rem; }
+.control-photos, .control-image { display: grid; min-width: 0; gap: 6px; }
+.control-image img { display: block; max-width: 100%; max-height: 55dvh; object-fit: contain; border-radius: 7px; }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before { animation-duration: .001ms !important; transition-duration: .001ms !important; }
 }

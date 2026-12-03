@@ -1,5 +1,6 @@
 """Full router and PostgreSQL exercise on the disposable mobile CI database."""
 import asyncio
+import base64
 import hashlib
 import io
 import json
@@ -9,6 +10,7 @@ import string
 
 from aiohttp.test_utils import TestClient, TestServer
 from openpyxl import load_workbook
+from PIL import Image
 import pytest
 
 
@@ -117,6 +119,93 @@ async def request(client, method, path, status, *, token=None, **options):
 async def login(client, user, status=200, path=PREFIX + "/session/login"):
     return await request(client, "POST", path, status,
                          json={key: user[key] for key in ("login", "password")})
+
+
+async def control_audit(client, pool, users, restaurants, checks):
+    tokens = {role: (await login(client, users[role]))["access_token"]
+              for role in ("super_admin", "hr", "territory", "shift", "employee", "guest")}
+
+    async def control(path, body=None, *, status=200, role="territory"):
+        return await request(client, "POST", "/api/control/" + path, status, token=tokens[role], json=body or {})
+
+    template = await pool.fetchval("INSERT INTO control_templates(title,created_by) VALUES($1,$2) RETURNING id",
+                                   "Мобильный аудит с чеком", users["super_admin"]["id"])
+    definition = {"title": "Мобильный аудит с чеком", "category": "audit", "receipt_required": True, "sections": [
+        {"title": "Зал", "questions": [{"type": "yes_no_na", "text": "Чистый стол", "weight": 1,
+          "required": True, "comment_required": True, "photo_required": True, "create_task": True}]}
+    ]}
+    await pool.execute("INSERT INTO control_template_versions(template_id,version,definition) VALUES($1,1,$2)",
+                       template, json.dumps(definition))
+    catalog = await control("checks/self-catalog")
+    assert {row["key"] for row in catalog["restaurants"]} == {restaurants["own"]}
+    assert any(row["id"] == template for row in catalog["templates"])
+    assert not any(row["id"] == template for row in (await control("checks/self-catalog", role="guest"))["templates"])
+    await control("checks/self-catalog", role="employee", status=403)
+    payload = {"restaurant_key": restaurants["foreign"], "template_id": template, "version": 1}
+    await control("checks/self-start", payload, status=404)
+    await control("checks/self-start", dict(payload, restaurant_key=restaurants["closed"]), status=404, role="super_admin")
+    await control("checks/self-start", dict(payload, restaurant_key="office"), status=404, role="super_admin")
+    await control("checks/self-start", dict(payload, restaurant_key=restaurants["own"]), status=404, role="guest")
+    payload["restaurant_key"] = restaurants["own"]
+    cid = (await control("checks/self-start", payload, status=201))["check"]["id"]
+    assert (await control("checks/self-start", payload))["check"]["id"] == cid
+    case = {"id": cid}
+    for role in ("super_admin", "hr", "shift", "guest"):
+        await control("checks/draft", case, role=role, status=404)
+    initial = await control("checks/draft", case)
+    assert initial["draft"] is None
+    answer = {"value": "no", "comment": "Синтетическое замечание"}
+    draft = {"answers": {"0:0": answer}, "comments": {"0:0": answer["comment"]}, "index": 0}
+    saved = await control("checks/draft/save", dict(case, revision=initial["revision"], draft=draft))
+    await control("checks/draft/save", dict(case, revision=initial["revision"], draft=draft), status=409)
+    assert (await control("checks/draft", case))["draft"] == draft
+
+    photo = io.BytesIO()
+    Image.new("RGB", (40, 40), "tan").save(photo, "PNG")
+    upload = dict(case, question_key="0:0", gallery_slot=0, revision=saved["revision"],
+                  request_id=secrets.token_hex(16), photo=base64.b64encode(photo.getvalue()).decode())
+    result = await control("checks/photo", upload)
+    assert await control("checks/photo", upload) == result
+    assert (await control("checks/draft/photo", dict(case, photo_id=str(result["id"]))))[:4] == b"\x89PNG"
+    await control("checks/draft/photo", dict(case, photo_id=str(result["id"])), role="guest", status=404)
+
+    receipt = io.BytesIO()
+    Image.frombytes("RGB", (600, 400), os.urandom(600 * 400 * 3)).save(receipt, "PNG")
+    content = receipt.getvalue()
+    assert len(content) > 512 * 1024
+    receipt_key = secrets.token_hex(16)
+    headers = {**auth(tokens["territory"]), "Content-Type": "application/octet-stream",
+               "X-Control-Check-Id": str(cid), "X-Control-Upload-Length": str(len(content)), "X-Control-Receipt-Key": receipt_key}
+    async def chunk(offset):
+        async with client.post("/api/control/checks/draft/receipt", data=content[offset:offset + 512 * 1024],
+                               headers={**headers, "X-Control-Chunk-Offset": str(offset)}) as response:
+            assert response.status == 200
+            return (await response.json())["offset"]
+    assert await chunk(0) == await chunk(0) == 512 * 1024
+    assert await chunk(512 * 1024) == len(content)
+    staged = dict(case, expected_key=None, receipt_key=receipt_key, upload_length=len(content))
+    assert await control("checks/draft/receipt", staged) == await control("checks/draft/receipt", staged)
+    assert (await control("checks/draft", case))["receipt_key"] == receipt_key
+    finish = dict(case, revision=result["revision"], answers=draft["answers"], receipt_key=receipt_key)
+    assert await control("checks/complete", finish) == {"score": 0.0, "violations": 1}
+    await control("checks/complete", finish, status=409)
+    assert await pool.fetchval("SELECT count(*) FROM control_tasks WHERE check_id=$1", cid) == 1
+    report = (await control("checks/operational", case))["report"]
+    assert report["violations"][0]["comment"] == answer["comment"] and report["auditor_identity"] == "hidden"
+    assert (await control("checks/operational/pdf", case)).startswith(b"%PDF-")
+    await control("checks/report/photo", {"id": checks["own"], "photo_id": str(result["id"])}, status=404)
+    await control("checks/operational/pdf", case, status=404, role="guest")
+    task = await pool.fetchval("UPDATE control_tasks SET assignee_id=$1 WHERE check_id=$2 RETURNING id", users["territory"]["id"], cid)
+    assert task in {item["id"] for item in (await control("tasks"))["tasks"]}
+    await control("tasks/evidence", {"id": task}, status=404, role="shift")
+    assert (await control("tasks/change", {"id": task, "action": "start"}))["status"] == "in_progress"
+    submitted = {"id": task, "action": "submit", "comment": "Синтетическое устранение", "photo": upload["photo"]}
+    assert (await control("tasks/change", submitted))["status"] == "review"
+    await control("tasks/change", submitted, status=409)
+    evidence = (await control("tasks/evidence", {"id": task}))["after"]
+    assert len(evidence) == 1
+    await control("tasks/evidence/photo", {"id": task, "kind": "after", "photo_id": evidence[0]["id"]}, status=404, role="shift")
+    assert (await control("tasks/evidence/photo", {"id": task, "kind": "after", "photo_id": evidence[0]["id"]}))[:4] == b"\x89PNG"
 
 
 async def authorization(client, pool, users, restaurants, checks):
@@ -328,6 +417,7 @@ def test_native_authentication_and_module_isolation(monkeypatch):
             async with pool.acquire() as conn:
                 users, restaurants, checks = await fixture(conn)
             async with TestClient(TestServer(app)) as client:
+                await control_audit(client, pool, users, restaurants, checks)
                 await workspace_access(client, pool, users, restaurants, checks)
                 await authorization(client, pool, users, restaurants, checks)
                 await lifecycle(client, pool, users)

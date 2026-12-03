@@ -55,6 +55,7 @@ function showError(error: unknown, savedSession: boolean) {
 
 async function restoreStatus() {
   if (!nativeSession || busy) return;
+  const previous = access;
   busy = true;
   controls();
   try {
@@ -81,6 +82,10 @@ async function restoreStatus() {
     reconnect = false;
     renderIdentity(current);
   } catch (error) {
+    if (identity && ['network', 'tls', 'server_error', 'mobile_unavailable'].includes(sessionErrorCode(error))) {
+      access = previous;
+      return;
+    }
     showError(error, true);
   } finally {
     busy = false;
@@ -114,6 +119,7 @@ form.addEventListener('submit', async event => {
 
 async function logout() {
   if (!nativeSession || busy) return;
+  if (workspace.hasPendingControlChanges() && !window.confirm('Выйти и удалить несохранённые изменения CONTROL на этом устройстве?')) return;
   busy = true;
   access = null;
   reconnect = false;

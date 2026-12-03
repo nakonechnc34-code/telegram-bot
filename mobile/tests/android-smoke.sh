@@ -5,6 +5,7 @@ apk="${1:?Pass the APK path}"
 fixture="${2:?Pass the isolated server fixture path}"
 stand_certificate="${3:?Pass the public test certificate}"
 app=ru.wokker.one.pilot
+private_files="/data/user/0/$app/files"
 webview="$(dirname "$0")/android-webview.mjs"
 debug_port=''
 
@@ -64,10 +65,65 @@ sign_out() {
   ui wait '#login-note' 'Вы вышли из аккаунта.'
 }
 
+open_control() {
+  ui tap '.tabs a[href="#more"]' 'Ещё'
+  ui tap '#workspace a[href="#control"]' 'CONTROL'
+  ui wait '#workspace h2' 'Назначенные проверки · 1'
+}
+
+audit_cycle() {
+  local restaurant template
+  read -r restaurant template < <(python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); print(p["restaurant"],p["audit_template"])' "$fixture")
+  open_control
+  screenshot 08-control
+  ui tap '#workspace a[href="#control/start"]' 'Начать аудит'
+  ui value '#workspace label:nth-of-type(1) select' "$restaurant"
+  ui value '#workspace label:nth-of-type(2) select' "$template"
+  ui tap '#workspace button' 'Начать проверку'
+  ui wait '#workspace h2' 'Чистые столы'
+  ui value '#workspace section.card select:has(option[value=no])' no
+  ui value '#workspace textarea' 'Синтетический комментарий'
+  ui wait '#workspace .control-notice' 'Черновик сохранён'
+  adb reverse --remove tcp:18443
+  ui value '#workspace textarea' 'Изменение без сети'
+  ui wait '#workspace .control-notice' 'Связь прервалась. Изменения остались на этом экране. Повторите после подключения.'
+  adb reverse tcp:18443 tcp:18443
+  ui tap '#workspace button' 'Сохранить сейчас'
+  ui wait '#workspace .control-notice' 'Черновик сохранён'
+  restart
+  ui wait '#workspace h1' 'Тестовый сотрудник'
+  open_control
+  ui tap '#workspace a' 'Продолжить проверку'
+  ui checkValue '#workspace textarea' 'Изменение без сети'
+  adb reverse --remove tcp:18443
+  ui file '#workspace .control-photo-picker input[type=file]' "$private_files/audit-photo.png"
+  ui wait '#workspace .control-notice' 'Связь прервалась. Изменения остались на этом экране. Повторите после подключения.'
+  adb reverse tcp:18443 tcp:18443
+  ui tap '#workspace button' 'Повторить отправку вложения'
+  ui wait '#workspace .control-notice' 'Фото сохранено'
+  ui file '#workspace .control-photos input[type=file]' "$private_files/audit-photo.png"
+  ui wait '#workspace .control-notice' 'Фото сохранено'
+  ui file '#control-receipt-file' "$private_files/audit-receipt.png"
+  ui wait '#workspace .control-notice' 'Чек сохранён на сервере'
+  screenshot 09-audit
+  ui confirm '#workspace button' 'Завершить проверку'
+  ui wait '#workspace h2' 'Итоговый отчёт'
+  ui wait '#workspace .control-score' '0%'
+  ui tap '#workspace button' 'Получить PDF'
+  ui wait '#workspace button' 'Открыть загруженный PDF'
+  adb exec-out run-as "$app" cat cache/control-reports/WOKKER-Control.pdf | python3 -c \
+    'import sys; body=sys.stdin.buffer.read(); assert body.startswith(b"%PDF-") and len(body)>100'
+  screenshot 10-report
+  ui tap '.tabs a[href="#home"]' 'Главная'
+  ui wait '#workspace h2' 'Новости компании'
+}
+
 adb reverse tcp:18443 tcp:18443
 adb install -r "$apk"
-adb shell run-as "$app" mkdir -p no_backup
+adb shell run-as "$app" mkdir -p no_backup files
 adb shell "run-as $app sh -c 'cat > no_backup/wokker-stand.pem'" < "$stand_certificate"
+adb shell "run-as $app sh -c 'cat > files/audit-photo.png'" < "$(dirname "$fixture")/audit-photo.png"
+adb shell "run-as $app sh -c 'cat > files/audit-receipt.png'" < "$(dirname "$fixture")/audit-receipt.png"
 adb shell input keyevent 82
 start
 ui wait '#login-title' 'Вход в WOKKER ONE'
@@ -91,7 +147,7 @@ ui wait '#workspace .publication-text' 'Подготовьте зал и про�
 screenshot 05-standards
 ui tap '.tabs a[href="#more"]' 'Ещё'
 ui tap '#workspace input[value=dark]'
-ui wait 'html[data-theme=dark] #workspace .version' 'Версия приложения 0.3.0'
+ui wait 'html[data-theme=dark] #workspace .version' 'Версия приложения 0.4.0'
 screenshot 06-more-dark
 ui tap '.tabs a[href="#home"]' 'Главная'
 ui wait '#workspace h2' 'Новости компании'
@@ -109,6 +165,7 @@ PYTHEME
 fi
 
 printf 'Verified real TLS login, Android Back, native navigation, dark system bars and encrypted refresh.\n'
+audit_cycle
 adb reverse --remove tcp:18443
 restart
 ui wait '#login-note' 'Нет связи с сервером. Проверьте подключение и повторите попытку.'

@@ -122,7 +122,7 @@ jobs:
           tools="$ANDROID_HOME/build-tools/36.0.0"
           "$tools/apksigner" verify --verbose --print-certs "$apk" > artifact/signature.txt
           "$tools/aapt" dump badging "$apk" > artifact/package.txt
-          grep -F "package: name='ru.wokker.one.pilot' versionCode='3' versionName='0.3.0'" artifact/package.txt
+          grep -F "package: name='ru.wokker.one.pilot' versionCode='4' versionName='0.4.0'" artifact/package.txt
           grep -Fx 'application-debuggable' artifact/package.txt
           printf '%s\n' "$GITHUB_SHA" > artifact/commit.txt
           (cd artifact && sha256sum wokker-one-pilot-debug.apk > SHA256SUMS)
@@ -223,7 +223,7 @@ jobs:
         if: (success() || failure()) && steps.kvm.outputs.available == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: wokker-one-android-screens-0.3.0
+          name: wokker-one-android-screens-0.4.0
           path: ${{ runner.temp }}/wokker-screens/
           if-no-files-found: error
           overwrite: true

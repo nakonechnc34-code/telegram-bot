@@ -15,6 +15,24 @@ cleanup() {
 }
 trap cleanup EXIT
 
+python3 - "$fixture" <<'PYMEDIA'
+from pathlib import Path
+import os
+import sys
+from PIL import Image, ImageDraw
+
+directory = Path(sys.argv[1])
+photo = Image.new('RGB', (480, 320), '#e3d5bb')
+ImageDraw.Draw(photo).text((40, 35), 'SYNTHETIC AUDIT PHOTO', fill='black')
+photo.save(directory / 'audit-photo.png')
+receipt = Image.frombytes('RGB', (400, 900), os.urandom(400 * 900 * 3))
+draw = ImageDraw.Draw(receipt)
+draw.rectangle((0, 0, 399, 140), fill='white')
+draw.text((50, 45), 'SYNTHETIC RECEIPT / TEST ONLY', fill='black')
+receipt.save(directory / 'audit-receipt.png')
+assert (directory / 'audit-receipt.png').stat().st_size > 512 * 1024
+PYMEDIA
+
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -sha256 \
   -subj '/CN=WOKKER Android stand only' -addext 'subjectAltName=IP:127.0.0.1' \
   -keyout "$fixture/test.key" -out "$fixture/test.pem" 2>/dev/null
@@ -35,7 +53,8 @@ import json
 import sys
 import psycopg2
 with open(sys.argv[1]) as handle:
-    login = json.load(handle)["account"]["login"]
+    fixture = json.load(handle)
+login = fixture["account"]["login"]
 with psycopg2.connect("postgresql://mobile_ci:mobile_ci_fixture@127.0.0.1:54329/wokker_mobile_test") as db:
     with db.cursor() as cursor:
         cursor.execute("""
@@ -43,5 +62,15 @@ with psycopg2.connect("postgresql://mobile_ci:mobile_ci_fixture@127.0.0.1:54329/
             FROM mobile_sessions JOIN users USING (user_id) WHERE login=%s
         """, (login,))
         assert cursor.fetchone() == (2, 2)
-print("Both Android session families revoked on the server.")
+        cursor.execute("""
+            SELECT c.completed_at IS NOT NULL, c.score, c.answers->'0:0'->>'comment',
+                (SELECT count(*) FROM control_check_photos WHERE check_id=c.id),
+                (SELECT count(*) FROM control_check_receipts WHERE check_id=c.id),
+                (SELECT count(*) FROM control_tasks WHERE check_id=c.id)
+            FROM control_checks c JOIN control_template_versions v ON v.id=c.version_id
+            JOIN users u ON u.user_id=c.self_started_by
+            WHERE v.template_id=%s AND u.login=%s
+        """, (fixture["audit_template"], login))
+        assert cursor.fetchall() == [(True, 0, 'Изменение без сети', 1, 1, 1)]
+print("Android audit published exactly once with the recovered comment, one photo, one receipt and one task. Both sessions revoked.")
 PY

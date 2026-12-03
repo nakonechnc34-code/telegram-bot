@@ -76,6 +76,7 @@ async def me(request):
         return reply({"error": "invalid_session"}, 401)
     role = role_for(user)
     modules = capabilities(user)
+    from routes.control import can_self_start
     restaurants = {key: [] for key in ("control", "sales", "timesheet")}
     if role != "guest" and any(modules[key] for key in restaurants):
         async with db.get_pool(request.app).acquire() as conn:
@@ -93,6 +94,7 @@ async def me(request):
         "role": role,
         "profile": {"display_name": "Тайный гость" if role == "guest" else user["full_name"]},
         "modules": modules,
+        "control_self_start": modules["control"] and can_self_start(dict(user, control_client_kind="mobile")),
         "sections": workspace_sections(user, modules),
         "restaurants": restaurants,
     })

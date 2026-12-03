@@ -12,6 +12,7 @@ export interface MobileIdentity {
   profile: { display_name: string };
   modules: Record<'workspace' | 'control' | 'sales' | 'timesheet' | 'personal_timesheet', boolean>;
   sections: Record<'home' | 'people' | 'restaurants' | 'standards', boolean>;
+  control_self_start?: boolean;
   restaurants: Record<'control' | 'sales' | 'timesheet', { key: string; name: string }[]>;
 }
 
@@ -20,6 +21,8 @@ interface NativeSession {
   refresh(): Promise<SessionAccess | { signed_out: true }>;
   me(credentials: { access_token: string }): Promise<MobileIdentity>;
   workspace<K extends WorkspaceSection>(input: { access_token: string; section: K }): Promise<WorkspaceData[K]>;
+  control(input: { access_token: string; operation: string; body: Record<string, unknown> }): Promise<unknown>;
+  openControlPdf(input: { access_token: string; id: number }): Promise<void>;
   logout(): Promise<{ server_revoked: boolean }>;
 }
 

@@ -54,18 +54,21 @@ async function signInFixture(page: Page, role: MobileRole, scenario = 'default')
     data.home.notifications = [];
   }
   await page.addInitScript(({ identity, data, scenario }) => {
-    type Method = 'login' | 'refresh' | 'me' | 'workspace' | 'logout';
+    type Method = 'login' | 'refresh' | 'me' | 'workspace' | 'logout' | 'control';
     const calls: string[] = [];
     let attempts = 0;
     Object.assign(window, {
       androidBridge: {}, fixtureCalls: calls,
       Capacitor: {
-        PluginHeaders: [{ name: 'MobileSession', methods: ['refresh', 'me', 'workspace', 'logout', 'login'].map(name => ({ name, rtype: 'promise' })) }],
+        PluginHeaders: [{ name: 'MobileSession', methods: ['refresh', 'me', 'workspace', 'logout', 'login', 'control'].map(name => ({ name, rtype: 'promise' })) }],
         async nativePromise(_plugin: string, method: Method, input?: { section: keyof WorkspaceData }) {
           if (method === 'refresh' && scenario === 'signed_out') return { signed_out: true };
           if (method === 'refresh' || method === 'login') return { access_token: 'fixture', expires_in: 900 };
           if (method === 'me') return identity;
           if (method === 'logout') return { server_revoked: true };
+          if (method === 'control') return { checks: [{ id: 713, definition: { title: data.control.checks[0].title, sections: [] },
+            restaurant_key: 'demo', restaurant_name: data.control.checks[0].restaurant, due_at: data.control.checks[0].due_at,
+            completed_at: null, can_complete: true }] };
           if (!input) throw new Error('section required');
           calls.push(input.section);
           if (input.section === 'home' && attempts++ === 0 && scenario !== 'default' && scenario !== 'empty') {

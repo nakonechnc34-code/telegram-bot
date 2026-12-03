@@ -126,6 +126,12 @@ async def stand(key, cert, port):
                 "restaurant_key": restaurant, "template_id": template["id"], "version": template["version"],
                 "due_at": "2090-01-01T12:00:00+03:00",
             }, tokens["control"], 201)
+            audit_template = await post("templates/save", {
+                "title": f"Пилотный аудит CONTROL {restaurant}", "category": "audit", "receipt_required": True,
+                "sections": [{"title": "Зал", "questions": [{"text": "Чистые столы", "type": "yes_no_na",
+                    "weight": 1, "required": True, "comment_required": True, "photo_required": True,
+                    "create_task": True}]}],
+            }, tokens["desktop"], 200)
         async with get_pool().acquire() as conn:
             task = await conn.fetchval("""
                 INSERT INTO control_tasks(check_id,question_key,description,assignee_id)
@@ -136,7 +142,7 @@ async def stand(key, cert, port):
                 INSERT INTO control_notifications(recipient_id,restaurant_key,event_kind,source_id)
                 VALUES((SELECT user_id FROM users WHERE login=$1),$2,'task_assigned',$3)
             """, account["login"], restaurant, task)
-        yield {"origin": origin, "restaurant": restaurant, "check": check["id"], "account": account,
+        yield {"origin": origin, "restaurant": restaurant, "check": check["id"], "audit_template": audit_template["id"], "account": account,
                **{name: tokens[name] for name in ("control", "sales", "timesheet")}}
     finally:
         await runner.cleanup()

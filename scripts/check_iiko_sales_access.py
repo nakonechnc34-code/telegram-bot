@@ -49,6 +49,13 @@ class ProbeError(Exception):
     """A message safe to display without disclosing API responses."""
 
 
+
+class ProbeHTTPError(ProbeError):
+    def __init__(self, message, *, status, retry_after=False):
+        super().__init__(message)
+        self.status = status
+        self.retry_after = retry_after
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
@@ -223,7 +230,7 @@ def iiko_request(opener, idx: int, payload: dict[str, Any], token: str | None = 
     trace = _RequestTrace() if getattr(opener, "iiko_measure_phases", False) is True else None
     context_token = _active_trace.set(trace) if trace is not None else None
 
-    def failure(reason: str, message: str, *, status: int | None = None) -> ProbeError:
+    def failure(reason: str, message: str, *, status: int | None = None, retry_after=False) -> ProbeError:
         # Never log exception strings, URLs from the response, headers, or payloads.
         logger.warning(
             "iiko_request_failed endpoint=%s reason=%s http_status=%s elapsed_ms=%d timeout_s=%s",
@@ -234,7 +241,8 @@ def iiko_request(opener, idx: int, payload: dict[str, Any], token: str | None = 
                 "iiko_manual_phase endpoint=%s result=%s phase=%s http_status=%s phases_ms=%s",
                 path, reason, trace.phase, trace.status, trace.summary(),
             )
-        return ProbeError(f"{stage}: {message}")
+        text = f"{stage}: {message}"
+        return ProbeError(text) if status is None else ProbeHTTPError(text, status=status, retry_after=retry_after)
 
     try:
         with opener.open(request, timeout=timeout) as response:
@@ -265,8 +273,9 @@ def iiko_request(opener, idx: int, payload: dict[str, Any], token: str | None = 
             429: "превышен лимит запросов; повторите позже",
             503: "метод iiko временно недоступен",
         }.get(status, "проверьте доступность iiko и настройки доступа")
+        retry_after = error.headers is not None and error.headers.get("Retry-After") is not None
         error.close()
-        raise failure("http_error", f"HTTP {status}, {tip}.", status=status) from None
+        raise failure("http_error", f"HTTP {status}, {tip}.", status=status, retry_after=retry_after) from None
     except (OSError, http.client.HTTPException) as error:
         cause = error.reason if isinstance(error, urllib.error.URLError) else error
         if isinstance(cause, TimeoutError):
@@ -338,6 +347,26 @@ def report_columns(columns):
         raise ProbeError("Поля отчёта продаж: iiko вернул неоднозначные поля.")
     return columns
 
+
+
+def sales_report_columns(opener, token, *, timeout=MANUAL_METADATA_TIMEOUT):
+    """Retry only an explicit 503 for the read-only SALES field catalog."""
+    deadline = time.monotonic() + timeout
+    try:
+        columns = iiko_request(opener, 2, {"reportType": "SALES"}, token, timeout=timeout)
+    except ProbeHTTPError as error:
+        # Never retry auth, report execution, connection failures or provider throttling.
+        # If iiko supplies Retry-After, leave the timing to the next independent attempt.
+        delay = 0.4
+        if error.status != 503 or error.retry_after or deadline - time.monotonic() <= delay + 1:
+            raise
+        time.sleep(delay)
+        remaining = deadline - time.monotonic()
+        if remaining <= 1:
+            raise
+        logger.info("iiko_sales_columns event=retry_after_503")
+        columns = iiko_request(opener, 2, {"reportType": "SALES"}, token, timeout=remaining)
+    return report_columns(columns)
 
 def check_access(values: dict[str, str], *, timeout: int = 15) -> tuple[int, int]:
     with manual_session() as opener:

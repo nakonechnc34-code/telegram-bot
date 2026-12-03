@@ -411,3 +411,43 @@ def test_saved_olap_validates_shape_and_bounds_the_list(monkeypatch, reply, vali
     else:
         with pytest.raises(probe.ProbeError, match="Сохранённые OLAP-отчёты"):
             probe.check_saved_olap(VALUES)
+
+
+@pytest.mark.parametrize("first_status,retry_after,second_status,expected_calls", [
+    (503, None, None, 2),
+    (503, None, 503, 2),
+    (503, "60", None, 1),
+    (429, None, None, 1),
+    (403, None, None, 1),
+])
+def test_sales_metadata_retries_only_explicit_503_without_retry_after(
+    monkeypatch, first_status, retry_after, second_status, expected_calls,
+):
+    def reply(status, retry=None):
+        headers = Message()
+        if retry is not None:
+            headers["Retry-After"] = retry
+        return urllib.error.HTTPError(probe.ORIGIN, status, "not reflected to user", headers, None)
+
+    cols = [{"name": "OpenDate.Typed"}]
+    fixture = Transport(reply(first_status, retry_after), reply(second_status) if second_status else cols)
+    delays = []
+    monkeypatch.setattr(probe.time, "sleep", delays.append)
+    succeeds = first_status == 503 and retry_after is None and second_status is None
+    if succeeds:
+        assert probe.sales_report_columns(fixture, "fixture-token") == cols
+    else:
+        with pytest.raises(probe.ProbeHTTPError):
+            probe.sales_report_columns(fixture, "fixture-token")
+    assert len(fixture.calls) == expected_calls
+    assert delays == ([0.4] if expected_calls == 2 else [])
+    assert all(item.selector == probe.CHECKS[2][0] and json.loads(item.data) == {"reportType": "SALES"}
+               for item, _ in fixture.calls)
+
+
+def test_sales_metadata_never_retries_timeout(monkeypatch):
+    fixture = Transport(TimeoutError("fixture"), [{"name": "OpenDate.Typed"}])
+    monkeypatch.setattr(probe.time, "sleep", lambda _: pytest.fail("A timeout must not trigger retry"))
+    with pytest.raises(probe.ProbeError, match="не ответил вовремя"):
+        probe.sales_report_columns(fixture, "fixture-token")
+    assert len(fixture.calls) == 1

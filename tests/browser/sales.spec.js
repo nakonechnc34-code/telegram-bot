@@ -1005,8 +1005,8 @@ test('Sales checks a saved restaurant card without re-entering the iiko name or 
     if(path==='/api/sales/iiko/source-preview'){
       received=route.request().postDataJSON();
       return route.fulfill({json:{success:true,day:received.day,restaurant_name:'Беляево',revenue:'81.41',
-        excel_comparison:{status:'matched',different_groups:0},
-        rows:[{hour:10,payment_method:'Карта',revenue:'81.41'}]}});
+        excel_comparison:{status:'matched',different_groups:0,ignored_zero_rows:1},
+        rows:[{hour:10,payment_method:'Карта',revenue:'81.41'},{hour:13,payment_method:'Без оплаты',revenue:'0.00'}]}});
     }
     return route.fulfill({json:{success:true,data:path==='/api/sales/order-type-settings'?{}:[]}});
   });
@@ -1022,5 +1022,7 @@ test('Sales checks a saved restaurant card without re-entering the iiko name or 
   await form.getByRole('button',{name:'Показать по часам и оплатам'}).click();
   await expect(form).toContainText('Выручка по часам и оплатам совпала с Excel.');
   await expect(form.getByRole('caption')).toContainText('Беляево');
+  await expect(form).toContainText('не считаются расхождением: 1');
+  await expect(form.getByRole('cell',{name:'Без оплаты',exact:true})).toBeVisible();
   expect(received).toEqual({restaurant_key:'a',day:'2026-12-02',breakdown:true});
 });

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from contextvars import ContextVar
+from copy import deepcopy
 
 import getpass
+import hmac
 import http.client
 import json
 import logging
@@ -22,6 +24,9 @@ import warnings
 ORIGIN = "https://api-ru.iiko.services"
 MAX_RESPONSE = 1_048_576
 MANUAL_METADATA_TIMEOUT = 15
+_MANUAL_FIELDS_TTL = 300
+_cache_hmac_key = os.urandom(32)
+_manual_fields_cache: tuple[bytes, float, list[dict]] | None = None
 logger = logging.getLogger(__name__)
 CHECKS = (
     ("/api/v2/access_token", "Авторизация"),
@@ -199,14 +204,40 @@ def report_token(auth):
     return token
 
 
-def probe(opener, values: dict[str, str], *, timeout: int = 15) -> tuple[int, int]:
+def _manual_fields_scope(values: dict[str, str]) -> bytes:
+    payload = json.dumps(values, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hmac.digest(_cache_hmac_key, payload, "sha256")
+
+
+def cached_manual_report_columns(values: dict[str, str]) -> list[dict] | None:
+    # Single entry, process-local. Do not retain tokens or the original credentials.
+    entry = _manual_fields_cache
+    if entry is None:
+        return None
+    scope, expires_at, columns = entry
+    if time.monotonic() >= expires_at or not hmac.compare_digest(scope, _manual_fields_scope(values)):
+        return None
+    logger.info("iiko_manual_fields_cache result=hit")
+    return deepcopy(columns)
+
+
+def _remember_manual_report_columns(values: dict[str, str], columns: list[dict]) -> None:
+    global _manual_fields_cache
+    _manual_fields_cache = (
+        _manual_fields_scope(values), time.monotonic() + _MANUAL_FIELDS_TTL, deepcopy(columns),
+    )
+
+
+def probe(opener, values: dict[str, str], *, timeout: int = 15, cache_manual_fields: bool = False) -> tuple[int, int]:
     token = report_token(iiko_request(opener, 0, values, timeout=timeout))
     catalog = iiko_request(opener, 1, {"returnAdditionalInfo": False, "includeDisabled": False}, token, timeout=timeout)
     organizations = catalog.get("organizations") if isinstance(catalog, dict) else None
     if not isinstance(organizations, list) or not organizations:
         raise ProbeError("Рестораны: iiko не вернул действующих организаций для этого ключа.")
-    columns = iiko_request(opener, 2, {"reportType": "SALES"}, token, timeout=timeout)
-    return len(organizations), len(report_columns(columns))
+    columns = report_columns(iiko_request(opener, 2, {"reportType": "SALES"}, token, timeout=timeout))
+    if cache_manual_fields:
+        _remember_manual_report_columns(values, columns)
+    return len(organizations), len(columns)
 
 
 def report_columns(columns):
@@ -221,7 +252,7 @@ def report_columns(columns):
 
 
 def check_access(values: dict[str, str], *, timeout: int = 15) -> tuple[int, int]:
-    return probe(manual_opener(), values, timeout=timeout)
+    return probe(manual_opener(), values, timeout=timeout, cache_manual_fields=True)
 
 
 def main() -> int:

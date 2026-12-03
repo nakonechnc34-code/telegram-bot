@@ -67,6 +67,7 @@ from routes.academy import routes as academy_routes
 from routes.sales import routes as sales_routes
 from routes.control import routes as control_routes, schedule_worker
 from routes.mobile_auth import routes as mobile_auth_routes
+from routes.mobile_workspace import routes as mobile_workspace_routes
 from utils.mobile_sessions import has_mobile_bearer
 from routes.control_email import routes as control_email_routes, email_worker
 
@@ -572,6 +573,7 @@ app = web.Application(
 
 app.add_routes(auth_routes)
 app.add_routes(mobile_auth_routes)
+app.add_routes(mobile_workspace_routes)
 app.add_routes(users_routes)
 app.add_routes(medbooks_routes)
 app.add_routes(timesheet_routes)

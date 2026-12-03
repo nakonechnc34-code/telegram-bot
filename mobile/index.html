@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="color-scheme" content="light">
-  <meta name="theme-color" content="#f5ecde">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f6f1e8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-src 'none'; object-src 'none'">
   <link rel="icon" href="./wokker-one-mark.svg" type="image/svg+xml">
   <title>WOKKER ONE</title>
@@ -13,8 +13,8 @@
 <body>
   <div class="shell">
     <header class="top">
-      <a class="wordmark" href="#login" aria-label="WOKKER ONE — вход">WOKKER <b>ONE</b></a>
-      <span class="channel">Пилотная версия</span>
+      <a class="wordmark" href="#login" aria-label="WOKKER ONE"><img src="./wokker-one-mark.svg" width="31" height="31" alt=""> <span>WOKKER <b>ONE</b></span></a>
+      <a class="account-link" href="#more" aria-label="Профиль и настройки" hidden></a>
     </header>
     <main>
       <section id="login" class="view" aria-labelledby="login-title">
@@ -38,32 +38,9 @@
           </div>
         </div>
       </section>
-      <section id="workspace" class="view" aria-labelledby="workspace-title" hidden>
-        <div class="welcome compact">
-          <h1 id="workspace-title" tabindex="-1">Рабочее пространство</h1>
-          <p id="workspace-name"></p>
-        </div>
-        <div class="card locked">
-          <ul id="modules" aria-label="Доступные модули"></ul>
-          <p id="no-modules" hidden>Рабочие модули пока недоступны для вашей роли.</p>
-          <button type="button" class="secondary" id="exit-workspace">Выйти из аккаунта</button>
-        </div>
-      </section>
-      <section id="profile" class="view" aria-labelledby="profile-title" hidden>
-        <div class="welcome compact">
-          <h1 id="profile-title" tabindex="-1">Профиль</h1>
-          <p id="profile-name"></p>
-        </div>
-        <div class="card profile-card">
-          <span id="profile-role"></span>
-          <button type="button" class="secondary" id="exit-profile">Выйти из аккаунта</button>
-        </div>
-      </section>
+      <div id="workspace" class="view" hidden></div>
     </main>
-    <nav class="tabs" aria-label="Разделы приложения" hidden>
-      <a href="#workspace"><span class="tab-icon grid" aria-hidden="true"></span>Работа</a>
-      <a href="#profile"><span class="tab-icon person" aria-hidden="true"></span>Профиль</a>
-    </nav>
+    <nav class="tabs" aria-label="Разделы приложения" hidden></nav>
   </div>
 </body>
 </html>

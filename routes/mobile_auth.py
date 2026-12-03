@@ -6,7 +6,7 @@ import db
 from middleware.auth import require_admin, require_super_admin
 from middleware.rate_limit import get_client_ip
 from routes.auth import _sync_get_user_by_login
-from utils.mobile_access import capabilities, restaurant_rows, role_for
+from utils.mobile_access import capabilities, restaurant_rows, role_for, workspace_sections
 from utils.mobile_sessions import eligible, issue_session, resolve_mobile_user, rotate_or_revoke
 from utils.security import _check_rate_limit, _reset_rate_limit, validate_login_data, verify_password
 
@@ -93,6 +93,7 @@ async def me(request):
         "role": role,
         "profile": {"display_name": "Тайный гость" if role == "guest" else user["full_name"]},
         "modules": modules,
+        "sections": workspace_sections(user, modules),
         "restaurants": restaurants,
     })
 

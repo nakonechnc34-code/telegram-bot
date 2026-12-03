@@ -67,6 +67,19 @@ public class MobileSessionPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void workspace(PluginCall call) {
+        submit(call, store -> {
+            String access = call.getString("access_token", "");
+            String section = call.getString("section", "");
+            if (!access.matches("wma_[A-Za-z0-9_-]{43}")) throw new SessionFailure("invalid_session");
+            if (!section.matches("home|people|restaurants|standards|control|sales|timesheet|personal_timesheet")) {
+                throw new SessionFailure("forbidden");
+            }
+            return JSObject.fromJSONObject(request("/workspace/" + section, null, access));
+        });
+    }
+
+    @PluginMethod
     public void logout(PluginCall call) {
         submit(call, store -> {
             String token;
@@ -147,6 +160,7 @@ public class MobileSessionPlugin extends Plugin {
             int status = connection.getResponseCode();
             if (status == 400 && path.equals("/session/login")) throw new SessionFailure("invalid_credentials");
             if (status == 401) throw new SessionFailure(path.equals("/session/login") ? "invalid_credentials" : "invalid_session");
+            if (status == 403) throw new SessionFailure("forbidden");
             if (status == 429) throw new SessionFailure("too_many_attempts");
             if (status == 503) throw new SessionFailure("mobile_unavailable");
             String contentType = connection.getContentType();

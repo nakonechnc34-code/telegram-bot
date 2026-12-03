@@ -36,7 +36,7 @@ async def fixture(conn):
         "hr": ("HR", True, False, {"control_access": True}),
         "territory": ("Территориальный управляющий", True, False,
                       {"sales_access": True, "timesheet_access": True, "control_access": True, "control_view_all": True}),
-        "shift": ("УС", True, False, {"control_access": True, "control_view_all": True, "sales_access": True}),
+        "shift": ("Управляющий сменой", True, False, {"control_access": True, "control_view_all": True, "sales_access": True}),
         "employee": ("Сотрудник", False, False, {}),
         "guest": ("Тайный гость", False, False, {"control_access": True, "sales_access": True}),
         "other": ("Сотрудник", False, False, {}),
@@ -193,6 +193,75 @@ async def authorization(client, pool, users, restaurants, checks):
     await request(client, "GET", PREFIX + "/me", 401, token=tokens["territory"])
 
 
+
+async def workspace_access(client, pool, users, restaurants, checks):
+    labels = {"own": "Свой материал", "foreign": "Чужой материал", "closed": "Скрытый материал"}
+    for kind in ("news", "standards"):
+        async with pool.acquire() as conn:
+            for fixture, title in labels.items():
+                await conn.execute(f"""
+                    INSERT INTO {kind}(title,body,restaurant_key,status) VALUES($1,'<p>Памятка</p>',$2,'published')
+                """, title, restaurants[fixture])
+            await conn.execute(f"INSERT INTO {kind}(title,body,status) VALUES('Публикация компании','Материал','published')")
+            await conn.execute(f"INSERT INTO {kind}(title,body,status) VALUES('Черновик','Материал','pending')")
+            await conn.execute(f"""
+                INSERT INTO {kind}(title,body,restaurant_key,status) VALUES('Материал офиса','Материал','office','published')
+            """)
+
+    task_id = await pool.fetchval("""
+        INSERT INTO control_tasks(check_id,question_key,description,assignee_id)
+        VALUES($1,'0:0','Служебная задача',$2) RETURNING id
+    """, checks["own"], users["shift"]["id"])
+    await pool.execute("""
+        INSERT INTO control_notifications(recipient_id,restaurant_key,event_kind,source_id)
+        VALUES($1,$2,'task_assigned',$3)
+    """, users["shift"]["id"], restaurants["own"], task_id)
+    await pool.execute("""
+        INSERT INTO control_notifications(recipient_id,restaurant_key,event_kind,source_id)
+        VALUES($1,$2,'check_assigned',$3),($1,$4,'check_assigned',$5)
+    """, users["shift"]["id"], restaurants["own"], checks["guest"], restaurants["foreign"], checks["foreign"])
+
+    path = PREFIX + "/workspace/"
+    for role, user in users.items():
+        token = (await login(client, user))["access_token"]
+        me = await request(client, "GET", PREFIX + "/me", 200, token=token)
+        sees_team = role in ("super_admin", "hr", "territory", "shift")
+        assert me["sections"]["people"] is sees_team
+        if role == "guest":
+            for section in ("home", "people", "restaurants", "standards", "sales", "timesheet", "personal_timesheet"):
+                await request(client, "GET", path + section, 403, token=token)
+            assigned = await request(client, "GET", path + "control", 200, token=token)
+            assert len(assigned["checks"]) == 1
+            assert set(assigned["checks"][0]) == {"title", "restaurant", "due_at", "complete"}
+            continue
+        home = await request(client, "GET", path + "home", 200, token=token)
+        standards = await request(client, "GET", path + "standards", 200, token=token)
+        standard_titles = {item["title"] for item in standards["standards"]}
+        assert "Публикация компании" in standard_titles
+        assert labels["closed"] not in standard_titles
+        assert "Черновик" not in standard_titles
+        assert "Материал офиса" not in standard_titles
+        assert (labels["foreign"] in standard_titles) is (role in ("super_admin", "hr", "other"))
+        assert (labels["own"] in standard_titles) is (role != "other")
+        assert ("metrics" in home) is sees_team
+        data = await request(client, "GET", path + "people", 200 if sees_team else 403, token=token)
+        if sees_team:
+            names = {item["name"] for item in data["people"]}
+            assert users["guest"]["name"] not in names
+            assert set(data["people"][0]) == {"name", "position", "restaurant"}
+            assert (users["other"]["name"] in names) is (role in ("super_admin", "hr"))
+        if role == "shift":
+            assert [item["title"] for item in home["tasks"]] == ["Служебная задача"]
+            assert [item["kind"] for item in home["notifications"]] == ["task_assigned"]
+        if role == "super_admin":
+            current = await request(client, "GET", path + "restaurants", 200, token=token)
+            assert {item["name"] for item in current["restaurants"]}.isdisjoint({"closed", "Офис"})
+            timesheet = await request(client, "GET", path + "timesheet", 200, token=token)
+            assert "Офис" in {item["name"] for item in timesheet["restaurants"]}
+        if not me["modules"]["sales"]:
+            await request(client, "GET", path + "sales", 403, token=token)
+    await request(client, "GET", path + "home", 401)
+
 async def lifecycle(client, pool, users):
     user = users["employee"]
     first = await login(client, user)
@@ -259,6 +328,7 @@ def test_native_authentication_and_module_isolation(monkeypatch):
             async with pool.acquire() as conn:
                 users, restaurants, checks = await fixture(conn)
             async with TestClient(TestServer(app)) as client:
+                await workspace_access(client, pool, users, restaurants, checks)
                 await authorization(client, pool, users, restaurants, checks)
                 await lifecycle(client, pool, users)
         finally:

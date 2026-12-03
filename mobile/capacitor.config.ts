@@ -12,6 +12,7 @@ const config: CapacitorConfig = {
     cleartext: false,
   },
   plugins: {
+    SystemBars: { insetsHandling: 'css', initialViewportFitValueHint: 'cover' },
     SplashScreen: {
       launchAutoHide: true,
       launchShowDuration: 450,

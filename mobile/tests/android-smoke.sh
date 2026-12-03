@@ -17,7 +17,8 @@ adb shell am start -W -n "$app/.MainActivity"
 
 find_label() {
   local label="$1"
-  for _ in {1..20}; do
+  local attempt size width height
+  for attempt in {1..20}; do
     if adb shell uiautomator dump /data/local/tmp/wokker-one-ui.xml >/dev/null 2>&1 &&
         adb exec-out cat /data/local/tmp/wokker-one-ui.xml > "$dump"; then
       if python3 - "$dump" "$label" <<'PY'
@@ -48,6 +49,16 @@ PY
         return 0
       fi
     fi
+    case "$label" in
+      'Версия приложения 0.3.0'|'Тёмная'|'Выйти из аккаунта')
+        if [[ "$attempt" == 3 ]]; then
+          size=$(adb shell wm size | tail -1 | awk '{print $NF}')
+          width=${size%x*}
+          height=${size#*x}
+          adb shell input swipe "$((width / 2))" "$((height * 3 / 4))" "$((width / 2))" "$((height / 3))" 320
+        fi
+        ;;
+    esac
     sleep 1
   done
   printf 'Label not found on Android: %s\n' "$label" >&2
@@ -71,6 +82,13 @@ tap_label() {
   adb shell input tap "$x" "$y"
 }
 
+screenshot() {
+  if [[ -n "${WOKKER_SCREENSHOTS_DIR:-}" ]]; then
+    mkdir -p "$WOKKER_SCREENSHOTS_DIR"
+    adb exec-out screencap -p > "$WOKKER_SCREENSHOTS_DIR/$1.png"
+  fi
+}
+
 sign_in() {
   tap_label 'edit:0'
   adb shell input text "$login"
@@ -78,9 +96,8 @@ sign_in() {
   adb shell input text "$password"
   adb shell input keyevent 4
   tap_label 'Войти'
-  find_label 'Рабочее пространство' >/dev/null
   find_label 'Тестовый сотрудник' >/dev/null
-  find_label 'CONTROL' >/dev/null
+  find_label 'Новости компании' >/dev/null
 }
 
 restart() {
@@ -96,13 +113,30 @@ with open(sys.argv[1]) as stream:
 print(account["login"], account["password"])
 PYDATA
 )
+find_label 'Вход в WOKKER ONE' >/dev/null
+screenshot 01-login
 sign_in
+screenshot 02-home-light
 adb shell run-as "$app" cat shared_prefs/wokker_mobile_session.xml | python3 -c   'import sys; s=sys.stdin.read(); assert "encrypted_refresh" in s and "wmr_" not in s and "wma_" not in s'
 
-tap_label 'Профиль'
-find_label 'Супер-администратор' >/dev/null
+tap_label 'Персонал'
+find_label 'Сотрудник А' >/dev/null
+screenshot 03-people
+tap_label 'Рестораны'
+find_label 'Учебный ресторан' >/dev/null
+screenshot 04-restaurants
 adb shell input keyevent 4
-find_label 'Рабочее пространство' >/dev/null
+find_label 'Сотрудник А' >/dev/null
+tap_label 'Стандарты'
+find_label 'Открытие ресторана' >/dev/null
+screenshot 05-standards
+tap_label 'Ещё'
+tap_label 'Тёмная'
+screenshot 06-more-dark
+find_label 'Версия приложения 0.3.0' >/dev/null
+tap_label 'Главная'
+find_label 'Новости компании' >/dev/null
+screenshot 07-home-dark
 
 printf 'Valid HTTPS login and encrypted refresh verified. Testing offline restart.\n'
 adb reverse --remove tcp:18443
@@ -111,6 +145,7 @@ find_label 'Нет связи с сервером. Проверьте подкл
 adb reverse tcp:18443 tcp:18443
 tap_label 'Повторить подключение'
 find_label 'Тестовый сотрудник' >/dev/null
+tap_label 'Ещё'
 tap_label 'Выйти из аккаунта'
 find_label 'Вы вышли из аккаунта.' >/dev/null
 if adb shell run-as "$app" grep -q encrypted_refresh shared_prefs/wokker_mobile_session.xml; then
@@ -121,6 +156,7 @@ fi
 restart
 find_label 'Вход в WOKKER ONE' >/dev/null
 sign_in
+tap_label 'Ещё'
 tap_label 'Выйти из аккаунта'
 find_label 'Вы вышли из аккаунта.' >/dev/null
-printf 'Verified native TLS login, encrypted refresh, offline restart, restore, logout and re-login.\n'
+printf 'Verified native navigation, system Back, theme selection, TLS login, encrypted refresh, offline restart, restore, logout and re-login.\n'

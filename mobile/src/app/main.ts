@@ -2,12 +2,8 @@ import '../ui/shell.css';
 import { nativeSession, sessionErrorCode } from '../platform/session.ts';
 import type { MobileIdentity, SessionAccess } from '../platform/session.ts';
 
-const views = new Map(
-  [...document.querySelectorAll<HTMLElement>('.view')].map(view => [view.id, view]),
-);
-const tabs = document.querySelectorAll<HTMLAnchorElement>('.tabs a');
-const navbar = document.querySelector<HTMLElement>('.tabs')!;
-const profileTab = navbar.querySelector<HTMLAnchorElement>('a[href="#profile"]')!;
+import { createWorkspace } from '../ui/workspace.ts';
+
 const form = document.querySelector<HTMLFormElement>('#login-form')!;
 const login = document.querySelector<HTMLInputElement>('#username')!;
 const password = document.querySelector<HTMLInputElement>('#password')!;
@@ -15,17 +11,6 @@ const loginButton = form.querySelector<HTMLButtonElement>('button')!;
 const status = document.querySelector<HTMLElement>('#login-note')!;
 const retry = document.querySelector<HTMLButtonElement>('#retry')!;
 const forget = document.querySelector<HTMLButtonElement>('#forget')!;
-const modules = document.querySelector<HTMLElement>('#modules')!;
-const noModules = document.querySelector<HTMLElement>('#no-modules')!;
-
-const roles = {
-  super_admin: 'Супер-администратор', hr: 'HR', territory: 'Территориальный управляющий',
-  shift: 'Управляющий сменой', employee: 'Сотрудник', guest: 'Тайный гость',
-};
-const labels = {
-  workspace: 'Рабочее пространство', control: 'CONTROL', sales: 'SALES',
-  timesheet: 'Табель', personal_timesheet: 'Мой табель',
-};
 const errors: Record<string, string> = {
   invalid_credentials: 'Проверьте логин и пароль. Доступ также мог быть отозван.',
   invalid_session: 'Сессия завершена. Войдите снова.',
@@ -42,20 +27,7 @@ let identity: MobileIdentity | null = null;
 let busy = false;
 let reconnect = false;
 
-function showView(moveFocus = false) {
-  const view = identity
-    ? location.hash === '#profile' && identity.role !== 'guest' ? 'profile' : 'workspace'
-    : 'login';
-
-  for (const [id, section] of views) section.hidden = id !== view;
-  for (const tab of tabs) {
-    if (tab.hash === '#' + view) tab.setAttribute('aria-current', 'page');
-    else tab.removeAttribute('aria-current');
-  }
-  navbar.hidden = !identity;
-  profileTab.hidden = identity?.role === 'guest';
-  if (moveFocus) views.get(view)?.querySelector('h1')?.focus();
-}
+const workspace = createWorkspace(() => void logout(), () => void restoreStatus());
 
 function controls() {
   const disabled = !nativeSession || busy || reconnect;
@@ -68,22 +40,9 @@ function controls() {
   retry.disabled = forget.disabled = busy;
 }
 
-function renderIdentity(current: MobileIdentity | null) {
+function renderIdentity(current: MobileIdentity | null, focus = false) {
   identity = current;
-  modules.replaceChildren();
-  document.querySelector('#workspace-name')!.textContent = current?.profile.display_name ?? '';
-  document.querySelector('#profile-name')!.textContent = current?.profile.display_name ?? '';
-  document.querySelector('#profile-role')!.textContent = current ? roles[current.role] : '';
-  if (current) {
-    for (const key of Object.keys(labels) as Array<keyof typeof labels>) {
-      if (!current.modules[key] || (key === 'personal_timesheet' && current.modules.timesheet)) continue;
-      const item = document.createElement('li');
-      item.textContent = labels[key];
-      modules.append(item);
-    }
-  }
-  noModules.hidden = modules.childElementCount > 0;
-  showView();
+  workspace.setIdentity(current, access, focus);
 }
 
 function showError(error: unknown, savedSession: boolean) {
@@ -142,8 +101,8 @@ form.addEventListener('submit', async event => {
     const current = await nativeSession.me({ access_token: access.access_token });
     login.value = '';
     status.textContent = '';
-    history.replaceState(null, '', '#workspace');
-    renderIdentity(current);
+    history.replaceState(null, '', current.role === 'guest' ? '#control' : '#home');
+    renderIdentity(current, true);
   } catch (error) {
     showError(error, access !== null);
   } finally {
@@ -176,11 +135,9 @@ async function logout() {
   }
 }
 
-for (const id of ['exit-workspace', 'exit-profile', 'forget']) {
-  document.getElementById(id)?.addEventListener('click', () => void logout());
-}
+forget.addEventListener('click', () => void logout());
 retry.addEventListener('click', () => void restoreStatus());
-window.addEventListener('hashchange', () => showView(true));
+window.addEventListener('hashchange', () => workspace.show(true));
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden && (identity || reconnect)) void restoreStatus();
 });
@@ -188,5 +145,5 @@ window.setInterval(() => {
   if (!document.hidden && identity) void restoreStatus();
 }, 30_000);
 controls();
-showView();
+workspace.show();
 void restoreStatus();

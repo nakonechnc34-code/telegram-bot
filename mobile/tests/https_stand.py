@@ -34,6 +34,18 @@ async def seed(pool):
                VALUES ($1,'Тестовый сотрудник',$2,'HR',$3,TRUE,TRUE,$4)""",
             uid, login, restaurant, hash_password(password),
         )
+        await db.execute("""
+            INSERT INTO news(title,body,restaurant_key,status) VALUES
+            ('Обновление стандартов открытия','В разделе «Стандарты» опубликована памятка по открытию ресторана.',$1,'published')
+        """, restaurant)
+        await db.execute("""
+            INSERT INTO standards(title,body,category,restaurant_key,status) VALUES
+            ('Открытие ресторана','Подготовьте зал и проверьте кассу перед открытием.','Операции',$1,'published')
+        """, restaurant)
+        await db.execute("""
+            INSERT INTO users(full_name,login,position,restaurant_key) VALUES
+            ('Сотрудник А',$1,'Кассир',$2),('Сотрудник Б',$3,'Повар',$2)
+        """, f"fixture-{run_id}-a", restaurant, f"fixture-{run_id}-b")
         for name, kind in (("desktop", "desktop"), ("control", "mobile")):
             await db.execute(
                 "INSERT INTO control_sessions(token_hash,user_id,client_kind) VALUES ($1,$2,$3)",
@@ -114,6 +126,16 @@ async def stand(key, cert, port):
                 "restaurant_key": restaurant, "template_id": template["id"], "version": template["version"],
                 "due_at": "2090-01-01T12:00:00+03:00",
             }, tokens["control"], 201)
+        async with get_pool().acquire() as conn:
+            task = await conn.fetchval("""
+                INSERT INTO control_tasks(check_id,question_key,description,assignee_id)
+                VALUES($1,'0:0','Проверить подготовку зала',(SELECT user_id FROM users WHERE login=$2))
+                RETURNING id
+            """, check["id"], account["login"])
+            await conn.execute("""
+                INSERT INTO control_notifications(recipient_id,restaurant_key,event_kind,source_id)
+                VALUES((SELECT user_id FROM users WHERE login=$1),$2,'task_assigned',$3)
+            """, account["login"], restaurant, task)
         yield {"origin": origin, "restaurant": restaurant, "check": check["id"], "account": account,
                **{name: tokens[name] for name in ("control", "sales", "timesheet")}}
     finally:

@@ -40,3 +40,17 @@ def restaurant_rows(rows, user, *, include_office=False):
              or (role == "territory" and row["territory_manager_id"] == user["user_id"])
              or (role == "shift" and row["key"] == user.get("restaurant_key")))
     ]
+
+
+def workspace_sections(user, modules):
+    role = role_for(user)
+    # Retain the portal's team visibility rule for shift managers.
+    sees_team = role in ("super_admin", "hr", "territory") or (
+        role == "shift" and "управляющий сменой" in (user.get("position") or "").lower()
+    )
+    return {
+        "home": modules["workspace"],
+        "people": sees_team,
+        "restaurants": modules["workspace"] and any(modules[key] for key in ("control", "sales", "timesheet")),
+        "standards": modules["workspace"],
+    }

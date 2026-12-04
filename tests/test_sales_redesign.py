@@ -278,7 +278,10 @@ def test_same_weekday_hourly_comparison_is_scoped_and_cutoff_exclusive():
 def test_mobile_report_state_survives_viewport_changes():
     assert "window.addEventListener('resize'" not in JS
     assert "function openReport(index)" in JS
-    assert "++state.dashboardRequest;" in JS.split("function openReport(index)", 1)[1].split("function renderReportCatalog", 1)[0]
+    assert "invalidateDashboardRequest();" in JS.split("function openReport(index)", 1)[1].split("function renderReportCatalog", 1)[0]
+    invalidation = JS.split("function invalidateDashboardRequest()", 1)[1].split("async function loadDashboard", 1)[0]
+    assert "++state.dashboardRequest;" in invalidation
+    assert "state.dashboardController?.abort();" in invalidation
     assert "sessionStorage.setItem('wokker_sales_report'" in JS
     assert "openReport(saved.index)" in JS
     assert "DOM.content.addEventListener('change',saveReportState)" in JS

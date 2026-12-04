@@ -37,7 +37,7 @@ for(const viewport of [{name:'desktop',width:1440,height:1000},{name:'tablet-lan
     await page.addInitScript(()=>sessionStorage.setItem('wokker_sales_token','synthetic-test-only'));
     await page.route('**/api/sales/**',route=>{
       const endpoint=new URL(route.request().url()).pathname;
-      if(endpoint==='/api/sales/me')return route.fulfill({json:{full_name:'Тестовый администратор',layout_scope:'999999'}});
+      if(endpoint==='/api/sales/me')return route.fulfill({json:{full_name:'Тестовый администратор',layout_scope:'999999',can_check_iiko:true}});
       let data=[];
       if(endpoint==='/api/sales/restaurants')data=restaurants;
       if(endpoint==='/api/sales/dashboard')data=dashboard;
@@ -53,7 +53,7 @@ for(const viewport of [{name:'desktop',width:1440,height:1000},{name:'tablet-lan
     await expect(page.locator('#sales-turnover-chart')).toBeVisible();
     const out=path.join(__dirname,'visual-results',viewport.name);
     await fs.mkdir(out,{recursive:true});
-    const sections=[['overview','#sales-turnover-chart'],['restaurants','#exec-analytics-result table'],['channels','#exec-analytics-result table'],['plans','#exec-plan-table'],['factors','#exec-analytics-result table'],['deviations','#exec-analytics-result table'],['discounts','#exec-analytics-result table'],['reports','.sales-report-catalog'],['imports','#import-from-panel'],['settings','#executive-method-search']];
+    const sections=[['overview','#sales-turnover-chart'],['restaurants','#exec-analytics-result table'],['channels','#exec-analytics-result table'],['plans','#exec-plan-table'],['factors','#exec-analytics-result table'],['deviations','#exec-analytics-result table'],['discounts','#exec-analytics-result table'],['reports','.sales-report-catalog'],['imports','#import-from-panel'],['settings','#sales-settings-payments > summary']];
     for(const [section,ready] of sections){
       if(section!=='overview'){
         if(await page.locator('#menu-toggle').isVisible())await page.locator('#menu-toggle').click();
@@ -68,8 +68,18 @@ for(const viewport of [{name:'desktop',width:1440,height:1000},{name:'tablet-lan
       await testInfo.attach(section,{path:screenshot,contentType:'image/png'});
       const overflow=await page.evaluate(()=>({viewport:document.documentElement.clientWidth,document:document.documentElement.scrollWidth}));
       expect.soft(overflow.document,section+' page horizontal overflow').toBeLessThanOrEqual(overflow.viewport+2);
-      await expect(page.locator('#btn-export')).toBeVisible();
-      await expect(page.getByRole('button',{name:'Экспорт CSV',exact:true})).toHaveCount(1);
+      if(section==='settings'){
+        await expect(page.locator('#btn-export')).toBeHidden();
+        await expect(page.locator('#sales-settings-payments')).toHaveJSProperty('open',false);
+        await page.locator(ready).click();
+        await expect(page.locator('#executive-method-search')).toBeVisible();
+        const expanded=path.join(out,'settings-payments.png');
+        await page.screenshot({path:expanded,fullPage:true,animations:'disabled'});
+        await testInfo.attach('settings-payments',{path:expanded,contentType:'image/png'});
+      }else{
+        await expect(page.locator('#btn-export')).toBeVisible();
+        await expect(page.getByRole('button',{name:'Экспорт CSV',exact:true})).toHaveCount(1);
+      }
       if(viewport.width<=600&&['imports','settings'].includes(section)){
         const controls=section==='imports'?page.locator('.sales-delete-import'):page.locator('.order-type-select');
         expect(await controls.count()).toBeGreaterThan(0);

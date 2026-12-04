@@ -273,3 +273,61 @@ def test_transport_diagnostic_requires_superadmin_and_shares_cooldown_without_se
     asyncio.run(run())
     credentials.assert_not_called()
     compare.assert_called_once_with()
+
+
+def test_receipt_metric_preview_is_superadmin_card_only_and_does_not_write(monkeypatch):
+    from contextlib import asynccontextmanager
+    from datetime import date, datetime
+    from decimal import Decimal
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 3, 10, tzinfo=tz)
+
+    class Request(dict):
+        app = None
+
+        async def json(self):
+            return self["body"]
+
+    read_card = AsyncMock(return_value={"name": "Беляево", "iiko_name": "Беляево iiko", "iiko_code": "БЛ"})
+    read_excel = AsyncMock(return_value=[
+        {"payment_method": "Карта", "total_amount": Decimal("20.40"),
+         "extra_data": {"opening_hour": 10, "check_count": 1, "reported_discount": Decimal("1.00")}},
+        {"payment_method": "Наличные", "total_amount": Decimal("21.00"),
+         "extra_data": {"opening_hour": 10, "check_count": 1, "reported_discount": Decimal("2.50")}},
+    ])
+    conn = Mock(fetchrow=read_card, fetch=read_excel)
+
+    @asynccontextmanager
+    async def acquire():
+        yield conn
+
+    pg_pool = Mock(return_value=Mock(acquire=acquire))
+    monkeypatch.setattr(sales.db, "get_pool", pg_pool)
+    monkeypatch.setattr(sales, "datetime", Clock)
+    access = AsyncMock(return_value={"is_super_admin": False})
+    monkeypatch.setattr(sales, "_sales_user", access)
+    monkeypatch.setattr(sales, "_iiko_next_check", 0)
+    monkeypatch.setattr(sales, "_iiko_check_running", False)
+    fetch = Mock(return_value={"revenue": "41.40", "checks": 1, "discount": "3.50", "fields": {}})
+    monkeypatch.setattr(sales.iiko_sales, "preview_receipt_metrics", fetch)
+
+    def call(**fields):
+        return sales.sales_iiko_source_preview(Request(body={"day": "2026-12-02", "receipt_metrics": True, **fields}))
+
+    async def run():
+        assert (await call(restaurant_key="belyaevo")).status == 403
+        access.return_value = {"is_super_admin": True}
+        assert (await call(name="Беляево", code="БЛ")).status == 400
+        assert (await call(restaurant_key="belyaevo", breakdown=True)).status == 400
+        pg_pool.assert_not_called()
+        result = await call(restaurant_key="belyaevo")
+        assert result.status == 200 and result.headers["Cache-Control"] == "no-store"
+        assert json.loads(result.text)["receipt_metrics"]["checks"] == 1
+        assert json.loads(result.text)["excel_reference"] == {"revenue": "41.40", "checks": 2, "discount": "3.50"}
+        fetch.assert_called_once_with("Беляево iiko", "БЛ", date(2026, 12, 2))
+        conn.execute.assert_not_called()
+
+    asyncio.run(run())

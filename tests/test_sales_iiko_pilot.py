@@ -468,3 +468,40 @@ def test_full_import_comparison_keeps_checks_discounts_and_offsetting_values():
         assert not iiko.compare_rows(reference, [*reference, {**zero, **changes}])[2]
     assert not iiko.compare_rows(reference, [*reference, {**zero, "total_amount": Decimal("1")},
                                                  {**zero, "total_amount": Decimal("-1")}])[2]
+
+
+@pytest.mark.parametrize("with_fields", [True, False])
+def test_receipt_metrics_are_requested_without_payment_grouping(monkeypatch, with_fields):
+    from scripts import check_iiko_sales_access as access
+
+    rms = "3daf2d20-59e7-48f4-a27a-8bbbfb55dca1"
+    labels = [(iiko.DAY_FIELD, "Учётный день"), (iiko.DEPARTMENT_ID, "Подразделение"),
+              (iiko.NET_FIELD, "Выручка"), ("Test.Payment", "Способ оплаты")]
+    if with_fields:
+        labels += [("Test.Receipts", "Количество чеков"), ("Test.Discounts", "Сумма скидок")]
+    cols = [{"name": field, "displayName": label, "canGroup": True, "canFilter": True,
+             "canAggregate": True} for field, label in labels]
+
+    def request(opener, idx, payload, token=None, **options):
+        if idx == 0:
+            return {"token": "test-token"}
+        if idx == 4:
+            return [{"children": [{"type": "DEPARTMENT", "name": "Беляево", "code": "БЛ", "iikoUid": rms}]}]
+        if idx == 2:
+            return cols
+        assert idx == 3
+        assert payload["groupByRowFields"] == [iiko.DAY_FIELD, iiko.DEPARTMENT_ID]
+        assert payload["aggregateFields"] == ([iiko.NET_FIELD, "Test.Receipts", "Test.Discounts"]
+                                               if with_fields else [iiko.NET_FIELD])
+        assert payload["filters"][-1]["values"] == [rms]
+        return {"data": [{iiko.DAY_FIELD: DAY.isoformat(), iiko.DEPARTMENT_ID: rms,
+                          iiko.NET_FIELD: Decimal("81941.20"), "Test.Receipts": 64,
+                          "Test.Discounts": Decimal("520.13")}]}
+
+    monkeypatch.setattr(access, "credentials", lambda **kwargs: {})
+    monkeypatch.setattr(access, "cached_manual_report_columns", lambda values: None)
+    monkeypatch.setattr(access, "iiko_request", request)
+    result = iiko.preview_receipt_metrics("Беляево", "БЛ", DAY, opener=object())
+    assert result == {"revenue": "81941.20", "checks": 64 if with_fields else None,
+                      "discount": "520.13" if with_fields else None,
+                      "fields": {"checks": "Test.Receipts", "discount": "Test.Discounts"} if with_fields else {}}

@@ -334,21 +334,71 @@ def test_automatic_cards_preserve_excel_and_incomplete_provider_results(monkeypa
                 assert [tuple(row) for row in rows] == [(previous_day, Decimal("47.20")), (DAY, Decimal("20.40"))]
                 assert await pool.fetchval("SELECT count(*) FROM sales_iiko_snapshots") == 1
 
-                # Exercise a database with iiko rows and daily summaries written by the old worker.
-                await pool.execute("""
-                    UPDATE sales_records
-                    SET quantity=1, discount_amount=0, extra_data=extra_data || '{"check_count":1,"reported_discount":0}'
-                    WHERE sale_date=$1
-                """, DAY)
-                await pool.execute("""
-                    UPDATE sales_daily_summary
-                    SET total_items_sold=2, total_transactions=2, avg_check=10.20 WHERE summary_date=$1
-                """, DAY)
-                await pool.execute(migration)
-                await pool.execute(migration)
-                await check_summaries()
         finally:
             await setup.execute(f'DROP SCHEMA "{schema}" CASCADE')
             await setup.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.skipif(not os.getenv("SALES_TEST_DSN"), reason="isolated PostgreSQL required")
+def test_unknown_metrics_migration_preserves_existing_iiko_and_excel_reports():
+    async def scenario():
+        schema = "sales_iiko_history_" + uuid4().hex
+        conn = await asyncpg.connect(os.environ["SALES_TEST_DSN"])
+        try:
+            await conn.execute(f'CREATE SCHEMA "{schema}"')
+            await conn.execute(f'SET search_path TO "{schema}"')
+            await conn.execute("""
+                CREATE TABLE restaurants (key text PRIMARY KEY);
+                CREATE TABLE users (user_id bigint PRIMARY KEY);
+                INSERT INTO restaurants VALUES ('a');
+            """)
+            db_dir = Path(__file__).resolve().parents[1] / "database"
+            for name in ("002_create_sales_tables.sql", "036_sales_iiko_pilot.sql"):
+                await conn.execute((db_dir / name).read_text())
+
+            imports = await conn.fetch("""
+                INSERT INTO sales_imports(restaurant_key,filename,file_path,status,rows_count)
+                VALUES ('a','Автоимпорт iikoCloud','','completed',1),
+                       ('a','archive.xlsx','archive.xlsx','completed',1)
+                RETURNING id, filename
+            """)
+            ids = {row["filename"]: row["id"] for row in imports}
+            iiko_import = ids["Автоимпорт iikoCloud"]
+            await conn.execute("""
+                INSERT INTO sales_iiko_snapshots(restaurant_key,sale_date,import_id,fingerprint)
+                VALUES ('a',$1,$2,'archived')
+            """, DAY, iiko_import)
+            await sales._save_records(conn, iiko_import, "a", [
+                {"sale_date": DAY, "payment_method": "Карта", "opening_hour": 13,
+                 "total_amount": Decimal("120.30"), "quantity": 3, "check_count": 3,
+                 "discount_amount": Decimal("7.50"), "reported_discount": 7.50},
+            ])
+            await sales._save_records(conn, ids["archive.xlsx"], "a", [
+                {"sale_date": DAY - timedelta(days=1), "payment_method": "Наличные", "opening_hour": 13,
+                 "total_amount": Decimal("47.20"), "quantity": 2, "check_count": 2,
+                 "discount_amount": Decimal("3.12"), "reported_discount": 3.12},
+            ])
+            await sales._recalc_summary(conn, "a")
+
+            async def history():
+                return (
+                    await conn.fetch("SELECT * FROM sales_imports ORDER BY id"),
+                    await conn.fetch("SELECT * FROM sales_records ORDER BY id"),
+                    await conn.fetch("SELECT * FROM sales_daily_summary ORDER BY id"),
+                    await conn.fetch("SELECT * FROM sales_iiko_snapshots ORDER BY sale_date"),
+                )
+
+            before = await history()
+            migration = (db_dir / "040_sales_iiko_unknown_metrics.sql").read_text()
+            await conn.execute(migration)
+            assert await history() == before
+            await conn.execute(migration)
+            assert await history() == before
+        finally:
+            await conn.execute("SET search_path TO public")
+            await conn.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+            await conn.close()
 
     asyncio.run(scenario())

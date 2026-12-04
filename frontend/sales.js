@@ -1119,6 +1119,7 @@
             const available=availableRestaurants();
             const selectedRestaurants=DOM.restaurantSelect.value?[DOM.restaurantSelect.value]:effectiveRestaurantKeys()??available.map(r=>r.key);
             const widgets=executiveOverviewWidgets(data);
+            const missingMetric=o.has_iiko_revenue?'Нет данных':'—';
             const options=available.map(r=>'<label class="rest-restaurant-option"><input type="checkbox" class="rest-restaurant-check" value="'+esc(r.key)+'" '+(selectedRestaurants.includes(r.key)?'checked':'')+'><span>'+esc(r.name)+'</span></label>').join('');
             DOM.content.innerHTML=
                 '<div class="sales-v2-dashboard v47-overview">'+
@@ -1129,9 +1130,9 @@
                   kpi('change','↗','Изменение ТО',total==null||prior.total_sales==null?'—':money(total-prior.total_sales),'Было '+(prior.total_sales==null?'—':money(prior.total_sales)),'',total==null||prior.total_sales==null?null:total-prior.total_sales)+
                   kpi('hall','₽','Продажи в зале',total==null?'—':money(orderTypes.find(r=>r.type==='Зал')?.sales||0),hallShare==null?'Доля зала: —':hallShare.toFixed(1)+'% от товарооборота',comparison(total==null?null:(orderTypes.find(r=>r.type==='Зал')?.sales||0),prior.hall_sales,money),total==null?null:(orderTypes.find(r=>r.type==='Зал')?.sales||0))+
                   kpi('delivery','₽','Доставка',total==null?'—':money(deliveryAmount),deliveryShare==null?'Доля доставки: —':'Доля доставки: '+deliveryShare.toFixed(1)+'%',comparison(total==null?null:deliveryAmount,prior.delivery_sales,money),total==null?null:deliveryAmount)+
-                  kpi('checks','▣','Количество чеков',o.checks==null?'Нет данных':formatNumber(o.checks),'',comparison(o.checks,prior.checks,formatNumber),o.checks,'number')+
-                  kpi('average','▤','Средний чек',o.avg_check==null?'Нет данных':money(o.avg_check),'',comparison(o.avg_check,prior.avg_check,money),o.avg_check)+
-                  kpi('discounts','%','Скидки',o.discounts==null?'Нет данных':money(o.discounts),o.discounts==null||total==null||total+o.discounts<=0?'Нет данных о доле':(100*o.discounts/(total+o.discounts)).toFixed(1)+'% от ТО до скидок',comparison(o.discounts,prior.discounts,money),o.discounts)+
+                  kpi('checks','▣','Количество чеков',o.checks==null?missingMetric:formatNumber(o.checks),'',comparison(o.checks,prior.checks,formatNumber),o.checks,'number')+
+                  kpi('average','▤','Средний чек',o.avg_check==null?missingMetric:money(o.avg_check),'',comparison(o.avg_check,prior.avg_check,money),o.avg_check)+
+                  kpi('discounts','%','Скидки',o.discounts==null?missingMetric:money(o.discounts),o.discounts==null||total==null||total+o.discounts<=0?'Нет данных о доле':(100*o.discounts/(total+o.discounts)).toFixed(1)+'% от ТО до скидок',comparison(o.discounts,prior.discounts,money),o.discounts)+
                 '</div>'+
                 '<div class="sales-chart-filter-layout">'+
                 '<section class="sales-v2-panel sales-leading-chart v47-widget" data-widget="trend"><div class="v47-panelhead"><div><h3>Динамика товарооборота</h3><p>'+esc(availableDates)+'</p></div></div>'+

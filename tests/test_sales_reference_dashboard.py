@@ -34,9 +34,10 @@ def test_unavailable_metrics_not_fabricated():
     )[0]
     assert "kpi('sales','₽','Чистый товарооборот',total==null?'—':money(total)" in overview
     assert "kpi('delivery','₽','Доставка',total==null?'—':money(deliveryAmount)" in overview
-    assert "kpi('average','▤','Средний чек',o.avg_check==null?'Нет данных'" in overview
-    assert "kpi('checks','▣','Количество чеков',o.checks==null?'Нет данных'" in overview
-    assert "kpi('discounts','%','Скидки',o.discounts==null?'Нет данных'" in overview
+    assert "o.has_iiko_revenue?'Нет данных':'—'" in overview
+    assert "kpi('average','▤','Средний чек',o.avg_check==null?missingMetric" in overview
+    assert "kpi('checks','▣','Количество чеков',o.checks==null?missingMetric" in overview
+    assert "kpi('discounts','%','Скидки',o.discounts==null?missingMetric" in overview
     assert "total==null||prior.total_sales==null?'—':money(total-prior.total_sales)" in overview
     assert "const deliveryShare=total>0?" in overview
     assert "raw===''||!Number.isFinite(target)||prev==null" in JS

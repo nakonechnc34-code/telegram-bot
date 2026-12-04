@@ -289,6 +289,7 @@ def test_automatic_cards_preserve_excel_and_incomplete_provider_results(monkeypa
 
                 async def check_summaries():
                     iiko_day = await dashboard(DAY, DAY)
+                    assert iiko_day["overview"]["has_iiko_revenue"] is True
                     assert metrics(iiko_day) == (20.4, None, None, None)
                     assert iiko_day["hourly_revenue"] == [{"hour": 13, "sales": 20.4, "checks": None}]
                     assert {r["method"]: (r["total_sales"], r["count"]) for r in iiko_day["by_payment"]} == {
@@ -302,7 +303,9 @@ def test_automatic_cards_preserve_excel_and_incomplete_provider_results(monkeypa
                     """, DAY)
                     assert [(r["quantity"], r["discount_amount"], json.loads(r["extra_data"]))
                             for r in records] == [(None, None, {"opening_hour": 13})] * 2
-                    assert metrics(await dashboard(previous_day, previous_day)) == (47.2, 2, 23.6, 3.12)
+                    excel_day = await dashboard(previous_day, previous_day)
+                    assert excel_day["overview"]["has_iiko_revenue"] is False
+                    assert metrics(excel_day) == (47.2, 2, 23.6, 3.12)
                     assert metrics(await dashboard(previous_day, DAY)) == (67.6, None, None, None)
 
                 async def run(fetch=lambda card, day: snapshots):

@@ -166,10 +166,9 @@ test('Executive dashboard preserves unknown metrics and remembers layout', async
   await openSales(page);
   const card = id => page.locator('[data-executive-card="' + id + '"]');
   await expect(page.locator('.sales-v2-kpis > article')).toHaveCount(7);
-  for (const id of ['average', 'checks', 'discounts']) {
-    await expect(card(id).locator('strong')).toHaveText('Нет данных');
+  for (const id of ['average', 'checks', 'discounts', 'change']) {
+    await expect(card(id).locator('strong')).toHaveText('—');
   }
-  await expect(card('change').locator('strong')).toHaveText('—');
   await page.getByRole('button', { name: 'Настроить дашборд' }).click();
   await page.locator('.executive-layout-options').getByRole('checkbox', { name: 'Скидки', exact: true }).uncheck();
   for(let i=0;i<5;i++) await page.getByRole('button', { name: 'Выше: Средний чек', exact: true }).click();
@@ -622,7 +621,7 @@ test('V4.7 chart zoom shows only the selected interval range and resets',async (
 
 test('V4.7 chart switches to real receipts and discounts without fabricating unavailable intervals',async ({page})=>{
   await openSales(page);
-  await page.route('**/api/sales/dashboard',route=>route.fulfill({json:{success:true,data:{overview:{total_sales:1500,has_data:true,checks:null,avg_check:null,discounts:null},imports:[],turnover_chart:{granularity:'hour',previous_has_data:true,points:[
+  await page.route('**/api/sales/dashboard',route=>route.fulfill({json:{success:true,data:{overview:{total_sales:1500,has_data:true,has_iiko_revenue:true,checks:null,avg_check:null,discounts:null},imports:[],turnover_chart:{granularity:'hour',previous_has_data:true,points:[
     {label:'10:00',total:1000,checks:8,discounts:0,has_data:true,previous:{total:800,checks:6,discounts:25},previous_has_data:true},
     {label:'11:00',total:500,checks:null,discounts:null,has_data:true,previous:{total:400,checks:4,discounts:20},previous_has_data:true}
   ]}}}}));

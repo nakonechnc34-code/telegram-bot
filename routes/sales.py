@@ -1381,16 +1381,19 @@ async def sales_dashboard(request: web.Request) -> web.Response:
             conditions.append(channel_condition)
             params.append(channel_methods)
         w, _ = _where(conditions, params)
+        # iiko revenue buckets carry NULL quantities while file imports carry quantities.
         row = await conn.fetchrow(
             f"SELECT COALESCE(SUM(sr.total_amount), 0) AS s, COALESCE(SUM(sr.cost_amount), 0) AS c, "
-            f"COALESCE(SUM(sr.profit_amount), 0) AS p, COALESCE(SUM(sr.quantity), 0) AS i, COUNT(*) AS row_count "
+            f"COALESCE(SUM(sr.profit_amount), 0) AS p, COALESCE(SUM(sr.quantity), 0) AS i, COUNT(*) AS row_count, "
+            f"COALESCE(BOOL_OR(sr.quantity IS NULL), FALSE) AS has_iiko_revenue "
             f"FROM sales_records sr {w}", *params)
         ts, tc, tp, ti = float(row["s"]), float(row["c"]), float(row["p"]), int(row["i"])
         overview = {
             "total_sales": ts, "total_cost": tc, "total_profit": tp,
             "avg_margin": round(tp * 100 / ts, 2) if ts else 0,
             "total_items_sold": ti, "period_days": days,
-            "has_data": bool(row["row_count"]), "cutoff_hour": cutoff, "channel": channel,
+            "has_data": bool(row["row_count"]), "has_iiko_revenue": row["has_iiko_revenue"],
+            "cutoff_hour": cutoff, "channel": channel,
         }
         async def period_metrics(where, args, sales):
             metrics = await conn.fetchrow(

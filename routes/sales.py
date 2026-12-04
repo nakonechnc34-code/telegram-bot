@@ -1767,7 +1767,7 @@ async def sales_dashboard(request: web.Request) -> web.Response:
         "same_weekday_comparison": day_comparison,
         "hourly_by_order_type": [hourly_types[k] for k in sorted(hourly_types)],
         "hourly_revenue": [{"hour": int(r["opening_hour"]), "sales": float(r["sales"] or 0),
-                            "checks": r["checks"]} for r in hourly],
+                            "checks": int(r["checks"]) if r["checks"] is not None else None} for r in hourly],
         "restaurant_channels": restaurant_channels,
         "executive_restaurants": executive_restaurants,
         "turnover_chart": chart_series,

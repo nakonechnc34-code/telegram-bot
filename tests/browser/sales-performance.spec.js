@@ -92,3 +92,40 @@ test('Sales clears the previous overview after a failed refresh or leaving the p
     await expect(page.locator('#btn-export')).toBeEnabled();
   } finally { failRefresh(); cancelRefresh(); }
 });
+
+test('Today turnover refreshes alone, preserving the completed-hour comparison and other periods', async ({page}) => {
+  await page.addInitScript(() => sessionStorage.setItem('wokker_sales_token', 'test-only-token'));
+  await page.clock.install({time: new Date('2026-12-04T13:30:00Z')});
+  let refreshes = 0, full = 0;
+  await page.route('**/api/sales/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    if(path === '/api/sales/me') return route.fulfill({json:{full_name:'Тест'}});
+    if(path === '/api/sales/dashboard'){
+      const input = route.request().postDataJSON();
+      if(input.live_turnover === 'only'){
+        refreshes++;
+        return route.fulfill({json:{success:true,data:{live_today:{date:'2026-12-04',turnover:1400,loaded_at:'16:30'}}}});
+      }
+      full++;
+      const overview = {total_sales:1000,previous_metrics:{total_sales:900},cutoff_hour:16};
+      if(input.live_turnover === 'include') overview.live_today = {date:'2026-12-04',turnover:1300,loaded_at:'16:20'};
+      return route.fulfill({json:{success:true,data:{overview,imports:[]}}});
+    }
+    return route.fulfill({json:{success:true,data:[]}});
+  });
+  await page.goto('/sales.html');
+  const live = page.locator('#v47-live-turnover');
+  await expect(live).toContainText(/1\s300\s*₽/);
+  await expect(live).toContainText('Последняя загрузка данных: 16:20 МСК');
+  await expect(page.locator('[data-executive-card="sales"] > strong')).toHaveText(/1\s000\s*₽/);
+  await page.clock.fastForward(61_000);
+  await expect(live).toContainText(/1\s400\s*₽/);
+  await expect(live).toContainText('16:30 МСК');
+  await expect(page.locator('[data-executive-card="sales"] > strong')).toHaveText(/1\s000\s*₽/);
+  expect([full,refreshes]).toEqual([1,1]);
+  await page.locator('[data-rest-period="7d"]').click();
+  await expect(live).toHaveCount(0);
+  await expect(page.locator('#sales-turnover-chart')).toBeVisible();
+  await page.clock.fastForward(61_000);
+  expect([full,refreshes]).toEqual([2,1]);
+});

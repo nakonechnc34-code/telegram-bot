@@ -461,3 +461,14 @@ body {
   .sales-settings-body .btn,.modal-footer .btn{min-height:44px}
   .v47-page-actions .btn,.sales-settings-body .btn,.modal-footer .btn{white-space:normal}
 }
+
+.v47-live-turnover{
+  display:flex;justify-content:space-between;align-items:center;gap:12px 24px;flex-wrap:wrap;
+  padding:15px 20px;margin-block-end:12px;border:1px solid #e8c5cc;border-inline-start:4px solid #bc2335;
+  border-radius:12px;background:#fff;color:#172338
+}
+.v47-live-turnover h2{margin:0;font-size:16px}
+.v47-live-turnover p,.v47-live-turnover small{margin:4px 0 0;color:#526174;display:block;font-size:12px}
+.v47-live-amount{text-align:right}
+.v47-live-amount strong{font-size:clamp(22px,3vw,32px);font-variant-numeric:tabular-nums}
+@media (max-width:560px){.v47-live-turnover{padding:12px 14px}.v47-live-amount{text-align:left}}

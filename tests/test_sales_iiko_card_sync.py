@@ -334,6 +334,26 @@ def test_automatic_cards_preserve_excel_and_incomplete_provider_results(monkeypa
                 assert [tuple(row) for row in rows] == [(previous_day, Decimal("47.20")), (DAY, Decimal("20.40"))]
                 assert await pool.fetchval("SELECT count(*) FROM sales_iiko_snapshots") == 1
 
+                # A history batch writes only missing past dates, not either existing source.
+                from utils.iiko_sales_history import history_batch
+                await pool.execute("UPDATE restaurant_integrations SET iiko_code='К' WHERE restaurant_key='a'")
+                older_day = previous_day - timedelta(days=1)
+
+                def history_report(card, start, end):
+                    return {d: [row(d, "999.99")] for d in (older_day, previous_day, DAY)}
+
+                async def backfill(apply):
+                    return await history_batch(pool, card, older_day, DAY, apply=apply, fetch=history_report,
+                                               save_records=sales._save_records,
+                                               recalc_summary=sales._recalc_summary, clock=FixedClock)
+
+                assert list((await backfill(False)).values()) == ["available", "existing", "existing"]
+                assert await pool.fetchval("SELECT count(*) FROM sales_iiko_snapshots") == 1
+                assert list((await backfill(True)).values()) == ["imported", "existing", "existing"]
+                assert list((await backfill(True)).values()) == ["existing", "existing", "existing"]
+                assert metrics(await dashboard(older_day, older_day)) == (999.99, None, None, None)
+                await check_summaries()
+
         finally:
             await setup.execute(f'DROP SCHEMA "{schema}" CASCADE')
             await setup.close()

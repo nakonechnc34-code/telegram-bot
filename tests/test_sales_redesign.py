@@ -1,4 +1,5 @@
 """Sales corporate redesign integration contracts (no live database required)."""
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,7 +33,9 @@ def test_no_fake_sales_metrics_or_new_public_endpoints():
     # XLSX endpoint remains available only to authenticated Sales users.
     assert "addEventListener('click',executiveExportPage)" in JS
     assert "function executiveDownloadCSV(" in JS
-    assert 'id="btn-export">Экспорт CSV</button>' in HTML
+    export_button = re.search(r'<button\b[^>]*\bid="btn-export"[^>]*>(.*?)</button>', HTML, re.S)
+    assert export_button is not None
+    assert re.sub(r"<[^>]+>", "", export_button.group(1)).strip() == "Экспорт CSV"
     source = (ROOT / "routes/sales.py").read_text(encoding="utf-8")
     assert '@routes.post("/api/sales/export")\n@sales_required\nasync def export_sales' in source
     export = source.split("async def export_sales(", 1)[1].split('@routes.get("/api/sales/template")', 1)[0]

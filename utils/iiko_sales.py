@@ -574,7 +574,7 @@ def excel_receipt_reference(records) -> dict | None:
         return None
 
 
-def _fetch_revenue(opener, name, code, first_day, last_day, *, breakdown, receipt_metrics=False, with_metrics=False):
+def _fetch_revenue(opener, name, code, first_day, last_day, *, breakdown, receipt_metrics=False, with_metrics=False, diagnostics=None):
     started = time.monotonic()
     values = access.credentials(interactive=False)
     auth = access.iiko_request(opener, 0, values, timeout=_PREVIEW_AUTH_TIMEOUT)
@@ -672,18 +672,31 @@ def _fetch_revenue(opener, name, code, first_day, last_day, *, breakdown, receip
                 rows.sort(key=lambda row: (row["opening_hour"], row["payment_method"]))
     except (TypeError, ValueError, KeyError, AttributeError, ArithmeticError):
         raise SyncError("iiko не вернул однозначную выручку по выбранным подразделению и дню.") from None
-    if with_metrics and breakdown and data and time.monotonic() - started < 44:
+    if with_metrics and breakdown:
         fields = _receipt_fields(cols, {*groups, NET_FIELD})
-        if len(fields) == 2:
+        state = "no_revenue" if not data else "fields_missing" if len(fields) != 2 else "time_budget"
+        if data and len(fields) == 2 and time.monotonic() - started < 44:
             try:
                 hourly_report = access.iiko_request(opener, 3, _sales_query(
                     first_day, last_day, scope, [field for field in groups if field != payment_field],
                     [NET_FIELD, *fields.values()],
                 ), token, timeout=7)
-                _attach_hour_metrics(snapshots, hourly_report, scope, checked_uid, use_rms_id or include_echoed_id,
-                                     hour_field, fields)
-            except (access.ProbeError, TimeoutError, TypeError, ValueError, KeyError, AttributeError, ArithmeticError):
-                logger.info("Sales iiko: optional receipt metrics unavailable; proceeding with revenue")
+            except (access.ProbeError, TimeoutError):
+                state = "provider_error"
+            else:
+                try:
+                    _attach_hour_metrics(snapshots, hourly_report, scope, checked_uid, use_rms_id or include_echoed_id,
+                                         hour_field, fields, diagnostics=diagnostics)
+                except (TypeError, ValueError, KeyError, AttributeError, ArithmeticError):
+                    state = "invalid_rows"
+                else:
+                    paid = [row for rows in snapshots.values() for row in rows
+                            if row["total_amount"] or not _without_payment(row["payment_method"])]
+                    state = "matched" if paid and all("iiko_hour_checks_contribution" in row for row in paid) else "different"
+        logger.info("Sales iiko: optional receipt metrics result=%s", state)
+        if diagnostics is not None:
+            diagnostics["result"] = state
+            diagnostics["field_count"] = len(fields)
     return checked_uid, snapshots
 
 
@@ -703,7 +716,7 @@ def _receipt_fields(cols, reserved):
     return fields
 
 
-def _attach_hour_metrics(snapshots, report, scope, department, check_department, hour_field, fields):
+def _attach_hour_metrics(snapshots, report, scope, department, check_department, hour_field, fields, *, diagnostics=None):
     """Attach additive, total-only contributions after an exact turnover match per hour."""
     data = report["data"]
     if not isinstance(data, list) or len(data) > 24 * len(snapshots):
@@ -730,13 +743,31 @@ def _attach_hour_metrics(snapshots, report, scope, department, check_department,
                 by_hour.setdefault(row["opening_hour"], []).append(row)
         values = {hour: data for hour, data in actual[day].items()
                   if hour in by_hour or data != (0, 0, 0)}
-        if by_hour.keys() != values.keys() or any(
-            sum((r["total_amount"] for r in hour_rows), Decimal(0)) != values[hour][0]
-            for hour, hour_rows in by_hour.items()
-        ):
+        common = by_hour.keys() & values.keys()
+        mismatch = sum(sum((r["total_amount"] for r in by_hour[hour]), Decimal(0)) != values[hour][0]
+                       for hour in common)
+        missing = len(by_hour.keys() - values.keys())
+        extra = len(values.keys() - by_hour.keys())
+        if diagnostics is not None:
+            diagnostics.setdefault("days", {})[day.isoformat()] = {
+                "revenue_hours": len(by_hour), "metrics_hours": len(values),
+                "missing_hours": missing, "extra_hours": extra, "different_turnover_hours": mismatch,
+            }
+        if missing or extra or mismatch:
             continue
         for hour, hour_rows in by_hour.items():
             _, checks, discount = values[hour]
             for idx, row in enumerate(hour_rows):
                 row["iiko_hour_checks_contribution"] = checks if idx == 0 else 0
                 row["iiko_hour_discount_contribution"] = str(discount if idx == 0 else Decimal(0))
+
+
+def preview_receipt_import(name: str, code: str, day: date, *, opener=None) -> dict:
+    """Read-only check of the same two reports and acceptance gates as the card importer."""
+    if opener is None:
+        with access.manual_session() as session:
+            return preview_receipt_import(name, code, day, opener=session)
+    diagnostics = {"enabled": os.getenv(CARD_METRICS_ENV, "").lower() == "true"}
+    _fetch_revenue(opener, name, code, day - timedelta(days=1), day, breakdown=True,
+                   with_metrics=True, diagnostics=diagnostics)
+    return diagnostics

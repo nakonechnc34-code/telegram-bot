@@ -1012,6 +1012,7 @@ test('Direct iiko payment preview renders the payment label and opening hour wit
 
 
 test('Sales checks a saved restaurant card without re-entering the iiko name or code', async ({page})=>{
+  await page.clock.setFixedTime(new Date('2026-12-04T15:00:00Z'));
   await page.addInitScript(()=>sessionStorage.setItem('wokker_sales_token','test-only-token'));
   let received;
   await page.route('**/api/sales/**', async route=>{
@@ -1020,6 +1021,9 @@ test('Sales checks a saved restaurant card without re-entering the iiko name or 
     if(path==='/api/sales/iiko/configured-restaurants')return route.fulfill({json:{restaurants:[{key:'a',name:'Беляево'}]}});
     if(path==='/api/sales/iiko/source-preview'){
       received=route.request().postDataJSON();
+      if(received.receipt_import)return route.fulfill({json:{success:true,day:received.day,receipt_import:{
+        enabled:true,result:'different',days:{'2026-12-04':{revenue_hours:10,metrics_hours:9,
+          missing_hours:1,extra_hours:0,different_turnover_hours:2}}}}});
       if(received.receipt_metrics)return route.fulfill({json:{success:true,day:received.day,
         receipt_metrics:{revenue:'81.41',checks:1,discount:'3.50'},
         excel_reference:{revenue:'81.41',checks:2,discount:'3.50'}}});
@@ -1052,6 +1056,10 @@ test('Sales checks a saved restaurant card without re-entering the iiko name or 
   await expect(form).toContainText('чеки 2');
   await expect(form.getByRole('table')).toHaveCount(0);
   expect(received).toEqual({restaurant_key:'a',day:'2026-12-02',receipt_metrics:true});
+  await form.getByLabel('Закрытый день').fill('');
+  await form.getByRole('button',{name:'Проверить автоимпорт чеков за сегодня'}).click();
+  await expect(form.locator('#sales-iiko-source-result')).toContainText('с разной выручкой 2. Данные не записывались.');
+  expect(received).toEqual({restaurant_key:'a',day:'2026-12-04',receipt_import:true});
 });
 
 test('Sales diagnostic labels the detailed measurement separately from its normal connection', async ({page})=>{

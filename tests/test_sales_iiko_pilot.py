@@ -505,3 +505,59 @@ def test_receipt_metrics_are_requested_without_payment_grouping(monkeypatch, wit
     assert result == {"revenue": "81941.20", "checks": 64 if with_fields else None,
                       "discount": "520.13" if with_fields else None,
                       "fields": {"checks": "Test.Receipts", "discount": "Test.Discounts"} if with_fields else {}}
+
+
+@pytest.mark.parametrize("hour_turnover,expected", [("41.40", [1, 0]), ("42", [None, None])])
+def test_iiko_receipt_contributions_fail_closed_on_hourly_mismatch(hour_turnover, expected):
+    card_rows = [{"opening_hour": 10, "payment_method": "Карта", "total_amount": Decimal("20.40")},
+                 {"opening_hour": 10, "payment_method": "Наличные", "total_amount": Decimal("21.00")}]
+    scope = {"Department": "Беляево"}
+    report = {"data": [{iiko.DAY_FIELD: DAY.isoformat(), **scope, "OpeningHour": "10",
+                        iiko.NET_FIELD: Decimal(hour_turnover), "CheckCount": 1, "Discount": Decimal("3.50")}]}
+    iiko._attach_hour_metrics({DAY: card_rows}, report, scope, None, False, "OpeningHour",
+                              {"checks": "CheckCount", "discount": "Discount"})
+    assert [row.get("iiko_hour_checks_contribution") for row in card_rows] == expected
+    assert [row["total_amount"] for row in card_rows] == [Decimal("20.40"), Decimal("21.00")]
+
+
+@pytest.mark.parametrize("fails", [True, False])
+def test_card_import_requests_two_scoped_reports_and_preserves_revenue_on_optional_failure(monkeypatch, fails):
+    from scripts import check_iiko_sales_access as access
+
+    rms = "3daf2d20-59e7-48f4-a27a-8bbbfb55dca1"
+    labels = [(iiko.DAY_FIELD, "Учётный день"), (iiko.DEPARTMENT_ID, "Подразделение"),
+              (iiko.NET_FIELD, "Выручка"), ("OpenHour", "Час открытия"),
+              ("Payment", "Способ оплаты"), ("Test.Receipts", "Количество чеков"),
+              ("Test.Discounts", "Сумма скидок")]
+    cols = [{"name": field, "displayName": label, "canGroup": True, "canFilter": True,
+             "canAggregate": True} for field, label in labels]
+    base = {iiko.DAY_FIELD: DAY.isoformat(), iiko.DEPARTMENT_ID: rms, "OpenHour": 10}
+    calls = []
+
+    def req(opener, idx, payload, token=None, **options):
+        if idx == 0:
+            return {"token": "test-token"}
+        if idx == 4:
+            return [{"children": [{"type": "DEPARTMENT", "name": "Беляево", "code": "БЛ", "iikoUid": rms}]}]
+        if idx == 2:
+            return cols
+        assert idx == 3 and payload["filters"][-1]["values"] == [rms]
+        calls.append(payload["groupByRowFields"])
+        if "Payment" in calls[-1]:
+            return {"data": [{**base, "Payment": "Карта", iiko.NET_FIELD: Decimal("12.35")},
+                             {**base, "Payment": "Наличные", iiko.NET_FIELD: Decimal("8.05")}]}
+        assert payload["aggregateFields"] == [iiko.NET_FIELD, "Test.Receipts", "Test.Discounts"]
+        if fails:
+            raise access.ProbeError("test connection failed")
+        return {"data": [{**base, iiko.NET_FIELD: Decimal("20.40"), "Test.Receipts": 1,
+                          "Test.Discounts": Decimal("3.50")}]}
+
+    monkeypatch.setattr(access, "credentials", lambda **kwargs: {})
+    monkeypatch.setattr(access, "cached_manual_report_columns", lambda values: None)
+    monkeypatch.setattr(access, "iiko_request", req)
+    monkeypatch.setenv(iiko.CARD_METRICS_ENV, "true")
+    rows = iiko.fetch_card_sales(iiko.RestaurantCard("a", "Беляево", "БЛ"), DAY, opener=object())[DAY]
+    assert calls == [[iiko.DAY_FIELD, iiko.DEPARTMENT_ID, "OpenHour", "Payment"],
+                     [iiko.DAY_FIELD, iiko.DEPARTMENT_ID, "OpenHour"]]
+    assert sum(row["total_amount"] for row in rows) == Decimal("20.40")
+    assert [row.get("iiko_hour_checks_contribution") for row in rows] == ([None, None] if fails else [1, 0])

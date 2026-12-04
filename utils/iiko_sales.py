@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
+import time
 import re
 from dataclasses import asdict, dataclass
 from datetime import date, timedelta
@@ -22,6 +24,7 @@ PRESET_ENV = "IIKO_SALES_PILOT"
 MAPPINGS_ENV = "IIKO_SALES_MAPPINGS"
 CARD_SYNC_ENV = "IIKO_SALES_ENABLE_CARD_SYNC"
 CARD_IMPORT_ENV = "IIKO_SALES_ENABLE_CARD_IMPORT"
+CARD_METRICS_ENV = "IIKO_SALES_ENABLE_CARD_METRICS"
 NET_FIELD = "DishDiscountSumInt"
 logger = logging.getLogger(__name__)
 _SCOPE_NAME_FIELDS = {"Department", "Organization"}
@@ -523,17 +526,19 @@ def _preview_daily_revenue(opener, name: str, code: str, day: date, *, breakdown
 
 def fetch_card_sales(card: RestaurantCard, day: date, *, opener=None) -> dict[date, list[dict]]:
     """Fetch today and the previous business day to pick up late iikoChain replication."""
-    return fetch_card_sales_range(card, day - timedelta(days=1), day, opener=opener)
+    return fetch_card_sales_range(card, day - timedelta(days=1), day, opener=opener,
+                                  with_metrics=os.getenv(CARD_METRICS_ENV, "").lower() == "true")
 
 
-def fetch_card_sales_range(card: RestaurantCard, first_day: date, last_day: date, *, opener=None) -> dict[date, list[dict]]:
+def fetch_card_sales_range(card: RestaurantCard, first_day: date, last_day: date, *, opener=None, with_metrics=False) -> dict[date, list[dict]]:
     """Use the verified card report over a small, contiguous set of business days."""
     if not 0 <= (last_day - first_day).days <= 6:
         raise SyncError("Запрос истории ограничен семью днями за один раз.")
     if opener is None:
         with access.manual_session() as session:
-            return fetch_card_sales_range(card, first_day, last_day, opener=session)
-    _, snapshots = _fetch_revenue(opener, *card.identity, first_day, last_day, breakdown=True)
+            return fetch_card_sales_range(card, first_day, last_day, opener=session, with_metrics=with_metrics)
+    options = {"with_metrics": True} if with_metrics else {}
+    _, snapshots = _fetch_revenue(opener, *card.identity, first_day, last_day, breakdown=True, **options)
     for sale_day, rows in snapshots.items():
         snapshots[sale_day] = [
             {**row, "total_amount": row["total_amount"].quantize(Decimal("0.01"))}
@@ -569,7 +574,8 @@ def excel_receipt_reference(records) -> dict | None:
         return None
 
 
-def _fetch_revenue(opener, name, code, first_day, last_day, *, breakdown, receipt_metrics=False):
+def _fetch_revenue(opener, name, code, first_day, last_day, *, breakdown, receipt_metrics=False, with_metrics=False):
+    started = time.monotonic()
     values = access.credentials(interactive=False)
     auth = access.iiko_request(opener, 0, values, timeout=_PREVIEW_AUTH_TIMEOUT)
     token = access.report_token(auth)
@@ -617,18 +623,7 @@ def _fetch_revenue(opener, name, code, first_day, last_day, *, breakdown, receip
     if receipt_metrics:
         if breakdown or first_day != last_day:
             raise ValueError("Receipt diagnostics require exactly one day without payment grouping")
-        reserved = {*groups, NET_FIELD}
-        labels = {
-            "checks": {"чеков", "количество чеков", "кол-во чеков", "число чеков",
-                       "number of receipts", "check count", "receipt count"},
-            "discount": {"сумма скидки", "сумма скидки, р.", "сумма скидок",
-                         "discount amount", "discount sum"},
-        }
-        for metric, candidates in labels.items():
-            field = _field_by_labels(cols, candidates, "canAggregate")
-            if field and field not in reserved:
-                metric_fields[metric] = field
-                reserved.add(field)
+        metric_fields = _receipt_fields(cols, {*groups, NET_FIELD})
         aggregates.extend(metric_fields.values())
     report = access.iiko_request(opener, 3, _sales_query(
         first_day, last_day, scope, groups, aggregates,
@@ -675,6 +670,73 @@ def _fetch_revenue(opener, name, code, first_day, last_day, *, breakdown, receip
         if breakdown:
             for rows in snapshots.values():
                 rows.sort(key=lambda row: (row["opening_hour"], row["payment_method"]))
-        return checked_uid, snapshots
     except (TypeError, ValueError, KeyError, AttributeError, ArithmeticError):
         raise SyncError("iiko не вернул однозначную выручку по выбранным подразделению и дню.") from None
+    if with_metrics and breakdown and data and time.monotonic() - started < 44:
+        fields = _receipt_fields(cols, {*groups, NET_FIELD})
+        if len(fields) == 2:
+            try:
+                hourly_report = access.iiko_request(opener, 3, _sales_query(
+                    first_day, last_day, scope, [field for field in groups if field != payment_field],
+                    [NET_FIELD, *fields.values()],
+                ), token, timeout=7)
+                _attach_hour_metrics(snapshots, hourly_report, scope, checked_uid, use_rms_id or include_echoed_id,
+                                     hour_field, fields)
+            except (access.ProbeError, TimeoutError, TypeError, ValueError, KeyError, AttributeError, ArithmeticError):
+                logger.info("Sales iiko: optional receipt metrics unavailable; proceeding with revenue")
+    return checked_uid, snapshots
+
+
+def _receipt_fields(cols, reserved):
+    fields = {}
+    labels = {
+        "checks": {"чеков", "количество чеков", "кол-во чеков", "число чеков",
+                   "number of receipts", "check count", "receipt count"},
+        "discount": {"сумма скидки", "сумма скидки, р.", "сумма скидок",
+                     "discount amount", "discount sum"},
+    }
+    for metric, candidates in labels.items():
+        field = _field_by_labels(cols, candidates, "canAggregate")
+        if field and field not in reserved:
+            fields[metric] = field
+            reserved.add(field)
+    return fields
+
+
+def _attach_hour_metrics(snapshots, report, scope, department, check_department, hour_field, fields):
+    """Attach additive, total-only contributions after an exact turnover match per hour."""
+    data = report["data"]
+    if not isinstance(data, list) or len(data) > 24 * len(snapshots):
+        raise ValueError
+    dates = {day.isoformat(): day for day in snapshots}
+    actual = {day: {} for day in snapshots}
+    for row in data:
+        if any(field != DEPARTMENT_ID and row.get(field) != value for field, value in scope.items()):
+            raise ValueError
+        if check_department and _nonzero_uuid(row.get(DEPARTMENT_ID)) != department:
+            raise ValueError
+        day = dates[row[DAY_FIELD]]
+        hour, checks = row[hour_field], row[fields["checks"]]
+        if isinstance(hour, str) and re.fullmatch(r"[0-9]{1,2}", hour):
+            hour = int(hour)
+        if (type(hour) is not int or not 0 <= hour <= 23 or hour in actual[day]
+                or type(checks) is not int or not 0 <= checks <= 2147483647):
+            raise ValueError
+        actual[day][hour] = _amount(row[NET_FIELD]), checks, _amount(row[fields["discount"]])
+    for day, rows in snapshots.items():
+        by_hour = {}
+        for row in rows:
+            if row["total_amount"] != 0 or not _without_payment(row["payment_method"]):
+                by_hour.setdefault(row["opening_hour"], []).append(row)
+        values = {hour: data for hour, data in actual[day].items()
+                  if hour in by_hour or data != (0, 0, 0)}
+        if by_hour.keys() != values.keys() or any(
+            sum((r["total_amount"] for r in hour_rows), Decimal(0)) != values[hour][0]
+            for hour, hour_rows in by_hour.items()
+        ):
+            continue
+        for hour, hour_rows in by_hour.items():
+            _, checks, discount = values[hour]
+            for idx, row in enumerate(hour_rows):
+                row["iiko_hour_checks_contribution"] = checks if idx == 0 else 0
+                row["iiko_hour_discount_contribution"] = str(discount if idx == 0 else Decimal(0))

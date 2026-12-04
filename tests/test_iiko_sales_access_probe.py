@@ -308,9 +308,10 @@ def test_manual_preview_and_access_use_one_verified_https_connection(tmp_path, m
             transports = probe.compare_transports()
             assert transports["mode"] == "direct"
             assert transports["standard"]["status"] == transports["sales"]["status"] == 405
-            for result in (transports["standard"], transports["sales"]):
-                assert set(result["timings_ms"]) == {"dns_lookup", "tcp_connect", "tls_handshake"}
-                assert all(isinstance(ms, int) and ms >= 0 for ms in result["timings_ms"].values())
+            timings = transports["standard"]["timings_ms"]
+            assert set(timings) == {"dns_lookup", "tcp_connect", "tls_handshake"}
+            assert all(isinstance(ms, int) and ms >= 0 for ms in timings.values())
+            assert transports["sales"]["timings_ms"] == {}
             assert receipt == [("HEAD", "/api-docs/docs", None)] * 2
             assert len(observed_connections) == 2
             receipt.clear()
@@ -558,7 +559,7 @@ def test_transport_probe_uses_fixed_public_request_without_secrets(monkeypatch):
     class Head:
         @contextmanager
         def open(self, request, timeout):
-            requests.append((request, timeout))
+            requests.append((request, timeout, probe._active_trace.get().public_direct))
             yield SimpleNamespace(status=200)
 
     monkeypatch.setattr(probe, "credentials", lambda *a, **k: pytest.fail("No credentials"))
@@ -568,7 +569,8 @@ def test_transport_probe_uses_fixed_public_request_without_secrets(monkeypatch):
     result = probe.compare_transports()
     assert result["standard"]["status"] == result["sales"]["status"] == 200
     assert len(requests) == 2
-    for request, timeout in requests:
+    assert [detailed for _, _, detailed in requests] == [True, False]
+    for request, timeout, _ in requests:
         assert request.full_url == "https://api-ru.iiko.services/api-docs/docs"
         assert request.get_method() == "HEAD"
         assert request.data is None and not request.header_items()
@@ -578,7 +580,7 @@ def test_transport_probe_uses_fixed_public_request_without_secrets(monkeypatch):
     monkeypatch.setattr(probe, "manual_session", lambda: pytest.fail("No direct path when proxy applies"))
     result = probe.compare_transports()
     assert result["mode"] == "shared_proxy" and result["sales"] is None
-    assert len(requests) == 3
+    assert len(requests) == 3 and requests[-1][2] is False
 
 
 def test_transport_probe_normalizes_timeout_without_leaking_exception():

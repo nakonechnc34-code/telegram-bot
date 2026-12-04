@@ -1033,3 +1033,37 @@ test('Sales checks a saved restaurant card without re-entering the iiko name or 
   await expect(form.getByRole('cell',{name:'Без оплаты',exact:true})).toBeVisible();
   expect(received).toEqual({restaurant_key:'a',day:'2026-12-02',breakdown:true});
 });
+
+test('Sales diagnostic labels the detailed measurement separately from its normal connection', async ({page})=>{
+  await page.addInitScript(()=>sessionStorage.setItem('wokker_sales_token','test-only-token'));
+  let useProxy=false, calls=0;
+  await page.route('**/api/sales/**', async route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==='/api/sales/me')return route.fulfill({json:{full_name:'Тест',can_check_iiko:true}});
+    if(path==='/api/sales/iiko/transport-check'){
+      calls++;
+      expect(route.request().postDataJSON()).toEqual({});
+      return route.fulfill({json:useProxy?{success:true,mode:'shared_proxy',
+        standard:{result:'http',status:407,elapsed_ms:100,timings_ms:{}},sales:null}:
+        {success:true,mode:'direct',standard:{result:'timeout',phase:'tcp_connect',elapsed_ms:8000,timings_ms:{dns_lookup:80,tcp_connect:7920}},
+          sales:{result:'timeout',phase:'connect',elapsed_ms:8000,timings_ms:{}}}});
+    }
+    const data=path==='/api/sales/dashboard'?{overview:{},imports:[]}:path==='/api/sales/order-type-settings'?{}:[];
+    return route.fulfill({json:{success:true,data}});
+  });
+  await page.goto('/sales.html');
+  await page.locator('#sales-sidebar [data-view="settings"]').click();
+  await page.locator('#sales-settings-iiko > summary').click();
+  await page.getByText('Диагностика соединения',{exact:true}).click();
+  const button=page.getByRole('button',{name:'Сравнить соединения'});
+  const result=page.locator('#sales-iiko-transport-status');
+  expect(calls).toBe(0);
+  await button.click();
+  await expect(result).toContainText('Отдельный замер DNS/TCP/TLS: истекло время ожидания (TCP)');
+  await expect(result).toContainText('Штатное подключение Sales: истекло время ожидания (соединение: DNS, TCP или TLS)');
+  useProxy=true;
+  await button.click();
+  await expect(result).toContainText('Общий прокси: HTTP 407');
+  await expect(result).not.toContainText('Штатное подключение Sales');
+  expect(calls).toBe(2);
+});

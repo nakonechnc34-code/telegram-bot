@@ -1207,7 +1207,7 @@
             const iikoSavedOlap='<details><summary>Сохранённые OLAP-отчёты</summary><p class="section-note">Показывает названия шаблонов из iiko. Без загрузки продаж.</p><button class="btn" id="sales-iiko-saved-olap" type="button">Показать сохранённые отчёты</button><p class="section-note" id="sales-iiko-saved-olap-status" role="status"></p><ul id="sales-iiko-saved-olap-list" hidden></ul></details>';
             const iikoPanel=state.canCheckIiko?salesSettingsCard('sales-settings-iiko','↻','Подключение iiko',
                 'Доступ к iiko, выручка по точкам и сверка с Excel.',
-                '<p class="section-note">Эти проверки не загружают продажи и не меняют данные.</p><button class="btn btn-primary" id="sales-iiko-check" type="button">Проверить доступ к iiko</button><p class="section-note" id="sales-iiko-check-status" role="status"></p><details><summary>Диагностика соединения</summary><p class="section-note">Сравниваем два HTTPS-подключения к iiko без ключей и продаж. HTTP-ответ не подтверждает права API; при прокси ответ может прийти от посредника.</p><button class="btn" id="sales-iiko-transport" type="button">Сравнить соединения</button><p class="section-note" id="sales-iiko-transport-status" role="status"></p></details>'+iikoSavedOlap+iikoSourcePreview+iikoPreview):'';
+                '<p class="section-note">Эти проверки не загружают продажи и не меняют данные.</p><button class="btn btn-primary" id="sales-iiko-check" type="button">Проверить доступ к iiko</button><p class="section-note" id="sales-iiko-check-status" role="status"></p><details><summary>Диагностика соединения</summary><p class="section-note">Без прокси показываем два замера: отдельный DNS/TCP/TLS и штатное подключение Sales. Проверка не отправляет ключи и не загружает продажи. HTTP-ответ не подтверждает доступ к API.</p><button class="btn" id="sales-iiko-transport" type="button">Сравнить соединения</button><p class="section-note" id="sales-iiko-transport-status" role="status"></p></details>'+iikoSavedOlap+iikoSourcePreview+iikoPreview):'';
             const mailPanel=state.canCheckIiko?salesSettingsCard('sales-settings-daily-report','✉','Письмо с товарооборотом',
                 'Получатели отчёта за вчера. Плановое время: 10:00 МСК.',
                 '<form id="sales-daily-report-form" hidden><label for="sales-daily-report-recipients">Получатели</label>'+
@@ -1237,7 +1237,7 @@
                 const reasons={dns:'адрес не найден',timeout:'истекло время ожидания',tls:'сбой TLS',
                     protocol:'неполный HTTP-ответ',network:'сетевая ошибка'};
                 const networkPhases={dns_lookup:'DNS',tcp_connect:'TCP',tls_handshake:'TLS'};
-                const phases={...networkPhases,prepare:'подготовка',connect:'соединение',write_request:'отправка',
+                const phases={...networkPhases,prepare:'подготовка',connect:'соединение: DNS, TCP или TLS',write_request:'отправка',
                     wait_headers:'ожидание ответа',headers_received:'получение ответа'};
                 const describe=(title,item)=>{
                     const timings=Object.entries(networkPhases).filter(([key])=>Number.isFinite(item.timings_ms?.[key]))
@@ -1248,8 +1248,9 @@
                 };
                 try{
                     const value=await apiFetch('/api/sales/iiko/transport-check',{method:'POST',body:'{}'});
-                    result.textContent=describe('Обычный HTTPS',value.standard)+' '+(value.mode==='shared_proxy'?
-                        'Sales использует тот же прокси, отдельный обход не выполнялся.':describe('Подключение Sales',value.sales));
+                    result.textContent=value.mode==='shared_proxy'?
+                        describe('Общий прокси',value.standard)+' Отдельного замера нет; HTTP-ответ мог прийти от прокси.':
+                        describe('Отдельный замер DNS/TCP/TLS',value.standard)+' '+describe('Штатное подключение Sales',value.sales);
                 }catch(e){result.textContent=e.message==='unauthorized'?'Сессия завершена. Войди снова.':e.message;}
                 finally{iikoTransport.disabled=false;}
             });

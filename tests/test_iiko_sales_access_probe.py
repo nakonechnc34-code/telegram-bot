@@ -493,3 +493,41 @@ def test_sales_metadata_does_not_retry_when_budget_is_spent(monkeypatch):
     with pytest.raises(probe.ProbeHTTPError, match="HTTP 503"):
         probe.sales_report_columns(fixture, "fixture-token", timeout=5)
     assert len(fixture.calls) == 1
+
+
+@pytest.mark.parametrize("slow_seconds", [5.0, 5.75])
+def test_direct_auth_does_not_restart_a_slow_working_connection(monkeypatch, slow_seconds):
+    """A connect that needs most of the first budget must not be discarded."""
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    clock = [0.0]
+    timeouts = []
+    sock = Mock()
+
+    def connect():
+        timeouts.append(conn.timeout)
+        clock[0] += min(conn.timeout, slow_seconds)
+        if conn.timeout < slow_seconds:
+            raise TimeoutError
+        conn.sock = sock
+
+    conn = SimpleNamespace(timeout=0.0, sock=None, connect=connect, close=Mock())
+    monkeypatch.setattr(probe.time, "monotonic", lambda: clock[0])
+    session = probe._ManualHTTPSession(probe.ORIGIN)
+    session.connection = conn
+    session._connect_before_auth(8)
+    assert len(timeouts) == 1
+    conn.close.assert_not_called()
+    sock.settimeout.assert_called_once_with(8 - slow_seconds)
+
+
+def test_connect_trace_counts_both_handshake_attempts(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(probe.time, "monotonic", lambda: clock[0])
+    trace = probe._RequestTrace()
+    trace.advance("connect")
+    clock[0] = 4.0
+    trace.advance("connect")
+    clock[0] = 7.0
+    assert "connect:7000" in trace.summary()

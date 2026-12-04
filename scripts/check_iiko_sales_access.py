@@ -70,12 +70,12 @@ class _RequestTrace:
 
     def advance(self, phase):
         now = time.monotonic()
-        self.elapsed[self.phase] = round((now - self.last) * 1000)
+        self.elapsed[self.phase] = self.elapsed.get(self.phase, 0) + round((now - self.last) * 1000)
         self.phase, self.last = phase, now
 
     def summary(self):
         elapsed = dict(self.elapsed)
-        elapsed[self.phase] = round((time.monotonic() - self.last) * 1000)
+        elapsed[self.phase] = elapsed.get(self.phase, 0) + round((time.monotonic() - self.last) * 1000)
         return ",".join(f"{key}:{ms}" for key, ms in elapsed.items())
 
 
@@ -132,7 +132,9 @@ class _ManualHTTPSession:
         """Retry only a timed-out handshake, before sending credentials."""
         connection = self.connection
         deadline = time.monotonic() + timeout
-        connection.timeout = timeout / 2
+        # Do not discard a slow but healthy first connection at half the budget.
+        # Reserve the final quarter for one pre-send retry only.
+        connection.timeout = timeout * 0.75
         try:
             connection.connect()
         except TimeoutError:

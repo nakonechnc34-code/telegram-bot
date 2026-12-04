@@ -418,6 +418,7 @@ def test_saved_olap_validates_shape_and_bounds_the_list(monkeypatch, reply, vali
     (503, None, 503, 2),
     (503, "60", None, 1),
     (429, None, None, 1),
+    (401, None, None, 1),
     (403, None, None, 1),
 ])
 def test_sales_metadata_retries_only_explicit_503_without_retry_after(
@@ -450,4 +451,45 @@ def test_sales_metadata_never_retries_timeout(monkeypatch):
     monkeypatch.setattr(probe.time, "sleep", lambda _: pytest.fail("A timeout must not trigger retry"))
     with pytest.raises(probe.ProbeError, match="не ответил вовремя"):
         probe.sales_report_columns(fixture, "fixture-token")
+    assert len(fixture.calls) == 1
+
+
+def test_access_check_retries_metadata_and_caches_only_valid_response(monkeypatch):
+    metadata = [{"name": "OpenDate.Typed"}]
+    temporary = urllib.error.HTTPError(probe.ORIGIN, 503, "not reflected", Message(), None)
+    fixture = Transport({"token": "fixture-token"}, {"organizations": [{}]}, temporary, metadata)
+    ticks = [1.0]
+    monkeypatch.setattr(probe, "_manual_fields_cache", None)
+    monkeypatch.setattr(probe.time, "monotonic", lambda: ticks[0])
+    monkeypatch.setattr(probe.time, "sleep", lambda delay: ticks.__setitem__(0, ticks[0] + delay))
+
+    assert probe.probe(fixture, VALUES, timeout=5, cache_manual_fields=True) == (1, 1)
+    assert [request.selector for request, _ in fixture.calls] == [
+        probe.CHECKS[0][0], probe.CHECKS[1][0], probe.CHECKS[2][0], probe.CHECKS[2][0],
+    ]
+    assert fixture.calls[-1][1] == pytest.approx(4.6)
+    assert probe.cached_manual_report_columns(VALUES) == metadata
+    assert probe.cached_manual_report_columns({**VALUES, "apiKey": "different"}) is None
+    ticks[0] += 300
+    assert probe.cached_manual_report_columns(VALUES) is None
+
+
+def test_sales_metadata_leaves_no_cache_on_bad_response(monkeypatch):
+    fixture = Transport([{"name": "field"}, {"name": "field"}])
+    monkeypatch.setattr(probe, "_manual_fields_cache", None)
+
+    with pytest.raises(probe.ProbeError, match="неоднозначные поля"):
+        probe.sales_report_columns(fixture, "fixture-token", cache_for=VALUES)
+    assert probe.cached_manual_report_columns(VALUES) is None
+
+
+def test_sales_metadata_does_not_retry_when_budget_is_spent(monkeypatch):
+    temporary = urllib.error.HTTPError(probe.ORIGIN, 503, "not reflected", Message(), None)
+    fixture = Transport(temporary, [{"name": "field"}])
+    ticks = iter((1.0, 1.0, 4.8, 4.8))
+    monkeypatch.setattr(probe.time, "monotonic", lambda: next(ticks))
+    monkeypatch.setattr(probe.time, "sleep", lambda delay: pytest.fail("No retry budget"))
+
+    with pytest.raises(probe.ProbeHTTPError, match="HTTP 503"):
+        probe.sales_report_columns(fixture, "fixture-token", timeout=5)
     assert len(fixture.calls) == 1

@@ -207,6 +207,8 @@ def run_migrations():
                 cur.execute((migrations / "035_control_photo_gallery_capacity.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "036_sales_iiko_pilot.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "037_restaurant_integrations.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "038_sales_daily_report_settings.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "039_sales_iiko_card_profiles.sql").read_text(encoding="utf-8"))
                 cur.execute("SELECT 1 FROM users LIMIT 1")
                 if cur.fetchone() is None:
                     if not config.LOGIN_RE.fullmatch(config.ADMIN_LOGIN):
@@ -734,7 +736,15 @@ async def main():
     workers = [control_worker, mail_worker]
     network_configured = bool(os.getenv(iiko_sales.MAPPINGS_ENV, "").strip())
     enable_iiko = "IIKO_SALES_ENABLE_NETWORK" if network_configured else "IIKO_SALES_ENABLE_PILOT"
-    if os.getenv(enable_iiko, "").lower() == "true":
+    card_sync = os.getenv(iiko_sales.CARD_SYNC_ENV, "").lower() == "true"
+    legacy_configured = network_configured or bool(os.getenv(iiko_sales.PRESET_ENV, "").strip())
+    if card_sync and legacy_configured:
+        logging.warning("Sales iiko: conflicting card and legacy mappings; worker not started")
+    elif card_sync:
+        workers.append(asyncio.create_task(iiko_sales_worker.worker(
+            get_pool(app), (), card_sync=True, save_records=sales_save_records, recalc_summary=sales_recalc_summary,
+        )))
+    elif os.getenv(enable_iiko, "").lower() == "true":
         try:
             mappings = iiko_sales.sales_mappings(os.environ)
             if not mappings:

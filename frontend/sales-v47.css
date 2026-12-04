@@ -256,41 +256,41 @@ dialog.v47-drawer::backdrop{background:#17233855}
   .workspace[data-sales-view="imports"] .v47-import-actions #import-from-panel{
     width:100%;min-height:44px
   }
-  .workspace:is([data-sales-view="imports"],[data-sales-view="settings"]) .content .table{
+  :is(.workspace[data-sales-view="imports"] .content,#sales-settings-payments) .table{
     min-width:0;width:100%;display:block
   }
-  .workspace:is([data-sales-view="imports"],[data-sales-view="settings"]) .content .table thead{
+  :is(.workspace[data-sales-view="imports"] .content,#sales-settings-payments) .table thead{
     position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap
   }
-  .workspace:is([data-sales-view="imports"],[data-sales-view="settings"]) .content .table tbody{
+  :is(.workspace[data-sales-view="imports"] .content,#sales-settings-payments) .table tbody{
     display:block;padding:0 12px
   }
-  .workspace:is([data-sales-view="imports"],[data-sales-view="settings"]) .content .table tbody tr{
+  :is(.workspace[data-sales-view="imports"] .content,#sales-settings-payments) .table tbody tr{
     display:grid;grid-template-columns:minmax(0,1fr);gap:4px;padding:12px 0;border-bottom:1px solid #e1e6ed
   }
-  .workspace:is([data-sales-view="imports"],[data-sales-view="settings"]) .content .table tbody tr:last-child{
+  :is(.workspace[data-sales-view="imports"] .content,#sales-settings-payments) .table tbody tr:last-child{
     border-bottom:0
   }
-  .workspace:is([data-sales-view="imports"],[data-sales-view="settings"]) .content .table td{
+  :is(.workspace[data-sales-view="imports"] .content,#sales-settings-payments) .table td{
     display:flex;align-items:center;justify-content:space-between;gap:12px;
     min-width:0;padding:4px 0;border:0;white-space:normal;overflow-wrap:anywhere;text-align:right
   }
-  .workspace:is([data-sales-view="imports"],[data-sales-view="settings"]) .content .table td:first-child{
+  :is(.workspace[data-sales-view="imports"] .content,#sales-settings-payments) .table td:first-child{
     display:block;text-align:left;font-weight:650;font-size:14px
   }
-  .workspace:is([data-sales-view="imports"],[data-sales-view="settings"]) .content .table td::before{
+  :is(.workspace[data-sales-view="imports"] .content,#sales-settings-payments) .table td::before{
     color:#526174;font-size:12px;font-weight:400;text-align:left;flex:none
   }
   .workspace[data-sales-view="imports"] .content .table td:nth-child(2)::before{content:"Ресторан"}
   .workspace[data-sales-view="imports"] .content .table td:nth-child(3)::before{content:"Строк"}
   .workspace[data-sales-view="imports"] .content .table td:nth-child(4)::before{content:"Дата"}
   .workspace[data-sales-view="imports"] .content .table td:nth-child(5)::before{content:"Статус"}
-  .workspace[data-sales-view="settings"] .content .table td:nth-child(2)::before{content:"Товарооборот"}
+  #sales-settings-payments .table td:nth-child(2)::before{content:"Товарооборот"}
   .workspace[data-sales-view="imports"] .sales-delete-import,
   .workspace[data-sales-view="settings"] .order-type-select{
     width:100%;min-width:0;min-height:44px
   }
-  .workspace[data-sales-view="settings"] .content .table tr[hidden]{display:none}
+  #sales-settings-payments .table tr[hidden]{display:none}
 }
 
 
@@ -317,4 +317,45 @@ dialog.v47-drawer::backdrop{background:#17233855}
 .v47-analytics-panel .table .v47-passport-total th,
 .v47-analytics-panel .table .v47-passport-total td{
   background:#f7f9fc;font-weight:650
+}
+
+/* Settings keep each task isolated; native details provides keyboard disclosure. */
+.workspace[data-sales-view="settings"] #btn-export,
+.workspace[data-sales-view="settings"]:not(:has(#sales-settings-payments[open])) #sales-topbar-filters{display:none!important}
+.sales-settings-list{display:grid;align-content:start;gap:12px;width:min(100%,900px);margin:0 0 30px}
+.sales-settings-card{min-width:0;background:#fff;border:1px solid #e1e6ed;border-radius:14px;box-shadow:0 2px 6px #17233808}
+.sales-settings-card[open]{border-color:#b9c9de}
+.sales-settings-card>summary{display:grid;grid-template-columns:42px minmax(0,1fr) 22px;gap:14px;align-items:center;padding:17px 20px;list-style:none;border-radius:inherit;cursor:pointer}
+.sales-settings-card>summary::-webkit-details-marker{display:none}
+.sales-settings-card>summary:hover{background:#f7f9fc}
+.sales-settings-card>summary:focus-visible{outline:2px solid #315b90;outline-offset:3px}
+.sales-settings-icon{display:grid;place-items:center;min-height:42px;border-radius:10px;background:#edf3fb;color:#2f507e;font-size:21px;font-weight:650}
+.sales-settings-label{display:grid;gap:3px}
+.sales-settings-label strong{font-size:16px;color:#172338}
+.sales-settings-label span{font-size:13px;line-height:1.4;color:#526174}
+.sales-settings-chevron{justify-self:center;width:8px;height:8px;border:solid #526174;border-width:0 2px 2px 0;transform:rotate(45deg);margin-bottom:4px}
+.sales-settings-card[open] .sales-settings-chevron{transform:rotate(225deg);margin:4px 0 0}
+.sales-settings-body{min-width:0;margin:0 20px;padding:15px 0 18px;border-top:1px solid #e1e6ed}
+.sales-settings-body>p:first-child,.sales-settings-body>div>p:first-child{margin-top:0}
+.sales-settings-body>details{padding:10px 0;border-bottom:1px solid #e1e6ed}
+.sales-settings-body>details>summary{cursor:pointer;font-weight:650;min-height:32px}
+#sales-settings-iiko #sales-iiko-manual{border:0;padding:0;margin:10px 0;min-width:0}
+#sales-settings-iiko :is(select,input){max-width:100%}
+#sales-settings-payments .panel{padding:0 0 14px;border:0;box-shadow:none;background:none}
+#sales-settings-payments .panel:last-child{padding-bottom:0;margin-bottom:0}
+#sales-daily-report-form:not([hidden]){display:grid;gap:8px;max-width:600px}
+#sales-daily-report-form label{font-weight:650}
+#sales-daily-report-form textarea{width:100%;min-height:98px;resize:vertical;box-sizing:border-box;font:inherit}
+#sales-daily-report-form .section-note{margin:0}
+#sales-daily-report-form button{justify-self:start}
+#sales-daily-report-status:not(:empty){margin-top:10px}
+.sales-settings-card [hidden]{display:none!important}
+@media(max-width:600px){
+  .sales-settings-card>summary{grid-template-columns:36px minmax(0,1fr) 14px;gap:10px;padding:13px}
+  .sales-settings-icon{min-height:36px;font-size:18px}
+  .sales-settings-label strong{font-size:15px}
+  .sales-settings-label span{font-size:12px}
+  .sales-settings-body{margin:0 13px}
+  .sales-settings-body button{min-height:44px}
+  .sales-settings-body #sales-iiko-manual label{display:block;margin:8px 0}
 }

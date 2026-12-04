@@ -331,9 +331,7 @@ def probe(opener, values: dict[str, str], *, timeout: int = 15, cache_manual_fie
     organizations = catalog.get("organizations") if isinstance(catalog, dict) else None
     if not isinstance(organizations, list) or not organizations:
         raise ProbeError("Рестораны: iiko не вернул действующих организаций для этого ключа.")
-    columns = report_columns(iiko_request(opener, 2, {"reportType": "SALES"}, token, timeout=timeout))
-    if cache_manual_fields:
-        _remember_manual_report_columns(values, columns)
+    columns = sales_report_columns(opener, token, timeout=timeout, cache_for=values if cache_manual_fields else None)
     return len(organizations), len(columns)
 
 
@@ -349,7 +347,8 @@ def report_columns(columns):
 
 
 
-def sales_report_columns(opener, token, *, timeout=MANUAL_METADATA_TIMEOUT):
+def sales_report_columns(opener, token, *, timeout=MANUAL_METADATA_TIMEOUT,
+                         cache_for: dict[str, str] | None = None):
     """Retry only an explicit 503 for the read-only SALES field catalog."""
     deadline = time.monotonic() + timeout
     try:
@@ -366,7 +365,11 @@ def sales_report_columns(opener, token, *, timeout=MANUAL_METADATA_TIMEOUT):
             raise
         logger.info("iiko_sales_columns event=retry_after_503")
         columns = iiko_request(opener, 2, {"reportType": "SALES"}, token, timeout=remaining)
-    return report_columns(columns)
+    validated = report_columns(columns)
+    if cache_for:
+        _remember_manual_report_columns(cache_for, validated)
+    return validated
+
 
 def check_access(values: dict[str, str], *, timeout: int = 15) -> tuple[int, int]:
     with manual_session() as opener:

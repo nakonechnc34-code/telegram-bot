@@ -13,6 +13,7 @@
         view: 'overview',
         reportIndex: null,
         dashboardRequest: 0,
+        dashboardController: null,
         selectedRestaurants: null,
         productsRequest: 0,
         recordsRequest: 0,
@@ -62,7 +63,7 @@
         state.dashboardData=null;
         state.selectedRestaurants=null;
         executiveLayoutScope='legacy';
-        ++state.dashboardRequest;
+        invalidateDashboardRequest();
         state.view='overview';
         DOM.content.replaceChildren();
         document.querySelectorAll('.side-nav [data-view]').forEach(button=>{
@@ -144,6 +145,7 @@
             ...options,
             headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token, ...(options.headers || {}) },
         });
+        if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
         if (res.status === 401 || res.status === 403) { showSalesLogin('Сессия завершена или право доступа отозвано'); throw new Error('unauthorized'); }
         if (!res.ok) { let msg = 'error'; try { const j = await res.json(); msg = j.error || msg; } catch (e) {} throw new Error(msg); }
         return responseType === "blob" ? res.blob() : res.json();
@@ -151,7 +153,7 @@
 
     async function loadRestaurants() {
         try {
-            const res = await apiFetch('/api/sales/restaurants', { method: 'POST', body: JSON.stringify({}) });
+            const res = await apiFetch('/api/sales/restaurants', { method: 'POST', body: JSON.stringify({directory_only:true}) });
             if (res.success && res.data) {
                 state.activeRestaurants = res.data;
                 state.restaurants = res.data;
@@ -186,11 +188,18 @@
     const executiveChannelViews=new Set(['overview','restaurants','channels','factors','deviations','discounts']);
     const executiveChannelLabels={all:'Все каналы',hall:'Зал',delivery:'Доставка',other:'Не распределено'};
     function syncExecutiveChannelFilter(){DOM.workspace.dataset.salesView=state.view;
-        const headings={overview:['Обзор продаж','Оперативная аналитика товарооборота сети'],restaurants:['Паспорт эффективности','Сравнение ресторанов по чекам, среднему чеку и вкладу в территорию'],plans:['Выполнение плана','Цели продаж и отклонения по ресторанам'],factors:['Факторы изменения ТО','Разложение изменения выручки на количество чеков и средний чек'],channels:['Эффективность каналов','Зал и доставка: вклад в изменение продаж'],deviations:['Контроль отклонений','Приоритеты для территориального управляющего'],reports:['Отчёты','Быстрый доступ к рабочей аналитике'],imports:['Импорт iiko','Загрузка отчётов и история обработки'],settings:['Настройки','Распределение способов оплаты по каналам'],discounts:['Скидки','Сумма и доля скидок']};
+        const headings={overview:['Обзор продаж','Оперативная аналитика товарооборота сети'],restaurants:['Паспорт эффективности','Сравнение ресторанов по чекам, среднему чеку и вкладу в территорию'],plans:['Выполнение плана','Цели продаж и отклонения по ресторанам'],factors:['Факторы изменения ТО','Разложение изменения выручки на количество чеков и средний чек'],channels:['Эффективность каналов','Зал и доставка: вклад в изменение продаж'],deviations:['Контроль отклонений','Приоритеты для территориального управляющего'],reports:['Отчёты','Быстрый доступ к рабочей аналитике'],imports:['Импорт iiko','Загрузка отчётов и история обработки'],settings:['Настройки','Подключение iiko, каналы продаж и получатели отчёта'],discounts:['Скидки','Сумма и доля скидок']};
         const heading=headings[state.view];if(heading){document.getElementById('v47-page-title').textContent=heading[0];document.getElementById('v47-page-subtitle').textContent=heading[1];}
         document.getElementById('sales-mobile-filter-toggle').hidden=['reports','imports'].includes(state.view);
         if(state.view!=='overview'){document.querySelector('.v47-page-actions .v47-workspace-select')?.remove();document.querySelector('.v47-page-actions #executive-customize')?.remove();}document.getElementById('sales-channel-field').hidden=!executiveChannelViews.has(state.view);document.getElementById('sales-territory-field').hidden=!(executiveChannelViews.has(state.view)||state.view==='plans');}
+    function invalidateDashboardRequest() {
+        state.dashboardController?.abort();
+        state.dashboardController = null;
+        return ++state.dashboardRequest;
+    }
+
     async function loadDashboard() {
+        const requestId = invalidateDashboardRequest();
         syncExecutiveChannelFilter();
         if(state.view==='reports' && state.reportIndex!==null)return;
         if(state.view==='settings'){await loadOrderTypeSettings();return;}
@@ -198,7 +207,6 @@
         executiveChartCleanup?.();
         document.getElementById('v47-multi-host').replaceChildren();
         DOM.content.innerHTML = '<div class="loading">Загрузка аналитики…</div>';
-        const requestId = ++state.dashboardRequest;
         state.dashboardData=null;
         const importHistory=state.view==='imports';
         let restaurantKey = importHistory?null:DOM.restaurantSelect.value || null;
@@ -213,16 +221,22 @@
             return;
         }
 
+        const controller = new AbortController();
+        state.dashboardController = controller;
+        const {signal} = controller;
         try {
             if (!importHistory && executiveChannelViews.has(state.view)) {
-                const directory = await apiFetch('/api/sales/restaurants', {method:'POST',body:JSON.stringify({date_from:DOM.dateFrom.value,date_to:DOM.dateTo.value})});
+                const directory = await apiFetch('/api/sales/restaurants', {
+                    method:'POST', signal,
+                    body:JSON.stringify({directory_only:true,date_from:DOM.dateFrom.value,date_to:DOM.dateTo.value}),
+                });
                 if (requestId !== state.dashboardRequest) return;
                 state.restaurants = directory.data || [];
                 syncTerritoryOptions();
                 restaurantKey = DOM.restaurantSelect.value || null;
             }
             const res = await apiFetch('/api/sales/dashboard', {
-                method: 'POST',
+                method: 'POST', signal,
                 body: JSON.stringify({ restaurant_key: restaurantKey, restaurant_keys: importHistory?null:effectiveRestaurantKeys(), period, date_from: DOM.dateFrom.value, date_to: DOM.dateTo.value, channel: executiveChannelViews.has(state.view)?DOM.channelSelect.value:'all' }),
             });
 
@@ -234,8 +248,11 @@
                 DOM.content.innerHTML = '<div class="loading">Ошибка загрузки данных</div>';
             }
         } catch (e) {
-            if (requestId === state.dashboardRequest) DOM.content.innerHTML = `<div class="loading">Ошибка: ${esc(e.message)} <button class="btn btn-secondary" id="retry-sales">Повторить</button></div>`;
+            if (signal.aborted || requestId !== state.dashboardRequest) return;
+            DOM.content.innerHTML = `<div class="loading">Ошибка: ${esc(e.message)} <button class="btn btn-secondary" id="retry-sales">Повторить</button></div>`;
             document.getElementById('retry-sales')?.addEventListener('click',loadDashboard);
+        } finally {
+            if (state.dashboardController === controller) state.dashboardController = null;
         }
     }
 
@@ -305,7 +322,7 @@
     }
     function openReport(index){
         if(!Number.isInteger(index)||!salesReportCatalog[index])return;
-        ++state.dashboardRequest;
+        invalidateDashboardRequest();
         state.reportIndex=index;
         document.getElementById('v47-page-title').textContent=salesReportCatalog[index].name;
         document.getElementById('v47-page-subtitle').textContent=salesReportCatalog[index].description;
@@ -725,9 +742,10 @@
         DOM.content.innerHTML='<div class="intro"><div><h2>План-факт</h2><p>Дневные планы и фактические продажи из отчётов iiko.</p></div></div><section class="panel"><div class="loading">Загрузка планов…</div></section>';
         if(!from||!to||from>to){DOM.content.querySelector('.loading').textContent='Выберите корректный период.';return;}
         try{
-            const directory=await apiFetch('/api/sales/restaurants',{method:'POST',body:'{}'});
-            if(state.view!=='plans'||requestId!==state.dashboardRequest)return;
-            const historic=await apiFetch('/api/sales/restaurants',{method:'POST',body:JSON.stringify({date_from:from,date_to:to})});
+            const [directory,historic]=await Promise.all([
+                apiFetch('/api/sales/restaurants',{method:'POST',body:JSON.stringify({directory_only:true})}),
+                apiFetch('/api/sales/restaurants',{method:'POST',body:JSON.stringify({directory_only:true,date_from:from,date_to:to})})
+            ]);
             if(state.view!=='plans'||requestId!==state.dashboardRequest)return;
             state.activeRestaurants=directory.data||[];
             state.restaurants=[...new Map([...state.activeRestaurants,...(historic.data||[])].map(r=>[r.key,r])).values()];
@@ -738,25 +756,26 @@
             const data=res.data||{}, rows=data.restaurants||[], days=data.days;
             const value=n=>n==null?'—':money(n);
             const complete=r=>r.plan_days===days&&r.plan!=null;
-            const pct=r=>complete(r)&&r.actual!=null&&r.plan>0?r.actual/r.plan*100:null;
-            const diff=r=>complete(r)&&r.actual!=null?r.actual-r.plan:null;
+            const comparable=r=>complete(r)&&r.actual_days===days&&r.actual!=null;
+            const pct=r=>comparable(r)&&r.plan>0?r.actual/r.plan*100:null;
+            const diff=r=>comparable(r)?r.actual-r.plan:null;
             const planAll=rows.length&&rows.every(complete)?rows.reduce((n,r)=>n+r.plan,0):null;
             const actualAll=rows.some(r=>r.actual!=null)?rows.reduce((n,r)=>n+(r.actual??0),0):null;
             const coverage=rows.reduce((n,r)=>n+r.actual_days,0);
             const possible=rows.length*days;
             const tile=(title,v,note='',tone='')=>'<article class="panel executive-section-metric"><span>'+title+'</span><strong class="'+tone+'">'+v+'</strong><small>'+note+'</small></article>';
             const fullFact=possible>0&&coverage===possible;
-            const totalPercent=planAll>0&&actualAll!=null?actualAll/planAll*100:null;
-            const totalDifference=planAll!=null&&actualAll!=null?actualAll-planAll:null;
+            const totalDifference=fullFact&&planAll!=null&&actualAll!=null?actualAll-planAll:null;
+            const totalPercent=totalDifference!=null&&planAll>0?actualAll/planAll*100:null;
             const tone=d=>d==null?'':d<0?'negative':d>0?'positive':'';
             const factNote=fullFact?'Все каналы · все ресторан-дни':'Загружено '+coverage+' / '+possible+' ресторан-дней';
-            const bars=rows.map(r=>{const p=pct(r),d=diff(r);return '<div class="v47-analysis-bar"><div><b>'+esc(r.name)+'</b><strong class="'+tone(d)+'">'+(p==null?'—':p.toFixed(1)+'%')+'</strong></div>'+(p==null?'<p class="section-note">'+(!complete(r)?'Нет полного плана':'Нет данных факта или план равен нулю')+'</p>':'<div class="v47-meter" aria-hidden="true"><i class="'+tone(d)+'" style="width:'+Math.max(0,Math.min(100,p))+'%"></i></div>')+'<div class="v47-plan-bar-note"><span>'+value(r.actual)+' / '+value(r.plan)+'</span><span>'+value(d)+'</span></div></div>';}).join('');
+            const bars=rows.map(r=>{const p=pct(r),d=diff(r);return '<div class="v47-analysis-bar"><div><b>'+esc(r.name)+'</b><strong class="'+tone(d)+'">'+(p==null?'—':p.toFixed(1)+'%')+'</strong></div>'+(p==null?'<p class="section-note">'+(!r.plan_days?'План не задан':!complete(r)?'План заполнен не на все дни':!r.actual_days?'Нет данных о выручке':!comparable(r)?'Выручка загружена не за все дни':'План равен нулю; процент не рассчитывается')+'</p>':'<div class="v47-meter" aria-hidden="true"><i class="'+tone(d)+'" style="width:'+Math.max(0,Math.min(100,p))+'%"></i></div>')+'<div class="v47-plan-bar-note"><span>'+value(r.actual)+' / '+value(r.plan)+'</span><span>'+value(d)+'</span></div></div>';}).join('');
             DOM.content.innerHTML='<div class="intro"><div><h2>План-факт</h2><p>'+esc(formatDate(from)+' — '+formatDate(to))+' · Факт по загруженным отчётам iiko</p></div></div>'+
-                '<section class="executive-section-metrics v47-plan-summary">'+tile('План',value(planAll),'План выбранного периода')+tile('Факт',value(actualAll),factNote)+tile('Выполнение',totalPercent==null?'—':totalPercent.toFixed(1)+'%',fullFact?'От установленного плана':'По загруженному факту',tone(totalDifference))+tile('Отклонение',value(totalDifference),'Факт минус план',tone(totalDifference))+'</section>'+
-                '<section class="panel v47-analytics-visual"><h3>Выполнение по ресторанам</h3><p class="section-note">'+esc(factNote)+'. Процент сопоставляет загруженный факт с полным планом периода, в том числе в течение текущего дня. Неполный план не считается полным.</p><div class="v47-analysis-bars">'+(bars||'<p class="section-note">Нет ресторанов для выбранных условий</p>')+'</div></section>'+
+                '<section class="executive-section-metrics v47-plan-summary">'+tile('План',value(planAll),'План выбранного периода')+tile('Факт',value(actualAll),factNote)+tile('Выполнение',totalPercent==null?'—':totalPercent.toFixed(1)+'%',fullFact?'От установленного плана':'Не хватает данных',tone(totalDifference))+tile('Отклонение',value(totalDifference),'Факт минус план',tone(totalDifference))+'</section>'+
+                '<section class="panel v47-analytics-visual"><h3>Выполнение по ресторанам</h3><p class="section-note">'+esc(factNote)+'. Выполнение и отклонение показаны только при наличии плана и факта за каждый выбранный день. Факт текущего дня может измениться.</p><div class="v47-analysis-bars">'+(bars||'<p class="section-note">Нет ресторанов для выбранных условий</p>')+'</div></section>'+
                 '<section class="panel"><h3>Плановые показатели</h3><div class="table-wrap executive-table"><table class="table" id="exec-plan-table"><thead><tr><th>Ресторан</th><th>План</th><th>Факт</th><th>Выполнение</th><th>Отклонение</th><th>Дни плана / факта</th></tr></thead><tbody>'+rows.map(r=>{
                     const p=pct(r),d=diff(r);
-                    return '<tr><th scope="row">'+esc(r.name)+'</th><td>'+value(r.plan)+(r.plan!=null&&!complete(r)?' <small>(часть)</small>':'')+'</td><td>'+value(r.actual)+'</td><td>'+(p==null?'—':'<div class="exec-plan-progress"><strong>'+p.toFixed(1)+'%</strong><span><i style="width:'+Math.max(0,Math.min(p,100))+'%"></i></span></div>')+'</td><td class="'+(d==null?'':d<0?'negative':'positive')+'">'+value(d)+'</td><td>'+r.plan_days+'/'+days+' · '+r.actual_days+'/'+days+'</td></tr>';
+                    return '<tr><th scope="row">'+esc(r.name)+'</th><td>'+value(r.plan)+(r.plan!=null&&!complete(r)?' <small>(часть)</small>':'')+'</td><td>'+value(r.actual)+(r.actual!=null&&r.actual_days<days?' <small>(часть)</small>':'')+'</td><td>'+(p==null?'—':'<div class="exec-plan-progress"><strong>'+p.toFixed(1)+'%</strong><span><i style="width:'+Math.max(0,Math.min(p,100))+'%"></i></span></div>')+'</td><td class="'+(d==null?'':d<0?'negative':'positive')+'">'+value(d)+'</td><td>'+r.plan_days+'/'+days+' · '+r.actual_days+'/'+days+'</td></tr>';
                 }).join('')+'</tbody></table></div></section>'+
                 (data.can_edit&&from===to?'<section class="panel"><h3>Установить дневной план</h3><form id="exec-plan-form" class="executive-compare-controls"><label>Ресторан<select class="form-input" id="exec-plan-restaurant" required></select></label><label>План, ₽<input class="form-input" id="exec-plan-amount" type="number" min="0" max="999999999999.99" step="0.01" required></label><button class="btn btn-primary" type="submit">Сохранить план</button></form></section>':data.can_edit?'<section class="panel"><p>Для редактирования плана выберите один день в фильтре.</p></section>':'<section class="panel"><p>Планы редактирует супер-администратор.</p></section>');
             const form=document.getElementById('exec-plan-form');
@@ -1051,10 +1070,7 @@
         const view=state.view;
         const intro = (title,subtitle,tag='ДАННЫЕ ИЗ ОТЧЁТОВ') => '<div class="intro"><div><h2>'+title+'</h2><p>'+subtitle+'</p></div><span class="eyebrow-tag">'+tag+'</span></div>';
         const table=(title,heads,rows,empty='Нет данных за выбранный период')=>'<section class="table-wrap"><div class="table-title">'+title+'</div><table class="table"><thead><tr>'+heads.map(h=>'<th>'+h+'</th>').join('')+'</tr></thead><tbody>'+(rows||'<tr><td colspan="'+heads.length+'" class="text-center">'+empty+'</td></tr>')+'</tbody></table></section>';
-        if(view==='settings') {
-            DOM.content.innerHTML=intro('Настройки типов заказа','Управляйте распределением продаж по каналам. Изменения применяются к аналитике.')+'<section class="panel sales-workflow-card"><div class="sales-workflow-icon" aria-hidden="true">⚙</div><div><h3>Классификация заказов</h3><p class="section-note">Назначьте каждому способу оплаты тип заказа: Зал, Доставка или Не распределено.</p></div></section><section class="panel"><div class="loading">Загрузка настроек…</div></section>';
-            loadOrderTypeSettings();
-        } else if(view==='plans') {
+        if(view==='plans') {
             renderExecutivePlans();
         } else if(['restaurants','channels','factors','deviations','discounts'].includes(view)) {
             renderExecutiveAnalytics(data,view);
@@ -1166,21 +1182,21 @@
         }
     }
 
+    function salesSettingsCard(id, icon, title, description, body) {
+        return '<details class="sales-settings-card" id="'+id+'"><summary>'+
+            '<span class="sales-settings-icon" aria-hidden="true">'+icon+'</span>'+
+            '<span class="sales-settings-label"><strong>'+title+'</strong><span>'+description+'</span></span>'+
+            '<span class="sales-settings-chevron" aria-hidden="true"></span></summary>'+
+            '<div class="sales-settings-body">'+body+'</div></details>';
+    }
+
     async function loadOrderTypeSettings() {
-        const requestId=++state.dashboardRequest;
-        DOM.content.innerHTML='<section class="panel"><div class="loading">Загрузка настроек…</div></section>';
-        try {
-            dashboardDateRange();
-            const from=DOM.dateFrom.value,to=DOM.dateTo.value;
-            if(!from||!to||from>to){DOM.content.innerHTML='<section class="panel">Выберите корректный период в фильтрах.</section>';return;}
-            const res=await apiFetch('/api/sales/order-type-settings',{method:'POST',body:JSON.stringify({action:'get',date_from:from,date_to:to})});
-            if(state.view!=='settings'||requestId!==state.dashboardRequest)return;
-            const d=res.data||{}, mapping=d.mapping||{}, methods=d.methods||[], turnover=d.turnover||{}, amounts=turnover.methods||{};
-            const channels=['Зал','Доставка','Не распределено'];
-            const hasAmount=m=>Object.prototype.hasOwnProperty.call(amounts,m);
+        let paymentCard=document.getElementById('sales-settings-payments');
+        if(!paymentCard){
             const iikoKeys=state.iikoRestaurantKeys||[];
             const iikoRestaurantSelect=iikoKeys.length>1?'<label for="sales-iiko-restaurant">Ресторан</label> <select id="sales-iiko-restaurant"><option value="">Выбери ресторан</option>'+iikoKeys.map(key=>'<option value="'+esc(key)+'">'+esc((state.restaurants||[]).find(item=>item.key===key)?.name||key)+'</option>').join('')+'</select> ':'';
-            const iikoPreview=state.canPreviewIiko?'<div>'+iikoRestaurantSelect+'<label for="sales-iiko-day">Завершённый день с Excel-отчётом</label> <input type="date" id="sales-iiko-day"> <button class="btn" id="sales-iiko-preview" type="button">Сверить iiko с Excel</button><p class="section-note" id="sales-iiko-preview-result" role="status"></p></div>':'';
+            const iikoPreview=state.canPreviewIiko?'<div>'+iikoRestaurantSelect+'<label for="sales-iiko-day">Завершённый день с Excel-отчётом</label> <input type="date" id="sales-iiko-day"> <button class="btn" id="sales-iiko-preview" type="button">Сверить iiko с Excel</button><p class="section-note" id="sales-iiko-preview-result" role="status"></p></div>':
+                '<details id="sales-iiko-card-full"><summary>Подготовить автоимпорт</summary><p class="section-note">Выбери заполненную карточку и закрытый день с загруженным Excel. Сверяем час, оплату, выручку, чеки и скидки. Совпадение подтверждает настройку точки, но ещё не включает импорт.</p><label for="sales-iiko-restaurant">Ресторан</label> <select id="sales-iiko-restaurant"><option value="">Выбери ресторан</option></select> <label for="sales-iiko-day">Закрытый день</label> <input type="date" id="sales-iiko-day"> <button class="btn" id="sales-iiko-preview" type="button" disabled>Сверить iiko с Excel</button><p class="section-note" id="sales-iiko-preview-result" role="status"></p></details>';
             const iikoSourcePreview=`<details id="sales-iiko-source"><summary>Проверить выручку одной точки</summary><form id="sales-iiko-source-preview">
                 <p class="section-note">Выбери ресторан с настройками iiko или введи название и код вручную. Продажи не изменятся.</p>
                 <label for="sales-iiko-card">Ресторан из карточки</label> <select id="sales-iiko-card" name="restaurant_key"><option value="">Ввести название и код вручную</option></select>
@@ -1189,16 +1205,21 @@
                 <label>Закрытый день <input type="date" name="day" required></label> <button class="btn" type="submit">Получить выручку iiko</button> <button class="btn" type="submit" value="breakdown">Показать по часам и оплатам</button>
                 <p class="section-note" id="sales-iiko-source-result" role="status"></p><div class="table-wrap" id="sales-iiko-source-breakdown" hidden></div></form></details>`;
             const iikoSavedOlap='<details><summary>Сохранённые OLAP-отчёты</summary><p class="section-note">Показывает названия шаблонов из iiko. Без загрузки продаж.</p><button class="btn" id="sales-iiko-saved-olap" type="button">Показать сохранённые отчёты</button><p class="section-note" id="sales-iiko-saved-olap-status" role="status"></p><ul id="sales-iiko-saved-olap-list" hidden></ul></details>';
-            const iikoPanel=state.canCheckIiko?'<section class="panel"><h3>Подключение iiko</h3><p class="section-note">Проверка ключа, ресторанов и доступных полей отчёта. Не загружает продажи и не меняет данные.</p><button class="btn btn-primary" id="sales-iiko-check" type="button">Проверить доступ к iiko</button><p class="section-note" id="sales-iiko-check-status" role="status"></p>'+iikoSavedOlap+iikoSourcePreview+iikoPreview+'</section>':'';
-            DOM.content.innerHTML='<div class="intro"><div><h2>Типы заказов</h2><p>Назначьте канал каждому способу оплаты iiko. Изменения применяются к ранее загруженным данным.</p></div></div>'+iikoPanel+
-                '<section class="panel"><h3>Товарооборот по каналам</h3><p class="section-note">'+esc(formatDate(from)+' — '+formatDate(to))+' · Все доступные рестораны. Предварительный расчёт до сохранения.</p><div class="executive-channel-summary" id="executive-channel-summary" aria-live="polite"></div></section>'+
-                '<section class="panel"><h3>Распределение способов оплаты</h3><p class="section-note">Неизвестные способы оплаты остаются нераспределёнными. «—» означает отсутствие записей за период.</p>'+
-                '<label class="executive-method-search">Поиск способа оплаты<input class="form-input" type="search" id="executive-method-search" placeholder="Например, Наличные"></label>'+
-                '<div class="table-wrap"><table class="table"><thead><tr><th>Способ оплаты iiko</th><th>Товарооборот</th><th>Канал продаж</th></tr></thead><tbody>'+
-                methods.map(m=>'<tr data-payment-row><td>'+esc(m)+'</td><td class="executive-amount">'+(hasAmount(m)?money(amounts[m]):'—')+'</td><td><select class="form-input order-type-select" data-method="'+esc(m)+'" '+(d.can_edit?'':'disabled')+'>'+
-                    channels.map(t=>'<option value="'+t+'" '+((mapping[m]||'Не распределено')===t?'selected':'')+'>'+t+'</option>').join('')+'</select></td></tr>').join('')+
-                (turnover.unidentified_sales?'<tr><td>Способ оплаты не указан</td><td class="executive-amount">'+money(turnover.unidentified_sales)+'</td><td>Не распределено</td></tr>':'')+
-                '</tbody></table></div>'+(d.can_edit?'<button class="btn btn-primary" id="save-order-types">Сохранить настройки</button>':'<p class="section-note">Редактирование доступно администратору сети.</p>')+'</section>';
+            const iikoPanel=state.canCheckIiko?salesSettingsCard('sales-settings-iiko','↻','Подключение iiko',
+                'Доступ к iiko, выручка по точкам и сверка с Excel.',
+                '<p class="section-note">Эти проверки не загружают продажи и не меняют данные.</p><button class="btn btn-primary" id="sales-iiko-check" type="button">Проверить доступ к iiko</button><p class="section-note" id="sales-iiko-check-status" role="status"></p>'+iikoSavedOlap+iikoSourcePreview+iikoPreview):'';
+            const mailPanel=state.canCheckIiko?salesSettingsCard('sales-settings-daily-report','✉','Письмо с товарооборотом',
+                'Получатели отчёта за вчера. Плановое время: 10:00 МСК.',
+                '<form id="sales-daily-report-form" hidden><label for="sales-daily-report-recipients">Получатели</label>'+
+                '<textarea class="form-input" id="sales-daily-report-recipients" rows="4" maxlength="5200" spellcheck="false" autocapitalize="off" aria-describedby="sales-daily-report-help"></textarea>'+
+                '<p class="section-note" id="sales-daily-report-help">По одному адресу на строку, до 20 получателей. Выбирайте только адреса, которым разрешено видеть товарооборот всей сети.</p>'+
+                '<p class="section-note" id="sales-daily-report-delivery"></p>'+
+                '<button class="btn btn-primary" type="submit">Сохранить получателей</button></form>'+
+                '<div id="sales-daily-report-status" class="section-note" role="status"></div><button hidden class="btn btn-secondary" id="sales-daily-report-retry" type="button">Повторить загрузку</button>'):'';
+            DOM.content.innerHTML='<div class="sales-settings-list" aria-label="Разделы настроек">'+iikoPanel+
+                salesSettingsCard('sales-settings-payments','₽','Способы оплаты',
+                    'Распределение выручки по каналам: зал и доставка.','<div id="sales-settings-payments-content"></div>')+mailPanel+'</div>';
+            bindDailyReportSettings();
             const iikoButton=document.getElementById('sales-iiko-check');
             if(iikoButton)iikoButton.addEventListener('click',async()=>{
                 const result=document.getElementById('sales-iiko-check-status');
@@ -1306,6 +1327,25 @@
                 } catch(e) {result.textContent=e.message==='unauthorized'?'Сессия завершена. Войди снова.':e.message;}
                 finally {iikoCard.disabled=false;buttons.forEach(button=>button.disabled=false);}
             });
+            const iikoFullCard=document.getElementById('sales-iiko-card-full');
+            let loadingFullCards=false;
+            if(iikoFullCard)iikoFullCard.addEventListener('toggle',async()=>{
+                if(!iikoFullCard.open||loadingFullCards)return;
+                const select=document.getElementById('sales-iiko-restaurant');
+                const result=document.getElementById('sales-iiko-preview-result');
+                const current=select.value;
+                loadingFullCards=true;iikoPreviewButton.disabled=true;result.textContent='Загружаю рестораны…';
+                try {
+                    const value=await apiFetch('/api/sales/iiko/configured-restaurants',{method:'POST',body:'{}'});
+                    const items=Array.isArray(value.restaurants)?value.restaurants:[];
+                    select.replaceChildren(new Option('Выбери ресторан',''));
+                    for(const {key,name} of items)select.add(new Option(name,key));
+                    if(items.some(item=>item.key===current))select.value=current;
+                    iikoPreviewButton.disabled=!items.length;
+                    result.textContent=items.length?'':'В карточках ресторанов пока нет данных iiko.';
+                } catch(e) {result.textContent='Список ресторанов не загрузился. Закрой и открой карточку для повтора.';}
+                finally {loadingFullCards=false;}
+            });
             const iikoPreviewButton=document.getElementById('sales-iiko-preview');
             if(iikoPreviewButton)iikoPreviewButton.addEventListener('click',async()=>{
                 const result=document.getElementById('sales-iiko-preview-result');
@@ -1315,13 +1355,45 @@
                 if(restaurant&&!restaurant.value){result.textContent='Выбери ресторан.';return;}
                 iikoPreviewButton.disabled=true;result.textContent='Сверяю отчёты…';
                 try {
-                    const value=await apiFetch('/api/sales/iiko/preview',{method:'POST',body:JSON.stringify(restaurant?{day,restaurant_key:restaurant.value}:{day})});
+                    const value=await apiFetch('/api/sales/iiko/preview',{method:'POST',body:JSON.stringify(restaurant?{day,restaurant_key:restaurant.value, ...(iikoFullCard?{by_card:true}:{})}:{day})});
                     const summary=(name, data)=>name+': '+money(Number(data.revenue))+' выручка, '+data.checks+' чеков, '+money(Number(data.discount))+' скидки.';
-                    result.textContent=(value.matches?'По часам и типам оплаты расхождений нет. ':'Данные расходятся. ')+summary('iiko',value.iiko)+' '+summary('Excel',value.excel)+' Данные Sales не изменились.';
+                    result.textContent=(value.matches?'По часам и типам оплаты расхождений нет. ':'Данные расходятся. ')+summary('iiko',value.iiko)+' '+summary('Excel',value.excel)+(iikoFullCard&&value.matches?' Сопоставление подтверждено; продажи не изменены.':' Данные Sales не изменились.');
                 } catch(e) {result.textContent=e.message==='unauthorized'?'Сессия завершена. Войди снова.':e.message;}
                 finally {iikoPreviewButton.disabled=false;}
             });
-            const selects=Array.from(DOM.content.querySelectorAll('.order-type-select'));
+            paymentCard=document.getElementById('sales-settings-payments');
+            paymentCard.addEventListener('toggle',()=>{if(paymentCard.open&&!paymentCard.dataset.loaded)loadPaymentSettings(paymentCard);});
+        }
+        // Date controls change just this card. iiko and mail remain interactive.
+        if(paymentCard.open)await loadPaymentSettings(paymentCard);
+        else delete paymentCard.dataset.loaded;
+    }
+
+    async function loadPaymentSettings(card) {
+        const panel=card.querySelector('#sales-settings-payments-content');
+        const requestId=++state.dashboardRequest;
+        const isCurrent=()=>state.view==='settings'&&requestId===state.dashboardRequest&&panel.isConnected;
+        card.dataset.loaded='1';
+        panel.innerHTML='<div class="loading" role="status">Загрузка способов оплаты…</div>';
+        try {
+            dashboardDateRange();
+            const from=DOM.dateFrom.value,to=DOM.dateTo.value;
+            if(!from||!to||from>to){panel.innerHTML='<p class="section-note">Выберите корректный период в фильтрах.</p>';return;}
+            const res=await apiFetch('/api/sales/order-type-settings',{method:'POST',body:JSON.stringify({action:'get',date_from:from,date_to:to})});
+            if(!isCurrent())return;
+            const d=res.data||{}, mapping=d.mapping||{}, methods=d.methods||[], turnover=d.turnover||{}, amounts=turnover.methods||{};
+            const channels=['Зал','Доставка','Не распределено'];
+            const hasAmount=m=>Object.prototype.hasOwnProperty.call(amounts,m);
+            panel.innerHTML=
+            '<section class="panel"><h3>Товарооборот по каналам</h3><p class="section-note">'+esc(formatDate(from)+' — '+formatDate(to))+' · Все доступные рестораны. Предварительный расчёт до сохранения.</p><div class="executive-channel-summary" id="executive-channel-summary" aria-live="polite"></div></section>'+
+                '<section class="panel"><h3>Распределение способов оплаты</h3><p class="section-note">Неизвестные способы оплаты остаются нераспределёнными. «—» означает отсутствие записей за период.</p>'+
+                '<label class="executive-method-search">Поиск способа оплаты<input class="form-input" type="search" id="executive-method-search" placeholder="Например, Наличные"></label>'+
+                '<div class="table-wrap"><table class="table"><thead><tr><th>Способ оплаты iiko</th><th>Товарооборот</th><th>Канал продаж</th></tr></thead><tbody>'+
+                methods.map(m=>'<tr data-payment-row><td>'+esc(m)+'</td><td class="executive-amount">'+(hasAmount(m)?money(amounts[m]):'—')+'</td><td><select class="form-input order-type-select" data-method="'+esc(m)+'" '+(d.can_edit?'':'disabled')+'>'+
+                    channels.map(t=>'<option value="'+t+'" '+((mapping[m]||'Не распределено')===t?'selected':'')+'>'+t+'</option>').join('')+'</select></td></tr>').join('')+
+                (turnover.unidentified_sales?'<tr><td>Способ оплаты не указан</td><td class="executive-amount">'+money(turnover.unidentified_sales)+'</td><td>Не распределено</td></tr>':'')+
+                '</tbody></table></div>'+(d.can_edit?'<button class="btn btn-primary" id="save-order-types">Сохранить настройки</button>':'<p class="section-note">Редактирование доступно администратору сети.</p>')+'</section>';
+            const selects=Array.from(panel.querySelectorAll('.order-type-select'));
             const preview=()=>{
                 const totals=Object.fromEntries(channels.map(c=>[c,0]));
                 totals['Не распределено']=Number(turnover.unidentified_sales||0);
@@ -1332,7 +1404,7 @@
             selects.forEach(select=>select.addEventListener('change',preview));
             document.getElementById('executive-method-search').addEventListener('input',e=>{
                 const term=e.target.value.toLocaleLowerCase('ru').trim();
-                DOM.content.querySelectorAll('[data-payment-row]').forEach(row=>{row.hidden=!row.cells[0].textContent.toLocaleLowerCase('ru').includes(term);});
+                panel.querySelectorAll('[data-payment-row]').forEach(row=>{row.hidden=!row.cells[0].textContent.toLocaleLowerCase('ru').includes(term);});
             });
             if(d.can_edit)document.getElementById('save-order-types').addEventListener('click',async()=>{
                 const updated=Object.fromEntries(selects.map(select=>[select.dataset.method,select.value]));
@@ -1342,11 +1414,55 @@
                     await apiFetch('/api/sales/order-type-settings',{method:'POST',body:JSON.stringify({action:'save',mapping:updated})});
                     state.dashboardData=null;
                     showToast('Настройки типов заказа сохранены');
-                    if(state.view==='settings'&&requestId===state.dashboardRequest)await loadOrderTypeSettings();
+                    if(isCurrent())await loadPaymentSettings(card);
                 }catch(e){showToast('Ошибка сохранения: '+e.message,'error');}
                 finally{btn.disabled=false;selects.forEach(select=>select.disabled=false);}
             });
-        }catch(e){if(state.view==='settings'&&requestId===state.dashboardRequest)DOM.content.innerHTML='<section class="panel"><div class="empty-state">Не удалось загрузить настройки: '+esc(e.message)+'</div></section>';}
+        }catch(e){
+            if(!isCurrent())return;
+            panel.innerHTML='<p class="section-note" role="status">Не удалось загрузить способы оплаты.</p>'+
+                '<button type="button" class="btn btn-secondary">Повторить загрузку</button>';
+            panel.querySelector('button').onclick=()=>loadPaymentSettings(card);
+        }
+    }
+
+    function bindDailyReportSettings() {
+        const card=document.getElementById('sales-settings-daily-report');
+        if(!card)return;
+        const form=card.querySelector('form'), recipients=form.querySelector('textarea');
+        const button=form.querySelector('button'), status=card.querySelector('#sales-daily-report-status');
+        const retry=card.querySelector('#sales-daily-report-retry'), delivery=card.querySelector('#sales-daily-report-delivery');
+        let busy=false, loaded=false;
+        const url='/api/sales/settings/daily-report';
+        const show=data=>{
+            if(!Array.isArray(data.recipients))throw new Error('Сервер не вернул список получателей.');
+            recipients.value=data.recipients.join('\n');
+            const schedule=data.schedule==='10:00'&&data.timezone==='Europe/Moscow'?'10:00 МСК':'настроенное время';
+            delivery.textContent=data.delivery_enabled===true?'Рассылка включена: '+schedule+'.':'Рассылка выключена. Сохранение получателей не отправляет письма.';
+            loaded=true;
+            form.hidden=false;
+        };
+        const load=async()=>{
+            if(busy||loaded)return;
+            busy=true;retry.hidden=true;status.textContent='Загружаю список получателей…';
+            try{show(await apiFetch(url,{method:'GET'}));status.textContent='';}
+            catch{status.textContent='Не удалось загрузить получателей.';retry.hidden=false;}
+            finally{busy=false;}
+        };
+        card.addEventListener('toggle',()=>{if(card.open)load();});
+        retry.addEventListener('click',load);
+        form.addEventListener('submit',async(event)=>{
+            event.preventDefault();
+            if(busy||!loaded)return;
+            const entries=recipients.value.split(/\r?\n/).map(line=>line.trim()).filter(Boolean);
+            if(entries.length>20){status.textContent='Можно указать не больше 20 получателей.';return;}
+            busy=true;button.disabled=true;recipients.disabled=true;status.textContent='Сохраняю список…';
+            try{
+                show(await apiFetch(url,{method:'PUT',body:JSON.stringify({recipients:entries})}));
+                status.textContent='Получатели сохранены. Письмо не отправлено.';
+            }catch(e){status.textContent=e.message==='unauthorized'?'Сессия завершена. Войди снова.':'Не удалось сохранить: '+e.message;}
+            finally{busy=false;button.disabled=false;recipients.disabled=false;}
+        });
     }
 
     async function loadProducts() {
@@ -1663,7 +1779,7 @@
     function bindEvents() {
         const navLinks = document.querySelectorAll('.side-nav [data-view]:not([hidden])');
         navLinks.forEach(button => button.addEventListener('click', () => {
-            ++state.dashboardRequest;
+            invalidateDashboardRequest();
             executiveChartCleanup?.();
             state.view = button.dataset.view;
             syncExecutiveChannelFilter();

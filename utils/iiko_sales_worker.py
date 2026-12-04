@@ -11,13 +11,34 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from scripts.check_iiko_sales_access import ProbeError
-from utils.iiko_sales import INTERVAL_SECONDS, fetch_snapshot
+from utils.iiko_sales import INTERVAL_SECONDS, fetch_snapshot, read_verified_card_mapping
 
 RESTAURANT_ACTIVE = """
     SELECT key FROM restaurants WHERE key=$1 AND COALESCE(force_status, 'open') <> 'closed'
     AND lower(btrim(key)) <> 'office' AND lower(btrim(name)) <> 'офис'
 """
 CLOCK = ZoneInfo("Europe/Moscow")
+
+
+CARD_IDENTITY = """
+    SELECT 1 FROM restaurant_integrations WHERE restaurant_key=$1 AND iiko_name=$2 AND iiko_code=$3
+"""
+
+
+async def card_mappings(pool):
+    async with pool.acquire() as conn:
+        rows = await conn.fetch("""
+            SELECT r.key, ri.iiko_name, ri.iiko_code, v.mapping_sha256, v.card_mapping::text AS mapping
+            FROM sales_iiko_verified v JOIN restaurants r ON r.key=v.restaurant_key
+            JOIN restaurant_integrations ri ON ri.restaurant_key=r.key
+            WHERE v.card_mapping IS NOT NULL AND COALESCE(r.force_status, 'open') <> 'closed'
+              AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис'
+            ORDER BY r.key
+        """)
+    return tuple(pilot for row in rows if (pilot := read_verified_card_mapping(
+        row["mapping"], row["key"], row["iiko_name"], row["iiko_code"], row["mapping_sha256"],
+    )) is not None)
+
 
 
 async def _claim(pool, key, mapping_sha256, *, seconds=INTERVAL_SECONDS):
@@ -52,7 +73,7 @@ def _fingerprint(rows):
     return hashlib.sha256(json.dumps(rows, sort_keys=True, default=str).encode()).hexdigest()
 
 
-async def _save(pool, key, mapping_sha256, day, attempt, rows, *, save_records, recalc_summary):
+async def _save(pool, key, mapping_sha256, day, attempt, rows, *, save_records, recalc_summary, card_identity=None):
     async with pool.acquire() as conn:
         async with conn.transaction():
             await conn.execute("SET LOCAL lock_timeout = '5s'")
@@ -69,6 +90,8 @@ async def _save(pool, key, mapping_sha256, day, attempt, rows, *, save_records, 
                 state = "not_verified"
             elif not await conn.fetchval(RESTAURANT_ACTIVE + " FOR NO KEY UPDATE", key):
                 state = "inactive"
+            elif card_identity and not await conn.fetchval(CARD_IDENTITY + " FOR SHARE", key, *card_identity):
+                state = "not_verified"
             elif not rows:
                 # An empty/recovering provider must never clear existing data.
                 state = "empty"
@@ -125,7 +148,8 @@ async def run_once(pool, pilot, day, *, save_records, recalc_summary, fetch=fetc
         # HTTP is outside of a database connection/transaction; do not hold locks over iiko.
         rows = await asyncio.wait_for(asyncio.to_thread(fetch, pilot, day), timeout=58)
         return await _save(pool, pilot.restaurant_key, pilot.digest, day, attempt, rows,
-                           save_records=save_records, recalc_summary=recalc_summary)
+                           save_records=save_records, recalc_summary=recalc_summary,
+                           card_identity=(pilot.organization_name, pilot.department_value) if pilot.card_bound else None)
     except (ProbeError, TimeoutError):
         async with pool.acquire() as conn:
             await _finish(conn, pilot.restaurant_key, attempt, "provider_error", defer=True)
@@ -136,8 +160,8 @@ async def run_once(pool, pilot, day, *, save_records, recalc_summary, fetch=fetc
         raise
 
 
-async def worker(pool, mappings, *, save_records, recalc_summary):
-    logging.info("Sales iiko: restaurants=%s interval=%s seconds", len(mappings), INTERVAL_SECONDS)
+async def worker(pool, mappings, *, save_records, recalc_summary, card_sync=False):
+    logging.info("Sales iiko: card_sync=%s interval=%s seconds", card_sync, INTERVAL_SECONDS)
 
     async def sync_point(mapping):
         try:
@@ -152,6 +176,10 @@ async def worker(pool, mappings, *, save_records, recalc_summary):
     while True:
         # Keep outbound report concurrency bounded. Database leases enforce
         # minimum ten-minute spacing independently for each restaurant.
-        for offset in range(0, len(mappings), 2):
-            await asyncio.gather(*(sync_point(mapping) for mapping in mappings[offset:offset + 2]))
+        try:
+            active_mappings = await card_mappings(pool) if card_sync else mappings
+            for offset in range(0, len(active_mappings), 2):
+                await asyncio.gather(*(sync_point(mapping) for mapping in active_mappings[offset:offset + 2]))
+        except Exception as exc:
+            logging.warning("Sales iiko: mapping load failed type=%s", type(exc).__name__)
         await asyncio.sleep(10)

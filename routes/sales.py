@@ -26,12 +26,13 @@ from asyncpg.exceptions import UndefinedTableError, LockNotAvailableError, Deadl
 import db
 from middleware.rate_limit import get_client_ip
 from utils.security import validate_login_data, verify_password, _check_rate_limit, _reset_rate_limit
+from routes import sales_daily_report
 from routes.auth import _sync_get_user_by_login
 from utils.auth_helpers import _is_tu, _sync_get_tu_rests
 
 from scripts import check_iiko_sales_access as iiko_probe
 from utils import iiko_sales
-from utils.iiko_sales_worker import RESTAURANT_ACTIVE
+from utils.iiko_sales_worker import CARD_IDENTITY, RESTAURANT_ACTIVE
 
 routes = web.RouteTableDef()
 
@@ -89,6 +90,13 @@ def sales_required(handler):
         request["user"] = user
         return await handler(request)
     return wrapper
+
+
+@routes.get("/api/sales/settings/daily-report")
+@routes.put("/api/sales/settings/daily-report")
+@sales_required
+async def daily_report_settings(request: web.Request) -> web.Response:
+    return await sales_daily_report.settings(request)
 
 
 @routes.post("/api/sales/login")
@@ -321,7 +329,11 @@ async def sales_iiko_preview(request: web.Request) -> web.Response:
         body = await request.json()
         raw_date = body["day"]
         key = body.get("restaurant_key")
-        if key is not None and (not isinstance(key, str) or len(key) > 100):
+        by_card = body.get("by_card", False)
+        if type(by_card) is not bool or (by_card and not key):
+            raise ValueError()
+        if key is not None and (not isinstance(key, str) or not 1 <= len(key) <= 100
+                                or key.strip() != key or not key.isprintable()):
             raise ValueError
         day = date.fromisoformat(raw_date)
         today = datetime.now(ZoneInfo("Europe/Moscow")).date()
@@ -329,26 +341,33 @@ async def sales_iiko_preview(request: web.Request) -> web.Response:
             raise ValueError
     except (AttributeError, KeyError, TypeError, ValueError):
         return web.json_response({"error": "Выбери завершённый день за последние 31 день."}, status=400, headers=headers)
-    try:
-        mappings = iiko_sales.sales_mappings(os.environ)
-    except iiko_sales.SyncError as error:
-        return web.json_response({"error": str(error)}, status=503, headers=headers)
-    if not mappings:
-        return web.json_response({"error": "Сопоставление ресторанов iiko ещё не настроено."}, status=503, headers=headers)
-    pilot = mappings[0] if key is None and len(mappings) == 1 else next(
-        (mapping for mapping in mappings if mapping.restaurant_key == key), None,
-    )
-    if pilot is None:
-        return web.json_response({"error": "Выбери ресторан с настроенным подключением iiko."}, status=400, headers=headers)
+    pilot = None
+    if not by_card:
+        try:
+            mappings = iiko_sales.sales_mappings(os.environ)
+        except iiko_sales.SyncError as error:
+            return web.json_response({"error": str(error)}, status=503, headers=headers)
+        if not mappings:
+            return web.json_response({"error": "Сопоставление ресторанов iiko ещё не настроено. Выбери ресторан из карточки."}, status=503, headers=headers)
+        pilot = mappings[0] if key is None and len(mappings) == 1 else next(
+            (mapping for mapping in mappings if mapping.restaurant_key == key), None,
+        )
+        if pilot is None:
+            return web.json_response({"error": "Выбери ресторан с настроенным подключением iiko."}, status=400, headers=headers)
+        key = pilot.restaurant_key
     now = time.monotonic()
     if _iiko_check_running or now < _iiko_next_check:
         return web.json_response({"error": "Повтори сверку через минуту."}, status=429,
                                  headers={**headers, "Retry-After": "60"})
     pool = db.get_pool(request.app)
     async with pool.acquire() as conn:
-        if not await conn.fetchval(RESTAURANT_ACTIVE, pilot.restaurant_key):
+        saved = await conn.fetchrow(_IIKO_CONFIGURED_RESTAURANTS + " AND r.key=$1", key) if by_card else None
+        if by_card and saved is None:
+            return web.json_response({"error": "Карточка ресторана закрыта или данные точки iiko не заполнены."},
+                                     status=409, headers=headers)
+        if not by_card and not await conn.fetchval(RESTAURANT_ACTIVE, key):
             return web.json_response({"error": "Пилотный ресторан недоступен."}, status=409, headers=headers)
-        reference = await conn.fetch(_IIKO_EXCEL_REFERENCE, pilot.restaurant_key, day)
+        reference = await conn.fetch(_IIKO_EXCEL_REFERENCE, key, day)
         if not reference or len(reference) > 2000:
             return web.json_response({"error": "Нужен сводный Excel-отчёт Sales по этой точке и дню."}, status=409, headers=headers)
     # Re-check after the DB await; the same cooldown also covers diagnostics.
@@ -359,7 +378,12 @@ async def sales_iiko_preview(request: web.Request) -> web.Response:
     _iiko_check_running = True
     try:
         baseline = iiko_sales.reference_rows(reference)
-        rows = await asyncio.wait_for(asyncio.to_thread(iiko_sales.fetch_snapshot, pilot, day), timeout=58)
+        if by_card:
+            pilot, rows = await asyncio.wait_for(asyncio.to_thread(
+                iiko_sales.fetch_card_reference, key, saved["iiko_name"], saved["iiko_code"], day,
+            ), timeout=58)
+        else:
+            rows = await asyncio.wait_for(asyncio.to_thread(iiko_sales.fetch_snapshot, pilot, day), timeout=58)
         if not rows:
             raise iiko_sales.SyncError("iiko не вернул строки. Сверка не выполнена.")
         expected, actual, matches = iiko_sales.compare_rows(baseline, rows)
@@ -370,17 +394,23 @@ async def sales_iiko_preview(request: web.Request) -> web.Response:
                     await conn.execute("SELECT pg_advisory_xact_lock(814726, 1)")
                     if not await conn.fetchval(RESTAURANT_ACTIVE + " FOR NO KEY UPDATE", pilot.restaurant_key):
                         return web.json_response({"error": "Ресторан больше недоступен."}, status=409, headers=headers)
-                    latest = await conn.fetch(_IIKO_EXCEL_REFERENCE, pilot.restaurant_key, day)
+                    if by_card and not await conn.fetchval(
+                        CARD_IDENTITY + " FOR SHARE", key, pilot.organization_name, pilot.department_value,
+                    ):
+                        return web.json_response({"error": "Карточка iiko изменилась во время сверки."},
+                                                 status=409, headers=headers)
+                    latest = await conn.fetch(_IIKO_EXCEL_REFERENCE, key, day)
                     if not latest or len(latest) > 2000 or not iiko_sales.compare_rows(
                         iiko_sales.reference_rows(latest), rows,
                     )[2]:
                         return web.json_response({"error": "Excel изменился во время сверки."}, status=409, headers=headers)
                     await conn.execute("""
-                        INSERT INTO sales_iiko_verified (restaurant_key,mapping_sha256,reference_day)
-                        VALUES ($1,$2,$3)
+                        INSERT INTO sales_iiko_verified (restaurant_key,mapping_sha256,reference_day,card_mapping)
+                        VALUES ($1,$2,$3,$4::jsonb)
                         ON CONFLICT (restaurant_key) DO UPDATE SET mapping_sha256=EXCLUDED.mapping_sha256,
-                            reference_day=EXCLUDED.reference_day, verified_at=NOW()
-                        """, pilot.restaurant_key, pilot.digest, day)
+                            reference_day=EXCLUDED.reference_day, verified_at=NOW(),
+                            card_mapping=EXCLUDED.card_mapping
+                        """, key, pilot.digest, day, json.dumps(pilot.to_mapping()) if by_card else None)
         return web.json_response({
             "success": True, "day": day.isoformat(), "matches": matches, "excel": expected, "iiko": actual,
         }, headers=headers)
@@ -1827,11 +1857,11 @@ def _rec_to_json(r):
 @routes.post("/api/sales/restaurants")
 @sales_required
 async def sales_restaurants(request: web.Request) -> web.Response:
-    user = request['admin']
     body = await request.json()
     start = end = None
     if not isinstance(body, dict):
         return web.json_response({"error": "Некорректный запрос"}, status=400)
+    directory_only = body.get("directory_only") is True
     if "date_from" in body or "date_to" in body:
         try:
             start, end = date.fromisoformat(body["date_from"]), date.fromisoformat(body["date_to"])
@@ -1845,26 +1875,41 @@ async def sales_restaurants(request: web.Request) -> web.Response:
         if start is not None:
             allowed = [r["restaurant_key"] for r in await conn.fetch("""SELECT DISTINCT restaurant_key FROM sales_records
                 WHERE restaurant_key=ANY($1::text[]) AND sale_date BETWEEN $2 AND $3""", allowed, start, end)]
-        if allowed is not None:
-            rows = await conn.fetch("""
-                SELECT r.key, r.name, r.address, CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL ELSE r.territory_manager_id END AS territory_manager_id, CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL ELSE u.full_name END AS territory_manager_name,
-                  (SELECT COUNT(*) FROM sales_records sr WHERE sr.restaurant_key = r.key) total_records,
-                  (SELECT COALESCE(SUM(total_amount),0) FROM sales_records sr WHERE sr.restaurant_key = r.key) total_sales,
-                  (SELECT MAX(sale_date) FROM sales_records sr WHERE sr.restaurant_key = r.key) last_sale_date
-                FROM restaurants r LEFT JOIN users u ON u.user_id = r.territory_manager_id WHERE r.key = ANY($1) ORDER BY r.sort NULLS FIRST, r.name""", allowed)
-        else:
-            rows = await conn.fetch("""
-                SELECT r.key, r.name, r.address, CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL ELSE r.territory_manager_id END AS territory_manager_id, CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL ELSE u.full_name END AS territory_manager_name,
-                  (SELECT COUNT(*) FROM sales_records sr WHERE sr.restaurant_key = r.key) total_records,
-                  (SELECT COALESCE(SUM(total_amount),0) FROM sales_records sr WHERE sr.restaurant_key = r.key) total_sales,
-                  (SELECT MAX(sale_date) FROM sales_records sr WHERE sr.restaurant_key = r.key) last_sale_date
-                FROM restaurants r LEFT JOIN users u ON u.user_id = r.territory_manager_id ORDER BY r.sort NULLS FIRST, r.name""")
-    return web.json_response({"success": True, "data": [
-        {"key": r["key"], "name": r["name"], "address": r["address"],
-         "territory_manager_id": str(r["territory_manager_id"]) if r["territory_manager_id"] is not None else None,
-         "territory_manager_name": r["territory_manager_name"],
-         "total_records": int(r["total_records"] or 0), "total_sales": float(r["total_sales"] or 0),
-         "last_sale_date": str(r["last_sale_date"]) if r["last_sale_date"] else None} for r in rows]})
+        # Period filters need only the directory. Avoid three correlated,
+        # all-history sales scans per restaurant unless requested by a legacy caller.
+        directory_fields = """
+            r.key, r.name, r.address,
+            CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL
+                 ELSE r.territory_manager_id END AS territory_manager_id,
+            CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL
+                 ELSE u.full_name END AS territory_manager_name
+        """
+        metrics_fields = """
+            , (SELECT COUNT(*) FROM sales_records sr WHERE sr.restaurant_key = r.key) total_records
+            , (SELECT COALESCE(SUM(total_amount),0) FROM sales_records sr WHERE sr.restaurant_key = r.key) total_sales
+            , (SELECT MAX(sale_date) FROM sales_records sr WHERE sr.restaurant_key = r.key) last_sale_date
+        """ if not directory_only else ""
+        restriction = "WHERE r.key = ANY($1::text[])" if allowed is not None else ""
+        rows = await conn.fetch(f"""
+            SELECT {directory_fields} {metrics_fields}
+            FROM restaurants r LEFT JOIN users u ON u.user_id = r.territory_manager_id
+            {restriction} ORDER BY r.sort NULLS FIRST, r.name
+        """, *([allowed] if allowed is not None else []))
+    data = []
+    for row in rows:
+        item = {
+            "key": row["key"], "name": row["name"], "address": row["address"],
+            "territory_manager_id": str(row["territory_manager_id"]) if row["territory_manager_id"] is not None else None,
+            "territory_manager_name": row["territory_manager_name"],
+        }
+        if not directory_only:
+            item.update(
+                total_records=int(row["total_records"] or 0),
+                total_sales=float(row["total_sales"] or 0),
+                last_sale_date=str(row["last_sale_date"]) if row["last_sale_date"] else None,
+            )
+        data.append(item)
+    return web.json_response({"success": True, "data": data})
 
 
 @routes.post("/api/sales/export")

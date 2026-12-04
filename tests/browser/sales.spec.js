@@ -55,17 +55,18 @@ test('Only the Sales superadmin sees the manual iiko diagnostic', async ({page})
   const check=page.getByRole('button',{name:'Проверить доступ к iiko',exact:true});
   await page.goto('/sales.html');
   await settings.click();
-  await expect(page.getByRole('heading',{name:'Товарооборот по каналам',exact:true})).toBeVisible();
+  await expect(page.locator('#sales-settings-payments > summary')).toBeVisible();
   await expect(check).toHaveCount(0);
   superadmin=true;
   await page.reload();
   await settings.click();
+  await page.locator('#sales-settings-iiko > summary').click();
   await expect(check).toBeVisible();
   expect(called).toBe(0);
   await check.click();
   await expect(check).toBeDisabled();
   release();
-  await expect(page.getByRole('status')).toContainText('Доступ подтверждён: организаций 1, полей отчёта продаж 21');
+  await expect(page.locator('#sales-iiko-check-status')).toContainText('Доступ подтверждён: организаций 1, полей отчёта продаж 21');
   expect(called).toBe(1);
 });
 
@@ -85,6 +86,7 @@ test('Source preview accepts the exact iikoChain code without importing Sales', 
   });
   await page.goto('/sales.html');
   await page.locator('#sales-sidebar [data-view="settings"]').click();
+  await page.locator('#sales-settings-iiko > summary').click();
   await page.getByText('Проверить выручку одной точки',{exact:true}).click();
   const form=page.locator('#sales-iiko-source-preview');
   expect(called).toBe(0);
@@ -114,6 +116,7 @@ for (const network of [false,true]) test((network?'Network':'Pilot')+' preview r
   });
   await page.goto('/sales.html');
   await page.locator('#sales-sidebar [data-view="settings"]').click();
+  await page.locator('#sales-settings-iiko > summary').click();
   const preview=page.getByRole('button',{name:'Сверить iiko с Excel',exact:true});
   await expect(preview).toBeVisible();
   expect(called).toBe(0);
@@ -193,6 +196,7 @@ test('Channel settings show scoped turnover and preview changes before saving', 
     await route.fulfill({json:{success:true,data}});
   });
   await page.locator('#sales-sidebar').getByRole('button',{name:'Настройки'}).click();
+  await page.locator('#sales-settings-payments > summary').click();
   const tiles=page.locator('.executive-channel-tile strong');
   await expect(tiles.nth(0)).toHaveText(/1\s?000/);
   await expect(tiles.nth(1)).toHaveText(/500/);
@@ -949,11 +953,12 @@ test('Saved OLAP reports list names only after an authorized click', async ({pag
   const section=page.getByText('Сохранённые OLAP-отчёты',{exact:true});
   await page.goto('/sales.html');
   await settings.click();
-  await expect(page.getByRole('heading',{name:'Товарооборот по каналам',exact:true})).toBeVisible();
+  await expect(page.locator('#sales-settings-payments > summary')).toBeVisible();
   await expect(section).toHaveCount(0);
   superadmin=true;
   await page.reload();
   await settings.click();
+  await page.locator('#sales-settings-iiko > summary').click();
   await section.click();
   expect(called).toBe(0);
   await page.getByRole('button',{name:'Показать сохранённые отчёты'}).click();
@@ -980,6 +985,7 @@ test('Direct iiko payment preview renders the payment label and opening hour wit
   });
   await page.goto('/sales.html');
   await page.locator('#sales-sidebar [data-view="settings"]').click();
+  await page.locator('#sales-settings-iiko > summary').click();
   await page.getByText('Проверить выручку одной точки',{exact:true}).click();
   const form=page.locator('#sales-iiko-source-preview');
   await form.getByLabel('Название').fill('Беляево');
@@ -1012,6 +1018,7 @@ test('Sales checks a saved restaurant card without re-entering the iiko name or 
   });
   await page.goto('/sales.html');
   await page.locator('#sales-sidebar [data-view="settings"]').click();
+  await page.locator('#sales-settings-iiko > summary').click();
   await page.getByText('Проверить выручку одной точки',{exact:true}).click();
   const form=page.locator('#sales-iiko-source-preview');
   await form.getByLabel('Название').fill('Не отправлять');

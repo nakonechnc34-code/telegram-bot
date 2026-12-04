@@ -144,6 +144,10 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch, tmp_path):
             assert a["territory_manager_id"] == "2"
             assert a["territory_manager_name"] == "Manager"
             assert next(r for r in directory if r["key"] == "empty")["territory_manager_id"] is None
+            assert a["total_records"] > 0 and a["total_sales"] > 0 and a["last_sale_date"]
+            summary_fields = {"total_records", "total_sales", "last_sale_date"}
+            slim_directory = await call(sales.sales_restaurants, {"directory_only": True})
+            assert slim_directory == [{k:v for k,v in row.items() if k not in summary_fields} for row in directory]
             admin_directory = await call(sales.sales_restaurants, {}, admin)
             assert {r["key"] for r in admin_directory} == {"a", "b", "empty"}
             # Closed restaurants disappear from the live catalog but retain historical sales.
@@ -151,6 +155,10 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch, tmp_path):
             assert {r["key"] for r in await call(sales.sales_restaurants, {})} == {"empty"}
             assert {r["key"] for r in await call(sales.sales_restaurants, {"date_from":"2026-11-21","date_to":"2026-11-21"})} == {"a"}
             assert not await call(sales.sales_restaurants, {"date_from":"2026-11-20","date_to":"2026-11-20"})
+            assert {r["key"] for r in await call(sales.sales_restaurants, {
+                "directory_only":True,"date_from":"2026-11-21","date_to":"2026-11-21",
+            })} == {"a"}
+            assert {r["key"] for r in await call(sales.sales_restaurants, {"directory_only":True})} == {"empty"}
             historic = await period_report(sales.sales_restaurant_turnover,"2026-11-21")
             assert historic["a"]["turnover"]["total"] == 1700
             assert not await period_report(sales.sales_restaurant_turnover,"2026-11-20")
@@ -312,6 +320,10 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch, tmp_path):
             private_directory = await call(sales.sales_restaurants,{},admin)
             hidden = next(r for r in private_directory if r["key"]=="b")
             assert hidden["territory_manager_id"] is None and hidden["territory_manager_name"] is None
+            slim_private_directory = await call(sales.sales_restaurants, {"directory_only":True}, admin)
+            assert next(r for r in slim_private_directory if r["key"]=="b") == {
+                k:v for k,v in hidden.items() if k not in summary_fields
+            }
             for handler in (sales.sales_restaurant_turnover,sales.sales_order_type_report):
                 hidden = next(r for r in await call(handler,day,admin) if r["key"]=="b")
                 assert hidden["territory_manager_id"] is None and hidden["territory_manager_name"] is None
@@ -575,7 +587,7 @@ def test_iiko_pilot_respects_schedule_excel_and_deletion(monkeypatch):
                     CREATE TABLE users (user_id bigint PRIMARY KEY);
                     INSERT INTO restaurants (key,name) VALUES ('a','A'),('b','B');
                 """)
-                for name in ("002_create_sales_tables.sql", "036_sales_iiko_pilot.sql"):
+                for name in ("002_create_sales_tables.sql", "036_sales_iiko_pilot.sql", "039_sales_iiko_card_profiles.sql"):
                     sql = (ROOT / "database" / name).read_text(encoding="utf-8")
                     await conn.execute(sql)
                     await conn.execute(sql)

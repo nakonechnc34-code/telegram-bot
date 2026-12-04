@@ -12,7 +12,9 @@ def test_all_sales_sections_share_one_workspace():
         assert f'data-view="{view}"' in HTML
     assert 'id="sales-page-content"' in HTML
     assert "sales-section-stats" in JS
-    assert "sales-workflow-card" in JS
+    assert '<details class="sales-settings-card"' in JS
+    for card in ("sales-settings-payments", "sales-settings-iiko", "sales-settings-daily-report"):
+        assert card in JS
     imports = JS.split("} else if(view==='imports') {", 1)[1].split("} else if(view==='products') {", 1)[0]
     assert "v47-import-actions" in imports
     assert "import-from-panel" in imports

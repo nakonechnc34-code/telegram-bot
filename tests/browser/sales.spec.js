@@ -94,7 +94,7 @@ test('Source preview accepts the exact iikoChain code without importing Sales', 
   await form.getByLabel('Код').fill('БЛ');
   await form.getByLabel('Закрытый день').fill('2026-12-02');
   await form.getByRole('button',{name:'Получить выручку iiko'}).click();
-  await expect(form.locator('#sales-iiko-source-result')).toContainText('Сумма получена по названию и коду точки.');
+  await expect(form.locator('#sales-iiko-source-result')).toContainText('Точка найдена в справочнике iiko.');
   await expect(form.locator('#sales-iiko-source-result')).toContainText('Данные Sales не изменились.');
   expect(called).toBe(1);
 });
@@ -1011,7 +1011,7 @@ test('Sales checks a saved restaurant card without re-entering the iiko name or 
     if(path==='/api/sales/iiko/source-preview'){
       received=route.request().postDataJSON();
       return route.fulfill({json:{success:true,day:received.day,restaurant_name:'Беляево',revenue:'81.41',
-        excel_comparison:{status:'matched',different_groups:0,ignored_zero_rows:1},
+        excel_comparison:{status:'matched',excel_revenue:'81.41',different_groups:0,ignored_zero_rows:1},
         rows:[{hour:10,payment_method:'Карта',revenue:'81.41'},{hour:13,payment_method:'Без оплаты',revenue:'0.00'}]}});
     }
     return route.fulfill({json:{success:true,data:path==='/api/sales/order-type-settings'?{}:[]}});
@@ -1028,6 +1028,7 @@ test('Sales checks a saved restaurant card without re-entering the iiko name or 
   await form.getByLabel('Закрытый день').fill('2026-12-02');
   await form.getByRole('button',{name:'Показать по часам и оплатам'}).click();
   await expect(form).toContainText('Выручка по часам и оплатам совпала с Excel.');
+  await expect(form).toContainText('Выручка по Excel 81,41');
   await expect(form.getByRole('caption')).toContainText('Беляево');
   await expect(form).toContainText('не считаются расхождением: 1');
   await expect(form.getByRole('cell',{name:'Без оплаты',exact:true})).toBeVisible();

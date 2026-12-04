@@ -1324,8 +1324,9 @@
                 try {
                     const value=await apiFetch('/api/sales/iiko/source-preview',{method:'POST',body:JSON.stringify(fields)});
                     const amount=Number(value.revenue).toLocaleString('ru-RU',{style:'currency',currency:'RUB'});
-                    result.textContent='Выручка iiko: '+amount+'. '+(value.department_id?'ID подразделения: '+value.department_id+'. ':'Сумма получена по названию и коду точки. ')+'Данные Sales не изменились.';
+                    result.textContent='Выручка iiko '+amount+'. '+(value.department_id?'ID подразделения '+value.department_id+'. ':'Точка найдена в справочнике iiko. ')+'Данные Sales не изменились.';
                     const comparison=value.excel_comparison;
+                    if(comparison?.excel_revenue!=null)result.textContent+=' Выручка по Excel '+Number(comparison.excel_revenue).toLocaleString('ru-RU',{style:'currency',currency:'RUB'})+'.';
                     if(comparison?.status==='matched')result.textContent+=' Выручка по часам и оплатам совпала с Excel.';
                     if(comparison?.status==='different')result.textContent+=' Расхождения с Excel в '+comparison.different_groups+' группах (час и способ оплаты).';
                     if(comparison?.status==='no_reference')result.textContent+=' Для этой точки и даты нет загруженного Excel.';

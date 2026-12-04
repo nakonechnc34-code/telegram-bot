@@ -134,8 +134,10 @@ def test_source_preview_without_rms_requires_exact_two_filters_and_echo(monkeypa
         if idx == 0:
             return {"token": "test-token"}
         if idx == 4:
-            return [{"children": [{"type": "DEPARTMENT", "name": "Беляево", "code": "БЛ",
-                                   "iikoUid": None, "organizationId": uoc, "children": []}]}]
+            return [{"children": [
+                {"type": "DEPARTMENT", "name": "Беляево", "code": "БЛ", "organizationId": uoc},
+                {"type": "DEPARTMENT", "name": "Беляево", "code": "ДР"},
+            ]}]
         if idx == 2:
             return cols
         return {"data": rows}
@@ -313,7 +315,10 @@ def test_scope_diagnostic_keeps_filter_gate_and_logs_only_bounded_schema(monkeyp
         if idx == 0:
             return {"token": "test-auth-sensitive"}
         if idx == 4:
-            return [{"children": [{"type": "DEPARTMENT", "name": real_name, "code": real_code, "iikoUid": None}]}]
+            return [{"children": [
+                {"type": "DEPARTMENT", "name": real_name, "code": real_code, "iikoUid": None},
+                {"type": "DEPARTMENT", "name": real_name, "code": "other-code", "iikoUid": None},
+            ]}]
         if idx != 2:
             pytest.fail("No sales request should follow an unresolved restaurant filter")
         return [

@@ -737,12 +737,14 @@ async def main():
     network_configured = bool(os.getenv(iiko_sales.MAPPINGS_ENV, "").strip())
     enable_iiko = "IIKO_SALES_ENABLE_NETWORK" if network_configured else "IIKO_SALES_ENABLE_PILOT"
     card_sync = os.getenv(iiko_sales.CARD_SYNC_ENV, "").lower() == "true"
+    card_import = os.getenv(iiko_sales.CARD_IMPORT_ENV, "").lower() == "true"
     legacy_configured = network_configured or bool(os.getenv(iiko_sales.PRESET_ENV, "").strip())
-    if card_sync and legacy_configured:
-        logging.warning("Sales iiko: conflicting card and legacy mappings; worker not started")
-    elif card_sync:
+    if (card_sync or card_import) and (legacy_configured or (card_sync and card_import)):
+        logging.warning("Sales iiko: conflicting import modes; worker not started")
+    elif card_sync or card_import:
         workers.append(asyncio.create_task(iiko_sales_worker.worker(
-            get_pool(app), (), card_sync=True, save_records=sales_save_records, recalc_summary=sales_recalc_summary,
+            get_pool(app), (), card_sync=card_sync, card_import=card_import,
+            save_records=sales_save_records, recalc_summary=sales_recalc_summary,
         )))
     elif os.getenv(enable_iiko, "").lower() == "true":
         try:

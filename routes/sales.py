@@ -32,7 +32,7 @@ from utils.auth_helpers import _is_tu, _sync_get_tu_rests
 
 from scripts import check_iiko_sales_access as iiko_probe
 from utils import iiko_sales
-from utils.iiko_sales_worker import CARD_IDENTITY, RESTAURANT_ACTIVE
+from utils.iiko_sales_worker import ACTIVE_CARD_RESTAURANTS, CARD_IDENTITY, RESTAURANT_ACTIVE
 
 routes = web.RouteTableDef()
 
@@ -236,15 +236,6 @@ async def sales_iiko_saved_olap(request: web.Request) -> web.Response:
         _iiko_check_running = False
 
 
-_IIKO_CONFIGURED_RESTAURANTS = """
-    SELECT r.key, r.name, ri.iiko_name, ri.iiko_code
-      FROM restaurants r JOIN restaurant_integrations ri ON ri.restaurant_key = r.key
-     WHERE COALESCE(r.force_status, 'open') <> 'closed'
-       AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис'
-       AND ri.iiko_name IS NOT NULL AND ri.iiko_code IS NOT NULL
-"""
-
-
 @routes.post("/api/sales/iiko/configured-restaurants")
 @sales_required
 async def sales_iiko_configured_restaurants(request: web.Request) -> web.Response:
@@ -253,7 +244,7 @@ async def sales_iiko_configured_restaurants(request: web.Request) -> web.Respons
         return web.json_response({"error": "forbidden"}, status=403, headers=headers)
     pool = db.get_pool(request.app)
     async with pool.acquire() as conn:
-        rows = await conn.fetch("SELECT key, name FROM (" + _IIKO_CONFIGURED_RESTAURANTS + ") t ORDER BY name, key")
+        rows = await conn.fetch(ACTIVE_CARD_RESTAURANTS + " ORDER BY r.name, r.key")
     return web.json_response({"restaurants": [{"key": row["key"], "name": row["name"]} for row in rows]},
                              headers=headers)
 
@@ -296,7 +287,7 @@ async def sales_iiko_source_preview(request: web.Request) -> web.Response:
     if key is not None:
         pool = db.get_pool(request.app)
         async with pool.acquire() as conn:
-            saved = await conn.fetchrow(_IIKO_CONFIGURED_RESTAURANTS + " AND r.key = $1", key)
+            saved = await conn.fetchrow(ACTIVE_CARD_RESTAURANTS + " AND r.key = $1", key)
         if saved is None:
             return web.json_response({"error": "Ресторан закрыт либо его название и код iiko не настроены."},
                                      status=409, headers=headers)
@@ -384,7 +375,7 @@ async def sales_iiko_preview(request: web.Request) -> web.Response:
                                  headers={**headers, "Retry-After": "60"})
     pool = db.get_pool(request.app)
     async with pool.acquire() as conn:
-        saved = await conn.fetchrow(_IIKO_CONFIGURED_RESTAURANTS + " AND r.key=$1", key) if by_card else None
+        saved = await conn.fetchrow(ACTIVE_CARD_RESTAURANTS + " AND r.key=$1", key) if by_card else None
         if by_card and saved is None:
             return web.json_response({"error": "Карточка ресторана закрыта или данные точки iiko не заполнены."},
                                      status=409, headers=headers)

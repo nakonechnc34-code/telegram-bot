@@ -587,7 +587,8 @@ def test_iiko_pilot_respects_schedule_excel_and_deletion(monkeypatch):
                     CREATE TABLE users (user_id bigint PRIMARY KEY);
                     INSERT INTO restaurants (key,name) VALUES ('a','A'),('b','B');
                 """)
-                for name in ("002_create_sales_tables.sql", "036_sales_iiko_pilot.sql", "039_sales_iiko_card_profiles.sql"):
+                for name in ("002_create_sales_tables.sql", "036_sales_iiko_pilot.sql",
+                             "037_restaurant_integrations.sql", "039_sales_iiko_card_profiles.sql"):
                     sql = (ROOT / "database" / name).read_text(encoding="utf-8")
                     await conn.execute(sql)
                     await conn.execute(sql)
@@ -737,7 +738,7 @@ def test_restaurant_integrations_persist_separately_and_prevent_duplicate_iiko_c
             with conn.cursor() as cur:
                 cur.execute("SELECT * FROM restaurants WHERE key='a'")
                 assert cur.fetchone() == ("a", "Беляево", "open")
-                cur.execute(sales._IIKO_CONFIGURED_RESTAURANTS + " ORDER BY r.key")
+                cur.execute(sales.ACTIVE_CARD_RESTAURANTS + " ORDER BY r.key")
                 assert cur.fetchall() == [("b", "Вернадка", "Вернадка", "бл")]
                 cur.execute("SELECT details FROM admin_audit")
                 assert {row[0] for row in cur.fetchall()} == {"fields=iiko_name,iiko_code", "fields=restaurant_email"}

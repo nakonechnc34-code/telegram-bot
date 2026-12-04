@@ -523,10 +523,17 @@ def _preview_daily_revenue(opener, name: str, code: str, day: date, *, breakdown
 
 def fetch_card_sales(card: RestaurantCard, day: date, *, opener=None) -> dict[date, list[dict]]:
     """Fetch today and the previous business day to pick up late iikoChain replication."""
+    return fetch_card_sales_range(card, day - timedelta(days=1), day, opener=opener)
+
+
+def fetch_card_sales_range(card: RestaurantCard, first_day: date, last_day: date, *, opener=None) -> dict[date, list[dict]]:
+    """Use the verified card report over a small, contiguous set of business days."""
+    if not 0 <= (last_day - first_day).days <= 6:
+        raise SyncError("Запрос истории ограничен семью днями за один раз.")
     if opener is None:
         with access.manual_session() as session:
-            return fetch_card_sales(card, day, opener=session)
-    _, snapshots = _fetch_revenue(opener, *card.identity, day - timedelta(days=1), day, breakdown=True)
+            return fetch_card_sales_range(card, first_day, last_day, opener=session)
+    _, snapshots = _fetch_revenue(opener, *card.identity, first_day, last_day, breakdown=True)
     for sale_day, rows in snapshots.items():
         snapshots[sale_day] = [
             {**row, "total_amount": row["total_amount"].quantize(Decimal("0.01"))}
@@ -582,7 +589,9 @@ def _fetch_revenue(opener, name, code, first_day, last_day, *, breakdown):
         first_day, last_day, scope, groups, [NET_FIELD],
     ), token, timeout=_PREVIEW_REPORT_TIMEOUT)
     try:
-        days = {day.isoformat(): day for day in (first_day, last_day)}
+        requested_dates = [first_day + timedelta(days=offset)
+                           for offset in range((last_day - first_day).days + 1)]
+        days = {day.isoformat(): day for day in requested_dates}
         snapshots = {day: [] for day in days.values()}
         data = report["data"]
         if not isinstance(data, list) or len(data) > len(days) * (500 if breakdown else 1):

@@ -817,7 +817,8 @@
             state.activeRestaurants=directory.data||[];
             state.restaurants=[...new Map([...state.activeRestaurants,...(historic.data||[])].map(r=>[r.key,r])).values()];
             syncTerritoryOptions();
-            const params={action:'get',date_from:from,date_to:to,restaurant_key:DOM.restaurantSelect.value||null,restaurant_keys:effectiveRestaurantKeys()};
+            const channel=state.planChannel||'all';
+            const params={action:'get',channel,date_from:from,date_to:to,restaurant_key:DOM.restaurantSelect.value||null,restaurant_keys:effectiveRestaurantKeys()};
             const res=await apiFetch('/api/sales/plans',{method:'POST',body:JSON.stringify(params)});
             if(state.view!=='plans'||requestId!==state.dashboardRequest)return;
             const data=res.data||{}, rows=data.restaurants||[], days=data.days;
@@ -835,9 +836,11 @@
             const totalDifference=fullFact&&planAll!=null&&actualAll!=null?actualAll-planAll:null;
             const totalPercent=totalDifference!=null&&planAll>0?actualAll/planAll*100:null;
             const tone=d=>d==null?'':d<0?'negative':d>0?'positive':'';
-            const factNote=fullFact?'Все каналы · все ресторан-дни':'Загружено '+coverage+' / '+possible+' ресторан-дней';
+            const factNote=fullFact?(channel==='hall'?'Зал':'Все каналы')+' · все ресторан-дни':'Загружено '+coverage+' / '+possible+' ресторан-дней';
             const bars=rows.map(r=>{const p=pct(r),d=diff(r);return '<div class="v47-analysis-bar"><div><b>'+esc(r.name)+'</b><strong class="'+tone(d)+'">'+(p==null?'—':p.toFixed(1)+'%')+'</strong></div>'+(p==null?'<p class="section-note">'+(!r.plan_days?'План не задан':!complete(r)?'План заполнен не на все дни':!r.actual_days?'Нет данных о выручке':!comparable(r)?'Выручка загружена не за все дни':'План равен нулю; процент не рассчитывается')+'</p>':'<div class="v47-meter" aria-hidden="true"><i class="'+tone(d)+'" style="width:'+Math.max(0,Math.min(100,p))+'%"></i></div>')+'<div class="v47-plan-bar-note"><span>'+value(r.actual)+' / '+value(r.plan)+'</span><span>'+value(d)+'</span></div></div>';}).join('');
-            DOM.content.innerHTML='<div class="intro"><div><h2>План-факт</h2><p>'+esc(formatDate(from)+' — '+formatDate(to))+' · Факт по загруженным отчётам iiko</p></div></div>'+
+            DOM.content.innerHTML='<div class="intro"><div><h2>План-факт</h2><p>'+esc(formatDate(from)+' — '+formatDate(to))+' · Факт по загруженным данным</p></div></div>'+
+                '<section class="panel"><label>Вид плана <select id="exec-plan-channel" class="form-input"><option value="all">Весь ТО</option><option value="hall">Зал</option></select></label></section>'+
+                (data.can_edit?'<section class="panel"><h3>Распределить месячный план</h3><p class="section-note">Выберите ресторан и задайте сумму на месяц. Расчёт ничего не сохраняет.</p><form id="exec-plan-month" class="executive-compare-controls"><label>Ресторан<select class="form-input" id="exec-plan-month-restaurant" required></select></label><label>Месяц<input type="month" class="form-input" id="exec-plan-month-date" min="2000-01" max="2100-12" required></label><label>План на месяц, ₽<input class="form-input" id="exec-plan-month-amount" type="number" min="0" max="999999999999.99" step="0.01" required></label><button class="btn btn-primary" type="submit">Рассчитать по дням</button></form><div id="exec-plan-month-preview" aria-live="polite"></div></section>':'')+
                 '<section class="executive-section-metrics v47-plan-summary">'+tile('План',value(planAll),'План выбранного периода')+tile('Факт',value(actualAll),factNote)+tile('Выполнение',totalPercent==null?'—':totalPercent.toFixed(1)+'%',fullFact?'От установленного плана':'Не хватает данных',tone(totalDifference))+tile('Отклонение',value(totalDifference),'Факт минус план',tone(totalDifference))+'</section>'+
                 '<section class="panel v47-analytics-visual"><h3>Выполнение по ресторанам</h3><p class="section-note">'+esc(factNote)+'. Выполнение и отклонение показаны только при наличии плана и факта за каждый выбранный день. Факт текущего дня может измениться.</p><div class="v47-analysis-bars">'+(bars||'<p class="section-note">Нет ресторанов для выбранных условий</p>')+'</div></section>'+
                 '<section class="panel"><h3>Плановые показатели</h3><div class="table-wrap executive-table"><table class="table" id="exec-plan-table"><thead><tr><th>Ресторан</th><th>План</th><th>Факт</th><th>Выполнение</th><th>Отклонение</th><th>Дни плана / факта</th></tr></thead><tbody>'+rows.map(r=>{
@@ -845,13 +848,62 @@
                     return '<tr><th scope="row">'+esc(r.name)+'</th><td>'+value(r.plan)+(r.plan!=null&&!complete(r)?' <small>(часть)</small>':'')+'</td><td>'+value(r.actual)+(r.actual!=null&&r.actual_days<days?' <small>(часть)</small>':'')+'</td><td>'+(p==null?'—':'<div class="exec-plan-progress"><strong>'+p.toFixed(1)+'%</strong><span><i style="width:'+Math.max(0,Math.min(p,100))+'%"></i></span></div>')+'</td><td class="'+(d==null?'':d<0?'negative':'positive')+'">'+value(d)+'</td><td>'+r.plan_days+'/'+days+' · '+r.actual_days+'/'+days+'</td></tr>';
                 }).join('')+'</tbody></table></div></section>'+
                 (data.can_edit&&from===to?'<section class="panel"><h3>Установить дневной план</h3><form id="exec-plan-form" class="executive-compare-controls"><label>Ресторан<select class="form-input" id="exec-plan-restaurant" required></select></label><label>План, ₽<input class="form-input" id="exec-plan-amount" type="number" min="0" max="999999999999.99" step="0.01" required></label><button class="btn btn-primary" type="submit">Сохранить план</button></form></section>':data.can_edit?'<section class="panel"><p>Для редактирования плана выберите один день в фильтре.</p></section>':'<section class="panel"><p>Планы редактирует супер-администратор.</p></section>');
+            const type=document.getElementById('exec-plan-channel');
+            type.value=channel;
+            type.onchange=()=>{state.planChannel=type.value;renderExecutivePlans();};
+            const monthForm=document.getElementById('exec-plan-month');
+            if(monthForm){
+                const restaurant=document.getElementById('exec-plan-month-restaurant'), month=document.getElementById('exec-plan-month-date'),
+                    total=document.getElementById('exec-plan-month-amount'), preview=document.getElementById('exec-plan-month-preview');
+                state.activeRestaurants.forEach(r=>restaurant.add(new Option(r.name,r.key)));
+                if(state.activeRestaurants.some(r=>r.key===DOM.restaurantSelect.value))restaurant.value=DOM.restaurantSelect.value;
+                month.value=from.slice(0,7);
+                let revision=0;
+                monthForm.addEventListener('input',()=>{revision++;preview.replaceChildren();});
+                monthForm.addEventListener('submit',async e=>{
+                    e.preventDefault();
+                    const parts=month.value.split('-').map(Number);
+                    if(parts.length!==2||parts[0]<2000||parts[0]>2100||parts[1]<1||parts[1]>12)return;
+                    const last=new Date(Date.UTC(parts[0],parts[1],0)).getUTCDate();
+                    const payload={channel,restaurant_key:restaurant.value,date_from:month.value+'-01',date_to:month.value+'-'+last,amount:total.value};
+                    const current=++revision, button=monthForm.querySelector('button');
+                    preview.textContent='Рассчитываем план…';button.disabled=true;
+                    try{
+                        const proposal=(await apiFetch('/api/sales/plans',{method:'POST',body:JSON.stringify({...payload,action:'preview_month'})})).data;
+                        if(current!==revision||!preview.isConnected)return;
+                        const currency=n=>new Intl.NumberFormat('ru-RU',{style:'currency',currency:'RUB',minimumFractionDigits:2}).format(Number(n));
+                        const weekday=d=>new Intl.DateTimeFormat('ru-RU',{weekday:'short',timeZone:'UTC'}).format(new Date(d+'T00:00:00Z'));
+                        preview.innerHTML='<h4>План по дням · '+esc(currency(proposal.total))+'</h4><p class="section-note">'+
+                            (proposal.history_days?'Дней истории в расчёте: '+esc(proposal.history_days):'Истории недостаточно: сумма распределена равномерно.')+
+                            '</p><details open><summary>Посмотреть все дни</summary><div class="table-wrap executive-table"><table class="table"><thead><tr><th>Дата</th><th>День</th><th>План</th></tr></thead><tbody>'+
+                            proposal.days.map(d=>'<tr><th scope="row">'+esc(formatDate(d.date))+'</th><td>'+esc(weekday(d.date))+'</td><td>'+esc(currency(d.amount))+'</td></tr>').join('')+
+                            '</tbody></table></div></details>'+
+                            (proposal.existing_days?'<label><input id="exec-plan-replace" type="checkbox"> Заменить существующие планы ('+esc(proposal.existing_days)+' дн.)</label>':'')+
+                            '<button class="btn btn-primary" type="button" id="exec-plan-save-month">Сохранить месячный план</button>';
+                        const save=preview.querySelector('#exec-plan-save-month'), replace=preview.querySelector('#exec-plan-replace');
+                        if(replace){save.disabled=true;replace.onchange=()=>{save.disabled=!replace.checked;};}
+                        save.onclick=async()=>{
+                            save.disabled=true;
+                            try{
+                                await apiFetch('/api/sales/plans',{method:'POST',body:JSON.stringify({...payload,action:'save_month',version:proposal.version,replace:!!replace?.checked})});
+                                showToast('Месячный план сохранён');
+                                if(state.view==='plans'&&requestId===state.dashboardRequest)await renderExecutivePlans();
+                            }catch(err){
+                                showToast(err.message,'error');
+                                if(preview.isConnected)preview.textContent=err.message;
+                            }
+                        };
+                    }catch(err){if(current===revision&&preview.isConnected)preview.textContent=err.message;}
+                    finally{button.disabled=false;}
+                });
+            }
             const form=document.getElementById('exec-plan-form');
             if(form){
                 const select=document.getElementById('exec-plan-restaurant'), amount=document.getElementById('exec-plan-amount');
-                rows.forEach(r=>{const option=document.createElement('option');option.value=r.key;option.textContent=r.name;select.append(option);});
+                rows.filter(r=>state.activeRestaurants.some(active=>active.key===r.key)).forEach(r=>{const option=document.createElement('option');option.value=r.key;option.textContent=r.name;select.append(option);});
                 const prefill=()=>{amount.value=rows.find(r=>r.key===select.value)?.plan??'';};select.onchange=prefill;prefill();
                 form.addEventListener('submit',async e=>{e.preventDefault();const button=form.querySelector('button');button.disabled=true;try{
-                    await apiFetch('/api/sales/plans',{method:'POST',body:JSON.stringify({action:'save',date_from:from,date_to:to,restaurant_key:select.value,amount:amount.value})});
+                    await apiFetch('/api/sales/plans',{method:'POST',body:JSON.stringify({action:'save',channel,date_from:from,date_to:to,restaurant_key:select.value,amount:amount.value})});
                     showToast('План сохранён');if(state.view==='plans'&&requestId===state.dashboardRequest)await renderExecutivePlans();
                 }catch(e){showToast(e.message,'error');}finally{button.disabled=false;}});
             }

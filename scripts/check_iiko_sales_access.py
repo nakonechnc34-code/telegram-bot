@@ -26,6 +26,8 @@ import warnings
 ORIGIN = "https://api-ru.iiko.services"
 MAX_RESPONSE = 1_048_576
 MANUAL_METADATA_TIMEOUT = 15
+_TRANSPORT_PROBE_PATH = "/api-docs/docs"
+_TRANSPORT_PROBE_TIMEOUT = 8
 _MANUAL_FIELDS_TTL = 300
 _cache_hmac_key = os.urandom(32)
 _manual_fields_cache: tuple[bytes, float, list[dict]] | None = None
@@ -154,7 +156,8 @@ class _ManualHTTPSession:
     @contextmanager
     def open(self, request, timeout):
         path = request.selector
-        if request.full_url != self.origin + path or path not in {p for p, _ in CHECKS}:
+        public_probe = path == _TRANSPORT_PROBE_PATH and request.get_method() == "HEAD"
+        if request.full_url != self.origin + path or (not public_probe and path not in {p for p, _ in CHECKS}):
             raise ProbeError("Запрос вне разрешённых методов iiko.")
         connection = self.connection
         connection.timeout = timeout
@@ -167,7 +170,7 @@ class _ManualHTTPSession:
         headers = dict(request.header_items())
         headers["User-Agent"] = f"Python-urllib/{sys.version_info.major}.{sys.version_info.minor}"
         try:
-            if connection.sock is None and path == CHECKS[0][0]:
+            if connection.sock is None and (path == CHECKS[0][0] or public_probe):
                 self._connect_before_auth(timeout)
             connection.request(request.get_method(), path, request.data, headers)
             with connection.getresponse() as response:
@@ -185,13 +188,60 @@ class _ManualHTTPSession:
         self.connection.close()
 
 
+def _requires_https_proxy():
+    hostname = urlsplit(ORIGIN).netloc
+    proxies = urllib.request.getproxies()
+    return bool(proxies.get("https") and not urllib.request.proxy_bypass(hostname))
+
+
+def _public_transport_result(opener):
+    request = urllib.request.Request(ORIGIN + _TRANSPORT_PROBE_PATH, method="HEAD")
+    started = time.monotonic()
+    trace = _RequestTrace()
+    marker = _active_trace.set(trace)
+    status = None
+    try:
+        try:
+            with opener.open(request, timeout=_TRANSPORT_PROBE_TIMEOUT) as response:
+                status = response.status
+            result = "http"
+        except urllib.error.HTTPError as error:
+            status = error.code
+            error.close()
+            result = "http"  # A non-2xx response still proves an HTTP response, not API access.
+        except (OSError, http.client.HTTPException) as error:
+            cause = error.reason if isinstance(error, urllib.error.URLError) else error
+            if isinstance(cause, socket.gaierror):
+                result = "dns"
+            elif isinstance(cause, TimeoutError):
+                result = "timeout"
+            elif isinstance(cause, ssl.SSLError):
+                result = "tls"
+            elif isinstance(cause, http.client.HTTPException):
+                result = "protocol"
+            else:
+                result = "network"
+        return {"result": result, "status": status, "phase": trace.phase,
+                "elapsed_ms": round((time.monotonic() - started) * 1000)}
+    finally:
+        _active_trace.reset(marker)
+
+
+def compare_transports():
+    """Probe one fixed public HTTPS resource on the same host, without secrets."""
+    standard = _public_transport_result(manual_opener())
+    # Sales deliberately uses the same opener if a proxy is configured.
+    if _requires_https_proxy():
+        return {"mode": "shared_proxy", "standard": standard, "sales": None}
+    with manual_session() as session:
+        return {"mode": "direct", "standard": standard, "sales": _public_transport_result(session)}
+
+
 @contextmanager
 def manual_session():
     # Keep configured proxy/NO_PROXY behavior. Do not bypass an outbound proxy
     # to get reuse; stay on the existing transport when it is required.
-    hostname = urlsplit(ORIGIN).netloc
-    proxies = urllib.request.getproxies()
-    if proxies.get("https") and not urllib.request.proxy_bypass(hostname):
+    if _requires_https_proxy():
         logger.info("iiko_manual_transport mode=proxy")
         yield manual_opener()
         return

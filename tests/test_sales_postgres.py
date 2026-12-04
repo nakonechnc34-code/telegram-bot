@@ -45,7 +45,7 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch, tmp_path):
                 INSERT INTO users (user_id,full_name) VALUES (1,'Admin'),(2,'Manager');
             """)
             for filename in ("002_create_sales_tables.sql", "004_sales_order_type_settings.sql",
-                             "023_sales_daily_plans.sql"):
+                             "023_sales_daily_plans.sql", "041_sales_hall_plans.sql"):
                 sql = (ROOT / "database" / filename).read_text(encoding="utf-8")
                 await conn.execute(sql)
                 await conn.execute(sql)
@@ -278,6 +278,21 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch, tmp_path):
             assert rows["a"]["plan"] == 2500.5
             assert rows["a"]["actual"] == 1399
             assert rows["empty"]["plan"] is None and rows["empty"]["actual"] is None
+            month = {"channel":"hall","date_from":"2026-11-01","date_to":"2026-11-30",
+                     "restaurant_key":"a","amount":"3100.01"}
+            await call(sales.sales_plans, {"action":"preview_month",**month}, status=403)
+            preview = await call(sales.sales_plans, {"action":"preview_month",**month}, admin)
+            assert len(preview["days"]) == 30
+            assert await conn.fetchval("SELECT COUNT(*) FROM sales_hall_daily_plans") == 0
+            await call(sales.sales_plans, {"action":"save_month",**month,"version":preview["version"]}, admin)
+            assert str(await conn.fetchval("SELECT SUM(amount) FROM sales_hall_daily_plans")) == "3100.01"
+            assert await conn.fetchval("SELECT COUNT(*) FROM sales_daily_plans") == 1
+            await call(sales.sales_plans, {"action":"save_month",**month,"version":preview["version"],"replace":True}, admin,409)
+            up = await call(sales.sales_plans, {"action":"preview_month",**month}, admin)
+            assert up["existing_days"] == 30
+            await call(sales.sales_plans, {"action":"save_month",**month,"version":up["version"]}, admin,409)
+            hall_plan = await call(sales.sales_plans, {"action":"get","channel":"hall",**day})
+            assert next(r for r in hall_plan["restaurants"] if r["key"]=="a")["actual"] == 1199
             await call(sales.sales_plans, {"action":"get","restaurant_key":"b",**day}, status=403)
             await call(sales.sales_plans, {"action":"save","restaurant_key":"office","amount":"10",**day}, admin,403)
             partial = await call(sales.sales_plans, {"action":"get","date_from":"2026-11-27","date_to":"2026-11-28"})

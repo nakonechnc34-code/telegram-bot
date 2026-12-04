@@ -259,6 +259,7 @@ test('Executive restaurant analytics show real API metrics and distinguish missi
 
 test('Plan-fact edits a daily plan and does not fabricate partial or absent values', async ({page})=>{
   await openSales(page);
+  await page.route('**/api/sales/restaurants', route=>route.fulfill({json:{success:true,data:[{key:'a',name:'Ресторан А'},{key:'b',name:'Ресторан Б'}]}}));
   let amount=null;
   await page.route('**/api/sales/plans',async route=>{
     const body=route.request().postDataJSON();
@@ -1094,4 +1095,37 @@ test('Sales diagnostic labels the detailed measurement separately from its norma
   await expect(result).toContainText('Общий прокси: HTTP 407');
   await expect(result).not.toContainText('Штатное подключение Sales');
   expect(calls).toBe(2);
+});
+
+test('Monthly hall plan previews read-only and requires explicit replacement', async ({page})=>{
+  await openSales(page);
+  await page.route('**/api/sales/restaurants', route=>route.fulfill({json:{success:true,data:[{key:'a',name:'Ресторан А'},{key:'b',name:'Ресторан Б'}]}}));
+  let writes=0;
+  await page.route('**/api/sales/plans',async route=>{
+    const body=route.request().postDataJSON();
+    if(body.action==='get')return route.fulfill({json:{success:true,data:{days:1,can_edit:true,restaurants:[{key:'a',name:'Ресторан А',plan:null,plan_days:0,actual:null,actual_days:0}]}}});
+    expect(body.channel).toBe('hall');
+    expect(body.date_from).toBe('2028-02-01');
+    expect(body.date_to).toBe('2028-02-29');
+    expect(body.amount).toBe('100.01');
+    if(body.action==='save_month'){
+      writes++;
+      expect(body.replace).toBe(true);
+      expect(body.version).toBe('test-version');
+    }
+    await route.fulfill({json:{success:true,data:{total:'100.01',history_days:0,existing_days:2,version:'test-version',
+      days:[{date:'2028-02-01',amount:'100.01'}]}}});
+  });
+  await page.getByRole('button',{name:'План и факт',exact:true}).click();
+  await page.locator('#exec-plan-channel').selectOption('hall');
+  await page.locator('#exec-plan-month-date').fill('2028-02');
+  await page.locator('#exec-plan-month-amount').fill('100.01');
+  await page.getByRole('button',{name:'Рассчитать по дням'}).click();
+  await expect(page.getByText('Истории недостаточно: сумма распределена равномерно.')).toBeVisible();
+  expect(writes).toBe(0);
+  const save=page.getByRole('button',{name:'Сохранить месячный план'});
+  await expect(save).toBeDisabled();
+  await page.getByLabel(/Заменить существующие планы/).check();
+  await save.click();
+  await expect.poll(()=>writes).toBe(1);
 });

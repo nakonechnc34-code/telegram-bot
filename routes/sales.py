@@ -15,6 +15,7 @@ import logging
 import math
 import time
 from datetime import datetime, date, timedelta
+from calendar import monthrange
 from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
 from functools import wraps
@@ -32,6 +33,7 @@ from utils.auth_helpers import _is_tu, _sync_get_tu_rests
 
 from scripts import check_iiko_sales_access as iiko_probe
 from utils import iiko_sales
+from utils.sales_monthly_plan import allocate_month
 from utils.iiko_sales_worker import ACTIVE_CARD_RESTAURANTS, CARD_IDENTITY, RESTAURANT_ACTIVE
 
 routes = web.RouteTableDef()
@@ -1253,6 +1255,40 @@ def _parse_sales_plan_amount(value):
     return amount
 
 
+async def _sales_month_plan(conn, table, hall_methods, month, end, today, key, amount, user_id, body, save):
+    # Training excludes the open day and all dates in or after the target month.
+    cutoff = min(today, month)
+    start = cutoff.replace(year=max(1, cutoff.year-3), day=1)
+    sales = await conn.fetch("""
+        SELECT sale_date, SUM(total_amount) AS amount
+        FROM sales_records WHERE restaurant_key=$1 AND sale_date >= $2 AND sale_date < $3
+          AND ($4::text[] IS NULL OR payment_method=ANY($4::text[]))
+        GROUP BY sale_date ORDER BY sale_date
+    """, key, start, cutoff, hall_methods)
+    days, sample = allocate_month(month, int(amount * 100), [
+        (r["sale_date"], Decimal(str(r["amount"]))) for r in sales if r["amount"] is not None
+    ])
+    old = await conn.fetch(f"""
+        SELECT plan_date,amount,updated_at FROM {table}
+        WHERE restaurant_key=$1 AND plan_date BETWEEN $2 AND $3 ORDER BY plan_date
+    """, key, month, end)
+    version = hashlib.sha256(json.dumps(
+        [table, key, days, [tuple(r.values()) for r in old]], default=str
+    ).encode()).hexdigest()
+    if save:
+        if body.get("version") != version or (old and body.get("replace") is not True):
+            return web.json_response({"error": "План уже есть или данные изменились. Пересчитайте и подтвердите замену."}, status=409)
+        await conn.executemany(f"""
+            INSERT INTO {table}(restaurant_key,plan_date,amount,updated_by)
+            VALUES ($1,$2,$3,$4) ON CONFLICT (restaurant_key,plan_date) DO UPDATE
+            SET amount=EXCLUDED.amount,updated_by=EXCLUDED.updated_by,updated_at=NOW()
+        """, [(key, d, Decimal(v).scaleb(-2), user_id) for d, v in days])
+    return web.json_response({"success": True, "data": {
+        "days": [{"date": str(d), "amount": str(Decimal(v).scaleb(-2))} for d,v in days],
+        "total": str(amount), "history_days": sample, "existing_days": len(old), "version": version,
+    }}, headers={"Cache-Control": "no-store"})
+
+
 @routes.post("/api/sales/plans")
 @sales_required
 async def sales_plans(request: web.Request) -> web.Response:
@@ -1262,18 +1298,25 @@ async def sales_plans(request: web.Request) -> web.Response:
         if not isinstance(body, dict):
             raise ValueError()
         action = body.get("action", "get")
+        channel = body.get("channel", "all")
+        table = {"all": "sales_daily_plans", "hall": "sales_hall_daily_plans"}[channel]
         start = date.fromisoformat(body["date_from"])
         end = date.fromisoformat(body["date_to"])
-        if action not in ("get", "save") or not 0 <= (end-start).days <= 366 or (action == "save" and start != end):
+        if action not in ("get", "save", "preview_month", "save_month") or not 0 <= (end-start).days <= 366:
+            raise ValueError()
+        monthly = action in ("preview_month", "save_month")
+        if (action == "save" and start != end) or (monthly and
+            (not 2000 <= start.year <= 2100 or start.day != 1
+             or end != start.replace(day=monthrange(start.year,start.month)[1]))):
             raise ValueError()
     except (KeyError, ValueError, TypeError):
-        return web.json_response({"error": "Выберите период до 367 дней; план сохраняется за один день"}, status=400)
-    if action == "save" and not user.get("is_super_admin"):
+        return web.json_response({"error": "Выберите корректный день или полный календарный месяц"}, status=400)
+    if action != "get" and not user.get("is_super_admin"):
         return web.json_response({"error": "Редактирование планов доступно супер-администратору"}, status=403)
-    allowed = await _sales_restaurant_scope(request, active_only=action == "save")
+    allowed = await _sales_restaurant_scope(request, active_only=action != "get")
     key = body.get("restaurant_key")
     selected = body.get("restaurant_keys")
-    if key is not None and (not isinstance(key, str) or not key):
+    if key is not None and (not isinstance(key, str) or not key or len(key) > 200):
         return web.json_response({"error": "Некорректный ресторан"}, status=400)
     if selected is not None and (not isinstance(selected, list) or len(selected) > 5000 or any(not isinstance(k, str) or not k for k in selected)):
         return web.json_response({"error": "Некорректный список ресторанов"}, status=400)
@@ -1283,29 +1326,41 @@ async def sales_plans(request: web.Request) -> web.Response:
     days = (end-start).days+1
     try:
         async with db.get_pool(request.app).acquire() as conn:
-            if action == "save":
+            hall = [k for k,v in (await _order_type_mapping(conn)).items() if v == "Зал"] if channel=="hall" else None
+            if action != "get":
                 if not key:
                     return web.json_response({"error": "Выберите ресторан"}, status=400)
-                if not await conn.fetchval("SELECT EXISTS(SELECT 1 FROM restaurants WHERE key=$1)", key):
-                    return web.json_response({"error": "Ресторан не найден"}, status=404)
                 try:
                     amount = _parse_sales_plan_amount(body.get("amount"))
                 except ValueError as exc:
                     return web.json_response({"error": str(exc)}, status=400)
-                await conn.execute("""
-                    INSERT INTO sales_daily_plans (restaurant_key,plan_date,amount,updated_by)
-                    VALUES ($1,$2,$3,$4)
-                    ON CONFLICT (restaurant_key,plan_date) DO UPDATE
-                    SET amount=EXCLUDED.amount, updated_by=EXCLUDED.updated_by, updated_at=NOW()
-                """, key, start, amount, user["user_id"])
-            rows = await conn.fetch("""
+                today = datetime.now(ZoneInfo("Europe/Moscow")).date()
+                async with conn.transaction():
+                    query = "SELECT key FROM restaurants WHERE key=$1 AND COALESCE(force_status, 'open') <> 'closed'"
+                    if action != "preview_month":
+                        query += " FOR NO KEY UPDATE"
+                    if not await conn.fetchval(query, key):
+                        return web.json_response({"error": "Активный ресторан не найден"}, status=404)
+                    if monthly:
+                        return await _sales_month_plan(conn, table, hall, start, end, today, key, amount,
+                                                       user["user_id"], body, action == "save_month")
+                    await conn.execute(f"""
+                        INSERT INTO {table} (restaurant_key,plan_date,amount,updated_by)
+                        VALUES ($1,$2,$3,$4)
+                        ON CONFLICT (restaurant_key,plan_date) DO UPDATE
+                        SET amount=EXCLUDED.amount, updated_by=EXCLUDED.updated_by, updated_at=NOW()
+                    """, key, start, amount, user["user_id"])
+            rows = await conn.fetch(f"""
                 WITH plans AS (
                     SELECT restaurant_key, SUM(amount) AS plan, COUNT(*) AS plan_days
-                    FROM sales_daily_plans WHERE plan_date BETWEEN $1 AND $2
+                    FROM {table} WHERE plan_date BETWEEN $1 AND $2
                       AND ($3::text[] IS NULL OR restaurant_key=ANY($3::text[]))
                     GROUP BY restaurant_key
                 ), actual AS (
-                    SELECT restaurant_key, SUM(total_amount) AS actual, COUNT(DISTINCT sale_date) AS actual_days
+                    SELECT restaurant_key,
+                      CASE WHEN COUNT(*) FILTER (WHERE $4::text[] IS NULL OR payment_method=ANY($4::text[])) > 0
+                        THEN SUM(total_amount) FILTER (WHERE $4::text[] IS NULL OR payment_method=ANY($4::text[])) END AS actual,
+                      COUNT(DISTINCT sale_date) FILTER (WHERE $4::text[] IS NULL OR payment_method=ANY($4::text[])) AS actual_days
                     FROM sales_records WHERE sale_date BETWEEN $1 AND $2
                       AND ($3::text[] IS NULL OR restaurant_key=ANY($3::text[]))
                     GROUP BY restaurant_key
@@ -1316,7 +1371,7 @@ async def sales_plans(request: web.Request) -> web.Response:
                 WHERE ($3::text[] IS NULL OR r.key=ANY($3::text[]))
                   AND (COALESCE(r.force_status, 'open') <> 'closed' OR a.restaurant_key IS NOT NULL)
                 ORDER BY r.name
-            """, start, end, scoped)
+            """, start, end, scoped, hall)
     except UndefinedTableError:
         return web.json_response({"error": "Требуется миграция планов Sales"}, status=503)
     return web.json_response({"success": True, "data": {

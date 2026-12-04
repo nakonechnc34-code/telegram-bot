@@ -107,14 +107,24 @@ async def _store_snapshot(conn, key, day, rows, save_records):
           AND import_id IS DISTINCT FROM $3)
         """, key, day, previous):
         return "excel"
-    # Counts and discounts in payment groups have not been verified for split payments.
+    # Contributions come from a separate report without payment grouping.
+    # Do not turn them into payment-row quantities or discounts.
+    raw_rows = rows
     rows = [
         {"sale_date": day, "opening_hour": row["opening_hour"], "payment_method": row["payment_method"],
          "total_amount": row["total_amount"], "quantity": None, "discount_amount": None}
-        for row in rows
+        for row in raw_rows
     ]
-    fingerprint = _fingerprint(rows)
-    if source and source["fingerprint"] == fingerprint and await conn.fetchval("""
+    revenue_fingerprint = _fingerprint(rows)
+    check_key, discount_key = "iiko_hour_checks_contribution", "iiko_hour_discount_contribution"
+    has_metrics = all(check_key in row and discount_key in row for row in raw_rows)
+    if has_metrics:
+        for output, original in zip(rows, raw_rows):
+            output.update({check_key: original[check_key], discount_key: original[discount_key]})
+    fingerprint = revenue_fingerprint + ":" + _fingerprint(rows) if has_metrics else revenue_fingerprint
+    stored_fingerprint = source["fingerprint"] if source else ""
+    retain_metrics = not has_metrics and stored_fingerprint.startswith(revenue_fingerprint + ":")
+    if source and (stored_fingerprint == fingerprint or retain_metrics) and await conn.fetchval("""
         SELECT EXISTS (SELECT 1 FROM sales_records WHERE restaurant_key=$1 AND sale_date=$2 AND import_id=$3)
         """, key, day, previous):
         return "unchanged"

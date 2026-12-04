@@ -275,8 +275,8 @@ def test_automatic_cards_preserve_excel_and_incomplete_provider_results(monkeypa
                 monkeypatch.setattr(sales.db, "get_pool", lambda app: pool)
                 monkeypatch.setattr(sales, "datetime", FixedClock)
 
-                async def dashboard(start, end):
-                    body = {"period": "custom", "restaurant_key": "a",
+                async def dashboard(start, end, channel="all"):
+                    body = {"period": "custom", "restaurant_key": "a", "channel": channel,
                             "date_from": start.isoformat(), "date_to": end.isoformat()}
                     request = Request(body=body, admin={"is_super_admin": True})
                     response = await sales.sales_dashboard.__wrapped__(request)
@@ -353,6 +353,34 @@ def test_automatic_cards_preserve_excel_and_incomplete_provider_results(monkeypa
                 assert list((await backfill(True)).values()) == ["existing", "existing", "existing"]
                 assert metrics(await dashboard(older_day, older_day)) == (999.99, None, None, None)
                 await check_summaries()
+
+                # One receipt was split into both payment buckets. Only the independent
+                # hourly iiko aggregate contributes a count to all-channel analytics.
+                with_metrics = {**snapshots, DAY: [
+                    snapshots[DAY][0] | {"iiko_hour_checks_contribution": 1, "iiko_hour_discount_contribution": "3.50"},
+                    snapshots[DAY][1] | {"iiko_hour_checks_contribution": 0, "iiko_hour_discount_contribution": "0"},
+                ]}
+                await due()
+                assert await run(lambda card, day: with_metrics) == "imported"
+                data = await dashboard(DAY, DAY)
+                assert metrics(data) == (20.4, 1, 20.4, 3.5)
+                assert data["hourly_revenue"][0]["checks"] == 1
+                assert data["turnover_chart"]["points"][13]["checks"] == 1
+                assert data["executive_restaurants"][0]["current"]["checks"] == 1
+                await pool.execute("""INSERT INTO sales_order_type_settings(id,mapping)
+                    VALUES (1,'{"Карта":"Зал","Наличные":"Зал"}')""")
+                assert (await dashboard(DAY, DAY))["executive_restaurants"][0]["current"]["hall_checks"] is None
+                assert metrics(await dashboard(DAY, DAY, "hall")) == (20.4, None, None, None)
+                assert metrics(await dashboard(previous_day, DAY)) == (67.6, 3, 67.6 / 3, 6.62)
+                await due()
+                assert await run() == "unchanged"  # optional metrics outage cannot erase known totals
+                assert metrics(await dashboard(DAY, DAY)) == (20.4, 1, 20.4, 3.5)
+                await due()
+                changed_revenue = {**snapshots, DAY: [row(DAY,"22.00")]}
+                assert await run(lambda card, day: changed_revenue) == "imported"
+                assert metrics(await dashboard(DAY, DAY)) == (22.0, None, None, None)
+                assert metrics(await dashboard(previous_day, previous_day)) == (47.2, 2, 23.6, 3.12)
+
 
         finally:
             await setup.execute(f'DROP SCHEMA "{schema}" CASCADE')

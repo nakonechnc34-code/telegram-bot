@@ -1203,10 +1203,12 @@ def _executive_restaurant_metrics(rows, mapping):
         item["sales"] += amount
         item[channel] += amount
         channel_checks = channel + "_checks"
-        if row["check_rows"] != row["row_count"] or row["checks"] is None:
+        channel_count = row["payment_checks"] if "payment_checks" in row else row["checks"]
+        channel_coverage = row["payment_check_rows"] if "payment_check_rows" in row else row["check_rows"]
+        if channel_coverage != row["row_count"] or channel_count is None:
             item[channel_checks] = None
         elif item[channel_checks] is not None:
-            item[channel_checks] += float(row["checks"])
+            item[channel_checks] += float(channel_count)
         for metric, coverage in (("checks", "check_rows"), ("discounts", "discount_rows")):
             if row[coverage] != row["row_count"] or row[metric] is None:
                 item[metric] = None
@@ -1409,18 +1411,26 @@ async def sales_dashboard(request: web.Request) -> web.Response:
             "has_data": bool(row["row_count"]), "has_iiko_revenue": row["has_iiko_revenue"],
             "cutoff_hour": cutoff, "channel": channel,
         }
+        # Hour-level iiko contributions belong to total sales only; never attribute
+        # them to the payment row used to store them or a Hall/Delivery selection.
+        payment_checks = """CASE WHEN sr.extra_data::jsonb ? 'check_count'
+              THEN (sr.extra_data::jsonb->>'check_count')::numeric
+              WHEN sr.extra_data::jsonb ? 'source_restaurant' THEN sr.quantity END"""
+        payment_discounts = "(sr.extra_data::jsonb->>'reported_discount')::numeric"
+        checks_value, discounts_value = payment_checks, payment_discounts
+        if channel == "all":
+            checks_value = f"COALESCE({payment_checks}, (sr.extra_data::jsonb->>'iiko_hour_checks_contribution')::numeric)"
+            discounts_value = f"COALESCE({payment_discounts}, (sr.extra_data::jsonb->>'iiko_hour_discount_contribution')::numeric)"
+
         async def period_metrics(where, args, sales):
             metrics = await conn.fetchrow(
                 f"""SELECT COUNT(*) AS rows_count,
-                SUM(CASE WHEN sr.extra_data::jsonb ? 'check_count'
-                         THEN (sr.extra_data::jsonb->>'check_count')::numeric
-                         WHEN sr.extra_data::jsonb ? 'source_restaurant' THEN sr.quantity END) AS checks,
+                SUM({checks_value}) AS checks,
                 SUM((sr.extra_data::jsonb->>'guest_count')::numeric) AS guests,
-                SUM((sr.extra_data::jsonb->>'reported_discount')::numeric) AS discounts,
-                COUNT(CASE WHEN sr.extra_data::jsonb ? 'check_count' THEN (sr.extra_data::jsonb->>'check_count')::numeric
-                           WHEN sr.extra_data::jsonb ? 'source_restaurant' THEN sr.quantity END) AS check_rows,
+                SUM({discounts_value}) AS discounts,
+                COUNT({checks_value}) AS check_rows,
                 COUNT(sr.extra_data::jsonb->>'guest_count') AS guest_rows,
-                COUNT(sr.extra_data::jsonb->>'reported_discount') AS discount_rows
+                COUNT({discounts_value}) AS discount_rows
                 FROM sales_records sr {where}""", *args)
             result = {}
             for field, coverage in (("checks", "check_rows"), ("guests", "guest_rows"), ("discounts", "discount_rows")):
@@ -1466,7 +1476,8 @@ async def sales_dashboard(request: web.Request) -> web.Response:
         hourly = await conn.fetch(
             f"""SELECT (sr.extra_data::jsonb->>'opening_hour')::int AS opening_hour,
                        SUM(sr.total_amount) sales,
-                       CASE WHEN COUNT(sr.quantity) = COUNT(*) THEN SUM(sr.quantity) END AS checks
+                       CASE WHEN COUNT(COALESCE({checks_value}, sr.quantity)) = COUNT(*)
+                            THEN SUM(COALESCE({checks_value}, sr.quantity)) END AS checks
                 FROM sales_records sr {hour_where}
                 GROUP BY 1 ORDER BY 1""", *params)
 
@@ -1546,14 +1557,10 @@ async def sales_dashboard(request: web.Request) -> web.Response:
                             THEN (sr.extra_data::jsonb->>'opening_hour')::int
                             ELSE NULL END AS hour,
                        SUM(sr.total_amount) AS sales, COUNT(*) AS row_count,
-                       COUNT(CASE WHEN sr.extra_data::jsonb ? 'check_count'
-                                  THEN (sr.extra_data::jsonb->>'check_count')::numeric
-                                  WHEN sr.extra_data::jsonb ? 'source_restaurant' THEN sr.quantity END) AS check_rows,
-                       SUM(CASE WHEN sr.extra_data::jsonb ? 'check_count'
-                                THEN (sr.extra_data::jsonb->>'check_count')::numeric
-                                WHEN sr.extra_data::jsonb ? 'source_restaurant' THEN sr.quantity END) AS checks,
-                       COUNT(sr.extra_data::jsonb->>'reported_discount') AS discount_rows,
-                       SUM((sr.extra_data::jsonb->>'reported_discount')::numeric) AS discounts
+                       COUNT({checks_value}) AS check_rows,
+                       SUM({checks_value}) AS checks,
+                       COUNT({discounts_value}) AS discount_rows,
+                       SUM({discounts_value}) AS discounts
                 FROM sales_records sr {w}
                 GROUP BY 1, 2, 3""", *params)
         chart_previous = await conn.fetch(
@@ -1563,14 +1570,10 @@ async def sales_dashboard(request: web.Request) -> web.Response:
                             THEN (sr.extra_data::jsonb->>'opening_hour')::int
                             ELSE NULL END AS hour,
                        SUM(sr.total_amount) AS sales, COUNT(*) AS row_count,
-                       COUNT(CASE WHEN sr.extra_data::jsonb ? 'check_count'
-                                  THEN (sr.extra_data::jsonb->>'check_count')::numeric
-                                  WHEN sr.extra_data::jsonb ? 'source_restaurant' THEN sr.quantity END) AS check_rows,
-                       SUM(CASE WHEN sr.extra_data::jsonb ? 'check_count'
-                                THEN (sr.extra_data::jsonb->>'check_count')::numeric
-                                WHEN sr.extra_data::jsonb ? 'source_restaurant' THEN sr.quantity END) AS checks,
-                       COUNT(sr.extra_data::jsonb->>'reported_discount') AS discount_rows,
-                       SUM((sr.extra_data::jsonb->>'reported_discount')::numeric) AS discounts
+                       COUNT({checks_value}) AS check_rows,
+                       SUM({checks_value}) AS checks,
+                       COUNT({discounts_value}) AS discount_rows,
+                       SUM({discounts_value}) AS discounts
                 FROM sales_records sr {chart_previous_where}
                 GROUP BY 1, 2, 3""", *chart_previous_params)
         prior_sales = sum(float(item["sales"] or 0) for item in chart_previous)
@@ -1594,14 +1597,11 @@ async def sales_dashboard(request: web.Request) -> web.Response:
             rows = await conn.fetch(f"""
                 SELECT sr.restaurant_key, sr.payment_method, COUNT(*) AS row_count,
                        SUM(sr.total_amount) AS sales,
-                       COUNT(CASE WHEN sr.extra_data::jsonb ? 'check_count'
-                                  THEN (sr.extra_data::jsonb->>'check_count')::numeric
-                                  WHEN sr.extra_data::jsonb ? 'source_restaurant' THEN sr.quantity END) AS check_rows,
-                       SUM(CASE WHEN sr.extra_data::jsonb ? 'check_count'
-                                THEN (sr.extra_data::jsonb->>'check_count')::numeric
-                                WHEN sr.extra_data::jsonb ? 'source_restaurant' THEN sr.quantity END) AS checks,
-                       COUNT(sr.extra_data::jsonb->>'reported_discount') AS discount_rows,
-                       SUM((sr.extra_data::jsonb->>'reported_discount')::numeric) AS discounts
+                       COUNT({checks_value}) AS check_rows,
+                       SUM({checks_value}) AS checks,
+                       COUNT({discounts_value}) AS discount_rows,
+                       SUM({discounts_value}) AS discounts,
+                       COUNT({payment_checks}) AS payment_check_rows, SUM({payment_checks}) AS payment_checks
                 FROM sales_records sr {where} GROUP BY 1, 2
             """, *args)
             return _executive_restaurant_metrics(rows, order_mapping)
@@ -1767,7 +1767,7 @@ async def sales_dashboard(request: web.Request) -> web.Response:
         "same_weekday_comparison": day_comparison,
         "hourly_by_order_type": [hourly_types[k] for k in sorted(hourly_types)],
         "hourly_revenue": [{"hour": int(r["opening_hour"]), "sales": float(r["sales"] or 0),
-                            "checks": r["checks"]} for r in hourly],
+                            "checks": int(r["checks"]) if r["checks"] is not None else None} for r in hourly],
         "restaurant_channels": restaurant_channels,
         "executive_restaurants": executive_restaurants,
         "turnover_chart": chart_series,

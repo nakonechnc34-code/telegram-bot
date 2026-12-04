@@ -339,9 +339,11 @@ test('Executive chart reveals comparative values and persists its dimensions', a
   await expect(reading).toContainText('10:00');
   await expect(reading).toContainText(/1\s?200/);
   await expect(reading).toContainText(/1\s?000/);
+  await expect(page.locator('#executive-chart-tooltip')).toContainText(/Разница: \+200\s*₽ \(\+20\.0%\)/);
   await canvas.press('ArrowRight');
   await expect(reading).toContainText('11:00');
   await expect(reading).toContainText('Нет данных');
+  await expect(page.locator('#executive-chart-tooltip')).not.toContainText('Разница:');
   await canvas.press('Escape');
   await expect(page.locator('#executive-chart-tooltip')).toBeHidden();
   await page.getByRole('button',{name:'Настроить дашборд',exact:true}).click();
@@ -897,7 +899,9 @@ test('V4.7 analytics share the reference filter surface and section headings',as
     await expect(title).toHaveText(name);
     await expect(toolbar).toHaveCSS('background-color','rgb(255, 255, 255)');
     await expect(toolbar).toHaveCSS('border-radius','12px');
-    await expect(toolbar).toHaveCSS('justify-content','flex-start');
+    // Chromium versions serialize the same start alignment differently.
+    await expect(toolbar).toHaveCSS('flex-direction','row');
+    await expect(toolbar).toHaveCSS('justify-content',/^(flex|flow)-start$/);
     await expect(page.locator('#period-select')).toBeVisible();
     await expect(page.locator('#restaurant-select')).toBeVisible();
     await expect(page.locator('#sales-territory-select')).toBeVisible();

@@ -561,3 +561,10 @@ def test_card_import_requests_two_scoped_reports_and_preserves_revenue_on_option
                      [iiko.DAY_FIELD, iiko.DEPARTMENT_ID, "OpenHour"]]
     assert sum(row["total_amount"] for row in rows) == Decimal("20.40")
     assert [row.get("iiko_hour_checks_contribution") for row in rows] == ([None, None] if fails else [1, 0])
+    calls.clear()
+    diagnostics = iiko.preview_receipt_import("Беляево", "БЛ", DAY, opener=object())
+    assert diagnostics["enabled"] is True
+    assert diagnostics["result"] == ("provider_error" if fails else "matched")
+    if not fails:
+        assert diagnostics["days"][DAY.isoformat()] == {"revenue_hours":1,"metrics_hours":1,
+            "missing_hours":0,"extra_hours":0,"different_turnover_hours":0}

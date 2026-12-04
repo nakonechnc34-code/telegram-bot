@@ -261,11 +261,13 @@ async def sales_iiko_source_preview(request: web.Request) -> web.Response:
         body = await request.json()
         breakdown = body.get("breakdown", False)
         receipt_metrics = body.get("receipt_metrics", False)
-        if type(breakdown) is not bool or type(receipt_metrics) is not bool:
+        receipt_import = body.get("receipt_import", False)
+        if (type(breakdown) is not bool or type(receipt_metrics) is not bool or type(receipt_import) is not bool
+                or sum((breakdown, receipt_metrics, receipt_import)) > 1):
             raise ValueError
         raw_date = body["day"]
         key = body.get("restaurant_key")
-        if receipt_metrics and (key is None or breakdown):
+        if (receipt_metrics or receipt_import) and key is None:
             raise ValueError
         if "restaurant_key" in body:
             if (not isinstance(key, str) or not 1 <= len(key) <= 150 or key.strip() != key
@@ -275,7 +277,9 @@ async def sales_iiko_source_preview(request: web.Request) -> web.Response:
             name, code = body["name"], body["code"]
         day = date.fromisoformat(raw_date)
         today = datetime.now(ZoneInfo("Europe/Moscow")).date()
-        if raw_date != day.isoformat() or not today - timedelta(days=31) <= day < today:
+        if raw_date != day.isoformat() or (
+            day != today if receipt_import else not today - timedelta(days=31) <= day < today
+        ):
             raise ValueError
         if key is None and not all(isinstance(v, str) and 0 < len(v.strip()) <= n and v.isprintable()
                    for v, n in ((name, 150), (code, 40))):
@@ -302,6 +306,13 @@ async def sales_iiko_source_preview(request: web.Request) -> web.Response:
     _iiko_next_check = time.monotonic() + 60
     _iiko_check_running = True
     try:
+        if receipt_import:
+            diagnostic = await asyncio.wait_for(
+                asyncio.to_thread(iiko_sales.preview_receipt_import, name.strip(), code.strip(), day),
+                timeout=58,
+            )
+            return web.json_response({**meta, "success": True, "day": day.isoformat(),
+                                      "receipt_import": diagnostic}, headers=headers)
         if receipt_metrics:
             value = await asyncio.wait_for(
                 asyncio.to_thread(iiko_sales.preview_receipt_metrics, name.strip(), code.strip(), day),

@@ -1275,7 +1275,7 @@
                 <label for="sales-iiko-card">Ресторан из карточки</label> <select id="sales-iiko-card" name="restaurant_key"><option value="">Ввести название и код вручную</option></select>
                 <p class="section-note" id="sales-iiko-card-status" role="status"></p>
                 <fieldset id="sales-iiko-manual"><label>Название <input type="text" name="name" maxlength="150" required></label> <label>Код <input type="text" name="code" maxlength="40" required></label></fieldset>
-                <label>Закрытый день <input type="date" name="day" required></label> <button class="btn" type="submit">Получить выручку iiko</button> <button class="btn" type="submit" value="breakdown">Показать по часам и оплатам</button> <button class="btn" type="submit" value="receipt-metrics">Проверить чеки и скидки</button>
+                <label>Закрытый день <input type="date" name="day" required></label> <button class="btn" type="submit">Получить выручку iiko</button> <button class="btn" type="submit" value="breakdown">Показать по часам и оплатам</button> <button class="btn" type="submit" value="receipt-metrics">Проверить чеки и скидки</button> <button class="btn" type="submit" value="receipt-import" formnovalidate>Проверить автоимпорт чеков за сегодня</button>
                 <p class="section-note" id="sales-iiko-source-result" role="status"></p><div class="table-wrap" id="sales-iiko-source-breakdown" hidden></div></form></details>`;
             const iikoSavedOlap='<details><summary>Сохранённые OLAP-отчёты</summary><p class="section-note">Показывает названия шаблонов из iiko. Без загрузки продаж.</p><button class="btn" id="sales-iiko-saved-olap" type="button">Показать сохранённые отчёты</button><p class="section-note" id="sales-iiko-saved-olap-status" role="status"></p><ul id="sales-iiko-saved-olap-list" hidden></ul></details>';
             const iikoPanel=state.canCheckIiko?salesSettingsCard('sales-settings-iiko','↻','Подключение iiko',
@@ -1396,11 +1396,30 @@
                     if(!fields.restaurant_key){result.textContent='Для сверки чеков и скидок выбери ресторан из карточек.';return;}
                     fields.receipt_metrics=true;
                 }
+                if(event.submitter?.value==='receipt-import'){
+                    if(!fields.restaurant_key){result.textContent='Для диагностики выбери ресторан из карточек.';return;}
+                    fields.receipt_import=true;
+                    fields.day=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+                }
                 iikoCard.disabled=true;
                 buttons.forEach(button=>button.disabled=true);
-                result.textContent=fields.receipt_metrics?'Запрашиваю дневные итоги чеков и скидок в iiko…':'Запрашиваю выручку в iiko…';
+                result.textContent=(fields.receipt_metrics||fields.receipt_import)?'Запрашиваю дневные итоги чеков и скидок в iiko…':'Запрашиваю выручку в iiko…';
                 try {
                     const value=await apiFetch('/api/sales/iiko/source-preview',{method:'POST',body:JSON.stringify(fields)});
+                    if(fields.receipt_import){
+                        const r=value.receipt_import, t=r.days?.[value.day];
+                        const meaning={matched:'Отчёты совпали',different:'Отчёты не сошлись по часам',
+                            no_revenue:'Нет выручки',fields_missing:'Не найдены поля чеков или скидок',
+                            time_budget:'Первый отчёт исчерпал время запроса',
+                            provider_error:'Дополнительный отчёт не ответил или вернул ошибку',
+                            invalid_rows:'Дополнительный отчёт вернул неожиданные строки'};
+                        result.textContent=(r.enabled?'Автоимпорт чеков включён. ':'Автоимпорт чеков выключен. ')+
+                            (meaning[r.result]||'Результат не подтверждён')+'.'+
+                            (t?' За сегодня: часов с выручкой '+t.revenue_hours+', часов в отчёте чеков '+t.metrics_hours+
+                                ', отсутствуют '+t.missing_hours+', лишних '+t.extra_hours+
+                                ', с разной выручкой '+t.different_turnover_hours+'.':'')+' Данные не записывались.';
+                        return;
+                    }
                     if(fields.receipt_metrics){
                         const m=value.receipt_metrics, excel=value.excel_reference;
                         const sum=n=>n==null?'нет данных':money(Number(n));

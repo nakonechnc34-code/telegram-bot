@@ -331,3 +331,50 @@ def test_receipt_metric_preview_is_superadmin_card_only_and_does_not_write(monke
         conn.execute.assert_not_called()
 
     asyncio.run(run())
+
+
+def test_receipt_import_diagnostic_reads_today_without_writes(monkeypatch):
+    from contextlib import asynccontextmanager
+    from datetime import date, datetime
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 4, 22, tzinfo=tz)
+
+    class Request(dict):
+        app = None
+
+        async def json(self):
+            return self["body"]
+
+    conn = Mock(fetchrow=AsyncMock(return_value={"name":"Беляево","iiko_name":"Беляево","iiko_code":"БЛ"}))
+
+    @asynccontextmanager
+    async def acquire():
+        yield conn
+
+    pg_pool = Mock(return_value=Mock(acquire=acquire))
+    monkeypatch.setattr(sales.db, "get_pool", pg_pool)
+    monkeypatch.setattr(sales, "datetime", Clock)
+    monkeypatch.setattr(sales, "_sales_user", AsyncMock(return_value={"is_super_admin":True}))
+    monkeypatch.setattr(sales, "_iiko_next_check", 0)
+    monkeypatch.setattr(sales, "_iiko_check_running", False)
+    diagnose = Mock(return_value={"enabled": True,"result":"different"})
+    monkeypatch.setattr(sales.iiko_sales, "preview_receipt_import", diagnose)
+
+    def call(day):
+        return sales.sales_iiko_source_preview(Request(body={
+            "day":day,"receipt_import":True,"restaurant_key":"a"}))
+
+    async def run():
+        assert (await call("2026-12-03")).status == 400
+        pg_pool.assert_not_called()
+        result = await call("2026-12-04")
+        assert result.status == 200 and result.headers["Cache-Control"] == "no-store"
+        assert json.loads(result.text)["receipt_import"]["result"] == "different"
+        diagnose.assert_called_once_with("Беляево","БЛ",date(2026,12,4))
+        conn.execute.assert_not_called()
+        conn.fetch.assert_not_called()
+
+    asyncio.run(run())

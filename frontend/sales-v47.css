@@ -359,3 +359,15 @@ dialog.v47-drawer::backdrop{background:#17233855}
   .sales-settings-body button{min-height:44px}
   .sales-settings-body #sales-iiko-manual label{display:block;margin:8px 0}
 }
+
+/* Keep the current light layout while clearly marking stale values during a filter change. */
+#sales-page-content:has(>.v47-overview-refresh){position:relative}
+.v47-overview-refresh{position:absolute;inset-block-start:4px;inset-inline-end:4px;z-index:6;max-width:calc(100% - 8px);padding:7px 11px;background:#fff;border:1px solid #d5deea;border-radius:8px;box-shadow:0 2px 8px #17233812;color:#364966;font-size:12px;font-weight:650}
+.v47-stale-overview{opacity:.55}
+.v47-ranking-table :is(th,td):not(:first-child){text-align:right;font-variant-numeric:tabular-nums}
+.v47-ranking-table th:not(:first-child) button{text-align:right}
+.v47-ranking-table tbody tr:is(:hover,:focus-within)>td{background:#f4f7fb}
+@media (prefers-reduced-motion:no-preference){
+ .v47-chart-refreshed>canvas{animation:v47-chart-refresh 180ms ease-out}
+}
+@keyframes v47-chart-refresh{from{opacity:.78}to{opacity:1}}

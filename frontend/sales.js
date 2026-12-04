@@ -195,18 +195,20 @@
     function invalidateDashboardRequest() {
         state.dashboardController?.abort();
         state.dashboardController = null;
+        document.getElementById('btn-export').disabled=false;
         return ++state.dashboardRequest;
     }
 
     async function loadDashboard() {
         const requestId = invalidateDashboardRequest();
         syncExecutiveChannelFilter();
+        const exportButton=document.getElementById('btn-export');
         if(state.view==='reports' && state.reportIndex!==null)return;
         if(state.view==='settings'){await loadOrderTypeSettings();return;}
         if(state.view==='plans'){await renderExecutivePlans();return;}
         executiveChartCleanup?.();
         document.getElementById('v47-multi-host').replaceChildren();
-        DOM.content.innerHTML = '<div class="loading">Загрузка аналитики…</div>';
+        const previousOverview=state.view==='overview'?DOM.content.querySelector('.v47-overview'):null;
         state.dashboardData=null;
         const importHistory=state.view==='imports';
         let restaurantKey = importHistory?null:DOM.restaurantSelect.value || null;
@@ -220,6 +222,19 @@
             DOM.content.innerHTML = '<div class="loading">Дата начала должна быть не позднее даты окончания</div>';
             return;
         }
+
+        if(previousOverview){
+            previousOverview.inert=true;
+            previousOverview.classList.add('v47-stale-overview');
+            if(!DOM.content.querySelector('.v47-overview-refresh')){
+                const badge=document.createElement('div');
+                badge.className='v47-overview-refresh';
+                badge.setAttribute('role','status');
+                badge.textContent='Обновляем · на экране предыдущие данные';
+                previousOverview.before(badge);
+            }
+            exportButton.disabled=true;
+        }else DOM.content.innerHTML = '<div class="loading">Загрузка аналитики…</div>';
 
         const controller = new AbortController();
         state.dashboardController = controller;
@@ -244,6 +259,7 @@
             if (res.success && res.data) {
                 state.dashboardData = res.data;
                 renderDashboard(res.data);
+                if(previousOverview)DOM.content.querySelector('.sales-leading-chart-area')?.classList.add('v47-chart-refreshed');
             } else {
                 DOM.content.innerHTML = '<div class="loading">Ошибка загрузки данных</div>';
             }
@@ -252,7 +268,10 @@
             DOM.content.innerHTML = `<div class="loading">Ошибка: ${esc(e.message)} <button class="btn btn-secondary" id="retry-sales">Повторить</button></div>`;
             document.getElementById('retry-sales')?.addEventListener('click',loadDashboard);
         } finally {
-            if (state.dashboardController === controller) state.dashboardController = null;
+            if (state.dashboardController === controller) {
+                state.dashboardController = null;
+                exportButton.disabled=false;
+            }
         }
     }
 
@@ -1567,11 +1586,19 @@
             const point=points[active],keys=selected(),lines=[];
             const metric=getChart().metric||'sales';
             const format=(source,key,available)=>available===false||source?.[key]==null?'Нет данных':metric==='checks'?formatNumber(source[key]):money(source[key]);
-            keys.filter(k=>Object.hasOwn(names,k)).forEach(k=>{
+            const shown=keys.filter(k=>Object.hasOwn(names,k)),field=shown[0]||'total';
+            const current=point.has_data===false?null:point[field],prior=point.previous_has_data===false?null:point.previous?.[field];
+            const delta=current!=null&&prior!=null?current-prior:null,change=delta!=null&&prior>0?100*delta/prior:null;
+            const fmt=v=>v==null?'—':metric==='checks'?formatNumber(v):money(v);
+            const signed=v=>(v>0?'+':'')+fmt(v);
+            shown.forEach(k=>{
                 const label=k==='total'&&metric!=='sales'?(metric==='checks'?'Чеки':'Скидки'):names[k];
                 lines.push(label+': '+format(point,k,point.has_data));
-                if(keys.includes('previous'))lines.push('Сравнение · '+label+': '+format(point.previous,k,point.previous_has_data));
+                if(k===field||keys.includes('previous'))lines.push('Сравнение · '+label+': '+format(point.previous,k,point.previous_has_data));
             });
+            if(delta!=null&&shown.length){
+                lines.push('Разница: '+signed(delta)+(change==null?'':' ('+(change>0?'+':'')+change.toFixed(1)+'%)'));
+            }
             if(!lines.length){active=-1;tooltip.hidden=true;reading.textContent='Выберите показатель графика.';return;}
             const label=String(point.label||'');
             tooltip.replaceChildren();
@@ -1581,10 +1608,6 @@
             const width=parent.clientWidth,plot=Math.max(1,width-85);
             const x=65+(points.length===1?plot/2:plot*active/(points.length-1));
             tooltip.style.left=Math.max(0,Math.min(x+10,width-tooltip.offsetWidth))+'px';
-            const field=keys.find(k=>Object.hasOwn(names,k))||'total';
-            const current=point.has_data===false?null:point[field],prior=point.previous_has_data===false?null:point.previous?.[field];
-            const delta=current!=null&&prior!=null?current-prior:null,change=delta!=null&&prior>0?100*delta/prior:null;
-            const fmt=v=>v==null?'—':metric==='checks'?formatNumber(v):money(v);
             reading.replaceChildren();[[label+' · текущий',fmt(current)],[label+' · база',fmt(prior)],['Разница',delta==null?'—':(delta>0?'+':'')+fmt(delta)],['Динамика',change==null?'—':(change>0?'+':'')+change.toFixed(1)+'%']].forEach(([name,value],i)=>{const div=document.createElement('div'),small=document.createElement('small'),strong=document.createElement('strong');small.textContent=name;strong.textContent=value;if(i>1&&delta!=null)strong.className=delta>0?'positive':delta<0?'negative':'';div.append(small,strong);reading.append(div);});
             const accessible=document.createElement('span');accessible.className='v47-sr-only';accessible.textContent=label+' · '+lines.join(' · ');reading.append(accessible);
         };

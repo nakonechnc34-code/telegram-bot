@@ -1222,7 +1222,7 @@
                 <label for="sales-iiko-card">Ресторан из карточки</label> <select id="sales-iiko-card" name="restaurant_key"><option value="">Ввести название и код вручную</option></select>
                 <p class="section-note" id="sales-iiko-card-status" role="status"></p>
                 <fieldset id="sales-iiko-manual"><label>Название <input type="text" name="name" maxlength="150" required></label> <label>Код <input type="text" name="code" maxlength="40" required></label></fieldset>
-                <label>Закрытый день <input type="date" name="day" required></label> <button class="btn" type="submit">Получить выручку iiko</button> <button class="btn" type="submit" value="breakdown">Показать по часам и оплатам</button>
+                <label>Закрытый день <input type="date" name="day" required></label> <button class="btn" type="submit">Получить выручку iiko</button> <button class="btn" type="submit" value="breakdown">Показать по часам и оплатам</button> <button class="btn" type="submit" value="receipt-metrics">Проверить чеки и скидки</button>
                 <p class="section-note" id="sales-iiko-source-result" role="status"></p><div class="table-wrap" id="sales-iiko-source-breakdown" hidden></div></form></details>`;
             const iikoSavedOlap='<details><summary>Сохранённые OLAP-отчёты</summary><p class="section-note">Показывает названия шаблонов из iiko. Без загрузки продаж.</p><button class="btn" id="sales-iiko-saved-olap" type="button">Показать сохранённые отчёты</button><p class="section-note" id="sales-iiko-saved-olap-status" role="status"></p><ul id="sales-iiko-saved-olap-list" hidden></ul></details>';
             const iikoPanel=state.canCheckIiko?salesSettingsCard('sales-settings-iiko','↻','Подключение iiko',
@@ -1339,10 +1339,26 @@
                 if(!fields.restaurant_key)delete fields.restaurant_key;
                 if(event.submitter?.value==='breakdown')fields.breakdown=true;
                 breakdown.replaceChildren();breakdown.hidden=true;
+                if(event.submitter?.value==='receipt-metrics'){
+                    if(!fields.restaurant_key){result.textContent='Для сверки чеков и скидок выбери ресторан из карточек.';return;}
+                    fields.receipt_metrics=true;
+                }
                 iikoCard.disabled=true;
-                buttons.forEach(button=>button.disabled=true);result.textContent='Запрашиваю выручку в iiko…';
+                buttons.forEach(button=>button.disabled=true);
+                result.textContent=fields.receipt_metrics?'Запрашиваю дневные итоги чеков и скидок в iiko…':'Запрашиваю выручку в iiko…';
                 try {
                     const value=await apiFetch('/api/sales/iiko/source-preview',{method:'POST',body:JSON.stringify(fields)});
+                    if(fields.receipt_metrics){
+                        const m=value.receipt_metrics, excel=value.excel_reference;
+                        const sum=n=>n==null?'нет данных':money(Number(n));
+                        const count=n=>n==null?'нет данных':formatNumber(n);
+                        result.textContent='iiko за день без разбивки по оплатам: выручка '+sum(m.revenue)+
+                            ', чеки '+count(m.checks)+', скидки '+sum(m.discount)+'. '+
+                            (excel?'Суммы строк Excel по способам оплаты: выручка '+sum(excel.revenue)+
+                                ', чеки '+count(excel.checks)+', скидки '+sum(excel.discount)+'. ':'Полной сверки по Excel пока нет. ')+
+                            'Это диагностические данные. Уникальность чеков при смешанной оплате сверяется отдельно. Импорт не запускался.';
+                        return;
+                    }
                     const amount=Number(value.revenue).toLocaleString('ru-RU',{style:'currency',currency:'RUB'});
                     result.textContent='Выручка iiko '+amount+'. '+(value.department_id?'ID подразделения '+value.department_id+'. ':'Точка найдена в справочнике iiko. ')+'Данные Sales не изменились.';
                     const comparison=value.excel_comparison;

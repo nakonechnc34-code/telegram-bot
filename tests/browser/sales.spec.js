@@ -1020,6 +1020,9 @@ test('Sales checks a saved restaurant card without re-entering the iiko name or 
     if(path==='/api/sales/iiko/configured-restaurants')return route.fulfill({json:{restaurants:[{key:'a',name:'Беляево'}]}});
     if(path==='/api/sales/iiko/source-preview'){
       received=route.request().postDataJSON();
+      if(received.receipt_metrics)return route.fulfill({json:{success:true,day:received.day,
+        receipt_metrics:{revenue:'81.41',checks:1,discount:'3.50'},
+        excel_reference:{revenue:'81.41',checks:2,discount:'3.50'}}});
       return route.fulfill({json:{success:true,day:received.day,restaurant_name:'Беляево',revenue:'81.41',
         excel_comparison:{status:'matched',excel_revenue:'81.41',different_groups:0,ignored_zero_rows:1},
         rows:[{hour:10,payment_method:'Карта',revenue:'81.41'},{hour:13,payment_method:'Без оплаты',revenue:'0.00'}]}});
@@ -1043,6 +1046,12 @@ test('Sales checks a saved restaurant card without re-entering the iiko name or 
   await expect(form).toContainText('не считаются расхождением: 1');
   await expect(form.getByRole('cell',{name:'Без оплаты',exact:true})).toBeVisible();
   expect(received).toEqual({restaurant_key:'a',day:'2026-12-02',breakdown:true});
+  await form.getByRole('button',{name:'Проверить чеки и скидки'}).click();
+  await expect(form.locator('#sales-iiko-source-result')).toContainText('Уникальность чеков при смешанной оплате сверяется отдельно. Импорт не запускался.');
+  await expect(form).toContainText('чеки 1');
+  await expect(form).toContainText('чеки 2');
+  await expect(form.getByRole('table')).toHaveCount(0);
+  expect(received).toEqual({restaurant_key:'a',day:'2026-12-02',receipt_metrics:true});
 });
 
 test('Sales diagnostic labels the detailed measurement separately from its normal connection', async ({page})=>{

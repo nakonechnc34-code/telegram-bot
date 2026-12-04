@@ -260,10 +260,13 @@ async def sales_iiko_source_preview(request: web.Request) -> web.Response:
     try:
         body = await request.json()
         breakdown = body.get("breakdown", False)
-        if type(breakdown) is not bool:
+        receipt_metrics = body.get("receipt_metrics", False)
+        if type(breakdown) is not bool or type(receipt_metrics) is not bool:
             raise ValueError
         raw_date = body["day"]
         key = body.get("restaurant_key")
+        if receipt_metrics and (key is None or breakdown):
+            raise ValueError
         if "restaurant_key" in body:
             if (not isinstance(key, str) or not 1 <= len(key) <= 150 or key.strip() != key
                     or not key.isprintable() or "name" in body or "code" in body):
@@ -299,6 +302,17 @@ async def sales_iiko_source_preview(request: web.Request) -> web.Response:
     _iiko_next_check = time.monotonic() + 60
     _iiko_check_running = True
     try:
+        if receipt_metrics:
+            value = await asyncio.wait_for(
+                asyncio.to_thread(iiko_sales.preview_receipt_metrics, name.strip(), code.strip(), day),
+                timeout=iiko_sales.MANUAL_PREVIEW_TIMEOUT,
+            )
+            async with pool.acquire() as conn:
+                reference = await conn.fetch(_IIKO_EXCEL_REFERENCE, key, day)
+            return web.json_response({**meta, "success": True, "day": day.isoformat(),
+                                      "receipt_metrics": value,
+                                      "excel_reference": iiko_sales.excel_receipt_reference(reference)},
+                                     headers=headers)
         if breakdown:
             value = await asyncio.wait_for(
                 asyncio.to_thread(iiko_sales.preview_payment_revenue, name.strip(), code.strip(), day),

@@ -542,7 +542,34 @@ def fetch_card_sales_range(card: RestaurantCard, first_day: date, last_day: date
     return snapshots
 
 
-def _fetch_revenue(opener, name, code, first_day, last_day, *, breakdown):
+def preview_receipt_metrics(name: str, code: str, day: date, *, opener=None) -> dict:
+    """Check day totals in iiko without payment grouping or any Sales writes."""
+    if opener is None:
+        with access.manual_session() as session:
+            return preview_receipt_metrics(name, code, day, opener=session)
+    _, snapshots = _fetch_revenue(opener, name, code, day, day, breakdown=False, receipt_metrics=True)
+    if not snapshots[day]:
+        raise SyncError("На выбранную дату iiko не вернул данные для сверки чеков и скидок.")
+    row = snapshots[day][0]
+    return {"revenue": str(row["total_amount"]), "checks": row["checks"],
+            "discount": str(row["discount"]) if row["discount"] is not None else None,
+            "fields": row["metric_fields"]}
+
+
+def excel_receipt_reference(records) -> dict | None:
+    """Display the Excel baseline, not a proof of unique receipts across payment groups."""
+    if not records or len(records) > 2000:
+        return None
+    try:
+        rows = reference_rows(records)
+        return {"revenue": str(sum((row["total_amount"] for row in rows), Decimal(0))),
+                "checks": sum(row["check_count"] for row in rows),
+                "discount": str(sum((row["reported_discount"] for row in rows), Decimal(0)))}
+    except SyncError:
+        return None
+
+
+def _fetch_revenue(opener, name, code, first_day, last_day, *, breakdown, receipt_metrics=False):
     values = access.credentials(interactive=False)
     auth = access.iiko_request(opener, 0, values, timeout=_PREVIEW_AUTH_TIMEOUT)
     token = access.report_token(auth)
@@ -585,8 +612,26 @@ def _fetch_revenue(opener, name, code, first_day, last_day, *, breakdown):
                 or {hour_field, payment_field} & {*groups, DEPARTMENT_ID, NET_FIELD}):
             raise SyncError("iiko не подтвердил однозначные поля «Час открытия» и «Способ оплаты».")
         groups.extend((hour_field, payment_field))
+    aggregates = [NET_FIELD]
+    metric_fields = {}
+    if receipt_metrics:
+        if breakdown or first_day != last_day:
+            raise ValueError("Receipt diagnostics require exactly one day without payment grouping")
+        reserved = {*groups, NET_FIELD}
+        labels = {
+            "checks": {"чеков", "количество чеков", "кол-во чеков", "число чеков",
+                       "number of receipts", "check count", "receipt count"},
+            "discount": {"сумма скидки", "сумма скидки, р.", "сумма скидок",
+                         "discount amount", "discount sum"},
+        }
+        for metric, candidates in labels.items():
+            field = _field_by_labels(cols, candidates, "canAggregate")
+            if field and field not in reserved:
+                metric_fields[metric] = field
+                reserved.add(field)
+        aggregates.extend(metric_fields.values())
     report = access.iiko_request(opener, 3, _sales_query(
-        first_day, last_day, scope, groups, [NET_FIELD],
+        first_day, last_day, scope, groups, aggregates,
     ), token, timeout=_PREVIEW_REPORT_TIMEOUT)
     try:
         requested_dates = [first_day + timedelta(days=offset)
@@ -604,6 +649,13 @@ def _fetch_revenue(opener, name, code, first_day, last_day, *, breakdown):
                 raise ValueError
             checked_uids.add(_nonzero_uuid(row.get(DEPARTMENT_ID)) if use_rms_id or include_echoed_id else None)
             record = {"sale_date": day, "total_amount": _amount(row[NET_FIELD])}
+            if receipt_metrics:
+                checks = row.get(metric_fields.get("checks"))
+                discount = row.get(metric_fields.get("discount"))
+                if checks is not None and (type(checks) is not int or not 0 <= checks <= 2147483647):
+                    raise ValueError
+                record.update(checks=checks, discount=_amount(discount) if discount is not None else None,
+                              metric_fields=metric_fields)
             if breakdown:
                 hour, payment = row[hour_field], row[payment_field]
                 if isinstance(hour, str) and re.fullmatch(r"[0-9]{1,2}", hour):

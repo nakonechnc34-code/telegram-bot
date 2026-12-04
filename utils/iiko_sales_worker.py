@@ -107,6 +107,12 @@ async def _store_snapshot(conn, key, day, rows, save_records):
           AND import_id IS DISTINCT FROM $3)
         """, key, day, previous):
         return "excel"
+    # Counts and discounts in payment groups have not been verified for split payments.
+    rows = [
+        {"sale_date": day, "opening_hour": row["opening_hour"], "payment_method": row["payment_method"],
+         "total_amount": row["total_amount"], "quantity": None, "discount_amount": None}
+        for row in rows
+    ]
     fingerprint = _fingerprint(rows)
     if source and source["fingerprint"] == fingerprint and await conn.fetchval("""
         SELECT EXISTS (SELECT 1 FROM sales_records WHERE restaurant_key=$1 AND sale_date=$2 AND import_id=$3)

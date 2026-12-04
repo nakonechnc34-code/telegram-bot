@@ -529,7 +529,7 @@ def fetch_card_sales(card: RestaurantCard, day: date, *, opener=None) -> dict[da
     _, snapshots = _fetch_revenue(opener, *card.identity, day - timedelta(days=1), day, breakdown=True)
     for sale_day, rows in snapshots.items():
         snapshots[sale_day] = [
-            {**row, "total_amount": row["total_amount"].quantize(Decimal("0.01")), "quantity": 0}
+            {**row, "total_amount": row["total_amount"].quantize(Decimal("0.01"))}
             for row in rows if row["total_amount"] != 0 or not _without_payment(row["payment_method"])
         ]
     return snapshots

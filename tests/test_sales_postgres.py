@@ -588,7 +588,8 @@ def test_iiko_pilot_respects_schedule_excel_and_deletion(monkeypatch):
                     INSERT INTO restaurants (key,name) VALUES ('a','A'),('b','B');
                 """)
                 for name in ("002_create_sales_tables.sql", "036_sales_iiko_pilot.sql",
-                             "037_restaurant_integrations.sql", "039_sales_iiko_card_profiles.sql"):
+                             "037_restaurant_integrations.sql", "039_sales_iiko_card_profiles.sql",
+                             "040_sales_iiko_unknown_metrics.sql"):
                     sql = (ROOT / "database" / name).read_text(encoding="utf-8")
                     await conn.execute(sql)
                     await conn.execute(sql)

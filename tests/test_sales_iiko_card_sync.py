@@ -57,8 +57,8 @@ def test_card_import_and_preview_share_the_same_scoped_revenue_report(monkeypatc
     snapshots = iiko.fetch_card_sales(card, DAY, opener=object())
     assert preview.revenue == "126.21"
     assert snapshots[DAY] == [
-        {"sale_date": DAY, "opening_hour": 12, "payment_method": "Карта", "total_amount": Decimal("123.20"), "quantity": 0},
-        {"sale_date": DAY, "opening_hour": 13, "payment_method": "Наличные", "total_amount": Decimal("3.01"), "quantity": 0},
+        {"sale_date": DAY, "opening_hour": 12, "payment_method": "Карта", "total_amount": Decimal("123.20")},
+        {"sale_date": DAY, "opening_hour": 13, "payment_method": "Наличные", "total_amount": Decimal("3.01")},
     ]
     assert snapshots[previous_day][0]["total_amount"] == Decimal("0.40")
     assert calls[1] == (calls[0] | {"filters": [
@@ -155,7 +155,7 @@ def test_full_card_reconciliation_then_import_guards(monkeypatch):
                 INSERT INTO restaurants(key,name) VALUES ('a','Точка');
             """)
             for file in ("002_create_sales_tables.sql", "036_sales_iiko_pilot.sql", "037_restaurant_integrations.sql",
-                         "039_sales_iiko_card_profiles.sql"):
+                         "039_sales_iiko_card_profiles.sql", "040_sales_iiko_unknown_metrics.sql"):
                 sql = (Path(__file__).resolve().parents[1] / "database" / file).read_text()
                 await conn.execute(sql)
                 await conn.execute(sql)
@@ -210,7 +210,18 @@ def test_full_card_reconciliation_then_import_guards(monkeypatch):
 
 
 @pytest.mark.skipif(not os.getenv("SALES_TEST_DSN"), reason="isolated PostgreSQL required")
-def test_automatic_cards_preserve_excel_and_incomplete_provider_results():
+def test_automatic_cards_preserve_excel_and_incomplete_provider_results(monkeypatch):
+    class Request(dict):
+        app = None
+
+        async def json(self):
+            return self["body"]
+
+    class FixedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 4, 17, tzinfo=tz)
+
     async def scenario():
         schema = "sales_card_import_" + uuid4().hex
         setup = await asyncpg.connect(os.environ["SALES_TEST_DSN"])
@@ -220,13 +231,20 @@ def test_automatic_cards_preserve_excel_and_incomplete_provider_results():
                 os.environ["SALES_TEST_DSN"], min_size=1, max_size=2, server_settings={"search_path": schema},
             ) as pool:
                 await pool.execute("""
-                    CREATE TABLE restaurants (key text PRIMARY KEY, name text NOT NULL, force_status text);
-                    CREATE TABLE users (user_id bigint PRIMARY KEY);
-                    INSERT INTO restaurants VALUES ('a','Точка','open'),('b','Без карты','open'),
+                    CREATE TABLE restaurants (
+                        key text PRIMARY KEY, name text NOT NULL, force_status text, territory_manager_id bigint
+                    );
+                    CREATE TABLE users (user_id bigint PRIMARY KEY, position text, full_name text);
+                    CREATE TABLE control_guest_identity_history (user_id bigint NOT NULL);
+                    INSERT INTO restaurants(key,name,force_status) VALUES ('a','Точка','open'),('b','Без карты','open'),
                         ('c','Закрытая','closed'),('office','Офис','open');
                 """)
-                for file in ("002_create_sales_tables.sql", "036_sales_iiko_pilot.sql", "037_restaurant_integrations.sql"):
-                    await pool.execute((Path(__file__).resolve().parents[1] / "database" / file).read_text())
+                db_dir = Path(__file__).resolve().parents[1] / "database"
+                migration = (db_dir / "040_sales_iiko_unknown_metrics.sql").read_text()
+                for file in ("002_create_sales_tables.sql", "004_sales_order_type_settings.sql",
+                             "036_sales_iiko_pilot.sql", "037_restaurant_integrations.sql"):
+                    await pool.execute((db_dir / file).read_text())
+                await pool.execute(migration)
                 await pool.execute("""
                     INSERT INTO restaurant_integrations(restaurant_key,iiko_name,iiko_code)
                     VALUES ('a','Точка','К'),('c','Закрытая','З'),('office','Офис','О');
@@ -235,18 +253,57 @@ def test_automatic_cards_preserve_excel_and_incomplete_provider_results():
                 assert card == iiko.RestaurantCard("a", "Точка", "К")
                 previous_day = DAY - timedelta(days=1)
 
-                def row(day, amount):
-                    return {"sale_date": day, "quantity": 0, "total_amount": Decimal(amount),
-                            "opening_hour": 13, "payment_method": "Карта"}
+                def row(day, amount, payment="Карта"):
+                    return {"sale_date": day, "total_amount": Decimal(amount), "opening_hour": 13,
+                            "payment_method": payment}
 
                 async with pool.acquire() as conn:
                     import_id = await conn.fetchval("""
                         INSERT INTO sales_imports(restaurant_key,filename,file_path,status)
                         VALUES ('a','fixture.xlsx','','completed') RETURNING id
                     """)
-                    await sales._save_records(conn, import_id, card.restaurant_key, [row(previous_day, "47.20")])
+                    await sales._save_records(conn, import_id, card.restaurant_key, [
+                        row(previous_day, "47.20") | {"quantity": 2, "check_count": 2,
+                                                     "reported_discount": 3.12, "discount_amount": 3.12},
+                    ])
 
-                snapshots = {previous_day: [row(previous_day, "81.20")], DAY: [row(DAY, "12.35")]}
+                # The two payment buckets can each include the same receipt.
+                unverified = {"quantity": 1, "check_count": 1, "reported_discount": 0}
+                snapshots = {previous_day: [row(previous_day, "81.20")],
+                             DAY: [row(DAY, "12.35") | unverified, row(DAY, "8.05", "Наличные") | unverified]}
+
+                monkeypatch.setattr(sales.db, "get_pool", lambda app: pool)
+                monkeypatch.setattr(sales, "datetime", FixedClock)
+
+                async def dashboard(start, end):
+                    body = {"period": "custom", "restaurant_key": "a",
+                            "date_from": start.isoformat(), "date_to": end.isoformat()}
+                    request = Request(body=body, admin={"is_super_admin": True})
+                    response = await sales.sales_dashboard.__wrapped__(request)
+                    assert response.status == 200, response.text
+                    return json.loads(response.text)["data"]
+
+                def metrics(data):
+                    overview = data["overview"]
+                    return overview["total_sales"], overview["checks"], overview["avg_check"], overview["discounts"]
+
+                async def check_summaries():
+                    iiko_day = await dashboard(DAY, DAY)
+                    assert metrics(iiko_day) == (20.4, None, None, None)
+                    assert iiko_day["hourly_revenue"] == [{"hour": 13, "sales": 20.4, "checks": None}]
+                    assert {r["method"]: (r["total_sales"], r["count"]) for r in iiko_day["by_payment"]} == {
+                        "Карта": (12.35, None), "Наличные": (8.05, None),
+                    }
+                    summary, = iiko_day["daily_summaries"]
+                    assert (summary["total_sales"], summary["transactions"], summary["avg_check"]) == (20.4, None, None)
+                    records = await pool.fetch("""
+                        SELECT quantity, discount_amount, extra_data
+                        FROM sales_records WHERE sale_date=$1
+                    """, DAY)
+                    assert [(r["quantity"], r["discount_amount"], json.loads(r["extra_data"]))
+                            for r in records] == [(None, None, {"opening_hour": 13})] * 2
+                    assert metrics(await dashboard(previous_day, previous_day)) == (47.2, 2, 23.6, 3.12)
+                    assert metrics(await dashboard(previous_day, DAY)) == (67.6, None, None, None)
 
                 async def run(fetch=lambda card, day: snapshots):
                     return await worker.run_card_once(pool, card, DAY, save_records=sales._save_records,
@@ -259,6 +316,7 @@ def test_automatic_cards_preserve_excel_and_incomplete_provider_results():
                     raise iiko.SyncError("Сбой тестового источника")
 
                 assert sorted(await asyncio.gather(run(), run())) == ["imported", "not_due"]
+                await check_summaries()
                 await due()
                 assert await run() == "unchanged"
                 await due()
@@ -269,9 +327,23 @@ def test_automatic_cards_preserve_excel_and_incomplete_provider_results():
                 await due()
                 await pool.execute("UPDATE restaurant_integrations SET iiko_code='Н' WHERE restaurant_key='a'")
                 assert await run() == "not_due"
-                rows = await pool.fetch("SELECT sale_date,total_amount FROM sales_records ORDER BY sale_date")
-                assert [tuple(row) for row in rows] == [(previous_day, Decimal("47.20")), (DAY, Decimal("12.35"))]
+                rows = await pool.fetch("SELECT sale_date,sum(total_amount) FROM sales_records GROUP BY 1 ORDER BY 1")
+                assert [tuple(row) for row in rows] == [(previous_day, Decimal("47.20")), (DAY, Decimal("20.40"))]
                 assert await pool.fetchval("SELECT count(*) FROM sales_iiko_snapshots") == 1
+
+                # Exercise a database with iiko rows and daily summaries written by the old worker.
+                await pool.execute("""
+                    UPDATE sales_records
+                    SET quantity=1, discount_amount=0, extra_data=extra_data || '{"check_count":1,"reported_discount":0}'
+                    WHERE sale_date=$1
+                """, DAY)
+                await pool.execute("""
+                    UPDATE sales_daily_summary
+                    SET total_items_sold=2, total_transactions=2, avg_check=10.20 WHERE summary_date=$1
+                """, DAY)
+                await pool.execute(migration)
+                await pool.execute(migration)
+                await check_summaries()
         finally:
             await setup.execute(f'DROP SCHEMA "{schema}" CASCADE')
             await setup.close()

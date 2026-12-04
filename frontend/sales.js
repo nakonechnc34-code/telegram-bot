@@ -1129,9 +1129,9 @@
                   kpi('change','↗','Изменение ТО',total==null||prior.total_sales==null?'—':money(total-prior.total_sales),'Было '+(prior.total_sales==null?'—':money(prior.total_sales)),'',total==null||prior.total_sales==null?null:total-prior.total_sales)+
                   kpi('hall','₽','Продажи в зале',total==null?'—':money(orderTypes.find(r=>r.type==='Зал')?.sales||0),hallShare==null?'Доля зала: —':hallShare.toFixed(1)+'% от товарооборота',comparison(total==null?null:(orderTypes.find(r=>r.type==='Зал')?.sales||0),prior.hall_sales,money),total==null?null:(orderTypes.find(r=>r.type==='Зал')?.sales||0))+
                   kpi('delivery','₽','Доставка',total==null?'—':money(deliveryAmount),deliveryShare==null?'Доля доставки: —':'Доля доставки: '+deliveryShare.toFixed(1)+'%',comparison(total==null?null:deliveryAmount,prior.delivery_sales,money),total==null?null:deliveryAmount)+
-                  kpi('checks','▣','Количество чеков',o.checks==null?'—':formatNumber(o.checks),'',comparison(o.checks,prior.checks,formatNumber),o.checks,'number')+
-                  kpi('average','▤','Средний чек',o.avg_check==null?'—':money(o.avg_check),'',comparison(o.avg_check,prior.avg_check,money),o.avg_check)+
-                  kpi('discounts','%','Скидки',o.discounts==null?'—':money(o.discounts),o.discounts==null||total==null||total+o.discounts<=0?'Нет данных о доле':(100*o.discounts/(total+o.discounts)).toFixed(1)+'% от ТО до скидок',comparison(o.discounts,prior.discounts,money),o.discounts)+
+                  kpi('checks','▣','Количество чеков',o.checks==null?'Нет данных':formatNumber(o.checks),'',comparison(o.checks,prior.checks,formatNumber),o.checks,'number')+
+                  kpi('average','▤','Средний чек',o.avg_check==null?'Нет данных':money(o.avg_check),'',comparison(o.avg_check,prior.avg_check,money),o.avg_check)+
+                  kpi('discounts','%','Скидки',o.discounts==null?'Нет данных':money(o.discounts),o.discounts==null||total==null||total+o.discounts<=0?'Нет данных о доле':(100*o.discounts/(total+o.discounts)).toFixed(1)+'% от ТО до скидок',comparison(o.discounts,prior.discounts,money),o.discounts)+
                 '</div>'+
                 '<div class="sales-chart-filter-layout">'+
                 '<section class="sales-v2-panel sales-leading-chart v47-widget" data-widget="trend"><div class="v47-panelhead"><div><h3>Динамика товарооборота</h3><p>'+esc(availableDates)+'</p></div></div>'+
@@ -1521,7 +1521,7 @@
             if(state.view!=='records'||requestId!==state.recordsRequest)return;
             const d=res.data||{}, rows=d.records||[];
             target.innerHTML='<div class="table-wrap"><table class="table"><thead><tr><th>Дата</th><th>Ресторан</th><th>Товар</th><th>Категория</th><th>Количество</th><th>Выручка</th><th>Прибыль</th></tr></thead><tbody>'+
-                (rows.map(r=>'<tr><td>'+formatDate(r.sale_date)+'</td><td>'+esc(r.restaurant_name||r.restaurant_key)+'</td><td>'+esc(r.product_name||'—')+'</td><td>'+esc(r.category||'—')+'</td><td>'+formatNumber(r.quantity)+'</td><td>'+money(r.total_amount)+'</td><td>'+money(r.profit_amount)+'</td></tr>').join('')||'<tr><td colspan="7" class="text-center">По выбранным фильтрам записей нет</td></tr>')+'</tbody></table></div>';
+                (rows.map(r=>'<tr><td>'+formatDate(r.sale_date)+'</td><td>'+esc(r.restaurant_name||r.restaurant_key)+'</td><td>'+esc(r.product_name||'—')+'</td><td>'+esc(r.category||'—')+'</td><td>'+(r.quantity==null?'—':formatNumber(r.quantity))+'</td><td>'+money(r.total_amount)+'</td><td>'+money(r.profit_amount)+'</td></tr>').join('')||'<tr><td colspan="7" class="text-center">По выбранным фильтрам записей нет</td></tr>')+'</tbody></table></div>';
             const pager=document.getElementById('inline-pagination');pager.replaceChildren();
             const info=document.createElement('span');info.textContent='Записей: '+formatNumber(d.total||0)+' · Страница '+page+' из '+(d.pages||1);pager.appendChild(info);
             if(page>1){const prev=document.createElement('button');prev.className='btn btn-secondary';prev.textContent='← Назад';prev.addEventListener('click',()=>loadInlineRecords(page-1));pager.appendChild(prev);}
@@ -1772,7 +1772,7 @@
                     <td>${formatDate(r.sale_date)}</td>
                     <td>${esc(r.restaurant_name || r.restaurant_key)}</td>
                     <td>${esc(r.product_name || '—')}</td>
-                    <td>${r.quantity || 0}</td>
+                    <td>${r.quantity ?? '—'}</td>
                     <td>${formatCurrency(r.total_amount)}</td>
                     <td>${formatCurrency(r.profit_amount)}</td>
                 </tr>

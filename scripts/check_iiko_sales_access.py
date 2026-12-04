@@ -277,14 +277,16 @@ def _public_transport_result(opener, *, direct=False):
 
 
 def compare_transports():
-    """Probe one fixed public HTTPS resource on the same host, without secrets."""
+    """Compare a detailed measurement with the unmodified Sales connection path."""
     proxy = _requires_https_proxy()
     standard = _public_transport_result(manual_opener(), direct=not proxy)
-    # Sales deliberately uses the same opener if a proxy is configured.
+    # Sales uses the same opener when a proxy is required. Do not bypass it.
     if proxy:
         return {"mode": "shared_proxy", "standard": standard, "sales": None}
     with manual_session() as session:
-        return {"mode": "direct", "standard": standard, "sales": _public_transport_result(session, direct=True)}
+        # Keep standard Python address selection, TLS and the Sales retry here.
+        # The detailed measurement above uses a separate DNS/TCP/TLS connector.
+        return {"mode": "direct", "standard": standard, "sales": _public_transport_result(session)}
 
 
 @contextmanager

@@ -107,16 +107,16 @@ test('Transport comparison never starts automatically and shows each path separa
     if (path !== '/api/sales/iiko/transport-check') return;
     submitted.push([request.method(), request.postDataJSON()]);
     return { json: { success: true, mode: 'direct',
-      standard: { result: 'http', status: 405, elapsed_ms: 90, phase: 'headers_received' },
-      sales: { result: 'timeout', status: null, elapsed_ms: 8000, phase: 'tcp_connect', timings_ms: { dns_lookup: 19, tcp_connect: 7979 } } } };
+      standard: { result: 'http', status: 405, elapsed_ms: 90, phase: 'headers_received', timings_ms: { dns_lookup: 19, tcp_connect: 30, tls_handshake: 38 } },
+      sales: { result: 'timeout', status: null, elapsed_ms: 8000, phase: 'connect', timings_ms: {} } } };
   });
   const iiko = page.locator('#sales-settings-iiko');
   await iiko.locator('summary').first().click();
   await iiko.getByText('Диагностика соединения', { exact: true }).click();
   expect(submitted).toEqual([]);
   await iiko.getByRole('button', { name: 'Сравнить соединения' }).click();
-  await expect(iiko.locator('#sales-iiko-transport-status')).toContainText('Обычный HTTPS: HTTP 405');
-  await expect(iiko.locator('#sales-iiko-transport-status')).toContainText('Подключение Sales: истекло время ожидания (TCP)');
-  await expect(iiko.locator('#sales-iiko-transport-status')).toContainText('DNS: 19 мс, TCP: 7979 мс');
+  await expect(iiko.locator('#sales-iiko-transport-status')).toContainText('Отдельный замер DNS/TCP/TLS: HTTP 405');
+  await expect(iiko.locator('#sales-iiko-transport-status')).toContainText('Штатное подключение Sales: истекло время ожидания (соединение: DNS, TCP или TLS)');
+  await expect(iiko.locator('#sales-iiko-transport-status')).toContainText('DNS: 19 мс, TCP: 30 мс, TLS: 38 мс');
   expect(submitted).toEqual([['POST', {}]]);
 });

@@ -120,3 +120,27 @@ test('Transport comparison never starts automatically and shows each path separa
   await expect(iiko.locator('#sales-iiko-transport-status')).toContainText('DNS: 19 мс, TCP: 30 мс, TLS: 38 мс');
   expect(submitted).toEqual([['POST', {}]]);
 });
+
+test('Super-admin previews the daily email with the Sales token, without sending', async ({page}) => {
+  const calls = [];
+  await page.route('**/sales.html', async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, headers: { ...response.headers(),
+      'content-security-policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https://images.unsplash.com; connect-src 'self' https://fonts.googleapis.com; frame-ancestors 'none'; child-src 'none'; frame-src 'self';"
+    } });
+  });
+  await settingsPage(page, (path, req) => {
+    if (path === '/api/sales/settings/daily-report') return {
+      json:{ok:true,recipients:[],delivery_enabled:false,schedule:'10:00',timezone:'Europe/Moscow'},
+    };
+    if (path !== '/api/sales/settings/daily-report/preview') return;
+    calls.push([req.method(), req.headers().authorization]);
+    return {contentType:'text/html',body:'<!doctype html><h1>Письмо за вчера</h1><p>Демо: 100 ₽</p>'};
+  });
+  const card = page.locator('#sales-settings-daily-report');
+  await card.locator('summary').click();
+  await card.getByRole('button', {name:'Посмотреть письмо за вчера'}).click();
+  await expect(card.getByRole('status')).toHaveText('Письмо не отправлено.');
+  await expect(page.frameLocator('#sales-daily-report-frame').getByRole('heading', {name:'Письмо за вчера'})).toBeVisible();
+  expect(calls).toEqual([['GET','Bearer test-only-token']]);
+});

@@ -1339,6 +1339,7 @@
                 '<textarea class="form-input" id="sales-daily-report-recipients" rows="4" maxlength="5200" spellcheck="false" autocapitalize="off" aria-describedby="sales-daily-report-help"></textarea>'+
                 '<p class="section-note" id="sales-daily-report-help">По одному адресу на строку, до 20 получателей. Выбирайте только адреса, которым разрешено видеть товарооборот всей сети.</p>'+
                 '<p class="section-note" id="sales-daily-report-delivery"></p>'+
+                '<p><button class="btn btn-secondary" id="sales-daily-report-preview" type="button">Посмотреть письмо за вчера</button></p><iframe id="sales-daily-report-frame" title="Предпросмотр письма" sandbox hidden style="width:100%;height:650px;border:1px solid #e6e1e6"></iframe>'+
                 '<button class="btn btn-primary" type="submit">Сохранить получателей</button></form>'+
                 '<div id="sales-daily-report-status" class="section-note" role="status"></div><button hidden class="btn btn-secondary" id="sales-daily-report-retry" type="button">Повторить загрузку</button>'):'';
             DOM.content.innerHTML='<div class="sales-settings-list" aria-label="Разделы настроек">'+iikoPanel+
@@ -1636,6 +1637,16 @@
         };
         card.addEventListener('toggle',()=>{if(card.open)load();});
         retry.addEventListener('click',load);
+        const preview=card.querySelector('#sales-daily-report-preview'), frame=card.querySelector('#sales-daily-report-frame');
+        if(preview&&frame)preview.addEventListener('click',async()=>{
+            if(preview.disabled)return;
+            preview.disabled=true;frame.hidden=true;status.textContent='Готовлю предпросмотр…';
+            try {
+                const html=await apiFetch(url+'/preview',{method:'GET'},'blob');
+                frame.srcdoc=await html.text();frame.hidden=false;status.textContent='Письмо не отправлено.';
+            }catch{status.textContent='Не удалось открыть предпросмотр.';}
+            finally{preview.disabled=false;}
+        });
         form.addEventListener('submit',async(event)=>{
             event.preventDefault();
             if(busy||!loaded)return;

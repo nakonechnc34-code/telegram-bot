@@ -308,6 +308,9 @@ def test_manual_preview_and_access_use_one_verified_https_connection(tmp_path, m
             transports = probe.compare_transports()
             assert transports["mode"] == "direct"
             assert transports["standard"]["status"] == transports["sales"]["status"] == 405
+            for result in (transports["standard"], transports["sales"]):
+                assert set(result["timings_ms"]) == {"dns_lookup", "tcp_connect", "tls_handshake"}
+                assert all(isinstance(ms, int) and ms >= 0 for ms in result["timings_ms"].values())
             assert receipt == [("HEAD", "/api-docs/docs", None)] * 2
             assert len(observed_connections) == 2
             receipt.clear()
@@ -588,4 +591,53 @@ def test_transport_probe_normalizes_timeout_without_leaking_exception():
     assert result["phase"] == "connect"
     assert result["result"] == "timeout" and result["status"] is None
     assert "do not expose" not in repr(result)
+    assert probe._active_trace.get() is None
+
+
+@pytest.mark.parametrize("failure,expected", [
+    ("dns_lookup", "dns"),
+    ("tcp_connect", "timeout"),
+    ("tls_handshake", "timeout"),
+])
+def test_direct_transport_reports_failing_stage_without_network_details(monkeypatch, failure, expected):
+    import socket
+    from types import SimpleNamespace
+    from contextlib import contextmanager
+
+    sentinel = "internal-address-not-for-ui"
+    closed = []
+
+    def resolve(*args, **kwargs):
+        if failure == "dns_lookup":
+            raise socket.gaierror(sentinel)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("127.0.0.1", 443))]
+
+    def connect(_):
+        if failure == "tcp_connect":
+            raise TimeoutError(sentinel)
+
+    def wrap(*args, **kwargs):
+        assert kwargs["server_hostname"] == "api-ru.iiko.services"
+        raise TimeoutError(sentinel)
+
+    context = probe.ssl.create_default_context()
+    monkeypatch.setattr(context, "wrap_socket", wrap)
+    connection = probe._MeasuredHTTPSConnection("api-ru.iiko.services", timeout=1, context=context)
+    monkeypatch.setattr(probe.socket, "getaddrinfo", resolve)
+    monkeypatch.setattr(probe.socket, "socket", lambda *args: SimpleNamespace(
+        connect=connect, settimeout=lambda duration: None, close=lambda: closed.append(True),
+    ))
+
+    @contextmanager
+    def open_probe(*args, **kwargs):
+        connection.connect()
+        pytest.fail("The synthetic connection must fail before HTTP")
+        yield
+
+    result = probe._public_transport_result(SimpleNamespace(open=open_probe), direct=True)
+    assert (result["phase"], result["result"], result["status"]) == (failure, expected, None)
+    order = ["dns_lookup", "tcp_connect", "tls_handshake"]
+    assert list(result["timings_ms"]) == order[:order.index(failure)+1]
+    assert closed == ([] if failure == "dns_lookup" else [True])
+    assert sentinel not in repr(result)
     assert probe._active_trace.get() is None

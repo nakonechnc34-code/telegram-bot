@@ -64,7 +64,8 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class _RequestTrace:
-    def __init__(self):
+    def __init__(self, *, public_direct=False):
+        self.public_direct = public_direct
         self.started = self.last = time.monotonic()
         self.phase = "prepare"
         self.elapsed = {}
@@ -75,10 +76,13 @@ class _RequestTrace:
         self.elapsed[self.phase] = self.elapsed.get(self.phase, 0) + round((now - self.last) * 1000)
         self.phase, self.last = phase, now
 
-    def summary(self):
+    def timings(self):
         elapsed = dict(self.elapsed)
         elapsed[self.phase] = elapsed.get(self.phase, 0) + round((time.monotonic() - self.last) * 1000)
-        return ",".join(f"{key}:{ms}" for key, ms in elapsed.items())
+        return elapsed
+
+    def summary(self):
+        return ",".join(f"{key}:{ms}" for key, ms in self.timings().items())
 
 
 _active_trace: ContextVar[_RequestTrace | None] = ContextVar("iiko_manual_request_trace", default=None)
@@ -87,11 +91,54 @@ _active_trace: ContextVar[_RequestTrace | None] = ContextVar("iiko_manual_reques
 class _MeasuredHTTPSConnection(http.client.HTTPSConnection):
     def connect(self):
         trace = _active_trace.get()
-        if trace is not None:
-            trace.advance("connect")
-        super().connect()
+        if trace is not None and trace.public_direct and self._tunnel_host is None:
+            self._connect_public_direct(trace)
+        else:
+            if trace is not None:
+                trace.advance("connect")
+            super().connect()
         if trace is not None:
             trace.advance("write_request")
+
+    def _connect_public_direct(self, trace):
+        # Only for the fixed, credential-free probe; normal Sales traffic keeps
+        # the standard Python connection and proxy behavior.
+        deadline = time.monotonic() + self.timeout
+
+        def remaining():
+            value = deadline - time.monotonic()
+            if value <= 0:
+                raise TimeoutError
+            return value
+
+        trace.advance("dns_lookup")
+        addresses = socket.getaddrinfo(self.host, self.port, type=socket.SOCK_STREAM)
+        remaining()
+        trace.advance("tcp_connect")
+        last_error = None
+        for family, kind, proto, _, address in addresses:
+            conn = None
+            try:
+                budget = remaining()
+                conn = socket.socket(family, kind, proto)
+                conn.settimeout(budget)
+                if self.source_address:
+                    conn.bind(self.source_address)
+                conn.connect(address)
+            except OSError as error:
+                if conn is not None:
+                    conn.close()
+                last_error = error
+                continue
+            trace.advance("tls_handshake")
+            try:
+                conn.settimeout(remaining())
+                self.sock = self._context.wrap_socket(conn, server_hostname=self.host)
+            except BaseException:
+                conn.close()
+                raise
+            return
+        raise last_error or OSError("No TCP address")
 
     def getresponse(self):
         trace = _active_trace.get()
@@ -194,10 +241,10 @@ def _requires_https_proxy():
     return bool(proxies.get("https") and not urllib.request.proxy_bypass(hostname))
 
 
-def _public_transport_result(opener):
+def _public_transport_result(opener, *, direct=False):
     request = urllib.request.Request(ORIGIN + _TRANSPORT_PROBE_PATH, method="HEAD")
     started = time.monotonic()
-    trace = _RequestTrace()
+    trace = _RequestTrace(public_direct=direct)
     marker = _active_trace.set(trace)
     status = None
     try:
@@ -222,19 +269,22 @@ def _public_transport_result(opener):
             else:
                 result = "network"
         return {"result": result, "status": status, "phase": trace.phase,
-                "elapsed_ms": round((time.monotonic() - started) * 1000)}
+                "elapsed_ms": round((time.monotonic() - started) * 1000),
+                "timings_ms": {name: ms for name, ms in trace.timings().items()
+                               if name in {"dns_lookup", "tcp_connect", "tls_handshake"}}}
     finally:
         _active_trace.reset(marker)
 
 
 def compare_transports():
     """Probe one fixed public HTTPS resource on the same host, without secrets."""
-    standard = _public_transport_result(manual_opener())
+    proxy = _requires_https_proxy()
+    standard = _public_transport_result(manual_opener(), direct=not proxy)
     # Sales deliberately uses the same opener if a proxy is configured.
-    if _requires_https_proxy():
+    if proxy:
         return {"mode": "shared_proxy", "standard": standard, "sales": None}
     with manual_session() as session:
-        return {"mode": "direct", "standard": standard, "sales": _public_transport_result(session)}
+        return {"mode": "direct", "standard": standard, "sales": _public_transport_result(session, direct=True)}
 
 
 @contextmanager

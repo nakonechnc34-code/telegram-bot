@@ -726,6 +726,9 @@ test('V4.7 report catalog keeps responsive cards and independent accessible acti
   await favorite.press('Enter');
   await expect(favorite).toHaveAttribute('aria-pressed','true');
   await expect(favorite).toBeFocused();
+  await expect(favorite).toHaveCSS('background-color','rgb(255, 243, 217)');
+  await expect(favorite).toHaveCSS('outline-style','solid');
+  expect((await favorite.boundingBox()).height).toBeGreaterThanOrEqual(44);
   await expect(catalog).toBeVisible();
   await cards.nth(1).locator('.sales-report-catalog-row').click();
   await expect(page.locator('#v47-page-title')).toHaveText('Товарооборот по ресторанам');

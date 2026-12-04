@@ -371,3 +371,93 @@ dialog.v47-drawer::backdrop{background:#17233855}
  .v47-chart-refreshed>canvas{animation:v47-chart-refresh 180ms ease-out}
 }
 @keyframes v47-chart-refresh{from{opacity:.78}to{opacity:1}}
+
+/* Sales actions: primary, secondary, selection and destructive. Keep layouts intact. */
+body {
+  --sales-action-red:#bc2335;
+  --sales-action-red-hover:#a8192a;
+  --sales-action-active:#fff0f2;
+  --sales-action-ink:#2c3b50;
+  --sales-action-line:#ccd6e2;
+  --sales-action-hover:#f2f6fa;
+  --sales-action-focus:#275791;
+}
+.btn:not([hidden]){display:inline-flex;align-items:center;justify-content:center;gap:7px}
+.btn{
+  min-height:38px;border-radius:9px;border-color:var(--sales-action-line);
+  background:#fff;color:var(--sales-action-ink);font-weight:650;line-height:1.25
+}
+.btn:not(:disabled):hover{background:var(--sales-action-hover);border-color:#9cacc1}
+.btn:not(:disabled):active{background:#e8eef5}
+.btn-primary{
+  color:#fff;background:var(--sales-action-red);border-color:var(--sales-action-red);
+  box-shadow:0 2px 4px #a8192a23
+}
+.btn-primary:not(:disabled):is(:hover,:active){
+  color:#fff;background:var(--sales-action-red-hover);border-color:var(--sales-action-red-hover)
+}
+.btn:disabled{
+  opacity:1;color:#58677a;background:#edf1f5;border-color:#dbe2ea;
+  box-shadow:none;cursor:not-allowed
+}
+.btn.sales-delete-import{
+  color:#a51d31;border-color:#e5b4bc;background:#fff
+}
+.btn.sales-delete-import:not(:disabled):is(:hover,:active){
+  background:var(--sales-action-active);border-color:#ca7f8e
+}
+.btn.sales-delete-import:disabled{color:#58677a;background:#edf1f5;border-color:#dbe2ea}
+.sales-action-icon{width:16px;height:16px;flex:none;pointer-events:none}
+.sales-report-back{box-shadow:none}
+.btn[aria-expanded=true],.exec-alert-action[aria-pressed=true]{
+  color:#8c1d32;background:var(--sales-action-active);border-color:#e8aab6
+}
+
+:where(.workspace,.sales-login-card,.modal,dialog)
+:is(button,summary,select.v47-profile-select,select.executive-profile-select):focus-visible{
+  outline:2px solid var(--sales-action-focus);outline-offset:2px
+}
+:where(.workspace,.sales-login-card,.modal,dialog) button:not(:disabled),
+:where(.workspace,.modal,dialog) summary{cursor:pointer}
+
+.v47-period-presets button:not([aria-pressed=true]):hover,
+.v47-chart-mode-segments button:not([aria-pressed=true]):hover{background:#e2e9f2;color:#253650}
+.v47-period-presets button[aria-pressed=true],
+.v47-chart-mode-segments button[aria-pressed=true]{
+  color:#8c1d32;background:#fff;box-shadow:inset 0 0 0 1px #e8aab6,0 1px 2px #17233812
+}
+.v47-chart-segments:not(.v47-chart-mode-segments) button:not([aria-pressed=true]):hover{
+  background:var(--sales-action-hover);border-color:#9cacc1
+}
+.v47-chart-segments:not(.v47-chart-mode-segments) button[aria-pressed=true]{
+  color:#8c1d32;background:var(--sales-action-active);border-color:#e8aab6
+}
+.v47-multi-filter>summary{
+  padding:7px 10px;border:1px solid var(--sales-action-line);border-radius:8px;
+  color:var(--sales-action-ink);background:#fff
+}
+.v47-multi-filter>summary:hover,.v47-multi-filter[open]>summary{background:var(--sales-action-hover)}
+.v47-multi-filter[open]>summary{border-color:#9cacc1}
+.executive-search-trigger:hover,.executive-search-result:hover{background:var(--sales-action-hover)}
+.v47-ranking-table th button:hover,.v47-restaurant-link:hover,.v47-channel-row:hover{
+  text-decoration:underline;text-underline-offset:3px
+}
+
+.sales-report-catalog .sales-report-catalog-row:hover .sales-report-arrow{color:var(--sales-action-red)}
+.sales-report-catalog .executive-report-star[aria-pressed=true]{color:#835409;background:#fff3d9}
+.sales-report-catalog .executive-report-star:hover{background:var(--sales-action-hover)}
+.sales-report-catalog .executive-report-star[aria-pressed=true]:hover{background:#f9e8c1}
+.sales-settings-card>summary:hover{background:var(--sales-action-hover)}
+.sales-settings-card[open]>summary{background:#f6f8fb}
+.sales-settings-body>details>summary:hover,.hourly-territory-details>summary:hover{
+  color:var(--sales-action-focus);text-decoration:underline;text-underline-offset:3px
+}
+:is(.modal-close,.sidebar-close,.mobile-menu,.mobile-filter-toggle):hover{
+  background:var(--sales-action-hover);color:var(--sales-action-ink)
+}
+@media (max-width:760px){
+  .v47-period-presets button,.v47-chart-segments button{min-height:40px}
+  .v47-page-actions .btn,.sales-report-catalog .executive-report-star,
+  .sales-settings-body .btn,.modal-footer .btn{min-height:44px}
+  .v47-page-actions .btn,.sales-settings-body .btn,.modal-footer .btn{white-space:normal}
+}

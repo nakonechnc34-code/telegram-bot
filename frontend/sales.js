@@ -678,7 +678,7 @@
         const layout=executiveLayout(), cards=new Map(Array.from(grid.children).map(c=>[c.dataset.executiveCard,c]));
         const widgetGrid=DOM.content.querySelector('.sales-chart-filter-layout'),widgets=new Map(Array.from(widgetGrid.querySelectorAll('[data-widget]')).map(w=>[w.dataset.widget,w]));
         const bar=document.createElement('div');bar.className='executive-layout-toolbar';
-        bar.innerHTML='<div class="executive-profile-bar"><label>Рабочее пространство <select class="form-input" id="executive-profile-select"></select></label><button type="button" class="btn btn-secondary" id="executive-customize" aria-expanded="false">Настроить дашборд</button></div><div class="executive-layout-options" hidden></div>';
+        bar.innerHTML='<div class="executive-profile-bar"><label>Рабочее пространство <select class="form-input" id="executive-profile-select"></select></label><button type="button" class="btn btn-secondary" id="executive-customize" aria-expanded="false"><svg class="sales-action-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h8m4 0h4M4 17h4m4 0h8M14 4v6M10 14v6"/></svg>Настроить дашборд</button></div><div class="executive-layout-options" hidden></div>';
         grid.before(bar);
         const toggle=bar.querySelector('#executive-customize'), options=bar.querySelector('.executive-layout-options'), profileSelect=bar.querySelector('#executive-profile-select');
         const actions=document.querySelector('.v47-page-actions');actions.querySelector('#executive-customize')?.remove();actions.querySelector('.v47-workspace-select')?.remove();

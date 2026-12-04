@@ -1236,11 +1236,16 @@
                 iikoTransport.disabled=true;result.textContent='Проверяю соединения…';
                 const reasons={dns:'адрес не найден',timeout:'истекло время ожидания',tls:'сбой TLS',
                     protocol:'неполный HTTP-ответ',network:'сетевая ошибка'};
-                const phases={prepare:'подготовка',connect:'соединение',write_request:'отправка',
+                const networkPhases={dns_lookup:'DNS',tcp_connect:'TCP',tls_handshake:'TLS'};
+                const phases={...networkPhases,prepare:'подготовка',connect:'соединение',write_request:'отправка',
                     wait_headers:'ожидание ответа',headers_received:'получение ответа'};
-                const describe=(title,item)=>title+': '+(item.result==='http'?'HTTP '+item.status:
-                    (reasons[item.result]||'ошибка')+(phases[item.phase]?' ('+phases[item.phase]+')':''))+
-                    ' · '+item.elapsed_ms+' мс.';
+                const describe=(title,item)=>{
+                    const timings=Object.entries(networkPhases).filter(([key])=>Number.isFinite(item.timings_ms?.[key]))
+                        .map(([key,label])=>label+': '+item.timings_ms[key]+' мс').join(', ');
+                    return title+': '+(item.result==='http'?'HTTP '+item.status:
+                        (reasons[item.result]||'ошибка')+(phases[item.phase]?' ('+phases[item.phase]+')':''))+
+                        ' · '+item.elapsed_ms+' мс'+(timings?' ('+timings+')':'')+'.';
+                };
                 try{
                     const value=await apiFetch('/api/sales/iiko/transport-check',{method:'POST',body:'{}'});
                     result.textContent=describe('Обычный HTTPS',value.standard)+' '+(value.mode==='shared_proxy'?

@@ -166,9 +166,10 @@ test('Executive dashboard preserves unknown metrics and remembers layout', async
   await openSales(page);
   const card = id => page.locator('[data-executive-card="' + id + '"]');
   await expect(page.locator('.sales-v2-kpis > article')).toHaveCount(7);
-  for (const id of ['average', 'checks', 'discounts', 'change']) {
-    await expect(card(id).locator('strong')).toHaveText('—');
+  for (const id of ['average', 'checks', 'discounts']) {
+    await expect(card(id).locator('strong')).toHaveText('Нет данных');
   }
+  await expect(card('change').locator('strong')).toHaveText('—');
   await page.getByRole('button', { name: 'Настроить дашборд' }).click();
   await page.locator('.executive-layout-options').getByRole('checkbox', { name: 'Скидки', exact: true }).uncheck();
   for(let i=0;i<5;i++) await page.getByRole('button', { name: 'Выше: Средний чек', exact: true }).click();

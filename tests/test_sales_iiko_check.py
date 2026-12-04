@@ -249,3 +249,27 @@ def test_configured_restaurants_denies_non_superadmin_and_hides_internal_fields(
         assert json.loads(result.text) == {"restaurants": [{"key": "a", "name": "Беляево"}]}
 
     asyncio.run(run())
+
+
+def test_transport_diagnostic_requires_superadmin_and_shares_cooldown_without_secrets(monkeypatch):
+    auth = AsyncMock(side_effect=[None, {"is_super_admin": False}, {"is_super_admin": True}, {"is_super_admin": True}])
+    compare = Mock(return_value={"mode": "shared_proxy", "standard": {"result": "http"}, "sales": None})
+    credentials = Mock(side_effect=AssertionError("not allowed to read credentials"))
+    monkeypatch.setattr(sales, "_sales_user", auth)
+    monkeypatch.setattr(sales.iiko_probe, "compare_transports", compare)
+    monkeypatch.setattr(sales.iiko_probe, "credentials", credentials)
+    monkeypatch.setattr(sales, "_iiko_next_check", 0)
+    monkeypatch.setattr(sales, "_iiko_check_running", False)
+
+    async def run():
+        for _ in range(2):
+            assert (await sales.sales_iiko_transport_check({})).status == 403
+        compare.assert_not_called()
+        response = await sales.sales_iiko_transport_check({})
+        assert response.status == 200 and response.headers["Cache-Control"] == "no-store"
+        assert json.loads(response.text) == {"success": True, **compare.return_value}
+        second = await sales.sales_iiko_check({})
+        assert second.status == 429 and second.headers["Retry-After"] == "60"
+    asyncio.run(run())
+    credentials.assert_not_called()
+    compare.assert_called_once_with()

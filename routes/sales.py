@@ -186,6 +186,29 @@ async def sales_iiko_check(request: web.Request) -> web.Response:
     return web.json_response({"success": True, "organizations": organizations, "fields": fields}, headers=headers)
 
 
+@routes.post("/api/sales/iiko/transport-check")
+@sales_required
+async def sales_iiko_transport_check(request: web.Request) -> web.Response:
+    """Compare connection variants at a fixed public URL; never read iiko credentials."""
+    global _iiko_next_check, _iiko_check_running
+    headers = {"Cache-Control": "no-store"}
+    if request["user"].get("is_super_admin") is not True:
+        return web.json_response({"error": "Проверка доступна только супер-администратору."}, status=403, headers=headers)
+    now = time.monotonic()
+    if _iiko_check_running or now < _iiko_next_check:
+        return web.json_response({"error": "Проверка только что запускалась. Повторите через минуту."},
+                                 status=429, headers={**headers, "Retry-After": "60"})
+    _iiko_next_check = now + 60
+    _iiko_check_running = True
+    try:
+        result = await asyncio.wait_for(asyncio.to_thread(iiko_probe.compare_transports), timeout=22)
+        return web.json_response({"success": True, **result}, headers=headers)
+    except TimeoutError:
+        return web.json_response({"error": "Истекло общее время сетевой проверки."}, status=504, headers=headers)
+    finally:
+        _iiko_check_running = False
+
+
 @routes.post("/api/sales/iiko/saved-olap")
 @sales_required
 async def sales_iiko_saved_olap(request: web.Request) -> web.Response:

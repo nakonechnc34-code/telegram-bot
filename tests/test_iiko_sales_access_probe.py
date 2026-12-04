@@ -262,6 +262,13 @@ def test_manual_preview_and_access_use_one_verified_https_connection(tmp_path, m
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
+        def do_HEAD(self):
+            receipt.append(("HEAD", self.path, self.headers.get("Authorization")))
+            assert self.headers.get("Content-Length") is None
+            self.send_response(405)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
         def do_POST(self):
             method = [path for path, _ in probe.CHECKS].index(self.path)
             request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -298,6 +305,13 @@ def test_manual_preview_and_access_use_one_verified_https_connection(tmp_path, m
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             server.mode = "normal"
+            transports = probe.compare_transports()
+            assert transports["mode"] == "direct"
+            assert transports["standard"]["status"] == transports["sales"]["status"] == 405
+            assert receipt == [("HEAD", "/api-docs/docs", None)] * 2
+            assert len(observed_connections) == 2
+            receipt.clear()
+            observed_connections.clear()
             assert iiko_sales.preview_daily_revenue("Беляево", "БЛ", day) == (rms, "81941")
             assert len(observed_connections) == 1
             assert [i for i, _, _ in receipt] == [0, 4, 2, 3]
@@ -531,3 +545,47 @@ def test_connect_trace_counts_both_handshake_attempts(monkeypatch):
     trace.advance("connect")
     clock[0] = 7.0
     assert "connect:7000" in trace.summary()
+
+
+def test_transport_probe_uses_fixed_public_request_without_secrets(monkeypatch):
+    from contextlib import contextmanager, nullcontext
+    from types import SimpleNamespace
+    requests = []
+
+    class Head:
+        @contextmanager
+        def open(self, request, timeout):
+            requests.append((request, timeout))
+            yield SimpleNamespace(status=200)
+
+    monkeypatch.setattr(probe, "credentials", lambda *a, **k: pytest.fail("No credentials"))
+    monkeypatch.setattr(probe, "manual_opener", Head)
+    monkeypatch.setattr(probe, "manual_session", lambda: nullcontext(Head()))
+    monkeypatch.setattr(probe, "_requires_https_proxy", lambda: False)
+    result = probe.compare_transports()
+    assert result["standard"]["status"] == result["sales"]["status"] == 200
+    assert len(requests) == 2
+    for request, timeout in requests:
+        assert request.full_url == "https://api-ru.iiko.services/api-docs/docs"
+        assert request.get_method() == "HEAD"
+        assert request.data is None and not request.header_items()
+        assert timeout == 8
+
+    monkeypatch.setattr(probe, "_requires_https_proxy", lambda: True)
+    monkeypatch.setattr(probe, "manual_session", lambda: pytest.fail("No direct path when proxy applies"))
+    result = probe.compare_transports()
+    assert result["mode"] == "shared_proxy" and result["sales"] is None
+    assert len(requests) == 3
+
+
+def test_transport_probe_normalizes_timeout_without_leaking_exception():
+    from types import SimpleNamespace
+    def timeout(*args, **kwargs):
+        trace = probe._active_trace.get()
+        trace.advance("connect")
+        raise TimeoutError("do not expose network details")
+    result = probe._public_transport_result(SimpleNamespace(open=timeout))
+    assert result["phase"] == "connect"
+    assert result["result"] == "timeout" and result["status"] is None
+    assert "do not expose" not in repr(result)
+    assert probe._active_trace.get() is None

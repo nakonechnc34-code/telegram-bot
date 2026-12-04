@@ -100,3 +100,22 @@ test('Full iiko reconciliation uses only the selected server-side restaurant car
   await expect(full.getByRole('status')).toContainText('Сопоставление подтверждено');
   expect(submitted).toEqual([{ day: '2026-12-02', restaurant_key: 'erevan', by_card: true }]);
 });
+
+test('Transport comparison never starts automatically and shows each path separately', async ({ page }) => {
+  const submitted = [];
+  await settingsPage(page, (path, request) => {
+    if (path !== '/api/sales/iiko/transport-check') return;
+    submitted.push([request.method(), request.postDataJSON()]);
+    return { json: { success: true, mode: 'direct',
+      standard: { result: 'http', status: 405, elapsed_ms: 90, phase: 'headers_received' },
+      sales: { result: 'timeout', status: null, elapsed_ms: 8000, phase: 'connect' } } };
+  });
+  const iiko = page.locator('#sales-settings-iiko');
+  await iiko.locator('summary').first().click();
+  await iiko.getByText('Диагностика соединения', { exact: true }).click();
+  expect(submitted).toEqual([]);
+  await iiko.getByRole('button', { name: 'Сравнить соединения' }).click();
+  await expect(iiko.locator('#sales-iiko-transport-status')).toContainText('Обычный HTTPS: HTTP 405');
+  await expect(iiko.locator('#sales-iiko-transport-status')).toContainText('Подключение Sales: истекло время ожидания (соединение)');
+  expect(submitted).toEqual([['POST', {}]]);
+});

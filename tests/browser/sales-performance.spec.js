@@ -36,6 +36,7 @@ test('Sales date changes use a lean directory and cancel outdated dashboard load
     await expect(page.locator('.v47-overview')).toHaveAttribute('inert','');
     await expect(page.locator('#sales-turnover-chart')).toBeVisible();
     await expect(page.locator('#btn-export')).toBeDisabled();
+    await expect(page.locator('#btn-export')).toHaveCSS('background-color','rgb(237, 241, 245)');
     await page.locator('[data-rest-period="30d"]').click();
     await slowCanceled;
     await expect(page.getByRole('strong').filter({ hasText: /12\s345\s*₽/ })).toBeVisible();

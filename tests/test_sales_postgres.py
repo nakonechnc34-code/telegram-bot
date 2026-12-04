@@ -171,6 +171,20 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch, tmp_path):
             overview = data["overview"]
             assert overview["total_sales"] == 1000
             assert overview["cutoff_hour"] == 16
+            await conn.execute("UPDATE sales_imports SET processed_at='2026-11-28 13:15:00+00' WHERE id=1")
+            expected_live = {"date":"2026-11-28","turnover":1300,"loaded_at":"16:15"}
+            latest = await call(sales.sales_dashboard, {"period":"1d","live_turnover":"only"})
+            assert latest == {"live_today": expected_live}
+            with_live = await call(sales.sales_dashboard, {"period":"1d","live_turnover":"include"})
+            assert with_live["overview"]["live_today"] == expected_live
+            assert with_live["overview"]["total_sales"] == 1000
+            assert with_live["overview"]["previous_metrics"]["total_sales"] == 800
+            live_hall = await call(sales.sales_dashboard, {"period":"1d","channel":"hall","live_turnover":"only"})
+            assert live_hall["live_today"]["turnover"] == 1100
+            live_empty = await call(sales.sales_dashboard, {"period":"1d","restaurant_key":"empty","live_turnover":"only"})
+            assert live_empty["live_today"]["turnover"] is None
+            await call(sales.sales_dashboard, {"period":"1d","restaurant_key":"b","live_turnover":"only"}, status=403)
+            await call(sales.sales_dashboard, {"period":"7d","live_turnover":"only"}, status=400)
             assert overview["checks"] == 10
             assert overview["avg_check"] == 100
             assert overview["discounts"] == 100

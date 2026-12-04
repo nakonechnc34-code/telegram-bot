@@ -51,6 +51,7 @@
 
     function getToken() { return sessionStorage.getItem('wokker_sales_token') || null; }
     function showSalesLogin(message='') {
+        cancelLiveTurnover();
         sessionStorage.removeItem('wokker_sales_token');
         sessionStorage.removeItem('wokker_sales_report');
         state.reportIndex = null;
@@ -192,7 +193,52 @@
         const heading=headings[state.view];if(heading){document.getElementById('v47-page-title').textContent=heading[0];document.getElementById('v47-page-subtitle').textContent=heading[1];}
         document.getElementById('sales-mobile-filter-toggle').hidden=['reports','imports'].includes(state.view);
         if(state.view!=='overview'){document.querySelector('.v47-page-actions .v47-workspace-select')?.remove();document.querySelector('.v47-page-actions #executive-customize')?.remove();}document.getElementById('sales-channel-field').hidden=!executiveChannelViews.has(state.view);document.getElementById('sales-territory-field').hidden=!(executiveChannelViews.has(state.view)||state.view==='plans');}
+    let liveTurnoverTimer, liveTurnoverController;
+    function cancelLiveTurnover() {
+        clearTimeout(liveTurnoverTimer);
+        liveTurnoverController?.abort();
+        liveTurnoverController = null;
+    }
+    function liveTurnoverText(live) {
+        return live.loaded_at ? 'Последняя загрузка данных: ' + live.loaded_at + ' МСК' :
+            'Включая загруженные продажи текущего часа';
+    }
+    function watchLiveTurnover(payload, requestId) {
+        liveTurnoverTimer = setTimeout(async () => {
+            if (requestId !== state.dashboardRequest || state.view !== 'overview' ||
+                DOM.periodSelect.value !== '1d' || !state.token || DOM.workspace.hidden) return;
+            if (document.hidden) { watchLiveTurnover(payload, requestId); return; }
+            const controller = new AbortController();
+            liveTurnoverController = controller;
+            const deadline = setTimeout(() => controller.abort(), 15000);
+            try {
+                const res = await apiFetch('/api/sales/dashboard', {method:'POST',signal:controller.signal,
+                    body:JSON.stringify({...payload,live_turnover:'only'})});
+                if (controller.signal.aborted || requestId !== state.dashboardRequest) return;
+                const current = state.dashboardData?.overview?.live_today, next = res.data?.live_today;
+                const card = document.getElementById('v47-live-turnover');
+                if (!card || !current || !next) return;
+                if (next.date !== current.date) { loadDashboard(); return; }
+                state.dashboardData.overview.live_today = next;
+                card.querySelector('strong').textContent = next.turnover == null ? 'Нет данных' : money(next.turnover);
+                card.querySelector('small').textContent = liveTurnoverText(next);
+            } catch (_) {
+                if (requestId !== state.dashboardRequest) return;
+                const note = document.querySelector('#v47-live-turnover small');
+                const last = state.dashboardData?.overview?.live_today;
+                if (note && last) note.textContent = liveTurnoverText(last) + ' · не удалось обновить';
+            } finally {
+                clearTimeout(deadline);
+                if (liveTurnoverController === controller) {
+                    liveTurnoverController = null;
+                    if (requestId === state.dashboardRequest) watchLiveTurnover(payload, requestId);
+                }
+            }
+        }, 60000);
+    }
+
     function invalidateDashboardRequest() {
+        cancelLiveTurnover();
         state.dashboardController?.abort();
         state.dashboardController = null;
         document.getElementById('btn-export').disabled=false;
@@ -250,15 +296,17 @@
                 syncTerritoryOptions();
                 restaurantKey = DOM.restaurantSelect.value || null;
             }
-            const res = await apiFetch('/api/sales/dashboard', {
-                method: 'POST', signal,
-                body: JSON.stringify({ restaurant_key: restaurantKey, restaurant_keys: importHistory?null:effectiveRestaurantKeys(), period, date_from: DOM.dateFrom.value, date_to: DOM.dateTo.value, channel: executiveChannelViews.has(state.view)?DOM.channelSelect.value:'all' }),
-            });
+            const payload = {restaurant_key:restaurantKey,restaurant_keys:importHistory?null:effectiveRestaurantKeys(),
+                period, date_from: DOM.dateFrom.value, date_to: DOM.dateTo.value,
+                channel:executiveChannelViews.has(state.view)?DOM.channelSelect.value:'all'};
+            if (state.view === 'overview' && period === '1d') payload.live_turnover = 'include';
+            const res = await apiFetch('/api/sales/dashboard', {method:'POST',signal,body:JSON.stringify(payload)});
 
             if (requestId !== state.dashboardRequest) return;
             if (res.success && res.data) {
                 state.dashboardData = res.data;
                 renderDashboard(res.data);
+                if(payload.live_turnover && res.data.overview?.live_today)watchLiveTurnover(payload,requestId);
                 if(previousOverview)DOM.content.querySelector('.sales-leading-chart-area')?.classList.add('v47-chart-refreshed');
             } else {
                 DOM.content.innerHTML = '<div class="loading">Ошибка загрузки данных</div>';
@@ -832,6 +880,8 @@
             const cards=Array.from(DOM.content.querySelectorAll('.sales-v2-kpi:not([hidden])'));
             if(!cards.length){showToast('Дождитесь загрузки данных','error');return;}
             const rows=[['Канал продаж',executiveChannelLabels[state.dashboardData?.overview?.channel||'all']||'Все каналы'],['Показатель','Значение','Предыдущий период'],...cards.map(card=>[card.querySelector('.sales-v2-kpi-heading span:last-child').textContent,(card.dataset.executiveValue===''?'—':card.dataset.executiveFormat==='number'?formatNumber(Number(card.dataset.executiveValue)):card.dataset.executiveFormat==='percent'?Number(card.dataset.executiveValue).toFixed(1)+'%':money(Number(card.dataset.executiveValue))),card.querySelector('.sales-kpi-comparison b')?.textContent||'—'])];
+            const live=state.dashboardData?.overview?.live_today;
+            if(live)rows.splice(2,0,['Товарооборот сегодня, включая текущий час',live.turnover==null?'Нет данных':money(live.turnover),'—']);
             const originalChart=state.dashboardData?.turnover_chart?executiveChartWindow(state.dashboardData.turnover_chart):null;
             const mode=document.getElementById('exec-chart-mode')?.value||'interval';
             const metric=document.getElementById('v47-chart-metric')?.value||'sales';
@@ -1140,8 +1190,11 @@
             const widgets=executiveOverviewWidgets(data);
             const missingMetric=o.has_iiko_revenue?'Нет данных':'—';
             const options=available.map(r=>'<label class="rest-restaurant-option"><input type="checkbox" class="rest-restaurant-check" value="'+esc(r.key)+'" '+(selectedRestaurants.includes(r.key)?'checked':'')+'><span>'+esc(r.name)+'</span></label>').join('');
+            const live = o.live_today;
             DOM.content.innerHTML=
                 '<div class="sales-v2-dashboard v47-overview">'+
+                (live?'<section class="v47-live-turnover" id="v47-live-turnover" aria-label="Товарооборот сегодня"><div><h2>Товарооборот сегодня</h2><p>С начала дня, включая текущий час</p></div><div class="v47-live-amount"><strong>'+
+                    (live.turnover==null?'Нет данных':money(live.turnover))+'</strong><small>'+esc(liveTurnoverText(live))+'</small></div></section>':'')+
                  
                 '<div class="executive-comparison-note v47-comparison"><strong>Текущий период: '+esc(availableDates)+(o.cutoff_hour==null?'':' · до '+String(o.cutoff_hour).padStart(2,'0')+':00 МСК')+'</strong><span>Сравнение: '+esc(prior.date_from?formatDate(prior.date_from)+(prior.date_to&&prior.date_to!==prior.date_from?' — '+formatDate(prior.date_to):''):'Нет данных о периоде сравнения')+(o.cutoff_hour==null?'':' · до '+String(o.cutoff_hour).padStart(2,'0')+':00 МСК')+'</span></div>'+
                 '<div class="sales-v2-kpis sales-v4-kpis sales-compact-kpis">'+

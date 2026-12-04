@@ -1343,6 +1343,9 @@ async def sales_dashboard(request: web.Request) -> web.Response:
         return web.json_response({"error": "Некорректный канал продаж"}, status=400)
     now_moscow = datetime.now(ZoneInfo("Europe/Moscow"))
     period = body.get("period", "1d")
+    live_turnover = body.get("live_turnover")
+    if live_turnover is not None and (live_turnover not in ("include", "only") or period != "1d"):
+        return web.json_response({"error": "Оперативный товарооборот доступен только за сегодня."}, status=400)
     key = body.get("restaurant_key")
     if key is not None and (not isinstance(key, str) or not key):
         return web.json_response({"error": "Некорректный ресторан"}, status=400)
@@ -1379,8 +1382,9 @@ async def sales_dashboard(request: web.Request) -> web.Response:
         conditions.append("sr.restaurant_key = ANY($3)")
         params.append(scoped_keys)
     cutoff = now_moscow.hour if days == 1 and date_from == now_moscow.date() else None
-    if cutoff is not None:
-        conditions.append(_sales_completed_hour_condition(cutoff))
+    cutoff_condition = _sales_completed_hour_condition(cutoff) if cutoff is not None else None
+    if cutoff_condition is not None:
+        conditions.append(cutoff_condition)
     summary_params = list(params)
     pool = db.get_pool(request.app)
     async with pool.acquire() as conn:
@@ -1397,6 +1401,23 @@ async def sales_dashboard(request: web.Request) -> web.Response:
             conditions.append(channel_condition)
             params.append(channel_methods)
         w, _ = _where(conditions, params)
+        live_today = None
+        if live_turnover is not None:
+            current_hour = _sales_completed_hour_condition(now_moscow.hour + 1)
+            live_where, _ = _where(
+                [current_hour if condition == cutoff_condition else condition for condition in conditions], params)
+            live_row = await conn.fetchrow(f"""
+                SELECT SUM(sr.total_amount) AS turnover, MAX(si.processed_at) AS loaded_at
+                FROM sales_records sr LEFT JOIN sales_imports si ON si.id = sr.import_id
+                {live_where}
+            """, *params)
+            loaded = live_row["loaded_at"]
+            live_today = {"date": date_to.isoformat(),
+                          "turnover": float(live_row["turnover"]) if live_row["turnover"] is not None else None,
+                          "loaded_at": loaded.astimezone(ZoneInfo("Europe/Moscow")).strftime("%H:%M") if loaded else None}
+            if live_turnover == "only":
+                return web.json_response({"success": True, "data": {"live_today": live_today}},
+                                         headers={"Cache-Control": "no-store"})
         # iiko revenue buckets carry NULL quantities while file imports carry quantities.
         row = await conn.fetchrow(
             f"SELECT COALESCE(SUM(sr.total_amount), 0) AS s, COALESCE(SUM(sr.cost_amount), 0) AS c, "
@@ -1411,6 +1432,8 @@ async def sales_dashboard(request: web.Request) -> web.Response:
             "has_data": bool(row["row_count"]), "has_iiko_revenue": row["has_iiko_revenue"],
             "cutoff_hour": cutoff, "channel": channel,
         }
+        if live_today is not None:
+            overview["live_today"] = live_today
         # Hour-level iiko contributions belong to total sales only; never attribute
         # them to the payment row used to store them or a Hall/Delivery selection.
         payment_checks = """CASE WHEN sr.extra_data::jsonb ? 'check_count'

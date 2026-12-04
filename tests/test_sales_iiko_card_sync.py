@@ -2,7 +2,8 @@ import asyncio
 import json
 import os
 from contextlib import asynccontextmanager
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from uuid import uuid4
 
@@ -17,6 +18,66 @@ CARD = iiko.Pilot("a", "Organization.Code", "К", "HourOpen", "PayTypes",
                   "DishDiscountSumInt", "CheckMetric", "DiscountMetric", "Точка", True)
 ROW = {iiko.DAY_FIELD: DAY.isoformat(), "Organization": "Точка", "Organization.Code": "К",
        "HourOpen": 13, "PayTypes": "Карта", "DishDiscountSumInt": 12.35, "CheckMetric": 2, "DiscountMetric": 1.15}
+
+
+def test_card_import_and_preview_share_the_same_scoped_revenue_report(monkeypatch):
+    card = iiko.RestaurantCard("a", "Точка", "К")
+    previous_day = DAY - timedelta(days=1)
+    calls = []
+    columns = [
+        {"name": iiko.DAY_FIELD, "canGroup": True, "canFilter": True},
+        {"name": "Department", "canGroup": True, "canFilter": True},
+        {"name": "HourOpen", "displayName": "Час открытия", "canGroup": True},
+        {"name": "PayTypes", "displayName": "Типы оплат", "canGroup": True},
+        {"name": iiko.NET_FIELD, "canAggregate": True},
+    ]
+    report_rows = [
+        {iiko.DAY_FIELD: DAY.isoformat(), "Department": card.name, "HourOpen": 12,
+         "PayTypes": "Карта", iiko.NET_FIELD: Decimal("123.20")},
+        {iiko.DAY_FIELD: DAY.isoformat(), "Department": card.name, "HourOpen": 13,
+         "PayTypes": "Наличные", iiko.NET_FIELD: Decimal("3.01")},
+    ]
+    previous_row = report_rows[0] | {iiko.DAY_FIELD: previous_day.isoformat(), iiko.NET_FIELD: Decimal("0.40")}
+    departments = [{"type": "DEPARTMENT", "name": card.name, "code": card.code}]
+
+    def request(opener, method, body, token=None, *, timeout):
+        if method == 0:
+            return {"token": "synthetic-token"}
+        if method == 4:
+            return [{"children": departments}]
+        assert method == 3
+        calls.append(body)
+        return {"data": report_rows + ([previous_row] if body["filters"][0]["from"] == previous_day.isoformat() else [])}
+
+    monkeypatch.setattr(iiko.access, "credentials", lambda **kwargs: {})
+    monkeypatch.setattr(iiko.access, "cached_manual_report_columns", lambda values: None)
+    monkeypatch.setattr(iiko.access, "iiko_request", request)
+    monkeypatch.setattr(iiko.access, "sales_report_columns", lambda *args, **kwargs: columns)
+    preview = iiko.preview_payment_revenue(*card.identity, DAY, opener=object())
+    snapshots = iiko.fetch_card_sales(card, DAY, opener=object())
+    assert preview.revenue == "126.21"
+    assert snapshots[DAY] == [
+        {"sale_date": DAY, "opening_hour": 12, "payment_method": "Карта", "total_amount": Decimal("123.20")},
+        {"sale_date": DAY, "opening_hour": 13, "payment_method": "Наличные", "total_amount": Decimal("3.01")},
+    ]
+    assert snapshots[previous_day][0]["total_amount"] == Decimal("0.40")
+    assert calls[1] == (calls[0] | {"filters": [
+        calls[0]["filters"][0] | {"from": previous_day.isoformat()},
+        {"name": "Department", "filterType": "IncludeValues", "values": [card.name]},
+    ]})
+    assert calls[1]["groupByRowFields"] == [iiko.DAY_FIELD, "Department", "HourOpen", "PayTypes"]
+    assert calls[1]["aggregateFields"] == [iiko.NET_FIELD]
+    reference = [{"payment_method": row["payment_method"], "total_amount": row["total_amount"],
+                  "extra_data": {"opening_hour": row["opening_hour"]}} for row in snapshots[DAY]]
+    assert iiko.compare_preview_revenue(reference, preview.rows)["status"] == "matched"
+    reference[0]["extra_data"]["opening_hour"] = 14
+    assert iiko.compare_preview_revenue(reference, preview.rows)["status"] == "different"
+    previous_row.update(PayTypes="Без оплаты", DishDiscountSumInt=0)
+    assert iiko.fetch_card_sales(card, DAY, opener=object())[previous_day] == []
+    departments.append({"type": "DEPARTMENT", "name": card.name.lower(), "code": "ДР"})
+    with pytest.raises(iiko.SyncError, match="Запрос выручки не отправлен"):
+        iiko.fetch_card_sales(card, DAY, opener=object())
+    assert len(calls) == 3
 
 
 def test_resolve_from_live_columns_and_check_scope(monkeypatch):
@@ -94,7 +155,7 @@ def test_full_card_reconciliation_then_import_guards(monkeypatch):
                 INSERT INTO restaurants(key,name) VALUES ('a','Точка');
             """)
             for file in ("002_create_sales_tables.sql", "036_sales_iiko_pilot.sql", "037_restaurant_integrations.sql",
-                         "039_sales_iiko_card_profiles.sql"):
+                         "039_sales_iiko_card_profiles.sql", "040_sales_iiko_unknown_metrics.sql"):
                 sql = (Path(__file__).resolve().parents[1] / "database" / file).read_text()
                 await conn.execute(sql)
                 await conn.execute(sql)
@@ -146,3 +207,198 @@ def test_full_card_reconciliation_then_import_guards(monkeypatch):
         loop.run_until_complete(scenario())
     finally:
         loop.close()
+
+
+@pytest.mark.skipif(not os.getenv("SALES_TEST_DSN"), reason="isolated PostgreSQL required")
+def test_automatic_cards_preserve_excel_and_incomplete_provider_results(monkeypatch):
+    class Request(dict):
+        app = None
+
+        async def json(self):
+            return self["body"]
+
+    class FixedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 4, 17, tzinfo=tz)
+
+    async def scenario():
+        schema = "sales_card_import_" + uuid4().hex
+        setup = await asyncpg.connect(os.environ["SALES_TEST_DSN"])
+        await setup.execute(f'CREATE SCHEMA "{schema}"')
+        try:
+            async with asyncpg.create_pool(
+                os.environ["SALES_TEST_DSN"], min_size=1, max_size=2, server_settings={"search_path": schema},
+            ) as pool:
+                await pool.execute("""
+                    CREATE TABLE restaurants (
+                        key text PRIMARY KEY, name text NOT NULL, force_status text, territory_manager_id bigint
+                    );
+                    CREATE TABLE users (user_id bigint PRIMARY KEY, position text, full_name text);
+                    CREATE TABLE control_guest_identity_history (user_id bigint NOT NULL);
+                    INSERT INTO restaurants(key,name,force_status) VALUES ('a','Точка','open'),('b','Без карты','open'),
+                        ('c','Закрытая','closed'),('office','Офис','open');
+                """)
+                db_dir = Path(__file__).resolve().parents[1] / "database"
+                migration = (db_dir / "040_sales_iiko_unknown_metrics.sql").read_text()
+                for file in ("002_create_sales_tables.sql", "004_sales_order_type_settings.sql",
+                             "036_sales_iiko_pilot.sql", "037_restaurant_integrations.sql"):
+                    await pool.execute((db_dir / file).read_text())
+                await pool.execute(migration)
+                await pool.execute("""
+                    INSERT INTO restaurant_integrations(restaurant_key,iiko_name,iiko_code)
+                    VALUES ('a','Точка','К'),('c','Закрытая','З'),('office','Офис','О');
+                """)
+                card, = await worker.configured_cards(pool)
+                assert card == iiko.RestaurantCard("a", "Точка", "К")
+                previous_day = DAY - timedelta(days=1)
+
+                def row(day, amount, payment="Карта"):
+                    return {"sale_date": day, "total_amount": Decimal(amount), "opening_hour": 13,
+                            "payment_method": payment}
+
+                async with pool.acquire() as conn:
+                    import_id = await conn.fetchval("""
+                        INSERT INTO sales_imports(restaurant_key,filename,file_path,status)
+                        VALUES ('a','fixture.xlsx','','completed') RETURNING id
+                    """)
+                    await sales._save_records(conn, import_id, card.restaurant_key, [
+                        row(previous_day, "47.20") | {"quantity": 2, "check_count": 2,
+                                                     "reported_discount": 3.12, "discount_amount": 3.12},
+                    ])
+
+                # The two payment buckets can each include the same receipt.
+                unverified = {"quantity": 1, "check_count": 1, "reported_discount": 0}
+                snapshots = {previous_day: [row(previous_day, "81.20")],
+                             DAY: [row(DAY, "12.35") | unverified, row(DAY, "8.05", "Наличные") | unverified]}
+
+                monkeypatch.setattr(sales.db, "get_pool", lambda app: pool)
+                monkeypatch.setattr(sales, "datetime", FixedClock)
+
+                async def dashboard(start, end):
+                    body = {"period": "custom", "restaurant_key": "a",
+                            "date_from": start.isoformat(), "date_to": end.isoformat()}
+                    request = Request(body=body, admin={"is_super_admin": True})
+                    response = await sales.sales_dashboard.__wrapped__(request)
+                    assert response.status == 200, response.text
+                    return json.loads(response.text)["data"]
+
+                def metrics(data):
+                    overview = data["overview"]
+                    return overview["total_sales"], overview["checks"], overview["avg_check"], overview["discounts"]
+
+                async def check_summaries():
+                    iiko_day = await dashboard(DAY, DAY)
+                    assert iiko_day["overview"]["has_iiko_revenue"] is True
+                    assert metrics(iiko_day) == (20.4, None, None, None)
+                    assert iiko_day["hourly_revenue"] == [{"hour": 13, "sales": 20.4, "checks": None}]
+                    assert {r["method"]: (r["total_sales"], r["count"]) for r in iiko_day["by_payment"]} == {
+                        "Карта": (12.35, None), "Наличные": (8.05, None),
+                    }
+                    summary, = iiko_day["daily_summaries"]
+                    assert (summary["total_sales"], summary["transactions"], summary["avg_check"]) == (20.4, None, None)
+                    records = await pool.fetch("""
+                        SELECT quantity, discount_amount, extra_data
+                        FROM sales_records WHERE sale_date=$1
+                    """, DAY)
+                    assert [(r["quantity"], r["discount_amount"], json.loads(r["extra_data"]))
+                            for r in records] == [(None, None, {"opening_hour": 13})] * 2
+                    excel_day = await dashboard(previous_day, previous_day)
+                    assert excel_day["overview"]["has_iiko_revenue"] is False
+                    assert metrics(excel_day) == (47.2, 2, 23.6, 3.12)
+                    assert metrics(await dashboard(previous_day, DAY)) == (67.6, None, None, None)
+
+                async def run(fetch=lambda card, day: snapshots):
+                    return await worker.run_card_once(pool, card, DAY, save_records=sales._save_records,
+                                                      recalc_summary=sales._recalc_summary, fetch=fetch)
+
+                async def due():
+                    await pool.execute("UPDATE sales_iiko_schedule SET next_attempt=NOW()-INTERVAL '1 sec'")
+
+                def provider_error(card, day):
+                    raise iiko.SyncError("Сбой тестового источника")
+
+                assert sorted(await asyncio.gather(run(), run())) == ["imported", "not_due"]
+                await check_summaries()
+                await due()
+                assert await run() == "unchanged"
+                await due()
+                assert await run(lambda card, day: {previous_day: [], DAY: []}) == "empty"
+                await due()
+                assert await run(provider_error) == "provider_error"
+                assert await run() == "not_due"
+                await due()
+                await pool.execute("UPDATE restaurant_integrations SET iiko_code='Н' WHERE restaurant_key='a'")
+                assert await run() == "not_due"
+                rows = await pool.fetch("SELECT sale_date,sum(total_amount) FROM sales_records GROUP BY 1 ORDER BY 1")
+                assert [tuple(row) for row in rows] == [(previous_day, Decimal("47.20")), (DAY, Decimal("20.40"))]
+                assert await pool.fetchval("SELECT count(*) FROM sales_iiko_snapshots") == 1
+
+        finally:
+            await setup.execute(f'DROP SCHEMA "{schema}" CASCADE')
+            await setup.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.skipif(not os.getenv("SALES_TEST_DSN"), reason="isolated PostgreSQL required")
+def test_unknown_metrics_migration_preserves_existing_iiko_and_excel_reports():
+    async def scenario():
+        schema = "sales_iiko_history_" + uuid4().hex
+        conn = await asyncpg.connect(os.environ["SALES_TEST_DSN"])
+        try:
+            await conn.execute(f'CREATE SCHEMA "{schema}"')
+            await conn.execute(f'SET search_path TO "{schema}"')
+            await conn.execute("""
+                CREATE TABLE restaurants (key text PRIMARY KEY);
+                CREATE TABLE users (user_id bigint PRIMARY KEY);
+                INSERT INTO restaurants VALUES ('a');
+            """)
+            db_dir = Path(__file__).resolve().parents[1] / "database"
+            for name in ("002_create_sales_tables.sql", "036_sales_iiko_pilot.sql"):
+                await conn.execute((db_dir / name).read_text())
+
+            imports = await conn.fetch("""
+                INSERT INTO sales_imports(restaurant_key,filename,file_path,status,rows_count)
+                VALUES ('a','Автоимпорт iikoCloud','','completed',1),
+                       ('a','archive.xlsx','archive.xlsx','completed',1)
+                RETURNING id, filename
+            """)
+            ids = {row["filename"]: row["id"] for row in imports}
+            iiko_import = ids["Автоимпорт iikoCloud"]
+            await conn.execute("""
+                INSERT INTO sales_iiko_snapshots(restaurant_key,sale_date,import_id,fingerprint)
+                VALUES ('a',$1,$2,'archived')
+            """, DAY, iiko_import)
+            await sales._save_records(conn, iiko_import, "a", [
+                {"sale_date": DAY, "payment_method": "Карта", "opening_hour": 13,
+                 "total_amount": Decimal("120.30"), "quantity": 3, "check_count": 3,
+                 "discount_amount": Decimal("7.50"), "reported_discount": 7.50},
+            ])
+            await sales._save_records(conn, ids["archive.xlsx"], "a", [
+                {"sale_date": DAY - timedelta(days=1), "payment_method": "Наличные", "opening_hour": 13,
+                 "total_amount": Decimal("47.20"), "quantity": 2, "check_count": 2,
+                 "discount_amount": Decimal("3.12"), "reported_discount": 3.12},
+            ])
+            await sales._recalc_summary(conn, "a")
+
+            async def history():
+                return (
+                    await conn.fetch("SELECT * FROM sales_imports ORDER BY id"),
+                    await conn.fetch("SELECT * FROM sales_records ORDER BY id"),
+                    await conn.fetch("SELECT * FROM sales_daily_summary ORDER BY id"),
+                    await conn.fetch("SELECT * FROM sales_iiko_snapshots ORDER BY sale_date"),
+                )
+
+            before = await history()
+            migration = (db_dir / "040_sales_iiko_unknown_metrics.sql").read_text()
+            await conn.execute(migration)
+            assert await history() == before
+            await conn.execute(migration)
+            assert await history() == before
+        finally:
+            await conn.execute("SET search_path TO public")
+            await conn.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+            await conn.close()
+
+    asyncio.run(scenario())

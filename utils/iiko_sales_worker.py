@@ -1,4 +1,4 @@
-"""Opt-in Sales pilot. All DB writes use the same lock as manual imports."""
+"""Opt-in iiko imports. Sales writes share a lock with manual Excel uploads."""
 
 from __future__ import annotations
 
@@ -11,7 +11,9 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from scripts.check_iiko_sales_access import ProbeError
-from utils.iiko_sales import INTERVAL_SECONDS, fetch_snapshot, read_verified_card_mapping
+from utils.iiko_sales import (
+    INTERVAL_SECONDS, RestaurantCard, fetch_card_sales, fetch_snapshot, read_verified_card_mapping,
+)
 
 RESTAURANT_ACTIVE = """
     SELECT key FROM restaurants WHERE key=$1 AND COALESCE(force_status, 'open') <> 'closed'
@@ -23,6 +25,20 @@ CLOCK = ZoneInfo("Europe/Moscow")
 CARD_IDENTITY = """
     SELECT 1 FROM restaurant_integrations WHERE restaurant_key=$1 AND iiko_name=$2 AND iiko_code=$3
 """
+
+ACTIVE_CARD_RESTAURANTS = """
+    SELECT r.key, r.name, ri.iiko_name, ri.iiko_code
+      FROM restaurants r JOIN restaurant_integrations ri ON ri.restaurant_key = r.key
+     WHERE COALESCE(r.force_status, 'open') <> 'closed'
+       AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис'
+       AND ri.iiko_name IS NOT NULL AND ri.iiko_code IS NOT NULL
+"""
+
+
+async def configured_cards(pool):
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(ACTIVE_CARD_RESTAURANTS + " ORDER BY r.key")
+    return tuple(RestaurantCard(row["key"], row["iiko_name"], row["iiko_code"]) for row in rows)
 
 
 async def card_mappings(pool):
@@ -41,22 +57,25 @@ async def card_mappings(pool):
 
 
 
-async def _claim(pool, key, mapping_sha256, *, seconds=INTERVAL_SECONDS):
+async def _claim(pool, key, mapping_sha256, card_identity):
     attempt = uuid4()
+    name, code = card_identity or (None, None)
     async with pool.acquire() as conn:
         return await conn.fetchval(
             """
             INSERT INTO sales_iiko_schedule (restaurant_key,next_attempt,attempt_id,state,updated_at)
             SELECT key,NOW()+make_interval(secs=>$2),$3,'running',NOW()
               FROM (""" + RESTAURANT_ACTIVE + """) r
-            WHERE EXISTS (SELECT 1 FROM sales_iiko_verified v
-                          WHERE v.restaurant_key=r.key AND v.mapping_sha256=$4)
+            WHERE ($4::text IS NULL OR EXISTS (SELECT 1 FROM sales_iiko_verified v
+                                              WHERE v.restaurant_key=r.key AND v.mapping_sha256=$4))
+              AND ($5::text IS NULL OR EXISTS (SELECT 1 FROM restaurant_integrations ri
+                        WHERE ri.restaurant_key=r.key AND ri.iiko_name=$5 AND ri.iiko_code=$6))
             ON CONFLICT (restaurant_key) DO UPDATE SET
                 next_attempt=EXCLUDED.next_attempt, attempt_id=EXCLUDED.attempt_id,
                 state='running', updated_at=NOW()
             WHERE sales_iiko_schedule.next_attempt<=NOW()
             RETURNING attempt_id
-            """, key, seconds, attempt, mapping_sha256,
+            """, key, INTERVAL_SECONDS, attempt, mapping_sha256, name, code,
         )
 
 
@@ -73,7 +92,56 @@ def _fingerprint(rows):
     return hashlib.sha256(json.dumps(rows, sort_keys=True, default=str).encode()).hexdigest()
 
 
-async def _save(pool, key, mapping_sha256, day, attempt, rows, *, save_records, recalc_summary, card_identity=None):
+async def _store_snapshot(conn, key, day, rows, save_records):
+    if not rows:
+        return "empty"
+    source = await conn.fetchrow("""
+        SELECT import_id,fingerprint FROM sales_iiko_snapshots
+        WHERE restaurant_key=$1 AND sale_date=$2
+        """, key, day)
+    previous = source["import_id"] if source else None
+    if source and previous is None:
+        return "deleted"
+    if await conn.fetchval("""
+        SELECT EXISTS(SELECT 1 FROM sales_records WHERE restaurant_key=$1 AND sale_date=$2
+          AND import_id IS DISTINCT FROM $3)
+        """, key, day, previous):
+        return "excel"
+    # Counts and discounts in payment groups have not been verified for split payments.
+    rows = [
+        {"sale_date": day, "opening_hour": row["opening_hour"], "payment_method": row["payment_method"],
+         "total_amount": row["total_amount"], "quantity": None, "discount_amount": None}
+        for row in rows
+    ]
+    fingerprint = _fingerprint(rows)
+    if source and source["fingerprint"] == fingerprint and await conn.fetchval("""
+        SELECT EXISTS (SELECT 1 FROM sales_records WHERE restaurant_key=$1 AND sale_date=$2 AND import_id=$3)
+        """, key, day, previous):
+        return "unchanged"
+    if previous is None:
+        previous = await conn.fetchval("""
+            INSERT INTO sales_imports (restaurant_key,filename,file_path,status,rows_count,processed_at)
+            VALUES ($1,'Автоимпорт iikoCloud','', 'completed',$2,NOW()) RETURNING id
+            """, key, len(rows))
+        await conn.execute("""
+            INSERT INTO sales_iiko_snapshots (restaurant_key,sale_date,import_id,fingerprint)
+            VALUES ($1,$2,$3,$4)
+            """, key, day, previous, fingerprint)
+    else:
+        await conn.execute("""
+            DELETE FROM sales_records WHERE restaurant_key=$1 AND sale_date=$2 AND import_id=$3
+            """, key, day, previous)
+        await conn.execute("""
+            UPDATE sales_imports SET status='completed',rows_count=$2,processed_at=NOW() WHERE id=$1
+            """, previous, len(rows))
+        await conn.execute("""
+            UPDATE sales_iiko_snapshots SET fingerprint=$3 WHERE restaurant_key=$1 AND sale_date=$2
+            """, key, day, fingerprint)
+    await save_records(conn, previous, key, rows)
+    return "imported"
+
+
+async def _save(pool, key, mapping_sha256, card_identity, attempt, snapshots, *, save_records, recalc_summary):
     async with pool.acquire() as conn:
         async with conn.transaction():
             await conn.execute("SET LOCAL lock_timeout = '5s'")
@@ -85,87 +153,60 @@ async def _save(pool, key, mapping_sha256, day, attempt, rows, *, save_records, 
             )
             if lease != attempt:
                 return "expired"
-            if not await conn.fetchval("""SELECT 1 FROM sales_iiko_verified
+            if mapping_sha256 is not None and not await conn.fetchval("""SELECT 1 FROM sales_iiko_verified
                 WHERE restaurant_key=$1 AND mapping_sha256=$2 FOR SHARE""", key, mapping_sha256):
                 state = "not_verified"
             elif not await conn.fetchval(RESTAURANT_ACTIVE + " FOR NO KEY UPDATE", key):
                 state = "inactive"
             elif card_identity and not await conn.fetchval(CARD_IDENTITY + " FOR SHARE", key, *card_identity):
                 state = "not_verified"
-            elif not rows:
-                # An empty/recovering provider must never clear existing data.
-                state = "empty"
             else:
-                source = await conn.fetchrow("""
-                    SELECT import_id,fingerprint FROM sales_iiko_snapshots
-                    WHERE restaurant_key=$1 AND sale_date=$2
-                    """, key, day)
-                previous = source["import_id"] if source else None
-                if source and previous is None:
-                    # Explicitly deleted in Sales: do not recreate on the next tick.
-                    state = "deleted"
-                elif await conn.fetchval("""
-                    SELECT EXISTS(SELECT 1 FROM sales_records WHERE restaurant_key=$1 AND sale_date=$2
-                      AND import_id IS DISTINCT FROM $3)
-                    """, key, day, previous):
-                    state = "excel"
-                elif source and source["fingerprint"] == _fingerprint(rows) and await conn.fetchval("""
-                    SELECT EXISTS (SELECT 1 FROM sales_records WHERE restaurant_key=$1 AND sale_date=$2 AND import_id=$3)
-                    """, key, day, previous):
-                    state = "unchanged"
-                else:
-                    if previous is None:
-                        previous = await conn.fetchval("""
-                            INSERT INTO sales_imports (restaurant_key,filename,file_path,status,rows_count,processed_at)
-                            VALUES ($1,'Автоимпорт iikoCloud','', 'completed',$2,NOW()) RETURNING id
-                            """, key, len(rows))
-                        await conn.execute("""
-                            INSERT INTO sales_iiko_snapshots (restaurant_key,sale_date,import_id,fingerprint)
-                            VALUES ($1,$2,$3,$4)
-                            """, key, day, previous, _fingerprint(rows))
-                    else:
-                        await conn.execute("""
-                            DELETE FROM sales_records WHERE restaurant_key=$1 AND sale_date=$2 AND import_id=$3
-                            """, key, day, previous)
-                        await conn.execute("""
-                            UPDATE sales_imports SET status='completed',rows_count=$2,processed_at=NOW() WHERE id=$1
-                            """, previous, len(rows))
-                        await conn.execute("""
-                            UPDATE sales_iiko_snapshots SET fingerprint=$3 WHERE restaurant_key=$1 AND sale_date=$2
-                            """, key, day, _fingerprint(rows))
-                    await save_records(conn, previous, key, rows)
+                states = {await _store_snapshot(conn, key, day, rows, save_records)
+                          for day, rows in snapshots.items()}
+                state = next((state for state in ("imported", "unchanged", "excel", "deleted") if state in states), "empty")
+                if state == "imported":
                     await recalc_summary(conn, key)
-                    state = "imported"
             await _finish(conn, key, attempt, state, success=state in {"imported","unchanged"})
             return state
 
 
 async def run_once(pool, pilot, day, *, save_records, recalc_summary, fetch=fetch_snapshot):
-    attempt = await _claim(pool, pilot.restaurant_key, pilot.digest)
+    card_identity = (pilot.organization_name, pilot.department_value) if pilot.card_bound else None
+    return await _run(pool, pilot.restaurant_key, pilot.digest, card_identity,
+                      lambda: {day: fetch(pilot, day)}, save_records=save_records, recalc_summary=recalc_summary)
+
+
+async def run_card_once(pool, card, day, *, save_records, recalc_summary, fetch=fetch_card_sales):
+    return await _run(pool, card.restaurant_key, None, card.identity,
+                      lambda: fetch(card, day), save_records=save_records, recalc_summary=recalc_summary)
+
+
+async def _run(pool, key, mapping_sha256, card_identity, fetch, *, save_records, recalc_summary):
+    attempt = await _claim(pool, key, mapping_sha256, card_identity)
     if attempt is None:
         return "not_due"
     try:
         # HTTP is outside of a database connection/transaction; do not hold locks over iiko.
-        rows = await asyncio.wait_for(asyncio.to_thread(fetch, pilot, day), timeout=58)
-        return await _save(pool, pilot.restaurant_key, pilot.digest, day, attempt, rows,
-                           save_records=save_records, recalc_summary=recalc_summary,
-                           card_identity=(pilot.organization_name, pilot.department_value) if pilot.card_bound else None)
+        snapshots = await asyncio.wait_for(asyncio.to_thread(fetch), timeout=58)
+        return await _save(pool, key, mapping_sha256, card_identity, attempt, snapshots,
+                           save_records=save_records, recalc_summary=recalc_summary)
     except (ProbeError, TimeoutError):
         async with pool.acquire() as conn:
-            await _finish(conn, pilot.restaurant_key, attempt, "provider_error", defer=True)
+            await _finish(conn, key, attempt, "provider_error", defer=True)
         return "provider_error"
     except Exception:
         async with pool.acquire() as conn:
-            await _finish(conn, pilot.restaurant_key, attempt, "internal_error", defer=True)
+            await _finish(conn, key, attempt, "internal_error", defer=True)
         raise
 
 
-async def worker(pool, mappings, *, save_records, recalc_summary, card_sync=False):
-    logging.info("Sales iiko: card_sync=%s interval=%s seconds", card_sync, INTERVAL_SECONDS)
+async def worker(pool, mappings, *, save_records, recalc_summary, card_sync=False, card_import=False):
+    logging.info("Sales iiko: card_import=%s card_sync=%s interval=%s seconds", card_import, card_sync, INTERVAL_SECONDS)
+    run_point = run_card_once if card_import else run_once
 
     async def sync_point(mapping):
         try:
-            state = await run_once(pool, mapping, datetime.now(CLOCK).date(),
+            state = await run_point(pool, mapping, datetime.now(CLOCK).date(),
                                    save_records=save_records, recalc_summary=recalc_summary)
             if state not in {"not_due", "unchanged"}:
                 logging.info("Sales iiko: state=%s", state)
@@ -177,7 +218,12 @@ async def worker(pool, mappings, *, save_records, recalc_summary, card_sync=Fals
         # Keep outbound report concurrency bounded. Database leases enforce
         # minimum ten-minute spacing independently for each restaurant.
         try:
-            active_mappings = await card_mappings(pool) if card_sync else mappings
+            if card_import:
+                active_mappings = await configured_cards(pool)
+            elif card_sync:
+                active_mappings = await card_mappings(pool)
+            else:
+                active_mappings = mappings
             for offset in range(0, len(active_mappings), 2):
                 await asyncio.gather(*(sync_point(mapping) for mapping in active_mappings[offset:offset + 2]))
         except Exception as exc:

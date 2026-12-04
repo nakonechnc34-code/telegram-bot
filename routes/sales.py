@@ -32,7 +32,7 @@ from utils.auth_helpers import _is_tu, _sync_get_tu_rests
 
 from scripts import check_iiko_sales_access as iiko_probe
 from utils import iiko_sales
-from utils.iiko_sales_worker import CARD_IDENTITY, RESTAURANT_ACTIVE
+from utils.iiko_sales_worker import ACTIVE_CARD_RESTAURANTS, CARD_IDENTITY, RESTAURANT_ACTIVE
 
 routes = web.RouteTableDef()
 
@@ -236,15 +236,6 @@ async def sales_iiko_saved_olap(request: web.Request) -> web.Response:
         _iiko_check_running = False
 
 
-_IIKO_CONFIGURED_RESTAURANTS = """
-    SELECT r.key, r.name, ri.iiko_name, ri.iiko_code
-      FROM restaurants r JOIN restaurant_integrations ri ON ri.restaurant_key = r.key
-     WHERE COALESCE(r.force_status, 'open') <> 'closed'
-       AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис'
-       AND ri.iiko_name IS NOT NULL AND ri.iiko_code IS NOT NULL
-"""
-
-
 @routes.post("/api/sales/iiko/configured-restaurants")
 @sales_required
 async def sales_iiko_configured_restaurants(request: web.Request) -> web.Response:
@@ -253,7 +244,7 @@ async def sales_iiko_configured_restaurants(request: web.Request) -> web.Respons
         return web.json_response({"error": "forbidden"}, status=403, headers=headers)
     pool = db.get_pool(request.app)
     async with pool.acquire() as conn:
-        rows = await conn.fetch("SELECT key, name FROM (" + _IIKO_CONFIGURED_RESTAURANTS + ") t ORDER BY name, key")
+        rows = await conn.fetch(ACTIVE_CARD_RESTAURANTS + " ORDER BY r.name, r.key")
     return web.json_response({"restaurants": [{"key": row["key"], "name": row["name"]} for row in rows]},
                              headers=headers)
 
@@ -296,7 +287,7 @@ async def sales_iiko_source_preview(request: web.Request) -> web.Response:
     if key is not None:
         pool = db.get_pool(request.app)
         async with pool.acquire() as conn:
-            saved = await conn.fetchrow(_IIKO_CONFIGURED_RESTAURANTS + " AND r.key = $1", key)
+            saved = await conn.fetchrow(ACTIVE_CARD_RESTAURANTS + " AND r.key = $1", key)
         if saved is None:
             return web.json_response({"error": "Ресторан закрыт либо его название и код iiko не настроены."},
                                      status=409, headers=headers)
@@ -384,7 +375,7 @@ async def sales_iiko_preview(request: web.Request) -> web.Response:
                                  headers={**headers, "Retry-After": "60"})
     pool = db.get_pool(request.app)
     async with pool.acquire() as conn:
-        saved = await conn.fetchrow(_IIKO_CONFIGURED_RESTAURANTS + " AND r.key=$1", key) if by_card else None
+        saved = await conn.fetchrow(ACTIVE_CARD_RESTAURANTS + " AND r.key=$1", key) if by_card else None
         if by_card and saved is None:
             return web.json_response({"error": "Карточка ресторана закрыта или данные точки iiko не заполнены."},
                                      status=409, headers=headers)
@@ -710,7 +701,7 @@ async def _recalc_summary(conn, restaurant_key):
                  THEN ROUND(SUM(profit_amount)*100.0 / NULLIF(SUM(total_amount),0), 2)
                  ELSE 0 END AS avg_margin,
             SUM(quantity) AS total_items_sold,
-            COUNT(DISTINCT id) AS total_transactions,
+            CASE WHEN COUNT(quantity) = COUNT(*) THEN COUNT(*) END AS total_transactions,
             SUM(CASE WHEN payment_method IN ('Наличные','cash') THEN total_amount ELSE 0 END) AS cash_sales,
             SUM(CASE WHEN payment_method IN ('Карта','card','ВТБ БАНК') THEN total_amount ELSE 0 END) AS card_sales,
             SUM(CASE WHEN payment_method IN ('Онлайн','online') OR payment_method LIKE 'Яндекс%' THEN total_amount ELSE 0 END) AS online_sales,
@@ -720,9 +711,12 @@ async def _recalc_summary(conn, restaurant_key):
     batch = []
     for r in rows:
         ts = float(r["total_sales"] or 0); items = r["total_items_sold"] or 0
+        transactions = r["total_transactions"]
+        avg_check = None
+        if transactions is not None:
+            avg_check = round(ts / items, 2) if items else 0
         batch.append((restaurant_key, r["sale_date"], ts, float(r["total_cost"] or 0), float(r["total_profit"] or 0),
-            float(r["avg_margin"] or 0), items, r["total_transactions"] or 0,
-            round(ts / items, 2) if items else 0,
+            float(r["avg_margin"] or 0), items, transactions, avg_check,
             float(r["cash_sales"] or 0), float(r["card_sales"] or 0), float(r["online_sales"] or 0),
             r["unique_products"] or 0))
     if batch:
@@ -1387,16 +1381,19 @@ async def sales_dashboard(request: web.Request) -> web.Response:
             conditions.append(channel_condition)
             params.append(channel_methods)
         w, _ = _where(conditions, params)
+        # iiko revenue buckets carry NULL quantities while file imports carry quantities.
         row = await conn.fetchrow(
             f"SELECT COALESCE(SUM(sr.total_amount), 0) AS s, COALESCE(SUM(sr.cost_amount), 0) AS c, "
-            f"COALESCE(SUM(sr.profit_amount), 0) AS p, COALESCE(SUM(sr.quantity), 0) AS i, COUNT(*) AS row_count "
+            f"COALESCE(SUM(sr.profit_amount), 0) AS p, COALESCE(SUM(sr.quantity), 0) AS i, COUNT(*) AS row_count, "
+            f"COALESCE(BOOL_OR(sr.quantity IS NULL), FALSE) AS has_iiko_revenue "
             f"FROM sales_records sr {w}", *params)
         ts, tc, tp, ti = float(row["s"]), float(row["c"]), float(row["p"]), int(row["i"])
         overview = {
             "total_sales": ts, "total_cost": tc, "total_profit": tp,
             "avg_margin": round(tp * 100 / ts, 2) if ts else 0,
             "total_items_sold": ti, "period_days": days,
-            "has_data": bool(row["row_count"]), "cutoff_hour": cutoff, "channel": channel,
+            "has_data": bool(row["row_count"]), "has_iiko_revenue": row["has_iiko_revenue"],
+            "cutoff_hour": cutoff, "channel": channel,
         }
         async def period_metrics(where, args, sales):
             metrics = await conn.fetchrow(
@@ -1454,7 +1451,8 @@ async def sales_dashboard(request: web.Request) -> web.Response:
         hour_where, _ = _where(hour_conditions, params)
         hourly = await conn.fetch(
             f"""SELECT (sr.extra_data::jsonb->>'opening_hour')::int AS opening_hour,
-                       SUM(sr.total_amount) sales, SUM(sr.quantity) checks
+                       SUM(sr.total_amount) sales,
+                       CASE WHEN COUNT(sr.quantity) = COUNT(*) THEN SUM(sr.quantity) END AS checks
                 FROM sales_records sr {hour_where}
                 GROUP BY 1 ORDER BY 1""", *params)
 
@@ -1650,7 +1648,7 @@ async def sales_dashboard(request: web.Request) -> web.Response:
         }
         order_rows = await conn.fetch(
             f"""SELECT sr.payment_method method, SUM(sr.total_amount) sales,
-                       SUM(sr.quantity) checks
+                       CASE WHEN COUNT(sr.quantity) = COUNT(*) THEN SUM(sr.quantity) END AS checks
                 FROM sales_records sr {w}
                 GROUP BY sr.payment_method""", *params)
         restaurant_channels = {}
@@ -1670,8 +1668,12 @@ async def sales_dashboard(request: web.Request) -> web.Response:
             category = order_mapping.get(method, "Не распределено")
             if category not in order_types:
                 category = "Не распределено"
-            order_types[category]["sales"] += float(item["sales"] or 0)
-            order_types[category]["checks"] += int(item["checks"] or 0)
+            metrics = order_types[category]
+            metrics["sales"] += float(item["sales"] or 0)
+            if item["checks"] is None:
+                metrics["checks"] = None
+            elif metrics["checks"] is not None:
+                metrics["checks"] += int(item["checks"])
 
         day_comparison = {
             "date": str(comparison_day), "previous_date": str(last_week_day),
@@ -1710,7 +1712,7 @@ async def sales_dashboard(request: web.Request) -> web.Response:
 
         by_payment = await conn.fetch(
             f"SELECT COALESCE(sr.payment_method,'Не указан') method, "
-            f"SUM(sr.total_amount) total, COUNT(*) c "
+            f"SUM(sr.total_amount) total, CASE WHEN COUNT(sr.quantity) = COUNT(*) THEN COUNT(*) END AS c "
             f"FROM sales_records sr {w} GROUP BY sr.payment_method ORDER BY total DESC", *params)
 
         # An import may contain rows for multiple restaurants even when its
@@ -1751,14 +1753,14 @@ async def sales_dashboard(request: web.Request) -> web.Response:
         "same_weekday_comparison": day_comparison,
         "hourly_by_order_type": [hourly_types[k] for k in sorted(hourly_types)],
         "hourly_revenue": [{"hour": int(r["opening_hour"]), "sales": float(r["sales"] or 0),
-                            "checks": int(r["checks"] or 0)} for r in hourly],
+                            "checks": r["checks"]} for r in hourly],
         "restaurant_channels": restaurant_channels,
         "executive_restaurants": executive_restaurants,
         "turnover_chart": chart_series,
         "by_restaurant": [{"key": r["key"], "name": r["name"],
                            "total_sales": float(r["total"] or 0), "profit": float(r["profit"] or 0)} for r in by_rest],
         "by_payment": [{"method": r["method"], "total_sales": float(r["total"] or 0),
-                        "count": int(r["c"] or 0)} for r in by_payment],
+                        "count": r["c"]} for r in by_payment],
         "imports": [{"id": i["id"], "filename": i["filename"], "restaurant_key": i["restaurant_key"],
                      "upload_date": str(i["upload_date"]), "rows_count": int(i["rows_count"] or 0),
                      "status": i["status"], "can_delete": i["can_delete"], "error_message": i["error_message"],
@@ -1766,7 +1768,8 @@ async def sales_dashboard(request: web.Request) -> web.Response:
         "daily_summaries": [{"date": str(s["summary_date"]), "total_sales": float(s["total_sales"] or 0),
                              "total_cost": float(s["total_cost"] or 0), "total_profit": float(s["total_profit"] or 0),
                              "avg_margin": float(s["avg_margin"] or 0), "items_sold": int(s["total_items_sold"] or 0),
-                             "transactions": int(s["total_transactions"] or 0), "avg_check": float(s["avg_check"] or 0),
+                             "transactions": s["total_transactions"],
+                             "avg_check": float(s["avg_check"]) if s["avg_check"] is not None else None,
                              "cash_sales": float(s["cash_sales"] or 0), "card_sales": float(s["card_sales"] or 0),
                              "online_sales": float(s["online_sales"] or 0),
                              "unique_products": int(s["unique_products"] or 0)} for s in summaries],
@@ -1869,12 +1872,12 @@ async def sales_records(request: web.Request) -> web.Response:
 def _rec_to_json(r):
     return {"id": r["id"], "restaurant_key": r["restaurant_key"], "restaurant_name": r["restaurant_name"],
             "sale_date": str(r["sale_date"]), "category": r["category"], "subcategory": r["subcategory"],
-            "product_name": r["product_name"], "sku": r["sku"], "quantity": int(r["quantity"] or 0),
+            "product_name": r["product_name"], "sku": r["sku"], "quantity": r["quantity"],
             "unit_price": float(r["unit_price"] or 0), "total_amount": float(r["total_amount"] or 0),
             "cost_amount": float(r["cost_amount"] or 0), "profit_amount": float(r["profit_amount"] or 0),
             "profit_margin": float(r["profit_margin"] or 0), "payment_method": r["payment_method"],
             "shift_number": int(r["shift_number"] or 0), "employee_name": r["employee_name"],
-            "discount_amount": float(r["discount_amount"] or 0)}
+            "discount_amount": float(r["discount_amount"]) if r["discount_amount"] is not None else None}
 
 
 @routes.post("/api/sales/restaurants")

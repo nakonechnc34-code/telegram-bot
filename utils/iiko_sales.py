@@ -21,8 +21,10 @@ DEPARTMENT_ID = "Department.Id"
 PRESET_ENV = "IIKO_SALES_PILOT"
 MAPPINGS_ENV = "IIKO_SALES_MAPPINGS"
 CARD_SYNC_ENV = "IIKO_SALES_ENABLE_CARD_SYNC"
+CARD_IMPORT_ENV = "IIKO_SALES_ENABLE_CARD_IMPORT"
+NET_FIELD = "DishDiscountSumInt"
 logger = logging.getLogger(__name__)
-_SCOPE_NAME_FIELDS = {"Department"}
+_SCOPE_NAME_FIELDS = {"Department", "Organization"}
 _SCOPE_NAME_LABELS = {"торговое предприятие", "department"}
 _SCOPE_CODE_FIELDS = {"Department.Code", "DepartmentCode", "Organization.Code"}
 _SCOPE_CODE_LABELS = {"код подразделения", "код торгового предприятия", "department code"}
@@ -30,6 +32,17 @@ _SCOPE_CODE_LABELS = {"код подразделения", "код торгов�
 
 class SyncError(access.ProbeError):
     """Sanitized failure; do not log the response or report contents."""
+
+
+@dataclass(frozen=True)
+class RestaurantCard:
+    restaurant_key: str
+    name: str
+    code: str
+
+    @property
+    def identity(self):
+        return self.name, self.code
 
 
 @dataclass(frozen=True)
@@ -162,7 +175,7 @@ def fetch_card_reference(key, name, code, day, *, opener=None):
         pilot = _parse_mapping({
             "restaurant_key": key, "department_field": "Organization.Code",
             "department_value": code, "organization_name": name,
-            "hour_field": hour, "payment_field": payment, "net_field": "DishDiscountSumInt",
+            "hour_field": hour, "payment_field": payment, "net_field": NET_FIELD,
             "checks_field": checks, "discount_field": discount, "card_bound": True,
         })
     except (ValueError, TypeError, AttributeError):
@@ -177,19 +190,23 @@ def report_payload(pilot: Pilot, day: date, columns: list[dict]) -> dict:
     allowed += [(field, "canFilter") for field in (DAY_FIELD, *pilot.identity)]
     if not all(by_name.get(f, {}).get(action) is True for f, action in allowed):
         raise SyncError("iiko не подтвердил поля или обязательные фильтры отчёта.")
+    return _sales_query(day, day, pilot.identity, pilot.groups, pilot.aggregates)
+
+
+def _sales_query(first_day, last_day, scope, groups, aggregates):
     return {
         "reportType": "SALES",
         "buildSummary": False,
-        "groupByRowFields": pilot.groups,
-        "aggregateFields": pilot.aggregates,
+        "groupByRowFields": groups,
+        "aggregateFields": aggregates,
         "filters": [
             {
                 "name": DAY_FIELD, "filterType": "DateRange", "periodType": "CUSTOM",
-                "from": day.isoformat(), "to": (day + timedelta(days=1)).isoformat(),
+                "from": first_day.isoformat(), "to": (last_day + timedelta(days=1)).isoformat(),
                 "includeLow": True, "includeHigh": False,
             },
             *({"name": field, "filterType": "IncludeValues", "values": [value]}
-              for field, value in pilot.identity.items()),
+              for field, value in scope.items()),
         ],
     }
 
@@ -354,6 +371,11 @@ def compare_preview_revenue(reference, preview_rows):
 
 def _match_department(tree, name: str, code: str) -> str | None:
     """Return only the RMS identifier, never the distinct UOC organization ID."""
+    return _department_match(tree, name, code)[0]
+
+
+def _department_match(tree, name: str, code: str) -> tuple[str | None, bool]:
+    """Resolve the card and check whether an exact-name report filter is safe."""
     error = SyncError("iiko не вернул однозначное подразделение с таким названием и кодом.")
     if not isinstance(tree, list) or not all(isinstance(root, dict) for root in tree):
         raise error
@@ -363,7 +385,7 @@ def _match_department(tree, name: str, code: str) -> str | None:
         if not isinstance(children, list):
             raise error
         todo.extend(children)
-    matches = []
+    departments = []
     visited = 0
     while todo:
         node = todo.pop()
@@ -374,11 +396,17 @@ def _match_department(tree, name: str, code: str) -> str | None:
         if not isinstance(children, list):
             raise error
         todo.extend(children)
-        if node.get("type") == "DEPARTMENT" and node.get("name") == name and node.get("code") == code:
-            matches.append(node)
+        if node.get("type") == "DEPARTMENT":
+            departments.append(node)
+    same_name = [node for node in departments if isinstance(node.get("name"), str)
+                 and node["name"].strip().casefold() == name.casefold()]
+    matches = [node for node in same_name if node["name"] == name and node.get("code") == code]
     if len(matches) != 1:
         raise error
-    return _nonzero_uuid(matches[0].get("iikoUid"))
+    uid = _nonzero_uuid(matches[0].get("iikoUid"))
+    if uid and sum(_nonzero_uuid(node.get("iikoUid")) == uid for node in departments) != 1:
+        raise error
+    return uid, len(same_name) == 1
 
 
 
@@ -479,17 +507,46 @@ def _group_by_labels(columns, labels):
 
 
 def _preview_daily_revenue(opener, name: str, code: str, day: date, *, breakdown: bool) -> RevenuePreview:
+    uid, snapshots = _fetch_revenue(opener, name, code, day, day, breakdown=breakdown)
+    rows = snapshots[day]
+    if not rows:
+        raise SyncError("iiko не вернул выручку по выбранному подразделению и дню.")
+    try:
+        total = str(_amount(sum((row["total_amount"] for row in rows), Decimal(0))))
+    except (ValueError, ArithmeticError):
+        raise SyncError("iiko вернул некорректный итог выручки.") from None
+    return RevenuePreview(uid, total, [
+        {"hour": row["opening_hour"], "payment_method": row["payment_method"], "revenue": str(row["total_amount"])}
+        for row in rows
+    ] if breakdown else [])
+
+
+def fetch_card_sales(card: RestaurantCard, day: date, *, opener=None) -> dict[date, list[dict]]:
+    """Fetch today and the previous business day to pick up late iikoChain replication."""
+    if opener is None:
+        with access.manual_session() as session:
+            return fetch_card_sales(card, day, opener=session)
+    _, snapshots = _fetch_revenue(opener, *card.identity, day - timedelta(days=1), day, breakdown=True)
+    for sale_day, rows in snapshots.items():
+        snapshots[sale_day] = [
+            {**row, "total_amount": row["total_amount"].quantize(Decimal("0.01"))}
+            for row in rows if row["total_amount"] != 0 or not _without_payment(row["payment_method"])
+        ]
+    return snapshots
+
+
+def _fetch_revenue(opener, name, code, first_day, last_day, *, breakdown):
     values = access.credentials(interactive=False)
     auth = access.iiko_request(opener, 0, values, timeout=_PREVIEW_AUTH_TIMEOUT)
     token = access.report_token(auth)
-    uid = _match_department(access.iiko_request(opener, 4, {}, token, timeout=access.MANUAL_METADATA_TIMEOUT), name, code)
-    net = "DishDiscountSumInt"  # iiko's documented SALES example, validated against live metadata.
+    tree = access.iiko_request(opener, 4, {}, token, timeout=access.MANUAL_METADATA_TIMEOUT)
+    uid, unique_name = _department_match(tree, name, code)
     cols = access.cached_manual_report_columns(values)
     if cols is None:
         cols = access.sales_report_columns(opener, token, timeout=access.MANUAL_METADATA_TIMEOUT, cache_for=values)
     by_name = {c["name"]: c for c in cols}
     if not all(by_name.get(f, {}).get(action) is True for f, action in (
-        (DAY_FIELD, "canFilter"), (DAY_FIELD, "canGroup"), (net, "canAggregate"),
+        (DAY_FIELD, "canFilter"), (DAY_FIELD, "canGroup"), (NET_FIELD, "canAggregate"),
     )):
         raise SyncError("Точка найдена, но iiko не даёт нужные поля даты и выручки.")
     id_meta = by_name.get(DEPARTMENT_ID, {})
@@ -497,16 +554,17 @@ def _preview_daily_revenue(opener, name: str, code: str, day: date, *, breakdown
     if use_rms_id:
         scope = {DEPARTMENT_ID: uid}
     else:
-        # Some iikoChain catalog entries have no RMS UUID. Do not substitute
-        # the UOC ID or query the chain. Require both exact per-venue dimensions.
         name_field = _scope_field(cols, _SCOPE_NAME_FIELDS, _SCOPE_NAME_LABELS)
         code_field = _scope_field(cols, _SCOPE_CODE_FIELDS, _SCOPE_CODE_LABELS)
-        if (not name_field or not code_field or name_field == code_field
-                or {name_field, code_field} & {DAY_FIELD, DEPARTMENT_ID, net}):
+        reserved = {DAY_FIELD, DEPARTMENT_ID, NET_FIELD}
+        if (not name_field or name_field in reserved
+                or code_field in reserved or name_field == code_field or not (code_field or unique_name)):
             _log_scope_mismatch(cols, rms_available=uid is not None, id_meta=id_meta,
                                 name_found=name_field is not None, code_found=code_field is not None)
             raise SyncError("Точка найдена, но Sales не подтвердил фильтр по этому ресторану. Запрос выручки не отправлен.")
-        scope = {name_field: name, code_field: code}
+        scope = {name_field: name}
+        if code_field:
+            scope[code_field] = code
     include_echoed_id = not use_rms_id and id_meta.get("canGroup") is True
     groups = [DAY_FIELD, *scope] + ([DEPARTMENT_ID] if include_echoed_id else [])
     hour_field = payment_field = None
@@ -517,50 +575,45 @@ def _preview_daily_revenue(opener, name: str, code: str, day: date, *, breakdown
             cols, {"тип оплаты", "типы оплат", "типы оплаты", "способ оплаты", "payment type", "payment types", "payment method"},
         )
         if (not hour_field or not payment_field or hour_field == payment_field
-                or {hour_field, payment_field} & {*groups, DEPARTMENT_ID, net}):
+                or {hour_field, payment_field} & {*groups, DEPARTMENT_ID, NET_FIELD}):
             raise SyncError("iiko не подтвердил однозначные поля «Час открытия» и «Способ оплаты».")
         groups.extend((hour_field, payment_field))
-    report = access.iiko_request(opener, 3, {
-        "reportType": "SALES", "buildSummary": False,
-        "groupByRowFields": groups,
-        "aggregateFields": [net],
-        "filters": [
-            {"name": DAY_FIELD, "filterType": "DateRange", "periodType": "CUSTOM",
-             "from": day.isoformat(), "to": (day + timedelta(days=1)).isoformat(),
-             "includeLow": True, "includeHigh": False},
-            *({"name": field, "filterType": "IncludeValues", "values": [expected]}
-              for field, expected in scope.items()),
-        ],
-    }, token, timeout=_PREVIEW_REPORT_TIMEOUT)
+    report = access.iiko_request(opener, 3, _sales_query(
+        first_day, last_day, scope, groups, [NET_FIELD],
+    ), token, timeout=_PREVIEW_REPORT_TIMEOUT)
     try:
+        days = {day.isoformat(): day for day in (first_day, last_day)}
+        snapshots = {day: [] for day in days.values()}
         data = report["data"]
-        if not isinstance(data, list) or not 1 <= len(data) <= (500 if breakdown else 1):
+        if not isinstance(data, list) or len(data) > len(days) * (500 if breakdown else 1):
             raise ValueError
         checked_uids = set()
         seen = set()
-        rows = []
-        total = Decimal(0)
         for row in data:
-            if row[DAY_FIELD] != day.isoformat() or (not use_rms_id and any(row[field] != expected for field, expected in scope.items())):
+            day = days[row[DAY_FIELD]]
+            if not use_rms_id and any(row[field] != expected for field, expected in scope.items()):
                 raise ValueError
             checked_uids.add(_nonzero_uuid(row.get(DEPARTMENT_ID)) if use_rms_id or include_echoed_id else None)
-            amount = _amount(row[net])
-            total += amount
+            record = {"sale_date": day, "total_amount": _amount(row[NET_FIELD])}
             if breakdown:
                 hour, payment = row[hour_field], row[payment_field]
                 if isinstance(hour, str) and re.fullmatch(r"[0-9]{1,2}", hour):
                     hour = int(hour)
                 if (type(hour) is not int or not 0 <= hour <= 23 or not isinstance(payment, str)
                         or not 1 <= len(payment) <= 150 or payment.strip() != payment or not payment.isprintable()
-                        or (hour, payment) in seen):
+                        or (day, hour, payment) in seen):
                     raise ValueError
-                seen.add((hour, payment))
-                rows.append({"hour": hour, "payment_method": payment, "revenue": str(amount)})
-        if len(checked_uids) != 1:
+                seen.add((day, hour, payment))
+                record.update(opening_hour=hour, payment_method=payment)
+            snapshots[day].append(record)
+        if len(checked_uids) > 1:
             raise ValueError
-        checked_uid = next(iter(checked_uids))
-        if use_rms_id and checked_uid != uid:
+        checked_uid = next(iter(checked_uids), None)
+        if data and use_rms_id and checked_uid != uid:
             raise ValueError
-        return RevenuePreview(checked_uid, str(_amount(total)), sorted(rows, key=lambda row: (row["hour"], row["payment_method"])))
+        if breakdown:
+            for rows in snapshots.values():
+                rows.sort(key=lambda row: (row["opening_hour"], row["payment_method"]))
+        return checked_uid, snapshots
     except (TypeError, ValueError, KeyError, AttributeError, ArithmeticError):
         raise SyncError("iiko не вернул однозначную выручку по выбранным подразделению и дню.") from None

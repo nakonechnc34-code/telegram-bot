@@ -1,0 +1,144 @@
+"""Disposable PostgreSQL integration tests for WOKKER scheduling."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
+from datetime import date
+import os
+from pathlib import Path
+from threading import Barrier
+import uuid
+
+import psycopg2
+from psycopg2 import sql
+import pytest
+
+from utils import schedule_repository as store
+
+
+MONDAY = date(2026, 12, 7)
+MIGRATION = Path(__file__).resolve().parents[1] / "database" / "043_schedule.sql"
+
+
+@pytest.fixture
+def database(monkeypatch):
+    dsn = os.getenv("SCHEDULE_TEST_DSN")
+    if not dsn:
+        pytest.skip("SCHEDULE_TEST_DSN not configured")
+    params = psycopg2.extensions.parse_dsn(dsn)
+    if params.get("host") not in ("127.0.0.1", "localhost", "::1") or params.get("dbname") != "attendance_test":
+        pytest.fail("Schedule tests require local disposable attendance_test database")
+    schema = "schedule_" + uuid.uuid4().hex
+
+    @contextmanager
+    def connect():
+        with closing(psycopg2.connect(dsn, connect_timeout=5)) as conn:
+            with conn:
+                with conn.cursor() as cur:
+                    cur.execute(sql.SQL("SET LOCAL search_path TO {}").format(sql.Identifier(schema)))
+                    cur.execute("SET LOCAL lock_timeout='8s'")
+                    cur.execute("SET LOCAL statement_timeout='15s'")
+                yield conn
+
+    with closing(psycopg2.connect(dsn)) as conn, conn, conn.cursor() as cur:
+        cur.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+    try:
+        with connect() as conn, conn.cursor() as cur:
+            cur.execute("""
+                CREATE TABLE users(user_id bigint PRIMARY KEY,position text,restaurant_key text,
+                    is_admin boolean,is_super_admin boolean,is_fired boolean);
+                CREATE TABLE restaurants(key text PRIMARY KEY,name text,territory_manager_id bigint,force_status text);
+                CREATE TABLE positions(id integer PRIMARY KEY,name text,is_archived boolean);
+                INSERT INTO restaurants VALUES ('a','A',1,'open'),('b','B',2,'open'),
+                    ('closed','C',1,'closed'),('office','Офис',1,'open');
+                INSERT INTO users VALUES
+                    (1,'Территориальный управляющий','a',true,false,false),
+                    (2,'Территориальный управляющий','b',true,false,false),
+                    (3,'HR','a',true,false,false),(4,'HR','a',true,true,false),
+                    (5,'Жарщик','a',false,false,false),(6,'Жарщик','b',false,false,false),
+                    (7,'Тайный гость','a',true,false,false),(8,'Жарщик','a',false,false,true),
+                    (9,'Территориальный управляющий','a',true,false,true),
+                    (10,'Холодный цех','a',false,false,false);
+                INSERT INTO positions VALUES (1,'Жарщик',false),(2,'Холодный цех',false),
+                    (3,'Тайный гость',false),(4,'Жарщик',true);
+            """)
+            cur.execute(MIGRATION.read_text(encoding="utf-8"))
+            cur.execute(MIGRATION.read_text(encoding="utf-8"))
+            cur.execute("""INSERT INTO schedule_restaurant_settings(restaurant_key,fot_percent) VALUES ('a',18);
+                           INSERT INTO schedule_restaurant_hours SELECT 'a',i,600,1380 FROM generate_series(0,6) i""")
+        monkeypatch.setattr(store, "get_conn", connect)
+        yield connect
+    finally:
+        with closing(psycopg2.connect(dsn)) as conn, conn, conn.cursor() as cur:
+            cur.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+
+
+def shift(employee=5, role=1, start=600, end=1320):
+    return {"employee_id": employee, "role_id": role, "start": start, "end": end, "breaks": []}
+
+
+def query(database, statement):
+    with database() as conn, conn.cursor() as cur:
+        cur.execute(statement)
+        return cur.fetchall()
+
+
+def test_save_read_edit_and_history(database):
+    assert [d["revision"] for d in store.read_week(1,"a",MONDAY)] == [0]*7
+    first = store.save_day(1,"a",MONDAY,0,[shift()])
+    assert first["revision"] == 1
+    assert store.save_day(1,"a",MONDAY,1,[shift()])["revision"] == 1
+    edited = store.save_day(1,"a",MONDAY,1,[shift(end=1380)])
+    assert edited["revision"] == 2
+    week = store.read_week(3,"a",MONDAY)
+    assert week[0]["shifts"] == edited["shifts"]
+    assert week[1]["revision"] == 0
+    assert query(database,"SELECT revision FROM schedule_day_history ORDER BY revision") == [(1,),(2,)]
+
+
+@pytest.mark.parametrize("actor,key",[(2,"a"),(5,"a"),(7,"a"),(9,"a"),(1,"b"),(1,"closed"),(1,"office")])
+def test_read_write_scope(database,actor,key):
+    with pytest.raises(store.ScheduleForbidden):
+        store.read_week(actor,key,MONDAY)
+    with pytest.raises(store.ScheduleForbidden):
+        store.save_day(actor,key,MONDAY,0,[])
+
+
+@pytest.mark.parametrize("actor",[3,4])
+def test_hr_and_super_read_only(database,actor):
+    assert len(store.read_week(actor,"a",MONDAY)) == 7
+    with pytest.raises(store.ScheduleForbidden):
+        store.save_day(actor,"a",MONDAY,0,[])
+
+
+@pytest.mark.parametrize("bad",[shift(6),shift(7,3),shift(8),shift(5,2),shift(5,4)])
+def test_invalid_directory(database,bad):
+    with pytest.raises(store.ScheduleInvalid):
+        store.save_day(1,"a",MONDAY,0,[bad])
+    assert query(database,"SELECT count(*) FROM schedule_days") == [(0,)]
+
+
+def test_replay_conflict_and_no_lost_updates(database):
+    barrier = Barrier(2)
+    def write(end):
+        barrier.wait(timeout=5)
+        try:
+            return store.save_day(1,"a",MONDAY,0,[shift(end=end)])["revision"]
+        except store.ScheduleConflict:
+            return 409
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a,b = pool.submit(write,1320),pool.submit(write,1380)
+        assert sorted([a.result(timeout=25),b.result(timeout=25)]) == [1,409]
+    assert query(database,"SELECT count(*) FROM schedule_day_history") == [(1,)]
+
+
+def test_history_failure_rolls_back_day(database):
+    with database() as conn, conn.cursor() as cur:
+        cur.execute("ALTER TABLE schedule_day_history ADD CHECK (revision <> 2)")
+    store.save_day(1,"a",MONDAY,0,[shift()])
+    with pytest.raises(psycopg2.errors.CheckViolation):
+        store.save_day(1,"a",MONDAY,1,[shift(end=1380)])
+    assert store.read_week(1,"a",MONDAY)[0]["revision"] == 1
+
+
+def test_unstaffed_day_can_be_saved(database):
+    assert store.save_day(1,"a",MONDAY,0,[])["revision"] == 1
+    assert store.read_week(1,"a",MONDAY)[0]["shifts"] == []

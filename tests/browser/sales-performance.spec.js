@@ -107,7 +107,8 @@ test('Today turnover refreshes alone, preserving the completed-hour comparison a
         return route.fulfill({json:{success:true,data:{live_today:{date:'2026-12-04',turnover:1400,loaded_at:'16:30',closed_revision:'closed-1',channels:[{type:'Зал',sales:1300,has_activity:true},{type:'Приложение',sales:70,has_activity:true},{type:'Киоск',sales:30,has_activity:true}]}}}});
       }
       full++;
-      const overview = {total_sales:1000,previous_metrics:{total_sales:900},cutoff_hour:16};
+      const overview = {total_sales:1000,previous_metrics:{total_sales:900},cutoff_hour:16,
+        matched_hour_channels:{current:{app:40,kiosk:9},previous:{app:20,kiosk:10}}};
       if(input.live_turnover === 'include') overview.live_today = {date:'2026-12-04',turnover:1300,loaded_at:'16:20',closed_revision:'closed-1',channels:[{type:'Зал',sales:1300,has_activity:true}]};
       return route.fulfill({json:{success:true,data:{overview,imports:[]}}});
     }
@@ -119,13 +120,18 @@ test('Today turnover refreshes alone, preserving the completed-hour comparison a
   await expect(live).toContainText('Обновлено в 16:20 МСК');
   await expect(page.locator('[data-executive-card="sales"] > strong')).toHaveText(/1\s300\s*₽/);
   await expect(live.getByText('Прошлый период')).toBeVisible();
-  await expect(live.getByText('Разница')).toHaveCount(0);
+  await expect(live.getByText('Разница до 16:00 МСК')).toBeVisible();
+  await expect(live).toContainText(/\+100\s*₽/);
+  await expect(live).not.toContainText(/\+400\s*₽/);
   await expect(page.locator('[data-executive-card="app"]')).toHaveCount(0);
   await expect(page.locator('[data-v47-channel="kiosk"]')).toHaveCount(0);
   await page.clock.fastForward(61_000);
   await expect(live).toContainText(/1\s400\s*₽/);
   await expect(live).toContainText('16:30 МСК');
   await expect(page.locator('[data-executive-card="app"] > strong')).toHaveText(/70\s*₽/);
+  await expect(page.locator('[data-executive-card="app"] .sales-kpi-comparison')).toContainText(/20\s*₽/);
+  await expect(page.locator('[data-executive-card="app"] .sales-kpi-comparison')).toContainText('+100.0%');
+  await expect(live).toContainText(/\+100\s*₽/);
   await expect(page.locator('[data-v47-channel="app"]')).toContainText('Приложение');
   await expect(page.locator('[data-v47-channel="kiosk"]')).toContainText('Киоск');
   await expect(page.locator('.v47-structure')).toContainText('С начала дня, включая текущий час');

@@ -1512,7 +1512,7 @@
     }
     const overviewKpi=(id,icon,title,value,subtitle,change,raw,fmt='money',live=false)=>'<article class="sales-v2-kpi"'+(live?' id="v47-live-turnover"':'')+' data-executive-card="'+id+'" data-executive-value="'+(raw==null?'':Number(raw))+'" data-executive-format="'+fmt+'"><div class="sales-v2-kpi-heading"><span class="sales-v2-icon" aria-hidden="true">'+icon+'</span><span>'+title+'</span></div><strong>'+value+'</strong><div class="sales-v2-kpi-footer"><span'+(live?' data-live-checked-at':'')+'>'+subtitle+'</span></div>'+change+'</article>';
     function overviewChannelKpis(data){
-        const source=overviewChannelSource(data),prior=data.overview?.previous_metrics||{};
+        const source=overviewChannelSource(data),prior=data.overview?.previous_metrics||{},matched=data.overview?.matched_hour_channels;
         return Object.fromEntries(overviewChannels.map(([key,type])=>{
             const item=source.rows.find(r=>r.type===type);
             if(!hasChannelActivity(item)&&!(item==null&&!source.live&&['hall','delivery'].includes(key)))return [key,''];
@@ -1520,7 +1520,7 @@
             const share=amount!=null&&source.total>0?(100*amount/source.total).toFixed(1)+'% от товарооборота':'';
             const subtitle=share;
             return [key,overviewKpi(key,'₽',executiveChannelLabels[key],amount==null?'—':money(amount),subtitle,
-                source.live?(base==null?'':'<div class="sales-kpi-comparison"><div><span class="v47-prior-label">Ранее</span><b>'+money(base)+'</b></div></div>'):overviewComparison(prior,amount,base,money),amount)];
+                source.live?overviewComparison(prior,matched?.current?.[key]??null,matched?.previous?.[key]??base,money):overviewComparison(prior,amount,base,money),amount)];
         }));
     }
 
@@ -1563,20 +1563,20 @@
             const missingMetric=o.has_iiko_revenue?'Нет данных':'—';
             const live = o.live_today;
             const priorTotal=prior.total_sales??null;
-            const turnoverDelta=total==null||priorTotal==null?null:total-priorTotal;
+            const turnoverDelta=total==null||priorTotal==null||(live&&o.cutoff_hour==null)?null:total-priorTotal;
             const turnoverPercent=turnoverDelta==null||priorTotal<=0?null:turnoverDelta/priorTotal;
             const fmtTurnoverPct=new Intl.NumberFormat('ru-RU',{style:'percent',maximumFractionDigits:1,signDisplay:'exceptZero'});
             const turnoverComparison='<div class="v47-turnover-comparison"><div><small>Прошлый период</small><b>'+
-                (priorTotal==null?'Нет данных':money(priorTotal))+'</b></div><div><small>Разница</small><b class="'+
+                (priorTotal==null?'Нет данных':money(priorTotal))+'</b></div><div><small>'+(live&&o.cutoff_hour!=null?'Разница до '+String(o.cutoff_hour).padStart(2,'0')+':00 МСК':'Разница')+'</small><b class="'+
                 (turnoverDelta>0?'positive':turnoverDelta<0?'negative':'')+'">'+
                 (turnoverDelta==null?'Нет данных':(turnoverDelta>0?'+':'')+money(turnoverDelta))+
                 (turnoverPercent==null?'':' <span>('+fmtTurnoverPct.format(turnoverPercent)+')</span>')+'</b></div></div>';
             DOM.content.innerHTML=
                 '<div class="sales-v2-dashboard v47-overview">'+
-                '<div class="executive-comparison-note v47-comparison"><strong>Текущий период: '+esc(availableDates)+'</strong><span>Сравнение: '+esc(prior.date_from?formatDate(prior.date_from)+(prior.date_to&&prior.date_to!==prior.date_from?' — '+formatDate(prior.date_to):''):'Нет данных о периоде сравнения')+'</span></div>'+
+                '<div class="executive-comparison-note v47-comparison"><strong>Текущий период: '+esc(availableDates)+'</strong><span>Сравнение: '+esc(prior.date_from?formatDate(prior.date_from)+(prior.date_to&&prior.date_to!==prior.date_from?' — '+formatDate(prior.date_to):''):'Нет данных о периоде сравнения')+(live&&o.cutoff_hour!=null?' · оба дня до '+String(o.cutoff_hour).padStart(2,'0')+':00 МСК':'')+'</span></div>'+
                 '<div class="sales-v2-kpis sales-v4-kpis sales-compact-kpis">'+
                   kpi('sales','₽',live?'Товарооборот сейчас':'Товарооборот',live?(live.turnover==null?'Нет данных':money(live.turnover)):(total==null?'—':money(total)),
-                      live?esc(liveTurnoverText(live)):'',live?'<div class="v47-turnover-comparison"><div><small>Прошлый период</small><b>'+(priorTotal==null?'Нет данных':money(priorTotal))+'</b></div></div>':turnoverComparison,live?live.turnover:total,'money',Boolean(live))+
+                      live?esc(liveTurnoverText(live)):'',turnoverComparison,live?live.turnover:total,'money',Boolean(live))+
                   Object.values(channelKpis).join('')+
                   kpi('checks','▣','Количество чеков',o.checks==null?missingMetric:formatNumber(o.checks),'',comparison(o.checks,prior.checks,formatNumber),o.checks,'number')+
                   kpi('average','▤','Средний чек',o.avg_check==null?missingMetric:money(o.avg_check),'',comparison(o.avg_check,prior.avg_check,money),o.avg_check)+

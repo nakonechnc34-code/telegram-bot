@@ -183,6 +183,9 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch, tmp_path):
             assert with_live["overview"]["live_today"] == {**expected_live, "closed_revision": baseline_revision}
             assert with_live["overview"]["total_sales"] == 1000
             assert with_live["overview"]["previous_metrics"]["total_sales"] == 800
+            matched = with_live["overview"]["matched_hour_channels"]
+            assert matched["current"] == {"hall":800,"delivery":200,"app":0,"kiosk":0,"other":0}
+            assert matched["previous"] == {"hall":500,"delivery":300,"app":0,"kiosk":0,"other":0}
             live_hall = await call(sales.sales_dashboard, {"period":"1d","channel":"hall","live_turnover":"only"})
             assert live_hall["live_today"]["turnover"] == 1100
             live_empty = await call(sales.sales_dashboard, {"period":"1d","restaurant_key":"empty","live_turnover":"only"})
@@ -205,6 +208,7 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch, tmp_path):
             assert fresh["overview"]["live_today"]["turnover"] == 1320.50
             live_by_type = {row["type"]:row["sales"] for row in fresh["overview"]["live_today"]["channels"]}
             assert live_by_type == {"Приложение":12.15,"Киоск":8.35,"Зал":1100,"Доставка":200}
+            assert fresh["overview"]["matched_hour_channels"] == matched
             fresh_revision=fresh["overview"]["live_today"]["closed_revision"]
             # Channel configuration changed once; new records solely in the open
             # hour must not force another closed-view refresh.

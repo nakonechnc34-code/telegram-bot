@@ -32,10 +32,9 @@
       <h2>Мои рестораны</h2>
       <div class="period">
         <button id="previous" aria-label="Предыдущая неделя">‹</button>
-        <input id="period" type="date" aria-label="Выбрать неделю">
+        <div class="period-control"><span id="period-label" aria-hidden="true"></span><input id="period" type="date" aria-label="Выбрать неделю"></div>
         <button id="next" aria-label="Следующая неделя">›</button>
       </div>
-      <p id="period-label" class="period-label"></p>
       <input id="search" type="search" placeholder="Поиск ресторана..." aria-label="Поиск ресторана">
       <div id="restaurants" class="restaurant-list"></div>
     </aside>

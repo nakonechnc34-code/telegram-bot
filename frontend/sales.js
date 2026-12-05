@@ -485,21 +485,41 @@
         state.dashboardController = controller;
         const {signal} = controller;
         try {
-            if (executiveChannelViews.has(state.view)) {
-                const directory = await apiFetch('/api/sales/restaurants', {
-                    method:'POST', signal,
-                    body:JSON.stringify({directory_only:true,date_from:DOM.dateFrom.value,date_to:DOM.dateTo.value}),
-                });
-                if (requestId !== state.dashboardRequest) return;
+            const refreshDirectory = executiveChannelViews.has(state.view);
+            const unrestricted = state.selectedRestaurants === null &&
+                (!DOM.territorySelect.value || DOM.territorySelect.value === 'all');
+            const dates = {date_from: DOM.dateFrom.value, date_to: DOM.dateTo.value};
+            const channel = refreshDirectory ? DOM.channelSelect.value : 'all';
+            const payload = {restaurant_key:null, restaurant_keys:null, period, ...dates, channel};
+            if (state.view === 'overview' && period === '1d') payload.live_turnover = 'include';
+            const requestDashboard = () => apiFetch('/api/sales/dashboard',
+                {method:'POST',signal,body:JSON.stringify(payload)});
+            const requestDirectory = () => apiFetch('/api/sales/restaurants',
+                {method:'POST',signal,body:JSON.stringify({directory_only:true,...dates})});
+            const applyDirectory = (directory) => {
                 state.restaurants = directory.data || [];
                 syncTerritoryOptions();
-                restaurantKey = singleRestaurantKey();
+            };
+
+            let res;
+            if (refreshDirectory && unrestricted) {
+                // Both endpoints enforce the logged-in user's scope on the server.
+                // With no explicit filter, the analytics request needs no directory data.
+                const [directory, analytics] = await Promise.all([requestDirectory(),requestDashboard()]);
+                if (requestId !== state.dashboardRequest) return;
+                applyDirectory(directory);
+                res = analytics;
+            } else {
+                if (refreshDirectory) {
+                    const directory = await requestDirectory();
+                    if (requestId !== state.dashboardRequest) return;
+                    applyDirectory(directory);
+                    restaurantKey = singleRestaurantKey();
+                }
+                // An explicit selection must still be resolved against this period's directory.
+                Object.assign(payload,{restaurant_key:restaurantKey, restaurant_keys:effectiveRestaurantKeys()});
+                res = await requestDashboard();
             }
-            const payload = {restaurant_key:restaurantKey,restaurant_keys:effectiveRestaurantKeys(),
-                period, date_from: DOM.dateFrom.value, date_to: DOM.dateTo.value,
-                channel:executiveChannelViews.has(state.view)?DOM.channelSelect.value:'all'};
-            if (state.view === 'overview' && period === '1d') payload.live_turnover = 'include';
-            const res = await apiFetch('/api/sales/dashboard', {method:'POST',signal,body:JSON.stringify(payload)});
 
             if (requestId !== state.dashboardRequest) return;
             if (res.success && res.data) {
@@ -512,6 +532,7 @@
             }
         } catch (e) {
             if (signal.aborted || requestId !== state.dashboardRequest) return;
+            controller.abort();
             DOM.content.innerHTML = `<div class="loading">Ошибка: ${esc(e.message)} <button class="btn btn-secondary" id="retry-sales">Повторить</button></div>`;
             document.getElementById('retry-sales')?.addEventListener('click',loadDashboard);
         } finally {

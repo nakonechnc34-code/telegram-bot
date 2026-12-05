@@ -899,6 +899,15 @@ DEFAULT_ORDER_TYPES = {
 }
 
 
+# Keep the persisted «Зал» identifier for legacy plans, imports and reports.
+# The Sales UI displays it as «Касса»; no data migration is needed.
+_SALES_CHANNEL_TYPES = {
+    "hall": "Зал", "delivery": "Доставка", "app": "Приложение", "kiosk": "Киоск",
+}
+_SALES_ORDER_TYPES = (*_SALES_CHANNEL_TYPES.values(), "Не распределено")
+_SALES_CHANNEL_KEYS = {category: key for key, category in _SALES_CHANNEL_TYPES.items()}
+
+
 async def _order_type_mapping(conn):
     try:
         saved = await conn.fetchval("SELECT mapping FROM sales_order_type_settings WHERE id = 1")
@@ -939,7 +948,7 @@ async def sales_order_type_settings(request: web.Request) -> web.Response:
             mapping = body.get("mapping")
             if (not isinstance(mapping, dict) or len(mapping) > 200 or
                 any(not isinstance(k, str) or not k.strip() or len(k) > 120 or
-                    v not in ("Зал", "Доставка", "Не распределено")
+                    v not in (*_SALES_ORDER_TYPES, "Касса")
                     for k, v in mapping.items())):
                 return web.json_response({"error": "Некорректные настройки"}, status=400)
             try:
@@ -947,7 +956,7 @@ async def sales_order_type_settings(request: web.Request) -> web.Response:
                 INSERT INTO sales_order_type_settings (id, mapping, updated_at)
                 VALUES (1, $1::jsonb, NOW())
                 ON CONFLICT (id) DO UPDATE SET mapping=EXCLUDED.mapping, updated_at=NOW()
-                """, json.dumps(mapping, ensure_ascii=False))
+                """, json.dumps({k: "Зал" if v == "Касса" else v for k, v in mapping.items()}, ensure_ascii=False))
             except UndefinedTableError:
                 return web.json_response({"error": "Требуется миграция database/004_sales_order_type_settings.sql"}, status=503)
         mapping = await _order_type_mapping(conn)
@@ -1209,15 +1218,18 @@ def _executive_restaurant_metrics(rows, mapping):
             "sales": 0.0, "hall": 0.0, "delivery": 0.0, "other": 0.0,
             "checks": 0.0, "discounts": 0.0,
             "hall_checks": 0.0, "delivery_checks": 0.0, "other_checks": 0.0,
+            "app": 0.0, "kiosk": 0.0, "app_checks": 0.0, "kiosk_checks": 0.0,
         })
         amount = float(row["sales"] or 0)
-        channel = {"Зал": "hall", "Доставка": "delivery"}.get(
-            mapping.get(row["payment_method"] or ""), "other")
+        channel = _SALES_CHANNEL_KEYS.get(mapping.get(row["payment_method"] or ""), "other")
         item["sales"] += amount
         item[channel] += amount
         channel_checks = channel + "_checks"
         channel_count = row["payment_checks"] if "payment_checks" in row else row["checks"]
         channel_coverage = row["payment_check_rows"] if "payment_check_rows" in row else row["check_rows"]
+        activity = channel + "_has_activity"
+        item[activity] = (item.get(activity, False) or amount != 0 or bool(channel_count and channel_count > 0)
+                          or ("payment_activity" in row and bool(row["payment_activity"])))
         if channel_coverage != row["row_count"] or channel_count is None:
             item[channel_checks] = None
         elif item[channel_checks] is not None:
@@ -1229,7 +1241,7 @@ def _executive_restaurant_metrics(rows, mapping):
                 item[metric] += float(row[metric])
     for item in result.values():
         item["avg_check"] = item["sales"] / item["checks"] if item["checks"] else None
-        for channel in ("hall", "delivery", "other"):
+        for channel in (*_SALES_CHANNEL_TYPES, "other"):
             checks = item[channel + "_checks"]
             item[channel + "_avg_check"] = item[channel] / checks if checks else None
         gross = item["sales"] + item["discounts"] if item["discounts"] is not None else None
@@ -1405,7 +1417,7 @@ async def sales_dashboard(request: web.Request) -> web.Response:
     if not isinstance(body, dict):
         return web.json_response({"error": "Некорректный запрос"}, status=400)
     channel = body.get("channel", "all")
-    if channel not in ("all", "hall", "delivery", "other"):
+    if channel not in ("all", *_SALES_CHANNEL_TYPES, "other"):
         return web.json_response({"error": "Некорректный канал продаж"}, status=400)
     now_moscow = datetime.now(ZoneInfo("Europe/Moscow"))
     period = body.get("period", "1d")
@@ -1458,7 +1470,8 @@ async def sales_dashboard(request: web.Request) -> web.Response:
         channel_methods = None
         channel_condition = None
         if channel != "all":
-            categories = {"hall": ("Зал",), "delivery": ("Доставка",), "other": ("Зал", "Доставка")}
+            categories = {key: (value,) for key, value in _SALES_CHANNEL_TYPES.items()}
+            categories["other"] = tuple(_SALES_CHANNEL_TYPES.values())
             channel_methods = [method for method, category in order_mapping.items() if category in categories[channel]]
             def method_filter(index):
                 predicate = f"COALESCE(sr.payment_method, '') = ANY(${index}::text[])"
@@ -1690,7 +1703,8 @@ async def sales_dashboard(request: web.Request) -> web.Response:
                        SUM({checks_value}) AS checks,
                        COUNT({discounts_value}) AS discount_rows,
                        SUM({discounts_value}) AS discounts,
-                       COUNT({payment_checks}) AS payment_check_rows, SUM({payment_checks}) AS payment_checks
+                       COUNT({payment_checks}) AS payment_check_rows, SUM({payment_checks}) AS payment_checks,
+                       BOOL_OR(sr.total_amount <> 0 OR COALESCE({payment_checks}, 0) > 0) AS payment_activity
                 FROM sales_records sr {where} GROUP BY 1, 2
             """, *args)
             return _executive_restaurant_metrics(rows, order_mapping)
@@ -1751,21 +1765,21 @@ async def sales_dashboard(request: web.Request) -> web.Response:
         }
         order_rows = await conn.fetch(
             f"""SELECT sr.payment_method method, SUM(sr.total_amount) sales,
-                       CASE WHEN COUNT(sr.quantity) = COUNT(*) THEN SUM(sr.quantity) END AS checks
+                       CASE WHEN COUNT(sr.quantity) = COUNT(*) THEN SUM(sr.quantity) END AS checks,
+                       BOOL_OR(sr.total_amount <> 0 OR COALESCE({payment_checks}, 0) > 0) AS has_activity
                 FROM sales_records sr {w}
                 GROUP BY sr.payment_method""", *params)
         restaurant_channels = {}
         for item in restaurant_channel_rows:
             key = item["restaurant_key"]
             category = order_mapping.get(item["payment_method"] or "", "Не распределено")
-            if category not in ("Зал", "Доставка"):
+            if category not in _SALES_ORDER_TYPES:
                 category = "Не распределено"
-            channel_totals = restaurant_channels.setdefault(
-                key, {"Зал": 0.0, "Доставка": 0.0, "Не распределено": 0.0})
+            channel_totals = restaurant_channels.setdefault(key, dict.fromkeys(_SALES_ORDER_TYPES, 0.0))
             channel_totals[category] += float(item["sales"] or 0)
 
-        order_types = {name: {"type": name, "sales": 0.0, "checks": 0}
-                       for name in ("Зал", "Доставка", "Не распределено")}
+        order_types = {name: {"type": name, "sales": 0.0, "checks": 0, "has_activity": False}
+                       for name in _SALES_ORDER_TYPES}
         for item in order_rows:
             method = item["method"] or ""
             category = order_mapping.get(method, "Не распределено")
@@ -1773,6 +1787,7 @@ async def sales_dashboard(request: web.Request) -> web.Response:
                 category = "Не распределено"
             metrics = order_types[category]
             metrics["sales"] += float(item["sales"] or 0)
+            metrics["has_activity"] = metrics["has_activity"] or bool(item["has_activity"])
             if item["checks"] is None:
                 metrics["checks"] = None
             elif metrics["checks"] is not None:
@@ -1783,8 +1798,8 @@ async def sales_dashboard(request: web.Request) -> web.Response:
             "cutoff_hour": cutoff_hour,
             "has_current": comparison_day in {r["sale_date"] for r in comparison_days_present},
             "has_previous": last_week_day in {r["sale_date"] for r in comparison_days_present},
-            "current": {"Зал": 0.0, "Доставка": 0.0, "Не распределено": 0.0},
-            "previous": {"Зал": 0.0, "Доставка": 0.0, "Не распределено": 0.0},
+            "current": dict.fromkeys(_SALES_ORDER_TYPES, 0.0),
+            "previous": dict.fromkeys(_SALES_ORDER_TYPES, 0.0),
             "hours": {},
         }
         for item in compare_rows:
@@ -1809,8 +1824,7 @@ async def sales_dashboard(request: web.Request) -> web.Response:
             category = order_mapping.get(item["method"] or "", "Не распределено")
             if category not in previous_types:
                 category = "Не распределено"
-            hourly_types.setdefault(hour, {"hour": hour, "Зал": 0.0,
-                                            "Доставка": 0.0, "Не распределено": 0.0})
+            hourly_types.setdefault(hour, {"hour": hour, **dict.fromkeys(_SALES_ORDER_TYPES, 0.0)})
             hourly_types[hour][category] += float(item["sales"] or 0)
 
         by_payment = await conn.fetch(

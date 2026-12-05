@@ -266,7 +266,20 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch, tmp_path):
             assert changed_hall["overview"]["total_sales"] == 200
             changed_delivery = await call(sales.sales_dashboard, {"period":"1d","channel":"delivery"})
             assert changed_delivery["overview"]["total_sales"] == 800
-            await call(sales.sales_order_type_settings, {"action":"save","mapping":{"Cash":"Зал","App":"Доставка"}}, admin)
+            await call(sales.sales_order_type_settings, {"action":"save","mapping":{"Cash":"Приложение","App":"Киоск"}}, admin)
+            new_channels = await call(sales.sales_dashboard, {"period":"1d"})
+            assert new_channels["overview"]["total_sales"] == 1000
+            channel_rows = {row["type"]:row for row in new_channels["by_order_type"]}
+            assert channel_rows["Приложение"]["sales"] == 800 and channel_rows["Приложение"]["has_activity"] is True
+            assert channel_rows["Киоск"]["sales"] == 200 and channel_rows["Киоск"]["has_activity"] is True
+            assert channel_rows["Зал"]["sales"] == 0 and channel_rows["Зал"]["has_activity"] is False
+            assert next(r for r in new_channels["executive_restaurants"] if r["key"] == "a")["current"]["kiosk"] == 200
+            assert (await call(sales.sales_dashboard, {"period":"1d","channel":"app"}))["overview"]["total_sales"] == 800
+            assert (await call(sales.sales_dashboard, {"period":"1d","channel":"kiosk"}))["overview"]["total_sales"] == 200
+            assert (await call(sales.sales_dashboard, {"period":"1d","channel":"other"}))["overview"]["has_data"] is False
+            await call(sales.sales_order_type_settings, {"action":"save","mapping":{"Cash":"Касса","App":"Доставка"}}, admin)
+            restored=await call(sales.sales_order_type_settings, {"action":"get",**day})
+            assert restored["mapping"] == {"Cash":"Зал","App":"Доставка"}
             plans = await call(sales.sales_plans, {"action":"get",**day})
             assert all(r["plan"] is None for r in plans["restaurants"])
             await call(sales.sales_plans, {"action":"save","restaurant_key":"a","amount":"2000",**day}, status=403)

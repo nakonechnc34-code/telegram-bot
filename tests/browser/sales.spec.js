@@ -1179,3 +1179,39 @@ test('Unified restaurant picker is usable on a narrow phone', async ({page})=>{
   await expect(panel).toBeHidden();
   await expect(picker).toBeFocused();
 });
+
+test('Sales settings assign app and kiosk without losing cash; overview omits idle channels', async ({page})=>{
+  await openSales(page);
+  let mapping={Cash:'Зал',Courier:'Доставка'};
+  await page.route('**/api/sales/order-type-settings',route=>{
+    const params=route.request().postDataJSON();
+    if(params.action==='save')mapping=params.mapping;
+    return route.fulfill({json:{success:true,data:{mapping,methods:['Cash','Courier','AppPay','KioskPay'],can_edit:true,
+      turnover:{has_data:true,methods:{Cash:800,Courier:200,AppPay:100,KioskPay:0}}}}});
+  });
+  await page.route('**/api/sales/dashboard',route=>route.fulfill({json:{success:true,data:{
+    overview:{total_sales:1100,has_data:true},imports:[],
+    by_order_type:[
+      {type:'Зал',sales:800,has_activity:true},{type:'Доставка',sales:200,has_activity:true},
+      {type:'Приложение',sales:mapping.AppPay==='Приложение'?100:0,has_activity:mapping.AppPay==='Приложение'},
+      {type:'Киоск',sales:0,checks:0,has_activity:false},
+    ]
+  }}}));
+  await page.locator('#sales-sidebar [data-view="settings"]').click();
+  await page.locator('#sales-settings-payments > summary').click();
+  const cash=page.locator('select[data-method="Cash"]'), app=page.locator('select[data-method="AppPay"]'), kiosk=page.locator('select[data-method="KioskPay"]');
+  await expect(cash).toHaveValue('Зал');
+  await expect(cash.locator('option:checked')).toHaveText('Касса');
+  await app.selectOption({label:'Приложение'});
+  await kiosk.selectOption({label:'Киоск'});
+  await page.locator('#save-order-types').click();
+  await expect.poll(()=>mapping).toEqual({Cash:'Зал',Courier:'Доставка',AppPay:'Приложение',KioskPay:'Киоск'});
+  await expect(kiosk).toHaveValue('Киоск');
+  await page.locator('#sales-sidebar [data-view="overview"]').click();
+  const kpis=page.locator('.sales-compact-kpis');
+  await expect(kpis.locator('[data-executive-card="hall"]')).toContainText('Касса');
+  await expect(kpis.locator('[data-executive-card="app"]')).toContainText(/100\s*₽/);
+  await expect(kpis.locator('[data-executive-card="kiosk"]')).toHaveCount(0);
+  await expect(page.locator('.v47-structure')).not.toContainText('Киоск');
+  await expect(kpis.locator('[data-executive-card="sales"]')).toContainText(/1\s*100/);
+});

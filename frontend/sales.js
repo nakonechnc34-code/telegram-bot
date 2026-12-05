@@ -2158,10 +2158,15 @@
             '<p><button type="button" class="btn btn-secondary" data-catalogue-check>Проверить справочник iiko</button></p>'+
             '<p class="section-note" aria-live="polite" data-catalogue-status></p>'+
             '<form class="hourly-report-filters"><label>Ресторан<select class="form-input" name="restaurant_key" required disabled></select></label>'+
-            '<label>Дата<input type="date" class="form-input" name="day" required value="'+day+'"></label><button type="submit" class="btn btn-primary" disabled>Показать товары</button></form>'+
+            '<label>Дата<input type="date" class="form-input" name="day" required value="'+day+'"></label>'+
+            '<label>Категория<select class="form-input" name="category"><option value="starters">Закуски</option><option value="extras">Допы</option>'+
+            '<option value="topping" selected>Топпинг</option><option value="lemonades">Лимонады</option></select></label>'+
+            '<button type="submit" class="btn btn-secondary" disabled>Показать товары</button>'+
+            '<button type="submit" class="btn btn-primary" data-cash-check disabled>Сверить количество</button></form>'+
             '<p class="section-note" role="status">Загружаю рестораны…</p><div class="table-wrap rating-preview-rows" hidden></div></section>';
         const panel=DOM.content.querySelector('.sales-rating-preview'),form=panel.querySelector('form'),status=panel.querySelector('[role="status"]'),
-            body=panel.querySelector('.rating-preview-rows'), select=form.elements.restaurant_key, input=form.elements.day, button=form.querySelector('button');
+            body=panel.querySelector('.rating-preview-rows'), select=form.elements.restaurant_key, input=form.elements.day, category=form.elements.category, buttons=[...form.querySelectorAll('button')];
+        const toggleForm=disabled=>[...buttons,select,input,category].forEach(el=>el.disabled=disabled);
         const catalogueButton=panel.querySelector('[data-catalogue-check]'), catalogueStatus=panel.querySelector('[data-catalogue-status]');
         catalogueButton.addEventListener('click',async ()=>{
             if(catalogueButton.disabled)return;
@@ -2183,17 +2188,37 @@
             const r=await apiFetch('/api/sales/iiko/configured-restaurants',{method:'POST',body:'{}'});
             if(!panel.isConnected)return;
             select.replaceChildren(new Option('Выбери ресторан',''),...(r.restaurants||[]).map(x=>new Option(x.name,x.key)));
-            if((r.restaurants||[]).length){select.disabled=false;button.disabled=false;status.textContent='';}
+            if((r.restaurants||[]).length){toggleForm(false);status.textContent='';}
             else status.textContent='Нет ресторанов с настройками iiko.';
         }catch(e){if(panel.isConnected)status.textContent='Не удалось загрузить рестораны.';return;}
         form.addEventListener('change',()=>{body.replaceChildren();body.hidden=true;status.textContent='';});
         form.addEventListener('submit',async e=>{
             e.preventDefault();
-            if(button.disabled||!select.value||!input.value)return;
+            if(buttons[0].disabled||!select.value||!input.value)return;
             const key=select.value, selectedDay=input.value;
-            select.disabled=input.disabled=button.disabled=true;
+            toggleForm(true);
             body.replaceChildren();body.hidden=true;status.textContent='Запрашиваю товары в iiko…';
             try{
+                if(e.submitter?.hasAttribute('data-cash-check')){
+                    const result=await apiFetch('/api/sales/iiko/rating-cash-check',{method:'POST',
+                        body:JSON.stringify({restaurant_key:key,day:selectedDay,category:category.value})});
+                    if(!panel.isConnected)return;
+                    const fields={receipt:'ID чека',product_id:'ID товара',payment:'способ оплаты',quantity:'количество',
+                        payment_report:'сумма по оплатам',restaurant_or_date:'ресторан и дата',identity:'раздельные идентификаторы'};
+                    const messages={not_configured:'Сохрани товары категории и способы оплаты в настройках Sales.',
+                        restaurant_unverified:'Ресторан не сопоставился с карточкой iiko.',
+                        fields_missing:'iiko не подтвердил поля: '+(result.missing||[]).map(k=>fields[k]||k).join(', ')+'.',
+                        invalid_rows:'Ответ iiko не прошёл проверку. Количество не показано.',
+                        no_product_rows:'Нет строк по выбранным позициям. Это не подтверждённый ноль.',
+                        unmatched_receipts:'Не все товарные строки удалось привязать к оплате чека.',
+                        ambiguous_payments:'Сверка остановлена: смешанных чеков '+(result.mixed||0)+', чеков с неизвестной оплатой '+(result.unmapped||0)+'.',
+                        no_cash_receipts:'Не найдены чеки, относящиеся только к настроенному кассовому каналу.',
+                        invalid_quantity:'iiko вернул количество, которое нельзя безопасно показать целым числом.'};
+                    status.textContent=result.outcome==='preview'
+                        ?result.restaurant_name+' · '+formatDate(result.day)+' · '+formatNumber(result.quantity)+' шт. по '+formatNumber(result.cash_receipts)+' чекам. Это сверка, данные не записаны.'
+                        :messages[result.outcome]||'Данные не подтверждены.';
+                    return;
+                }
                 const r=await apiFetch('/api/sales/iiko/product-preview',{method:'POST',
                     body:JSON.stringify({restaurant_key:key,day:selectedDay})});
                 if(!panel.isConnected)return;
@@ -2209,7 +2234,7 @@
                 body.hidden=false;
             }catch(err){
                 if(panel.isConnected)status.textContent=err.message==='unauthorized'?'Сессия завершена. Войди снова.':err.message;
-            }finally{if(panel.isConnected)select.disabled=input.disabled=button.disabled=false;}
+            }finally{if(panel.isConnected)toggleForm(false);}
         });
     }
 

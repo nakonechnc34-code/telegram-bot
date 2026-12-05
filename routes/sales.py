@@ -32,7 +32,7 @@ from routes.auth import _sync_get_user_by_login
 from utils.auth_helpers import _is_tu, _sync_get_tu_rests
 
 from scripts import check_iiko_sales_access as iiko_probe, check_iiko_sales_rating as iiko_rating_probe
-from utils import iiko_rating_preview, iiko_sales, iiko_sales_resync
+from utils import iiko_rating_cash_check, iiko_rating_preview, iiko_sales, iiko_sales_resync
 from utils.sales_monthly_plan import allocate_month
 from utils.iiko_sales_worker import ACTIVE_CARD_RESTAURANTS, CARD_IDENTITY, RESTAURANT_ACTIVE
 
@@ -326,6 +326,66 @@ async def sales_iiko_product_preview(request: web.Request) -> web.Response:
         return response({"success": True, "day": day.isoformat(), "restaurant_name": saved["name"], **result})
     except (iiko_probe.ProbeError, TimeoutError):
         return response({"error": "iiko не вернул данные предпросмотра. Продажи не изменились."}, 502)
+    finally:
+        _iiko_check_running = False
+
+
+@routes.post("/api/sales/iiko/rating-cash-check")
+@sales_required
+async def sales_iiko_rating_cash_check(request: web.Request) -> web.Response:
+    """Compare one configured category at one restaurant on a closed day, without writes."""
+    global _iiko_next_check, _iiko_check_running
+    def answer(data, status=200):
+        return web.json_response(data, status=status, headers={"Cache-Control": "no-store"})
+
+    if request["user"].get("is_super_admin") is not True:
+        return answer({"error": "Сверка доступна только супер-администратору Sales."}, 403)
+    if request.content_type != "application/json":
+        return answer({"error": "Ожидается JSON."}, 415)
+    raw = bytearray()
+    async for part in request.content.iter_chunked(512):
+        if len(raw) + len(part) > 1024:
+            return answer({"error": "Запрос слишком большой."}, 413)
+        raw.extend(part)
+    try:
+        body = json.loads(raw)
+        if type(body) is not dict or set(body) != {"restaurant_key", "day", "category"}:
+            raise ValueError
+        key, date_text, category = (body[k] for k in ("restaurant_key", "day", "category"))
+        day = date.fromisoformat(date_text)
+        today = datetime.now(ZoneInfo("Europe/Moscow")).date()
+        if (type(key) is not str or not 1 <= len(key) <= 150 or key.strip() != key or not key.isprintable()
+                or date_text != day.isoformat() or not today - timedelta(days=31) <= day < today
+                or type(category) is not str or category not in sales_rating_products.KEYS):
+            raise ValueError
+    except (ValueError, TypeError, RecursionError):
+        return answer({"error": "Выбери ресторан, категорию и закрытый день за последние 31 день."}, 400)
+    if _iiko_check_running or time.monotonic() < _iiko_next_check:
+        return answer({"error": "Повтори проверку через минуту."}, 429)
+    try:
+        async with db.get_pool(request.app).acquire() as conn:
+            saved = await conn.fetchrow(ACTIVE_CARD_RESTAURANTS + " AND r.key = $1", key)
+            if saved is None:
+                return answer({"error": "Ресторан закрыт либо его карточка iiko не настроена."}, 409)
+            items = await conn.fetchval(
+                "SELECT product_ids FROM sales_rating_product_settings WHERE category = $1", category)
+            # Do not use the legacy fallback mapping: only explicit settings can authorize cash attribution.
+            raw_mapping = await conn.fetchval("SELECT mapping FROM sales_order_type_settings WHERE id = 1")
+    except UndefinedTableError:
+        return answer({"error": "Настройки рейтинга ещё недоступны."}, 503)
+    mapping = json.loads(raw_mapping) if isinstance(raw_mapping, str) else raw_mapping
+    if not items or not isinstance(mapping, dict) or not any(v == "Зал" for v in mapping.values()):
+        return answer({"outcome": "not_configured"})
+    if _iiko_check_running or time.monotonic() < _iiko_next_check:
+        return answer({"error": "Повтори проверку через минуту."}, 429)
+    _iiko_next_check = time.monotonic() + 60
+    _iiko_check_running = True
+    try:
+        result = await asyncio.to_thread(iiko_rating_cash_check.check, saved["iiko_name"].strip(),
+                                         saved["iiko_code"].strip(), day, {str(uid) for uid in items}, mapping)
+        return answer({"day": day.isoformat(), "restaurant_name": saved["name"], "category": category, **result})
+    except iiko_probe.ProbeError:
+        return answer({"error": "iiko не вернул данные для сверки. Продажи не изменились."}, 502)
     finally:
         _iiko_check_running = False
 

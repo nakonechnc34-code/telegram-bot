@@ -43,7 +43,7 @@ def test_unavailable_metrics_not_fabricated():
     assert "kpi('average','▤','Средний чек',o.avg_check==null?missingMetric" in overview
     assert "kpi('checks','▣','Количество чеков',o.checks==null?missingMetric" in overview
     assert "kpi('discounts','%','Скидки',o.discounts==null?missingMetric" in overview
-    assert "const turnoverDelta=total==null||priorTotal==null?null:total-priorTotal" in overview
+    assert "const turnoverDelta=total==null||priorTotal==null||(live&&o.cutoff_hour==null)?null:total-priorTotal" in overview
     assert "const share=amount!=null&&source.total>0?" in channel_cards
     assert "raw===''||!Number.isFinite(target)||prev==null" in JS
     assert overview.index("sales-compact-kpis") < overview.index("sales-chart-filter-layout")

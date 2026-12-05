@@ -1828,6 +1828,23 @@ async def sales_dashboard(request: web.Request) -> web.Response:
             "cutoff_hour": cutoff,
         }
 
+        if live_today is not None and cutoff is not None:
+            # Reuse the already scoped closed-hour points on both sides.
+            # Do not use the running live totals for comparison before the hour closes.
+            def comparison_channels(items):
+                if not items:
+                    return None
+                totals = dict.fromkeys((*_SALES_CHANNEL_TYPES, "other"), 0.0)
+                for item in items:
+                    field = _SALES_CHANNEL_KEYS.get(order_mapping.get(item["method"] or ""), "other")
+                    totals[field] += float(item["sales"] or 0)
+                return totals
+
+            overview["matched_hour_channels"] = {
+                "current": comparison_channels(chart_current),
+                "previous": comparison_channels(chart_previous),
+            }
+
         # Executive analytics uses exactly the same scope and comparison windows as KPIs.
         async def executive_metrics(where, args):
             rows = await conn.fetch(f"""

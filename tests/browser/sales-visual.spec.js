@@ -131,7 +131,8 @@ for(const viewport of [{name:'desktop',width:1440,height:1000},{name:'tablet-lan
         const turnover=kpis.locator('[data-executive-card="sales"]');
         await expect(turnover).toContainText(/317\s*450/);
         await expect(turnover).toContainText(/296\s*000/);
-        await expect(turnover.getByText('Разница')).toHaveCount(0);
+        await expect(turnover.getByText('Разница до 16:00 МСК')).toBeVisible();
+        await expect(turnover).toContainText(/\+4\s*000/);
         await expect(page.locator('#v47-ranking-body')).toContainText('Ресторан Альфа');
         await expect(turnover.getByRole('button',{name:'Товарооборот по ресторанам'})).toBeVisible();
         await expect(page.locator('[data-v47-mode="cumulative"]')).toHaveAttribute('aria-pressed','true');

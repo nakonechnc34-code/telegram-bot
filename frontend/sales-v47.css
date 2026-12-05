@@ -494,3 +494,6 @@ body {
   #restaurant-select{min-height:44px}
   #v47-multi-select .v47-multi-body{position:static;margin-top:6px}
 }
+@media(max-width:850px){
+  #sales-restaurant-field:has(#v47-multi-select[open]){flex:0 0 100%;width:100%}
+}

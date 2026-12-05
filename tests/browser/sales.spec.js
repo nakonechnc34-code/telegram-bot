@@ -1162,6 +1162,8 @@ test('Unified restaurant picker is usable on a narrow phone', async ({page})=>{
   const panel=page.locator('#v47-multi-select .v47-multi-body');
   await expect(panel).toBeVisible();
   expect(await panel.evaluate(el=>el.getBoundingClientRect().right)).toBeLessThanOrEqual(390);
+  const panelBox=await panel.boundingBox(), territoryBox=await page.locator('#sales-territory-field').boundingBox();
+  expect(territoryBox.y).toBeGreaterThanOrEqual(panelBox.y+panelBox.height);
   await expect(page.getByRole('button',{name:'Выбрать только Беляево',exact:true})).toBeVisible();
   await page.getByRole('button',{name:'Выбрать только Беляево',exact:true}).click();
   await expect(picker).toHaveText(/Беляево/);

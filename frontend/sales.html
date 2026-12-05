@@ -9,7 +9,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="/sales.css">
-    <link rel="stylesheet" href="/sales-v47.css?v=today-turnover-1">
+    <link rel="stylesheet" href="/sales-v47.css?v=restaurant-picker-1">
 </head>
 <body>
 <div id="sales-login-screen" class="sales-login-screen" hidden>
@@ -59,13 +59,26 @@
     <div class="executive-section-toolbar" id="sales-topbar-filters" role="group" aria-label="Фильтры и экспорт">
         
         <div class="v47-period-presets sales-v2-presets"><span>Период</span><div role="group" aria-label="Период"><button type="button" data-rest-period="1d" aria-pressed="true">Сегодня</button><button type="button" data-rest-period="7d" aria-pressed="false">7 дней</button><button type="button" data-rest-period="30d" aria-pressed="false">30 дней</button><button type="button" data-rest-period="custom" aria-pressed="false">Свои даты</button></div></div><label class="filter-field v47-period-select"><span>Период</span><select class="topbar-select" id="period-select"><option value="1d" selected>Сегодня</option><option value="7d">Неделя</option><option value="30d">Месяц</option><option value="90d">Квартал</option><option value="365d">Год</option><option value="custom">Свои даты</option></select></label><label class="filter-field" id="custom-from-field" hidden><span>С даты</span><input class="topbar-select" type="date" id="sales-date-from"></label><label class="filter-field" id="custom-to-field" hidden><span>По дату</span><input class="topbar-select" type="date" id="sales-date-to"></label>
-        <label class="filter-field"><span>Ресторан</span><select class="topbar-select" id="restaurant-select"><option value="">Все доступные рестораны</option></select></label>
+        <div class="filter-field" id="sales-restaurant-field"><span id="sales-restaurant-label">Рестораны</span>
+          <details class="v47-multi-filter" id="v47-multi-select">
+            <summary id="restaurant-select" aria-labelledby="sales-restaurant-label sales-restaurant-selection"><span id="sales-restaurant-selection">Все рестораны</span><span class="sales-picker-chevron" aria-hidden="true">⌄</span></summary>
+            <div class="v47-multi-body">
+              <input id="rest-search" type="search" class="form-input" placeholder="Найти ресторан…" aria-label="Поиск по ресторанам">
+              <div class="sales-picker-choices"><label class="rest-restaurant-option"><input type="checkbox" id="rest-all"> Все рестораны</label>
+                <div class="rest-restaurant-list" id="sales-restaurant-options"></div>
+                <p id="sales-restaurant-empty" class="sales-v2-muted" hidden>Рестораны не найдены</p>
+              </div>
+              <p class="sales-v2-muted" id="exec-rest-count" aria-live="polite"></p>
+              <div class="executive-filter-actions"><button type="button" class="btn btn-primary" id="exec-rest-apply" disabled>Применить</button><button type="button" class="btn btn-secondary" id="exec-rest-reset" disabled>Отменить</button></div>
+            </div>
+          </details>
+        </div>
         <label class="filter-field executive-territory-filter" id="sales-territory-field"><span>Территория</span><select class="topbar-select" id="sales-territory-select"><option value="all">Все территории</option></select></label>
         <label class="filter-field executive-channel-filter" id="sales-channel-field"><span>Канал продаж</span><select class="topbar-select" id="sales-channel-select"><option value="all">Все каналы</option><option value="hall">Зал</option><option value="delivery">Доставка</option><option value="other">Не распределено</option></select></label>
         <button class="btn btn-primary" id="btn-import-iiko" hidden><svg class="sales-action-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4m-4 4 4-4 4 4M5 16v3a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-3"/></svg>Загрузить отчёт</button>
         <button class="btn btn-secondary" id="btn-detail" hidden>Детализация</button>
         
-        <div id="v47-multi-host"></div><div class="avatar" id="sales-topbar-avatar">W</div>
+        <div class="avatar" id="sales-topbar-avatar">W</div>
     </div>
     <div class="workspace-context"><span class="workspace-context-label">Управление продажами</span><span class="workspace-context-note">Данные из загруженных отчётов iiko</span></div><main class="content" id="sales-page-content" aria-live="polite"><div class="loading">Загрузка аналитики…</div></main>
   </div>
@@ -146,6 +159,6 @@
 
 <div class="toast-container" id="toast-container"></div>
 
-<script src="/sales.js?v=monthly-plans-1"></script>
+<script src="/sales.js?v=restaurant-picker-1"></script>
 </body>
 </html>

@@ -21,7 +21,7 @@ def test_reference_dashboard_layout():
     for label in ("Обзор продаж", "Структура продаж", "Эффективность ресторанов", "WOKKER Insights"):
         assert label in HTML + JS
     assert 'href="/sales-v47.css?v=' in HTML
-    assert 'id="v47-multi-host"' in HTML
+    assert 'id="v47-multi-select"' in HTML
     assert 'class="v47-period-presets' in HTML
     assert 'grid-template-columns:repeat(12,minmax(0,1fr))' in CSS
     assert "const executiveCardIds=['sales','change','hall','delivery','checks','average','discounts']" in JS

@@ -20,7 +20,6 @@
 .v47-multi-body{position:absolute;right:0;top:100%;width:min(310px,80vw);z-index:20;background:#fff;border:1px solid #e1e6ed;border-radius:10px;padding:12px;box-shadow:0 12px 30px #1723381a}
 .v47-multi-body .rest-restaurant-list{max-height:210px;overflow:auto}
 .v47-multi-body #rest-search{width:100%;margin:8px 0}
-.workspace:not([data-sales-view=overview]) #v47-multi-host{display:none}
 .workspace[data-sales-view=overview] .content{padding:12px 32px 36px}
 .v47-overview{display:grid;gap:16px;color:#172338}
 .v47-comparison{display:grid;gap:3px;background:#f7f9fc;border:1px solid #e1e6ed;border-radius:10px;padding:13px 16px;font-size:12px;color:#66748a}
@@ -181,7 +180,7 @@ dialog.v47-drawer::backdrop{background:#17233855}
 .workspace[data-sales-view] .content>.intro h2,.workspace[data-sales-view] .content>.intro p:first-of-type:not(.section-note){display:none}
 .workspace[data-sales-view] .content>.intro:not(:has(.section-note)):not(:has(button)){display:none}
 .workspace[data-sales-view="reports"] #sales-topbar-filters,.workspace[data-sales-view="imports"] #sales-topbar-filters{display:none!important}
-.workspace[data-sales-view="settings"] #sales-topbar-filters label:has(#restaurant-select){display:none!important}
+.workspace[data-sales-view="settings"] #sales-restaurant-field{display:none!important}
 .workspace[data-sales-view="settings"] #sales-topbar-filters{justify-content:flex-start}
 .workspace[data-sales-view]:not([data-sales-view="overview"]) .content{padding-top:12px}
 #sales-mobile-filter-toggle[hidden]{display:none!important}
@@ -472,3 +471,26 @@ body {
 .v47-live-amount{text-align:right}
 .v47-live-amount strong{font-size:clamp(22px,3vw,32px);font-variant-numeric:tabular-nums}
 @media (max-width:560px){.v47-live-turnover{padding:12px 14px}.v47-live-amount{text-align:left}}
+
+/* One restaurant control for a single point, a subset or the whole scope. */
+#restaurant-select{display:flex;align-items:center;justify-content:space-between;gap:8px;
+  min-height:40px;list-style:none;padding-inline:12px;width:clamp(142px,16vw,188px);font-size:12px}
+#restaurant-select::-webkit-details-marker{display:none}
+#sales-restaurant-selection{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sales-picker-chevron{flex:none;color:#657386;font-size:16px;line-height:1}
+#v47-multi-select[open] .sales-picker-chevron{transform:rotate(180deg)}
+#v47-multi-select .v47-multi-body{left:0;right:auto;width:min(318px,calc(100vw - 42px));font-size:13px;font-weight:400}
+.sales-picker-choices .rest-restaurant-list{margin-top:4px;padding-right:2px}
+.sales-picker-row{display:flex;align-items:center;min-height:44px;border-bottom:1px solid #edf0f4;gap:6px}
+.sales-picker-row[hidden]{display:none}
+#v47-multi-select .rest-restaurant-option{flex:1;min-width:0;font-size:13px;overflow-wrap:anywhere;min-height:44px;border:0}
+.sales-picker-only{background:transparent;color:#465773;border:0;border-radius:6px;min-height:44px;padding:0 6px;font-size:12px}
+.sales-picker-only:hover,.sales-picker-only:focus-visible{background:var(--sales-action-hover);text-decoration:underline}
+#v47-multi-select .executive-filter-actions{flex-wrap:wrap}
+#exec-rest-count{margin:8px 0}
+#v47-multi-select :focus-visible{outline:2px solid #a32238;outline-offset:2px}
+@media(max-width:850px){
+  #sales-restaurant-field{max-width:100%}
+  #restaurant-select{min-height:44px}
+  #v47-multi-select .v47-multi-body{position:static;margin-top:6px}
+}

@@ -182,3 +182,62 @@ def test_missing_receipt_reads_no_report_rows(monkeypatch):
     assert result["outcome"] == "fields_missing" and result["missing"] == ["receipt"]
     assert result["receipt_candidates"]["columns"][0]["name"] == "OrderId"
     assert [call.args[1] for call in transport.call_args_list] == [0, 4]
+
+
+def test_real_catalogue_order_key_joins_two_reports_without_claiming_fiscal_receipt(monkeypatch):
+    from contextlib import nullcontext
+
+    order_field = "UniqOrderId.Id"
+    order_rows = [
+        row(**{order_field: A, "DishId": P, "Quantity": 3}),
+        row(**{order_field: B, "DishId": P, "Quantity": 50}),
+    ]
+    pay_rows = [
+        row(**{order_field: A, "PaymentType": "Карта на кассе", sales.NET_FIELD: 1}),
+        row(**{order_field: A, "PaymentType": "Оплата кассы", sales.NET_FIELD: 2}),
+        row(**{order_field: B, "PaymentType": "Агрегатор", sales.NET_FIELD: 3}),
+    ]
+    requests = []
+
+    def iiko_request(_opener, index, payload, _token=None, **_kw):
+        if index != 3:
+            return {}
+        requests.append(payload)
+        return {"data": order_rows if len(requests) == 1 else pay_rows}
+
+    columns = [
+        {"name": sales.DAY_FIELD, "canGroup": True, "canFilter": True},
+        {"name": "Department", "displayName": "Торговое предприятие", "canGroup": True, "canFilter": True},
+        {"name": order_field, "displayName": "ID заказа", "canGroup": True, "canFilter": True},
+        {"name": "DishId", "displayName": "ID блюда", "canGroup": True, "canFilter": True},
+        {"name": "Quantity", "displayName": "Количество блюд", "canAggregate": True},
+        {"name": "PaymentType", "displayName": "Способ оплаты", "canGroup": True},
+        {"name": sales.NET_FIELD, "canAggregate": True},
+    ]
+    monkeypatch.setattr(rating.access, "manual_session", lambda: nullcontext("opener"))
+    monkeypatch.setattr(rating.access, "credentials", lambda **_: {})
+    monkeypatch.setattr(rating.access, "report_token", lambda _: "token")
+    monkeypatch.setattr(rating.access, "iiko_request", iiko_request)
+    monkeypatch.setattr(rating.access, "cached_manual_report_columns", lambda _: columns)
+    monkeypatch.setattr(sales, "_department_match", lambda *_: (None, True))
+    result = rating.check("Беляево", "БЛ", DAY, {P}, MAPPING)
+    assert result == {"outcome": "preview", "quantity": 3, "cash_orders": 1}
+    assert [r["groupByRowFields"][-2:] for r in requests] == [
+        [order_field, "DishId"], [order_field, "PaymentType"],
+    ]
+    assert requests[0]["filters"][-1] == {"name": "DishId", "filterType": "IncludeValues", "values": [P]}
+    assert all(f["name"] != "PaymentType" for f in requests[1]["filters"])
+    columns[2]["canGroup"] = False
+    assert "receipt" in rating._fields(columns, SCOPE)[1]
+
+
+def test_order_with_clearly_mixed_payments_returns_no_partial_quantity():
+    order_field = "UniqOrderId.Id"
+    fields = dict(FIELDS, receipt=order_field)
+    products = {"data": [row(**{order_field: A, "DishId": P, "Quantity": 3})]}
+    payments = {"data": [
+        row(**{order_field: A, "PaymentType": "Карта на кассе", sales.NET_FIELD: 1}),
+        row(**{order_field: A, "PaymentType": "Агрегатор", sales.NET_FIELD: 1}),
+    ]}
+    assert rating.join_reports(products, payments, fields=fields, mapping=MAPPING, selected={P},
+                               day=DAY, scope=SCOPE) == {"outcome": "ambiguous_payments", "mixed": 1, "unmapped": 0}

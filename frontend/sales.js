@@ -2214,8 +2214,11 @@
                         ambiguous_payments:'Сверка остановлена: смешанных чеков '+(result.mixed||0)+', чеков с неизвестной оплатой '+(result.unmapped||0)+'.',
                         no_cash_receipts:'Не найдены чеки, относящиеся только к настроенному кассовому каналу.',
                         invalid_quantity:'iiko вернул количество, которое нельзя безопасно показать целым числом.'};
+                    const joinedByOrder=Number.isInteger(result.cash_orders);
+                    const countLabel=joinedByOrder?' · кассовых заказов: '+formatNumber(result.cash_orders)
+                        :' · кассовых чеков: '+formatNumber(result.cash_receipts);
                     status.textContent=result.outcome==='preview'
-                        ?result.restaurant_name+' · '+formatDate(result.day)+' · '+formatNumber(result.quantity)+' шт. по '+formatNumber(result.cash_receipts)+' чекам. Это сверка, данные не записаны.'
+                        ?result.restaurant_name+' · '+formatDate(result.day)+' · '+formatNumber(result.quantity)+' шт.'+countLabel+'. Это сверка, данные не записаны.'
                         :messages[result.outcome]||'Данные не подтверждены.';
                     const candidates=result.receipt_candidates;
                     if(candidates&&Array.isArray(candidates.columns)){

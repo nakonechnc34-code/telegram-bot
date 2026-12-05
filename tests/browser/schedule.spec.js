@@ -78,6 +78,8 @@ test('representative desktop matches the approved schedule structure',async({pag
  await page.goto('/schedule.html');
  await expect(page.locator('#grid')).toContainText('Холодный цех');
  await page.locator('.restaurant-select').filter({hasText:'Астана A3'}).click();
+ await expect(page.locator('.restaurant.selected')).toContainText('Астана A3');
+ await expect(page.locator('#workspace')).toHaveAttribute('aria-busy','false');
  await page.locator('.day').nth(3).click();
  await expect(page.locator('.shift-bar')).toHaveCount(4);
  await expect(page.locator('.gap-bar')).toHaveCount(2);

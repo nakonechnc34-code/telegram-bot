@@ -424,6 +424,8 @@ test('Restaurant filters batch selections, preserve search and apply the exact s
   });
   await page.reload();
   await expect(page.locator('.rest-restaurant-check')).toHaveCount(3);
+  // The restaurant list is populated before the initial dashboard request finishes.
+  await expect(page.locator('.v47-overview')).toBeVisible();
   const count=()=>requests.length, initial=count();
   await page.locator('#v47-multi-select summary').click();
   const search=page.locator('#rest-search');
@@ -442,8 +444,30 @@ test('Restaurant filters batch selections, preserve search and apply the exact s
   await page.locator('#exec-rest-apply').click();
   await expect.poll(()=>requests.at(-1)?.restaurant_keys).toEqual(['a']);
   await expect(page.locator('#exec-rest-count')).toHaveText('Выбрано 1 из 3');
-  await page.locator('#v47-multi-select summary').click();
+  await expect(page.locator('#restaurant-select')).toHaveText(/Альфа/);
+  expect(requests.at(-1)).toMatchObject({restaurant_key:'a'});
+  await page.locator('#restaurant-select').click();
   await expect(page.locator('#exec-rest-apply')).toBeDisabled();
+  await page.locator('.rest-restaurant-check[value="b"]').check();
+  await page.locator('#exec-rest-apply').click();
+  await expect.poll(()=>requests.at(-1)).toMatchObject({restaurant_key:null,restaurant_keys:['a','b']});
+  await expect(page.locator('#restaurant-select')).toHaveText(/Выбрано: 2/);
+  await page.locator('#restaurant-select').press('Enter');
+  await expect(page.locator('.sales-picker-row button')).toHaveCount(0);
+  await page.locator('.rest-restaurant-check[value="a"]').uncheck();
+  await page.locator('.rest-restaurant-check[value="b"]').uncheck();
+  await expect(page.locator('#exec-rest-apply')).toBeDisabled();
+  await page.getByRole('checkbox',{name:'Гамма',exact:true}).check();
+  await page.locator('#exec-rest-apply').click();
+  await expect.poll(()=>requests.at(-1)).toMatchObject({restaurant_key:'c',restaurant_keys:['c']});
+  await expect(page.locator('#restaurant-select')).toHaveText(/Гамма/);
+  await page.locator('#restaurant-select').click();
+  await page.locator('#rest-all').check();
+  await page.locator('#exec-rest-apply').click();
+  await expect.poll(()=>requests.at(-1)).toMatchObject({restaurant_key:null,restaurant_keys:null});
+  await expect(page.locator('#restaurant-select')).toHaveText(/Все рестораны/);
+  await expect(page.locator('#sales-restaurant-field summary')).toHaveCount(1);
+  await expect(page.locator('#sales-restaurant-field select')).toHaveCount(0);
 });
 
 test('Channel filter reloads authorized analytics and does not change full daily plans', async ({page})=>{
@@ -1128,4 +1152,30 @@ test('Monthly hall plan previews read-only and requires explicit replacement', a
   await page.getByLabel(/Заменить существующие планы/).check();
   await save.click();
   await expect.poll(()=>writes).toBe(1);
+});
+
+test('Unified restaurant picker is usable on a narrow phone', async ({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  await openSales(page);
+  await page.route('**/api/sales/restaurants', route=>route.fulfill({json:{success:true,data:[
+    {key:'a',name:'Беляево'},{key:'b',name:'Ереван Плаза'},{key:'c',name:'Мега Тёплый стан'},
+  ]}}));
+  await page.reload();
+  await expect(page.locator('.rest-restaurant-check')).toHaveCount(3);
+  const filters=page.getByRole('button',{name:'Фильтры',exact:false});
+  if(await filters.isVisible() && !(await page.locator('#restaurant-select').isVisible())) await filters.click();
+  const picker=page.locator('#restaurant-select');
+  await picker.click();
+  const panel=page.locator('#v47-multi-select .v47-multi-body');
+  await expect(panel).toBeVisible();
+  expect(await panel.evaluate(el=>el.getBoundingClientRect().right)).toBeLessThanOrEqual(390);
+  const panelBox=await panel.boundingBox(), territoryBox=await page.locator('#sales-territory-field').boundingBox();
+  expect(territoryBox.y).toBeGreaterThanOrEqual(panelBox.y+panelBox.height);
+  await expect(page.locator('.sales-picker-row button')).toHaveCount(0);
+  await page.locator('#rest-all').uncheck();
+  await page.getByRole('checkbox',{name:'Беляево',exact:true}).check();
+  await page.locator('#exec-rest-apply').click();
+  await expect(picker).toHaveText(/Беляево/);
+  await expect(panel).toBeHidden();
+  await expect(picker).toBeFocused();
 });

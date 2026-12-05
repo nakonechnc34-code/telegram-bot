@@ -139,3 +139,56 @@ def test_selections_save_independently_and_goals_are_unchanged(monkeypatch):
             await conn.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
             await conn.close()
     asyncio.run(scenario())
+
+
+def test_catalogue_loads_896_positions_with_smaller_and_short_pages(monkeypatch):
+    seen = []
+    items = [
+        {"productId": str(UUID(int=i)), "name": f"Топпинг {i}", "code": str(i),
+         "type": "MODIFIER", "parentGroupId": "00000000-0000-0000-0000-000000000000"}
+        for i in range(1, 897)
+    ]
+    items[45].update(name="Соус\nострый", code=None, type=None)
+    monkeypatch.setattr(picker.access, "credentials", lambda **_: {})
+    monkeypatch.setattr(picker.access, "manual_session", lambda: nullcontext("opener"))
+    monkeypatch.setattr(picker.access, "report_token", lambda _: "token")
+
+    def read(_opener, index, payload, token=None, **kw):
+        if index == 0:
+            return {}
+        assert token == "token" and kw["timeout"] <= 15
+        offset, limit = payload["offset"], payload["limit"]
+        seen.append((offset, limit))
+        if limit > 50:
+            error = picker.access.ProbeError("fixture")
+            error.reason = "response_too_large"
+            raise error
+        return {"items": items[offset:offset + min(limit, 40)], "offset": offset, "totalCount": len(items)}
+
+    monkeypatch.setattr(picker.access, "iiko_request", read)
+    data = picker._download()
+    assert len(data) == 896 and seen[:3] == [(0, 100), (0, 50), (40, 50)]
+    assert data[items[45]["productId"]]["name"] == "Соус острый"
+    assert data[items[45]["productId"]]["kind"] == ""
+
+
+@pytest.mark.parametrize("entries,total,reason", [
+    ([], 2, "page_size"),
+    ([{"productId": "secret-wrong-id", "name": "private name"}], 1, "product_identity"),
+    ([{"productId": A, "isDeleted": True, "name": "private name"}], 1, "product_identity"),
+])
+def test_bad_pages_expose_only_fixed_diagnostics(entries, total, reason):
+    with pytest.raises(picker.CatalogueFormatError) as caught:
+        picker._picker_page({"offset": 0, "totalCount": total, "items": entries}, limit=100, offset=0)
+    assert str(caught.value) == reason and caught.value.offset == 0
+
+
+def test_catalogue_limit_is_not_retried_at_smaller_page(monkeypatch):
+    monkeypatch.setattr(picker.access, "credentials", lambda **_: {})
+    monkeypatch.setattr(picker.access, "manual_session", lambda: nullcontext("opener"))
+    monkeypatch.setattr(picker.access, "report_token", lambda _: "token")
+    req = Mock(side_effect=[{}, picker.access.ProbeHTTPError("private message", status=429)])
+    monkeypatch.setattr(picker.access, "iiko_request", req)
+    with pytest.raises(picker.access.ProbeHTTPError):
+        picker._download()
+    assert req.call_count == 2

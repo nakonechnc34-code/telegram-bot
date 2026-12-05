@@ -1,11 +1,26 @@
 package ru.wokker.sales;
 
+import android.content.Context;
+import android.util.Log;
+import java.io.File;
 import java.io.IOException;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 /** QA only. No imports for networking and no connection to real Sales. */
 final class SalesApi {
+    private static Context fixture;
+    static void fixtureContext(Context context) {
+        fixture = context.getApplicationContext();
+    }
+
+    private static boolean flagged(String mode) {
+        return new File(fixture.getFilesDir(), "qa-" + mode).isFile();
+    }
+
+    private static void trace(Route route, String state) {
+        Log.i("WokkerSessionQA", "route=" + route.name() + " state=" + state);
+    }
     static final class Failure extends IOException {
         final int code;
         Failure(int code) { super("HTTP " + code); this.code = code; }
@@ -25,13 +40,27 @@ final class SalesApi {
     }
 
     static JSONObject post(Route route, String token, JSONObject input) throws Exception {
+        trace(route, "start");
+        if (route != Route.LOGIN && route != Route.LOGOUT) {
+            if (flagged("offline")) {
+                trace(route, "offline");
+                throw new IOException("Synthetic connectivity error");
+            }
+            if (flagged("revoked")) {
+                trace(route, "revoked");
+                throw new Failure(403);
+            }
+        }
         if (route == Route.LOGIN) {
             if ("qa-sales".equals(input.optString("login")) && "NoSalesAccess42".equals(input.optString("password"))) throw new Failure(403);
             if (!"qa-sales".equals(input.optString("login")) || !"FixturePass42".equals(input.optString("password"))) throw new Failure(401);
-            return body("success", true, "token", "fixture-only-session", "full_name", "Робот проверки");
+            return body("success", true, "token", "fixture-only-session-token42", "full_name", "Робот проверки");
         }
-        if (!"fixture-only-session".equals(token)) throw new Failure(403);
-        if (route == Route.LOGOUT) return body("success", true);
+        if (!"fixture-only-session-token42".equals(token)) throw new Failure(403);
+        if (route == Route.LOGOUT) {
+            trace(route, "complete");
+            return body("success", true);
+        }
         JSONObject first = body("key","belyaevo","name","Беляево","territory_manager_id","17","territory_manager_name","Москва · Территория 1");
         JSONObject second = body("key","long","name","Мега Белая Дача · ресторан с очень длинным названием","territory_manager_id","18","territory_manager_name","Москва · Территория 2");
         if (route == Route.RESTAURANTS) return body("success", true, "data", new JSONArray().put(first).put(second));
@@ -49,7 +78,10 @@ final class SalesApi {
             .put(body("type","Приложение","sales",18943.25,"previous_sales",14000,"has_activity",true))
             .put(body("type","Киоск","sales",0,"has_activity",false));
         JSONObject live = body("date",java.time.LocalDate.now(java.time.ZoneId.of("Europe/Moscow")).toString(),"closed_revision","fixture-closed-1","turnover",12345678.90,"loaded_at","15:03","channels",channels);
-        if ("only".equals(input.optString("live_turnover"))) return body("success",true,"data",body("live_today",live));
+        if ("only".equals(input.optString("live_turnover"))) {
+            trace(route, "verified");
+            return body("success",true,"data",body("live_today",live));
+        }
         JSONObject overview = body("total_sales", 12345678.90, "has_data", true, "checks", 99,
             "avg_check", 555.5, "discounts", 6743.21, "previous_metrics", old, "cutoff_hour", 15);
         if ("1d".equals(input.optString("period"))) overview.put("live_today",live);
@@ -64,6 +96,7 @@ final class SalesApi {
         first.put("previous",body("sales",10009561.30,"checks",45));
         second.put("current",body("sales",1233456.33,"checks",41,"avg_check",442.36,"discounts",2743));
         second.put("previous",body("sales",900480.50,"checks",32));
+        trace(route, "verified");
         return body("success",true,"data",body("overview",overview,"daily_trend",points,"hourly_revenue",points,
             "turnover_chart",body("points",points,"granularity","hour"),"by_order_type",channels,
             "by_restaurant",new JSONArray().put(first).put(second),"executive_restaurants",new JSONArray().put(first).put(second)));

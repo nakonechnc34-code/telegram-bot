@@ -18,18 +18,21 @@ import java.util.*;
 import java.util.concurrent.*;
 
 public final class MainActivity extends Activity {
-    private static final int PAPER=0xfff7f5f2, INK=0xff262128, MUTED=0xff615b66, RED=0xffa5253d,
-        LIGHT=0xfffae9ec, LINE=0xffe6e0e1, GREEN=0xff237147, WHITE=0xffffffff;
+    private static final int PAPER=0xfff4f7fb, INK=0xff172338, MUTED=0xff4f6077, RED=0xffbc2335,
+        LIGHT=0xfffff0f2, LINE=0xffdce4ee, GREEN=0xff14734d, WHITE=0xffffffff;
     private static final String[] PERIODS={"Сегодня","Вчера","7 дней","30 дней","Свои даты"};
-    private static final String[] TABS={"Обзор","Рестораны","План и факт"};
+    private static final String[] TABS={"Обзор","Рестораны","План и факт","Рейтинг","Ещё"};
     private static final Locale RU=new Locale("ru","RU");
     private static final ZoneId MSK=ZoneId.of("Europe/Moscow");
-    private final ExecutorService calls=Executors.newSingleThreadExecutor();
+    private final ExecutorService calls=Executors.newFixedThreadPool(2);
+    private SessionVault vault;
     private final Handler timer=new Handler(Looper.getMainLooper());
     private LinearLayout shell, area, pane;
     private ScrollView scroll;
     private TextView status, liveAmount, liveStamp;
     private String session, planChannel="all";
+    private String selectedName="";
+    private boolean picking, accumulated;
     private JSONArray directory=new JSONArray();
     private LinkedHashSet<String> selected=new LinkedHashSet<>();
     private JSONObject current;
@@ -48,7 +51,8 @@ public final class MainActivity extends Activity {
         getWindow().setStatusBarColor(PAPER);
         getWindow().setNavigationBarColor(PAPER);
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
-        login("");
+        vault=new SessionVault(this);
+        if(vault.has())restore();else login("");
     }
     @Override protected void onStart(){super.onStart();foreground=true;timer.postDelayed(tick,60000);}
     @Override protected void onStop(){foreground=false;timer.removeCallbacks(tick);super.onStop();}
@@ -99,10 +103,27 @@ public final class MainActivity extends Activity {
         f.setSaveEnabled(false);if(Build.VERSION.SDK_INT>=26)f.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         f.setTextColor(INK);f.setHintTextColor(MUTED);f.setMinHeight(dp(52));pad(f,12);f.setBackground(bg(WHITE,12,true));return f;
     }
+    private void restore(){
+        final int run=++version;
+        prepare();brand();
+        put(area,label("Открываем WOKKER Sales",24,INK,true),20);
+        TextView note=label("Восстанавливаем вход…",15,MUTED,false);put(area,note,7);
+        calls.execute(()->{
+            String recovered=vault.read();
+            runOnUiThread(()->{
+                if(run!=version)return;
+                if(recovered==null){login("");return;}
+                session=recovered;
+                // The first authenticated dashboard verifies the token and access.
+                // No local business data is read or displayed before it succeeds.
+                showAndLoad();
+            });
+        });
+    }
     private void login(String notice){
-        rootDrawn=false;version++;session=null;current=null;directory=new JSONArray();selected.clear();busy=false;
+        rootDrawn=false;version++;session=null;current=null;directory=new JSONArray();selected.clear();selectedName="";picking=false;busy=false;
         liveAmount=null;liveStamp=null;tab=0;period=0;planChannel="all";prepare();
-        put(area,label("WOKKER  /  SALES",17,RED,true),32);
+        brand();
         put(area,label("Продажи сети",32,INK,true),20);
         put(area,label("Вход для сотрудников с доступом к Sales",16,MUTED,false),5);
         LinearLayout c=card(area,WHITE,20);EditText user=field("Логин",false), pass=field("Пароль",true);
@@ -118,7 +139,9 @@ public final class MainActivity extends Activity {
                 try {
                     JSONObject reply=SalesApi.post(SalesApi.Route.LOGIN,null,SalesApi.body("login",name,"password",pw));
                     String token=reply.getString("token");if(token.isEmpty())throw new IllegalStateException();
-                    runOnUiThread(()->{if(generation!=version)return;session=token;busy=false;showAndLoad();});
+                    if(generation!=version)return;
+                    boolean saved=vault.save(token);
+                    runOnUiThread(()->{if(generation!=version)return;session=token;busy=false;showAndLoad();if(!saved)Toast.makeText(this,"Не удалось сохранить вход на этом устройстве",Toast.LENGTH_LONG).show();});
                 }catch(Exception e){runOnUiThread(()->{if(generation!=version)return;busy=false;go[0].setEnabled(true);msg.setText(loginError(e));});}
             });
         };
@@ -134,7 +157,7 @@ public final class MainActivity extends Activity {
         return "Не удалось связаться с Sales. Проверь интернет и повтори.";
     }
     private void logout(){
-        String token=session;login("");if(token==null)return;
+        String token=session;vault.clear();login("");if(token==null)return;
         calls.execute(()->{try{SalesApi.post(SalesApi.Route.LOGOUT,token,SalesApi.body());}
             catch(Exception e){runOnUiThread(()->{if(!isFinishing()&&session==null&&!rootDrawn)Toast.makeText(this,"Выход на телефоне выполнен. Сервер не подтвердил завершение сессии.",Toast.LENGTH_LONG).show();});}});
     }
@@ -143,25 +166,75 @@ public final class MainActivity extends Activity {
     private LocalDate from(){return period==4?start:to().minusDays(period==2?6:period==3?29:0);}
     private String date(LocalDate d){return d.format(DateTimeFormatter.ofPattern("dd.MM.yyyy",RU));}
     private String span(){return from().equals(to())?date(from()):date(from())+" — "+date(to());}
+    private void brand(){
+        LinearLayout header=new LinearLayout(this);header.setGravity(Gravity.CENTER_VERTICAL);
+        TextView mark=label("W",18,WHITE,true);mark.setGravity(Gravity.CENTER);mark.setBackground(bg(RED,10,false));
+        header.addView(mark,new LinearLayout.LayoutParams(dp(32),dp(32)));
+        LinearLayout.LayoutParams nameP=new LinearLayout.LayoutParams(0,-2,1);nameP.setMarginStart(dp(9));
+        header.addView(label("WOKKER Sales",19,INK,true),nameP);put(area,header,0);
+    }
+    private void divider(LinearLayout parent,int gap){
+        View line=new View(this);line.setBackgroundColor(LINE);
+        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,dp(1));p.topMargin=dp(gap);parent.addView(line,p);
+    }
     private void showAndLoad(){
-        if(session==null)return;rootDrawn=true;current=null;liveAmount=null;liveStamp=null;prepare();
-        put(area,label("WOKKER  /  SALES",16,RED,true),2);
-        put(area,label(TABS[tab],32,INK,true),7);
-        put(area,label(span()+"  ·  Москва",14,MUTED,false),4);
-        row(area,12,periodButton(0),periodButton(1),periodButton(2));
-        row(area,8,periodButton(3),periodButton(4));
-        row(area,10,btn(pickerLabel(),!selected.isEmpty(),this::picker),btn("Обновить",false,this::showAndLoad));
-        status=label("Загрузка данных…",14,MUTED,false);status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);put(area,status,10);
+        if(session==null)return;
+        ++version;busy=false;picking=false;rootDrawn=true;current=null;liveAmount=null;liveStamp=null;prepare();
+        brand();divider(area,11);
+        put(area,label(tab<=2?span().toUpperCase(RU):"WOKKER SALES",11,MUTED,true),11);
+        put(area,label(tab==0?"Обзор продаж":TABS[tab],28,INK,true),3);
+        if(tab<=2){
+            LinearLayout dates=col();pad(dates,3);dates.setBackground(bg(0xffedf2f7,14,true));
+            if(getResources().getConfiguration().screenWidthDp>=360 && getResources().getConfiguration().fontScale<=1.12f){
+                LinearLayout group=new LinearLayout(this);
+                for(int i=0;i<5;i++){Button b=periodButton(i);b.setTextSize(11);b.setPadding(dp(2),dp(6),dp(2),dp(6));group.addView(b,new LinearLayout.LayoutParams(0,-2,1));}
+                put(dates,group,0);
+            }else{
+                row(dates,0,periodButton(0),periodButton(1),periodButton(2));
+                row(dates,5,periodButton(3),periodButton(4));
+            }
+            put(area,dates,11);
+            LinearLayout scope=new LinearLayout(this);scope.setGravity(Gravity.CENTER_VERTICAL);
+            Button filter=btn(pickerLabel(),false,this::picker);filter.setGravity(Gravity.CENTER_VERTICAL|Gravity.START);
+            Button refresh=btn("↻",false,this::showAndLoad);refresh.setContentDescription("Обновить");refresh.setTextSize(20);
+            scope.addView(filter,new LinearLayout.LayoutParams(0,-2,1));
+            LinearLayout.LayoutParams rp=new LinearLayout.LayoutParams(dp(49),-2);rp.setMarginStart(dp(6));scope.addView(refresh,rp);put(area,scope,9);
+        }
+        status=label(tab<=2?"Загружаем выручку…":"",13,MUTED,false);status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        put(area,status,5);if(tab>2)status.setVisibility(View.GONE);
         pane=col();put(area,pane,0);
-        put(area,btn("Выйти из Sales",false,()->new AlertDialog.Builder(this).setTitle("Выйти из Sales?").setNegativeButton("Отмена",null).setPositiveButton("Выйти",(d,w)->logout()).show()),22);
-        LinearLayout nav=new LinearLayout(this);nav.setOrientation(LinearLayout.HORIZONTAL);pad(nav,8);nav.setBackgroundColor(WHITE);
-        String[] small={"Обзор","Точки","План"};
+        if(tab<=2){LinearLayout placeholder=card(pane,WHITE,6);put(placeholder,label("Товарооборот",15,MUTED,true),0);ProgressBar progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);progress.setIndeterminate(true);put(placeholder,progress,8);}
+        LinearLayout nav=new LinearLayout(this);nav.setOrientation(LinearLayout.HORIZONTAL);pad(nav,4);nav.setBackgroundColor(WHITE);
+        String[] small={"Обзор","Точки","План","Рейтинг","Ещё"};
         for(int i=0;i<TABS.length;i++){final int index=i;
-            Button b=btn(spacious()?TABS[i]:small[i],tab==i,()->{if(tab!=index){tab=index;showAndLoad();}});
-            b.setContentDescription(TABS[i]);b.setSelected(tab==i);
-            LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,-2,1);p.setMarginStart(dp(2));p.setMarginEnd(dp(2));nav.addView(b,p);
-        }shell.addView(nav,new LinearLayout.LayoutParams(-1,-2));
-        load();
+            LinearLayout chip=col();chip.setGravity(Gravity.CENTER);chip.setMinimumHeight(dp(53));chip.setFocusable(true);chip.setClickable(true);
+            chip.setContentDescription(TABS[i]);chip.setSelected(tab==i);
+            chip.setBackground(new android.graphics.drawable.RippleDrawable(ColorStateList.valueOf(0x20bc2335),bg(tab==i?LIGHT:WHITE,13,false),null));
+            NavGlyph glyph=new NavGlyph(i,tab==i?RED:MUTED);chip.addView(glyph,new LinearLayout.LayoutParams(dp(20),dp(20)));
+            TextView word=label(spacious()?TABS[i]:small[i],10,tab==i?RED:MUTED,tab==i);word.setGravity(Gravity.CENTER);word.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);put(chip,word,2);
+            chip.setAccessibilityDelegate(new View.AccessibilityDelegate(){@Override public void onInitializeAccessibilityNodeInfo(View host,android.view.accessibility.AccessibilityNodeInfo info){super.onInitializeAccessibilityNodeInfo(host,info);info.setClassName("android.widget.Button");}});
+            chip.setOnClickListener(v->{if(tab!=index){tab=index;showAndLoad();}});
+            LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,-1,1);p.setMarginStart(dp(2));p.setMarginEnd(dp(2));nav.addView(chip,p);
+        }shell.addView(nav,new LinearLayout.LayoutParams(-1,dp(60)));
+        if(tab<=2)load();
+        else if(tab==3){
+            LinearLayout c=card(pane,WHITE,14);put(c,label("Рейтинг продаж",18,INK,true),0);
+            put(c,label("Рабочий рейтинг ещё не подключён. Тестовые цифры здесь не показываем.",15,MUTED,false),6);
+        }else{
+            LinearLayout c=card(pane,WHITE,14);put(c,label("Аккаунт Sales",18,INK,true),0);
+            put(c,label("Права и рестораны назначает администратор WOKKER.",14,MUTED,false),6);
+            put(c,btn("Выйти из Sales",false,()->new AlertDialog.Builder(this).setTitle("Выйти из Sales?").setNegativeButton("Отмена",null).setPositiveButton("Выйти",(d,w)->logout()).show()),15);
+        }
+    }
+    private final class NavGlyph extends View{
+        final int index,color;final Paint brush=new Paint(Paint.ANTI_ALIAS_FLAG);
+        NavGlyph(int i,int c){super(MainActivity.this);index=i;color=c;setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);}
+        @Override protected void onDraw(Canvas c){c.save();c.scale(getWidth()/24f,getHeight()/24f);brush.setColor(color);brush.setStrokeWidth(1.65f);brush.setStyle(Paint.Style.STROKE);
+            if(index==0){for(int y=3;y<=14;y+=11)for(int x=3;x<=14;x+=11)c.drawRoundRect(x,y,x+7,y+7,1.3f,1.3f,brush);}
+            else if(index==1){c.drawRoundRect(4,8,20,20,2,2,brush);c.drawLine(4,11,20,11,brush);c.drawRect(10,14,14,20,brush);}
+            else if(index==2){c.drawCircle(12,12,8,brush);c.drawCircle(12,12,4,brush);c.drawCircle(12,12,1,brush);}
+            else if(index==3){c.drawRect(3,14,7,21,brush);c.drawRect(10,9,14,21,brush);c.drawRect(17,4,21,21,brush);}
+            else{brush.setStyle(Paint.Style.FILL);for(int x=5;x<22;x+=7)c.drawCircle(x,12,1.55f,brush);}c.restore();}
     }
     private Button periodButton(int p){Button b=btn(PERIODS[p],period==p,()->{if(p==4)chooseDates();else if(period!=p){period=p;showAndLoad();}});b.setSelected(period==p);return b;}
     private void chooseDates(){
@@ -191,18 +264,35 @@ public final class MainActivity extends Activity {
     }
     private String pickerLabel(){
         if(selected.isEmpty())return "Все рестораны";
-        if(selected.size()==1){for(int i=0;i<directory.length();i++){JSONObject r=directory.optJSONObject(i);if(r!=null&&selected.contains(r.optString("key")))return r.optString("name");}}
+        if(selected.size()==1&&!selectedName.isEmpty())return selectedName;
         return "Рестораны: "+selected.size();
     }
     private void picker(){
+        if(picking||session==null)return;
+        picking=true;int run=version;
+        String token=session;int p=period;LocalDate first=from(),last=to();
+        status.setVisibility(View.VISIBLE);status.setText("Загружаем список ресторанов…");
+        calls.execute(()->{
+            try{
+                JSONObject input=SalesApi.body("directory_only",true);
+                if(p!=0){input.put("date_from",first.toString());input.put("date_to",last.toString());}
+                JSONArray entries=SalesApi.post(SalesApi.Route.RESTAURANTS,token,input).getJSONArray("data");
+                runOnUiThread(()->{if(run!=version)return;picking=false;directory=entries;if(current!=null){status.setText("");status.setVisibility(View.GONE);}openPicker();});
+            }catch(Exception e){runOnUiThread(()->{if(run==version){picking=false;if(e instanceof SalesApi.Failure&&(((SalesApi.Failure)e).code==401||((SalesApi.Failure)e).code==403)){failed(run,e);}else status.setText("Список ресторанов не загрузился. Нажми на фильтр ещё раз.");}});}
+        });
+    }
+    private void openPicker(){
         ArrayList<String> keys=new ArrayList<>(),names=new ArrayList<>();
         for(int i=0;i<directory.length();i++){JSONObject o=directory.optJSONObject(i);if(o==null)continue;keys.add(o.optString("key"));names.add(o.optString("name"));}
-        if(keys.isEmpty()){new AlertDialog.Builder(this).setTitle("Рестораны").setMessage("Нет доступных ресторанов или список ещё загружается.").setPositiveButton("Понятно",null).show();return;}
+        if(keys.isEmpty()){new AlertDialog.Builder(this).setTitle("Рестораны").setMessage("Нет доступных ресторанов за этот период.").setPositiveButton("Понятно",null).show();return;}
         LinkedHashSet<String> draft=new LinkedHashSet<>(selected);
+        draft.retainAll(keys);
         boolean[] checked=new boolean[keys.size()];for(int i=0;i<checked.length;i++)checked[i]=draft.contains(keys.get(i));
         new AlertDialog.Builder(this).setTitle("Выбрать рестораны").setMultiChoiceItems(names.toArray(new String[0]),checked,(d,p,on)->{if(on)draft.add(keys.get(p));else draft.remove(keys.get(p));})
-            .setNeutralButton("Все рестораны",(d,w)->{selected.clear();showAndLoad();})
-            .setNegativeButton("Отмена",null).setPositiveButton("Применить",(d,w)->{selected=draft;showAndLoad();}).show();
+            .setNeutralButton("Все рестораны",(d,w)->{selected.clear();selectedName="";showAndLoad();})
+            .setNegativeButton("Отмена",null).setPositiveButton("Применить",(d,w)->{
+                selected=draft;selectedName=draft.size()==1?names.get(keys.indexOf(draft.iterator().next())):"";showAndLoad();
+            }).show();
     }
     private void load(){
         final int run=++version,p=period,screen=tab;
@@ -213,30 +303,21 @@ public final class MainActivity extends Activity {
         calls.execute(()->{
             try{
                 if(run!=version)return;
-                JSONObject directoryQuery=SalesApi.body("directory_only",true);
-                if(p!=0){directoryQuery.put("date_from",first.toString());directoryQuery.put("date_to",last.toString());}
-                JSONArray entries=SalesApi.post(SalesApi.Route.RESTAURANTS,token,directoryQuery).getJSONArray("data");
-                HashSet<String> valid=new HashSet<>();
-                for(int i=0;i<entries.length();i++)valid.add(entries.getJSONObject(i).getString("key"));
-                if(run!=version)return;
-                if(!valid.containsAll(selection)){
-                    runOnUiThread(()->{if(run!=version)return;directory=entries;busy=false;status.setText("Не все выбранные рестораны доступны за этот период. Измени выбор.");});return;
-                }
                 JSONArray keys=selection.isEmpty()?null:new JSONArray(selection);
                 JSONObject body=SalesApi.body("restaurant_keys",keys,"channel",screen==2?channel:"all");
                 String preset=p==0?"1d":p==2?"7d":p==3?"30d":"custom";
                 body.put("date_from",first.toString());body.put("date_to",last.toString());
                 if(screen==2)body.put("action","get");else{body.put("period",preset);if(p==0&&screen==0)body.put("live_turnover","include");}
                 JSONObject data=SalesApi.post(screen==2?SalesApi.Route.PLANS:SalesApi.Route.DASHBOARD,token,body).getJSONObject("data");
-                runOnUiThread(()->{if(run!=version)return;directory=entries;busy=false;current=data;status.setText("");render();});
+                runOnUiThread(()->{if(run!=version)return;busy=false;current=data;if(!picking){status.setText("");status.setVisibility(View.GONE);}render();});
             }catch(Exception e){runOnUiThread(()->failed(run,e));}
         });
     }
     private void failed(int generation,Exception e){
         if(generation!=version)return;busy=false;
         int n=e instanceof SalesApi.Failure?((SalesApi.Failure)e).code:0;
-        if(n==401||n==403){login("Сессия завершена или доступ к Sales отозван.");return;}
-        status.setText("Не удалось обновить данные. Проверь интернет и нажми «Обновить».");
+        if(n==401||n==403){vault.clear();login("Сессия завершена или доступ к Sales отозван.");return;}
+        status.setVisibility(View.VISIBLE);if(current==null&&pane!=null)pane.removeAllViews();status.setText("Не удалось обновить данные. Проверь интернет и нажми «Обновить».");
     }
     private void refreshLive(){
         if(busy||session==null||current==null)return;
@@ -251,7 +332,7 @@ public final class MainActivity extends Activity {
                     if(liveAmount==null || liveStamp==null || current==null)return;
                     JSONObject old=obj(obj(current,"overview"),"live_today");
                     if(!live.optString("date").equals(old.optString("date"))||!live.optString("closed_revision").equals(old.optString("closed_revision"))){showAndLoad();return;}
-                    liveAmount.setText(money(number(live,"turnover")));liveStamp.setText(updateText(live));status.setText("");
+                    liveAmount.setText(money(number(live,"turnover")));liveStamp.setText(updateText(live));if(!picking){status.setText("");status.setVisibility(View.GONE);}
                     try{current.getJSONObject("overview").put("live_today",live);}catch(JSONException ignored){}
                     if(channelPanel!=null){channelPanel.removeAllViews();renderChannels(channelPanel,array(live,"channels"),"sales");}
                 });
@@ -268,13 +349,47 @@ public final class MainActivity extends Activity {
         double d=now-prior;String text="Было "+(currency?money(prior):fmt(prior,0));
         return text+" · "+(d>0?"+":"")+fmt(d,currency?0:1)+(currency?" ₽":"")+(prior>0?" ("+(d>0?"+":"")+fmt(100*d/prior,1)+"%)":"");
     }
+    private String deltaOnly(Double value,Double prior,boolean currency){
+        if(value==null||prior==null)return "Нет сравнения";
+        double d=value-prior;
+        return (d>0?"+":d<0?"−":"")+fmt(Math.abs(d),0)+(currency?" ₽":" шт.")+
+            (prior>0&&d!=0?" · "+(d>0?"+":"−")+fmt(100*Math.abs(d)/prior,1)+"%":"");
+    }
+    private int trendColor(Double value,Double prior){return value==null||prior==null||value.doubleValue()==prior.doubleValue()?MUTED:value>prior?GREEN:RED;}
+    private String displayMetric(Double value,boolean currency){return currency?money(value):value==null?"Нет данных":fmt(value,0)+" шт.";}
     private LinearLayout metric(String title,Double value,Double prior,boolean currency){
-        LinearLayout m=col();pad(m,13);m.setBackground(bg(WHITE,14,true));
-        put(m,label(title,14,MUTED,true),0);put(m,label(currency?money(value):value==null?"Нет данных":fmt(value,0),23,INK,true),5);
-        put(m,label(compare(value,prior,currency),12,value==null||prior==null||Objects.equals(value,prior)?MUTED:value>prior?GREEN:RED,false),4);
+        LinearLayout m=col();pad(m,11);m.setMinimumHeight(dp(83));m.setGravity(Gravity.CENTER_VERTICAL);
+        m.setBackground(new android.graphics.drawable.RippleDrawable(ColorStateList.valueOf(0x20bc2335),bg(WHITE,13,true),null));
+        put(m,label(title+"  ›",13,MUTED,true),0);put(m,label(displayMetric(value,currency),21,INK,true),3);
+        put(m,label(deltaOnly(value,prior,currency),12,trendColor(value,prior),true),3);
+        m.setClickable(true);m.setFocusable(true);
+        m.setContentDescription(title+", "+displayMetric(value,currency)+", "+deltaOnly(value,prior,currency));
+        m.setOnClickListener(v->{
+            LinearLayout body=col();pad(body,19);
+            put(body,label("Выбранный период",13,MUTED,false),0);
+            put(body,label(displayMetric(value,currency),23,INK,true),5);
+            put(body,label("Ранее: "+displayMetric(prior,currency),15,MUTED,false),13);
+            put(body,label(deltaOnly(value,prior,currency),15,trendColor(value,prior),true),7);
+            new AlertDialog.Builder(this).setTitle(title).setView(body).setPositiveButton("Закрыть",null).show();
+        });
         return m;
     }
-    private String updateText(JSONObject live){String stamped=live.optString("loaded_at","");return stamped.isEmpty()?"Нет отметки о загрузке":"Последняя загрузка: "+stamped+" МСК";}
+    private LinearLayout compareCell(String text,Double amount){
+        LinearLayout cell=col();put(cell,label(text,11,MUTED,false),0);put(cell,label(money(amount),15,INK,true),3);return cell;
+    }
+    private LinearLayout comparisonCard(LinearLayout total,Double now,Double prior,int cutoff){
+        LinearLayout box=card(total,WHITE,10);
+        put(box,label("Сравнение",14,INK,true),0);
+        put(box,label(cutoff>=0?String.format(RU,"Оба дня до %02d:00 МСК",cutoff):"За выбранный период",12,MUTED,false),2);
+        TextView delta=label(deltaOnly(now,prior,true),12,trendColor(now,prior),true);
+        delta.setBackground(bg(trendColor(now,prior)==GREEN?0xffeaf5ee:trendColor(now,prior)==RED?LIGHT:0xffeef2f6,8,false));
+        delta.setPadding(dp(7),dp(5),dp(7),dp(5));
+        LinearLayout actual=compareCell(period==0?"Сегодня":"Текущий период",now), previous=compareCell("Ранее",prior);
+        if(spacious())row(box,5,actual,previous,delta);
+        else{row(box,5,actual,previous);put(box,delta,6);}
+        return box;
+    }
+    private String updateText(JSONObject live){String stamped=live.optString("loaded_at","");return stamped.isEmpty()?"Нет отметки о загрузке":"Последнее обновление: "+stamped+" МСК";}
     private LinearLayout channelPanel;
     private void render(){
         pane.removeAllViews();channelPanel=null;
@@ -282,23 +397,31 @@ public final class MainActivity extends Activity {
         JSONObject overview=obj(current,"overview"), prior=obj(overview,"previous_metrics"), live=obj(overview,"live_today");
         if(tab==1){restaurantRows(pane);return;}
         boolean hasLive=period==0&&live.has("date");
-        LinearLayout total=card(pane,LIGHT,10);put(total,label(hasLive?"Товарооборот сейчас":"Товарооборот за период",15,RED,true),0);
-        liveAmount=label(money(hasLive?number(live,"turnover"):overview.optBoolean("has_data")?number(overview,"total_sales"):null),35,INK,true);put(total,liveAmount,6);
-        liveStamp=label(hasLive?updateText(live):span(),13,MUTED,false);put(total,liveStamp,4);
+        LinearLayout total=card(pane,0xfff7f9fc,8);total.setBackground(bg(0xfff7f9fc,17,true));
+        TextView headline=label("Товарооборот",15,INK,true);if(hasLive)headline.setContentDescription("Товарооборот сейчас");put(total,headline,0);
+        liveAmount=label(money(hasLive?number(live,"turnover"):overview.optBoolean("has_data")?number(overview,"total_sales"):null),35,INK,true);put(total,liveAmount,5);
+        liveStamp=label(hasLive?updateText(live):span(),13,MUTED,false);put(total,liveStamp,3);
         int cutoff=overview.optInt("cutoff_hour",-1);
-        LinearLayout cmp=card(pane,WHITE,10);put(cmp,label(cutoff>=0?String.format(RU,"Сравнение: оба дня до %02d:00 МСК",cutoff):"Сравнение периодов",15,INK,true),0);
-        put(cmp,label(compare(overview.optBoolean("has_data")?number(overview,"total_sales"):null,number(prior,"total_sales"),true),14,MUTED,false),5);
-        row(pane,10,metric("Чеки",number(overview,"checks"),number(prior,"checks"),false),metric("Средний чек",number(overview,"avg_check"),number(prior,"avg_check"),true));
+        comparisonCard(total,overview.optBoolean("has_data")?number(overview,"total_sales"):null,number(prior,"total_sales"),cutoff);
+        put(pane,label("Показатели",17,INK,true),12);
+        row(pane,6,metric("Чеки",number(overview,"checks"),number(prior,"checks"),false),metric("Средний чек",number(overview,"avg_check"),number(prior,"avg_check"),true));
         JSONArray channels=array(current,"by_order_type");Double app=null,prevApp=null;
         for(int j=0;j<channels.length();j++){JSONObject item=channels.optJSONObject(j);if(item!=null&&"Приложение".equals(item.optString("type"))){app=number(item,"sales");prevApp=number(item,"previous_sales");break;}}
         View discount=metric("Скидки",number(overview,"discounts"),number(prior,"discounts"),true);
         if((app!=null&&app!=0)||(prevApp!=null&&prevApp!=0))row(pane,8,discount,metric("Приложение",app,prevApp,true));else put(pane,discount,8);
-        LinearLayout chart=card(pane,WHITE,12);put(chart,label("Динамика товарооборота",17,INK,true),0);
-        JSONArray points=array(obj(current,"turnover_chart"),"points");
+        LinearLayout chart=card(pane,WHITE,12);put(chart,label("Динамика ТО",17,INK,true),0);
+        JSONObject series=obj(current,"turnover_chart");JSONArray points=array(series,"points");
         if(points.length()==0)put(chart,label("Нет данных за выбранный период",14,MUTED,false),7);
         else{
-            Chart drawing=new Chart(points);put(chart,drawing,8);
-            put(chart,label("Бордовый: текущий период · серый: сравнение",13,MUTED,false),4);
+            Chart drawing=new Chart(points);
+            LinearLayout modes=new LinearLayout(this);
+            String units="hour".equals(series.optString("granularity"))||overview.optInt("period_days")==1?"По часам":"По дням";
+            Button interval=btn(units,!accumulated,()->{}), sum=btn("Накопительно",accumulated,()->{});
+            interval.setOnClickListener(v->{accumulated=false;interval.setTextColor(RED);sum.setTextColor(MUTED);drawing.invalidate();});
+            sum.setOnClickListener(v->{accumulated=true;interval.setTextColor(MUTED);sum.setTextColor(RED);drawing.invalidate();});
+            modes.addView(interval,new LinearLayout.LayoutParams(0,-2,1));modes.addView(sum,new LinearLayout.LayoutParams(0,-2,1));put(chart,modes,6);
+            put(chart,drawing,8);
+            put(chart,label("Красный: текущий период · синий: сравнение",12,MUTED,false),4);
             put(chart,btn("Данные графика",false,()->chartDetails(points)),8);
         }
         LinearLayout ch=card(pane,WHITE,12);put(ch,label("Структура продаж",17,INK,true),0);channelPanel=col();put(ch,channelPanel,0);
@@ -329,7 +452,7 @@ public final class MainActivity extends Activity {
         if(ordered.isEmpty())put(c,label("Нет данных за выбранный период",14,MUTED,false),8);
         for(JSONObject r:ordered){
             LinearLayout item=card(c,PAPER,8);put(item,label(r.optString("name"),16,INK,true),0);put(item,label(money(number(r,"total_sales")),19,INK,true),4);
-            final String key=r.optString("key");if(!key.isEmpty()&&!(selected.size()==1&&selected.contains(key)))put(item,btn("Открыть ресторан",false,()->{selected.clear();selected.add(key);tab=0;showAndLoad();}),5);
+            final String key=r.optString("key");if(!key.isEmpty()&&!(selected.size()==1&&selected.contains(key)))put(item,btn("Открыть ресторан",false,()->{selected.clear();selected.add(key);selectedName=r.optString("name");tab=0;showAndLoad();}),5);
         }
         if(period==0)put(c,label("В этом списке только завершённые часы. Сумма за открытый час входит в «Товарооборот сейчас».",13,MUTED,false),10);
     }
@@ -357,13 +480,21 @@ public final class MainActivity extends Activity {
         @Override protected void onDraw(Canvas c){
             float left=dp(4), right=getWidth()-dp(4), top=dp(8), bottom=getHeight()-dp(8);
             paint.setColor(LINE);paint.setStrokeWidth(dp(1));for(int j=0;j<4;j++){float y=top+(bottom-top)*j/3;c.drawLine(left,y,right,y,paint);}
-            double lower=0,upper=0;for(int i=0;i<items.length();i++){JSONObject o=items.optJSONObject(i);if(o==null)continue;for(double n:values(o))if(Double.isFinite(n)){lower=Math.min(lower,n);upper=Math.max(upper,n);}}
+            double lower=0,upper=0;double[] sums={0,0};double[][] plotted=new double[items.length()][2];
+            for(int i=0;i<items.length();i++){
+                JSONObject o=items.optJSONObject(i);double[] point=o==null?new double[]{Double.NaN,Double.NaN}:values(o);
+                for(int j=0;j<2;j++){double n=point[j];if(Double.isFinite(n)){
+                    if(accumulated){sums[j]+=n;n=sums[j];}
+                    lower=Math.min(lower,n);upper=Math.max(upper,n);
+                }plotted[i][j]=n;}
+            }
             if(upper==lower)upper=lower+1;float dx=(right-left)/Math.max(1,items.length()-1);
-            for(int j=1;j>=0;j--){paint.setColor(j==0?RED:0xff9a929b);paint.setStrokeWidth(dp(j==0?3:2));paint.setStrokeCap(Paint.Cap.ROUND);float oldX=0,oldY=0;boolean filled=false;
-                for(int i=0;i<items.length();i++){JSONObject o=items.optJSONObject(i);double n=o==null?Double.NaN:values(o)[j];
+            for(int j=1;j>=0;j--){paint.setColor(j==0?RED:0xff536f90);paint.setStrokeWidth(dp(j==0?3:2));paint.setStrokeCap(Paint.Cap.ROUND);
+                paint.setPathEffect(j==1?new DashPathEffect(new float[]{dp(4),dp(3)},0):null);float oldX=0,oldY=0;boolean filled=false;
+                for(int i=0;i<items.length();i++){double n=plotted[i][j];
                     if(!Double.isFinite(n)){filled=false;continue;}float x=left+dx*i,y=(float)(bottom-(bottom-top)*(n-lower)/(upper-lower));
                     if(filled)c.drawLine(oldX,oldY,x,y,paint);else c.drawCircle(x,y,dp(2),paint);oldX=x;oldY=y;filled=true;
-                }
+                }paint.setPathEffect(null);
             }
         }
     }

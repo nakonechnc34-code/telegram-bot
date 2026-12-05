@@ -53,6 +53,109 @@ def plan_nav():
 def start():
     shell('am','force-stop', PKG)
     shell('am','start','-W',PKG+'/ru.wokker.sales.MainActivity')
+trace_start = 0
+def read_trace():
+    logs=shell('logcat','-d','-s','WokkerSessionQA:I','*:S')
+    return re.findall(r'route=([A-Z_]+) state=(\w+)', logs)
+def trace_clear():
+    global trace_start
+    trace_start=len(read_trace())
+def trace_events():
+    return read_trace()[trace_start:]
+def verify_restore_auth_events():
+    events=trace_events()
+    assert events and events[0]==('DASHBOARD','start'), events
+    assert ('DASHBOARD','verified') in events, events
+    assert not any(route in ('LOGIN','RESTAURANTS','PLANS') for route,_ in events), events
+def set_fixture_flag(flag, enabled):
+    assert flag in ('offline','revoked')
+    path='files/qa-'+flag
+    if enabled:
+        shell('run-as',PKG,'mkdir','-p','files')
+        shell('run-as',PKG,'touch',path)
+        shell('run-as',PKG,'ls',path)
+    else:
+        shell('run-as',PKG,'rm','-f',path)
+def assert_restore_rejected(state):
+    events=trace_events()
+    assert events and events[0]==('DASHBOARD','start'), events
+    assert ('DASHBOARD',state) in events, events
+    assert ('DASHBOARD','verified') not in events, events
+    assert not any(route in ('LOGIN','RESTAURANTS','PLANS') for route,_ in events), events
+def assert_no_turnover_on_screen():
+    visible=nodes()
+    assert not any((desc('Последнее обновление:',exact=False)(n) or desc('Показатели')(n)) for n in visible), [
+        n.get('text') for n in visible if n.get('package')==PKG]
+def encrypted_session_only():
+    data=shell('run-as',PKG,'cat','shared_prefs/wokker_sales_vault_v1.xml')
+    root=ET.fromstring(data)
+    entries=list(root)
+    assert len(entries)==1 and entries[0].tag=='string' and entries[0].get('name')=='session'
+    record=entries[0].text
+    assert record and re.fullmatch(r'[A-Za-z0-9+/=]+\.[A-Za-z0-9+/=]+',record)
+    assert not any(raw in data for raw in ('qa-sales','FixturePass42','fixture-only-session-token42'))
+    check('session-only encrypted storage has no plaintext credentials')
+def restore_flow():
+    trace_clear()
+    start()
+    see('Последнее обновление: 15:03 МСК',scroll=True)
+    verify_restore_auth_events()
+    encrypted_session_only()
+    check('process restart opens authenticated dashboard only after server validation')
+    # The current screen is Overview; the button is not merely below the fold.
+    top()
+    for _ in range(10):
+        assert not any(desc('Выйти из Sales')(n) for n in nodes()), 'Logout leaked into Overview'
+        shell('input','swipe',W//2,int(H*.79),W//2,int(H*.28),180)
+    check('logout absent from Overview')
+def logout_flow():
+    hit('Ещё',cls='android.widget.Button')
+    see('Выйти из Sales',scroll=True)
+    snapshot('more')
+    hit('Выйти из Sales',scroll=True); see('Выйти из Sales?'); hit('Отмена')
+    see('Выйти из Sales',scroll=True); check('cancel logout in More')
+    hit('Выйти из Sales',scroll=True); hit('Выйти'); see('Продажи сети')
+    for _ in range(5):
+        if ('LOGOUT','complete') in trace_events(): break
+        see('Продажи сети')
+    else: raise AssertionError(trace_events())
+    trace_clear()
+    start()
+    see('Продажи сети')
+    assert not trace_events(), trace_events()
+    assert_no_turnover_on_screen()
+    check('explicit logout revokes session on server and clears persisted token')
+def login_valid():
+    see('Продажи сети')
+    text_to('Логин','qa-sales'); text_to('Пароль','FixturePass42')
+    hit('Войти',scroll=True); see('Последнее обновление: 15:03 МСК',scroll=True)
+def unavailable_sessions():
+    login_valid()
+    set_fixture_flag('offline',True)
+    trace_clear()
+    start()
+    see('Не удалось обновить данные.',scroll=True,exact=False)
+    assert_no_turnover_on_screen()
+    assert_restore_rejected('offline')
+    set_fixture_flag('offline',False)
+    trace_clear()
+    hit('Обновить',scroll=True)
+    see('Последнее обновление: 15:03 МСК',scroll=True)
+    verify_restore_auth_events()
+    check('offline relaunch hides analytics, then retries without a password')
+    set_fixture_flag('revoked',True)
+    trace_clear()
+    start()
+    see('Продажи сети')
+    see('Сессия завершена или доступ к Sales отозван.',scroll=True)
+    assert_restore_rejected('revoked')
+    assert_no_turnover_on_screen()
+    set_fixture_flag('revoked',False)
+    trace_clear()
+    start()
+    see('Продажи сети')
+    assert not trace_events(), trace_events()
+    check('revoked relaunch clears token and returns to login')
 def snapshot(name):
     items=nodes()
     xml=adb('exec-out','cat','/sdcard/wokker-qa.xml')
@@ -92,10 +195,10 @@ def login():
     see('Доступ к Sales не назначен.',scroll=True,exact=False); check('account without Sales role')
     text_to('Пароль','FixturePass42')
     hit('Войти',scroll=True)
-    see('Товарооборот сейчас',scroll=True)
+    see('Последнее обновление: 15:03 МСК',scroll=True)
     check('fixture login and current turnover')
 def run():
-    start(); login()
+    shell('pm','clear',PKG); start(); login()
     snapshot('overview')
     top()
     for day in ('Вчера','7 дней','30 дней','Сегодня'):
@@ -115,19 +218,34 @@ def run():
     hit('Применить'); see('Рестораны: 2',scroll=True); check('restaurant multiselect')
     hit('Рестораны: 2'); hit('Все рестораны',scroll=True); see('Все рестораны',scroll=True); check('reset restaurant filter')
     hit('Все рестораны'); hit('Беляево'); hit('Отмена'); see('Все рестораны',scroll=True); check('cancel pending selection')
-    hit('Обновить',scroll=True); see('Товарооборот сейчас',scroll=True); check('overview refresh')
-    hit('Данные графика',scroll=True,retries=12); see('Ранее:',exact=False); hit('Закрыть'); check('chart details and close')
+    hit('Обновить',scroll=True); see('Последнее обновление: 15:03 МСК',scroll=True); check('overview refresh')
+    for metric in ('Чеки','Средний чек','Скидки','Приложение'):
+        top()
+        tile=find(lambda n: n.get('content-desc','').startswith(metric+',') and n.get('clickable')=='true', 12, True)
+        tap(tile)
+        see('Выбранный период')
+        see('Ранее:',exact=False)
+        hit('Закрыть')
+        check('metric details '+metric)
+    hit('Накопительно',scroll=True,retries=12)
+    hit('По часам',scroll=True)
+    hit('Данные графика',scroll=True,retries=12); see('Ранее:',exact=False); hit('Закрыть'); check('chart modes and details')
+    hit('Рейтинг',cls='android.widget.Button')
+    see('Рабочий рейтинг ещё не подключён.',exact=False)
+    snapshot('rating')
+    check('ratings navigation and no synthetic production rating')
     hit('Рестораны',cls='android.widget.Button'); see('Товарооборот по ресторанам',scroll=True)
     snapshot('restaurants')
     hit('Открыть ресторан',scroll=True); see('Беляево',scroll=True); check('restaurant details')
     hit('Рестораны',cls='android.widget.Button'); see('Товарооборот по ресторанам',scroll=True)
-    back(); see('Товарооборот сейчас',scroll=True); check('Android Back restores overview')
-    hit('Рестораны',cls='android.widget.Button'); hit('Обзор',cls='android.widget.Button'); see('Товарооборот сейчас',scroll=True); check('overview navigation')
+    back(); see('Последнее обновление: 15:03 МСК',scroll=True); check('Android Back restores overview')
+    hit('Рестораны',cls='android.widget.Button'); hit('Обзор',cls='android.widget.Button'); see('Последнее обновление: 15:03 МСК',scroll=True); check('overview navigation')
     plan_nav(); hit('Касса',scroll=True); see('Касса',scroll=True); top(); hit('Весь ТО',scroll=True)
     see('Выполнение 84%',scroll=True); snapshot('plan')
     see('План равен нулю',scroll=True); check('read-only plan channels and zero plan')
-    hit('Выйти из Sales',scroll=True,retries=14); see('Выйти из Sales?'); hit('Отмена'); check('cancel logout')
-    hit('Выйти из Sales',scroll=True); hit('Выйти'); see('Продажи сети'); check('logout')
+    restore_flow()
+    logout_flow()
+    unavailable_sessions()
 if MODE=='normal':
     shell('wm','size','400x800'); shell('wm','density','160'); shell('settings','put','system','font_scale','1.0')
 else:

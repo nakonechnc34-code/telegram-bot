@@ -147,3 +147,83 @@ def week(actor_id, key, monday, *, today=None):
                 "can_edit":not privileged,"employees":employees,"roles":roles,
                 "fot_percent":settings["fot_percent"] if settings else None,
                 "days":output,"summary":summary,"warnings":warnings}
+
+
+def overview(actor_id,monday):
+    """Batch weekly status without querying hourly SALES or exposing employee IDs."""
+    _week_date(monday)
+    dates = [monday+timedelta(days=i) for i in range(7)]
+    with store.get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        privileged = _actor(cur,actor_id)
+        cur.execute("""SELECT r.key,r.name,s.fot_percent FROM restaurants r
+                       LEFT JOIN schedule_restaurant_settings s ON s.restaurant_key=r.key
+                       WHERE COALESCE(r.force_status,'open') <> 'closed'
+                         AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис'
+                         AND (%s OR r.territory_manager_id=%s)
+                       ORDER BY r.sort,r.name,r.key""",(privileged,actor_id))
+        rests = [dict(r) for r in cur.fetchall()]
+        keys = [r["key"] for r in rests]
+        if not keys:
+            return {"can_edit":not privileged,"restaurants":[]}
+        cur.execute("""SELECT restaurant_key,weekday,open_minute,close_minute
+                       FROM schedule_restaurant_hours WHERE restaurant_key=ANY(%s::text[])""",(keys,))
+        hours = {(r["restaurant_key"],r["weekday"]):(r["open_minute"],r["close_minute"]) for r in cur.fetchall()}
+        cur.execute("""SELECT restaurant_key,plan_date,amount FROM sales_daily_plans
+                       WHERE restaurant_key=ANY(%s::text[]) AND plan_date BETWEEN %s AND %s""",(keys,dates[0],dates[-1]))
+        plans = {(r["restaurant_key"],r["plan_date"]):r["amount"] for r in cur.fetchall()}
+        cur.execute("""SELECT p.id,r.hourly_rate,r.min_shift_minutes,r.max_shift_minutes,r.minimum_present
+                       FROM positions p LEFT JOIN schedule_role_rules r ON r.position_id=p.id
+                       WHERE NOT COALESCE(p.is_archived,FALSE) AND lower(btrim(p.name)) <> 'тайный гость'""")
+        roles = [dict(r) for r in cur.fetchall()]
+        rates = {r["id"]:r["hourly_rate"] for r in roles}
+        rules = {r["id"]:{k:r[k] for k in ("min_shift_minutes","max_shift_minutes","minimum_present")}
+                 for r in roles if r["minimum_present"] is not None}
+        cur.execute("""SELECT u.restaurant_key,u.user_id,p.id AS role_id
+                       FROM users u JOIN positions p ON lower(btrim(p.name))=lower(btrim(u.position))
+                       WHERE u.restaurant_key=ANY(%s::text[]) AND NOT COALESCE(u.is_fired,FALSE)
+                         AND NOT COALESCE(p.is_archived,FALSE) AND lower(btrim(p.name)) <> 'тайный гость'
+                         AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=u.user_id)""",(keys,))
+        allowed = {(r["restaurant_key"],r["user_id"],r["role_id"]) for r in cur.fetchall()}
+        cur.execute("""SELECT restaurant_key,work_date,revision,shifts FROM schedule_days
+                       WHERE restaurant_key=ANY(%s::text[]) AND work_date BETWEEN %s AND %s""",(keys,dates[0],dates[-1]))
+        stored = {(r["restaurant_key"],r["work_date"]):r for r in cur.fetchall()}
+        result = []
+        for rest in rests:
+            key = rest["key"]
+            days, warnings, day_states = [], [], []
+            saved_count = 0
+            for day in dates:
+                row = stored.get((key,day))
+                if row:
+                    saved_count += 1
+                period = hours.get((key,day.weekday()))
+                shifts = row["shifts"] if row else []
+                visible = all((key,s["employee_id"],s["role_id"]) in allowed for s in shifts)
+                if not period:
+                    warnings.append({"code":"missing_working_hours","date":day.isoformat()})
+                if not visible:
+                    warnings.append({"code":"unavailable_schedule_data","date":day.isoformat()})
+                if period and visible:
+                    days.append({"date":day,"open":period[0],"close":period[1],
+                                 "plan":plans.get((key,day)),"shifts":shifts})
+                day_states.append({"date":day,"saved":bool(row)})
+            summary = None
+            if len(days)==7:
+                try:
+                    summary = summarize_week(monday,days,rest["fot_percent"],rates,rules)
+                except ValueError:
+                    warnings.append({"code":"schedule_configuration_conflict"})
+            if summary:
+                warnings.extend({k:v for k,v in w.items() if k!="employee_id"} for w in summary["warnings"])
+            # Financial result is provisional until the entire week has been saved.
+            for state in day_states:
+                state["has_warnings"] = any(w.get("date")==state["date"].isoformat() for w in warnings)
+            status = ("not_created" if saved_count==0 else "needs_attention" if warnings
+                      else "ready" if saved_count==7 else "in_progress")
+            result.append({"key":key,"name":rest["name"],"saved_days":saved_count,"status":status,
+                           "days":day_states,"warnings":warnings,"warning_count":len(warnings),
+                           "fot":{"budget":summary["budget"],"scheduled_cost":summary["scheduled_cost"],
+                                  "difference":summary["difference"],"scheduled_percent":summary["scheduled_percent"],
+                                  "complete":saved_count==7} if summary else None})
+        return {"can_edit":not privileged,"restaurants":result}

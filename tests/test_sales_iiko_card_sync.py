@@ -72,7 +72,32 @@ def test_fast_interval_is_opt_in_for_exactly_one_card():
     assert worker._card_interval("a", "") == 600
     assert worker._card_interval("a", "a") == 60
     assert worker._card_interval("b", "a") == 600
+    assert worker._card_interval("a", "", fast_all=True) == 60
+    assert worker._card_interval("b", "a", fast_all=True) == 60
     assert worker._MINIMUM_LEASE_SECONDS > worker.FAST_INTERVAL_SECONDS
+
+
+def test_minute_network_staggers_starts_across_both_slots():
+    async def scenario():
+        clock = [0.0]
+        started = []
+
+        async def sleep(seconds):
+            await asyncio.sleep(0)
+            clock[0] += seconds
+
+        pacer = worker._StartPacer(clock=lambda: clock[0], sleep=sleep)
+
+        async def job(key):
+            await pacer.wait()
+            started.append((key, clock[0]))
+            await asyncio.sleep(0)
+
+        await worker._run_sweep(tuple(range(14)), job)
+        assert [key for key, _ in started] == list(range(14))
+        assert [t for _, t in started] == list(range(0, 42, 3))
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("header,seconds", [
@@ -441,6 +466,29 @@ def test_automatic_cards_preserve_excel_and_incomplete_provider_results(monkeypa
                 """)
                 assert await worker._claim(pool, "b", None, None) is None
                 assert await pool.fetchval("SELECT sum(total_amount) FROM sales_records WHERE sale_date=$1", DAY) == Decimal("20.40")
+                await due()
+
+                class LimitWhileWaiting:
+                    async def wait(self):
+                        await pool.execute("""
+                            UPDATE sales_iiko_schedule SET state='rate_limited',next_attempt=NOW()+INTERVAL '3 minutes'
+                            WHERE restaurant_key='a'
+                        """)
+
+                def must_not_call(point, day):
+                    pytest.fail("A shared pause was acquired while this slot waited to start.")
+
+                await pool.execute("""
+                    INSERT INTO restaurant_integrations(restaurant_key,iiko_name,iiko_code)
+                    VALUES ('b','Другая точка','Б')
+                """)
+                assert await worker.run_card_once(
+                    pool, iiko.RestaurantCard("b", "Другая точка", "Б"), DAY,
+                    save_records=sales._save_records, recalc_summary=sales._recalc_summary,
+                    fetch=must_not_call, interval=60, pacer=LimitWhileWaiting(),
+                ) == "rate_paused"
+                await pool.execute("DELETE FROM sales_iiko_schedule WHERE restaurant_key='b'")
+                await pool.execute("DELETE FROM restaurant_integrations WHERE restaurant_key='b'")
                 await due()
                 older_day = previous_day - timedelta(days=1)
 

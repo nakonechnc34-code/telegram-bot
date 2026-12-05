@@ -794,7 +794,7 @@
         const widgetGrid=DOM.content.querySelector('.sales-chart-filter-layout'),widgets=new Map(Array.from(widgetGrid.querySelectorAll('[data-widget]')).map(w=>[w.dataset.widget,w]));
         const bar=document.createElement('div');bar.className='executive-layout-toolbar';
         bar.innerHTML='<div class="executive-profile-bar"><label>Рабочее пространство <select class="form-input" id="executive-profile-select"></select></label><button type="button" class="btn btn-secondary" id="executive-customize" aria-expanded="false"><svg class="sales-action-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h8m4 0h4M4 17h4m4 0h8M14 4v6M10 14v6"/></svg>Настроить дашборд</button></div><div class="executive-layout-options" hidden></div>';
-        grid.before(bar);
+        widgetGrid.before(bar);
         const toggle=bar.querySelector('#executive-customize'), options=bar.querySelector('.executive-layout-options'), profileSelect=bar.querySelector('#executive-profile-select');
         const actions=document.querySelector('.v47-page-actions');actions.querySelector('#executive-customize')?.remove();actions.querySelector('.v47-workspace-select')?.remove();
         const profileControl=profileSelect.closest('label');profileControl.className='v47-workspace-select';profileControl.replaceChildren(profileSelect);profileSelect.setAttribute('aria-label','Рабочее пространство');actions.prepend(profileControl,toggle);
@@ -805,7 +805,19 @@
         profileSelect.onchange=()=>{if(editing)executiveSave(layout);switchProfile(profileSelect.value);};
 
         let editing=false, dragged=null;
-        const apply=()=>{layout.order.forEach(id=>{const c=cards.get(id);if(c){grid.append(c);c.hidden=!editing&&layout.hidden.includes(id);c.draggable=editing;c.classList.toggle('executive-editable',editing);const detail=c.querySelector('.executive-metric-open');if(detail)detail.disabled=editing;}});const chart=DOM.content.querySelector('.sales-chart-filter-layout');if(chart){chart.dataset.chartSize=layout.chartSize;chart.dataset.chartWidth=layout.chartWidth;layout.widgets.forEach(id=>{const w=widgets.get(id);if(w){chart.append(w);w.hidden=!editing&&layout.hiddenWidgets.includes(id);w.classList.toggle('v47-wide',layout.wideWidgets.includes(id));w.classList.toggle('v47-editing',editing);w.draggable=editing;}});}grid.closest('.v47-overview').classList.toggle('v47-compact',layout.compact);};
+        const apply=()=>{layout.order.forEach(id=>{const c=cards.get(id);if(c){grid.append(c);c.hidden=!editing&&layout.hidden.includes(id);c.draggable=editing;c.classList.toggle('executive-editable',editing);const detail=c.querySelector('.executive-metric-open');if(detail)detail.disabled=editing;}});const overview=grid.closest('.v47-overview'),chart=widgetGrid;
+            chart.dataset.chartSize=layout.chartSize;chart.dataset.chartWidth=layout.chartWidth;
+            const visible=[];
+            layout.widgets.forEach(id=>{const w=widgets.get(id);if(w){chart.append(w);w.hidden=!editing&&layout.hiddenWidgets.includes(id);w.classList.toggle('v47-wide',layout.wideWidgets.includes(id));w.classList.toggle('v47-editing',editing);w.draggable=editing;if(!w.hidden)visible.push(w);}});
+            const first=visible[0], second=visible[1];
+            const span=w=>!w?0:w.classList.contains('v47-wide')||(w.dataset.widget==='trend'&&layout.chartWidth==='wide')?12:
+                ['trend','ranking'].includes(w.dataset.widget)?8:4;
+            const rowEnd=second&&span(first)+span(second)<=12?second:first;
+            if(rowEnd)rowEnd.after(grid);else chart.prepend(grid);
+            const focus=overview.querySelector('.v47-focus-summary');
+            focus.hidden=!editing&&layout.hidden.includes('sales');
+            focus.querySelectorAll('[data-focus-comparison]').forEach(n=>{n.hidden=!editing&&layout.hidden.includes('change');});
+            overview.classList.toggle('v47-compact',layout.compact);};
         const refresh=()=>{
             options.replaceChildren();
             layout.order.forEach(id=>{
@@ -1307,13 +1319,27 @@
             const widgets=executiveOverviewWidgets(data);
             const missingMetric=o.has_iiko_revenue?'Нет данных':'—';
             const live = o.live_today;
+            const priorTotal=prior.total_sales??null;
+            const difference=total==null||priorTotal==null?null:total-priorTotal;
+            const percent=difference!=null&&priorTotal>0?difference/priorTotal*100:null;
+            const changeTone=difference>0?'positive':difference<0?'negative':'';
+            const amount=v=>v==null?'Нет данных':money(v);
+            const withSign=(n,format)=>(n>0?'+':'')+format(n);
+            const focusSummary='<section class="v47-focus-summary" aria-label="Сводка товарооборота">'+
+                '<div class="v47-focus-total"><h2>Чистый товарооборот</h2><strong>'+amount(total)+'</strong></div>'+
+                '<div data-focus-comparison><h3>К прошлому периоду</h3><div class="v47-focus-change '+changeTone+'"><strong>'+
+                (difference==null?'Нет данных':withSign(difference,money))+'</strong>'+
+                (percent==null?'':'<span>'+withSign(percent,v=>new Intl.NumberFormat('ru-RU',{style:'percent',maximumFractionDigits:1}).format(v/100))+'</span>')+'</div></div>'+
+                '<div data-focus-comparison><h3>Прошлый период</h3><strong>'+amount(priorTotal)+'</strong></div></section>';
             DOM.content.innerHTML=
                 '<div class="sales-v2-dashboard v47-overview">'+
                 (live?'<section class="v47-live-turnover" id="v47-live-turnover" aria-label="Товарооборот сегодня"><div><h2>Товарооборот сегодня</h2><p>С начала дня, включая текущий час</p></div><div class="v47-live-amount"><strong>'+
                     (live.turnover==null?'Нет данных':money(live.turnover))+'</strong><small>'+esc(liveTurnoverText(live))+'</small></div></section>':'')+
                  
                 '<div class="executive-comparison-note v47-comparison"><strong>Текущий период: '+esc(availableDates)+(o.cutoff_hour==null?'':' · до '+String(o.cutoff_hour).padStart(2,'0')+':00 МСК')+'</strong><span>Сравнение: '+esc(prior.date_from?formatDate(prior.date_from)+(prior.date_to&&prior.date_to!==prior.date_from?' — '+formatDate(prior.date_to):''):'Нет данных о периоде сравнения')+(o.cutoff_hour==null?'':' · до '+String(o.cutoff_hour).padStart(2,'0')+':00 МСК')+'</span></div>'+
-                '<div class="sales-v2-kpis sales-v4-kpis sales-compact-kpis">'+
+                focusSummary+
+                '<div class="sales-chart-filter-layout">'+
+                '<div class="sales-v2-kpis sales-v4-kpis sales-compact-kpis" role="group" aria-label="Показатели продаж">'+
                   kpi('sales','₽','Чистый товарооборот',total==null?'—':money(total),'к предыдущему периоду',comparison(total,prior.total_sales,money),total)+
                   kpi('change','↗','Изменение ТО',total==null||prior.total_sales==null?'—':money(total-prior.total_sales),'Было '+(prior.total_sales==null?'—':money(prior.total_sales)),'',total==null||prior.total_sales==null?null:total-prior.total_sales)+
                   kpi('hall','₽','Продажи в зале',total==null?'—':money(orderTypes.find(r=>r.type==='Зал')?.sales||0),hallShare==null?'Доля зала: —':hallShare.toFixed(1)+'% от товарооборота',comparison(total==null?null:(orderTypes.find(r=>r.type==='Зал')?.sales||0),prior.hall_sales,money),total==null?null:(orderTypes.find(r=>r.type==='Зал')?.sales||0))+
@@ -1322,7 +1348,6 @@
                   kpi('average','▤','Средний чек',o.avg_check==null?missingMetric:money(o.avg_check),'',comparison(o.avg_check,prior.avg_check,money),o.avg_check)+
                   kpi('discounts','%','Скидки',o.discounts==null?missingMetric:money(o.discounts),o.discounts==null||total==null||total+o.discounts<=0?'Нет данных о доле':(100*o.discounts/(total+o.discounts)).toFixed(1)+'% от ТО до скидок',comparison(o.discounts,prior.discounts,money),o.discounts)+
                 '</div>'+
-                '<div class="sales-chart-filter-layout">'+
                 '<section class="sales-v2-panel sales-leading-chart v47-widget" data-widget="trend"><div class="v47-panelhead"><div><h3>Динамика товарооборота</h3><p>'+esc(availableDates)+'</p></div></div>'+
                 '<div class="executive-chart-mode v47-chart-tools"><div class="v47-chart-segments" role="group" aria-label="Показатель графика"><span>Показатель:</span><button type="button" data-v47-metric="sales" aria-pressed="true">ТО</button><button type="button" data-v47-metric="checks" aria-pressed="false">Чеки</button><button type="button" data-v47-metric="discounts" aria-pressed="false">Скидки</button></div><div class="v47-chart-segments v47-chart-mode-segments" role="group" aria-label="Режим графика"><button type="button" data-v47-mode="cumulative" aria-pressed="true">Накопительно</button><button type="button" data-v47-mode="interval" aria-pressed="false">'+(turnoverChart.granularity==='hour'?'По часам':'По дням')+'</button></div><select hidden aria-label="Показатель графика" id="v47-chart-metric"><option value="sales">Товарооборот</option><option value="checks">Чеки</option><option value="discounts">Скидки</option></select><select hidden aria-label="Режим графика" id="exec-chart-mode"><option value="cumulative" selected>Накопительно</option><option value="interval">'+(turnoverChart.granularity==='hour'?'По часам':'По дням')+'</option></select></div><span id="exec-chart-mode-note" class="sales-v2-muted v47-sr-only"></span>'+
                 '<div class="sales-chart-switches"><label><input type="checkbox" data-sales-chart-series="total" checked> Общий ТО</label><label><input type="checkbox" data-sales-chart-series="hall"> Зал</label><label><input type="checkbox" data-sales-chart-series="delivery"> Доставка</label><label><input type="checkbox" data-sales-chart-series="previous" '+(turnoverChart.previous_has_data?'checked':'disabled')+'> '+esc(turnoverChart.comparison_label||'Аналогичный период')+'</label></div>'+

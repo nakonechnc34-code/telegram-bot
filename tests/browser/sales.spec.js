@@ -1179,3 +1179,38 @@ test('Unified restaurant picker is usable on a narrow phone', async ({page})=>{
   await expect(panel).toBeHidden();
   await expect(picker).toBeFocused();
 });
+
+test('Sales overview leads with comparable turnover and preserves detailed cards', async ({page})=>{
+  await page.setViewportSize({width:1440,height:900});
+  await openSales(page);
+  let current=300000, prior=296000;
+  await page.route('**/api/sales/dashboard',route=>route.fulfill({json:{success:true,data:{
+    overview:{total_sales:current,has_data:current!==null,checks:750,discounts:17300,
+      previous_metrics:{total_sales:prior}},imports:[]
+  }}}));
+  await page.reload();
+  const focus=page.getByRole('region',{name:'Сводка товарооборота'});
+  const graph=page.locator('.sales-leading-chart');
+  const metrics=page.getByRole('group',{name:'Показатели продаж'});
+  await expect(focus).toContainText(/300\s?000/);
+  await expect(focus).toContainText(/\+4\s?000/);
+  await expect(focus).toContainText('+1,4');
+  await expect(metrics).toContainText('Количество чеков');
+  await expect(metrics).toContainText('Скидки');
+  expect((await graph.boundingBox()).y).toBeLessThan((await metrics.boundingBox()).y);
+  expect((await page.locator('#sales-turnover-chart').boundingBox()).y).toBeLessThan(800);
+  await page.locator('#executive-customize').click();
+  await page.getByLabel('Чистый товарооборот',{exact:true}).uncheck();
+  await page.getByRole('button',{name:'Готово',exact:true}).click();
+  await expect(focus).toBeHidden();
+  await expect(graph).toBeVisible();
+
+  await page.evaluate(()=>localStorage.clear());
+  current=0; prior=null;
+  await page.reload();
+  await expect(focus.locator('.v47-focus-total strong')).toHaveText(/0\s?₽/);
+  await expect(focus.locator('.v47-focus-change')).toHaveText('Нет данных');
+  current=null;
+  await page.reload();
+  await expect(focus.locator('.v47-focus-total strong')).toHaveText('Нет данных');
+});

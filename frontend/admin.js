@@ -41,9 +41,25 @@ function toast(text, type) {
     const el = document.createElement('div');
     el.className = 'toast' + (type ? ' ' + type : '');
     el.textContent = text;
+    el.setAttribute('role', type === 'error' ? 'alert' : 'status');
     container.appendChild(el);
-    setTimeout(() => { el.style.opacity = '0'; el.style.transition = 'opacity 0.3s'; }, 2600);
+    setTimeout(() => el.classList.add('toast-exiting'), 2600);
     setTimeout(() => el.remove(), 3000);
+}
+
+function beginAdminSave(button, pendingText='Сохраняю…') {
+    if (!button?.isConnected || button.disabled) return null;
+    const label=button.textContent;
+    button.disabled=true;
+    button.classList.add('workspace-save-pending');
+    button.setAttribute('aria-busy','true');
+    button.textContent=pendingText;
+    return ()=>{
+        button.disabled=false;
+        button.classList.remove('workspace-save-pending');
+        button.removeAttribute('aria-busy');
+        button.textContent=label;
+    };
 }
 
 function fmtDate(iso, withTime) {
@@ -723,7 +739,7 @@ async function openAddUser() {
             </section>
             <p class="user-create-error" id="user-error" role="alert"></p>
         </form>
-    `, `<button class="btn btn--ghost" type="button" id="user-create-cancel">Отмена</button><button class="btn btn--primary" type="submit" form="user-create-form" id="user-save">Создать сотрудника</button>`, {wide:true});
+    `, `<p class="user-create-ready" id="user-create-ready" role="status" hidden>✓ Обязательные поля заполнены</p><button class="btn btn--ghost" type="button" id="user-create-cancel">Отмена</button><button class="btn btn--primary" type="submit" form="user-create-form" id="user-save">Создать сотрудника</button>`, {wide:true});
     $('modal-box').classList.add('user-create-modal');
     const form=$('user-create-form'), save=$('user-save'), errEl=$('user-error'), fullName=$('user-full-name'), password=$('user-password');
     const guestInfo = () => { $('user-guest-info').hidden = $('user-position').value.trim().toLocaleLowerCase('ru') !== 'тайный гость'; };
@@ -736,18 +752,20 @@ async function openAddUser() {
     for(const field of [fullName,password])field.addEventListener('input',()=>{
         if(field.value.trim()&&field.getAttribute('aria-invalid')==='true')setFieldError(field,false);
     });
-    let pending=false;
+    const ready=$('user-create-ready');
+    form.addEventListener('input',()=>{ready.hidden=!(fullName.value.trim()&&password.value);});
     const isCurrent=()=>form.isConnected&&$('modal-overlay').classList.contains('show')&&getToken()===token;
     fullName.focus();
     form.addEventListener('submit',async event=>{
         event.preventDefault();
-        if(pending||!isCurrent())return;
+        if(save.disabled||!isCurrent())return;
         errEl.textContent='';
         const fn=fullName.value.trim(),pw=password.value;
         setFieldError(fullName,!fn);setFieldError(password,!pw);
         if(!fn||!pw){(!fn?fullName:password).focus();return;}
-        pending=true;
-        form.setAttribute('aria-busy','true');save.disabled=true;save.textContent='Создаю…';
+        const reset=beginAdminSave(save, 'Создаю…');
+        if(!reset)return;
+        form.setAttribute('aria-busy','true');
         try {
             await api('/api/admin/user/create', {
                 full_name: fn, password: pw, phone: $('user-phone').value.trim(),
@@ -762,7 +780,7 @@ async function openAddUser() {
             if(isCurrent()) { password.value='';closeModal(); }
             if($('page-content').dataset.page==='users')loadUsers();
         } catch (e) { if(isCurrent())errEl.textContent='Ошибка: '+e.message; }
-        finally { if(isCurrent()){pending=false;form.removeAttribute('aria-busy');save.disabled=false;save.textContent='Создать сотрудника';} }
+        finally { form.removeAttribute('aria-busy');reset(); }
     });
 }
 
@@ -810,7 +828,10 @@ async function openEditUser(uid) {
     };
     $('ed-position').addEventListener('change',refreshGuestControl);
     refreshGuestControl();
-    $('ed-save').addEventListener('click', async () => {
+    const editSave=$('ed-save'), editToken=getToken(), editRevision=workspaceFormRevision;
+    const editIsCurrent=()=>editSave.isConnected&&editToken===getToken()&&editRevision===workspaceFormRevision;
+    editSave.addEventListener('click', async () => {
+        if(!editIsCurrent()||editSave.disabled)return;
         const errEl = $('ed-error'); errEl.textContent = '';
         const updates = {
             full_name: $('ed-full-name').value.trim(),
@@ -827,11 +848,17 @@ async function openEditUser(uid) {
         const pw = $('ed-password').value; if (pw) updates.password = pw;
         if (isSuperAdmin() && !user.is_super_admin && $('ed-isadmin').checked!==!!user.is_admin) updates.is_admin = $('ed-isadmin').checked;
         if (guestSelected() && $('ed-guest-control')) updates.guest_control_access = $('ed-guest-control').checked;
+        const reset=beginAdminSave(editSave);
+        if(!reset)return;
         try {
             await api('/api/admin/user/update', { user_id: uid, updates });
+            if(editToken!==getToken())return;
             clearCache();
-            toast('Сохранено', 'success'); closeModal(); loadUsers();
-        } catch (e) { errEl.textContent = 'Ошибка: ' + e.message; }
+            toast('Сохранено', 'success');
+            if(editIsCurrent())closeModal();
+            if($('page-content').dataset.page==='users')loadUsers();
+        } catch (e) { if(editIsCurrent())errEl.textContent = 'Ошибка: ' + e.message; }
+        finally { reset(); }
     });
 }
 
@@ -997,11 +1024,16 @@ async function loadMedbooks(options = {}) {
 
 async function openEditMedbook(uid) {
     if (!hasPerm('medbook_edit')) { toast('Нет права', 'error'); return; }
+    const token=getToken(), revision=workspaceFormRevision, page=$('page-content').dataset.page;
     let user, medbook, doctors = [], tests = [], vaccines = [];
     try {
         const d = await api('/api/admin/medbook/get', { user_id: uid });
         user = d.user; medbook = d.medbook || {}; doctors = d.doctors || []; tests = d.tests || []; vaccines = d.vaccines || [];
-    } catch (e) { toast('Ошибка: ' + e.message, 'error'); return; }
+    } catch (e) {
+        if(token===getToken()&&revision===workspaceFormRevision)toast('Ошибка: ' + e.message, 'error');
+        return;
+    }
+    if(token!==getToken()||revision!==workspaceFormRevision||!hasPerm('medbook_edit')||$('page-content').dataset.page!==page)return;
 
     const renderSection = (list, source) => list.map(item => {
         const dateStr = (medbook[source] && medbook[source][item.id]) || '';
@@ -1017,29 +1049,42 @@ async function openEditMedbook(uid) {
             ${status ? `<div class="form-hint med-status ${item.required ? 'error' : ''}">${status}</div>` : ''}</div>`;
     }).join('');
 
+    const section=(title, list, source)=>`<section class="admin-med-section" aria-labelledby="admin-med-${source}">
+        <h4 id="admin-med-${source}">${title}</h4>
+        ${renderSection(list, source)||'<p class="form-hint">Нет записей в справочнике</p>'}
+    </section>`;
     openModal('Медкнижка: ' + (user.full_name||''), `
-        <div style="margin-bottom:20px; font-size:15px;"><strong>${esc(user.full_name||'—')}</strong> — ${esc(user.position||'')}</div>
-        <div class="form-hint" style="margin-bottom:12px; color:var(--primary);">Формат даты: ДД.ММ.ГГГГ</div>
-        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:20px;">
-            <div><h4 style="margin-bottom:12px;color:var(--primary); font-size:14px;">Врачи</h4>${renderSection(doctors, 'doctors')}</div>
-            <div><h4 style="margin-bottom:12px;color:var(--blue); font-size:14px;">Анализы</h4>${renderSection(tests, 'tests')}</div>
-            <div><h4 style="margin-bottom:12px;color:var(--green); font-size:14px;">Прививки</h4>${renderSection(vaccines, 'vaccines')}</div>
+        <div class="admin-med-caption">${esc(user.position||'Медицинские записи сотрудника')} · Формат даты: ДД.ММ.ГГГГ</div>
+        <div class="admin-med-grid" id="admin-med-edit">
+            ${section('Врачи',doctors,'doctors')}
+            ${section('Анализы',tests,'tests')}
+            ${section('Прививки',vaccines,'vaccines')}
         </div>
-        <div class="form-hint error" id="med-error"></div>
-    `, `<button class="btn btn--ghost" onclick="closeModal()">Отмена</button><button class="btn btn--primary" id="med-save">Сохранить</button>`);
-
-    $('med-save').addEventListener('click', async () => {
+        <p class="form-hint error" id="med-error" role="alert"></p>
+    `, `<button class="btn btn--ghost" onclick="closeModal()">Отмена</button><button class="btn btn--primary" id="med-save">Сохранить</button>`, {wide:true});
+    $('modal-box').classList.add('admin-med-modal');
+    const save=$('med-save'), fields=$('admin-med-edit'), editRevision=workspaceFormRevision;
+    const isCurrent=()=>save.isConnected&&editRevision===workspaceFormRevision&&token===getToken();
+    fields.querySelector('.med-date')?.focus({preventScroll:true});
+    save.addEventListener('click', async () => {
+        if(!isCurrent()||save.disabled)return;
         const errEl = $('med-error'); errEl.textContent = '';
         const mb = { doctors: {}, tests: {}, vaccines: {} };
-        document.querySelectorAll('.med-date').forEach(inp => {
+        fields.querySelectorAll('.med-date').forEach(inp => {
             const src = inp.dataset.src, id = inp.dataset.id, val = inp.value.trim();
             if (val) { if (!mb[src]) mb[src] = {}; mb[src][id] = val; }
         });
+        const reset=beginAdminSave(save);
+        if(!reset)return;
         try {
             await api('/api/admin/medbook/save', { user_id: uid, medbook: mb });
+            if(token!==getToken())return;
             clearCache();
-            toast('Медкнижка сохранена', 'success'); closeModal(); loadMedbooks();
-        } catch (e) { errEl.textContent = 'Ошибка: ' + e.message; }
+            toast('Медкнижка сохранена', 'success');
+            if(isCurrent())closeModal();
+            if($('page-content').dataset.page==='medbooks')loadMedbooks();
+        } catch (e) { if(isCurrent())errEl.textContent = 'Ошибка: ' + e.message; }
+        finally { reset(); }
     });
 }
 
@@ -1107,7 +1152,8 @@ async function openMedReference(type, item = null) {
                 errEl.textContent = 'Выберите хотя бы одно гражданство'; return;
             }
         } else payload.required = $('med-dir-required').checked;
-        save.disabled = true;
+        const reset=beginAdminSave(save);
+        if(!reset)return;
         try {
             await api('/api/admin/medbook/reference/' + (item ? 'update' : 'add'), payload);
             clearCache();
@@ -1117,7 +1163,7 @@ async function openMedReference(type, item = null) {
         } catch (e) {
             errEl.textContent = e.message === 'invalid_citizenships'
                 ? 'Список гражданств изменился. Откройте настройки анализа заново.' : 'Ошибка: ' + e.message;
-        } finally { save.disabled = false; }
+        } finally { reset(); }
     });
 }
 

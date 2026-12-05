@@ -200,20 +200,14 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams nameP=new LinearLayout.LayoutParams(0,-2,1);nameP.setMarginStart(dp(9));
         header.addView(label("WOKKER Sales",19,INK,true),nameP);put(area,header,0);
     }
-    private void divider(LinearLayout parent,int gap){
-        View line=new View(this);line.setBackgroundColor(LINE);
-        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,dp(1));p.topMargin=dp(gap);parent.addView(line,p);
-    }
     private void showAndLoad(){
         if(session==null)return;
         ++version;busy=false;picking=false;rootDrawn=true;shown=tab<=2?query():null;current=snapshots.get(shown);liveAmount=null;liveStamp=null;prepare();
-        brand();divider(area,11);
-        if(tab!=0)put(area,label(TABS[tab],26,INK,true),10);
         if(tab<=2){
-            LinearLayout dates=col();pad(dates,3);dates.setBackground(bg(0xffedf2f7,14,false));
+            LinearLayout dates=col();pad(dates,4);dates.setBackground(bg(0xffeaf0f6,15,false));
             if(spacious())segments(dates,0,0,5);
             else{segments(dates,0,0,3);segments(dates,3,3,5);}
-            put(area,dates,10);
+            put(area,dates,0);
             if(period==4)put(area,label(span(),12,MUTED,false),5);
             LinearLayout scope=new LinearLayout(this);scope.setGravity(Gravity.CENTER_VERTICAL);
             Button filter=btn(pickerLabel(),false,this::picker);filter.setGravity(Gravity.CENTER_VERTICAL|Gravity.START);
@@ -238,10 +232,10 @@ public final class MainActivity extends Activity {
         }shell.addView(nav,new LinearLayout.LayoutParams(-1,dp(60)));
         if(tab<=2){if(current!=null)render(false);else placeholders();load(false);}
         else if(tab==3){
-            LinearLayout c=card(pane,WHITE,14);put(c,label("Рейтинг продаж",18,INK,true),0);
+            LinearLayout c=card(pane,WHITE,14);put(c,label("Пока недоступно",18,INK,true),0);
             put(c,label("Рабочий рейтинг ещё не подключён. Тестовые цифры здесь не показываем.",15,MUTED,false),6);
         }else{
-            LinearLayout c=card(pane,WHITE,14);put(c,label("Аккаунт Sales",18,INK,true),0);
+            LinearLayout c=card(pane,WHITE,14);put(c,label("Аккаунт",18,INK,true),0);
             put(c,label("Права и рестораны назначает администратор WOKKER.",14,MUTED,false),6);
             put(c,btn("Выйти из Sales",false,()->new AlertDialog.Builder(this).setTitle("Выйти из Sales?").setNegativeButton("Отмена",null).setPositiveButton("Выйти",(d,w)->logout()).show()),15);
         }
@@ -263,11 +257,13 @@ public final class MainActivity extends Activity {
             Button b=btn(PERIODS[i],false,()->{if(i==4)chooseDates();else if(period!=i){period=i;showAndLoad();}});
             b.setSelected(i==period);
             b.setTextSize(12);b.setTextColor(i==period?INK:MUTED);
+            b.setStateListAnimator(null);
             if(i==period)b.setTypeface(Typeface.DEFAULT,Typeface.BOLD);
             b.setPadding(dp(3),dp(4),dp(3),dp(4));
             b.setBackground(new android.graphics.drawable.RippleDrawable(ColorStateList.valueOf(0x18233855),
                 bg(i==period?WHITE:android.graphics.Color.TRANSPARENT,11,i==period),bg(WHITE,11,false)));
             LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,i==4?1.27f:1f);
+            if(p>first)lp.setMarginStart(dp(2));
             group.addView(b,lp);
         }
         put(parent,group,gap);

@@ -42,7 +42,7 @@ final class SalesApi {
     static JSONObject post(Route route, String token, JSONObject input) throws Exception {
         trace(route, "start");
         if (route == Route.DASHBOARD && !"only".equals(input.optString("live_turnover")) && flagged("slow")) {
-            for (int i=0;i<100 && flagged("slow");i++) Thread.sleep(100);
+            for (int i=0;i<220 && flagged("slow");i++) Thread.sleep(100);
         }
         if (route != Route.LOGIN && route != Route.LOGOUT) {
             if (flagged("offline")) {

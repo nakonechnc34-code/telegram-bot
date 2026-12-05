@@ -112,6 +112,7 @@ def logout_flow():
     hit('Ещё',cls='android.widget.Button')
     see('Выйти из Sales',scroll=True)
     snapshot('more')
+    assert_no_repeated_header(); snapshot('account')
     hit('Выйти из Sales',scroll=True); see('Выйти из Sales?'); hit('Отмена')
     see('Выйти из Sales',scroll=True); check('cancel logout in More')
     hit('Выйти из Sales',scroll=True); hit('Выйти'); see('Продажи сети')
@@ -179,6 +180,13 @@ def snapshot(name):
             if min(xb,xd)-max(xa,xc)>2 and min(yb,yd)-max(ya,yc)>2:
                 raise AssertionError('Text leaf rectangles overlap: '+str((a.attrib,b.attrib)))
     check('visible text bounds '+name)
+def assert_no_repeated_header():
+    visible=nodes()
+    captions={'WOKKER Sales','Обзор продаж','Рестораны','План и факт','Рейтинг','Рейтинг продаж','Ещё'}
+    wrong=[n.get('text') for n in visible if n.get('package')==PKG and n.get('text','').strip() in captions]
+    assert not wrong, wrong
+    loose_dates=[n.get('text') for n in visible if re.fullmatch(r'\d{2}\.\d{2}\.\d{4}',n.get('text',''))]
+    assert not loose_dates, loose_dates
 def assert_selected(value):
     node=find(desc(value,cls='android.widget.Button'))
     assert node.get('selected') == 'true', node.attrib
@@ -200,6 +208,7 @@ def login():
 def run():
     shell('pm','clear',PKG); start(); login()
     snapshot('overview')
+    assert_no_repeated_header()
     def assert_overview_clean():
         top()
         for _ in range(6):
@@ -259,16 +268,18 @@ def run():
         check('metric details '+metric)
     hit('Рейтинг',cls='android.widget.Button')
     see('Рабочий рейтинг ещё не подключён.',exact=False)
+    assert_no_repeated_header()
     snapshot('rating')
     check('ratings navigation and no synthetic production rating')
     hit('Рестораны',cls='android.widget.Button'); see('Товарооборот по ресторанам',scroll=True)
+    top(); assert_no_repeated_header()
     snapshot('restaurants')
     hit('Открыть ресторан',scroll=True); see('Беляево',scroll=True); check('restaurant details')
     hit('Рестораны',cls='android.widget.Button'); see('Товарооборот по ресторанам',scroll=True)
     back(); see('Последнее обновление: 15:03 МСК',scroll=True); check('Android Back restores overview')
     hit('Рестораны',cls='android.widget.Button'); hit('Обзор',cls='android.widget.Button'); see('Последнее обновление: 15:03 МСК',scroll=True); check('overview navigation')
     plan_nav(); hit('Касса',scroll=True); see('Касса',scroll=True); top(); hit('Весь ТО',scroll=True)
-    see('Выполнение 84%',scroll=True); snapshot('plan')
+    see('Выполнение 84%',scroll=True); top(); assert_no_repeated_header(); snapshot('plan')
     see('План равен нулю',scroll=True); check('read-only plan channels and zero plan')
     restore_flow()
     logout_flow()

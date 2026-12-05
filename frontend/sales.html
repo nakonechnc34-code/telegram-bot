@@ -9,7 +9,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="/sales.css">
-    <link rel="stylesheet" href="/sales-v47.css?v=overview-filter-polish-1">
+    <link rel="stylesheet" href="/sales-v47.css?v=overview-filter-polish-2">
 </head>
 <body>
 <div id="sales-login-screen" class="sales-login-screen" hidden>
@@ -65,7 +65,7 @@
             <div class="v47-multi-body">
               <div class="sales-filter-menu-title" aria-hidden="true">Выбор ресторанов</div>
               <input id="rest-search" type="search" class="form-input" placeholder="Найти ресторан…" aria-label="Поиск по ресторанам">
-              <div class="sales-picker-choices"><label class="rest-restaurant-option"><input type="checkbox" id="rest-all"> Все рестораны</label>
+              <div class="sales-picker-choices"><label class="rest-restaurant-option sales-choice-global"><input type="checkbox" id="rest-all"><span><strong>Все рестораны</strong><small aria-hidden="true">Все доступные точки</small></span></label><div class="sales-choice-subheading" aria-hidden="true">Отдельные рестораны</div>
                 <div class="rest-restaurant-list" id="sales-restaurant-options"></div>
                 <p id="sales-restaurant-empty" class="sales-v2-muted" hidden>Рестораны не найдены</p>
               </div>
@@ -160,6 +160,6 @@
 
 <div class="toast-container" id="toast-container"></div>
 
-<script src="/sales.js?v=overview-filter-polish-1"></script>
+<script src="/sales.js?v=overview-filter-polish-2"></script>
 </body>
 </html>

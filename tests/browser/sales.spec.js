@@ -1245,7 +1245,10 @@ test('Overview filter menus support keyboard, keep one menu open and fit phone s
   const trigger=channel.locator('summary');
   await trigger.focus();
   await trigger.press('ArrowDown');
-  await expect(channel.getByRole('button',{name:'Все каналы',exact:true})).toBeFocused();
+  const allChannels=channel.getByRole('button',{name:'Все каналы',exact:true});
+  await expect(allChannels).toBeFocused();
+  await expect(allChannels).toHaveClass(/sales-choice-global/);
+  expect((await allChannels.boundingBox()).height).toBeGreaterThanOrEqual(56);
   await page.keyboard.press('End');
   await expect(channel.getByRole('button',{name:'Не распределено',exact:true})).toBeFocused();
   await page.keyboard.press('Escape');

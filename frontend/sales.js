@@ -194,7 +194,16 @@
                 item.type='button';
                 item.className='sales-choice-option';
                 item.setAttribute('aria-pressed',String(opt.selected));
-                item.textContent=opt.textContent;
+                if(opt.value==='all'){
+                    item.classList.add('sales-choice-global');
+                    const title=document.createElement('span');
+                    const strong=document.createElement('strong');
+                    strong.textContent=opt.textContent;
+                    const note=document.createElement('small');
+                    note.textContent=select===DOM.territorySelect?'Без фильтра по территории':'Без фильтра по каналу';
+                    note.setAttribute('aria-hidden','true');
+                    title.append(strong,note);item.append(title);
+                }else{item.textContent=opt.textContent;}
                 const mark=document.createElementNS('http://www.w3.org/2000/svg','svg');
                 mark.setAttribute('viewBox','0 0 16 16');
                 mark.setAttribute('aria-hidden','true');
@@ -209,8 +218,15 @@
                         select.dispatchEvent(new Event('change',{bubbles:true}));
                     }
                 };
-                return item;
-            }));
+                if(opt.value==='all' && select.options.length>1){
+                    const caption=document.createElement('div');
+                    caption.className='sales-choice-subheading';
+                    caption.setAttribute('aria-hidden','true');
+                    caption.textContent=select===DOM.territorySelect?'Отдельные территории':'Отдельные каналы';
+                    return [item,caption];
+                }
+                return [item];
+            }).flat());
         };
         const close=()=>{panel.open=false;};
         overviewChoiceFilters.push({panel,trigger,update,close});

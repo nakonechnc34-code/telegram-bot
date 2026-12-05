@@ -2217,6 +2217,24 @@
                     status.textContent=result.outcome==='preview'
                         ?result.restaurant_name+' · '+formatDate(result.day)+' · '+formatNumber(result.quantity)+' шт. по '+formatNumber(result.cash_receipts)+' чекам. Это сверка, данные не записаны.'
                         :messages[result.outcome]||'Данные не подтверждены.';
+                    const candidates=result.receipt_candidates;
+                    if(candidates&&Array.isArray(candidates.columns)){
+                        const diagnostics=document.createElement('details'), title=document.createElement('summary'),
+                            help=document.createElement('p'), list=document.createElement('ul');
+                        title.textContent='Какие поля передал iiko';
+                        help.className='section-note';
+                        help.textContent=candidates.columns.length
+                            ?'Это названия полей, не сами чеки. Можно прислать этот список для диагностики.'
+                            :'В справочнике нет полей, похожих на идентификатор чека или заказа.';
+                        for(const f of candidates.columns){
+                            const item=document.createElement('li');
+                            item.textContent=f.label+' · '+f.name+' · '+(f.group?'можно группировать':'без группировки')+
+                                (f.filter?' · можно фильтровать':'')+(f.aggregate?' · можно суммировать':'');
+                            list.append(item);
+                        }
+                        if(candidates.truncated){const item=document.createElement('li');item.textContent='Показана только часть полей.';list.append(item);}
+                        diagnostics.append(title,help,list);body.replaceChildren(diagnostics);body.hidden=false;
+                    }
                     return;
                 }
                 const r=await apiFetch('/api/sales/iiko/product-preview',{method:'POST',

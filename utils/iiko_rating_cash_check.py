@@ -1,5 +1,6 @@
 """Read-only proof of cash receipt attribution. Never returns receipt identifiers."""
 
+import re
 from decimal import Decimal
 from uuid import UUID
 
@@ -14,6 +15,26 @@ _FIELDS = {
     "product_id": {"идентификатор блюда", "id блюда", "идентификатор товара", "id товара", "dish id",
                    "dish uuid", "product id", "product uuid"},
 }
+
+
+_RECEIPT_HINT = re.compile(r"receipt|check|order|transaction|чек|заказ|транзакц|операци", re.I)
+_METADATA_LIMIT = 40
+
+
+def _receipt_candidates(columns):
+    """Offer catalog metadata for diagnosis, never use it to identify or count a receipt."""
+    candidates = []
+    for c in columns:
+        name, label = c.get("name"), c.get("displayName")
+        if (type(name) is not str or not sales.FIELD_NAME.fullmatch(name)
+                or type(label) is not str or not label or len(label) > 120 or not label.isprintable()
+                or not _RECEIPT_HINT.search(name + " " + label)):
+            continue
+        candidates.append({"name": name, "label": label, "group": c.get("canGroup") is True,
+                           "filter": c.get("canFilter") is True, "aggregate": c.get("canAggregate") is True})
+    candidates.sort(key=lambda c: (not c["group"], c["name"].casefold()))
+    return {"columns": candidates[:_METADATA_LIMIT], "truncated": len(candidates) > _METADATA_LIMIT}
+
 
 
 def _id(value):
@@ -138,7 +159,10 @@ def check(name, code, day, selected, mapping):
             return {"outcome": "fields_missing", "missing": ["restaurant_or_date"]}
         fields, missing = _fields(columns, scope)
         if missing:
-            return {"outcome": "fields_missing", "missing": missing}
+            result = {"outcome": "fields_missing", "missing": missing}
+            if "receipt" in missing:
+                result["receipt_candidates"] = _receipt_candidates(columns)
+            return result
         start = [sales.DAY_FIELD, *scope, fields["receipt"]]
         product_query = sales._sales_query(day, day, scope, [*start, fields["product_id"]], [fields["quantity"]])
         product_query["filters"].append({"name": fields["product_id"], "filterType": "IncludeValues",

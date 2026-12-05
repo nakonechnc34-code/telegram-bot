@@ -137,3 +137,48 @@ def test_http_check_requires_superadmin_and_passes_exact_saved_mapping(monkeypat
             probe.assert_called_once_with("Беляево", "БЛ", DAY, {P, Q},
                                           {"Карта на кассе": "Зал", "Наличные": "Киоск"})
     asyncio.run(scenario())
+
+
+def test_receipt_candidate_metadata_does_not_promote_order_to_receipt():
+    order = {"name":"OrderId", "displayName":"ID заказа", "canGroup":True, "canFilter":False,
+             "canAggregate":False, "literal_value":"sensitive actual identifier"}
+    aggregate = {"name":"UniqOrderId", "displayName":"Количество заказов", "canAggregate":True}
+    unsafe = {"name":"Order.<script>", "displayName":"Заказ", "canGroup":True}
+    irrelevant = {"name":"Waiter", "displayName":"Имя сотрудника", "canGroup":True}
+    minimal = [
+        {"name": sales.DAY_FIELD, "canGroup": True, "canFilter": True},
+        {"name": "Department", "canGroup": True, "canFilter": True},
+    ]
+    metadata = rating._receipt_candidates([order, aggregate, unsafe, irrelevant])
+    assert metadata == {"columns": [
+        {"name": "OrderId", "label": "ID заказа", "group": True, "filter": False, "aggregate": False},
+        {"name": "UniqOrderId", "label": "Количество заказов", "group": False, "filter": False, "aggregate": True},
+    ], "truncated":False}
+    assert "receipt" in rating._fields(minimal + [order, aggregate], SCOPE)[1]
+
+
+def test_missing_receipt_reads_no_report_rows(monkeypatch):
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+
+    transport = Mock(side_effect=[{}, {}])
+    order = {"name":"OrderId", "displayName":"ID заказа", "canGroup":True}
+    columns = [
+        {"name": sales.DAY_FIELD, "canGroup": True, "canFilter": True},
+        {"name": sales.DEPARTMENT_ID, "canGroup": True, "canFilter": True},
+        {"name": "DishId", "displayName": "ID блюда", "canGroup": True, "canFilter": True},
+        {"name": "Quantity", "displayName": "Количество блюд", "canAggregate": True},
+        {"name": "PaymentType", "displayName": "Способ оплаты", "canGroup": True},
+        {"name": sales.NET_FIELD, "canAggregate": True},
+        order,
+    ]
+    monkeypatch.setattr(rating.access, "manual_session", lambda: nullcontext("opener"))
+    monkeypatch.setattr(rating.access, "credentials", lambda **_: {})
+    monkeypatch.setattr(rating.access, "report_token", lambda _: "token")
+    monkeypatch.setattr(rating.access, "iiko_request", transport)
+    monkeypatch.setattr(rating.access, "cached_manual_report_columns", lambda _: columns)
+    monkeypatch.setattr(sales, "_department_match", lambda *_: (A, True))
+    result = rating.check("Беляево", "БЛ", DAY, {P}, MAPPING)
+    assert result["outcome"] == "fields_missing" and result["missing"] == ["receipt"]
+    assert result["receipt_candidates"]["columns"][0]["name"] == "OrderId"
+    assert [call.args[1] for call in transport.call_args_list] == [0, 4]

@@ -4,18 +4,30 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 JS = (ROOT / "frontend/sales.js").read_text(encoding="utf-8")
 CSS = (ROOT / "frontend/sales.css").read_text(encoding="utf-8")
+HTML = (ROOT / "frontend/sales.html").read_text(encoding="utf-8")
 
 
 def test_dashboard_retains_visual_hierarchy():
     for token in ("sales-kpi-comparison", "sales-compact-kpis",
-                  "sales-leading-chart", "sales-v2-restaurant-panel"):
+                  "sales-leading-chart"):
         assert token in JS
         assert token in CSS
 
 
+def test_dashboard_uses_one_restaurant_picker():
+    assert HTML.count('id="sales-restaurant-field"') == 1
+    assert HTML.count('id="v47-multi-select"') == 1
+    assert HTML.count('<summary id="restaurant-select"') == 1
+    assert 'id="rest-all"' in HTML
+    assert 'id="exec-rest-apply"' in HTML
+    assert "rest-restaurant-check" in JS and "rest-restaurant-check" in CSS
+    assert "Выбор нескольких ресторанов" not in HTML + JS
+
+
 def test_dashboard_retains_authorized_data_and_filters():
-    for token in ("'/api/sales/dashboard'", "DOM.restaurantSelect.value",
-                  "DOM.periodSelect.value", "rest-restaurant-check"):
+    for token in ("'/api/sales/dashboard'", "singleRestaurantKey()", "effectiveRestaurantKeys()",
+                  "restaurant_key:restaurantKey", "restaurant_keys:importHistory?null:effectiveRestaurantKeys()",
+                  "DOM.periodSelect.value"):
         assert token in JS
     assert "kpi('₽','Средний чек'" not in JS
 

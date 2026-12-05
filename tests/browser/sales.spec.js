@@ -27,7 +27,7 @@ test('Sales desktop sidebar shows the current section and restores reports navig
   const sidebar = page.locator('#sales-sidebar');
   await expect(sidebar).toHaveCSS('width', '208px');
   await expect(sidebar.getByRole('button', { name: 'Обзор' })).toHaveAttribute('aria-current', 'page');
-  expect(await sidebar.locator('[data-view]:not([hidden])').evaluateAll(nodes=>nodes.map(n=>n.dataset.view))).toEqual(['overview','restaurants','plans','reports','settings']);
+  expect(await sidebar.locator('[data-view]:not([hidden])').evaluateAll(nodes=>nodes.map(n=>n.dataset.view))).toEqual(['overview','restaurants','plans','ratings','reports','settings']);
   const reports = sidebar.getByRole('button', { name: 'Отчёты' });
   await expect(reports).toBeVisible();
   await reports.click();

@@ -1746,11 +1746,24 @@
                     '<input class="form-input" type="number" step="1" min="1" max="100000" inputmode="numeric" name="'+key+'"></label>').join('')+'</div>'+
                 '<button type="submit" class="btn btn-primary">Сохранить цели</button></form>'+
                 '<p class="section-note" role="status"></p><button class="btn btn-secondary" type="button" data-rating-retry hidden>Загрузить заново</button>'):'';
+            const productPanel=state.canCheckIiko?salesSettingsCard('sales-settings-rating-products','◉','Товары для рейтинга',
+                'Выбери позиции из справочника iiko для каждой категории.',
+                '<div class="sales-rating-category-buttons" role="group" aria-label="Категории товаров">'+goalFields.map(([key,label])=>
+                '<button type="button" class="btn btn-secondary" aria-pressed="false" data-product-category="'+key+'">'+label+'</button>').join('')+'</div>'+
+                '<p class="section-note" role="status" data-product-status>Выбери категорию.</p>'+
+                '<button type="button" class="btn btn-secondary" data-product-retry hidden>Загрузить заново</button>'+
+                '<form data-product-form hidden><label>Поиск по названию или коду<input class="form-input" type="search" maxlength="160" data-product-search></label>'+
+                '<p class="section-note" data-product-count></p>'+
+                '<label class="rating-product-check"><input type="checkbox" data-product-selected>Только выбранные</label>'+
+                '<div class="rating-product-list" data-product-items></div>'+
+                '<div class="sales-rating-category-buttons"><button type="button" class="btn btn-secondary" data-product-more hidden>Показать ещё</button>'+
+                '<button type="submit" class="btn btn-primary" disabled>Сохранить товары</button></div></form>'):'';
             DOM.content.innerHTML='<div class="sales-settings-list" aria-label="Разделы настроек">'+iikoPanel+
                 salesSettingsCard('sales-settings-payments','₽','Способы оплаты',
-                    'Касса, доставка, приложение и киоск.','<div id="sales-settings-payments-content"></div>')+goalPanel+mailPanel+'</div>';
+                    'Касса, доставка, приложение и киоск.','<div id="sales-settings-payments-content"></div>')+goalPanel+productPanel+mailPanel+'</div>';
             bindDailyReportSettings();
             bindRatingGoalSettings(goalFields);
+            bindRatingProductSettings();
             bindEmergencySync();
             const iikoButton=document.getElementById('sales-iiko-check');
             if(iikoButton)iikoButton.addEventListener('click',async()=>{
@@ -1974,6 +1987,90 @@
                 '<button type="button" class="btn btn-secondary">Повторить загрузку</button>';
             panel.querySelector('button').onclick=()=>loadPaymentSettings(card);
         }
+    }
+
+    function bindRatingProductSettings() {
+        const card=document.getElementById('sales-settings-rating-products');
+        if(!card)return;
+        const buttons=[...card.querySelectorAll('[data-product-category]')], status=card.querySelector('[data-product-status]'),
+            retry=card.querySelector('[data-product-retry]'), form=card.querySelector('form'), search=form.querySelector('[data-product-search]'),
+            selectedOnly=form.querySelector('[data-product-selected]'), list=form.querySelector('[data-product-items]'),
+            count=form.querySelector('[data-product-count]'), more=form.querySelector('[data-product-more]'), save=form.querySelector('[type=submit]');
+        const base='/api/sales/settings/rating-products', drafts=new Map();
+        let catalogue=null, category=null, busy=false, limit=30;
+        const kinds={DISH:'Блюдо',MODIFIER:'Модификатор',GOODS:'Товар',PREPARED:'Полуфабрикат',SERVICE:'Услуга'};
+        const normalize=value=>value.trim().toLocaleLowerCase('ru').replaceAll('ё','е');
+        const setBusy=value=>{busy=value;for(const b of [...buttons,retry,search,selectedOnly,more])b.disabled=value;save.disabled=true;};
+        const refreshCount=()=>{
+            const draft=drafts.get(category);
+            count.textContent='Выбрано: '+draft.selection.size+' из 300';
+            save.disabled=busy||(draft.selection.size===draft.initial.size&&[...draft.selection].every(id=>draft.initial.has(id)));
+        };
+        function draw() {
+            const draft=drafts.get(category), items=[...catalogue.values()];
+            for(const id of draft.selection) if(!catalogue.has(id))
+                items.unshift({id,name:'Недоступная позиция',code:id.slice(0,8),kind:''});
+            const query=normalize(search.value);
+            const filtered=items.filter(p=>(!selectedOnly.checked||draft.selection.has(p.id))&&
+                (!query||normalize(p.name).includes(query)||normalize(p.code).includes(query)));
+            const nodes=filtered.slice(0,limit).map(p=>{
+                const label=document.createElement('label'), box=document.createElement('input'), name=document.createElement('span');
+                label.className='rating-product-check';box.type='checkbox';box.dataset.productId=p.id;
+                box.checked=draft.selection.has(p.id);
+                name.textContent=p.name;
+                const meta=document.createElement('small');meta.textContent=[p.code,kinds[p.kind]].filter(Boolean).join(' · ');
+                name.append(meta);label.append(box,name);return label;
+            });
+            if(!nodes.length){const empty=document.createElement('p');empty.className='section-note';empty.textContent='Товары не найдены.';nodes.push(empty);}
+            list.replaceChildren(...nodes);more.hidden=filtered.length<=limit;refreshCount();
+        }
+        async function open(key,reload=false) {
+            if(busy)return;
+            category=key;
+            for(const button of buttons)button.setAttribute('aria-pressed',String(button.dataset.productCategory===key));
+            form.hidden=true;retry.hidden=true;search.value='';selectedOnly.checked=false;limit=30;
+            setBusy(true);status.textContent='Загружаю товары…';
+            try{
+                if(!catalogue){
+                    const data=await apiFetch(base+'/catalogue',{method:'GET'});
+                    catalogue=new Map(data.items.map(p=>[p.id,p]));
+                }
+                if(reload||!drafts.has(key)){
+                    const data=await apiFetch(base+'/'+key,{method:'GET'});
+                    drafts.set(key,{revision:data.revision,initial:new Set(data.product_ids),selection:new Set(data.product_ids)});
+                }
+                if(card.isConnected){form.hidden=false;status.textContent='';draw();}
+            }catch(err){
+                if(card.isConnected){status.textContent=err.message;retry.hidden=false;}
+            }finally{setBusy(false);if(!form.hidden)refreshCount();}
+        }
+        for(const button of buttons)button.addEventListener('click',()=>open(button.dataset.productCategory));
+        retry.addEventListener('click',()=>open(category,true));
+        for(const control of [search,selectedOnly])control.addEventListener('input',()=>{limit=30;draw();});
+        more.addEventListener('click',()=>{limit+=30;draw();});
+        list.addEventListener('change',e=>{
+            const box=e.target,id=box.dataset.productId;if(!id)return;
+            const draft=drafts.get(category);
+            if(busy){box.checked=draft.selection.has(id);return;}
+            if(box.checked&&draft.selection.size>=300){box.checked=false;status.textContent='Можно выбрать не больше 300 позиций.';return;}
+            if(box.checked)draft.selection.add(id);else draft.selection.delete(id);
+            if(selectedOnly.checked&&!box.checked)box.closest('label').remove();
+            refreshCount();status.textContent='';
+        });
+        form.addEventListener('submit',async e=>{
+            e.preventDefault();if(busy||save.disabled)return;
+            const key=category,draft=drafts.get(key);
+            setBusy(true);retry.hidden=true;list.querySelectorAll('input').forEach(box=>box.disabled=true);status.textContent='Сохраняю товары…';
+            try{
+                const data=await apiFetch(base+'/'+key,{method:'PUT',body:JSON.stringify({revision:draft.revision,product_ids:[...draft.selection]})});
+                drafts.set(key,{revision:data.revision,initial:new Set(data.product_ids),selection:new Set(data.product_ids)});
+                if(card.isConnected){draw();status.textContent='Товары сохранены.';}
+            }catch(err){
+                if(card.isConnected){status.textContent=err.message;retry.hidden=false;}
+            }finally{
+                setBusy(false);list.querySelectorAll('input').forEach(box=>box.disabled=false);refreshCount();
+            }
+        });
     }
 
     function bindRatingGoalSettings(fields) {

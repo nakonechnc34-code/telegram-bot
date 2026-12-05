@@ -69,6 +69,7 @@ from routes.sales import routes as sales_routes
 from utils import iiko_sales, iiko_sales_worker
 from routes.control import routes as control_routes, schedule_worker
 from routes.control_email import routes as control_email_routes, email_worker
+from routes.schedule import routes as schedule_routes
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
@@ -596,6 +597,7 @@ app.add_routes(academy_routes)
 app.add_routes(sales_routes)
 app.add_routes(control_routes)
 app.add_routes(control_email_routes)
+app.add_routes(schedule_routes)
 
 app.router.add_get("/", handle_index)
 app.router.add_get("/admin", handle_admin_page)

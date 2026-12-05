@@ -190,6 +190,15 @@ def assert_no_repeated_header():
 def assert_selected(value):
     node=find(desc(value,cls='android.widget.Button'))
     assert node.get('selected') == 'true', node.attrib
+def assert_period_layout():
+    periods=['Сегодня','Вчера','7 дней','30 дней']
+    bounds=[xy(find(desc(name,cls='android.widget.Button'))) for name in periods]
+    dates=xy(find(desc('Свои даты',cls='android.widget.Button')))
+    assert dates[1]>=max(b[3] for b in bounds), (dates,bounds)
+    assert all(b[3]-b[1]>=48 for b in [*bounds,dates]), bounds
+    expected_rows=1 if MODE=='normal' else 2
+    assert len({b[1] for b in bounds})==expected_rows, bounds
+    check('fast presets above separate calendar and accessible touch targets')
 def login():
     see('Продажи сети')
     snapshot('login')
@@ -208,6 +217,7 @@ def login():
 def run():
     shell('pm','clear',PKG); start(); login()
     snapshot('overview')
+    assert_period_layout()
     assert_no_repeated_header()
     def assert_overview_clean():
         top()
@@ -248,7 +258,7 @@ def run():
     hit(('OK','ОК','Готово'))
     see('Конец периода')
     hit(('OK','ОК','Готово'))
-    find(desc('Свои даты'),scroll=True); assert_selected('Свои даты'); check('custom native date dialogs')
+    find(desc('Свои даты'),scroll=True); assert_selected('Свои даты'); snapshot('custom-period'); check('custom native date dialogs')
     hit('Свои даты',scroll=True); see('Начало периода'); back(); assert_selected('Свои даты'); check('Android Back cancels date dialog')
     top(); hit('Сегодня',scroll=True)
     hit('Все рестораны',scroll=True)

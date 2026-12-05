@@ -204,16 +204,16 @@ public final class MainActivity extends Activity {
         if(session==null)return;
         ++version;busy=false;picking=false;rootDrawn=true;shown=tab<=2?query():null;current=snapshots.get(shown);liveAmount=null;liveStamp=null;prepare();
         if(tab<=2){
-            LinearLayout dates=col();pad(dates,4);dates.setBackground(bg(0xffeaf0f6,15,false));
-            if(spacious())segments(dates,0,0,5);
-            else{segments(dates,0,0,3);segments(dates,3,3,5);}
+            LinearLayout dates=col();pad(dates,4);dates.setBackground(bg(0xffeaf0f6,16,false));
+            if(spacious())segments(dates,0,0,4);
+            else{segments(dates,0,0,2);segments(dates,4,2,4);}
             put(area,dates,0);
-            if(period==4)put(area,label(span(),12,MUTED,false),5);
-            LinearLayout scope=new LinearLayout(this);scope.setGravity(Gravity.CENTER_VERTICAL);
             Button filter=btn(pickerLabel(),false,this::picker);filter.setGravity(Gravity.CENTER_VERTICAL|Gravity.START);
             Button refresh=btn("↻",false,this::refresh);refresh.setContentDescription("Обновить");refresh.setTextSize(20);
-            scope.addView(filter,new LinearLayout.LayoutParams(0,-2,1));
-            LinearLayout.LayoutParams rp=new LinearLayout.LayoutParams(dp(49),-2);rp.setMarginStart(dp(6));scope.addView(refresh,rp);put(area,scope,9);
+            Button custom=calendarButton();
+            if(spacious())filterRow(filter,custom,refresh);
+            else{put(area,filter,8);filterRow(null,custom,refresh);}
+            if(period==4)put(area,label(span(),12,MUTED,false),5);
         }
         status=label("",12,MUTED,false);status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         put(area,status,3);status.setVisibility(View.GONE);
@@ -250,20 +250,47 @@ public final class MainActivity extends Activity {
             else if(index==3){c.drawRect(3,14,7,21,brush);c.drawRect(10,9,14,21,brush);c.drawRect(17,4,21,21,brush);}
             else{brush.setStyle(Paint.Style.FILL);for(int x=5;x<22;x+=7)c.drawCircle(x,12,1.55f,brush);}c.restore();}
     }
+    private static final int PERIOD_SELECTED=0xff263c58;
+    private void filterRow(Button filter,Button custom,Button refresh){
+        LinearLayout scope=new LinearLayout(this);scope.setGravity(Gravity.CENTER_VERTICAL);
+        if(filter!=null)scope.addView(filter,new LinearLayout.LayoutParams(0,-2,1));
+        LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(filter==null?0:-2,-2,filter==null?1:0);
+        if(filter!=null)cp.setMarginStart(dp(6));
+        scope.addView(custom,cp);
+        LinearLayout.LayoutParams rp=new LinearLayout.LayoutParams(dp(49),-2);rp.setMarginStart(dp(6));
+        scope.addView(refresh,rp);put(area,scope,8);
+    }
+    private Button calendarButton(){
+        Button button=btn("Свои даты",false,this::chooseDates);
+        boolean active=period==4;
+        button.setSelected(active);button.setStateListAnimator(null);
+        button.setTextSize(13);button.setTypeface(Typeface.DEFAULT,Typeface.BOLD);
+        button.setGravity(Gravity.CENTER);
+        button.setTextColor(active?WHITE:PERIOD_SELECTED);
+        button.setBackground(new android.graphics.drawable.RippleDrawable(
+            ColorStateList.valueOf(active?0x32ffffff:0x20263c58),
+            bg(active?PERIOD_SELECTED:WHITE,13,!active),null));
+        int id=getResources().getIdentifier("sales_calendar","drawable",getPackageName());
+        android.graphics.drawable.Drawable icon=getDrawable(id).mutate();
+        icon.setTint(active?WHITE:PERIOD_SELECTED);icon.setBounds(0,0,dp(16),dp(16));
+        button.setCompoundDrawablePadding(dp(6));button.setCompoundDrawablesRelative(icon,null,null,null);
+        return button;
+    }
     private void segments(LinearLayout parent,int gap,int first,int end){
         LinearLayout group=new LinearLayout(this);
         for(int p=first;p<end;p++){
             final int i=p;
-            Button b=btn(PERIODS[i],false,()->{if(i==4)chooseDates();else if(period!=i){period=i;showAndLoad();}});
-            b.setSelected(i==period);
-            b.setTextSize(12);b.setTextColor(i==period?INK:MUTED);
-            b.setStateListAnimator(null);
-            if(i==period)b.setTypeface(Typeface.DEFAULT,Typeface.BOLD);
-            b.setPadding(dp(3),dp(4),dp(3),dp(4));
-            b.setBackground(new android.graphics.drawable.RippleDrawable(ColorStateList.valueOf(0x18233855),
-                bg(i==period?WHITE:android.graphics.Color.TRANSPARENT,11,i==period),bg(WHITE,11,false)));
-            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,i==4?1.27f:1f);
-            if(p>first)lp.setMarginStart(dp(2));
+            boolean active=i==period;
+            Button b=btn(PERIODS[i],false,()->{if(period!=i){period=i;showAndLoad();}});
+            b.setSelected(active);b.setStateListAnimator(null);
+            b.setTextSize(13);b.setTextColor(active?WHITE:PERIOD_SELECTED);
+            b.setTypeface(Typeface.DEFAULT,active?Typeface.BOLD:Typeface.NORMAL);
+            b.setPadding(dp(4),dp(5),dp(4),dp(5));
+            b.setBackground(new android.graphics.drawable.RippleDrawable(
+                ColorStateList.valueOf(active?0x32ffffff:0x20263c58),
+                bg(active?PERIOD_SELECTED:android.graphics.Color.TRANSPARENT,12,false),bg(WHITE,12,false)));
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);
+            if(p>first)lp.setMarginStart(dp(3));
             group.addView(b,lp);
         }
         put(parent,group,gap);

@@ -424,6 +424,8 @@ test('Restaurant filters batch selections, preserve search and apply the exact s
   });
   await page.reload();
   await expect(page.locator('.rest-restaurant-check')).toHaveCount(3);
+  // The restaurant list is populated before the initial dashboard request finishes.
+  await expect(page.locator('.v47-overview')).toBeVisible();
   const count=()=>requests.length, initial=count();
   await page.locator('#v47-multi-select summary').click();
   const search=page.locator('#rest-search');

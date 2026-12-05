@@ -199,11 +199,7 @@
             input.type='checkbox';input.className='rest-restaurant-check';input.value=r.key;
             const text=document.createElement('span');text.textContent=r.name;
             label.append(input,text);
-            const only=document.createElement('button');
-            only.type='button';only.className='sales-picker-only';only.textContent='Только';
-            only.setAttribute('aria-label','Выбрать только '+r.name);
-            only.addEventListener('click',()=>commit([r.key],false));
-            row.append(label,only);options.append(row);
+            row.append(label);options.append(row);
             return {row,input,name:r.name.toLocaleLowerCase('ru')};
         });
         let draftAll=all;

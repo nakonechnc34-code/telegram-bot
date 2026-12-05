@@ -484,8 +484,6 @@ body {
 .sales-picker-row{display:flex;align-items:center;min-height:44px;border-bottom:1px solid #edf0f4;gap:6px}
 .sales-picker-row[hidden]{display:none}
 #v47-multi-select .rest-restaurant-option{flex:1;min-width:0;font-size:13px;overflow-wrap:anywhere;min-height:44px;border:0}
-.sales-picker-only{background:transparent;color:#465773;border:0;border-radius:6px;min-height:44px;padding:0 6px;font-size:12px}
-.sales-picker-only:hover,.sales-picker-only:focus-visible{background:var(--sales-action-hover);text-decoration:underline}
 #v47-multi-select .executive-filter-actions{flex-wrap:wrap}
 #exec-rest-count{margin:8px 0}
 #v47-multi-select :focus-visible{outline:2px solid #a32238;outline-offset:2px}

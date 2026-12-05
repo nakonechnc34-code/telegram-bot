@@ -524,20 +524,24 @@ def _preview_daily_revenue(opener, name: str, code: str, day: date, *, breakdown
     ] if breakdown else [])
 
 
-def fetch_card_sales(card: RestaurantCard, day: date, *, opener=None) -> dict[date, list[dict]]:
+def fetch_card_sales(card: RestaurantCard, day: date, *, opener=None, stop_on_throttle=False) -> dict[date, list[dict]]:
     """Fetch today and the previous business day to pick up late iikoChain replication."""
+    options = {"stop_on_throttle": True} if stop_on_throttle else {}
     return fetch_card_sales_range(card, day - timedelta(days=1), day, opener=opener,
-                                  with_metrics=os.getenv(CARD_METRICS_ENV, "").lower() == "true")
+                                  with_metrics=os.getenv(CARD_METRICS_ENV, "").lower() == "true", **options)
 
 
-def fetch_card_sales_range(card: RestaurantCard, first_day: date, last_day: date, *, opener=None, with_metrics=False) -> dict[date, list[dict]]:
+def fetch_card_sales_range(card: RestaurantCard, first_day: date, last_day: date, *, opener=None, with_metrics=False, stop_on_throttle=False) -> dict[date, list[dict]]:
     """Use the verified card report over a small, contiguous set of business days."""
     if not 0 <= (last_day - first_day).days <= 6:
         raise SyncError("Запрос истории ограничен семью днями за один раз.")
     if opener is None:
         with access.manual_session() as session:
-            return fetch_card_sales_range(card, first_day, last_day, opener=session, with_metrics=with_metrics)
+            return fetch_card_sales_range(card, first_day, last_day, opener=session, with_metrics=with_metrics,
+                                          stop_on_throttle=stop_on_throttle)
     options = {"with_metrics": True} if with_metrics else {}
+    if stop_on_throttle:
+        options["stop_on_throttle"] = True
     _, snapshots = _fetch_revenue(opener, *card.identity, first_day, last_day, breakdown=True, **options)
     for sale_day, rows in snapshots.items():
         snapshots[sale_day] = [
@@ -574,7 +578,7 @@ def excel_receipt_reference(records) -> dict | None:
         return None
 
 
-def _fetch_revenue(opener, name, code, first_day, last_day, *, breakdown, receipt_metrics=False, with_metrics=False, diagnostics=None):
+def _fetch_revenue(opener, name, code, first_day, last_day, *, breakdown, receipt_metrics=False, with_metrics=False, diagnostics=None, stop_on_throttle=False):
     started = time.monotonic()
     values = access.credentials(interactive=False)
     auth = access.iiko_request(opener, 0, values, timeout=_PREVIEW_AUTH_TIMEOUT)
@@ -681,7 +685,10 @@ def _fetch_revenue(opener, name, code, first_day, last_day, *, breakdown, receip
                     first_day, last_day, scope, [field for field in groups if field != payment_field],
                     [NET_FIELD, *fields.values()],
                 ), token, timeout=7)
-            except (access.ProbeError, TimeoutError):
+            except (access.ProbeError, TimeoutError) as error:
+                if stop_on_throttle and isinstance(error, access.ProbeHTTPError) and (
+                        error.status == 429 or error.retry_after):
+                    raise
                 state = "provider_error"
             else:
                 try:

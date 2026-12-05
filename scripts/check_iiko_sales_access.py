@@ -5,6 +5,8 @@ from __future__ import annotations
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
+from email.utils import parsedate_to_datetime
+import math
 
 import getpass
 import hmac
@@ -54,10 +56,26 @@ class ProbeError(Exception):
 
 
 class ProbeHTTPError(ProbeError):
-    def __init__(self, message, *, status, retry_after=False):
+    def __init__(self, message, *, status, retry_after=False, retry_after_seconds=None):
         super().__init__(message)
         self.status = status
         self.retry_after = retry_after
+        self.retry_after_seconds = retry_after_seconds
+
+def _retry_after_seconds(value, now=None):
+    if not value:
+        return None
+    raw = value.strip()
+    if raw.isascii() and raw.isdecimal():
+        return int(raw) if len(raw) <= 9 else 999_999_999
+    try:
+        until = parsedate_to_datetime(raw)
+        if until.tzinfo is None:
+            return None
+        return max(0, math.ceil(until.timestamp() - (time.time() if now is None else now)))
+    except (OverflowError, OSError, TypeError, ValueError):
+        return None
+
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
@@ -335,7 +353,7 @@ def iiko_request(opener, idx: int, payload: dict[str, Any], token: str | None = 
     trace = _RequestTrace() if getattr(opener, "iiko_measure_phases", False) is True else None
     context_token = _active_trace.set(trace) if trace is not None else None
 
-    def failure(reason: str, message: str, *, status: int | None = None, retry_after=False) -> ProbeError:
+    def failure(reason: str, message: str, *, status: int | None = None, retry_after=False, retry_after_seconds=None) -> ProbeError:
         # Never log exception strings, URLs from the response, headers, or payloads.
         logger.warning(
             "iiko_request_failed endpoint=%s reason=%s http_status=%s elapsed_ms=%d timeout_s=%s",
@@ -347,7 +365,8 @@ def iiko_request(opener, idx: int, payload: dict[str, Any], token: str | None = 
                 path, reason, trace.phase, trace.status, trace.summary(),
             )
         text = f"{stage}: {message}"
-        return ProbeError(text) if status is None else ProbeHTTPError(text, status=status, retry_after=retry_after)
+        return ProbeError(text) if status is None else ProbeHTTPError(text, status=status, retry_after=retry_after,
+                                                                   retry_after_seconds=retry_after_seconds)
 
     try:
         with opener.open(request, timeout=timeout) as response:
@@ -378,9 +397,10 @@ def iiko_request(opener, idx: int, payload: dict[str, Any], token: str | None = 
             429: "превышен лимит запросов; повторите позже",
             503: "метод iiko временно недоступен",
         }.get(status, "проверьте доступность iiko и настройки доступа")
-        retry_after = error.headers is not None and error.headers.get("Retry-After") is not None
+        retry_after = error.headers.get("Retry-After") if error.headers is not None else None
         error.close()
-        raise failure("http_error", f"HTTP {status}, {tip}.", status=status, retry_after=retry_after) from None
+        raise failure("http_error", f"HTTP {status}, {tip}.", status=status, retry_after=retry_after is not None,
+                      retry_after_seconds=_retry_after_seconds(retry_after)) from None
     except (OSError, http.client.HTTPException) as error:
         cause = error.reason if isinstance(error, urllib.error.URLError) else error
         if isinstance(cause, TimeoutError):

@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import time
 from uuid import UUID
 
@@ -10,10 +11,13 @@ from asyncpg.exceptions import UndefinedTableError
 
 import db
 from scripts import check_iiko_sales_access as access
-from utils.sales_product_rating import CATEGORIES, compact_catalogue_page
+from utils.sales_product_rating import CATEGORIES
 
 KEYS = {key for key, _ in CATEGORIES}
-PAGE = 250
+PAGE = 100
+MAX_REQUESTS = 60
+DOWNLOAD_BUDGET = 60
+logger = logging.getLogger(__name__)
 MAX_CATALOGUE = 5000
 MAX_SELECTED = 300
 MAX_BODY = 14000
@@ -38,29 +42,83 @@ def _reply(data, status=200):
     return web.json_response(data, status=status, headers={"Cache-Control": "no-store"})
 
 
+class CatalogueFormatError(ValueError):
+    """Fixed diagnostic codes only; never includes an upstream value."""
+
+    def __init__(self, code, offset):
+        super().__init__(code)
+        self.offset = offset
+
+
+def _display(value, limit):
+    if not isinstance(value, str):
+        return ""
+    return "".join(c if c.isprintable() else " " for c in value).strip()[:limit]
+
+
+def _picker_page(raw, *, limit, offset):
+    if (type(raw) is not dict or type(raw.get("items")) is not list
+            or type(raw.get("offset")) is not int or raw["offset"] != offset
+            or type(raw.get("totalCount")) is not int):
+        raise CatalogueFormatError("pagination_envelope", offset)
+    entries, total = raw["items"], raw["totalCount"]
+    if not 0 <= total <= MAX_CATALOGUE:
+        raise CatalogueFormatError("catalogue_count_limit", offset)
+    if len(entries) > limit or offset + len(entries) > total or not entries and offset < total:
+        raise CatalogueFormatError("page_size", offset)
+    page = []
+    for row in entries:
+        try:
+            if type(row) is not dict or row.get("isDeleted") is True or type(row.get("productId")) is not str:
+                raise ValueError
+            uid = UUID(row["productId"])
+            if not uid.int:
+                raise ValueError
+        except ValueError:
+            raise CatalogueFormatError("product_identity", offset) from None
+        code = _display(row.get("code"), 32)
+        name = _display(row.get("name"), 250)
+        if not name and not code:
+            raise CatalogueFormatError("product_label", offset)
+        # Parent group and other optional metadata are not needed to choose a product.
+        page.append({"id": str(uid), "name": name or code, "code": code, "kind": _display(row.get("type"), 32)})
+    return page, total
+
+
 def _download():
     values = access.credentials(interactive=False)
     index = next(i for i, (path, _) in enumerate(access.CHECKS) if path == _PRODUCT_PATH)
-    products, expected = {}, None
+    products, expected, limit = {}, None, PAGE
+    deadline = time.monotonic() + DOWNLOAD_BUDGET
     with access.manual_session() as opener:
         token = access.report_token(access.iiko_request(opener, 0, values, timeout=8))
-        for offset in range(0, MAX_CATALOGUE, PAGE):
-            payload = {"limit": PAGE, "offset": offset,
+        for _ in range(MAX_REQUESTS):
+            offset = len(products)
+            remaining = deadline - time.monotonic()
+            if remaining < 1:
+                raise CatalogueFormatError("download_budget", offset)
+            payload = {"limit": limit, "offset": offset,
                        "filters": [{"field": "isDeleted", "op": "eq", "value": False}]}
-            raw = access.iiko_request(opener, index, payload, token, timeout=access.MANUAL_METADATA_TIMEOUT)
-            page = compact_catalogue_page(raw, limit=PAGE, offset=offset)
-            if expected is None:
-                expected = page["total"]
-            if (page["total"] != expected or expected > MAX_CATALOGUE
-                    or len(page["items"]) != min(PAGE, expected - offset)):
-                raise ValueError("Неполный ответ каталога")
-            for item in page["items"]:
+            try:
+                raw = access.iiko_request(opener, index, payload, token,
+                                          timeout=min(access.MANUAL_METADATA_TIMEOUT, int(remaining)))
+            except access.ProbeError as error:
+                if limit > 1 and (getattr(error, "reason", None) in {"response_too_large", "timeout"}
+                                  or getattr(error, "status", None) == 413):
+                    limit = max(1, limit // 2)
+                    continue
+                raise
+            page, total = _picker_page(raw, limit=limit, offset=offset)
+            if expected is not None and total != expected:
+                raise CatalogueFormatError("catalogue_changed", offset)
+            expected = total
+            for item in page:
                 if item["id"] in products:
-                    raise ValueError("Повтор позиции в каталоге")
+                    raise CatalogueFormatError("duplicate_product", offset)
                 products[item["id"]] = item
             if len(products) == expected:
                 return products
-    raise ValueError("Неполный ответ каталога")
+    raise CatalogueFormatError("page_request_limit", len(products))
 
 
 def init_catalogue(app):
@@ -77,8 +135,11 @@ async def _catalogue(app):
             raise ValueError("Каталог временно недоступен")
         try:
             data = await asyncio.to_thread(_download)
-        except (access.ProbeError, ValueError):
-            state["retry"] = time.monotonic() + 30
+        except (access.ProbeError, ValueError) as error:
+            cooldown = max(30, getattr(error, "retry_after_seconds", None) or 0)
+            state["retry"] = time.monotonic() + cooldown
+            if isinstance(error, CatalogueFormatError):
+                logger.warning("sales_rating_catalogue_invalid reason=%s offset=%d", error.args[0], error.offset)
             raise
         state.update(data=data, expires=time.monotonic() + 300, retry=0.0)
         return data
@@ -89,8 +150,19 @@ async def catalogue(request):
         return _reply({"error": "Выбор товаров доступен только супер-администратору Sales."}, 403)
     try:
         products = await _catalogue(request.app)
-    except (access.ProbeError, ValueError):
-        return _reply({"error": "Не удалось загрузить справочник iiko. Повтори через полминуты."}, 502)
+    except CatalogueFormatError as error:
+        # Fixed code and numeric offset are safe to share with the administrator for diagnosis.
+        return _reply({"error": f"iiko не вернул полный справочник. Код: {error.args[0]} ({error.offset})."}, 502)
+    except access.ProbeHTTPError as error:
+        if error.status == 429:
+            return _reply({"error": "iiko ограничил частоту запросов. Попробуй чуть позже."}, 503)
+        return _reply({"error": f"iiko вернул ошибку HTTP {error.status} при загрузке справочника."}, 502)
+    except (access.ProbeError, ValueError) as error:
+        reason = getattr(error, "reason", None)
+        details = {"timeout": "iiko не ответил вовремя", "response_too_large": "ответ iiko слишком большой",
+                   "network": "нет соединения с iiko", "dns": "сервер не нашёл адрес iiko",
+                   "invalid_json": "iiko прислал некорректный ответ"}
+        return _reply({"error": "Не удалось загрузить справочник: " + details.get(reason, "проверка временно недоступна") + "."}, 502)
     return _reply({"items": sorted(products.values(), key=lambda p: (p["name"].casefold(), p["code"], p["id"]))})
 
 

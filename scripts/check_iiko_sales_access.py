@@ -365,8 +365,10 @@ def iiko_request(opener, idx: int, payload: dict[str, Any], token: str | None = 
                 path, reason, trace.phase, trace.status, trace.summary(),
             )
         text = f"{stage}: {message}"
-        return ProbeError(text) if status is None else ProbeHTTPError(text, status=status, retry_after=retry_after,
-                                                                   retry_after_seconds=retry_after_seconds)
+        error = ProbeError(text) if status is None else ProbeHTTPError(text, status=status, retry_after=retry_after,
+                                                                      retry_after_seconds=retry_after_seconds)
+        error.reason = reason
+        return error
 
     try:
         with opener.open(request, timeout=timeout) as response:

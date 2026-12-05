@@ -816,10 +816,19 @@ async def _save_records(conn, import_id, restaurant_key, records):
         await conn.executemany(INSERT_SQL, batch)
 
 
-async def _recalc_summary(conn, restaurant_key):
-    """Пересчитывает дневные сводки."""
-    await conn.execute("DELETE FROM sales_daily_summary WHERE restaurant_key = $1", restaurant_key)
-    rows = await conn.fetch("""
+async def _recalc_summary(conn, restaurant_key, *, sale_dates=None):
+    """Пересчитывает только изменённые даты при автоимпорте, иначе всю историю."""
+    params = [restaurant_key]
+    delete_scope, record_scope = "", ""
+    if sale_dates is not None:
+        dates = sorted(set(sale_dates))
+        if not dates:
+            return
+        params.append(dates)
+        delete_scope = " AND summary_date = ANY($2::date[])"
+        record_scope = " AND sale_date = ANY($2::date[])"
+    await conn.execute("DELETE FROM sales_daily_summary WHERE restaurant_key = $1" + delete_scope, *params)
+    rows = await conn.fetch(f"""
         SELECT sale_date,
             SUM(total_amount) AS total_sales, SUM(cost_amount) AS total_cost,
             SUM(profit_amount) AS total_profit,
@@ -832,8 +841,8 @@ async def _recalc_summary(conn, restaurant_key):
             SUM(CASE WHEN payment_method IN ('Карта','card','ВТБ БАНК') THEN total_amount ELSE 0 END) AS card_sales,
             SUM(CASE WHEN payment_method IN ('Онлайн','online') OR payment_method LIKE 'Яндекс%' THEN total_amount ELSE 0 END) AS online_sales,
             COUNT(DISTINCT product_name) AS unique_products
-        FROM sales_records WHERE restaurant_key = $1 GROUP BY sale_date ORDER BY sale_date
-    """, restaurant_key)
+        FROM sales_records WHERE restaurant_key = $1{record_scope} GROUP BY sale_date ORDER BY sale_date
+    """, *params)
     batch = []
     for r in rows:
         ts = float(r["total_sales"] or 0); items = r["total_items_sold"] or 0

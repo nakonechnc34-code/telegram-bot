@@ -495,3 +495,28 @@ body {
 @media(max-width:850px){
   #sales-restaurant-field:has(#v47-multi-select[open]){flex:0 0 100%;width:100%}
 }
+
+/* Overview: keep the comparison and its chart ahead of the detailed KPI cards. */
+.v47-overview .v47-comparison{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:4px 18px;padding:4px 0;background:none;border:0}
+.v47-focus-summary{display:grid;grid-template-columns:minmax(0,1.35fr) repeat(2,minmax(0,1fr));gap:18px;align-items:center;padding:17px 20px;border:1px solid #e1e6ed;border-left:3px solid #b82237;border-radius:14px;background:#fff}
+.v47-focus-summary[hidden],.v47-focus-summary [hidden]{display:none}
+.v47-focus-summary h2,.v47-focus-summary h3{margin:0 0 6px;color:#4d5e75;font-size:13px;font-weight:650;line-height:1.35}
+.v47-focus-summary strong{display:block;color:inherit;font-size:clamp(18px,2vw,25px);font-variant-numeric:tabular-nums;letter-spacing:-.03em;line-height:1.14;overflow-wrap:anywhere}
+.v47-focus-summary .v47-focus-total strong{font-size:clamp(30px,3.2vw,44px)}
+.v47-focus-summary>div:not(:first-child){border-left:1px solid #e1e6ed;padding-left:17px}
+.v47-focus-change{display:flex;flex-wrap:wrap;align-items:baseline;gap:5px 8px}
+.v47-focus-change span{font-size:13px;font-weight:700}
+.v47-focus-summary .positive{color:#14734d}
+.v47-focus-summary .negative{color:#ad2338}
+.v47-overview .sales-chart-filter-layout>.sales-compact-kpis{grid-column:1/-1}
+.v47-overview .sales-chart-filter-layout>.sales-compact-kpis .sales-v2-kpi:nth-child(n){min-height:110px;padding:12px 14px}
+.v47-overview .sales-chart-filter-layout>.sales-compact-kpis .sales-v2-kpi[data-executive-card=sales]{background:#fff;border-top:1px solid #e1e6ed}
+.v47-overview .sales-chart-filter-layout>.sales-compact-kpis .sales-v2-kpi[data-executive-card=sales] strong{font-size:clamp(20px,2.1vw,30px)}
+@media(max-width:600px){
+  .v47-focus-summary{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;padding:13px 15px}
+  .v47-focus-summary .v47-focus-total{grid-column:1/-1}
+  .v47-focus-summary>div:not(:first-child){border-left:0;border-top:1px solid #e1e6ed;padding:9px 0 0}
+  .v47-focus-summary h2,.v47-focus-summary h3{font-size:12px}
+}
+.v47-overview .v47-live-turnover{margin-block-end:0;border-color:#e1e6ed;background:#f7f9fc;padding-block:10px}
+.v47-overview .v47-live-amount strong{font-size:clamp(20px,2.1vw,25px)}

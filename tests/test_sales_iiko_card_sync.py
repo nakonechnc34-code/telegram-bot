@@ -450,3 +450,115 @@ def test_unknown_metrics_migration_preserves_existing_iiko_and_excel_reports():
             await conn.close()
 
     asyncio.run(scenario())
+
+
+def test_emergency_sync_requires_superadmin_closed_day_and_explicit_version():
+    class Request(dict):
+        async def json(self):
+            return self["body"]
+
+    async def scenario():
+        handler = sales.sales_iiko_emergency_sync.__wrapped__
+        body = {"action": "preview", "day": DAY.isoformat(), "restaurant_keys": ["a", "b"]}
+        assert (await handler(Request(user={"is_super_admin": False}, body=body))).status == 403
+        for changes in ({"action": "apply"}, {"restaurant_keys": ["a", "a"]},
+                        {"restaurant_keys": ["a", "b", "c"]}, {"day": "2099-12-01"},
+                        {"action": "apply", "version": "!" * 64}):
+            assert (await handler(Request(user={"is_super_admin": True}, body=body | changes))).status == 400
+    asyncio.run(scenario())
+
+
+@pytest.mark.skipif(not os.getenv("SALES_TEST_DSN"), reason="isolated PostgreSQL required")
+def test_emergency_sync_replaces_both_points_or_neither_and_protects_excel(monkeypatch):
+    from utils import iiko_sales_resync as repair
+
+    async def scenario():
+        schema = "sales_repair_" + uuid4().hex
+        setup = await asyncpg.connect(os.environ["SALES_TEST_DSN"])
+        await setup.execute(f'CREATE SCHEMA "{schema}"')
+        try:
+            async with asyncpg.create_pool(
+                os.environ["SALES_TEST_DSN"], min_size=1, max_size=2, server_settings={"search_path": schema},
+            ) as pool:
+                await pool.execute("""
+                    CREATE TABLE restaurants (key text PRIMARY KEY, name text NOT NULL, force_status text);
+                    CREATE TABLE users (user_id bigint PRIMARY KEY);
+                    INSERT INTO restaurants VALUES ('a','Цветной','open'),('b','Щёлковская','open'),('c','ЦДМ','open');
+                """)
+                db_dir = Path(__file__).resolve().parents[1] / "database"
+                for file in ("002_create_sales_tables.sql", "036_sales_iiko_pilot.sql",
+                             "037_restaurant_integrations.sql", "040_sales_iiko_unknown_metrics.sql"):
+                    await pool.execute((db_dir / file).read_text())
+                await pool.execute("""
+                    INSERT INTO restaurant_integrations(restaurant_key,iiko_name,iiko_code)
+                    VALUES ('a','Цветной','ЦВ'),('b','Щёлковская','ЩЛ'),('c','ЦДМ','ЦДМ')
+                """)
+
+                def row(day, amount):
+                    return {"sale_date": day, "total_amount": Decimal(amount), "opening_hour": 13,
+                            "payment_method": "Карта"}
+
+                earlier = DAY - timedelta(days=1)
+                async with pool.acquire() as conn, conn.transaction():
+                    for key, day, amount in [("a", DAY, "100"), ("b", DAY, "100"), ("c", DAY, "55"), ("a", earlier, "22")]:
+                        await worker._store_snapshot(conn, key, day, [row(day, amount)], sales._save_records)
+
+                expected = {"a": [row(DAY, "80.25")], "b": [row(DAY, "100.00")]}
+
+                def fetch(card, first, last, **kwargs):
+                    assert first == last == DAY
+                    return {DAY: expected[card.restaurant_key]}
+
+                async def run(version=None, recalc=sales._recalc_summary):
+                    return await repair.resync(pool, ["b", "a"], DAY, version=version,
+                                               save_records=sales._save_records, recalc_summary=recalc, fetch=fetch)
+
+                async def totals():
+                    return [tuple(r) for r in await pool.fetch("""
+                        SELECT restaurant_key,sale_date,total_amount FROM sales_records ORDER BY 1,2
+                    """)]
+
+                initial = await totals()
+                preview = await run()
+                assert [r["after"] for r in preview["rows"]] == ["80.25", "100.00"]
+                assert await totals() == initial
+                saved = expected["b"]
+                expected["b"] = []
+                assert (await run())["version"] is None
+                with pytest.raises(repair.ResyncConflict):
+                    await run(preview["version"])
+                assert await totals() == initial
+                expected["b"] = saved
+
+                async def failed_calculation(conn, key):
+                    raise RuntimeError("synthetic commit failure")
+
+                with pytest.raises(RuntimeError, match="synthetic"):
+                    await run(preview["version"], recalc=failed_calculation)
+                assert await totals() == initial
+                assert (await run(preview["version"]))["applied"]
+                assert await totals() == [("a", earlier, Decimal("22.00")), ("a", DAY, Decimal("80.25")),
+                                          ("b", DAY, Decimal("100.00")), ("c", DAY, Decimal("55.00"))]
+                with pytest.raises(repair.ResyncConflict):
+                    await run(preview["version"])
+                fresh = await run()
+                check = await run(fresh["version"])
+                assert [r["status"] for r in check["rows"]] == ["unchanged", "unchanged"]
+
+                async with pool.acquire() as conn, conn.transaction():
+                    xlsx = await conn.fetchval("""
+                        INSERT INTO sales_imports(restaurant_key, filename, file_path, status)
+                        VALUES ('b','restore.xlsx','','completed') RETURNING id
+                    """)
+                    await conn.execute("DELETE FROM sales_records WHERE restaurant_key='b' AND sale_date=$1", DAY)
+                    await sales._save_records(conn, xlsx, "b", [row(DAY, "123.30") | {"quantity": 2}])
+                before_excel = await totals()
+                blocked = await run()
+                assert blocked["rows"][1]["status"] == "excel" and blocked["version"] is None
+                with pytest.raises(repair.ResyncConflict):
+                    await run(fresh["version"])
+                assert await totals() == before_excel
+        finally:
+            await setup.execute(f'DROP SCHEMA "{schema}" CASCADE')
+            await setup.close()
+    asyncio.run(scenario())

@@ -45,7 +45,12 @@ def test_catalog_opens_hourly_report_and_returns_to_list():
     assert "const salesReportCatalog=[" in JS
     assert "open:renderHourlyComparison" in JS
     assert "openReport(Number(button.dataset.reportIndex))" in JS
-    assert "salesReportCatalog[index].open()" in JS
+    open_report = JS.split("function openReport(index){", 1)[1].split(
+        "function renderReportCatalog()", 1
+    )[0]
+    assert "const report=salesReportCatalog[index]" in open_report
+    assert "if(report.analytics)loadDashboard()" in open_report
+    assert "else report.open()" in open_report
     assert 'id="sales-report-back"' in JS
     assert "getElementById('sales-report-back').addEventListener('click',renderReportCatalog)" in JS
     assert "'/api/sales/hourly-comparison'" in JS

@@ -66,7 +66,7 @@ from routes.core import routes as core_routes
 from routes.academy import routes as academy_routes
 from routes.sales import _recalc_summary as sales_recalc_summary, _save_records as sales_save_records
 from routes.sales import routes as sales_routes
-from utils import iiko_sales, iiko_sales_worker
+from utils import iiko_sales, iiko_sales_worker, sales_daily_email
 from routes.control import routes as control_routes, schedule_worker
 from routes.control_email import routes as control_email_routes, email_worker
 
@@ -287,6 +287,10 @@ async def security_headers_middleware(request, handler):
         "connect-src 'self' https://fonts.googleapis.com; "
         "frame-ancestors 'none'; child-src 'none';"
     )
+    if request.path in ("/sales", "/sales/"):
+        csp += " frame-src 'self';"
+    if request.path == "/api/sales/settings/daily-report/preview":
+        csp = "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none';"
     if request.path in ("/control/mobile", "/control/mobile/"):
         # Authenticated evidence is rendered from same-document object URLs.
         csp = csp.replace("img-src 'self' data:", "img-src 'self' data: blob:")
@@ -736,6 +740,8 @@ async def main():
     control_worker = asyncio.create_task(schedule_worker(app))
     mail_worker = asyncio.create_task(email_worker(app))
     workers = [control_worker, mail_worker]
+    if sales_daily_email.smtp_enabled():
+        workers.append(asyncio.create_task(sales_daily_email.worker(get_pool(app))))
     network_configured = bool(os.getenv(iiko_sales.MAPPINGS_ENV, "").strip())
     enable_iiko = "IIKO_SALES_ENABLE_NETWORK" if network_configured else "IIKO_SALES_ENABLE_PILOT"
     card_sync = os.getenv(iiko_sales.CARD_SYNC_ENV, "").lower() == "true"

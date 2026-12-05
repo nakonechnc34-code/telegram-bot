@@ -101,6 +101,12 @@ async def daily_report_settings(request: web.Request) -> web.Response:
     return await sales_daily_report.settings(request)
 
 
+@routes.get("/api/sales/settings/daily-report/preview")
+@sales_required
+async def daily_report_preview(request: web.Request) -> web.Response:
+    return await sales_daily_report.preview(request)
+
+
 @routes.post("/api/sales/login")
 async def sales_login(request: web.Request) -> web.Response:
     try:

@@ -1,7 +1,10 @@
-"""Настройки адресатов Sales без подключения отправки писем."""
+"""Настройки адресатов и безопасный предпросмотр письма Sales."""
 
 import json
 import re
+from datetime import datetime, timedelta
+
+from utils import sales_daily_email
 
 from aiohttp import web
 from asyncpg.exceptions import UndefinedTableError
@@ -85,7 +88,25 @@ async def settings(request: web.Request) -> web.Response:
     return web.json_response({
         "ok": True,
         "recipients": recipients,
-        "delivery_enabled": False,
-        "schedule": "10:00",
+        "delivery_enabled": sales_daily_email.smtp_enabled() and bool(recipients),
+        "schedule": sales_daily_email.SCHEDULE,
         "timezone": "Europe/Moscow",
     }, headers=NO_STORE)
+
+
+async def preview(request: web.Request) -> web.Response:
+    if not request["admin"].get("is_super_admin"):
+        return _error("Настройка доступна только супер-администратору", 403)
+    day = datetime.now(sales_daily_email.CLOCK).date() - timedelta(days=1)
+    try:
+        async with db.get_pool(request.app).acquire() as conn:
+            async with conn.transaction(isolation="repeatable_read", readonly=True):
+                rows = await sales_daily_email.load_rows(conn, day)
+    except UndefinedTableError:
+        return _error("Отчёт пока недоступен", 503)
+    return web.Response(
+        text=sales_daily_email.render(day, rows, preview=True)[2],
+        content_type="text/html",
+        headers={**NO_STORE, "Content-Security-Policy":
+                 "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'"},
+    )

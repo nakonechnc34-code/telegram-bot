@@ -120,3 +120,44 @@ test('Transport comparison never starts automatically and shows each path separa
   await expect(iiko.locator('#sales-iiko-transport-status')).toContainText('DNS: 19 мс, TCP: 30 мс, TLS: 38 мс');
   expect(submitted).toEqual([['POST', {}]]);
 });
+
+test('Emergency sync previews both restaurants before confirmed replacement', async ({ page }) => {
+  const sent = [];
+  const version = 'f'.repeat(64);
+  const items = [{key:'color', name:'Цветной'}, {key:'shch', name:'Щёлковская'}];
+  await settingsPage(page, (path, request) => {
+    if (path.endsWith('/configured-restaurants')) return {json:{restaurants:items}};
+    if (!path.endsWith('/emergency-sync')) return;
+    const body = request.postDataJSON();
+    sent.push(body);
+    const applied = body.action === 'apply';
+    return {json:{rows:items.map(({key,name}, index)=>({
+      name, restaurant_key:key, iiko_name:name, iiko_code:'Т'+index, before:'100.00',
+      after:index?'100.00':'80.25', status:applied?'imported':'ready'
+    })), version:applied?null:version, applied}};
+  });
+  await page.locator('#sales-settings-iiko > summary').click();
+  const panel = page.locator('#sales-iiko-emergency');
+  await panel.locator('summary').click();
+  await panel.getByLabel('Дата для пересчёта').fill('2026-12-04');
+  await panel.getByLabel('Первый ресторан').selectOption('color');
+  await panel.getByLabel('Второй ресторан').selectOption('shch');
+  expect(sent).toEqual([]);
+  const compare = panel.getByRole('button',{name:'Сравнить до и после'});
+  const apply = panel.getByRole('button',{name:'Подтвердить замену'});
+  await compare.click();
+  await expect(panel.getByRole('row').filter({hasText:'Цветной'})).toContainText('80,25');
+  await expect(apply).toBeDisabled();
+  await panel.getByLabel('Дата для пересчёта').fill('2026-12-03');
+  await expect(apply).toBeHidden();
+  await panel.getByLabel('Дата для пересчёта').fill('2026-12-04');
+  await compare.click();
+  await panel.getByRole('checkbox').check();
+  await apply.click();
+  await expect(panel.getByRole('status')).toContainText('Синхронизация завершена');
+  expect(sent).toEqual([
+    {action:'preview',restaurant_keys:['color','shch'],day:'2026-12-04'},
+    {action:'preview',restaurant_keys:['color','shch'],day:'2026-12-04'},
+    {action:'apply',restaurant_keys:['color','shch'],day:'2026-12-04',version},
+  ]);
+});

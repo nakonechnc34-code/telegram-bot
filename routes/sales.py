@@ -32,7 +32,7 @@ from routes.auth import _sync_get_user_by_login
 from utils.auth_helpers import _is_tu, _sync_get_tu_rests
 
 from scripts import check_iiko_sales_access as iiko_probe
-from utils import iiko_sales
+from utils import iiko_sales, iiko_sales_resync
 from utils.sales_monthly_plan import allocate_month
 from utils.iiko_sales_worker import ACTIVE_CARD_RESTAURANTS, CARD_IDENTITY, RESTAURANT_ACTIVE
 
@@ -249,6 +249,60 @@ async def sales_iiko_configured_restaurants(request: web.Request) -> web.Respons
         rows = await conn.fetch(ACTIVE_CARD_RESTAURANTS + " ORDER BY r.name, r.key")
     return web.json_response({"restaurants": [{"key": row["key"], "name": row["name"]} for row in rows]},
                              headers=headers)
+
+
+_iiko_resync_running = False
+
+
+@routes.post("/api/sales/iiko/emergency-sync")
+@sales_required
+async def sales_iiko_emergency_sync(request: web.Request) -> web.Response:
+    global _iiko_resync_running
+    headers = {"Cache-Control": "no-store"}
+
+    def error(message, status):
+        return web.json_response({"error": message}, status=status, headers=headers)
+
+    user = request["user"]
+    if user.get("is_super_admin") is not True:
+        return error("Доступ только для супер-администратора.", 403)
+    try:
+        body = await request.json()
+        keys, value = body["restaurant_keys"], body["day"]
+        day = date.fromisoformat(value)
+        action = body["action"]
+        version = body.get("version")
+        if (not isinstance(keys, list) or not 1 <= len(keys) <= 2
+                or any(not isinstance(key, str) or not 1 <= len(key) <= 120 for key in keys)
+                or len(set(keys)) != len(keys) or day.isoformat() != value
+                or day >= datetime.now(ZoneInfo("Europe/Moscow")).date()
+                or action not in ("preview", "apply")
+                or (action == "preview" and version is not None)
+                or (action == "apply" and (not isinstance(version, str) or len(version) != 64
+                    or any(ch not in "0123456789abcdef" for ch in version)))):
+            raise ValueError
+    except (ValueError, KeyError, TypeError):
+        return error("Выберите один закрытый день и один или два разных ресторана.", 400)
+    if _iiko_resync_running:
+        return error("Экстренная синхронизация уже выполняется. Дождитесь результата.", 409)
+    _iiko_resync_running = True
+    try:
+        result = await iiko_sales_resync.resync(
+            db.get_pool(request.app), keys, day, version=version,
+            save_records=_save_records, recalc_summary=_recalc_summary,
+        )
+        if result["applied"]:
+            logging.info("Sales iiko manual resync actor=%s keys=%s day=%s outcomes=%s",
+                         user["user_id"], sorted(keys), day, [row["status"] for row in result["rows"]])
+        return web.json_response(result, headers=headers)
+    except iiko_sales_resync.ResyncConflict as exc:
+        return error(str(exc), 409)
+    except (LockNotAvailableError, DeadlockDetectedError, QueryCanceledError):
+        return error("Продажи заняты другой операцией. Сделайте новый предпросмотр.", 409)
+    except (iiko_probe.ProbeError, TimeoutError):
+        return error("Не удалось получить подтверждённые данные iiko. Продажи не изменены.", 502)
+    finally:
+        _iiko_resync_running = False
 
 
 @routes.post("/api/sales/iiko/source-preview")

@@ -23,7 +23,7 @@ final class SalesApi {
     }
 
     enum Route {
-        LOGIN("login"), LOGOUT("logout"), DASHBOARD("dashboard"), RESTAURANTS("restaurants"), PLANS("plans");
+        LOGIN("login"), LOGOUT("logout"), DASHBOARD("dashboard"), RESTAURANTS("restaurants"), RESTAURANT_TURNOVER("restaurant-turnover"), PLANS("plans"), RATING("rating");
         final String path;
         Route(String path) { this.path = path; }
     }

@@ -17,6 +17,6 @@ jar cf build/classes.jar -C build/classes .
 "$TOOLS/d8" --release --min-api 26 --lib "$ANDROID_PLATFORM_JAR" --output build/dex build/classes.jar
 zip -qj build/base.apk build/dex/classes.dex
 "$TOOLS/zipalign" -f -p 4 build/base.apk build/aligned.apk
-"$TOOLS/apksigner" sign --ks "$WOKKER_KEYSTORE" --ks-key-alias "$WOKKER_KEY_ALIAS" --ks-pass env:WOKKER_SIGN_STOREPASS --out build/WOKKER-Sales-0.1.3-pilot.apk build/aligned.apk
-"$TOOLS/apksigner" verify --verbose --print-certs build/WOKKER-Sales-0.1.3-pilot.apk
-"$TOOLS/aapt2" dump badging build/WOKKER-Sales-0.1.3-pilot.apk | head -15
+"$TOOLS/apksigner" sign --ks "$WOKKER_KEYSTORE" --ks-key-alias "$WOKKER_KEY_ALIAS" --ks-pass env:WOKKER_SIGN_STOREPASS --out build/WOKKER-Sales-0.1.5-pilot.apk build/aligned.apk
+"$TOOLS/apksigner" verify --verbose --print-certs build/WOKKER-Sales-0.1.5-pilot.apk
+"$TOOLS/aapt2" dump badging build/WOKKER-Sales-0.1.5-pilot.apk | head -15

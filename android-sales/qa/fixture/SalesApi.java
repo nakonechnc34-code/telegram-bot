@@ -34,7 +34,7 @@ final class SalesApi {
     }
 
     enum Route {
-        LOGIN("login"), LOGOUT("logout"), DASHBOARD("dashboard"), RESTAURANTS("restaurants"), PLANS("plans");
+        LOGIN("login"), LOGOUT("logout"), DASHBOARD("dashboard"), RESTAURANTS("restaurants"), RESTAURANT_TURNOVER("restaurant-turnover"), PLANS("plans"), RATING("rating");
         final String path;
         Route(String path) { this.path = path; }
     }
@@ -66,6 +66,41 @@ final class SalesApi {
         }
         JSONObject first = body("key","belyaevo","name","Беляево","territory_manager_id","17","territory_manager_name","Москва · Территория 1");
         JSONObject second = body("key","long","name","Мега Белая Дача · ресторан с очень длинным названием","territory_manager_id","18","territory_manager_name","Москва · Территория 2");
+        if (route==Route.RESTAURANT_TURNOVER && "today".equals(input.optString("detail"))){
+            String date=java.time.LocalDate.now(java.time.ZoneId.of("Europe/Moscow")).toString();
+            if(!date.equals(input.optString("date_from"))||!date.equals(input.optString("date_to")))throw new Failure(400);
+            JSONArray detail=new JSONArray();
+            detail.put(body("key","belyaevo","name","Беляево","total",1234567,"checks",197,
+                "channels",body("hall",700000,"delivery",400000,"app",100000,"kiosk",34567,"other",0)));
+            detail.put(body("key","long","name","Мега Белая Дача · ресторан с очень длинным названием","total",2100000,
+                "checks",JSONObject.NULL,"channels",body("hall",2100000,"delivery",0,"app",0,"kiosk",0,"other",0)));
+            return body("success",true,"today_detail",true,"date",date,"loaded_at","19:52:01","data",detail);
+        }
+        if (route == Route.RESTAURANT_TURNOVER) return body("success",true,"data",new JSONArray()
+            .put(body("key","long","turnover",body("total",2100000)))
+            .put(body("key","belyaevo","turnover",body("total",1234567)))
+            .put(body("key","closed-demo","turnover",body("total",5000000))));
+        if (route == Route.RATING) {
+            String category=input.getString("category");
+            if(!java.util.Arrays.asList("starters","extras","topping","lemonades").contains(category))throw new Failure(400);
+            java.time.LocalDate start=java.time.LocalDate.parse(input.getString("date_from"));
+            java.time.LocalDate finish=java.time.LocalDate.parse(input.getString("date_to"));
+            if(start.isAfter(finish)||java.time.temporal.ChronoUnit.DAYS.between(start,finish)>29)throw new Failure(400);
+            JSONArray keys=input.getJSONArray("restaurant_keys"), rows=new JSONArray();
+            java.util.Set<String> allowed=new java.util.HashSet<>();
+            for(int i=0;i<keys.length();i++){
+                String key=keys.getString(i);
+                if(!"belyaevo".equals(key)&&!"long".equals(key))throw new Failure(403);
+                allowed.add(key);
+            }
+            if(allowed.isEmpty()||allowed.contains("belyaevo"))
+                rows.put(body("key","belyaevo","name","Беляево","quantity","topping".equals(category)?62:31));
+            if(allowed.isEmpty()||allowed.contains("long"))
+                rows.put(body("key","long","name","Мега Белая Дача","quantity",JSONObject.NULL));
+            trace(route,"verified");
+            return body("success",true,"category",category,"period_goal", "topping".equals(category)?50:24,
+                "configured",true,"rows",rows);
+        }
         if (route == Route.RESTAURANTS) return body("success", true, "data", new JSONArray().put(first).put(second));
         if (route == Route.PLANS) {
             if (!"get".equals(input.optString("action"))) throw new Failure(405);

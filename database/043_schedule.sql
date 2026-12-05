@@ -40,3 +40,20 @@ CREATE TABLE IF NOT EXISTS schedule_day_history (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     PRIMARY KEY (restaurant_key,work_date,revision)
 );
+
+CREATE TABLE IF NOT EXISTS schedule_company_settings (
+    singleton BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
+    revision INTEGER NOT NULL DEFAULT 0 CHECK (revision >= 0)
+);
+INSERT INTO schedule_company_settings(singleton) VALUES(TRUE) ON CONFLICT DO NOTHING;
+CREATE TABLE IF NOT EXISTS schedule_settings_history (
+    id BIGSERIAL PRIMARY KEY,
+    scope TEXT NOT NULL CHECK (scope IN ('company','restaurant')),
+    target_key TEXT NOT NULL,
+    revision INTEGER NOT NULL CHECK (revision > 0),
+    before_data JSONB NOT NULL,
+    after_data JSONB NOT NULL,
+    actor_id BIGINT REFERENCES users(user_id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE(scope,target_key,revision)
+);

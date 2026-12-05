@@ -1,0 +1,6 @@
+/build/
+/sdk/
+/.pilot-signing/
+*.p12
+*.jks
+*.apk

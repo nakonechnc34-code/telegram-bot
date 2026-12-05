@@ -1,0 +1,30 @@
+name: Sales Android native
+on:
+  pull_request:
+    paths:
+      - 'android-sales/**'
+      - '.github/workflows/sales-android.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Install Android 35 build dependencies
+        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+      - name: Build and verify with a disposable CI key
+        working-directory: android-sales
+        run: |
+          set -euo pipefail
+          export ANDROID_PLATFORM_JAR="$ANDROID_HOME/platforms/android-35/android.jar"
+          export ANDROID_BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
+          export WOKKER_KEYSTORE="$RUNNER_TEMP/sales-ci.p12"
+          export WOKKER_KEY_ALIAS=sales-ci
+          export WOKKER_SIGN_STOREPASS="$(openssl rand -hex 24)"
+          trap 'rm -f -- "$WOKKER_KEYSTORE"' EXIT
+          keytool -genkeypair -storetype PKCS12 -keystore "$WOKKER_KEYSTORE" -storepass:env WOKKER_SIGN_STOREPASS -alias "$WOKKER_KEY_ALIAS" -keyalg RSA -keysize 2048 -validity 2 -dname 'CN=Native Sales CI'
+          bash build.sh
+          "$ANDROID_BUILD_TOOLS/zipalign" -c -p 4 build/WOKKER-Sales-0.1.0-pilot.apk
+          ! unzip -Z1 build/WOKKER-Sales-0.1.0-pilot.apk | grep -Ei '\.(html|js|keystore|p12)$'

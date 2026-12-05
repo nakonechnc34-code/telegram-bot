@@ -2,7 +2,6 @@ package ru.wokker.sales;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.app.DatePickerDialog;
 import android.content.res.ColorStateList;
 import android.graphics.*;
 import android.graphics.drawable.GradientDrawable;
@@ -174,8 +173,21 @@ public final class MainActivity extends Activity {
     }
     private interface DateChosen{void accept(LocalDate d);}
     private void askDate(String title,LocalDate d,DateChosen consumer){
-        DatePickerDialog dialog=new DatePickerDialog(this,(p,y,m,day)->consumer.accept(LocalDate.of(y,m+1,day)),d.getYear(),d.getMonthValue()-1,d.getDayOfMonth());
-        dialog.setTitle(title);dialog.getDatePicker().setMaxDate(System.currentTimeMillis());dialog.show();
+        android.content.res.Configuration config=new android.content.res.Configuration(getResources().getConfiguration());
+        config.setLocale(RU);
+        android.content.Context localized=createConfigurationContext(config);
+        int layout=getResources().getIdentifier("sales_date_picker","layout",getPackageName());
+        DatePicker picker=(DatePicker)LayoutInflater.from(localized).inflate(layout,null);
+        Calendar limit=Calendar.getInstance();
+        LocalDate moscowToday=today();
+        limit.set(moscowToday.getYear(),moscowToday.getMonthValue()-1,moscowToday.getDayOfMonth(),12,0,0);
+        picker.setMaxDate(limit.getTimeInMillis());
+        picker.init(d.getYear(),d.getMonthValue()-1,d.getDayOfMonth(),null);
+        new AlertDialog.Builder(this).setTitle(title).setView(picker).setNegativeButton("Отмена",null)
+            .setPositiveButton("Готово",(dialog,which)->{
+                picker.clearFocus();
+                consumer.accept(LocalDate.of(picker.getYear(),picker.getMonth()+1,picker.getDayOfMonth()));
+            }).show();
     }
     private String pickerLabel(){
         if(selected.isEmpty())return "Все рестораны";

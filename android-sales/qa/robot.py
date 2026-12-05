@@ -252,13 +252,16 @@ def run():
         hit('Обновить',scroll=True)
         see('Последнее обновление: 15:03 МСК',scroll=True)
         hit('Рестораны',cls='android.widget.Button')
-        see('Товарооборот по ресторанам',scroll=True)
+        see('Беляево,',exact=False,scroll=True)
+        see('План равен нулю',scroll=True)
         hit('Сводка',cls='android.widget.Button')
         see('Последнее обновление: 15:03 МСК',scroll=True)
-        assert trace_events().count(('DASHBOARD','start')) == 1, trace_events()
+        events=trace_events()
+        assert ('RESTAURANT_TURNOVER','start') in events, events
+        assert events.count(('DASHBOARD','start')) == 1, events
     finally:
         set_fixture_flag('slow',False)
-    check('refresh keeps old cards; Restaurants and Overview share one request')
+    check('refresh keeps old cards; Restaurants loads separately without duplicating Overview')
     top()
 
     for day in ('Вчера','7 дней','30 дней','Сегодня'):

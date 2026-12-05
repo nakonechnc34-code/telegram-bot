@@ -147,6 +147,10 @@ def save_day(actor_id, key, day, expected_revision, shifts):
                            WHERE g.user_id=ANY(%s::bigint[]) LIMIT 1""", (ids,ids))
             if cur.fetchone():
                 raise ScheduleConflict("Изменение дня недоступно. Обратитесь к администратору.")
+            try:
+                _validate_directory(cur,key,old["shifts"])
+            except ScheduleInvalid as exc:
+                raise ScheduleConflict("Изменение дня недоступно. Обратитесь к администратору.") from exc
 
         cur.execute("""SELECT open_minute,close_minute FROM schedule_restaurant_hours
                        WHERE restaurant_key=%s AND weekday=%s FOR SHARE""", (key,day.weekday()))

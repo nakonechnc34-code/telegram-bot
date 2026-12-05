@@ -659,7 +659,7 @@
                 }
                 const company={name:'Компания (доступные рестораны)',current:sum('current'),previous:sum('previous')};
                 const heading='<thead><tr><th>Канал продаж</th><th>'+esc(formatDate(previous))+'</th><th>'+esc(formatDate(current))+'</th><th>Разница, ₽</th><th>Динамика, %</th></tr></thead>';
-                const lines=r=>['hall','delivery','total'].map(k=>'<tr class="'+(k==='total'?'hourly-total':'')+'"><th>'+({hall:'Зал',delivery:'Доставка',total:'Общий ТО'}[k])+'</th><td>'+cell(value(r.previous,k))+'</td><td>'+cell(value(r.current,k))+'</td>'+delta(value(r.current,k),value(r.previous,k))+'</tr>').join('');
+                const lines=r=>['hall','delivery','total'].map(k=>'<tr class="'+(k==='total'?'hourly-total':'')+'"><th>'+({hall:'Касса',delivery:'Доставка',total:'Общий ТО'}[k])+'</th><td>'+cell(value(r.previous,k))+'</td><td>'+cell(value(r.current,k))+'</td>'+delta(value(r.current,k),value(r.previous,k))+'</tr>').join('');
                 const block=(r,kind='')=>'<tr class="hourly-restaurant-heading '+kind+'"><th colspan="5">'+esc(r.name)+'</th></tr>'+lines(r);
                 const mobileCard=(r,kind='')=>'<article class="hourly-mobile-card '+kind+'"><h4>'+esc(r.name)+'</h4><table>'+heading+'<tbody>'+lines(r)+'</tbody></table></article>';
                 result.innerHTML='<div class="hourly-company-top"><h3>Итог компании</h3><p class="section-note">'+esc(coverage())+'</p><div class="hourly-table-scroll"><table class="hourly-report-table">'+heading+'<tbody>'+lines(company)+'</tbody></table></div><div class="hourly-mobile-results">'+mobileCard(company,'hourly-company')+'</div></div><div class="hourly-report-filters hourly-analysis-controls"><label>Рестораны<select class="form-input" id="hourly-direction"><option value="all">Все</option><option value="up">Рост</option><option value="down">Падение</option></select></label><label>Сортировка<select class="form-input" id="hourly-sort"><option value="name">По названию</option><option value="up">Наибольший рост, %</option><option value="down">Наибольшее падение, %</option></select></label></div><div id="hourly-groups"></div><p class="section-note">— нет данных или базы сравнения. Общий ТО включает нераспределённые каналы. Итоги по всем доступным ресторанам территории и компании, независимо от фильтра; итоги суммируют имеющиеся отчёты; при неполном покрытии сравнение может быть нерепрезентативным.</p>';
@@ -734,7 +734,8 @@
     }
 
     // Store only non-sensitive layout preferences, never financial values or tokens.
-    const executiveCardIds=['sales','change','hall','delivery','checks','average','discounts','app','kiosk','other'];
+    const overviewChannelKeys=overviewChannels.map(([key])=>key);
+    const executiveCardIds=['sales',...overviewChannelKeys,'checks','average','discounts'];
     const executiveCardValues=new Map();
     let executiveLayoutScope='legacy';
     const executivePresetLayouts={
@@ -809,18 +810,36 @@
         const switchProfile=id=>{const config=executiveProfiles();if(!Object.prototype.hasOwnProperty.call(config.profiles,id))return;config.active=id;executiveWriteProfiles(config);Object.assign(layout,normalizeExecutiveLayout(config.profiles[id]));apply();if(editing)refresh();};
         profileSelect.onchange=()=>{if(editing)executiveSave(layout);switchProfile(profileSelect.value);};
 
+        const groups=[['Продажи по каналам',overviewChannelKeys],['Чеки и скидки',['checks','average','discounts']]].map(([name,ids])=>{
+            const section=document.createElement('section'), heading=document.createElement('h3');
+            section.className='v47-kpi-group';section.setAttribute('aria-label',name);
+            heading.textContent=name;section.append(heading);return {section,ids};
+        });
         let editing=false, dragged=null;
-        const apply=()=>{layout.order.forEach(id=>{const c=cards.get(id);if(c){grid.append(c);c.hidden=!editing&&layout.hidden.includes(id);c.draggable=editing;c.classList.toggle('executive-editable',editing);const detail=c.querySelector('.executive-metric-open');if(detail)detail.disabled=editing;}});const chart=DOM.content.querySelector('.sales-chart-filter-layout');if(chart){chart.dataset.chartSize=layout.chartSize;chart.dataset.chartWidth=layout.chartWidth;layout.widgets.forEach(id=>{const w=widgets.get(id);if(w){chart.append(w);w.hidden=!editing&&layout.hiddenWidgets.includes(id);w.classList.toggle('v47-wide',layout.wideWidgets.includes(id));w.classList.toggle('v47-editing',editing);w.draggable=editing;}});}grid.closest('.v47-overview').classList.toggle('v47-compact',layout.compact);};
+        const apply=()=>{layout.order.forEach(id=>{const c=cards.get(id);if(c){grid.append(c);c.hidden=!editing&&layout.hidden.includes(id);c.draggable=editing;c.classList.toggle('executive-editable',editing);const detail=c.querySelector('.executive-metric-open');if(detail)detail.disabled=editing;}});
+            const formerOrder=['sales','hall','delivery','checks','average','discounts','app','kiosk','other'];
+            const grouped=!editing&&!layout.hidden.some(id=>cards.has(id))&&
+                [executiveCardIds,formerOrder].some(order=>layout.order.every((id,i)=>id===order[i]));
+            if(grouped)grid.prepend(cards.get('sales'));
+            grid.classList.toggle('v47-kpis-grouped',grouped);
+            groups.forEach(({section,ids})=>{
+                if(!grouped){section.remove();return;}
+                const present=ids.map(id=>cards.get(id)).filter(Boolean);
+                if(present.length){present.forEach(card=>section.append(card));grid.append(section);}
+                else section.remove();
+            });
+            const chart=DOM.content.querySelector('.sales-chart-filter-layout');if(chart){chart.dataset.chartSize=layout.chartSize;chart.dataset.chartWidth=layout.chartWidth;layout.widgets.forEach(id=>{const w=widgets.get(id);if(w){chart.append(w);w.hidden=!editing&&layout.hiddenWidgets.includes(id);w.classList.toggle('v47-wide',layout.wideWidgets.includes(id));w.classList.toggle('v47-editing',editing);w.draggable=editing;}});}grid.closest('.v47-overview').classList.toggle('v47-compact',layout.compact);};
         const refresh=()=>{
             options.replaceChildren();
-            layout.order.forEach(id=>{
-                const card=cards.get(id);if(!card)return;
+            const visibleOrder=layout.order.filter(id=>cards.has(id));
+            visibleOrder.forEach(id=>{
+                const card=cards.get(id);
                 const line=document.createElement('div');line.className='executive-layout-option';
                 const label=document.createElement('label'), check=document.createElement('input');check.type='checkbox';check.checked=!layout.hidden.includes(id);
                 label.append(check,document.createTextNode(card.querySelector('.sales-v2-kpi-heading span:last-child').textContent));
-                check.onchange=()=>{layout.hidden=layout.hidden.filter(k=>k!==id);if(!check.checked){if(layout.hidden.length>=cards.size-1){check.checked=true;return;}layout.hidden.push(id);}apply();};
+                check.onchange=()=>{layout.hidden=layout.hidden.filter(k=>k!==id);if(!check.checked){if(layout.hidden.filter(id=>cards.has(id)).length>=cards.size-1){check.checked=true;return;}layout.hidden.push(id);}apply();};
                 line.append(label);
-                [-1,1].forEach(step=>{const b=document.createElement('button');b.type='button';b.className='btn btn-secondary';b.textContent=step<0?'↑':'↓';b.setAttribute('aria-label',(step<0?'Выше: ':'Ниже: ')+label.textContent);const i=layout.order.indexOf(id);b.disabled=i+step<0||i+step>=layout.order.length;b.onclick=()=>{const j=layout.order.indexOf(id);[layout.order[j],layout.order[j+step]]=[layout.order[j+step],layout.order[j]];apply();refresh();};line.append(b);});
+                [-1,1].forEach(step=>{const b=document.createElement('button');b.type='button';b.className='btn btn-secondary';b.textContent=step<0?'↑':'↓';b.setAttribute('aria-label',(step<0?'Выше: ':'Ниже: ')+label.textContent);const i=visibleOrder.indexOf(id);b.disabled=i+step<0||i+step>=visibleOrder.length;b.onclick=()=>{const j=layout.order.indexOf(id),k=layout.order.indexOf(visibleOrder[i+step]);[layout.order[j],layout.order[k]]=[layout.order[k],layout.order[j]];apply();refresh();};line.append(b);});
                 options.append(line);
             });
             const widgetTitle=document.createElement('h3');widgetTitle.textContent='Аналитические блоки';options.append(widgetTitle);
@@ -1046,7 +1065,7 @@
             if(!c||!p||c.checks==null||p.checks==null||c.avg_check==null||p.avg_check==null)return [null,null];
             return [(c.checks-p.checks)*p.avg_check,c.checks*(c.avg_check-p.avg_check)];
         };
-        const alertLabels={sales:'Общий ТО',hall:'Зал',delivery:'Доставка'};
+        const alertLabels={sales:'Общий ТО',hall:'Касса',delivery:'Доставка'};
         const titles={restaurants:'Рестораны',channels:'Каналы продаж',factors:'Факторы роста',deviations:'Отклонения',discounts:'Скидки'};
         const subtitles={restaurants:'Показатели ресторанов и сравнение двух точек.',channels:'Вклад зала, доставки и нераспределённых продаж в изменение ТО.',factors:'Изменение ТО за счёт количества чеков и среднего чека.',deviations:'Рестораны с отрицательной динамикой относительно периода сравнения.',discounts:'Сумма и доля скидок от товарооборота до скидок.'};
         const prior=data.overview?.previous_metrics||{};
@@ -1219,7 +1238,7 @@
         const leader=valid?[...channels].sort((a,b)=>b.value-a.value)[0]:null;
         const structure='<section class="sales-v2-panel v47-widget v47-structure" data-widget="structure">'+header('Структура продаж','Доля каналов в товарообороте')+'<div class="v47-donut-wrap"><div class="v47-donut" style="background:'+ring+'" aria-hidden="true"><div><b>'+(valid?'100%':'—')+'</b><small>Выручка</small></div></div><div class="v47-channel-list">'+channelList+'</div></div><div class="v47-insight-note"><b>'+(leader?leader.label+' — основной канал':'Структура недоступна')+'</b><p>'+(valid?'Сравнение по выбранным ресторанам и периоду.':'Нет положительного полного ТО для расчёта долей.')+'</p></div></section>';
         const cols=[['name','Ресторан'],['sales','ТО, ₽'],['previous','Прошлый, ₽'],['delta','Разница, ₽'],['growth','Динамика']];
-        const ranking='<section class="sales-v2-panel v47-widget v47-ranking" data-widget="ranking">'+header('Эффективность ресторанов','Нажмите на строку для детализации · сортировка по заголовкам')+'<div class="table-wrap"><table class="table v47-ranking-table"><thead><tr>'+cols.map(([key,label])=>'<th scope="col" data-sort-header="'+key+'"><button type="button" data-v47-sort="'+key+'">'+label+'</button></th>').join('')+'</tr></thead><tbody id="v47-ranking-body"></tbody><tfoot><tr><th>Итого</th><td>'+val(n)+'</td><td>'+val(base)+'</td><td class="'+tone(diff(n,base))+'">'+sign(diff(n,base))+'</td><td>'+trend(n,base)+'</td></tr></tfoot></table></div></section>';
+        const ranking='<section class="sales-v2-panel v47-widget v47-ranking" data-widget="ranking">'+header('Товарооборот по ресторанам','Нажмите на ресторан для детализации')+'<div class="v47-ranking-toolbar"><div role="group" aria-label="Строки ресторанов"><button type="button" data-v47-rank-filter="all" aria-pressed="true">Все рестораны</button><button type="button" data-v47-rank-filter="loss" aria-pressed="false">Снижение ТО</button></div><span class="v47-rank-count" aria-live="polite"></span></div><div class="table-wrap"><table class="table v47-ranking-table"><thead><tr>'+cols.map(([key,label])=>'<th scope="col" data-sort-header="'+key+'"><button type="button" data-v47-sort="'+key+'">'+label+'</button></th>').join('')+'</tr></thead><tbody id="v47-ranking-body"></tbody><tfoot><tr><th>Итого</th><td>'+val(n)+'</td><td>'+val(base)+'</td><td class="'+tone(diff(n,base))+'">'+sign(diff(n,base))+'</td><td>'+(pct(n,base)==null?'—':'<span class="v47-rank-delta '+tone(pct(n,base))+'">'+new Intl.NumberFormat('ru-RU',{style:'percent',maximumFractionDigits:1,signDisplay:'exceptZero'}).format(pct(n,base)/100)+'</span>')+'</td></tr></tfoot></table></div></section>';
         const comparable=rows.filter(r=>r.current?.sales!=null&&r.previous?.sales!=null);
         const losses=comparable.filter(r=>r.current.sales<r.previous.sales).sort((a,b)=>(a.current.sales-a.previous.sales)-(b.current.sales-b.previous.sales));
         const worst=losses[0],change=diff(n,base),g=pct(n,base);
@@ -1232,31 +1251,69 @@
     }
     function bindExecutiveOverviewWidgets(data){
         const root=DOM.content,rows=data.executive_restaurants||[],body=root.querySelector('#v47-ranking-body');
-        let sort='sales',descending=true;
+        const panel=body.closest('.v47-ranking');
+        const footer=panel.querySelector('tfoot');
+        const count=panel.querySelector('.v47-rank-count');
+        let sort='sales',descending=true,onlyLoss=false;
+        const percent=new Intl.NumberFormat('ru-RU',{style:'percent',maximumFractionDigits:1,signDisplay:'exceptZero'});
         const metric=(r,k)=>k==='name'?r.name:k==='sales'?r.current?.sales:k==='previous'?r.previous?.sales:k==='delta'?r.current?.sales==null||r.previous?.sales==null?null:r.current.sales-r.previous.sales:r.current?.sales==null||!(r.previous?.sales>0)?null:(r.current.sales/r.previous.sales-1)*100;
         const signed=(n,fmt=money)=>n==null?'—':(n>0?'+':'')+fmt(n);
         const tone=v=>v==null||v===0?'':v>0?'positive':'negative';
         const render=()=>{
-            const ordered=[...rows].sort((a,b)=>{const x=metric(a,sort),y=metric(b,sort);if(x==null)return y==null?0:1;if(y==null)return -1;return (typeof x==='string'?x.localeCompare(y,'ru'):x-y)*(descending?-1:1);});
-            body.innerHTML=ordered.map((r,i)=>{const c=r.current?.sales,p=r.previous?.sales,d=metric(r,'delta'),g=metric(r,'growth');return '<tr><th scope="row"><button type="button" class="v47-restaurant-link" data-v47-rest="'+i+'"><span>'+String(i+1).padStart(2,'0')+'</span> '+esc(r.name)+'</button></th><td>'+(c==null?'—':money(c))+'</td><td>'+(p==null?'—':money(p))+'</td><td class="'+tone(d)+'">'+signed(d)+'</td><td class="'+tone(g)+'">'+signed(g,n=>n.toFixed(1)+'%')+'</td></tr>';}).join('')||'<tr><td colspan="5">Нет данных за выбранный период</td></tr>';
+            const shown=onlyLoss?rows.filter(r=>metric(r,'delta')<0):rows;
+            footer.hidden=onlyLoss;
+            count.textContent='Показано '+shown.length+' из '+rows.length;
+            const ordered=[...shown].sort((a,b)=>{const x=metric(a,sort),y=metric(b,sort);if(x==null)return y==null?0:1;if(y==null)return -1;return (typeof x==='string'?x.localeCompare(y,'ru'):x-y)*(descending?-1:1);});
+            body.innerHTML=ordered.map((r,i)=>{const c=r.current?.sales,p=r.previous?.sales,d=metric(r,'delta'),g=metric(r,'growth');return '<tr><th scope="row"><button type="button" class="v47-restaurant-link" data-v47-rest="'+i+'"><span>'+String(i+1).padStart(2,'0')+'</span> '+esc(r.name)+'</button></th><td>'+(c==null?'—':money(c))+'</td><td>'+(p==null?'—':money(p))+'</td><td>'+signed(d)+'</td><td>'+(g==null?'—':'<span class="v47-rank-delta '+tone(g)+'">'+percent.format(g/100)+'</span>')+'</td></tr>';}).join('')||'<tr><td colspan="5">'+(onlyLoss?'Снижение среди сопоставимых ресторанов не найдено':'Нет данных за выбранный период')+'</td></tr>';
             root.querySelectorAll('[data-sort-header]').forEach(h=>{const active=h.dataset.sortHeader===sort;h.setAttribute('aria-sort',active?(descending?'descending':'ascending'):'none');});
             body.querySelectorAll('[data-v47-rest]').forEach(b=>b.onclick=()=>executiveRestaurantDetail(ordered[Number(b.dataset.v47Rest)]));
         };
+        const filters=panel.querySelectorAll('[data-v47-rank-filter]');
+        filters.forEach(button=>button.onclick=()=>{
+            onlyLoss=button.dataset.v47RankFilter==='loss';
+            filters.forEach(filter=>filter.setAttribute('aria-pressed',String(filter===button)));
+            render();
+        });
         root.querySelectorAll('[data-v47-sort]').forEach(b=>b.onclick=()=>{const key=b.dataset.v47Sort;descending=sort===key?!descending:key!=='name';sort=key;render();});
         root.querySelectorAll('[data-v47-channel]').forEach(b=>b.onclick=()=>{const channel=b.dataset.v47Channel;DOM.channelSelect.value=DOM.channelSelect.value===channel?'all':channel;loadDashboard();});
         render();
     }
     function executiveRestaurantDetail(row){
         if(!row)return;
-        const dialog=document.createElement('dialog');dialog.className='executive-metric-dialog v47-drawer';dialog.setAttribute('aria-label',row.name);
-        const title=document.createElement('h2');title.textContent=row.name;dialog.append(title);
-        const close=document.createElement('button');close.type='button';close.className='btn btn-secondary';close.textContent='Закрыть';close.onclick=()=>dialog.close();dialog.append(close);
-        const table=document.createElement('table');table.className='table';table.innerHTML='<thead><tr><th>Показатель</th><th>Текущий период</th><th>Сравнение</th></tr></thead><tbody></tbody>';
-        const channelMetrics=overviewChannels.filter(([key])=>hasChannelActivity({sales:row.current?.[key],checks:row.current?.[key+'_checks'],has_activity:row.current?.[key+'_has_activity']})).map(([key])=>[executiveChannelLabels[key],key,money]);
-        for(const [label,k,fmt] of [['Товарооборот','sales',money],...channelMetrics,['Чеки','checks',formatNumber],['Средний чек','avg_check',money],['Скидки','discounts',money]]){const tr=document.createElement('tr');for(const v of [label,row.current?.[k]==null?'—':fmt(row.current[k]),row.previous?.[k]==null?'—':fmt(row.previous[k])]){const td=document.createElement('td');td.textContent=v;tr.append(td);}table.tBodies[0].append(tr);}
-        const wrap=document.createElement('div');wrap.className='table-wrap';wrap.append(table);dialog.append(wrap);
-        const open=document.createElement('button');open.type='button';open.className='btn btn-primary';open.textContent='Открыть аналитику ресторана';open.onclick=()=>{dialog.close();state.selectedRestaurants=[row.key];syncRestaurantOptions();loadDashboard();};dialog.append(open);
-        const origin=document.activeElement;dialog.addEventListener('close',()=>{dialog.remove();if(origin?.isConnected)origin.focus();},{once:true});document.body.append(dialog);dialog.showModal();
+        const overview=state.dashboardData?.overview||{}, previous=overview.previous_metrics||{};
+        const range=(from,to)=>!from?'—':formatDate(from)+(to&&to!==from?' – '+formatDate(to):'');
+        const cutoff=overview.cutoff_hour==null?'':' · до '+String(overview.cutoff_hour).padStart(2,'0')+':00 МСК';
+        const now=row.current?.sales??null, before=row.previous?.sales??null, delta=now==null||before==null?null:now-before;
+        const percent=delta==null||before<=0?null:new Intl.NumberFormat('ru-RU',{style:'percent',maximumFractionDigits:1,signDisplay:'exceptZero'}).format(delta/before);
+        const shown=(value,fmt=money)=>value==null?'Нет данных':fmt(value);
+        const dialog=document.createElement('dialog');
+        dialog.className='executive-metric-dialog v47-drawer v47-restaurant-drawer';
+        dialog.setAttribute('aria-label',row.name);
+        dialog.innerHTML='<header class="v47-restaurant-drawer-head"><div><p>ДЕТАЛИЗАЦИЯ РЕСТОРАНА</p><h2></h2></div><button type="button" class="btn btn-secondary">Закрыть</button></header>'+
+            '<div class="v47-restaurant-drawer-context">'+esc(range(DOM.dateFrom.value,DOM.dateTo.value)+cutoff)+'<span>'+esc(executiveChannelLabels[overview.channel||'all']||'Все каналы')+'</span></div>'+
+            '<section class="v47-restaurant-drawer-hero" aria-label="Сводка товарооборота"><p>Товарооборот</p><strong>'+shown(now)+'</strong><div>'+
+            '<div><small>Период сравнения'+(previous.date_from?' · '+esc(range(previous.date_from,previous.date_to)):'')+'</small><b>'+shown(before)+'</b></div>'+
+            '<div><small>Разница</small><b class="'+(delta>0?'positive':delta<0?'negative':'')+'">'+
+            (delta==null?'Нет данных':(delta>0?'+':'')+money(delta)+(percent?' <span>('+percent+')</span>':''))+'</b></div></div></section>'+
+            '<section aria-label="Показатели ресторана" class="v47-restaurant-drawer-metrics"><h3>Показатели ресторана</h3><div class="table-wrap">'+
+            '<table class="table"><thead><tr><th scope="col">Показатель</th><th scope="col">Текущий период</th><th scope="col">Сравнение</th></tr></thead><tbody></tbody></table></div></section>'+
+            '<footer><button type="button" class="btn btn-primary">Показать только этот ресторан</button></footer>';
+        dialog.querySelector('h2').textContent=row.name;
+        dialog.querySelector('header button').onclick=()=>dialog.close();
+        const body=dialog.querySelector('tbody');
+        const channelRows=overviewChannels.filter(([key])=>hasChannelActivity({sales:row.current?.[key],checks:row.current?.[key+'_checks'],has_activity:row.current?.[key+'_has_activity']})).map(([key])=>[executiveChannelLabels[key],key,money]);
+        for(const [label,k,fmt] of [...channelRows,['Чеки','checks',formatNumber],['Средний чек','avg_check',money],['Скидки','discounts',money]]){
+            const tr=document.createElement('tr');
+            const head=document.createElement('th');head.scope='row';head.textContent=label;tr.append(head);
+            for(const metric of [row.current,row.previous]){
+                const cell=document.createElement('td');cell.textContent=shown(metric?.[k],fmt);tr.append(cell);
+            }
+            body.append(tr);
+        }
+        dialog.querySelector('footer button').onclick=()=>{dialog.close();state.selectedRestaurants=[row.key];syncRestaurantOptions();loadDashboard();};
+        const origin=document.activeElement;
+        dialog.addEventListener('close',()=>{dialog.remove();if(origin?.isConnected)origin.focus();},{once:true});
+        document.body.append(dialog);dialog.showModal();
     }
 
     function renderDashboard(data) {
@@ -1303,7 +1360,7 @@
                     if(share){const d=current-previous;delta='<span class="sales-kpi-delta '+(d>0?'up':d<0?'down':'')+'">'+(d>0?'+':'')+d.toFixed(1)+' п.п.</span>';}
                     else if(previous>0){const d=(current/previous-1)*100;delta='<span class="sales-kpi-delta '+(d>0?'up':d<0?'down':'')+'">'+(d>0?'+':'')+d.toFixed(1)+'%</span>';}
                 }
-                return '<div class="sales-kpi-comparison"><small>'+esc(dates)+'</small><div><b>'+(previous==null?'Нет данных':format(previous))+'</b>'+delta+'</div></div>';
+                return '<div class="sales-kpi-comparison"><small>'+esc(dates)+'</small><div><span class="v47-prior-label">Ранее</span><b>'+(previous==null?'Нет данных':format(previous))+'</b>'+delta+'</div></div>';
             };
             const kpi=(id,icon,title,value,subtitle,change,raw,fmt='money')=>'<article class="sales-v2-kpi" data-executive-card="'+id+'" data-executive-value="'+(raw==null?'':Number(raw))+'" data-executive-format="'+fmt+'"><div class="sales-v2-kpi-heading"><span class="sales-v2-icon" aria-hidden="true">'+icon+'</span><span>'+title+'</span></div><strong>'+value+'</strong><div class="sales-v2-kpi-footer"><span>'+subtitle+'</span></div>'+change+'</article>';
             const channelKpis=Object.fromEntries(overviewChannels.map(([key,type])=>{
@@ -1319,20 +1376,27 @@
             const widgets=executiveOverviewWidgets(data);
             const missingMetric=o.has_iiko_revenue?'Нет данных':'—';
             const live = o.live_today;
+            const priorTotal=prior.total_sales??null;
+            const turnoverDelta=total==null||priorTotal==null?null:total-priorTotal;
+            const turnoverPercent=turnoverDelta==null||priorTotal<=0?null:turnoverDelta/priorTotal;
+            const fmtTurnoverPct=new Intl.NumberFormat('ru-RU',{style:'percent',maximumFractionDigits:1,signDisplay:'exceptZero'});
+            const turnoverComparison='<div class="v47-turnover-comparison"><div><small>Прошлый период</small><b>'+
+                (priorTotal==null?'Нет данных':money(priorTotal))+'</b></div><div><small>Разница</small><b class="'+
+                (turnoverDelta>0?'positive':turnoverDelta<0?'negative':'')+'">'+
+                (turnoverDelta==null?'Нет данных':(turnoverDelta>0?'+':'')+money(turnoverDelta))+
+                (turnoverPercent==null?'':' <span>('+fmtTurnoverPct.format(turnoverPercent)+')</span>')+'</b></div></div>';
             DOM.content.innerHTML=
                 '<div class="sales-v2-dashboard v47-overview">'+
-                (live?'<section class="v47-live-turnover" id="v47-live-turnover" aria-label="Товарооборот сегодня"><div><h2>Товарооборот сегодня</h2><p>С начала дня, включая текущий час</p></div><div class="v47-live-amount"><strong>'+
+                (live?'<section class="v47-live-turnover" id="v47-live-turnover" aria-label="Товарооборот сегодня"><div><h2>Товарооборот сегодня</h2><p>С начала дня, включая загруженные продажи текущего часа</p></div><div class="v47-live-amount"><strong>'+
                     (live.turnover==null?'Нет данных':money(live.turnover))+'</strong><small>'+esc(liveTurnoverText(live))+'</small></div></section>':'')+
                  
                 '<div class="executive-comparison-note v47-comparison"><strong>Текущий период: '+esc(availableDates)+(o.cutoff_hour==null?'':' · до '+String(o.cutoff_hour).padStart(2,'0')+':00 МСК')+'</strong><span>Сравнение: '+esc(prior.date_from?formatDate(prior.date_from)+(prior.date_to&&prior.date_to!==prior.date_from?' — '+formatDate(prior.date_to):''):'Нет данных о периоде сравнения')+(o.cutoff_hour==null?'':' · до '+String(o.cutoff_hour).padStart(2,'0')+':00 МСК')+'</span></div>'+
                 '<div class="sales-v2-kpis sales-v4-kpis sales-compact-kpis">'+
-                  kpi('sales','₽','Чистый товарооборот',total==null?'—':money(total),'к предыдущему периоду',comparison(total,prior.total_sales,money),total)+
-                  kpi('change','↗','Изменение ТО',total==null||prior.total_sales==null?'—':money(total-prior.total_sales),'Было '+(prior.total_sales==null?'—':money(prior.total_sales)),'',total==null||prior.total_sales==null?null:total-prior.total_sales)+
-                  channelKpis.hall+channelKpis.delivery+
+                  kpi('sales','₽','Чистый товарооборот',total==null?'—':money(total),live&&o.cutoff_hour!=null?'Закрытые часы · до '+String(o.cutoff_hour).padStart(2,'0')+':00 МСК':'',turnoverComparison,total)+
+                  Object.values(channelKpis).join('')+
                   kpi('checks','▣','Количество чеков',o.checks==null?missingMetric:formatNumber(o.checks),'',comparison(o.checks,prior.checks,formatNumber),o.checks,'number')+
                   kpi('average','▤','Средний чек',o.avg_check==null?missingMetric:money(o.avg_check),'',comparison(o.avg_check,prior.avg_check,money),o.avg_check)+
                   kpi('discounts','%','Скидки',o.discounts==null?missingMetric:money(o.discounts),o.discounts==null||total==null||total+o.discounts<=0?'Нет данных о доле':(100*o.discounts/(total+o.discounts)).toFixed(1)+'% от ТО до скидок',comparison(o.discounts,prior.discounts,money),o.discounts)+
-                  channelKpis.app+channelKpis.kiosk+channelKpis.other+
                 '</div>'+
                 '<div class="sales-chart-filter-layout">'+
                 '<section class="sales-v2-panel sales-leading-chart v47-widget" data-widget="trend"><div class="v47-panelhead"><div><h3>Динамика товарооборота</h3><p>'+esc(availableDates)+'</p></div></div>'+
@@ -1776,15 +1840,18 @@
         const canvas=document.getElementById('sales-turnover-chart'),tooltip=document.getElementById('executive-chart-tooltip'),reading=document.getElementById('executive-chart-reading');
         if(!canvas||!tooltip||!reading)return;
         const parent=canvas.parentElement;
+        const guide=document.createElement('span');
+        guide.className='v47-chart-guide';guide.hidden=true;guide.setAttribute('aria-hidden','true');
+        canvas.after(guide);
         let active=-1,frame=0;
         const names={total:'Общий ТО',hall:'Касса',delivery:'Доставка'};
         const selected=()=>controls.filter(c=>c.checked&&!c.disabled).map(c=>c.dataset.salesChartSeries);
-        const clear=()=>{active=-1;tooltip.hidden=true;const pts=getChart().points||[];const last=pts.findLastIndex(p=>p.has_data!==false&&p.total!=null||p.previous_has_data!==false&&p.previous?.total!=null);if(last>=0){inspect(last,false);active=-1;}else reading.textContent='Нет данных за выбранный период.';};
+        const clear=()=>{active=-1;tooltip.hidden=true;guide.hidden=true;const pts=getChart().points||[];const last=pts.findLastIndex(p=>p.has_data!==false&&p.total!=null||p.previous_has_data!==false&&p.previous?.total!=null);if(last>=0){inspect(last,false);active=-1;}else reading.textContent='Нет данных за выбранный период.';};
         const inspect=(index,showTooltip=true)=>{
             const points=getChart().points||[];
             if(!points.length){clear();return;}
             active=Math.max(0,Math.min(index,points.length-1));
-            const point=points[active],keys=selected(),lines=[];
+            const point=points[active],keys=selected(),lines=[],tipRows=[];
             const metric=getChart().metric||'sales';
             const format=(source,key,available)=>available===false||source?.[key]==null?'Нет данных':metric==='checks'?formatNumber(source[key]):money(source[key]);
             const shown=keys.filter(k=>Object.hasOwn(names,k)),field=shown[0]||'total';
@@ -1792,24 +1859,42 @@
             const delta=current!=null&&prior!=null?current-prior:null,change=delta!=null&&prior>0?100*delta/prior:null;
             const fmt=v=>v==null?'—':metric==='checks'?formatNumber(v):money(v);
             const signed=v=>(v>0?'+':'')+fmt(v);
+            const changeLabel=change==null?'':new Intl.NumberFormat('ru-RU',{style:'percent',maximumFractionDigits:1,signDisplay:'exceptZero'}).format(change/100);
             shown.forEach(k=>{
                 const label=k==='total'&&metric!=='sales'?(metric==='checks'?'Чеки':'Скидки'):names[k];
-                lines.push(label+': '+format(point,k,point.has_data));
-                if(k===field||keys.includes('previous'))lines.push('Сравнение · '+label+': '+format(point.previous,k,point.previous_has_data));
+                const currentValue=format(point,k,point.has_data);
+                lines.push(label+': '+currentValue);
+                tipRows.push({kind:'current',label:shown.length===1?'Этот период':label,value:currentValue});
+                if(k===field||keys.includes('previous')){
+                    const previousValue=format(point.previous,k,point.previous_has_data);
+                    lines.push('Сравнение · '+label+': '+previousValue);
+                    tipRows.push({kind:'prior',label:shown.length===1?'Период сравнения':'Сравнение · '+label,value:previousValue});
+                }
             });
             if(delta!=null&&shown.length){
-                lines.push('Разница: '+signed(delta)+(change==null?'':' ('+(change>0?'+':'')+change.toFixed(1)+'%)'));
+                const value=signed(delta)+(changeLabel?' ('+changeLabel+')':'');
+                lines.push('Разница: '+value);
+                tipRows.push({kind:delta>0?'gain':delta<0?'loss':'delta',label:'Разница',value});
             }
-            if(!lines.length){active=-1;tooltip.hidden=true;reading.textContent='Выберите показатель графика.';return;}
+            if(!lines.length){active=-1;tooltip.hidden=true;guide.hidden=true;reading.textContent='Выберите показатель графика.';return;}
             const label=String(point.label||'');
             tooltip.replaceChildren();
-            const title=document.createElement('strong');title.textContent=label;tooltip.append(title);
-            lines.forEach(line=>{const el=document.createElement('span');el.textContent=line;tooltip.append(el);});
-            tooltip.hidden=!showTooltip;
+            const title=document.createElement('strong');
+            title.textContent=getChart().granularity==='day'&&/^\d{4}-\d{2}-\d{2}$/.test(label)?formatDate(label):label;
+            tooltip.append(title);
+            tipRows.forEach(row=>{
+                const el=document.createElement('div'), tag=document.createElement('span'), value=document.createElement('b');
+                el.className='v47-chart-tip-row';el.dataset.tipKind=row.kind;
+                tag.textContent=row.label;value.textContent=row.value;el.append(tag,value);tooltip.append(el);
+            });
+            tooltip.hidden=!showTooltip;guide.hidden=!showTooltip;
             const width=parent.clientWidth,plot=Math.max(1,width-85);
             const x=65+(points.length===1?plot/2:plot*active/(points.length-1));
-            tooltip.style.left=Math.max(0,Math.min(x+10,width-tooltip.offsetWidth))+'px';
-            reading.replaceChildren();[[label+' · текущий',fmt(current)],[label+' · база',fmt(prior)],['Разница',delta==null?'—':(delta>0?'+':'')+fmt(delta)],['Динамика',change==null?'—':(change>0?'+':'')+change.toFixed(1)+'%']].forEach(([name,value],i)=>{const div=document.createElement('div'),small=document.createElement('small'),strong=document.createElement('strong');small.textContent=name;strong.textContent=value;if(i>1&&delta!=null)strong.className=delta>0?'positive':delta<0?'negative':'';div.append(small,strong);reading.append(div);});
+            guide.style.left=x+'px';
+            const tipWidth=tooltip.offsetWidth;
+            const side=x+12+tipWidth<=width?x+12:x-12-tipWidth;
+            tooltip.style.left=Math.max(0,Math.min(side,width-tipWidth))+'px';
+            reading.replaceChildren();[[label+' · текущий',fmt(current)],[label+' · база',fmt(prior)],['Разница',delta==null?'—':(delta>0?'+':'')+fmt(delta)],['Динамика',changeLabel||'—']].forEach(([name,value],i)=>{const div=document.createElement('div'),small=document.createElement('small'),strong=document.createElement('strong');small.textContent=name;strong.textContent=value;if(i>1&&delta!=null)strong.className=delta>0?'positive':delta<0?'negative':'';div.append(small,strong);reading.append(div);});
             const accessible=document.createElement('span');accessible.className='v47-sr-only';accessible.textContent=label+' · '+lines.join(' · ');reading.append(accessible);
         };
         const position=e=>{const points=getChart().points||[];const rect=canvas.getBoundingClientRect();const plot=Math.max(1,rect.width-85);inspect(Math.round((e.clientX-rect.left-65)/plot*(points.length-1)));};
@@ -1841,7 +1926,7 @@
         if(selected.includes('previous')&&chart.previous_has_data){
             channels.forEach(key=>{
                 const priorKey='previous_'+key;
-                series[priorKey]={color:key==='total'?'#8da4c4':series[key].color,value:p=>Number((p.previous||{})[key]||0),previous:true};
+                series[priorKey]={color:key==='total'?'#536f90':series[key].color,value:p=>Number((p.previous||{})[key]||0),previous:true};
                 visible.push(priorKey);
             });
         }

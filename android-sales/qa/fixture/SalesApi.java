@@ -26,6 +26,7 @@ final class SalesApi {
 
     static JSONObject post(Route route, String token, JSONObject input) throws Exception {
         if (route == Route.LOGIN) {
+            if ("qa-sales".equals(input.optString("login")) && "NoSalesAccess42".equals(input.optString("password"))) throw new Failure(403);
             if (!"qa-sales".equals(input.optString("login")) || !"FixturePass42".equals(input.optString("password"))) throw new Failure(401);
             return body("success", true, "token", "fixture-only-session", "full_name", "Робот проверки");
         }
@@ -37,7 +38,7 @@ final class SalesApi {
         if (route == Route.PLANS) {
             if (!"get".equals(input.optString("action"))) throw new Failure(405);
             first.put("plan",500000); first.put("actual",420000); first.put("plan_days",1); first.put("actual_days",1);
-            second.put("plan",400000); second.put("actual",421234); second.put("plan_days",1); second.put("actual_days",1);
+            second.put("plan",0); second.put("actual",0); second.put("plan_days",1); second.put("actual_days",1);
             return body("success",true,"data",body("days",1,"restaurants",new JSONArray().put(first).put(second)));
         }
         JSONObject old = body("total_sales", 10000000.00, "checks", 75, "avg_check", 400, "discounts", 7500,

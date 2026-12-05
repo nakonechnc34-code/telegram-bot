@@ -13,7 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       - name: Install Android 35 build dependencies
-        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+        run: bash android-sales/qa/prepare-android-ci.sh
       - name: Build and verify with a disposable CI key
         working-directory: android-sales
         run: |
@@ -33,16 +33,17 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Install Android emulator and official image
+        run: bash android-sales/qa/prepare-android-ci.sh 'emulator' 'platform-tools' 'system-images;android-35;google_apis;x86_64'
       - name: Boot Android 35 and run fixture-only UI robot
         env:
           ANDROID_SERIAL: emulator-5580
         run: |
           set -euo pipefail
-          sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'emulator' 'platform-tools' 'system-images;android-35;google_apis;x86_64'
           test -c /dev/kvm
           sudo chgrp "$(id -gn)" /dev/kvm
           sudo chmod g+rw /dev/kvm
-          printf 'no\n' | avdmanager create avd --force --name wokker_ci --package 'system-images;android-35;google_apis;x86_64'
+          printf 'no\n' | "$ANDROID_HOME/cmdline-tools/cmdline-tools/bin/avdmanager" create avd --force --name wokker_ci --package 'system-images;android-35;google_apis;x86_64'
           "$ANDROID_HOME/emulator/emulator" -avd wokker_ci -port 5580 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect > "$RUNNER_TEMP/sales-emulator.log" 2>&1 &
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true' EXIT

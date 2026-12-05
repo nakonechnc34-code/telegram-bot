@@ -41,6 +41,9 @@ final class SalesApi {
 
     static JSONObject post(Route route, String token, JSONObject input) throws Exception {
         trace(route, "start");
+        if (route == Route.DASHBOARD && !"only".equals(input.optString("live_turnover")) && flagged("slow")) {
+            for (int i=0;i<100 && flagged("slow");i++) Thread.sleep(100);
+        }
         if (route != Route.LOGIN && route != Route.LOGOUT) {
             if (flagged("offline")) {
                 trace(route, "offline");
@@ -95,7 +98,7 @@ final class SalesApi {
         first.put("current",body("sales",10012453.30,"checks",58,"avg_check",524.33,"discounts",4000));
         first.put("previous",body("sales",10009561.30,"checks",45));
         second.put("current",body("sales",1233456.33,"checks",41,"avg_check",442.36,"discounts",2743));
-        second.put("previous",body("sales",900480.50,"checks",32));
+        second.put("previous",JSONObject.NULL);
         trace(route, "verified");
         return body("success",true,"data",body("overview",overview,"daily_trend",points,"hourly_revenue",points,
             "turnover_chart",body("points",points,"granularity","hour"),"by_order_type",channels,

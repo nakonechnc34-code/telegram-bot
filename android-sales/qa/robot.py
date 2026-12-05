@@ -68,7 +68,7 @@ def verify_restore_auth_events():
     assert ('DASHBOARD','verified') in events, events
     assert not any(route in ('LOGIN','RESTAURANTS','PLANS') for route,_ in events), events
 def set_fixture_flag(flag, enabled):
-    assert flag in ('offline','revoked')
+    assert flag in ('offline','revoked','slow')
     path='files/qa-'+flag
     if enabled:
         shell('run-as',PKG,'mkdir','-p','files')
@@ -200,7 +200,37 @@ def login():
 def run():
     shell('pm','clear',PKG); start(); login()
     snapshot('overview')
+    def assert_overview_clean():
+        top()
+        for _ in range(6):
+            assert not any(desc(('Обзор продаж','Динамика ТО','Товарооборот по ресторанам'))(n) for n in nodes())
+            shell('input','swipe',W//2,int(H*.79),W//2,int(H*.28),180)
+        see('Структура продаж',scroll=True)
+        top()
+    assert_overview_clean()
+    hit('Сравнение по ресторанам',scroll=True)
+    see('Оба дня до 15:00 МСК',scroll=True)
+    see('Разница:',scroll=True,exact=False)
+    snapshot('comparison')
+    see('Разница: Нет сравнения',scroll=True)
+    hit('Закрыть')
+    check('compact Overview with no duplicate section and restaurant comparison with missing baseline')
     top()
+    set_fixture_flag('slow',True)
+    trace_clear()
+    try:
+        hit('Обновить',scroll=True)
+        see('Последнее обновление: 15:03 МСК',scroll=True)
+        hit('Рестораны',cls='android.widget.Button')
+        see('Товарооборот по ресторанам',scroll=True)
+        hit('Обзор',cls='android.widget.Button')
+        see('Последнее обновление: 15:03 МСК',scroll=True)
+        assert trace_events().count(('DASHBOARD','start')) == 1, trace_events()
+    finally:
+        set_fixture_flag('slow',False)
+    check('refresh keeps old cards; Restaurants and Overview share one request')
+    top()
+
     for day in ('Вчера','7 дней','30 дней','Сегодня'):
         hit(day,scroll=True); assert_selected(day)
         check('period '+day)
@@ -227,9 +257,6 @@ def run():
         see('Ранее:',exact=False)
         hit('Закрыть')
         check('metric details '+metric)
-    hit('Накопительно',scroll=True,retries=12)
-    hit('По часам',scroll=True)
-    hit('Данные графика',scroll=True,retries=12); see('Ранее:',exact=False); hit('Закрыть'); check('chart modes and details')
     hit('Рейтинг',cls='android.widget.Button')
     see('Рабочий рейтинг ещё не подключён.',exact=False)
     snapshot('rating')

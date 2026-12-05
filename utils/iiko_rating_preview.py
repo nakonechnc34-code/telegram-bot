@@ -34,18 +34,35 @@ def _text(x, max_len=150):
     return x
 
 
-def query_preview(opener, token, department, day, columns):
-    required = {sales.DAY_FIELD: ("canFilter", "canGroup"), sales.DEPARTMENT_ID: ("canFilter", "canGroup")}
+def _preview_scope(columns, uid, name, code, unique_name):
+    """Match the same proven report scopes as revenue, without widening the query."""
+    by_name = {c["name"]: c for c in columns}
+    id_meta = by_name.get(sales.DEPARTMENT_ID, {})
+    if uid and id_meta.get("canFilter") is True and id_meta.get("canGroup") is True:
+        return {sales.DEPARTMENT_ID: uid}
+    name_field = sales._scope_field(columns, sales._SCOPE_NAME_FIELDS, sales._SCOPE_NAME_LABELS)
+    code_field = sales._scope_field(columns, sales._SCOPE_CODE_FIELDS, sales._SCOPE_CODE_LABELS)
+    reserved = {sales.DAY_FIELD, sales.DEPARTMENT_ID, sales.NET_FIELD}
+    if (not name_field or name_field in reserved or code_field in reserved
+            or name_field == code_field or not (code_field or unique_name)):
+        return None
+    return {name_field: name, **({code_field: code} if code_field else {})}
+
+
+def query_preview(opener, token, department, day, columns, *, scope=None):
+    if scope is None:
+        scope = {sales.DEPARTMENT_ID: department}
+    required = {f: ("canFilter", "canGroup") for f in (sales.DAY_FIELD, *scope)}
     by_name = {c["name"]: c for c in columns}
     fields = {k: _get_field(columns, k) for k in _FIELDS}
     missing = [k for k, v in fields.items() if not v]
     if missing or not all(by_name.get(k, {}).get(p) is True for k in required for p in required[k]):
         return {"outcome": "fields_missing", "missing": missing or ["restaurant_or_date"], "rows": []}
     product, source, quantity = (fields[k]["name"] for k in ("product", "source", "quantity"))
-    if len({product, source, quantity, *required}) != 5:
+    if len({product, source, quantity, *required}) != len(required) + 3:
         return {"outcome": "fields_missing", "missing": ["identity"], "rows": []}
-    plan = sales._sales_query(day, day, {sales.DEPARTMENT_ID: department},
-                             [sales.DAY_FIELD, sales.DEPARTMENT_ID, product, source], [quantity])
+    plan = sales._sales_query(day, day, scope,
+                             [sales.DAY_FIELD, *scope, product, source], [quantity])
     result = access.iiko_request(opener, 3, plan, token, timeout=16)
     try:
         raw = result["data"]
@@ -54,8 +71,12 @@ def query_preview(opener, token, department, day, columns):
         seen = set()
         rows = []
         for r in raw:
-            if r[sales.DAY_FIELD] != day.isoformat() or sales._nonzero_uuid(r[sales.DEPARTMENT_ID]) != department:
+            if r[sales.DAY_FIELD] != day.isoformat():
                 raise ValueError
+            for field, expected in scope.items():
+                actual = sales._nonzero_uuid(r[field]) if field == sales.DEPARTMENT_ID else r[field]
+                if actual != expected:
+                    raise ValueError
             item, channel = _text(r[product]), r[source]
             channel = None if channel is None or channel == "" else _text(channel)
             number = r[quantity]
@@ -78,8 +99,12 @@ def preview(name, code, day):
         values = access.credentials(interactive=False)
         token = access.report_token(access.iiko_request(opener, 0, values, timeout=8))
         tree = access.iiko_request(opener, 4, {}, token, timeout=access.MANUAL_METADATA_TIMEOUT)
-        uid, _ = sales._department_match(tree, name, code)
-        if not uid:
+        try:
+            uid, unique_name = sales._department_match(tree, name, code)
+        except sales.SyncError:
             return {"outcome": "restaurant_unverified", "rows": []}
         fields = access.sales_report_columns(opener, token, timeout=access.MANUAL_METADATA_TIMEOUT)
-        return query_preview(opener, token, uid, day, fields)
+        scope = _preview_scope(fields, uid, name, code, unique_name)
+        if scope is None:
+            return {"outcome": "fields_missing", "missing": ["restaurant_or_date"], "rows": []}
+        return query_preview(opener, token, uid, day, fields, scope=scope)

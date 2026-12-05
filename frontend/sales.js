@@ -346,7 +346,7 @@
     const hasChannelActivity=item=>item!=null&&(item.has_activity===true||item.checks>0||(item.sales!=null&&item.sales!==0));
     function syncExecutiveChannelFilter(){DOM.workspace.dataset.salesView=state.view;
         if(state.view!=='overview')overviewChoiceFilters.forEach(filter=>filter.close());
-        const headings={overview:['Обзор продаж','Оперативная аналитика товарооборота сети'],restaurants:['Паспорт эффективности','Сравнение ресторанов по чекам, среднему чеку и вкладу в территорию'],plans:['Выполнение плана','Цели продаж и отклонения по ресторанам'],factors:['Факторы изменения ТО','Разложение изменения выручки на количество чеков и средний чек'],channels:['Эффективность каналов','Зал и доставка: вклад в изменение продаж'],deviations:['Контроль отклонений','Приоритеты для территориального управляющего'],reports:['Отчёты','Быстрый доступ к рабочей аналитике'],ratings:['Рейтинг продаж','Первый предпросмотр товаров из iiko'],settings:['Настройки','Подключение iiko, каналы продаж и получатели отчёта'],discounts:['Скидки','Сумма и доля скидок']};
+        const headings={overview:['Обзор продаж','Оперативная аналитика товарооборота сети'],restaurants:['Паспорт эффективности','Сравнение ресторанов по чекам, среднему чеку и вкладу в территорию'],plans:['Выполнение плана','Цели продаж и отклонения по ресторанам'],factors:['Факторы изменения ТО','Разложение изменения выручки на количество чеков и средний чек'],channels:['Эффективность каналов','Зал и доставка: вклад в изменение продаж'],deviations:['Контроль отклонений','Приоритеты для территориального управляющего'],reports:['Отчёты','Быстрый доступ к рабочей аналитике'],ratings:['Рейтинг продаж','Продажи в штуках по ресторанам'],settings:['Настройки','Подключение iiko, каналы продаж и получатели отчёта'],discounts:['Скидки','Сумма и доля скидок']};
         const heading=headings[state.view];if(heading){document.getElementById('v47-page-title').textContent=heading[0];document.getElementById('v47-page-subtitle').textContent=heading[1];}
         document.getElementById('sales-mobile-filter-toggle').hidden=['reports','ratings'].includes(state.view);
         document.getElementById('btn-export').hidden=state.view==='ratings';
@@ -437,6 +437,7 @@
     }
 
     function invalidateDashboardRequest() {
+        clearTimeout(ratingBoardTimer);
         cancelLiveTurnover();
         state.dashboardController?.abort();
         state.dashboardController = null;
@@ -449,7 +450,7 @@
         syncExecutiveChannelFilter();
         const exportButton=document.getElementById('btn-export');
         if(state.view==='reports' && state.reportIndex!==null)return;
-        if(state.view==='ratings'){await renderRatingPreview();return;}
+        if(state.view==='ratings'){renderRatingBoard();return;}
         if(state.view==='settings'){await loadOrderTypeSettings();return;}
         if(state.view==='plans'){await renderExecutivePlans();return;}
         executiveChartCleanup?.();
@@ -2151,113 +2152,105 @@
         });
     }
 
-    async function renderRatingPreview(){
-        if(!state.canCheckIiko)return;
-        const day=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(Date.now()-86400e3));
-        DOM.content.innerHTML='<section class="panel sales-rating-preview"><header><h2>Проверить выгрузку товаров</h2><p class="section-note">Один ресторан и один закрытый день. Покажем позиции и признаки канала, как их вернул iiko. Это не рейтинг: данные не сохраняются и не влияют на выручку.</p></header>'+
-            '<p><button type="button" class="btn btn-secondary" data-catalogue-check>Проверить справочник iiko</button></p>'+
-            '<p class="section-note" aria-live="polite" data-catalogue-status></p>'+
-            '<form class="hourly-report-filters"><label>Ресторан<select class="form-input" name="restaurant_key" required disabled></select></label>'+
-            '<label>Дата<input type="date" class="form-input" name="day" required value="'+day+'"></label>'+
-            '<label>Категория<select class="form-input" name="category"><option value="starters">Закуски</option><option value="extras">Допы</option>'+
-            '<option value="topping" selected>Топпинг</option><option value="lemonades">Лимонады</option></select></label>'+
-            '<button type="submit" class="btn btn-secondary" disabled>Показать товары</button>'+
-            '<button type="submit" class="btn btn-primary" data-cash-check disabled>Сверить количество</button></form>'+
-            '<p class="section-note" role="status">Загружаю рестораны…</p><div class="table-wrap rating-preview-rows" hidden></div></section>';
-        const panel=DOM.content.querySelector('.sales-rating-preview'),form=panel.querySelector('form'),status=panel.querySelector('[role="status"]'),
-            body=panel.querySelector('.rating-preview-rows'), select=form.elements.restaurant_key, input=form.elements.day, category=form.elements.category, buttons=[...form.querySelectorAll('button')];
-        const toggleForm=disabled=>[...buttons,select,input,category].forEach(el=>el.disabled=disabled);
-        const catalogueButton=panel.querySelector('[data-catalogue-check]'), catalogueStatus=panel.querySelector('[data-catalogue-status]');
-        catalogueButton.addEventListener('click',async ()=>{
-            if(catalogueButton.disabled)return;
-            catalogueButton.disabled=true;
-            catalogueStatus.textContent='Проверяю справочник iiko…';
-            try{
-                const r=await apiFetch('/api/sales/iiko/catalogue-check',{method:'POST',body:'{}'});
-                if(!panel.isConnected)return;
-                const messages={available:'Справочник доступен. Позиций: '+formatNumber(r.total)+'.',
-                    empty:'iiko вернул пустой справочник для этого подключения.',
-                    catalogue_denied:'iiko не разрешил рабочему ключу прочитать справочник.',
-                    invalid_catalogue:'iiko вернул неожиданный формат. Доступ не подтверждён.'};
-                catalogueStatus.textContent=messages[r.outcome]||'Доступ к справочнику не подтверждён.';
-            }catch(err){
-                if(panel.isConnected)catalogueStatus.textContent=err.message==='unauthorized'?'Сессия завершена. Войди снова.':err.message;
-            }finally{if(panel.isConnected)catalogueButton.disabled=false;}
-        });
-        try{
-            const r=await apiFetch('/api/sales/iiko/configured-restaurants',{method:'POST',body:'{}'});
-            if(!panel.isConnected)return;
-            select.replaceChildren(new Option('Выбери ресторан',''),...(r.restaurants||[]).map(x=>new Option(x.name,x.key)));
-            if((r.restaurants||[]).length){toggleForm(false);status.textContent='';}
-            else status.textContent='Нет ресторанов с настройками iiko.';
-        }catch(e){if(panel.isConnected)status.textContent='Не удалось загрузить рестораны.';return;}
-        form.addEventListener('change',()=>{body.replaceChildren();body.hidden=true;status.textContent='';});
-        form.addEventListener('submit',async e=>{
-            e.preventDefault();
-            if(buttons[0].disabled||!select.value||!input.value)return;
-            const key=select.value, selectedDay=input.value;
-            toggleForm(true);
-            body.replaceChildren();body.hidden=true;status.textContent='Запрашиваю товары в iiko…';
-            try{
-                if(e.submitter?.hasAttribute('data-cash-check')){
-                    const result=await apiFetch('/api/sales/iiko/rating-cash-check',{method:'POST',
-                        body:JSON.stringify({restaurant_key:key,day:selectedDay,category:category.value})});
-                    if(!panel.isConnected)return;
-                    const fields={receipt:'ID чека',product_id:'ID товара',payment:'способ оплаты',quantity:'количество',
-                        payment_report:'сумма по оплатам',restaurant_or_date:'ресторан и дата',identity:'раздельные идентификаторы'};
-                    const messages={not_configured:'Сохрани товары категории и способы оплаты в настройках Sales.',
-                        restaurant_unverified:'Ресторан не сопоставился с карточкой iiko.',
-                        fields_missing:'iiko не подтвердил поля: '+(result.missing||[]).map(k=>fields[k]||k).join(', ')+'.',
-                        invalid_rows:'Ответ iiko не прошёл проверку. Количество не показано.',
-                        no_product_rows:'Нет строк по выбранным позициям. Это не подтверждённый ноль.',
-                        unmatched_receipts:'Не все товарные строки удалось привязать к оплате чека.',
-                        ambiguous_payments:'Сверка остановлена: смешанных чеков '+(result.mixed||0)+', чеков с неизвестной оплатой '+(result.unmapped||0)+'.',
-                        no_cash_receipts:'Не найдены чеки, относящиеся только к настроенному кассовому каналу.',
-                        invalid_quantity:'iiko вернул количество, которое нельзя безопасно показать целым числом.'};
-                    const joinedByOrder=Number.isInteger(result.cash_orders);
-                    const countLabel=joinedByOrder?' · кассовых заказов: '+formatNumber(result.cash_orders)
-                        :' · кассовых чеков: '+formatNumber(result.cash_receipts);
-                    status.textContent=result.outcome==='preview'
-                        ?result.restaurant_name+' · '+formatDate(result.day)+' · '+formatNumber(result.quantity)+' шт.'+countLabel+'. Это сверка, данные не записаны.'
-                        :messages[result.outcome]||'Данные не подтверждены.';
-                    const candidates=result.receipt_candidates;
-                    if(candidates&&Array.isArray(candidates.columns)){
-                        const diagnostics=document.createElement('details'), title=document.createElement('summary'),
-                            help=document.createElement('p'), list=document.createElement('ul');
-                        title.textContent='Какие поля передал iiko';
-                        help.className='section-note';
-                        help.textContent=candidates.columns.length
-                            ?'Это названия полей, не сами чеки. Можно прислать этот список для диагностики.'
-                            :'В справочнике нет полей, похожих на идентификатор чека или заказа.';
-                        for(const f of candidates.columns){
-                            const item=document.createElement('li');
-                            item.textContent=f.label+' · '+f.name+' · '+(f.group?'можно группировать':'без группировки')+
-                                (f.filter?' · можно фильтровать':'')+(f.aggregate?' · можно суммировать':'');
-                            list.append(item);
-                        }
-                        if(candidates.truncated){const item=document.createElement('li');item.textContent='Показана только часть полей.';list.append(item);}
-                        diagnostics.append(title,help,list);body.replaceChildren(diagnostics);body.hidden=false;
+    let ratingBoardTimer;
+    const ratingSelection={category:'topping',period:'yesterday',restaurant:'',descending:true};
+    function renderRatingBoard(){
+        const categories=[['starters','Закуски'],['extras','Допы'],['topping','Топпинг'],['lemonades','Лимонады']];
+        const moscow=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'});
+        const relative=(days)=>moscow.format(new Date(Date.now()+days*86400e3));
+        DOM.content.innerHTML='<section class="sales-rating-board">'+
+            '<div class="rating-board-filters"><select class="form-input" aria-label="Период" data-rating-period>'+
+            '<option value="today">Сегодня</option><option value="yesterday">Вчера</option><option value="week">7 дней</option>'+
+            '<option value="month">30 дней</option><option value="custom">Свои даты</option></select>'+
+            '<select class="form-input" aria-label="Ресторан" data-rating-restaurant></select>'+
+            '<div class="rating-board-dates" hidden><label>С даты <input class="form-input" type="date" data-rating-from></label>'+
+            '<label>По дату <input class="form-input" type="date" data-rating-to></label></div></div>'+
+            '<div class="rating-board-categories" role="group" aria-label="Категории">'+categories.map(([key,label])=>
+                '<button type="button" data-rating-category="'+key+'" aria-pressed="false">'+label+'</button>').join('')+'</div>'+
+            '<div class="rating-board-goal"><div><strong>Цель на ресторан</strong><small>Одна на все рестораны</small></div>'+
+                '<output data-rating-goal aria-label="Цель на ресторан в штуках">—</output></div>'+
+            '<div class="rating-board-sheet"><table><thead><tr><th scope="col">Ресторан</th><th scope="col" aria-sort="descending">'+
+            '<button type="button" data-rating-sort>Продано <span aria-hidden="true">↓</span></button></th></tr></thead>'+
+            '<tbody data-rating-rows></tbody></table><p class="section-note" data-rating-status role="status"></p></div></section>';
+        const el=DOM.content.querySelector('.sales-rating-board'), find=name=>el.querySelector('[data-rating-'+name+']'),
+            period=find('period'), restaurant=find('restaurant'), from=find('from'), to=find('to'), rows=find('rows'),
+            goal=find('goal'), status=find('status'), sort=find('sort'), dates=el.querySelector('.rating-board-dates');
+        const buttons=[...el.querySelectorAll('[data-rating-category]')];
+        restaurant.replaceChildren(new Option('Все рестораны',''),...(state.activeRestaurants||[]).map(r=>new Option(r.name,r.key)));
+        if([...restaurant.options].some(o=>o.value===ratingSelection.restaurant))restaurant.value=ratingSelection.restaurant;
+        else ratingSelection.restaurant='';
+        period.value=ratingSelection.period;
+        from.min=to.min=relative(-29);from.max=to.max=relative(0);
+        from.value=ratingSelection.start||relative(-1);to.value=ratingSelection.end||relative(-1);
+        let seq=0, snapshot=null;
+        const isCurrent=n=>n===seq&&el.isConnected&&state.view==='ratings';
+        const paint=()=>{
+            if(!snapshot)return;
+            const n=snapshot.period_goal;
+            goal.textContent=n==null?'—':formatNumber(n)+' шт.';
+            goal.title=n==null?'Цель за выбранный период не задана':'';
+            const asc=!ratingSelection.descending;
+            sort.lastElementChild.textContent=asc?'↑':'↓';
+            sort.parentElement.setAttribute('aria-sort',asc?'ascending':'descending');
+            const sorted=[...snapshot.rows].sort((a,b)=>{
+                if(a.quantity==null || b.quantity==null){
+                    if(a.quantity!==b.quantity)return a.quantity==null?1:-1;
+                }else if(a.quantity!==b.quantity)return asc?a.quantity-b.quantity:b.quantity-a.quantity;
+                return a.name.localeCompare(b.name,'ru');
+            });
+            rows.replaceChildren(...sorted.map(row=>{
+                const tr=document.createElement('tr'), header=document.createElement('th'), td=document.createElement('td');
+                header.scope='row';header.textContent=row.name;
+                if(row.quantity==null){td.textContent='Нет данных';td.classList.add('rating-missing');}
+                else{
+                    const value=document.createElement('strong'), unit=document.createElement('small');
+                    if(Number.isInteger(n)&&n>0){
+                        const progress=row.quantity/n;
+                        value.className='rating-quantity-'+(progress>=1?'green':progress>=.82?'olive':progress>=.60?'gold':progress>=.4?'orange':'red');
                     }
-                    return;
+                    value.textContent=formatNumber(row.quantity);unit.textContent=' шт.';td.append(value,unit);
                 }
-                const r=await apiFetch('/api/sales/iiko/product-preview',{method:'POST',
-                    body:JSON.stringify({restaurant_key:key,day:selectedDay})});
-                if(!panel.isConnected)return;
-                const messages={fields_missing:'В рабочем iiko не удалось однозначно определить поля товара, количества или канала. Строки рейтинга не рассчитаны.',
-                    invalid_rows:'Получен неполный или неожиданный ответ. Строки рейтинга не рассчитаны.',
-                    restaurant_unverified:'Не удалось однозначно сопоставить ресторан с iiko.',
-                    empty:'iiko не вернул строк за эту дату. Это не подтверждённый ноль.'};
-                if(r.outcome!=='preview'){status.textContent=messages[r.outcome]||'Данные не подтверждены.';return;}
-                status.textContent=r.restaurant_name+' · '+formatDate(r.day)+' · '+r.rows.length+' строк. Каналы ещё не сопоставлены с «Касса». Данные не записаны.';
-                body.innerHTML='<table class="table"><thead><tr><th scope="col">Товар</th><th scope="col">'+esc(r.source_label)+'</th>'+
-                    '<th scope="col">Количество</th></tr></thead><tbody>'+r.rows.map(row=>'<tr><th scope="row">'+esc(row.name)+'</th><td>'+
-                    esc(row.source??'Не указан')+'</td><td>'+esc(row.quantity)+'</td></tr>').join('')+'</tbody></table>';
-                body.hidden=false;
+                tr.append(header,td);return tr;
+            }));
+            status.textContent=!snapshot.configured?'Товары категории или кассовый канал ещё не настроены.':
+                !sorted.length?'Нет доступных ресторанов.':
+                sorted.some(r=>r.quantity==null)?'Данные за выбранный период ещё не полные. Рейтинг обновляется автоматически.':'';
+        };
+        async function load(silent=false){
+            clearTimeout(ratingBoardTimer);
+            const id=++seq,preset=period.value;
+            ratingSelection.period=preset;ratingSelection.restaurant=restaurant.value;
+            dates.hidden=preset!=='custom';
+            let first,last=relative(0);
+            if(preset==='today')first=last;
+            else if(preset==='yesterday')first=last=relative(-1);
+            else if(preset==='week')first=relative(-6);
+            else if(preset==='month')first=relative(-29);
+            else{first=from.value;last=to.value;ratingSelection.start=first;ratingSelection.end=last;}
+            if(!silent){snapshot=null;rows.replaceChildren();goal.textContent='—';}
+            if(!first||!last||first>last||first<from.min||last>to.max){
+                status.textContent='Выбери корректные даты в пределах последних 30 дней.';return;
+            }
+            if(!silent)status.textContent='Загружаю рейтинг…';
+            try{
+                const r=await apiFetch('/api/sales/rating',{method:'POST',body:JSON.stringify({
+                    category:ratingSelection.category,date_from:first,date_to:last,restaurant_keys:restaurant.value?[restaurant.value]:[]
+                })});
+                if(!isCurrent(id))return;
+                snapshot=r;paint();
             }catch(err){
-                if(panel.isConnected)status.textContent=err.message==='unauthorized'?'Сессия завершена. Войди снова.':err.message;
-            }finally{if(panel.isConnected)toggleForm(false);}
-        });
+                if(isCurrent(id))status.textContent=snapshot?'Не удалось обновить рейтинг. Показаны последние данные.':err.message;
+            }finally{
+                if(isCurrent(id))ratingBoardTimer=setTimeout(()=>{if(isCurrent(id))load(true);},60000);
+            }
+        }
+        const paintCategory=()=>buttons.forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.ratingCategory===ratingSelection.category)));
+        for(const b of buttons)b.addEventListener('click',()=>{ratingSelection.category=b.dataset.ratingCategory;paintCategory();load();});
+        for(const control of [period,restaurant,from,to])control.addEventListener('change',()=>load());
+        sort.addEventListener('click',()=>{ratingSelection.descending=!ratingSelection.descending;paint();});
+        paintCategory();load();
     }
+
 
     async function loadProducts() {
         const requestId=++state.productsRequest;
@@ -2608,7 +2601,7 @@
         try {
             const meRes = await apiFetch('/api/sales/me', {method:'POST',body:'{}'});
             state.canCheckIiko=meRes.can_check_iiko===true;
-            document.querySelector('.side-nav [data-view="ratings"]').hidden=!state.canCheckIiko;
+            document.querySelector('.side-nav [data-view="ratings"]').hidden=false;
             state.canPreviewIiko=meRes.can_preview_iiko===true;
             state.iikoRestaurantKeys=Array.isArray(meRes.iiko_restaurant_keys)?meRes.iiko_restaurant_keys:[];
             executiveLayoutScope=typeof meRes.layout_scope==='string'&&/^[0-9]+$/.test(meRes.layout_scope)?meRes.layout_scope:'legacy';

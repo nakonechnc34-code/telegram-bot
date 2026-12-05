@@ -1,0 +1,105 @@
+:root{font:13px/1.45 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#202936;background:#f7f8fb;--line:#dfe4eb;--muted:#697383;--blue:#2269b5;--shift:#72869f;--red:#c52e3e}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;min-width:320px}
+button,input,select{font:inherit;color:inherit}
+button,input,select{border:1px solid var(--line);border-radius:7px;background:white;padding:7px 10px;min-height:32px}
+button{cursor:pointer;font-weight:600}
+button:hover:not(:disabled){filter:brightness(.97)}
+button:disabled{opacity:.48;cursor:not-allowed}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid #377fce;outline-offset:2px}
+.primary,.nav.active{background:var(--blue);color:white;border-color:var(--blue)}
+.quiet{border-color:transparent;background:transparent}
+.danger{color:var(--red)}
+h1,h2,p{margin:0}
+h1{font-size:20px;letter-spacing:-.6px}
+h1 span{font-size:14px;color:#516779;font-weight:600;letter-spacing:0;border-left:1px solid #cdd5df;padding-left:9px;margin-left:5px}
+h2{font-size:15px;font-weight:700}
+.topbar{height:48px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line);background:#fff;padding:0 16px}
+.layout{display:grid;grid-template-columns:154px 218px minmax(0,1fr);min-height:calc(100vh - 48px)}
+.navigation{background:#fafbfc;border-right:1px solid var(--line);padding:12px 9px;display:flex;flex-direction:column;gap:5px}
+.nav{text-align:left;border-color:transparent;background:transparent;padding:8px 10px}
+.restaurants{background:#fff;border-right:1px solid var(--line);padding:13px 12px;min-width:0}
+.restaurants h2{margin-bottom:10px}
+.period{display:flex;gap:4px;align-items:center}
+.period button{padding:3px 8px;font-size:19px;line-height:1}
+.period input{min-width:0;width:100%;padding:5px}
+.period-label{font-size:11px;color:var(--muted);margin:5px 0 10px}
+#search{width:100%;margin-bottom:10px}
+.restaurant-list{display:grid;gap:6px}
+.restaurant{display:flex;align-items:center;border:1px solid transparent;border-radius:8px;background:#f3f5f8;min-width:0}
+.restaurant.ready{background:#e8f5e9}
+.restaurant.in_progress,.restaurant.needs_attention{background:#eaf1fa}
+.restaurant.selected{border-color:#377fce}
+.restaurant-select{flex:1;background:transparent;border:0;text-align:left;min-width:0;padding:8px 10px}
+.restaurant-name{display:block;font-weight:700;overflow-wrap:anywhere}
+.restaurant-status{display:block;font-size:11px;color:var(--muted);font-weight:500;margin-top:1px}
+.ready .restaurant-status{color:#22733e}
+.in_progress .restaurant-status{color:#285d9c}
+.needs_attention .restaurant-status{color:var(--red)}
+.warning-count{color:#a62333;background:#fce5e8;border:none;min-width:24px;min-height:24px;padding:2px 6px;margin-right:6px;font-size:11px}
+main{min-width:0;padding:12px 14px}
+.days{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px;margin-bottom:12px}
+.day{min-height:47px;font-weight:700;background:white}
+.day small{display:block;font-weight:500;font-size:11px;color:var(--muted)}
+.day.ready{background:#e7f5e8;border-color:#e0efe2}
+.day.attention{background:#fff0f1}
+.day.selected{border-color:#377fce;background:#e8f1fb;color:#175697}
+.day.selected.ready{background:#e7f5e8}
+.toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:9px}
+.actions{display:flex;gap:7px;flex-wrap:wrap}
+.grid-scroll{overflow:auto;border:1px solid var(--line);border-radius:9px;background:#fff}
+.schedule-grid{display:grid;grid-template-columns:150px 112px repeat(var(--hours),minmax(58px,1fr)) 37px;min-width:calc(299px + var(--hours)*58px);align-items:stretch}
+.cell{padding:6px 8px;border-bottom:1px solid var(--line);min-width:0;display:flex;align-items:center}
+.forecast-label{grid-column:span 2;font-size:12px;font-weight:650;line-height:1.3}
+.hour-value,.hour-label{justify-content:center;text-align:center;padding:5px 2px;font-size:11px;font-variant-numeric:tabular-nums;white-space:nowrap;border-left:1px solid var(--line)}
+.hour-value{font-weight:650;background:#f9fafc}
+.hour-value span{display:block}
+.hour-label{font-weight:650;background:#fafbfc}
+.forecast-label,.header-label{background:#fafbfc}
+.header-label{font-size:11px;font-weight:700}
+.group{grid-column:1/-1;background:#edf0f5;font-weight:700;min-height:28px;padding:5px 10px;border-bottom:1px solid var(--line)}
+.group.alert{color:#b12c3c;background:#fcecee}
+.person,.position{font-size:12px;overflow-wrap:anywhere}
+.person{padding-left:12px}
+.position{color:#536072}
+.timeline{position:relative;min-height:34px;border-bottom:1px solid var(--line);background:repeating-linear-gradient(to right,#fff 0, #fff calc(100% / var(--hours) - 1px),#e6eaf0 calc(100% / var(--hours) - 1px),#e6eaf0 calc(100% / var(--hours)));overflow:hidden}
+.shift-bar,.gap-bar{position:absolute;top:6px;height:22px;min-height:0;border:0;border-radius:5px;padding:2px 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:11px;line-height:17px}
+.shift-bar{background:var(--shift);color:#fff;text-align:left}
+.shift-bar:disabled{opacity:1;cursor:default}
+.break-marker{position:absolute;top:6px;height:22px;background:#fff9;pointer-events:none}
+.gap-bar{border:1px dashed #d13949;color:#b92736;background:#fff1f2;line-height:16px}
+.edit-cell{justify-content:center;padding:2px}
+.edit-cell button{border:0;background:transparent;min-height:25px;padding:2px 6px;font-size:14px}
+.warning-strip{display:flex;align-items:center;gap:10px;background:#fff;border:1px solid var(--line);border-radius:8px;margin-top:13px;padding:9px 10px;font-size:12px}
+.warning-icon{font-size:20px;color:var(--red)}
+#warning-text{flex:1;color:#98283a}
+#message{padding:8px 10px;margin-bottom:8px;background:#fff;border:1px solid var(--line);border-radius:6px}
+#message.error,#shift-error,#login-error{color:#b42335}
+dialog{border:1px solid var(--line);border-radius:12px;padding:20px;width:min(470px,calc(100vw - 24px));max-height:85vh;overflow:auto;color:inherit;box-shadow:0 16px 70px #19233424}
+dialog::backdrop{background:#18212d55}
+dialog h2{font-size:17px;margin-bottom:14px}
+label{display:flex;flex-direction:column;gap:4px;margin:9px 0;font-size:12px}
+.fields{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.check{flex-direction:row;align-items:center}
+.check input{min-height:auto}
+.dialog-actions,.break-head{display:flex;justify-content:flex-end;align-items:center;gap:7px;margin-top:14px;flex-wrap:wrap}
+.break-head{justify-content:space-between}
+.break-row{display:flex;align-items:end;gap:6px}
+.break-row label{flex:1;min-width:0}
+.report-line{border-bottom:1px solid var(--line);padding:8px 0}
+.report-line strong{display:block}
+.report-money{background:#f5f7fa;border-radius:8px;padding:10px;margin-bottom:8px}
+.report-money div{display:flex;justify-content:space-between;gap:10px;margin:4px 0}
+.login{min-height:100vh;display:grid;place-items:center;padding:16px}
+.login-card{width:min(360px,100%);background:#fff;border:1px solid var(--line);border-radius:12px;padding:25px}
+.login-card button{width:100%;margin-top:8px}
+#staff-list,.settings-card{background:#fff;border:1px solid var(--line);border-radius:8px;padding:12px;margin-top:10px}
+.staff-row{display:flex;justify-content:space-between;padding:8px;border-bottom:1px solid var(--line)}
+.settings-table{width:100%;border-collapse:collapse;font-size:12px}
+.settings-table td,.settings-table th{padding:5px;border-bottom:1px solid var(--line);text-align:left}
+.settings-table input{max-width:100px;width:100%}
+.settings-scroll{overflow:auto}
+.empty{padding:20px;color:var(--muted)}
+@media(max-width:1100px){.layout{grid-template-columns:130px 190px minmax(0,1fr)}main{padding:10px}.schedule-grid{grid-template-columns:130px 100px repeat(var(--hours),minmax(58px,1fr)) 32px;min-width:calc(262px + var(--hours)*58px)}}
+@media(max-width:720px){.layout{display:flex;flex-direction:column}.navigation{flex-direction:row;border-right:0;border-bottom:1px solid var(--line);padding:6px 8px}.restaurants{border-right:0;border-bottom:1px solid var(--line);padding:10px}.restaurant-list{display:flex;overflow:auto}.restaurant{flex:0 0 145px}.period{max-width:270px}.days{gap:3px}.day{padding:4px;min-height:42px}.day small{font-size:10px}.toolbar{align-items:flex-start}.actions{justify-content:flex-end}.warning-strip{flex-wrap:wrap}.topbar{padding:0 10px}.topbar h1{font-size:18px}}

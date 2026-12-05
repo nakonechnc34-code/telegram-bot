@@ -43,7 +43,12 @@ jobs:
           test -c /dev/kvm
           sudo chgrp "$(id -gn)" /dev/kvm
           sudo chmod g+rw /dev/kvm
-          printf 'no\n' | "$ANDROID_HOME/cmdline-tools/cmdline-tools/bin/avdmanager" create avd --force --name wokker_ci --package 'system-images;android-35;google_apis;x86_64'
+          export ANDROID_USER_HOME="$RUNNER_TEMP/wokker-android-home"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'no\n' | "$ANDROID_HOME/cmdline-tools/cmdline-tools/bin/avdmanager" create avd --force --name wokker_ci --path "$ANDROID_AVD_HOME/wokker_ci.avd" --package 'system-images;android-35;google_apis;x86_64'
+          test -s "$ANDROID_AVD_HOME/wokker_ci.ini"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -qx wokker_ci
           adb start-server
           "$ANDROID_HOME/emulator/emulator" -avd wokker_ci -port 5580 -no-window -no-audio -no-snapshot -no-boot-anim -accel on -gpu swiftshader > "$RUNNER_TEMP/sales-emulator.log" 2>&1 &
           pid=$!

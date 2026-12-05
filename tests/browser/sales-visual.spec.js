@@ -34,7 +34,9 @@ for(const viewport of [{name:'desktop',width:1440,height:1000},{name:'tablet-lan
     await page.clock.setFixedTime(new Date('2026-11-28T13:00:00Z'));
     const errors=[];
     page.on('pageerror',error=>errors.push(error.message));
-    await page.addInitScript(()=>sessionStorage.setItem('wokker_sales_token','synthetic-test-only'));
+    await page.addInitScript(()=>{
+      if(window===window.top)sessionStorage.setItem('wokker_sales_token','synthetic-test-only');
+    });
     await page.route('**/api/sales/**',route=>{
       const endpoint=new URL(route.request().url()).pathname;
       if(endpoint==='/api/sales/me')return route.fulfill({json:{full_name:'Тестовый администратор',layout_scope:'999999',can_check_iiko:true}});

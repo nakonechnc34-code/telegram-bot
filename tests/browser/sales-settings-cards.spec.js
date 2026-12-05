@@ -1,7 +1,9 @@
 const { test, expect } = require('@playwright/test');
 
 async function settingsPage(page, api, isAdmin = true) {
-  await page.addInitScript(() => sessionStorage.setItem('wokker_sales_token', 'test-only-token'));
+  await page.addInitScript(() => {
+    if (window === window.top) sessionStorage.setItem('wokker_sales_token', 'test-only-token');
+  });
   await page.route('**/api/sales/**', async route => {
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/sales/me') return route.fulfill({ json: { full_name: 'Тест', can_check_iiko: isAdmin } });
@@ -122,7 +124,8 @@ test('Transport comparison never starts automatically and shows each path separa
 });
 
 test('Super-admin previews the daily email with the Sales token, without sending', async ({page}) => {
-  const calls = [];
+  const calls = [], errors = [];
+  page.on('pageerror', error => errors.push(error.message));
   await page.route('**/sales.html', async route => {
     const response = await route.fetch();
     await route.fulfill({ response, headers: { ...response.headers(),
@@ -139,8 +142,11 @@ test('Super-admin previews the daily email with the Sales token, without sending
   });
   const card = page.locator('#sales-settings-daily-report');
   await card.locator('summary').click();
+  await expect(page.locator('#sales-daily-report-frame')).toHaveCount(0);
   await card.getByRole('button', {name:'Посмотреть письмо за вчера'}).click();
+  await expect(page.locator('#sales-daily-report-frame')).toHaveAttribute('sandbox', '');
   await expect(card.getByRole('status')).toHaveText('Письмо не отправлено.');
   await expect(page.frameLocator('#sales-daily-report-frame').getByRole('heading', {name:'Письмо за вчера'})).toBeVisible();
   expect(calls).toEqual([['GET','Bearer test-only-token']]);
+  expect(errors).toEqual([]);
 });

@@ -32,3 +32,46 @@ jobs:
           name: schedule-browser-results
           path: tests/browser/test-results/
           if-no-files-found: warn
+
+  real-api:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: schedule_ci
+          POSTGRES_PASSWORD: schedule_ci
+          POSTGRES_DB: schedule_browser_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U schedule_ci -d schedule_browser_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://schedule_ci:schedule_ci@127.0.0.1:5432/schedule_browser_test
+      ADMIN_PASSWORD: ci-only-placeholder-not-used-for-login
+      ENV: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - working-directory: tests/browser
+        run: npm install --no-audit --no-fund
+      - working-directory: tests/browser
+        run: npx playwright install --with-deps chromium
+      - working-directory: tests/browser
+        run: npx playwright test -c schedule.e2e.config.js
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: schedule-real-api-results
+          path: tests/browser/test-results/
+          if-no-files-found: warn

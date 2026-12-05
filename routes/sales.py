@@ -1548,6 +1548,8 @@ async def sales_dashboard(request: web.Request) -> web.Response:
             live_rows = await conn.fetch(f"""
                 SELECT sr.payment_method AS method, SUM(sr.total_amount) AS turnover,
                     MAX(si.processed_at) AS loaded_at,
+                    COUNT(*) FILTER (WHERE {cutoff_condition}) AS closed_count,
+                    MAX(sr.id) FILTER (WHERE {cutoff_condition}) AS closed_latest_id,
                     BOOL_OR(sr.total_amount <> 0 OR COALESCE(
                         (sr.extra_data::jsonb->>'check_count')::numeric,
                         CASE WHEN sr.extra_data::jsonb ? 'source_restaurant' THEN sr.quantity END, 0) > 0
@@ -1565,7 +1567,16 @@ async def sales_dashboard(request: web.Request) -> web.Response:
                 item = live_channels.setdefault(category, {"sales": Decimal(0), "has_activity": False})
                 item["sales"] += r["turnover"]
                 item["has_activity"] = item["has_activity"] or r["has_activity"]
-            live_today = {"date": date_to.isoformat(),
+            # Import/repair writers replace rows rather than modifying them in place.
+            # Do not let a change confined to the open hour invalidate the chart.
+            # Mix in the cutoff and channel configuration because both affect the
+            # closed-hour view independently of any newly written sales rows.
+            closed_revision = hashlib.sha256(json.dumps([
+                date_to.isoformat(), cutoff, order_mapping,
+                sorted((r["method"] or "", r["closed_count"], r["closed_latest_id"])
+                       for r in live_rows if r["closed_count"]),
+            ], sort_keys=True).encode()).hexdigest()
+            live_today = {"date": date_to.isoformat(), "closed_revision": closed_revision,
                           "turnover": float(sum(r["turnover"] for r in live_rows)) if live_rows else None,
                           "loaded_at": loaded.astimezone(ZoneInfo("Europe/Moscow")).strftime("%H:%M") if loaded else None,
                           "channels": [{"type": category, "sales": float(item["sales"]),

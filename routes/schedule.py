@@ -5,7 +5,7 @@ from decimal import Decimal
 from aiohttp import web
 from db import _run
 from utils.auth_helpers import get_auth_user
-from utils import schedule_repository as store, schedule_workspace as workspace
+from utils import schedule_repository as store, schedule_workspace as workspace, schedule_settings as settings
 
 routes = web.RouteTableDef()
 
@@ -38,6 +38,20 @@ async def _dispatch(request, action):
         body = await request.json()
         if not isinstance(body,dict):
             raise store.ScheduleInvalid("Некорректный запрос")
+        if action.startswith("settings_"):
+            key = body.get("restaurant_key")
+            if key is not None and (not isinstance(key,str) or not key or len(key)>200):
+                raise store.ScheduleInvalid("Некорректный ресторан")
+            actor = user["user_id"]
+            if action == "settings_read":
+                result = await _run(settings.read,actor,key)
+            elif action == "settings_company":
+                result = await _run(settings.save_company,actor,body["revision"],body["roles"])
+            else:
+                if key is None:
+                    raise store.ScheduleInvalid("Выберите ресторан")
+                result = await _run(settings.save_restaurant,actor,key,body["revision"],body["fot_percent"],body["hours"])
+            return respond({"success":True,"data":result})
         field = "date" if action=="save" else "monday"
         raw = body[field]
         if not isinstance(raw,str) or len(raw)!=10:
@@ -46,7 +60,9 @@ async def _dispatch(request, action):
         if day.isoformat()!=raw:
             raise store.ScheduleInvalid("Некорректная дата")
         actor = user["user_id"]
-        if action=="restaurants":
+        if action=="overview":
+            result = await _run(workspace.overview,actor,day)
+        elif action=="restaurants":
             result = await _run(workspace.restaurants,actor,day)
         else:
             key = body["restaurant_key"]
@@ -80,3 +96,23 @@ async def week(request):
 @routes.post("/api/schedule/day/save")
 async def save_day(request):
     return await _dispatch(request,"save")
+
+
+@routes.post("/api/schedule/settings")
+async def read_settings(request):
+    return await _dispatch(request,"settings_read")
+
+
+@routes.post("/api/schedule/settings/company/save")
+async def save_company_settings(request):
+    return await _dispatch(request,"settings_company")
+
+
+@routes.post("/api/schedule/settings/restaurant/save")
+async def save_restaurant_settings(request):
+    return await _dispatch(request,"settings_restaurant")
+
+
+@routes.post("/api/schedule/overview")
+async def overview(request):
+    return await _dispatch(request,"overview")

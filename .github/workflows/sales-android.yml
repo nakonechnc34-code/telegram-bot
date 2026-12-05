@@ -44,10 +44,16 @@ jobs:
           sudo chgrp "$(id -gn)" /dev/kvm
           sudo chmod g+rw /dev/kvm
           printf 'no\n' | "$ANDROID_HOME/cmdline-tools/cmdline-tools/bin/avdmanager" create avd --force --name wokker_ci --package 'system-images;android-35;google_apis;x86_64'
-          "$ANDROID_HOME/emulator/emulator" -avd wokker_ci -port 5580 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect > "$RUNNER_TEMP/sales-emulator.log" 2>&1 &
+          adb start-server
+          "$ANDROID_HOME/emulator/emulator" -avd wokker_ci -port 5580 -no-window -no-audio -no-snapshot -no-boot-anim -accel on -gpu swiftshader > "$RUNNER_TEMP/sales-emulator.log" 2>&1 &
           pid=$!
-          trap 'kill "$pid" 2>/dev/null || true' EXIT
-          timeout 300 adb wait-for-device
+          trap 'rc=$?; if [[ $rc != 0 ]]; then adb devices -l || true; tail -100 "$RUNNER_TEMP/sales-emulator.log" || true; fi; kill "$pid" 2>/dev/null || true' EXIT
+          for i in {1..100}; do
+            kill -0 "$pid" || exit 1
+            if adb get-state 2>/dev/null | grep -qx device; then break; fi
+            sleep 3
+          done
+          adb get-state | grep -qx device
           for i in {1..100}; do
             if [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == "1" ]]; then break; fi
             sleep 3

@@ -21,17 +21,14 @@ test('Sales desktop sidebar shows the current section and restores reports navig
   const sidebar = page.locator('#sales-sidebar');
   await expect(sidebar).toHaveCSS('width', '208px');
   await expect(sidebar.getByRole('button', { name: 'Обзор' })).toHaveAttribute('aria-current', 'page');
-  expect(await sidebar.locator('[data-view]').evaluateAll(nodes=>nodes.map(n=>n.dataset.view))).toEqual(['overview','restaurants','plans','factors','channels','deviations','reports','imports','settings']);
+  expect(await sidebar.locator('[data-view]').evaluateAll(nodes=>nodes.map(n=>n.dataset.view))).toEqual(['overview','restaurants','plans','factors','channels','deviations','reports','settings']);
   const reports = sidebar.getByRole('button', { name: 'Отчёты' });
   await expect(reports).toBeVisible();
   await reports.click();
   await expect(reports).toHaveAttribute('aria-current', 'page');
   await expect(page.locator('#sales-turnover-chart')).toHaveCount(0);
-
-  const imports = sidebar.getByRole('button', { name: 'Импорт iiko' });
-  await imports.click();
-  await expect(imports).toHaveAttribute('aria-current', 'page');
-  await expect(page.getByText('История загрузок', { exact: true })).toBeVisible();
+  await expect(sidebar.getByRole('button',{name:'Импорт iiko'})).toHaveCount(0);
+  await expect(page.locator('#upload-modal')).toHaveCount(0);
 });
 
 test('Only the Sales superadmin sees the manual iiko diagnostic', async ({page})=>{
@@ -99,43 +96,6 @@ test('Source preview accepts the exact iikoChain code without importing Sales', 
   expect(called).toBe(1);
 });
 
-for (const network of [false,true]) test((network?'Network':'Pilot')+' preview runs only on explicit submit without changing Sales', async ({page})=>{
-  await page.addInitScript(()=>sessionStorage.setItem('wokker_sales_token','test-only-token'));
-  let called=0;
-  await page.route('**/api/sales/**', async route=>{
-    const path=new URL(route.request().url()).pathname;
-    if(path==='/api/sales/me')return route.fulfill({json:{full_name:'Тест',can_check_iiko:true,can_preview_iiko:true,iiko_restaurant_keys:network?['belyaevo','other']:['belyaevo']}});
-    if(path==='/api/sales/iiko/preview'){
-      called++;
-      expect(route.request().postDataJSON()).toEqual(network?{day:'2026-12-01',restaurant_key:'other'}:{day:'2026-12-01'});
-      return route.fulfill({json:{success:true,matches:false,
-        iiko:{revenue:'161.97',checks:2,discount:'15.00'},excel:{revenue:'181.97',checks:2,discount:'15.00'}}});
-    }
-    const data=path==='/api/sales/dashboard'?{overview:{},imports:[]}:path==='/api/sales/order-type-settings'?{}:[];
-    return route.fulfill({json:{success:true,data}});
-  });
-  await page.goto('/sales.html');
-  await page.locator('#sales-sidebar [data-view="settings"]').click();
-  await page.locator('#sales-settings-iiko > summary').click();
-  const preview=page.getByRole('button',{name:'Сверить iiko с Excel',exact:true});
-  await expect(preview).toBeVisible();
-  expect(called).toBe(0);
-  await preview.click();
-  await expect(page.getByText('Выбери дату.',{exact:true})).toBeVisible();
-  expect(called).toBe(0);
-  await page.getByLabel('Завершённый день с Excel-отчётом').fill('2026-12-01');
-  if(network){
-    await preview.click();
-    await expect(page.locator('#sales-iiko-preview-result')).toHaveText('Выбери ресторан.');
-    expect(called).toBe(0);
-    await page.locator('#sales-iiko-restaurant').selectOption('other');
-  }
-  await preview.click();
-  await expect(page.locator('#sales-iiko-preview-result')).toContainText('Данные расходятся');
-  await expect(page.locator('#sales-iiko-preview-result')).toContainText('Данные Sales не изменились.');
-  expect(called).toBe(1);
-});
-
 test('Sales mobile drawer closes by backdrop, Escape and section selection', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await openSales(page);
@@ -156,33 +116,33 @@ test('Sales mobile drawer closes by backdrop, Escape and section selection', asy
   await expect(menu).toBeFocused();
 
   await menu.click();
-  await sidebar.getByRole('button', { name: 'Импорт iiko' }).click();
+  await sidebar.getByRole('button', { name: 'Настройки' }).click();
   await expect(menu).toHaveAttribute('aria-expanded', 'false');
   await expect(sidebar).toBeHidden();
-  await expect(page.getByText('История загрузок', { exact: true })).toBeVisible();
+  await expect(page.locator('#v47-page-title')).toHaveText('Настройки');
 });
 
 test('Executive dashboard preserves unknown metrics and remembers layout', async ({ page }) => {
   await openSales(page);
   const card = id => page.locator('[data-executive-card="' + id + '"]');
-  await expect(page.locator('.sales-v2-kpis > article')).toHaveCount(7);
-  for (const id of ['average', 'checks', 'discounts', 'change']) {
+  await expect(page.locator('.sales-v2-kpis article')).toHaveCount(6);
+  for (const id of ['average', 'checks', 'discounts']) {
     await expect(card(id).locator('strong')).toHaveText('—');
   }
   await page.getByRole('button', { name: 'Настроить дашборд' }).click();
   await page.locator('.executive-layout-options').getByRole('checkbox', { name: 'Скидки', exact: true }).uncheck();
-  for(let i=0;i<5;i++) await page.getByRole('button', { name: 'Выше: Средний чек', exact: true }).click();
+  for(let i=0;i<4;i++) await page.getByRole('button', { name: 'Выше: Средний чек', exact: true }).click();
   await page.getByRole('button', { name: 'Готово', exact: true }).click();
   await expect(card('discounts')).toBeHidden();
-  await expect(page.locator('.sales-v2-kpis > article').first()).toHaveAttribute('data-executive-card', 'average');
+  await expect(page.locator('.sales-v2-kpis article').first()).toHaveAttribute('data-executive-card', 'average');
   await page.reload();
   await expect(card('discounts')).toBeHidden();
-  await expect(page.locator('.sales-v2-kpis > article').first()).toHaveAttribute('data-executive-card', 'average');
+  await expect(page.locator('.sales-v2-kpis article').first()).toHaveAttribute('data-executive-card', 'average');
   await page.getByRole('button', { name: 'Настроить дашборд' }).click();
   await page.getByRole('button', { name: 'Сбросить расположение' }).click();
   await page.getByRole('button', { name: 'Готово', exact: true }).click();
   await expect(card('discounts')).toBeVisible();
-  await expect(page.locator('.sales-v2-kpis > article').first()).toHaveAttribute('data-executive-card', 'sales');
+  await expect(page.locator('.sales-v2-kpis article').first()).toHaveAttribute('data-executive-card', 'sales');
 });
 
 test('Channel settings show scoped turnover and preview changes before saving', async ({ page }) => {
@@ -284,16 +244,17 @@ test('Plan-fact edits a daily plan and does not fabricate partial or absent valu
 
 test('Personal workspaces retain separate card orders and survive reload',async ({page})=>{
   await openSales(page);
-  const first=page.locator('.sales-v2-kpis > article').first();
+  const first=page.locator('.sales-v2-kpis article').first();
   const select=page.locator('#executive-profile-select');
   await page.getByRole('button',{name:'Настроить дашборд',exact:true}).click();
   await select.selectOption('operations');
-  await expect(first).toHaveAttribute('data-executive-card','change');
+  await expect(first).toHaveAttribute('data-executive-card','sales');
+  await expect(page.locator('.executive-layout-options').getByRole('checkbox',{name:'Скидки',exact:true})).not.toBeChecked();
   await select.selectOption('personal');
   await expect(first).toHaveAttribute('data-executive-card','sales');
   await page.getByRole('textbox',{name:'Название рабочего пространства'}).fill('Моя аналитика');
   await page.getByRole('button',{name:'Создать пространство',exact:true}).click();
-  for(let i=0;i<5;i++) await page.getByRole('button',{name:'Выше: Средний чек',exact:true}).click();
+  for(let i=0;i<4;i++) await page.getByRole('button',{name:'Выше: Средний чек',exact:true}).click();
   await page.getByRole('button',{name:'Готово',exact:true}).click();
   await expect(first).toHaveAttribute('data-executive-card','average');
   await page.reload();
@@ -340,11 +301,15 @@ test('Executive chart reveals comparative values and persists its dimensions', a
   await expect(reading).toContainText('10:00');
   await expect(reading).toContainText(/1\s?200/);
   await expect(reading).toContainText(/1\s?000/);
-  await expect(page.locator('#executive-chart-tooltip')).toContainText(/Разница: \+200\s*₽ \(\+20\.0%\)/);
+  const tooltip=page.locator('#executive-chart-tooltip');
+  await expect(tooltip.locator('[data-tip-kind="current"]')).toContainText(/1\s?200/);
+  await expect(tooltip.locator('[data-tip-kind="prior"]')).toContainText(/1\s?000/);
+  await expect(tooltip.locator('[data-tip-kind="gain"] b')).toHaveText(/\+200\s*₽\s*\(\+20\s*%\)/);
   await canvas.press('ArrowRight');
   await expect(reading).toContainText('11:00');
   await expect(reading).toContainText('Нет данных');
-  await expect(page.locator('#executive-chart-tooltip')).not.toContainText('Разница:');
+  await expect(tooltip.locator('[data-tip-kind="current"] b')).toHaveText('Нет данных');
+  await expect(tooltip.locator('[data-tip-kind="gain"], [data-tip-kind="loss"], [data-tip-kind="delta"]')).toHaveCount(0);
   await canvas.press('Escape');
   await expect(page.locator('#executive-chart-tooltip')).toBeHidden();
   await page.getByRole('button',{name:'Настроить дашборд',exact:true}).click();
@@ -478,7 +443,9 @@ test('Channel filter reloads authorized analytics and does not change full daily
     return route.fulfill({json:{success:true,data:{overview:{channel:params.channel,total_sales:params.channel==='delivery'?200:1000,has_data:true},imports:[]}}});
   });
   const channel=page.locator('#sales-channel-select');
-  await channel.selectOption('delivery');
+  const channelMenu=page.locator('#sales-channel-field .sales-choice-filter');
+  await channelMenu.locator('summary').click();
+  await channelMenu.getByRole('button',{name:'Доставка',exact:true}).click();
   await expect.poll(()=>requests.at(-1)?.channel).toBe('delivery');
   await expect(page.locator('[data-executive-card="sales"] strong')).toHaveText(/200/);
   await page.locator('#sales-sidebar [data-view="restaurants"]').click();
@@ -554,7 +521,9 @@ test('Territory filter intersects restaurant selection and groups authorized ana
   });
   await page.reload();
   const territory=page.locator('#sales-territory-select');
-  await territory.selectOption('10');
+  const territoryMenu=page.locator('#sales-territory-field .sales-choice-filter');
+  await territoryMenu.locator('summary').click();
+  await territoryMenu.getByRole('button',{name:'Территория А',exact:true}).click();
   await expect.poll(()=>requests.at(-1)?.restaurant_keys).toEqual(['a','c']);
   await expect(page.locator('.rest-restaurant-check')).toHaveCount(2);
   await page.locator('#v47-multi-select summary').click();
@@ -600,8 +569,8 @@ test('Approved V4.7 overview restores four widgets, default card order and click
   await page.route('**/api/sales/dashboard',route=>route.fulfill({json:{success:true,data:{overview:{total_sales:1500,has_data:true,previous_metrics:{total_sales:1200,hall_sales:800,delivery_sales:400}},by_order_type:[{type:'Зал',sales:1000},{type:'Доставка',sales:500}],imports:[],executive_restaurants:[{key:'a',name:'Альфа',current:{sales:1000},previous:{sales:800}},{key:'b',name:'Бета',current:{sales:500},previous:{sales:400}}]}}}));
   await page.reload();
   await expect(page.getByRole('heading',{name:'Обзор продаж',exact:true})).toBeVisible();
-  await expect(page.locator('.sales-v2-kpis > article')).toHaveCount(7);
-  expect(await page.locator('.sales-v2-kpis > article').evaluateAll(nodes=>nodes.map(n=>n.dataset.executiveCard))).toEqual(['sales','change','hall','delivery','checks','average','discounts']);
+  await expect(page.locator('.sales-v2-kpis article')).toHaveCount(6);
+  expect(await page.locator('.sales-v2-kpis article').evaluateAll(nodes=>nodes.map(n=>n.dataset.executiveCard))).toEqual(['sales','hall','delivery','checks','average','discounts']);
   expect(await page.locator('.sales-chart-filter-layout > [data-widget]').evaluateAll(nodes=>nodes.map(n=>n.dataset.widget))).toEqual(['trend','structure','ranking','insights']);
   await expect(page.locator('#exec-chart-mode')).toHaveValue('cumulative');
   await expect(page.locator('.v47-structure')).toContainText('66.7%');
@@ -702,17 +671,14 @@ test('V4.7 channel cards show scoped receipts and average checks without inventi
   await expect(page.locator('#exec-analytics-result')).toContainText('Доставка ↓ / зал ↑');
 });
 
-test('Management pages expose only relevant filters and import history ignores analytics selection',async ({page})=>{
+test('Management pages expose only relevant filters',async ({page})=>{
   await openSales(page);
   const requests=[];
   await page.route('**/api/sales/dashboard',route=>{requests.push(route.request().postDataJSON());return route.fulfill({json:{success:true,data:{overview:{total_sales:0,has_data:false},imports:[]}}});});
   await page.locator('#sales-sidebar [data-view="reports"]').click();
   await expect(page.locator('#v47-page-title')).toHaveText('Отчёты');
   await expect(page.locator('#sales-topbar-filters')).toBeHidden();
-  await page.locator('#sales-sidebar [data-view="imports"]').click();
-  await expect(page.getByText('История загрузок',{exact:true})).toBeVisible();
-  expect(requests.at(-1)).toMatchObject({restaurant_key:null,restaurant_keys:null,period:'1d',channel:'all'});
-  await expect(page.locator('#sales-topbar-filters')).toBeHidden();
+  await expect(page.locator('#sales-sidebar [data-view="imports"]')).toHaveCount(0);
   await page.locator('#sales-sidebar [data-view="overview"]').click();
   await expect(page.locator('#restaurant-select')).toBeVisible();
   await expect(page.locator('#v47-page-title')).toHaveText('Обзор продаж');
@@ -764,58 +730,6 @@ test('V4.7 report catalog keeps responsive cards and independent accessible acti
 });
 
 
-test('iiko upload prevents concurrent submission and supports retry after server error', async ({page})=>{
-  await openSales(page);
-  await page.route('**/api/sales/restaurants', route=>route.fulfill({json:{success:true,data:[{key:'a',name:'Альфа'},{key:'b',name:'Бета'}]}}));
-  let calls=0, release;
-  const gate=new Promise(resolve=>{release=resolve;});
-  await page.route('**/api/sales/upload',async route=>{
-    calls++;
-    if(calls===1){
-      await gate;
-      await route.fulfill({status:409,json:{error:'Повторите загрузку позже'}});
-    }else{
-      await route.fulfill({json:{success:true,import_id:17,rows_count:1}});
-    }
-  });
-  await page.reload();
-  await page.locator('#sales-sidebar [data-view="imports"]').click();
-  await page.locator('#import-from-panel').click();
-  const modal=page.locator('#upload-modal'),restaurant=page.locator('#upload-restaurant');
-  const input=page.locator('#file-input'),submit=page.locator('#btn-upload');
-  await restaurant.selectOption('a');
-  await input.setInputFiles({name:'empty.csv',mimeType:'text/csv',buffer:Buffer.alloc(0)});
-  await expect(submit).toBeDisabled();
-  await input.setInputFiles({name:'report.csv',mimeType:'text/csv',buffer:Buffer.from('date,total\n2026-11-28,100')});
-  await expect(submit).toBeEnabled();
-  await submit.click();
-  try{
-    await expect.poll(()=>calls).toBe(1);
-    await expect(modal).toHaveAttribute('aria-busy','true');
-    await expect(submit).toBeDisabled();
-    await expect(restaurant).toBeDisabled();
-    await expect(input).toBeDisabled();
-    await expect(page.locator('#btn-cancel-upload')).toBeDisabled();
-    await expect(page.locator('#close-upload-modal')).toBeDisabled();
-    await submit.dispatchEvent('click');
-    await restaurant.dispatchEvent('change');
-    await expect(submit).toBeDisabled();
-    expect(calls).toBe(1);
-  }finally{release();}
-  await expect(modal).toHaveAttribute('aria-busy','false');
-  await expect(submit).toBeEnabled();
-  await expect(restaurant).toHaveValue('a');
-  await expect(page.locator('#file-info')).toContainText('report.csv');
-  await submit.click();
-  await expect(modal).not.toHaveClass(/\bactive\b/);
-  expect(calls).toBe(2);
-  await expect(page.getByText('История загрузок',{exact:true})).toBeVisible();
-  await page.locator('#import-from-panel').click();
-  await expect(submit).toBeDisabled();
-  await expect(page.locator('#file-info')).toHaveText('');
-});
-
-
 test('SSSG and SSTG use paired weighted totals and preserve missing metrics',async ({page})=>{
   await openSales(page);
   const metric=(sales,checks)=>({sales,checks});
@@ -862,7 +776,7 @@ test('SSSG and SSTG use paired weighted totals and preserve missing metrics',asy
 });
 
 
-test('V4.7 prioritizes restaurant passport and import history without removing tools',async ({page})=>{
+test('V4.7 prioritizes the restaurant passport',async ({page})=>{
   await openSales(page);
   await page.locator('#sales-sidebar [data-view="restaurants"]').click();
   const content=page.locator('#sales-page-content');
@@ -879,14 +793,7 @@ test('V4.7 prioritizes restaurant passport and import history without removing t
     expect.stringContaining('executive-territory-summary'),
     expect.stringContaining('v47-restaurant-compare')
   ]);
-  await page.locator('#sales-sidebar [data-view="imports"]').click();
-  const action=content.locator('.v47-import-actions');
-  await expect(action.locator('#import-from-panel')).toBeVisible();
-  await expect(content.locator('.v47-import-actions + .table-wrap')).toContainText('История загрузок');
-  await expect(content.locator('.table-wrap + .sales-section-stats')).toBeVisible();
-  await expect(content.locator('.sales-import-hero')).toHaveCount(0);
-  await action.locator('#import-from-panel').click();
-  await expect(page.locator('#upload-modal')).toHaveClass(/active/);
+
 });
 
 
@@ -1069,16 +976,14 @@ test('Sales checks a saved restaurant card without re-entering the iiko name or 
   await expect(form.getByLabel('Код')).toBeHidden();
   await form.getByLabel('Закрытый день').fill('2026-12-02');
   await form.getByRole('button',{name:'Показать по часам и оплатам'}).click();
-  await expect(form).toContainText('Выручка по часам и оплатам совпала с Excel.');
-  await expect(form).toContainText('Выручка по Excel 81,41');
+  await expect(form).toContainText('Данные Sales не изменились.');
+  await expect(form).not.toContainText('Excel');
   await expect(form.getByRole('caption')).toContainText('Беляево');
-  await expect(form).toContainText('не считаются расхождением: 1');
   await expect(form.getByRole('cell',{name:'Без оплаты',exact:true})).toBeVisible();
   expect(received).toEqual({restaurant_key:'a',day:'2026-12-02',breakdown:true});
   await form.getByRole('button',{name:'Проверить чеки и скидки'}).click();
   await expect(form.locator('#sales-iiko-source-result')).toContainText('Уникальность чеков при смешанной оплате сверяется отдельно. Импорт не запускался.');
   await expect(form).toContainText('чеки 1');
-  await expect(form).toContainText('чеки 2');
   await expect(form.getByRole('table')).toHaveCount(0);
   expect(received).toEqual({restaurant_key:'a',day:'2026-12-02',receipt_metrics:true});
   await form.getByLabel('Закрытый день').fill('');
@@ -1214,4 +1119,53 @@ test('Sales settings assign app and kiosk without losing cash; overview omits id
   await expect(kpis.locator('[data-executive-card="kiosk"]')).toHaveCount(0);
   await expect(page.locator('.v47-structure')).not.toContainText('Киоск');
   await expect(kpis.locator('[data-executive-card="sales"]')).toContainText(/1\s*100/);
+});
+
+test('Yesterday selects one closed Moscow day without starting live refresh', async ({page})=>{
+  await page.clock.setFixedTime(new Date('2026-12-31T21:15:00Z')); // 1 January in Moscow, 31 December in UTC.
+  await openSales(page);
+  const requests=[];
+  await page.route('**/api/sales/dashboard',route=>{
+    requests.push(route.request().postDataJSON());
+    return route.fulfill({json:{success:true,data:{overview:{total_sales:100,has_data:true},imports:[]}}});
+  });
+  const yesterday=page.getByRole('button',{name:'Вчера',exact:true});
+  await yesterday.click();
+  await expect(yesterday).toHaveAttribute('aria-pressed','true');
+  await expect.poll(()=>requests.at(-1)).toMatchObject({period:'custom',date_from:'2026-12-31',date_to:'2026-12-31'});
+  expect(requests.at(-1)).not.toHaveProperty('live_turnover');
+  await expect(page.locator('#sales-date-from')).toBeHidden();
+  await page.getByRole('button',{name:'Сегодня',exact:true}).click();
+  await expect.poll(()=>requests.at(-1)).toMatchObject({period:'1d',date_from:'2027-01-01',live_turnover:'include'});
+});
+
+test('Overview filter menus support keyboard, keep one menu open and fit phone screens', async ({page})=>{
+  await openSales(page);
+  const channel=page.locator('#sales-channel-field .sales-choice-filter');
+  const territory=page.locator('#sales-territory-field .sales-choice-filter');
+  const trigger=channel.locator('summary');
+  await trigger.focus();
+  await trigger.press('ArrowDown');
+  const allChannels=channel.getByRole('button',{name:'Все каналы',exact:true});
+  await expect(allChannels).toBeFocused();
+  await expect(allChannels).toHaveClass(/sales-choice-global/);
+  expect((await allChannels.boundingBox()).height).toBeGreaterThanOrEqual(56);
+  await page.keyboard.press('End');
+  await expect(channel.getByRole('button',{name:'Не распределено',exact:true})).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(trigger).toBeFocused();
+  await expect(channel).toHaveJSProperty('open',false);
+  await territory.locator('summary').click();
+  await trigger.click();
+  await expect(territory).toHaveJSProperty('open',false);
+  await page.locator('#restaurant-select').click();
+  await expect(channel).toHaveJSProperty('open',false);
+  await page.keyboard.press('Escape');
+  await page.setViewportSize({width:390,height:844});
+  const toggle=page.locator('#sales-mobile-filter-toggle');
+  if(await toggle.isVisible() && await toggle.getAttribute('aria-expanded')==='false') await toggle.click();
+  await trigger.click();
+  const bounds=await channel.locator('.sales-choice-menu').boundingBox();
+  expect(bounds.x).toBeGreaterThanOrEqual(0);
+  expect(bounds.x+bounds.width).toBeLessThanOrEqual(390);
 });

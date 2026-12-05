@@ -104,11 +104,11 @@ test('Today turnover refreshes alone, preserving the completed-hour comparison a
       const input = route.request().postDataJSON();
       if(input.live_turnover === 'only'){
         refreshes++;
-        return route.fulfill({json:{success:true,data:{live_today:{date:'2026-12-04',turnover:1400,loaded_at:'16:30'}}}});
+        return route.fulfill({json:{success:true,data:{live_today:{date:'2026-12-04',turnover:1400,loaded_at:'16:30',channels:[{type:'Зал',sales:1300,has_activity:true},{type:'Приложение',sales:70,has_activity:true},{type:'Киоск',sales:30,has_activity:true}]}}}});
       }
       full++;
       const overview = {total_sales:1000,previous_metrics:{total_sales:900},cutoff_hour:16};
-      if(input.live_turnover === 'include') overview.live_today = {date:'2026-12-04',turnover:1300,loaded_at:'16:20'};
+      if(input.live_turnover === 'include') overview.live_today = {date:'2026-12-04',turnover:1300,loaded_at:'16:20',channels:[{type:'Зал',sales:1300,has_activity:true}]};
       return route.fulfill({json:{success:true,data:{overview,imports:[]}}});
     }
     return route.fulfill({json:{success:true,data:[]}});
@@ -118,9 +118,15 @@ test('Today turnover refreshes alone, preserving the completed-hour comparison a
   await expect(live).toContainText(/1\s300\s*₽/);
   await expect(live).toContainText('Последняя загрузка данных: 16:20 МСК');
   await expect(page.locator('[data-executive-card="sales"] > strong')).toHaveText(/1\s000\s*₽/);
+  await expect(page.locator('[data-executive-card="app"]')).toHaveCount(0);
+  await expect(page.locator('[data-v47-channel="kiosk"]')).toHaveCount(0);
   await page.clock.fastForward(61_000);
   await expect(live).toContainText(/1\s400\s*₽/);
   await expect(live).toContainText('16:30 МСК');
+  await expect(page.locator('[data-executive-card="app"] > strong')).toHaveText(/70\s*₽/);
+  await expect(page.locator('[data-v47-channel="app"]')).toContainText('Приложение');
+  await expect(page.locator('[data-v47-channel="kiosk"]')).toContainText('Киоск');
+  await expect(page.locator('.v47-structure')).toContainText('С начала дня, включая текущий час');
   await expect(page.locator('[data-executive-card="sales"] > strong')).toHaveText(/1\s000\s*₽/);
   expect([full,refreshes]).toEqual([1,1]);
   await page.locator('[data-rest-period="7d"]').click();

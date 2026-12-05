@@ -23,7 +23,8 @@ def test_import_list_exposes_same_delete_eligibility():
     assert '"can_delete": i["can_delete"]' in BACKEND
 
 
-def test_ui_prevents_forbidden_deletion():
-    assert 'imp.can_delete === false' in FRONTEND
-    assert 'Нет прав на удаление' in FRONTEND
-    assert 'Обратитесь к супер-администратору' in FRONTEND
+def test_legacy_deletion_is_not_reachable_from_live_sales_ui():
+    assert "sales-delete-import" not in FRONTEND
+    assert "'/api/sales/imports/delete'" not in FRONTEND
+    retired = BACKEND.split("async def retired_sales_file_action(", 1)[1].split("@sales_required", 1)[0]
+    assert "status=410" in retired

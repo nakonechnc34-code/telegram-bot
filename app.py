@@ -211,6 +211,7 @@ def run_migrations():
                 cur.execute((migrations / "039_sales_iiko_card_profiles.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "040_sales_iiko_unknown_metrics.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "041_sales_hall_plans.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "042_sales_iiko_replaced_records.sql").read_text(encoding="utf-8"))
                 cur.execute("SELECT 1 FROM users LIMIT 1")
                 if cur.fetchone() is None:
                     if not config.LOGIN_RE.fullmatch(config.ADMIN_LOGIN):

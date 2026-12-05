@@ -469,7 +469,7 @@ def test_emergency_sync_requires_superadmin_closed_day_and_explicit_version():
 
 
 @pytest.mark.skipif(not os.getenv("SALES_TEST_DSN"), reason="isolated PostgreSQL required")
-def test_emergency_sync_replaces_both_points_or_neither_and_protects_excel(monkeypatch):
+def test_emergency_sync_replaces_both_points_or_neither_and_archives_file_rows(monkeypatch):
     from utils import iiko_sales_resync as repair
 
     async def scenario():
@@ -487,7 +487,8 @@ def test_emergency_sync_replaces_both_points_or_neither_and_protects_excel(monke
                 """)
                 db_dir = Path(__file__).resolve().parents[1] / "database"
                 for file in ("002_create_sales_tables.sql", "036_sales_iiko_pilot.sql",
-                             "037_restaurant_integrations.sql", "040_sales_iiko_unknown_metrics.sql"):
+                             "037_restaurant_integrations.sql", "040_sales_iiko_unknown_metrics.sql",
+                             "042_sales_iiko_replaced_records.sql"):
                     await pool.execute((db_dir / file).read_text())
                 await pool.execute("""
                     INSERT INTO restaurant_integrations(restaurant_key,iiko_name,iiko_code)
@@ -510,7 +511,7 @@ def test_emergency_sync_replaces_both_points_or_neither_and_protects_excel(monke
                     return {DAY: expected[card.restaurant_key]}
 
                 async def run(version=None, recalc=sales._recalc_summary):
-                    return await repair.resync(pool, ["b", "a"], DAY, version=version,
+                    return await repair.resync(pool, ["b", "a"], DAY, actor_id=42, version=version,
                                                save_records=sales._save_records, recalc_summary=recalc, fetch=fetch)
 
                 async def totals():
@@ -553,12 +554,28 @@ def test_emergency_sync_replaces_both_points_or_neither_and_protects_excel(monke
                     await conn.execute("DELETE FROM sales_records WHERE restaurant_key='b' AND sale_date=$1", DAY)
                     await sales._save_records(conn, xlsx, "b", [row(DAY, "123.30") | {"quantity": 2}])
                 before_excel = await totals()
-                blocked = await run()
-                assert blocked["rows"][1]["status"] == "excel" and blocked["version"] is None
+                protected = await run()
+                assert protected["rows"][1]["status"] == "replace_file" and protected["version"]
                 with pytest.raises(repair.ResyncConflict):
                     await run(fresh["version"])
                 assert await totals() == before_excel
+                assert not await pool.fetchval("SELECT count(*) FROM sales_iiko_replaced_records")
+                assert (await run(protected["version"]))["applied"]
+                assert await totals() == [("a", earlier, Decimal("22.00")), ("a", DAY, Decimal("80.25")),
+                                          ("b", DAY, Decimal("100.00")), ("c", DAY, Decimal("55.00"))]
+                archive = await pool.fetchrow("""
+                    SELECT restaurant_key,sale_date,replaced_by,original_row->>'total_amount' AS total
+                    FROM sales_iiko_replaced_records
+                """)
+                assert tuple(archive) == ("b", DAY, 42, "123.30")
         finally:
             await setup.execute(f'DROP SCHEMA "{schema}" CASCADE')
             await setup.close()
     asyncio.run(scenario())
+
+
+def test_sales_file_entrypoints_isolate_legacy_history():
+    paths = {route.path: route.handler for route in sales.routes}
+    assert paths["/api/sales/upload"] is paths["/api/sales/imports/delete"]
+    result = asyncio.run(paths["/api/sales/upload"].__wrapped__(None))
+    assert result.status == 410

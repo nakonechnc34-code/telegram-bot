@@ -288,7 +288,7 @@ async def sales_iiko_emergency_sync(request: web.Request) -> web.Response:
     _iiko_resync_running = True
     try:
         result = await iiko_sales_resync.resync(
-            db.get_pool(request.app), keys, day, version=version,
+            db.get_pool(request.app), keys, day, actor_id=user["user_id"], version=version,
             save_records=_save_records, recalc_summary=_recalc_summary,
         )
         if result["applied"]:
@@ -813,6 +813,13 @@ async def _recalc_summary(conn, restaurant_key):
 # ==================== РОУТЫ ====================
 
 @routes.post("/api/sales/upload")
+@routes.post("/api/sales/imports/delete")
+@sales_required
+async def retired_sales_file_action(request: web.Request) -> web.Response:
+    return web.json_response({"error": "Загрузка файлов и удаление отчётов отключены. Источник продаж: iiko."},
+                             status=410, headers={"Cache-Control": "no-store"})
+
+
 @sales_required
 async def upload_sales_file(request: web.Request) -> web.Response:
     user = request["user"]
@@ -1043,7 +1050,6 @@ async def sales_order_type_settings(request: web.Request) -> web.Response:
     }})
 
 
-@routes.post("/api/sales/imports/delete")
 @sales_required
 async def delete_sales_import(request: web.Request) -> web.Response:
     """Remove an import and only the sales rows still owned by that import."""
@@ -1539,15 +1545,33 @@ async def sales_dashboard(request: web.Request) -> web.Response:
             current_hour = _sales_completed_hour_condition(now_moscow.hour + 1)
             live_where, _ = _where(
                 [current_hour if condition == cutoff_condition else condition for condition in conditions], params)
-            live_row = await conn.fetchrow(f"""
-                SELECT SUM(sr.total_amount) AS turnover, MAX(si.processed_at) AS loaded_at
+            live_rows = await conn.fetch(f"""
+                SELECT sr.payment_method AS method, SUM(sr.total_amount) AS turnover,
+                    MAX(si.processed_at) AS loaded_at,
+                    BOOL_OR(sr.total_amount <> 0 OR COALESCE(
+                        (sr.extra_data::jsonb->>'check_count')::numeric,
+                        CASE WHEN sr.extra_data::jsonb ? 'source_restaurant' THEN sr.quantity END, 0) > 0
+                    ) AS has_activity
                 FROM sales_records sr LEFT JOIN sales_imports si ON si.id = sr.import_id
                 {live_where}
+                GROUP BY sr.payment_method
             """, *params)
-            loaded = live_row["loaded_at"]
+            loaded = max((r["loaded_at"] for r in live_rows if r["loaded_at"]), default=None)
+            live_channels = {}
+            for r in live_rows:
+                category = order_mapping.get(r["method"] or "", "Не распределено")
+                if category not in _SALES_ORDER_TYPES:
+                    category = "Не распределено"
+                item = live_channels.setdefault(category, {"sales": Decimal(0), "has_activity": False})
+                item["sales"] += r["turnover"]
+                item["has_activity"] = item["has_activity"] or r["has_activity"]
             live_today = {"date": date_to.isoformat(),
-                          "turnover": float(live_row["turnover"]) if live_row["turnover"] is not None else None,
-                          "loaded_at": loaded.astimezone(ZoneInfo("Europe/Moscow")).strftime("%H:%M") if loaded else None}
+                          "turnover": float(sum(r["turnover"] for r in live_rows)) if live_rows else None,
+                          "loaded_at": loaded.astimezone(ZoneInfo("Europe/Moscow")).strftime("%H:%M") if loaded else None,
+                          "channels": [{"type": category, "sales": float(item["sales"]),
+                                        "has_activity": item["has_activity"]}
+                                       for category, item in sorted(live_channels.items())
+                                       if item["has_activity"]]}
             if live_turnover == "only":
                 return web.json_response({"success": True, "data": {"live_today": live_today}},
                                          headers={"Cache-Control": "no-store"})

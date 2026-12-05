@@ -8,24 +8,24 @@ JS = (ROOT / "frontend/sales.js").read_text(encoding="utf-8")
 
 def test_three_primary_sales_sections():
     for view, title in (("overview", "Обзор"), ("reports", "Отчёты"),
-                        ("imports", "Импорт iiko"), ("settings", "Настройки")):
+                        ("settings", "Настройки")):
         assert f'data-view="{view}"' in HTML
         assert f"<span>{title}</span>" in HTML
 
 
 def test_reports_tab_displays_catalog():
     assert "else if(view==='reports')" in JS
-    reports = JS.split("} else if(view==='reports') {", 1)[1].split("} else if(view==='imports') {", 1)[0]
+    reports = JS.split("} else if(view==='reports') {", 1)[1].split("} else if(view==='products') {", 1)[0]
     assert reports.strip() == "renderReportCatalog();"
     assert "Сравнение ежечастно" in JS
     assert "reportList.map(item=>table(" not in JS
 
 
-def test_iiko_import_still_has_upload_and_delete():
-    assert "else if(view==='imports')" in JS
-    assert "importRows(imports)" in JS
-    assert "deleteImport(Number(button.dataset.importId))" in JS
-    assert "'/api/sales/imports/delete'" in JS
+def test_iiko_only_workspace_does_not_offer_upload_or_delete():
+    assert "else if(view==='imports')" not in JS
+    assert "'/api/sales/upload'" not in JS
+    assert "'/api/sales/imports/delete'" not in JS
+    assert "Экстренная синхронизация" in JS
 
 
 def test_hourly_report_uses_assigned_territories_and_scoped_restaurants():

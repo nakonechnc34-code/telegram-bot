@@ -26,7 +26,7 @@ def test_dashboard_uses_one_restaurant_picker():
 
 def test_dashboard_retains_authorized_data_and_filters():
     for token in ("'/api/sales/dashboard'", "singleRestaurantKey()", "effectiveRestaurantKeys()",
-                  "restaurant_key:restaurantKey", "restaurant_keys:importHistory?null:effectiveRestaurantKeys()",
+                  "restaurant_key:restaurantKey", "restaurant_keys:effectiveRestaurantKeys()",
                   "DOM.periodSelect.value"):
         assert token in JS
     assert "kpi('₽','Средний чек'" not in JS

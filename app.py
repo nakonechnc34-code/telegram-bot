@@ -600,6 +600,27 @@ app.add_routes(control_email_routes)
 app.add_routes(schedule_routes)
 
 app.router.add_get("/", handle_index)
+async def handle_schedule_page(request):
+    return await _handle_html("schedule.html", _STATIC_FILES_CACHE.setdefault("schedule.html", {"data": None, "mtime": 0.0}))
+
+
+async def handle_schedule_css(request):
+    response = await _send_static_file("schedule.css", "text/css")
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+async def handle_schedule_js(request):
+    response = await _send_static_file("schedule.js", "application/javascript")
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+app.router.add_get("/schedule", handle_schedule_page)
+app.router.add_get("/schedule/", handle_schedule_page)
+app.router.add_get("/schedule.css", handle_schedule_css)
+app.router.add_get("/schedule.js", handle_schedule_js)
+
 app.router.add_get("/admin", handle_admin_page)
 app.router.add_get("/admin/", handle_admin_page)
 app.router.add_get("/admin.css", handle_admin_css)

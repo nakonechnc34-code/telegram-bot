@@ -24,7 +24,7 @@ def test_reference_dashboard_layout():
     assert 'id="v47-multi-select"' in HTML
     assert 'class="v47-period-presets' in HTML
     assert 'grid-template-columns:repeat(12,minmax(0,1fr))' in CSS
-    assert "const executiveCardIds=['sales','change','hall','delivery','checks','average','discounts']" in JS
+    assert "const executiveCardIds=['sales','change','hall','delivery','checks','average','discounts','app','kiosk','other']" in JS
 
 def test_unavailable_metrics_not_fabricated():
     # The dashboard must not manufacture receipt counts, average receipt or discounts
@@ -33,13 +33,15 @@ def test_unavailable_metrics_not_fabricated():
         "async function loadOrderTypeSettings()", 1
     )[0]
     assert "kpi('sales','₽','Чистый товарооборот',total==null?'—':money(total)" in overview
-    assert "kpi('delivery','₽','Доставка',total==null?'—':money(deliveryAmount)" in overview
+    assert "channelKpis.hall+channelKpis.delivery+" in overview
+    assert "amount==null?'—':money(amount)" in overview
+    assert "hasChannelActivity(item)" in overview
     assert "o.has_iiko_revenue?'Нет данных':'—'" in overview
     assert "kpi('average','▤','Средний чек',o.avg_check==null?missingMetric" in overview
     assert "kpi('checks','▣','Количество чеков',o.checks==null?missingMetric" in overview
     assert "kpi('discounts','%','Скидки',o.discounts==null?missingMetric" in overview
     assert "total==null||prior.total_sales==null?'—':money(total-prior.total_sales)" in overview
-    assert "const deliveryShare=total>0?" in overview
+    assert "const share=amount!=null&&total>0?" in overview
     assert "raw===''||!Number.isFinite(target)||prev==null" in JS
     assert overview.index("sales-compact-kpis") < overview.index("sales-chart-filter-layout")
     assert 'metrics[coverage] == metrics["rows_count"]' in API
@@ -91,8 +93,9 @@ def test_dashboard_heading_uses_selected_dates_not_only_imported_dates():
 def test_kpi_comparison_uses_same_scoped_window_as_chart():
     assert "period_metrics(chart_previous_where, chart_previous_params, prior_sales)" in API
     assert 'overview["previous_metrics"]' in API
-    for field in ("total_sales", "avg_check", "checks", "discounts", "delivery_sales", "hall_sales"):
+    for field in ("total_sales", "avg_check", "checks", "discounts"):
         assert "prior." + field in JS
+    assert "prior[key+'_sales']??item?.previous_sales" in JS
     assert "previous==null?'Нет данных'" in JS
 
 

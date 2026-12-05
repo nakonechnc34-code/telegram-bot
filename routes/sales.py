@@ -27,7 +27,7 @@ from asyncpg.exceptions import UndefinedTableError, LockNotAvailableError, Deadl
 import db
 from middleware.rate_limit import get_client_ip
 from utils.security import validate_login_data, verify_password, _check_rate_limit, _reset_rate_limit
-from routes import sales_daily_report, sales_rating_goals, sales_rating_products
+from routes import sales_daily_report, sales_rating_board, sales_rating_goals, sales_rating_products
 from routes.auth import _sync_get_user_by_login
 from utils.auth_helpers import _is_tu, _sync_get_tu_rests
 
@@ -328,6 +328,13 @@ async def sales_iiko_product_preview(request: web.Request) -> web.Response:
         return response({"error": "iiko не вернул данные предпросмотра. Продажи не изменились."}, 502)
     finally:
         _iiko_check_running = False
+
+
+@routes.post("/api/sales/rating")
+@sales_required
+async def sales_rating(request: web.Request) -> web.Response:
+    allowed = await _sales_restaurant_scope(request, active_only=True)
+    return await sales_rating_board.board(request, allowed)
 
 
 @routes.post("/api/sales/iiko/rating-cash-check")

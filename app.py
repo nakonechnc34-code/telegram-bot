@@ -67,7 +67,7 @@ from routes.academy import routes as academy_routes
 from routes.sales import _recalc_summary as sales_recalc_summary, _save_records as sales_save_records
 from routes.sales import routes as sales_routes
 from routes.sales_rating_products import init_catalogue
-from utils import iiko_sales, iiko_sales_worker
+from utils import iiko_rating_worker, iiko_sales, iiko_sales_worker
 from routes.control import routes as control_routes, schedule_worker
 from routes.control_email import routes as control_email_routes, email_worker
 from routes.schedule import routes as schedule_routes
@@ -217,6 +217,7 @@ def run_migrations():
                 cur.execute((migrations / "043_schedule.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "044_sales_rating_goals.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "045_sales_rating_products.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "046_sales_rating_facts.sql").read_text(encoding="utf-8"))
                 cur.execute("SELECT 1 FROM users LIMIT 1")
                 if cur.fetchone() is None:
                     if not config.LOGIN_RE.fullmatch(config.ADMIN_LOGIN):
@@ -777,6 +778,8 @@ async def main():
             get_pool(app), (), card_sync=card_sync, card_import=card_import,
             save_records=sales_save_records, recalc_summary=sales_recalc_summary,
         )))
+        if card_import and os.getenv("IIKO_SALES_RATING_SYNC", "true").strip().lower() == "true":
+            workers.append(asyncio.create_task(iiko_rating_worker.worker(get_pool(app))))
     elif os.getenv(enable_iiko, "").lower() == "true":
         try:
             mappings = iiko_sales.sales_mappings(os.environ)

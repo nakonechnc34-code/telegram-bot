@@ -152,6 +152,17 @@ def join_reports(products, payments, *, fields, mapping, selected, day, scope):
 
 
 def check(name, code, day, selected, mapping):
+    return _check(name, code, day, selected, mapping)
+
+
+def check_categories(name, code, day, categories, mapping):
+    """Reuse one pair of reports for all configured categories for a restaurant/day."""
+    selected = set().union(*categories.values())
+    result = _check(name, code, day, selected, mapping, categories=categories)
+    return result.get("categories", {key: result for key in categories})
+
+
+def _check(name, code, day, selected, mapping, *, categories=None):
     if not selected or not any(v == "Зал" for v in mapping.values()):
         return {"outcome": "not_configured"}
     with access.manual_session() as opener:
@@ -183,4 +194,24 @@ def check(name, code, day, selected, mapping):
             return {"outcome": "no_product_rows"}
         payment_query = sales._sales_query(day, day, scope, [*start, fields["payment"]], [sales.NET_FIELD])
         payments = access.iiko_request(opener, 3, payment_query, token, timeout=10)
-        return join_reports(products, payments, fields=fields, mapping=mapping, selected=selected, day=day, scope=scope)
+        if categories is None:
+            return join_reports(products, payments, fields=fields, mapping=mapping, selected=selected, day=day, scope=scope)
+        try:
+            rows = list(_rows(products, day, scope))
+            identity = fields["product_id"]
+            classified = [(row, _id(row[identity])) for row in rows]
+            if any(pid not in selected for _, pid in classified):
+                raise ValueError
+        except (ValueError, KeyError, TypeError):
+            return {"outcome": "invalid_rows"}
+        results = {
+            key: join_reports({"data": [row for row, pid in classified if pid in members]}, payments,
+                              fields=fields, mapping=mapping, selected=members, day=day, scope=scope)
+            for key, members in categories.items()
+        }
+        if any(result["outcome"] in {"preview", "no_cash_receipts"} for result in results.values()):
+            # A validated nonempty union report shows that this category simply had no matching sales.
+            for key, result in tuple(results.items()):
+                if result["outcome"] == "no_product_rows":
+                    results[key] = {"outcome": "no_selected_products"}
+        return {"categories": results}

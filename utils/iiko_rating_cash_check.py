@@ -1,0 +1,151 @@
+"""Read-only proof of cash receipt attribution. Never returns receipt identifiers."""
+
+from decimal import Decimal
+from uuid import UUID
+
+from scripts import check_iiko_sales_access as access
+from utils import iiko_rating_preview as preview, iiko_sales as sales
+
+MAX_ROWS = 1200
+KNOWN_CHANNELS = {"Зал", "Доставка", "Приложение", "Киоск"}
+_FIELDS = {
+    "payment": {"тип оплаты", "типы оплат", "типы оплаты", "способ оплаты", "payment type", "payment types", "payment method"},
+    "receipt": {"идентификатор чека", "id чека", "uuid чека", "receipt id", "receipt uuid", "check id", "check uuid"},
+    "product_id": {"идентификатор блюда", "id блюда", "идентификатор товара", "id товара", "dish id",
+                   "dish uuid", "product id", "product uuid"},
+}
+
+
+def _id(value):
+    try:
+        if type(value) is str and (uid := UUID(value)).int:
+            return str(uid)
+    except ValueError:
+        pass
+    raise ValueError
+
+
+def _fields(columns, scope):
+    names = {c["name"]: c for c in columns}
+    fields = {k: sales._group_by_labels(columns, labels) for k, labels in _FIELDS.items()}
+    for key, identifiers in {
+        "receipt": {"Receipt.Id", "ReceiptId", "Check.Id", "CheckId"},
+        "product_id": {"Dish.Id", "DishId", "Product.Id", "ProductId"},
+    }.items():
+        if not fields[key]:
+            possible = [field for field in identifiers if names.get(field, {}).get("canGroup") is True]
+            if len(possible) == 1:
+                fields[key] = possible[0]
+    quantity = preview._get_field(columns, "quantity")
+    fields["quantity"] = quantity["name"] if quantity else None
+    if fields["product_id"] and names.get(fields["product_id"], {}).get("canFilter") is not True:
+        fields["product_id"] = None
+    required = (sales.DAY_FIELD, *scope)
+    if not all(names.get(f, {}).get(cap) is True for f in required for cap in ("canFilter", "canGroup")):
+        return fields, ["restaurant_or_date"]
+    missing = [k for k, v in fields.items() if not v]
+    if not missing and len(set((*fields.values(), *required, sales.NET_FIELD))) != len(fields) + len(required) + 1:
+        missing = ["identity"]
+    if names.get(sales.NET_FIELD, {}).get("canAggregate") is not True:
+        missing.append("payment_report")
+    return fields, missing
+
+
+def _rows(report, day, scope):
+    rows = report["data"]
+    if type(rows) is not list or len(rows) > MAX_ROWS:
+        raise ValueError
+    for row in rows:
+        if type(row) is not dict or row[sales.DAY_FIELD] != day.isoformat():
+            raise ValueError
+        for field, expected in scope.items():
+            value = sales._nonzero_uuid(row[field]) if field == sales.DEPARTMENT_ID else row[field]
+            if value != expected:
+                raise ValueError
+        yield row
+
+
+def join_reports(products, payments, *, fields, mapping, selected, day, scope):
+    """Sum product quantities once, only when every payment is explicitly cash."""
+    receipt, product, quantity, payment = (fields[k] for k in ("receipt", "product_id", "quantity", "payment"))
+    orders, methods = {}, {}
+    seen = set()
+    try:
+        for row in _rows(products, day, scope):
+            identity, pid = _id(row[receipt]), _id(row[product])
+            value = row[quantity]
+            if pid not in selected or (identity, pid) in seen or type(value) not in (int, Decimal):
+                raise ValueError
+            value = Decimal(value)
+            if not value.is_finite() or abs(value) > 10_000_000 or value != value.quantize(Decimal("0.001")):
+                raise ValueError
+            seen.add((identity, pid))
+            orders[identity] = orders.get(identity, Decimal(0)) + value
+        for row in _rows(payments, day, scope):
+            identity = _id(row[receipt])
+            label = row[payment]
+            if label is not None and (type(label) is not str or len(label) > 150 or label and not label.isprintable()):
+                raise ValueError
+            sales._amount(row[sales.NET_FIELD])
+            labels = methods.setdefault(identity, set())
+            if label in labels:
+                raise ValueError
+            labels.add(label)
+    except (ValueError, KeyError, TypeError, ArithmeticError):
+        return {"outcome": "invalid_rows"}
+    if not orders:
+        return {"outcome": "no_product_rows"}
+    if orders.keys() - methods.keys():
+        return {"outcome": "unmatched_receipts"}
+    eligible = 0
+    mixed = 0
+    unknown = 0
+    total = Decimal(0)
+    for identity, count in orders.items():
+        channels = {mapping.get(label) for label in methods[identity]} if None not in methods[identity] else {None}
+        if not channels or not channels <= KNOWN_CHANNELS:
+            unknown += 1
+        elif channels == {"Зал"}:
+            eligible += 1
+            total += count
+        elif "Зал" in channels:
+            mixed += 1
+    if mixed or unknown:
+        return {"outcome": "ambiguous_payments", "mixed": mixed, "unmapped": unknown}
+    if not eligible:
+        return {"outcome": "no_cash_receipts"}
+    if total != total.to_integral_value() or abs(total) > 10_000_000:
+        return {"outcome": "invalid_quantity"}
+    return {"outcome": "preview", "quantity": int(total), "cash_receipts": eligible}
+
+
+def check(name, code, day, selected, mapping):
+    if not selected or not any(v == "Зал" for v in mapping.values()):
+        return {"outcome": "not_configured"}
+    with access.manual_session() as opener:
+        values = access.credentials(interactive=False)
+        token = access.report_token(access.iiko_request(opener, 0, values, timeout=8))
+        tree = access.iiko_request(opener, 4, {}, token, timeout=10)
+        try:
+            uid, unique_name = sales._department_match(tree, name, code)
+        except sales.SyncError:
+            return {"outcome": "restaurant_unverified"}
+        columns = access.cached_manual_report_columns(values)
+        if columns is None:
+            columns = access.sales_report_columns(opener, token, timeout=10, cache_for=values)
+        scope = preview._preview_scope(columns, uid, name, code, unique_name)
+        if scope is None:
+            return {"outcome": "fields_missing", "missing": ["restaurant_or_date"]}
+        fields, missing = _fields(columns, scope)
+        if missing:
+            return {"outcome": "fields_missing", "missing": missing}
+        start = [sales.DAY_FIELD, *scope, fields["receipt"]]
+        product_query = sales._sales_query(day, day, scope, [*start, fields["product_id"]], [fields["quantity"]])
+        product_query["filters"].append({"name": fields["product_id"], "filterType": "IncludeValues",
+                                         "values": sorted(selected)})
+        products = access.iiko_request(opener, 3, product_query, token, timeout=10)
+        if isinstance(products, dict) and products.get("data") == []:
+            return {"outcome": "no_product_rows"}
+        payment_query = sales._sales_query(day, day, scope, [*start, fields["payment"]], [sales.NET_FIELD])
+        payments = access.iiko_request(opener, 3, payment_query, token, timeout=10)
+        return join_reports(products, payments, fields=fields, mapping=mapping, selected=selected, day=day, scope=scope)

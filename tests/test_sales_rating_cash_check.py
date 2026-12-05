@@ -1,0 +1,139 @@
+from datetime import date
+from decimal import Decimal
+from uuid import UUID
+
+import pytest
+
+from utils import iiko_rating_cash_check as rating, iiko_sales as sales
+
+DAY = date(2026, 12, 4)
+SCOPE = {"Department": "Беляево"}
+A, B, C = (str(UUID(int=n)) for n in range(1, 4))
+P, Q = (str(UUID(int=n)) for n in range(20, 22))
+FIELDS = dict(receipt="ReceiptId", product_id="DishId", quantity="Quantity", payment="PaymentType")
+MAPPING = {"Карта на кассе": "Зал", "Оплата кассы": "Зал", "Агрегатор": "Доставка", "Приложение": "Приложение"}
+
+
+def row(**values):
+    return {sales.DAY_FIELD: DAY.isoformat(), **SCOPE, **values}
+
+
+def product(check, product_id, qty):
+    return row(ReceiptId=check, DishId=product_id, Quantity=qty)
+
+
+def payment(check, method):
+    return row(ReceiptId=check, PaymentType=method, **{sales.NET_FIELD: Decimal("123.45")})
+
+
+def calculate(products, payments, mapping=MAPPING):
+    return rating.join_reports({"data": products}, {"data": payments}, fields=FIELDS,
+                               mapping=mapping, selected={P, Q}, day=DAY, scope=SCOPE)
+
+
+def test_same_receipt_two_cash_payments_is_counted_once_and_delivery_excluded():
+    p = [product(A, P, 3), product(A, Q, 4), product(B, P, 50), product(C, P, -1)]
+    methods = [payment(A, "Карта на кассе"), payment(A, "Оплата кассы"), payment(B, "Агрегатор"),
+               payment(C, "Карта на кассе")]
+    assert calculate(p, methods) == {"outcome": "preview", "quantity": 6, "cash_receipts": 2}
+
+
+def test_mixed_and_unknown_never_publish_guessed_quantities():
+    p = [product(A, P, 8), product(B, P, 2), product(C, P, 4)]
+    methods = [payment(A, "Карта на кассе"), payment(A, "Приложение"), payment(B, "Новый метод"),
+               payment(C, "Карта на кассе")]
+    assert calculate(p, methods) == {"outcome": "ambiguous_payments", "mixed": 1, "unmapped": 1}
+
+
+def test_only_configured_cash_without_fallback_and_no_missing_zero():
+    assert calculate([product(A, P, 3)], [payment(A, "Наличные")])["outcome"] == "ambiguous_payments"
+    assert calculate([product(A, P, 3)], [payment(A, "Агрегатор")])["outcome"] == "no_cash_receipts"
+    assert calculate([product(A, P, 3)], [])["outcome"] == "unmatched_receipts"
+    assert calculate([], []) == {"outcome": "no_product_rows"}
+
+
+@pytest.mark.parametrize("products,payments", [
+    ([product(A, P, 3), product(A, P, 3)], [payment(A, "Карта на кассе")]),
+    ([product(A, P, 3)], [payment(A, "Карта на кассе"), payment(A, "Карта на кассе")]),
+    ([dict(product(A, P, 3), Department="Цветной")], [payment(A, "Карта на кассе")]),
+    ([product(A, str(UUID(int=30)), 3)], [payment(A, "Карта на кассе")]),
+    ([product("1", P, 3)], [payment(A, "Карта на кассе")]),
+])
+def test_bad_row_invalidates_the_result(products, payments):
+    assert calculate(products, payments) == {"outcome": "invalid_rows"}
+
+
+def test_payment_label_must_be_verified_and_product_uuid_filterable():
+    columns = [
+        {"name": sales.DAY_FIELD, "canGroup": True, "canFilter": True},
+        {"name": "Department", "canGroup": True, "canFilter": True},
+        {"name": "ReceiptId", "displayName": "ID чека", "canGroup": True},
+        {"name": "DishId", "displayName": "ID блюда", "canGroup": True},
+        {"name": "Quantity", "displayName": "Количество блюд", "canAggregate": True},
+        {"name": "Source", "displayName": "Источник заказа", "canGroup": True},
+        {"name": sales.NET_FIELD, "canAggregate": True},
+    ]
+    assert set(rating._fields(columns, SCOPE)[1]) == {"payment", "product_id"}
+    columns[3]["canFilter"] = True
+    columns[5]["displayName"] = "Способ оплаты"
+    fields, missing = rating._fields(columns, SCOPE)
+    assert not missing and fields["payment"] == "Source"
+
+
+def test_http_check_requires_superadmin_and_passes_exact_saved_mapping(monkeypatch):
+    import asyncio
+    from contextlib import asynccontextmanager
+    from datetime import datetime
+    from unittest.mock import AsyncMock, Mock
+
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from routes import sales as routes
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 5, 10, tzinfo=tz)
+
+    class Pool:
+        @asynccontextmanager
+        async def acquire(self):
+            yield self
+
+        async def fetchrow(self, _query, key):
+            assert key == "fixture"
+            return {"name": "Беляево", "iiko_name": "Беляево", "iiko_code": "БЛ"}
+
+        async def fetchval(self, query, *_args):
+            if "product_settings" in query:
+                return [UUID(P), UUID(Q)]
+            assert "order_type_settings" in query
+            return '{"Карта на кассе":"Зал","Наличные":"Киоск"}'
+
+    probe = Mock(return_value={"outcome": "preview", "quantity": 6, "cash_receipts": 2})
+    monkeypatch.setattr(routes, "datetime", Clock)
+    monkeypatch.setattr(routes, "_sales_user", AsyncMock(side_effect=[
+        None, {"is_super_admin": False}, {"is_super_admin": True}, {"is_super_admin": True},
+    ]))
+    monkeypatch.setattr(routes.db, "get_pool", lambda _app: Pool())
+    monkeypatch.setattr(routes, "_iiko_next_check", 0.0)
+    monkeypatch.setattr(routes, "_iiko_check_running", False)
+    monkeypatch.setattr(rating, "check", probe)
+
+    async def scenario():
+        app = web.Application()
+        app.add_routes(routes.routes)
+        async with TestClient(TestServer(app)) as client:
+            url = "/api/sales/iiko/rating-cash-check"
+            payload = {"restaurant_key": "fixture", "day": DAY.isoformat(), "category": "topping"}
+            assert (await client.post(url, json=payload)).status == 403
+            assert (await client.post(url, json=payload)).status == 403
+            probe.assert_not_called()
+            result = await client.post(url, json=payload)
+            assert result.status == 200 and result.headers["Cache-Control"] == "no-store"
+            assert (await result.json())["quantity"] == 6
+            assert (await client.post(url, json=payload)).status == 429
+            probe.assert_called_once_with("Беляево", "БЛ", DAY, {P, Q},
+                                          {"Карта на кассе": "Зал", "Наличные": "Киоск"})
+    asyncio.run(scenario())

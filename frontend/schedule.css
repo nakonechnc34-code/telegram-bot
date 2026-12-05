@@ -115,3 +115,17 @@ label{display:flex;flex-direction:column;gap:4px;margin:9px 0;font-size:12px}
 .toolbar h2{color:#344256;font-size:14px}
 .gap-bar:disabled{opacity:1;cursor:default}
 #grid-scroll{scrollbar-gutter:auto}
+
+/* The full 13-hour schedule fits a 1440px desktop, including edit controls. */
+@media(min-width:1101px){.schedule-grid{grid-template-columns:142px 100px repeat(var(--hours),minmax(58px,1fr)) 32px;min-width:calc(274px + var(--hours)*58px)}}
+.period{margin-bottom:10px}
+.period-control{position:relative;display:grid;place-items:center;flex:1;min-width:0;height:32px;border:1px solid var(--line);border-radius:7px;background:white}
+.period-control span{font-size:11px;font-weight:650;white-space:nowrap;pointer-events:none}
+.period-control input{position:absolute;inset:0;opacity:0;width:100%;height:100%;cursor:pointer;padding:0}
+.period-control input::-webkit-calendar-picker-indicator{position:absolute;inset:0;width:100%;height:100%;cursor:pointer}
+.period-control:focus-within{outline:2px solid #377fce;outline-offset:2px}
+.gap-bar{padding-inline:3px}
+.gap-bar.narrow{font-size:9px}
+.edit-cell button{padding-inline:3px;width:25px}
+.restaurant-status{display:flex;justify-content:space-between;align-items:center;gap:4px}
+.restaurant-progress{font-size:10px;font-weight:550;white-space:nowrap;color:#697383}

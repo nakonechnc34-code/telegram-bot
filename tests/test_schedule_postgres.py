@@ -204,3 +204,27 @@ def test_workspace_redacts_unavailable_assignments(database):
     assert result["summary"] is None
     assert 5 not in {e["user_id"] for e in result["employees"]}
     assert {"code":"unavailable_schedule_data","date":MONDAY.isoformat()} in result["warnings"]
+
+
+def test_schedule_api_bearer_only_and_conflict(monkeypatch):
+    import asyncio
+    import json
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from routes import schedule
+    auth = AsyncMock(return_value=({"user_id":1},None))
+    monkeypatch.setattr(schedule,"get_auth_user",auth)
+    def request(headers,body):
+        return SimpleNamespace(headers=headers,content_length=10,json=AsyncMock(return_value=body))
+    assert asyncio.run(schedule.restaurants(request({},{"monday":str(MONDAY)}))).status == 401
+    auth.assert_not_called()
+    headers = {"Authorization":"Bearer synthetic"}
+    assert asyncio.run(schedule.restaurants(request(headers,{"monday":"bad"}))).status == 400
+    monkeypatch.setattr(schedule,"_run",AsyncMock(side_effect=store.ScheduleConflict("Конфликт")))
+    response = asyncio.run(schedule.save_day(request(headers,{"date":str(MONDAY),
+        "restaurant_key":"a","revision":0,"shifts":[]})))
+    assert response.status == 409
+    assert json.loads(response.text)["error"] == "Конфликт"
+    assert response.headers["Cache-Control"] == "no-store"
+    monkeypatch.setattr(schedule,"_run",AsyncMock(side_effect=store.ScheduleForbidden()))
+    assert asyncio.run(schedule.week(request(headers,{"monday":str(MONDAY),"restaurant_key":"b"}))).status == 403

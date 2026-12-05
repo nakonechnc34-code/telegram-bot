@@ -94,6 +94,7 @@ def _validate_directory(cur, key, shifts):
     cur.execute("""SELECT user_id, position FROM users WHERE user_id=ANY(%s::bigint[])
                    AND restaurant_key=%s AND NOT COALESCE(is_fired,FALSE)
                    AND lower(btrim(COALESCE(position,''))) <> 'тайный гость'
+                   AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=users.user_id)
                    ORDER BY user_id FOR SHARE""", (employee_ids, key))
     employees = {r["user_id"]: (r["position"] or "").strip().casefold() for r in cur.fetchall()}
     cur.execute("""SELECT id,name FROM positions WHERE id=ANY(%s::integer[])
@@ -138,6 +139,15 @@ def save_day(actor_id, key, day, expected_revision, shifts):
         revision = old["revision"] if old else 0
         if revision != expected_revision:
             raise ScheduleConflict("Расписание изменилось. Обновите день.")
+        if old:
+            ids = sorted({s["employee_id"] for s in old["shifts"]})
+            cur.execute("""SELECT 1 FROM users u WHERE u.user_id=ANY(%s::bigint[])
+                           AND lower(btrim(COALESCE(u.position,'')))='тайный гость'
+                           UNION ALL SELECT 1 FROM control_guest_identity_history g
+                           WHERE g.user_id=ANY(%s::bigint[]) LIMIT 1""", (ids,ids))
+            if cur.fetchone():
+                raise ScheduleConflict("Изменение дня недоступно. Обратитесь к администратору.")
+
         cur.execute("""SELECT open_minute,close_minute FROM schedule_restaurant_hours
                        WHERE restaurant_key=%s AND weekday=%s FOR SHARE""", (key,day.weekday()))
         hours = cur.fetchone()

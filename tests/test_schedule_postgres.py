@@ -228,3 +228,89 @@ def test_schedule_api_bearer_only_and_conflict(monkeypatch):
     assert response.headers["Cache-Control"] == "no-store"
     monkeypatch.setattr(schedule,"_run",AsyncMock(side_effect=store.ScheduleForbidden()))
     assert asyncio.run(schedule.week(request(headers,{"monday":str(MONDAY),"restaurant_key":"b"}))).status == 403
+
+
+def role_rule(position_id=1, rate="400.00", minimum=1):
+    return {"position_id":position_id,"hourly_rate":rate,"min_shift_minutes":720,
+            "max_shift_minutes":780,"minimum_present":minimum}
+
+
+def restaurant_hours():
+    return [{"weekday":i,"open_minute":600,"close_minute":1380} for i in range(7)]
+
+
+def test_company_settings_version_and_history(database):
+    from utils import schedule_settings as settings
+    from decimal import Decimal
+    assert settings.read(3)["company_revision"] == 0
+    assert settings.save_company(3,0,[role_rule()]) == {"revision":1}
+    assert settings.save_company(4,1,[role_rule()]) == {"revision":1}
+    with pytest.raises(store.ScheduleConflict):
+        settings.save_company(3,0,[role_rule(rate="450.00")])
+    assert settings.save_company(4,1,[role_rule(rate="450.00")]) == {"revision":2}
+    assert query(database,"SELECT hourly_rate FROM schedule_role_rules") == [(Decimal("450.00"),)]
+    assert query(database,"SELECT revision FROM schedule_settings_history ORDER BY revision") == [(1,),(2,)]
+
+
+@pytest.mark.parametrize("actor",[1,2,5,7,9])
+def test_settings_are_privileged(database,actor):
+    from utils import schedule_settings as settings
+    with pytest.raises(store.ScheduleForbidden):
+        settings.read(actor)
+    with pytest.raises(store.ScheduleForbidden):
+        settings.save_company(actor,0,[role_rule()])
+    with pytest.raises(store.ScheduleForbidden):
+        settings.save_restaurant(actor,"a",0,18,restaurant_hours())
+
+
+def test_settings_reject_hidden_or_archived_role(database):
+    from utils import schedule_settings as settings
+    for pid in (3,4,99):
+        with pytest.raises(store.ScheduleInvalid):
+            settings.save_company(3,0,[role_rule(position_id=pid)])
+    assert query(database,"SELECT count(*) FROM schedule_role_rules") == [(0,)]
+
+
+def test_restaurant_settings_validation_and_revision(database):
+    from utils import schedule_settings as settings
+    assert settings.save_restaurant(3,"a",0,18,restaurant_hours()) == {"revision":0}
+    assert settings.save_restaurant(3,"a",0,"19.25",restaurant_hours()) == {"revision":1}
+    assert settings.read(4,"a")["restaurant"]["fot_percent"] == "19.25"
+    with pytest.raises(store.ScheduleConflict):
+        settings.save_restaurant(4,"a",0,20,restaurant_hours())
+    with pytest.raises(store.ScheduleInvalid):
+        settings.save_restaurant(4,"a",1,101,restaurant_hours())
+    with pytest.raises(store.ScheduleInvalid):
+        settings.save_restaurant(4,"a",1,20,restaurant_hours()[:6])
+    with pytest.raises(store.ScheduleForbidden):
+        settings.save_restaurant(4,"closed",0,20,restaurant_hours())
+    assert query(database,"SELECT revision FROM schedule_settings_history") == [(1,)]
+
+
+def test_overview_weekly_status_and_privacy(database):
+    from utils import schedule_workspace as workspace
+    from utils import schedule_settings as settings
+    from decimal import Decimal
+    from datetime import timedelta
+    settings.save_company(3,0,[role_rule(),role_rule(2,"350.00")])
+    settings.save_restaurant(3,"a",0,1,restaurant_hours())
+    with database() as conn, conn.cursor() as cur:
+        cur.execute("""INSERT INTO sales_daily_plans
+                       SELECT 'a', DATE '2026-12-07'+i, 100000 FROM generate_series(0,6) i""")
+    assert workspace.overview(1,MONDAY)["restaurants"][0]["status"] == "not_created"
+    for i in range(7):
+        store.save_day(1,"a",MONDAY+timedelta(days=i),0,[shift(end=1380)])
+    result = workspace.overview(1,MONDAY)["restaurants"]
+    assert len(result)==1
+    a=result[0]
+    assert a["saved_days"]==7 and a["status"]=="needs_attention"
+    assert a["fot"]["budget"]==Decimal("7000")
+    assert a["fot"]["scheduled_cost"]==Decimal("36400")
+    assert a["fot"]["difference"]==Decimal("29400")
+    assert a["fot"]["complete"]
+    assert any(w["code"]=="required_coverage" and w["role_id"]==2 for w in a["warnings"])
+    assert all("employee_id" not in w for w in a["warnings"])
+    assert {r["key"] for r in workspace.overview(4,MONDAY)["restaurants"]}=={"a","b"}
+    assert workspace.overview(1,MONDAY+timedelta(days=7))["restaurants"][0]["status"]=="not_created"
+    with pytest.raises(store.ScheduleForbidden):
+        workspace.overview(7,MONDAY)

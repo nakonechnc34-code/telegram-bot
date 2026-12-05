@@ -39,6 +39,7 @@ CHECKS = (
     ("/api/reporting/v1/olap/get", "Отчёт продаж"),
     ("/api/inventory/v2/organizations/tree", "Структура сети iiko"),
     ("/api/reporting/v1/olap/presets/list", "Сохранённые OLAP-отчёты"),
+    ("/api/nomenclature/v2/product/list", "Каталог товаров"),
 )
 CREDENTIALS = (
     ("appId", "IIKO_CLOUD_APP_ID"),

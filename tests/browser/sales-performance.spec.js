@@ -116,8 +116,10 @@ test('Today turnover refreshes alone, preserving the completed-hour comparison a
   await page.goto('/sales.html');
   const live = page.locator('#v47-live-turnover');
   await expect(live).toContainText(/1\s300\s*₽/);
-  await expect(live).toContainText('Последняя загрузка данных: 16:20 МСК');
-  await expect(page.locator('[data-executive-card="sales"] > strong')).toHaveText(/1\s000\s*₽/);
+  await expect(live).toContainText('Обновлено в 16:20 МСК');
+  await expect(page.locator('[data-executive-card="sales"] > strong')).toHaveText(/1\s300\s*₽/);
+  await expect(live.getByText('Прошлый период')).toBeVisible();
+  await expect(live.getByText('Разница')).toHaveCount(0);
   await expect(page.locator('[data-executive-card="app"]')).toHaveCount(0);
   await expect(page.locator('[data-v47-channel="kiosk"]')).toHaveCount(0);
   await page.clock.fastForward(61_000);
@@ -127,7 +129,7 @@ test('Today turnover refreshes alone, preserving the completed-hour comparison a
   await expect(page.locator('[data-v47-channel="app"]')).toContainText('Приложение');
   await expect(page.locator('[data-v47-channel="kiosk"]')).toContainText('Киоск');
   await expect(page.locator('.v47-structure')).toContainText('С начала дня, включая текущий час');
-  await expect(page.locator('[data-executive-card="sales"] > strong')).toHaveText(/1\s000\s*₽/);
+  await expect(page.locator('[data-executive-card="sales"] > strong')).toHaveText(/1\s400\s*₽/);
   expect([full,refreshes]).toEqual([1,1]);
   await page.locator('[data-rest-period="7d"]').click();
   await expect(live).toHaveCount(0);
@@ -153,7 +155,7 @@ test('Late data refreshes the closed graph and restaurant ranking without resett
       return route.fulfill({json:{success:true,data:{overview:{total_sales:total,cutoff_hour:16,live_today},
         executive_restaurants:[{key:'a',name:'Альфа',current:{sales:total},previous:{sales:800}}],
         turnover_chart:{granularity:'hour',cutoff_hour:16,previous_has_data:true,points:[
-          {label:'15:00',has_data:true,total,hall:total,delivery:0,previous_has_data:true,previous:{total:800,hall:800,delivery:0}}
+          {label:'15:00',has_data:true,total,hall:total-90,delivery:0,app:70,kiosk:20,previous_has_data:true,previous:{total:800,hall:800,delivery:0,app:0,kiosk:0}}
         ]}}}});
     }
     return route.fulfill({json:{success:true,data:[]}});
@@ -167,6 +169,10 @@ test('Late data refreshes the closed graph and restaurant ranking without resett
   await expect(page.getByRole('row').filter({hasText:'Альфа'})).toContainText(/1\s000/);
   await page.getByRole('button',{name:'По часам',exact:true}).click();
   await page.locator('[data-sales-chart-series="hall"]').check();
+  await page.locator('[data-sales-chart-series="app"]').check();
+  await page.locator('[data-sales-chart-series="kiosk"]').check();
+  await expect(page.locator('#executive-chart-reading')).toContainText(/Приложение.*70/);
+  await expect(page.locator('#executive-chart-reading')).toContainText(/Киоск.*20/);
   late=true; rejected=true;
   await page.clock.fastForward(61_000);
   await expect(page.locator('#v47-live-turnover')).toContainText('не удалось обновить');
@@ -178,5 +184,7 @@ test('Late data refreshes the closed graph and restaurant ranking without resett
   await expect(page.locator('[data-sales-chart-series="hall"]')).toBeChecked();
   await expect(page.getByRole('button',{name:'По часам',exact:true})).toHaveAttribute('aria-pressed','true');
   await expect(channel.locator('summary')).toContainText('Касса');
+  await expect(page.locator('[data-sales-chart-series="app"]')).toBeChecked();
+  await expect(page.locator('[data-sales-chart-series="kiosk"]')).toBeChecked();
   expect(calls.at(-1)).toMatchObject({channel:'hall',period:'1d',live_turnover:'include'});
 });

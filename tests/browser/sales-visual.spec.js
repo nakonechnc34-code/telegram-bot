@@ -70,7 +70,9 @@ for(const viewport of [{name:'desktop',width:1440,height:1000},{name:'tablet-lan
     for(const [section,ready] of sections){
       if(section!=='overview'){
         if(await page.locator('#menu-toggle').isVisible())await page.locator('#menu-toggle').click();
-        await page.locator('#sales-sidebar [data-view="'+(section==='discounts'?'factors':section)+'"]').click();
+        const moved={factors:'Факторы роста',channels:'Каналы продаж',deviations:'Отклонения',discounts:'Факторы роста'};
+        await page.locator('#sales-sidebar [data-view="'+(moved[section]?'reports':section)+'"]').click();
+        if(moved[section])await page.locator('.sales-report-hub .sales-report-catalog-row').filter({hasText:moved[section]}).click();
         if(section==='discounts')await page.locator('#v47-discount-detail').click();
         await expect(page.locator(ready)).toBeVisible();
       }
@@ -117,7 +119,7 @@ for(const viewport of [{name:'desktop',width:1440,height:1000},{name:'tablet-lan
         await expect(page.locator('.sales-chart-filter-layout > [data-widget]')).toHaveCount(4);
         const live=page.locator('#v47-live-turnover');
         await expect(live).toContainText(/317\s*450/);
-        await expect(live).toContainText('Последняя загрузка данных: 16:07 МСК');
+        await expect(live).toContainText('Обновлено в 16:07 МСК');
         const kpis=page.locator('.sales-compact-kpis');
         let saleChannels=kpis.getByRole('region',{name:'Продажи по каналам'});
         await expect(saleChannels.locator('article')).toHaveCount(4);
@@ -127,11 +129,11 @@ for(const viewport of [{name:'desktop',width:1440,height:1000},{name:'tablet-lan
           await saleChannels.screenshot({path:path.join(out,'channels-all-active.png'),animations:'disabled'});
         }
         const turnover=kpis.locator('[data-executive-card="sales"]');
-        await expect(turnover).toContainText(/300\s*000/);
+        await expect(turnover).toContainText(/317\s*450/);
         await expect(turnover).toContainText(/296\s*000/);
-        await expect(turnover).toContainText(/\+4\s*000/);
-        await expect(turnover).toContainText('+1,4');
-        await expect(turnover.getByRole('button',{name:'Чистый товарооборот по ресторанам'})).toBeVisible();
+        await expect(turnover.getByText('Разница')).toHaveCount(0);
+        await expect(page.locator('#v47-ranking-body')).toContainText('Ресторан Альфа');
+        await expect(turnover.getByRole('button',{name:'Товарооборот по ресторанам'})).toBeVisible();
         await expect(page.locator('[data-v47-mode="cumulative"]')).toHaveAttribute('aria-pressed','true');
         await expect(page.locator('#executive-chart-reading')).toContainText(/296\s?000/);
         await expect(page.locator('#restaurant-select')).toBeVisible();
@@ -194,7 +196,7 @@ for(const viewport of [{name:'desktop',width:1440,height:1000},{name:'tablet-lan
           await expect(saleChannels.locator('article')).toHaveCount(3);
           await expect(saleChannels).not.toContainText('Приложение');
           await expect(page.locator('.v47-structure')).not.toContainText('Приложение');
-          await expect(page.locator('[data-executive-card="sales"]')).toContainText(/300\s*000/);
+          await expect(page.locator('[data-executive-card="sales"]')).toContainText(/317\s*450/);
           await saleChannels.screenshot({path:path.join(out,'channels-zero-hidden.png'),animations:'disabled'});
 
         }
@@ -223,7 +225,7 @@ for(const viewport of [{name:'desktop',width:1440,height:1000},{name:'tablet-lan
       ['hourly-average','#avg-result table','#avg-back']
     ];
     for(const [index,[name,ready,back]] of reports.entries()){
-      await page.locator('.sales-report-catalog-row').nth(index).click();
+      await page.locator('.sales-report-catalog-row[data-report-index="'+index+'"]').click();
       await expect(page.locator(ready)).toBeVisible();
       const title=await page.locator('#v47-page-title').textContent();
       await expect(page.getByRole('heading',{name:title,exact:true})).toHaveCount(1);
@@ -235,7 +237,7 @@ for(const viewport of [{name:'desktop',width:1440,height:1000},{name:'tablet-lan
       const overflow=await page.evaluate(()=>({viewport:document.documentElement.clientWidth,document:document.documentElement.scrollWidth}));
       expect.soft(overflow.document,name+' page horizontal overflow').toBeLessThanOrEqual(overflow.viewport+2);
       await page.locator(back).click();
-      await expect(page.locator('.sales-report-catalog-row')).toHaveCount(5);
+      await expect(page.locator('.sales-report-catalog-row')).toHaveCount(8);
     }
     expect(errors).toEqual([]);
   });

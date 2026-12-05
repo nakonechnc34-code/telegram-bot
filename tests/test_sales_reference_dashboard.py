@@ -32,7 +32,9 @@ def test_unavailable_metrics_not_fabricated():
     overview = JS.split("function renderDashboard(data)", 1)[1].split(
         "async function loadOrderTypeSettings()", 1
     )[0]
-    assert "kpi('sales','₽','Чистый товарооборот',total==null?'—':money(total)" in overview
+    assert "kpi('sales','₽',live?'Товарооборот сейчас':'Товарооборот'" in overview
+    assert "live.turnover==null?'Нет данных':money(live.turnover)" in overview
+    assert "total==null?'—':money(total)" in overview
     assert "Object.values(channelKpis).join('')+" in overview
     channel_cards = JS.split("function overviewChannelKpis(data)", 1)[1].split("function renderDashboard(data)", 1)[0]
     assert "amount==null?'—':money(amount)" in channel_cards

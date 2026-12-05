@@ -16,12 +16,18 @@ async function openSales(page) {
   await expect(page.locator('#sales-turnover-chart')).toBeVisible();
 }
 
+async function openAnalyticsReport(page, key) {
+  const name={factors:'Факторы роста',channels:'Каналы продаж',deviations:'Отклонения'}[key];
+  if(await page.locator('#menu-toggle').isVisible())await page.locator('#menu-toggle').click();
+  await page.locator('#sales-sidebar [data-view="reports"]').click();
+  await page.locator('.sales-report-hub .sales-report-catalog-row').filter({hasText:name}).click();
+}
 test('Sales desktop sidebar shows the current section and restores reports navigation', async ({ page }) => {
   await openSales(page);
   const sidebar = page.locator('#sales-sidebar');
   await expect(sidebar).toHaveCSS('width', '208px');
   await expect(sidebar.getByRole('button', { name: 'Обзор' })).toHaveAttribute('aria-current', 'page');
-  expect(await sidebar.locator('[data-view]').evaluateAll(nodes=>nodes.map(n=>n.dataset.view))).toEqual(['overview','restaurants','plans','factors','channels','deviations','reports','settings']);
+  expect(await sidebar.locator('[data-view]:not([hidden])').evaluateAll(nodes=>nodes.map(n=>n.dataset.view))).toEqual(['overview','restaurants','plans','reports','settings']);
   const reports = sidebar.getByRole('button', { name: 'Отчёты' });
   await expect(reports).toBeVisible();
   await reports.click();
@@ -204,13 +210,13 @@ test('Executive restaurant analytics show real API metrics and distinguish missi
 
   await page.locator('#exec-compare-b').selectOption('a');
   await expect(page.locator('#exec-compare-result')).toContainText('Выберите два разных ресторана');
-  await nav.getByRole('button',{name:'Факторы роста',exact:true}).click();
+  await openAnalyticsReport(page,'factors');
   await expect(page.getByRole('heading',{name:'Из чего сложилось изменение'})).toBeVisible();
   await expect(result.getByRole('row').filter({hasText:'Ресторан А'}).locator('td').nth(3)).toContainText('200');
   await expect(result.getByRole('row').filter({hasText:'Ресторан Б'}).locator('td').nth(3)).toHaveText('—');
   await page.locator('#v47-discount-detail').click();
   await expect(result.getByRole('row').filter({hasText:'Ресторан Б'}).locator('td').nth(1)).toHaveText('—');
-  await nav.getByRole('button',{name:'Отклонения',exact:true}).click();
+  await openAnalyticsReport(page,'deviations');
   await expect(result.getByRole('row').filter({hasText:'Ресторан Б'})).toHaveCount(1);
   await expect(result.getByRole('row').filter({hasText:'Ресторан В'})).toHaveCount(0);
   await page.locator('#exec-threshold').selectOption('15');
@@ -342,9 +348,9 @@ test('Executive CSV export contains the displayed metrics and omits unavailable 
   const download=await downloadPromise;
   expect(download.suggestedFilename()).toBe('sales-overview.csv');
   const csv=await fs.readFile(await download.path(),'utf8');
-  expect(csv).toContain('"Чистый товарооборот"');
-  expect(csv).toContain('"10:00";"1200";"700";"500";"1000";"600";"400"');
-  expect(csv).toContain('"11:00";"";"";"";"800";"400";"400"');
+  expect(csv).toContain('"Товарооборот"');
+  expect(csv).toContain('"10:00";"1200";"700";"500";"";"";"1000";"600";"400"');
+  expect(csv).toContain('"11:00";"";"";"";"";"";"800";"400";"400"');
 });
 
 test('KPI drill-down displays authorized restaurant values and restores focus',async ({page})=>{
@@ -357,10 +363,10 @@ test('KPI drill-down displays authorized restaurant values and restores focus',a
     ]
   }}}));
   await page.reload();
-  const button=page.getByRole('button',{name:'Чистый товарооборот по ресторанам',exact:true});
+  const button=page.getByRole('button',{name:'Товарооборот по ресторанам',exact:true});
   await expect(button).toBeVisible();
   await button.click();
-  const dialog=page.getByRole('dialog',{name:'Чистый товарооборот по ресторанам'});
+  const dialog=page.getByRole('dialog',{name:'Товарооборот по ресторанам'});
   await expect(dialog).toBeVisible();
   await expect(dialog).toContainText('До 16:00 МСК');
   const a=dialog.getByRole('row').filter({hasText:'Ресторан А'});
@@ -481,8 +487,8 @@ test('Cumulative chart uses uploaded intervals, preserves gaps and exports match
   await page.locator('#btn-export').click();
   const file=await event;
   const csv=await fs.readFile(await file.path(),'utf8');
-  expect(csv).toContain('"12:00";"1500";"900";"600";"2000";"1100";"900"');
-  expect(csv).toContain('"11:00";"";"";"";"1800";"1000";"800"');
+  expect(csv).toContain('"12:00";"1500";"900";"600";"";"";"2000";"1100";"900"');
+  expect(csv).toContain('"11:00";"";"";"";"";"";"1800";"1000";"800"');
   await page.locator('[data-v47-mode="interval"]').click();
   await canvas.focus();
   await canvas.press('End');
@@ -545,7 +551,7 @@ test('Deviation queue flags each declining channel and remembers reviews within 
     {key:'a',name:'Альфа',current:{sales:700,hall:400,delivery:300},previous:{sales:1000,hall:600,delivery:400}},
     {key:'b',name:'Бета',current:null,previous:{sales:1000,hall:600,delivery:400}}
   ]}}}));
-  await page.locator('#sales-sidebar [data-view="deviations"]').click();
+  await openAnalyticsReport(page,'deviations');
   const result=page.locator('#exec-analytics-result'),metrics=page.locator('.executive-section-metrics');
   await expect(result.locator('tbody tr')).toHaveCount(3);
   await expect(result).not.toContainText('Бета');
@@ -558,7 +564,7 @@ test('Deviation queue flags each declining channel and remembers reviews within 
   await expect(first).toContainText('Проверено');
   await first.getByRole('button',{name:'Отменить отметку'}).click();
   await expect(first).toContainText('Требует внимания');
-  await page.locator('#sales-sidebar [data-view="factors"]').click();
+  await openAnalyticsReport(page,'factors');
   await expect(metrics).toContainText('Эффект чеков');
   await expect(metrics.locator('article').first().locator('strong')).toHaveText('—');
 });
@@ -661,7 +667,7 @@ test('V4.7 channel cards show scoped receipts and average checks without inventi
   await page.route('**/api/sales/dashboard',route=>route.fulfill({json:{success:true,data:{overview:{channel:'all'},imports:[],executive_restaurants:[
     {key:'a',name:'Альфа',current:{sales:1000,hall:800,delivery:200,other:0,hall_checks:8,delivery_checks:null},previous:{sales:800,hall:500,delivery:300,other:0,hall_checks:5,delivery_checks:3}}
   ]}}}));
-  await page.locator('#sales-sidebar [data-view="channels"]').click();
+  await openAnalyticsReport(page,'channels');
   const hall=page.locator('.v47-channel-card').filter({has:page.getByRole('heading',{name:'Зал',exact:true})});
   const delivery=page.locator('.v47-channel-card').filter({has:page.getByRole('heading',{name:'Доставка',exact:true})});
   await expect(hall.locator('.v47-channel-mini strong').nth(0)).toHaveText('8');
@@ -689,9 +695,9 @@ test('V4.7 report catalog keeps responsive cards and independent accessible acti
   await page.setViewportSize({width:1440,height:900});
   await openSales(page);
   await page.locator('#sales-sidebar [data-view="reports"]').click();
-  const catalog=page.locator('.sales-report-catalog-list');
+  const catalog=page.locator('.sales-report-hub');
   const cards=catalog.locator('.executive-report-row');
-  await expect(cards).toHaveCount(5);
+  await expect(cards).toHaveCount(8);
   for (const [width,columns] of [[1440,3],[900,2],[390,1]]) {
     await page.setViewportSize({width,height:900});
     await expect(catalog).toBeVisible();
@@ -705,14 +711,15 @@ test('V4.7 report catalog keeps responsive cards and independent accessible acti
       expect(bounds.x).toBeGreaterThanOrEqual(-1);
       expect(bounds.x+bounds.width).toBeLessThanOrEqual(width+1);
     }
-    const positions=await cards.evaluateAll(nodes=>nodes.map(el=>({x:el.getBoundingClientRect().x,y:el.getBoundingClientRect().y})));
+    const positions=await catalog.locator('.sales-report-group').evaluateAll(nodes=>nodes.map(el=>({x:el.getBoundingClientRect().x,y:el.getBoundingClientRect().y})));
     for(let i=1;i<columns;i++){
       expect(Math.abs(positions[i].y-positions[0].y)).toBeLessThan(2);
       expect(positions[i].x).toBeGreaterThan(positions[i-1].x);
     }
-    expect(positions[columns].y).toBeGreaterThan(positions[0].y);
+    if(columns<positions.length)expect(positions[columns].y).toBeGreaterThan(positions[0].y);
   }
-  const favorite=cards.nth(1).locator('.executive-report-star');
+  const turnoverReport=cards.filter({has:page.locator('[data-report-index="1"]')});
+  const favorite=turnoverReport.locator('.executive-report-star');
   await favorite.focus();
   await favorite.press('Enter');
   await expect(favorite).toHaveAttribute('aria-pressed','true');
@@ -721,7 +728,7 @@ test('V4.7 report catalog keeps responsive cards and independent accessible acti
   await expect(favorite).toHaveCSS('outline-style','solid');
   expect((await favorite.boundingBox()).height).toBeGreaterThanOrEqual(44);
   await expect(catalog).toBeVisible();
-  await cards.nth(1).locator('.sales-report-catalog-row').click();
+  await turnoverReport.locator('.sales-report-catalog-row').click();
   await expect(page.locator('#v47-page-title')).toHaveText('Товарооборот по ресторанам');
   await expect(page.locator('#turnover-from')).toBeVisible();
   await expect(page.locator('#turnover-to')).toBeVisible();
@@ -803,7 +810,7 @@ test('V4.7 factor and channel pages prioritize their analytical tables',async ({
     {key:'a',name:'Альфа',territory_manager_name:'Территория А',current:{sales:1200,checks:12,avg_check:100,hall:800,delivery:400},previous:{sales:800,checks:10,avg_check:80,hall:300,delivery:500}}
   ]}}}));
   const content=page.locator('#sales-page-content');
-  await page.locator('#sales-sidebar [data-view="factors"]').click();
+  await openAnalyticsReport(page,'factors');
   await expect(content.locator('.v47-analytics-visual + .v47-analytics-panel')).toBeVisible();
   await expect(content.locator('.v47-analytics-panel + .executive-territory-summary')).toBeVisible();
   const result=page.locator('#exec-analytics-result');
@@ -815,11 +822,11 @@ test('V4.7 factor and channel pages prioritize their analytical tables',async ({
   await expect(cells.nth(3)).toContainText('160');
   await expect(cells.nth(4)).toContainText('240');
   await expect(cells.nth(5)).toContainText('400');
-  await page.locator('#sales-sidebar [data-view="channels"]').click();
+  await openAnalyticsReport(page,'channels');
   await expect(content.locator('.v47-channel-summary')).toBeVisible();
   await expect(content.locator('.v47-analytics-panel + .executive-territory-summary')).toBeVisible();
   await expect(result).toContainText('Доставка ↓ / зал ↑');
-  await page.locator('#sales-sidebar [data-view="deviations"]').click();
+  await openAnalyticsReport(page,'deviations');
   await expect(result).toContainText('Территория А');
   await expect(result).toContainText('Доставка');
 });
@@ -830,7 +837,8 @@ test('V4.7 analytics share the reference filter surface and section headings',as
   const title=page.locator('#v47-page-title');
   const toolbar=page.locator('#sales-topbar-filters');
   for(const [section,name] of [['restaurants','Паспорт эффективности'],['plans','Выполнение плана'],['factors','Факторы изменения ТО'],['channels','Эффективность каналов'],['deviations','Контроль отклонений']]){
-    await page.locator('#sales-sidebar [data-view="'+section+'"]').click();
+    if(['factors','channels','deviations'].includes(section))await openAnalyticsReport(page,section);
+    else await page.locator('#sales-sidebar [data-view="'+section+'"]').click();
     await expect(title).toHaveText(name);
     await expect(toolbar).toHaveCSS('background-color','rgb(255, 255, 255)');
     await expect(toolbar).toHaveCSS('border-radius','12px');

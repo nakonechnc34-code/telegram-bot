@@ -495,3 +495,302 @@ body {
 @media(max-width:850px){
   #sales-restaurant-field:has(#v47-multi-select[open]){flex:0 0 100%;width:100%}
 }
+
+/* Preview only: quieter cards, familiar Overview. */
+.v47-overview .v47-comparison{padding:9px 13px;background:#fff;border-color:#e4e8ee;color:#4f6077}
+.v47-overview .sales-compact-kpis{gap:10px}
+.v47-overview .sales-compact-kpis .sales-v2-kpi:nth-child(n){
+  border-color:#e3e7ed;box-shadow:none;background:#fff;padding:12px 14px;min-height:105px
+}
+.v47-overview .sales-compact-kpis .sales-v2-kpi .sales-v2-icon{display:none}
+.v47-overview .sales-compact-kpis .sales-v2-kpi:nth-child(n) strong{margin-top:5px!important;font-variant-numeric:tabular-nums}
+.v47-overview .sales-compact-kpis .sales-v2-kpi[data-executive-card="sales"]{
+  border-inline-start:4px solid #ba2437;background:#fdfafb
+}
+.v47-overview .sales-compact-kpis .sales-v2-kpi[data-executive-card="sales"] strong{
+  font-size:clamp(34px,3.8vw,52px);letter-spacing:-.045em
+}
+.v47-overview .sales-v2-kpi-heading{justify-content:flex-end;color:#44546b}
+.v47-overview .sales-v2-kpi .sales-v2-kpi-footer{margin-top:4px!important}
+.v47-overview .sales-chart-filter-layout>.sales-leading-chart{box-shadow:0 2px 6px #14203307}
+.v47-overview .executive-chart-reading{background:#f7f9fc;padding:9px 11px}
+.v47-overview .executive-chart-reading strong{font-variant-numeric:tabular-nums}
+.v47-overview .executive-chart-tooltip{border-radius:11px;border-color:#dbe2eb;box-shadow:0 7px 22px #1723381c;background:#fff}
+@media(min-width:1180px){
+  .v47-overview .sales-compact-kpis:has(.sales-v2-kpi[data-executive-card="sales"]:first-child:not([hidden])){
+    grid-template-columns:minmax(0,1.35fr) repeat(3,minmax(0,1fr))
+  }
+  .v47-overview .sales-compact-kpis .sales-v2-kpi[data-executive-card="sales"]:first-child{
+    grid-column:1;grid-row:span 2;justify-content:center;padding:18px
+  }
+  .v47-overview .sales-compact-kpis .sales-v2-kpi[data-executive-card="sales"] .sales-kpi-comparison small{display:block;color:#596a80}
+  .v47-overview .sales-compact-kpis .sales-v2-kpi[data-executive-card="sales"] .sales-kpi-comparison b{font-size:13px;color:#46566f}
+}
+@media(prefers-reduced-motion:no-preference){
+ .v47-overview .sales-v2-kpi{transition:background-color .16s ease,border-color .16s ease,box-shadow .16s ease}
+ .v47-overview .sales-v2-kpi:has(.v47-card-hit:not(:disabled)):hover{border-color:#b9c9dc;box-shadow:0 2px 12px #1723380e}
+ .v47-overview .executive-chart-tooltip:not([hidden]){animation:sales-preview-tooltip-in .14s ease-out}
+ @keyframes sales-preview-tooltip-in{from{opacity:0;translate:0 3px}to{opacity:1;translate:0 0}}
+}
+
+/* The comparison is recognizable by line style, not only colour. */
+.v47-overview .sales-chart-switches label:has(input[data-sales-chart-series="total"])::before,
+.v47-overview .sales-chart-switches label:has(input[data-sales-chart-series="previous"])::before{
+  content:"";display:inline-block;width:15px;flex:none;border-top:2px solid #c92c35
+}
+.v47-overview .sales-chart-switches label:has(input[data-sales-chart-series="previous"])::before{
+  border-top-style:dashed;border-color:#536f90
+}
+.v47-overview .sales-chart-switches label:has(input:disabled)::before{opacity:.42}
+.v47-overview .v47-chart-guide{
+  position:absolute;top:20px;bottom:44px;width:0;border-left:1px dashed #7b8ca4;pointer-events:none;z-index:1
+}
+.v47-overview .v47-chart-guide[hidden]{display:none}
+.v47-overview .executive-chart-tooltip{gap:7px;min-width:min(214px,100%);padding:11px 13px;color:#172338}
+.v47-overview .executive-chart-tooltip>strong{font-size:15px;margin-bottom:1px}
+.v47-chart-tip-row{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:3px 12px}
+.v47-chart-tip-row span{color:#4b5c73}
+.v47-chart-tip-row b{font-weight:700}
+.v47-chart-tip-row:is([data-tip-kind="gain"],[data-tip-kind="loss"],[data-tip-kind="delta"]){
+  border-top:1px solid #e4e9f0;padding-top:6px
+}
+.v47-chart-tip-row[data-tip-kind="gain"] b{color:#13734c}
+.v47-chart-tip-row[data-tip-kind="loss"] b{color:#ad2338}
+
+/* Current turnover and its comparison are one metric, with one drill-down. */
+.v47-turnover-comparison{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px 12px;border-top:1px solid #e8dee3;padding-top:10px;margin-top:12px}
+.v47-turnover-comparison small{display:block;color:#4f6077;line-height:1.35;font-size:12px;margin-bottom:3px}
+.v47-turnover-comparison b{display:block;font-variant-numeric:tabular-nums;font-size:14px;line-height:1.35;overflow-wrap:anywhere}
+.v47-turnover-comparison b span{white-space:nowrap;font-size:12px}
+.v47-turnover-comparison .positive{color:#14734d}
+.v47-turnover-comparison .negative{color:#ad2338}
+@media(min-width:1180px){
+  .v47-overview .sales-compact-kpis:has(.sales-v2-kpi[data-executive-card="sales"]:first-child:not([hidden])):not(:has(article[hidden])){
+    grid-template-columns:minmax(0,2.1fr) repeat(6,minmax(0,1fr))
+  }
+  .v47-overview .sales-compact-kpis:has(.sales-v2-kpi[data-executive-card="sales"]:first-child:not([hidden])):not(:has(article[hidden])) article:nth-child(2),
+  .v47-overview .sales-compact-kpis:has(.sales-v2-kpi[data-executive-card="sales"]:first-child:not([hidden])):not(:has(article[hidden])) article:nth-child(3){grid-column:span 3}
+  .v47-overview .sales-compact-kpis:has(.sales-v2-kpi[data-executive-card="sales"]:first-child:not([hidden])):not(:has(article[hidden])) article:nth-child(n+4){grid-column:span 2}
+  .v47-overview .sales-compact-kpis:has(article[hidden]) .sales-v2-kpi[data-executive-card="sales"]:first-child{grid-row:auto;grid-column:span 2}
+}
+
+/* Live sales is an operational strip, not another comparison KPI. */
+.v47-overview .v47-live-turnover{
+  gap:7px 20px;margin-block-end:0;padding:12px 16px;
+  border-color:#dbe4ee;border-inline-start:3px solid #536f90;
+  background:#f7f9fc;box-shadow:none
+}
+.v47-overview .v47-live-turnover h2{color:#263b57;font-size:15px}
+.v47-overview .v47-live-turnover p,.v47-overview .v47-live-turnover small{color:#455a73}
+.v47-overview .v47-live-amount strong{font-size:clamp(23px,2.4vw,32px)}
+
+/* More information per row, not smaller numbers. */
+.v47-overview .sales-compact-kpis .sales-v2-kpi:not([data-executive-card="sales"]):nth-child(n){
+  min-height:0;padding:10px 12px;gap:4px
+}
+.v47-overview .sales-compact-kpis .sales-v2-kpi:not([data-executive-card="sales"]):nth-child(n)>strong{
+  margin-top:0!important;line-height:1.13
+}
+.v47-overview .sales-v2-kpi:not([data-executive-card="sales"]) .sales-v2-kpi-footer{margin-top:0!important}
+.v47-overview .sales-v2-kpi:not([data-executive-card="sales"]) .sales-kpi-comparison{margin-top:0}
+.v47-overview .v47-prior-label{font-size:11px;color:#4f6077}
+.v47-overview .sales-v2-kpi:not([data-executive-card="sales"]) .sales-kpi-comparison>div{flex-wrap:wrap;gap:3px 6px}
+@media(min-width:1180px){
+  .v47-overview .sales-compact-kpis .sales-v2-kpi:not([data-executive-card="sales"]):nth-child(n){
+    display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);align-content:center;align-items:end;column-gap:9px
+  }
+  .v47-overview .sales-v2-kpi:not([data-executive-card="sales"]) .sales-v2-kpi-heading{grid-column:1/-1}
+  .v47-overview .sales-v2-kpi:not([data-executive-card="sales"])>strong{grid-column:1;grid-row:2}
+  .v47-overview .sales-v2-kpi:not([data-executive-card="sales"]) .sales-kpi-comparison{grid-column:2;grid-row:2;justify-self:end;text-align:right}
+  .v47-overview .sales-v2-kpi:not([data-executive-card="sales"]) .sales-kpi-comparison>div{justify-content:flex-end}
+  .v47-overview .sales-v2-kpi:not([data-executive-card="sales"]) .sales-v2-kpi-footer{grid-column:1/-1;grid-row:3}
+  .v47-overview .sales-v2-kpi[data-executive-card="sales"] .v47-turnover-comparison{padding-top:7px;margin-top:8px}
+}
+
+/* Each group is one surface; each row still opens restaurant details. */
+.v47-overview .sales-compact-kpis.v47-kpis-grouped:has(.sales-v2-kpi[data-executive-card="sales"]:first-child):not(:has(article[hidden])){
+  grid-template-columns:minmax(0,.82fr) minmax(0,1.08fr) minmax(0,1.1fr);
+  gap:12px
+}
+.v47-overview .sales-compact-kpis.v47-kpis-grouped>.sales-v2-kpi[data-executive-card="sales"]:first-child{
+  grid-column:auto;grid-row:auto;padding:17px 18px
+}
+.v47-kpi-group{
+  display:flex;flex-direction:column;min-width:0;background:#fff;border:1px solid #e1e6ed;
+  border-radius:14px;padding:12px 15px 7px
+}
+.v47-kpi-group>h3{
+  margin:0;padding:0 0 7px;font-size:13px;font-weight:720;line-height:1.35;color:#344863
+}
+.v47-overview .sales-compact-kpis .v47-kpi-group>.sales-v2-kpi:not([data-executive-card="sales"]):nth-child(n){
+  display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:auto auto;
+  align-items:baseline;column-gap:9px;row-gap:2px;align-content:center;
+  padding:6px 0;border:0;border-top:1px solid #e8edf3;min-height:44px;
+  border-radius:0;background:none;box-shadow:none
+}
+.v47-overview .v47-kpi-group>.sales-v2-kpi .sales-v2-kpi-heading{
+  grid-column:1;grid-row:1;min-width:0;font-size:12px;color:#24374f
+}
+.v47-overview .sales-compact-kpis .v47-kpi-group>.sales-v2-kpi:nth-child(n)>strong{
+  grid-column:2;grid-row:1;margin:0!important;text-align:right;font-size:clamp(16px,1.65vw,23px);line-height:1.12
+}
+.v47-overview .v47-kpi-group>.sales-v2-kpi .sales-v2-kpi-footer{
+  grid-column:1;grid-row:2;font-size:11px;color:#4f6077
+}
+.v47-overview .v47-kpi-group>.sales-v2-kpi .sales-kpi-comparison{
+  grid-column:2;grid-row:2;justify-self:end;text-align:right;line-height:1.3
+}
+.v47-overview .v47-kpi-group>.sales-v2-kpi .sales-kpi-comparison>div{justify-content:flex-end}
+.v47-overview .sales-compact-kpis .v47-kpi-group>.sales-v2-kpi:has(.v47-card-hit:not(:disabled)):hover{
+  background:#f7f9fc;box-shadow:none;border-color:#e8edf3
+}
+@media(min-width:1051px){
+ .v47-kpi-group[aria-label="Продажи по каналам"]>.sales-v2-kpi{min-height:54px}
+}
+@media(max-width:1050px){
+ .v47-overview .sales-compact-kpis.v47-kpis-grouped:has(.sales-v2-kpi[data-executive-card="sales"]:first-child):not(:has(article[hidden])){grid-template-columns:repeat(2,minmax(0,1fr))}
+ .v47-overview .sales-compact-kpis.v47-kpis-grouped>.sales-v2-kpi[data-executive-card="sales"]:first-child{grid-column:1/-1}
+}
+@media(max-width:660px){
+ .v47-overview .sales-compact-kpis.v47-kpis-grouped:has(.sales-v2-kpi[data-executive-card="sales"]:first-child):not(:has(article[hidden])){grid-template-columns:minmax(0,1fr)}
+ .v47-kpi-group{padding-inline:13px}
+}
+
+/* A row stays neutral; only its percentage marks the direction. */
+.v47-ranking-toolbar{padding:0 20px 11px;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px}
+.v47-ranking-toolbar [role="group"]{display:flex;flex-wrap:wrap;gap:4px;padding:3px;border-radius:9px;background:#f0f3f8}
+.v47-ranking-toolbar button{min-height:34px;padding:5px 10px;border:1px solid transparent;border-radius:7px;background:transparent;color:#42536b;font:inherit;font-size:12px;font-weight:650}
+.v47-ranking-toolbar button[aria-pressed="true"]{background:#fff;border-color:#dbe3ee;color:#19283d}
+.v47-ranking-toolbar button:focus-visible{outline:2px solid #315b90;outline-offset:2px}
+.v47-rank-count{font-size:12px;color:#4e6078;font-variant-numeric:tabular-nums}
+.v47-ranking-table td,.v47-ranking-table th:not(:first-child){text-align:right;font-variant-numeric:tabular-nums}
+.v47-ranking-table th[data-sort-header]:not(:first-child) button{text-align:right}
+.v47-ranking-table tbody td:nth-child(2){font-weight:700;color:#172338}
+.v47-ranking-table tbody td:nth-child(3){color:#4e6078}
+.v47-ranking-table tbody tr:hover :is(td,th[scope="row"]),.v47-ranking-table tbody tr:focus-within :is(td,th[scope="row"]){background:#f7f9fc}
+.v47-rank-delta{display:inline-block;min-width:55px;text-align:right;padding:3px 7px;border-radius:6px;color:#41516a;background:#eef2f6;font-weight:700}
+.v47-rank-delta.positive{color:#12633e;background:#eaf5ee}
+.v47-rank-delta.negative{color:#9e2538;background:#fceff1}
+@media(max-width:600px){.v47-ranking-toolbar{padding-inline:13px}.v47-ranking-toolbar button{min-height:44px}}
+.v47-overview .sales-chart-filter-layout>.v47-ranking{align-self:start}
+.v47-ranking-table thead th{color:#455871}
+.v47-ranking-table tfoot th{color:#30445e}
+
+.v47-drawer.v47-restaurant-drawer{width:min(590px,100%);padding:24px;color:#172338}
+.v47-restaurant-drawer-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
+.v47-restaurant-drawer-head p{margin:0 0 6px;font-size:11px;letter-spacing:.055em;font-weight:700;color:#50657f}
+.v47-restaurant-drawer-head h2{margin:0;font-size:clamp(23px,3vw,30px);line-height:1.16;overflow-wrap:anywhere}
+.v47-restaurant-drawer-context{display:flex;align-items:baseline;flex-wrap:wrap;gap:5px 12px;color:#435773;font-size:13px;margin:12px 0 19px}
+.v47-restaurant-drawer-context span{padding:3px 7px;border-radius:6px;background:#edf2f8}
+.v47-restaurant-drawer-hero{padding:15px 16px;border:1px solid #e6d9df;background:#fdfafb;border-inline-start:3px solid #ba2437;border-radius:12px}
+.v47-restaurant-drawer-hero p{margin:0 0 4px;color:#485971;font-size:13px;font-weight:650}
+.v47-restaurant-drawer-hero strong{display:block;font-size:clamp(32px,5vw,43px);line-height:1.1;letter-spacing:-.04em}
+.v47-restaurant-drawer-hero>div{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;border-top:1px solid #e9e1e6;margin-top:12px;padding-top:10px}
+.v47-restaurant-drawer-hero :is(small,b){display:block;font-size:13px;overflow-wrap:anywhere}
+.v47-restaurant-drawer-hero small{color:#4d6079;margin-bottom:3px}
+.v47-restaurant-drawer-hero .positive{color:#14734d}
+.v47-restaurant-drawer-hero .negative{color:#a52539}
+.v47-restaurant-drawer-metrics h3{margin:20px 0 9px;font-size:16px}
+.v47-restaurant-drawer-metrics table{width:100%;min-width:0;font-variant-numeric:tabular-nums}
+.v47-restaurant-drawer-metrics table :is(th,td){padding:9px 10px;font-size:12px;white-space:normal}
+.v47-restaurant-drawer-metrics table :is(th,td):not(:first-child){text-align:right}
+.v47-restaurant-drawer-metrics table th[scope="row"]{color:#243751;font-weight:650;background:#fff}
+.v47-restaurant-drawer footer{padding-top:15px;display:flex;justify-content:flex-end}
+@media(max-width:600px){
+ .v47-drawer.v47-restaurant-drawer{padding:16px}
+ .v47-restaurant-drawer-metrics table :is(th,td){padding-inline:7px}
+ .v47-restaurant-drawer footer button{width:100%;min-height:44px}
+}
+.v47-restaurant-drawer-metrics thead th{color:#405570}
+
+@media(min-width:1051px){
+ .v47-overview .sales-compact-kpis.v47-kpis-grouped:has(>.v47-kpi-group:nth-child(2):last-child):not(:has(article[hidden])){grid-template-columns:minmax(0,1fr) minmax(0,1.3fr)}
+}
+
+/* These three selectors share the restrained palette of the overview period controls. */
+.sales-choice-filter{display:none}
+.sales-filter-symbol,.sales-filter-chevron{width:16px;height:16px;flex:none;color:#596c84}
+.sales-filter-chevron{margin-inline-start:auto}
+#v47-multi-select[open] .sales-filter-chevron,.sales-choice-filter[open] .sales-filter-chevron{transform:rotate(180deg)}
+.sales-filter-menu-title{margin:0 6px 6px;padding:3px 1px;font-size:12px;line-height:1.35;font-weight:750;color:#526174}
+.workspace[data-sales-view=overview] .sales-filter-enhanced>select{display:none}
+.workspace[data-sales-view=overview] .sales-choice-filter{display:block;position:relative;min-width:0}
+.workspace[data-sales-view=overview] :is(#restaurant-select,.sales-choice-filter>summary){
+  display:flex;align-items:center;justify-content:flex-start;gap:8px;
+  min-height:40px;padding:8px 11px;background:#fff;border:1px solid #dfe5ec;
+  border-radius:8px;box-shadow:0 1px 2px #1723380a;color:#24354a;font-size:12px;font-weight:700;
+  letter-spacing:0;line-height:1.35;list-style:none
+}
+.sales-choice-filter>summary::-webkit-details-marker{display:none}
+.sales-choice-filter>summary{width:clamp(150px,15vw,193px)}
+.sales-choice-value{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.workspace[data-sales-view=overview] :is(#restaurant-select,.sales-choice-filter>summary):hover{background:#f6f8fb;border-color:#bbc9d9}
+.workspace[data-sales-view=overview] :is(#v47-multi-select,.sales-choice-filter)[open]>summary{
+  border-color:#aab8ca;background:#f6f8fb;box-shadow:0 0 0 2px #eaf0f6
+}
+.workspace[data-sales-view=overview] :is(#v47-multi-select,.sales-choice-filter)[data-filtered=true]>summary{
+  background:#fff6f7;border-color:#e8aab6;color:#8c1d32
+}
+.workspace[data-sales-view=overview] :is(#v47-multi-select,.sales-choice-filter)[data-filtered=true] .sales-filter-symbol{color:#8c1d32}
+.sales-choice-menu,.workspace[data-sales-view=overview] #v47-multi-select .v47-multi-body{
+  z-index:25;margin-block-start:6px;padding:8px;background:#fff;border:1px solid #dce4ee;
+  border-radius:11px;box-shadow:0 10px 24px #17233816
+}
+.sales-choice-menu{position:absolute;inset-block-start:100%;inset-inline-start:0;width:min(262px,calc(100vw - 42px))}
+#sales-channel-field .sales-choice-menu{inset-inline-start:auto;inset-inline-end:0;width:min(212px,calc(100vw - 42px))}
+.sales-choice-options{max-height:min(310px,55vh);overflow:auto;overscroll-behavior:contain}
+.sales-choice-option{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  width:100%;min-height:40px;padding:8px;border:1px solid transparent;border-radius:7px;
+  background:transparent;color:#24354a;font-size:13px;font-weight:600;line-height:1.3;text-align:start;overflow-wrap:anywhere
+}
+.sales-choice-option svg{visibility:hidden;width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.sales-choice-option:hover{background:#f3f6fa}
+.sales-choice-option[aria-pressed=true]{color:#8c1d32;background:#fff2f4;border-color:#f6dce1}
+.sales-choice-option[aria-pressed=true] svg{visibility:visible}
+.workspace[data-sales-view=overview] #v47-multi-select .v47-multi-body{padding:9px}
+.workspace[data-sales-view=overview] #v47-multi-select #rest-search{margin:0 0 6px;border-radius:7px;min-height:39px}
+.workspace[data-sales-view=overview] #v47-multi-select .rest-restaurant-option{padding:7px 8px;gap:8px;border-radius:7px;color:#24354a}
+.workspace[data-sales-view=overview] #v47-multi-select .rest-restaurant-option:has(input:checked){background:#f7f9fc}
+.workspace[data-sales-view=overview] #v47-multi-select .rest-restaurant-option:hover{background:#eef3f8}
+.workspace[data-sales-view=overview] #v47-multi-select .rest-restaurant-option input{accent-color:#a32238}
+.workspace[data-sales-view=overview] #v47-multi-select .sales-picker-row{border:0}
+.workspace[data-sales-view=overview] #v47-multi-select .sales-picker-row+.sales-picker-row{margin-top:2px}
+@media (max-width:850px){
+  .workspace[data-sales-view=overview] :is(#restaurant-select,.sales-choice-filter>summary){width:100%;min-height:44px}
+  .workspace[data-sales-view=overview] :is(#sales-territory-field,#sales-channel-field):has(.sales-choice-filter[open]){flex:0 0 100%;width:100%}
+  .workspace[data-sales-view=overview] :is(.sales-choice-menu,#sales-channel-field .sales-choice-menu,#v47-multi-select .v47-multi-body){position:static;width:100%}
+  .sales-choice-option{min-height:44px}
+}
+.workspace[data-sales-view=overview] #v47-multi-select .rest-restaurant-option input{inline-size:15px;block-size:15px;flex:none;margin:0}
+@media (max-width:520px){
+  .workspace[data-sales-view=overview] :is(#restaurant-select,.sales-choice-filter>summary){padding-inline:8px;gap:6px}
+  .workspace[data-sales-view=overview] :is(.sales-filter-symbol,.sales-filter-chevron){width:14px;height:14px}
+  .workspace[data-sales-view=overview] .sales-choice-value{white-space:normal;overflow-wrap:anywhere}
+  .workspace[data-sales-view=overview] .v47-period-presets button{padding-inline:6px}
+}
+
+.workspace[data-sales-view=overview] :is(button.sales-choice-global,#v47-multi-select .rest-restaurant-option.sales-choice-global){
+  min-height:56px;padding:8px 10px;border:1px solid #dfe7ef;border-radius:8px;
+  background:#f3f6fa;color:#172338;box-shadow:none
+}
+.workspace[data-sales-view=overview] :is(.sales-choice-global[aria-pressed=true],#v47-multi-select .sales-choice-global:has(input:checked)){
+  background:#fff1f4;border-color:#efc6ce;color:#8c1d32
+}
+.workspace[data-sales-view=overview] .sales-choice-global strong{display:block;font-size:14px;line-height:1.25;font-weight:800}
+.workspace[data-sales-view=overview] .sales-choice-global small{display:block;margin-top:3px;color:#56677e;font-size:11px;font-weight:550;line-height:1.3}
+.workspace[data-sales-view=overview] .sales-choice-subheading{
+  display:block;margin:7px 4px 2px;padding:4px 4px 2px;color:#596b82;
+  font-size:11px;font-weight:700;line-height:1.3
+}
+#v47-multi-select .sales-choice-subheading{display:none}
+.workspace[data-sales-view=overview] #v47-multi-select .sales-choice-subheading{display:block}
+
+/* A separately clickable application metric, without a new row of oversized cards. */
+.v47-overview .v47-kpi-group>[data-executive-card="app"] .sales-v2-kpi-heading,
+.v47-overview .v47-kpi-group>[data-executive-card="app"]>strong{color:#17644f}
+.v47-overview .sales-compact-kpis:not(.v47-kpis-grouped) .sales-v2-kpi:not([data-executive-card="sales"]):nth-child(n){
+  min-height:106px;padding:12px 14px
+}
+.v47-overview .v47-channel-list .v47-channel-row[data-v47-channel="app"] i,
+.v47-overview .v47-channel-list .v47-channel-row[data-v47-channel="kiosk"] i{flex:none}

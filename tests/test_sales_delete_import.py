@@ -23,12 +23,14 @@ def test_delete_import_preserves_other_imports_and_refreshes_totals():
     assert 'DELETE FROM sales_records WHERE restaurant_key=' not in route
 
 
-def test_import_history_has_delete_confirmation_and_refresh():
+def test_live_sales_does_not_expose_file_action_controls():
     source = (ROOT / "frontend/sales.js").read_text(encoding="utf-8")
-    assert 'sales-delete-import' in source
-    assert "window.confirm(" in source
-    assert "'/api/sales/imports/delete'" in source
-    assert 'await loadDashboard()' in source
+    page = (ROOT / "frontend/sales.html").read_text(encoding="utf-8")
+    assert 'sales-delete-import' not in source
+    assert "'/api/sales/imports/delete'" not in source
+    assert 'data-view="imports"' not in page
+    assert 'id="upload-modal"' not in page
+    assert "Экстренная синхронизация" in source
 
 
 def test_sales_writes_share_bounded_transaction_lock():

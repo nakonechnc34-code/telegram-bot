@@ -8,18 +8,14 @@ JS = (ROOT / "frontend/sales.js").read_text(encoding="utf-8")
 
 
 def test_all_sales_sections_share_one_workspace():
-    for view in ("overview", "reports", "imports", "settings"):
+    for view in ("overview", "reports", "settings"):
         assert f'data-view="{view}"' in HTML
     assert 'id="sales-page-content"' in HTML
-    assert "sales-section-stats" in JS
     assert '<details class="sales-settings-card"' in JS
     for card in ("sales-settings-payments", "sales-settings-iiko", "sales-settings-daily-report"):
         assert card in JS
-    imports = JS.split("} else if(view==='imports') {", 1)[1].split("} else if(view==='products') {", 1)[0]
-    assert "v47-import-actions" in imports
-    assert "import-from-panel" in imports
-    assert imports.index("История загрузок") < imports.index("sales-section-stats")
-    assert "sales-import-hero" not in imports
+    assert 'data-view="imports"' not in HTML
+    assert 'Экстренная синхронизация' in JS
 
 
 def test_separate_sales_login_and_authorized_api_unchanged():
@@ -32,7 +28,7 @@ def test_separate_sales_login_and_authorized_api_unchanged():
 
 
 def test_accessibility_and_responsive_design():
-    assert 'aria-label="Закрыть окно загрузки"' in HTML
+    assert 'aria-label="Фильтры и экспорт"' in HTML
     assert 'aria-label="Закрыть детализацию"' in HTML
     assert 'prefers-reduced-motion:reduce' in CSS
     assert 'focus-visible' in CSS
@@ -40,9 +36,8 @@ def test_accessibility_and_responsive_design():
     assert '@media(max-width:520px)' in CSS
 
 
-def test_reports_catalog_without_affecting_imports():
-    reports = JS.split("} else if(view==='reports') {", 1)[1].split("} else if(view==='imports') {", 1)[0]
+def test_reports_catalog_without_legacy_file_imports():
+    reports = JS.split("} else if(view==='reports') {", 1)[1].split("} else if(view==='products') {", 1)[0]
     assert reports.strip() == "renderReportCatalog();"
     assert "Сравнение ежечастно" in JS
-    assert "imports.length" in JS
-    assert "Замена данных" in JS
+    assert "import-from-panel" not in JS

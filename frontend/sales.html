@@ -9,7 +9,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="/sales.css">
-    <link rel="stylesheet" href="/sales-v47.css?v=four-sales-channels-1">
+    <link rel="stylesheet" href="/sales-v47.css?v=sales-combined-iiko-1">
 </head>
 <body>
 <div id="sales-login-screen" class="sales-login-screen" hidden>
@@ -43,7 +43,6 @@
 
       <div class="v47-nav-label">Управление</div>
       <button type="button" class="nav-link" data-view="reports"><svg class="sales-nav-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h4"/></svg><span>Отчёты</span></button>
-      <button type="button" class="nav-link" data-view="imports"><svg class="sales-nav-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4m-4 4 4-4 4 4M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg><span>Импорт iiko</span></button>
       <button type="button" class="nav-link" data-view="settings"><svg class="sales-nav-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h5m4 0h7M4 12h9m4 0h3M4 18h3m4 0h9"/><circle cx="11" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="9" cy="18" r="2"/></svg><span>Настройки</span></button>
     </nav>
     <div class="sidebar-bottom">
@@ -58,13 +57,14 @@
     <div class="v47-page-head"><div class="v47-overview-heading"><h1 id="v47-page-title">Обзор продаж</h1><p id="v47-page-subtitle">Оперативная аналитика товарооборота сети</p></div><div class="v47-page-actions"><button class="btn btn-secondary" id="btn-export"><svg class="sales-action-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M5 15v4a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-4"/></svg>Экспорт CSV</button></div></div>
     <div class="executive-section-toolbar" id="sales-topbar-filters" role="group" aria-label="Фильтры и экспорт">
         
-        <div class="v47-period-presets sales-v2-presets"><span>Период</span><div role="group" aria-label="Период"><button type="button" data-rest-period="1d" aria-pressed="true">Сегодня</button><button type="button" data-rest-period="7d" aria-pressed="false">7 дней</button><button type="button" data-rest-period="30d" aria-pressed="false">30 дней</button><button type="button" data-rest-period="custom" aria-pressed="false">Свои даты</button></div></div><label class="filter-field v47-period-select"><span>Период</span><select class="topbar-select" id="period-select"><option value="1d" selected>Сегодня</option><option value="7d">Неделя</option><option value="30d">Месяц</option><option value="90d">Квартал</option><option value="365d">Год</option><option value="custom">Свои даты</option></select></label><label class="filter-field" id="custom-from-field" hidden><span>С даты</span><input class="topbar-select" type="date" id="sales-date-from"></label><label class="filter-field" id="custom-to-field" hidden><span>По дату</span><input class="topbar-select" type="date" id="sales-date-to"></label>
+        <div class="v47-period-presets sales-v2-presets"><span>Период</span><div role="group" aria-label="Период"><button type="button" data-rest-period="1d" aria-pressed="true">Сегодня</button><button type="button" data-rest-period="yesterday" aria-pressed="false">Вчера</button><button type="button" data-rest-period="7d" aria-pressed="false">7 дней</button><button type="button" data-rest-period="30d" aria-pressed="false">30 дней</button><button type="button" data-rest-period="custom" aria-pressed="false">Свои даты</button></div></div><label class="filter-field v47-period-select"><span>Период</span><select class="topbar-select" id="period-select"><option value="1d" selected>Сегодня</option><option value="yesterday">Вчера</option><option value="7d">Неделя</option><option value="30d">Месяц</option><option value="90d">Квартал</option><option value="365d">Год</option><option value="custom">Свои даты</option></select></label><label class="filter-field" id="custom-from-field" hidden><span>С даты</span><input class="topbar-select" type="date" id="sales-date-from"></label><label class="filter-field" id="custom-to-field" hidden><span>По дату</span><input class="topbar-select" type="date" id="sales-date-to"></label>
         <div class="filter-field" id="sales-restaurant-field"><span id="sales-restaurant-label">Рестораны</span>
           <details class="v47-multi-filter" id="v47-multi-select">
-            <summary id="restaurant-select" aria-labelledby="sales-restaurant-label sales-restaurant-selection"><span id="sales-restaurant-selection">Все рестораны</span><span class="sales-picker-chevron" aria-hidden="true">⌄</span></summary>
+            <summary id="restaurant-select" aria-labelledby="sales-restaurant-label sales-restaurant-selection"><svg class="sales-filter-symbol" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10h18M5 10v10h14V10M9 20v-6h6v6M4 10l2-6h12l2 6"/></svg><span id="sales-restaurant-selection">Все рестораны</span><svg class="sales-filter-chevron" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m4 6 4 4 4-4"/></svg></summary>
             <div class="v47-multi-body">
+              <div class="sales-filter-menu-title" aria-hidden="true">Выбор ресторанов</div>
               <input id="rest-search" type="search" class="form-input" placeholder="Найти ресторан…" aria-label="Поиск по ресторанам">
-              <div class="sales-picker-choices"><label class="rest-restaurant-option"><input type="checkbox" id="rest-all"> Все рестораны</label>
+              <div class="sales-picker-choices"><label class="rest-restaurant-option sales-choice-global"><input type="checkbox" id="rest-all"><span><strong>Все рестораны</strong><small aria-hidden="true">Все доступные точки</small></span></label><div class="sales-choice-subheading" aria-hidden="true">Отдельные рестораны</div>
                 <div class="rest-restaurant-list" id="sales-restaurant-options"></div>
                 <p id="sales-restaurant-empty" class="sales-v2-muted" hidden>Рестораны не найдены</p>
               </div>
@@ -73,50 +73,15 @@
             </div>
           </details>
         </div>
-        <label class="filter-field executive-territory-filter" id="sales-territory-field"><span>Территория</span><select class="topbar-select" id="sales-territory-select"><option value="all">Все территории</option></select></label>
-        <label class="filter-field executive-channel-filter" id="sales-channel-field"><span>Канал продаж</span><select class="topbar-select" id="sales-channel-select"><option value="all">Все каналы</option><option value="hall">Касса</option><option value="delivery">Доставка</option><option value="app">Приложение</option><option value="kiosk">Киоск</option><option value="other">Не распределено</option></select></label>
-        <button class="btn btn-primary" id="btn-import-iiko" hidden><svg class="sales-action-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4m-4 4 4-4 4 4M5 16v3a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-3"/></svg>Загрузить отчёт</button>
+        <div class="filter-field executive-territory-filter" id="sales-territory-field"><label id="sales-territory-label" for="sales-territory-select">Территория</label><select class="topbar-select" id="sales-territory-select"><option value="all">Все территории</option></select></div>
+        <div class="filter-field executive-channel-filter" id="sales-channel-field"><label id="sales-channel-label" for="sales-channel-select">Канал продаж</label><select class="topbar-select" id="sales-channel-select"><option value="all">Все каналы</option><option value="hall">Касса</option><option value="delivery">Доставка</option><option value="app">Приложение</option><option value="kiosk">Киоск</option><option value="other">Не распределено</option></select></div>
         <button class="btn btn-secondary" id="btn-detail" hidden>Детализация</button>
         
         <div class="avatar" id="sales-topbar-avatar">W</div>
     </div>
-    <div class="workspace-context"><span class="workspace-context-label">Управление продажами</span><span class="workspace-context-note">Данные из загруженных отчётов iiko</span></div><main class="content" id="sales-page-content" aria-live="polite"><div class="loading">Загрузка аналитики…</div></main>
+    <div class="workspace-context"><span class="workspace-context-label">Управление продажами</span><span class="workspace-context-note">Данные из iiko</span></div><main class="content" id="sales-page-content" aria-live="polite"><div class="loading">Загрузка аналитики…</div></main>
   </div>
 </div>
-<!-- Модальное окно загрузки -->
-<div class="modal-overlay" id="upload-modal">
-    <div class="modal">
-        <div class="modal-header">
-            <h3>Загрузка отчёта iiko</h3>
-            <button class="modal-close" id="close-upload-modal" aria-label="Закрыть окно загрузки">&times;</button>
-        </div>
-        <div class="modal-body">
-            <div class="form-group">
-                <label>Ресторан для истории загрузки *</label>
-                <select class="form-input" id="upload-restaurant" required>
-                    <option value="">Выберите ресторан</option>
-                </select>
-            </div>
-            <p class="section-note">Повторная загрузка за ту же дату заменяет предыдущие продажи соответствующих ресторанов. Для сводного «Дневного отчёта Воккер» продажи автоматически распределяются по ресторанам из файла. Выбранный ресторан используется для записи в историю загрузок. Все рестораны файла должны быть доступны вам.</p>
-            <div class="form-group">
-                <label>Файл отчёта (.xlsx / .csv) *</label>
-                <div class="file-upload-area" id="file-drop-zone">
-                    <div class="file-upload-icon">📁</div>
-                    <div class="file-upload-text">Перетащите файл сюда или нажмите</div>
-                    <div class="file-upload-hint">Дневной отчёт Воккер или отчёт iiko (.xlsx / .csv)</div>
-                    <input type="file" id="file-input" accept=".xlsx,.csv" style="display:none;">
-                </div>
-                <div id="file-info" class="file-info-text"></div>
-            </div>
-        </div>
-        <div class="modal-footer">
-            <button class="btn btn-secondary" id="btn-download-template">Скачать шаблон</button>
-            <button class="btn btn-secondary" id="btn-cancel-upload">Отмена</button>
-            <button class="btn btn-primary" id="btn-upload" disabled>Загрузить</button>
-        </div>
-    </div>
-</div>
-
 <!-- Модальное окно детализации -->
 <div class="modal-overlay" id="detail-modal">
     <div class="modal modal-large">
@@ -159,6 +124,6 @@
 
 <div class="toast-container" id="toast-container"></div>
 
-<script src="/sales.js?v=emergency-sync-1"></script>
+<script src="/sales.js?v=sales-combined-iiko-1"></script>
 </body>
 </html>

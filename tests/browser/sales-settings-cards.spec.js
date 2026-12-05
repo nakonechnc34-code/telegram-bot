@@ -80,25 +80,13 @@ test('Sales settings are usable on narrow screens and privilege-gated cards stay
   expect(bounds.height).toBeGreaterThanOrEqual(44);
 });
 
-test('Full iiko reconciliation uses only the selected server-side restaurant card', async ({ page }) => {
-  const submitted = [];
-  await settingsPage(page, (path, request) => {
-    if (path === '/api/sales/iiko/configured-restaurants') return { json: { restaurants: [{ key: 'erevan', name: 'Ереван Плаза' }] } };
-    if (path === '/api/sales/iiko/preview') {
-      submitted.push(request.postDataJSON());
-      const sum = { revenue: '1000.20', checks: 2, discount: '0.00' };
-      return { json: { matches: true, excel: sum, iiko: sum } };
-    }
-  });
-  const iiko = page.locator('#sales-settings-iiko');
+test('iiko settings do not expose legacy Excel import or reconciliation', async ({page})=>{
+  await settingsPage(page,()=>{});
+  const iiko=page.locator('#sales-settings-iiko');
   await iiko.locator('summary').first().click();
-  const full = iiko.locator('#sales-iiko-card-full');
-  await full.locator('summary').click();
-  await full.getByLabel('Ресторан').selectOption('erevan');
-  await full.getByLabel('Закрытый день').fill('2026-12-02');
-  await full.getByRole('button', { name: 'Сверить iiko с Excel' }).click();
-  await expect(full.getByRole('status')).toContainText('Сопоставление подтверждено');
-  expect(submitted).toEqual([{ day: '2026-12-02', restaurant_key: 'erevan', by_card: true }]);
+  await expect(iiko.getByText('Экстренная синхронизация',{exact:true})).toBeVisible();
+  await expect(iiko.getByRole('button',{name:/Сверить iiko с Excel/})).toHaveCount(0);
+  await expect(page.locator('#btn-import-iiko, #upload-modal')).toHaveCount(0);
 });
 
 test('Transport comparison never starts automatically and shows each path separately', async ({ page }) => {
@@ -133,7 +121,7 @@ test('Emergency sync previews both restaurants before confirmed replacement', as
     const applied = body.action === 'apply';
     return {json:{rows:items.map(({key,name}, index)=>({
       name, restaurant_key:key, iiko_name:name, iiko_code:'Т'+index, before:'100.00',
-      after:index?'100.00':'80.25', status:applied?'imported':'ready'
+      after:index?'100.00':'80.25', status:applied?'imported':index?'ready':'replace_file'
     })), version:applied?null:version, applied}};
   });
   await page.locator('#sales-settings-iiko > summary').click();
@@ -147,6 +135,7 @@ test('Emergency sync previews both restaurants before confirmed replacement', as
   const apply = panel.getByRole('button',{name:'Подтвердить замену'});
   await compare.click();
   await expect(panel.getByRole('row').filter({hasText:'Цветной'})).toContainText('80,25');
+  await expect(panel.getByRole('row').filter({hasText:'Цветной'})).toContainText('Старые данные будут сохранены в архиве');
   await expect(apply).toBeDisabled();
   await panel.getByLabel('Дата для пересчёта').fill('2026-12-03');
   await expect(apply).toBeHidden();

@@ -9,17 +9,16 @@ CSS = (ROOT / "frontend/sales.css").read_text(encoding="utf-8")
 
 
 def test_sales_views_have_navigation():
-    for view in ("overview", "reports", "imports", "settings"):
+    for view in ("overview", "reports", "settings"):
         assert f'data-view="{view}"' in HTML
     assert "state.view = button.dataset.view" in JS
+    assert 'data-view="imports"' not in HTML
     assert 'data-view="products"' not in HTML
     assert 'data-view="records"' not in HTML
 
 
 def test_existing_sales_controls_preserved():
-    for control in ("restaurant-select", "period-select", "btn-import-iiko",
-                    "btn-detail", "btn-export", "upload-modal", "detail-modal",
-                    "file-input", "upload-restaurant", "records-tbody"):
+    for control in ("restaurant-select", "period-select", "btn-detail", "btn-export", "detail-modal", "records-tbody"):
         assert f'id="{control}"' in HTML
 
 
@@ -27,7 +26,7 @@ def test_no_fake_sales_metrics_or_new_public_endpoints():
     assert "formatCurrency(overview.total_sales)" not in JS
     assert "Прибыль по отчёту" in JS
     for endpoint in ("/api/sales/dashboard", "/api/sales/restaurants",
-                     "/api/sales/records", "/api/sales/upload"):
+                     "/api/sales/records", "/api/sales/iiko/emergency-sync"):
         assert endpoint in JS
     # CSV is exported from the currently displayed authorized data. The legacy
     # XLSX endpoint remains available only to authenticated Sales users.
@@ -251,7 +250,8 @@ def test_turnover_comparison_and_hourly_order_types():
     assert '"hourly_by_order_type":' in source
     assert "previous_from = date_from - timedelta(days=days)" in source
     assert "previous_total_sales:previousSales=0" in JS
-    assert "comparison(total,prior.total_sales,money)" in JS
+    assert "const priorTotal=prior.total_sales??null" in JS
+    assert "const turnoverDelta=total==null||priorTotal==null?null:total-priorTotal" in JS
     assert "Прибыль по отчёту',money(o.total_profit)" not in JS
 
 

@@ -31,9 +31,7 @@ def _plan(cards, baselines, snapshots, day):
         key = card.restaurant_key
         before, rows = baselines[key], snapshots[key]
         status = "ready"
-        if before["other_rows"]:
-            status = "excel"
-        elif before["fingerprint"] and before["import_id"] is None:
+        if before["fingerprint"] and before["import_id"] is None:
             status = "deleted"
         elif not rows:
             status = "empty"
@@ -41,6 +39,8 @@ def _plan(cards, baselines, snapshots, day):
                 row.get("iiko_hour_checks_contribution") is not None
                 and row.get("iiko_hour_discount_contribution") is not None for row in rows):
             status = "missing_metrics"
+        elif before["other_rows"]:
+            status = "replace_file"
         preview.append({
             "name": label, "restaurant_key": key, "iiko_name": card.name, "iiko_code": card.code,
             "before": None if before["revenue"] is None else str(before["revenue"]),
@@ -55,7 +55,7 @@ def _plan(cards, baselines, snapshots, day):
     return preview, version
 
 
-async def resync(pool, keys, day, *, version=None, save_records, recalc_summary, fetch=None):
+async def resync(pool, keys, day, *, actor_id, version=None, save_records, recalc_summary, fetch=None):
     if fetch is None:
         fetch = iiko.fetch_card_sales_range
     ordered_keys = sorted(keys)
@@ -79,7 +79,7 @@ async def resync(pool, keys, day, *, version=None, save_records, recalc_summary,
         raise iiko.SyncError("Ответ iiko не соответствует выбранной дате.")
     snapshots = {key: response[day] for key, response in zip(ordered_keys, responses)}
     preview, exact = _plan(cards, before, snapshots, day)
-    can_apply = all(row["status"] == "ready" for row in preview)
+    can_apply = all(row["status"] in {"ready", "replace_file"} for row in preview)
     if version is None:
         return {"rows": preview, "version": exact if can_apply else None, "applied": False}
     if not can_apply or exact != version:
@@ -101,10 +101,24 @@ async def resync(pool, keys, day, *, version=None, save_records, recalc_summary,
                 raise ResyncConflict("Карточка или продажи изменились. Сделайте новый предпросмотр.")
         for row in preview:
             key = row["restaurant_key"]
+            if before[key]["other_rows"]:
+                # Preserve a restorable copy, then replace only foreign-source
+                # rows of the confirmed restaurant/day, in the same transaction.
+                await conn.execute("""
+                    WITH removed AS (
+                        DELETE FROM sales_records r
+                        WHERE r.restaurant_key=$1 AND r.sale_date=$2 AND r.import_id IS DISTINCT FROM $3
+                        RETURNING r.*
+                    )
+                    INSERT INTO sales_iiko_replaced_records
+                         (original_id, restaurant_key, sale_date, replaced_by, original_row)
+                    SELECT old.id, old.restaurant_key, old.sale_date, $4, to_jsonb(old)
+                    FROM removed old
+                    """, key, day, before[key]["import_id"], actor_id)
             state = await _store_snapshot(conn, key, day, snapshots[key], save_records)
             if state not in {"imported", "unchanged"}:
                 raise ResyncConflict("Замена не выполнена. Ни одна выбранная точка не изменена.")
-            if state == "imported":
+            if state == "imported" or before[key]["other_rows"]:
                 await recalc_summary(conn, key)
             row["status"] = state
     return {"rows": preview, "applied": True}

@@ -172,7 +172,9 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch, tmp_path):
             assert overview["total_sales"] == 1000
             assert overview["cutoff_hour"] == 16
             await conn.execute("UPDATE sales_imports SET processed_at='2026-11-28 13:15:00+00' WHERE id=1")
-            expected_live = {"date":"2026-11-28","turnover":1300,"loaded_at":"16:15"}
+            expected_live = {"date":"2026-11-28","turnover":1300,"loaded_at":"16:15",
+                             "channels":[{"type":"Доставка","sales":200,"has_activity":True},
+                                         {"type":"Зал","sales":1100,"has_activity":True}]}
             latest = await call(sales.sales_dashboard, {"period":"1d","live_turnover":"only"})
             assert latest == {"live_today": expected_live}
             with_live = await call(sales.sales_dashboard, {"period":"1d","live_turnover":"include"})
@@ -183,8 +185,26 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch, tmp_path):
             assert live_hall["live_today"]["turnover"] == 1100
             live_empty = await call(sales.sales_dashboard, {"period":"1d","restaurant_key":"empty","live_turnover":"only"})
             assert live_empty["live_today"]["turnover"] is None
+            assert live_empty["live_today"]["channels"] == []
             await call(sales.sales_dashboard, {"period":"1d","restaurant_key":"b","live_turnover":"only"}, status=403)
             await call(sales.sales_dashboard, {"period":"7d","live_turnover":"only"}, status=400)
+            await conn.execute("""
+                UPDATE sales_order_type_settings SET mapping=mapping || '{"App payment":"Приложение","Kiosk payment":"Киоск"}'::jsonb
+                WHERE id=1
+            """)
+            ids = await conn.fetch("""
+                INSERT INTO sales_records (import_id,restaurant_key,sale_date,quantity,total_amount,payment_method,extra_data)
+                VALUES (1,'a','2026-11-28',1,12.15,'App payment','{"opening_hour":16}'),
+                       (1,'a','2026-11-28',1,8.35,'Kiosk payment','{"opening_hour":16}')
+                RETURNING id
+            """)
+            fresh = await call(sales.sales_dashboard, {"period":"1d","live_turnover":"include"})
+            assert fresh["overview"]["total_sales"] == 1000
+            assert fresh["overview"]["live_today"]["turnover"] == 1320.50
+            live_by_type = {row["type"]:row["sales"] for row in fresh["overview"]["live_today"]["channels"]}
+            assert live_by_type == {"Приложение":12.15,"Киоск":8.35,"Зал":1100,"Доставка":200}
+            await conn.execute("DELETE FROM sales_records WHERE id=ANY($1::int[])",[r["id"] for r in ids])
+
             assert overview["checks"] == 10
             assert overview["avg_check"] == 100
             assert overview["discounts"] == 100

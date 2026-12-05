@@ -1,0 +1,82 @@
+name: Sales Android native
+on:
+  pull_request:
+    paths:
+      - 'android-sales/**'
+      - '.github/workflows/sales-android.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Install Android 35 build dependencies
+        run: bash android-sales/qa/prepare-android-ci.sh
+      - name: Build and verify with a disposable CI key
+        working-directory: android-sales
+        run: |
+          set -euo pipefail
+          export ANDROID_PLATFORM_JAR="$ANDROID_HOME/platforms/android-35/android.jar"
+          export ANDROID_BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
+          export WOKKER_KEYSTORE="$RUNNER_TEMP/sales-ci.p12"
+          export WOKKER_KEY_ALIAS=sales-ci
+          export WOKKER_SIGN_STOREPASS="$(openssl rand -hex 24)"
+          trap 'rm -f -- "$WOKKER_KEYSTORE"' EXIT
+          keytool -genkeypair -storetype PKCS12 -keystore "$WOKKER_KEYSTORE" -storepass:env WOKKER_SIGN_STOREPASS -alias "$WOKKER_KEY_ALIAS" -keyalg RSA -keysize 2048 -validity 2 -dname 'CN=Native Sales CI'
+          bash build.sh
+          "$ANDROID_BUILD_TOOLS/zipalign" -c -p 4 build/WOKKER-Sales-0.1.3-pilot.apk
+          ! unzip -Z1 build/WOKKER-Sales-0.1.3-pilot.apk | grep -Ei '\.(html|js|keystore|p12)$'
+  native-ui:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Install Android emulator and official image
+        run: bash android-sales/qa/prepare-android-ci.sh 'emulator' 'platform-tools' 'system-images;android-35;google_apis;x86_64'
+      - name: Boot Android 35 and run fixture-only UI robot
+        env:
+          ANDROID_SERIAL: emulator-5580
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          export ANDROID_USER_HOME="$RUNNER_TEMP/wokker-android-home"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'no\n' | "$ANDROID_HOME/cmdline-tools/cmdline-tools/bin/avdmanager" create avd --force --name wokker_ci --path "$ANDROID_AVD_HOME/wokker_ci.avd" --package 'system-images;android-35;google_apis;x86_64'
+          test -s "$ANDROID_AVD_HOME/wokker_ci.ini"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -qx wokker_ci
+          adb start-server
+          "$ANDROID_HOME/emulator/emulator" -avd wokker_ci -port 5580 -no-window -no-audio -no-snapshot -no-boot-anim -accel on -gpu swiftshader > "$RUNNER_TEMP/sales-emulator.log" 2>&1 &
+          pid=$!
+          trap 'rc=$?; if [[ $rc != 0 ]]; then adb devices -l || true; tail -100 "$RUNNER_TEMP/sales-emulator.log" || true; fi; kill "$pid" 2>/dev/null || true' EXIT
+          for i in {1..100}; do
+            kill -0 "$pid" || exit 1
+            if adb get-state 2>/dev/null | grep -qx device; then break; fi
+            sleep 3
+          done
+          adb get-state | grep -qx device
+          for i in {1..100}; do
+            if [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == "1" ]]; then break; fi
+            sleep 3
+          done
+          adb shell getprop sys.boot_completed | tr -d '\r' | grep -qx 1
+          adb shell input keyevent 82
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
+          adb shell cmd uimode night no
+          export ANDROID_PLATFORM_JAR="$ANDROID_HOME/platforms/android-35/android.jar"
+          export ANDROID_BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
+          bash android-sales/qa/ci-fixture.sh
+      - name: Save synthetic Android UI evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: sales-android-ui-fixture
+          path: android-sales/qa/results/
+          if-no-files-found: ignore
+          retention-days: 7

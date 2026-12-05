@@ -478,7 +478,9 @@ test('Channel filter reloads authorized analytics and does not change full daily
     return route.fulfill({json:{success:true,data:{overview:{channel:params.channel,total_sales:params.channel==='delivery'?200:1000,has_data:true},imports:[]}}});
   });
   const channel=page.locator('#sales-channel-select');
-  await channel.selectOption('delivery');
+  const channelMenu=page.locator('#sales-channel-field .sales-choice-filter');
+  await channelMenu.locator('summary').click();
+  await channelMenu.getByRole('button',{name:'Доставка',exact:true}).click();
   await expect.poll(()=>requests.at(-1)?.channel).toBe('delivery');
   await expect(page.locator('[data-executive-card="sales"] strong')).toHaveText(/200/);
   await page.locator('#sales-sidebar [data-view="restaurants"]').click();
@@ -554,7 +556,9 @@ test('Territory filter intersects restaurant selection and groups authorized ana
   });
   await page.reload();
   const territory=page.locator('#sales-territory-select');
-  await territory.selectOption('10');
+  const territoryMenu=page.locator('#sales-territory-field .sales-choice-filter');
+  await territoryMenu.locator('summary').click();
+  await territoryMenu.getByRole('button',{name:'Территория А',exact:true}).click();
   await expect.poll(()=>requests.at(-1)?.restaurant_keys).toEqual(['a','c']);
   await expect(page.locator('.rest-restaurant-check')).toHaveCount(2);
   await page.locator('#v47-multi-select summary').click();
@@ -1214,4 +1218,53 @@ test('Sales settings assign app and kiosk without losing cash; overview omits id
   await expect(kpis.locator('[data-executive-card="kiosk"]')).toHaveCount(0);
   await expect(page.locator('.v47-structure')).not.toContainText('Киоск');
   await expect(kpis.locator('[data-executive-card="sales"]')).toContainText(/1\s*100/);
+});
+
+test('Yesterday selects one closed Moscow day without starting live refresh', async ({page})=>{
+  await page.clock.setFixedTime(new Date('2026-12-31T21:15:00Z')); // 1 January in Moscow, 31 December in UTC.
+  await openSales(page);
+  const requests=[];
+  await page.route('**/api/sales/dashboard',route=>{
+    requests.push(route.request().postDataJSON());
+    return route.fulfill({json:{success:true,data:{overview:{total_sales:100,has_data:true},imports:[]}}});
+  });
+  const yesterday=page.getByRole('button',{name:'Вчера',exact:true});
+  await yesterday.click();
+  await expect(yesterday).toHaveAttribute('aria-pressed','true');
+  await expect.poll(()=>requests.at(-1)).toMatchObject({period:'custom',date_from:'2026-12-31',date_to:'2026-12-31'});
+  expect(requests.at(-1)).not.toHaveProperty('live_turnover');
+  await expect(page.locator('#sales-date-from')).toBeHidden();
+  await page.getByRole('button',{name:'Сегодня',exact:true}).click();
+  await expect.poll(()=>requests.at(-1)).toMatchObject({period:'1d',date_from:'2027-01-01',live_turnover:'include'});
+});
+
+test('Overview filter menus support keyboard, keep one menu open and fit phone screens', async ({page})=>{
+  await openSales(page);
+  const channel=page.locator('#sales-channel-field .sales-choice-filter');
+  const territory=page.locator('#sales-territory-field .sales-choice-filter');
+  const trigger=channel.locator('summary');
+  await trigger.focus();
+  await trigger.press('ArrowDown');
+  const allChannels=channel.getByRole('button',{name:'Все каналы',exact:true});
+  await expect(allChannels).toBeFocused();
+  await expect(allChannels).toHaveClass(/sales-choice-global/);
+  expect((await allChannels.boundingBox()).height).toBeGreaterThanOrEqual(56);
+  await page.keyboard.press('End');
+  await expect(channel.getByRole('button',{name:'Не распределено',exact:true})).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(trigger).toBeFocused();
+  await expect(channel).toHaveJSProperty('open',false);
+  await territory.locator('summary').click();
+  await trigger.click();
+  await expect(territory).toHaveJSProperty('open',false);
+  await page.locator('#restaurant-select').click();
+  await expect(channel).toHaveJSProperty('open',false);
+  await page.keyboard.press('Escape');
+  await page.setViewportSize({width:390,height:844});
+  const toggle=page.locator('#sales-mobile-filter-toggle');
+  if(await toggle.isVisible() && await toggle.getAttribute('aria-expanded')==='false') await toggle.click();
+  await trigger.click();
+  const bounds=await channel.locator('.sales-choice-menu').boundingBox();
+  expect(bounds.x).toBeGreaterThanOrEqual(0);
+  expect(bounds.x+bounds.width).toBeLessThanOrEqual(390);
 });

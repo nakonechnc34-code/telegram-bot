@@ -495,3 +495,82 @@ body {
 @media(max-width:850px){
   #sales-restaurant-field:has(#v47-multi-select[open]){flex:0 0 100%;width:100%}
 }
+
+/* These three selectors share the restrained palette of the overview period controls. */
+.sales-choice-filter{display:none}
+.sales-filter-symbol,.sales-filter-chevron{width:16px;height:16px;flex:none;color:#596c84}
+.sales-filter-chevron{margin-inline-start:auto}
+#v47-multi-select[open] .sales-filter-chevron,.sales-choice-filter[open] .sales-filter-chevron{transform:rotate(180deg)}
+.sales-filter-menu-title{margin:0 6px 6px;padding:3px 1px;font-size:12px;line-height:1.35;font-weight:750;color:#526174}
+.workspace[data-sales-view=overview] .sales-filter-enhanced>select{display:none}
+.workspace[data-sales-view=overview] .sales-choice-filter{display:block;position:relative;min-width:0}
+.workspace[data-sales-view=overview] :is(#restaurant-select,.sales-choice-filter>summary){
+  display:flex;align-items:center;justify-content:flex-start;gap:8px;
+  min-height:40px;padding:8px 11px;background:#fff;border:1px solid #dfe5ec;
+  border-radius:8px;box-shadow:0 1px 2px #1723380a;color:#24354a;font-size:12px;font-weight:700;
+  letter-spacing:0;line-height:1.35;list-style:none
+}
+.sales-choice-filter>summary::-webkit-details-marker{display:none}
+.sales-choice-filter>summary{width:clamp(150px,15vw,193px)}
+.sales-choice-value{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.workspace[data-sales-view=overview] :is(#restaurant-select,.sales-choice-filter>summary):hover{background:#f6f8fb;border-color:#bbc9d9}
+.workspace[data-sales-view=overview] :is(#v47-multi-select,.sales-choice-filter)[open]>summary{
+  border-color:#aab8ca;background:#f6f8fb;box-shadow:0 0 0 2px #eaf0f6
+}
+.workspace[data-sales-view=overview] :is(#v47-multi-select,.sales-choice-filter)[data-filtered=true]>summary{
+  background:#fff6f7;border-color:#e8aab6;color:#8c1d32
+}
+.workspace[data-sales-view=overview] :is(#v47-multi-select,.sales-choice-filter)[data-filtered=true] .sales-filter-symbol{color:#8c1d32}
+.sales-choice-menu,.workspace[data-sales-view=overview] #v47-multi-select .v47-multi-body{
+  z-index:25;margin-block-start:6px;padding:8px;background:#fff;border:1px solid #dce4ee;
+  border-radius:11px;box-shadow:0 10px 24px #17233816
+}
+.sales-choice-menu{position:absolute;inset-block-start:100%;inset-inline-start:0;width:min(262px,calc(100vw - 42px))}
+#sales-channel-field .sales-choice-menu{inset-inline-start:auto;inset-inline-end:0;width:min(212px,calc(100vw - 42px))}
+.sales-choice-options{max-height:min(310px,55vh);overflow:auto;overscroll-behavior:contain}
+.sales-choice-option{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  width:100%;min-height:40px;padding:8px;border:1px solid transparent;border-radius:7px;
+  background:transparent;color:#24354a;font-size:13px;font-weight:600;line-height:1.3;text-align:start;overflow-wrap:anywhere
+}
+.sales-choice-option svg{visibility:hidden;width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.sales-choice-option:hover{background:#f3f6fa}
+.sales-choice-option[aria-pressed=true]{color:#8c1d32;background:#fff2f4;border-color:#f6dce1}
+.sales-choice-option[aria-pressed=true] svg{visibility:visible}
+.workspace[data-sales-view=overview] #v47-multi-select .v47-multi-body{padding:9px}
+.workspace[data-sales-view=overview] #v47-multi-select #rest-search{margin:0 0 6px;border-radius:7px;min-height:39px}
+.workspace[data-sales-view=overview] #v47-multi-select .rest-restaurant-option{padding:7px 8px;gap:8px;border-radius:7px;color:#24354a}
+.workspace[data-sales-view=overview] #v47-multi-select .rest-restaurant-option:has(input:checked){background:#f7f9fc}
+.workspace[data-sales-view=overview] #v47-multi-select .rest-restaurant-option:hover{background:#eef3f8}
+.workspace[data-sales-view=overview] #v47-multi-select .rest-restaurant-option input{accent-color:#a32238}
+.workspace[data-sales-view=overview] #v47-multi-select .sales-picker-row{border:0}
+.workspace[data-sales-view=overview] #v47-multi-select .sales-picker-row+.sales-picker-row{margin-top:2px}
+@media (max-width:850px){
+  .workspace[data-sales-view=overview] :is(#restaurant-select,.sales-choice-filter>summary){width:100%;min-height:44px}
+  .workspace[data-sales-view=overview] :is(#sales-territory-field,#sales-channel-field):has(.sales-choice-filter[open]){flex:0 0 100%;width:100%}
+  .workspace[data-sales-view=overview] :is(.sales-choice-menu,#sales-channel-field .sales-choice-menu,#v47-multi-select .v47-multi-body){position:static;width:100%}
+  .sales-choice-option{min-height:44px}
+}
+.workspace[data-sales-view=overview] #v47-multi-select .rest-restaurant-option input{inline-size:15px;block-size:15px;flex:none;margin:0}
+@media (max-width:520px){
+  .workspace[data-sales-view=overview] :is(#restaurant-select,.sales-choice-filter>summary){padding-inline:8px;gap:6px}
+  .workspace[data-sales-view=overview] :is(.sales-filter-symbol,.sales-filter-chevron){width:14px;height:14px}
+  .workspace[data-sales-view=overview] .sales-choice-value{white-space:normal;overflow-wrap:anywhere}
+  .workspace[data-sales-view=overview] .v47-period-presets button{padding-inline:6px}
+}
+
+.workspace[data-sales-view=overview] :is(button.sales-choice-global,#v47-multi-select .rest-restaurant-option.sales-choice-global){
+  min-height:56px;padding:8px 10px;border:1px solid #dfe7ef;border-radius:8px;
+  background:#f3f6fa;color:#172338;box-shadow:none
+}
+.workspace[data-sales-view=overview] :is(.sales-choice-global[aria-pressed=true],#v47-multi-select .sales-choice-global:has(input:checked)){
+  background:#fff1f4;border-color:#efc6ce;color:#8c1d32
+}
+.workspace[data-sales-view=overview] .sales-choice-global strong{display:block;font-size:14px;line-height:1.25;font-weight:800}
+.workspace[data-sales-view=overview] .sales-choice-global small{display:block;margin-top:3px;color:#56677e;font-size:11px;font-weight:550;line-height:1.3}
+.workspace[data-sales-view=overview] .sales-choice-subheading{
+  display:block;margin:7px 4px 2px;padding:4px 4px 2px;color:#596b82;
+  font-size:11px;font-weight:700;line-height:1.3
+}
+#v47-multi-select .sales-choice-subheading{display:none}
+.workspace[data-sales-view=overview] #v47-multi-select .sales-choice-subheading{display:block}

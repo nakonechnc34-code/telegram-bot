@@ -22,7 +22,9 @@ async function open(page,{editable=true}={}){
  return saves;
 }
 test('manual required-role assignment, save and weekly payroll report',async({page})=>{
+ await page.setViewportSize({width:1440,height:900});
  const saves=await open(page);
+ await page.screenshot({path:test.info().outputPath('schedule-desktop.png'),fullPage:true});
  await expect(page.locator('.hour-value').first()).toHaveText(/12\s500 ₽/);
  await page.locator('.gap-bar').click();
  await expect(page.locator('#shift-dialog')).toBeVisible();
@@ -32,6 +34,7 @@ test('manual required-role assignment, save and weekly payroll report',async({pa
  await page.locator('#save').click();
  await expect(page.locator('#report-dialog')).toBeVisible();
  await expect(page.locator('#report-title')).toContainText('ФОТ за неделю');
+ await page.screenshot({path:test.info().outputPath('schedule-weekly-fot.png'),fullPage:true});
  expect(saves).toHaveLength(1);
  expect(saves[0].shifts).toEqual([{employee_id:5,role_id:1,start:600,end:1380,breaks:[]}]);
 });

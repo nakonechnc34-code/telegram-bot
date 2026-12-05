@@ -164,6 +164,80 @@
         } catch (e) { console.error(e); }
     }
 
+    const overviewChoiceFilters=[];
+    function bindOverviewChoice(select, label, title, iconPath) {
+        const panel=document.createElement('details');
+        panel.className='sales-choice-filter';
+        panel.innerHTML=`<summary aria-labelledby="${label} ${select.id}-choice-text">
+            <svg class="sales-filter-symbol" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="${iconPath}"/></svg>
+            <span class="sales-choice-value" id="${select.id}-choice-text"></span>
+            <svg class="sales-filter-chevron" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m4 6 4 4 4-4"/></svg>
+        </summary><div class="sales-choice-menu"><div class="sales-filter-menu-title"></div><div class="sales-choice-options"></div></div>`;
+        const trigger=panel.querySelector('summary');
+        const text=panel.querySelector('.sales-choice-value');
+        const options=panel.querySelector('.sales-choice-options');
+        panel.querySelector('.sales-filter-menu-title').textContent=title;
+        select.after(panel);
+        select.parentElement.classList.add('sales-filter-enhanced');
+        let rendered='';
+        const update=()=>{
+            const option=select.selectedOptions[0];
+            text.textContent=option?.textContent||'';
+            text.title=text.textContent;
+            panel.dataset.filtered=String(select.value!==''&&select.value!=='all');
+            if(!panel.open)return;
+            const signature=JSON.stringify(Array.from(select.options,opt=>[opt.text,opt.value,opt.selected,opt.disabled]));
+            if(signature===rendered)return;
+            rendered=signature;
+            options.replaceChildren(...Array.from(select.options, opt=>{
+                const item=document.createElement('button');
+                item.type='button';
+                item.className='sales-choice-option';
+                item.setAttribute('aria-pressed',String(opt.selected));
+                item.textContent=opt.textContent;
+                const mark=document.createElementNS('http://www.w3.org/2000/svg','svg');
+                mark.setAttribute('viewBox','0 0 16 16');
+                mark.setAttribute('aria-hidden','true');
+                const path=document.createElementNS(mark.namespaceURI,'path');
+                path.setAttribute('d','m3.5 8 3 3 6-6');
+                mark.append(path);item.append(mark);
+                item.disabled=opt.disabled;
+                item.onclick=()=>{
+                    panel.open=false;trigger.focus();
+                    if(select.value!==opt.value){
+                        select.value=opt.value;
+                        select.dispatchEvent(new Event('change',{bubbles:true}));
+                    }
+                };
+                return item;
+            }));
+        };
+        const close=()=>{panel.open=false;};
+        overviewChoiceFilters.push({panel,trigger,update,close});
+        select.addEventListener('change',update);
+        panel.addEventListener('toggle',()=>{
+            if(!panel.open)return;
+            DOM.restaurantPicker.open=false;
+            overviewChoiceFilters.filter(other=>other.panel!==panel).forEach(other=>other.close());
+            update();
+        });
+        panel.addEventListener('keydown',e=>{
+            if(!['ArrowDown','ArrowUp','Home','End'].includes(e.key))return;
+            e.preventDefault();
+            if(!panel.open)panel.open=true;
+            update();
+            const buttons=[...options.querySelectorAll('button:not(:disabled)')];
+            if(!buttons.length)return;
+            const index=buttons.indexOf(document.activeElement);
+            const next=e.key==='Home'?0:e.key==='End'?buttons.length-1:
+                e.key==='ArrowDown'?(index+1)%buttons.length:
+                (index<=0?buttons.length-1:index-1);
+            buttons[next]?.focus();
+        });
+        update();
+    }
+    function syncOverviewChoices(){overviewChoiceFilters.forEach(filter=>filter.update());}
+
     function territoryKey(r){return r.territory_manager_id==null?'unassigned':String(r.territory_manager_id);}
     function territoryName(r){return r.territory_manager_name||'Без территории';}
     function availableRestaurants(){const value=DOM.territorySelect.value;return !value||value==='all'?state.restaurants:state.restaurants.filter(r=>territoryKey(r)===value);}
@@ -186,6 +260,7 @@
         const apply=document.getElementById('exec-rest-apply');
         const reset=document.getElementById('exec-rest-reset');
         const name=available.find(r=>selected.has(r.key))?.name;
+        DOM.restaurantPicker.dataset.filtered=String(!all);
         document.getElementById('sales-restaurant-selection').textContent=all?'Все рестораны':
             selected.size===1?name:selected.size?'Выбрано: '+selected.size:'Нет выбранных точек';
         search.value='';
@@ -241,7 +316,8 @@
         apply.onclick=()=>{const keys=checked();if(keys.length)commit(keys,draftAll);};
         reset.onclick=resetDraft;
         DOM.restaurantPicker.ontoggle=()=>{
-            if(!DOM.restaurantPicker.open){search.value='';filter();resetDraft();}
+            if(DOM.restaurantPicker.open){overviewChoiceFilters.forEach(filter=>filter.close());}
+            else {search.value='';filter();resetDraft();}
         };
         resetDraft();
         filter();
@@ -252,6 +328,7 @@
         DOM.territorySelect.replaceChildren(new Option('Все территории','all'));
         [...groups].sort((a,b)=>a[1].localeCompare(b[1],'ru')).forEach(([key,name])=>DOM.territorySelect.add(new Option(name,key)));
         DOM.territorySelect.value=groups.has(previous)?previous:'all';
+        syncOverviewChoices();
         syncRestaurantOptions();
     }
     const executiveChannelViews=new Set(['overview','restaurants','channels','factors','deviations','discounts']);
@@ -262,6 +339,7 @@
     ];
     const hasChannelActivity=item=>item!=null&&(item.has_activity===true||item.checks>0||(item.sales!=null&&item.sales!==0));
     function syncExecutiveChannelFilter(){DOM.workspace.dataset.salesView=state.view;
+        if(state.view!=='overview')overviewChoiceFilters.forEach(filter=>filter.close());
         const headings={overview:['Обзор продаж','Оперативная аналитика товарооборота сети'],restaurants:['Паспорт эффективности','Сравнение ресторанов по чекам, среднему чеку и вкладу в территорию'],plans:['Выполнение плана','Цели продаж и отклонения по ресторанам'],factors:['Факторы изменения ТО','Разложение изменения выручки на количество чеков и средний чек'],channels:['Эффективность каналов','Зал и доставка: вклад в изменение продаж'],deviations:['Контроль отклонений','Приоритеты для территориального управляющего'],reports:['Отчёты','Быстрый доступ к рабочей аналитике'],imports:['Импорт iiko','Загрузка отчётов и история обработки'],settings:['Настройки','Подключение iiko, каналы продаж и получатели отчёта'],discounts:['Скидки','Сумма и доля скидок']};
         const heading=headings[state.view];if(heading){document.getElementById('v47-page-title').textContent=heading[0];document.getElementById('v47-page-subtitle').textContent=heading[1];}
         document.getElementById('sales-mobile-filter-toggle').hidden=['reports','imports'].includes(state.view);
@@ -330,8 +408,9 @@
         state.dashboardData=null;
         const importHistory=state.view==='imports';
         let restaurantKey = importHistory?null:singleRestaurantKey();
-        const period = importHistory?'1d':DOM.periodSelect.value;
-        if (!importHistory&&period !== 'custom') dashboardDateRange();
+        const selectedPeriod=importHistory?'1d':DOM.periodSelect.value;
+        if (!importHistory&&selectedPeriod !== 'custom') dashboardDateRange();
+        const period=selectedPeriod==='yesterday'?'custom':selectedPeriod;
         if (period === 'custom' && (!DOM.dateFrom.value || !DOM.dateTo.value)) {
             DOM.content.innerHTML = '<div class="loading">Выберите начало и конец периода</div>';
             return;
@@ -728,9 +807,10 @@
         if(DOM.periodSelect.value==='custom')return;
         const count={'1d':1,'7d':7,'30d':30,'90d':90,'365d':365}[DOM.periodSelect.value]||1;
         const start=new Date(today+'T12:00:00Z');
-        start.setUTCDate(start.getUTCDate()-count+1);
+        const yesterday=DOM.periodSelect.value==='yesterday';
+        start.setUTCDate(start.getUTCDate()-(yesterday?1:count-1));
         DOM.dateFrom.value=start.toISOString().slice(0,10);
-        DOM.dateTo.value=today;
+        DOM.dateTo.value=yesterday?DOM.dateFrom.value:today;
     }
 
     // Store only non-sensitive layout preferences, never financial values or tokens.
@@ -1243,7 +1323,7 @@
             body.querySelectorAll('[data-v47-rest]').forEach(b=>b.onclick=()=>executiveRestaurantDetail(ordered[Number(b.dataset.v47Rest)]));
         };
         root.querySelectorAll('[data-v47-sort]').forEach(b=>b.onclick=()=>{const key=b.dataset.v47Sort;descending=sort===key?!descending:key!=='name';sort=key;render();});
-        root.querySelectorAll('[data-v47-channel]').forEach(b=>b.onclick=()=>{const channel=b.dataset.v47Channel;DOM.channelSelect.value=DOM.channelSelect.value===channel?'all':channel;loadDashboard();});
+        root.querySelectorAll('[data-v47-channel]').forEach(b=>b.onclick=()=>{const channel=b.dataset.v47Channel;DOM.channelSelect.value=DOM.channelSelect.value===channel?'all':channel;DOM.channelSelect.dispatchEvent(new Event('change'));});
         render();
     }
     function executiveRestaurantDetail(row){
@@ -2139,12 +2219,19 @@
             mobileFilterToggle.setAttribute('aria-expanded',String(open));
         };
         mobileFilterToggle.addEventListener('click',()=>setMobileFiltersOpen(!salesTopbar.classList.contains('mobile-filters-open')));
+        bindOverviewChoice(DOM.territorySelect,'sales-territory-label','Выбор территории',
+            'M20 10c0 5-8 10-8 10s-8-5-8-10a8 8 0 1 1 16 0M14.5 10a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0');
+        bindOverviewChoice(DOM.channelSelect,'sales-channel-label','Выбор канала',
+            'M4 8h16M4 16h16M14 5v6M9 13v6');
         document.addEventListener('click',event=>{
+            overviewChoiceFilters.forEach(filter=>{if(filter.panel.open&&!event.composedPath().includes(filter.panel))filter.close();});
             if(DOM.restaurantPicker.open&&!event.composedPath().includes(DOM.restaurantPicker))DOM.restaurantPicker.open=false;
         });
         document.addEventListener('keydown', event => {
             if (event.key !== 'Escape') return;
-            if (DOM.restaurantPicker.open) {DOM.restaurantPicker.open=false;DOM.restaurantTrigger.focus();}
+            const active=overviewChoiceFilters.find(filter=>filter.panel.open);
+            if (active) {active.close();active.trigger.focus();}
+            else if (DOM.restaurantPicker.open) {DOM.restaurantPicker.open=false;DOM.restaurantTrigger.focus();}
             else if (DOM.sidebar.classList.contains('open')) setSalesMenuOpen(false);
             else setMobileFiltersOpen(false);
         });

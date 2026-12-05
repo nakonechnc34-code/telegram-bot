@@ -1,0 +1,16 @@
+# Метаданные Git, CI и тесты остаются доступны на хосте и в GitHub Actions.
+.git
+.github/
+tests/
+
+# Макеты и материалы согласования.
+docs/mockups/
+WOKKER_Aligned_Payment_Register_Demo.xlsx
+WOKKER_Attendance_2.0_Interactive.html
+WOKKER_Attendance_2.0_Notes.md
+WOKKER_Attendance_2.0_Screenshots.pdf
+WOKKER_Payment_Alignment.md
+WOKKER_Payment_Register_Demo.xlsx
+
+# PDF и скриншоты, создаваемые тестами CONTROL.
+artifacts/operational-report/

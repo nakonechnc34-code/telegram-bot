@@ -717,3 +717,8 @@ html[data-workspace-theme="dark"] .user-create-error{background:var(--red-bg);co
 @keyframes admin-save-in-flight{from{transform:translateX(-20%)}to{transform:translateX(165%)}}
 
 @media (prefers-reduced-motion:reduce){.workspace-save-pending::after{display:none}}
+.admin-med-section [hidden]{display:none!important}
+.admin-med-unsaved{display:block;color:var(--primary)}
+@media(prefers-reduced-motion:no-preference){
+ .admin-med-unsaved:not([hidden]){animation:admin-section-in .16s ease-out}
+}

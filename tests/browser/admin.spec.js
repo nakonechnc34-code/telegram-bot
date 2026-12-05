@@ -931,6 +931,8 @@ test('Medical book sections retain dates during error and prevent duplicate save
   await expect(modal.locator('.admin-med-section')).toHaveCount(3);
   const field=modal.getByLabel('Тестовый анализ');
   await field.fill('04.12.2026');
+  await expect(modal.locator('.admin-med-unsaved:not([hidden])')).toBeVisible();
+  await expect(modal.getByText('Обязательный анализ не внесён',{exact:true})).toBeHidden();
   await modal.getByRole('button',{name:'Сохранить',exact:true}).click();
   const pending=modal.getByRole('button',{name:'Сохраняю…',exact:true});
   await expect(pending).toBeDisabled();

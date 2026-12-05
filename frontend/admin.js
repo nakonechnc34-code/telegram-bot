@@ -1046,7 +1046,8 @@ async function openEditMedbook(uid) {
         return `<div class="form-group"><label for="${labelId}">${esc(item.name)}${item.required ? ' *' : ''}</label>
             <input id="${labelId}" class="form-input med-date" data-src="${source}" data-id="${Number(item.id)}" value="${esc(dateStr)}" placeholder="ДД.ММ.ГГГГ">
             ${isTest && item.validity_months === null ? '<div class="form-hint">Без срока действия</div>' : ''}
-            ${status ? `<div class="form-hint med-status ${item.required ? 'error' : ''}">${status}</div>` : ''}</div>`;
+            ${status ? `<div class="form-hint med-status ${item.required ? 'error' : ''}">${status}</div>` : ''}
+            <small class="form-hint admin-med-unsaved" hidden>Изменено, ещё не сохранено</small></div>`;
     }).join('');
 
     const section=(title, list, source)=>`<section class="admin-med-section" aria-labelledby="admin-med-${source}">
@@ -1065,6 +1066,15 @@ async function openEditMedbook(uid) {
     $('modal-box').classList.add('admin-med-modal');
     const save=$('med-save'), fields=$('admin-med-edit'), editRevision=workspaceFormRevision;
     const isCurrent=()=>save.isConnected&&editRevision===workspaceFormRevision&&token===getToken();
+    fields.querySelectorAll('.med-date').forEach(input=>{
+        const group=input.closest('.form-group'), previous=group.querySelector('.med-status');
+        const unsaved=group.querySelector('.admin-med-unsaved'), original=input.value.trim();
+        input.addEventListener('input',()=>{
+            const changed=input.value.trim()!==original;
+            if(previous)previous.hidden=changed;
+            unsaved.hidden=!changed;
+        });
+    });
     fields.querySelector('.med-date')?.focus({preventScroll:true});
     save.addEventListener('click', async () => {
         if(!isCurrent()||save.disabled)return;

@@ -61,6 +61,13 @@ def database(monkeypatch):
                 INSERT INTO positions VALUES (1,'Жарщик',false),(2,'Холодный цех',false),
                     (3,'Тайный гость',false),(4,'Жарщик',true);
             """)
+            cur.execute("""
+                ALTER TABLE users ADD COLUMN full_name text NOT NULL DEFAULT 'Synthetic';
+                ALTER TABLE restaurants ADD COLUMN sort integer NOT NULL DEFAULT 0;
+                ALTER TABLE positions ADD COLUMN sort integer NOT NULL DEFAULT 0;
+                CREATE TABLE sales_daily_plans(restaurant_key text,plan_date date,amount numeric);
+                CREATE TABLE sales_records(restaurant_key text,sale_date date,total_amount numeric,extra_data jsonb);
+            """)
             cur.execute(MIGRATION.read_text(encoding="utf-8"))
             cur.execute(MIGRATION.read_text(encoding="utf-8"))
             cur.execute("""INSERT INTO schedule_restaurant_settings(restaurant_key,fot_percent) VALUES ('a',18);
@@ -154,3 +161,46 @@ def test_previous_restricted_identity_cannot_be_scheduled_or_overwritten(databas
     with pytest.raises(store.ScheduleInvalid):
         store.save_day(1,"a",date(2026,12,8),0,[shift()])
     assert store.read_week(1,"a",MONDAY)[0]["revision"] == 1
+
+
+def test_workspace_sales_forecast_and_weekly_fot(database):
+    from utils import schedule_workspace as workspace
+    from decimal import Decimal
+    with database() as conn, conn.cursor() as cur:
+        cur.execute("""INSERT INTO sales_daily_plans
+                       SELECT 'a', DATE '2026-12-07'+i, 100000 FROM generate_series(0,6) i;
+                       INSERT INTO schedule_role_rules(position_id,hourly_rate,minimum_present)
+                       VALUES (1,400,1),(2,350,1);
+                       INSERT INTO sales_records VALUES
+                       ('a','2026-11-16',6000,'{"opening_hour":10}'),
+                       ('a','2026-11-23',9000,'{"opening_hour":10}'),
+                       ('a','2026-11-30',12000,'{"opening_hour":10}'),
+                       ('b','2026-11-30',99000,'{"opening_hour":10}'),
+                       ('a','2026-12-07',99000,'{"opening_hour":10}');""")
+    store.save_day(1,"a",MONDAY,0,[shift()])
+    result = workspace.week(1,"a",MONDAY,today=date(2026,12,8))
+    assert result["days"][0]["forecast"]["hours"][10] == Decimal("9000")
+    assert result["days"][0]["forecast"]["hours"][11] == 0
+    assert result["days"][0]["forecast"]["complete"] is True
+    assert result["days"][1]["forecast"]["hours"][10] is None
+    assert result["summary"]["budget"] == Decimal("126000")
+    assert result["summary"]["scheduled_cost"] == Decimal("4800")
+    assert {e["user_id"] for e in result["employees"]} == {5,10}
+    assert workspace.restaurants(1,MONDAY)["restaurants"] == [
+        {"key":"a","name":"A","saved_days":1}]
+    assert {r["key"] for r in workspace.restaurants(3,MONDAY)["restaurants"]} == {"a","b"}
+    with pytest.raises(store.ScheduleForbidden):
+        workspace.week(1,"b",MONDAY)
+
+
+def test_workspace_redacts_unavailable_assignments(database):
+    from utils import schedule_workspace as workspace
+    store.save_day(1,"a",MONDAY,0,[shift()])
+    with database() as conn, conn.cursor() as cur:
+        cur.execute("INSERT INTO control_guest_identity_history VALUES (5,'Synthetic','synthetic')")
+    result = workspace.week(1,"a",MONDAY,today=MONDAY)
+    assert result["days"][0]["shifts"] == []
+    assert not result["days"][0]["can_edit"]
+    assert result["summary"] is None
+    assert 5 not in {e["user_id"] for e in result["employees"]}
+    assert {"code":"unavailable_schedule_data","date":MONDAY.isoformat()} in result["warnings"]

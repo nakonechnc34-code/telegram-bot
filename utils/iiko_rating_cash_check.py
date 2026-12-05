@@ -19,6 +19,8 @@ _FIELDS = {
 
 _RECEIPT_HINT = re.compile(r"receipt|check|order|transaction|чек|заказ|транзакц|операци", re.I)
 _METADATA_LIMIT = 40
+_ORDER_LINK = "UniqOrderId.Id"
+_ORDER_LINK_LABELS = {"id заказа", "order id", "order uuid", "идентификатор заказа"}
 
 
 def _receipt_candidates(columns):
@@ -57,6 +59,13 @@ def _fields(columns, scope):
             possible = [field for field in identifiers if names.get(field, {}).get("canGroup") is True]
             if len(possible) == 1:
                 fields[key] = possible[0]
+    # The working SALES catalog exposes this exact field as an order ID.
+    # It links lines to payments but must not be presented as a fiscal receipt ID.
+    order_meta = names.get(_ORDER_LINK, {})
+    order_label = order_meta.get("displayName")
+    if (not fields["receipt"] and order_meta.get("canGroup") is True
+            and type(order_label) is str and order_label.strip().casefold() in _ORDER_LINK_LABELS):
+        fields["receipt"] = _ORDER_LINK
     quantity = preview._get_field(columns, "quantity")
     fields["quantity"] = quantity["name"] if quantity else None
     if fields["product_id"] and names.get(fields["product_id"], {}).get("canFilter") is not True:
@@ -87,7 +96,7 @@ def _rows(report, day, scope):
 
 
 def join_reports(products, payments, *, fields, mapping, selected, day, scope):
-    """Sum product quantities once, only when every payment is explicitly cash."""
+    """Sum products once per confirmed receipt or order with exclusively cash-channel payments."""
     receipt, product, quantity, payment = (fields[k] for k in ("receipt", "product_id", "quantity", "payment"))
     orders, methods = {}, {}
     seen = set()
@@ -137,6 +146,8 @@ def join_reports(products, payments, *, fields, mapping, selected, day, scope):
         return {"outcome": "no_cash_receipts"}
     if total != total.to_integral_value() or abs(total) > 10_000_000:
         return {"outcome": "invalid_quantity"}
+    if receipt == _ORDER_LINK:
+        return {"outcome": "preview", "quantity": int(total), "cash_orders": eligible}
     return {"outcome": "preview", "quantity": int(total), "cash_receipts": eligible}
 
 

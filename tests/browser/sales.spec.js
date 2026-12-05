@@ -165,24 +165,24 @@ test('Sales mobile drawer closes by backdrop, Escape and section selection', asy
 test('Executive dashboard preserves unknown metrics and remembers layout', async ({ page }) => {
   await openSales(page);
   const card = id => page.locator('[data-executive-card="' + id + '"]');
-  await expect(page.locator('.sales-v2-kpis > article')).toHaveCount(7);
-  for (const id of ['average', 'checks', 'discounts', 'change']) {
+  await expect(page.locator('.sales-v2-kpis article')).toHaveCount(6);
+  for (const id of ['average', 'checks', 'discounts']) {
     await expect(card(id).locator('strong')).toHaveText('—');
   }
   await page.getByRole('button', { name: 'Настроить дашборд' }).click();
   await page.locator('.executive-layout-options').getByRole('checkbox', { name: 'Скидки', exact: true }).uncheck();
-  for(let i=0;i<5;i++) await page.getByRole('button', { name: 'Выше: Средний чек', exact: true }).click();
+  for(let i=0;i<4;i++) await page.getByRole('button', { name: 'Выше: Средний чек', exact: true }).click();
   await page.getByRole('button', { name: 'Готово', exact: true }).click();
   await expect(card('discounts')).toBeHidden();
-  await expect(page.locator('.sales-v2-kpis > article').first()).toHaveAttribute('data-executive-card', 'average');
+  await expect(page.locator('.sales-v2-kpis article').first()).toHaveAttribute('data-executive-card', 'average');
   await page.reload();
   await expect(card('discounts')).toBeHidden();
-  await expect(page.locator('.sales-v2-kpis > article').first()).toHaveAttribute('data-executive-card', 'average');
+  await expect(page.locator('.sales-v2-kpis article').first()).toHaveAttribute('data-executive-card', 'average');
   await page.getByRole('button', { name: 'Настроить дашборд' }).click();
   await page.getByRole('button', { name: 'Сбросить расположение' }).click();
   await page.getByRole('button', { name: 'Готово', exact: true }).click();
   await expect(card('discounts')).toBeVisible();
-  await expect(page.locator('.sales-v2-kpis > article').first()).toHaveAttribute('data-executive-card', 'sales');
+  await expect(page.locator('.sales-v2-kpis article').first()).toHaveAttribute('data-executive-card', 'sales');
 });
 
 test('Channel settings show scoped turnover and preview changes before saving', async ({ page }) => {
@@ -284,16 +284,17 @@ test('Plan-fact edits a daily plan and does not fabricate partial or absent valu
 
 test('Personal workspaces retain separate card orders and survive reload',async ({page})=>{
   await openSales(page);
-  const first=page.locator('.sales-v2-kpis > article').first();
+  const first=page.locator('.sales-v2-kpis article').first();
   const select=page.locator('#executive-profile-select');
   await page.getByRole('button',{name:'Настроить дашборд',exact:true}).click();
   await select.selectOption('operations');
-  await expect(first).toHaveAttribute('data-executive-card','change');
+  await expect(first).toHaveAttribute('data-executive-card','sales');
+  await expect(page.locator('.executive-layout-options').getByRole('checkbox',{name:'Скидки',exact:true})).not.toBeChecked();
   await select.selectOption('personal');
   await expect(first).toHaveAttribute('data-executive-card','sales');
   await page.getByRole('textbox',{name:'Название рабочего пространства'}).fill('Моя аналитика');
   await page.getByRole('button',{name:'Создать пространство',exact:true}).click();
-  for(let i=0;i<5;i++) await page.getByRole('button',{name:'Выше: Средний чек',exact:true}).click();
+  for(let i=0;i<4;i++) await page.getByRole('button',{name:'Выше: Средний чек',exact:true}).click();
   await page.getByRole('button',{name:'Готово',exact:true}).click();
   await expect(first).toHaveAttribute('data-executive-card','average');
   await page.reload();
@@ -340,11 +341,15 @@ test('Executive chart reveals comparative values and persists its dimensions', a
   await expect(reading).toContainText('10:00');
   await expect(reading).toContainText(/1\s?200/);
   await expect(reading).toContainText(/1\s?000/);
-  await expect(page.locator('#executive-chart-tooltip')).toContainText(/Разница: \+200\s*₽ \(\+20\.0%\)/);
+  const tooltip=page.locator('#executive-chart-tooltip');
+  await expect(tooltip.locator('[data-tip-kind="current"]')).toContainText(/1\s?200/);
+  await expect(tooltip.locator('[data-tip-kind="prior"]')).toContainText(/1\s?000/);
+  await expect(tooltip.locator('[data-tip-kind="gain"] b')).toHaveText(/\+200\s*₽\s*\(\+20\s*%\)/);
   await canvas.press('ArrowRight');
   await expect(reading).toContainText('11:00');
   await expect(reading).toContainText('Нет данных');
-  await expect(page.locator('#executive-chart-tooltip')).not.toContainText('Разница:');
+  await expect(tooltip.locator('[data-tip-kind="current"] b')).toHaveText('Нет данных');
+  await expect(tooltip.locator('[data-tip-kind="gain"], [data-tip-kind="loss"], [data-tip-kind="delta"]')).toHaveCount(0);
   await canvas.press('Escape');
   await expect(page.locator('#executive-chart-tooltip')).toBeHidden();
   await page.getByRole('button',{name:'Настроить дашборд',exact:true}).click();
@@ -600,8 +605,8 @@ test('Approved V4.7 overview restores four widgets, default card order and click
   await page.route('**/api/sales/dashboard',route=>route.fulfill({json:{success:true,data:{overview:{total_sales:1500,has_data:true,previous_metrics:{total_sales:1200,hall_sales:800,delivery_sales:400}},by_order_type:[{type:'Зал',sales:1000},{type:'Доставка',sales:500}],imports:[],executive_restaurants:[{key:'a',name:'Альфа',current:{sales:1000},previous:{sales:800}},{key:'b',name:'Бета',current:{sales:500},previous:{sales:400}}]}}}));
   await page.reload();
   await expect(page.getByRole('heading',{name:'Обзор продаж',exact:true})).toBeVisible();
-  await expect(page.locator('.sales-v2-kpis > article')).toHaveCount(7);
-  expect(await page.locator('.sales-v2-kpis > article').evaluateAll(nodes=>nodes.map(n=>n.dataset.executiveCard))).toEqual(['sales','change','hall','delivery','checks','average','discounts']);
+  await expect(page.locator('.sales-v2-kpis article')).toHaveCount(6);
+  expect(await page.locator('.sales-v2-kpis article').evaluateAll(nodes=>nodes.map(n=>n.dataset.executiveCard))).toEqual(['sales','hall','delivery','checks','average','discounts']);
   expect(await page.locator('.sales-chart-filter-layout > [data-widget]').evaluateAll(nodes=>nodes.map(n=>n.dataset.widget))).toEqual(['trend','structure','ranking','insights']);
   await expect(page.locator('#exec-chart-mode')).toHaveValue('cumulative');
   await expect(page.locator('.v47-structure')).toContainText('66.7%');

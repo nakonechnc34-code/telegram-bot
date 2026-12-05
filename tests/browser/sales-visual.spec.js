@@ -31,16 +31,29 @@ for(const viewport of [{name:'desktop',width:1440,height:1000},{name:'tablet-lan
     // Capture settled visual states rather than a partially transparent entrance frame.
     await page.emulateMedia({reducedMotion:'reduce'});
     // Freeze only Date; animations and network waits continue normally.
-    await page.clock.setFixedTime(new Date('2026-11-28T13:00:00Z'));
+    await page.clock.setFixedTime(new Date('2026-11-28T13:10:00Z'));
     const errors=[];
     page.on('pageerror',error=>errors.push(error.message));
     await page.addInitScript(()=>sessionStorage.setItem('wokker_sales_token','synthetic-test-only'));
+    let noApp=false;
     await page.route('**/api/sales/**',route=>{
       const endpoint=new URL(route.request().url()).pathname;
       if(endpoint==='/api/sales/me')return route.fulfill({json:{full_name:'Тестовый администратор',layout_scope:'999999',can_check_iiko:true}});
       let data=[];
       if(endpoint==='/api/sales/restaurants')data=restaurants;
-      if(endpoint==='/api/sales/dashboard')data=dashboard;
+      if(endpoint==='/api/sales/dashboard'){
+        const request=route.request().postDataJSON();
+        const live={date:'2026-11-28',turnover:317450,loaded_at:'16:07'};
+        if(request.live_turnover==='only')data={live_today:live};
+        else {
+          const orderTypes=[
+            {type:'Зал',sales:190000,checks:460},{type:'Доставка',sales:70000,checks:170},
+            {type:'Приложение',sales:noApp?0:15000,checks:noApp?0:40},{type:'Киоск',sales:noApp?40000:25000,checks:noApp?120:80}
+          ];
+          data={...dashboard,by_order_type:orderTypes,executive_restaurants:rows.map(r=>({...r,current:{...r.current,app:0,app_checks:0,kiosk:3000,hall:r.current.hall-3000}}))};
+          if(request.live_turnover==='include')data.overview={...dashboard.overview,live_today:live};
+        }
+      }
       if(endpoint==='/api/sales/plans')data={days:1,can_edit:true,restaurants:rows.map((r,i)=>({key:r.key,name:r.name,plan:[120000,100000,95000][i],plan_days:1,actual:r.current.sales,actual_days:1}))};
       if(endpoint==='/api/sales/hourly-comparison')data=rows.map(r=>({...r,current:{total:r.current.sales,hall:r.current.hall,delivery:r.current.delivery},previous:{total:r.previous.sales,hall:r.previous.hall,delivery:r.previous.delivery}}));
       if(endpoint==='/api/sales/restaurant-turnover')data=rows.map(r=>({...r,turnover:{total:r.current.sales,hall:r.current.hall,delivery:r.current.delivery}}));
@@ -95,7 +108,30 @@ for(const viewport of [{name:'desktop',width:1440,height:1000},{name:'tablet-lan
         expect(size.scroll).toBeLessThanOrEqual(size.width+2);
       }
       if(section==='overview'){
+        if(viewport.name==='desktop'||viewport.name==='mobile'){
+          const coords=await page.locator('.sales-compact-kpis, .sales-leading-chart').evaluateAll(nodes=>nodes.map(el=>({
+            y:el.getBoundingClientRect().top+window.scrollY, height:el.getBoundingClientRect().height
+          })));
+          console.log('COMPACT_MEASURE '+viewport.name+' '+JSON.stringify(coords));
+        }
         await expect(page.locator('.sales-chart-filter-layout > [data-widget]')).toHaveCount(4);
+        const live=page.locator('#v47-live-turnover');
+        await expect(live).toContainText(/317\s*450/);
+        await expect(live).toContainText('Последняя загрузка данных: 16:07 МСК');
+        const kpis=page.locator('.sales-compact-kpis');
+        let saleChannels=kpis.getByRole('region',{name:'Продажи по каналам'});
+        await expect(saleChannels.locator('article')).toHaveCount(4);
+        for(const label of ['Касса','Доставка','Приложение','Киоск'])await expect(saleChannels).toContainText(label);
+        await expect(kpis.getByRole('region',{name:'Чеки и скидки'}).locator('article')).toHaveCount(3);
+        if(viewport.name==='desktop'){
+          await saleChannels.screenshot({path:path.join(out,'channels-all-active.png'),animations:'disabled'});
+        }
+        const turnover=kpis.locator('[data-executive-card="sales"]');
+        await expect(turnover).toContainText(/300\s*000/);
+        await expect(turnover).toContainText(/296\s*000/);
+        await expect(turnover).toContainText(/\+4\s*000/);
+        await expect(turnover).toContainText('+1,4');
+        await expect(turnover.getByRole('button',{name:'Чистый товарооборот по ресторанам'})).toBeVisible();
         await expect(page.locator('[data-v47-mode="cumulative"]')).toHaveAttribute('aria-pressed','true');
         await expect(page.locator('#executive-chart-reading')).toContainText(/296\s?000/);
         await expect(page.locator('#restaurant-select')).toBeVisible();
@@ -104,10 +140,75 @@ for(const viewport of [{name:'desktop',width:1440,height:1000},{name:'tablet-lan
         expect(await page.locator('.v47-page-actions').evaluate(el=>Array.from(el.querySelectorAll('select,button')).map(node=>node.id))).toEqual(['executive-profile-select','executive-customize','btn-export']);
         await expect(page.locator('.executive-layout-toolbar')).toBeHidden();
         await expect(page.locator('#v47-multi-select')).not.toHaveAttribute('open','');
+        if(viewport.name==='desktop'){
+          const graph=page.locator('#sales-turnover-chart');
+          const rect=await graph.boundingBox();
+          await page.mouse.move(rect.x+rect.width*.65,rect.y+rect.height*.44);
+          await expect(page.locator('#executive-chart-tooltip')).toBeVisible();
+          await expect(page.locator('#executive-chart-tooltip')).toContainText('Этот период');
+          await expect(page.locator('#executive-chart-tooltip')).toContainText('Период сравнения');
+          await expect(page.locator('#executive-chart-tooltip')).toContainText('Разница');
+          await expect(page.locator('.v47-chart-guide')).toBeVisible();
+          await page.screenshot({path:path.join(out,'overview-interaction.png'),fullPage:true,animations:'disabled'});
+          await graph.focus();
+          await graph.press('Escape');
+          await expect(page.locator('.v47-chart-guide')).toBeHidden();
+          await graph.press('End');
+          await expect(page.locator('.v47-chart-guide')).toBeVisible();
+          await expect(page.locator('#executive-chart-tooltip')).toContainText('15:00');
+          await graph.press('Escape');
+          const ranking=page.locator('.v47-ranking');
+          const restaurants=ranking.locator('tbody tr');
+          await expect(restaurants).toHaveCount(3);
+          await expect(restaurants.first()).toContainText('Ресторан Альфа');
+          await expect(restaurants.last()).toContainText('Ресторан Бета');
+          await ranking.screenshot({path:path.join(out,'ranking-all.png'),animations:'disabled'});
+          const loss=ranking.getByRole('button',{name:'Снижение ТО'});
+          await loss.click();
+          await expect(loss).toHaveAttribute('aria-pressed','true');
+          await expect(restaurants).toHaveCount(1);
+          await expect(restaurants.first()).toContainText('Ресторан Бета');
+          await expect(ranking.locator('tfoot')).toBeHidden();
+          await ranking.screenshot({path:path.join(out,'ranking-loss.png'),animations:'disabled'});
+          await ranking.getByRole('button',{name:/Ресторан Бета/}).click();
+          const detail=page.getByRole('dialog',{name:'Ресторан Бета'});
+          await expect(detail).toBeVisible();
+          await expect(detail.getByRole('region',{name:'Сводка товарооборота'})).toContainText(/84\s*000/);
+          await expect(detail).toContainText(/-16\s*000/);
+          await expect(detail.getByRole('rowheader',{name:'Средний чек'})).toBeVisible();
+          await expect(detail.getByRole('rowheader',{name:'Касса'})).toBeVisible();
+          await expect(detail.getByRole('rowheader',{name:'Киоск'})).toBeVisible();
+          await expect(detail.getByRole('rowheader',{name:'Приложение'})).toHaveCount(0);
+          await detail.screenshot({path:path.join(out,'restaurant-drawer.png'),animations:'disabled'});
+          const rowButton=ranking.getByRole('button',{name:/Ресторан Бета/});
+          await detail.getByRole('button',{name:'Закрыть'}).click();
+          await expect(rowButton).toBeFocused();
+          await rowButton.click();
+          const scoped=page.waitForRequest(req=>req.url().includes('/api/sales/dashboard')&&req.postDataJSON()?.restaurant_key==='b');
+          await detail.getByRole('button',{name:'Показать только этот ресторан'}).click();
+          await scoped;
+          await expect(page.locator('#restaurant-select')).toHaveText(/Ресторан Бета/);
+          noApp=true;
+          await page.reload();
+          saleChannels=page.getByRole('region',{name:'Продажи по каналам'});
+          await expect(saleChannels.locator('article')).toHaveCount(3);
+          await expect(saleChannels).not.toContainText('Приложение');
+          await expect(page.locator('.v47-structure')).not.toContainText('Приложение');
+          await expect(page.locator('[data-executive-card="sales"]')).toContainText(/300\s*000/);
+          await saleChannels.screenshot({path:path.join(out,'channels-zero-hidden.png'),animations:'disabled'});
+
+        }
         if(viewport.name==='mobile'){
           const graph=await page.locator('.sales-leading-chart').boundingBox();
           const ranking=await page.locator('.v47-ranking').boundingBox();
           expect(graph.y).toBeLessThan(ranking.y);
+          await page.locator('.v47-ranking').getByRole('button',{name:/Ресторан Бета/}).click();
+          const detail=page.getByRole('dialog',{name:'Ресторан Бета'});
+          await expect(detail).toBeVisible();
+          expect(await detail.evaluate(el=>el.scrollWidth)).toBeLessThanOrEqual(viewport.width+2);
+          await expect(detail.getByRole('button',{name:'Показать только этот ресторан'})).toBeVisible();
+          await detail.screenshot({path:path.join(out,'restaurant-drawer.png'),animations:'disabled'});
+          await detail.getByRole('button',{name:'Закрыть'}).click();
         }
       }
 

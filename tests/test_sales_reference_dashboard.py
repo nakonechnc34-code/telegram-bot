@@ -18,13 +18,13 @@ def test_dashboard_period_presets_supported_by_api():
 def test_reference_dashboard_layout():
     for widget in ("trend", "structure", "ranking", "insights"):
         assert f'data-widget="{widget}"' in JS
-    for label in ("Обзор продаж", "Структура продаж", "Эффективность ресторанов", "WOKKER Insights"):
+    for label in ("Обзор продаж", "Структура продаж", "Товарооборот по ресторанам", "WOKKER Insights"):
         assert label in HTML + JS
     assert 'href="/sales-v47.css?v=' in HTML
     assert 'id="v47-multi-select"' in HTML
     assert 'class="v47-period-presets' in HTML
     assert 'grid-template-columns:repeat(12,minmax(0,1fr))' in CSS
-    assert "const executiveCardIds=['sales','change','hall','delivery','checks','average','discounts','app','kiosk','other']" in JS
+    assert "const executiveCardIds=['sales',...overviewChannelKeys,'checks','average','discounts']" in JS
 
 def test_unavailable_metrics_not_fabricated():
     # The dashboard must not manufacture receipt counts, average receipt or discounts
@@ -33,14 +33,14 @@ def test_unavailable_metrics_not_fabricated():
         "async function loadOrderTypeSettings()", 1
     )[0]
     assert "kpi('sales','₽','Чистый товарооборот',total==null?'—':money(total)" in overview
-    assert "channelKpis.hall+channelKpis.delivery+" in overview
+    assert "Object.values(channelKpis).join('')+" in overview
     assert "amount==null?'—':money(amount)" in overview
     assert "hasChannelActivity(item)" in overview
     assert "o.has_iiko_revenue?'Нет данных':'—'" in overview
     assert "kpi('average','▤','Средний чек',o.avg_check==null?missingMetric" in overview
     assert "kpi('checks','▣','Количество чеков',o.checks==null?missingMetric" in overview
     assert "kpi('discounts','%','Скидки',o.discounts==null?missingMetric" in overview
-    assert "total==null||prior.total_sales==null?'—':money(total-prior.total_sales)" in overview
+    assert "const turnoverDelta=total==null||priorTotal==null?null:total-priorTotal" in overview
     assert "const share=amount!=null&&total>0?" in overview
     assert "raw===''||!Number.isFinite(target)||prev==null" in JS
     assert overview.index("sales-compact-kpis") < overview.index("sales-chart-filter-layout")
@@ -103,7 +103,7 @@ def test_turnover_comparison_follows_selected_channels():
     assert "channels.forEach(key=>" in JS
     assert "const priorKey='previous_'+key" in JS
     assert "(p.previous||{})[key]" in JS
-    assert "color:key==='total'?'#8da4c4':series[key].color" in JS
+    assert "color:key==='total'?'#536f90':series[key].color" in JS
     assert "ctx.setLineDash(item.previous?[6,4]:[])" in JS
 
 

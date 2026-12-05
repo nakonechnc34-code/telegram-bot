@@ -69,7 +69,7 @@ test('representative desktop matches the approved schedule structure',async({pag
   const body=route.request().postDataJSON(),path=new URL(route.request().url()).pathname;
   const monday=body.monday;
   const dates=Array.from({length:7},(_,i)=>{const d=new Date(monday+'T00:00:00Z');d.setUTCDate(d.getUTCDate()+i);return d.toISOString().slice(0,10)});
-  const days=dates.map((date,i)=>({date,revision:i<3?1:0,shifts,can_edit:true,open:600,close:1380,forecast:{available:[1,2,3],hours:Array.from({length:24},(_,j)=>[5200,6800,8400,9700,11200,11800,12400,13600,13400,11800,9600,9200,8200][j-10]??null)}}));
+  const days=dates.map((date,i)=>({date,revision:i<3?1:0,shifts,can_edit:true,open:600,close:1380,forecast:{available:[1,2,3],hours:Array.from({length:24},(_,j)=>[52000,68000,84000,97000,112000,118000,124000,136000,134000,118000,96000,92000,82000][j-10]??null)}}));
   const warnings=[{code:'required_coverage',date:dates[3],role_id:3,start:600,end:1380,missing:1},{code:'weekly_fot_overrun',amount:5400}];
   const fot={budget:162000,scheduled_cost:167400,difference:5400,scheduled_percent:18.6,complete:false};
   const restaurants=Array.from({length:6},(_,i)=>({key:String(i+1),name:'Астана A'+(i+1),status:i<2||i===3?'ready':i===2?'needs_attention':i===4?'in_progress':'not_created',saved_days:i<2||i===3?7:i===2?3:i===4?2:0,days:days.map(d=>({date:d.date,saved:d.revision>0,has_warnings:false})),warning_count:i===2?2:0,warnings:i===2?warnings:[],fot}));
@@ -88,7 +88,14 @@ test('representative desktop matches the approved schedule structure',async({pag
  const first=await page.locator('.hour-value').first().boundingBox(),header=await page.locator('.hour-label').first().boundingBox();
  expect(Math.abs(first.x-header.x)).toBeLessThan(1.5);
  expect(Math.abs(first.width-header.width)).toBeLessThan(1.5);
- await expect(page.locator('.forecast-sum').first()).toHaveText(/5\s200 ₽/);
+ await expect(page.locator('.forecast-sum').first()).toHaveText(/52\s000 ₽/);
+ await expect(page.locator('.forecast-sum').nth(7)).toHaveText(/136\s000 ₽/);
+ await expect(page.locator('#period-label')).toHaveText(/^\d{2}\.\d{2} – \d{2}\.\d{2}\.\d{2}$/);
+ await expect(page.locator('.restaurant.selected .restaurant-progress')).toHaveText('3/7');
+ const sizes=await page.locator('#grid-scroll').evaluate(e=>({width:e.clientWidth,scroll:e.scrollWidth}));
+ expect(sizes.scroll).toBeLessThanOrEqual(sizes.width+1);
+ const clipped=await page.locator('.forecast-sum').evaluateAll(nodes=>nodes.some(n=>n.getBoundingClientRect().width>n.parentElement.clientWidth));
+ expect(clipped).toBe(false);
  await page.screenshot({path:test.info().outputPath('schedule-representative-desktop.png'),fullPage:true});
  await page.getByRole('button',{name:'Замечания: Астана A3'}).click();
  await expect(page.locator('#report-dialog')).toContainText('Холодный цех');

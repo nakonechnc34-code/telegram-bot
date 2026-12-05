@@ -27,7 +27,7 @@ from asyncpg.exceptions import UndefinedTableError, LockNotAvailableError, Deadl
 import db
 from middleware.rate_limit import get_client_ip
 from utils.security import validate_login_data, verify_password, _check_rate_limit, _reset_rate_limit
-from routes import sales_daily_report, sales_rating_goals
+from routes import sales_daily_report, sales_rating_goals, sales_rating_products
 from routes.auth import _sync_get_user_by_login
 from utils.auth_helpers import _is_tu, _sync_get_tu_rests
 
@@ -99,6 +99,19 @@ def sales_required(handler):
 @sales_required
 async def rating_goal_settings(request: web.Request) -> web.Response:
     return await sales_rating_goals.settings(request)
+
+
+@routes.get("/api/sales/settings/rating-products/catalogue")
+@sales_required
+async def rating_catalogue(request: web.Request) -> web.Response:
+    return await sales_rating_products.catalogue(request)
+
+
+@routes.get("/api/sales/settings/rating-products/{category}")
+@routes.put("/api/sales/settings/rating-products/{category}")
+@sales_required
+async def rating_product_settings(request: web.Request) -> web.Response:
+    return await sales_rating_products.settings(request)
 
 
 @routes.get("/api/sales/settings/daily-report")

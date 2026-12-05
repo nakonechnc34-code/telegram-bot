@@ -66,6 +66,7 @@ from routes.core import routes as core_routes
 from routes.academy import routes as academy_routes
 from routes.sales import _recalc_summary as sales_recalc_summary, _save_records as sales_save_records
 from routes.sales import routes as sales_routes
+from routes.sales_rating_products import init_catalogue
 from utils import iiko_sales, iiko_sales_worker
 from routes.control import routes as control_routes, schedule_worker
 from routes.control_email import routes as control_email_routes, email_worker
@@ -215,6 +216,7 @@ def run_migrations():
                 cur.execute((migrations / "042_sales_iiko_replaced_records.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "043_schedule.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "044_sales_rating_goals.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "045_sales_rating_products.sql").read_text(encoding="utf-8"))
                 cur.execute("SELECT 1 FROM users LIMIT 1")
                 if cur.fetchone() is None:
                     if not config.LOGIN_RE.fullmatch(config.ADMIN_LOGIN):
@@ -595,6 +597,7 @@ app.add_routes(timesheet_payment_routes)
 app.add_routes(content_routes)
 app.add_routes(core_routes)
 app.add_routes(academy_routes)
+init_catalogue(app)
 app.add_routes(sales_routes)
 app.add_routes(control_routes)
 app.add_routes(control_email_routes)

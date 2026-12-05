@@ -103,3 +103,15 @@ label{display:flex;flex-direction:column;gap:4px;margin:9px 0;font-size:12px}
 .empty{padding:20px;color:var(--muted)}
 @media(max-width:1100px){.layout{grid-template-columns:130px 190px minmax(0,1fr)}main{padding:10px}.schedule-grid{grid-template-columns:130px 100px repeat(var(--hours),minmax(58px,1fr)) 32px;min-width:calc(262px + var(--hours)*58px)}}
 @media(max-width:720px){.layout{display:flex;flex-direction:column}.navigation{flex-direction:row;border-right:0;border-bottom:1px solid var(--line);padding:6px 8px}.restaurants{border-right:0;border-bottom:1px solid var(--line);padding:10px}.restaurant-list{display:flex;overflow:auto}.restaurant{flex:0 0 145px}.period{max-width:270px}.days{gap:3px}.day{padding:4px;min-height:42px}.day small{font-size:10px}.toolbar{align-items:flex-start}.actions{justify-content:flex-end}.warning-strip{flex-wrap:wrap}.topbar{padding:0 10px}.topbar h1{font-size:18px}}
+
+/* Forecast and shift grids share the same columns and horizontal offset. */
+.forecast-scroll{overflow:auto;scrollbar-width:none;border:1px solid var(--line);border-radius:8px;background:#fff;margin-bottom:12px}
+.forecast-scroll::-webkit-scrollbar{display:none}
+.forecast-scroll .cell{border-bottom:0}
+.forecast-scroll .hour-value{flex-direction:column;justify-content:center;gap:3px;min-height:43px}
+.forecast-hour{font-size:10px;font-weight:550;color:#556274}
+.forecast-sum{font-size:10px;font-weight:700;letter-spacing:-.15px}
+.forecast-tail{background:#f9fafc}
+.toolbar h2{color:#344256;font-size:14px}
+.gap-bar:disabled{opacity:1;cursor:default}
+#grid-scroll{scrollbar-gutter:auto}

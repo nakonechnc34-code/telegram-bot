@@ -1,0 +1,82 @@
+"""Authenticated scheduling endpoints; only scheduling storage is mutable."""
+import json
+from datetime import date, datetime
+from decimal import Decimal
+from aiohttp import web
+from db import _run
+from utils.auth_helpers import get_auth_user
+from utils import schedule_repository as store, schedule_workspace as workspace
+
+routes = web.RouteTableDef()
+
+
+def _default(value):
+    if isinstance(value, (date, datetime)):
+        return value.isoformat()
+    if isinstance(value, Decimal):
+        return float(value)
+    raise TypeError("Unsupported schedule response value")
+
+
+def respond(data, status=200):
+    return web.json_response(data, status=status,
+                             dumps=lambda value: json.dumps(value, ensure_ascii=False, default=_default),
+                             headers={"Cache-Control":"no-store"})
+
+
+async def _dispatch(request, action):
+    # Unlike legacy endpoints, never accept a session token in URL or JSON.
+    auth = request.headers.get("Authorization", "")
+    if not auth.startswith("Bearer ") or not auth[7:].strip():
+        return respond({"error":"Требуется авторизация"},401)
+    user, err = await get_auth_user(request)
+    if err or not user:
+        return respond({"error":"Доступ запрещён"},403 if err in (403,"fired") else 401)
+    try:
+        if request.content_length is not None and request.content_length > 262144:
+            return respond({"error":"Слишком большой запрос"},413)
+        body = await request.json()
+        if not isinstance(body,dict):
+            raise store.ScheduleInvalid("Некорректный запрос")
+        field = "date" if action=="save" else "monday"
+        raw = body[field]
+        if not isinstance(raw,str) or len(raw)!=10:
+            raise store.ScheduleInvalid("Некорректная дата")
+        day = date.fromisoformat(raw)
+        if day.isoformat()!=raw:
+            raise store.ScheduleInvalid("Некорректная дата")
+        actor = user["user_id"]
+        if action=="restaurants":
+            result = await _run(workspace.restaurants,actor,day)
+        else:
+            key = body["restaurant_key"]
+            if not isinstance(key,str) or not key or len(key)>200:
+                raise store.ScheduleInvalid("Некорректный ресторан")
+            if action=="week":
+                result = await _run(workspace.week,actor,key,day)
+            else:
+                result = await _run(store.save_day,actor,key,day,body["revision"],body["shifts"])
+        return respond({"success":True,"data":result})
+    except store.ScheduleForbidden:
+        return respond({"error":"Доступ запрещён"},403)
+    except store.ScheduleConflict as exc:
+        return respond({"error":str(exc)},409)
+    except store.ScheduleInvalid as exc:
+        return respond({"error":str(exc)},400)
+    except (KeyError,ValueError,TypeError):
+        return respond({"error":"Некорректный запрос"},400)
+
+
+@routes.post("/api/schedule/restaurants")
+async def restaurants(request):
+    return await _dispatch(request,"restaurants")
+
+
+@routes.post("/api/schedule/week")
+async def week(request):
+    return await _dispatch(request,"week")
+
+
+@routes.post("/api/schedule/day/save")
+async def save_day(request):
+    return await _dispatch(request,"save")

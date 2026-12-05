@@ -4,3 +4,5 @@
 *.p12
 *.jks
 *.apk
+/qa/results/
+/qa/__pycache__/

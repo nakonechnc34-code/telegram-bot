@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 """Click only the independently built synthetic Sales APK, using Android accessibility bounds."""
-import os, pathlib, re, subprocess, sys, time, xml.etree.ElementTree as ET
+import os, pathlib, re, subprocess, sys, xml.etree.ElementTree as ET
 
 BASE = pathlib.Path(__file__).parent.resolve()
-ADB = os.environ.get('ADB', 'adb')
+ADB = os.environ.get('WOKKER_ADB',str(BASE / 'sdk/platform-tools/adb'))
+DEVICE = os.environ.get('ANDROID_SERIAL','emulator-5580')
 PKG = 'ru.wokker.sales.qa'
 W, H = 400, 800
 OUT = BASE/'results'
 OUT.mkdir(exist_ok=True)
 MODE = sys.argv[1]
 def adb(*args, binary=False):
-    return subprocess.check_output([ADB,'-s',os.environ.get('ANDROID_SERIAL', 'emulator-5580'),*map(str,args)], text=not binary, timeout=50)
+    return subprocess.check_output([ADB,'-s',DEVICE,*map(str,args)], text=not binary, timeout=50)
 def shell(*args): return adb('shell',*args)
 def check(name):
     print('PASS',MODE,name,flush=True)
@@ -125,4 +126,8 @@ if MODE=='normal':
 else:
     W,H=320,740
     shell('wm','size','320x740'); shell('wm','density','160'); shell('settings','put','system','font_scale','1.5')
+shell('logcat','-c')
 run()
+probe=shell('logcat','-d','-s','WokkerFontQA:E','*:S')
+assert 'layout overflow' not in probe, probe
+check('native typography: no layout text overflow or ellipsis')

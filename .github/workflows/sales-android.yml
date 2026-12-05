@@ -60,3 +60,11 @@ jobs:
           export ANDROID_PLATFORM_JAR="$ANDROID_HOME/platforms/android-35/android.jar"
           export ANDROID_BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
           bash android-sales/qa/ci-fixture.sh
+      - name: Save synthetic Android UI evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: sales-android-ui-fixture
+          path: android-sales/qa/results/
+          if-no-files-found: ignore
+          retention-days: 7

@@ -32,7 +32,7 @@ from routes.auth import _sync_get_user_by_login
 from utils.auth_helpers import _is_tu, _sync_get_tu_rests
 
 from scripts import check_iiko_sales_access as iiko_probe
-from utils import iiko_sales, iiko_sales_resync
+from utils import iiko_rating_preview, iiko_sales, iiko_sales_resync
 from utils.sales_monthly_plan import allocate_month
 from utils.iiko_sales_worker import ACTIVE_CARD_RESTAURANTS, CARD_IDENTITY, RESTAURANT_ACTIVE
 
@@ -234,6 +234,51 @@ async def sales_iiko_saved_olap(request: web.Request) -> web.Response:
         return web.json_response({"success": True, "count": count, "names": names}, headers=headers)
     except iiko_probe.ProbeError as error:
         return web.json_response({"error": str(error)}, status=502, headers=headers)
+    finally:
+        _iiko_check_running = False
+
+
+@routes.post("/api/sales/iiko/product-preview")
+@sales_required
+async def sales_iiko_product_preview(request: web.Request) -> web.Response:
+    """Preview one configured restaurant and one closed Moscow day without writing to Sales."""
+    global _iiko_next_check, _iiko_check_running
+    headers = {"Cache-Control": "no-store"}
+    def response(data, status=200):
+        return web.json_response(data, status=status, headers=headers)
+    if request["user"].get("is_super_admin") is not True:
+        return response({"error": "Проверка доступна только супер-администратору."}, 403)
+    try:
+        b = await request.json()
+        if type(b) is not dict or set(b) != {"restaurant_key", "day"}:
+            raise ValueError
+        key, raw_day = b["restaurant_key"], b["day"]
+        day = date.fromisoformat(raw_day)
+        today = datetime.now(ZoneInfo("Europe/Moscow")).date()
+        if (type(key) is not str or not 1 <= len(key) <= 150 or key.strip() != key
+                or not key.isprintable() or raw_day != day.isoformat() or not today-timedelta(days=31) <= day < today):
+            raise ValueError
+    except (TypeError, ValueError):
+        return response({"error": "Выбери ресторан из карточек и закрытый день за последние 31 день."}, 400)
+    if _iiko_check_running or time.monotonic() < _iiko_next_check:
+        return web.json_response({"error": "Повтори проверку через минуту."}, status=429,
+                                 headers={**headers, "Retry-After": "60"})
+    pool = db.get_pool(request.app)
+    async with pool.acquire() as conn:
+        saved = await conn.fetchrow(ACTIVE_CARD_RESTAURANTS + " AND r.key = $1", key)
+    if saved is None:
+        return response({"error": "Ресторан закрыт либо его название и код iiko не настроены."}, 409)
+    if _iiko_check_running or time.monotonic() < _iiko_next_check:
+        return web.json_response({"error": "Повтори проверку через минуту."}, status=429,
+                                 headers={**headers, "Retry-After": "60"})
+    _iiko_next_check = time.monotonic() + 60
+    _iiko_check_running = True
+    try:
+        result = await asyncio.wait_for(asyncio.to_thread(iiko_rating_preview.preview,
+            saved["iiko_name"].strip(), saved["iiko_code"].strip(), day), timeout=55)
+        return response({"success": True, "day": day.isoformat(), "restaurant_name": saved["name"], **result})
+    except (iiko_probe.ProbeError, TimeoutError):
+        return response({"error": "iiko не вернул данные предпросмотра. Продажи не изменились."}, 502)
     finally:
         _iiko_check_running = False
 
@@ -1817,7 +1862,7 @@ async def sales_dashboard(request: web.Request) -> web.Response:
                 if idx is None or idx < 0 or idx >= (24 if days == 1 else days):
                     continue
                 category = order_mapping.get(item["method"] or "", "Не распределено")
-                point = points.setdefault(idx, {"total": 0.0, "hall": 0.0, "delivery": 0.0})
+                point = points.setdefault(idx, {"total": 0.0, "hall": 0.0, "delivery": 0.0, "app": 0.0, "kiosk": 0.0})
                 amount = float(item["sales"] or 0)
                 point["total"] += amount
                 for field, coverage in (("checks", "check_rows"), ("discounts", "discount_rows")):
@@ -1831,6 +1876,10 @@ async def sales_dashboard(request: web.Request) -> web.Response:
                     point["hall"] += amount
                 elif category == "Доставка":
                     point["delivery"] += amount
+                elif category == "Приложение":
+                    point["app"] += amount
+                elif category == "Киоск":
+                    point["kiosk"] += amount
             return points
 
         chart_current_points = chart_points(chart_current, date_from)
@@ -1844,10 +1893,10 @@ async def sales_dashboard(request: web.Request) -> web.Response:
             "points": [
                 {
                     "label": f"{i:02d}:00" if days == 1 else str(date_from + timedelta(days=i)),
-                    **chart_current_points.get(i, {"total": 0.0, "hall": 0.0, "delivery": 0.0}),
+                    **chart_current_points.get(i, {"total": 0.0, "hall": 0.0, "delivery": 0.0, "app": 0.0, "kiosk": 0.0}),
                     "has_data": i in chart_current_points,
                     "previous_has_data": i in chart_previous_points,
-                    "previous": chart_previous_points.get(i, {"total": 0.0, "hall": 0.0, "delivery": 0.0}),
+                    "previous": chart_previous_points.get(i, {"total": 0.0, "hall": 0.0, "delivery": 0.0, "app": 0.0, "kiosk": 0.0}),
                 }
                 for i in range(chart_length)
             ],

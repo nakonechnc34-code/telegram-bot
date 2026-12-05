@@ -309,6 +309,10 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch, tmp_path):
             await call(sales.sales_order_type_settings, {"action":"save","mapping":{"Cash":"Приложение","App":"Киоск"}}, admin)
             new_channels = await call(sales.sales_dashboard, {"period":"1d"})
             assert new_channels["overview"]["total_sales"] == 1000
+            points = [p for p in new_channels["turnover_chart"]["points"] if p["has_data"]]
+            assert sum(p["app"] for p in points) == 800
+            assert sum(p["kiosk"] for p in points) == 200
+            assert sum(p["hall"] + p["delivery"] for p in points) == 0
             channel_rows = {row["type"]:row for row in new_channels["by_order_type"]}
             assert channel_rows["Приложение"]["sales"] == 800 and channel_rows["Приложение"]["has_activity"] is True
             assert channel_rows["Киоск"]["sales"] == 200 and channel_rows["Киоск"]["has_activity"] is True

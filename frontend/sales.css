@@ -199,7 +199,6 @@ button:focus-visible,input:focus-visible,select:focus-visible,[tabindex]:focus-v
 .sidebar .nav-link.active{
   background:var(--red-soft);
   color:var(--red-dark);
-  box-shadow:inset 3px 0 var(--red);
 }
 .sidebar-bottom{margin-top:auto;padding:12px 0 0;border-top:1px solid var(--line)}
 .mobile-menu,.sidebar-close,.sidebar-backdrop{display:none}

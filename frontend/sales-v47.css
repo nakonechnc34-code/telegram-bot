@@ -794,3 +794,86 @@ body {
 }
 .v47-overview .v47-channel-list .v47-channel-row[data-v47-channel="app"] i,
 .v47-overview .v47-channel-list .v47-channel-row[data-v47-channel="kiosk"] i{flex:none}
+
+/* Каталог: три смысловые группы вместо повторов в боковой навигации. */
+.sales-report-hub{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;align-items:start}
+.sales-report-hub .sales-report-group{margin:0;padding:16px;min-width:0}
+.sales-report-group-heading{display:grid;gap:4px;padding:2px 2px 15px}
+.sales-report-group-heading h3{margin:0;font-size:17px}
+.sales-report-group-heading span{font-size:13px;color:#625c63}
+.sales-report-catalog.sales-report-hub .executive-report-row{display:grid;grid-template-columns:minmax(0,1fr) 44px;gap:4px;border:0;border-top:1px solid #eae6e5;border-radius:0}
+.sales-report-hub .sales-report-catalog-row{display:flex;flex-direction:column;align-items:flex-start;justify-content:center;text-align:left;gap:5px;min-height:84px;padding:8px 8px 8px 4px;line-height:1.35}
+.sales-report-catalog.sales-report-hub .sales-report-catalog-row strong{font-size:14px;padding-right:0}
+.sales-report-hub .sales-report-description{display:block;font-size:13px;white-space:normal;line-height:1.4;color:#625c63}
+.sales-report-catalog.sales-report-hub .executive-report-star{position:static;width:42px;min-height:44px;align-self:center}
+@media(max-width:1050px){.sales-report-hub{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:680px){.sales-report-hub{grid-template-columns:1fr}}
+
+/* Final visual adjustments discussed after the first combined preview. */
+.v47-overview .sales-compact-kpis .sales-v2-kpi[data-executive-card="sales"]:nth-child(n){
+ position:relative;display:flex;flex-direction:column;justify-content:center;align-items:flex-start;
+ padding:clamp(16px,1.8vw,25px);gap:8px;
+ border:1px solid #dfe6ee;border-radius:14px;
+ background:linear-gradient(155deg,#f3f7fc 0%,#fbfcfe 53%,#fff 100%);
+ box-shadow:none;
+}
+.v47-overview .sales-v2-kpi[data-executive-card="sales"] .sales-v2-kpi-heading{
+ position:static;inline-size:auto;block-size:auto;overflow:visible;clip-path:none;white-space:normal;
+ color:#3e516b;font-size:14px;font-weight:650;
+}
+.v47-overview .sales-v2-kpi[data-executive-card="sales"] .sales-v2-kpi-heading>span:first-child{display:none}
+.v47-overview .sales-v2-kpi[data-executive-card="sales"]>strong{
+ color:#162640;font-size:clamp(30px,3.8vw,54px);line-height:1.04;letter-spacing:-.055em;font-variant-numeric:tabular-nums;
+}
+.v47-overview .sales-v2-kpi[data-executive-card="sales"] .v47-turnover-comparison{
+ width:100%;margin-top:5px;padding-top:10px;border-color:#e1e8f0;
+}
+.v47-overview .v47-donut-wrap{gap:clamp(9px,1.3vw,16px)}
+.v47-overview .v47-donut{width:clamp(82px,7vw,106px);height:auto;aspect-ratio:1}
+.v47-overview .v47-donut>div{width:76%;height:76%}
+.v47-overview .v47-donut b{font-size:clamp(16px,1.6vw,23px);line-height:1;letter-spacing:-.035em;white-space:nowrap}
+.v47-overview .v47-donut small{display:none}
+.v47-overview .v47-ranking .v47-ranking-toolbar{padding-block-end:6px}
+.v47-overview .v47-ranking .sales-section-heading{padding-block-end:10px}
+.v47-overview .v47-ranking-table th,.v47-overview .v47-ranking-table td{padding-block:7px;line-height:1.3}
+.v47-overview .v47-ranking-table .v47-restaurant-link{min-height:26px}
+.v47-overview .v47-ranking-table tbody td:nth-child(4){font-weight:680}
+@media(min-width:1051px){
+ .v47-overview .v47-ranking .v47-ranking-toolbar{padding-block-start:0}
+ .v47-overview .v47-ranking-table th:first-child{width:34%}
+}
+@media(max-width:600px){
+ .v47-overview .v47-ranking-table .v47-restaurant-link{min-height:36px}
+}
+
+/* Native table and original controls; no new summary component. */
+.v47-overview .v47-ranking{width:min(100%,850px)!important;max-width:850px!important;justify-self:start}
+.v47-overview .v47-ranking-table{width:100%;table-layout:fixed}
+.v47-overview .v47-ranking-table th:first-child{width:24%}
+.v47-overview .v47-ranking-table th:nth-child(2){width:18%}
+.v47-overview .v47-ranking-table th:nth-child(3){width:18%}
+.v47-overview .v47-ranking-table th:nth-child(4){width:20%}
+.v47-overview .v47-ranking-table th:nth-child(5){width:20%}
+.v47-overview .v47-ranking-table :is(td,th){padding:8px 12px}
+.v47-overview .v47-ranking-table th:first-child button{white-space:normal}
+.v47-overview .v47-ranking-table :is(td,th):last-child{padding-inline-end:18px}
+@media(max-width:600px){
+ .v47-overview .v47-ranking-table{min-width:0!important}
+ .v47-overview .v47-ranking-table th:first-child{width:28%}
+ .v47-overview .v47-ranking-table th:nth-child(2){width:18%}
+ .v47-overview .v47-ranking-table th:nth-child(3){width:18%}
+ .v47-overview .v47-ranking-table th:nth-child(4){width:17%}
+ .v47-overview .v47-ranking-table th:nth-child(5){width:19%}
+ .v47-overview .v47-ranking-table :is(td,th){padding:7px 4px;font-size:10px}
+ .v47-overview .v47-ranking-table :is(td,th):last-child{padding-inline-end:7px}
+ .v47-overview .v47-ranking-table .v47-rank-delta{font-size:10px;padding-inline:3px}
+ .v47-overview .v47-ranking-table .v47-rank-index{display:none}
+}
+
+.v47-overview .v47-ranking-table .v47-delta-amount.positive{color:#17664b}
+.v47-overview .v47-ranking-table .v47-delta-amount.negative{color:#a62339}
+
+.workspace[data-sales-view=ratings] #sales-topbar-filters{display:none}
+.sales-rating-preview .rating-preview-rows{overflow:auto}
+.sales-rating-preview .rating-preview-rows :is(th,td){white-space:normal;overflow-wrap:anywhere}
+.sales-rating-preview .rating-preview-rows :is(th,td):last-child{text-align:right;font-variant-numeric:tabular-nums}

@@ -674,43 +674,80 @@ function openWorkspaceUserCard(user) {
 }
 
 async function openAddUser() {
-    let restaurants = [], positions = [], citizens = [];
+    if (!hasPerm('users_create')) return;
+    const token=getToken(), revision=workspaceFormRevision;
+    let restaurants, positions, citizens;
     try {
-        const r = await api('/api/admin/restaurants', {}); restaurants = (r.restaurants || []).filter(r => r.force_status !== 'closed' && String(r.key || '').trim().toLowerCase() !== 'office' && String(r.name || '').trim().toLocaleLowerCase('ru') !== 'офис');
-        const p = await api('/api/admin/positions', {}); positions = (p.positions || []).filter(x => !x.is_archived);
-        const c = await api('/api/admin/citizenships', {}); citizens = c.citizenships || [];
-    } catch (e) {}
+        const [r,p,c] = await Promise.all([
+            api('/api/admin/restaurants', {}), api('/api/admin/positions', {}), api('/api/admin/citizenships', {})
+        ]);
+        restaurants=(r.restaurants||[]).filter(r=>r.force_status!=='closed'&&String(r.key||'').trim().toLowerCase()!=='office'&&String(r.name||'').trim().toLocaleLowerCase('ru')!=='офис');
+        positions=(p.positions||[]).filter(x=>!x.is_archived);
+        citizens=c.citizenships||[];
+    } catch (e) {
+        if(token===getToken()&&revision===workspaceFormRevision&&!['unauthorized','fired'].includes(e.message))
+            toast('Не удалось загрузить справочники. Откройте форму ещё раз.', 'error');
+        return;
+    }
+    if(token!==getToken()||revision!==workspaceFormRevision||!hasPerm('users_create')||$('page-content').dataset.page!=='users')return;
 
     openModal('Добавить сотрудника', `
-        <div class="form-group"><label>ФИО</label><input class="form-input" id="user-full-name" placeholder="Иванов Иван Иванович"></div>
-        <div class="form-group"><label>Пароль</label><input class="form-input" id="user-password" type="password"></div>
-        <div class="form-row" style="display:grid;grid-template-columns:1fr 1fr;gap:16px;">
-            <div class="form-group"><label>Телефон</label><input class="form-input" id="user-phone"></div>
-            <div class="form-group"><label>Дата рождения</label><input class="form-input" id="user-birth" placeholder="ДД.ММ.ГГГГ"></div>
-        </div>
-        <div class="form-row" style="display:grid;grid-template-columns:1fr 1fr;gap:16px;">
-            <div class="form-group"><label>Должность</label><select class="form-select" id="user-position">${positions.map(p=>`<option value="${esc(p.name)}">${esc(p.name)}</option>`).join('')}</select></div>
-            <div class="form-group"><label>Ресторан</label><select class="form-select" id="user-restaurant"><option value="">—</option>${restaurants.map(r=>`<option value="${esc(r.key)}">${esc(r.name)}</option>`).join('')}</select></div>
-        </div>
-        <div class="form-row" style="display:grid;grid-template-columns:1fr 1fr;gap:16px;">
-            <div class="form-group"><label>Гражданство</label><select class="form-select" id="user-citizen">${citizens.map(c=>`<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></div>
-            <div class="form-group"><label>Дата трудоустройства</label><input class="form-input" id="user-hire" type="date"></div>
-        </div>
-        <div class="form-row" style="display:grid;grid-template-columns:1fr 1fr;gap:16px;">
-            <div class="form-group"><label>Табельный номер</label><input class="form-input" id="user-persnum" placeholder="Например: 1024"></div>
-            <div class="form-group"><label>Тип оплаты</label><select class="form-select" id="user-payment"><option value="hourly">Почасовая</option><option value="fixed">Фиксированный оклад</option></select></div>
-        </div>
-        <p id="user-guest-info" class="form-hint" hidden>Тайный гость получит доступ только к WOKKER CONTROL. Административные права не выдаются.</p>
-        <div class="form-hint" id="user-error"></div>
-    `, `<button class="btn btn--ghost" onclick="closeModal()">Отмена</button><button class="btn btn--primary" id="user-save">Создать</button>`);
-
+        <form id="user-create-form" class="user-create-form" novalidate>
+            <p class="user-create-intro">Заполните карточку. Поля со звёздочкой обязательны.</p>
+            <div class="user-create-grid">
+                <section class="user-create-section" aria-labelledby="user-create-personal">
+                    <h4 id="user-create-personal"><span aria-hidden="true">01</span> Личные данные</h4>
+                    <div class="form-group"><label for="user-full-name">ФИО <span class="user-create-required" aria-hidden="true">*</span></label><input class="form-input" id="user-full-name" placeholder="Иванов Иван Иванович" autocomplete="off" required aria-describedby="user-full-name-error"><small id="user-full-name-error" class="user-create-field-error" hidden>Введите ФИО сотрудника</small></div>
+                    <div class="user-create-pair">
+                        <div class="form-group"><label for="user-phone">Телефон</label><input class="form-input" id="user-phone" type="tel" autocomplete="off" placeholder="+7"></div>
+                        <div class="form-group"><label for="user-birth">Дата рождения</label><input class="form-input" id="user-birth" autocomplete="off" placeholder="ДД.ММ.ГГГГ"></div>
+                    </div>
+                    <div class="form-group"><label for="user-citizen">Гражданство</label><select class="form-select" id="user-citizen">${citizens.map(c=>`<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}</select></div>
+                </section>
+                <section class="user-create-section" aria-labelledby="user-create-work">
+                    <h4 id="user-create-work"><span aria-hidden="true">02</span> Работа</h4>
+                    <div class="user-create-pair">
+                        <div class="form-group"><label for="user-position">Должность</label><select class="form-select" id="user-position">${positions.map(p=>`<option value="${esc(p.name)}">${esc(p.name)}</option>`).join('')}</select></div>
+                        <div class="form-group"><label for="user-restaurant">Ресторан</label><select class="form-select" id="user-restaurant"><option value="">Не выбран</option>${restaurants.map(r=>`<option value="${esc(r.key)}">${esc(r.name)}</option>`).join('')}</select></div>
+                        <div class="form-group"><label for="user-hire">Дата трудоустройства</label><input class="form-input" id="user-hire" type="date"></div>
+                        <div class="form-group"><label for="user-persnum">Табельный номер</label><input class="form-input" id="user-persnum" autocomplete="off" placeholder="Например: 1024"></div>
+                    </div>
+                    <div class="form-group"><label for="user-payment">Тип оплаты</label><select class="form-select" id="user-payment"><option value="hourly">Почасовая</option><option value="fixed">Фиксированный оклад</option></select></div>
+                </section>
+            </div>
+            <section class="user-create-section user-create-access" aria-labelledby="user-create-access">
+                <div><h4 id="user-create-access"><span aria-hidden="true">03</span> Вход в систему</h4>
+                <p class="form-hint">Права к платформам настраиваются отдельно.</p></div>
+                <div class="form-group"><label for="user-password">Пароль <span class="user-create-required" aria-hidden="true">*</span></label><input class="form-input" id="user-password" type="password" autocomplete="new-password" required aria-describedby="user-password-error"><small id="user-password-error" class="user-create-field-error" hidden>Задайте пароль сотрудника</small></div>
+                <p id="user-guest-info" class="user-create-notice" hidden>Тайный гость получит доступ только к WOKKER CONTROL. Административные права не выдаются.</p>
+            </section>
+            <p class="user-create-error" id="user-error" role="alert"></p>
+        </form>
+    `, `<button class="btn btn--ghost" type="button" id="user-create-cancel">Отмена</button><button class="btn btn--primary" type="submit" form="user-create-form" id="user-save">Создать сотрудника</button>`, {wide:true});
+    $('modal-box').classList.add('user-create-modal');
+    const form=$('user-create-form'), save=$('user-save'), errEl=$('user-error'), fullName=$('user-full-name'), password=$('user-password');
     const guestInfo = () => { $('user-guest-info').hidden = $('user-position').value.trim().toLocaleLowerCase('ru') !== 'тайный гость'; };
     $('user-position').addEventListener('change',guestInfo); guestInfo();
-    $('user-save').addEventListener('click', async () => {
-        const errEl = $('user-error'); errEl.textContent = '';
-        const fn = $('user-full-name').value.trim();
-        const pw = $('user-password').value;
-        if (!fn || !pw) { errEl.textContent = 'Заполните ФИО и пароль'; return; }
+    $('user-create-cancel').addEventListener('click',closeModal);
+    function setFieldError(field, invalid){
+        field.setAttribute('aria-invalid',String(invalid));
+        $(field.id+'-error').hidden=!invalid;
+    }
+    for(const field of [fullName,password])field.addEventListener('input',()=>{
+        if(field.value.trim()&&field.getAttribute('aria-invalid')==='true')setFieldError(field,false);
+    });
+    let pending=false;
+    const isCurrent=()=>form.isConnected&&$('modal-overlay').classList.contains('show')&&getToken()===token;
+    fullName.focus();
+    form.addEventListener('submit',async event=>{
+        event.preventDefault();
+        if(pending||!isCurrent())return;
+        errEl.textContent='';
+        const fn=fullName.value.trim(),pw=password.value;
+        setFieldError(fullName,!fn);setFieldError(password,!pw);
+        if(!fn||!pw){(!fn?fullName:password).focus();return;}
+        pending=true;
+        form.setAttribute('aria-busy','true');save.disabled=true;save.textContent='Создаю…';
         try {
             await api('/api/admin/user/create', {
                 full_name: fn, password: pw, phone: $('user-phone').value.trim(),
@@ -719,9 +756,13 @@ async function openAddUser() {
                 hire_date: $('user-hire').value, personnel_number: $('user-persnum').value.trim(),
                 payment_type: $('user-payment').value
             });
+            if(token!==getToken())return;
             clearCache();
-            toast('Сотрудник создан', 'success'); closeModal(); loadUsers();
-        } catch (e) { errEl.textContent = 'Ошибка: ' + e.message; }
+            toast('Сотрудник создан', 'success');
+            if(isCurrent()) { password.value='';closeModal(); }
+            if($('page-content').dataset.page==='users')loadUsers();
+        } catch (e) { if(isCurrent())errEl.textContent='Ошибка: '+e.message; }
+        finally { if(isCurrent()){pending=false;form.removeAttribute('aria-busy');save.disabled=false;save.textContent='Создать сотрудника';} }
     });
 }
 

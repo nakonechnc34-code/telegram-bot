@@ -47,6 +47,7 @@ def database(monkeypatch):
                     is_admin boolean,is_super_admin boolean,is_fired boolean);
                 CREATE TABLE restaurants(key text PRIMARY KEY,name text,territory_manager_id bigint,force_status text);
                 CREATE TABLE positions(id integer PRIMARY KEY,name text,is_archived boolean);
+                CREATE TABLE control_guest_identity_history(user_id bigint NOT NULL,full_name text NOT NULL,login text NOT NULL);
                 INSERT INTO restaurants VALUES ('a','A',1,'open'),('b','B',2,'open'),
                     ('closed','C',1,'closed'),('office','Офис',1,'open');
                 INSERT INTO users VALUES
@@ -142,3 +143,14 @@ def test_history_failure_rolls_back_day(database):
 def test_unstaffed_day_can_be_saved(database):
     assert store.save_day(1,"a",MONDAY,0,[])["revision"] == 1
     assert store.read_week(1,"a",MONDAY)[0]["shifts"] == []
+
+
+def test_previous_restricted_identity_cannot_be_scheduled_or_overwritten(database):
+    store.save_day(1,"a",MONDAY,0,[shift()])
+    with database() as conn, conn.cursor() as cur:
+        cur.execute("INSERT INTO control_guest_identity_history VALUES (5,'Synthetic','synthetic')")
+    with pytest.raises(store.ScheduleConflict):
+        store.save_day(1,"a",MONDAY,1,[])
+    with pytest.raises(store.ScheduleInvalid):
+        store.save_day(1,"a",date(2026,12,8),0,[shift()])
+    assert store.read_week(1,"a",MONDAY)[0]["revision"] == 1

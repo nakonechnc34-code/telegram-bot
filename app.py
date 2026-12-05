@@ -214,6 +214,7 @@ def run_migrations():
                 cur.execute((migrations / "041_sales_hall_plans.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "042_sales_iiko_replaced_records.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "043_schedule.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "044_sales_rating_goals.sql").read_text(encoding="utf-8"))
                 cur.execute("SELECT 1 FROM users LIMIT 1")
                 if cur.fetchone() is None:
                     if not config.LOGIN_RE.fullmatch(config.ADMIN_LOGIN):
@@ -798,3 +799,4 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
+

@@ -127,3 +127,84 @@ def calculate_rating(restaurants) -> dict:
                    "percent": round(float(Fraction(100*fact, plan)), 1) if plan else None,
                    "matched": len(eligible), "total": len(restaurants)},
     }
+
+
+
+def shared_goal_view(*, scope, selected, days, daily_goal, daily_facts):
+    """Produce the employee-facing rating from already authorized, complete daily facts.
+
+    scope maps stable restaurant keys to display names. An absent key/day fact means
+    unknown, never zero. Only snapshots verified for the configured cash channel
+    and the requested category may be passed here; never call iiko on this path.
+    """
+    from datetime import date, timedelta
+
+    if type(days) not in (tuple, list) or not 1 <= len(days) <= 367:
+        raise ValueError("Недопустимый период.")
+    if any(type(day) is not date for day in days) or any(
+        after - before != timedelta(days=1) for before, after in zip(days, days[1:])
+    ):
+        raise ValueError("Период должен содержать последовательные даты.")
+    if daily_goal is not None and (type(daily_goal) is not int or not 1 <= daily_goal <= 100000):
+        raise ValueError("Цель должна быть положительным целым числом.")
+    if type(selected) not in (list, tuple) or len(selected) > 500 or any(
+        type(key) is not str or not key or len(key) > 150 for key in selected
+    ) or len(set(selected)) != len(selected):
+        raise ValueError("Некорректный выбор ресторанов.")
+    # An empty *requested* selection means all authorized restaurants. An
+    # unauthorized explicit selection must not silently revert to all.
+    keys = list(selected) if selected else list(scope)
+    if any(key not in scope for key in keys):
+        raise PermissionError("Ресторан недоступен.")
+    goal = None if daily_goal is None else daily_goal * len(days)
+    rows = []
+    for key in keys:
+        values = [daily_facts.get((key, day)) for day in days]
+        if any(value is not None and (type(value) is not int or abs(value) > 10000000) for value in values):
+            raise ValueError("Данные продаж за день некорректны.")
+        total = None if any(value is None for value in values) else sum(values)
+        rows.append({"key": key, "name": scope[key], "fact": total})
+    rows.sort(key=lambda row: (row["fact"] is None, -(row["fact"] or 0), row["name"].casefold(), row["key"]))
+    return {"period_goal": goal, "rows": rows}
+
+
+def verified_cash_fact(rows, *, complete, allowed_product_ids, cash_source):
+    """Project a verified, deduplicated report for one restaurant/day into a count.
+
+    rows are grouped by stable product ID and the *same* iiko source dimension.
+    A verified zero is valid, including when a complete report has no matching
+    products. Fractional category totals are deliberately not silently rounded.
+    """
+    from decimal import Decimal
+    if complete is not True:
+        return None
+    if type(cash_source) is not str or not cash_source.strip() or cash_source != cash_source.strip():
+        raise ValueError("Не настроено точное значение кассового канала.")
+    products = {_id(key) for key in allowed_product_ids}
+    if not products or type(rows) not in (list, tuple) or len(rows) > 100000:
+        raise ValueError("Нет настроенной категории или отчёт неполный.")
+    seen = set()
+    total = Decimal(0)
+    for row in rows:
+        try:
+            if type(row) is not dict:
+                raise ValueError
+            item, source, quantity = _id(row["product_id"]), row["source"], row["quantity"]
+            if type(source) is not str or not source or source != source.strip():
+                raise ValueError
+            if type(quantity) not in (Decimal, int):
+                raise ValueError
+            value = Decimal(quantity)
+            if not value.is_finite() or abs(value) > 10000000:
+                raise ValueError
+            identity = (item, source)
+            if identity in seen:
+                raise ValueError
+        except (KeyError, ValueError, TypeError, ArithmeticError):
+            raise ValueError("Некорректные или повторяющиеся строки отчёта iiko.") from None
+        seen.add(identity)
+        if item in products and source == cash_source:
+            total += value
+    if total != total.to_integral_value() or abs(total) > 10000000:
+        raise ValueError("Количество в категории нельзя безопасно показать целым числом.")
+    return int(total)

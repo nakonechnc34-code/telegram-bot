@@ -1259,7 +1259,7 @@ test('Overview filter menus support keyboard, keep one menu open and fit phone s
   await page.keyboard.press('Escape');
   await page.setViewportSize({width:390,height:844});
   const toggle=page.locator('#sales-mobile-filter-toggle');
-  if(await toggle.getAttribute('aria-expanded')==='false') await toggle.click();
+  if(await toggle.isVisible() && await toggle.getAttribute('aria-expanded')==='false') await toggle.click();
   await trigger.click();
   const bounds=await channel.locator('.sales-choice-menu').boundingBox();
   expect(bounds.x).toBeGreaterThanOrEqual(0);

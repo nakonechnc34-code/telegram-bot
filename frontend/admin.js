@@ -41,9 +41,25 @@ function toast(text, type) {
     const el = document.createElement('div');
     el.className = 'toast' + (type ? ' ' + type : '');
     el.textContent = text;
+    el.setAttribute('role', type === 'error' ? 'alert' : 'status');
     container.appendChild(el);
-    setTimeout(() => { el.style.opacity = '0'; el.style.transition = 'opacity 0.3s'; }, 2600);
+    setTimeout(() => el.classList.add('toast-exiting'), 2600);
     setTimeout(() => el.remove(), 3000);
+}
+
+function beginAdminSave(button, pendingText='Сохраняю…') {
+    if (!button?.isConnected || button.disabled) return null;
+    const label=button.textContent;
+    button.disabled=true;
+    button.classList.add('workspace-save-pending');
+    button.setAttribute('aria-busy','true');
+    button.textContent=pendingText;
+    return ()=>{
+        button.disabled=false;
+        button.classList.remove('workspace-save-pending');
+        button.removeAttribute('aria-busy');
+        button.textContent=label;
+    };
 }
 
 function fmtDate(iso, withTime) {
@@ -674,43 +690,82 @@ function openWorkspaceUserCard(user) {
 }
 
 async function openAddUser() {
-    let restaurants = [], positions = [], citizens = [];
+    if (!hasPerm('users_create')) return;
+    const token=getToken(), revision=workspaceFormRevision;
+    let restaurants, positions, citizens;
     try {
-        const r = await api('/api/admin/restaurants', {}); restaurants = (r.restaurants || []).filter(r => r.force_status !== 'closed' && String(r.key || '').trim().toLowerCase() !== 'office' && String(r.name || '').trim().toLocaleLowerCase('ru') !== 'офис');
-        const p = await api('/api/admin/positions', {}); positions = (p.positions || []).filter(x => !x.is_archived);
-        const c = await api('/api/admin/citizenships', {}); citizens = c.citizenships || [];
-    } catch (e) {}
+        const [r,p,c] = await Promise.all([
+            api('/api/admin/restaurants', {}), api('/api/admin/positions', {}), api('/api/admin/citizenships', {})
+        ]);
+        restaurants=(r.restaurants||[]).filter(r=>r.force_status!=='closed'&&String(r.key||'').trim().toLowerCase()!=='office'&&String(r.name||'').trim().toLocaleLowerCase('ru')!=='офис');
+        positions=(p.positions||[]).filter(x=>!x.is_archived);
+        citizens=c.citizenships||[];
+    } catch (e) {
+        if(token===getToken()&&revision===workspaceFormRevision&&!['unauthorized','fired'].includes(e.message))
+            toast('Не удалось загрузить справочники. Откройте форму ещё раз.', 'error');
+        return;
+    }
+    if(token!==getToken()||revision!==workspaceFormRevision||!hasPerm('users_create')||$('page-content').dataset.page!=='users')return;
 
     openModal('Добавить сотрудника', `
-        <div class="form-group"><label>ФИО</label><input class="form-input" id="user-full-name" placeholder="Иванов Иван Иванович"></div>
-        <div class="form-group"><label>Пароль</label><input class="form-input" id="user-password" type="password"></div>
-        <div class="form-row" style="display:grid;grid-template-columns:1fr 1fr;gap:16px;">
-            <div class="form-group"><label>Телефон</label><input class="form-input" id="user-phone"></div>
-            <div class="form-group"><label>Дата рождения</label><input class="form-input" id="user-birth" placeholder="ДД.ММ.ГГГГ"></div>
-        </div>
-        <div class="form-row" style="display:grid;grid-template-columns:1fr 1fr;gap:16px;">
-            <div class="form-group"><label>Должность</label><select class="form-select" id="user-position">${positions.map(p=>`<option value="${esc(p.name)}">${esc(p.name)}</option>`).join('')}</select></div>
-            <div class="form-group"><label>Ресторан</label><select class="form-select" id="user-restaurant"><option value="">—</option>${restaurants.map(r=>`<option value="${esc(r.key)}">${esc(r.name)}</option>`).join('')}</select></div>
-        </div>
-        <div class="form-row" style="display:grid;grid-template-columns:1fr 1fr;gap:16px;">
-            <div class="form-group"><label>Гражданство</label><select class="form-select" id="user-citizen">${citizens.map(c=>`<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></div>
-            <div class="form-group"><label>Дата трудоустройства</label><input class="form-input" id="user-hire" type="date"></div>
-        </div>
-        <div class="form-row" style="display:grid;grid-template-columns:1fr 1fr;gap:16px;">
-            <div class="form-group"><label>Табельный номер</label><input class="form-input" id="user-persnum" placeholder="Например: 1024"></div>
-            <div class="form-group"><label>Тип оплаты</label><select class="form-select" id="user-payment"><option value="hourly">Почасовая</option><option value="fixed">Фиксированный оклад</option></select></div>
-        </div>
-        <p id="user-guest-info" class="form-hint" hidden>Тайный гость получит доступ только к WOKKER CONTROL. Административные права не выдаются.</p>
-        <div class="form-hint" id="user-error"></div>
-    `, `<button class="btn btn--ghost" onclick="closeModal()">Отмена</button><button class="btn btn--primary" id="user-save">Создать</button>`);
-
+        <form id="user-create-form" class="user-create-form" novalidate>
+            <p class="user-create-intro">Заполните карточку. Поля со звёздочкой обязательны.</p>
+            <div class="user-create-grid">
+                <section class="user-create-section" aria-labelledby="user-create-personal">
+                    <h4 id="user-create-personal"><span aria-hidden="true">01</span> Личные данные</h4>
+                    <div class="form-group"><label for="user-full-name">ФИО <span class="user-create-required" aria-hidden="true">*</span></label><input class="form-input" id="user-full-name" placeholder="Иванов Иван Иванович" autocomplete="off" required aria-describedby="user-full-name-error"><small id="user-full-name-error" class="user-create-field-error" hidden>Введите ФИО сотрудника</small></div>
+                    <div class="user-create-pair">
+                        <div class="form-group"><label for="user-phone">Телефон</label><input class="form-input" id="user-phone" type="tel" autocomplete="off" placeholder="+7"></div>
+                        <div class="form-group"><label for="user-birth">Дата рождения</label><input class="form-input" id="user-birth" autocomplete="off" placeholder="ДД.ММ.ГГГГ"></div>
+                    </div>
+                    <div class="form-group"><label for="user-citizen">Гражданство</label><select class="form-select" id="user-citizen">${citizens.map(c=>`<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}</select></div>
+                </section>
+                <section class="user-create-section" aria-labelledby="user-create-work">
+                    <h4 id="user-create-work"><span aria-hidden="true">02</span> Работа</h4>
+                    <div class="user-create-pair">
+                        <div class="form-group"><label for="user-position">Должность</label><select class="form-select" id="user-position">${positions.map(p=>`<option value="${esc(p.name)}">${esc(p.name)}</option>`).join('')}</select></div>
+                        <div class="form-group"><label for="user-restaurant">Ресторан</label><select class="form-select" id="user-restaurant"><option value="">Не выбран</option>${restaurants.map(r=>`<option value="${esc(r.key)}">${esc(r.name)}</option>`).join('')}</select></div>
+                        <div class="form-group"><label for="user-hire">Дата трудоустройства</label><input class="form-input" id="user-hire" type="date"></div>
+                        <div class="form-group"><label for="user-persnum">Табельный номер</label><input class="form-input" id="user-persnum" autocomplete="off" placeholder="Например: 1024"></div>
+                    </div>
+                    <div class="form-group"><label for="user-payment">Тип оплаты</label><select class="form-select" id="user-payment"><option value="hourly">Почасовая</option><option value="fixed">Фиксированный оклад</option></select></div>
+                </section>
+            </div>
+            <section class="user-create-section user-create-access" aria-labelledby="user-create-access">
+                <div><h4 id="user-create-access"><span aria-hidden="true">03</span> Вход в систему</h4>
+                <p class="form-hint">Права к платформам настраиваются отдельно.</p></div>
+                <div class="form-group"><label for="user-password">Пароль <span class="user-create-required" aria-hidden="true">*</span></label><input class="form-input" id="user-password" type="password" autocomplete="new-password" required aria-describedby="user-password-error"><small id="user-password-error" class="user-create-field-error" hidden>Задайте пароль сотрудника</small></div>
+                <p id="user-guest-info" class="user-create-notice" hidden>Тайный гость получит доступ только к WOKKER CONTROL. Административные права не выдаются.</p>
+            </section>
+            <p class="user-create-error" id="user-error" role="alert"></p>
+        </form>
+    `, `<p class="user-create-ready" id="user-create-ready" role="status" hidden>✓ Обязательные поля заполнены</p><button class="btn btn--ghost" type="button" id="user-create-cancel">Отмена</button><button class="btn btn--primary" type="submit" form="user-create-form" id="user-save">Создать сотрудника</button>`, {wide:true});
+    $('modal-box').classList.add('user-create-modal');
+    const form=$('user-create-form'), save=$('user-save'), errEl=$('user-error'), fullName=$('user-full-name'), password=$('user-password');
     const guestInfo = () => { $('user-guest-info').hidden = $('user-position').value.trim().toLocaleLowerCase('ru') !== 'тайный гость'; };
     $('user-position').addEventListener('change',guestInfo); guestInfo();
-    $('user-save').addEventListener('click', async () => {
-        const errEl = $('user-error'); errEl.textContent = '';
-        const fn = $('user-full-name').value.trim();
-        const pw = $('user-password').value;
-        if (!fn || !pw) { errEl.textContent = 'Заполните ФИО и пароль'; return; }
+    $('user-create-cancel').addEventListener('click',closeModal);
+    function setFieldError(field, invalid){
+        field.setAttribute('aria-invalid',String(invalid));
+        $(field.id+'-error').hidden=!invalid;
+    }
+    for(const field of [fullName,password])field.addEventListener('input',()=>{
+        if(field.value.trim()&&field.getAttribute('aria-invalid')==='true')setFieldError(field,false);
+    });
+    const ready=$('user-create-ready');
+    form.addEventListener('input',()=>{ready.hidden=!(fullName.value.trim()&&password.value);});
+    const isCurrent=()=>form.isConnected&&$('modal-overlay').classList.contains('show')&&getToken()===token;
+    fullName.focus();
+    form.addEventListener('submit',async event=>{
+        event.preventDefault();
+        if(save.disabled||!isCurrent())return;
+        errEl.textContent='';
+        const fn=fullName.value.trim(),pw=password.value;
+        setFieldError(fullName,!fn);setFieldError(password,!pw);
+        if(!fn||!pw){(!fn?fullName:password).focus();return;}
+        const reset=beginAdminSave(save, 'Создаю…');
+        if(!reset)return;
+        form.setAttribute('aria-busy','true');
         try {
             await api('/api/admin/user/create', {
                 full_name: fn, password: pw, phone: $('user-phone').value.trim(),
@@ -719,9 +774,13 @@ async function openAddUser() {
                 hire_date: $('user-hire').value, personnel_number: $('user-persnum').value.trim(),
                 payment_type: $('user-payment').value
             });
+            if(token!==getToken())return;
             clearCache();
-            toast('Сотрудник создан', 'success'); closeModal(); loadUsers();
-        } catch (e) { errEl.textContent = 'Ошибка: ' + e.message; }
+            toast('Сотрудник создан', 'success');
+            if(isCurrent()) { password.value='';closeModal(); }
+            if($('page-content').dataset.page==='users')loadUsers();
+        } catch (e) { if(isCurrent())errEl.textContent='Ошибка: '+e.message; }
+        finally { form.removeAttribute('aria-busy');reset(); }
     });
 }
 
@@ -769,7 +828,10 @@ async function openEditUser(uid) {
     };
     $('ed-position').addEventListener('change',refreshGuestControl);
     refreshGuestControl();
-    $('ed-save').addEventListener('click', async () => {
+    const editSave=$('ed-save'), editToken=getToken(), editRevision=workspaceFormRevision;
+    const editIsCurrent=()=>editSave.isConnected&&editToken===getToken()&&editRevision===workspaceFormRevision;
+    editSave.addEventListener('click', async () => {
+        if(!editIsCurrent()||editSave.disabled)return;
         const errEl = $('ed-error'); errEl.textContent = '';
         const updates = {
             full_name: $('ed-full-name').value.trim(),
@@ -786,11 +848,17 @@ async function openEditUser(uid) {
         const pw = $('ed-password').value; if (pw) updates.password = pw;
         if (isSuperAdmin() && !user.is_super_admin && $('ed-isadmin').checked!==!!user.is_admin) updates.is_admin = $('ed-isadmin').checked;
         if (guestSelected() && $('ed-guest-control')) updates.guest_control_access = $('ed-guest-control').checked;
+        const reset=beginAdminSave(editSave);
+        if(!reset)return;
         try {
             await api('/api/admin/user/update', { user_id: uid, updates });
+            if(editToken!==getToken())return;
             clearCache();
-            toast('Сохранено', 'success'); closeModal(); loadUsers();
-        } catch (e) { errEl.textContent = 'Ошибка: ' + e.message; }
+            toast('Сохранено', 'success');
+            if(editIsCurrent())closeModal();
+            if($('page-content').dataset.page==='users')loadUsers();
+        } catch (e) { if(editIsCurrent())errEl.textContent = 'Ошибка: ' + e.message; }
+        finally { reset(); }
     });
 }
 
@@ -956,11 +1024,16 @@ async function loadMedbooks(options = {}) {
 
 async function openEditMedbook(uid) {
     if (!hasPerm('medbook_edit')) { toast('Нет права', 'error'); return; }
+    const token=getToken(), revision=workspaceFormRevision, page=$('page-content').dataset.page;
     let user, medbook, doctors = [], tests = [], vaccines = [];
     try {
         const d = await api('/api/admin/medbook/get', { user_id: uid });
         user = d.user; medbook = d.medbook || {}; doctors = d.doctors || []; tests = d.tests || []; vaccines = d.vaccines || [];
-    } catch (e) { toast('Ошибка: ' + e.message, 'error'); return; }
+    } catch (e) {
+        if(token===getToken()&&revision===workspaceFormRevision)toast('Ошибка: ' + e.message, 'error');
+        return;
+    }
+    if(token!==getToken()||revision!==workspaceFormRevision||!hasPerm('medbook_edit')||$('page-content').dataset.page!==page)return;
 
     const renderSection = (list, source) => list.map(item => {
         const dateStr = (medbook[source] && medbook[source][item.id]) || '';
@@ -973,32 +1046,55 @@ async function openEditMedbook(uid) {
         return `<div class="form-group"><label for="${labelId}">${esc(item.name)}${item.required ? ' *' : ''}</label>
             <input id="${labelId}" class="form-input med-date" data-src="${source}" data-id="${Number(item.id)}" value="${esc(dateStr)}" placeholder="ДД.ММ.ГГГГ">
             ${isTest && item.validity_months === null ? '<div class="form-hint">Без срока действия</div>' : ''}
-            ${status ? `<div class="form-hint med-status ${item.required ? 'error' : ''}">${status}</div>` : ''}</div>`;
+            ${status ? `<div class="form-hint med-status ${item.required ? 'error' : ''}">${status}</div>` : ''}
+            <small class="form-hint admin-med-unsaved" hidden>Изменено, ещё не сохранено</small></div>`;
     }).join('');
 
+    const section=(title, list, source)=>`<section class="admin-med-section" aria-labelledby="admin-med-${source}">
+        <h4 id="admin-med-${source}">${title}</h4>
+        ${renderSection(list, source)||'<p class="form-hint">Нет записей в справочнике</p>'}
+    </section>`;
     openModal('Медкнижка: ' + (user.full_name||''), `
-        <div style="margin-bottom:20px; font-size:15px;"><strong>${esc(user.full_name||'—')}</strong> — ${esc(user.position||'')}</div>
-        <div class="form-hint" style="margin-bottom:12px; color:var(--primary);">Формат даты: ДД.ММ.ГГГГ</div>
-        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:20px;">
-            <div><h4 style="margin-bottom:12px;color:var(--primary); font-size:14px;">Врачи</h4>${renderSection(doctors, 'doctors')}</div>
-            <div><h4 style="margin-bottom:12px;color:var(--blue); font-size:14px;">Анализы</h4>${renderSection(tests, 'tests')}</div>
-            <div><h4 style="margin-bottom:12px;color:var(--green); font-size:14px;">Прививки</h4>${renderSection(vaccines, 'vaccines')}</div>
+        <div class="admin-med-caption">${esc(user.position||'Медицинские записи сотрудника')} · Формат даты: ДД.ММ.ГГГГ</div>
+        <div class="admin-med-grid" id="admin-med-edit">
+            ${section('Врачи',doctors,'doctors')}
+            ${section('Анализы',tests,'tests')}
+            ${section('Прививки',vaccines,'vaccines')}
         </div>
-        <div class="form-hint error" id="med-error"></div>
-    `, `<button class="btn btn--ghost" onclick="closeModal()">Отмена</button><button class="btn btn--primary" id="med-save">Сохранить</button>`);
-
-    $('med-save').addEventListener('click', async () => {
+        <p class="form-hint error" id="med-error" role="alert"></p>
+    `, `<button class="btn btn--ghost" onclick="closeModal()">Отмена</button><button class="btn btn--primary" id="med-save">Сохранить</button>`, {wide:true});
+    $('modal-box').classList.add('admin-med-modal');
+    const save=$('med-save'), fields=$('admin-med-edit'), editRevision=workspaceFormRevision;
+    const isCurrent=()=>save.isConnected&&editRevision===workspaceFormRevision&&token===getToken();
+    fields.querySelectorAll('.med-date').forEach(input=>{
+        const group=input.closest('.form-group'), previous=group.querySelector('.med-status');
+        const unsaved=group.querySelector('.admin-med-unsaved'), original=input.value.trim();
+        input.addEventListener('input',()=>{
+            const changed=input.value.trim()!==original;
+            if(previous)previous.hidden=changed;
+            unsaved.hidden=!changed;
+        });
+    });
+    fields.querySelector('.med-date')?.focus({preventScroll:true});
+    save.addEventListener('click', async () => {
+        if(!isCurrent()||save.disabled)return;
         const errEl = $('med-error'); errEl.textContent = '';
         const mb = { doctors: {}, tests: {}, vaccines: {} };
-        document.querySelectorAll('.med-date').forEach(inp => {
+        fields.querySelectorAll('.med-date').forEach(inp => {
             const src = inp.dataset.src, id = inp.dataset.id, val = inp.value.trim();
             if (val) { if (!mb[src]) mb[src] = {}; mb[src][id] = val; }
         });
+        const reset=beginAdminSave(save);
+        if(!reset)return;
         try {
             await api('/api/admin/medbook/save', { user_id: uid, medbook: mb });
+            if(token!==getToken())return;
             clearCache();
-            toast('Медкнижка сохранена', 'success'); closeModal(); loadMedbooks();
-        } catch (e) { errEl.textContent = 'Ошибка: ' + e.message; }
+            toast('Медкнижка сохранена', 'success');
+            if(isCurrent())closeModal();
+            if($('page-content').dataset.page==='medbooks')loadMedbooks();
+        } catch (e) { if(isCurrent())errEl.textContent = 'Ошибка: ' + e.message; }
+        finally { reset(); }
     });
 }
 
@@ -1066,7 +1162,8 @@ async function openMedReference(type, item = null) {
                 errEl.textContent = 'Выберите хотя бы одно гражданство'; return;
             }
         } else payload.required = $('med-dir-required').checked;
-        save.disabled = true;
+        const reset=beginAdminSave(save);
+        if(!reset)return;
         try {
             await api('/api/admin/medbook/reference/' + (item ? 'update' : 'add'), payload);
             clearCache();
@@ -1076,7 +1173,7 @@ async function openMedReference(type, item = null) {
         } catch (e) {
             errEl.textContent = e.message === 'invalid_citizenships'
                 ? 'Список гражданств изменился. Откройте настройки анализа заново.' : 'Ошибка: ' + e.message;
-        } finally { save.disabled = false; }
+        } finally { reset(); }
     });
 }
 

@@ -849,3 +849,114 @@ test('restaurant iiko and email tabs save separately and check the saved iiko pa
     {key:'r1',action:'read'},
   ]);
 });
+
+test('Create employee uses one accessible form and keeps values on a failed save', async ({page})=>{
+  await page.setViewportSize({width:1440,height:950});
+  await login(page);
+  await page.route('**/api/admin/restaurants', r=>r.fulfill({json:{restaurants:[
+    {key:'demo',name:'Беляево'}, {key:'old',name:'Закрытая точка',force_status:'closed'}, {key:'office',name:'Офис'},
+  ]}}));
+  await page.route('**/api/admin/positions', r=>r.fulfill({json:{positions:[{name:'Повар'},{name:'Тайный гость'},{name:'Архив',is_archived:true}]}}));
+  await page.route('**/api/admin/citizenships', r=>r.fulfill({json:{citizenships:[{id:7,name:'Россия'}]}}));
+  const attempts=[];
+  let release;
+  const gate=new Promise(resolve=>{release=resolve;});
+  await page.route('**/api/admin/user/create', async r=>{
+    attempts.push(r.request().postDataJSON());
+    if(attempts.length===1){await gate;return r.fulfill({status:409,json:{error:'Табельный номер уже используется'}});}
+    await r.fulfill({json:{success:true}});
+  });
+  await page.locator('.nav-item[data-page="users"]').click();
+  await page.getByRole('button',{name:'Добавить',exact:true}).click();
+  const form=page.locator('#user-create-form'), modal=page.locator('#modal-box');
+  await expect(modal.getByRole('heading',{name:'Добавить сотрудника'})).toBeVisible();
+  await expect(form.getByLabel('ФИО')).toBeFocused();
+  await expect(form.getByLabel('Ресторан').locator('option')).toHaveCount(2);
+  await expect(form.getByLabel('Должность').locator('option')).toHaveCount(2);
+  const button=modal.getByRole('button',{name:'Создать сотрудника'});
+  await button.click();
+  await expect(form.getByText('Введите ФИО сотрудника')).toBeVisible();
+  await expect(form.getByText('Задайте пароль сотрудника')).toBeVisible();
+  expect(attempts).toEqual([]);
+  await form.getByLabel('ФИО').fill('Тестов Алексей Петрович');
+  await form.getByLabel('Телефон').fill('+7 900 000 00 00');
+  await form.getByLabel('Дата рождения').fill('01.02.2000');
+  await form.getByLabel('Должность').selectOption({label:'Тайный гость'});
+  await expect(form.getByText(/получит доступ только к WOKKER CONTROL/)).toBeVisible();
+  await form.getByLabel('Должность').selectOption({label:'Повар'});
+  await expect(form.getByText(/получит доступ только к WOKKER CONTROL/)).toBeHidden();
+  await form.getByLabel('Ресторан').selectOption('demo');
+  await form.getByLabel('Дата трудоустройства').fill('2026-12-05');
+  await form.getByLabel('Табельный номер').fill('1024');
+  await form.getByLabel('Пароль').fill('sample-only-not-a-real-password');
+  await expect(modal.getByText('✓ Обязательные поля заполнены',{exact:true})).toBeVisible();
+  await form.getByLabel('Пароль').press('Enter');
+  await expect(modal.getByRole('button',{name:'Создаю…'})).toBeDisabled();
+  await form.getByLabel('Пароль').press('Enter');
+  expect(attempts).toHaveLength(1);
+  release();
+  await expect(form.getByRole('alert')).toContainText('Табельный номер уже используется');
+  await expect(form.getByLabel('ФИО')).toHaveValue('Тестов Алексей Петрович');
+  await expect(form.getByLabel('Ресторан')).toHaveValue('demo');
+  await form.getByLabel('Табельный номер').fill('1025');
+  await button.click();
+  await expect(form).toBeHidden();
+  await expect(page.getByText('Сотрудник создан',{exact:true})).toBeVisible();
+  expect(attempts).toHaveLength(2);
+  expect(attempts[1]).toEqual({full_name:'Тестов Алексей Петрович',password:'sample-only-not-a-real-password',
+    phone:'+7 900 000 00 00',birth_date:'01.02.2000',position:'Повар',restaurant_key:'demo',
+    citizenship_id:'7',hire_date:'2026-12-05',personnel_number:'1025',payment_type:'hourly'});
+});
+
+test('Medical book sections retain dates during error and prevent duplicate saves', async ({page})=>{
+  await page.setViewportSize({width:1440,height:950});
+  await login(page);
+  const employee={user_id:11,full_name:'Тестовый сотрудник',position:'Повар',restaurant_name:'Беляево',medbook_status:'invalid'};
+  await page.route('**/api/admin/medbooks', r=>r.fulfill({json:{users:[employee],doctors:[],tests:[],vaccines:[]}}));
+  await page.route('**/api/admin/medbook/get', r=>r.fulfill({json:{
+    user:employee,medbook:{doctors:{1:'02.12.2026'}},doctors:[{id:1,name:'Терапевт'}],
+    tests:[{id:2,name:'Тестовый анализ',validity_months:null,status:'missing',required:true}],
+    vaccines:[{id:3,name:'Прививка'}],
+  }}));
+  const attempts=[];let release;
+  const gate=new Promise(resolve=>{release=resolve;});
+  await page.route('**/api/admin/medbook/save',async r=>{
+    attempts.push(r.request().postDataJSON());
+    if(attempts.length===1){await gate;return r.fulfill({status:409,json:{error:'Временная ошибка'}});}
+    await r.fulfill({json:{success:true}});
+  });
+  await page.locator('.nav-item[data-page="medbooks"]').click();
+  await page.getByRole('button',{name:'Изменить',exact:true}).click();
+  const modal=page.locator('#modal-box');
+  await expect(modal.locator('.admin-med-section')).toHaveCount(3);
+  const field=modal.getByLabel('Тестовый анализ');
+  await field.fill('04.12.2026');
+  await expect(modal.locator('.admin-med-unsaved:not([hidden])')).toBeVisible();
+  await expect(modal.getByText('Обязательный анализ не внесён',{exact:true})).toBeHidden();
+  await modal.getByRole('button',{name:'Сохранить',exact:true}).click();
+  const pending=modal.getByRole('button',{name:'Сохраняю…',exact:true});
+  await expect(pending).toBeDisabled();
+  await expect(pending).toHaveAttribute('aria-busy','true');
+  await expect.poll(()=>attempts.length).toBe(1);
+  release();
+  await expect(modal.getByRole('alert')).toContainText('Временная ошибка');
+  await expect(field).toHaveValue('04.12.2026');
+  await modal.getByRole('button',{name:'Сохранить',exact:true}).click();
+  await expect(modal).toBeHidden();
+  await expect(page.getByText('Медкнижка сохранена',{exact:true})).toBeVisible();
+  expect(attempts).toEqual(Array(2).fill({user_id:11,medbook:{doctors:{1:'02.12.2026'},tests:{2:'04.12.2026'},vaccines:{}}}));
+});
+
+test('Shared admin dialogs animate only when motion is allowed', async ({page})=>{
+  await login(page);
+  await page.locator('.nav-item[data-page="medbooks"]').click();
+  await page.getByRole('button',{name:'Врачи',exact:true}).click();
+  const add=page.getByRole('button',{name:'Добавить врач',exact:true});
+  await add.click();
+  const modal=page.locator('#modal-box');
+  await expect(modal).toHaveCSS('animation-name','admin-modal-in');
+  await modal.getByRole('button',{name:'Отмена',exact:true}).click();
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await add.click();
+  await expect(modal).toHaveCSS('animation-name','none');
+});

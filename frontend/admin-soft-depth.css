@@ -644,3 +644,81 @@ html[data-workspace-theme="dark"] #app .sd-focus-grid .workspace-attention{borde
   #app .sidebar-footer .badge-role{justify-self:start}
   #app .sidebar-footer button{font-size:11px;min-height:32px;padding:4px}
 }
+
+/* Onboarding a staff member: compact form in the existing desktop modal. */
+.modal.user-create-modal{width:min(800px,calc(100vw - 44px));max-width:800px}
+.user-create-intro{margin:0 0 16px;color:#516179;font-size:13px}
+.user-create-grid,.user-create-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.user-create-form .user-create-section{min-width:0;background:#f8fafd;border:1px solid #e1e8f1;border-radius:10px;padding:14px}
+.user-create-form h4{display:flex;align-items:center;gap:8px;font-size:14px;color:#25354d;margin:0 0 12px}
+.user-create-form h4 span{display:inline-grid;place-items:center;min-width:26px;height:24px;padding:0 4px;
+  background:#e9f0fd;color:#234d91;border-radius:6px;font-size:11px;font-variant-numeric:tabular-nums}
+.user-create-form .form-group{min-width:0;margin:0 0 10px}
+.user-create-form .form-group:last-child{margin-bottom:0}
+.user-create-form .user-create-pair{row-gap:0;margin-bottom:10px}
+.user-create-form .user-create-pair .form-group{margin-bottom:10px}
+.user-create-form .user-create-pair .form-group:last-child{margin-bottom:10px}
+.user-create-form .form-input,.user-create-form .form-select{width:100%;min-width:0;min-height:40px;background:#fff}
+.user-create-form label{font-size:12px;color:#344764}
+.user-create-form .form-input:focus,.user-create-form .form-select:focus{border-color:#4779cc;outline-color:#4779cc}
+.user-create-form .user-create-access{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:center;gap:12px;margin-top:12px}
+.user-create-access h4{margin-bottom:5px}
+.user-create-access .form-hint,.user-create-access .form-group{margin:0}
+.user-create-required,.user-create-field-error,.user-create-error{color:#a12739}
+.user-create-field-error{display:block;font-size:12px;margin-top:4px}
+.user-create-form [hidden],.user-create-error:empty{display:none!important}
+.user-create-error,.user-create-notice{margin:9px 0 0;padding:8px 10px;border-radius:7px;font-size:12px}
+.user-create-error{background:#fff0f2}
+.user-create-notice{grid-column:1/-1;background:#eaf1fe;color:#254574;margin:0}
+.user-create-form input[aria-invalid="true"]{border-color:#a12739}
+@media (max-width:660px){
+ .modal.user-create-modal{width:calc(100% - 24px)}
+ .user-create-grid,.user-create-form .user-create-access{grid-template-columns:minmax(0,1fr)}
+}
+
+/* Motion communicates response and state without delaying input. */
+.admin-med-modal.modal{width:min(900px,calc(100vw - 44px));max-width:900px}
+.admin-med-caption{color:var(--text-sec);margin:0 0 14px;font-size:13px}
+.admin-med-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.admin-med-section{min-width:0;background:var(--bg-body);border:1px solid var(--border);border-radius:10px;padding:14px}
+.admin-med-section h4{font-size:14px;margin:0 0 12px;color:var(--text-main)}
+.admin-med-section .form-input{width:100%;min-width:0}
+.admin-med-section .form-group:last-child{margin-bottom:0}
+#med-error:empty{display:none}
+.user-create-ready{color:var(--green);background:var(--green-bg);border:1px solid var(--border);
+  border-radius:20px;padding:4px 10px;font-size:12px;margin:0 auto 0 0;align-self:center}
+.user-create-ready[hidden]{display:none}
+.user-create-modal .modal-footer{flex-wrap:wrap}
+.workspace-save-pending{position:relative;overflow:hidden}
+.workspace-save-pending::after{content:'';position:absolute;bottom:0;left:0;height:3px;width:42%;background:#c8dafb}
+.toast.toast-exiting{opacity:0}
+html[data-workspace-theme="dark"] .user-create-form .user-create-section{background:var(--bg-body);border-color:var(--border)}
+html[data-workspace-theme="dark"] .user-create-form :is(h4,label,.user-create-intro){color:var(--text-main)}
+html[data-workspace-theme="dark"] .user-create-form h4 span{background:var(--primary-bg);color:var(--primary)}
+html[data-workspace-theme="dark"] .user-create-notice{background:var(--primary-bg);color:var(--text-main)}
+html[data-workspace-theme="dark"] .user-create-error{background:var(--red-bg);color:var(--red)}
+@media(max-width:680px){
+  .admin-med-grid{grid-template-columns:minmax(0,1fr)}
+}
+@media (prefers-reduced-motion:no-preference){
+ .modal-overlay.show .modal:not(.workspace-record-drawer){animation:admin-modal-in .24s cubic-bezier(.16,1,.3,1)}
+ .modal-overlay.show .workspace-record-drawer{animation:admin-drawer-in .24s cubic-bezier(.16,1,.3,1)}
+ .modal-overlay.show :is(.user-create-grid>.user-create-section,.user-create-access,.admin-med-section){animation:admin-section-in .22s .05s both}
+ .modal-overlay.show :is(.user-create-grid>.user-create-section:nth-child(2),.admin-med-section:nth-child(2)){animation-delay:.09s}
+ .modal-overlay.show :is(.user-create-access,.admin-med-section:nth-child(3)){animation-delay:.13s}
+ .modal-overlay.show :is(.user-create-notice,.user-create-ready,#med-dir-citizenships):not([hidden]){animation:admin-section-in .20s both}
+ .modal-overlay.show .modal :is(.form-input,.form-select,.form-textarea){transition:border-color .15s,box-shadow .16s,background-color .16s}
+ .workspace-save-pending::after{animation:admin-save-in-flight .85s ease-in-out infinite alternate}
+ .toast{animation:admin-section-in .22s;transition:opacity .3s ease}
+}
+@keyframes admin-modal-in{from{opacity:0;transform:translateY(12px) scale(.99)}to{opacity:1;transform:none}}
+@keyframes admin-drawer-in{from{opacity:0;transform:translateX(12px)}to{opacity:1;transform:none}}
+@keyframes admin-section-in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+@keyframes admin-save-in-flight{from{transform:translateX(-20%)}to{transform:translateX(165%)}}
+
+@media (prefers-reduced-motion:reduce){.workspace-save-pending::after{display:none}}
+.admin-med-section [hidden]{display:none!important}
+.admin-med-unsaved{display:block;color:var(--primary)}
+@media(prefers-reduced-motion:no-preference){
+ .admin-med-unsaved:not([hidden]){animation:admin-section-in .16s ease-out}
+}

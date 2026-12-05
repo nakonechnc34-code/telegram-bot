@@ -20,6 +20,54 @@ ROW = {iiko.DAY_FIELD: DAY.isoformat(), "Organization": "Точка", "Organizat
        "HourOpen": 13, "PayTypes": "Карта", "DishDiscountSumInt": 12.35, "CheckMetric": 2, "DiscountMetric": 1.15}
 
 
+def test_worker_second_slot_keeps_moving_while_other_point_is_slow():
+    async def scenario():
+        started = asyncio.Event()
+        release = asyncio.Event()
+        next_point = asyncio.Event()
+        running = set()
+        visited = []
+
+        async def sync_point(key):
+            running.add(key)
+            visited.append(key)
+            assert len(running) <= 2
+            try:
+                if key == "slow":
+                    started.set()
+                    await release.wait()
+                elif key == "next":
+                    assert "slow" in running
+                    next_point.set()
+            finally:
+                running.remove(key)
+
+        sweep = asyncio.create_task(worker._run_sweep(("slow", "quick", "next", "last"), sync_point))
+        try:
+            await asyncio.wait_for(started.wait(), 1)
+            await asyncio.wait_for(next_point.wait(), 1)
+            assert not sweep.done()
+        finally:
+            release.set()
+            await sweep
+        assert visited == ["slow", "quick", "next", "last"]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("error,expected", [
+    (TimeoutError(), False),
+    (worker.ProbeHTTPError("test", status=503), False),
+    (worker.ProbeHTTPError("test", status=502), False),
+    (worker.ProbeHTTPError("test", status=429), True),
+    (worker.ProbeHTTPError("test", status=503, retry_after=True), True),
+    (worker.ProbeHTTPError("test", status=403), True),
+    (iiko.SyncError("test"), True),
+])
+def test_worker_retains_regular_slot_only_for_bounded_transient_errors(error, expected):
+    assert worker._wait_longer_after_provider_error(error) is expected
+
+
 def test_card_import_and_preview_share_the_same_scoped_revenue_report(monkeypatch):
     card = iiko.RestaurantCard("a", "Точка", "К")
     previous_day = DAY - timedelta(days=1)
@@ -266,6 +314,7 @@ def test_automatic_cards_preserve_excel_and_incomplete_provider_results(monkeypa
                         row(previous_day, "47.20") | {"quantity": 2, "check_count": 2,
                                                      "reported_discount": 3.12, "discount_amount": 3.12},
                     ])
+                    await sales._recalc_summary(conn, card.restaurant_key)
 
                 # The two payment buckets can each include the same receipt.
                 unverified = {"quantity": 1, "check_count": 1, "reported_discount": 0}
@@ -327,6 +376,18 @@ def test_automatic_cards_preserve_excel_and_incomplete_provider_results(monkeypa
                 await due()
                 assert await run(provider_error) == "provider_error"
                 assert await run() == "not_due"
+                assert await pool.fetchval("SELECT next_attempt > NOW()+INTERVAL '25 minutes' FROM sales_iiko_schedule")
+                await due()
+
+                def temporary_503(card, day):
+                    raise worker.ProbeHTTPError("test", status=503)
+
+                assert await run(temporary_503) == "provider_error"
+                assert await run() == "not_due"
+                assert await pool.fetchval("""
+                    SELECT next_attempt BETWEEN NOW()+INTERVAL '9 minutes' AND NOW()+INTERVAL '11 minutes'
+                    FROM sales_iiko_schedule
+                """)
                 await due()
                 await pool.execute("UPDATE restaurant_integrations SET iiko_code='Н' WHERE restaurant_key='a'")
                 assert await run() == "not_due"
@@ -354,6 +415,16 @@ def test_automatic_cards_preserve_excel_and_incomplete_provider_results(monkeypa
                 assert metrics(await dashboard(older_day, older_day)) == (999.99, None, None, None)
                 await check_summaries()
 
+                async def old_summary_row_versions():
+                    return [tuple(r) for r in await pool.fetch("""
+                        SELECT summary_date,total_sales,xmin::text FROM sales_daily_summary
+                        WHERE restaurant_key='a' AND summary_date < $1 ORDER BY summary_date
+                    """, DAY)]
+
+                historical = await old_summary_row_versions()
+                assert [r[:2] for r in historical] == [(older_day, Decimal("999.99")),
+                                                       (previous_day, Decimal("47.20"))]
+
                 # One receipt was split into both payment buckets. Only the independent
                 # hourly iiko aggregate contributes a count to all-channel analytics.
                 with_metrics = {**snapshots, DAY: [
@@ -362,6 +433,7 @@ def test_automatic_cards_preserve_excel_and_incomplete_provider_results(monkeypa
                 ]}
                 await due()
                 assert await run(lambda card, day: with_metrics) == "imported"
+                assert await old_summary_row_versions() == historical
                 data = await dashboard(DAY, DAY)
                 assert metrics(data) == (20.4, 1, 20.4, 3.5)
                 assert data["hourly_revenue"][0]["checks"] == 1

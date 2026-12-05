@@ -6,11 +6,12 @@ import asyncio
 import hashlib
 import json
 import logging
+import time
 from datetime import datetime
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from scripts.check_iiko_sales_access import ProbeError
+from scripts.check_iiko_sales_access import ProbeError, ProbeHTTPError
 from utils.iiko_sales import (
     INTERVAL_SECONDS, RestaurantCard, fetch_card_sales, fetch_snapshot, read_verified_card_mapping,
 )
@@ -171,11 +172,13 @@ async def _save(pool, key, mapping_sha256, card_identity, attempt, snapshots, *,
             elif card_identity and not await conn.fetchval(CARD_IDENTITY + " FOR SHARE", key, *card_identity):
                 state = "not_verified"
             else:
-                states = {await _store_snapshot(conn, key, day, rows, save_records)
-                          for day, rows in snapshots.items()}
+                results = {day: await _store_snapshot(conn, key, day, rows, save_records)
+                           for day, rows in snapshots.items()}
+                states = set(results.values())
                 state = next((state for state in ("imported", "unchanged", "excel", "deleted") if state in states), "empty")
-                if state == "imported":
-                    await recalc_summary(conn, key)
+                changed_dates = sorted(day for day, result in results.items() if result == "imported")
+                if changed_dates:
+                    await recalc_summary(conn, key, sale_dates=changed_dates)
             await _finish(conn, key, attempt, state, success=state in {"imported","unchanged"})
             return state
 
@@ -191,23 +194,54 @@ async def run_card_once(pool, card, day, *, save_records, recalc_summary, fetch=
                       lambda: fetch(card, day), save_records=save_records, recalc_summary=recalc_summary)
 
 
+def _wait_longer_after_provider_error(error):
+    # Not an immediate retry: the existing per-point interval remains in force.
+    # Preserve the longer cooldown for throttling, explicit provider waits,
+    # authentication and unclassified/validation failures.
+    if isinstance(error, TimeoutError):
+        return False
+    return not (isinstance(error, ProbeHTTPError) and not error.retry_after
+                and error.status in {500, 502, 503, 504})
+
+
 async def _run(pool, key, mapping_sha256, card_identity, fetch, *, save_records, recalc_summary):
     attempt = await _claim(pool, key, mapping_sha256, card_identity)
     if attempt is None:
         return "not_due"
+    started = time.monotonic()
     try:
         # HTTP is outside of a database connection/transaction; do not hold locks over iiko.
         snapshots = await asyncio.wait_for(asyncio.to_thread(fetch), timeout=58)
-        return await _save(pool, key, mapping_sha256, card_identity, attempt, snapshots,
-                           save_records=save_records, recalc_summary=recalc_summary)
-    except (ProbeError, TimeoutError):
+        fetched = time.monotonic()
+        result = await _save(pool, key, mapping_sha256, card_identity, attempt, snapshots,
+                             save_records=save_records, recalc_summary=recalc_summary)
+        logging.info("Sales iiko: restaurant=%r result=%s fetch_ms=%d write_ms=%d",
+                     key, result, round((fetched - started) * 1000), round((time.monotonic() - fetched) * 1000))
+        return result
+    except (ProbeError, TimeoutError) as error:
+        defer = _wait_longer_after_provider_error(error)
         async with pool.acquire() as conn:
-            await _finish(conn, key, attempt, "provider_error", defer=True)
+            await _finish(conn, key, attempt, "provider_error", defer=defer)
+        logging.warning("Sales iiko: restaurant=%r result=provider_error http_status=%s "
+                        "extra_cooldown=%s elapsed_ms=%d", key, getattr(error, "status", None),
+                        defer, round((time.monotonic() - started) * 1000))
         return "provider_error"
     except Exception:
         async with pool.acquire() as conn:
             await _finish(conn, key, attempt, "internal_error", defer=True)
         raise
+
+
+async def _run_sweep(mappings, sync_point):
+    # Keep two outbound slots. A completed slot takes the next point without
+    # waiting for the other slot, while the database still leases each point.
+    remaining = iter(mappings)
+
+    async def slot():
+        for mapping in remaining:
+            await sync_point(mapping)
+
+    await asyncio.gather(slot(), slot())
 
 
 async def worker(pool, mappings, *, save_records, recalc_summary, card_sync=False, card_import=False):
@@ -216,10 +250,8 @@ async def worker(pool, mappings, *, save_records, recalc_summary, card_sync=Fals
 
     async def sync_point(mapping):
         try:
-            state = await run_point(pool, mapping, datetime.now(CLOCK).date(),
-                                   save_records=save_records, recalc_summary=recalc_summary)
-            if state not in {"not_due", "unchanged"}:
-                logging.info("Sales iiko: state=%s", state)
+            await run_point(pool, mapping, datetime.now(CLOCK).date(),
+                            save_records=save_records, recalc_summary=recalc_summary)
         except Exception as exc:
             # Do not log SQL parameter values, API response details or credentials.
             logging.warning("Sales iiko: internal error type=%s", type(exc).__name__)
@@ -234,8 +266,7 @@ async def worker(pool, mappings, *, save_records, recalc_summary, card_sync=Fals
                 active_mappings = await card_mappings(pool)
             else:
                 active_mappings = mappings
-            for offset in range(0, len(active_mappings), 2):
-                await asyncio.gather(*(sync_point(mapping) for mapping in active_mappings[offset:offset + 2]))
+            await _run_sweep(active_mappings, sync_point)
         except Exception as exc:
             logging.warning("Sales iiko: mapping load failed type=%s", type(exc).__name__)
         await asyncio.sleep(10)

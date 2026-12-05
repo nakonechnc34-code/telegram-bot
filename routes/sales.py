@@ -31,7 +31,7 @@ from routes import sales_daily_report, sales_rating_goals
 from routes.auth import _sync_get_user_by_login
 from utils.auth_helpers import _is_tu, _sync_get_tu_rests
 
-from scripts import check_iiko_sales_access as iiko_probe
+from scripts import check_iiko_sales_access as iiko_probe, check_iiko_sales_rating as iiko_rating_probe
 from utils import iiko_rating_preview, iiko_sales, iiko_sales_resync
 from utils.sales_monthly_plan import allocate_month
 from utils.iiko_sales_worker import ACTIVE_CARD_RESTAURANTS, CARD_IDENTITY, RESTAURANT_ACTIVE
@@ -241,6 +241,33 @@ async def sales_iiko_saved_olap(request: web.Request) -> web.Response:
         return web.json_response({"success": True, "count": count, "names": names}, headers=headers)
     except iiko_probe.ProbeError as error:
         return web.json_response({"error": str(error)}, status=502, headers=headers)
+    finally:
+        _iiko_check_running = False
+
+
+@routes.post("/api/sales/iiko/catalogue-check")
+@sales_required
+async def sales_iiko_catalogue_check(request: web.Request) -> web.Response:
+    """Check one iiko catalogue position using existing Sales credentials, without writes."""
+    global _iiko_next_check, _iiko_check_running
+    headers = {"Cache-Control": "no-store"}
+    if request["user"].get("is_super_admin") is not True:
+        return web.json_response({"error": "Проверка доступна только супер-администратору."}, status=403, headers=headers)
+    if _iiko_check_running or time.monotonic() < _iiko_next_check:
+        return web.json_response({"error": "Повтори проверку через минуту."}, status=429,
+                                 headers={**headers, "Retry-After": "60"})
+    try:
+        values = iiko_probe.credentials(interactive=False)
+    except iiko_probe.ProbeError:
+        return web.json_response({"error": "Подключение iiko не настроено на сервере."}, status=503, headers=headers)
+    _iiko_next_check = time.monotonic() + 60
+    _iiko_check_running = True
+    try:
+        result = await asyncio.to_thread(iiko_rating_probe.check_catalogue, values)
+        return web.json_response(result, headers=headers)
+    except iiko_probe.ProbeError:
+        return web.json_response({"error": "Не удалось проверить справочник iiko. Попробуй позже."},
+                                 status=502, headers=headers)
     finally:
         _iiko_check_running = False
 

@@ -2058,11 +2058,30 @@
         if(!state.canCheckIiko)return;
         const day=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(Date.now()-86400e3));
         DOM.content.innerHTML='<section class="panel sales-rating-preview"><header><h2>Проверить выгрузку товаров</h2><p class="section-note">Один ресторан и один закрытый день. Покажем позиции и признаки канала, как их вернул iiko. Это не рейтинг: данные не сохраняются и не влияют на выручку.</p></header>'+
+            '<p><button type="button" class="btn btn-secondary" data-catalogue-check>Проверить справочник iiko</button></p>'+
+            '<p class="section-note" aria-live="polite" data-catalogue-status></p>'+
             '<form class="hourly-report-filters"><label>Ресторан<select class="form-input" name="restaurant_key" required disabled></select></label>'+
             '<label>Дата<input type="date" class="form-input" name="day" required value="'+day+'"></label><button type="submit" class="btn btn-primary" disabled>Показать товары</button></form>'+
             '<p class="section-note" role="status">Загружаю рестораны…</p><div class="table-wrap rating-preview-rows" hidden></div></section>';
         const panel=DOM.content.querySelector('.sales-rating-preview'),form=panel.querySelector('form'),status=panel.querySelector('[role="status"]'),
             body=panel.querySelector('.rating-preview-rows'), select=form.elements.restaurant_key, input=form.elements.day, button=form.querySelector('button');
+        const catalogueButton=panel.querySelector('[data-catalogue-check]'), catalogueStatus=panel.querySelector('[data-catalogue-status]');
+        catalogueButton.addEventListener('click',async ()=>{
+            if(catalogueButton.disabled)return;
+            catalogueButton.disabled=true;
+            catalogueStatus.textContent='Проверяю справочник iiko…';
+            try{
+                const r=await apiFetch('/api/sales/iiko/catalogue-check',{method:'POST',body:'{}'});
+                if(!panel.isConnected)return;
+                const messages={available:'Справочник доступен. Позиций: '+formatNumber(r.total)+'.',
+                    empty:'iiko вернул пустой справочник для этого подключения.',
+                    catalogue_denied:'iiko не разрешил рабочему ключу прочитать справочник.',
+                    invalid_catalogue:'iiko вернул неожиданный формат. Доступ не подтверждён.'};
+                catalogueStatus.textContent=messages[r.outcome]||'Доступ к справочнику не подтверждён.';
+            }catch(err){
+                if(panel.isConnected)catalogueStatus.textContent=err.message==='unauthorized'?'Сессия завершена. Войди снова.':err.message;
+            }finally{if(panel.isConnected)catalogueButton.disabled=false;}
+        });
         try{
             const r=await apiFetch('/api/sales/iiko/configured-restaurants',{method:'POST',body:'{}'});
             if(!panel.isConnected)return;

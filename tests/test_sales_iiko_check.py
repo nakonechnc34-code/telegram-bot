@@ -378,3 +378,35 @@ def test_receipt_import_diagnostic_reads_today_without_writes(monkeypatch):
         conn.fetch.assert_not_called()
 
     asyncio.run(run())
+
+
+def test_catalogue_check_uses_sales_session_and_allows_only_superadmin(monkeypatch):
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+
+    values = {"apiKey": "fixture-private"}
+    probe = Mock(return_value={"outcome": "available", "total": 89})
+    monkeypatch.setattr(sales, "_sales_user", AsyncMock(side_effect=[
+        None, {"is_super_admin": False}, {"is_super_admin": True}, {"is_super_admin": True},
+    ]))
+    monkeypatch.setattr(sales, "_iiko_next_check", 0)
+    monkeypatch.setattr(sales, "_iiko_check_running", False)
+    monkeypatch.setattr(sales.iiko_probe, "credentials", Mock(return_value=values))
+    monkeypatch.setattr(sales.iiko_rating_probe, "check_catalogue", probe)
+
+    async def run():
+        app = web.Application()
+        app.add_routes(sales.routes)
+        async with TestClient(TestServer(app)) as client:
+            url = "/api/sales/iiko/catalogue-check"
+            assert (await client.post(url)).status == 403
+            assert (await client.post(url)).status == 403
+            probe.assert_not_called()
+            result = await client.post(url)
+            assert result.status == 200 and result.headers["Cache-Control"] == "no-store"
+            assert await result.json() == {"outcome": "available", "total": 89}
+            limited = await client.post(url)
+            assert limited.status == 429 and limited.headers["Retry-After"] == "60"
+            probe.assert_called_once_with(values)
+
+    asyncio.run(run())

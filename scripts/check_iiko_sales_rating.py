@@ -17,8 +17,32 @@ _HINT = re.compile(
 )
 
 
+def _catalogue_sample(opener, token):
+    index = next(i for i, (path, _) in enumerate(access.CHECKS) if path == _PRODUCT_PATH)
+    raw = access.iiko_request(opener, index, catalogue_query(limit=1),
+                              token, timeout=access.MANUAL_METADATA_TIMEOUT)
+    page = compact_catalogue_page(raw, limit=1, offset=0)
+    if bool(page["items"]) != bool(page["total"]):
+        raise ValueError("Неполная первая страница каталога.")
+    return page
+
+
+def check_catalogue(values):
+    """Check only read access to a sample; never return product names or credentials."""
+    with access.manual_session() as opener:
+        token = access.report_token(access.iiko_request(opener, 0, values, timeout=8))
+        try:
+            page = _catalogue_sample(opener, token)
+        except access.ProbeHTTPError as error:
+            if error.status in (401, 403):
+                return {"outcome": "catalogue_denied", "upstream_status": error.status}
+            raise
+        except ValueError:
+            return {"outcome": "invalid_catalogue"}
+        return {"outcome": "available" if page["items"] else "empty", "total": page["total"]}
+
+
 def diagnostic(values):
-    product_index = next(i for i, (path, _) in enumerate(access.CHECKS) if path == _PRODUCT_PATH)
     with access.manual_session() as opener:
         token = access.report_token(access.iiko_request(opener, 0, values, timeout=8))
         status = {}
@@ -42,9 +66,7 @@ def diagnostic(values):
                 })
             status["sales_columns"] = {"ok": True, "fields": matched[:120], "truncated": len(matched) > 120}
         try:
-            raw = access.iiko_request(opener, product_index, catalogue_query(limit=1),
-                                      token, timeout=access.MANUAL_METADATA_TIMEOUT)
-            page = compact_catalogue_page(raw, limit=1, offset=0)
+            page = _catalogue_sample(opener, token)
         except access.ProbeError as error:
             status["catalogue"] = {"ok": False, "http_status": getattr(error, "status", None)}
         except ValueError:

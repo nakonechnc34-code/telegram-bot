@@ -660,7 +660,15 @@ public final class MainActivity extends Activity {
     private void failed(int generation,Exception e){
         if(generation!=version)return;busy=false;
         if(authFailed(e))return;
-        if(current==null&&pane!=null){pane.removeAllViews();pane.setContentDescription(null);}
+        if(current==null&&pane!=null){
+            pane.removeAllViews();
+            pane.setContentDescription(null);
+            if(tab==0){
+                Button retry=btn("Обновить",false,this::refresh);
+                retry.setMinimumHeight(dp(48));
+                put(pane,retry,8);
+            }
+        }
         note(tab==1?"Нет связи с Sales. Повторим автоматически.":
             "Не удалось обновить данные. Проверь интернет и нажми «Обновить».");
     }

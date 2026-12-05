@@ -104,11 +104,11 @@ test('Today turnover refreshes alone, preserving the completed-hour comparison a
       const input = route.request().postDataJSON();
       if(input.live_turnover === 'only'){
         refreshes++;
-        return route.fulfill({json:{success:true,data:{live_today:{date:'2026-12-04',turnover:1400,loaded_at:'16:30',channels:[{type:'Зал',sales:1300,has_activity:true},{type:'Приложение',sales:70,has_activity:true},{type:'Киоск',sales:30,has_activity:true}]}}}});
+        return route.fulfill({json:{success:true,data:{live_today:{date:'2026-12-04',turnover:1400,loaded_at:'16:30',closed_revision:'closed-1',channels:[{type:'Зал',sales:1300,has_activity:true},{type:'Приложение',sales:70,has_activity:true},{type:'Киоск',sales:30,has_activity:true}]}}}});
       }
       full++;
       const overview = {total_sales:1000,previous_metrics:{total_sales:900},cutoff_hour:16};
-      if(input.live_turnover === 'include') overview.live_today = {date:'2026-12-04',turnover:1300,loaded_at:'16:20',channels:[{type:'Зал',sales:1300,has_activity:true}]};
+      if(input.live_turnover === 'include') overview.live_today = {date:'2026-12-04',turnover:1300,loaded_at:'16:20',closed_revision:'closed-1',channels:[{type:'Зал',sales:1300,has_activity:true}]};
       return route.fulfill({json:{success:true,data:{overview,imports:[]}}});
     }
     return route.fulfill({json:{success:true,data:[]}});
@@ -134,4 +134,49 @@ test('Today turnover refreshes alone, preserving the completed-hour comparison a
   await expect(page.locator('#sales-turnover-chart')).toBeVisible();
   await page.clock.fastForward(61_000);
   expect([full,refreshes]).toEqual([2,1]);
+});
+
+test('Late data refreshes the closed graph and restaurant ranking without resetting the chosen filters', async ({page})=>{
+  await page.addInitScript(()=>sessionStorage.setItem('wokker_sales_token','synthetic-only'));
+  await page.clock.install({time:new Date('2026-12-04T13:30:00Z')});
+  let late=false, rejected=false;
+  const calls=[];
+  await page.route('**/api/sales/**',async route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path.endsWith('/me'))return route.fulfill({json:{full_name:'Тест'}});
+    if(path.endsWith('/restaurants'))return route.fulfill({json:{success:true,data:[{key:'a',name:'Альфа'}]}});
+    if(path.endsWith('/dashboard')){
+      const payload=route.request().postDataJSON();calls.push(payload);
+      const total=late?1450:1000, live_today={date:'2026-12-04',turnover:1600,loaded_at:'16:31',closed_revision:late?'new':'old'};
+      if(payload.live_turnover==='only')return route.fulfill({json:{success:true,data:{live_today}}});
+      if(rejected)return route.fulfill({status:503,json:{error:'Временная ошибка'}});
+      return route.fulfill({json:{success:true,data:{overview:{total_sales:total,cutoff_hour:16,live_today},
+        executive_restaurants:[{key:'a',name:'Альфа',current:{sales:total},previous:{sales:800}}],
+        turnover_chart:{granularity:'hour',cutoff_hour:16,previous_has_data:true,points:[
+          {label:'15:00',has_data:true,total,hall:total,delivery:0,previous_has_data:true,previous:{total:800,hall:800,delivery:0}}
+        ]}}}});
+    }
+    return route.fulfill({json:{success:true,data:[]}});
+  });
+  await page.goto('/sales.html');
+  await expect(page.getByRole('row').filter({hasText:'Альфа'})).toContainText(/1\s000/);
+  const channel=page.locator('#sales-channel-field .sales-choice-filter');
+  await channel.locator('summary').click();
+  await channel.getByRole('button',{name:'Касса',exact:true}).click();
+  await expect(channel.locator('summary')).toContainText('Касса');
+  await expect(page.getByRole('row').filter({hasText:'Альфа'})).toContainText(/1\s000/);
+  await page.getByRole('button',{name:'По часам',exact:true}).click();
+  await page.locator('[data-sales-chart-series="hall"]').check();
+  late=true; rejected=true;
+  await page.clock.fastForward(61_000);
+  await expect(page.locator('#v47-live-turnover')).toContainText('не удалось обновить');
+  await expect(page.getByRole('row').filter({hasText:'Альфа'})).toContainText(/1\s000/);
+  rejected=false;
+  await page.clock.fastForward(61_000);
+  await expect(page.getByRole('row').filter({hasText:'Альфа'})).toContainText(/1\s450/);
+  await expect(page.locator('#executive-chart-reading')).toContainText(/1\s450/);
+  await expect(page.locator('[data-sales-chart-series="hall"]')).toBeChecked();
+  await expect(page.getByRole('button',{name:'По часам',exact:true})).toHaveAttribute('aria-pressed','true');
+  await expect(channel.locator('summary')).toContainText('Касса');
+  expect(calls.at(-1)).toMatchObject({channel:'hall',period:'1d',live_turnover:'include'});
 });

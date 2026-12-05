@@ -360,6 +360,31 @@
         return live.loaded_at ? 'Последняя загрузка данных: ' + live.loaded_at + ' МСК' :
             'Включая загруженные продажи текущего часа';
     }
+    function overviewRefreshControls() {
+        const get=id=>document.getElementById(id)?.value;
+        const focus=document.activeElement;
+        const tracked=document.querySelectorAll('[data-sales-chart-series],[data-v47-mode],[data-v47-metric],#sales-turnover-chart,#v47-chart-zoom,#v47-chart-reset');
+        return {mode:get('exec-chart-mode'),metric:get('v47-chart-metric'),zoom:get('v47-chart-zoom'),
+            series:Object.fromEntries([...DOM.content.querySelectorAll('[data-sales-chart-series]')].map(e=>[e.dataset.salesChartSeries,e.checked])),
+            focus:[...tracked].indexOf(focus)};
+    }
+    function restoreOverviewRefreshControls(saved) {
+        const mode=document.getElementById('exec-chart-mode'),metric=document.getElementById('v47-chart-metric'),
+            zoom=document.getElementById('v47-chart-zoom');
+        if(!mode||!metric||!zoom)return;
+        if(saved.metric){metric.value=saved.metric;metric.dispatchEvent(new Event('change'));}
+        if(saved.mode)mode.value=saved.mode;
+        if(saved.zoom)zoom.value=Math.min(Number(saved.zoom),Number(zoom.max));
+        for(const e of DOM.content.querySelectorAll('[data-sales-chart-series]')){
+            const val=saved.series[e.dataset.salesChartSeries];
+            if(val!=null&&!e.disabled)e.checked=val;
+        }
+        mode.dispatchEvent(new Event('change'));
+        if(saved.focus>=0){
+            document.querySelectorAll('[data-sales-chart-series],[data-v47-mode],[data-v47-metric],#sales-turnover-chart,#v47-chart-zoom,#v47-chart-reset')[saved.focus]?.focus({preventScroll:true});
+        }
+    }
+
     function watchLiveTurnover(payload, requestId) {
         liveTurnoverTimer = setTimeout(async () => {
             if (requestId !== state.dashboardRequest || state.view !== 'overview' ||
@@ -376,10 +401,24 @@
                 const card = document.getElementById('v47-live-turnover');
                 if (!card || !current || !next) return;
                 if (next.date !== current.date) { loadDashboard(); return; }
-                state.dashboardData.overview.live_today = next;
-                card.querySelector('strong').textContent = next.turnover == null ? 'Нет данных' : money(next.turnover);
-                card.querySelector('small').textContent = liveTurnoverText(next);
+                const closedChanged=Boolean(next.closed_revision&&next.closed_revision!==current.closed_revision);
+                const isBusy=()=>Boolean(document.querySelector('dialog[open],#executive-customize[aria-expanded="true"]'));
+                // The live number can update independently. Keep the revision
+                // of the chart/table until an actual full refresh succeeds.
+                state.dashboardData.overview.live_today={...next,closed_revision:current.closed_revision};
+                card.querySelector('strong').textContent=next.turnover==null?'Нет данных':money(next.turnover);
+                card.querySelector('small').textContent=liveTurnoverText(next);
                 if(Array.isArray(next.channels) && (next.turnover!==current.turnover || JSON.stringify(next.channels)!==JSON.stringify(current.channels)))syncLiveChannelDisplay(state.dashboardData);
+                if(closedChanged&&!isBusy()){
+                    const complete=await apiFetch('/api/sales/dashboard',{method:'POST',signal:controller.signal,
+                        body:JSON.stringify({...payload,live_turnover:'include'})});
+                    if(controller.signal.aborted||requestId!==state.dashboardRequest||document.hidden||isBusy())return;
+                    if(!complete.success||!complete.data?.overview?.live_today?.closed_revision)throw new Error('Нет подтверждения обновления обзора');
+                    const saved=overviewRefreshControls();
+                    state.dashboardData=complete.data;
+                    renderDashboard(complete.data);
+                    restoreOverviewRefreshControls(saved);
+                }
             } catch (_) {
                 if (requestId !== state.dashboardRequest) return;
                 const note = document.querySelector('#v47-live-turnover small');

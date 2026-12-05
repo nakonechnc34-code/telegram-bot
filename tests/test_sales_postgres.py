@@ -176,9 +176,11 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch, tmp_path):
                              "channels":[{"type":"Доставка","sales":200,"has_activity":True},
                                          {"type":"Зал","sales":1100,"has_activity":True}]}
             latest = await call(sales.sales_dashboard, {"period":"1d","live_turnover":"only"})
-            assert latest == {"live_today": expected_live}
+            baseline_revision = latest["live_today"]["closed_revision"]
+            assert len(baseline_revision) == 64
+            assert latest == {"live_today": {**expected_live, "closed_revision": baseline_revision}}
             with_live = await call(sales.sales_dashboard, {"period":"1d","live_turnover":"include"})
-            assert with_live["overview"]["live_today"] == expected_live
+            assert with_live["overview"]["live_today"] == {**expected_live, "closed_revision": baseline_revision}
             assert with_live["overview"]["total_sales"] == 1000
             assert with_live["overview"]["previous_metrics"]["total_sales"] == 800
             live_hall = await call(sales.sales_dashboard, {"period":"1d","channel":"hall","live_turnover":"only"})
@@ -203,6 +205,24 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch, tmp_path):
             assert fresh["overview"]["live_today"]["turnover"] == 1320.50
             live_by_type = {row["type"]:row["sales"] for row in fresh["overview"]["live_today"]["channels"]}
             assert live_by_type == {"Приложение":12.15,"Киоск":8.35,"Зал":1100,"Доставка":200}
+            fresh_revision=fresh["overview"]["live_today"]["closed_revision"]
+            # Channel configuration changed once; new records solely in the open
+            # hour must not force another closed-view refresh.
+            open_only = await conn.fetchval("""
+                INSERT INTO sales_records (import_id,restaurant_key,sale_date,quantity,total_amount,payment_method,extra_data)
+                VALUES (1,'a','2026-11-28',1,21.50,'Cash','{"opening_hour":16}') RETURNING id
+            """)
+            current = (await call(sales.sales_dashboard, {"period":"1d","live_turnover":"only"}))["live_today"]
+            assert current["turnover"] == 1342
+            assert current["closed_revision"] == fresh_revision
+            late = await conn.fetchval("""
+                INSERT INTO sales_records (import_id,restaurant_key,sale_date,quantity,total_amount,payment_method,extra_data)
+                VALUES (1,'a','2026-11-28',1,0,'Cash','{"opening_hour":15}') RETURNING id
+            """)
+            current = (await call(sales.sales_dashboard, {"period":"1d","live_turnover":"only"}))["live_today"]
+            assert current["turnover"] == 1342
+            assert current["closed_revision"] != fresh_revision  # even if turnover did not change
+            await conn.execute("DELETE FROM sales_records WHERE id=ANY($1::int[])",[open_only, late])
             await conn.execute("DELETE FROM sales_records WHERE id=ANY($1::int[])",[r["id"] for r in ids])
 
             assert overview["checks"] == 10

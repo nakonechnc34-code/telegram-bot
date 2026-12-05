@@ -188,3 +188,50 @@ test('Late data refreshes the closed graph and restaurant ranking without resett
   await expect(page.locator('[data-sales-chart-series="kiosk"]')).toBeChecked();
   expect(calls.at(-1)).toMatchObject({channel:'hall',period:'1d',live_turnover:'include'});
 });
+
+test('Unfiltered Sales overlaps both requests, but filtered views wait for their authorized directory', async ({page}) => {
+  await page.addInitScript(() => sessionStorage.setItem('wokker_sales_token', 'test-only-token'));
+  let openDirectory = () => {}, markDirectoryStarted;
+  let directoryStarted = new Promise(resolve => { markDirectoryStarted = resolve; });
+  let blocked = false;
+  const dashboards = [];
+  const directoryRows = [{key:'a',name:'Альфа',territory_manager_id:1,territory_manager_name:'Север'},
+    {key:'b',name:'Бета',territory_manager_id:2,territory_manager_name:'Юг'}];
+  await page.route('**/api/sales/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    if(path.endsWith('/me'))return route.fulfill({json:{full_name:'Тест'}});
+    if(path.endsWith('/restaurants')){
+      if(blocked)await new Promise(resolve => { openDirectory=resolve;markDirectoryStarted(); });
+      return route.fulfill({json:{success:true,data:directoryRows}});
+    }
+    if(path.endsWith('/dashboard')){
+      const payload=route.request().postDataJSON();dashboards.push(payload);
+      return route.fulfill({json:{success:true,data:{overview:{total_sales:payload.period==='7d'?2100:1000}}}});
+    }
+    return route.fulfill({json:{success:true,data:[]}});
+  });
+  await page.goto('/sales.html');
+  await expect(page.locator('#sales-turnover-chart')).toBeVisible();
+  blocked=true;
+  try {
+    await page.locator('[data-rest-period="7d"]').click();
+    await directoryStarted;
+    // The test will fail if the dashboard is sent only after the directory resolves.
+    await expect.poll(()=>dashboards.find(x=>x.period==='7d')).toMatchObject({
+      restaurant_key:null, restaurant_keys:null,
+    });
+    openDirectory();blocked=false;
+    await expect(page.getByRole('strong').filter({hasText:/2\s100\s*₽/})).toBeVisible();
+    directoryStarted = new Promise(resolve=>{markDirectoryStarted=resolve;});
+    blocked=true;
+    const filter=page.locator('#sales-territory-field .sales-choice-filter');
+    await filter.locator('summary').click();
+    await filter.getByRole('button',{name:'Север',exact:true}).click();
+    await directoryStarted;
+    expect(dashboards.filter(x=>x.period==='7d')).toHaveLength(1);
+    expect(dashboards.some(x=>x.restaurant_keys?.includes('a'))).toBe(false);
+    openDirectory();blocked=false;
+    await expect.poll(()=>dashboards.at(-1)).toMatchObject({period:'7d',restaurant_keys:['a'],restaurant_key:null});
+    await expect(page.locator('.v47-overview-refresh,[inert].v47-overview')).toHaveCount(0);
+  } finally {blocked=false;openDirectory();}
+});

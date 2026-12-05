@@ -1511,6 +1511,21 @@ async def sales_plans(request: web.Request) -> web.Response:
     }}, headers={"Cache-Control": "no-store"})
 
 
+def _sales_period_metrics(groups, sales):
+    """Reuse the scoped chart aggregates without another scan of the same records."""
+    rows_count = sum(row["row_count"] for row in groups)
+    result = {}
+    for field, coverage in (("checks", "check_rows"), ("guests", "guest_rows"), ("discounts", "discount_rows")):
+        values = [row[field] for row in groups if row[field] is not None]
+        if values and sum(row[coverage] for row in groups) == rows_count:
+            result[field] = float(sum(values))
+        else:
+            result[field] = None
+    result["avg_check"] = sales / result["checks"] if result["checks"] else None
+    result["sales_per_guest"] = sales / result["guests"] if result["guests"] else None
+    return result
+
+
 def _sales_completed_hour_condition(cutoff):
     """Server-derived integer hour, never interpolate unvalidated request text."""
     if type(cutoff) is not int or not 0 <= cutoff <= 24:
@@ -1667,24 +1682,6 @@ async def sales_dashboard(request: web.Request) -> web.Response:
             checks_value = f"COALESCE({payment_checks}, (sr.extra_data::jsonb->>'iiko_hour_checks_contribution')::numeric)"
             discounts_value = f"COALESCE({payment_discounts}, (sr.extra_data::jsonb->>'iiko_hour_discount_contribution')::numeric)"
 
-        async def period_metrics(where, args, sales):
-            metrics = await conn.fetchrow(
-                f"""SELECT COUNT(*) AS rows_count,
-                SUM({checks_value}) AS checks,
-                SUM((sr.extra_data::jsonb->>'guest_count')::numeric) AS guests,
-                SUM({discounts_value}) AS discounts,
-                COUNT({checks_value}) AS check_rows,
-                COUNT(sr.extra_data::jsonb->>'guest_count') AS guest_rows,
-                COUNT({discounts_value}) AS discount_rows
-                FROM sales_records sr {where}""", *args)
-            result = {}
-            for field, coverage in (("checks", "check_rows"), ("guests", "guest_rows"), ("discounts", "discount_rows")):
-                result[field] = float(metrics[field]) if metrics[field] is not None and metrics[coverage] == metrics["rows_count"] else None
-            result["avg_check"] = sales / result["checks"] if result["checks"] else None
-            result["sales_per_guest"] = sales / result["guests"] if result["guests"] else None
-            return result
-
-        overview.update(await period_metrics(w, params, ts))
         daily_trend = await conn.fetch(
             f"SELECT sr.sale_date, SUM(sr.total_amount) s, SUM(sr.cost_amount) c, "
             f"SUM(sr.profit_amount) p, SUM(sr.quantity) q "
@@ -1804,6 +1801,8 @@ async def sales_dashboard(request: web.Request) -> web.Response:
                        SUM(sr.total_amount) AS sales, COUNT(*) AS row_count,
                        COUNT({checks_value}) AS check_rows,
                        SUM({checks_value}) AS checks,
+                       COUNT(sr.extra_data::jsonb->>'guest_count') AS guest_rows,
+                       SUM((sr.extra_data::jsonb->>'guest_count')::numeric) AS guests,
                        COUNT({discounts_value}) AS discount_rows,
                        SUM({discounts_value}) AS discounts
                 FROM sales_records sr {w}
@@ -1817,17 +1816,20 @@ async def sales_dashboard(request: web.Request) -> web.Response:
                        SUM(sr.total_amount) AS sales, COUNT(*) AS row_count,
                        COUNT({checks_value}) AS check_rows,
                        SUM({checks_value}) AS checks,
+                       COUNT(sr.extra_data::jsonb->>'guest_count') AS guest_rows,
+                       SUM((sr.extra_data::jsonb->>'guest_count')::numeric) AS guests,
                        COUNT({discounts_value}) AS discount_rows,
                        SUM({discounts_value}) AS discounts
                 FROM sales_records sr {chart_previous_where}
                 GROUP BY 1, 2, 3""", *chart_previous_params)
+        overview.update(_sales_period_metrics(chart_current, ts))
         prior_sales = sum(float(item["sales"] or 0) for item in chart_previous)
         prior_delivery = sum(float(item["sales"] or 0) for item in chart_previous
                              if order_mapping.get(item["method"] or "") == "Доставка")
         prior_hall = sum(float(item["sales"] or 0) for item in chart_previous
                          if order_mapping.get(item["method"] or "") == "Зал")
         overview["previous_metrics"] = {
-            **await period_metrics(chart_previous_where, chart_previous_params, prior_sales),
+            **_sales_period_metrics(chart_previous, prior_sales),
             "total_sales": prior_sales if chart_previous else None,
             "delivery_share": 100 * prior_delivery / prior_sales if prior_sales > 0 else None,
             "delivery_sales": prior_delivery if chart_previous else None,

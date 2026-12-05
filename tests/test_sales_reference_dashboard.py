@@ -47,7 +47,7 @@ def test_unavailable_metrics_not_fabricated():
     assert "const share=amount!=null&&source.total>0?" in channel_cards
     assert "raw===''||!Number.isFinite(target)||prev==null" in JS
     assert overview.index("sales-compact-kpis") < overview.index("sales-chart-filter-layout")
-    assert 'metrics[coverage] == metrics["rows_count"]' in API
+    assert 'sum(row[coverage] for row in groups) == rows_count' in API
     assert 'sales / result["checks"] if result["checks"] else None' in API
 
 
@@ -94,7 +94,7 @@ def test_dashboard_heading_uses_selected_dates_not_only_imported_dates():
 
 
 def test_kpi_comparison_uses_same_scoped_window_as_chart():
-    assert "period_metrics(chart_previous_where, chart_previous_params, prior_sales)" in API
+    assert "_sales_period_metrics(chart_previous, prior_sales)" in API
     assert 'overview["previous_metrics"]' in API
     for field in ("total_sales", "avg_check", "checks", "discounts"):
         assert "prior." + field in JS
@@ -158,3 +158,21 @@ def test_sales_routes_have_no_duplicate_registrations():
                 if isinstance(decorator, ast.Call) and isinstance(decorator.func, ast.Attribute) and isinstance(decorator.func.value, ast.Name) and decorator.func.value.id == "routes":
                     paths.append((decorator.func.attr, decorator.args[0].value))
     assert len(paths) == len(set(paths))
+
+
+def test_period_kpis_reuse_groups_without_losing_null_coverage_or_real_zero():
+    from decimal import Decimal
+    from routes.sales import _sales_period_metrics
+
+    first = {"row_count": 2, "checks": Decimal("4"), "check_rows": 2,
+             "guests": Decimal("3"), "guest_rows": 2,
+             "discounts": Decimal("0.00"), "discount_rows": 2}
+    second = {"row_count": 1, "checks": Decimal("2"), "check_rows": 1,
+              "guests": None, "guest_rows": 0,
+              "discounts": Decimal("1.25"), "discount_rows": 1}
+    expected = {"checks": 6.0, "guests": None, "discounts": 1.25,
+                "avg_check": 21.0, "sales_per_guest": None}
+    assert _sales_period_metrics((first, second), 126) == expected
+    assert _sales_period_metrics([], 0) == dict.fromkeys(expected)
+    assert _sales_period_metrics([first], 126)["discounts"] == 0
+    assert _sales_period_metrics([first], 126)["sales_per_guest"] == 42

@@ -1738,10 +1738,19 @@
                 '<p class="section-note" id="sales-daily-report-delivery"></p>'+
                 '<button class="btn btn-primary" type="submit">Сохранить получателей</button></form>'+
                 '<div id="sales-daily-report-status" class="section-note" role="status"></div><button hidden class="btn btn-secondary" id="sales-daily-report-retry" type="button">Повторить загрузку</button>'):'';
+            const goalFields=[['starters','Закуски'],['extras','Допы'],['topping','Топпинг'],['lemonades','Лимонады']];
+            const goalPanel=state.canCheckIiko?salesSettingsCard('sales-settings-rating-goals','◎','Цели продаж',
+                'Четыре дневные цели в штуках. Одна цель на категорию для каждого ресторана.',
+                '<form id="sales-rating-goals-form" hidden><p class="section-note">Изменения действуют с сегодняшнего дня по Москве. Прошлые дни не пересчитываются. Пустое поле означает, что цель не задана.</p>'+
+                '<div class="hourly-report-filters">'+goalFields.map(([key,label])=>'<label>'+label+
+                    '<input class="form-input" type="number" step="1" min="1" max="100000" inputmode="numeric" name="'+key+'"></label>').join('')+'</div>'+
+                '<button type="submit" class="btn btn-primary">Сохранить цели</button></form>'+
+                '<p class="section-note" role="status"></p><button class="btn btn-secondary" type="button" data-rating-retry hidden>Загрузить заново</button>'):'';
             DOM.content.innerHTML='<div class="sales-settings-list" aria-label="Разделы настроек">'+iikoPanel+
                 salesSettingsCard('sales-settings-payments','₽','Способы оплаты',
-                    'Касса, доставка, приложение и киоск.','<div id="sales-settings-payments-content"></div>')+mailPanel+'</div>';
+                    'Касса, доставка, приложение и киоск.','<div id="sales-settings-payments-content"></div>')+goalPanel+mailPanel+'</div>';
             bindDailyReportSettings();
+            bindRatingGoalSettings(goalFields);
             bindEmergencySync();
             const iikoButton=document.getElementById('sales-iiko-check');
             if(iikoButton)iikoButton.addEventListener('click',async()=>{
@@ -1965,6 +1974,45 @@
                 '<button type="button" class="btn btn-secondary">Повторить загрузку</button>';
             panel.querySelector('button').onclick=()=>loadPaymentSettings(card);
         }
+    }
+
+    function bindRatingGoalSettings(fields) {
+        const card=document.getElementById('sales-settings-rating-goals');
+        if(!card)return;
+        const form=card.querySelector('form'), status=card.querySelector('[role="status"]'),
+            retry=card.querySelector('[data-rating-retry]'), submit=form.querySelector('button'),
+            url='/api/sales/settings/rating-goals', inputs=fields.map(([key])=>form.elements.namedItem(key));
+        let snapshot=null, busy=false;
+        const paint=data=>{
+            if(data?.ok!==true||typeof data.day!=='string'||!Number.isInteger(data.revision)||!data.goals)
+                throw new Error('В ответе нет настроек целей.');
+            snapshot=data;
+            for(const input of inputs)input.value=data.goals[input.name]??'';
+            form.hidden=false;
+        };
+        const load=async()=>{
+            if(busy)return;
+            busy=true;retry.hidden=true;form.hidden=true;snapshot=null;
+            status.textContent='Загружаю цели…';
+            try{const data=await apiFetch(url,{method:'GET'});if(card.isConnected){paint(data);status.textContent='';}}
+            catch(err){if(card.isConnected){status.textContent='Не удалось загрузить цели.';retry.hidden=false;}}
+            finally{busy=false;}
+        };
+        card.addEventListener('toggle',()=>{if(card.open&&!snapshot)load();});
+        retry.addEventListener('click',load);
+        form.addEventListener('submit',async e=>{
+            e.preventDefault();
+            if(busy||!snapshot||!form.reportValidity())return;
+            const goals=Object.fromEntries(inputs.map(input=>[input.name,input.value===''?null:Number(input.value)]));
+            busy=true;submit.disabled=true;inputs.forEach(input=>input.disabled=true);
+            retry.hidden=true;status.textContent='Сохраняю цели…';
+            try{
+                const data=await apiFetch(url,{method:'PUT',body:JSON.stringify({goals,day:snapshot.day,revision:snapshot.revision})});
+                if(card.isConnected){paint(data);status.textContent='Цели сохранены.';}
+            }catch(err){
+                if(card.isConnected){status.textContent=err.message==='unauthorized'?'Сессия завершена. Войди снова.':err.message;retry.hidden=false;}
+            }finally{busy=false;submit.disabled=false;inputs.forEach(input=>input.disabled=false);}
+        });
     }
 
     function bindDailyReportSettings() {

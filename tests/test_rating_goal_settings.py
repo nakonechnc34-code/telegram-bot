@@ -78,3 +78,88 @@ def test_sales_session_and_settings_http(monkeypatch):
             role_by_hash.clear()
             assert (await client.get(URL, headers=h("a"))).status == 403
     asyncio.run(scenario())
+
+
+def test_goals_persist_on_postgresql(monkeypatch):
+    """Run the exact Sales auth and settings handlers against isolated PostgreSQL."""
+    import os
+    from datetime import datetime, timedelta
+    from pathlib import Path
+    from uuid import uuid4
+    from zoneinfo import ZoneInfo
+    import asyncpg
+
+    dsn = os.environ.get("SALES_TEST_DSN")
+    if not dsn:
+        pytest.skip("SALES_TEST_DSN not configured")
+
+    async def scenario():
+        conn = await asyncpg.connect(dsn)
+        schema = "sales_goals_ci_" + uuid4().hex
+        class Pool:
+            @asynccontextmanager
+            async def acquire(self):
+                yield conn
+        monkeypatch.setattr(sales.db, "get_pool", lambda _app: Pool())
+        try:
+            await conn.execute(f'CREATE SCHEMA "{schema}"')
+            await conn.execute(f'SET search_path TO "{schema}"')
+            await conn.execute("""
+                CREATE TABLE users (
+                    user_id bigint PRIMARY KEY, is_super_admin boolean, is_admin boolean,
+                    is_fired boolean, permissions jsonb
+                );
+                CREATE TABLE sales_sessions (
+                    token_hash text PRIMARY KEY, user_id bigint NOT NULL, expires_at timestamptz NOT NULL
+                );
+                INSERT INTO users VALUES
+                    (1,true,true,false,'{}'), (2,false,true,false,'{"sales_access":true}'),
+                    (3,false,true,false,'{"sales_access":false}');
+            """)
+            headers = {}
+            for user_id in (1, 2, 3):
+                token = uuid4().hex
+                await conn.execute(
+                    "INSERT INTO sales_sessions VALUES ($1, $2, now() + interval '1 hour')",
+                    hashlib.sha256(token.encode()).hexdigest(), user_id
+                )
+                headers[user_id] = {"Authorization": f"Bearer {token}"}
+            app = web.Application()
+            app.router.add_routes(sales.routes)
+            async with TestClient(TestServer(app)) as client:
+                assert (await client.get(URL, headers=headers[1])).status == 503
+                migration = Path("database/044_sales_rating_goals.sql").read_text(encoding="utf-8")
+                await conn.execute(migration)
+                await conn.execute(migration)
+                for h in ({}, headers[2], headers[3]):
+                    assert (await client.get(URL, headers=h)).status == 403
+                    assert (await client.put(URL, headers=h, json={})).status == 403
+                yesterday = datetime.now(ZoneInfo("Europe/Moscow")).date() - timedelta(days=1)
+                await conn.execute("""
+                    INSERT INTO sales_rating_goal_versions (effective_from, starters, updated_by)
+                    VALUES ($1, 22, 1)
+                """, yesterday)
+                first = await client.get(URL, headers=headers[1])
+                assert first.status == 200 and first.headers["Cache-Control"] == "no-store"
+                baseline = await first.json()
+                assert baseline["goals"]["starters"] == 22 and baseline["revision"] == 0
+                body = {"day": baseline["day"], "revision": 0, "goals": VALID}
+                put = await client.put(URL, headers=headers[1], json=body)
+                assert put.status == 200 and (await put.json())["revision"] == 1
+                assert (await client.put(URL, headers=headers[1], json=body)).status == 409
+                body = dict(body, revision=1, goals=dict(VALID, extras=28))
+                changed = await client.put(URL, headers=headers[1], json=body)
+                assert changed.status == 200 and (await changed.json())["revision"] == 2
+                again = await client.get(URL, headers=headers[1])
+                assert (await again.json())["goals"] == body["goals"]
+                assert await conn.fetchval(
+                    "SELECT starters FROM sales_rating_goal_versions WHERE effective_from = $1", yesterday
+                ) == 22
+                assert await conn.fetchval("SELECT count(*) FROM sales_rating_goal_versions") == 2
+                await conn.execute("UPDATE users SET is_fired=true WHERE user_id=1")
+                assert (await client.get(URL, headers=headers[1])).status == 403
+        finally:
+            await conn.execute("RESET search_path")
+            await conn.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+            await conn.close()
+    asyncio.run(scenario())

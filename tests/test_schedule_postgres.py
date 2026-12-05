@@ -1,0 +1,316 @@
+"""Disposable PostgreSQL integration tests for WOKKER scheduling."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
+from datetime import date
+import os
+from pathlib import Path
+from threading import Barrier
+import uuid
+
+import psycopg2
+from psycopg2 import sql
+import pytest
+
+from utils import schedule_repository as store
+
+
+MONDAY = date(2026, 12, 7)
+MIGRATION = Path(__file__).resolve().parents[1] / "database" / "043_schedule.sql"
+
+
+@pytest.fixture
+def database(monkeypatch):
+    dsn = os.getenv("SCHEDULE_TEST_DSN")
+    if not dsn:
+        pytest.skip("SCHEDULE_TEST_DSN not configured")
+    params = psycopg2.extensions.parse_dsn(dsn)
+    if params.get("host") not in ("127.0.0.1", "localhost", "::1") or params.get("dbname") != "attendance_test":
+        pytest.fail("Schedule tests require local disposable attendance_test database")
+    schema = "schedule_" + uuid.uuid4().hex
+
+    @contextmanager
+    def connect():
+        with closing(psycopg2.connect(dsn, connect_timeout=5)) as conn:
+            with conn:
+                with conn.cursor() as cur:
+                    cur.execute(sql.SQL("SET LOCAL search_path TO {}").format(sql.Identifier(schema)))
+                    cur.execute("SET LOCAL lock_timeout='8s'")
+                    cur.execute("SET LOCAL statement_timeout='15s'")
+                yield conn
+
+    with closing(psycopg2.connect(dsn)) as conn, conn, conn.cursor() as cur:
+        cur.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+    try:
+        with connect() as conn, conn.cursor() as cur:
+            cur.execute("""
+                CREATE TABLE users(user_id bigint PRIMARY KEY,position text,restaurant_key text,
+                    is_admin boolean,is_super_admin boolean,is_fired boolean);
+                CREATE TABLE restaurants(key text PRIMARY KEY,name text,territory_manager_id bigint,force_status text);
+                CREATE TABLE positions(id integer PRIMARY KEY,name text,is_archived boolean);
+                CREATE TABLE control_guest_identity_history(user_id bigint NOT NULL,full_name text NOT NULL,login text NOT NULL);
+                INSERT INTO restaurants VALUES ('a','A',1,'open'),('b','B',2,'open'),
+                    ('closed','C',1,'closed'),('office','Офис',1,'open');
+                INSERT INTO users VALUES
+                    (1,'Территориальный управляющий','a',true,false,false),
+                    (2,'Территориальный управляющий','b',true,false,false),
+                    (3,'HR','a',true,false,false),(4,'HR','a',true,true,false),
+                    (5,'Жарщик','a',false,false,false),(6,'Жарщик','b',false,false,false),
+                    (7,'Тайный гость','a',true,false,false),(8,'Жарщик','a',false,false,true),
+                    (9,'Территориальный управляющий','a',true,false,true),
+                    (10,'Холодный цех','a',false,false,false);
+                INSERT INTO positions VALUES (1,'Жарщик',false),(2,'Холодный цех',false),
+                    (3,'Тайный гость',false),(4,'Жарщик',true);
+            """)
+            cur.execute("""
+                ALTER TABLE users ADD COLUMN full_name text NOT NULL DEFAULT 'Synthetic';
+                ALTER TABLE restaurants ADD COLUMN sort integer NOT NULL DEFAULT 0;
+                ALTER TABLE positions ADD COLUMN sort integer NOT NULL DEFAULT 0;
+                CREATE TABLE sales_daily_plans(restaurant_key text,plan_date date,amount numeric);
+                CREATE TABLE sales_records(restaurant_key text,sale_date date,total_amount numeric,extra_data jsonb);
+            """)
+            cur.execute(MIGRATION.read_text(encoding="utf-8"))
+            cur.execute(MIGRATION.read_text(encoding="utf-8"))
+            cur.execute("""INSERT INTO schedule_restaurant_settings(restaurant_key,fot_percent) VALUES ('a',18);
+                           INSERT INTO schedule_restaurant_hours SELECT 'a',i,600,1380 FROM generate_series(0,6) i""")
+        monkeypatch.setattr(store, "get_conn", connect)
+        yield connect
+    finally:
+        with closing(psycopg2.connect(dsn)) as conn, conn, conn.cursor() as cur:
+            cur.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+
+
+def shift(employee=5, role=1, start=600, end=1320):
+    return {"employee_id": employee, "role_id": role, "start": start, "end": end, "breaks": []}
+
+
+def query(database, statement):
+    with database() as conn, conn.cursor() as cur:
+        cur.execute(statement)
+        return cur.fetchall()
+
+
+def test_save_read_edit_and_history(database):
+    assert [d["revision"] for d in store.read_week(1,"a",MONDAY)] == [0]*7
+    first = store.save_day(1,"a",MONDAY,0,[shift()])
+    assert first["revision"] == 1
+    assert store.save_day(1,"a",MONDAY,1,[shift()])["revision"] == 1
+    edited = store.save_day(1,"a",MONDAY,1,[shift(end=1380)])
+    assert edited["revision"] == 2
+    week = store.read_week(3,"a",MONDAY)
+    assert week[0]["shifts"] == edited["shifts"]
+    assert week[1]["revision"] == 0
+    assert query(database,"SELECT revision FROM schedule_day_history ORDER BY revision") == [(1,),(2,)]
+
+
+@pytest.mark.parametrize("actor,key",[(2,"a"),(5,"a"),(7,"a"),(9,"a"),(1,"b"),(1,"closed"),(1,"office")])
+def test_read_write_scope(database,actor,key):
+    with pytest.raises(store.ScheduleForbidden):
+        store.read_week(actor,key,MONDAY)
+    with pytest.raises(store.ScheduleForbidden):
+        store.save_day(actor,key,MONDAY,0,[])
+
+
+@pytest.mark.parametrize("actor",[3,4])
+def test_hr_and_super_read_only(database,actor):
+    assert len(store.read_week(actor,"a",MONDAY)) == 7
+    with pytest.raises(store.ScheduleForbidden):
+        store.save_day(actor,"a",MONDAY,0,[])
+
+
+@pytest.mark.parametrize("bad",[shift(6),shift(7,3),shift(8),shift(5,2),shift(5,4)])
+def test_invalid_directory(database,bad):
+    with pytest.raises(store.ScheduleInvalid):
+        store.save_day(1,"a",MONDAY,0,[bad])
+    assert query(database,"SELECT count(*) FROM schedule_days") == [(0,)]
+
+
+def test_replay_conflict_and_no_lost_updates(database):
+    barrier = Barrier(2)
+    def write(end):
+        barrier.wait(timeout=5)
+        try:
+            return store.save_day(1,"a",MONDAY,0,[shift(end=end)])["revision"]
+        except store.ScheduleConflict:
+            return 409
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a,b = pool.submit(write,1320),pool.submit(write,1380)
+        assert sorted([a.result(timeout=25),b.result(timeout=25)]) == [1,409]
+    assert query(database,"SELECT count(*) FROM schedule_day_history") == [(1,)]
+
+
+def test_history_failure_rolls_back_day(database):
+    with database() as conn, conn.cursor() as cur:
+        cur.execute("ALTER TABLE schedule_day_history ADD CHECK (revision <> 2)")
+    store.save_day(1,"a",MONDAY,0,[shift()])
+    with pytest.raises(psycopg2.errors.CheckViolation):
+        store.save_day(1,"a",MONDAY,1,[shift(end=1380)])
+    assert store.read_week(1,"a",MONDAY)[0]["revision"] == 1
+
+
+def test_unstaffed_day_can_be_saved(database):
+    assert store.save_day(1,"a",MONDAY,0,[])["revision"] == 1
+    assert store.read_week(1,"a",MONDAY)[0]["shifts"] == []
+
+
+def test_previous_restricted_identity_cannot_be_scheduled_or_overwritten(database):
+    store.save_day(1,"a",MONDAY,0,[shift()])
+    with database() as conn, conn.cursor() as cur:
+        cur.execute("INSERT INTO control_guest_identity_history VALUES (5,'Synthetic','synthetic')")
+    with pytest.raises(store.ScheduleConflict):
+        store.save_day(1,"a",MONDAY,1,[])
+    with pytest.raises(store.ScheduleInvalid):
+        store.save_day(1,"a",date(2026,12,8),0,[shift()])
+    assert store.read_week(1,"a",MONDAY)[0]["revision"] == 1
+
+
+def test_workspace_sales_forecast_and_weekly_fot(database):
+    from utils import schedule_workspace as workspace
+    from decimal import Decimal
+    with database() as conn, conn.cursor() as cur:
+        cur.execute("""INSERT INTO sales_daily_plans
+                       SELECT 'a', DATE '2026-12-07'+i, 100000 FROM generate_series(0,6) i;
+                       INSERT INTO schedule_role_rules(position_id,hourly_rate,minimum_present)
+                       VALUES (1,400,1),(2,350,1);
+                       INSERT INTO sales_records VALUES
+                       ('a','2026-11-16',6000,'{"opening_hour":10}'),
+                       ('a','2026-11-23',9000,'{"opening_hour":10}'),
+                       ('a','2026-11-30',12000,'{"opening_hour":10}'),
+                       ('b','2026-11-30',99000,'{"opening_hour":10}'),
+                       ('a','2026-12-07',99000,'{"opening_hour":10}');""")
+    store.save_day(1,"a",MONDAY,0,[shift()])
+    result = workspace.week(1,"a",MONDAY,today=date(2026,12,8))
+    assert result["days"][0]["forecast"]["hours"][10] == Decimal("9000")
+    assert result["days"][0]["forecast"]["hours"][11] == 0
+    assert result["days"][0]["forecast"]["complete"] is True
+    assert result["days"][1]["forecast"]["hours"][10] is None
+    assert result["summary"]["budget"] == Decimal("126000")
+    assert result["summary"]["scheduled_cost"] == Decimal("4800")
+    assert {e["user_id"] for e in result["employees"]} == {5,10}
+    assert workspace.restaurants(1,MONDAY)["restaurants"] == [
+        {"key":"a","name":"A","saved_days":1}]
+    assert {r["key"] for r in workspace.restaurants(3,MONDAY)["restaurants"]} == {"a","b"}
+    with pytest.raises(store.ScheduleForbidden):
+        workspace.week(1,"b",MONDAY)
+
+
+def test_workspace_redacts_unavailable_assignments(database):
+    from utils import schedule_workspace as workspace
+    store.save_day(1,"a",MONDAY,0,[shift()])
+    with database() as conn, conn.cursor() as cur:
+        cur.execute("INSERT INTO control_guest_identity_history VALUES (5,'Synthetic','synthetic')")
+    result = workspace.week(1,"a",MONDAY,today=MONDAY)
+    assert result["days"][0]["shifts"] == []
+    assert not result["days"][0]["can_edit"]
+    assert result["summary"] is None
+    assert 5 not in {e["user_id"] for e in result["employees"]}
+    assert {"code":"unavailable_schedule_data","date":MONDAY.isoformat()} in result["warnings"]
+
+
+def test_schedule_api_bearer_only_and_conflict(monkeypatch):
+    import asyncio
+    import json
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from routes import schedule
+    auth = AsyncMock(return_value=({"user_id":1},None))
+    monkeypatch.setattr(schedule,"get_auth_user",auth)
+    def request(headers,body):
+        return SimpleNamespace(headers=headers,content_length=10,json=AsyncMock(return_value=body))
+    assert asyncio.run(schedule.restaurants(request({},{"monday":str(MONDAY)}))).status == 401
+    auth.assert_not_called()
+    headers = {"Authorization":"Bearer synthetic"}
+    assert asyncio.run(schedule.restaurants(request(headers,{"monday":"bad"}))).status == 400
+    monkeypatch.setattr(schedule,"_run",AsyncMock(side_effect=store.ScheduleConflict("Конфликт")))
+    response = asyncio.run(schedule.save_day(request(headers,{"date":str(MONDAY),
+        "restaurant_key":"a","revision":0,"shifts":[]})))
+    assert response.status == 409
+    assert json.loads(response.text)["error"] == "Конфликт"
+    assert response.headers["Cache-Control"] == "no-store"
+    monkeypatch.setattr(schedule,"_run",AsyncMock(side_effect=store.ScheduleForbidden()))
+    assert asyncio.run(schedule.week(request(headers,{"monday":str(MONDAY),"restaurant_key":"b"}))).status == 403
+
+
+def role_rule(position_id=1, rate="400.00", minimum=1):
+    return {"position_id":position_id,"hourly_rate":rate,"min_shift_minutes":720,
+            "max_shift_minutes":780,"minimum_present":minimum}
+
+
+def restaurant_hours():
+    return [{"weekday":i,"open_minute":600,"close_minute":1380} for i in range(7)]
+
+
+def test_company_settings_version_and_history(database):
+    from utils import schedule_settings as settings
+    from decimal import Decimal
+    assert settings.read(3)["company_revision"] == 0
+    assert settings.save_company(3,0,[role_rule()]) == {"revision":1}
+    assert settings.save_company(4,1,[role_rule()]) == {"revision":1}
+    with pytest.raises(store.ScheduleConflict):
+        settings.save_company(3,0,[role_rule(rate="450.00")])
+    assert settings.save_company(4,1,[role_rule(rate="450.00")]) == {"revision":2}
+    assert query(database,"SELECT hourly_rate FROM schedule_role_rules") == [(Decimal("450.00"),)]
+    assert query(database,"SELECT revision FROM schedule_settings_history ORDER BY revision") == [(1,),(2,)]
+
+
+@pytest.mark.parametrize("actor",[1,2,5,7,9])
+def test_settings_are_privileged(database,actor):
+    from utils import schedule_settings as settings
+    with pytest.raises(store.ScheduleForbidden):
+        settings.read(actor)
+    with pytest.raises(store.ScheduleForbidden):
+        settings.save_company(actor,0,[role_rule()])
+    with pytest.raises(store.ScheduleForbidden):
+        settings.save_restaurant(actor,"a",0,18,restaurant_hours())
+
+
+def test_settings_reject_hidden_or_archived_role(database):
+    from utils import schedule_settings as settings
+    for pid in (3,4,99):
+        with pytest.raises(store.ScheduleInvalid):
+            settings.save_company(3,0,[role_rule(position_id=pid)])
+    assert query(database,"SELECT count(*) FROM schedule_role_rules") == [(0,)]
+
+
+def test_restaurant_settings_validation_and_revision(database):
+    from utils import schedule_settings as settings
+    assert settings.save_restaurant(3,"a",0,18,restaurant_hours()) == {"revision":0}
+    assert settings.save_restaurant(3,"a",0,"19.25",restaurant_hours()) == {"revision":1}
+    assert settings.read(4,"a")["restaurant"]["fot_percent"] == "19.25"
+    with pytest.raises(store.ScheduleConflict):
+        settings.save_restaurant(4,"a",0,20,restaurant_hours())
+    with pytest.raises(store.ScheduleInvalid):
+        settings.save_restaurant(4,"a",1,101,restaurant_hours())
+    with pytest.raises(store.ScheduleInvalid):
+        settings.save_restaurant(4,"a",1,20,restaurant_hours()[:6])
+    with pytest.raises(store.ScheduleForbidden):
+        settings.save_restaurant(4,"closed",0,20,restaurant_hours())
+    assert query(database,"SELECT revision FROM schedule_settings_history") == [(1,)]
+
+
+def test_overview_weekly_status_and_privacy(database):
+    from utils import schedule_workspace as workspace
+    from utils import schedule_settings as settings
+    from decimal import Decimal
+    from datetime import timedelta
+    settings.save_company(3,0,[role_rule(),role_rule(2,"350.00")])
+    settings.save_restaurant(3,"a",0,1,restaurant_hours())
+    with database() as conn, conn.cursor() as cur:
+        cur.execute("""INSERT INTO sales_daily_plans
+                       SELECT 'a', DATE '2026-12-07'+i, 100000 FROM generate_series(0,6) i""")
+    assert workspace.overview(1,MONDAY)["restaurants"][0]["status"] == "not_created"
+    for i in range(7):
+        store.save_day(1,"a",MONDAY+timedelta(days=i),0,[shift(end=1380)])
+    result = workspace.overview(1,MONDAY)["restaurants"]
+    assert len(result)==1
+    a=result[0]
+    assert a["saved_days"]==7 and a["status"]=="needs_attention"
+    assert a["fot"]["budget"]==Decimal("7000")
+    assert a["fot"]["scheduled_cost"]==Decimal("36400")
+    assert a["fot"]["difference"]==Decimal("29400")
+    assert a["fot"]["complete"]
+    assert any(w["code"]=="required_coverage" and w["role_id"]==2 for w in a["warnings"])
+    assert all("employee_id" not in w for w in a["warnings"])
+    assert {r["key"] for r in workspace.overview(4,MONDAY)["restaurants"]}=={"a","b"}
+    assert workspace.overview(1,MONDAY+timedelta(days=7))["restaurants"][0]["status"]=="not_created"
+    with pytest.raises(store.ScheduleForbidden):
+        workspace.overview(7,MONDAY)

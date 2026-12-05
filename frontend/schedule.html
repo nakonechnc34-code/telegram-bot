@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wokker | Расписание</title>
+<link rel="stylesheet" href="/schedule.css">
+<script src="/schedule.js" defer></script>
+</head>
+<body>
+<section id="login" class="login" hidden>
+  <form id="login-form" class="login-card">
+    <h1>Wokker <span>Расписание</span></h1>
+    <label>Логин<input name="login" autocomplete="username" required></label>
+    <label>Пароль<input name="password" type="password" autocomplete="current-password" required></label>
+    <button class="primary" type="submit">Войти</button>
+    <p id="login-error" role="alert"></p>
+  </form>
+</section>
+<div id="workspace" hidden>
+  <header class="topbar">
+    <h1>Wokker <span>Расписание</span></h1>
+    <button id="logout" class="quiet">Выйти</button>
+  </header>
+  <div class="layout">
+    <nav class="navigation" aria-label="Разделы">
+      <button id="nav-schedule" class="nav active">Расписание</button>
+      <button id="nav-staff" class="nav">Сотрудники</button>
+      <button id="nav-settings" class="nav" hidden>Настройки</button>
+    </nav>
+    <aside class="restaurants">
+      <h2>Мои рестораны</h2>
+      <div class="period">
+        <button id="previous" aria-label="Предыдущая неделя">‹</button>
+        <div class="period-control"><span id="period-label" aria-hidden="true"></span><input id="period" type="date" aria-label="Выбрать неделю"></div>
+        <button id="next" aria-label="Следующая неделя">›</button>
+      </div>
+      <input id="search" type="search" placeholder="Поиск ресторана..." aria-label="Поиск ресторана">
+      <div id="restaurants" class="restaurant-list"></div>
+    </aside>
+    <main>
+      <p id="message" role="status" hidden></p>
+      <section id="schedule-view">
+        <div id="days" class="days" aria-label="Дни недели"></div>
+        <div id="forecast-scroll" class="forecast-scroll" hidden><div id="forecast"></div></div>
+        <div class="toolbar">
+          <h2>Расписание</h2>
+          <div class="actions">
+            <button id="add" disabled>+ Добавить сотрудника</button>
+            <button id="save" class="primary" disabled>Сохранить</button>
+          </div>
+        </div>
+        <div id="grid-scroll" class="grid-scroll"><div id="grid"></div></div>
+        <div id="warning-strip" class="warning-strip" hidden>
+          <span class="warning-icon" aria-hidden="true">⚠</span><span id="warning-text"></span>
+          <button id="details">Подробнее</button>
+        </div>
+      </section>
+      <section id="staff-view" hidden><h2>Сотрудники ресторана</h2><div id="staff-list"></div></section>
+      <section id="settings-view" hidden>
+        <h2>Настройки</h2><div id="settings-content"></div>
+      </section>
+    </main>
+  </div>
+</div>
+<dialog id="shift-dialog">
+  <form id="shift-form">
+    <h2 id="shift-title">Добавить сотрудника</h2>
+    <label>Сотрудник<select id="employee" required></select></label>
+    <div class="fields">
+      <label>Начало<input id="start" type="time" required></label>
+      <label>Окончание<input id="end" type="time" required></label>
+    </div>
+    <label class="check"><input id="midnight" type="checkbox"> Окончание в 24:00</label>
+    <div class="break-head"><strong>Неоплачиваемые перерывы</strong><button id="add-break" type="button">+ Перерыв</button></div>
+    <div id="breaks"></div>
+    <p id="shift-error" role="alert"></p>
+    <div class="dialog-actions">
+      <button id="delete-shift" class="danger" type="button" hidden>Удалить</button>
+      <button type="button" data-close="shift-dialog">Отмена</button>
+      <button type="submit" class="primary">Применить</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="report-dialog">
+  <h2 id="report-title">Замечания за неделю</h2>
+  <div id="report-content"></div>
+  <div class="dialog-actions"><button type="button" data-close="report-dialog" class="primary">Закрыть</button></div>
+</dialog>
+</body>
+</html>

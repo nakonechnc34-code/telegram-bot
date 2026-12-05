@@ -69,6 +69,7 @@ from routes.sales import routes as sales_routes
 from utils import iiko_sales, iiko_sales_worker
 from routes.control import routes as control_routes, schedule_worker
 from routes.control_email import routes as control_email_routes, email_worker
+from routes.schedule import routes as schedule_routes
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
@@ -212,6 +213,7 @@ def run_migrations():
                 cur.execute((migrations / "040_sales_iiko_unknown_metrics.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "041_sales_hall_plans.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "042_sales_iiko_replaced_records.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "043_schedule.sql").read_text(encoding="utf-8"))
                 cur.execute("SELECT 1 FROM users LIMIT 1")
                 if cur.fetchone() is None:
                     if not config.LOGIN_RE.fullmatch(config.ADMIN_LOGIN):
@@ -595,8 +597,30 @@ app.add_routes(academy_routes)
 app.add_routes(sales_routes)
 app.add_routes(control_routes)
 app.add_routes(control_email_routes)
+app.add_routes(schedule_routes)
 
 app.router.add_get("/", handle_index)
+async def handle_schedule_page(request):
+    return await _handle_html("schedule.html", _STATIC_FILES_CACHE.setdefault("schedule.html", {"data": None, "mtime": 0.0}))
+
+
+async def handle_schedule_css(request):
+    response = await _send_static_file("schedule.css", "text/css")
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+async def handle_schedule_js(request):
+    response = await _send_static_file("schedule.js", "application/javascript")
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+app.router.add_get("/schedule", handle_schedule_page)
+app.router.add_get("/schedule/", handle_schedule_page)
+app.router.add_get("/schedule.css", handle_schedule_css)
+app.router.add_get("/schedule.js", handle_schedule_js)
+
 app.router.add_get("/admin", handle_admin_page)
 app.router.add_get("/admin/", handle_admin_page)
 app.router.add_get("/admin.css", handle_admin_css)

@@ -68,6 +68,47 @@ def test_worker_retains_regular_slot_only_for_bounded_transient_errors(error, ex
     assert worker._wait_longer_after_provider_error(error) is expected
 
 
+def test_fast_interval_is_opt_in_for_exactly_one_card():
+    assert worker._card_interval("a", "") == 600
+    assert worker._card_interval("a", "a") == 60
+    assert worker._card_interval("b", "a") == 600
+    assert worker._card_interval("a", "", fast_all=True) == 60
+    assert worker._card_interval("b", "a", fast_all=True) == 60
+    assert worker._MINIMUM_LEASE_SECONDS > worker.FAST_INTERVAL_SECONDS
+
+
+def test_minute_network_staggers_starts_across_both_slots():
+    async def scenario():
+        clock = [0.0]
+        started = []
+
+        async def sleep(seconds):
+            await asyncio.sleep(0)
+            clock[0] += seconds
+
+        pacer = worker._StartPacer(clock=lambda: clock[0], sleep=sleep)
+
+        async def job(key):
+            await pacer.wait()
+            started.append((key, clock[0]))
+            await asyncio.sleep(0)
+
+        await worker._run_sweep(tuple(range(14)), job)
+        assert [key for key, _ in started] == list(range(14))
+        assert [t for _, t in started] == list(range(0, 42, 3))
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("header,seconds", [
+    ("120", 120), ("Thu, 01 Jan 1970 00:01:40 GMT", 50),
+    ("Thu, 01 Jan 1970 00:00:20 GMT", 0), ("invalid", None), (None, None),
+])
+def test_retry_after_parses_seconds_and_http_date(header, seconds):
+    from scripts.check_iiko_sales_access import _retry_after_seconds
+    assert _retry_after_seconds(header, now=50) == seconds
+
+
 def test_card_import_and_preview_share_the_same_scoped_revenue_report(monkeypatch):
     card = iiko.RestaurantCard("a", "Точка", "К")
     previous_day = DAY - timedelta(days=1)
@@ -398,6 +439,57 @@ def test_automatic_cards_preserve_excel_and_incomplete_provider_results(monkeypa
                 # A history batch writes only missing past dates, not either existing source.
                 from utils.iiko_sales_history import history_batch
                 await pool.execute("UPDATE restaurant_integrations SET iiko_code='К' WHERE restaurant_key='a'")
+                lease = await worker._claim(pool, "a", None, card.identity, interval=60)
+                assert lease is not None
+                assert await pool.fetchval("""
+                    SELECT next_attempt > NOW()+INTERVAL '100 seconds' FROM sales_iiko_schedule WHERE restaurant_key='a'
+                """)
+                assert await worker._claim(pool, "a", None, card.identity, interval=60) is None
+                async with pool.acquire() as conn:
+                    await worker._finish(conn, "a", lease, "unchanged", success=True, interval=60)
+                assert await pool.fetchval("""
+                    SELECT next_attempt BETWEEN NOW()+INTERVAL '55 seconds' AND NOW()+INTERVAL '65 seconds'
+                    FROM sales_iiko_schedule WHERE restaurant_key='a'
+                """)
+                assert await worker._claim(pool, "a", None, card.identity, interval=60) is None
+                await due()
+
+                def throttled(point, day):
+                    raise worker.ProbeHTTPError("test", status=429, retry_after=True, retry_after_seconds=3600)
+
+                assert await worker.run_card_once(pool, card, DAY, save_records=sales._save_records,
+                                                  recalc_summary=sales._recalc_summary, fetch=throttled,
+                                                  interval=60) == "provider_error"
+                assert await pool.fetchval("""
+                    SELECT state='rate_limited' AND next_attempt > NOW()+INTERVAL '59 minutes'
+                    FROM sales_iiko_schedule WHERE restaurant_key='a'
+                """)
+                assert await worker._claim(pool, "b", None, None) is None
+                assert await pool.fetchval("SELECT sum(total_amount) FROM sales_records WHERE sale_date=$1", DAY) == Decimal("20.40")
+                await due()
+
+                class LimitWhileWaiting:
+                    async def wait(self):
+                        await pool.execute("""
+                            UPDATE sales_iiko_schedule SET state='rate_limited',next_attempt=NOW()+INTERVAL '3 minutes'
+                            WHERE restaurant_key='a'
+                        """)
+
+                def must_not_call(point, day):
+                    pytest.fail("A shared pause was acquired while this slot waited to start.")
+
+                await pool.execute("""
+                    INSERT INTO restaurant_integrations(restaurant_key,iiko_name,iiko_code)
+                    VALUES ('b','Другая точка','Б')
+                """)
+                assert await worker.run_card_once(
+                    pool, iiko.RestaurantCard("b", "Другая точка", "Б"), DAY,
+                    save_records=sales._save_records, recalc_summary=sales._recalc_summary,
+                    fetch=must_not_call, interval=60, pacer=LimitWhileWaiting(),
+                ) == "rate_paused"
+                await pool.execute("DELETE FROM sales_iiko_schedule WHERE restaurant_key='b'")
+                await pool.execute("DELETE FROM restaurant_integrations WHERE restaurant_key='b'")
+                await due()
                 older_day = previous_day - timedelta(days=1)
 
                 def history_report(card, start, end):

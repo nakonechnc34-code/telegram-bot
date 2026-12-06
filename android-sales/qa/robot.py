@@ -211,8 +211,27 @@ def login():
     hit('Войти',scroll=True)
     see('Последнее обновление: 15:03 МСК',scroll=True)
     check('fixture login and current turnover')
+def initial_start():
+    shell('pm','clear',PKG)
+    start()
+    # Changing emulator size/font can hang the system launcher at boot.
+    # Recover once before login, never dismiss app dialogs or skip assertions.
+    for _ in range(4):
+        items = nodes()
+        if any(n.get('package') == PKG for n in items):
+            return
+        if any(n.get('package') == 'android' and
+               n.get('text') == "Pixel Launcher isn't responding" for n in items):
+            close = next((n for n in items if n.get('package') == 'android' and
+                          n.get('text') == 'Close app'), None)
+            if close is not None:
+                print('QA: closed unresponsive Pixel Launcher before fixture login', flush=True)
+                tap(close)
+                start()
+            return
+
 def run():
-    shell('pm','clear',PKG); start(); login()
+    initial_start(); login()
     snapshot('overview')
     assert_period_layout()
     assert_no_repeated_header()
@@ -369,7 +388,7 @@ def run():
     logout_flow()
     unavailable_sessions()
 def preview_restaurants():
-    shell('pm','clear',PKG); start(); login_valid()
+    initial_start(); login_valid()
     hit('Рестораны',cls='android.widget.Button')
     see('Беляево,',exact=False,retries=8)
     see('Все каналы')

@@ -862,7 +862,9 @@ def test_private_telegram_demo_requires_superadmin_and_opt_in(monkeypatch):
                     return list(updates)
                 assert method == "sendMessage"
                 assert body["chat_id"] == 451
-                assert body["text"] == formatting.render_report()
+                assert "Москва Сити — <b>16 шт.</b> ✅" in body["text"]
+                assert "Полное название тестового ресторана —" in body["text"]
+                assert "Офис" not in body["text"] and "Закрытая точка" not in body["text"]
                 return {"chat": {"type": "private", "id": 451}, "message_id": 81}
 
         class Pool:
@@ -884,6 +886,12 @@ def test_private_telegram_demo_requires_superadmin_and_opt_in(monkeypatch):
         try:
             await conn.execute(f'CREATE SCHEMA "{schema}"')
             await conn.execute(f'SET search_path TO "{schema}"')
+            await conn.execute("""
+                CREATE TABLE restaurants (key text PRIMARY KEY, name text NOT NULL, force_status text);
+                INSERT INTO restaurants VALUES ('city','Сити',NULL),
+                    ('test','Полное название тестового ресторана','open'),
+                    ('office','Офис','open'),('closed','Закрытая точка','closed')
+            """)
             sql = (ROOT / "database" / "047_sales_telegram_demo.sql").read_text()
             await conn.execute(sql)
             await conn.execute(sql)

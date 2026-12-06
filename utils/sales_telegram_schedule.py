@@ -101,15 +101,21 @@ def send(client, chat_id, topic_id, message):
     return sent["message_id"]
 
 
-def due_slots(slots, now):
-    for offset in range(3):
-        at = now.replace(second=0, microsecond=0) - timedelta(minutes=offset)
-        if at.strftime("%H:%M") in slots and now - at < WINDOW:
-            yield at
+def due_slot(slots, now):
+    """Select only the latest scheduled Moscow time today; never replay a backlog."""
+    now = now.astimezone(CLOCK)
+    for slot in sorted(slots, reverse=True):
+        hour, minute = map(int, slot.split(":"))
+        at = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        if at <= now:
+            return at
+    return None
 
 
-def render(scheduled_at, checked, summary):
+def render(scheduled_at, checked, summary, *, now=None):
     line = f"<b>Рейтинг продаж с кассы</b>\n{scheduled_at:%d.%m.%Y %H:%M} МСК"
+    if now is not None and now - scheduled_at >= WINDOW:
+        line += f" · отправлено позднее в {now.astimezone(CLOCK):%H:%M} МСК"
     if checked:
         oldest, latest = min(checked).astimezone(CLOCK), max(checked).astimezone(CLOCK)
         period = f"{oldest:%H:%M}" if oldest == latest else f"{oldest:%H:%M}–{latest:%H:%M}"
@@ -160,44 +166,44 @@ async def report(conn, territory_id, at, now):
     checked = [r["checked_at"] for r in snapshots if versions.get(r["restaurant_key"]) == r["fingerprint"]
                and any(key in groups and type(facts.object_value(r["quantities"]).get(key)) is int
                        for key in facts.KEYS) and "Зал" in mapping.values()]
-    return render(at, checked, summary)
+    return render(at, checked, summary, now=now)
 
 
 async def tick(pool, now):
     async with pool.acquire() as conn:
         schedules = await conn.fetch("SELECT * FROM sales_telegram_schedules WHERE enabled ORDER BY territory_id")
     for s in schedules:
-        for at in due_slots(s["slots"], now):
-            if s["enabled_at"] > at:
+        at = due_slot(s["slots"], now)
+        if at is None or s["enabled_at"] is None or s["enabled_at"] > at:
+            continue
+        args = s["chat_id"], s["topic_id"], at, s["territory_id"]
+        async with pool.acquire() as conn:
+            claimed = await conn.fetchval("""
+                INSERT INTO sales_telegram_dispatches (chat_id,topic_id,scheduled_at,territory_id,state)
+                VALUES ($1,$2,$3,$4,'attempted') ON CONFLICT DO NOTHING RETURNING TRUE
+            """, *args)
+            if not claimed:
                 continue
-            args = s["chat_id"], s["topic_id"], at, s["territory_id"]
-            async with pool.acquire() as conn:
-                claimed = await conn.fetchval("""
-                    INSERT INTO sales_telegram_dispatches (chat_id,topic_id,scheduled_at,territory_id,state)
-                    VALUES ($1,$2,$3,$4,'attempted') ON CONFLICT DO NOTHING RETURNING TRUE
-                """, *args)
-                if not claimed:
-                    continue
-                try:
-                    async with conn.transaction(isolation="repeatable_read"):
-                        active = await conn.fetchval("""
-                            SELECT enabled FROM sales_telegram_schedules
-                            WHERE territory_id=$1 AND revision=$2 FOR UPDATE
-                        """, s["territory_id"], s["revision"])
-                        message = await report(conn, s["territory_id"], at, now) if active else None
-                        if message is not None:
-                            client = api()
-                            await asyncio.to_thread(verify_group, client, s["chat_id"])
-                            await asyncio.to_thread(send, client, s["chat_id"], s["topic_id"], message)
-                    result = "sent" if message is not None else "skipped"
-                except Exception as exc:
-                    # An ambiguous network response must not cause another publication.
-                    logger.warning("Sales Telegram delivery unconfirmed: %s", type(exc).__name__)
-                    result = "unconfirmed"
-                await conn.execute("""
-                    UPDATE sales_telegram_dispatches SET state=$4
-                    WHERE chat_id=$1 AND topic_id=$2 AND scheduled_at=$3
-                """, *args[:3], result)
+            try:
+                async with conn.transaction(isolation="repeatable_read"):
+                    active = await conn.fetchval("""
+                        SELECT enabled FROM sales_telegram_schedules
+                        WHERE territory_id=$1 AND revision=$2 FOR UPDATE
+                    """, s["territory_id"], s["revision"])
+                    message = await report(conn, s["territory_id"], at, now) if active else None
+                    if message is not None:
+                        client = api()
+                        await asyncio.to_thread(verify_group, client, s["chat_id"])
+                        await asyncio.to_thread(send, client, s["chat_id"], s["topic_id"], message)
+                result = "sent" if message is not None else "skipped"
+            except Exception as exc:
+                # An ambiguous network response must not cause another publication.
+                logger.warning("Sales Telegram delivery unconfirmed: %s", type(exc).__name__)
+                result = "unconfirmed"
+            await conn.execute("""
+                UPDATE sales_telegram_dispatches SET state=$4
+                WHERE chat_id=$1 AND topic_id=$2 AND scheduled_at=$3
+            """, *args[:3], result)
 
 
 async def worker(pool):

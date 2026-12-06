@@ -1067,6 +1067,30 @@ def test_telegram_schedule_separates_save_test_enable_and_sends_once(monkeypatch
                 assert "Пустая точка — <b>Нет данных</b> 🆘" in sent[1]
                 assert not any(name in sent[1] for name in ("Другая территория", "Закрытая точка", "Офис", "101 шт."))
                 assert await conn.fetchval("SELECT state FROM sales_telegram_dispatches") == "sent"
+                # Simulate downtime spanning two slots, then restart later the same day.
+                await conn.execute("""
+                    UPDATE sales_telegram_schedules SET slots=ARRAY['12:00','13:00','14:00','15:00']
+                """)
+                caught_up = now.replace(hour=14, minute=31)
+                await conn.execute("""
+                    UPDATE sales_rating_daily_facts SET checked_at=$1, quantities='{"topping":16}'
+                    WHERE restaurant_key='a'
+                """, caught_up.replace(minute=28))
+                await schedule.tick(Pool(), caught_up)
+                await schedule.tick(Pool(), caught_up)
+                assert len(sent) == 3
+                assert "14:00 МСК · отправлено позднее в 14:31 МСК" in sent[2]
+                assert "Синтетический ресторан — <b>16 шт.</b>" in sent[2]
+                assert [r["scheduled_at"].astimezone(schedule.CLOCK).hour for r in await conn.fetch(
+                    "SELECT scheduled_at FROM sales_telegram_dispatches ORDER BY scheduled_at"
+                )] == [12, 14]
+                # An attempted send with unknown outcome must never be repeated.
+                await conn.execute("""
+                    INSERT INTO sales_telegram_dispatches VALUES(-10012345678,3,$1,5,'attempted')
+                """, now.replace(hour=15, second=0))
+                await schedule.tick(Pool(), now.replace(hour=16))
+                await schedule.tick(Pool(), now.replace(day=7, hour=1))
+                assert len(sent) == 3
                 await post("disable", 200, revision)
                 assert not await conn.fetchval("SELECT enabled FROM sales_telegram_schedules")
         finally:

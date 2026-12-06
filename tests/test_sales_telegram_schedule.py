@@ -26,16 +26,26 @@ def test_no_implicit_or_ambiguous_destinations(link):
         schedule.parse_link(link)
 
 
-def test_slots_are_exact_moscow_minutes_and_no_late_catchup():
+def test_only_latest_due_slot_today_in_moscow_is_eligible_for_catchup():
     slots = schedule.parse_slots(["20:00", "12:02"])
     assert slots == ["12:02", "20:00"]
     now = datetime(2026, 12, 6, 12, 4, 59, tzinfo=schedule.CLOCK)
-    assert [t.strftime("%H:%M") for t in schedule.due_slots(slots, now)] == ["12:02"]
-    assert not list(schedule.due_slots(slots, now.replace(minute=5)))
+    assert schedule.due_slot(slots, now).strftime("%H:%M") == "12:02"
+    assert schedule.due_slot(slots, now.replace(minute=42)).strftime("%H:%M") == "12:02"
+    assert schedule.due_slot(slots, now.replace(hour=21)).strftime("%H:%M") == "20:00"
+    assert schedule.due_slot(slots, now.replace(day=7, hour=0)) is None
     with pytest.raises(ValueError):
         schedule.parse_slots(["12:02", "12:02"])
     with pytest.raises(ValueError):
         schedule.parse_slots(["24:00"])
+
+
+def test_late_report_distinguishes_planned_time_from_actual_send():
+    at = datetime(2026, 12, 6, 12, 0, tzinfo=schedule.CLOCK)
+    assert "отправлено позднее" not in schedule.render(at, [], [], now=at)
+    msg = schedule.render(at, [at.replace(minute=30)], [], now=at.replace(minute=37))
+    assert "12:00 МСК · отправлено позднее в 12:37 МСК" in msg
+    assert "Данные по точкам: 12:30 МСК" in msg
 
 
 def test_send_never_falls_back_to_general_or_accepts_unexpected_topic():

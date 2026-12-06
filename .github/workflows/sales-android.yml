@@ -26,8 +26,8 @@ jobs:
           trap 'rm -f -- "$WOKKER_KEYSTORE"' EXIT
           keytool -genkeypair -storetype PKCS12 -keystore "$WOKKER_KEYSTORE" -storepass:env WOKKER_SIGN_STOREPASS -alias "$WOKKER_KEY_ALIAS" -keyalg RSA -keysize 2048 -validity 2 -dname 'CN=Native Sales CI'
           bash build.sh
-          "$ANDROID_BUILD_TOOLS/zipalign" -c -p 4 build/WOKKER-Sales-0.1.10-pilot.apk
-          ! unzip -Z1 build/WOKKER-Sales-0.1.10-pilot.apk | grep -Ei '\.(html|js|keystore|p12)$'
+          "$ANDROID_BUILD_TOOLS/zipalign" -c -p 4 build/WOKKER-Sales-0.1.11-pilot.apk
+          ! unzip -Z1 build/WOKKER-Sales-0.1.11-pilot.apk | grep -Ei '\.(html|js|keystore|p12)$'
   native-ui:
     strategy:
       fail-fast: false

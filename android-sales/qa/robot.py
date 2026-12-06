@@ -364,10 +364,19 @@ def run():
     hit('Рестораны',cls='android.widget.Button'); hit('Сводка',cls='android.widget.Button'); see('Последнее обновление: 15:03 МСК',scroll=True); check('overview navigation')
     top(); hit('7 дней',scroll=True); assert_selected('7 дней')
     discount=find(lambda n: re.match(r'^Скидки, 18\s270\s₽', n.get('content-desc','')) is not None, 12, True)
+    discount_caption=discount.get('content-desc','')
+    assert re.search(r'Было: 12\s300\s₽',discount_caption), discount_caption
+    assert re.search(r'Разница: \+5\s970\s₽',discount_caption), discount_caption
+    snapshot('discount-card-comparison')
     tap(discount); see('Скидки по ресторанам')
     see('За выбранные даты'); see('За период сравнения')
     assert any(re.match(r'^12\s300\s₽$', n.get('text','')) for n in nodes())
-    hit('Закрыть'); check('weekly current and previous discounts stay separate')
+    hit('Закрыть'); check('weekly current, previous and delta shown distinctly on the card')
+    top(); hit('Вчера',scroll=True); assert_selected('Вчера')
+    discount=find(lambda n: re.match(r'^Скидки, 6\s743\s₽', n.get('content-desc','')) is not None, 12, True)
+    assert re.search(r'Было: 7\s500\s₽, Разница: −757\s₽',discount.get('content-desc','')), discount.attrib
+    check('yesterday discounts keep negative difference distinct from previous amount')
+    top(); hit('7 дней',scroll=True); assert_selected('7 дней')
     top(); hit('Все рестораны',scroll=True)
     hit('Беляево'); hit('Применить')
     see('Беляево',scroll=True)

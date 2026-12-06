@@ -797,9 +797,17 @@ public final class MainActivity extends Activity {
         LinearLayout m=col();pad(m,11);m.setMinimumHeight(dp(83));m.setGravity(Gravity.CENTER_VERTICAL);
         m.setBackground(new android.graphics.drawable.RippleDrawable(ColorStateList.valueOf(0x20bc2335),bg(WHITE,13,true),null));
         put(m, overviewTitle(title,13,MUTED),0);put(m,label(displayMetric(value,currency),21,INK,true),3);
-        put(m,label(deltaOnly(value,prior,currency),12,trendColor(value,prior),true),3);
+        String delta=deltaOnly(value,prior,currency);
+        String detail=delta;
+        if(measure==SalesMeasure.DISCOUNTS){
+            String baseline="Было: "+money(prior);
+            String difference="Разница: "+(value==null||prior==null?"—":delta);
+            put(m,label(baseline,12,MUTED,false),5);
+            put(m,label(difference,12,trendColor(value,prior),true),2);
+            detail=baseline+", "+difference;
+        }else put(m,label(delta,12,trendColor(value,prior),true),3);
         m.setClickable(true);m.setFocusable(true);
-        m.setContentDescription(title+", "+displayMetric(value,currency)+", "+deltaOnly(value,prior,currency));
+        m.setContentDescription(title+", "+displayMetric(value,currency)+", "+detail);
         m.setOnClickListener(v->showComparison(dataset,comparisonTimeframe(cutoff),measure));
         return m;
     }

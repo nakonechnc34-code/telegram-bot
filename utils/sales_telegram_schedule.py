@@ -18,6 +18,7 @@ logger = logging.getLogger(__name__)
 # Outdated or mismapped facts are never presented as zero or as current.
 MAX_AGE = timedelta(minutes=90)
 WINDOW = timedelta(minutes=3)
+PREFLIGHT_RETRY = timedelta(minutes=1)
 TERRITORIES = """
  SELECT u.user_id, u.full_name FROM users u WHERE NOT COALESCE(u.is_fired, FALSE)
  AND lower(btrim(COALESCE(u.position, ''))) <> 'тайный гость'
@@ -169,7 +170,12 @@ async def report(conn, territory_id, at, now):
     return render(at, checked, summary, now=now)
 
 
-async def tick(pool, now):
+async def tick(pool, now, retry_after=None):
+    if retry_after is None:
+        retry_after = {}
+    for key, until in tuple(retry_after.items()):
+        if until <= now:
+            del retry_after[key]
     async with pool.acquire() as conn:
         schedules = await conn.fetch("SELECT * FROM sales_telegram_schedules WHERE enabled ORDER BY territory_id")
     for s in schedules:
@@ -177,7 +183,35 @@ async def tick(pool, now):
         if at is None or s["enabled_at"] is None or s["enabled_at"] > at:
             continue
         args = s["chat_id"], s["topic_id"], at, s["territory_id"]
+        key = (*args, s["revision"])
+        if key in retry_after:
+            continue
         async with pool.acquire() as conn:
+            exists = await conn.fetchval("""
+                SELECT EXISTS(SELECT 1 FROM sales_telegram_dispatches
+                              WHERE chat_id=$1 AND topic_id=$2 AND scheduled_at=$3)
+            """, *args[:3])
+        if exists:
+            continue
+        try:
+            async with pool.acquire() as conn:
+                async with conn.transaction(isolation="repeatable_read", readonly=True):
+                    message = await report(conn, s["territory_id"], at, now)
+            if message is None:
+                retry_after[key] = now + PREFLIGHT_RETRY
+                logger.info("Sales Telegram not ready: slot=%s reason=no_eligible_territory",
+                            at.strftime("%H:%M"))
+                continue
+            client = api()
+            await asyncio.to_thread(verify_group, client, s["chat_id"])
+        except Exception as exc:
+            # Nothing has been published, so the latest eligible slot can be retried.
+            retry_after[key] = now + PREFLIGHT_RETRY
+            logger.warning("Sales Telegram preflight failed: slot=%s type=%s",
+                           at.strftime("%H:%M"), type(exc).__name__)
+            continue
+        async with pool.acquire() as conn:
+            # Durable claim before send: another replica or a restart cannot send a duplicate.
             claimed = await conn.fetchval("""
                 INSERT INTO sales_telegram_dispatches (chat_id,topic_id,scheduled_at,territory_id,state)
                 VALUES ($1,$2,$3,$4,'attempted') ON CONFLICT DO NOTHING RETURNING TRUE
@@ -190,26 +224,26 @@ async def tick(pool, now):
                         SELECT enabled FROM sales_telegram_schedules
                         WHERE territory_id=$1 AND revision=$2 FOR UPDATE
                     """, s["territory_id"], s["revision"])
-                    message = await report(conn, s["territory_id"], at, now) if active else None
-                    if message is not None:
-                        client = api()
-                        await asyncio.to_thread(verify_group, client, s["chat_id"])
+                    if active:
                         await asyncio.to_thread(send, client, s["chat_id"], s["topic_id"], message)
-                result = "sent" if message is not None else "skipped"
+                result = "sent" if active else "skipped"
             except Exception as exc:
                 # An ambiguous network response must not cause another publication.
-                logger.warning("Sales Telegram delivery unconfirmed: %s", type(exc).__name__)
+                logger.warning("Sales Telegram delivery unconfirmed: slot=%s type=%s",
+                               at.strftime("%H:%M"), type(exc).__name__)
                 result = "unconfirmed"
             await conn.execute("""
                 UPDATE sales_telegram_dispatches SET state=$4
                 WHERE chat_id=$1 AND topic_id=$2 AND scheduled_at=$3
             """, *args[:3], result)
+            logger.info("Sales Telegram dispatch: slot=%s state=%s", at.strftime("%H:%M"), result)
 
 
 async def worker(pool):
+    retry_after = {}
     while True:
         try:
-            await tick(pool, datetime.now(CLOCK))
+            await tick(pool, datetime.now(CLOCK), retry_after)
         except Exception as exc:
             logger.warning("Sales Telegram schedule failed: %s", type(exc).__name__)
         await asyncio.sleep(15)

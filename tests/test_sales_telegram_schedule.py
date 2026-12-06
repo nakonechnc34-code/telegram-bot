@@ -74,3 +74,59 @@ def test_render_keeps_actual_zero_distinct_from_missing():
     assert "Москва Сити — <b>14 шт.</b> ✅" in msg
     assert "&lt;Ноль&gt; — <b>0 шт.</b> 🆘" in msg
     assert "Нет загрузки — <b>Нет данных</b> 🆘" in msg
+
+
+def test_retry_before_send_but_never_retry_uncertain_delivery(monkeypatch):
+    import asyncio
+    from contextlib import asynccontextmanager
+    from datetime import timedelta
+    from unittest.mock import AsyncMock, Mock
+
+    now = datetime(2026, 12, 6, 14, 14, tzinfo=schedule.CLOCK)
+    saved = {}
+
+    class Pool:
+        @asynccontextmanager
+        async def acquire(self):
+            yield self
+
+        @asynccontextmanager
+        async def transaction(self, **kwargs):
+            yield
+
+        async def fetch(self, query):
+            return [{"slots": ["14:00"], "enabled_at": now.replace(hour=13), "chat_id": -10012,
+                     "topic_id": 3, "territory_id": 5, "revision": "current"}]
+
+        async def fetchval(self, query, *args):
+            if "SELECT EXISTS" in query:
+                return args in saved
+            if "INSERT INTO" in query:
+                assert args[:3] not in saved
+                saved[args[:3]] = "attempted"
+                return True
+            assert "SELECT enabled" in query
+            return True
+
+        async def execute(self, query, *args):
+            assert "UPDATE sales_telegram_dispatches" in query
+            saved[args[:3]] = args[3]
+
+    async def scenario():
+        call = Mock(side_effect=[TimeoutError(), None])
+        publish = Mock(side_effect=TimeoutError())
+        monkeypatch.setattr(schedule, "report", AsyncMock(return_value="Test report"))
+        monkeypatch.setattr(schedule, "api", lambda: object())
+        monkeypatch.setattr(schedule, "verify_group", call)
+        monkeypatch.setattr(schedule, "send", publish)
+        retries = {}
+        await schedule.tick(Pool(), now, retries)
+        await schedule.tick(Pool(), now + timedelta(seconds=15), retries)
+        assert call.call_count == 1 and not saved
+        publish.assert_not_called()
+        await schedule.tick(Pool(), now + timedelta(minutes=1), retries)
+        assert list(saved.values()) == ["unconfirmed"]
+        await schedule.tick(Pool(), now + timedelta(minutes=2), {})
+        assert call.call_count == 2 and publish.call_count == 1
+
+    asyncio.run(scenario())

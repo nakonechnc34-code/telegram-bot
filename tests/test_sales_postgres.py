@@ -1076,7 +1076,22 @@ def test_telegram_schedule_separates_save_test_enable_and_sends_once(monkeypatch
                     UPDATE sales_rating_daily_facts SET checked_at=$1, quantities='{"topping":16}'
                     WHERE restaurant_key='a'
                 """, caught_up.replace(minute=28))
-                await schedule.tick(Pool(), caught_up)
+                real_api = schedule.api
+
+                class FailedPreflight(Bot):
+                    def call(self, method, **body):
+                        assert method == "getMe"  # No sendMessage was reached.
+                        raise TimeoutError
+
+                retries = {}
+                monkeypatch.setattr(schedule, "api", FailedPreflight)
+                await schedule.tick(Pool(), caught_up, retries)
+                assert len(sent) == 2
+                assert await conn.fetchval("SELECT count(*) FROM sales_telegram_dispatches") == 1
+                monkeypatch.setattr(schedule, "api", real_api)
+                await schedule.tick(Pool(), caught_up, retries)
+                assert len(sent) == 2  # A preflight failure backs off for one minute.
+                await schedule.tick(Pool(), caught_up, {})  # A restarted worker can recover immediately.
                 await schedule.tick(Pool(), caught_up)
                 assert len(sent) == 3
                 assert "14:00 МСК · отправлено позднее в 14:31 МСК" in sent[2]

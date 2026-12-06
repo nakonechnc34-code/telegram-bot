@@ -834,3 +834,88 @@ def test_restaurant_integrations_persist_separately_and_prevent_duplicate_iiko_c
             with setup.cursor() as cur:
                 cur.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(schema)))
         setup.close()
+
+
+def test_private_telegram_demo_requires_superadmin_and_opt_in(monkeypatch):
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+    from routes import sales_telegram_demo
+    from scripts import sales_telegram_demo as formatting
+
+    async def scenario():
+        conn = await asyncpg.connect(DSN)
+        schema = "sales_ci_" + uuid4().hex
+        requests = []
+        updates = []
+
+        class FakeTelegram:
+            def __init__(self, _token):
+                pass
+
+            def verify(self):
+                pass
+
+            def call(self, method, **body):
+                requests.append((method, body))
+                if method == "getUpdates":
+                    assert body == {"timeout": 0, "limit": 100}
+                    return list(updates)
+                assert method == "sendMessage"
+                assert body["chat_id"] == 451
+                assert body["text"] == formatting.render_report()
+                return {"chat": {"type": "private", "id": 451}, "message_id": 81}
+
+        class Pool:
+            @asynccontextmanager
+            async def acquire(self):
+                yield conn
+
+        async def auth(request):
+            return {
+                "sales-user": {"user_id": 3, "is_super_admin": False},
+                "owner": {"user_id": 4, "is_super_admin": True},
+                "other-owner": {"user_id": 5, "is_super_admin": True},
+            }.get(request.headers.get("Authorization"))
+
+        def update(nonce, kind, receiver):
+            return {"message": {"text": f"/start {nonce}", "date": int(sales_telegram_demo.time.time()),
+                                "chat": {"type": kind, "id": receiver}, "from": {"id": 451, "is_bot": False}}}
+
+        try:
+            await conn.execute(f'CREATE SCHEMA "{schema}"')
+            await conn.execute(f'SET search_path TO "{schema}"')
+            sql = (ROOT / "database" / "047_sales_telegram_demo.sql").read_text()
+            await conn.execute(sql)
+            await conn.execute(sql)
+            monkeypatch.setattr(sales, "_sales_user", auth)
+            monkeypatch.setattr(sales_telegram_demo.db, "get_pool", lambda _app: Pool())
+            monkeypatch.setattr(formatting, "Telegram", FakeTelegram)
+            app = web.Application()
+            app.router.add_post("/api/sales/settings/telegram-demo", sales.sales_telegram_private_preview)
+            async with TestClient(TestServer(app)) as client:
+                async def post(user, action, expected):
+                    response = await client.post("/api/sales/settings/telegram-demo",
+                                                 headers={"Authorization": user}, json={"action": action})
+                    data = await response.json()
+                    assert response.status == expected, data
+                    return data
+
+                await post("", "prepare", 403)
+                await post("sales-user", "prepare", 403)
+                assert not requests
+                first = await post("owner", "prepare", 200)
+                nonce = first["url"].split("=", 1)[-1]
+                assert await post("owner", "prepare", 200) == first
+                updates.extend([update(nonce, "supergroup", -451), update("different", "private", 451)])
+                await post("owner", "send", 409)
+                await post("other-owner", "send", 409)
+                updates.append(update(nonce, "private", 451))
+                await post("owner", "send", 200)
+                await post("owner", "send", 409)
+                await post("owner", "prepare", 409)
+                assert len([1 for method, _ in requests if method == "sendMessage"]) == 1
+        finally:
+            await conn.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+            await conn.close()
+
+    asyncio.run(scenario())

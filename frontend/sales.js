@@ -1759,9 +1759,17 @@
                 '<div class="rating-product-list" data-product-items></div>'+
                 '<div class="sales-rating-category-buttons"><button type="button" class="btn btn-secondary" data-product-more hidden>Показать ещё</button>'+
                 '<button type="submit" class="btn btn-primary" disabled>Сохранить товары</button></div></form>'):'';
+            const telegramPanel=state.canCheckIiko?salesSettingsCard('sales-settings-telegram-demo','✉','Рейтинг в Telegram',
+                'Один пробный пост в личку. Группа и расписание не подключаются.',
+                '<p class="section-note">Тест использует демонстрационные цифры. Сначала подтверди личку у бота.</p>'+
+                '<button type="button" class="btn btn-secondary" data-telegram-prepare>Подготовить демопост</button>'+
+                '<a class="btn btn-secondary" data-telegram-link target="_blank" rel="noopener noreferrer" hidden>Открыть бота и нажать «Старт»</a>'+
+                '<button type="button" class="btn btn-primary" data-telegram-send hidden>Отправить один демопост</button>'+
+                '<p class="section-note" data-telegram-status role="status"></p>'):'';
             DOM.content.innerHTML='<div class="sales-settings-list" aria-label="Разделы настроек">'+iikoPanel+
                 salesSettingsCard('sales-settings-payments','₽','Способы оплаты',
-                    'Касса, доставка, приложение и киоск.','<div id="sales-settings-payments-content"></div>')+goalPanel+productPanel+mailPanel+'</div>';
+                    'Касса, доставка, приложение и киоск.','<div id="sales-settings-payments-content"></div>')+goalPanel+productPanel+mailPanel+telegramPanel+'</div>';
+            bindTelegramDemo();
             bindDailyReportSettings();
             bindRatingGoalSettings(goalFields);
             bindRatingProductSettings();
@@ -1930,6 +1938,33 @@
         // Date controls change just this card. iiko and mail remain interactive.
         if(paymentCard.open)await loadPaymentSettings(paymentCard);
         else delete paymentCard.dataset.loaded;
+    }
+
+    function bindTelegramDemo() {
+        const card=document.getElementById('sales-settings-telegram-demo');
+        if(!card)return;
+        const prepare=card.querySelector('[data-telegram-prepare]'), send=card.querySelector('[data-telegram-send]'),
+            link=card.querySelector('[data-telegram-link]'), note=card.querySelector('[data-telegram-status]');
+        const call=(action)=>apiFetch('/api/sales/settings/telegram-demo',{method:'POST',body:JSON.stringify({action})});
+        prepare.addEventListener('click',async()=>{
+            prepare.disabled=true;link.hidden=send.hidden=true;link.removeAttribute('href');
+            note.textContent='Проверяю бота…';
+            try {
+                const res=await call('prepare');
+                const url=new URL(res.url);
+                if(url.origin!=='https://t.me'||url.pathname.toLowerCase()!=='/wok_kerbot'||!url.searchParams.get('start'))throw new Error('Ссылка на бота не подтверждена.');
+                link.href=url.href;
+                link.hidden=send.hidden=false;
+                note.textContent='Открой ссылку, нажми «Старт», затем вернись сюда. Ссылка действует 15 минут.';
+            } catch(e) {note.textContent=e.message;} finally {prepare.disabled=false;}
+        });
+        send.addEventListener('click',async()=>{
+            prepare.disabled=send.disabled=true;note.textContent='Проверяю личку и отправляю…';
+            try {
+                await call('send');link.hidden=send.hidden=true;link.removeAttribute('href');
+                note.textContent='Демопост отправлен в подтверждённую личку.';
+            } catch(e) {note.textContent=e.message;} finally {prepare.disabled=send.disabled=false;}
+        });
     }
 
     async function loadPaymentSettings(card) {

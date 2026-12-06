@@ -29,14 +29,28 @@ def test_background_priority_and_settings_fingerprint():
     v = worker.fingerprint(A, MAP, GROUPS)
     assert v != worker.fingerprint(A, {"Карта": "Киоск"}, GROUPS)
     assert v != worker.fingerprint(dict(A, iiko_code="new"), MAP, GROUPS)
-    assert worker.pick([(A, v)], {}, now) == (A, TODAY - timedelta(days=1), v)
-    yesterday = (A["key"], TODAY - timedelta(days=1))
-    assert worker.pick([(A, v)], {yesterday: {"fingerprint": v, "checked_at": now}}, now) == (A, TODAY, v)
+    assert worker.pick([(A, v)], {}, now) == (A, TODAY, v)
+    today = (A["key"], TODAY)
+    assert worker.pick([(A, v)], {today: {"fingerprint": v, "checked_at": now}}, now) == (
+        A, TODAY - timedelta(days=1), v)
     assert worker.quantities({"topping": {"outcome": "ambiguous_payments"},
         "extras": {"outcome": "no_cash_receipts"}, "lemonades": {"outcome": "no_product_rows"},
         "starters": {"outcome": "no_selected_products"}}) == {
             "topping": None, "extras": 0, "lemonades": None, "starters": 0,
         }
+
+
+def test_live_rating_not_queued_behind_any_yesterday_backlog():
+    now = datetime(2026, 12, 5, 15, tzinfo=worker.CLOCK)
+    cards = [(card, worker.fingerprint(card, MAP, GROUPS)) for card in (A, B)]
+    a, b = [v for _, v in cards]
+    today_a, today_b = (A["key"], TODAY), (B["key"], TODAY)
+    snapshots = {today_a: {"fingerprint": a, "checked_at": now}}
+    assert worker.pick(cards, snapshots, now) == (B, TODAY, b)
+    snapshots[today_b] = {"fingerprint": b, "checked_at": now-worker.REFRESH_TODAY}
+    assert worker.pick(cards, snapshots, now) == (B, TODAY, b)
+    snapshots[today_b]["checked_at"] = now
+    assert worker.pick(cards, snapshots, now) == (A, TODAY-timedelta(days=1), a)
 
 
 def test_missing_day_and_old_settings_are_not_zero():

@@ -1,11 +1,15 @@
 """Read-only proof of cash receipt attribution. Never returns receipt identifiers."""
 
+import logging
 import re
 from decimal import Decimal
+from time import monotonic
 from uuid import UUID
 
 from scripts import check_iiko_sales_access as access
 from utils import iiko_rating_preview as preview, iiko_sales as sales
+
+logger = logging.getLogger(__name__)
 
 MAX_ROWS = 1200
 KNOWN_CHANNELS = {"Зал", "Доставка", "Приложение", "Киоск"}
@@ -165,6 +169,7 @@ def check_categories(name, code, day, categories, mapping):
 def _check(name, code, day, selected, mapping, *, categories=None):
     if not selected or not any(v == "Зал" for v in mapping.values()):
         return {"outcome": "not_configured"}
+    started = monotonic()
     with access.manual_session() as opener:
         values = access.credentials(interactive=False)
         token = access.report_token(access.iiko_request(opener, 0, values, timeout=8))
@@ -196,6 +201,7 @@ def _check(name, code, day, selected, mapping, *, categories=None):
         payments = access.iiko_request(opener, 3, payment_query, token, timeout=10)
         if categories is None:
             return join_reports(products, payments, fields=fields, mapping=mapping, selected=selected, day=day, scope=scope)
+        fetched = monotonic()
         try:
             rows = list(_rows(products, day, scope))
             identity = fields["product_id"]
@@ -214,4 +220,6 @@ def _check(name, code, day, selected, mapping, *, categories=None):
             for key, result in tuple(results.items()):
                 if result["outcome"] == "no_product_rows":
                     results[key] = {"outcome": "no_selected_products"}
+        logger.info("Sales rating timing: iiko_ms=%.0f calculate_ms=%.0f",
+                    (fetched-started)*1000, (monotonic()-fetched)*1000)
         return {"categories": results}

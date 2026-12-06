@@ -5,6 +5,7 @@ import hashlib
 import json
 import logging
 from datetime import datetime, timedelta
+from time import monotonic
 from uuid import uuid4
 
 from scripts.check_iiko_sales_access import ProbeError, ProbeHTTPError
@@ -43,17 +44,16 @@ def fingerprint(card, mapping, groups):
 
 
 def pick(cards, snapshots, now):
-    """Fill today/yesterday first, then refresh live data and fill older dates."""
-    for card, version in cards:
-        for offset in (1, 0):
-            day = now.date() - timedelta(days=offset)
+    """Publish today's rows before filling missing historical ratings."""
+    for offset, ttl in ((0, REFRESH_TODAY), (1, REFRESH_YESTERDAY)):
+        day = now.date() - timedelta(days=offset)
+        due = []
+        for card, version in cards:
             row = snapshots.get((card["key"], day))
             if row is None or row["fingerprint"] != version:
                 return card, day, version
-    for offset, ttl in ((0, REFRESH_TODAY), (1, REFRESH_YESTERDAY)):
-        day = now.date() - timedelta(days=offset)
-        due = [(snapshots[card["key"], day]["checked_at"], card, version) for card, version in cards
-               if now - snapshots[card["key"], day]["checked_at"] >= ttl]
+            if now - row["checked_at"] >= ttl:
+                due.append((row["checked_at"], card, version))
         if due:
             _, card, version = min(due, key=lambda x: (x[0], x[1]["key"]))
             return card, day, version
@@ -108,12 +108,17 @@ async def run_once(pool, now=None):
     if claimed != lease:
         return
     card, day, version = target
+    started = monotonic()
+    age_days = (now.date() - day).days
     try:
         results = await asyncio.to_thread(iiko_rating_cash_check.check_categories,
             card["iiko_name"].strip(), card["iiko_code"].strip(), day, groups, mapping)
     except ProbeError as error:
         throttled = isinstance(error, ProbeHTTPError) and (error.status == 429 or error.retry_after)
         cooldown = max(1800, error.retry_after_seconds or 0) if throttled else 300
+        logger.info("Sales rating refresh failed: age_days=%s elapsed_ms=%.0f http_status=%s cooldown_secs=%s",
+                    age_days, (monotonic()-started)*1000,
+                    error.status if isinstance(error, ProbeHTTPError) else None, min(cooldown, 86400))
         async with pool.acquire() as conn:
             updated = await conn.fetchval("""
                 UPDATE sales_rating_worker_lease SET next_attempt=GREATEST(next_attempt,NOW()+make_interval(secs=>$2))
@@ -130,6 +135,7 @@ async def run_once(pool, now=None):
                         fingerprint=EXCLUDED.fingerprint
                 """, card["key"], day, version)
         return
+    processed = monotonic()
     facts = quantities(results)
     async with pool.acquire() as conn:
         async with conn.transaction():
@@ -147,7 +153,9 @@ async def run_once(pool, now=None):
                     fingerprint=EXCLUDED.fingerprint, quantities=EXCLUDED.quantities, checked_at=NOW()
             """, card["key"], day, version, json.dumps(facts))
             await conn.execute("DELETE FROM sales_rating_daily_facts WHERE sale_date < $1", now.date()-timedelta(days=60))
-    logger.info("Sales rating refresh: states=%s", ",".join(sorted({r["outcome"] for r in results.values()})))
+    logger.info("Sales rating refresh: age_days=%s fetch_and_calculate_ms=%.0f save_ms=%.0f states=%s",
+                age_days, (processed-started)*1000, (monotonic()-processed)*1000,
+                ",".join(sorted({r["outcome"] for r in results.values()})))
 
 
 async def worker(pool):

@@ -28,6 +28,7 @@ import db
 from middleware.rate_limit import get_client_ip
 from utils.security import validate_login_data, verify_password, _check_rate_limit, _reset_rate_limit
 from routes import sales_daily_report, sales_rating_board, sales_rating_goals, sales_rating_products
+from routes import sales_telegram_demo
 from routes.auth import _sync_get_user_by_login
 from utils.auth_helpers import _is_tu, _sync_get_tu_rests
 
@@ -112,6 +113,12 @@ async def rating_catalogue(request: web.Request) -> web.Response:
 @sales_required
 async def rating_product_settings(request: web.Request) -> web.Response:
     return await sales_rating_products.settings(request)
+
+
+@routes.post("/api/sales/settings/telegram-demo")
+@sales_required
+async def sales_telegram_private_preview(request: web.Request) -> web.Response:
+    return await sales_telegram_demo.private_preview(request)
 
 
 @routes.get("/api/sales/settings/daily-report")

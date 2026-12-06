@@ -1654,6 +1654,26 @@
         const moscowToday=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Moscow'}).format(new Date());
         day.max=moscowToday();
         todayButton.addEventListener('click',()=>{day.max=moscowToday();day.value=day.max;reset();});
+        const pause=panel.querySelector('[data-resync-pause]');
+        const checkPause=panel.querySelector('[data-resync-pause-check]');
+        const moscowTime=new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',
+            day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit'});
+        async function refreshPause(){
+            if(checkPause.disabled)return;
+            checkPause.disabled=true;
+            pause.textContent='Проверяю паузу в Sales…';
+            try {
+                const state=await apiFetch('/api/sales/iiko/pause-status');
+                if(state.paused_until===null)pause.textContent='Пауза в Sales не активна.';
+                else {
+                    const until=new Date(state.paused_until??NaN);
+                    if(!Number.isFinite(until.getTime()))throw new Error('Invalid deadline');
+                    pause.textContent='Запросы на паузе до '+moscowTime.format(until)+' МСК.';
+                }
+            } catch(e) {pause.textContent='Не удалось узнать срок паузы.';}
+            finally {checkPause.disabled=false;}
+        }
+        checkPause.addEventListener('click',refreshPause);
         const approval=panel.querySelector('input[type="checkbox"]');
         const commit=panel.querySelector('[data-resync-apply]');
         const controls=panel.querySelector('[data-resync-confirm]');
@@ -1665,7 +1685,9 @@
         form.addEventListener('change',reset);
         approval.addEventListener('change',()=>{commit.disabled=!approval.checked || !version || busy;});
         panel.addEventListener('toggle',async()=>{
-            if(!panel.open || loaded || loading)return;
+            if(!panel.open)return;
+            void refreshPause();
+            if(loaded || loading)return;
             loading=true;status.textContent='Загружаю рестораны…';
             try {
                 const data=await apiFetch('/api/sales/iiko/configured-restaurants',{method:'POST',body:'{}'});
@@ -1709,7 +1731,10 @@
                     ?'Сверь точки и подтверди. При замене Sales заново запросит iiko: за сегодня сумма может вырасти.'
                     :'Сверь дату, название и код каждой точки, затем подтверди замену.'):
                     'Замена заблокирована. Данные ни одного из выбранных ресторанов не изменены.';}
-            } catch(e) {status.textContent=e.message==='unauthorized'?'Сессия завершена. Войди снова.':e.message;}
+            } catch(e) {
+                status.textContent=e.message==='unauthorized'?'Сессия завершена. Войди снова.':e.message;
+                if(e.message!=='unauthorized')void refreshPause();
+            }
             finally {busy=false;for(const input of [first,second,day,todayButton,previewBtn])input.disabled=false;}
         }
         form.addEventListener('submit',e=>{e.preventDefault();run(false);});
@@ -1729,6 +1754,9 @@
             const iikoSavedOlap='<details><summary>Сохранённые OLAP-отчёты</summary><p class="section-note">Показывает названия шаблонов из iiko. Без загрузки продаж.</p><button class="btn" id="sales-iiko-saved-olap" type="button">Показать сохранённые отчёты</button><p class="section-note" id="sales-iiko-saved-olap-status" role="status"></p><ul id="sales-iiko-saved-olap-list" hidden></ul></details>';
             const iikoEmergency=`<details id="sales-iiko-emergency"><summary>Экстренная синхронизация</summary>
                 <p class="section-note">Перезагружает выручку iiko за сегодня или прошлый день для одной или двух точек. За сегодня Sales не заменит данные пустым, неполным ответом или ответом с меньшей суммой.</p>
+                <p class="section-note" data-resync-pause aria-live="polite"></p>
+                <p class="section-note">Если iiko указала срок ожидания, Sales учитывает его, но ждёт не меньше 30 минут. Это время, с которого Sales снова разрешит запросы, а не гарантия ответа iiko.</p>
+                <button class="btn" type="button" data-resync-pause-check>Проверить паузу</button>
                 <form><label>Дата для пересчёта <input type="date" name="day" required></label> <button class="btn" type="button" data-resync-today>Сегодня</button>
                     <label>Первый ресторан <select name="first" required><option value="">Выбери ресторан</option></select></label>
                     <label>Второй ресторан (необязательно) <select name="second"><option value="">Не выбран</option></select></label>

@@ -150,3 +150,27 @@ test('Emergency sync previews both restaurants before confirmed replacement', as
     {action:'apply',restaurant_keys:['color','shch'],day:'2026-12-04',version},
   ]);
 });
+
+test('Emergency sync shows the recorded pause in Moscow time without querying iiko', async ({ page }) => {
+  const calls = [];
+  let pausedUntil = '2026-12-06T08:38:42Z';
+  await settingsPage(page, (path, request) => {
+    if (!path.startsWith('/api/sales/iiko/')) return;
+    calls.push([path.split('/').pop(), request.method()]);
+    if (path.endsWith('/pause-status')) return {json:{paused_until:pausedUntil}};
+    if (path.endsWith('/configured-restaurants')) return {json:{restaurants:[{key:'a',name:'Тест'}]}};
+    if (path.endsWith('/emergency-sync')) throw new Error('Viewing the pause must not start a sync');
+  });
+  await page.setViewportSize({width:390,height:844});
+  await page.locator('#sales-settings-iiko > summary').click();
+  const panel = page.locator('#sales-iiko-emergency');
+  await panel.locator('summary').click();
+  const pause = panel.locator('[data-resync-pause]');
+  await expect(pause).toContainText('06.12.2026');
+  await expect(pause).toContainText('11:38:42 МСК');
+  pausedUntil = null;
+  await panel.getByRole('button',{name:'Проверить паузу'}).click();
+  await expect(pause).toHaveText('Пауза в Sales не активна.');
+  expect(calls.filter(([name])=>name==='pause-status')).toEqual([['pause-status','GET'],['pause-status','GET']]);
+  expect(calls.every(([name])=>name==='pause-status'||name==='configured-restaurants')).toBe(true);
+});

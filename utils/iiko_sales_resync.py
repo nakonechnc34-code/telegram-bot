@@ -14,6 +14,21 @@ class ResyncConflict(Exception):
     pass
 
 
+class ResyncPaused(ResyncConflict):
+    def __init__(self, until):
+        super().__init__("Запросы к iiko на паузе до " + until.astimezone(CLOCK).strftime("%d.%m.%Y %H:%M:%S") + " МСК.")
+        self.until = until
+
+
+async def active_pause_until(conn):
+    # The automatic importer shares the limit across points. Use the latest
+    # active deadline, not the selected restaurant or a new guessed interval.
+    return await conn.fetchval("""
+        SELECT MAX(next_attempt) FROM sales_iiko_schedule
+        WHERE state='rate_limited' AND next_attempt>NOW()
+    """)
+
+
 async def _baseline(conn, key, day):
     return dict(await conn.fetchrow("""
         SELECT s.import_id, s.fingerprint,
@@ -88,10 +103,10 @@ async def resync(pool, keys, day, *, actor_id, version=None, save_records, recal
         identities = {(card.name.strip().casefold(), card.code.strip().casefold()) for card, _ in cards}
         if len(identities) != len(cards):
             raise ResyncConflict("Две карточки указывают на одну точку iiko. Сначала исправьте сопоставление.")
-        if live and await conn.fetchval("""
-            SELECT EXISTS (SELECT 1 FROM sales_iiko_schedule WHERE state='rate_limited' AND next_attempt>NOW())
-        """):
-            raise ResyncConflict("iiko временно ограничила запросы. Дождитесь окончания паузы.")
+        if live:
+            paused_until = await active_pause_until(conn)
+            if paused_until is not None:
+                raise ResyncPaused(paused_until)
         before = {key: await _read_baseline(conn, key, day, live) for key in ordered_keys}
 
     with_metrics = os.getenv(iiko.CARD_METRICS_ENV, "").lower() == "true"

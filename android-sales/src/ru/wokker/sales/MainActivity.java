@@ -34,7 +34,11 @@ public final class MainActivity extends Activity {
     private LinearLayout shell, area, pane;
     private ScrollView scroll;
     private TextView status, liveAmount, liveStamp;
-    private AlertDialog restaurantDetail;
+    private android.app.Dialog restaurantDetail;
+    private static final int REST_INK=0xff25252b, REST_SUB=0xff5d5d67, REST_LINE=0xffe6e7ea;
+    private static final int REST_RED=0xffa13b50, REST_GREEN=0xff34754d;
+    private Query meterQuery;
+    private final Map<String,Integer> restaurantMeters=new HashMap<>();
     private String session, planChannel="all";
     private String selectedName="";
     private boolean picking;
@@ -149,7 +153,9 @@ public final class MainActivity extends Activity {
     }
     private LinearLayout card(LinearLayout parent,int tint,int gap){LinearLayout c=col();pad(c,15);c.setBackground(bg(tint,18,tint==WHITE));put(parent,c,gap);return c;}
     private void prepare(){
-        shell=col();shell.setBackgroundColor(PAPER);
+        shell=col();boolean restaurantSurface=session!=null&&tab==1;
+        shell.setBackgroundColor(restaurantSurface?WHITE:PAPER);
+        getWindow().setStatusBarColor(restaurantSurface?WHITE:PAPER);
         shell.setOnApplyWindowInsetsListener((v,i)->{
             if(Build.VERSION.SDK_INT>=30){android.graphics.Insets a=i.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout()|WindowInsets.Type.ime());
                 v.setPadding(a.left,a.top,a.right,a.bottom);}
@@ -186,7 +192,7 @@ public final class MainActivity extends Activity {
     private void login(String notice){
         if(restaurantDetail!=null)restaurantDetail.dismiss();
         rootDrawn=false;version++;session=null;current=null;directory=new JSONArray();selected.clear();selectedName="";picking=false;busy=false;
-        snapshots.clear();pending.clear();errors.clear();fetchedAt.clear();shown=null;liveAmount=null;liveStamp=null;tab=0;period=0;start=null;end=null;planChannel="all";
+        snapshots.clear();pending.clear();errors.clear();fetchedAt.clear();restaurantMeters.clear();meterQuery=null;shown=null;liveAmount=null;liveStamp=null;tab=0;period=0;start=null;end=null;planChannel="all";
         java.util.Arrays.fill(tabPeriods,0);java.util.Arrays.fill(tabStarts,null);java.util.Arrays.fill(tabEnds,null);
         ratingSequence++;ratingCategory=2;ratingInFlight=false;ratingLoaded=false;ratingBoard=null;ratingDay=null;prepare();
         brand();
@@ -601,18 +607,22 @@ public final class MainActivity extends Activity {
     }
     private JSONArray requestKeys(Query key){return key.keys.isEmpty()?null:new JSONArray(key.keys);}
     private JSONObject loadRestaurantHistory(Query key,String token) throws Exception{
-        JSONArray entries=loadDashboard(key,token,false).getJSONArray("executive_restaurants");
-        JSONArray rows=new JSONArray();
+        JSONObject dashboard=loadDashboard(key,token,false);
+        JSONArray entries=dashboard.getJSONArray("executive_restaurants"),rows=new JSONArray();
         for(int i=0;i<entries.length();i++){
-            JSONObject row=entries.getJSONObject(i), metrics=row.optJSONObject("current");
-            if(metrics==null||!includesRestaurant(key,row))continue;
-            JSONObject channels=new JSONObject();
-            for(String name:new String[]{"hall","delivery","app","kiosk","other"})
-                channels.put(name,metrics.opt(name));
-            rows.put(SalesApi.body("key",row.getString("key"),"name",row.getString("name"),
-                "total",metrics.opt("sales"),"checks",metrics.opt("checks"),"channels",channels));
+            JSONObject row=entries.getJSONObject(i);
+            JSONObject fact=restaurantFact(key,row);
+            if(fact!=null)rows.put(fact);
         }
         return SalesApi.body("live_rows",rows);
+    }
+    private JSONObject restaurantFact(Query key,JSONObject row) throws Exception{
+        JSONObject metrics=row.optJSONObject("current");
+        if(metrics==null||!includesRestaurant(key,row))return null;
+        JSONObject channels=new JSONObject();
+        for(String name:new String[]{"hall","delivery","app","kiosk","other"})channels.put(name,metrics.opt(name));
+        return SalesApi.body("key",row.getString("key"),"name",row.getString("name"),
+            "total",metrics.opt("sales"),"checks",metrics.opt("checks"),"channels",channels);
     }
     private boolean includesRestaurant(Query key,JSONObject row){
         return key.keys.isEmpty()||key.keys.contains(row.optString("key"));
@@ -659,8 +669,8 @@ public final class MainActivity extends Activity {
             }
             return SalesApi.body("live_rows",result,"received_at",received,"loaded_at",response.optString("loaded_at",""));
         }
-        // Older Sales servers still return turnover, but do not claim check or channel coverage.
-
+        // A server without per-restaurant live details can still furnish the
+        // live fact. Attach only confirmed completed-hour checks/channel data.
         JSONArray active=SalesApi.post(SalesApi.Route.RESTAURANTS,token,
             SalesApi.body("directory_only",true)).getJSONArray("data");
         Map<String,String> names=new HashMap<>();
@@ -668,12 +678,32 @@ public final class MainActivity extends Activity {
             JSONObject row=active.getJSONObject(i);
             names.put(row.getString("key"),row.getString("name"));
         }
+        Map<String,JSONObject> details=new HashMap<>();
+        int cutoff=-1;
+        try{
+            JSONObject dashboard=loadDashboard(key,token,false);
+            cutoff=obj(dashboard,"overview").optInt("cutoff_hour",-1);
+            JSONArray entries=dashboard.getJSONArray("executive_restaurants");
+            if(cutoff>=0&&cutoff<=24)for(int i=0;i<entries.length();i++){
+                JSONObject entry=entries.getJSONObject(i),fact=restaurantFact(key,entry);
+                if(fact!=null)details.put(entry.getString("key"),fact);
+            }
+        }catch(Exception e){
+            if(e instanceof SalesApi.Failure&&(((SalesApi.Failure)e).code==401||((SalesApi.Failure)e).code==403))throw e;
+            details.clear();
+        }
         JSONArray result=new JSONArray();
         for(int i=0;i<amounts.length();i++){
-            JSONObject row=amounts.getJSONObject(i);
-            String name=names.get(row.getString("key"));
-            Double amount=number(obj(row,"turnover"),"total");
-            if(name!=null&&amount!=null&&includesRestaurant(key,row))result.put(SalesApi.body("key",row.getString("key"),"name",name,"total",amount));
+            JSONObject row=amounts.getJSONObject(i), turnover=obj(row,"turnover");
+            String id=row.getString("key"),name=names.get(id);
+            Double amount=number(turnover,"total");
+            if(name==null||amount==null||!includesRestaurant(key,row))continue;
+            JSONObject item=SalesApi.body("key",id,"name",name,"total",amount,"live_hall",turnover.opt("hall"));
+            JSONObject confirmed=details.get(id);
+            if(confirmed!=null){
+                item.put("detail_cutoff",cutoff);item.put("checks",confirmed.opt("checks"));item.put("channels",confirmed.opt("channels"));
+            }
+            result.put(item);
         }
         return SalesApi.body("live_rows",result,"received_at",received);
     }
@@ -1098,35 +1128,33 @@ public final class MainActivity extends Activity {
             int order=Double.compare(pb==null?Double.NEGATIVE_INFINITY:pb,pa==null?Double.NEGATIVE_INFINITY:pa);
             return order!=0?order:alphabet.compare(a.optString("name"),b.optString("name"));
         });
-        LinearLayout c=card(p,WHITE,14);c.setPadding(dp(13),dp(2),dp(13),dp(2));
-        for(int i=0;i<ordered.size();i++){
-            JSONObject item=ordered.get(i);
-            if(i>0)divider(c,0);
-            String name=item.optString("name"),amount=restaurantMoney(restaurantActual(item));
+        TextView orderLabel=label("По выполнению плана",12,REST_SUB,false);
+        orderLabel.setGravity(Gravity.END);
+        put(p,orderLabel,8);
+        if(!Objects.equals(meterQuery,shown)){
+            meterQuery=shown;restaurantMeters.clear();
+        }
+        Set<String> seen=new HashSet<>();
+        for(JSONObject item:ordered){
+            String key=item.optString("key"),name=item.optString("name");
             Double percent=planPercent(item),plan=number(item,"plan");
-            String progress=percent!=null?fmt(percent,1)+"% от плана":
-                current.optBoolean("plans_available")?(plan==null?"План не задан":plan<=0?"План равен нулю":"Нет данных по выручке"):"План недоступен";
-            LinearLayout line=col();line.setPadding(0,dp(9),0,dp(9));line.setMinimumHeight(dp(58));
-            LinearLayout header=new LinearLayout(this);header.setGravity(Gravity.CENTER_VERTICAL);
-            LinearLayout.LayoutParams nameP=new LinearLayout.LayoutParams(0,-2,1);nameP.setMarginEnd(dp(8));
-            header.addView(label(name,15,INK,true),nameP);
-            header.addView(label(amount,15,INK,true),new LinearLayout.LayoutParams(-2,-2));
-            TextView arrow=label(" ›",16,MUTED,false);
-            header.addView(arrow,new LinearLayout.LayoutParams(-2,-2));
-            put(line,header,0);
-            put(line,label(progress,12,MUTED,false),3);
-            if(percent!=null){
-                View bar=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
-                ProgressBar meter=(ProgressBar)bar;meter.setMax(1000);
-                meter.setProgress((int)Math.round(Math.max(0,Math.min(100,percent))*10));
-                meter.setProgressTintList(ColorStateList.valueOf(percent>=100?GREEN:PERIOD_SELECTED));
-                meter.setProgressBackgroundTintList(ColorStateList.valueOf(LINE));
-                meter.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-                LinearLayout.LayoutParams track=new LinearLayout.LayoutParams(-1,dp(5));track.topMargin=dp(5);
-                line.addView(meter,track);
-            }
+            String progress=restaurantPlanLabel(percent,plan);
+            String amount=restaurantMoney(restaurantActual(item));
+            LinearLayout line=col();line.setPadding(dp(13),dp(10),dp(13),dp(10));
             line.setBackground(new android.graphics.drawable.RippleDrawable(
-                ColorStateList.valueOf(0x16932435),null,bg(WHITE,9,false)));
+                ColorStateList.valueOf(0x12932435),restaurantSurface(WHITE,16),null));
+            put(line,restaurantPair(label(name,16,REST_INK,true),label("›",19,REST_SUB,false)),0);
+            put(line,restaurantPair(label("Факт",12,REST_SUB,false),label(amount,20,REST_INK,true)),4);
+            put(line,restaurantPair(label("План",12,REST_SUB,false),label(restaurantMoney(plan),13,REST_SUB,true)),2);
+            if(percent!=null){
+                int value=progressLevel(percent),start=restaurantMeters.getOrDefault(key,0);
+                addRestaurantLine(line,percent,start);
+                restaurantMeters.put(key,value);seen.add(key);
+            }
+            TextView completion=label(progress,12,restaurantPlanColor(percent),true);
+            if(percent!=null&&percent>=100)
+                put(line,restaurantPair(completion,label("План выполнен",11,REST_SUB,false)),5);
+            else put(line,completion,5);
             line.setFocusable(true);
             line.setContentDescription(name+", "+amount+", "+progress+", подробнее");
             line.setAccessibilityDelegate(new View.AccessibilityDelegate(){
@@ -1135,58 +1163,180 @@ public final class MainActivity extends Activity {
                 }
             });
             line.setOnClickListener(v->showRestaurantDetail(item));
-            put(c,line,0);
+            put(p,line,8);
+        }
+        restaurantMeters.keySet().retainAll(seen);
+    }
+    private GradientDrawable restaurantSurface(int background,int radius){
+        GradientDrawable surface=bg(background,radius,false);
+        surface.setStroke(dp(1),REST_LINE);return surface;
+    }
+    private LinearLayout restaurantPair(TextView first,TextView last){
+        LinearLayout pair=new LinearLayout(this);pair.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams left=new LinearLayout.LayoutParams(0,-2,1);left.setMarginEnd(dp(6));
+        pair.addView(first,left);
+        last.setGravity(Gravity.END);pair.addView(last,new LinearLayout.LayoutParams(-2,-2));
+        return pair;
+    }
+    private String restaurantPlanLabel(Double percent,Double plan){
+        if(percent!=null)return fmt(percent>=99.95&&percent<100?99.9:percent,1)+"% от плана";
+        if(!current.optBoolean("plans_available"))return "План недоступен";
+        if(plan==null)return "План не задан";
+        return plan<=0?"План равен нулю":"Нет данных по выручке";
+    }
+    private int restaurantPlanColor(Double percent){return percent==null?REST_SUB:percent>=100?REST_GREEN:REST_RED;}
+    private int progressLevel(double percentage){return (int)Math.round(Math.max(0,Math.min(100,percentage))*10);}
+    private void addRestaurantLine(LinearLayout parent,double percent,int start){
+        RestaurantMeter meter=new RestaurantMeter(start,progressLevel(percent),percent>=100);
+        LinearLayout.LayoutParams track=new LinearLayout.LayoutParams(-1,dp(7));track.topMargin=dp(8);
+        parent.addView(meter,track);
+    }
+    private final class RestaurantMeter extends View{
+        private final Paint brush=new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final int target,color,background;
+        private int displayed;
+        private ValueAnimator animation;
+        RestaurantMeter(int initial,int level,boolean done){
+            super(MainActivity.this);displayed=initial;target=level;
+            color=done?REST_GREEN:REST_RED;background=done?0xffe8f1eb:0xfff1ecef;
+            setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        }
+        @Override protected void onAttachedToWindow(){
+            super.onAttachedToWindow();
+            if(displayed==target||!ValueAnimator.areAnimatorsEnabled()){displayed=target;invalidate();return;}
+            animation=ValueAnimator.ofInt(displayed,target);
+            animation.setDuration(520);
+            animation.setInterpolator(new android.view.animation.DecelerateInterpolator());
+            animation.addUpdateListener(value->{displayed=(Integer)value.getAnimatedValue();invalidate();});
+            animation.start();
+        }
+        @Override protected void onDetachedFromWindow(){
+            if(animation!=null){animation.cancel();animation=null;}
+            super.onDetachedFromWindow();
+        }
+        @Override protected void onDraw(Canvas canvas){
+            float radius=getHeight()/2f,width=getWidth();
+            brush.setColor(background);canvas.drawRoundRect(0,0,width,getHeight(),radius,radius,brush);
+            if(displayed>0){
+                brush.setColor(color);
+                float fill=width*displayed/1000f;
+                canvas.drawRoundRect(0,0,fill,getHeight(),Math.min(radius,fill/2),radius,brush);
+            }
         }
     }
     private Double restaurantActual(JSONObject item){
-        return "hall".equals(planChannel)?number(obj(item,"channels"),"hall"):number(item,"total");
+        if(!"hall".equals(planChannel))return number(item,"total");
+        return item.has("live_hall")?number(item,"live_hall"):number(obj(item,"channels"),"hall");
     }
     private Double planPercent(JSONObject item){
         Double p=number(item,"plan"),f=restaurantActual(item);
         return p==null||p<=0||f==null?null:100*f/p;
     }
     private String restaurantMoney(Double value){return value==null?"—":fmt(value,2)+" ₽";}
+    private LinearLayout restaurantNumber(String name,Double value){
+        LinearLayout box=col();
+        put(box,label(name,12,REST_SUB,true),0);
+        put(box,label(restaurantMoney(value),spacious()?23:19,REST_INK,true),2);
+        return box;
+    }
     private void showRestaurantDetail(JSONObject item){
         if(restaurantDetail!=null)return;
-        LinearLayout body=col();pad(body,20);
+        android.app.Dialog dialog=new android.app.Dialog(this,android.R.style.Theme_Material_Light_NoActionBar);
+        restaurantDetail=dialog;
+        dialog.setOnDismissListener(d->{if(restaurantDetail==dialog)restaurantDetail=null;});
+        Window window=dialog.getWindow();
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        window.setStatusBarColor(WHITE);window.setNavigationBarColor(WHITE);
+        window.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        LinearLayout screen=col();screen.setBackgroundColor(WHITE);
+        if(Build.VERSION.SDK_INT>=30){
+            window.setDecorFitsSystemWindows(false);
+            screen.setOnApplyWindowInsetsListener((view,insets)->{
+                Insets bounds=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());
+                view.setPadding(bounds.left,bounds.top,bounds.right,bounds.bottom);return insets;
+            });
+        }
+        LinearLayout heading=new LinearLayout(this);heading.setGravity(Gravity.CENTER_VERTICAL);
+        heading.setPadding(dp(14),0,dp(14),0);
+        Button close=btn("‹",false,dialog::dismiss);close.setContentDescription("Закрыть");
+        close.setTextSize(24);close.setStateListAnimator(null);
+        heading.addView(close,new LinearLayout.LayoutParams(dp(48),dp(48)));
+        TextView breadcrumb=label("Рестораны",13,REST_SUB,false);
+        LinearLayout.LayoutParams link=new LinearLayout.LayoutParams(-2,-2);link.setMarginStart(dp(8));
+        heading.addView(breadcrumb,link);
+        put(screen,heading,4);
+        ScrollView viewport=new ScrollView(this);
+        viewport.setFillViewport(true);
+        screen.addView(viewport,new LinearLayout.LayoutParams(-1,0,1));
+        LinearLayout body=col();body.setPadding(dp(17),dp(12),dp(17),dp(20));viewport.addView(body);
+
         boolean cash="hall".equals(planChannel);
-        put(body,label((cash?"Касса":"Выручка")+" · "+span(),13,MUTED,true),0);
+        put(body,label(item.optString("name"),30,REST_INK,true),0);
+        put(body,label(span()+" · "+(cash?"Касса":"Все каналы"),13,REST_SUB,false),4);
         Double actual=restaurantActual(item),plan=number(item,"plan"),percent=planPercent(item);
-        put(body,label(restaurantMoney(actual),29,INK,true),4);
-        Double checks=number(item,"checks");
-        String checkLabel=cash?"Чеки по всем каналам: ":"Чеки: ";
-        put(body,label(checkLabel+(checks==null?"нет данных":fmt(checks,0)),14,INK,false),6);
-        put(body,label(plan==null?"План не задан":"План: "+restaurantMoney(plan),14,INK,false),10);
+        LinearLayout summary=col();pad(summary,13);summary.setBackground(restaurantSurface(WHITE,16));
+        row(summary,0,restaurantNumber("Факт",actual),restaurantNumber("План",plan));
+        TextView completion=label(restaurantPlanLabel(percent,plan),12,restaurantPlanColor(percent),true);
         if(percent!=null){
+            addRestaurantLine(summary,percent,0);
             double delta=actual-plan;
             String detail=delta==0?"План выполнен":(delta<0?"До плана ":"Сверх плана ")+restaurantMoney(Math.abs(delta));
-            put(body,label(fmt(percent,1)+"% от плана · "+detail,13,delta>=0?GREEN:PERIOD_SELECTED,true),4);
-        }
+            if(spacious())put(summary,restaurantPair(completion,label(detail,12,REST_SUB,true)),6);
+            else {put(summary,completion,5);put(summary,label(detail,12,REST_SUB,true),2);}
+        }else put(summary,completion,8);
+        put(body,summary,14);
+        Double checks=number(item,"checks");
+        int cutoff=item.optInt("detail_cutoff",-1);
+        if(cutoff>=0)put(body,label(String.format(RU,"Чеки и каналы до %02d:00 МСК",cutoff),12,REST_SUB,false),11);
+        String checkLabel=cash?"Чеки по всем каналам: ":"Чеки: ";
+        put(body,label(checkLabel+(checks==null?"нет данных":fmt(checks,0)),15,REST_INK,true),16);
+        divider(body,10);
+        put(body,label("Каналы продаж",18,REST_INK,true),12);
         JSONObject channels=item.optJSONObject("channels");
         if(channels==null){
-            put(body,label("Разбивка пока недоступна",14,MUTED,false),16);
+            put(body,label("Разбивка пока недоступна",14,REST_SUB,false),7);
         }else{
-            put(body,label("Каналы продаж",16,INK,true),16);
             String[] keys={"hall","delivery","app","kiosk","other"};
             String[] names={"Касса","Доставка","Приложение","Киоск","Не распределено"};
+            int[] colors={REST_RED,0xff527763,0xff926538,0xff77798e,0xff5d6069};
+            double total=0;boolean shares=true;
+            for(String key:keys){
+                Double value=number(channels,key);
+                if(value==null&&!"other".equals(key)||value!=null&&value<0)shares=false;
+                if(value!=null)total+=value;
+            }
+            if(shares&&total>0){
+                LinearLayout distribution=new LinearLayout(this);
+                for(int i=0;i<keys.length;i++){
+                    Double value=number(channels,keys[i]);if(value==null||value<=0)continue;
+                    View part=new View(this);part.setBackground(bg(colors[i],4,false));
+                    LinearLayout.LayoutParams partP=new LinearLayout.LayoutParams(0,dp(6),(float)(value/total));
+                    if(distribution.getChildCount()>0)partP.setMarginStart(dp(2));
+                    distribution.addView(part,partP);
+                }
+                put(body,distribution,7);
+            }
             for(int i=0;i<keys.length;i++){
                 Double value=number(channels,keys[i]);
                 if(i==4&&(value==null||value==0))continue;
-                divider(body,5);
-                LinearLayout row=new LinearLayout(this);row.setGravity(Gravity.CENTER_VERTICAL);
-                row.setMinimumHeight(dp(39));
-                row.addView(label(names[i],14,INK,false),new LinearLayout.LayoutParams(0,-2,1));
-                TextView amount=label(restaurantMoney(value),14,INK,true);amount.setGravity(Gravity.END);
-                row.addView(amount,new LinearLayout.LayoutParams(-2,-2));
-                put(body,row,0);
+                if(i>0)divider(body,3);
+                LinearLayout channel=new LinearLayout(this);channel.setGravity(Gravity.CENTER_VERTICAL);
+                channel.setMinimumHeight(dp(38));
+                View dot=new View(this);dot.setBackground(bg(colors[i],4,false));
+                LinearLayout.LayoutParams dotP=new LinearLayout.LayoutParams(dp(7),dp(7));dotP.setMarginEnd(dp(7));
+                channel.addView(dot,dotP);
+                channel.addView(label(names[i],13,REST_INK,true),new LinearLayout.LayoutParams(0,-2,1));
+                LinearLayout numbers=col();
+                TextView amount=label(restaurantMoney(value),14,REST_INK,true);amount.setGravity(Gravity.END);
+                put(numbers,amount,0);
+                if(shares&&total>0&&value!=null){
+                    TextView share=label(fmt(100*value/total,1)+"%",11,REST_SUB,false);share.setGravity(Gravity.END);
+                    put(numbers,share,0);
+                }
+                channel.addView(numbers,new LinearLayout.LayoutParams(-2,-2));
+                put(body,channel,3);
             }
         }
-        ScrollView viewport=new ScrollView(this);viewport.addView(body);
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(item.optString("name"))
-            .setView(viewport).setPositiveButton("Закрыть",null).create();
-        restaurantDetail=dialog;
-        dialog.setOnDismissListener(d->{if(restaurantDetail==dialog)restaurantDetail=null;});
-        dialog.show();
-        dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        dialog.setContentView(screen);dialog.show();window.setLayout(-1,-1);screen.requestApplyInsets();
     }
 }

@@ -44,24 +44,23 @@ public final class MainActivity extends Activity {
     private final Map<Query,Long> fetchedAt=new HashMap<>();
     private Query shown;
     private static final class Query {
-        final boolean plan; final int preset;
-        boolean liveRestaurants(){return preset==-1;} final LocalDate first,last;
+        final boolean restaurants; final int preset;
+        boolean liveRestaurants(){return restaurants&&preset==0;} final LocalDate first,last;
         final SortedSet<String> keys; final String channel;
-        Query(boolean plan,int preset,LocalDate first,LocalDate last,Set<String> keys,String channel){
-            this.plan=plan;this.preset=preset;this.first=first;this.last=last;
+        Query(boolean restaurants,int preset,LocalDate first,LocalDate last,Set<String> keys,String channel){
+            this.restaurants=restaurants;this.preset=preset;this.first=first;this.last=last;
             this.keys=new TreeSet<>(keys);this.channel=channel;
         }
         @Override public boolean equals(Object other){
             if(!(other instanceof Query))return false;
             Query q=(Query)other;
-            return plan==q.plan&&preset==q.preset&&first.equals(q.first)&&last.equals(q.last)
+            return restaurants==q.restaurants&&preset==q.preset&&first.equals(q.first)&&last.equals(q.last)
                 &&keys.equals(q.keys)&&channel.equals(q.channel);
         }
-        @Override public int hashCode(){return Objects.hash(plan,preset,first,last,keys,channel);}
+        @Override public int hashCode(){return Objects.hash(restaurants,preset,first,last,keys,channel);}
     }
     private Query query(){
-        if(tab==1){LocalDate d=today();return new Query(false,-1,d,d,Collections.emptySet(),planChannel);}
-        return new Query(false,period,from(),to(),selected,"all");
+        return new Query(tab==1,period,from(),to(),selected,tab==1?planChannel:"all");
     }
     private void save(Query key,JSONObject value){
         snapshots.remove(key);snapshots.put(key,value);fetchedAt.put(key,SystemClock.elapsedRealtime());
@@ -82,9 +81,19 @@ public final class MainActivity extends Activity {
     private int tab, period; private volatile int version;
     private boolean foreground, busy, rootDrawn;
     private LocalDate start, end;
+    private final int[] tabPeriods={0,0,0,0};
+    private final LocalDate[] tabStarts=new LocalDate[4], tabEnds=new LocalDate[4];
+    private void selectTab(int next){
+        if(next==tab)return;
+        tabPeriods[tab]=period;tabStarts[tab]=start;tabEnds[tab]=end;
+        tab=next;period=tabPeriods[tab];start=tabStarts[tab];end=tabEnds[tab];
+        showAndLoad();
+    }
     private final Runnable tick=new Runnable() {
         public void run() {
-            if(foreground && session!=null && tab==0 && period==0 && !busy && liveAmount!=null) refreshLive();
+            if(foreground && session!=null && tab==0 && !busy && liveAmount!=null){
+                if(period==0)refreshLive();else load(false);
+            }
             if(foreground && session!=null && tab==2 && !ratingInFlight) loadRating(false);
             if(foreground) timer.postDelayed(this,60000);
         }
@@ -92,7 +101,7 @@ public final class MainActivity extends Activity {
     private final Runnable restaurantTick=new Runnable(){
         public void run(){
             if(!foreground)return;
-            if(session!=null&&tab==1)refresh();
+            if(session!=null&&tab==1&&period==0)refresh();
             timer.postDelayed(this,30000);
         }
     };
@@ -106,11 +115,12 @@ public final class MainActivity extends Activity {
         if(vault.has())restore();else login("");
     }
     @Override protected void onStart(){super.onStart();foreground=true;timer.postDelayed(tick,60000);timer.post(restaurantTick);
-        if(session!=null&&tab==2&&!ratingInFlight)loadRating(false);}
+        if(session!=null&&tab==2&&!ratingInFlight)loadRating(false);
+        else if(session!=null&&tab==0)load(false);}
 
     @Override protected void onStop(){foreground=false;timer.removeCallbacks(tick);timer.removeCallbacks(restaurantTick);super.onStop();}
     @Override protected void onDestroy(){version++;timer.removeCallbacksAndMessages(null);calls.shutdownNow();session=null;super.onDestroy();}
-    @Override public void onBackPressed(){if(session!=null && tab!=0){tab=0;showAndLoad();}else super.onBackPressed();}
+    @Override public void onBackPressed(){if(session!=null && tab!=0){selectTab(0);}else super.onBackPressed();}
     private int dp(float v){return Math.round(v*getResources().getDisplayMetrics().density);}
     private GradientDrawable bg(int color,int radius,boolean border){
         GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(radius));if(border)d.setStroke(dp(1),LINE);return d;
@@ -176,7 +186,8 @@ public final class MainActivity extends Activity {
     private void login(String notice){
         if(restaurantDetail!=null)restaurantDetail.dismiss();
         rootDrawn=false;version++;session=null;current=null;directory=new JSONArray();selected.clear();selectedName="";picking=false;busy=false;
-        snapshots.clear();pending.clear();errors.clear();fetchedAt.clear();shown=null;liveAmount=null;liveStamp=null;tab=0;period=0;planChannel="all";
+        snapshots.clear();pending.clear();errors.clear();fetchedAt.clear();shown=null;liveAmount=null;liveStamp=null;tab=0;period=0;start=null;end=null;planChannel="all";
+        java.util.Arrays.fill(tabPeriods,0);java.util.Arrays.fill(tabStarts,null);java.util.Arrays.fill(tabEnds,null);
         ratingSequence++;ratingCategory=2;ratingInFlight=false;ratingLoaded=false;ratingBoard=null;ratingDay=null;prepare();
         brand();
         put(area,label("Продажи сети",32,INK,true),20);
@@ -233,29 +244,17 @@ public final class MainActivity extends Activity {
         ++version;ratingSequence++;ratingBoard=null;ratingInFlight=false;ratingLoaded=false;ratingDay=null;
         if(tab==2&&period==4&&(from().isBefore(today().minusDays(29))||to().isAfter(today())))period=1;
         busy=false;picking=false;rootDrawn=true;shown=tab<=1?query():null;current=snapshots.get(shown);liveAmount=null;liveStamp=null;prepare();
-        if(tab==0){
+        if(tab<3){
             LinearLayout dates=col();dates.setClipChildren(false);
             area.setClipToPadding(false);area.setClipChildren(false);
             if(spacious())segments(dates,0,0,4);
             else{segments(dates,0,0,2);segments(dates,3,2,4);}
             put(area,dates,0);
-            Button filter=btn(pickerLabel(),false,this::picker);filter.setGravity(Gravity.CENTER_VERTICAL|Gravity.START);
-            Button custom=calendarButton();
-            Button refresh=tab==0?null:btn("↻",false,this::refresh);
-            filter.setStateListAnimator(null);
-            if(refresh!=null){refresh.setContentDescription("Обновить");refresh.setTextSize(20);refresh.setStateListAnimator(null);}
-            if(spacious())filterRow(filter,custom,refresh);
-            else{put(area,filter,8);filterRow(null,custom,refresh);}
-            if(period==4)put(area,label(span(),12,MUTED,false),5);
-        }else if(tab==2){
-            LinearLayout dates=col();dates.setClipChildren(false);area.setClipChildren(false);
-            if(spacious())segments(dates,0,0,4);
-            else{segments(dates,0,0,2);segments(dates,3,2,4);}
-            put(area,dates,0);
             Button filter=btn(pickerLabel(),false,this::picker);
             filter.setGravity(Gravity.CENTER_VERTICAL|Gravity.START);filter.setStateListAnimator(null);
-            if(spacious())filterRow(filter,calendarButton(),null);
-            else {put(area,filter,8);filterRow(null,calendarButton(),null);}
+            Button calendar=calendarButton();
+            if(spacious())filterRow(filter,calendar,null);
+            else {put(area,filter,8);filterRow(null,calendar,null);}
             if(period==4)put(area,label(span(),12,MUTED,false),5);
         }
         status=label("",12,MUTED,false);status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -347,7 +346,7 @@ public final class MainActivity extends Activity {
                 }
             });
             chip.setOnClickListener(v->{
-                if(tab!=index){tab=index;showAndLoad();}
+                selectTab(index);
                 NavGlyph active=shell.findViewWithTag("bottom-nav-glyph-"+index);
                 if(active!=null)active.confirmTap();
             });
@@ -570,25 +569,19 @@ public final class MainActivity extends Activity {
             Long at=fetchedAt.get(key);
             // Returning to a tab paints the snapshot immediately. Refresh aged
             // data in the background, without a loader or a duplicate request.
-            if(current!=null&&at!=null&&SystemClock.elapsedRealtime()-at<(key.liveRestaurants()?30_000:300_000))return;
+            if(current!=null&&at!=null&&SystemClock.elapsedRealtime()-at<(key.liveRestaurants()?30_000:60_000))return;
         }else if(current==null){
             note("Обновляем данные…");if(pane.getChildCount()==0)placeholders();
         }
         pending.add(key);errors.remove(key);
         calls.execute(()->{
             try{
-                JSONArray keys=key.keys.isEmpty()?null:new JSONArray(key.keys);
-                JSONObject body=SalesApi.body("restaurant_keys",keys,"channel",key.channel);
-                String preset=key.preset==0?"1d":key.preset==2?"7d":key.preset==3?"30d":"custom";
-                body.put("date_from",key.first.toString());body.put("date_to",key.last.toString());
-                if(key.plan)body.put("action","get");else{body.put("period",preset);if(key.preset==0)body.put("live_turnover","include");}
-                JSONObject data=key.liveRestaurants()?loadRestaurantTurnover(key,token):
-                    SalesApi.post(key.plan?SalesApi.Route.PLANS:SalesApi.Route.DASHBOARD,token,body).getJSONObject("data");
+                JSONObject data=key.restaurants?loadRestaurantTurnover(key,token):loadDashboard(key,token,true);
                 runOnUiThread(()->{
                     if(!token.equals(session))return;
                     pending.remove(key);errors.remove(key);save(key,data);
                     if(!key.equals(shown))return;
-                    if(key.liveRestaurants()&&!key.first.equals(today())){showAndLoad();return;}
+                    if(!key.equals(query())){showAndLoad();return;}
                     current=data;if(!picking)note("");render(true);
                 });
             }catch(Exception e){runOnUiThread(()->{
@@ -599,18 +592,45 @@ public final class MainActivity extends Activity {
             });}
         });
     }
+    private JSONObject loadDashboard(Query key,String token,boolean live) throws Exception{
+        String preset=key.preset==0?"1d":key.preset==2?"7d":key.preset==3?"30d":"custom";
+        JSONObject body=SalesApi.body("restaurant_keys",requestKeys(key),"channel","all","period",preset,
+            "date_from",key.first.toString(),"date_to",key.last.toString());
+        if(live&&key.preset==0)body.put("live_turnover","include");
+        return SalesApi.post(SalesApi.Route.DASHBOARD,token,body).getJSONObject("data");
+    }
+    private JSONArray requestKeys(Query key){return key.keys.isEmpty()?null:new JSONArray(key.keys);}
+    private JSONObject loadRestaurantHistory(Query key,String token) throws Exception{
+        JSONArray entries=loadDashboard(key,token,false).getJSONArray("executive_restaurants");
+        JSONArray rows=new JSONArray();
+        for(int i=0;i<entries.length();i++){
+            JSONObject row=entries.getJSONObject(i), metrics=row.optJSONObject("current");
+            if(metrics==null||!includesRestaurant(key,row))continue;
+            JSONObject channels=new JSONObject();
+            for(String name:new String[]{"hall","delivery","app","kiosk","other"})
+                channels.put(name,metrics.opt(name));
+            rows.put(SalesApi.body("key",row.getString("key"),"name",row.getString("name"),
+                "total",metrics.opt("sales"),"checks",metrics.opt("checks"),"channels",channels));
+        }
+        return SalesApi.body("live_rows",rows);
+    }
+    private boolean includesRestaurant(Query key,JSONObject row){
+        return key.keys.isEmpty()||key.keys.contains(row.optString("key"));
+    }
     private JSONObject loadRestaurantTurnover(Query key,String token) throws Exception{
-        JSONObject data=loadRestaurantSnapshot(key,token);
+        JSONObject data=key.liveRestaurants()?loadRestaurantSnapshot(key,token):loadRestaurantHistory(key,token);
         Map<String,Double> plans=new HashMap<>();
         boolean available=false;
         try{
             JSONObject response=SalesApi.post(SalesApi.Route.PLANS,token,SalesApi.body("action","get",
-                "date_from",key.first.toString(),"date_to",key.last.toString(),"channel",key.channel)).getJSONObject("data");
+                "date_from",key.first.toString(),"date_to",key.last.toString(),"channel",key.channel,
+                "restaurant_keys",requestKeys(key))).getJSONObject("data");
             JSONArray rows=response.getJSONArray("restaurants");
-            if(response.optInt("days")!=1)throw new JSONException("Expected daily plan");
+            int days=(int)java.time.temporal.ChronoUnit.DAYS.between(key.first,key.last)+1;
+            if(response.optInt("days")!=days)throw new JSONException("Unexpected plan period");
             for(int i=0;i<rows.length();i++){
                 JSONObject row=rows.getJSONObject(i);
-                if(row.optInt("plan_days")==1)plans.put(row.optString("key"),number(row,"plan"));
+                if(row.optInt("plan_days")==days)plans.put(row.optString("key"),number(row,"plan"));
             }
             available=true;
         }catch(Exception e){
@@ -627,12 +647,17 @@ public final class MainActivity extends Activity {
     }
     private JSONObject loadRestaurantSnapshot(Query key,String token) throws Exception{
         JSONObject response=SalesApi.post(SalesApi.Route.RESTAURANT_TURNOVER,token,
-            SalesApi.body("date_from",key.first.toString(),"date_to",key.last.toString(),"detail","today"));
+            SalesApi.body("date_from",key.first.toString(),"date_to",key.last.toString(),"detail","today","restaurant_keys",requestKeys(key)));
         String received=LocalTime.now(MSK).format(DateTimeFormatter.ofPattern("HH:mm:ss",RU));
         JSONArray amounts=response.getJSONArray("data");
         if(response.optBoolean("today_detail")){
             if(!key.first.toString().equals(response.getString("date")))throw new JSONException("Unexpected restaurant day");
-            return SalesApi.body("live_rows",amounts,"received_at",received,"loaded_at",response.optString("loaded_at",""));
+            JSONArray result=new JSONArray();
+            for(int i=0;i<amounts.length();i++){
+                JSONObject row=amounts.getJSONObject(i);
+                if(includesRestaurant(key,row))result.put(row);
+            }
+            return SalesApi.body("live_rows",result,"received_at",received,"loaded_at",response.optString("loaded_at",""));
         }
         // Older Sales servers still return turnover, but do not claim check or channel coverage.
 
@@ -648,7 +673,7 @@ public final class MainActivity extends Activity {
             JSONObject row=amounts.getJSONObject(i);
             String name=names.get(row.getString("key"));
             Double amount=number(obj(row,"turnover"),"total");
-            if(name!=null&&amount!=null)result.put(SalesApi.body("key",row.getString("key"),"name",name,"total",amount));
+            if(name!=null&&amount!=null&&includesRestaurant(key,row))result.put(SalesApi.body("key",row.getString("key"),"name",name,"total",amount));
         }
         return SalesApi.body("live_rows",result,"received_at",received);
     }
@@ -663,13 +688,13 @@ public final class MainActivity extends Activity {
         if(current==null&&pane!=null){
             pane.removeAllViews();
             pane.setContentDescription(null);
-            if(tab==0){
+            if(tab<=1){
                 Button retry=btn("Обновить",false,this::refresh);
                 retry.setMinimumHeight(dp(48));
                 put(pane,retry,8);
             }
         }
-        note(tab==1?"Нет связи с Sales. Повторим автоматически.":
+        note(tab==1&&period==0?"Нет связи с Sales. Повторим автоматически.":
             "Не удалось обновить данные. Проверь интернет и нажми «Обновить».");
     }
     private void refreshLive(){
@@ -858,6 +883,10 @@ public final class MainActivity extends Activity {
         String meta=(demo?"ДЕМО · ":"")+ordered.size()+" точек · "+timeframe;
         put(frame,label(meta,12,demo?PERIOD_SELECTED:MUTED,demo),0);
         put(frame,label(span()+(baseline.isEmpty()?"":"  ·  "+baseline)+"  ·  "+(measure.currency?"₽":"шт."),11,MUTED,false),2);
+        if(measure==SalesMeasure.DISCOUNTS){
+            row(frame,6,compareCell("За выбранные даты",number(overview,"discounts")),
+                compareCell("За период сравнения",number(prior,"discounts")));
+        }
         LinearLayout titles=comparisonRow("Ресторан","Сейчас","Было","Разница",MUTED,true);
         titles.setMinimumHeight(dp(48));titles.setPadding(dp(9),0,dp(9),0);
         TextView turnover=(TextView)titles.getChildAt(1),decline=(TextView)titles.getChildAt(3);
@@ -1046,8 +1075,8 @@ public final class MainActivity extends Activity {
         }
     }
     private void restaurantRows(LinearLayout p){
-        LinearLayout filters=new LinearLayout(this);filters.setGravity(Gravity.CENTER_VERTICAL);
-        filters.addView(label("Сегодня",23,INK,true),new LinearLayout.LayoutParams(0,-2,1));
+        LinearLayout filters=new LinearLayout(this);
+        filters.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
         for(String channel:new String[]{"all","hall"}){
             Button choice=btn("all".equals(channel)?"Весь ТО":"Касса",channel.equals(planChannel),()->{
                 if(!channel.equals(planChannel)){planChannel=channel;showAndLoad();}
@@ -1061,7 +1090,7 @@ public final class MainActivity extends Activity {
         ArrayList<JSONObject> ordered=new ArrayList<>();
         for(int i=0;i<data.length();i++){JSONObject o=data.optJSONObject(i);if(o!=null)ordered.add(o);}
         if(ordered.isEmpty()){
-            put(p,label("За сегодня выручка ещё не загружена",14,MUTED,false),14);return;
+            put(p,label("Нет данных по ресторанам за выбранный период",14,MUTED,false),14);return;
         }
         Collator alphabet=Collator.getInstance(RU);
         ordered.sort((a,b)->{
@@ -1121,7 +1150,7 @@ public final class MainActivity extends Activity {
         if(restaurantDetail!=null)return;
         LinearLayout body=col();pad(body,20);
         boolean cash="hall".equals(planChannel);
-        put(body,label(cash?"Касса сегодня":"Выручка сегодня",13,MUTED,true),0);
+        put(body,label((cash?"Касса":"Выручка")+" · "+span(),13,MUTED,true),0);
         Double actual=restaurantActual(item),plan=number(item,"plan"),percent=planPercent(item);
         put(body,label(restaurantMoney(actual),29,INK,true),4);
         Double checks=number(item,"checks");

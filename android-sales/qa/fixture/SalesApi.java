@@ -104,9 +104,11 @@ final class SalesApi {
         if (route == Route.RESTAURANTS) return body("success", true, "data", new JSONArray().put(first).put(second));
         if (route == Route.PLANS) {
             if (!"get".equals(input.optString("action"))) throw new Failure(405);
-            first.put("plan",500000); first.put("actual",420000); first.put("plan_days",1); first.put("actual_days",1);
-            second.put("plan",0); second.put("actual",0); second.put("plan_days",1); second.put("actual_days",1);
-            return body("success",true,"data",body("days",1,"restaurants",new JSONArray().put(first).put(second)));
+            int days=1+(int)java.time.temporal.ChronoUnit.DAYS.between(
+                java.time.LocalDate.parse(input.getString("date_from")),java.time.LocalDate.parse(input.getString("date_to")));
+            first.put("plan",500000); first.put("actual",420000); first.put("plan_days",days); first.put("actual_days",days);
+            second.put("plan",0); second.put("actual",0); second.put("plan_days",days); second.put("actual_days",days);
+            return body("success",true,"data",body("days",days,"restaurants",selected(input,first,second)));
         }
         JSONObject old = body("total_sales", 10000000.00, "checks", 75, "avg_check", 400, "discounts", 7500,
             "date_from", "2026-11-28", "date_to", "2026-11-28", "cutoff_hour", 15);
@@ -130,13 +132,33 @@ final class SalesApi {
             points.put(p);
         }
         first.put("total_sales",10012453.30); second.put("total_sales",1233456.33);
-        first.put("current",body("sales",10012453.30,"checks",58,"avg_check",524.33,"discounts",4000));
+        first.put("current",body("sales",10012453.30,"checks",58,"avg_check",524.33,"discounts",4000,
+            "hall",6000000,"delivery",3900000,"app",100000,"kiosk",12453.30,"other",0));
         first.put("previous",body("sales",10009561.30,"checks",45));
         second.put("current",body("sales",1233456.33,"checks",41,"avg_check",442.36,"discounts",2743));
         second.put("previous",JSONObject.NULL);
+        if("7d".equals(input.optString("period"))){
+            overview.put("discounts",18270.26);
+            old.put("discounts",12300);
+            java.time.LocalDate from=java.time.LocalDate.parse(input.getString("date_from"));
+            java.time.LocalDate to=java.time.LocalDate.parse(input.getString("date_to"));
+            if(!from.plusDays(6).equals(to))throw new Failure(400);
+            old.put("date_from",from.minusDays(7).toString());old.put("date_to",to.minusDays(7).toString());
+            overview.put("cutoff_hour",JSONObject.NULL);
+        }
         trace(route, "verified");
+        JSONArray scoped=selected(input,first,second);
         return body("success",true,"data",body("overview",overview,"daily_trend",points,"hourly_revenue",points,
             "turnover_chart",body("points",points,"granularity","hour"),"by_order_type",channels,
-            "by_restaurant",new JSONArray().put(first).put(second),"executive_restaurants",new JSONArray().put(first).put(second)));
+            "by_restaurant",scoped,"executive_restaurants",scoped));
+    }
+    private static JSONArray selected(JSONObject request,JSONObject... rows){
+        JSONArray keys=request.optJSONArray("restaurant_keys"), out=new JSONArray();
+        for(JSONObject row:rows){
+            boolean include=keys==null;
+            for(int i=0;keys!=null&&i<keys.length();i++)include|=row.optString("key").equals(keys.optString(i));
+            if(include)out.put(row);
+        }
+        return out;
     }
 }

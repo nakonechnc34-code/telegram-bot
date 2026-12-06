@@ -53,6 +53,16 @@ def test_live_rating_not_queued_behind_any_yesterday_backlog():
     assert worker.pick(cards, snapshots, now) == (A, TODAY-timedelta(days=1), a)
 
 
+def test_rating_logs_use_category_and_fixed_outcome_without_sales_details():
+    results = {
+        "topping": {"outcome": "ambiguous_payments", "payment_label": "Private"},
+        "extras": {"outcome": "preview", "quantity": 891},
+        "lemonades": {"outcome": "custom unexpected private text"},
+        "wrong category": {"outcome": "invalid_rows"},
+    }
+    assert worker.outcome_summary(results) == "extras=preview,lemonades=unknown,topping=ambiguous_payments"
+
+
 def test_missing_day_and_old_settings_are_not_zero():
     days = [TODAY - timedelta(days=2), TODAY - timedelta(days=1)]
     def fact(key, day, version, n):

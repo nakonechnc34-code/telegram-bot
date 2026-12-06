@@ -1760,8 +1760,20 @@
                 '<div class="sales-rating-category-buttons"><button type="button" class="btn btn-secondary" data-product-more hidden>Показать ещё</button>'+
                 '<button type="submit" class="btn btn-primary" disabled>Сохранить товары</button></div></form>'):'';
             const telegramPanel=state.canCheckIiko?salesSettingsCard('sales-settings-telegram-demo','✉','Рейтинг в Telegram',
-                'Один пробный пост в личку. Группа и расписание не подключаются.',
-                '<p class="section-note">Тест использует демонстрационные цифры. Сначала подтверди личку у бота.</p>'+
+                'Расписание по территориям и отдельный демопост в личку.',
+                '<div data-telegram-schedule><p class="section-note">Добавь @Wok_kerbot в группу с правом писать. Скопируй ссылку на сообщение внутри нужной темы.</p>'+
+                '<button type="button" class="btn btn-secondary" data-tg-load>Открыть расписание</button>'+
+                '<p class="section-note" data-tg-status role="status"></p>'+
+                '<form data-tg-form hidden><label>Территория<select class="form-input" data-tg-territory></select></label>'+
+                '<label>Ссылка на сообщение внутри темы<input class="form-input" type="url" maxlength="250" required data-tg-link></label>'+
+                '<label>Время по Москве<input class="form-input" required maxlength="96" data-tg-slots placeholder="12:00, 14:00, 16:00"></label>'+
+                '<p class="section-note" data-tg-summary></p>'+
+                '<div class="sales-rating-category-buttons">'+
+                '<button type="submit" class="btn btn-primary">Сохранить без отправки</button>'+
+                '<button type="button" class="btn btn-secondary" data-tg-test hidden>Проверить тему</button>'+
+                '<button type="button" class="btn btn-secondary" data-tg-enable hidden>Включить рассылку</button>'+
+                '<button type="button" class="btn btn-secondary" data-tg-disable hidden>Остановить рассылку</button></div></form></div>'+
+                '<hr><p class="section-note">Отдельный демопост в личку с условными цифрами.</p>'+
                 '<button type="button" class="btn btn-secondary" data-telegram-prepare>Подготовить демопост</button>'+
                 '<a class="btn btn-secondary" data-telegram-link target="_blank" rel="noopener noreferrer" hidden>Открыть бота и нажать «Старт»</a>'+
                 '<button type="button" class="btn btn-primary" data-telegram-send hidden>Отправить один демопост</button>'+
@@ -1770,6 +1782,7 @@
                 salesSettingsCard('sales-settings-payments','₽','Способы оплаты',
                     'Касса, доставка, приложение и киоск.','<div id="sales-settings-payments-content"></div>')+goalPanel+productPanel+mailPanel+telegramPanel+'</div>';
             bindTelegramDemo();
+            bindTelegramSchedule();
             bindDailyReportSettings();
             bindRatingGoalSettings(goalFields);
             bindRatingProductSettings();
@@ -1965,6 +1978,89 @@
                 note.textContent='Демопост отправлен в подтверждённую личку.';
             } catch(e) {note.textContent=e.message;} finally {prepare.disabled=send.disabled=false;}
         });
+    }
+
+    function bindTelegramSchedule() {
+        const panel=document.querySelector('[data-telegram-schedule]');
+        if(!panel)return;
+        const el=name=>panel.querySelector('[data-tg-'+name+']');
+        const form=el('form'), territory=el('territory'), status=el('status');
+        const controls=Array.from(panel.querySelectorAll('button,input,select'));
+        let items=[], busy=false;
+        const api='/api/sales/settings/telegram-schedule';
+        const selected=()=>items.find(row=>row.user_id===territory.value);
+        const unsaved=()=>{
+            const row=selected();
+            return !row || el('link').value.trim()!==(row.topic_link||'') ||
+                el('slots').value.trim()!==(row.slots||[]).join(', ');
+        };
+        const render=()=>{
+            const row=selected();
+            form.hidden=!row;
+            if(!row)return;
+            el('link').value=row.topic_link||'';
+            el('slots').value=(row.slots||[]).join(', ');
+            el('summary').textContent=row.revision
+                ?row.chat_title+' · тема '+row.topic_id+' · '+(row.enabled?'Рассылка включена':
+                    row.test_state==='sent'?'Тест доставлен. Убедись, что он в нужной теме.':
+                    row.test_state==='attempted'?'Доставка теста не подтверждена. Проверь тему перед повторным сохранением.':
+                    'Рассылка выключена. Сначала проверь тему.')
+                :'Расписание ещё не задано.';
+            el('test').hidden=!row.revision||row.test_state!=='pending';
+            el('enable').hidden=row.enabled||row.test_state!=='sent';
+            el('disable').hidden=!row.enabled;
+        };
+        const reload=async(id)=>{
+            const data=await apiFetch(api);
+            items=data.territories||[];
+            territory.replaceChildren(...items.map(row=>new Option(row.full_name,row.user_id)));
+            if(items.some(row=>row.user_id===id))territory.value=id;
+            render();
+        };
+        const run=async(work)=>{
+            if(busy)return;
+            busy=true;controls.forEach(c=>c.disabled=true);
+            try {await work();}
+            catch(e){status.textContent=e.message==='unauthorized'?'Сессия завершена. Войди снова.':e.message;}
+            finally {busy=false;controls.forEach(c=>c.disabled=false);}
+        };
+        const action=(name, fields={})=>{
+            const row=selected();
+            if(!row)return;
+            return run(async()=>{
+                status.textContent='Подожди…';
+                try {
+                    await apiFetch(api,{method:'POST',body:JSON.stringify({action:name,territory_id:row.user_id,revision:row.revision,...fields})});
+                } catch(e) {
+                    if(name==='test')await reload(row.user_id);
+                    throw e;
+                }
+                await reload(row.user_id);
+                status.textContent=({save:'Сохранено. Сообщения не отправлены.',test:'Отправлен один тест, без рабочих данных.',enable:'Рассылка включена на выбранное время.',disable:'Рассылка остановлена.'})[name];
+            });
+        };
+        territory.addEventListener('change',()=>{status.textContent='';render();});
+        el('load').addEventListener('click',()=>run(async()=>{
+            status.textContent='Загружаю расписание…';
+            await reload(territory.value);
+            status.textContent=items.length?'':'Нет активных территорий.';
+            el('load').hidden=items.length>0;
+        }));
+        form.addEventListener('submit',e=>{
+            e.preventDefault();
+            if(selected()?.enabled&&!window.confirm('Сохранение изменений остановит рассылку. Продолжить?'))return;
+            action('save',{link:el('link').value,slots:el('slots').value.trim().split(/[\s,;]+/)});
+        });
+        el('test').addEventListener('click',()=>{
+            if(unsaved()){status.textContent='Сначала сохрани изменения.';return;}
+            if(window.confirm('Отправить один тест без рабочих данных в сохранённую тему?'))action('test');
+        });
+        el('enable').addEventListener('click',()=>{
+            const row=selected();
+            if(unsaved()){status.textContent='Сначала сохрани изменения.';return;}
+            if(row&&window.confirm('Отправлять рабочий рейтинг выбранной территории в «'+row.chat_title+'», тема '+row.topic_id+', по расписанию '+row.slots.join(', ')+' МСК?'))action('enable');
+        });
+        el('disable').addEventListener('click',()=>action('disable'));
     }
 
     async function loadPaymentSettings(card) {

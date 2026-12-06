@@ -67,7 +67,7 @@ from routes.academy import routes as academy_routes
 from routes.sales import _recalc_summary as sales_recalc_summary, _save_records as sales_save_records
 from routes.sales import routes as sales_routes
 from routes.sales_rating_products import init_catalogue
-from utils import iiko_rating_worker, iiko_sales, iiko_sales_worker
+from utils import iiko_rating_worker, iiko_sales, iiko_sales_worker, sales_telegram_schedule
 from routes.control import routes as control_routes, schedule_worker
 from routes.control_email import routes as control_email_routes, email_worker
 from routes.schedule import routes as schedule_routes
@@ -219,6 +219,7 @@ def run_migrations():
                 cur.execute((migrations / "045_sales_rating_products.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "046_sales_rating_facts.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "047_sales_telegram_demo.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "048_sales_telegram_schedule.sql").read_text(encoding="utf-8"))
                 cur.execute("SELECT 1 FROM users LIMIT 1")
                 if cur.fetchone() is None:
                     if not config.LOGIN_RE.fullmatch(config.ADMIN_LOGIN):
@@ -766,7 +767,7 @@ async def main():
 
     control_worker = asyncio.create_task(schedule_worker(app))
     mail_worker = asyncio.create_task(email_worker(app))
-    workers = [control_worker, mail_worker]
+    workers = [control_worker, mail_worker, asyncio.create_task(sales_telegram_schedule.worker(get_pool(app)))]
     network_configured = bool(os.getenv(iiko_sales.MAPPINGS_ENV, "").strip())
     enable_iiko = "IIKO_SALES_ENABLE_NETWORK" if network_configured else "IIKO_SALES_ENABLE_PILOT"
     card_sync = os.getenv(iiko_sales.CARD_SYNC_ENV, "").lower() == "true"

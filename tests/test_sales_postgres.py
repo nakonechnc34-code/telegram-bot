@@ -927,3 +927,115 @@ def test_private_telegram_demo_requires_superadmin_and_opt_in(monkeypatch):
             await conn.close()
 
     asyncio.run(scenario())
+
+
+def test_telegram_schedule_separates_save_test_enable_and_sends_once(monkeypatch):
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+    from datetime import datetime
+    from utils import sales_telegram_schedule as schedule
+
+    async def scenario():
+        conn = await asyncpg.connect(DSN)
+        schema = "sales_ci_" + uuid4().hex
+        sent = []
+
+        class Pool:
+            @asynccontextmanager
+            async def acquire(self):
+                yield conn
+
+        class Bot:
+            def call(self, method, **body):
+                if method == "getMe":
+                    return {"id": 13, "username": "Wok_kerbot"}
+                if method == "getChat":
+                    assert body["chat_id"] == -10012345678
+                    return {"type": "supergroup", "is_forum": True, "id": -10012345678, "title": "Синтетика"}
+                if method == "getChatMember":
+                    return {"status": "member"}
+                assert method == "sendMessage" and body["message_thread_id"] == 3
+                assert body["chat_id"] == -10012345678
+                sent.append(body["text"])
+                return {"chat": {"type": "supergroup", "id": -10012345678},
+                        "message_thread_id": 3, "message_id": len(sent)}
+
+        async def auth(request):
+            return {"owner": {"user_id": 4, "is_super_admin": True},
+                    "reader": {"user_id": 9, "is_super_admin": False}}.get(request.headers.get("Authorization"))
+
+        path = "/api/sales/settings/telegram-schedule"
+        headers = {"Authorization": "owner"}
+        try:
+            await conn.execute(f'CREATE SCHEMA "{schema}"')
+            await conn.execute(f'SET search_path TO "{schema}"')
+            await conn.execute("""
+                CREATE TABLE users(user_id bigint PRIMARY KEY, full_name text, position text, is_fired boolean);
+                CREATE TABLE restaurants(key text PRIMARY KEY, name text, force_status text, territory_manager_id bigint);
+                CREATE TABLE restaurant_integrations(restaurant_key text, iiko_name text, iiko_code text);
+                CREATE TABLE sales_order_type_settings(id integer, mapping jsonb);
+                INSERT INTO sales_order_type_settings VALUES (1,'{"Касса":"Зал"}');
+                INSERT INTO users VALUES (5,'Тестовая территория','ТУ',FALSE);
+                INSERT INTO users VALUES (6,'Другая территория','ТУ',FALSE);
+                INSERT INTO restaurants VALUES ('a','Синтетический ресторан','open',5),
+                     ('b','Другая территория','open',6), ('office','Офис','open',5),
+                     ('gone','Закрытая точка','closed',5), ('no-data','Пустая точка','open',5);
+                INSERT INTO restaurant_integrations VALUES ('a','Ресторан А','А'), ('b','Ресторан Б','Б');
+            """)
+            migration = (ROOT / "database" / "048_sales_telegram_schedule.sql").read_text()
+            for filename in ("044_sales_rating_goals.sql", "045_sales_rating_products.sql", "046_sales_rating_facts.sql"):
+                await conn.execute((ROOT / "database" / filename).read_text())
+            await conn.execute(migration)
+            await conn.execute(migration)
+            await conn.execute("INSERT INTO sales_rating_goal_versions (effective_from,topping,updated_by) VALUES ('2026-12-06',15,4)")
+            await conn.execute("INSERT INTO sales_rating_product_settings (category,product_ids,updated_by) VALUES ('topping',ARRAY[$1::uuid],4)", uuid4())
+            mapping, groups = await schedule.facts.configuration(conn)
+            at = datetime(2026, 12, 6, 11, 55, tzinfo=schedule.CLOCK)
+            for key, name, code, qty in (("a", "Ресторан А", "А", 14), ("b", "Ресторан Б", "Б", 101)):
+                version = schedule.facts.fingerprint({"iiko_name": name,"iiko_code": code}, mapping, groups)
+                await conn.execute(
+                    "INSERT INTO sales_rating_daily_facts VALUES($1,$2,$3,$4::jsonb,$5)",
+                    key, at.date(), version, '{"topping":%d}' % qty, at)
+
+            monkeypatch.setattr(sales, "_sales_user", auth)
+            monkeypatch.setattr(sales.db, "get_pool", lambda _app: Pool())
+            monkeypatch.setattr(schedule, "api", Bot)
+            app = web.Application()
+            app.router.add_get(path, sales.telegram_schedule_settings)
+            app.router.add_post(path, sales.telegram_schedule_settings)
+            async with TestClient(TestServer(app)) as client:
+                async def post(action, wanted, revision=None, **extra):
+                    r = await client.post(path, headers=headers,
+                        json={"action": action, "territory_id": "5", "revision": revision, **extra})
+                    assert r.status == wanted, await r.text()
+
+                assert (await client.get(path, headers={"Authorization": "reader"})).status == 403
+                await post("save", 200, link="https://t.me/c/12345678/3/88", slots=["12:00"])
+                assert not sent
+                r = await client.get(path, headers=headers)
+                rows = {r["user_id"]: r for r in (await r.json())["territories"]}
+                assert rows["6"]["revision"] is None
+                row = rows["5"]
+                revision = row["revision"]
+                assert row["enabled"] is False
+                await post("enable", 409, revision)
+                await post("test", 200, revision)
+                assert len(sent) == 1 and "Рабочих данных нет" in sent[0]
+                await post("test", 409, revision)
+                await post("enable", 200, revision)
+                now = datetime(2026, 12, 6, 12, 0, 10, tzinfo=schedule.CLOCK)
+                await conn.execute("UPDATE sales_telegram_schedules SET enabled_at=$1", now.replace(hour=11))
+                await schedule.tick(Pool(), now)
+                await schedule.tick(Pool(), now)
+                assert len(sent) == 2
+                assert "Синтетический ресторан — <b>14 шт.</b> ✅" in sent[1]
+                assert "Пустая точка — <b>Нет данных</b> 🆘" in sent[1]
+                assert not any(name in sent[1] for name in ("Другая территория", "Закрытая точка", "Офис", "101 шт."))
+                assert await conn.fetchval("SELECT state FROM sales_telegram_dispatches") == "sent"
+                await post("disable", 200, revision)
+                assert not await conn.fetchval("SELECT enabled FROM sales_telegram_schedules")
+        finally:
+            await conn.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+            await conn.close()
+
+    asyncio.run(scenario())

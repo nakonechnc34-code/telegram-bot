@@ -24,32 +24,61 @@ RESTAURANT_ACTIVE = """
 CLOCK = ZoneInfo("Europe/Moscow")
 FAST_CARD_ENV = "IIKO_SALES_FAST_RESTAURANT_KEY"
 FAST_NETWORK_ENV = "IIKO_SALES_FAST_ALL"
-_NETWORK_START_GAP_SECONDS = 3
+_NETWORK_START_GAP_SECONDS = 10
+_NETWORK_RECOVERY_GAPS = (25, 16)
+_NETWORK_TRANSIENT_ERRORS = {500, 502, 503, 504}
+_NETWORK_BACKOFF_SECONDS = 90
 FAST_INTERVAL_SECONDS = 60
+NETWORK_INTERVAL_SECONDS = 180
 _MINIMUM_LEASE_SECONDS = 120
 _RATE_LIMIT_PAUSE_SECONDS = 1800
 
 
 def _card_interval(key, fast_key, fast_all=False):
-    return FAST_INTERVAL_SECONDS if fast_all or (fast_key and key == fast_key) else INTERVAL_SECONDS
+    if fast_all:
+        return NETWORK_INTERVAL_SECONDS
+    return FAST_INTERVAL_SECONDS if fast_key and key == fast_key else INTERVAL_SECONDS
 
 
 class _StartPacer:
-    """Spread network starts across both local worker slots; don't pace DB lookups."""
+    """Pace a serial network sweep; it starts in recovery mode even after restart."""
 
     def __init__(self, *, clock=time.monotonic, sleep=asyncio.sleep):
         self._clock = clock
         self._sleep = sleep
         self._next_start = None
-        self._lock = asyncio.Lock()
+        self._recovery_successes = 0
+        self._transient_streak = 0
 
     async def wait(self):
-        async with self._lock:
-            if self._next_start is not None:
-                pause = self._next_start - self._clock()
-                if pause > 0:
-                    await self._sleep(pause)
-            self._next_start = self._clock() + _NETWORK_START_GAP_SECONDS
+        if self._next_start is not None:
+            delay = self._next_start - self._clock()
+            if delay > 0:
+                await self._sleep(delay)
+        self._next_start = self._clock() + _NETWORK_START_GAP_SECONDS
+
+    def _delay(self, seconds):
+        self._next_start = max(self._next_start or 0, self._clock() + seconds)
+
+    def succeeded(self):
+        self._transient_streak = 0
+        if self._recovery_successes < len(_NETWORK_RECOVERY_GAPS):
+            self._delay(_NETWORK_RECOVERY_GAPS[self._recovery_successes])
+            self._recovery_successes += 1
+
+    def failed(self, *, status=None, limited=False):
+        if limited:
+            # The durable DB pause is the source of truth for the deadline.
+            self._recovery_successes = 0
+            self._transient_streak = 0
+            return
+        transient = status in _NETWORK_TRANSIENT_ERRORS
+        self._transient_streak = self._transient_streak + 1 if transient else 0
+        recovering = self._recovery_successes < len(_NETWORK_RECOVERY_GAPS)
+        if self._transient_streak >= 3 or recovering:
+            self._delay(_NETWORK_BACKOFF_SECONDS)
+            self._recovery_successes = 0
+            self._transient_streak = 0
 
 
 CARD_IDENTITY = """
@@ -227,7 +256,7 @@ async def run_card_once(pool, card, day, *, save_records, recalc_summary, fetch=
                         interval=INTERVAL_SECONDS, pacer=None):
     if fetch is None:
         fetch = (lambda point, date: fetch_card_sales(point, date, stop_on_throttle=True)
-                 if interval == FAST_INTERVAL_SECONDS else fetch_card_sales(point, date))
+                 if interval in {FAST_INTERVAL_SECONDS, NETWORK_INTERVAL_SECONDS} else fetch_card_sales(point, date))
     return await _run(pool, card.restaurant_key, None, card.identity,
                       lambda: fetch(card, day), save_records=save_records, recalc_summary=recalc_summary,
                       interval=interval, pacer=pacer)
@@ -265,11 +294,14 @@ async def _run(pool, key, mapping_sha256, card_identity, fetch, *, save_records,
                 """, key, attempt, _MINIMUM_LEASE_SECONDS)
                 if allowed is None:
                     await _finish(conn, key, attempt, "rate_paused", interval=interval)
+                    pacer.failed(limited=True)
                     return "rate_paused"
             started = time.monotonic()
         # HTTP is outside of a database connection/transaction; do not hold locks over iiko.
         snapshots = await asyncio.wait_for(asyncio.to_thread(fetch), timeout=58)
         fetched = time.monotonic()
+        if pacer is not None:
+            pacer.succeeded()
         result = await _save(pool, key, mapping_sha256, card_identity, attempt, snapshots,
                              save_records=save_records, recalc_summary=recalc_summary, interval=interval)
         logging.info("Sales iiko: restaurant=%r result=%s fetch_ms=%d write_ms=%d",
@@ -285,6 +317,8 @@ async def _run(pool, key, mapping_sha256, card_identity, fetch, *, save_records,
         async with pool.acquire() as conn:
             await _finish(conn, key, attempt, "rate_limited" if limited else "provider_error",
                           defer=defer, interval=interval, cooldown=wait)
+        if pacer is not None:
+            pacer.failed(status=status, limited=limited)
         logging.warning("Sales iiko: restaurant=%r result=provider_error http_status=%s "
                         "extra_cooldown=%s elapsed_ms=%d", key, status,
                         defer, round((time.monotonic() - started) * 1000))
@@ -295,7 +329,11 @@ async def _run(pool, key, mapping_sha256, card_identity, fetch, *, save_records,
         raise
 
 
-async def _run_sweep(mappings, sync_point):
+async def _run_sweep(mappings, sync_point, *, serial=False):
+    if serial:
+        for mapping in mappings:
+            await sync_point(mapping)
+        return
     # Keep two outbound slots. A completed slot takes the next point without
     # waiting for the other slot, while the database still leases each point.
     remaining = iter(mappings)
@@ -315,7 +353,7 @@ async def worker(pool, mappings, *, save_records, recalc_summary, card_sync=Fals
     pacer = _StartPacer() if fast_all else None
     if fast_all:
         logging.info("Sales iiko: network interval=%s seconds start_gap=%s seconds",
-                     FAST_INTERVAL_SECONDS, _NETWORK_START_GAP_SECONDS)
+                     NETWORK_INTERVAL_SECONDS, _NETWORK_START_GAP_SECONDS)
     elif fast_key:
         logging.info("Sales iiko: pilot restaurant=%r interval=%s seconds", fast_key, FAST_INTERVAL_SECONDS)
 
@@ -339,7 +377,7 @@ async def worker(pool, mappings, *, save_records, recalc_summary, card_sync=Fals
                 active_mappings = await card_mappings(pool)
             else:
                 active_mappings = mappings
-            await _run_sweep(active_mappings, sync_point)
+            await _run_sweep(active_mappings, sync_point, serial=fast_all)
         except Exception as exc:
             logging.warning("Sales iiko: mapping load failed type=%s", type(exc).__name__)
         await asyncio.sleep(2 if fast_all or fast_key else 10)

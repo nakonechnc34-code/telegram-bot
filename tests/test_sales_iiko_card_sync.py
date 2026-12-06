@@ -72,30 +72,66 @@ def test_fast_interval_is_opt_in_for_exactly_one_card():
     assert worker._card_interval("a", "") == 600
     assert worker._card_interval("a", "a") == 60
     assert worker._card_interval("b", "a") == 600
-    assert worker._card_interval("a", "", fast_all=True) == 60
-    assert worker._card_interval("b", "a", fast_all=True) == 60
+    assert worker._card_interval("a", "", fast_all=True) == 180
+    assert worker._card_interval("b", "a", fast_all=True) == 180
     assert worker._MINIMUM_LEASE_SECONDS > worker.FAST_INTERVAL_SECONDS
 
 
-def test_minute_network_staggers_starts_across_both_slots():
+def test_network_sweep_runs_one_point_at_a_time_and_ramps_up_after_throttle():
     async def scenario():
         clock = [0.0]
         started = []
+        active = 0
 
         async def sleep(seconds):
-            await asyncio.sleep(0)
             clock[0] += seconds
 
         pacer = worker._StartPacer(clock=lambda: clock[0], sleep=sleep)
 
         async def job(key):
+            nonlocal active
+            active += 1
+            assert active == 1
             await pacer.wait()
             started.append((key, clock[0]))
+            # Let another task run; a concurrent sweep would violate the assertion.
             await asyncio.sleep(0)
+            if key == "limit":
+                pacer.failed(status=429, limited=True)
+            else:
+                pacer.succeeded()
+            active -= 1
 
-        await worker._run_sweep(tuple(range(14)), job)
-        assert [key for key, _ in started] == list(range(14))
-        assert [t for _, t in started] == list(range(0, 42, 3))
+        await worker._run_sweep(("a", "b", "c", "limit"), job, serial=True)
+        assert [t for _, t in started] == [0, 25, 41, 51]
+        # The existing PostgreSQL deadline gate forbids network starts until then.
+        clock[0] += 1800
+        await worker._run_sweep(("probe", "e", "f", "g"), job, serial=True)
+        assert [t for _, t in started[-4:]] == [1851, 1876, 1892, 1902]
+
+    asyncio.run(scenario())
+
+
+def test_network_backs_off_after_three_transient_errors_or_a_failed_recovery_probe():
+    async def scenario():
+        clock = [0.0]
+
+        async def sleep(seconds):
+            clock[0] += seconds
+
+        pacer = worker._StartPacer(clock=lambda: clock[0], sleep=sleep)
+        for _ in range(2):
+            await pacer.wait()
+            pacer.succeeded()
+        starts = []
+        for status in (502, 503, 503, 503, 200, 200, 200):
+            await pacer.wait()
+            starts.append(clock[0])
+            if status == 200:
+                pacer.succeeded()
+            else:
+                pacer.failed(status=status)
+        assert starts == [41, 51, 61, 151, 241, 266, 282]
 
     asyncio.run(scenario())
 
@@ -468,7 +504,7 @@ def test_automatic_cards_preserve_excel_and_incomplete_provider_results(monkeypa
                 assert await pool.fetchval("SELECT sum(total_amount) FROM sales_records WHERE sale_date=$1", DAY) == Decimal("20.40")
                 await due()
 
-                class LimitWhileWaiting:
+                class LimitWhileWaiting(worker._StartPacer):
                     async def wait(self):
                         await pool.execute("""
                             UPDATE sales_iiko_schedule SET state='rate_limited',next_attempt=NOW()+INTERVAL '3 minutes'

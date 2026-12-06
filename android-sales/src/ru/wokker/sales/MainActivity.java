@@ -800,11 +800,8 @@ public final class MainActivity extends Activity {
         String delta=deltaOnly(value,prior,currency);
         String detail=delta;
         if(measure==SalesMeasure.DISCOUNTS){
-            String baseline="Было: "+money(prior);
-            String difference="Разница: "+(value==null||prior==null?"—":delta);
-            put(m,label(baseline,12,MUTED,false),5);
-            put(m,label(difference,12,trendColor(value,prior),true),2);
-            detail=baseline+", "+difference;
+            detail="Было: "+money(prior);
+            put(m,label(detail,12,MUTED,true),3);
         }else put(m,label(delta,12,trendColor(value,prior),true),3);
         m.setClickable(true);m.setFocusable(true);
         m.setContentDescription(title+", "+displayMetric(value,currency)+", "+detail);

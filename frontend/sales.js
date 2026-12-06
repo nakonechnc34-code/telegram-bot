@@ -2077,26 +2077,32 @@
             if(!isCurrent())return;
             const d=res.data||{}, mapping=d.mapping||{}, methods=d.methods||[], turnover=d.turnover||{}, amounts=turnover.methods||{};
             const channels=['Зал','Доставка','Не распределено','Приложение','Киоск'];
+            const hall=new Set(Array.isArray(d.hall_methods)?d.hall_methods:methods.filter(m=>mapping[m]==='Зал'));
             const channelLabel=t=>t==='Зал'?'Касса':t;
             const hasAmount=m=>Object.prototype.hasOwnProperty.call(amounts,m);
             panel.innerHTML=
             '<section class="panel"><h3>Товарооборот по каналам</h3><p class="section-note">'+esc(formatDate(from)+' — '+formatDate(to))+' · Все доступные рестораны. Предварительный расчёт до сохранения.</p><div class="executive-channel-summary" id="executive-channel-summary" aria-live="polite"></div></section>'+
-                '<section class="panel"><h3>Распределение способов оплаты</h3><p class="section-note">Неизвестные способы оплаты остаются нераспределёнными. «—» означает отсутствие записей за период.</p>'+
+                '<section class="panel"><h3>Распределение способов оплаты</h3><p class="section-note">Канал продаж и зал для плана — разные настройки. Отметьте «Зал», если этот способ оплаты входит в план-факт зала. Рейтинг продаж по-прежнему берёт только кассу.</p>'+
                 '<label class="executive-method-search">Поиск способа оплаты<input class="form-input" type="search" id="executive-method-search" placeholder="Например, Наличные"></label>'+
-                '<div class="table-wrap"><table class="table"><thead><tr><th>Способ оплаты iiko</th><th>Товарооборот</th><th>Канал продаж</th></tr></thead><tbody>'+
+                '<div class="table-wrap"><table class="table"><thead><tr><th>Способ оплаты iiko</th><th>Товарооборот</th><th>Канал продаж</th><th>Зал для плана</th></tr></thead><tbody>'+
                 methods.map(m=>'<tr data-payment-row><td>'+esc(m)+'</td><td class="executive-amount">'+(hasAmount(m)?money(amounts[m]):'—')+'</td><td><select class="form-input order-type-select" data-method="'+esc(m)+'" '+(d.can_edit?'':'disabled')+'>'+
-                    channels.map(t=>'<option value="'+t+'" '+((mapping[m]||'Не распределено')===t?'selected':'')+'>'+channelLabel(t)+'</option>').join('')+'</select></td></tr>').join('')+
-                (turnover.unidentified_sales?'<tr><td>Способ оплаты не указан</td><td class="executive-amount">'+money(turnover.unidentified_sales)+'</td><td>Не распределено</td></tr>':'')+
-                '</tbody></table></div>'+(d.can_edit?'<button class="btn btn-primary" id="save-order-types">Сохранить настройки</button>':'<p class="section-note">Редактирование доступно администратору сети.</p>')+'</section>';
+                    channels.map(t=>'<option value="'+t+'" '+((mapping[m]||'Не распределено')===t?'selected':'')+'>'+channelLabel(t)+'</option>').join('')+'</select></td><td><input type="checkbox" class="order-hall-check" aria-label="Включить в зал: '+esc(m)+'" data-method="'+esc(m)+'" '+(hall.has(m)?'checked ':'')+(d.can_edit?'':'disabled')+'></td></tr>').join('')+
+                (turnover.unidentified_sales?'<tr><td>Способ оплаты не указан</td><td class="executive-amount">'+money(turnover.unidentified_sales)+'</td><td>Не распределено</td><td>—</td></tr>':'')+
+                '</tbody></table></div>'+(!d.hall_configured?'<p class="section-note">Состав зала ещё не задан. Пока план-факт зала использует прежний расчёт по кассе.</p>':'')+(d.can_edit?'<button class="btn btn-primary" id="save-order-types">Сохранить настройки</button>':'<p class="section-note">Редактирование доступно администратору сети.</p>')+'</section>';
             const selects=Array.from(panel.querySelectorAll('.order-type-select'));
+            const hallChecks=Array.from(panel.querySelectorAll('.order-hall-check'));
+            const controls=[...selects,...hallChecks];
             const preview=()=>{
                 const totals=Object.fromEntries(channels.map(c=>[c,0]));
                 totals['Не распределено']=Number(turnover.unidentified_sales||0);
                 selects.forEach(select=>{if(hasAmount(select.dataset.method))totals[select.value]+=Number(amounts[select.dataset.method]);});
-                document.getElementById('executive-channel-summary').innerHTML=channels.map(c=>'<div class="executive-channel-tile"><span>'+channelLabel(c)+'</span><strong>'+(turnover.has_data?money(totals[c]):'—')+'</strong></div>').join('');
+                const selectedHall=hallChecks.filter(c=>c.checked&&hasAmount(c.dataset.method));
+                const hallTotal=selectedHall.reduce((sum,c)=>sum+Number(amounts[c.dataset.method]),0);
+                document.getElementById('executive-channel-summary').innerHTML=channels.map(c=>'<div class="executive-channel-tile"><span>'+channelLabel(c)+'</span><strong>'+(turnover.has_data?money(totals[c]):'—')+'</strong></div>').join('')+
+                    '<div class="executive-channel-tile"><span>Зал для плана</span><strong>'+(selectedHall.length?money(hallTotal):'—')+'</strong></div>';
             };
             preview();
-            selects.forEach(select=>select.addEventListener('change',preview));
+            controls.forEach(control=>control.addEventListener('change',preview));
             document.getElementById('executive-method-search').addEventListener('input',e=>{
                 const term=e.target.value.toLocaleLowerCase('ru').trim();
                 panel.querySelectorAll('[data-payment-row]').forEach(row=>{row.hidden=!row.cells[0].textContent.toLocaleLowerCase('ru').includes(term);});
@@ -2104,14 +2110,15 @@
             if(d.can_edit)document.getElementById('save-order-types').addEventListener('click',async()=>{
                 const updated=Object.fromEntries(selects.map(select=>[select.dataset.method,select.value]));
                 const btn=document.getElementById('save-order-types');btn.disabled=true;
-                selects.forEach(select=>select.disabled=true);
+                const hallMethods=hallChecks.filter(c=>c.checked).map(c=>c.dataset.method);
+                controls.forEach(control=>control.disabled=true);
                 try{
-                    await apiFetch('/api/sales/order-type-settings',{method:'POST',body:JSON.stringify({action:'save',mapping:updated})});
+                    await apiFetch('/api/sales/order-type-settings',{method:'POST',body:JSON.stringify({action:'save',mapping:updated,hall_methods:hallMethods})});
                     state.dashboardData=null;
                     showToast('Настройки типов заказа сохранены');
                     if(isCurrent())await loadPaymentSettings(card);
                 }catch(e){showToast('Ошибка сохранения: '+e.message,'error');}
-                finally{btn.disabled=false;selects.forEach(select=>select.disabled=false);}
+                finally{btn.disabled=false;controls.forEach(control=>control.disabled=false);}
             });
         }catch(e){
             if(!isCurrent())return;

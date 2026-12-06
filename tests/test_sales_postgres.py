@@ -45,7 +45,8 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch, tmp_path):
                 INSERT INTO users (user_id,full_name) VALUES (1,'Admin'),(2,'Manager');
             """)
             for filename in ("002_create_sales_tables.sql", "004_sales_order_type_settings.sql",
-                             "023_sales_daily_plans.sql", "041_sales_hall_plans.sql"):
+                             "023_sales_daily_plans.sql", "041_sales_hall_plans.sql",
+                             "049_sales_plan_hall_methods.sql"):
                 sql = (ROOT / "database" / filename).read_text(encoding="utf-8")
                 await conn.execute(sql)
                 await conn.execute(sql)
@@ -350,6 +351,40 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch, tmp_path):
             await call(sales.sales_plans, {"action":"save_month",**month,"version":up["version"]}, admin,409)
             hall_plan = await call(sales.sales_plans, {"action":"get","channel":"hall",**day})
             assert next(r for r in hall_plan["restaurants"] if r["key"]=="a")["actual"] == 1199
+            assert hall_plan["hall_configured"] is False
+            mapping = {"Cash":"Касса","App":"Приложение","Kiosk":"Киоск","Courier":"Доставка"}
+            await conn.execute("""
+                INSERT INTO sales_records (import_id,restaurant_key,sale_date,quantity,total_amount,payment_method,extra_data)
+                VALUES (1,'a','2026-11-28',2,75,'Kiosk','{"opening_hour":10}'),
+                       (1,'a','2026-11-28',2,500,'Courier','{"opening_hour":10}')
+            """)
+            for invalid in (["Cash","Cash"], ["Secret"], [1], None):
+                await call(sales.sales_order_type_settings, {
+                    "action":"save","mapping":mapping,"hall_methods":invalid,
+                }, admin, 400)
+            await call(sales.sales_order_type_settings, {
+                "action":"save", "mapping":mapping, "hall_methods":["Cash","App","Kiosk"]
+            }, admin)
+            configured = await call(sales.sales_order_type_settings, {"action":"get",**day})
+            assert configured["hall_configured"] is True
+            assert configured["hall_methods"] == ["App","Cash","Kiosk"]
+            plan = await call(sales.sales_plans, {"action":"get","channel":"hall",**day})
+            row = next(r for r in plan["restaurants"] if r["key"]=="a")
+            assert plan["hall_configured"] is True and row["actual"] == 1474 and row["actual_days"] == 1
+            prev = await call(sales.sales_plans, {"action":"get","channel":"hall",
+                                                 "date_from":"2026-11-21","date_to":"2026-11-21"})
+            assert next(r for r in prev["restaurants"] if r["key"]=="a")["actual"] == 1700
+            assert (await period_report(sales.sales_restaurant_turnover,"2026-11-28"))["a"]["turnover"]["hall"] == 1199
+            assert (await period_report(sales.sales_restaurant_turnover,"2026-11-28"))["a"]["turnover"]["total"] == 1974
+            # A legacy edit to a channel mapping must not reset hall membership.
+            await call(sales.sales_order_type_settings, {"action":"save","mapping":mapping}, admin)
+            kept = await call(sales.sales_order_type_settings, {"action":"get",**day})
+            assert kept["hall_methods"] == configured["hall_methods"]
+            await call(sales.sales_order_type_settings, {"action":"save","mapping":mapping,"hall_methods":[]}, admin)
+            empty = await call(sales.sales_plans, {"action":"get","channel":"hall",**day})
+            assert empty["hall_configured"] is True
+            assert next(r for r in empty["restaurants"] if r["key"]=="a")["actual"] is None
+            await conn.execute("DELETE FROM sales_records WHERE payment_method IN ('Kiosk','Courier')")
             await call(sales.sales_plans, {"action":"get","restaurant_key":"b",**day}, status=403)
             await call(sales.sales_plans, {"action":"save","restaurant_key":"office","amount":"10",**day}, admin,403)
             partial = await call(sales.sales_plans, {"action":"get","date_from":"2026-11-27","date_to":"2026-11-28"})

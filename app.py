@@ -220,6 +220,7 @@ def run_migrations():
                 cur.execute((migrations / "046_sales_rating_facts.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "047_sales_telegram_demo.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "048_sales_telegram_schedule.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "049_sales_plan_hall_methods.sql").read_text(encoding="utf-8"))
                 cur.execute("SELECT 1 FROM users LIMIT 1")
                 if cur.fetchone() is None:
                     if not config.LOGIN_RE.fullmatch(config.ADMIN_LOGIN):

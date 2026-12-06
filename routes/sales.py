@@ -1160,6 +1160,19 @@ async def _order_type_mapping(conn):
     return (json.loads(saved) if isinstance(saved, str) else dict(saved)) if saved is not None else dict(DEFAULT_ORDER_TYPES)
 
 
+async def _plan_hall_methods(conn, mapping=None):
+    """Separate plan basis. A stored empty list is intentional, unlike legacy NULL."""
+    saved = await conn.fetchval(
+        "SELECT to_jsonb(s)->'hall_methods' FROM sales_order_type_settings s WHERE id=1"
+    )
+    methods = json.loads(saved) if isinstance(saved, str) else saved
+    if isinstance(methods, list):
+        return sorted({m for m in methods if isinstance(m, str)}), True
+    if mapping is None:
+        mapping = await _order_type_mapping(conn)
+    return sorted(m for m, channel in mapping.items() if channel == "Зал"), False
+
+
 @routes.post("/api/sales/order-type-settings")
 @sales_required
 async def sales_order_type_settings(request: web.Request) -> web.Response:
@@ -1194,15 +1207,37 @@ async def sales_order_type_settings(request: web.Request) -> web.Response:
                     v not in (*_SALES_ORDER_TYPES, "Касса")
                     for k, v in mapping.items())):
                 return web.json_response({"error": "Некорректные настройки"}, status=400)
+            hall_methods = body.get("hall_methods")
+            if "hall_methods" in body and (
+                type(hall_methods) is not list or len(hall_methods) > 200
+                or any(type(m) is not str or m not in mapping for m in hall_methods)
+                or len(set(hall_methods)) != len(hall_methods)
+            ):
+                return web.json_response({"error": "Некорректный состав зала"}, status=400)
+            encoded = json.dumps({k: "Зал" if v == "Касса" else v for k, v in mapping.items()}, ensure_ascii=False)
             try:
-                await conn.execute("""
-                INSERT INTO sales_order_type_settings (id, mapping, updated_at)
-                VALUES (1, $1::jsonb, NOW())
-                ON CONFLICT (id) DO UPDATE SET mapping=EXCLUDED.mapping, updated_at=NOW()
-                """, json.dumps({k: "Зал" if v == "Касса" else v for k, v in mapping.items()}, ensure_ascii=False))
+                if hall_methods is None:
+                    # Older clients may edit channels, but must not overwrite the hall selection.
+                    await conn.execute("""
+                    INSERT INTO sales_order_type_settings (id, mapping, updated_at)
+                    VALUES (1, $1::jsonb, NOW())
+                    ON CONFLICT (id) DO UPDATE SET mapping=EXCLUDED.mapping, updated_at=NOW()
+                    """, encoded)
+                else:
+                    await conn.execute("""
+                    INSERT INTO sales_order_type_settings (id, mapping, hall_methods, updated_at)
+                    VALUES (1, $1::jsonb, $2::jsonb, NOW())
+                    ON CONFLICT (id) DO UPDATE SET mapping=EXCLUDED.mapping,
+                        hall_methods=EXCLUDED.hall_methods, updated_at=NOW()
+                    """, encoded, json.dumps(sorted(hall_methods), ensure_ascii=False))
             except UndefinedTableError:
                 return web.json_response({"error": "Требуется миграция database/004_sales_order_type_settings.sql"}, status=503)
         mapping = await _order_type_mapping(conn)
+        try:
+            hall_methods, hall_configured = await _plan_hall_methods(conn, mapping)
+        except UndefinedTableError:
+            hall_methods = sorted(m for m, v in mapping.items() if v == "Зал")
+            hall_configured = False
         # Discover methods actually present in accessible Sales records.
         allowed = await _sales_restaurant_scope(request, conn)
         if allowed is None:
@@ -1225,9 +1260,10 @@ async def sales_order_type_settings(request: web.Request) -> web.Response:
                 "has_data": bool(amounts),
                 "date_from": str(start), "date_to": str(end),
             }
-    methods = sorted(set(mapping) | {r["payment_method"] for r in rows})
+    methods = sorted(set(mapping) | set(hall_methods) | {r["payment_method"] for r in rows})
     return web.json_response({"success": True, "data": {
-        "mapping": mapping, "methods": methods, "can_edit": bool(user.get("is_super_admin")),
+        "mapping": mapping, "methods": methods, "hall_methods": hall_methods,
+        "hall_configured": hall_configured, "can_edit": bool(user.get("is_super_admin")),
         "turnover": turnover,
     }})
 
@@ -1578,9 +1614,12 @@ async def sales_plans(request: web.Request) -> web.Response:
         return web.json_response({"error": "Forbidden"}, status=403)
     scoped = [key] if key else list(dict.fromkeys(selected)) if selected is not None else allowed
     days = (end-start).days+1
+    hall_configured = False
     try:
         async with db.get_pool(request.app).acquire() as conn:
-            hall = [k for k,v in (await _order_type_mapping(conn)).items() if v == "Зал"] if channel=="hall" else None
+            hall = None
+            if channel == "hall":
+                hall, hall_configured = await _plan_hall_methods(conn)
             if action != "get":
                 if not key:
                     return web.json_response({"error": "Выберите ресторан"}, status=400)
@@ -1630,7 +1669,7 @@ async def sales_plans(request: web.Request) -> web.Response:
         return web.json_response({"error": "Требуется миграция планов Sales"}, status=503)
     return web.json_response({"success": True, "data": {
         "date_from": str(start), "date_to": str(end), "days": days,
-        "can_edit": bool(user.get("is_super_admin")),
+        "hall_configured": hall_configured, "can_edit": bool(user.get("is_super_admin")),
         "restaurants": [{"key": row["key"], "name": row["name"],
             "plan": float(row["plan"]) if row["plan"] is not None else None,
             "plan_days": int(row["plan_days"] or 0),

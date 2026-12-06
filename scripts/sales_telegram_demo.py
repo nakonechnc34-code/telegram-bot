@@ -12,11 +12,12 @@ from urllib import error, request
 
 BOT = "Wok_kerbot"
 TTL = 900
+DEMO_NAMES = ("Москва Сити", "Мега Белая Дача", "Щёлковская", "Кузьминки")
 DEMO = (
-    ("Закуски", 10, (("Сити", 9), ("ЦДМ", 6), ("Щёлковская", 3), ("Кузьминки", 0))),
-    ("Допы", 12, (("ЦДМ", 11), ("Сити", 8), ("Щёлковская", 4), ("Кузьминки", 2))),
-    ("Топпинг", 15, (("Сити", 16), ("ЦДМ", 6), ("Щёлковская", 5), ("Кузьминки", 0))),
-    ("Лимонады", 10, (("ЦДМ", 12), ("Сити", 7), ("Щёлковская", 0), ("Кузьминки", None))),
+    ("Закуски", 10, (9, 6, 3, 0)),
+    ("Допы", 12, (8, 11, 4, 2)),
+    ("Топпинг", 15, (16, 6, 5, 0)),
+    ("Лимонады", 10, (7, 12, 0, None)),
 )
 
 
@@ -32,13 +33,30 @@ def marker(quantity, goal):
     return " ⚠️" if 1 <= quantity < 5 else ""
 
 
-def render_report():
+def example_names(sales_names):
+    """Use complete directory labels. The owner confirmed the canonical City name."""
+    names = []
+    for value in sales_names:
+        clean = " ".join(value.split())
+        if clean.casefold() in {"city", "сити", "москва сити", "москва-сити"}:
+            clean = "Москва Сити"
+        if clean and clean not in names:
+            names.append(clean)
+    preferred = [name for name in DEMO_NAMES if name in names]
+    return tuple((preferred + [name for name in names if name not in preferred])[:len(DEMO_NAMES)])
+
+
+def render_report(names=DEMO_NAMES):
     lines = ["<b>Рейтинг продаж с кассы</b>", "Демо · условные цифры, не рабочие данные"]
-    for category, goal, entries in DEMO:
+    if not names:
+        lines.extend(("", "Нет активных ресторанов в справочнике Sales."))
+        return "\n".join(lines)
+    for category, goal, quantities in DEMO:
         lines.extend(("", f"<b>{html.escape(category)}</b> · план {goal} шт."))
+        entries = zip(names, quantities)
         for name, quantity in sorted(entries, key=lambda x: (x[1] is None, -(x[1] or 0), x[0])):
             value = "Нет данных" if quantity is None else f"{quantity} шт."
-            lines.append(f"{html.escape(name)} · <b>{value}</b>{marker(quantity, goal)}")
+            lines.append(f"{html.escape(name)} — <b>{value}</b>{marker(quantity, goal)}")
     return "\n".join(lines)
 
 

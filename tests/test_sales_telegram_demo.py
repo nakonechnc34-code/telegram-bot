@@ -17,6 +17,12 @@ def test_markers_and_ranking():
     output = demo.render_report()
     assert output.index("16 шт.") < output.index("6 шт.", output.index("Топпинг"))
     assert "Демо" in output and "<b>Нет данных</b> 🆘" in output
+    assert "Москва Сити — <b>16 шт.</b> ✅" in output
+    assert "Сити ·" not in output
+    names = demo.example_names(["  Сити  ", "Полное & длинное название ресторана", "Москва Сити"])
+    assert names == ("Москва Сити", "Полное & длинное название ресторана")
+    assert "Полное &amp; длинное название ресторана —" in demo.render_report(names)
+    assert "Нет активных ресторанов" in demo.render_report(())
 
 
 def test_private_opt_in_only():

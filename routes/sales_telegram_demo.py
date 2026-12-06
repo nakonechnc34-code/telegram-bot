@@ -58,6 +58,18 @@ async def private_preview(request):
         updates = await asyncio.to_thread(api.call, "getUpdates", timeout=0, limit=100)
         recipient = demo.find_recipient(updates, state["nonce"], state["issued_epoch"], int(time.time()))
         async with pool.acquire() as conn:
+            restaurants = await conn.fetch("""
+                SELECT name FROM restaurants
+                WHERE COALESCE(force_status, 'open') <> 'closed'
+                  AND lower(btrim(key)) <> 'office' AND lower(btrim(name)) <> 'офис'
+                  AND btrim(name) <> ''
+                ORDER BY CASE lower(btrim(name))
+                  WHEN 'москва сити' THEN 0 WHEN 'москва-сити' THEN 0 WHEN 'сити' THEN 0 WHEN 'city' THEN 0
+                  WHEN 'мега белая дача' THEN 1 WHEN 'щёлковская' THEN 2 WHEN 'кузьминки' THEN 3 ELSE 4 END,
+                  name, key
+                LIMIT 12
+            """)
+            report = demo.render_report(demo.example_names(row["name"] for row in restaurants))
             claim = await conn.fetchval("""
                 UPDATE sales_telegram_demo_attempts SET attempted=TRUE
                 WHERE user_id=$1 AND nonce=$2 AND attempted=FALSE AND issued_epoch >= $3
@@ -66,7 +78,7 @@ async def private_preview(request):
         if claim is None:
             return _reply({"error": "Тест уже отправлялся или срок ссылки истёк."}, 409)
         sent = await asyncio.to_thread(api.call, "sendMessage", chat_id=recipient,
-                                       text=demo.render_report(), parse_mode="HTML")
+                                       text=report, parse_mode="HTML")
         if (not isinstance(sent, dict) or sent.get("chat", {}).get("id") != recipient
                 or sent.get("chat", {}).get("type") != "private" or not sent.get("message_id")):
             return _reply({"error": "Не удалось подтвердить отправку. Проверь личку перед новым тестом."}, 502)

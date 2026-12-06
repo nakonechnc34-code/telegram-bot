@@ -647,6 +647,37 @@ def test_emergency_sync_requires_superadmin_and_accepts_today_not_future(monkeyp
     asyncio.run(scenario())
 
 
+def test_iiko_pause_status_is_read_only_and_superadmin_only(monkeypatch):
+    class Request(dict):
+        app = None
+
+    calls = []
+    until = datetime(2026, 12, 6, 11, 38, 42, tzinfo=worker.CLOCK)
+
+    class Pool:
+        @asynccontextmanager
+        async def acquire(self):
+            calls.append("read")
+            yield object()
+
+    async def active(conn):
+        return until
+
+    monkeypatch.setattr(sales.db, "get_pool", lambda _app: Pool())
+    monkeypatch.setattr(sales.iiko_sales_resync, "active_pause_until", active)
+
+    async def scenario():
+        handler = sales.sales_iiko_pause_status.__wrapped__
+        assert (await handler(Request(user={"is_super_admin": False}))).status == 403
+        assert calls == []
+        result = await handler(Request(user={"is_super_admin": True}))
+        assert result.status == 200 and result.headers["Cache-Control"] == "no-store"
+        assert json.loads(result.text) == {"paused_until": "2026-12-06T11:38:42+03:00"}
+        assert calls == ["read"]
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.skipif(not os.getenv("SALES_TEST_DSN"), reason="isolated PostgreSQL required")
 def test_emergency_sync_replaces_both_points_or_neither_and_archives_file_rows(monkeypatch):
     from utils import iiko_sales_resync as repair
@@ -754,6 +785,21 @@ def test_emergency_sync_replaces_both_points_or_neither_and_archives_file_rows(m
                     FROM sales_iiko_replaced_records
                 """)
                 assert tuple(archive) == ("b", DAY, 42, "123.30")
+
+                now = await pool.fetchval("SELECT NOW()")
+                for key, state, offset in (("a","rate_limited",20), ("b","rate_limited",35), ("c","running",60)):
+                    await pool.execute("""
+                        INSERT INTO sales_iiko_schedule(restaurant_key,next_attempt,attempt_id,state,updated_at)
+                        VALUES($1,$2,$3,$4,$5)
+                    """, key, now+timedelta(minutes=offset), uuid4(), state, now)
+                with pytest.raises(repair.ResyncPaused) as blocked_pause:
+                    await run(live=True)
+                assert blocked_pause.value.until == now + timedelta(minutes=35)
+                assert blocked_pause.value.until.astimezone(worker.CLOCK).strftime("%H:%M:%S") in str(blocked_pause.value)
+                assert "МСК" in str(blocked_pause.value)
+                await pool.execute("UPDATE sales_iiko_schedule SET next_attempt=NOW()-INTERVAL '1 second'")
+                async with pool.acquire() as conn:
+                    assert await repair.active_pause_until(conn) is None
 
                 expected["a"] = [row(DAY, "80.24")]
                 blocked = await run(live=True)

@@ -424,6 +424,21 @@ async def sales_iiko_configured_restaurants(request: web.Request) -> web.Respons
                              headers=headers)
 
 
+@routes.get("/api/sales/iiko/pause-status")
+@sales_required
+async def sales_iiko_pause_status(request: web.Request) -> web.Response:
+    """Read the recorded import cooldown; do not make a request to iiko."""
+    headers = {"Cache-Control": "no-store"}
+    if request["user"].get("is_super_admin") is not True:
+        return web.json_response({"error": "Доступ только для супер-администратора."}, status=403, headers=headers)
+    try:
+        async with db.get_pool(request.app).acquire() as conn:
+            until = await iiko_sales_resync.active_pause_until(conn)
+    except UndefinedTableError:
+        return web.json_response({"error": "Состояние паузы пока недоступно."}, status=503, headers=headers)
+    return web.json_response({"paused_until": until.isoformat() if until else None}, headers=headers)
+
+
 _iiko_resync_running = False
 
 
@@ -469,6 +484,9 @@ async def sales_iiko_emergency_sync(request: web.Request) -> web.Response:
             logging.info("Sales iiko manual resync actor=%s keys=%s day=%s outcomes=%s",
                          user["user_id"], sorted(keys), day, [row["status"] for row in result["rows"]])
         return web.json_response(result, headers=headers)
+    except iiko_sales_resync.ResyncPaused as exc:
+        return web.json_response({"error": str(exc), "paused_until": exc.until.isoformat()},
+                                 status=409, headers=headers)
     except iiko_sales_resync.ResyncConflict as exc:
         return error(str(exc), 409)
     except (LockNotAvailableError, DeadlockDetectedError, QueryCanceledError):

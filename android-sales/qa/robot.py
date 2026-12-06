@@ -365,16 +365,19 @@ def run():
     top(); hit('7 дней',scroll=True); assert_selected('7 дней')
     discount=find(lambda n: re.match(r'^Скидки, 18\s270\s₽', n.get('content-desc','')) is not None, 12, True)
     discount_caption=discount.get('content-desc','')
-    assert re.fullmatch(r'Скидки, 18\s270\s₽, Было: 12\s300\s₽',discount_caption), discount_caption
+    assert re.fullmatch(r'Скидки, 18\s270\s₽, \+5\s970\s₽ · \+48,5%',discount_caption), discount_caption
     snapshot('discount-card-comparison')
     tap(discount); see('Скидки по ресторанам')
     see('За выбранные даты'); see('За период сравнения')
     assert any(re.match(r'^12\s300\s₽$', n.get('text','')) for n in nodes())
-    hit('Закрыть'); check('weekly card shows previous amount instead of delta')
+    hit('Закрыть'); check('weekly card shows delta; detail keeps exact prior total')
     top(); hit('Вчера',scroll=True); assert_selected('Вчера')
     discount=find(lambda n: re.match(r'^Скидки, 6\s743\s₽', n.get('content-desc','')) is not None, 12, True)
-    assert re.fullmatch(r'Скидки, 6\s743\s₽, Было: 7\s500\s₽',discount.get('content-desc','')), discount.attrib
-    check('yesterday card shows previous amount, not the negative delta')
+    assert re.fullmatch(r'Скидки, 6\s743\s₽, −757\s₽ · −10,1%',discount.get('content-desc','')), discount.attrib
+    tap(discount); see('Скидки по ресторанам')
+    see('За выбранные даты'); see('За период сравнения')
+    assert any(re.match(r'^7\s500\s₽$', n.get('text','')) for n in nodes())
+    hit('Закрыть'); check('yesterday card shows negative delta; detail keeps exact prior total')
     top(); hit('7 дней',scroll=True); assert_selected('7 дней')
     top(); hit('Все рестораны',scroll=True)
     hit('Беляево'); hit('Применить')

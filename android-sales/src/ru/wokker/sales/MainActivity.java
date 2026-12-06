@@ -798,13 +798,9 @@ public final class MainActivity extends Activity {
         m.setBackground(new android.graphics.drawable.RippleDrawable(ColorStateList.valueOf(0x20bc2335),bg(WHITE,13,true),null));
         put(m, overviewTitle(title,13,MUTED),0);put(m,label(displayMetric(value,currency),21,INK,true),3);
         String delta=deltaOnly(value,prior,currency);
-        String detail=delta;
-        if(measure==SalesMeasure.DISCOUNTS){
-            detail="Было: "+money(prior);
-            put(m,label(detail,12,MUTED,true),3);
-        }else put(m,label(delta,12,trendColor(value,prior),true),3);
+        put(m,label(delta,12,trendColor(value,prior),true),3);
         m.setClickable(true);m.setFocusable(true);
-        m.setContentDescription(title+", "+displayMetric(value,currency)+", "+detail);
+        m.setContentDescription(title+", "+displayMetric(value,currency)+", "+delta);
         m.setOnClickListener(v->showComparison(dataset,comparisonTimeframe(cutoff),measure));
         return m;
     }

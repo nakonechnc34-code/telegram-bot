@@ -26,11 +26,11 @@ jobs:
           trap 'rm -f -- "$WOKKER_KEYSTORE"' EXIT
           keytool -genkeypair -storetype PKCS12 -keystore "$WOKKER_KEYSTORE" -storepass:env WOKKER_SIGN_STOREPASS -alias "$WOKKER_KEY_ALIAS" -keyalg RSA -keysize 2048 -validity 2 -dname 'CN=Native Sales CI'
           bash build.sh
-          "$ANDROID_BUILD_TOOLS/zipalign" -c -p 4 build/WOKKER-Sales-0.1.12-pilot.apk
-          "$ANDROID_BUILD_TOOLS/aapt2" dump xmltree --file res/drawable-v26/wokker_sales.xml build/WOKKER-Sales-0.1.12-pilot.apk | grep -F 'E: adaptive-icon'
-          unzip -Z1 build/WOKKER-Sales-0.1.12-pilot.apk | grep -Fx res/drawable-nodpi-v4/wokker_sales_mark.png
-          "$ANDROID_BUILD_TOOLS/aapt2" dump badging build/WOKKER-Sales-0.1.12-pilot.apk | grep -Fx "application-label:'W|Sales'"
-          ! unzip -Z1 build/WOKKER-Sales-0.1.12-pilot.apk | grep -Ei '\.(html|js|keystore|p12)$'
+          "$ANDROID_BUILD_TOOLS/zipalign" -c -p 4 build/WOKKER-Sales-0.1.13-pilot.apk
+          "$ANDROID_BUILD_TOOLS/aapt2" dump xmltree --file res/drawable-v26/wokker_sales.xml build/WOKKER-Sales-0.1.13-pilot.apk | grep -F 'E: adaptive-icon'
+          unzip -Z1 build/WOKKER-Sales-0.1.13-pilot.apk | grep -Fx res/drawable-nodpi-v4/wokker_sales_mark.png
+          "$ANDROID_BUILD_TOOLS/aapt2" dump badging build/WOKKER-Sales-0.1.13-pilot.apk | grep -Fx "application-label:'W|Sales'"
+          ! unzip -Z1 build/WOKKER-Sales-0.1.13-pilot.apk | grep -Ei '\.(html|js|keystore|p12)$'
   native-ui:
     strategy:
       fail-fast: false

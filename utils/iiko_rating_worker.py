@@ -66,6 +66,18 @@ def pick(cards, snapshots, now):
     return None
 
 
+def outcome_summary(results):
+    """Report only fixed category names and result codes, not sales or payment details."""
+    outcomes = {"preview", "no_cash_receipts", "no_selected_products", "no_product_rows",
+                "unmatched_receipts", "ambiguous_payments", "invalid_rows", "invalid_quantity",
+                "not_configured", "restaurant_unverified", "fields_missing"}
+    return ",".join(
+        f"{key}={outcome if type(outcome) is str and outcome in outcomes else 'unknown'}"
+        for key in sorted(KEYS & results.keys())
+        for outcome in [results[key].get("outcome")]
+    )
+
+
 def quantities(results):
     result = {}
     for key, row in results.items():
@@ -116,8 +128,8 @@ async def run_once(pool, now=None):
     except ProbeError as error:
         throttled = isinstance(error, ProbeHTTPError) and (error.status == 429 or error.retry_after)
         cooldown = max(1800, error.retry_after_seconds or 0) if throttled else 300
-        logger.info("Sales rating refresh failed: age_days=%s elapsed_ms=%.0f http_status=%s cooldown_secs=%s",
-                    age_days, (monotonic()-started)*1000,
+        logger.info("Sales rating refresh failed: restaurant=%r age_days=%s elapsed_ms=%.0f http_status=%s cooldown_secs=%s",
+                    card["key"], age_days, (monotonic()-started)*1000,
                     error.status if isinstance(error, ProbeHTTPError) else None, min(cooldown, 86400))
         async with pool.acquire() as conn:
             updated = await conn.fetchval("""
@@ -140,11 +152,15 @@ async def run_once(pool, now=None):
     async with pool.acquire() as conn:
         async with conn.transaction():
             if not await conn.fetchval("SELECT 1 FROM sales_rating_worker_lease WHERE id=1 AND attempt_id=$1 FOR UPDATE", lease):
+                logger.info("Sales rating response discarded: restaurant=%r age_days=%s reason=lease_changed",
+                            card["key"], age_days)
                 return
             # A change in routing or category membership invalidates the response rather than publishing mixed versions.
             current_mapping, current_groups = await configuration(conn)
             current = await conn.fetchrow(ACTIVE_CARD_RESTAURANTS + " AND r.key=$1", card["key"])
             if current is None or version != fingerprint(current, current_mapping, current_groups):
+                logger.info("Sales rating response discarded: restaurant=%r age_days=%s reason=settings_changed",
+                            card["key"], age_days)
                 return
             await conn.execute("""
                 INSERT INTO sales_rating_daily_facts(restaurant_key,sale_date,fingerprint,quantities)
@@ -153,9 +169,9 @@ async def run_once(pool, now=None):
                     fingerprint=EXCLUDED.fingerprint, quantities=EXCLUDED.quantities, checked_at=NOW()
             """, card["key"], day, version, json.dumps(facts))
             await conn.execute("DELETE FROM sales_rating_daily_facts WHERE sale_date < $1", now.date()-timedelta(days=60))
-    logger.info("Sales rating refresh: age_days=%s fetch_and_calculate_ms=%.0f save_ms=%.0f states=%s",
-                age_days, (processed-started)*1000, (monotonic()-processed)*1000,
-                ",".join(sorted({r["outcome"] for r in results.values()})))
+    logger.info("Sales rating refresh: restaurant=%r age_days=%s fetch_and_calculate_ms=%.0f save_ms=%.0f categories=%s",
+                card["key"], age_days, (processed-started)*1000, (monotonic()-processed)*1000,
+                outcome_summary(results))
 
 
 async def worker(pool):

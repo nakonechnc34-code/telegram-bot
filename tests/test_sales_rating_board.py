@@ -197,11 +197,17 @@ def test_board_reads_saved_quantities_and_versioned_goal_with_sales_scope(monkey
                 assert (await live.json())["rows"][0]["quantity"] == 7
                 await worker.run_once(Pool(), now)
                 check.assert_called_once()
+                # Keep the second restaurant up to date so the worker selects the failed one.
+                await conn.execute("""
+                    INSERT INTO sales_rating_daily_facts(restaurant_key,sale_date,fingerprint,quantities,checked_at)
+                    VALUES('t',$1,$2,'{}',$3)
+                """, TODAY, worker.fingerprint(B, MAP, {"topping": {str(p)}}), now)
                 older = min(now, await conn.fetchval("SELECT NOW()")) - timedelta(hours=1)
-                await conn.execute("UPDATE sales_rating_daily_facts SET checked_at=$1,last_attempt_at=$1 WHERE sale_date=$2", older, TODAY)
+                await conn.execute("UPDATE sales_rating_daily_facts SET checked_at=$1,last_attempt_at=$1 WHERE restaurant_key='bel' AND sale_date=$2", older, TODAY)
                 await conn.execute("UPDATE sales_rating_worker_lease SET next_attempt=NOW()-interval '1 minute'")
                 check.side_effect = worker.ProbeHTTPError("test 503", status=503)
                 await worker.run_once(Pool(), now)
+                check.assert_called_with("A", "a", TODAY, {"topping": {str(p)}}, MAP)
                 saved = await conn.fetchrow("SELECT checked_at,last_attempt_at FROM sales_rating_daily_facts WHERE restaurant_key='bel' AND sale_date=$1", TODAY)
                 assert saved["checked_at"] == older and saved["last_attempt_at"] > older
                 stale = await client.post(url, headers=headers[1], json=dict(BODY,date_from=str(TODAY),date_to=str(TODAY)))

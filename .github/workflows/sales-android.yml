@@ -26,9 +26,13 @@ jobs:
           trap 'rm -f -- "$WOKKER_KEYSTORE"' EXIT
           keytool -genkeypair -storetype PKCS12 -keystore "$WOKKER_KEYSTORE" -storepass:env WOKKER_SIGN_STOREPASS -alias "$WOKKER_KEY_ALIAS" -keyalg RSA -keysize 2048 -validity 2 -dname 'CN=Native Sales CI'
           bash build.sh
-          "$ANDROID_BUILD_TOOLS/zipalign" -c -p 4 build/WOKKER-Sales-0.1.8-pilot.apk
-          ! unzip -Z1 build/WOKKER-Sales-0.1.8-pilot.apk | grep -Ei '\.(html|js|keystore|p12)$'
+          "$ANDROID_BUILD_TOOLS/zipalign" -c -p 4 build/WOKKER-Sales-0.1.9-pilot.apk
+          ! unzip -Z1 build/WOKKER-Sales-0.1.9-pilot.apk | grep -Ei '\.(html|js|keystore|p12)$'
   native-ui:
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [preview, normal, large]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -38,6 +42,7 @@ jobs:
       - name: Boot Android 35 and run fixture-only UI robot
         env:
           ANDROID_SERIAL: emulator-5580
+          WOKKER_QA_MODE: ${{ matrix.mode }}
         run: |
           set -euo pipefail
           test -c /dev/kvm
@@ -76,7 +81,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: sales-android-ui-fixture
+          name: sales-android-ui-fixture-${{ matrix.mode }}
           path: android-sales/qa/results/
           if-no-files-found: ignore
           retention-days: 7

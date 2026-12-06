@@ -250,7 +250,10 @@ public final class MainActivity extends Activity {
         ++version;ratingSequence++;ratingBoard=null;ratingInFlight=false;ratingLoaded=false;ratingDay=null;
         if(tab==2&&period==4&&(from().isBefore(today().minusDays(29))||to().isAfter(today())))period=1;
         busy=false;picking=false;rootDrawn=true;shown=tab<=1?query():null;current=snapshots.get(shown);liveAmount=null;liveStamp=null;prepare();
-        if(tab<3){
+        if(tab==1){
+            area.setPadding(dp(12),dp(8),dp(12),dp(14));
+            restaurantFilters();
+        }else if(tab<3){
             LinearLayout dates=col();dates.setClipChildren(false);
             area.setClipToPadding(false);area.setClipChildren(false);
             if(spacious())segments(dates,0,0,4);
@@ -1104,18 +1107,53 @@ public final class MainActivity extends Activity {
             put(panel,entry,i==0?4:0);
         }
     }
-    private void restaurantRows(LinearLayout p){
-        LinearLayout filters=new LinearLayout(this);
-        filters.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
-        for(String channel:new String[]{"all","hall"}){
-            Button choice=btn("all".equals(channel)?"Весь ТО":"Касса",channel.equals(planChannel),()->{
-                if(!channel.equals(planChannel)){planChannel=channel;showAndLoad();}
+    private Button restaurantFilter(String text,boolean active,boolean neutral,Runnable action){
+        Button b=btn(text,false,action);
+        b.setSelected(active);b.setStateListAnimator(null);
+        b.setTextSize(getResources().getConfiguration().fontScale>1.3f?11:12);
+        b.setTextColor(active?REST_RED:REST_INK);
+        b.setTypeface(Typeface.DEFAULT,active?Typeface.BOLD:Typeface.NORMAL);
+        b.setMinimumWidth(0);b.setMinWidth(0);
+        b.setMinimumHeight(dp(44));b.setMinHeight(dp(44));
+        b.setPadding(dp(3),0,dp(3),0);
+        GradientDrawable fill=neutral?restaurantSurface(WHITE,9):bg(active?0xfff8eaed:Color.TRANSPARENT,13,false);
+        b.setBackground(new android.graphics.drawable.RippleDrawable(ColorStateList.valueOf(0x16932435),
+            new android.graphics.drawable.InsetDrawable(fill,0,dp(6),0,dp(6)),bg(WHITE,9,false)));
+        return b;
+    }
+    private void restaurantFilters(){
+        LinearLayout dates=new LinearLayout(this);
+        dates.setBackground(bg(0xfff4f4f6,14,false));
+        dates.setPadding(dp(3),0,dp(3),0);
+        for(int i=0;i<4;i++){
+            int next=i;
+            Button b=restaurantFilter(PERIODS[i],period==i,false,()->{
+                if(period!=next){period=next;showAndLoad();}
             });
-            choice.setSelected(channel.equals(planChannel));choice.setStateListAnimator(null);
-            LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-2,-2);params.setMarginStart(dp(5));
-            filters.addView(choice,params);
+            dates.addView(b,new LinearLayout.LayoutParams(0,-2,1));
         }
-        put(p,filters,0);
+        put(area,dates,0);
+        LinearLayout scope=new LinearLayout(this);
+        Button filter=restaurantFilter(pickerLabel(),false,true,this::picker);
+        filter.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);filter.setPadding(dp(10),0,dp(6),0);
+        scope.addView(filter,new LinearLayout.LayoutParams(0,-2,1.3f));
+        Button date=restaurantFilter("Свои даты",period==4,period!=4,this::chooseDates);
+        LinearLayout.LayoutParams dateP=new LinearLayout.LayoutParams(0,-2,1);
+        dateP.setMarginStart(dp(6));scope.addView(date,dateP);
+        put(area,scope,1);
+        if(period==4)put(area,label(span(),11,REST_SUB,false),0);
+        LinearLayout channel=new LinearLayout(this);
+        for(String key:new String[]{"all","hall"}){
+            String name="all".equals(key)?"Все каналы":"Касса";
+            Button b=restaurantFilter(name,key.equals(planChannel),false,()->{
+                if(!key.equals(planChannel)){planChannel=key;showAndLoad();}
+            });
+            b.setPadding(dp(11),0,dp(11),0);
+            channel.addView(b,new LinearLayout.LayoutParams(-2,-2));
+        }
+        put(area,channel,0);
+    }
+    private void restaurantRows(LinearLayout p){
         JSONArray data=array(current,"live_rows");
         ArrayList<JSONObject> ordered=new ArrayList<>();
         for(int i=0;i<data.length();i++){JSONObject o=data.optJSONObject(i);if(o!=null)ordered.add(o);}
@@ -1128,9 +1166,6 @@ public final class MainActivity extends Activity {
             int order=Double.compare(pb==null?Double.NEGATIVE_INFINITY:pb,pa==null?Double.NEGATIVE_INFINITY:pa);
             return order!=0?order:alphabet.compare(a.optString("name"),b.optString("name"));
         });
-        TextView orderLabel=label("По выполнению плана",12,REST_SUB,false);
-        orderLabel.setGravity(Gravity.END);
-        put(p,orderLabel,8);
         if(!Objects.equals(meterQuery,shown)){
             meterQuery=shown;restaurantMeters.clear();
         }
@@ -1140,21 +1175,18 @@ public final class MainActivity extends Activity {
             Double percent=planPercent(item),plan=number(item,"plan");
             String progress=restaurantPlanLabel(percent,plan);
             String amount=restaurantMoney(restaurantActual(item));
-            LinearLayout line=col();line.setPadding(dp(13),dp(10),dp(13),dp(10));
+            LinearLayout line=col();line.setPadding(dp(11),dp(8),dp(11),dp(8));
+            line.setMinimumHeight(dp(54));
             line.setBackground(new android.graphics.drawable.RippleDrawable(
-                ColorStateList.valueOf(0x12932435),restaurantSurface(WHITE,16),null));
-            put(line,restaurantPair(label(name,16,REST_INK,true),label("›",19,REST_SUB,false)),0);
-            put(line,restaurantPair(label("Факт",12,REST_SUB,false),label(amount,20,REST_INK,true)),4);
-            put(line,restaurantPair(label("План",12,REST_SUB,false),label(restaurantMoney(plan),13,REST_SUB,true)),2);
+                ColorStateList.valueOf(0x12932435),restaurantSurface(WHITE,12),null));
+            put(line,restaurantPair(label(name,14,REST_INK,true),label(amount,spacious()?17:14,REST_INK,true)),0);
             if(percent!=null){
                 int value=progressLevel(percent),start=restaurantMeters.getOrDefault(key,0);
                 addRestaurantLine(line,percent,start);
                 restaurantMeters.put(key,value);seen.add(key);
             }
-            TextView completion=label(progress,12,restaurantPlanColor(percent),true);
-            if(percent!=null&&percent>=100)
-                put(line,restaurantPair(completion,label("План выполнен",11,REST_SUB,false)),5);
-            else put(line,completion,5);
+            TextView completion=label(progress,11,restaurantPlanColor(percent),percent!=null);
+            put(line,completion,3);
             line.setFocusable(true);
             line.setContentDescription(name+", "+amount+", "+progress+", подробнее");
             line.setAccessibilityDelegate(new View.AccessibilityDelegate(){
@@ -1163,7 +1195,7 @@ public final class MainActivity extends Activity {
                 }
             });
             line.setOnClickListener(v->showRestaurantDetail(item));
-            put(p,line,8);
+            put(p,line,5);
         }
         restaurantMeters.keySet().retainAll(seen);
     }

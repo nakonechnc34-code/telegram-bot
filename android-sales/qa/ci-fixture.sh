@@ -23,5 +23,15 @@ shopt -s nullglob
 artifacts=("$work"/build/WOKKER-Sales-*.apk)
 [[ ${#artifacts[@]} -eq 1 ]]
 adb install -r "${artifacts[0]}"
-python3 "$qa/robot.py" normal
-python3 "$qa/robot.py" large
+case "${WOKKER_QA_MODE:-all}" in
+  preview)
+    WOKKER_QA_PREVIEW=1 python3 "$qa/robot.py" normal
+    WOKKER_QA_PREVIEW=1 python3 "$qa/robot.py" large
+    ;;
+  normal|large) python3 "$qa/robot.py" "$WOKKER_QA_MODE" ;;
+  all)
+    python3 "$qa/robot.py" normal
+    python3 "$qa/robot.py" large
+    ;;
+  *) exit 2 ;;
+esac

@@ -318,6 +318,13 @@ def run():
     assert not any(n.get('text') in ('Открыть ресторан','Место') or
         n.get('text','').startswith(('Получено в','Последнее обновление:')) for n in nodes())
     top(); assert_no_repeated_header(); snapshot('restaurants')
+    items=nodes()
+    assert not any(n.get('text') in ('Факт','План','›','Весь ТО') for n in items), [n.attrib for n in items]
+    date_controls=[find(desc(name,cls='android.widget.Button')) for name in ('Сегодня','Вчера','7 дней','30 дней')]
+    assert len({xy(n)[1] for n in date_controls})==1
+    assert all(44 <= xy(n)[3]-xy(n)[1] <= 48 for n in date_controls)
+    assert xy(see('Все рестораны'))[1]==xy(see('Свои даты'))[1]
+    check('compact restaurant controls and fact-only tappable rows')
     hit('Беляево,',exact=False,cls='android.widget.Button',scroll=True)
     see('Факт'); see('План'); see('246,9% от плана',scroll=True)
     see('Чеки: 197',scroll=True)
@@ -327,7 +334,7 @@ def run():
     top(); snapshot('restaurant-detail-plan')
     hit('Закрыть')
     top(); hit('Касса',cls='android.widget.Button',scroll=True); assert_selected('Касса')
-    hit('Весь ТО',cls='android.widget.Button'); assert_selected('Весь ТО')
+    hit('Все каналы',cls='android.widget.Button'); assert_selected('Все каналы')
     check('current day restaurants, plan, checks and channels')
     back(); see('Последнее обновление: 15:03 МСК',scroll=True); check('Android Back restores overview')
     hit('Рестораны',cls='android.widget.Button'); hit('Сводка',cls='android.widget.Button'); see('Последнее обновление: 15:03 МСК',scroll=True); check('overview navigation')
@@ -361,13 +368,29 @@ def run():
     restore_flow()
     logout_flow()
     unavailable_sessions()
+def preview_restaurants():
+    shell('pm','clear',PKG); start(); login_valid()
+    hit('Рестораны',cls='android.widget.Button')
+    see('Беляево,',exact=False,retries=8)
+    see('Все каналы')
+    snapshot('restaurants')
+    hit('Беляево,',exact=False,cls='android.widget.Button')
+    see('Факт'); see('План'); see('Чеки: 197',scroll=True)
+    top(); snapshot('restaurant-detail')
+    hit('Закрыть')
+    hit('Вчера')
+    row=find(desc('Беляево,',False,'android.widget.Button'),8)
+    assert '10' in row.get('content-desc',''), row.attrib
+    snapshot('restaurants-yesterday')
+
 if MODE=='normal':
     shell('wm','size','400x800'); shell('wm','density','160'); shell('settings','put','system','font_scale','1.0')
 else:
     W,H=320,740
     shell('wm','size','320x740'); shell('wm','density','160'); shell('settings','put','system','font_scale','1.5')
 shell('logcat','-c')
-run()
+if os.environ.get('WOKKER_QA_PREVIEW')=='1': preview_restaurants()
+else: run()
 probe=shell('logcat','-d','-s','WokkerFontQA:E','*:S')
 assert 'layout overflow' not in probe, probe
 check('native typography: no layout text overflow or ellipsis')

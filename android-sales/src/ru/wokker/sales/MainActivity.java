@@ -632,8 +632,9 @@ public final class MainActivity extends Activity {
     }
     private JSONObject loadRestaurantTurnover(Query key,String token) throws Exception{
         JSONObject data=key.liveRestaurants()?loadRestaurantSnapshot(key,token):loadRestaurantHistory(key,token);
-        Map<String,Double> plans=new HashMap<>();
-        boolean available=false;
+        Map<String,Double> plans=new HashMap<>(), hallFacts=new HashMap<>();
+        Map<String,Integer> hallDays=new HashMap<>();
+        boolean available=false, hallConfigured=false;
         try{
             JSONObject response=SalesApi.post(SalesApi.Route.PLANS,token,SalesApi.body("action","get",
                 "date_from",key.first.toString(),"date_to",key.last.toString(),"channel",key.channel,
@@ -641,20 +642,33 @@ public final class MainActivity extends Activity {
             JSONArray rows=response.getJSONArray("restaurants");
             int days=(int)java.time.temporal.ChronoUnit.DAYS.between(key.first,key.last)+1;
             if(response.optInt("days")!=days)throw new JSONException("Unexpected plan period");
+            hallConfigured=response.optBoolean("hall_configured",false);
             for(int i=0;i<rows.length();i++){
                 JSONObject row=rows.getJSONObject(i);
-                if(row.optInt("plan_days")==days)plans.put(row.optString("key"),number(row,"plan"));
+                String id=row.optString("key");
+                if(row.optInt("plan_days")==days)plans.put(id,number(row,"plan"));
+                if("hall".equals(key.channel)&&hallConfigured){
+                    hallFacts.put(id,number(row,"actual"));hallDays.put(id,row.optInt("actual_days"));
+                }
             }
             available=true;
         }catch(Exception e){
             if(e instanceof SalesApi.Failure&&(((SalesApi.Failure)e).code==401||((SalesApi.Failure)e).code==403))throw e;
         }
         data.put("plans_available",available);
+        data.put("hall_configured",hallConfigured);
+        int periodDays=(int)java.time.temporal.ChronoUnit.DAYS.between(key.first,key.last)+1;
         JSONArray rows=data.getJSONArray("live_rows");
         for(int i=0;i<rows.length();i++){
             JSONObject row=rows.getJSONObject(i);
             Double plan=plans.get(row.optString("key"));
             row.put("plan",plan==null?JSONObject.NULL:plan);
+            if("hall".equals(key.channel)){
+                String id=row.optString("key");
+                Double hall=hallFacts.get(id);
+                row.put("plan_hall_fact",hall==null?JSONObject.NULL:hall);
+                row.put("plan_hall_complete",hallDays.getOrDefault(id,0)==periodDays);
+            }
         }
         return data;
     }
@@ -701,7 +715,7 @@ public final class MainActivity extends Activity {
             String id=row.getString("key"),name=names.get(id);
             Double amount=number(turnover,"total");
             if(name==null||amount==null||!includesRestaurant(key,row))continue;
-            JSONObject item=SalesApi.body("key",id,"name",name,"total",amount,"live_hall",turnover.opt("hall"));
+            JSONObject item=SalesApi.body("key",id,"name",name,"total",amount);
             JSONObject confirmed=details.get(id);
             if(confirmed!=null){
                 item.put("detail_cutoff",cutoff);item.put("checks",confirmed.opt("checks"));item.put("channels",confirmed.opt("channels"));
@@ -1144,7 +1158,7 @@ public final class MainActivity extends Activity {
         if(period==4)put(area,label(span(),11,REST_SUB,false),0);
         LinearLayout channel=new LinearLayout(this);
         for(String key:new String[]{"all","hall"}){
-            String name="all".equals(key)?"Все каналы":"Касса";
+            String name="all".equals(key)?"Все каналы":"Зал";
             Button b=restaurantFilter(name,key.equals(planChannel),false,()->{
                 if(!key.equals(planChannel)){planChannel=key;showAndLoad();}
             });
@@ -1154,6 +1168,8 @@ public final class MainActivity extends Activity {
         put(area,channel,0);
     }
     private void restaurantRows(LinearLayout p){
+        if("hall".equals(planChannel)&&current.optBoolean("plans_available")&&!current.optBoolean("hall_configured"))
+            put(p,label("Состав зала ещё не задан в Sales",13,REST_SUB,false),8);
         JSONArray data=array(current,"live_rows");
         ArrayList<JSONObject> ordered=new ArrayList<>();
         for(int i=0;i<data.length();i++){JSONObject o=data.optJSONObject(i);if(o!=null)ordered.add(o);}
@@ -1258,9 +1274,10 @@ public final class MainActivity extends Activity {
     }
     private Double restaurantActual(JSONObject item){
         if(!"hall".equals(planChannel))return number(item,"total");
-        return item.has("live_hall")?number(item,"live_hall"):number(obj(item,"channels"),"hall");
+        return number(item,"plan_hall_fact");
     }
     private Double planPercent(JSONObject item){
+        if("hall".equals(planChannel)&&!item.optBoolean("plan_hall_complete"))return null;
         Double p=number(item,"plan"),f=restaurantActual(item);
         return p==null||p<=0||f==null?null:100*f/p;
     }
@@ -1302,9 +1319,9 @@ public final class MainActivity extends Activity {
         screen.addView(viewport,new LinearLayout.LayoutParams(-1,0,1));
         LinearLayout body=col();body.setPadding(dp(17),dp(12),dp(17),dp(20));viewport.addView(body);
 
-        boolean cash="hall".equals(planChannel);
+        boolean hall="hall".equals(planChannel);
         put(body,label(item.optString("name"),30,REST_INK,true),0);
-        put(body,label(span()+" · "+(cash?"Касса":"Все каналы"),13,REST_SUB,false),4);
+        put(body,label(span()+" · "+(hall?"Зал":"Все каналы"),13,REST_SUB,false),4);
         Double actual=restaurantActual(item),plan=number(item,"plan"),percent=planPercent(item);
         LinearLayout summary=col();pad(summary,13);summary.setBackground(restaurantSurface(WHITE,16));
         row(summary,0,restaurantNumber("Факт",actual),restaurantNumber("План",plan));
@@ -1320,10 +1337,10 @@ public final class MainActivity extends Activity {
         Double checks=number(item,"checks");
         int cutoff=item.optInt("detail_cutoff",-1);
         if(cutoff>=0)put(body,label(String.format(RU,"Чеки и каналы до %02d:00 МСК",cutoff),12,REST_SUB,false),11);
-        String checkLabel=cash?"Чеки по всем каналам: ":"Чеки: ";
+        String checkLabel=hall?"Чеки по всем каналам: ":"Чеки: ";
         put(body,label(checkLabel+(checks==null?"нет данных":fmt(checks,0)),15,REST_INK,true),16);
         divider(body,10);
-        put(body,label("Каналы продаж",18,REST_INK,true),12);
+        put(body,label(hall?"Каналы продаж · все":"Каналы продаж",18,REST_INK,true),12);
         JSONObject channels=item.optJSONObject("channels");
         if(channels==null){
             put(body,label("Разбивка пока недоступна",14,REST_SUB,false),7);

@@ -352,7 +352,12 @@ def run():
     snapshot('restaurant-detail-channels')
     top(); snapshot('restaurant-detail-plan')
     hit('Закрыть')
-    top(); hit('Касса',cls='android.widget.Button',scroll=True); assert_selected('Касса')
+    top(); hit('Зал',cls='android.widget.Button',scroll=True); assert_selected('Зал')
+    row=find(desc('Беляево,',False,'android.widget.Button'),8,True)
+    assert '834' in row.get('content-desc','') and '83,5% от плана' in row.get('content-desc',''), row.attrib
+    tap(row); see('Чеки по всем каналам: 197',scroll=True)
+    see('Каналы продаж · все',scroll=True)
+    back(); see('Беляево,',exact=False,scroll=True); top()
     hit('Все каналы',cls='android.widget.Button'); assert_selected('Все каналы')
     check('current day restaurants, plan, checks and channels')
     back(); see('Последнее обновление: 15:03 МСК',scroll=True); check('Android Back restores overview')

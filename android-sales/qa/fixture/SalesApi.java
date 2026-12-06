@@ -106,9 +106,10 @@ final class SalesApi {
             if (!"get".equals(input.optString("action"))) throw new Failure(405);
             int days=1+(int)java.time.temporal.ChronoUnit.DAYS.between(
                 java.time.LocalDate.parse(input.getString("date_from")),java.time.LocalDate.parse(input.getString("date_to")));
-            first.put("plan",500000); first.put("actual",420000); first.put("plan_days",days); first.put("actual_days",days);
+            boolean hall="hall".equals(input.optString("channel"));
+            first.put("plan",hall?1000000:500000); first.put("actual",hall?834567:420000); first.put("plan_days",days); first.put("actual_days",days);
             second.put("plan",0); second.put("actual",0); second.put("plan_days",days); second.put("actual_days",days);
-            return body("success",true,"data",body("days",days,"restaurants",selected(input,first,second)));
+            return body("success",true,"data",body("days",days,"hall_configured",true,"restaurants",selected(input,first,second)));
         }
         JSONObject old = body("total_sales", 10000000.00, "checks", 75, "avg_check", 400, "discounts", 7500,
             "date_from", "2026-11-28", "date_to", "2026-11-28", "cutoff_hour", 15);

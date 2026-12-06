@@ -1,4 +1,4 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="ru.wokker.sales.pilot" android:versionCode="10" android:versionName="0.1.9-pilot">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="ru.wokker.sales.pilot" android:versionCode="11" android:versionName="0.1.10-pilot">
   <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
   <uses-permission android:name="android.permission.INTERNET"/>
   <application android:label="WOKKER Sales" android:icon="@drawable/wokker_sales" android:allowBackup="false" android:usesCleartextTraffic="false" android:theme="@android:style/Theme.Material.Light.NoActionBar">

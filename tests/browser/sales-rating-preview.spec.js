@@ -16,6 +16,10 @@ test('Sales user sees the cached ratings board with goals, filters and stable so
         ?[{key:'a',name:'Беляево',quantity:62}]
         :[{key:'a',name:'Беляево',quantity:62},{key:'b',name:'Цветной',quantity:38},
           {key:'c',name:'Точка <тест>',quantity:null}];
+      if(payload.category==='lemonades' && !payload.restaurant_keys.length){
+        rows.push({key:'d',name:'Кузьминки',quantity:null,confirmed_quantity:55,partial:true});
+        rows.push({key:'e',name:'Метрополис',quantity:null,last_known_quantity:45,stale_since:'2026-12-06T16:05:00Z'});
+      }
       return route.fulfill({json:{success:true,category:payload.category,period_goal:50,configured:true,rows}});
     }
     if(url.includes('/iiko/'))upstream.push(url);
@@ -38,6 +42,13 @@ test('Sales user sees the cached ratings board with goals, filters and stable so
   await expect(names).toHaveText(['Цветной','Беляево','Точка <тест>']);
   await panel.getByRole('button',{name:'Лимонады'}).click();
   await expect.poll(()=>calls.at(-1)?.category).toBe('lemonades');
+  const partial=panel.getByRole('row').filter({hasText:'Кузьминки'});
+  await expect(partial).toContainText('55 шт. · неполные данные');
+  await expect(partial.locator('[class^="rating-quantity-"]')).toHaveCount(0);
+  const stale=panel.getByRole('row').filter({hasText:'Метрополис'});
+  await expect(stale).toContainText('45 шт. · данные от');
+  await expect(stale).toContainText('19:05 МСК');
+  await expect(stale.locator('[class^="rating-quantity-"]')).toHaveCount(0);
   await panel.getByLabel('Ресторан',{exact:true}).selectOption('a');
   await expect(names).toHaveText(['Беляево']);
   expect(calls.at(-1).restaurant_keys).toEqual(['a']);

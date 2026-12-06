@@ -2375,8 +2375,15 @@
             rows.replaceChildren(...sorted.map(row=>{
                 const tr=document.createElement('tr'), header=document.createElement('th'), td=document.createElement('td');
                 header.scope='row';header.textContent=row.name;
-                if(row.quantity==null){td.textContent='Нет данных';td.classList.add('rating-missing');}
-                else{
+                if(row.quantity==null){
+                    td.classList.add('rating-missing');
+                    if(Number.isInteger(row.last_known_quantity)){
+                        const date=new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}).format(new Date(row.stale_since));
+                        td.textContent=formatNumber(row.last_known_quantity)+' шт. · данные от '+date+' МСК'+(row.partial?' · неполные данные':'');
+                    }else if(Number.isInteger(row.confirmed_quantity)){
+                        td.textContent=formatNumber(row.confirmed_quantity)+' шт. · неполные данные';
+                    }else td.textContent='Нет данных';
+                }else{
                     const value=document.createElement('strong'), unit=document.createElement('small');
                     if(Number.isInteger(n)&&n>0){
                         const progress=row.quantity/n;

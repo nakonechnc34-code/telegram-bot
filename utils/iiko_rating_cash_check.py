@@ -145,7 +145,10 @@ def join_reports(products, payments, *, fields, mapping, selected, day, scope):
         elif "Зал" in channels:
             mixed += 1
     if mixed or unknown:
-        return {"outcome": "ambiguous_payments", "mixed": mixed, "unmapped": unknown}
+        result = {"outcome": "ambiguous_payments", "mixed": mixed, "unmapped": unknown}
+        if eligible and total == total.to_integral_value() and abs(total) <= 10_000_000:
+            result["confirmed_quantity"] = int(total)
+        return result
     if not eligible:
         return {"outcome": "no_cash_receipts"}
     if total != total.to_integral_value() or abs(total) > 10_000_000:

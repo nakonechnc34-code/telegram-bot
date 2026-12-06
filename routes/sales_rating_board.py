@@ -36,15 +36,31 @@ def summarize(directory, rows, versions, category, days):
     data = {}
     for row in rows:
         key = row["restaurant_key"]
-        if key in directory and versions.get(key) == row["fingerprint"]:
-            n = facts.object_value(row["quantities"]).get(category)
-            if type(n) is int and abs(n) <= 10_000_000:
-                data[key, row["sale_date"]] = n
+        if key not in directory or versions.get(key) != row["fingerprint"]:
+            continue
+        value = facts.object_value(row["quantities"]).get(category)
+        partial = isinstance(value, dict)
+        n = value.get("confirmed_quantity") if partial else value
+        checked, attempted = row.get("checked_at"), row.get("last_attempt_at")
+        if type(n) is int and abs(n) <= 10_000_000:
+            data[key, row["sale_date"]] = (n, partial, checked if attempted and checked and attempted > checked else None)
     result = []
     for key, name in directory.items():
         counts = [data.get((key, day)) for day in days]
-        result.append({"key": key, "name": name,
-                       "quantity": sum(counts) if all(n is not None for n in counts) else None})
+        entry = {"key": key, "name": name, "quantity": None}
+        if counts and all(c is not None for c in counts):
+            value = sum(c[0] for c in counts)
+            stale = [c[2] for c in counts if c[2] is not None]
+            partial = any(c[1] for c in counts)
+            if stale:
+                entry.update(last_known_quantity=value, stale_since=min(stale).isoformat())
+            elif partial:
+                entry["confirmed_quantity"] = value
+            else:
+                entry["quantity"] = value
+            if partial:
+                entry["partial"] = True
+        result.append(entry)
     result.sort(key=lambda row: (row["quantity"] is None, -(row["quantity"] or 0), row["name"].casefold()))
     return result
 
@@ -76,7 +92,7 @@ async def board(request, allowed):
                 mapping, groups = await facts.configuration(conn)
                 versions = {r["key"]: facts.fingerprint(r, mapping, groups) for r in configured}
                 rows = await conn.fetch("""
-                    SELECT restaurant_key,sale_date,fingerprint,quantities
+                    SELECT restaurant_key,sale_date,fingerprint,quantities,checked_at,last_attempt_at
                     FROM sales_rating_daily_facts WHERE restaurant_key=ANY($1::text[]) AND sale_date BETWEEN $2 AND $3
                 """, list(directory), first, last)
                 goal = await conn.fetchval("""

@@ -16,6 +16,7 @@ from utils.sales_product_rating import CATEGORIES
 logger = logging.getLogger(__name__)
 INTERVAL = 90
 LOOKBACK = 30
+FAILED_RETRY = timedelta(minutes=10)
 REFRESH_TODAY = timedelta(minutes=45)
 REFRESH_YESTERDAY = timedelta(hours=12)
 KEYS = {key for key, _ in CATEGORIES}
@@ -45,24 +46,23 @@ def fingerprint(card, mapping, groups):
 
 def pick(cards, snapshots, now):
     """Publish today's rows before filling missing historical ratings."""
-    for offset, ttl in ((0, REFRESH_TODAY), (1, REFRESH_YESTERDAY)):
+    for offset in range(LOOKBACK):
         day = now.date() - timedelta(days=offset)
+        ttl = (REFRESH_TODAY, REFRESH_YESTERDAY)[offset] if offset < 2 else None
         due = []
         for card, version in cards:
             row = snapshots.get((card["key"], day))
             if row is None or row["fingerprint"] != version:
                 return card, day, version
-            if now - row["checked_at"] >= ttl:
-                due.append((row["checked_at"], card, version))
+            checked, attempted = row["checked_at"], row.get("last_attempt_at")
+            if attempted and attempted > checked:
+                if now - attempted >= FAILED_RETRY:
+                    due.append((attempted, card, version))
+            elif ttl is not None and now - checked >= ttl:
+                due.append((checked, card, version))
         if due:
             _, card, version = min(due, key=lambda x: (x[0], x[1]["key"]))
             return card, day, version
-    for offset in range(2, LOOKBACK):
-        day = now.date() - timedelta(days=offset)
-        for card, version in cards:
-            row = snapshots.get((card["key"], day))
-            if row is None or row["fingerprint"] != version:
-                return card, day, version
     return None
 
 
@@ -84,6 +84,8 @@ def quantities(results):
         outcome = row.get("outcome")
         if outcome == "preview" and type(row.get("quantity")) is int:
             result[key] = row["quantity"]
+        elif outcome == "ambiguous_payments" and type(row.get("confirmed_quantity")) is int:
+            result[key] = {"confirmed_quantity": row["confirmed_quantity"]}
         elif outcome in {"no_cash_receipts", "no_selected_products"}:
             # A complete parsed report proved no matching cash sales in this category.
             result[key] = 0
@@ -104,7 +106,7 @@ async def run_once(pool, now=None):
         if not cards:
             return
         records = await conn.fetch("""
-            SELECT restaurant_key, sale_date, fingerprint, checked_at
+            SELECT restaurant_key, sale_date, fingerprint, checked_at, last_attempt_at
             FROM sales_rating_daily_facts WHERE sale_date >= $1
         """, now.date() - timedelta(days=LOOKBACK-1))
         target = pick(cards, {(r["restaurant_key"], r["sale_date"]): r for r in records}, now)
@@ -138,10 +140,13 @@ async def run_once(pool, now=None):
             """, lease, min(cooldown, 86400))
             if updated == lease and not throttled:
                 await conn.execute("""
-                    INSERT INTO sales_rating_daily_facts(restaurant_key,sale_date,fingerprint,quantities)
-                    SELECT r.key,$2,$3,'{}'::jsonb FROM restaurants r WHERE r.key=$1
+                    INSERT INTO sales_rating_daily_facts(
+                        restaurant_key,sale_date,fingerprint,quantities,checked_at,last_attempt_at)
+                    SELECT r.key,$2,$3,'{}'::jsonb,'-infinity'::timestamptz,NOW() FROM restaurants r WHERE r.key=$1
                     ON CONFLICT(restaurant_key,sale_date) DO UPDATE SET
-                        checked_at=NOW(),
+                        last_attempt_at=NOW(),
+                        checked_at=CASE WHEN sales_rating_daily_facts.fingerprint=EXCLUDED.fingerprint
+                                        THEN sales_rating_daily_facts.checked_at ELSE EXCLUDED.checked_at END,
                         quantities=CASE WHEN sales_rating_daily_facts.fingerprint=EXCLUDED.fingerprint
                                         THEN sales_rating_daily_facts.quantities ELSE EXCLUDED.quantities END,
                         fingerprint=EXCLUDED.fingerprint
@@ -163,10 +168,10 @@ async def run_once(pool, now=None):
                             card["key"], age_days)
                 return
             await conn.execute("""
-                INSERT INTO sales_rating_daily_facts(restaurant_key,sale_date,fingerprint,quantities)
-                VALUES($1,$2,$3,$4::jsonb)
+                INSERT INTO sales_rating_daily_facts(restaurant_key,sale_date,fingerprint,quantities,last_attempt_at)
+                VALUES($1,$2,$3,$4::jsonb,NOW())
                 ON CONFLICT(restaurant_key,sale_date) DO UPDATE SET
-                    fingerprint=EXCLUDED.fingerprint, quantities=EXCLUDED.quantities, checked_at=NOW()
+                    fingerprint=EXCLUDED.fingerprint, quantities=EXCLUDED.quantities, checked_at=NOW(), last_attempt_at=NOW()
             """, card["key"], day, version, json.dumps(facts))
             await conn.execute("DELETE FROM sales_rating_daily_facts WHERE sale_date < $1", now.date()-timedelta(days=60))
     logger.info("Sales rating refresh: restaurant=%r age_days=%s fetch_and_calculate_ms=%.0f save_ms=%.0f categories=%s",

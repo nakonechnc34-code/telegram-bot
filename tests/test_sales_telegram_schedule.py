@@ -144,3 +144,17 @@ def test_retry_before_send_but_never_retry_uncertain_delivery(monkeypatch):
         assert call.call_count == 2 and publish.call_count == 1
 
     asyncio.run(scenario())
+
+def test_partial_is_labelled_and_never_awarded_goal_status():
+    from utils import sales_telegram_schedule as schedule
+    from datetime import datetime
+    text = schedule.render(datetime(2026, 12, 6, 14, 10, tzinfo=schedule.CLOCK), [
+        ("Топпинг", 15, [
+            {"name": "Кузьминки", "quantity": None, "confirmed_quantity": 16},
+            {"name": "Метрополис", "quantity": None, "last_known_quantity": 8},
+        ]),
+    ])
+    assert "⚠️ Кузьминки — <b>16*</b>" in text
+    assert "* Неполные данные" in text
+    assert "🆘 Метрополис — <b>Нет данных</b>" in text
+    assert "✅" not in text

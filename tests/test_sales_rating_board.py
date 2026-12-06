@@ -53,6 +53,33 @@ def test_live_rating_not_queued_behind_any_yesterday_backlog():
     assert worker.pick(cards, snapshots, now) == (A, TODAY-timedelta(days=1), a)
 
 
+def test_failed_attempt_cools_down_one_restaurant_without_blocking_others():
+    now = datetime(2026, 12, 5, 15, tzinfo=worker.CLOCK)
+    cards = [(A, "a"), (B, "b")]
+    snapshots = {(A["key"], TODAY): {"fingerprint": "a", "checked_at": now - timedelta(hours=1),
+                                     "last_attempt_at": now - timedelta(minutes=5)},
+                 (B["key"], TODAY): {"fingerprint": "b", "checked_at": now - timedelta(hours=1)}}
+    assert worker.pick(cards, snapshots, now) == (B, TODAY, "b")
+    snapshots[B["key"], TODAY]["checked_at"] = now
+    assert worker.pick(cards, snapshots, now) == (A, TODAY - timedelta(days=1), "a")
+    assert worker.pick(cards, snapshots, now + timedelta(minutes=5)) == (A, TODAY, "a")
+
+
+def test_partial_is_not_a_final_total_and_stale_is_not_current():
+    at = datetime(2026, 12, 5, 15, tzinfo=worker.CLOCK)
+    day = at.date()
+    row = {"restaurant_key": "bel", "sale_date": day, "fingerprint": "v", "checked_at": at,
+           "last_attempt_at": at, "quantities": {"topping": {"confirmed_quantity": 8}}}
+    arguments = ({"bel": "Беляево"}, [row], {"bel": "v"}, "topping", [day])
+    assert board.summarize(*arguments) == [
+        {"key": "bel", "name": "Беляево", "quantity": None, "confirmed_quantity": 8, "partial": True}]
+    row["last_attempt_at"] = at + timedelta(minutes=9)
+    assert board.summarize(*arguments) == [
+        {"key": "bel", "name": "Беляево", "quantity": None, "last_known_quantity": 8,
+         "partial": True, "stale_since": at.isoformat()}]
+    assert board.summarize(*arguments[:-1], [day, day + timedelta(days=1)])[0]["quantity"] is None
+
+
 def test_rating_logs_use_category_and_fixed_outcome_without_sales_details():
     results = {
         "topping": {"outcome": "ambiguous_payments", "payment_label": "Private"},
@@ -123,7 +150,7 @@ def test_board_reads_saved_quantities_and_versioned_goal_with_sales_scope(monkey
                 INSERT INTO restaurant_integrations VALUES ('bel','A','a'),('t','T','t');
                 INSERT INTO sales_order_type_settings VALUES (1, '{"Карта":"Зал"}');
             """)
-            for filename in ("044_sales_rating_goals.sql", "045_sales_rating_products.sql", "046_sales_rating_facts.sql"):
+            for filename in ("044_sales_rating_goals.sql", "045_sales_rating_products.sql", "046_sales_rating_facts.sql", "051_sales_rating_attempt.sql"):
                 ddl = (Path("database") / filename).read_text(encoding="utf-8")
                 await conn.execute(ddl)
                 await conn.execute(ddl)
@@ -137,7 +164,7 @@ def test_board_reads_saved_quantities_and_versioned_goal_with_sales_scope(monkey
                 version = worker.fingerprint(card, MAP, {"topping": {str(p)}})
                 for day in (date(2026,12,3),date(2026,12,4)):
                     await conn.execute("""
-                        INSERT INTO sales_rating_daily_facts VALUES($1,$2,$3,$4,now())
+                        INSERT INTO sales_rating_daily_facts(restaurant_key,sale_date,fingerprint,quantities,checked_at) VALUES($1,$2,$3,$4,now())
                     """, card["key"], day, version, json.dumps({"topping": n}))
             headers = {}
             for user in (1, 2):
@@ -170,6 +197,23 @@ def test_board_reads_saved_quantities_and_versioned_goal_with_sales_scope(monkey
                 assert (await live.json())["rows"][0]["quantity"] == 7
                 await worker.run_once(Pool(), now)
                 check.assert_called_once()
+                older = min(now, await conn.fetchval("SELECT NOW()")) - timedelta(hours=1)
+                await conn.execute("UPDATE sales_rating_daily_facts SET checked_at=$1,last_attempt_at=$1 WHERE sale_date=$2", older, TODAY)
+                await conn.execute("UPDATE sales_rating_worker_lease SET next_attempt=NOW()-interval '1 minute'")
+                check.side_effect = worker.ProbeHTTPError("test 503", status=503)
+                await worker.run_once(Pool(), now)
+                saved = await conn.fetchrow("SELECT checked_at,last_attempt_at FROM sales_rating_daily_facts WHERE restaurant_key='bel' AND sale_date=$1", TODAY)
+                assert saved["checked_at"] == older and saved["last_attempt_at"] > older
+                stale = await client.post(url, headers=headers[1], json=dict(BODY,date_from=str(TODAY),date_to=str(TODAY)))
+                row = (await stale.json())["rows"][0]
+                assert row["quantity"] is None and row["last_known_quantity"] == 7
+                await conn.execute("UPDATE sales_rating_worker_lease SET next_attempt=NOW()-interval '1 minute'")
+                await conn.execute("UPDATE sales_rating_daily_facts SET checked_at=$1,last_attempt_at=$2 WHERE restaurant_key='bel' AND sale_date=$3", now-timedelta(hours=1), now, TODAY)
+                check.side_effect = None
+                check.return_value = {"topping": {"outcome": "ambiguous_payments", "confirmed_quantity": 8}}
+                await worker.run_once(Pool(), now + timedelta(minutes=11))
+                partial = await client.post(url, headers=headers[1], json=dict(BODY,date_from=str(TODAY),date_to=str(TODAY)))
+                assert (await partial.json())["rows"][0]["confirmed_quantity"] == 8
                 await conn.execute("UPDATE sales_order_type_settings SET mapping = '{\"Карта\":\"Киоск\"}'")
                 response = await client.post(url, headers=headers[1], json=BODY)
                 assert (await response.json())["rows"][0]["quantity"] is None

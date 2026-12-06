@@ -1013,7 +1013,9 @@ def test_telegram_schedule_separates_save_test_enable_and_sends_once(monkeypatch
                 await post("save", 200, link="https://t.me/c/12345678/3/88", slots=["12:00"])
                 assert not sent
                 r = await client.get(path, headers=headers)
-                row = (await r.json())["territories"][0]
+                rows = {r["user_id"]: r for r in (await r.json())["territories"]}
+                assert rows["6"]["revision"] is None
+                row = rows["5"]
                 revision = row["revision"]
                 assert row["enabled"] is False
                 await post("enable", 409, revision)

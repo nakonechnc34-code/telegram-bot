@@ -1018,7 +1018,7 @@ def test_telegram_schedule_separates_save_test_enable_and_sends_once(monkeypatch
                 INSERT INTO restaurant_integrations VALUES ('a','Ресторан А','А'), ('b','Ресторан Б','Б');
             """)
             migration = (ROOT / "database" / "048_sales_telegram_schedule.sql").read_text()
-            for filename in ("044_sales_rating_goals.sql", "045_sales_rating_products.sql", "046_sales_rating_facts.sql"):
+            for filename in ("044_sales_rating_goals.sql", "045_sales_rating_products.sql", "046_sales_rating_facts.sql", "051_sales_rating_attempt.sql"):
                 await conn.execute((ROOT / "database" / filename).read_text())
             await conn.execute(migration)
             await conn.execute(migration)
@@ -1029,7 +1029,7 @@ def test_telegram_schedule_separates_save_test_enable_and_sends_once(monkeypatch
             for key, name, code, qty in (("a", "Ресторан А", "А", 14), ("b", "Ресторан Б", "Б", 101)):
                 version = schedule.facts.fingerprint({"iiko_name": name,"iiko_code": code}, mapping, groups)
                 await conn.execute(
-                    "INSERT INTO sales_rating_daily_facts VALUES($1,$2,$3,$4::jsonb,$5)",
+                    "INSERT INTO sales_rating_daily_facts(restaurant_key,sale_date,fingerprint,quantities,checked_at) VALUES($1,$2,$3,$4::jsonb,$5)",
                     key, at.date(), version, '{"topping":%d}' % qty, at)
 
             monkeypatch.setattr(sales, "_sales_user", auth)
@@ -1067,6 +1067,16 @@ def test_telegram_schedule_separates_save_test_enable_and_sends_once(monkeypatch
                 assert "🆘 Пустая точка — <b>Нет данных</b>" in sent[1]
                 assert not any(name in sent[1] for name in ("Другая территория", "Закрытая точка", "Офис", "— <b>101</b>"))
                 assert await conn.fetchval("SELECT state FROM sales_telegram_dispatches") == "sent"
+                await conn.execute("""
+                    UPDATE sales_rating_daily_facts SET quantities='{"topping":{"confirmed_quantity":16}}'
+                    WHERE restaurant_key='a'
+                """)
+                partial = await schedule.report(conn, 5, now, now)
+                assert "⚠️ Синтетический ресторан — <b>16*</b>" in partial
+                assert "Неполные данные" in partial and "✅ Синтетический ресторан" not in partial
+                await conn.execute("UPDATE sales_rating_daily_facts SET last_attempt_at=$1 WHERE restaurant_key='a'", now)
+                stale = await schedule.report(conn, 5, now, now)
+                assert "🆘 Синтетический ресторан — <b>Нет данных</b>" in stale
                 # Simulate downtime spanning two slots, then restart later the same day.
                 await conn.execute("""
                     UPDATE sales_telegram_schedules SET slots=ARRAY['12:00','13:00','14:00','15:00']

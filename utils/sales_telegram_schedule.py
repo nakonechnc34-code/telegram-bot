@@ -128,6 +128,7 @@ def render(scheduled_at, summary):
     lines = ["<b>WOKKER · Рейтинг продаж</b>",
              f"{at.day} {MONTHS[at.month - 1]} · сводка на {at:%H:%M} МСК"]
     order = {label: i for i, label in enumerate(CATEGORY_ORDER)}
+    has_partial = False
     for label, goal, rows in sorted(summary, key=lambda group: order.get(group[0].casefold(), len(order))):
         plan = f"план {goal}" if goal is not None else "план не задан"
         lines.extend(("", f"<b>{html.escape(label.upper())}</b> · {plan}"))
@@ -135,8 +136,16 @@ def render(scheduled_at, summary):
             n, name = row["quantity"], " ".join(row["name"].split())
             if name.casefold() in {"city", "сити", "москва-сити", "москва сити"}:
                 name = "Москва Сити"
-            value = "Нет данных" if n is None else str(n)
-            lines.append(f"{_status(n, goal)}{html.escape(name)} — <b>{value}</b>")
+            confirmed = row.get("confirmed_quantity")
+            if n is None and type(confirmed) is int:
+                has_partial = True
+                icon = "🆘 " if confirmed == 0 else "⚠️ "
+                lines.append(f"{icon}{html.escape(name)} — <b>{confirmed}*</b>")
+            else:
+                value = "Нет данных" if n is None else str(n)
+                lines.append(f"{_status(n, goal)}{html.escape(name)} — <b>{value}</b>")
+    if has_partial:
+        lines.extend(("", "* Неполные данные: только подтверждённые продажи."))
     msg = "\n".join(lines)
     if len(msg.encode("utf-16-le")) // 2 > 4096:
         raise DemoError("Отчёт не помещается в одно сообщение Telegram.")
@@ -162,6 +171,7 @@ async def report(conn, territory_id, at, now):
         SELECT restaurant_key,sale_date,fingerprint,quantities,checked_at
         FROM sales_rating_daily_facts WHERE restaurant_key=ANY($1::text[])
         AND sale_date=$2 AND checked_at BETWEEN $3 AND $4
+        AND (last_attempt_at IS NULL OR last_attempt_at <= checked_at)
     """, list(directory), at.date(), max(now - MAX_AGE, at.replace(hour=0, minute=0)), now)
     goals = await conn.fetchrow("SELECT * FROM sales_rating_goal_versions WHERE effective_from <= $1 "
                                 "ORDER BY effective_from DESC LIMIT 1", at.date())

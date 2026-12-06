@@ -42,7 +42,7 @@ def test_mixed_and_unknown_never_publish_guessed_quantities():
     p = [product(A, P, 8), product(B, P, 2), product(C, P, 4)]
     methods = [payment(A, "Карта на кассе"), payment(A, "Приложение"), payment(B, "Новый метод"),
                payment(C, "Карта на кассе")]
-    assert calculate(p, methods) == {"outcome": "ambiguous_payments", "mixed": 1, "unmapped": 1}
+    assert calculate(p, methods) == {"outcome": "ambiguous_payments", "mixed": 1, "unmapped": 1, "confirmed_quantity": 4}
 
 
 def test_only_configured_cash_without_fallback_and_no_missing_zero():

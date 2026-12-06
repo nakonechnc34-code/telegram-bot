@@ -1,12 +1,13 @@
-"""Explicit, atomic repair for iiko-owned records on one closed business day."""
+"""Explicit, atomic repair for iiko-owned records on one business day."""
 
+from datetime import datetime
 from decimal import Decimal
 import asyncio
 import os
 from uuid import uuid4
 
 from utils import iiko_sales as iiko
-from utils.iiko_sales_worker import ACTIVE_CARD_RESTAURANTS, CARD_IDENTITY, RESTAURANT_ACTIVE, _fingerprint, _store_snapshot
+from utils.iiko_sales_worker import ACTIVE_CARD_RESTAURANTS, CARD_IDENTITY, CLOCK, RESTAURANT_ACTIVE, _fingerprint, _store_snapshot
 
 
 class ResyncConflict(Exception):
@@ -25,12 +26,13 @@ async def _baseline(conn, key, day):
         """, key, day))
 
 
-def _plan(cards, baselines, snapshots, day):
+def _plan(cards, baselines, snapshots, day, *, live=False):
     preview = []
     for card, label in cards:
         key = card.restaurant_key
         before, rows = baselines[key], snapshots[key]
         status = "ready"
+        after = sum((row["total_amount"] for row in rows), Decimal(0)) if rows else None
         if before["fingerprint"] and before["import_id"] is None:
             status = "deleted"
         elif not rows:
@@ -40,22 +42,41 @@ def _plan(cards, baselines, snapshots, day):
                 and row.get("iiko_hour_discount_contribution") is not None for row in rows):
             status = "missing_metrics"
         elif before["other_rows"]:
-            status = "replace_file"
+            status = "live_foreign" if live else "replace_file"
+        elif live and before["revenue"] is not None and after < before["revenue"]:
+            status = "live_regression"
+        elif live and set(before["buckets"]) - {(str(row["opening_hour"]), row["payment_method"])
+                                                  for row in rows}:
+            status = "live_incomplete"
         preview.append({
             "name": label, "restaurant_key": key, "iiko_name": card.name, "iiko_code": card.code,
             "before": None if before["revenue"] is None else str(before["revenue"]),
-            "after": str(sum((row["total_amount"] for row in rows), Decimal(0))) if rows else None,
+            "after": str(after) if after is not None else None,
             "status": status,
         })
-    # Reordering the provider's report must not invalidate an otherwise identical preview.
-    version = _fingerprint([day, [(card.restaurant_key, label, card.identity,
-                                  baselines[card.restaurant_key],
-                                  sorted(snapshots[card.restaurant_key], key=_fingerprint))
-                                 for card, label in cards]])
+    # Closed days approve an exact iiko snapshot. Today approves replacing the
+    # specific saved baseline with a fresh, guarded read, because sales move.
+    version = _fingerprint([day, "live" if live else "closed", [
+        (card.restaurant_key, label, card.identity, baselines[card.restaurant_key],
+         None if live else sorted(snapshots[card.restaurant_key], key=_fingerprint))
+        for card, label in cards
+    ]])
     return preview, version
 
 
-async def resync(pool, keys, day, *, actor_id, version=None, save_records, recalc_summary, fetch=None):
+async def _read_baseline(conn, key, day, live):
+    result = await _baseline(conn, key, day)
+    if live:
+        rows = await conn.fetch("""
+            SELECT DISTINCT extra_data::jsonb->>'opening_hour' AS hour, payment_method
+            FROM sales_records WHERE restaurant_key=$1 AND sale_date=$2
+              AND total_amount <> 0 ORDER BY 1,2
+        """, key, day)
+        result["buckets"] = [(r["hour"], r["payment_method"]) for r in rows]
+    return result
+
+
+async def resync(pool, keys, day, *, actor_id, version=None, save_records, recalc_summary, fetch=None, live=False):
     if fetch is None:
         fetch = iiko.fetch_card_sales_range
     ordered_keys = sorted(keys)
@@ -67,18 +88,23 @@ async def resync(pool, keys, day, *, actor_id, version=None, save_records, recal
         identities = {(card.name.strip().casefold(), card.code.strip().casefold()) for card, _ in cards}
         if len(identities) != len(cards):
             raise ResyncConflict("Две карточки указывают на одну точку iiko. Сначала исправьте сопоставление.")
-        before = {key: await _baseline(conn, key, day) for key in ordered_keys}
+        if live and await conn.fetchval("""
+            SELECT EXISTS (SELECT 1 FROM sales_iiko_schedule WHERE state='rate_limited' AND next_attempt>NOW())
+        """):
+            raise ResyncConflict("iiko временно ограничила запросы. Дождитесь окончания паузы.")
+        before = {key: await _read_baseline(conn, key, day, live) for key in ordered_keys}
 
     with_metrics = os.getenv(iiko.CARD_METRICS_ENV, "").lower() == "true"
 
     async def read(card):
-        return await asyncio.to_thread(fetch, card, day, day, with_metrics=with_metrics)
+        options = {"stop_on_throttle": True} if live else {}
+        return await asyncio.to_thread(fetch, card, day, day, with_metrics=with_metrics, **options)
 
     responses = await asyncio.wait_for(asyncio.gather(*(read(card) for card, _ in cards)), timeout=58)
     if any(set(response) != {day} for response in responses):
         raise iiko.SyncError("Ответ iiko не соответствует выбранной дате.")
     snapshots = {key: response[day] for key, response in zip(ordered_keys, responses)}
-    preview, exact = _plan(cards, before, snapshots, day)
+    preview, exact = _plan(cards, before, snapshots, day, live=live)
     can_apply = all(row["status"] in {"ready", "replace_file"} for row in preview)
     if version is None:
         return {"rows": preview, "version": exact if can_apply else None, "applied": False}
@@ -97,8 +123,13 @@ async def resync(pool, keys, day, *, actor_id, version=None, save_records, recal
             key = card.restaurant_key
             if (not await conn.fetchval(RESTAURANT_ACTIVE + " FOR NO KEY UPDATE", key)
                     or not await conn.fetchval(CARD_IDENTITY + " FOR SHARE", key, *card.identity)
-                    or await _baseline(conn, key, day) != before[key]):
+                    or await _read_baseline(conn, key, day, live) != before[key]):
                 raise ResyncConflict("Карточка или продажи изменились. Сделайте новый предпросмотр.")
+        if live:
+            # Prevent a confirmation started before midnight from repairing a
+            # different reporting mode than the one the operator approved.
+            if day != datetime.now(CLOCK).date():
+                raise ResyncConflict("Сменился день по Москве. Сделайте новый предпросмотр.")
         for row in preview:
             key = row["restaurant_key"]
             if before[key]["other_rows"]:
@@ -119,6 +150,9 @@ async def resync(pool, keys, day, *, actor_id, version=None, save_records, recal
             if state not in {"imported", "unchanged"}:
                 raise ResyncConflict("Замена не выполнена. Ни одна выбранная точка не изменена.")
             if state == "imported" or before[key]["other_rows"]:
-                await recalc_summary(conn, key)
+                if live:
+                    await recalc_summary(conn, key, sale_dates=[day])
+                else:
+                    await recalc_summary(conn, key)
             row["status"] = state
     return {"rows": preview, "applied": True}

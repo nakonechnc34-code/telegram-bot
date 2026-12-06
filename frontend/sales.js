@@ -1649,7 +1649,11 @@
         const status=panel.querySelector('[role="status"]');
         const preview=panel.querySelector('.table-wrap');
         const first=form.elements.first, second=form.elements.second, day=form.elements.day;
-        const previewBtn=form.querySelector('button');
+        const previewBtn=form.querySelector('button[type="submit"]');
+        const todayButton=form.querySelector('[data-resync-today]');
+        const moscowToday=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Moscow'}).format(new Date());
+        day.max=moscowToday();
+        todayButton.addEventListener('click',()=>{day.max=moscowToday();day.value=day.max;reset();});
         const approval=panel.querySelector('input[type="checkbox"]');
         const commit=panel.querySelector('[data-resync-apply]');
         const controls=panel.querySelector('[data-resync-confirm]');
@@ -1675,7 +1679,9 @@
             finally {loading=false;}
         });
         const messages={ready:'Можно заменить',empty:'iiko не вернула данные',replace_file:'Старые данные будут сохранены в архиве',
-            deleted:'Импорт был удалён вручную',missing_metrics:'iiko не вернула прежние метрики чеков и скидок',imported:'Данные обновлены',unchanged:'Уже совпадает'};
+            deleted:'Импорт был удалён вручную',live_foreign:'Сегодня есть данные другого источника. Замена заблокирована',
+            live_regression:'iiko вернула сумму ниже текущей. Замена заблокирована',
+            live_incomplete:'В ответе iiko пропали ранее загруженные часы или способы оплаты',missing_metrics:'iiko не вернула прежние метрики чеков и скидок',imported:'Данные обновлены',unchanged:'Уже совпадает'};
         const rub=value=>value===null?'Нет данных':
             new Intl.NumberFormat('ru-RU',{style:'currency',currency:'RUB'}).format(Number(value));
         function show(data){
@@ -1692,17 +1698,19 @@
             const request={action:apply?'apply':'preview',restaurant_keys:[first.value,second.value].filter(Boolean),day:day.value};
             if(apply)request.version=version;
             reset();busy=true;
-            for(const input of [first,second,day,previewBtn])input.disabled=true;
+            for(const input of [first,second,day,todayButton,previewBtn])input.disabled=true;
             status.textContent=apply?'Перепроверяю iiko и обновляю Sales…':'Запрашиваю выручку iiko. Данные не меняются…';
             try {
                 const data=await apiFetch('/api/sales/iiko/emergency-sync',{method:'POST',body:JSON.stringify(request)});
                 show(data);
                 version=data.version || null;controls.hidden=!version;
                 if(data.applied){status.textContent='Синхронизация завершена. Проверь выбранный день в обзоре.';}
-                else {status.textContent=version?'Сверь дату, название и код каждой точки, затем подтверди замену.':
+                else {status.textContent=version?(request.day===moscowToday()
+                    ?'Сверь точки и подтверди. При замене Sales заново запросит iiko: за сегодня сумма может вырасти.'
+                    :'Сверь дату, название и код каждой точки, затем подтверди замену.'):
                     'Замена заблокирована. Данные ни одного из выбранных ресторанов не изменены.';}
             } catch(e) {status.textContent=e.message==='unauthorized'?'Сессия завершена. Войди снова.':e.message;}
-            finally {busy=false;for(const input of [first,second,day,previewBtn])input.disabled=false;}
+            finally {busy=false;for(const input of [first,second,day,todayButton,previewBtn])input.disabled=false;}
         }
         form.addEventListener('submit',e=>{e.preventDefault();run(false);});
         commit.addEventListener('click',()=>run(true));
@@ -1720,8 +1728,8 @@
                 <p class="section-note" id="sales-iiko-source-result" role="status"></p><div class="table-wrap" id="sales-iiko-source-breakdown" hidden></div></form></details>`;
             const iikoSavedOlap='<details><summary>Сохранённые OLAP-отчёты</summary><p class="section-note">Показывает названия шаблонов из iiko. Без загрузки продаж.</p><button class="btn" id="sales-iiko-saved-olap" type="button">Показать сохранённые отчёты</button><p class="section-note" id="sales-iiko-saved-olap-status" role="status"></p><ul id="sales-iiko-saved-olap-list" hidden></ul></details>';
             const iikoEmergency=`<details id="sales-iiko-emergency"><summary>Экстренная синхронизация</summary>
-                <p class="section-note">Перезагружает данные iiko за один закрытый день. Можно выбрать один ресторан или сразу две точки, если выручка попала не туда. Старые данные из файлов сохраняются в архиве, а в обзоре заменяются данными iiko.</p>
-                <form><label>Дата для пересчёта <input type="date" name="day" required></label>
+                <p class="section-note">Перезагружает выручку iiko за сегодня или прошлый день для одной или двух точек. За сегодня Sales не заменит данные пустым, неполным ответом или ответом с меньшей суммой.</p>
+                <form><label>Дата для пересчёта <input type="date" name="day" required></label> <button class="btn" type="button" data-resync-today>Сегодня</button>
                     <label>Первый ресторан <select name="first" required><option value="">Выбери ресторан</option></select></label>
                     <label>Второй ресторан (необязательно) <select name="second"><option value="">Не выбран</option></select></label>
                     <button class="btn" type="submit" disabled>Сравнить до и после</button></form>

@@ -616,10 +616,21 @@ def test_unknown_metrics_migration_preserves_existing_iiko_and_excel_reports():
     asyncio.run(scenario())
 
 
-def test_emergency_sync_requires_superadmin_closed_day_and_explicit_version():
+def test_emergency_sync_requires_superadmin_and_accepts_today_not_future(monkeypatch):
     class Request(dict):
+        app = None
+
         async def json(self):
             return self["body"]
+
+    calls = []
+
+    async def mocked(pool, keys, day, **opts):
+        calls.append((keys, day, opts["live"]))
+        return {"rows": [], "version": None, "applied": False}
+
+    monkeypatch.setattr(sales.iiko_sales_resync, "resync", mocked)
+    monkeypatch.setattr(sales.db, "get_pool", lambda _app: None)
 
     async def scenario():
         handler = sales.sales_iiko_emergency_sync.__wrapped__
@@ -629,12 +640,23 @@ def test_emergency_sync_requires_superadmin_closed_day_and_explicit_version():
                         {"restaurant_keys": ["a", "b", "c"]}, {"day": "2099-12-01"},
                         {"action": "apply", "version": "!" * 64}):
             assert (await handler(Request(user={"is_super_admin": True}, body=body | changes))).status == 400
+        admin = {"is_super_admin": True, "user_id": 42}
+        today = datetime.now(worker.CLOCK).date()
+        assert (await handler(Request(user=admin, body=body | {"day":today.isoformat()}))).status == 200
+        assert calls == [(["a", "b"], today, True)]
     asyncio.run(scenario())
 
 
 @pytest.mark.skipif(not os.getenv("SALES_TEST_DSN"), reason="isolated PostgreSQL required")
 def test_emergency_sync_replaces_both_points_or_neither_and_archives_file_rows(monkeypatch):
     from utils import iiko_sales_resync as repair
+
+    class FixedClock:
+        @staticmethod
+        def now(tz):
+            return datetime.combine(DAY, datetime.min.time(), tzinfo=tz)
+
+    monkeypatch.setattr(repair, "datetime", FixedClock)
 
     async def scenario():
         schema = "sales_repair_" + uuid4().hex
@@ -674,9 +696,9 @@ def test_emergency_sync_replaces_both_points_or_neither_and_archives_file_rows(m
                     assert first == last == DAY
                     return {DAY: expected[card.restaurant_key]}
 
-                async def run(version=None, recalc=sales._recalc_summary):
+                async def run(version=None, recalc=sales._recalc_summary, live=False):
                     return await repair.resync(pool, ["b", "a"], DAY, actor_id=42, version=version,
-                                               save_records=sales._save_records, recalc_summary=recalc, fetch=fetch)
+                                               save_records=sales._save_records, recalc_summary=recalc, fetch=fetch, live=live)
 
                 async def totals():
                     return [tuple(r) for r in await pool.fetch("""
@@ -732,6 +754,30 @@ def test_emergency_sync_replaces_both_points_or_neither_and_archives_file_rows(m
                     FROM sales_iiko_replaced_records
                 """)
                 assert tuple(archive) == ("b", DAY, 42, "123.30")
+
+                expected["a"] = [row(DAY, "80.24")]
+                blocked = await run(live=True)
+                assert blocked["rows"][0]["status"] == "live_regression" and blocked["version"] is None
+                expected["a"] = [row(DAY, "90.25") | {"opening_hour":14}]
+                blocked = await run(live=True)
+                assert blocked["rows"][0]["status"] == "live_incomplete" and blocked["version"] is None
+                expected["a"] = [row(DAY, "90.25")]
+                live_preview = await run(live=True)
+                assert live_preview["version"] and live_preview["rows"][0]["after"] == "90.25"
+                expected["a"] = [row(DAY, "95.25")]
+                applied = await run(live_preview["version"], live=True)
+                assert applied["applied"] and applied["rows"][0]["after"] == "95.25"
+                assert await totals() == [("a", earlier, Decimal("22.00")), ("a", DAY, Decimal("95.25")),
+                                          ("b", DAY, Decimal("100.00")), ("c", DAY, Decimal("55.00"))]
+                # A concurrent scheduled write invalidates the operator's preview.
+                next_preview = await run(live=True)
+                async with pool.acquire() as conn, conn.transaction():
+                    await worker._store_snapshot(conn, "a", DAY, [row(DAY, "97")], sales._save_records)
+                expected["a"] = [row(DAY, "101.25")]
+                with pytest.raises(repair.ResyncConflict):
+                    await run(next_preview["version"], live=True)
+                assert await pool.fetchval("SELECT total_amount FROM sales_records WHERE restaurant_key='a' AND sale_date=$1", DAY) == Decimal("97.00")
+
         finally:
             await setup.execute(f'DROP SCHEMA "{schema}" CASCADE')
             await setup.close()

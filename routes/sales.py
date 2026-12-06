@@ -439,6 +439,7 @@ async def sales_iiko_emergency_sync(request: web.Request) -> web.Response:
     user = request["user"]
     if user.get("is_super_admin") is not True:
         return error("Доступ только для супер-администратора.", 403)
+    today = datetime.now(ZoneInfo("Europe/Moscow")).date()
     try:
         body = await request.json()
         keys, value = body["restaurant_keys"], body["day"]
@@ -448,21 +449,21 @@ async def sales_iiko_emergency_sync(request: web.Request) -> web.Response:
         if (not isinstance(keys, list) or not 1 <= len(keys) <= 2
                 or any(not isinstance(key, str) or not 1 <= len(key) <= 120 for key in keys)
                 or len(set(keys)) != len(keys) or day.isoformat() != value
-                or day >= datetime.now(ZoneInfo("Europe/Moscow")).date()
+                or day > today
                 or action not in ("preview", "apply")
                 or (action == "preview" and version is not None)
                 or (action == "apply" and (not isinstance(version, str) or len(version) != 64
                     or any(ch not in "0123456789abcdef" for ch in version)))):
             raise ValueError
     except (ValueError, KeyError, TypeError):
-        return error("Выберите один закрытый день и один или два разных ресторана.", 400)
+        return error("Выберите сегодня или прошедшую дату и один или два разных ресторана.", 400)
     if _iiko_resync_running:
         return error("Экстренная синхронизация уже выполняется. Дождитесь результата.", 409)
     _iiko_resync_running = True
     try:
         result = await iiko_sales_resync.resync(
             db.get_pool(request.app), keys, day, actor_id=user["user_id"], version=version,
-            save_records=_save_records, recalc_summary=_recalc_summary,
+            save_records=_save_records, recalc_summary=_recalc_summary, live=day == today,
         )
         if result["applied"]:
             logging.info("Sales iiko manual resync actor=%s keys=%s day=%s outcomes=%s",

@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 from urllib.parse import parse_qs, urlsplit
 
 from routes.sales_rating_board import summarize
-from scripts.sales_telegram_demo import BOT, DemoError, Telegram, marker
+from scripts.sales_telegram_demo import BOT, DemoError, Telegram
 from utils import iiko_rating_worker as facts
 from utils.iiko_sales_worker import ACTIVE_CARD_RESTAURANTS, CLOCK
 from utils.sales_product_rating import CATEGORIES
@@ -17,8 +17,10 @@ from utils.sales_product_rating import CATEGORIES
 logger = logging.getLogger(__name__)
 # Outdated or mismapped facts are never presented as zero or as current.
 MAX_AGE = timedelta(minutes=90)
-WINDOW = timedelta(minutes=3)
 PREFLIGHT_RETRY = timedelta(minutes=1)
+MONTHS = ("января", "февраля", "марта", "апреля", "мая", "июня",
+          "июля", "августа", "сентября", "октября", "ноября", "декабря")
+CATEGORY_ORDER = ("топпинг", "допы", "закуски", "лимонады")
 TERRITORIES = """
  SELECT u.user_id, u.full_name FROM users u WHERE NOT COALESCE(u.is_fired, FALSE)
  AND lower(btrim(COALESCE(u.position, ''))) <> 'тайный гость'
@@ -113,24 +115,28 @@ def due_slot(slots, now):
     return None
 
 
-def render(scheduled_at, checked, summary, *, now=None):
-    line = f"<b>Рейтинг продаж с кассы</b>\n{scheduled_at:%d.%m.%Y %H:%M} МСК"
-    if now is not None and now - scheduled_at >= WINDOW:
-        line += f" · отправлено позднее в {now.astimezone(CLOCK):%H:%M} МСК"
-    if checked:
-        oldest, latest = min(checked).astimezone(CLOCK), max(checked).astimezone(CLOCK)
-        period = f"{oldest:%H:%M}" if oldest == latest else f"{oldest:%H:%M}–{latest:%H:%M}"
-        line += f"\nДанные по точкам: {period} МСК"
-    else:
-        line += "\nСвежие данные пока не поступили."
-    lines = [line]
-    for label, goal, rows in summary:
-        plan = f"план {goal} шт." if goal is not None else "план не задан"
-        lines.extend(("", f"<b>{label}</b> · {plan}"))
+def _status(quantity, goal):
+    if quantity is None or quantity == 0:
+        return "🆘 "
+    if goal is not None and goal > 0 and quantity >= goal - 1:
+        return "✅ "
+    return "🟡 " if quantity > 0 and goal is not None and goal > 0 else ""
+
+
+def render(scheduled_at, summary):
+    at = scheduled_at.astimezone(CLOCK)
+    lines = ["<b>WOKKER · Рейтинг продаж</b>",
+             f"{at.day} {MONTHS[at.month - 1]} · сводка на {at:%H:%M} МСК"]
+    order = {label: i for i, label in enumerate(CATEGORY_ORDER)}
+    for label, goal, rows in sorted(summary, key=lambda group: order.get(group[0].casefold(), len(order))):
+        plan = f"план {goal}" if goal is not None else "план не задан"
+        lines.extend(("", f"<b>{html.escape(label.upper())}</b> · {plan}"))
         for row in rows:
-            n, name = row["quantity"], row["name"]
-            value = "Нет данных" if n is None else f"{n} шт."
-            lines.append(f"{html.escape(' '.join(name.split()))} — <b>{value}</b>{marker(n, goal)}")
+            n, name = row["quantity"], " ".join(row["name"].split())
+            if name.casefold() in {"city", "сити", "москва-сити", "москва сити"}:
+                name = "Москва Сити"
+            value = "Нет данных" if n is None else str(n)
+            lines.append(f"{_status(n, goal)}{html.escape(name)} — <b>{value}</b>")
     msg = "\n".join(lines)
     if len(msg.encode("utf-16-le")) // 2 > 4096:
         raise DemoError("Отчёт не помещается в одно сообщение Telegram.")
@@ -164,10 +170,7 @@ async def report(conn, territory_id, at, now):
         eligible = snapshots if key in groups and "Зал" in mapping.values() else ()
         summary.append((label, goals[key] if goals else None,
                         summarize(directory, eligible, versions, key, [at.date()])))
-    checked = [r["checked_at"] for r in snapshots if versions.get(r["restaurant_key"]) == r["fingerprint"]
-               and any(key in groups and type(facts.object_value(r["quantities"]).get(key)) is int
-                       for key in facts.KEYS) and "Зал" in mapping.values()]
-    return render(at, checked, summary, now=now)
+    return render(at, summary)
 
 
 async def tick(pool, now, retry_after=None):

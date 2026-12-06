@@ -40,12 +40,13 @@ def test_only_latest_due_slot_today_in_moscow_is_eligible_for_catchup():
         schedule.parse_slots(["24:00"])
 
 
-def test_late_report_distinguishes_planned_time_from_actual_send():
-    at = datetime(2026, 12, 6, 12, 0, tzinfo=schedule.CLOCK)
-    assert "отправлено позднее" not in schedule.render(at, [], [], now=at)
-    msg = schedule.render(at, [at.replace(minute=30)], [], now=at.replace(minute=37))
-    assert "12:00 МСК · отправлено позднее в 12:37 МСК" in msg
-    assert "Данные по точкам: 12:30 МСК" in msg
+def test_header_uses_scheduled_moscow_time_and_has_no_extra_lines():
+    from datetime import timezone
+
+    at = datetime(2026, 12, 6, 13, 10, tzinfo=timezone.utc)
+    assert schedule.render(at, []) == (
+        "<b>WOKKER · Рейтинг продаж</b>\n6 декабря · сводка на 16:10 МСК"
+    )
 
 
 def test_send_never_falls_back_to_general_or_accepts_unexpected_topic():
@@ -67,13 +68,26 @@ def test_send_never_falls_back_to_general_or_accepts_unexpected_topic():
 
 def test_render_keeps_actual_zero_distinct_from_missing():
     at = datetime(2026, 12, 6, 12, 0, tzinfo=schedule.CLOCK)
-    msg = schedule.render(at, [], [("Топпинг", 15, [
-        {"name": "Москва Сити", "quantity": 14}, {"name": "<Ноль>", "quantity": 0},
+    msg = schedule.render(at, [("Топпинг", 15, [
+        {"name": "Москва-Сити", "quantity": 14}, {"name": "<Ноль>", "quantity": 0},
+        {"name": "Щёлковская", "quantity": 6},
         {"name": "Нет загрузки", "quantity": None},
     ])])
-    assert "Москва Сити — <b>14 шт.</b> ✅" in msg
-    assert "&lt;Ноль&gt; — <b>0 шт.</b> 🆘" in msg
-    assert "Нет загрузки — <b>Нет данных</b> 🆘" in msg
+    assert "✅ Москва Сити — <b>14</b>" in msg
+    assert "🆘 &lt;Ноль&gt; — <b>0</b>" in msg
+    assert "🟡 Щёлковская — <b>6</b>" in msg
+    assert "🆘 Нет загрузки — <b>Нет данных</b>" in msg
+    assert "шт." not in msg and "Данные по точкам" not in msg
+
+
+def test_all_four_sections_follow_approved_order_and_fit_typical_territory():
+    at = datetime(2026, 12, 6, 16, 10, tzinfo=schedule.CLOCK)
+    rows = [{"name": f"Ресторан {i}", "quantity": 16-i} for i in range(1, 16)]
+    msg = schedule.render(at, [(label, 15, rows) for _, label in schedule.CATEGORIES])
+    titles = [line for line in msg.splitlines() if "· план" in line]
+    assert titles == [f"<b>{label}</b> · план 15" for label in ("ТОППИНГ", "ДОПЫ", "ЗАКУСКИ", "ЛИМОНАДЫ")]
+    assert len(msg.encode("utf-16-le")) // 2 <= 4096
+    assert msg.count("Ресторан 15") == 4
 
 
 def test_retry_before_send_but_never_retry_uncertain_delivery(monkeypatch):

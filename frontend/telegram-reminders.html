@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Напоминания WOKKER</title>
+<style>
+:root{color-scheme:light dark;--ink:var(--tg-theme-text-color,#202322);--surface:var(--tg-theme-bg-color,#fbfbf9);--panel:var(--tg-theme-secondary-bg-color,#f0f1ee);--accent:var(--tg-theme-button-color,#963e39);--on-accent:var(--tg-theme-button-text-color,#fff)}
+*{box-sizing:border-box}body{margin:0;background:var(--surface);color:var(--ink);font:16px/1.45 system-ui,sans-serif}
+main{width:min(100%,36rem);margin:auto;padding:20px 16px 40px}h1{font-size:30px;margin:6px 0 4px;line-height:1.15}h2{font-size:19px;margin:0 0 8px}p{margin:8px 0}article,section{margin-top:14px;padding:14px;background:var(--panel);border-radius:16px}
+button,input,textarea{font:inherit}button{min-height:44px;border:0;border-radius:10px;padding:8px 14px;background:var(--surface);color:var(--ink);cursor:pointer}button.primary{background:var(--accent);color:var(--on-accent)}button:disabled{opacity:.55}button:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid var(--accent)}
+label{display:block;margin:10px 0}input:not([type=checkbox]),textarea{display:block;width:100%;margin-top:4px;padding:8px;border:1px solid #8889;border-radius:8px;background:var(--surface);color:var(--ink)}textarea{min-height:116px;resize:vertical}fieldset{margin:8px 0;padding:4px 8px;border:1px solid #8889;border-radius:8px}fieldset label{display:inline-flex;align-items:center;margin:3px 6px;min-height:36px}
+.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}.detail{font-size:14px;opacity:.82}.example{white-space:pre-wrap;overflow-wrap:anywhere;max-height:250px;overflow:auto}[hidden]{display:none!important}
+</style>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script defer src="/telegram/reminders/app.js"></script>
+</head><body><main>
+<div class="detail">WOKKER</div><h1>Напоминания</h1>
+<p>Настрой сообщения для сотрудников в темах рабочей группы.</p>
+<p id="status" role="status">Открываю настройки…</p>
+<div id="workspace" hidden>
+<button class="primary" type="button" id="new">Добавить напоминание</button>
+<section id="editor" hidden>
+<h2>Напоминание</h2>
+<form id="rule">
+<label>Название для себя <input name="title" maxlength="80" placeholder="Например, инвентаризация" required></label>
+<label>Что бот напишет <textarea name="body" maxlength="2500" required></textarea></label>
+<fieldset id="days"><legend>Дни отправки</legend></fieldset>
+<label>Время по Москве <input name="time" type="time" required></label>
+<label>Ссылка на сообщение внутри темы <input name="topic" type="url" maxlength="250" required></label>
+<p class="detail">Сохранение не отправляет сообщение. После сохранения напоминание нужно включить отдельно.</p>
+<article><h2>Как увидят сотрудники</h2><p id="preview" class="example"></p></article>
+<div class="actions"><button class="primary" type="submit">Сохранить выключенным</button><button type="button" id="cancel">Отмена</button></div>
+</form>
+</section>
+<div id="rules"></div>
+<section id="access" hidden>
+<h2>Доступ к настройкам</h2><p class="detail">Только владелец назначает и отзывает доступ.</p>
+<form id="grant"><label>Числовой Telegram ID <input name="telegram_id" inputmode="numeric" pattern="[0-9]{1,16}" required></label>
+<button type="submit">Дать доступ</button></form>
+<div id="editors"></div>
+</section></div></main></body></html>

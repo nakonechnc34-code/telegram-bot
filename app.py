@@ -67,7 +67,8 @@ from routes.academy import routes as academy_routes
 from routes.sales import _recalc_summary as sales_recalc_summary, _save_records as sales_save_records
 from routes.sales import routes as sales_routes
 from routes.sales_rating_products import init_catalogue
-from utils import iiko_rating_worker, iiko_sales, iiko_sales_worker, sales_telegram_schedule
+from utils import iiko_rating_worker, iiko_sales, iiko_sales_worker, sales_telegram_schedule, telegram_group_reminders
+from routes import telegram_group_reminders as telegram_reminder_routes
 from routes.control import routes as control_routes, schedule_worker
 from routes.control_email import routes as control_email_routes, email_worker
 from routes.schedule import routes as schedule_routes
@@ -221,6 +222,7 @@ def run_migrations():
                 cur.execute((migrations / "047_sales_telegram_demo.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "048_sales_telegram_schedule.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "049_sales_plan_hall_methods.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "050_telegram_group_reminders.sql").read_text(encoding="utf-8"))
                 cur.execute("SELECT 1 FROM users LIMIT 1")
                 if cur.fetchone() is None:
                     if not config.LOGIN_RE.fullmatch(config.ADMIN_LOGIN):
@@ -304,6 +306,12 @@ async def security_headers_middleware(request, handler):
         csp = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; "
                "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self';")
         response.headers["Referrer-Policy"] = "no-referrer"
+    if request.path == "/telegram/reminders":
+        # Telegram Web may embed the Mini App. Only this public shell allows those origins.
+        response.headers.pop("X-Frame-Options", None)
+        csp = ("default-src 'none'; script-src 'self' https://telegram.org; "
+               "style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; "
+               "form-action 'none'; frame-ancestors https://web.telegram.org;")
     response.headers["Content-Security-Policy"] = csp
     if response.content_type == "text/html":
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
@@ -603,6 +611,7 @@ app.add_routes(core_routes)
 app.add_routes(academy_routes)
 init_catalogue(app)
 app.add_routes(sales_routes)
+app.add_routes(telegram_reminder_routes.routes)
 app.add_routes(control_routes)
 app.add_routes(control_email_routes)
 app.add_routes(schedule_routes)
@@ -769,6 +778,8 @@ async def main():
     control_worker = asyncio.create_task(schedule_worker(app))
     mail_worker = asyncio.create_task(email_worker(app))
     workers = [control_worker, mail_worker, asyncio.create_task(sales_telegram_schedule.worker(get_pool(app)))]
+    if telegram_group_reminders.config():
+        workers.append(asyncio.create_task(telegram_group_reminders.worker(get_pool(app))))
     network_configured = bool(os.getenv(iiko_sales.MAPPINGS_ENV, "").strip())
     enable_iiko = "IIKO_SALES_ENABLE_NETWORK" if network_configured else "IIKO_SALES_ENABLE_PILOT"
     card_sync = os.getenv(iiko_sales.CARD_SYNC_ENV, "").lower() == "true"

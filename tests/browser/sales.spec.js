@@ -1189,7 +1189,9 @@ test('Sales rating check runs on demand and displays the fresh result separately
       expect(route.request().postDataJSON()).toEqual({restaurant_key:'fixture',day:'2026-12-06',category:'extras'});
       calls++;
       if(calls===1)return route.fulfill({status:429,json:{error:'Запросы к iiko на паузе до 12:00 МСК.'}});
-      return route.fulfill({json:{outcome:'preview',quantity:10}});
+      return route.fulfill({json:{outcome:'preview',quantity:10,breakdown:[
+        {product_id:'fixture-product',product_label:'Креветки',payment_types:['Карта','Наличные'],quantity:'10'}
+      ]}});
     }
     const data=path==='/api/sales/dashboard'?{overview:{},imports:[]}:path==='/api/sales/order-type-settings'?{}:[];
     return route.fulfill({json:{success:true,data}});
@@ -1215,5 +1217,6 @@ test('Sales rating check runs on demand and displays the fresh result separately
   await expect(panel.getByRole('status')).toContainText('на паузе');
   await submit.click();
   await expect(panel.getByRole('status')).toHaveText('Свежий расчёт: 10 шт. Сохранённый рейтинг не изменён.');
+  await expect(panel.getByRole('row',{name:'Креветки Карта + Наличные 10'})).toBeVisible();
   expect(calls).toBe(2);
 });

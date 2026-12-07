@@ -99,11 +99,12 @@ def _rows(report, day, scope):
         yield row
 
 
-def join_reports(products, payments, *, fields, mapping, selected, day, scope):
+def join_reports(products, payments, *, fields, mapping, selected, day, scope, breakdown=False):
     """Sum products once per confirmed receipt or order with exclusively cash-channel payments."""
     receipt, product, quantity, payment = (fields[k] for k in ("receipt", "product_id", "quantity", "payment"))
     orders, methods = {}, {}
     seen = set()
+    item_rows = {} if breakdown else None
     try:
         for row in _rows(products, day, scope):
             identity, pid = _id(row[receipt]), _id(row[product])
@@ -115,6 +116,8 @@ def join_reports(products, payments, *, fields, mapping, selected, day, scope):
                 raise ValueError
             seen.add((identity, pid))
             orders[identity] = orders.get(identity, Decimal(0)) + value
+            if item_rows is not None:
+                item_rows.setdefault(identity, []).append((pid, value))
         for row in _rows(payments, day, scope):
             identity = _id(row[receipt])
             label = row[payment]
@@ -135,6 +138,7 @@ def join_reports(products, payments, *, fields, mapping, selected, day, scope):
     mixed = 0
     unknown = 0
     total = Decimal(0)
+    by_item_and_payment = {} if breakdown else None
     for identity, count in orders.items():
         labels = methods[identity]
         # iiko's zero "Без оплаты" placeholder does not identify a second channel
@@ -150,24 +154,39 @@ def join_reports(products, payments, *, fields, mapping, selected, day, scope):
         elif channels == {"Зал"}:
             eligible += 1
             total += count
+            if by_item_and_payment is not None:
+                # A purchase with multiple cash methods remains one set of items.
+                payment_types = tuple(sorted(labels))
+                for pid, value in item_rows[identity]:
+                    key = (pid, payment_types)
+                    by_item_and_payment[key] = by_item_and_payment.get(key, Decimal(0)) + value
         elif "Зал" in channels:
             mixed += 1
+    def with_breakdown(result):
+        if by_item_and_payment is not None:
+            result["breakdown"] = [
+                {"product_id": pid, "payment_types": list(payment_types), "quantity": format(value, "f")}
+                for (pid, payment_types), value in sorted(by_item_and_payment.items())
+            ]
+        return result
+
     if mixed or unknown:
         result = {"outcome": "ambiguous_payments", "mixed": mixed, "unmapped": unknown}
         if eligible and total == total.to_integral_value() and abs(total) <= 10_000_000:
             result["confirmed_quantity"] = int(total)
+            return with_breakdown(result)
         return result
     if not eligible:
         return {"outcome": "no_cash_receipts"}
     if total != total.to_integral_value() or abs(total) > 10_000_000:
         return {"outcome": "invalid_quantity"}
     if receipt == _ORDER_LINK:
-        return {"outcome": "preview", "quantity": int(total), "cash_orders": eligible}
-    return {"outcome": "preview", "quantity": int(total), "cash_receipts": eligible}
+        return with_breakdown({"outcome": "preview", "quantity": int(total), "cash_orders": eligible})
+    return with_breakdown({"outcome": "preview", "quantity": int(total), "cash_receipts": eligible})
 
 
-def check(name, code, day, selected, mapping):
-    return _check(name, code, day, selected, mapping)
+def check(name, code, day, selected, mapping, *, breakdown=False):
+    return _check(name, code, day, selected, mapping, breakdown=breakdown)
 
 
 def check_categories(name, code, day, categories, mapping):
@@ -177,7 +196,7 @@ def check_categories(name, code, day, categories, mapping):
     return result.get("categories", {key: result for key in categories})
 
 
-def _check(name, code, day, selected, mapping, *, categories=None):
+def _check(name, code, day, selected, mapping, *, categories=None, breakdown=False):
     if not selected or not any(v == "Зал" for v in mapping.values()):
         return {"outcome": "not_configured"}
     started = monotonic()
@@ -211,7 +230,8 @@ def _check(name, code, day, selected, mapping, *, categories=None):
         payment_query = sales._sales_query(day, day, scope, [*start, fields["payment"]], [sales.NET_FIELD])
         payments = access.iiko_request(opener, 3, payment_query, token, timeout=10)
         if categories is None:
-            return join_reports(products, payments, fields=fields, mapping=mapping, selected=selected, day=day, scope=scope)
+            return join_reports(products, payments, fields=fields, mapping=mapping, selected=selected,
+                                day=day, scope=scope, breakdown=breakdown)
         fetched = monotonic()
         try:
             rows = list(_rows(products, day, scope))

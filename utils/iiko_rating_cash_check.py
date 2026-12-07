@@ -23,6 +23,9 @@ _FIELDS = {
 
 _RECEIPT_HINT = re.compile(r"receipt|check|order|transaction|чек|заказ|транзакц|операци", re.I)
 _METADATA_LIMIT = 40
+# Live SALES metadata must explicitly advertise grouping for these fields.
+_STATUS_FIELDS = ("Storned", "OrderDeleted")
+_STATUS_VALUES = {"true": "Да", "false": "Нет", "да": "Да", "нет": "Нет"}
 _ORDER_LINK = "UniqOrderId.Id"
 _ORDER_LINK_LABELS = {"id заказа", "order id", "order uuid", "идентификатор заказа"}
 
@@ -105,6 +108,12 @@ def _opening_hour(value):
     return value if type(value) is int and 0 <= value <= 23 else None
 
 
+def _flag(value):
+    if type(value) is bool:
+        return "Да" if value else "Нет"
+    return _STATUS_VALUES.get(value.strip().casefold(), "") if type(value) is str else ""
+
+
 def join_reports(products, payments, *, fields, mapping, selected, day, scope, breakdown=False):
     """Sum products once per confirmed receipt or order with exclusively cash-channel payments."""
     receipt, product, quantity, payment = (fields[k] for k in ("receipt", "product_id", "quantity", "payment"))
@@ -112,20 +121,27 @@ def join_reports(products, payments, *, fields, mapping, selected, day, scope, b
     seen = set()
     item_rows = {} if breakdown else None
     hour_field = fields.get("opening_hour") if breakdown else None
+    status_fields = fields.get("status", ()) if breakdown else ()
     try:
         for row in _rows(products, day, scope):
             identity, pid = _id(row[receipt]), _id(row[product])
             value = row[quantity]
-            if pid not in selected or (identity, pid) in seen or type(value) not in (int, Decimal):
+            raw_status = tuple(row.get(field) for field in status_fields)
+            if any(type(flag) not in (str, bool, int, type(None)) for flag in raw_status):
+                raise ValueError
+            # Grouping by statuses may legitimately split one product within an order.
+            # Identical grouped rows are still rejected, as in the worker.
+            unique = (identity, pid, *raw_status)
+            if pid not in selected or unique in seen or type(value) not in (int, Decimal):
                 raise ValueError
             value = Decimal(value)
             if not value.is_finite() or abs(value) > 10_000_000 or value != value.quantize(Decimal("0.001")):
                 raise ValueError
-            seen.add((identity, pid))
+            seen.add(unique)
             orders[identity] = orders.get(identity, Decimal(0)) + value
             if item_rows is not None:
                 hour = _opening_hour(row.get(hour_field)) if hour_field else None
-                item_rows.setdefault(identity, []).append((pid, hour, value))
+                item_rows.setdefault(identity, []).append((pid, hour, tuple(map(_flag, raw_status)), value))
         for row in _rows(payments, day, scope):
             identity = _id(row[receipt])
             label = row[payment]
@@ -165,8 +181,8 @@ def join_reports(products, payments, *, fields, mapping, selected, day, scope, b
             if by_item_and_payment is not None:
                 # A purchase with multiple cash methods remains one set of items.
                 payment_types = tuple(sorted(labels))
-                for pid, hour, value in item_rows[identity]:
-                    key = (pid, hour if hour is not None else 24, payment_types)
+                for pid, hour, status, value in item_rows[identity]:
+                    key = (pid, hour if hour is not None else 24, payment_types, status)
                     by_item_and_payment[key] = by_item_and_payment.get(key, Decimal(0)) + value
         elif "Зал" in channels:
             mixed += 1
@@ -174,8 +190,9 @@ def join_reports(products, payments, *, fields, mapping, selected, day, scope, b
         if by_item_and_payment is not None:
             result["breakdown"] = [
                 {"product_id": pid, "payment_types": list(payment_types), "quantity": format(value, "f"),
-                 **({"opening_hour": hour if hour < 24 else None} if hour_field else {})}
-                for (pid, hour, payment_types), value in sorted(by_item_and_payment.items())
+                 **({"opening_hour": hour if hour < 24 else None} if hour_field else {}),
+                 **({"status": dict(zip(status_fields, status))} if status_fields else {})}
+                for (pid, hour, payment_types, status), value in sorted(by_item_and_payment.items())
             ]
         return result
 
@@ -236,6 +253,11 @@ def _check(name, code, day, selected, mapping, *, categories=None, breakdown=Fal
             if hour and hour not in (*groups, fields["quantity"], fields["payment"], sales.NET_FIELD):
                 fields["opening_hour"] = hour
                 groups.append(hour)
+            groupable = {c["name"] for c in columns if c.get("canGroup") is True}
+            status = tuple(field for field in _STATUS_FIELDS if field in groupable and field not in groups)
+            if status:
+                fields["status"] = status
+                groups.extend(status)
         product_query = sales._sales_query(day, day, scope, groups, [fields["quantity"]])
         product_query["filters"].append({"name": fields["product_id"], "filterType": "IncludeValues",
                                          "values": sorted(selected)})

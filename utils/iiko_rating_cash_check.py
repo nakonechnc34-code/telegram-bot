@@ -120,11 +120,11 @@ def join_reports(products, payments, *, fields, mapping, selected, day, scope):
             label = row[payment]
             if label is not None and (type(label) is not str or len(label) > 150 or label and not label.isprintable()):
                 raise ValueError
-            sales._amount(row[sales.NET_FIELD])
-            labels = methods.setdefault(identity, set())
+            amount = sales._amount(row[sales.NET_FIELD])
+            labels = methods.setdefault(identity, {})
             if label in labels:
                 raise ValueError
-            labels.add(label)
+            labels[label] = amount
     except (ValueError, KeyError, TypeError, ArithmeticError):
         return {"outcome": "invalid_rows"}
     if not orders:
@@ -136,7 +136,15 @@ def join_reports(products, payments, *, fields, mapping, selected, day, scope):
     unknown = 0
     total = Decimal(0)
     for identity, count in orders.items():
-        channels = {mapping.get(label) for label in methods[identity]} if None not in methods[identity] else {None}
+        labels = methods[identity]
+        # iiko's zero "Без оплаты" placeholder does not identify a second channel
+        # when this same order has an actual payment in a configured channel.
+        if any(label is not None and not sales._without_payment(label)
+               and amount != 0 and mapping.get(label) in KNOWN_CHANNELS
+               for label, amount in labels.items()):
+            labels = {label: amount for label, amount in labels.items()
+                      if label is None or amount != 0 or not sales._without_payment(label)}
+        channels = {mapping.get(label) for label in labels} if None not in labels else {None}
         if not channels or not channels <= KNOWN_CHANNELS:
             unknown += 1
         elif channels == {"Зал"}:

@@ -38,6 +38,28 @@ def test_same_receipt_two_cash_payments_is_counted_once_and_delivery_excluded():
     assert calculate(p, methods) == {"outcome": "preview", "quantity": 6, "cash_receipts": 2}
 
 
+@pytest.mark.parametrize("placeholder,amount", [("Без оплаты", 0), (" бЕз   оПлаты ", Decimal("0.00"))])
+def test_zero_no_payment_does_not_make_confirmed_cash_rating_partial(placeholder, amount):
+    products = [product(A, P, 2), product(B, P, 3), product(C, P, 1)]
+    methods = [payment(check, "Карта на кассе") for check in (A, B, C)]
+    methods.append(row(ReceiptId=A, PaymentType=placeholder, **{sales.NET_FIELD: amount}))
+    assert calculate(products, methods) == {"outcome": "preview", "quantity": 6, "cash_receipts": 3}
+
+
+@pytest.mark.parametrize("label,amount,with_cash,cash_amount,expected", [
+    ("Без оплаты", 1, True, 123, "ambiguous_payments"),
+    ("Другой метод", 0, True, 123, "ambiguous_payments"),
+    ("Приложение", 0, True, 123, "ambiguous_payments"),
+    ("Без оплаты", 0, False, 0, "ambiguous_payments"),
+    ("Без оплаты", 0, True, 0, "ambiguous_payments"),
+])
+def test_other_uncertain_payment_rows_are_not_ignored(label, amount, with_cash, cash_amount, expected):
+    methods = [row(ReceiptId=A, PaymentType=label, **{sales.NET_FIELD: amount})]
+    if with_cash:
+        methods.append(row(ReceiptId=A, PaymentType="Карта на кассе", **{sales.NET_FIELD: cash_amount}))
+    assert calculate([product(A, P, 2)], methods)["outcome"] == expected
+
+
 def test_mixed_and_unknown_never_publish_guessed_quantities():
     p = [product(A, P, 8), product(B, P, 2), product(C, P, 4)]
     methods = [payment(A, "Карта на кассе"), payment(A, "Приложение"), payment(B, "Новый метод"),

@@ -134,9 +134,12 @@ def test_http_check_requires_superadmin_and_passes_exact_saved_mapping(monkeypat
             return '{"Карта на кассе":"Зал","Наличные":"Киоск"}'
 
     probe = Mock(return_value={"outcome": "preview", "quantity": 6, "cash_receipts": 2})
+    pause_until = Clock.now(routes.ZoneInfo("Europe/Moscow"))
+    pause = AsyncMock(side_effect=[pause_until, None])
+    monkeypatch.setattr(routes.iiko_sales_resync, "active_pause_until", pause)
     monkeypatch.setattr(routes, "datetime", Clock)
     monkeypatch.setattr(routes, "_sales_user", AsyncMock(side_effect=[
-        None, {"is_super_admin": False}, {"is_super_admin": True}, {"is_super_admin": True},
+        None, {"is_super_admin": False}, *([{"is_super_admin": True}] * 3),
     ]))
     monkeypatch.setattr(routes.db, "get_pool", lambda _app: Pool())
     monkeypatch.setattr(routes, "_iiko_next_check", 0.0)
@@ -151,6 +154,10 @@ def test_http_check_requires_superadmin_and_passes_exact_saved_mapping(monkeypat
             payload = {"restaurant_key": "fixture", "day": DAY.isoformat(), "category": "topping"}
             assert (await client.post(url, json=payload)).status == 403
             assert (await client.post(url, json=payload)).status == 403
+            probe.assert_not_called()
+            pause.assert_not_awaited()
+            paused = await client.post(url, json=payload)
+            assert paused.status == 429 and "МСК" in (await paused.json())["error"]
             probe.assert_not_called()
             result = await client.post(url, json=payload)
             assert result.status == 200 and result.headers["Cache-Control"] == "no-store"

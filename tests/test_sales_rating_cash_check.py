@@ -285,6 +285,22 @@ def test_real_catalogue_order_key_joins_two_reports_without_claiming_fiscal_rece
     assert [r["groupByRowFields"][-2:] for r in requests] == [
         ["DishId", "OpenHour"], [order_field, "PaymentType"],
     ]
+    requests.clear()
+    columns.extend([{"name": "Storned", "canGroup": True},
+                    {"name": "OrderDeleted", "canGroup": False}])
+    order_rows[0].update(Quantity=5, Storned=False)
+    order_rows.append(row(**{order_field: A, "DishId": P, "Quantity": -2, "OpenHour": 16, "Storned": True}))
+    details = rating.check("Беляево", "БЛ", DAY, {P}, MAPPING, breakdown=True)
+    assert details["quantity"] == 3 and details["cash_orders"] == 1
+    assert [(item["quantity"], item["status"]) for item in details["breakdown"]] == [
+        ("-2", {"Storned": "Да"}), ("5", {"Storned": "Нет"}),
+    ]
+    assert [r["groupByRowFields"][-2:] for r in requests] == [
+        ["OpenHour", "Storned"], [order_field, "PaymentType"],
+    ]
+    requests.clear()
+    order_rows.append(dict(order_rows[-1]))
+    assert rating.check("Беляево", "БЛ", DAY, {P}, MAPPING, breakdown=True) == {"outcome": "invalid_rows"}
     columns[2]["canGroup"] = False
     assert "receipt" in rating._fields(columns, SCOPE)[1]
 

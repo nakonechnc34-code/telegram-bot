@@ -1190,7 +1190,7 @@ test('Sales rating check runs on demand and displays the fresh result separately
       calls++;
       if(calls===1)return route.fulfill({status:429,json:{error:'Запросы к iiko на паузе до 12:00 МСК.'}});
       return route.fulfill({json:{outcome:'preview',quantity:10,breakdown:[
-        {product_id:'fixture-product',product_label:'Креветки',opening_hour:16,payment_types:['Карта','Наличные'],quantity:'10'}
+        {product_id:'fixture-product',product_label:'Креветки',opening_hour:16,payment_types:['Карта','Наличные'],quantity:'10',status:{Storned:'Да',OrderDeleted:'Нет'}}
       ]}});
     }
     const data=path==='/api/sales/dashboard'?{overview:{},imports:[]}:path==='/api/sales/order-type-settings'?{}:[];
@@ -1217,6 +1217,6 @@ test('Sales rating check runs on demand and displays the fresh result separately
   await expect(panel.getByRole('status')).toContainText('на паузе');
   await submit.click();
   await expect(panel.getByRole('status')).toHaveText('Свежий расчёт: 10 шт. Сохранённый рейтинг не изменён.');
-  await expect(panel.getByRole('row',{name:'Креветки 16:00 Карта + Наличные 10'})).toBeVisible();
+  await expect(panel.getByRole('row',{name:'Креветки 16:00 Карта + Наличные 10 Возврат: да · Заказ удалён: нет'})).toBeVisible();
   expect(calls).toBe(2);
 });

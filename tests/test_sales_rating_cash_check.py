@@ -237,7 +237,7 @@ def test_real_catalogue_order_key_joins_two_reports_without_claiming_fiscal_rece
 
     order_field = "UniqOrderId.Id"
     order_rows = [
-        row(**{order_field: A, "DishId": P, "Quantity": 3}),
+        row(**{order_field: A, "DishId": P, "Quantity": 3, "OpenHour": 16}),
         row(**{order_field: B, "DishId": P, "Quantity": 50}),
     ]
     pay_rows = [
@@ -275,6 +275,16 @@ def test_real_catalogue_order_key_joins_two_reports_without_claiming_fiscal_rece
     ]
     assert requests[0]["filters"][-1] == {"name": "DishId", "filterType": "IncludeValues", "values": [P]}
     assert all(f["name"] != "PaymentType" for f in requests[1]["filters"])
+    requests.clear()
+    columns.append({"name": "OpenHour", "displayName": "Час открытия", "canGroup": True})
+    diagnostic = rating.check("Беляево", "БЛ", DAY, {P}, MAPPING, breakdown=True)
+    assert diagnostic["quantity"] == result["quantity"]
+    assert diagnostic["breakdown"] == [
+        {"product_id": P, "opening_hour": 16, "payment_types": ["Карта на кассе", "Оплата кассы"], "quantity": "3"},
+    ]
+    assert [r["groupByRowFields"][-2:] for r in requests] == [
+        ["DishId", "OpenHour"], [order_field, "PaymentType"],
+    ]
     columns[2]["canGroup"] = False
     assert "receipt" in rating._fields(columns, SCOPE)[1]
 
@@ -289,3 +299,18 @@ def test_order_with_clearly_mixed_payments_returns_no_partial_quantity():
     ]}
     assert rating.join_reports(products, payments, fields=fields, mapping=MAPPING, selected={P},
                                day=DAY, scope=SCOPE) == {"outcome": "ambiguous_payments", "mixed": 1, "unmapped": 0}
+
+
+
+def test_manual_breakdown_groups_opening_hours_without_changing_quantity():
+    products = [dict(product(A, P, 1), OpenHour=16), dict(product(B, P, 2), OpenHour="16"),
+                dict(product(C, P, 1), OpenHour="20"), dict(product(C, Q, 2), OpenHour=None)]
+    payments = [payment(check, "Карта на кассе") for check in (A, B, C)]
+    result = rating.join_reports({"data": products}, {"data": payments},
+                                 fields={**FIELDS, "opening_hour": "OpenHour"}, mapping=MAPPING,
+                                 selected={P, Q}, day=DAY, scope=SCOPE, breakdown=True)
+    assert result["quantity"] == calculate(products, payments)["quantity"] == 6
+    assert [(r["product_id"], r["opening_hour"], r["quantity"]) for r in result["breakdown"]] == [
+        (P, 16, "3"), (P, 20, "1"), (Q, None, "2"),
+    ]
+    assert all(check not in repr(result) for check in (A, B, C))

@@ -1653,7 +1653,9 @@
             if(detail.hidden)return;
             for(const line of breakdown){
                 const row=document.createElement('tr');
-                for(const value of [line.product_label||line.product_id, line.payment_types.join(' + '), line.quantity]){
+                const hour=Number.isInteger(line.opening_hour)&&line.opening_hour>=0&&line.opening_hour<24
+                    ? String(line.opening_hour).padStart(2,'0')+':00' : '—';
+                for(const value of [line.product_label||line.product_id, hour, line.payment_types.join(' + '), line.quantity]){
                     const cell=document.createElement('td');
                     cell.textContent=value;
                     row.append(cell);
@@ -1827,8 +1829,8 @@
                     <button class="btn" type="submit" disabled>Сверить рейтинг</button>
                 </form><p class="section-note" role="status"></p>
                 <div class="table-wrap" data-rating-check-detail hidden>
-                    <p class="section-note">Только позиции, учтённые в свежем расчёте. Несколько кассовых способов в одном чеке показаны вместе.</p>
-                    <table class="data-table"><thead><tr><th scope="col">Товар</th><th scope="col">Тип оплаты</th><th scope="col">Количество</th></tr></thead><tbody></tbody></table>
+                    <p class="section-note">Только позиции свежего расчёта. Время — час открытия заказа; «—» означает, что iiko не вернул час. Несколько кассовых способов в одном чеке показаны вместе.</p>
+                    <table class="data-table"><thead><tr><th scope="col">Товар</th><th scope="col">Час открытия</th><th scope="col">Тип оплаты</th><th scope="col">Количество</th></tr></thead><tbody></tbody></table>
                 </div></details>`;
             const iikoEmergency=`<details id="sales-iiko-emergency"><summary>Экстренная синхронизация</summary>
                 <p class="section-note">Перезагружает выручку iiko за сегодня или прошлый день для одной или двух точек. За сегодня Sales не заменит данные пустым, неполным ответом или ответом с меньшей суммой.</p>

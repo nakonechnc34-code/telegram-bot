@@ -99,12 +99,19 @@ def _rows(report, day, scope):
         yield row
 
 
+def _opening_hour(value):
+    if type(value) is str and re.fullmatch(r"[0-9]{1,2}", value):
+        value = int(value)
+    return value if type(value) is int and 0 <= value <= 23 else None
+
+
 def join_reports(products, payments, *, fields, mapping, selected, day, scope, breakdown=False):
     """Sum products once per confirmed receipt or order with exclusively cash-channel payments."""
     receipt, product, quantity, payment = (fields[k] for k in ("receipt", "product_id", "quantity", "payment"))
     orders, methods = {}, {}
     seen = set()
     item_rows = {} if breakdown else None
+    hour_field = fields.get("opening_hour") if breakdown else None
     try:
         for row in _rows(products, day, scope):
             identity, pid = _id(row[receipt]), _id(row[product])
@@ -117,7 +124,8 @@ def join_reports(products, payments, *, fields, mapping, selected, day, scope, b
             seen.add((identity, pid))
             orders[identity] = orders.get(identity, Decimal(0)) + value
             if item_rows is not None:
-                item_rows.setdefault(identity, []).append((pid, value))
+                hour = _opening_hour(row.get(hour_field)) if hour_field else None
+                item_rows.setdefault(identity, []).append((pid, hour, value))
         for row in _rows(payments, day, scope):
             identity = _id(row[receipt])
             label = row[payment]
@@ -157,16 +165,17 @@ def join_reports(products, payments, *, fields, mapping, selected, day, scope, b
             if by_item_and_payment is not None:
                 # A purchase with multiple cash methods remains one set of items.
                 payment_types = tuple(sorted(labels))
-                for pid, value in item_rows[identity]:
-                    key = (pid, payment_types)
+                for pid, hour, value in item_rows[identity]:
+                    key = (pid, hour if hour is not None else 24, payment_types)
                     by_item_and_payment[key] = by_item_and_payment.get(key, Decimal(0)) + value
         elif "Зал" in channels:
             mixed += 1
     def with_breakdown(result):
         if by_item_and_payment is not None:
             result["breakdown"] = [
-                {"product_id": pid, "payment_types": list(payment_types), "quantity": format(value, "f")}
-                for (pid, payment_types), value in sorted(by_item_and_payment.items())
+                {"product_id": pid, "payment_types": list(payment_types), "quantity": format(value, "f"),
+                 **({"opening_hour": hour if hour < 24 else None} if hour_field else {})}
+                for (pid, hour, payment_types), value in sorted(by_item_and_payment.items())
             ]
         return result
 
@@ -221,7 +230,13 @@ def _check(name, code, day, selected, mapping, *, categories=None, breakdown=Fal
                 result["receipt_candidates"] = _receipt_candidates(columns)
             return result
         start = [sales.DAY_FIELD, *scope, fields["receipt"]]
-        product_query = sales._sales_query(day, day, scope, [*start, fields["product_id"]], [fields["quantity"]])
+        groups = [*start, fields["product_id"]]
+        if breakdown:
+            hour = sales._group_by_labels(columns, {"час открытия", "opening hour", "hour of opening"})
+            if hour and hour not in (*groups, fields["quantity"], fields["payment"], sales.NET_FIELD):
+                fields["opening_hour"] = hour
+                groups.append(hour)
+        product_query = sales._sales_query(day, day, scope, groups, [fields["quantity"]])
         product_query["filters"].append({"name": fields["product_id"], "filterType": "IncludeValues",
                                          "values": sorted(selected)})
         products = access.iiko_request(opener, 3, product_query, token, timeout=10)

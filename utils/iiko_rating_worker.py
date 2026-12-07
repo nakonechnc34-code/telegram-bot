@@ -55,9 +55,11 @@ def pick(cards, snapshots, now):
             if row is None or row["fingerprint"] != version:
                 return card, day, version
             checked, attempted = row["checked_at"], row.get("last_attempt_at")
-            if attempted and attempted > checked:
+            if attempted is not None and (checked is None or attempted > checked):
                 if now - attempted >= FAILED_RETRY:
                     due.append((attempted, card, version))
+            elif checked is None:
+                return card, day, version
             elif ttl is not None and now - checked >= ttl:
                 due.append((checked, card, version))
         if due:
@@ -106,7 +108,9 @@ async def run_once(pool, now=None):
         if not cards:
             return
         records = await conn.fetch("""
-            SELECT restaurant_key, sale_date, fingerprint, checked_at, last_attempt_at
+            -- asyncpg decodes -infinity as a naive datetime, unlike real timestamptz.
+            SELECT restaurant_key, sale_date, fingerprint,
+                   NULLIF(checked_at, '-infinity'::timestamptz) AS checked_at, last_attempt_at
             FROM sales_rating_daily_facts WHERE sale_date >= $1
         """, now.date() - timedelta(days=LOOKBACK-1))
         target = pick(cards, {(r["restaurant_key"], r["sale_date"]): r for r in records}, now)

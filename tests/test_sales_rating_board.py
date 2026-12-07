@@ -65,6 +65,16 @@ def test_failed_attempt_cools_down_one_restaurant_without_blocking_others():
     assert worker.pick(cards, snapshots, now + timedelta(minutes=5)) == (A, TODAY, "a")
 
 
+def test_first_failed_attempt_waits_but_does_not_block_the_rest_of_the_queue():
+    now = datetime(2026, 12, 5, 15, tzinfo=worker.CLOCK)
+    cards = [(A, "a"), (B, "b")]
+    snapshots = {(A["key"], TODAY): {"fingerprint": "a", "checked_at": None,
+                                     "last_attempt_at": now - timedelta(minutes=5)},
+                 (B["key"], TODAY): {"fingerprint": "b", "checked_at": now}}
+    assert worker.pick(cards, snapshots, now) == (A, TODAY - timedelta(days=1), "a")
+    assert worker.pick(cards, snapshots, now + timedelta(minutes=5)) == (A, TODAY, "a")
+
+
 def test_partial_is_not_a_final_total_and_stale_is_not_current():
     at = datetime(2026, 12, 5, 15, tzinfo=worker.CLOCK)
     day = at.date()
@@ -220,6 +230,25 @@ def test_board_reads_saved_quantities_and_versioned_goal_with_sales_scope(monkey
                 await worker.run_once(Pool(), now + timedelta(minutes=11))
                 partial = await client.post(url, headers=headers[1], json=dict(BODY,date_from=str(TODAY),date_to=str(TODAY)))
                 assert (await partial.json())["rows"][0]["confirmed_quantity"] == 8
+                # First request for a restaurant/day fails before there was a successful result.
+                await conn.execute("DELETE FROM sales_rating_daily_facts WHERE restaurant_key='t' AND sale_date=$1", TODAY)
+                await conn.execute("UPDATE sales_rating_worker_lease SET next_attempt=NOW()-interval '1 minute'")
+                check.side_effect = worker.ProbeHTTPError("test 503 on first request", status=503)
+                await worker.run_once(Pool(), now + timedelta(minutes=12))
+                check.assert_called_with("T", "t", TODAY, {"topping": {str(p)}}, MAP)
+                assert await conn.fetchval("""
+                    SELECT checked_at='-infinity'::timestamptz AND last_attempt_at IS NOT NULL
+                    FROM sales_rating_daily_facts WHERE restaurant_key='t' AND sale_date=$1
+                """, TODAY)
+                await conn.execute("UPDATE sales_rating_daily_facts SET last_attempt_at=$1 WHERE restaurant_key='t' AND sale_date=$2", now, TODAY)
+                await conn.execute("UPDATE sales_rating_worker_lease SET next_attempt=NOW()-interval '1 minute'")
+                check.side_effect = None
+                check.return_value = {"topping": {"outcome": "no_cash_receipts"}}
+                await worker.run_once(Pool(), now + timedelta(minutes=13))
+                assert await conn.fetchval("""
+                    SELECT quantities->>'topping'='0' AND checked_at=last_attempt_at
+                    FROM sales_rating_daily_facts WHERE restaurant_key='t' AND sale_date=$1
+                """, TODAY)
                 await conn.execute("UPDATE sales_order_type_settings SET mapping = '{\"Карта\":\"Киоск\"}'")
                 response = await client.post(url, headers=headers[1], json=BODY)
                 assert (await response.json())["rows"][0]["quantity"] is None

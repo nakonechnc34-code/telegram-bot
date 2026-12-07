@@ -1177,3 +1177,43 @@ test('Overview filter menus support keyboard, keep one menu open and fit phone s
   expect(bounds.x).toBeGreaterThanOrEqual(0);
   expect(bounds.x+bounds.width).toBeLessThanOrEqual(390);
 });
+
+test('Sales rating check runs on demand and displays the fresh result separately', async ({page})=>{
+  await page.addInitScript(()=>sessionStorage.setItem('wokker_sales_token','test-only-token'));
+  let superadmin=false, calls=0;
+  await page.route('**/api/sales/**', async route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==='/api/sales/me')return route.fulfill({json:{full_name:'Тест',can_check_iiko:superadmin}});
+    if(path==='/api/sales/iiko/configured-restaurants')return route.fulfill({json:{restaurants:[{name:'Тестовый ресторан',key:'fixture'}]}});
+    if(path==='/api/sales/iiko/rating-cash-check'){
+      expect(route.request().postDataJSON()).toEqual({restaurant_key:'fixture',day:'2026-12-06',category:'extras'});
+      calls++;
+      if(calls===1)return route.fulfill({status:429,json:{error:'Запросы к iiko на паузе до 12:00 МСК.'}});
+      return route.fulfill({json:{outcome:'preview',quantity:10}});
+    }
+    const data=path==='/api/sales/dashboard'?{overview:{},imports:[]}:path==='/api/sales/order-type-settings'?{}:[];
+    return route.fulfill({json:{success:true,data}});
+  });
+  const settings=page.locator('#sales-sidebar [data-view="settings"]');
+  const panel=page.locator('#sales-iiko-rating-check');
+  await page.goto('/sales.html');
+  await settings.click();
+  await expect(page.locator('#sales-settings-payments > summary')).toBeVisible();
+  await expect(panel).toHaveCount(0);
+  superadmin=true;
+  await page.reload();
+  await settings.click();
+  await page.locator('#sales-settings-iiko > summary').click();
+  await panel.locator('summary').click();
+  const submit=panel.getByRole('button',{name:'Сверить рейтинг'});
+  await expect(submit).toBeEnabled();
+  await panel.getByLabel('Ресторан').selectOption('fixture');
+  await panel.getByLabel('Закрытый день').fill('2026-12-06');
+  await panel.getByLabel('Категория').selectOption('extras');
+  expect(calls).toBe(0);
+  await submit.click();
+  await expect(panel.getByRole('status')).toContainText('на паузе');
+  await submit.click();
+  await expect(panel.getByRole('status')).toHaveText('Свежий расчёт: 10 шт. Сохранённый рейтинг не изменён.');
+  expect(calls).toBe(2);
+});

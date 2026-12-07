@@ -385,6 +385,9 @@ async def sales_iiko_rating_cash_check(request: web.Request) -> web.Response:
         return answer({"error": "Повтори проверку через минуту."}, 429)
     try:
         async with db.get_pool(request.app).acquire() as conn:
+            pause_until = await iiko_sales_resync.active_pause_until(conn)
+            if pause_until is not None:
+                return answer({"error": str(iiko_sales_resync.ResyncPaused(pause_until))}, 429)
             saved = await conn.fetchrow(ACTIVE_CARD_RESTAURANTS + " AND r.key = $1", key)
             if saved is None:
                 return answer({"error": "Ресторан закрыт либо его карточка iiko не настроена."}, 409)

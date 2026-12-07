@@ -1642,6 +1642,55 @@
             '<div class="sales-settings-body">'+body+'</div></details>';
     }
 
+    function bindRatingCashCheck() {
+        const panel=document.getElementById('sales-iiko-rating-check');
+        if(!panel)return;
+        const form=panel.querySelector('form'), result=panel.querySelector('[role="status"]');
+        const submit=form.querySelector('button'), restaurant=form.elements.restaurant_key;
+        const fields=[restaurant,form.elements.day,form.elements.category];
+        let loading=false, loaded=false;
+        panel.addEventListener('toggle',async()=>{
+            if(!panel.open||loading||loaded)return;
+            loading=true;
+            result.textContent='Загружаю рестораны…';
+            try {
+                const data=await apiFetch('/api/sales/iiko/configured-restaurants',{method:'POST',body:'{}'});
+                for(const item of data.restaurants || [])restaurant.add(new Option(item.name,item.key));
+                loaded=true;
+                submit.disabled=restaurant.options.length<2;
+                result.textContent=submit.disabled?'Нет ресторанов с настройками iiko.':'';
+            } catch(e) {result.textContent='Не удалось загрузить рестораны. Закрой и открой блок, чтобы повторить.';}
+            finally {loading=false;}
+        });
+        form.addEventListener('change',()=>{result.textContent='';});
+        form.addEventListener('submit',async event=>{
+            event.preventDefault();
+            if(submit.disabled)return;
+            const body=Object.fromEntries(new FormData(form));
+            submit.disabled=true;
+            fields.forEach(el=>{el.disabled=true;});
+            result.textContent='Сверяю с iiko…';
+            try {
+                const data=await apiFetch('/api/sales/iiko/rating-cash-check',{method:'POST',body:JSON.stringify(body)});
+                let label;
+                if(data.outcome==='preview'&&Number.isInteger(data.quantity))label='Свежий расчёт: '+data.quantity+' шт.';
+                else if(data.outcome==='ambiguous_payments'){
+                    label='Не все оплаты удалось отнести к каналу.';
+                    if(Number.isInteger(data.confirmed_quantity))label+=' Подтверждено: '+data.confirmed_quantity+' шт.';
+                } else if(data.outcome==='no_cash_receipts') label='Подтверждённых кассовых продаж нет.';
+                else if(data.outcome==='no_product_rows') label='iiko не вернула строки выбранных товаров. Ноль не подтверждён.';
+                else if(data.outcome==='not_configured') label='Не настроены товары категории или кассовые способы оплаты.';
+                else label='Свежий итог не подтверждён.';
+                result.textContent=label+' Сохранённый рейтинг не изменён.';
+            } catch(e) {
+                result.textContent=e.message==='error'?'Не удалось выполнить сверку.':e.message;
+            } finally {
+                fields.forEach(el=>{el.disabled=false;});
+                submit.disabled=false;
+            }
+        });
+    }
+
     function bindEmergencySync() {
         const panel=document.getElementById('sales-iiko-emergency');
         if(!panel)return;
@@ -1752,6 +1801,14 @@
                 <label>Закрытый день <input type="date" name="day" required></label> <button class="btn" type="submit">Получить выручку iiko</button> <button class="btn" type="submit" value="breakdown">Показать по часам и оплатам</button> <button class="btn" type="submit" value="receipt-metrics">Проверить чеки и скидки</button> <button class="btn" type="submit" value="receipt-import" formnovalidate>Проверить автоимпорт чеков за сегодня</button>
                 <p class="section-note" id="sales-iiko-source-result" role="status"></p><div class="table-wrap" id="sales-iiko-source-breakdown" hidden></div></form></details>`;
             const iikoSavedOlap='<details><summary>Сохранённые OLAP-отчёты</summary><p class="section-note">Показывает названия шаблонов из iiko. Без загрузки продаж.</p><button class="btn" id="sales-iiko-saved-olap" type="button">Показать сохранённые отчёты</button><p class="section-note" id="sales-iiko-saved-olap-status" role="status"></p><ul id="sales-iiko-saved-olap-list" hidden></ul></details>';
+            const iikoRatingCheck=`<details id="sales-iiko-rating-check"><summary>Сверить рейтинг с iiko</summary>
+                <p class="section-note">Свежий расчёт для одного ресторана, одной категории и закрытого дня. Не меняет сохранённый рейтинг.</p>
+                <form>
+                    <label>Ресторан <select name="restaurant_key" required><option value="">Выбери ресторан</option></select></label>
+                    <label>Закрытый день <input type="date" name="day" required></label>
+                    <label>Категория <select name="category" required><option value="starters">Закуски</option><option value="extras">Допы</option><option value="topping">Топпинг</option><option value="lemonades">Лимонады</option></select></label>
+                    <button class="btn" type="submit" disabled>Сверить рейтинг</button>
+                </form><p class="section-note" role="status"></p></details>`;
             const iikoEmergency=`<details id="sales-iiko-emergency"><summary>Экстренная синхронизация</summary>
                 <p class="section-note">Перезагружает выручку iiko за сегодня или прошлый день для одной или двух точек. За сегодня Sales не заменит данные пустым, неполным ответом или ответом с меньшей суммой.</p>
                 <p class="section-note" data-resync-pause aria-live="polite"></p>
@@ -1766,7 +1823,7 @@
                     <button class="btn btn-primary" type="button" data-resync-apply disabled>Подтвердить замену</button></div></details>`;
             const iikoPanel=state.canCheckIiko?salesSettingsCard('sales-settings-iiko','↻','Подключение iiko',
                 'Доступ к iiko, выручка по точкам и исправление прошлых дней.',
-                '<p class="section-note">Эти проверки не загружают продажи и не меняют данные.</p><button class="btn btn-primary" id="sales-iiko-check" type="button">Проверить доступ к iiko</button><p class="section-note" id="sales-iiko-check-status" role="status"></p><details><summary>Диагностика соединения</summary><p class="section-note">Без прокси показываем два замера: отдельный DNS/TCP/TLS и штатное подключение Sales. Проверка не отправляет ключи и не загружает продажи. HTTP-ответ не подтверждает доступ к API.</p><button class="btn" id="sales-iiko-transport" type="button">Сравнить соединения</button><p class="section-note" id="sales-iiko-transport-status" role="status"></p></details>'+iikoSavedOlap+iikoSourcePreview+iikoEmergency):'';
+                '<p class="section-note">Эти проверки не загружают продажи и не меняют данные.</p><button class="btn btn-primary" id="sales-iiko-check" type="button">Проверить доступ к iiko</button><p class="section-note" id="sales-iiko-check-status" role="status"></p><details><summary>Диагностика соединения</summary><p class="section-note">Без прокси показываем два замера: отдельный DNS/TCP/TLS и штатное подключение Sales. Проверка не отправляет ключи и не загружает продажи. HTTP-ответ не подтверждает доступ к API.</p><button class="btn" id="sales-iiko-transport" type="button">Сравнить соединения</button><p class="section-note" id="sales-iiko-transport-status" role="status"></p></details>'+iikoSavedOlap+iikoSourcePreview+iikoRatingCheck+iikoEmergency):'';
             const mailPanel=state.canCheckIiko?salesSettingsCard('sales-settings-daily-report','✉','Письмо с товарооборотом',
                 'Получатели отчёта за вчера. Плановое время: 10:00 МСК.',
                 '<form id="sales-daily-report-form" hidden><label for="sales-daily-report-recipients">Получатели</label>'+
@@ -1823,6 +1880,7 @@
             bindRatingGoalSettings(goalFields);
             bindRatingProductSettings();
             bindEmergencySync();
+            bindRatingCashCheck();
             const iikoButton=document.getElementById('sales-iiko-check');
             if(iikoButton)iikoButton.addEventListener('click',async()=>{
                 const result=document.getElementById('sales-iiko-check-status');

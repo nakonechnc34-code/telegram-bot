@@ -1646,6 +1646,21 @@
         const panel=document.getElementById('sales-iiko-rating-check');
         if(!panel)return;
         const form=panel.querySelector('form'), result=panel.querySelector('[role="status"]');
+        const rows=panel.querySelector('tbody'), detail=panel.querySelector('[data-rating-check-detail]');
+        function showBreakdown(breakdown){
+            rows.replaceChildren();
+            detail.hidden=!Array.isArray(breakdown)||!breakdown.length;
+            if(detail.hidden)return;
+            for(const line of breakdown){
+                const row=document.createElement('tr');
+                for(const value of [line.product_label||line.product_id, line.payment_types.join(' + '), line.quantity]){
+                    const cell=document.createElement('td');
+                    cell.textContent=value;
+                    row.append(cell);
+                }
+                rows.append(row);
+            }
+        }
         const submit=form.querySelector('button'), restaurant=form.elements.restaurant_key;
         const fields=[restaurant,form.elements.day,form.elements.category];
         let loading=false, loaded=false;
@@ -1662,7 +1677,7 @@
             } catch(e) {result.textContent='Не удалось загрузить рестораны. Закрой и открой блок, чтобы повторить.';}
             finally {loading=false;}
         });
-        form.addEventListener('change',()=>{result.textContent='';});
+        form.addEventListener('change',()=>{result.textContent='';showBreakdown();});
         form.addEventListener('submit',async event=>{
             event.preventDefault();
             if(submit.disabled)return;
@@ -1670,6 +1685,7 @@
             submit.disabled=true;
             fields.forEach(el=>{el.disabled=true;});
             result.textContent='Сверяю с iiko…';
+            showBreakdown();
             try {
                 const data=await apiFetch('/api/sales/iiko/rating-cash-check',{method:'POST',body:JSON.stringify(body)});
                 let label;
@@ -1682,6 +1698,7 @@
                 else if(data.outcome==='not_configured') label='Не настроены товары категории или кассовые способы оплаты.';
                 else label='Свежий итог не подтверждён.';
                 result.textContent=label+' Сохранённый рейтинг не изменён.';
+                showBreakdown(data.breakdown);
             } catch(e) {
                 result.textContent=e.message==='error'?'Не удалось выполнить сверку.':e.message;
             } finally {
@@ -1808,7 +1825,11 @@
                     <label>Закрытый день <input type="date" name="day" required></label>
                     <label>Категория <select name="category" required><option value="starters">Закуски</option><option value="extras">Допы</option><option value="topping">Топпинг</option><option value="lemonades">Лимонады</option></select></label>
                     <button class="btn" type="submit" disabled>Сверить рейтинг</button>
-                </form><p class="section-note" role="status"></p></details>`;
+                </form><p class="section-note" role="status"></p>
+                <div class="table-wrap" data-rating-check-detail hidden>
+                    <p class="section-note">Только позиции, учтённые в свежем расчёте. Несколько кассовых способов в одном чеке показаны вместе.</p>
+                    <table class="data-table"><thead><tr><th scope="col">Товар</th><th scope="col">Тип оплаты</th><th scope="col">Количество</th></tr></thead><tbody></tbody></table>
+                </div></details>`;
             const iikoEmergency=`<details id="sales-iiko-emergency"><summary>Экстренная синхронизация</summary>
                 <p class="section-note">Перезагружает выручку iiko за сегодня или прошлый день для одной или двух точек. За сегодня Sales не заменит данные пустым, неполным ответом или ответом с меньшей суммой.</p>
                 <p class="section-note" data-resync-pause aria-live="polite"></p>

@@ -125,6 +125,16 @@ def init_catalogue(app):
     app[_STATE] = {"lock": asyncio.Lock(), "data": None, "expires": 0.0, "retry": 0.0}
 
 
+def cached_product_label(app, product_id):
+    """Use already loaded catalogue metadata without another request to iiko."""
+    data = (app.get(_STATE) or {}).get("data") or {}
+    item = data.get(product_id)
+    if not item:
+        return None
+    name, code = item.get("name"), item.get("code")
+    return f"{name} · {code}" if name and code and name != code else name or code
+
+
 async def _catalogue(app):
     state = app[_STATE]
     async with state["lock"]:

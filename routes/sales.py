@@ -406,7 +406,12 @@ async def sales_iiko_rating_cash_check(request: web.Request) -> web.Response:
     _iiko_check_running = True
     try:
         result = await asyncio.to_thread(iiko_rating_cash_check.check, saved["iiko_name"].strip(),
-                                         saved["iiko_code"].strip(), day, {str(uid) for uid in items}, mapping)
+                                         saved["iiko_code"].strip(), day, {str(uid) for uid in items}, mapping,
+                                         breakdown=True)
+        for row in result.get("breakdown", ()):
+            label = sales_rating_products.cached_product_label(request.app, row["product_id"])
+            if label:
+                row["product_label"] = label
         return answer({"day": day.isoformat(), "restaurant_name": saved["name"], "category": category, **result})
     except iiko_probe.ProbeError:
         return answer({"error": "iiko не вернул данные для сверки. Продажи не изменились."}, 502)

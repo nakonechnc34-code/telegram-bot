@@ -60,6 +60,19 @@ def test_other_uncertain_payment_rows_are_not_ignored(label, amount, with_cash, 
     assert calculate([product(A, P, 2)], methods)["outcome"] == expected
 
 
+def test_diagnostic_breakdown_matches_total_without_exposing_receipt_ids():
+    products = [product(A, P, 2), product(A, Q, 3), product(B, P, 7), product(C, P, -1)]
+    payments = [payment(A, "Карта на кассе"), payment(A, "Оплата кассы"),
+                payment(B, "Агрегатор"), payment(C, "Карта на кассе")]
+    result = rating.join_reports({"data": products}, {"data": payments}, fields=FIELDS,
+                                 mapping=MAPPING, selected={P, Q}, day=DAY, scope=SCOPE, breakdown=True)
+    assert result == {"outcome": "preview", "quantity": 4, "cash_receipts": 2, "breakdown": [
+        {"product_id": P, "payment_types": ["Карта на кассе"], "quantity": "-1"},
+        {"product_id": P, "payment_types": ["Карта на кассе", "Оплата кассы"], "quantity": "2"},
+        {"product_id": Q, "payment_types": ["Карта на кассе", "Оплата кассы"], "quantity": "3"},
+    ]}
+
+
 def test_mixed_and_unknown_never_publish_guessed_quantities():
     p = [product(A, P, 8), product(B, P, 2), product(C, P, 4)]
     methods = [payment(A, "Карта на кассе"), payment(A, "Приложение"), payment(B, "Новый метод"),
@@ -133,7 +146,9 @@ def test_http_check_requires_superadmin_and_passes_exact_saved_mapping(monkeypat
             assert "order_type_settings" in query
             return '{"Карта на кассе":"Зал","Наличные":"Киоск"}'
 
-    probe = Mock(return_value={"outcome": "preview", "quantity": 6, "cash_receipts": 2})
+    probe = Mock(return_value={"outcome": "preview", "quantity": 6, "cash_receipts": 2, "breakdown": [
+        {"product_id": P, "payment_types": ["Карта на кассе"], "quantity": "6"},
+    ]})
     pause_until = Clock.now(routes.ZoneInfo("Europe/Moscow"))
     pause = AsyncMock(side_effect=[pause_until, None])
     monkeypatch.setattr(routes.iiko_sales_resync, "active_pause_until", pause)
@@ -148,6 +163,7 @@ def test_http_check_requires_superadmin_and_passes_exact_saved_mapping(monkeypat
 
     async def scenario():
         app = web.Application()
+        app[routes.sales_rating_products._STATE] = {"data": {P: {"name": "Креветки", "code": "23"}}}
         app.add_routes(routes.routes)
         async with TestClient(TestServer(app)) as client:
             url = "/api/sales/iiko/rating-cash-check"
@@ -161,10 +177,13 @@ def test_http_check_requires_superadmin_and_passes_exact_saved_mapping(monkeypat
             probe.assert_not_called()
             result = await client.post(url, json=payload)
             assert result.status == 200 and result.headers["Cache-Control"] == "no-store"
-            assert (await result.json())["quantity"] == 6
+            body = await result.json()
+            assert body["quantity"] == 6
+            assert body["breakdown"] == [{"product_id": P, "payment_types": ["Карта на кассе"],
+                                         "quantity": "6", "product_label": "Креветки · 23"}]
             assert (await client.post(url, json=payload)).status == 429
             probe.assert_called_once_with("Беляево", "БЛ", DAY, {P, Q},
-                                          {"Карта на кассе": "Зал", "Наличные": "Киоск"})
+                                          {"Карта на кассе": "Зал", "Наличные": "Киоск"}, breakdown=True)
     asyncio.run(scenario())
 
 

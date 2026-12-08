@@ -1243,6 +1243,45 @@ def test_today_pace_uses_the_same_minute_but_separate_basis_per_channel(monkeypa
             assert (await get(restaurant_keys=["secret"]))[0] == 403
             _, data = await get(date_from=str(refs[0]), date_to=str(refs[0]))
             assert not data["intraday"]
+
+            async def replace_with_excel(ref, *, wrong_day=False):
+                # Match what the standard import does when it replaces a point/day.
+                await conn.execute("DELETE FROM sales_records WHERE restaurant_key='a' AND sale_date=$1",ref)
+                stamp = datetime.combine(ref + timedelta(days=0 if wrong_day else 1), now.timetz())
+                import_id = await conn.fetchval("""
+                    INSERT INTO sales_imports(restaurant_key,filename,file_path,status,processed_at)
+                    VALUES('a','iiko-daily.xlsx','test-only','completed',$1) RETURNING id
+                """, stamp)
+                await sales._save_records(conn, import_id, "a", [
+                    dict(bucket(13,"cash",100),sale_date=ref,source_restaurant="A"),
+                    dict(bucket(14,"app",100),sale_date=ref,source_restaurant="A"),
+                    dict(bucket(13,"delivery",200),sale_date=ref,source_restaurant="A"),
+                ])
+                return import_id
+
+            await replace_with_excel(refs[0])
+            await replace_with_excel(refs[1],wrong_day=True)
+            _, data = await get()
+            pace = data["restaurants"][0]["pace"]
+            assert pace["history_days"] == pace["history_excel_days"] == 1
+            assert pace["plan_to_now"] is None
+
+            import_id = await replace_with_excel(refs[1])
+            _, data = await get()
+            pace = data["restaurants"][0]["pace"]
+            assert pace["history_days"] == pace["history_excel_days"] == 2
+            assert pace["actual"] == 380000 and pace["as_of"] == "14:37"
+            assert pace["plan_to_now"] == 404166.66
+            _, data = await get(channel="all")
+            assert data["restaurants"][0]["pace"]["plan_to_now"] == 542500
+
+            await sales._save_records(conn,import_id,"a",[
+                dict(bucket(13,"cash",100),sale_date=refs[1],source_restaurant="A")
+            ])
+            _, data = await get()
+            assert data["restaurants"][0]["pace"]["history_days"] == 1
+            assert data["restaurants"][0]["pace"]["plan_to_now"] is None
+
         finally:
             await conn.execute(f'DROP SCHEMA "{schema}" CASCADE')
             await conn.close()

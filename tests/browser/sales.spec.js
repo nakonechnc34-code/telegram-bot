@@ -1221,7 +1221,7 @@ test('Sales rating check runs on demand and displays the fresh result separately
   expect(calls).toBe(2);
 });
 
-test('Today hall tracks the saved iiko minute instead of comparing to the end of day', async ({page})=>{
+test('Today uses matching pace and snapshot in both plan modes', async ({page})=>{
   await page.addInitScript(()=>sessionStorage.setItem('wokker_sales_token','test-only-token'));
   await page.clock.install({time:new Date('2026-12-08T11:37:00Z')});
   let calls=0;
@@ -1230,11 +1230,13 @@ test('Today hall tracks the saved iiko minute instead of comparing to the end of
     if(path==='/api/sales/me')return route.fulfill({json:{full_name:'Тест'}});
     if(path==='/api/sales/plans'){
       calls++;
-      expect(route.request().postDataJSON()).toMatchObject({channel:'hall',date_from:'2026-12-08',date_to:'2026-12-08'});
+      const request=route.request().postDataJSON();
+      expect(request).toMatchObject({date_from:'2026-12-08',date_to:'2026-12-08'});
+      const all=request.channel==='all';
       const plan=[...Array(24)].map((_,h)=>h===13?210000:0);
-      return route.fulfill({json:{success:true,data:{intraday:true,hall_configured:true,days:1,restaurants:[
-        {key:'a',name:'Беляево',plan:500000,plan_days:1,actual:218000,actual_days:1,
-          pace:{history_days:3,actual:218000,plan_to_now:210000,as_of:calls>1?'14:32':'14:31',hourly_plan:plan}},
+      return route.fulfill({json:{success:true,data:{intraday:true,hall_configured:true,pace_ready:true,days:1,restaurants:[
+        {key:'a',name:'Беляево',plan:all?800000:500000,plan_days:1,actual:all?300000:218000,actual_days:1,
+          pace:{history_days:3,actual:all?300000:218000,plan_to_now:all?375000:210000,as_of:calls>1?'14:32':'14:31',hourly_plan:plan}},
         {key:'b',name:'ЦДМ',plan:500000,plan_days:1,actual:0,actual_days:1,
           pace:{history_days:1,as_of:'14:30',actual:0,plan_to_now:null}}
       ]}}});
@@ -1248,9 +1250,12 @@ test('Today hall tracks the saved iiko minute instead of comparing to the end of
   const result=page.getByRole('row').filter({hasText:'Беляево'});
   await expect(result).toContainText('Опережает · 103.8%');
   await expect(result).toContainText('на 14:31 МСК');
-  await expect(page.getByRole('row').filter({hasText:'ЦДМ'})).toContainText('Недостаточно данных');
+  await expect(page.getByRole('row').filter({hasText:'ЦДМ'})).toContainText('1 из 3 полных дней · нужно 2');
   await result.getByText('План по часам').click();
   await page.clock.fastForward(61000);
   await expect(result).toContainText('на 14:32 МСК');
   await expect(result.locator('details[open]')).toBeVisible();
+  await page.locator('#exec-plan-channel').selectOption('all');
+  await expect(page.getByRole('heading',{name:'Темп дневного плана · все каналы'})).toBeVisible();
+  await expect(result).toContainText('Отстаёт · 80.0%');
 });

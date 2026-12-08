@@ -1126,7 +1126,7 @@ def test_telegram_schedule_separates_save_test_enable_and_sends_once(monkeypatch
     asyncio.run(scenario())
 
 
-def test_today_hall_uses_the_minute_of_the_same_snapshot(monkeypatch):
+def test_today_pace_uses_the_same_minute_but_separate_basis_per_channel(monkeypatch):
     from datetime import timedelta
     from decimal import Decimal
     from utils import iiko_sales_worker
@@ -1170,6 +1170,8 @@ def test_today_hall_uses_the_minute_of_the_same_snapshot(monkeypatch):
                 VALUES (1,'{}','["cash","app"]');
                 INSERT INTO sales_hall_daily_plans (restaurant_key,plan_date,amount,updated_by)
                 VALUES ('a','2026-12-08',500000,1),('b','2026-12-08',500000,1);
+                INSERT INTO sales_daily_plans (restaurant_key,plan_date,amount,updated_by)
+                VALUES ('a','2026-12-08',600000,1);
             """)
 
             def bucket(hour, method, amount):
@@ -1184,7 +1186,7 @@ def test_today_hall_uses_the_minute_of_the_same_snapshot(monkeypatch):
             for ref in refs[:2]:
                 stamp = datetime.combine(ref+timedelta(days=1), now.timetz())
                 await save("a", ref, [bucket(13,"cash",100),bucket(14,"app",100),
-                                      bucket(13,"delivery",90000)], stamp)
+                                      bucket(13,"delivery",200)], stamp)
             await save("a", refs[2], [bucket(13,"cash",10000)],
                        datetime.combine(refs[2], now.timetz()))
             live = [bucket(13,"cash",200000),bucket(14,"app",180000),
@@ -1223,6 +1225,18 @@ def test_today_hall_uses_the_minute_of_the_same_snapshot(monkeypatch):
             assert pace["history_days"] == 2 and sum(pace["hourly_plan"]) == 500000
             assert rows["b"]["pace"]["actual"] == 0
             assert rows["b"]["pace"]["plan_to_now"] is None
+            _, data = await get(channel="all")
+            assert data["intraday"] and data["pace_ready"]
+            full = data["restaurants"][0]
+            assert full["plan"] == 600000 and full["pace"]["as_of"] == "14:31"
+            assert full["pace"]["actual"] == 470000 and full["pace"]["plan_to_now"] == 527500
+            assert sum(full["pace"]["hourly_plan"]) == 600000
+            await conn.execute("UPDATE sales_order_type_settings SET hall_methods='[]'")
+            _, data = await get()
+            assert not data["pace_ready"] and data["restaurants"][0]["pace"] is None
+            _, data = await get(channel="all")
+            assert data["pace_ready"] and data["restaurants"][0]["pace"]["actual"] == 470000
+            await conn.execute("""UPDATE sales_order_type_settings SET hall_methods='["cash","app"]'""")
             assert await save("a", day, live, now) == "unchanged"
             _, data = await get()
             assert data["restaurants"][0]["pace"]["as_of"] == "14:37"

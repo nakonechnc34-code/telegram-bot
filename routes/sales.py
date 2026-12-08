@@ -1607,10 +1607,10 @@ async def _sales_month_plan(conn, table, hall_methods, month, end, today, key, a
     }}, headers={"Cache-Control": "no-store"})
 
 
-async def _sales_hourly_hall_pace(conn, rows, now, hall):
+async def _sales_hourly_pace(conn, rows, now, methods):
     """Use only dated iiko snapshots. An Excel upload time is not a sales cutoff."""
     keys = [row["key"] for row in rows]
-    if not keys or not hall:
+    if not keys or methods == []:
         return {}
     day = now.date()
     ref_days = reference_dates(day)
@@ -1618,8 +1618,8 @@ async def _sales_hourly_hall_pace(conn, rows, now, hall):
         SELECT s.restaurant_key, s.sale_date, COALESCE(s.observed_at,si.processed_at) AS observed_at,
                CASE WHEN (sr.extra_data->>'opening_hour') ~ '^(?:[0-9]|1[0-9]|2[0-3])$'
                     THEN (sr.extra_data->>'opening_hour')::int END AS hour,
-               COALESCE(SUM(sr.total_amount) FILTER (WHERE sr.payment_method=ANY($3::text[])),0) AS amount,
-               BOOL_OR(sr.payment_method=ANY($3::text[])) AS has_hall
+               COALESCE(SUM(sr.total_amount) FILTER (WHERE $3::text[] IS NULL OR sr.payment_method=ANY($3::text[])),0) AS amount,
+               BOOL_OR($3::text[] IS NULL OR sr.payment_method=ANY($3::text[])) AS in_scope
         FROM sales_iiko_snapshots s
         JOIN sales_imports si ON si.id=s.import_id AND si.status='completed'
         JOIN sales_records sr ON sr.import_id=s.import_id AND sr.sale_date=s.sale_date
@@ -1627,7 +1627,7 @@ async def _sales_hourly_hall_pace(conn, rows, now, hall):
         WHERE s.restaurant_key=ANY($1::text[]) AND s.sale_date=ANY($2::date[])
         GROUP BY s.restaurant_key,s.sale_date,COALESCE(s.observed_at,si.processed_at),hour
         ORDER BY s.restaurant_key,s.sale_date,hour
-    """, keys, [day, *ref_days], hall)
+    """, keys, [day, *ref_days], methods)
     snapshots = {}
     for bucket in buckets:
         key = (bucket["restaurant_key"], bucket["sale_date"])
@@ -1642,7 +1642,7 @@ async def _sales_hourly_hall_pace(conn, rows, now, hall):
                 continue
             if source[0]["observed_at"].astimezone(now.tzinfo).date() <= ref:
                 continue  # An intraday snapshot doesn't prove the day was complete.
-            if any(part["hour"] is None and part["has_hall"] for part in source):
+            if any(part["hour"] is None and part["in_scope"] for part in source):
                 continue
             volumes = [0] * 24
             for part in source:
@@ -1655,7 +1655,7 @@ async def _sales_hourly_hall_pace(conn, rows, now, hall):
         live = snapshots.get((key, day), [])
         stamp = live[0]["observed_at"].astimezone(now.tzinfo) if live and live[0]["observed_at"] else None
         if stamp and stamp.date() == day and stamp <= now and not any(
-            part["has_hall"] and (part["hour"] is None or part["hour"] > stamp.hour) for part in live
+            part["in_scope"] and (part["hour"] is None or part["hour"] > stamp.hour) for part in live
         ):
             pace["as_of"] = stamp.strftime("%H:%M")
             pace["actual"] = float(sum(part["amount"] for part in live))
@@ -1702,7 +1702,8 @@ async def sales_plans(request: web.Request) -> web.Response:
     days = (end-start).days+1
     hall_configured = False
     now = datetime.now(ZoneInfo("Europe/Moscow"))
-    intraday = action == "get" and channel == "hall" and start == end == now.date()
+    intraday = action == "get" and start == end == now.date()
+    pace_ready = False
     pace = {}
     try:
         async with db.get_pool(request.app).acquire() as conn:
@@ -1754,13 +1755,15 @@ async def sales_plans(request: web.Request) -> web.Response:
                   AND (COALESCE(r.force_status, 'open') <> 'closed' OR (NOT $5::boolean AND a.restaurant_key IS NOT NULL))
                 ORDER BY r.name
             """, start, end, scoped, hall, intraday)
-            if intraday and hall_configured:
-                pace = await _sales_hourly_hall_pace(conn, rows, now, hall)
+            if intraday:
+                pace_ready = channel == "all" or (hall_configured and bool(hall))
+                if pace_ready:
+                    pace = await _sales_hourly_pace(conn, rows, now, hall)
     except UndefinedTableError:
         return web.json_response({"error": "Требуется миграция планов Sales"}, status=503)
     return web.json_response({"success": True, "data": {
         "date_from": str(start), "date_to": str(end), "days": days,
-        "hall_configured": hall_configured, "intraday": intraday, "can_edit": bool(user.get("is_super_admin")),
+        "hall_configured": hall_configured, "intraday": intraday, "pace_ready": pace_ready, "can_edit": bool(user.get("is_super_admin")),
         "restaurants": [{"key": row["key"], "name": row["name"],
             "plan": float(row["plan"]) if row["plan"] is not None else None,
             "plan_days": int(row["plan_days"] or 0),

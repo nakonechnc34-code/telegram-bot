@@ -1047,8 +1047,62 @@
         bar.hidden=true;apply();
     }
 
+    function renderHourlyHallRows(rows, configured){
+        const value=n=>n==null?'—':money(n);
+        if(!configured)return '<tr><td colspan="5">Настройте состав зала, чтобы увидеть темп плана.</td></tr>';
+        return rows.map(r=>{
+            const p=r.pace||{}, goal=p.plan_to_now, fact=p.actual;
+            const comparable=goal>0 && fact!=null;
+            const diff=comparable?Math.round((fact-goal)*100)/100:null;
+            const status= r.plan==null?'План не задан'
+                : r.plan===0?'План равен нулю'
+                : p.history_days<2 || !r.pace?'Недостаточно данных за прошлые недели'
+                : !p.as_of?'Нет подтверждённого снимка iiko на сегодня'
+                : !comparable?'План к этому времени равен нулю'
+                : diff<0?'Отстаёт':diff>0?'Опережает':'По плану';
+            const hours=(p.hourly_plan||[]).map((amount,h)=>({amount,h})).filter(item=>item.amount>0);
+            const breakdown=hours.length?'<details data-pace-key="'+esc(r.key)+'"><summary>План по часам</summary><ul>'+hours.map(({amount,h})=>'<li>'+String(h).padStart(2,'0')+':00 · '+value(amount)+'</li>').join('')+'</ul></details>':'';
+            return '<tr><th scope="row">'+esc(r.name)+'</th><td>'+value(r.plan)+breakdown+'</td><td>'+value(goal)+'</td><td>'+value(fact??r.actual)+(p.as_of?' <small>на '+esc(p.as_of)+' МСК</small>':'')+'</td><td class="'+(diff==null||diff===0?'':diff<0?'negative':'positive')+'">'+status+
+                (comparable?' · '+(100*fact/goal).toFixed(1)+'% · '+(diff>0?'+':'')+value(diff):'')+'</td></tr>';
+        }).join('')||'<tr><td colspan="5">Нет ресторанов для выбранных условий</td></tr>';
+    }
+
+    function watchHourlyHallPlans(params, requestId, revision){
+        liveTurnoverTimer=setTimeout(async()=>{
+            if(requestId!==state.dashboardRequest||state.view!=='plans'||!state.token||DOM.workspace.hidden)return;
+            if(document.hidden){watchHourlyHallPlans(params,requestId,revision);return;}
+            const controller=new AbortController();
+            liveTurnoverController=controller;
+            const deadline=setTimeout(()=>controller.abort(),15000);
+            try{
+                const res=await apiFetch('/api/sales/plans',{method:'POST',signal:controller.signal,body:JSON.stringify(params)});
+                if(controller.signal.aborted||requestId!==state.dashboardRequest)return;
+                if(!res.data?.intraday){void renderExecutivePlans();return;}
+                const {restaurants,hall_configured}=res.data;
+                const current=JSON.stringify([restaurants,hall_configured]);
+                if(current!==revision){
+                    const body=document.querySelector('#exec-plan-table tbody');
+                    const opened=new Set([...body.querySelectorAll('details[open]')].map(e=>e.dataset.paceKey));
+                    body.innerHTML=renderHourlyHallRows(restaurants,hall_configured);
+                    body.querySelectorAll('details').forEach(e=>{e.open=opened.has(e.dataset.paceKey);});
+                    revision=current;
+                }
+                document.getElementById('exec-pace-error').textContent='';
+            }catch(_){
+                const note=document.getElementById('exec-pace-error');
+                if(note&&requestId===state.dashboardRequest)note.textContent='Не удалось обновить. Показан последний полученный снимок.';
+            }finally{
+                clearTimeout(deadline);
+                if(liveTurnoverController===controller){
+                    liveTurnoverController=null;
+                    if(requestId===state.dashboardRequest)watchHourlyHallPlans(params,requestId,revision);
+                }
+            }
+        },60000);
+    }
+
     async function renderExecutivePlans(){
-        const requestId=++state.dashboardRequest;
+        const requestId=invalidateDashboardRequest();
         dashboardDateRange();
         const from=DOM.dateFrom.value,to=DOM.dateTo.value;
         DOM.content.innerHTML='<div class="intro"><div><h2>План-факт</h2><p>Дневные планы и фактические продажи из отчётов iiko.</p></div></div><section class="panel"><div class="loading">Загрузка планов…</div></section>';
@@ -1062,7 +1116,8 @@
             state.activeRestaurants=directory.data||[];
             state.restaurants=[...new Map([...state.activeRestaurants,...(historic.data||[])].map(r=>[r.key,r])).values()];
             syncTerritoryOptions();
-            const channel=state.planChannel||'all';
+            const today=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Moscow'}).format(new Date());
+            const channel=state.planChannel||(from===to&&from===today?'hall':'all');
             const params={action:'get',channel,date_from:from,date_to:to,restaurant_key:singleRestaurantKey(),restaurant_keys:effectiveRestaurantKeys()};
             const res=await apiFetch('/api/sales/plans',{method:'POST',body:JSON.stringify(params)});
             if(state.view!=='plans'||requestId!==state.dashboardRequest)return;
@@ -1086,16 +1141,18 @@
             DOM.content.innerHTML='<div class="intro"><div><h2>План-факт</h2><p>'+esc(formatDate(from)+' — '+formatDate(to))+' · Факт по загруженным данным</p></div></div>'+
                 '<section class="panel"><label>Вид плана <select id="exec-plan-channel" class="form-input"><option value="all">Весь ТО</option><option value="hall">Зал</option></select></label></section>'+
                 (data.can_edit?'<section class="panel"><h3>Распределить месячный план</h3><p class="section-note">Выберите ресторан и задайте сумму на месяц. Расчёт ничего не сохраняет.</p><form id="exec-plan-month" class="executive-compare-controls"><label>Ресторан<select class="form-input" id="exec-plan-month-restaurant" required></select></label><label>Месяц<input type="month" class="form-input" id="exec-plan-month-date" min="2000-01" max="2100-12" required></label><label>План на месяц, ₽<input class="form-input" id="exec-plan-month-amount" type="number" min="0" max="999999999999.99" step="0.01" required></label><button class="btn btn-primary" type="submit">Рассчитать по дням</button></form><div id="exec-plan-month-preview" aria-live="polite"></div></section>':'')+
+                (data.intraday?'<section class="panel"><h3>Темп дневного плана · зал</h3><p class="section-note">План к минуте снимка iiko, накопительно за день. Почасовые доли по тому же дню недели за последние три недели.</p><p id="exec-pace-error" class="section-note" role="status"></p><div class="table-wrap executive-table"><table class="table" id="exec-plan-table"><thead><tr><th>Ресторан</th><th>План на день</th><th>План к этому времени</th><th>Факт</th><th>Темп</th></tr></thead><tbody>'+renderHourlyHallRows(rows,data.hall_configured)+'</tbody></table></div></section>':
                 '<section class="executive-section-metrics v47-plan-summary">'+tile('План',value(planAll),'План выбранного периода')+tile('Факт',value(actualAll),factNote)+tile('Выполнение',totalPercent==null?'—':totalPercent.toFixed(1)+'%',fullFact?'От установленного плана':'Не хватает данных',tone(totalDifference))+tile('Отклонение',value(totalDifference),'Факт минус план',tone(totalDifference))+'</section>'+
                 '<section class="panel v47-analytics-visual"><h3>Выполнение по ресторанам</h3><p class="section-note">'+esc(factNote)+'. Выполнение и отклонение показаны только при наличии плана и факта за каждый выбранный день. Факт текущего дня может измениться.</p><div class="v47-analysis-bars">'+(bars||'<p class="section-note">Нет ресторанов для выбранных условий</p>')+'</div></section>'+
                 '<section class="panel"><h3>Плановые показатели</h3><div class="table-wrap executive-table"><table class="table" id="exec-plan-table"><thead><tr><th>Ресторан</th><th>План</th><th>Факт</th><th>Выполнение</th><th>Отклонение</th><th>Дни плана / факта</th></tr></thead><tbody>'+rows.map(r=>{
                     const p=pct(r),d=diff(r);
                     return '<tr><th scope="row">'+esc(r.name)+'</th><td>'+value(r.plan)+(r.plan!=null&&!complete(r)?' <small>(часть)</small>':'')+'</td><td>'+value(r.actual)+(r.actual!=null&&r.actual_days<days?' <small>(часть)</small>':'')+'</td><td>'+(p==null?'—':'<div class="exec-plan-progress"><strong>'+p.toFixed(1)+'%</strong><span><i style="width:'+Math.max(0,Math.min(p,100))+'%"></i></span></div>')+'</td><td class="'+(d==null?'':d<0?'negative':'positive')+'">'+value(d)+'</td><td>'+r.plan_days+'/'+days+' · '+r.actual_days+'/'+days+'</td></tr>';
-                }).join('')+'</tbody></table></div></section>'+
+                }).join('')+'</tbody></table></div></section>')+
                 (data.can_edit&&from===to?'<section class="panel"><h3>Установить дневной план</h3><form id="exec-plan-form" class="executive-compare-controls"><label>Ресторан<select class="form-input" id="exec-plan-restaurant" required></select></label><label>План, ₽<input class="form-input" id="exec-plan-amount" type="number" min="0" max="999999999999.99" step="0.01" required></label><button class="btn btn-primary" type="submit">Сохранить план</button></form></section>':data.can_edit?'<section class="panel"><p>Для редактирования плана выберите один день в фильтре.</p></section>':'<section class="panel"><p>Планы редактирует супер-администратор.</p></section>');
             const type=document.getElementById('exec-plan-channel');
             type.value=channel;
             type.onchange=()=>{state.planChannel=type.value;renderExecutivePlans();};
+            if(data.intraday)watchHourlyHallPlans(params,requestId,JSON.stringify([rows,data.hall_configured]));
             const monthForm=document.getElementById('exec-plan-month');
             if(monthForm){
                 const restaurant=document.getElementById('exec-plan-month-restaurant'), month=document.getElementById('exec-plan-month-date'),

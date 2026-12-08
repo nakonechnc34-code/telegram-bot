@@ -45,7 +45,7 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch, tmp_path):
                 INSERT INTO users (user_id,full_name) VALUES (1,'Admin'),(2,'Manager');
             """)
             for filename in ("002_create_sales_tables.sql", "004_sales_order_type_settings.sql",
-                             "023_sales_daily_plans.sql", "041_sales_hall_plans.sql",
+                             "023_sales_daily_plans.sql", "036_sales_iiko_pilot.sql", "041_sales_hall_plans.sql",
                              "049_sales_plan_hall_methods.sql"):
                 sql = (ROOT / "database" / filename).read_text(encoding="utf-8")
                 await conn.execute(sql)
@@ -1121,6 +1121,116 @@ def test_telegram_schedule_separates_save_test_enable_and_sends_once(monkeypatch
                 assert not await conn.fetchval("SELECT enabled FROM sales_telegram_schedules")
         finally:
             await conn.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+            await conn.close()
+
+    asyncio.run(scenario())
+
+
+def test_today_hall_uses_the_minute_of_the_same_snapshot(monkeypatch):
+    from datetime import timedelta
+    from decimal import Decimal
+    from utils import iiko_sales_worker
+    from utils.sales_hourly_plan import reference_dates
+
+    tz = ZoneInfo("Europe/Moscow")
+    now = datetime(2026, 12, 8, 14, 37, tzinfo=tz)
+    observed = now.replace(minute=31)
+    day = now.date()
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz) if tz else now.replace(tzinfo=None)
+
+    class Request(dict):
+        app = None
+
+        async def json(self):
+            return self["body"]
+
+    async def scenario():
+        conn = await asyncpg.connect(DSN)
+        schema = "sales_pace_" + uuid4().hex
+        try:
+            await conn.execute(f'CREATE SCHEMA "{schema}"')
+            await conn.execute(f'SET search_path TO "{schema}"')
+            await conn.execute("""
+                CREATE TABLE restaurants (key text PRIMARY KEY, name text NOT NULL, force_status text DEFAULT 'open');
+                CREATE TABLE users (user_id bigint PRIMARY KEY);
+                INSERT INTO users(user_id) VALUES (1);
+                INSERT INTO restaurants(key,name,force_status) VALUES ('a','A','open'),('b','B','open'),('off','Closed','closed');
+            """)
+            for filename in ("002_create_sales_tables.sql", "004_sales_order_type_settings.sql",
+                             "023_sales_daily_plans.sql", "036_sales_iiko_pilot.sql", "040_sales_iiko_unknown_metrics.sql",
+                             "041_sales_hall_plans.sql",
+                             "049_sales_plan_hall_methods.sql"):
+                await conn.execute((ROOT / "database" / filename).read_text())
+            await conn.execute("""
+                INSERT INTO sales_order_type_settings (id,mapping,hall_methods)
+                VALUES (1,'{}','["cash","app"]');
+                INSERT INTO sales_hall_daily_plans (restaurant_key,plan_date,amount,updated_by)
+                VALUES ('a','2026-12-08',500000,1),('b','2026-12-08',500000,1);
+            """)
+
+            def bucket(hour, method, amount):
+                return {"opening_hour": hour, "payment_method": method, "total_amount": Decimal(amount)}
+
+            async def save(key, d, values, stamp):
+                return await iiko_sales_worker._store_snapshot(
+                    conn, key, d, values, sales._save_records, observed_at=stamp
+                )
+
+            refs = reference_dates(day)
+            for ref in refs[:2]:
+                stamp = datetime.combine(ref+timedelta(days=1), now.timetz())
+                await save("a", ref, [bucket(13,"cash",100),bucket(14,"app",100),
+                                      bucket(13,"delivery",90000)], stamp)
+            await save("a", refs[2], [bucket(13,"cash",10000)],
+                       datetime.combine(refs[2], now.timetz()))
+            live = [bucket(13,"cash",200000),bucket(14,"app",180000),
+                    bucket(13,"delivery",90000)]
+            assert await save("a", day, live, observed) == "imported"
+            await save("off", day, live, observed)
+            await save("b", day, [bucket(14,"delivery",35000)], observed)
+
+            class Pool:
+                @asynccontextmanager
+                async def acquire(self):
+                    yield conn
+
+            async def scoped(request, **kwargs):
+                return ["a", "b", "off"]
+
+            monkeypatch.setattr(sales.db, "get_pool", lambda app: Pool())
+            monkeypatch.setattr(sales, "_sales_restaurant_scope", scoped)
+            monkeypatch.setattr(sales, "datetime", Clock)
+
+            async def get(**changes):
+                request = Request(admin={"user_id": 1}, body={
+                    "date_from": str(day), "date_to": str(day), "channel": "hall", **changes})
+                response = await sales.sales_plans.__wrapped__(request)
+                return response.status, json.loads(response.text).get("data")
+
+            status, data = await get()
+            assert status == 200 and data["intraday"]
+            rows = {r["key"]: r for r in data["restaurants"]}
+            assert set(rows) == {"a", "b"}
+            assert rows["a"]["plan"] == 500000
+            pace = rows["a"]["pace"]
+            assert pace["actual"] == 380000
+            assert pace["as_of"] == "14:31"
+            assert pace["plan_to_now"] == 379166.66
+            assert pace["history_days"] == 2 and sum(pace["hourly_plan"]) == 500000
+            assert rows["b"]["pace"]["actual"] == 0
+            assert rows["b"]["pace"]["plan_to_now"] is None
+            assert await save("a", day, live, now) == "unchanged"
+            _, data = await get()
+            assert data["restaurants"][0]["pace"]["as_of"] == "14:37"
+            assert (await get(restaurant_keys=["secret"]))[0] == 403
+            _, data = await get(date_from=str(refs[0]), date_to=str(refs[0]))
+            assert not data["intraday"]
+        finally:
+            await conn.execute(f'DROP SCHEMA "{schema}" CASCADE')
             await conn.close()
 
     asyncio.run(scenario())

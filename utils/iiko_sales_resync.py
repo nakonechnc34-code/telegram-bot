@@ -116,6 +116,7 @@ async def resync(pool, keys, day, *, actor_id, version=None, save_records, recal
         return await asyncio.to_thread(fetch, card, day, day, with_metrics=with_metrics, **options)
 
     responses = await asyncio.wait_for(asyncio.gather(*(read(card) for card, _ in cards)), timeout=58)
+    observed_at = datetime.now(CLOCK)
     if any(set(response) != {day} for response in responses):
         raise iiko.SyncError("Ответ iiko не соответствует выбранной дате.")
     snapshots = {key: response[day] for key, response in zip(ordered_keys, responses)}
@@ -161,7 +162,7 @@ async def resync(pool, keys, day, *, actor_id, version=None, save_records, recal
                     SELECT old.id, old.restaurant_key, old.sale_date, $4, to_jsonb(old)
                     FROM removed old
                     """, key, day, before[key]["import_id"], actor_id)
-            state = await _store_snapshot(conn, key, day, snapshots[key], save_records)
+            state = await _store_snapshot(conn, key, day, snapshots[key], save_records, observed_at=observed_at)
             if state not in {"imported", "unchanged"}:
                 raise ResyncConflict("Замена не выполнена. Ни одна выбранная точка не изменена.")
             if state == "imported" or before[key]["other_rows"]:

@@ -344,8 +344,10 @@ def run():
     assert all(44 <= xy(n)[3]-xy(n)[1] <= 48 for n in date_controls)
     assert xy(see('Все рестораны'))[1]==xy(see('Свои даты'))[1]
     check('compact restaurant controls and fact-only tappable rows')
-    hit('Беляево,',exact=False,cls='android.widget.Button',scroll=True)
-    see('Факт'); see('План'); see('246,9% от плана',scroll=True)
+    all_row=find(desc('Беляево,',False,'android.widget.Button'),8,True)
+    assert re.search(r'360\s000\s₽.*85,7%.*−60\s000\s₽',all_row.get('content-desc','')), all_row.attrib
+    tap(all_row)
+    see('Факт'); see('План к этому времени'); see('Отстаёт',scroll=True)
     see('Чеки: 197',scroll=True)
     see('Касса',scroll=True); see('Доставка',scroll=True)
     see('Приложение',scroll=True); see('Киоск',scroll=True)
@@ -353,9 +355,8 @@ def run():
     top(); snapshot('restaurant-detail-plan')
     hit('Закрыть')
     top(); hit('Зал',cls='android.widget.Button',scroll=True); assert_selected('Зал')
-    row=find(desc('Беляево,',False,'android.widget.Button'),8,True)
-    assert '834' in row.get('content-desc','') and '83,5% от плана' in row.get('content-desc',''), row.attrib
-    tap(row); see('Чеки по всем каналам: 197',scroll=True)
+    verify_hall_pace()
+    see('Чеки по всем каналам: 197',scroll=True)
     see('Каналы продаж · все',scroll=True)
     back(); see('Беляево,',exact=False,scroll=True); top()
     hit('Все каналы',cls='android.widget.Button'); assert_selected('Все каналы')
@@ -403,6 +404,21 @@ def run():
     restore_flow()
     logout_flow()
     unavailable_sessions()
+def verify_hall_pace():
+    see('Темп дневного плана',scroll=True)
+    see('История: 1 из 3 · нужно 2',scroll=True)
+    top()
+    row=find(desc('Беляево,',False,'android.widget.Button'),8,True)
+    card=row.get('content-desc','')
+    assert re.search(r'218\s000\s₽.*103,8%.*\+8\s000\s₽',card), row.attrib
+    snapshot('hall-today')
+    tap(row)
+    see('На 14:37 МСК',scroll=True); see('План к этому времени',scroll=True)
+    see('План на день',scroll=True); see('План по часам',scroll=True)
+    see('Из них к 14:37',scroll=True)
+    top(); snapshot('hall-detail')
+    check('hall pace compares the same iiko minute with the split day plan')
+
 def preview_restaurants():
     initial_start(); login_valid()
     hit('Рестораны',cls='android.widget.Button')
@@ -410,13 +426,16 @@ def preview_restaurants():
     see('Все каналы')
     snapshot('restaurants')
     hit('Беляево,',exact=False,cls='android.widget.Button')
-    see('Факт'); see('План'); see('Чеки: 197',scroll=True)
+    see('Факт'); see('План к этому времени'); see('Чеки: 197',scroll=True)
     top(); snapshot('restaurant-detail')
     hit('Закрыть')
     hit('Вчера')
     row=find(desc('Беляево,',False,'android.widget.Button'),8)
     assert '10' in row.get('content-desc',''), row.attrib
     snapshot('restaurants-yesterday')
+    top(); hit('Сегодня',cls='android.widget.Button',scroll=True)
+    hit('Зал',cls='android.widget.Button',scroll=True)
+    verify_hall_pace()
 
 if MODE=='normal':
     shell('wm','size','400x800'); shell('wm','density','160'); shell('settings','put','system','font_scale','1.0')

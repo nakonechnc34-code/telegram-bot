@@ -36,7 +36,7 @@ public final class MainActivity extends Activity {
     private TextView status, liveAmount, liveStamp;
     private android.app.Dialog restaurantDetail;
     private static final int REST_INK=0xff25252b, REST_SUB=0xff5d5d67, REST_LINE=0xffe6e7ea;
-    private static final int REST_RED=0xffa13b50, REST_GREEN=0xff34754d;
+    private static final int REST_RED=0xffa13b50, REST_GREEN=0xff28744f, REST_AMBER=0xff9d4f26;
     private Query meterQuery;
     private final Map<String,Integer> restaurantMeters=new HashMap<>();
     private String session, planChannel="all";
@@ -634,6 +634,7 @@ public final class MainActivity extends Activity {
         JSONObject data=key.liveRestaurants()?loadRestaurantSnapshot(key,token):loadRestaurantHistory(key,token);
         Map<String,Double> plans=new HashMap<>(), hallFacts=new HashMap<>();
         Map<String,Integer> hallDays=new HashMap<>();
+        Map<String,JSONObject> paceByRestaurant=new HashMap<>();
         boolean available=false, hallConfigured=false;
         try{
             JSONObject response=SalesApi.post(SalesApi.Route.PLANS,token,SalesApi.body("action","get",
@@ -650,6 +651,7 @@ public final class MainActivity extends Activity {
                 if("hall".equals(key.channel)&&hallConfigured){
                     hallFacts.put(id,number(row,"actual"));hallDays.put(id,row.optInt("actual_days"));
                 }
+                if(response.optBoolean("intraday"))paceByRestaurant.put(id,row.optJSONObject("pace"));
             }
             available=true;
         }catch(Exception e){
@@ -663,6 +665,7 @@ public final class MainActivity extends Activity {
             JSONObject row=rows.getJSONObject(i);
             Double plan=plans.get(row.optString("key"));
             row.put("plan",plan==null?JSONObject.NULL:plan);
+            row.put("pace",paceByRestaurant.get(row.optString("key")));
             if("hall".equals(key.channel)){
                 String id=row.optString("key");
                 Double hall=hallFacts.get(id);
@@ -768,7 +771,7 @@ public final class MainActivity extends Activity {
     }
     private JSONObject obj(JSONObject source,String key){JSONObject o=source.optJSONObject(key);return o==null?new JSONObject():o;}
     private JSONArray array(JSONObject source,String key){JSONArray o=source.optJSONArray(key);return o==null?new JSONArray():o;}
-    private Double number(JSONObject source,String key){double n=source.optDouble(key);return Double.isNaN(n)||Double.isInfinite(n)?null:n;}
+    private Double number(JSONObject source,String key){double n=source==null?Double.NaN:source.optDouble(key);return Double.isNaN(n)||Double.isInfinite(n)?null:n;}
     private String fmt(double n,int decimals){NumberFormat f=NumberFormat.getNumberInstance(RU);f.setMaximumFractionDigits(decimals);return f.format(n);}
     private String money(Double n){return n==null?"Нет данных":fmt(n,0)+" ₽";}
     private String compare(Double now,Double prior,boolean currency){
@@ -1171,6 +1174,10 @@ public final class MainActivity extends Activity {
     private void restaurantRows(LinearLayout p){
         if("hall".equals(planChannel)&&current.optBoolean("plans_available")&&!current.optBoolean("hall_configured"))
             put(p,label("Состав зала ещё не задан в Sales",13,REST_SUB,false),8);
+        if(isPaceToday()){
+            put(p,label("Темп дневного плана",17,REST_INK,true),8);
+            put(p,label("Факт и план на одну и ту же минуту · МСК",12,REST_SUB,false),4);
+        }
         JSONArray data=array(current,"live_rows");
         ArrayList<JSONObject> ordered=new ArrayList<>();
         for(int i=0;i<data.length();i++){JSONObject o=data.optJSONObject(i);if(o!=null)ordered.add(o);}
@@ -1190,7 +1197,7 @@ public final class MainActivity extends Activity {
         for(JSONObject item:ordered){
             String key=item.optString("key"),name=item.optString("name");
             Double percent=planPercent(item),plan=number(item,"plan");
-            String progress=restaurantPlanLabel(percent,plan);
+            String progress=isPaceToday()?paceText(item,percent):restaurantPlanLabel(percent,plan);
             String amount=restaurantMoney(restaurantActual(item));
             LinearLayout line=col();line.setPadding(dp(11),dp(8),dp(11),dp(8));
             line.setMinimumHeight(dp(54));
@@ -1198,12 +1205,18 @@ public final class MainActivity extends Activity {
                 ColorStateList.valueOf(0x12932435),restaurantSurface(WHITE,12),null));
             put(line,restaurantPair(label(name,14,REST_INK,true),label(amount,spacious()?17:14,REST_INK,true)),0);
             if(percent!=null){
-                int value=progressLevel(percent),start=restaurantMeters.getOrDefault(key,0);
+                int value=meterLevel(percent),start=restaurantMeters.getOrDefault(key,0);
                 addRestaurantLine(line,percent,start);
                 restaurantMeters.put(key,value);seen.add(key);
             }
             TextView completion=label(progress,11,restaurantPlanColor(percent),percent!=null);
-            put(line,completion,3);
+            String stamp=paceStamp(item);
+            Double due=number(item.optJSONObject("pace"),"plan_to_now");
+            if(isPaceToday()&&!stamp.isEmpty()){
+                String basis=due==null?"на "+stamp:"План "+restaurantMoney(due)+" · "+stamp;
+                if(spacious())put(line,restaurantPair(completion,label(basis,11,REST_SUB,false)),3);
+                else {put(line,completion,3);put(line,label(basis,11,REST_SUB,false),2);}
+            }else put(line,completion,3);
             line.setFocusable(true);
             line.setContentDescription(name+", "+amount+", "+progress+", подробнее");
             line.setAccessibilityDelegate(new View.AccessibilityDelegate(){
@@ -1233,21 +1246,46 @@ public final class MainActivity extends Activity {
         if(plan==null)return "План не задан";
         return plan<=0?"План равен нулю":"Нет данных по выручке";
     }
-    private int restaurantPlanColor(Double percent){return percent==null?REST_SUB:percent>=100?REST_GREEN:REST_RED;}
+    private boolean isPaceToday(){
+        return from().equals(to())&&from().equals(LocalDate.now(MSK));
+    }
+    private String paceStamp(JSONObject item){
+        JSONObject pace=item.optJSONObject("pace");
+        String stamp=pace==null?"":pace.optString("as_of","");
+        return stamp.matches("(?:[01][0-9]|2[0-3]):[0-5][0-9]")?stamp:"";
+    }
+    private String paceText(JSONObject item,Double percent){
+        Double dayPlan=number(item,"plan");
+        JSONObject pace=item.optJSONObject("pace");
+        if(dayPlan!=null && dayPlan<=0)return "План равен нулю";
+        if(dayPlan==null)return restaurantPlanLabel(null,null);
+        if(pace==null)return "Темп плана недоступен";
+        int sample=pace.optInt("history_days",0);
+        if(sample<2)return "История: "+sample+" из 3 · нужно 2";
+        if(paceStamp(item).isEmpty())return "Нет снимка iiko на сегодня";
+        if(percent==null)return "План к этому времени равен нулю";
+        double delta=number(pace,"actual")-number(pace,"plan_to_now");
+        String diff=(delta>0?"+":delta<0?"−":"")+restaurantMoney(Math.abs(delta));
+        return fmt(percent>=99.95&&percent<100?99.9:percent,1)+"% · "+diff;
+    }
+    private int restaurantPlanColor(Double percent){return percent==null?REST_SUB:percent>=100?REST_GREEN:isPaceToday()?REST_AMBER:REST_RED;}
+    private int meterLevel(double percent){return progressLevel(isPaceToday()?percent*.85:percent);}
     private int progressLevel(double percentage){return (int)Math.round(Math.max(0,Math.min(100,percentage))*10);}
     private void addRestaurantLine(LinearLayout parent,double percent,int start){
-        RestaurantMeter meter=new RestaurantMeter(start,progressLevel(percent),percent>=100);
+        RestaurantMeter meter=new RestaurantMeter(start,meterLevel(percent),percent>=100,isPaceToday());
         LinearLayout.LayoutParams track=new LinearLayout.LayoutParams(-1,dp(7));track.topMargin=dp(8);
         parent.addView(meter,track);
     }
     private final class RestaurantMeter extends View{
         private final Paint brush=new Paint(Paint.ANTI_ALIAS_FLAG);
         private final int target,color,background;
+        private final boolean withTarget;
         private int displayed;
         private ValueAnimator animation;
-        RestaurantMeter(int initial,int level,boolean done){
+        RestaurantMeter(int initial,int level,boolean done,boolean withTarget){
             super(MainActivity.this);displayed=initial;target=level;
-            color=done?REST_GREEN:REST_RED;background=done?0xffe8f1eb:0xfff1ecef;
+            this.withTarget=withTarget;
+            color=done?REST_GREEN:withTarget?REST_AMBER:REST_RED;background=done?0xffe8f1eb:0xfff1ecef;
             setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         }
         @Override protected void onAttachedToWindow(){
@@ -1271,13 +1309,20 @@ public final class MainActivity extends Activity {
                 float fill=width*displayed/1000f;
                 canvas.drawRoundRect(0,0,fill,getHeight(),Math.min(radius,fill/2),radius,brush);
             }
+            if(withTarget){brush.setColor(0xff656d77);canvas.drawRect(width*.85f-dp(1),0,width*.85f+dp(1),getHeight(),brush);}
         }
     }
     private Double restaurantActual(JSONObject item){
-        if(!"hall".equals(planChannel))return number(item,"total");
-        return number(item,"plan_hall_fact");
+        Double live=number(item.optJSONObject("pace"),"actual");
+        if(isPaceToday()&&live!=null)return live;
+        return number(item,"hall".equals(planChannel)?"plan_hall_fact":"total");
     }
     private Double planPercent(JSONObject item){
+        if(isPaceToday()){
+            JSONObject pace=item.optJSONObject("pace");
+            Double p=number(pace,"plan_to_now"),f=number(pace,"actual");
+            return paceStamp(item).isEmpty()||p==null||p<=0||f==null?null:100*f/p;
+        }
         if("hall".equals(planChannel)&&!item.optBoolean("plan_hall_complete"))return null;
         Double p=number(item,"plan"),f=restaurantActual(item);
         return p==null||p<=0||f==null?null:100*f/p;
@@ -1289,6 +1334,56 @@ public final class MainActivity extends Activity {
         put(box,label(restaurantMoney(value),spacious()?23:19,REST_INK,true),2);
         return box;
     }
+    private void addHourlyPlan(LinearLayout body,JSONObject pace,String stamp,Double due){
+        JSONArray values=pace.optJSONArray("hourly_plan");
+        if(values==null||values.length()!=24)return;
+        final double[] amounts=new double[24];
+        int first=24,last=-1;double high=0;
+        for(int h=0;h<24;h++){
+            double v=values.optDouble(h,0);
+            if(!Double.isFinite(v)||v<0)return;
+            amounts[h]=v;high=Math.max(high,v);
+            if(v>0){first=Math.min(first,h);last=h;}
+        }
+        if(high<=0)return;
+        final int hour=stamp.isEmpty()?-1:Integer.parseInt(stamp.substring(0,2));
+        final int from=first,to=last;
+        final double max=high;
+        LinearLayout card=col();pad(card,13);card.setBackground(restaurantSurface(WHITE,16));
+        put(card,label("План по часам",16,REST_INK,true),0);
+        put(card,label("Тот же день недели · "+pace.optInt("history_days")+" из 3 недель",12,REST_SUB,false),4);
+        View graph=new View(this){
+            final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
+            @Override protected void onDraw(Canvas canvas){
+                float axis=getHeight()-dp(18), step=getWidth()/(float)(to-from+1);
+                paint.setColor(REST_LINE);canvas.drawLine(0,axis,getWidth(),axis,paint);
+                for(int h=from;h<=to;h++){
+                    float center=(h-from+.5f)*step, bar=Math.min(dp(17),step*.60f);
+                    float top=axis-(float)(amounts[h]/max)*(axis-dp(4));
+                    paint.setColor(h==hour?0xff9b233a:hour>=0&&h<hour?0xffdcaeb9:0xffe7e9ed);
+                    canvas.drawRoundRect(center-bar/2,top,center+bar/2,axis,dp(3),dp(3),paint);
+                    if(h==from||h==to||h==hour&&h>from+1&&h<to-1){
+                        paint.setColor(REST_SUB);paint.setTextSize(dp(10));paint.setTextAlign(Paint.Align.CENTER);
+                        String text=String.format(RU,"%02d:00",h);
+                        float half=paint.measureText(text)/2;
+                        canvas.drawText(text,Math.max(half,Math.min(getWidth()-half,center)),axis+dp(14),paint);
+                    }
+                }
+            }
+        };
+        graph.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams gp=new LinearLayout.LayoutParams(-1,dp(112));gp.topMargin=dp(8);
+        card.addView(graph,gp);
+        if(hour>=0&&due!=null){
+            double previous=0;for(int h=0;h<hour;h++)previous+=amounts[h];
+            divider(card,5);
+            put(card,restaurantPair(label(String.format(RU,"До %02d:00 · накопительно",hour),12,REST_SUB,false),label(restaurantMoney(previous),12,REST_INK,true)),6);
+            put(card,restaurantPair(label(String.format(RU,"%02d:00–%02d:00 · весь час",hour,hour+1),12,REST_RED,true),label(restaurantMoney(amounts[hour]),12,REST_RED,true)),4);
+            put(card,restaurantPair(label("Из них к "+stamp,12,REST_SUB,false),label(restaurantMoney(Math.max(0,due-previous)),12,REST_INK,true)),4);
+        }
+        put(body,card,10);
+    }
+
     private void showRestaurantDetail(JSONObject item){
         if(restaurantDetail!=null)return;
         android.app.Dialog dialog=new android.app.Dialog(this,android.R.style.Theme_Material_Light_NoActionBar);
@@ -1325,16 +1420,29 @@ public final class MainActivity extends Activity {
         put(body,label(span()+" · "+(hall?"Зал":"Все каналы"),13,REST_SUB,false),4);
         Double actual=restaurantActual(item),plan=number(item,"plan"),percent=planPercent(item);
         LinearLayout summary=col();pad(summary,13);summary.setBackground(restaurantSurface(WHITE,16));
-        row(summary,0,restaurantNumber("Факт",actual),restaurantNumber("План",plan));
-        TextView completion=label(restaurantPlanLabel(percent,plan),12,restaurantPlanColor(percent),true);
+        boolean paceToday=isPaceToday();
+        JSONObject pace=item.optJSONObject("pace");
+        Double due=number(pace,"plan_to_now");
+        String stamp=paceStamp(item);
+        if(paceToday&&!stamp.isEmpty())put(summary,label("На "+stamp+" МСК",16,REST_INK,true),0);
+        row(summary,paceToday?8:0,restaurantNumber("Факт",actual),
+            restaurantNumber(paceToday?"План к этому времени":"План",paceToday?due:plan));
+        TextView completion=label(paceToday?paceText(item,percent):restaurantPlanLabel(percent,plan),12,restaurantPlanColor(percent),true);
         if(percent!=null){
             addRestaurantLine(summary,percent,0);
-            double delta=actual-plan;
+            double delta=actual-(paceToday?due:plan);
             String detail=delta==0?"План выполнен":(delta<0?"До плана ":"Сверх плана ")+restaurantMoney(Math.abs(delta));
-            if(spacious())put(summary,restaurantPair(completion,label(detail,12,REST_SUB,true)),6);
+            if(paceToday)put(summary,restaurantPair(completion,label(delta<0?"Отстаёт":delta>0?"Опережает":"По плану",12,restaurantPlanColor(percent),true)),6);
+            else if(spacious())put(summary,restaurantPair(completion,label(detail,12,REST_SUB,true)),6);
             else {put(summary,completion,5);put(summary,label(detail,12,REST_SUB,true),2);}
         }else put(summary,completion,8);
+        if(paceToday){
+            divider(summary,10);
+            put(summary,restaurantPair(label("План на день",12,REST_SUB,false),
+                label(restaurantMoney(plan),13,REST_INK,true)),7);
+        }
         put(body,summary,14);
+        if(paceToday&&pace!=null)addHourlyPlan(body,pace,stamp,due);
         Double checks=number(item,"checks");
         int cutoff=item.optInt("detail_cutoff",-1);
         if(cutoff>=0)put(body,label(String.format(RU,"Чеки и каналы до %02d:00 МСК",cutoff),12,REST_SUB,false),11);

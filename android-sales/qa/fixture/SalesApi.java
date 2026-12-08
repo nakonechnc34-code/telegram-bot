@@ -109,7 +109,22 @@ final class SalesApi {
             boolean hall="hall".equals(input.optString("channel"));
             first.put("plan",hall?1000000:500000); first.put("actual",hall?834567:420000); first.put("plan_days",days); first.put("actual_days",days);
             second.put("plan",0); second.put("actual",0); second.put("plan_days",days); second.put("actual_days",days);
-            return body("success",true,"data",body("days",days,"hall_configured",true,"restaurants",selected(input,first,second)));
+            boolean intraday=days==1&&java.time.LocalDate.now(java.time.ZoneId.of("Europe/Moscow")).toString().equals(input.optString("date_from"));
+            if(intraday){
+                int[] amounts={0,0,0,0,0,0,0,0,0,0,12000,28000,53000,80000,60000,42000,34000,34000,50000,51000,36000,20000,0,0};
+                JSONArray hours=new JSONArray();for(int value:amounts)hours.put(value);
+                if(hall){
+                    first.put("plan",500000);first.put("actual",218000);
+                    first.put("pace",body("as_of","14:37","actual",218000,"plan_to_now",210000,"history_days",3,"hourly_plan",hours));
+                    second.put("plan",300000);
+                    second.put("pace",body("as_of","14:36","actual",89000,"history_days",1));
+                }else{
+                    JSONArray totalHours=new JSONArray();for(int value:amounts)totalHours.put(value*2);
+                    first.put("plan",1000000);first.put("actual",360000);
+                    first.put("pace",body("as_of","14:37","actual",360000,"plan_to_now",420000,"history_days",3,"hourly_plan",totalHours));
+                }
+            }
+            return body("success",true,"data",body("days",days,"hall_configured",true,"intraday",intraday,"restaurants",selected(input,first,second)));
         }
         JSONObject old = body("total_sales", 10000000.00, "checks", 75, "avg_check", 400, "discounts", 7500,
             "date_from", "2026-11-28", "date_to", "2026-11-28", "cutoff_hour", 15);

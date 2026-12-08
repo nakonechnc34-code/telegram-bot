@@ -1,0 +1,28 @@
+name: Sales iOS simulator
+on:
+  pull_request:
+    paths:
+      - 'ios-sales/**'
+      - '.github/workflows/sales-ios.yml'
+  push:
+    branches: [feat/sales-ios-pilot]
+    paths:
+      - 'ios-sales/**'
+      - '.github/workflows/sales-ios.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 18
+    defaults:
+      run:
+        working-directory: ios-sales
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen
+      - run: xcodegen generate
+      - run: >-
+          xcodebuild -project WokkerSales.xcodeproj -scheme WokkerSales
+          -sdk iphonesimulator -destination 'generic/platform=iOS Simulator'
+          -derivedDataPath .build CODE_SIGNING_ALLOWED=NO build

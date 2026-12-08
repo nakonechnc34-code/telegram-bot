@@ -1,0 +1,25 @@
+name: WokkerSales
+options:
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  WokkerSales:
+    type: application
+    platform: iOS
+    sources: [App]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ru.wokker.sales
+        MARKETING_VERSION: 0.1.0
+        CURRENT_PROJECT_VERSION: 1
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: "W|Sales"
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SWIFT_VERSION: "5.0"
+schemes:
+  WokkerSales:
+    build:
+      targets:
+        WokkerSales: all

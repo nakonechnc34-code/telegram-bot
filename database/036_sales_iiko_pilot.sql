@@ -22,3 +22,6 @@ CREATE TABLE IF NOT EXISTS sales_iiko_verified (
     reference_day DATE NOT NULL,
     verified_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- Distinct from processed_at: a successful reread may not need to rewrite rows.
+ALTER TABLE sales_iiko_snapshots ADD COLUMN IF NOT EXISTS observed_at TIMESTAMPTZ;

@@ -1220,3 +1220,37 @@ test('Sales rating check runs on demand and displays the fresh result separately
   await expect(panel.getByRole('row',{name:'Креветки 16:00 Карта + Наличные 10 Возврат: да · Заказ удалён: нет'})).toBeVisible();
   expect(calls).toBe(2);
 });
+
+test('Today hall tracks the saved iiko minute instead of comparing to the end of day', async ({page})=>{
+  await page.addInitScript(()=>sessionStorage.setItem('wokker_sales_token','test-only-token'));
+  await page.clock.install({time:new Date('2026-12-08T11:37:00Z')});
+  let calls=0;
+  await page.route('**/api/sales/**', route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==='/api/sales/me')return route.fulfill({json:{full_name:'Тест'}});
+    if(path==='/api/sales/plans'){
+      calls++;
+      expect(route.request().postDataJSON()).toMatchObject({channel:'hall',date_from:'2026-12-08',date_to:'2026-12-08'});
+      const plan=[...Array(24)].map((_,h)=>h===13?210000:0);
+      return route.fulfill({json:{success:true,data:{intraday:true,hall_configured:true,days:1,restaurants:[
+        {key:'a',name:'Беляево',plan:500000,plan_days:1,actual:218000,actual_days:1,
+          pace:{history_days:3,actual:218000,plan_to_now:210000,as_of:calls>1?'14:32':'14:31',hourly_plan:plan}},
+        {key:'b',name:'ЦДМ',plan:500000,plan_days:1,actual:0,actual_days:1,
+          pace:{history_days:1,as_of:'14:30',actual:0,plan_to_now:null}}
+      ]}}});
+    }
+    const data=path==='/api/sales/dashboard'?{overview:{},imports:[]}:[];
+    return route.fulfill({json:{success:true,data}});
+  });
+  await page.goto('/sales.html');
+  if(await page.locator('#menu-toggle').isVisible())await page.locator('#menu-toggle').click();
+  await page.locator('#sales-sidebar [data-view="plans"]').click();
+  const result=page.getByRole('row').filter({hasText:'Беляево'});
+  await expect(result).toContainText('Опережает · 103.8%');
+  await expect(result).toContainText('на 14:31 МСК');
+  await expect(page.getByRole('row').filter({hasText:'ЦДМ'})).toContainText('Недостаточно данных');
+  await result.getByText('План по часам').click();
+  await page.clock.fastForward(61000);
+  await expect(result).toContainText('на 14:32 МСК');
+  await expect(result.locator('details[open]')).toBeVisible();
+});

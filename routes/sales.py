@@ -35,6 +35,7 @@ from utils.auth_helpers import _is_tu, _sync_get_tu_rests
 from scripts import check_iiko_sales_access as iiko_probe, check_iiko_sales_rating as iiko_rating_probe
 from utils import iiko_rating_cash_check, iiko_rating_preview, iiko_sales, iiko_sales_resync
 from utils.sales_monthly_plan import allocate_month
+from utils.sales_hourly_plan import goal_through, hourly_goals, reference_dates
 from utils.iiko_sales_worker import ACTIVE_CARD_RESTAURANTS, CARD_IDENTITY, RESTAURANT_ACTIVE
 
 routes = web.RouteTableDef()
@@ -1606,6 +1607,64 @@ async def _sales_month_plan(conn, table, hall_methods, month, end, today, key, a
     }}, headers={"Cache-Control": "no-store"})
 
 
+async def _sales_hourly_hall_pace(conn, rows, now, hall):
+    """Use only dated iiko snapshots. An Excel upload time is not a sales cutoff."""
+    keys = [row["key"] for row in rows]
+    if not keys or not hall:
+        return {}
+    day = now.date()
+    ref_days = reference_dates(day)
+    buckets = await conn.fetch("""
+        SELECT s.restaurant_key, s.sale_date, COALESCE(s.observed_at,si.processed_at) AS observed_at,
+               CASE WHEN (sr.extra_data->>'opening_hour') ~ '^(?:[0-9]|1[0-9]|2[0-3])$'
+                    THEN (sr.extra_data->>'opening_hour')::int END AS hour,
+               COALESCE(SUM(sr.total_amount) FILTER (WHERE sr.payment_method=ANY($3::text[])),0) AS amount,
+               BOOL_OR(sr.payment_method=ANY($3::text[])) AS has_hall
+        FROM sales_iiko_snapshots s
+        JOIN sales_imports si ON si.id=s.import_id AND si.status='completed'
+        JOIN sales_records sr ON sr.import_id=s.import_id AND sr.sale_date=s.sale_date
+                              AND sr.restaurant_key=s.restaurant_key
+        WHERE s.restaurant_key=ANY($1::text[]) AND s.sale_date=ANY($2::date[])
+        GROUP BY s.restaurant_key,s.sale_date,COALESCE(s.observed_at,si.processed_at),hour
+        ORDER BY s.restaurant_key,s.sale_date,hour
+    """, keys, [day, *ref_days], hall)
+    snapshots = {}
+    for bucket in buckets:
+        key = (bucket["restaurant_key"], bucket["sale_date"])
+        snapshots.setdefault(key, []).append(bucket)
+    result = {}
+    for row in rows:
+        key, plan = row["key"], row["plan"]
+        profiles = []
+        for ref in ref_days:
+            source = snapshots.get((key, ref), [])
+            if not source or not source[0]["observed_at"]:
+                continue
+            if source[0]["observed_at"].astimezone(now.tzinfo).date() <= ref:
+                continue  # An intraday snapshot doesn't prove the day was complete.
+            if any(part["hour"] is None and part["has_hall"] for part in source):
+                continue
+            volumes = [0] * 24
+            for part in source:
+                if part["hour"] is not None:
+                    volumes[part["hour"]] = part["amount"]
+            profiles.append(volumes)
+        goals, sample = hourly_goals(int((plan or 0) * 100), profiles)
+        pace = {"history_days": sample, "plan_to_now": None, "actual": None, "as_of": None,
+                "hourly_plan": [v / 100 for v in goals] if goals is not None and plan is not None else None}
+        live = snapshots.get((key, day), [])
+        stamp = live[0]["observed_at"].astimezone(now.tzinfo) if live and live[0]["observed_at"] else None
+        if stamp and stamp.date() == day and stamp <= now and not any(
+            part["has_hall"] and (part["hour"] is None or part["hour"] > stamp.hour) for part in live
+        ):
+            pace["as_of"] = stamp.strftime("%H:%M")
+            pace["actual"] = float(sum(part["amount"] for part in live))
+            if goals is not None and plan is not None:
+                pace["plan_to_now"] = goal_through(goals, stamp.hour * 60 + stamp.minute) / 100
+        result[key] = pace
+    return result
+
+
 @routes.post("/api/sales/plans")
 @sales_required
 async def sales_plans(request: web.Request) -> web.Response:
@@ -1642,6 +1701,9 @@ async def sales_plans(request: web.Request) -> web.Response:
     scoped = [key] if key else list(dict.fromkeys(selected)) if selected is not None else allowed
     days = (end-start).days+1
     hall_configured = False
+    now = datetime.now(ZoneInfo("Europe/Moscow"))
+    intraday = action == "get" and channel == "hall" and start == end == now.date()
+    pace = {}
     try:
         async with db.get_pool(request.app).acquire() as conn:
             hall = None
@@ -1689,19 +1751,22 @@ async def sales_plans(request: web.Request) -> web.Response:
                 FROM restaurants r LEFT JOIN plans p ON p.restaurant_key=r.key
                 LEFT JOIN actual a ON a.restaurant_key=r.key
                 WHERE ($3::text[] IS NULL OR r.key=ANY($3::text[]))
-                  AND (COALESCE(r.force_status, 'open') <> 'closed' OR a.restaurant_key IS NOT NULL)
+                  AND (COALESCE(r.force_status, 'open') <> 'closed' OR (NOT $5::boolean AND a.restaurant_key IS NOT NULL))
                 ORDER BY r.name
-            """, start, end, scoped, hall)
+            """, start, end, scoped, hall, intraday)
+            if intraday and hall_configured:
+                pace = await _sales_hourly_hall_pace(conn, rows, now, hall)
     except UndefinedTableError:
         return web.json_response({"error": "Требуется миграция планов Sales"}, status=503)
     return web.json_response({"success": True, "data": {
         "date_from": str(start), "date_to": str(end), "days": days,
-        "hall_configured": hall_configured, "can_edit": bool(user.get("is_super_admin")),
+        "hall_configured": hall_configured, "intraday": intraday, "can_edit": bool(user.get("is_super_admin")),
         "restaurants": [{"key": row["key"], "name": row["name"],
             "plan": float(row["plan"]) if row["plan"] is not None else None,
             "plan_days": int(row["plan_days"] or 0),
             "actual": float(row["actual"]) if row["actual"] is not None else None,
-            "actual_days": int(row["actual_days"] or 0)} for row in rows],
+            "actual_days": int(row["actual_days"] or 0),
+            **({"pace": pace.get(row["key"])} if intraday else {})} for row in rows],
     }}, headers={"Cache-Control": "no-store"})
 
 

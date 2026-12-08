@@ -155,9 +155,10 @@ def _fingerprint(rows):
     return hashlib.sha256(json.dumps(rows, sort_keys=True, default=str).encode()).hexdigest()
 
 
-async def _store_snapshot(conn, key, day, rows, save_records):
+async def _store_snapshot(conn, key, day, rows, save_records, *, observed_at=None):
     if not rows:
         return "empty"
+    observed_at = observed_at or datetime.now(CLOCK)
     source = await conn.fetchrow("""
         SELECT import_id,fingerprint FROM sales_iiko_snapshots
         WHERE restaurant_key=$1 AND sale_date=$2
@@ -190,6 +191,10 @@ async def _store_snapshot(conn, key, day, rows, save_records):
     if source and (stored_fingerprint == fingerprint or retain_metrics) and await conn.fetchval("""
         SELECT EXISTS (SELECT 1 FROM sales_records WHERE restaurant_key=$1 AND sale_date=$2 AND import_id=$3)
         """, key, day, previous):
+        await conn.execute("""
+            UPDATE sales_iiko_snapshots SET observed_at=GREATEST(observed_at,$3)
+            WHERE restaurant_key=$1 AND sale_date=$2
+        """, key, day, observed_at)
         return "unchanged"
     if previous is None:
         previous = await conn.fetchval("""
@@ -197,9 +202,9 @@ async def _store_snapshot(conn, key, day, rows, save_records):
             VALUES ($1,'Автоимпорт iikoCloud','', 'completed',$2,NOW()) RETURNING id
             """, key, len(rows))
         await conn.execute("""
-            INSERT INTO sales_iiko_snapshots (restaurant_key,sale_date,import_id,fingerprint)
-            VALUES ($1,$2,$3,$4)
-            """, key, day, previous, fingerprint)
+            INSERT INTO sales_iiko_snapshots (restaurant_key,sale_date,import_id,fingerprint,observed_at)
+            VALUES ($1,$2,$3,$4,$5)
+            """, key, day, previous, fingerprint, observed_at)
     else:
         await conn.execute("""
             DELETE FROM sales_records WHERE restaurant_key=$1 AND sale_date=$2 AND import_id=$3
@@ -208,13 +213,13 @@ async def _store_snapshot(conn, key, day, rows, save_records):
             UPDATE sales_imports SET status='completed',rows_count=$2,processed_at=NOW() WHERE id=$1
             """, previous, len(rows))
         await conn.execute("""
-            UPDATE sales_iiko_snapshots SET fingerprint=$3 WHERE restaurant_key=$1 AND sale_date=$2
-            """, key, day, fingerprint)
+            UPDATE sales_iiko_snapshots SET fingerprint=$3,observed_at=$4 WHERE restaurant_key=$1 AND sale_date=$2
+            """, key, day, fingerprint, observed_at)
     await save_records(conn, previous, key, rows)
     return "imported"
 
 
-async def _save(pool, key, mapping_sha256, card_identity, attempt, snapshots, *, save_records, recalc_summary, interval=INTERVAL_SECONDS):
+async def _save(pool, key, mapping_sha256, card_identity, attempt, snapshots, *, save_records, recalc_summary, interval=INTERVAL_SECONDS, observed_at=None):
     async with pool.acquire() as conn:
         async with conn.transaction():
             await conn.execute("SET LOCAL lock_timeout = '5s'")
@@ -234,7 +239,7 @@ async def _save(pool, key, mapping_sha256, card_identity, attempt, snapshots, *,
             elif card_identity and not await conn.fetchval(CARD_IDENTITY + " FOR SHARE", key, *card_identity):
                 state = "not_verified"
             else:
-                results = {day: await _store_snapshot(conn, key, day, rows, save_records)
+                results = {day: await _store_snapshot(conn, key, day, rows, save_records, observed_at=observed_at)
                            for day, rows in snapshots.items()}
                 states = set(results.values())
                 state = next((state for state in ("imported", "unchanged", "excel", "deleted") if state in states), "empty")
@@ -299,11 +304,13 @@ async def _run(pool, key, mapping_sha256, card_identity, fetch, *, save_records,
             started = time.monotonic()
         # HTTP is outside of a database connection/transaction; do not hold locks over iiko.
         snapshots = await asyncio.wait_for(asyncio.to_thread(fetch), timeout=58)
+        observed_at = datetime.now(CLOCK)
         fetched = time.monotonic()
         if pacer is not None:
             pacer.succeeded()
         result = await _save(pool, key, mapping_sha256, card_identity, attempt, snapshots,
-                             save_records=save_records, recalc_summary=recalc_summary, interval=interval)
+                             save_records=save_records, recalc_summary=recalc_summary, interval=interval,
+                             observed_at=observed_at)
         logging.info("Sales iiko: restaurant=%r result=%s fetch_ms=%d write_ms=%d",
                      key, result, round((fetched - started) * 1000), round((time.monotonic() - fetched) * 1000))
         return result

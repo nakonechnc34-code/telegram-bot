@@ -634,7 +634,7 @@ public final class MainActivity extends Activity {
         JSONObject data=key.liveRestaurants()?loadRestaurantSnapshot(key,token):loadRestaurantHistory(key,token);
         Map<String,Double> plans=new HashMap<>(), hallFacts=new HashMap<>();
         Map<String,Integer> hallDays=new HashMap<>();
-        Map<String,JSONObject> hallPace=new HashMap<>();
+        Map<String,JSONObject> paceByRestaurant=new HashMap<>();
         boolean available=false, hallConfigured=false;
         try{
             JSONObject response=SalesApi.post(SalesApi.Route.PLANS,token,SalesApi.body("action","get",
@@ -650,8 +650,8 @@ public final class MainActivity extends Activity {
                 if(row.optInt("plan_days")==days)plans.put(id,number(row,"plan"));
                 if("hall".equals(key.channel)&&hallConfigured){
                     hallFacts.put(id,number(row,"actual"));hallDays.put(id,row.optInt("actual_days"));
-                    if(response.optBoolean("intraday"))hallPace.put(id,row.optJSONObject("pace"));
                 }
+                if(response.optBoolean("intraday"))paceByRestaurant.put(id,row.optJSONObject("pace"));
             }
             available=true;
         }catch(Exception e){
@@ -665,12 +665,12 @@ public final class MainActivity extends Activity {
             JSONObject row=rows.getJSONObject(i);
             Double plan=plans.get(row.optString("key"));
             row.put("plan",plan==null?JSONObject.NULL:plan);
+            row.put("pace",paceByRestaurant.get(row.optString("key")));
             if("hall".equals(key.channel)){
                 String id=row.optString("key");
                 Double hall=hallFacts.get(id);
                 row.put("plan_hall_fact",hall==null?JSONObject.NULL:hall);
                 row.put("plan_hall_complete",hallDays.getOrDefault(id,0)==periodDays);
-                row.put("hall_pace",hallPace.get(id));
             }
         }
         return data;
@@ -1174,7 +1174,7 @@ public final class MainActivity extends Activity {
     private void restaurantRows(LinearLayout p){
         if("hall".equals(planChannel)&&current.optBoolean("plans_available")&&!current.optBoolean("hall_configured"))
             put(p,label("Состав зала ещё не задан в Sales",13,REST_SUB,false),8);
-        if(isHallToday()){
+        if(isPaceToday()){
             put(p,label("Темп дневного плана",17,REST_INK,true),8);
             put(p,label("Факт и план на одну и ту же минуту · МСК",12,REST_SUB,false),4);
         }
@@ -1197,7 +1197,7 @@ public final class MainActivity extends Activity {
         for(JSONObject item:ordered){
             String key=item.optString("key"),name=item.optString("name");
             Double percent=planPercent(item),plan=number(item,"plan");
-            String progress=isHallToday()?paceText(item,percent):restaurantPlanLabel(percent,plan);
+            String progress=isPaceToday()?paceText(item,percent):restaurantPlanLabel(percent,plan);
             String amount=restaurantMoney(restaurantActual(item));
             LinearLayout line=col();line.setPadding(dp(11),dp(8),dp(11),dp(8));
             line.setMinimumHeight(dp(54));
@@ -1211,8 +1211,8 @@ public final class MainActivity extends Activity {
             }
             TextView completion=label(progress,11,restaurantPlanColor(percent),percent!=null);
             String stamp=paceStamp(item);
-            Double due=number(item.optJSONObject("hall_pace"),"plan_to_now");
-            if(isHallToday()&&!stamp.isEmpty()){
+            Double due=number(item.optJSONObject("pace"),"plan_to_now");
+            if(isPaceToday()&&!stamp.isEmpty()){
                 String basis=due==null?"на "+stamp:"План "+restaurantMoney(due)+" · "+stamp;
                 if(spacious())put(line,restaurantPair(completion,label(basis,11,REST_SUB,false)),3);
                 else {put(line,completion,3);put(line,label(basis,11,REST_SUB,false),2);}
@@ -1246,32 +1246,33 @@ public final class MainActivity extends Activity {
         if(plan==null)return "План не задан";
         return plan<=0?"План равен нулю":"Нет данных по выручке";
     }
-    private boolean isHallToday(){
-        return "hall".equals(planChannel)&&from().equals(to())&&from().equals(LocalDate.now(MSK));
+    private boolean isPaceToday(){
+        return from().equals(to())&&from().equals(LocalDate.now(MSK));
     }
     private String paceStamp(JSONObject item){
-        JSONObject pace=item.optJSONObject("hall_pace");
+        JSONObject pace=item.optJSONObject("pace");
         String stamp=pace==null?"":pace.optString("as_of","");
         return stamp.matches("(?:[01][0-9]|2[0-3]):[0-5][0-9]")?stamp:"";
     }
     private String paceText(JSONObject item,Double percent){
         Double dayPlan=number(item,"plan");
-        JSONObject pace=item.optJSONObject("hall_pace");
+        JSONObject pace=item.optJSONObject("pace");
         if(dayPlan!=null && dayPlan<=0)return "План равен нулю";
         if(dayPlan==null)return restaurantPlanLabel(null,null);
         if(pace==null)return "Темп плана недоступен";
-        if(pace.optInt("history_days",0)<2)return "Недостаточно истории";
+        int sample=pace.optInt("history_days",0);
+        if(sample<2)return "История: "+sample+" из 3 · нужно 2";
         if(paceStamp(item).isEmpty())return "Нет снимка iiko на сегодня";
         if(percent==null)return "План к этому времени равен нулю";
         double delta=number(pace,"actual")-number(pace,"plan_to_now");
         String diff=(delta>0?"+":delta<0?"−":"")+restaurantMoney(Math.abs(delta));
         return fmt(percent>=99.95&&percent<100?99.9:percent,1)+"% · "+diff;
     }
-    private int restaurantPlanColor(Double percent){return percent==null?REST_SUB:percent>=100?REST_GREEN:isHallToday()?REST_AMBER:REST_RED;}
-    private int meterLevel(double percent){return progressLevel(isHallToday()?percent*.85:percent);}
+    private int restaurantPlanColor(Double percent){return percent==null?REST_SUB:percent>=100?REST_GREEN:isPaceToday()?REST_AMBER:REST_RED;}
+    private int meterLevel(double percent){return progressLevel(isPaceToday()?percent*.85:percent);}
     private int progressLevel(double percentage){return (int)Math.round(Math.max(0,Math.min(100,percentage))*10);}
     private void addRestaurantLine(LinearLayout parent,double percent,int start){
-        RestaurantMeter meter=new RestaurantMeter(start,meterLevel(percent),percent>=100,isHallToday());
+        RestaurantMeter meter=new RestaurantMeter(start,meterLevel(percent),percent>=100,isPaceToday());
         LinearLayout.LayoutParams track=new LinearLayout.LayoutParams(-1,dp(7));track.topMargin=dp(8);
         parent.addView(meter,track);
     }
@@ -1312,13 +1313,13 @@ public final class MainActivity extends Activity {
         }
     }
     private Double restaurantActual(JSONObject item){
-        if(!"hall".equals(planChannel))return number(item,"total");
-        Double live=number(item.optJSONObject("hall_pace"),"actual");
-        return isHallToday()&&live!=null?live:number(item,"plan_hall_fact");
+        Double live=number(item.optJSONObject("pace"),"actual");
+        if(isPaceToday()&&live!=null)return live;
+        return number(item,"hall".equals(planChannel)?"plan_hall_fact":"total");
     }
     private Double planPercent(JSONObject item){
-        if(isHallToday()){
-            JSONObject pace=item.optJSONObject("hall_pace");
+        if(isPaceToday()){
+            JSONObject pace=item.optJSONObject("pace");
             Double p=number(pace,"plan_to_now"),f=number(pace,"actual");
             return paceStamp(item).isEmpty()||p==null||p<=0||f==null?null:100*f/p;
         }
@@ -1419,8 +1420,8 @@ public final class MainActivity extends Activity {
         put(body,label(span()+" · "+(hall?"Зал":"Все каналы"),13,REST_SUB,false),4);
         Double actual=restaurantActual(item),plan=number(item,"plan"),percent=planPercent(item);
         LinearLayout summary=col();pad(summary,13);summary.setBackground(restaurantSurface(WHITE,16));
-        boolean paceToday=isHallToday();
-        JSONObject pace=item.optJSONObject("hall_pace");
+        boolean paceToday=isPaceToday();
+        JSONObject pace=item.optJSONObject("pace");
         Double due=number(pace,"plan_to_now");
         String stamp=paceStamp(item);
         if(paceToday&&!stamp.isEmpty())put(summary,label("На "+stamp+" МСК",16,REST_INK,true),0);

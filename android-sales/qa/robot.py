@@ -344,8 +344,10 @@ def run():
     assert all(44 <= xy(n)[3]-xy(n)[1] <= 48 for n in date_controls)
     assert xy(see('Все рестораны'))[1]==xy(see('Свои даты'))[1]
     check('compact restaurant controls and fact-only tappable rows')
-    hit('Беляево,',exact=False,cls='android.widget.Button',scroll=True)
-    see('Факт'); see('План'); see('246,9% от плана',scroll=True)
+    all_row=find(desc('Беляево,',False,'android.widget.Button'),8,True)
+    assert re.search(r'360\s000\s₽.*85,7%.*−60\s000\s₽',all_row.get('content-desc','')), all_row.attrib
+    tap(all_row)
+    see('Факт'); see('План к этому времени'); see('Отстаёт',scroll=True)
     see('Чеки: 197',scroll=True)
     see('Касса',scroll=True); see('Доставка',scroll=True)
     see('Приложение',scroll=True); see('Киоск',scroll=True)
@@ -404,7 +406,7 @@ def run():
     unavailable_sessions()
 def verify_hall_pace():
     see('Темп дневного плана',scroll=True)
-    see('Недостаточно истории',scroll=True)
+    see('История: 1 из 3 · нужно 2',scroll=True)
     top()
     row=find(desc('Беляево,',False,'android.widget.Button'),8,True)
     card=row.get('content-desc','')
@@ -424,7 +426,7 @@ def preview_restaurants():
     see('Все каналы')
     snapshot('restaurants')
     hit('Беляево,',exact=False,cls='android.widget.Button')
-    see('Факт'); see('План'); see('Чеки: 197',scroll=True)
+    see('Факт'); see('План к этому времени'); see('Чеки: 197',scroll=True)
     top(); snapshot('restaurant-detail')
     hit('Закрыть')
     hit('Вчера')

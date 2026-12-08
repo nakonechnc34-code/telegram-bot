@@ -1608,26 +1608,52 @@ async def _sales_month_plan(conn, table, hall_methods, month, end, today, key, a
 
 
 async def _sales_hourly_pace(conn, rows, now, methods):
-    """Use only dated iiko snapshots. An Excel upload time is not a sales cutoff."""
+    """A live cutoff comes from iiko; closed references can also use hourly iiko Excel."""
     keys = [row["key"] for row in rows]
     if not keys or methods == []:
         return {}
     day = now.date()
     ref_days = reference_dates(day)
     buckets = await conn.fetch("""
-        SELECT s.restaurant_key, s.sale_date, COALESCE(s.observed_at,si.processed_at) AS observed_at,
-               CASE WHEN (sr.extra_data->>'opening_hour') ~ '^(?:[0-9]|1[0-9]|2[0-3])$'
-                    THEN (sr.extra_data->>'opening_hour')::int END AS hour,
-               COALESCE(SUM(sr.total_amount) FILTER (WHERE $3::text[] IS NULL OR sr.payment_method=ANY($3::text[])),0) AS amount,
-               BOOL_OR($3::text[] IS NULL OR sr.payment_method=ANY($3::text[])) AS in_scope
-        FROM sales_iiko_snapshots s
-        JOIN sales_imports si ON si.id=s.import_id AND si.status='completed'
-        JOIN sales_records sr ON sr.import_id=s.import_id AND sr.sale_date=s.sale_date
-                              AND sr.restaurant_key=s.restaurant_key
-        WHERE s.restaurant_key=ANY($1::text[]) AND s.sale_date=ANY($2::date[])
-        GROUP BY s.restaurant_key,s.sale_date,COALESCE(s.observed_at,si.processed_at),hour
-        ORDER BY s.restaurant_key,s.sale_date,hour
-    """, keys, [day, *ref_days], methods)
+        WITH candidates AS (
+            SELECT sr.restaurant_key, sr.sale_date, sr.import_id, si.status,
+                   si.processed_at, sr.payment_method, sr.total_amount,
+                   sr.extra_data->>'source_restaurant' AS report_restaurant,
+                   CASE WHEN (sr.extra_data->>'opening_hour') ~ '^(?:[0-9]|1[0-9]|2[0-3])$'
+                        THEN (sr.extra_data->>'opening_hour')::int END AS hour,
+                   s.import_id IS NOT NULL AS is_snapshot,
+                   s.observed_at,
+                   LOWER(si.filename) LIKE '%.xlsx' AS is_xlsx
+            FROM sales_records sr
+            JOIN sales_imports si ON si.id=sr.import_id
+            LEFT JOIN sales_iiko_snapshots s ON s.restaurant_key=sr.restaurant_key
+                                           AND s.sale_date=sr.sale_date AND s.import_id=sr.import_id
+            WHERE sr.restaurant_key=ANY($1::text[]) AND sr.sale_date=ANY($2::date[])
+        ), excel_days AS (
+            SELECT restaurant_key, sale_date, MIN(import_id) AS import_id
+            FROM candidates
+            WHERE sale_date<>$4
+            GROUP BY restaurant_key, sale_date
+            HAVING COUNT(DISTINCT import_id)=1
+               AND COUNT(DISTINCT hour)>=2
+               AND COUNT(*)=COUNT(DISTINCT (hour,payment_method))
+               AND BOOL_AND(COALESCE(NOT is_snapshot AND is_xlsx AND status='completed'
+                             AND hour IS NOT NULL AND NULLIF(BTRIM(report_restaurant),'') IS NOT NULL
+                             AND NULLIF(BTRIM(payment_method),'') IS NOT NULL
+                             AND (processed_at AT TIME ZONE 'Europe/Moscow')::date > sale_date,FALSE))
+        )
+        SELECT c.restaurant_key, c.sale_date,
+               COALESCE(c.observed_at,c.processed_at) AS observed_at, c.hour,
+               COALESCE(SUM(c.total_amount) FILTER (WHERE $3::text[] IS NULL OR c.payment_method=ANY($3::text[])),0) AS amount,
+               BOOL_OR($3::text[] IS NULL OR c.payment_method=ANY($3::text[])) AS in_scope,
+               CASE WHEN c.is_snapshot THEN 'iiko' ELSE 'excel' END AS source
+        FROM candidates c
+        LEFT JOIN excel_days x ON x.restaurant_key=c.restaurant_key
+                              AND x.sale_date=c.sale_date AND x.import_id=c.import_id
+        WHERE (c.is_snapshot AND c.status='completed') OR x.import_id IS NOT NULL
+        GROUP BY c.restaurant_key,c.sale_date,COALESCE(c.observed_at,c.processed_at),c.hour,c.is_snapshot
+        ORDER BY c.restaurant_key,c.sale_date,c.hour
+    """, keys, [day, *ref_days], methods, day)
     snapshots = {}
     for bucket in buckets:
         key = (bucket["restaurant_key"], bucket["sale_date"])
@@ -1636,6 +1662,7 @@ async def _sales_hourly_pace(conn, rows, now, methods):
     for row in rows:
         key, plan = row["key"], row["plan"]
         profiles = []
+        excel_days = 0
         for ref in ref_days:
             source = snapshots.get((key, ref), [])
             if not source or not source[0]["observed_at"]:
@@ -1648,9 +1675,12 @@ async def _sales_hourly_pace(conn, rows, now, methods):
             for part in source:
                 if part["hour"] is not None:
                     volumes[part["hour"]] = part["amount"]
+            if any(value < 0 for value in volumes) or sum(volumes) <= 0:
+                continue
             profiles.append(volumes)
+            excel_days += source[0]["source"] == "excel"
         goals, sample = hourly_goals(int((plan or 0) * 100), profiles)
-        pace = {"history_days": sample, "plan_to_now": None, "actual": None, "as_of": None,
+        pace = {"history_days": sample, "history_excel_days": excel_days, "plan_to_now": None, "actual": None, "as_of": None,
                 "hourly_plan": [v / 100 for v in goals] if goals is not None and plan is not None else None}
         live = snapshots.get((key, day), [])
         stamp = live[0]["observed_at"].astimezone(now.tzinfo) if live and live[0]["observed_at"] else None

@@ -38,6 +38,7 @@ with get_conn() as conn, conn.cursor() as cur:
         ("sch01","Тестовый ТУ","Территориальный управляющий","schedule-ci-a",True),
         ("sch02","Другой ТУ","Территориальный управляющий","schedule-ci-b",True),
         ("sch03","Тестовый HR","HR","schedule-ci-a",True),
+        ("sch05","Тестовый руководитель","Руководитель проекта","schedule-ci-b",True),
         ("sch04","Тестовый сотрудник","Тестовый холодный цех","schedule-ci-a",False),
     ):
         cur.execute("""INSERT INTO users(login,password_hash,full_name,position,restaurant_key,is_admin)

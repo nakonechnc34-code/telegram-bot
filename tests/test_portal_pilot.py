@@ -5,12 +5,13 @@ from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
 
+import asyncpg
 import psycopg2
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from routes import academy, auth, portal_academy, portal_pilot as pilot, portal_session as session
+from routes import academy, auth, portal_academy, portal_pilot as pilot, portal_session as session, procurement
 from utils import auth_helpers
 from utils.security import hash_password
 
@@ -48,7 +49,8 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
 
     async def scenario():
         with connect() as db, db.cursor() as cur:
-            cur.execute((source / "database/000_create_core_tables.sql").read_text())
+            for migration in ("000_create_core_tables.sql", "054_supplier_orders.sql", "055_procurement_item_blocks.sql"):
+                cur.execute((source / "database" / migration).read_text())
             cur.execute("""INSERT INTO users(user_id,full_name,login,password_hash,position)
                 VALUES (1,'Тест УС','emp01',%s,'Управляющий сменой')""", (hash_password("test password"),))
             cur.execute("""INSERT INTO academy_courses(id,title,is_published) VALUES
@@ -56,7 +58,12 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
                 INSERT INTO academy_lessons(id,course_id,title,content) VALUES
                 (11,1,'Урок','Вложение: /uploads/lesson.txt'),(22,2,'Черновик','/uploads/hidden.txt');
                 INSERT INTO academy_questions(id,course_id,question,options,correct_index)
-                    VALUES (33,1,'Вопрос','["Нет","Да"]',1);""")
+                    VALUES (33,1,'Вопрос','["Нет","Да"]',1);
+                INSERT INTO users(user_id,full_name,position) VALUES (2,'ТУ 2','Территориальный управляющий');
+                INSERT INTO restaurants(key,name,territory_manager_id) VALUES ('my','Мой',2),('other','Другой',2);
+                UPDATE users SET restaurant_key='my' WHERE user_id=1;
+                INSERT INTO procurement_suppliers(name,items)
+                    VALUES ('Поставщик','[{"sku":"RICE","name":"Рис","unit":"кг"}]');""")
         (tmp_path / "lesson.txt").write_text("материал")
         (tmp_path / "hidden.txt").write_text("черновик")
         monkeypatch.setenv("WOKKER_PORTAL_PILOT", "1")
@@ -73,7 +80,9 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
         app.router.add_get("/orders", original)
         assert pilot.register_portal_pilot(app, upload_dir=tmp_path)
         headers = {"Host": session.PORTAL_HOST, "Origin": session.PORTAL_ORIGIN}
-        async with TestClient(TestServer(app)) as client:
+        async with asyncpg.create_pool(dsn, min_size=1, max_size=2, server_settings={"search_path": schema}) as pool, \
+                TestClient(TestServer(app)) as client:
+            monkeypatch.setattr(procurement.db, "get_pool", lambda _app: pool)
             for path in ("/", "/orders"):
                 assert await (await client.get(path, headers=headers)).text() == "legacy"
             assert (await client.get("/portal-pilot")).status == 404
@@ -86,6 +95,10 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
             denied = await client.get(front, headers=headers, allow_redirects=False)
             assert denied.status == 303 and denied.headers["Location"] == "/portal-pilot"
             assert (await client.post(api + "/courses", headers=headers, json={})).status == 401
+            orders = "/api/portal/orders"
+            orders_page = "/portal-pilot/orders"
+            assert (await client.get(orders_page, headers=headers, allow_redirects=False)).status == 303
+            assert (await client.post(orders + "/setup", headers=headers, json={})).status == 401
             form = {"login": "emp01", "password": "test password"}
             response = await client.post("/api/portal/login", headers=headers, json=form)
             assert response.status == 200, await response.text()
@@ -95,7 +108,20 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
             result = await client.get("/api/portal/workspace", headers=signed_in)
             assert await result.json() == {"name": "Тест УС", "position": "Управляющий сменой",
                                            "preview_modules": ["staff", "academy", "orders"],
-                                           "connected_modules": {"academy": front}}
+                                           "connected_modules": {"academy": front, "orders": "/portal-pilot/orders"}}
+            order_page = await client.get(orders_page, headers=signed_in)
+            assert order_page.status == 200 and '<section id="login" class="card entry" hidden>' in await order_page.text()
+            response = await client.post(orders + "/setup", headers=signed_in, json={})
+            setup = (await response.json())["data"]
+            assert setup["restaurants"] == [{"key": "my", "name": "Мой"}]
+            assert setup["territory"] == [] and setup["configure"] is False
+            base = {"supplier": 1, "date": setup["today"], "quantities": {"RICE":"2"}}
+            assert (await client.post(orders + "/form", headers=signed_in, json={**base,"restaurant":"other"})).status == 403
+            assert (await client.post(orders + "/submit", headers={**signed_in,"Origin":"https://other.invalid"}, json={**base,"restaurant":"my"})).status == 401
+            assert (await client.post(orders + "/supplier", headers=signed_in, json=base)).status == 403
+            assert (await client.post(orders + "/configure", headers=signed_in, json={})).status == 403
+            assert (await client.post(orders + "/submit", headers=signed_in, json={**base,"restaurant":"my"})).status == 200
+            assert (await client.post(orders + "/submit", headers=signed_in, json={**base,"restaurant":"my"})).status == 409
             assert (await client.get(front, headers=signed_in)).status == 200
             assert (await client.post(api + "/courses", headers={**signed_in, "Origin":"https://other.invalid"}, json={})).status == 401
             courses = await client.post(api + "/courses", headers=signed_in, json={})
@@ -117,6 +143,7 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
                 cur.execute("UPDATE users SET position='Сотрудник' WHERE user_id=1")
             result = await client.get("/api/portal/workspace", headers=signed_in)
             assert (await result.json())["preview_modules"] == ["staff", "academy"]
+            assert (await client.post(orders + "/setup", headers=signed_in, json={})).status == 403
             with connect() as db, db.cursor() as cur:
                 cur.execute("UPDATE users SET is_admin=TRUE,permissions='{}' WHERE user_id=1")
             assert (await client.post(api + "/courses", headers=signed_in, json={})).status == 403

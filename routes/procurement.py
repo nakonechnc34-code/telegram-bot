@@ -134,7 +134,7 @@ def iso(value):
     return value.isoformat() if value is not None else None
 
 
-async def access(conn, actor_id, *, lock=False):
+async def access(conn, actor_id, *, lock=False, from_portal=False):
     # Re-read live permissions inside the same transaction. No generic admin or HR access.
     user = await conn.fetchrow(
         "SELECT position, restaurant_key, is_super_admin, is_fired FROM users WHERE user_id=$1"
@@ -144,13 +144,19 @@ async def access(conn, actor_id, *, lock=False):
     position = " ".join((user["position"] or "").casefold().split())
     if position == "тайный гость":
         raise denied()
+    # Portal role names are separate from legacy Orders titles. Recheck inside
+    # the transaction even if the role changed after the portal admitted it.
+    if (from_portal and not user["is_super_admin"] and position not in
+            {"управляющий сменой", "территориальный управляющий"}):
+        raise denied()
     territory = []
     own = []
     if user["is_super_admin"] or position == "территориальный управляющий":
         territory = await conn.fetch(f"""SELECT r.key,r.name FROM restaurants r
             WHERE {ACTIVE} AND r.territory_manager_id=$1 ORDER BY r.sort,r.name,r.key"""
             + (" FOR SHARE" if lock else ""), actor_id)
-    if position in MANAGERS and user["restaurant_key"]:
+    manager = position == "управляющий сменой" if from_portal else position in MANAGERS
+    if manager and user["restaurant_key"]:
         own = await conn.fetch(f"""SELECT r.key,r.name,r.territory_manager_id FROM restaurants r
             WHERE {ACTIVE} AND r.key=$1 AND r.territory_manager_id IS NOT NULL"""
             + (" FOR SHARE" if lock else ""), user["restaurant_key"])
@@ -397,9 +403,10 @@ async def supplier_operation(conn, token, action, body):
     raise denied()
 
 
-async def operation(conn, actor, action, body):
+async def operation(conn, actor, action, body, *, from_portal=False):
     configure, territory, own = await access(
-        conn, actor, lock=action in {"submit","adjust","finalize","share","configure"})
+        conn, actor, lock=action in {"submit","adjust","finalize","share","configure"},
+        from_portal=from_portal)
     if action == "setup":
         if not (configure or territory or own):
             raise denied()
@@ -535,19 +542,22 @@ ACTIONS = {"setup","form","submit","summary","adjust","finalize","export",
 
 
 @routes.post("/api/orders/{action}")
-async def handle(request):
+async def handle(request, *, portal_user=None):
     action = request.match_info["action"]
     if action not in ACTIONS:
         return web.json_response({"error":"Действие не найдено."},status=404,headers=NO_CACHE)
-    auth = request.headers.get("Authorization", "")
-    if not auth.startswith("Bearer ") or not auth[7:].strip():
-        return web.json_response({"error":"Войдите в систему."},status=401,headers=NO_CACHE)
-    token = auth[7:].strip()
-    is_supplier = bool(re.fullmatch(r"order_[A-Za-z0-9_-]{43}",token))
-    if not is_supplier:
-        user, error = await get_auth_user(request)
-        if error or not user:
-            return web.json_response({"error":"Доступ запрещён."},status=403 if error=="fired" else 401,headers=NO_CACHE)
+    if portal_user is not None:
+        token, is_supplier, user = "", False, portal_user
+    else:
+        auth = request.headers.get("Authorization", "")
+        if not auth.startswith("Bearer ") or not auth[7:].strip():
+            return web.json_response({"error":"Войдите в систему."},status=401,headers=NO_CACHE)
+        token = auth[7:].strip()
+        is_supplier = bool(re.fullmatch(r"order_[A-Za-z0-9_-]{43}",token))
+        if not is_supplier:
+            user, error = await get_auth_user(request)
+            if error or not user:
+                return web.json_response({"error":"Доступ запрещён."},status=403 if error=="fired" else 401,headers=NO_CACHE)
     try:
         # aiohttp's app limit is larger because other modules accept attachments.
         raw = bytearray()
@@ -563,7 +573,7 @@ async def handle(request):
                 if is_supplier:
                     data = await supplier_operation(conn,token,action,body)
                 else:
-                    data = await operation(conn,user["user_id"],action,body)
+                    data = await operation(conn,user["user_id"],action,body,from_portal=portal_user is not None)
         if isinstance(data, bytes):
             return web.Response(body=data,headers={**NO_CACHE,"Content-Disposition":"attachment; filename=wokker-order.xlsx"},
                                 content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")

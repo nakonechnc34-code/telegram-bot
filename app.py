@@ -309,7 +309,7 @@ async def security_headers_middleware(request, handler):
     if request.path in ("/control/mobile", "/control/mobile/"):
         # Authenticated evidence is rendered from same-document object URLs.
         csp = csp.replace("img-src 'self' data:", "img-src 'self' data: blob:")
-    if request.path in ("/control/operational", "/orders", "/orders/"):
+    if request.path in ("/control/operational", "/orders", "/orders/", "/portal-pilot/orders"):
         csp = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; "
                "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self';")
         response.headers["Referrer-Policy"] = "no-referrer"

@@ -34,10 +34,11 @@ async function loadWorkspace() {
   for (const key of user.preview_modules) {
     if (!names.has(key)) continue;
     const tile = document.createElement("li"), detail = document.createElement("small");
-    const connected = key === "academy" && user.connected_modules?.academy === "/portal-pilot/academy";
+    const sectionPath = {academy: "/portal-pilot/academy", orders: "/portal-pilot/orders"}[key];
+    const connected = sectionPath && user.connected_modules?.[key] === sectionPath;
     if (connected) {
       const link = document.createElement("a");
-      link.href = user.connected_modules.academy;
+      link.href = sectionPath;
       link.textContent = names.get(key);
       tile.append(link);
     } else tile.textContent = names.get(key);

@@ -6,6 +6,7 @@ from aiohttp import web
 
 from routes.portal_access import role_for
 from routes.portal_academy import PREFIX as ACADEMY_PATH, register_academy
+from routes.portal_orders import PREFIX as ORDERS_PATH, orders_role_allowed, register_orders
 from utils.auth_helpers import academy_allowed
 from routes.portal_session import (
     _portal_secret, get_portal_session_user, is_portal_host,
@@ -37,6 +38,11 @@ def module_allowed(user, key):
     return key != "academy" or academy_allowed(user)
 
 
+def orders_allowed(user, key):
+    role = role_for(user.get("position"), user.get("is_super_admin") is True)
+    return orders_role_allowed(role) and module_allowed(user, key)
+
+
 def register_portal_pilot(app, frontend=None, *, upload_dir=None):
     if os.getenv("WOKKER_PORTAL_PILOT") != "1" or _portal_secret() is None:
         return False
@@ -55,11 +61,14 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
         if user is None:
             return web.json_response({"error": "unauthorized"}, status=401, headers=_HEADERS)
         modules = [key for key in ENTRY_ACTION if module_allowed(user, key)]
+        connected = {"academy": ACADEMY_PATH} if "academy" in modules else {}
+        if orders_allowed(user, "orders"):
+            connected["orders"] = ORDERS_PATH
         return web.json_response({
             "name": user.get("full_name") or "",
             "position": user.get("position") or "",
             "preview_modules": modules,
-            "connected_modules": {"academy": ACADEMY_PATH} if "academy" in modules else {},
+            "connected_modules": connected,
         }, headers=_HEADERS)
 
     for path in _ASSETS:
@@ -67,4 +76,5 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
     app.router.add_get("/api/portal/workspace", workspace, allow_head=False)
     register_portal_session_routes(app)
     register_academy(app, directory, module_allowed, upload_dir)
+    register_orders(app, directory, orders_allowed)
     return True

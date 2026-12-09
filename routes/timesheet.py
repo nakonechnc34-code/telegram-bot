@@ -21,6 +21,8 @@ import hashlib
 from middleware.rate_limit import get_client_ip
 from utils.security import validate_login_data, verify_password, _check_rate_limit, _reset_rate_limit
 from routes.auth import _sync_get_user_by_login
+from routes.portal_access import role_for
+from utils.portal_policy import Scope, action_scope
 from utils.auth_helpers import _extract_token
 
 routes = web.RouteTableDef()
@@ -43,6 +45,30 @@ def _timesheet_role_allowed(user):
 
 def timesheet_allowed(user):
     return bool(user and _timesheet_role_allowed(user) and _sync_user_has_perm(user, "timesheet_access"))
+
+
+def portal_timesheet_allowed(user):
+    if not timesheet_allowed(user):
+        return False
+    role = role_for(user.get("position"), user.get("is_super_admin") is True)
+    return action_scope(role, "time.open") != Scope.NONE and (
+        operations_admin(user) or _is_tu(user)
+    )
+
+
+def _portal_restaurant(cur, actor, key):
+    # Caller holds an actor lock. Keep the chosen restaurant in scope through the operation.
+    cur.execute("""SELECT territory_manager_id FROM restaurants WHERE key=%s
+        AND COALESCE(force_status, 'open') <> 'closed'
+        AND lower(btrim(key)) NOT IN ('office','офис') AND lower(btrim(name)) <> 'офис'
+        AND (%s OR territory_manager_id=%s) FOR SHARE""",
+        (key, operations_admin(actor), actor["user_id"]))
+    return cur.fetchone()
+
+
+def _portal_timesheet_action(actor, action):
+    role = role_for(actor.get("position"), actor.get("is_super_admin") is True)
+    return portal_timesheet_allowed(actor) and action_scope(role, "time." + action) != Scope.NONE
 
 
 # Delegating platform entry to an ordinary admin must not delegate payroll,
@@ -363,11 +389,19 @@ async def handle_timesheet_restaurants(request):
     return web.json_response({"restaurants": rests}, headers={"Cache-Control": "no-store"})
 
 
-def _sync_timesheet_matrix(user_id, date_from, date_to, include_imports=False, include_edits=False):
+def _sync_timesheet_matrix(user_id, date_from, date_to, include_imports=False, include_edits=False, *, portal_restaurant=None):
     with get_conn() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            cur.execute("SELECT * FROM users WHERE user_id = %s", (user_id,))
+            if portal_restaurant is None:
+                cur.execute("SELECT * FROM users WHERE user_id = %s", (user_id,))
+            else:
+                cur.execute("SELECT * FROM users WHERE user_id = %s FOR SHARE", (user_id,))
             u = cur.fetchone()
+            if portal_restaurant is not None:
+                if not portal_timesheet_allowed(u):
+                    raise PermissionError()
+                if not _portal_restaurant(cur, u, portal_restaurant):
+                    raise PermissionError()
             if not u:
                 return []
 
@@ -375,10 +409,15 @@ def _sync_timesheet_matrix(user_id, date_from, date_to, include_imports=False, i
             is_tu = _is_tu(u)
             is_us = "управляющий сменой" in (u.get("position") or "").lower()
 
-            query = """SELECT u.user_id, u.full_name, u.position, u.restaurant_key AS main_restaurant_key,
-                       COALESCE(ir.hourly_rate, 0) AS rate, u.payment_type, r.name AS restaurant_name
+            payroll_columns = "" if portal_restaurant is not None else """,
+                       COALESCE(ir.hourly_rate, 0) AS rate, u.payment_type"""
+            rates_join = "" if portal_restaurant is not None else (
+                "LEFT JOIN timesheet_individual_rates ir ON ir.user_id=u.user_id"
+            )
+            query = f"""SELECT u.user_id, u.full_name, u.position, u.restaurant_key AS main_restaurant_key,
+                       r.name AS restaurant_name {payroll_columns}
                 FROM users u LEFT JOIN restaurants r ON u.restaurant_key = r.key
-                LEFT JOIN timesheet_individual_rates ir ON ir.user_id=u.user_id
+                {rates_join}
                 WHERE COALESCE(u.is_fired, FALSE) = FALSE
                   AND COALESCE(u.is_admin, FALSE) = FALSE
                   AND (r.key IS NULL OR (COALESCE(r.force_status, 'open') <> 'closed'
@@ -386,7 +425,7 @@ def _sync_timesheet_matrix(user_id, date_from, date_to, include_imports=False, i
                   AND u.login IS NOT NULL
                   """
             params = []
-            if not _is_hr_or_super(u):
+            if portal_restaurant is not None or not _is_hr_or_super(u):
                 query += " AND lower(btrim(COALESCE(u.position, ''))) <> 'тайный гость'"
                 query += " AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=u.user_id)"
             if is_us:
@@ -398,6 +437,17 @@ def _sync_timesheet_matrix(user_id, date_from, date_to, include_imports=False, i
             elif not network_access:
                 query += " AND u.user_id = %s"
                 params.append(user_id)
+            if portal_restaurant is not None:
+                # Read only assigned staff or staff with a recorded shift in the chosen restaurant.
+                query += """ AND (u.restaurant_key = %s OR EXISTS (
+                        SELECT 1 FROM timesheet_records t WHERE t.user_id=u.user_id AND t.restaurant_key=%s
+                        AND t.work_date BETWEEN %s::date AND %s::date
+                    ) OR EXISTS (
+                        SELECT 1 FROM attendance_import_days d WHERE d.user_id=u.user_id AND d.restaurant_key=%s
+                        AND d.work_date BETWEEN %s::date AND %s::date
+                    ))"""
+                params.extend((portal_restaurant, portal_restaurant, date_from, date_to,
+                               portal_restaurant, date_from, date_to))
             query += " ORDER BY r.name, u.full_name"
 
             cur.execute(query, params)
@@ -406,9 +456,11 @@ def _sync_timesheet_matrix(user_id, date_from, date_to, include_imports=False, i
                 return []
 
             emp_ids = [e["user_id"] for e in employees]
+            revision_column = ", updated_at::text AS portal_revision" if portal_restaurant is not None else ""
             cur.execute(
-                """SELECT user_id, work_date, hours, status, restaurant_key,
+                f"""SELECT user_id, work_date, hours, status, restaurant_key,
                           to_char(start_time, 'HH24:MI') as st, to_char(end_time, 'HH24:MI') as et
+                          {revision_column}
                    FROM timesheet_records
                    WHERE user_id = ANY(%s) AND work_date >= %s::date AND work_date <= %s::date
                      AND (%s OR (%s AND COALESCE(restaurant_key, (SELECT u.restaurant_key FROM users u WHERE u.user_id = timesheet_records.user_id))
@@ -430,6 +482,8 @@ def _sync_timesheet_matrix(user_id, date_from, date_to, include_imports=False, i
                     "st": r["st"] or "",
                     "et": r["et"] or ""
                 }
+                if portal_restaurant is not None:
+                    cell["portal_revision"] = r["portal_revision"]
                 data_map[r["user_id"]][str(r["work_date"].day)] = cell
                 full_date_map[r["user_id"]][r["work_date"].isoformat()] = cell
             imported = {eid: {} for eid in emp_ids}
@@ -523,7 +577,7 @@ async def handle_timesheet_matrix(request):
     return web.json_response({"employees": employees})
 
 
-def _sync_save_cell(user_id, target_uid, work_date, hours, status, restaurant_key=None, start_time=None, end_time=None, reason=""):
+def _sync_save_cell(user_id, target_uid, work_date, hours, status, restaurant_key=None, start_time=None, end_time=None, reason="", *, portal=False, expected_cell=None):
     hours = round(hours, 2)
     with get_conn() as conn:
         with conn.cursor() as cur:
@@ -535,6 +589,25 @@ def _sync_save_cell(user_id, target_uid, work_date, hours, status, restaurant_ke
             actor = dict(zip([d[0] for d in cur.description], actor_row))
             if not timesheet_allowed(actor):
                 return "forbidden"
+            if portal:
+                if not _portal_timesheet_action(actor, "write") or not _portal_restaurant(cur, actor, restaurant_key):
+                    return "forbidden"
+                cur.execute("""SELECT u.restaurant_key FROM users u WHERE u.user_id=%s
+                    AND NOT COALESCE(u.is_fired,FALSE) AND NOT COALESCE(u.is_admin,FALSE)
+                    AND u.login IS NOT NULL AND lower(btrim(COALESCE(u.position,''))) <> 'тайный гость'
+                    AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=u.user_id)
+                    FOR UPDATE OF u""", (target_uid,))
+                target = cur.fetchone()
+                if not target:
+                    return "forbidden"
+                home = target[0]
+                cur.execute("""SELECT restaurant_key,updated_at::text FROM timesheet_records
+                    WHERE user_id=%s AND work_date=%s FOR UPDATE""", (target_uid,work_date))
+                current = cur.fetchone()
+                if ((current[0] or home) if current else home) != restaurant_key:
+                    return "forbidden"
+                if (current[1] if current else None) != expected_cell:
+                    return "cell_conflict"
             if not _is_hr_or_super(actor):
                 cur.execute("""SELECT u.restaurant_key FROM users u WHERE u.user_id = %s
                     AND NOT COALESCE(u.is_fired,FALSE)
@@ -2361,8 +2434,8 @@ def _sync_employee_payment_summary(user_id, date_from, date_to):
 
 
 @routes.post('/api/payments/employee')
-async def handle_employee_payment_summary(request):
-    user, err = await get_auth_user(request)
+async def handle_employee_payment_summary(request, *, portal_user=None):
+    user, err = (portal_user, None) if portal_user is not None else await get_auth_user(request)
     if err:
         return denied(err)
     if _private_guest(user):
@@ -2466,12 +2539,20 @@ def _approval_exceeds_corrected_obligations(cur, key, month, revision):
     return cur.fetchone()["conflict"]
 
 
-def _sync_approval_transition(user, key, month, action, comment, revision):
+def _sync_approval_transition(user, key, month, action, comment, revision, *, portal=False):
     with get_conn() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("SELECT pg_advisory_xact_lock(814726, 2)")
-            cur.execute("SELECT territory_manager_id FROM restaurants WHERE key=%s", (key,))
-            restaurant = cur.fetchone()
+            if portal:
+                cur.execute("SELECT * FROM users WHERE user_id=%s FOR SHARE", (user["user_id"],))
+                user = cur.fetchone()
+                capability = "write" if action in ("tu_confirm", "submit") else "approve"
+                if not user or not _portal_timesheet_action(user, capability):
+                    return 403, {"error":"forbidden"}
+                restaurant = _portal_restaurant(cur, user, key)
+            else:
+                cur.execute("SELECT territory_manager_id FROM restaurants WHERE key=%s", (key,))
+                restaurant = cur.fetchone()
             if not restaurant or not _timesheet_role_allowed(user):
                 return 403, {"error": "forbidden"}
             privileged = _is_hr_or_super(user)
@@ -2483,9 +2564,11 @@ def _sync_approval_transition(user, key, month, action, comment, revision):
                     return 403, {"error": "forbidden"}
             elif not privileged:
                 return 403, {"error": "forbidden"}
-            cur.execute("INSERT INTO timesheet_approvals(restaurant_key,month_start) VALUES (%s,%s) ON CONFLICT DO NOTHING", (key,month))
+            if not portal:
+                cur.execute("INSERT INTO timesheet_approvals(restaurant_key,month_start) VALUES (%s,%s) ON CONFLICT DO NOTHING", (key,month))
             cur.execute("SELECT status,revision FROM timesheet_approvals WHERE restaurant_key=%s AND month_start=%s FOR UPDATE", (key,month))
-            row = cur.fetchone()
+            stored = cur.fetchone()
+            row = stored or {"status":"draft","revision":0}
             transitions = {("draft","tu_confirm"):"tu_approved", ("returned","tu_confirm"):"tu_approved",
                            ("tu_approved","submit"):"pending",
                            ("pending","approve"):"approved", ("pending","return"):"returned",
@@ -2493,6 +2576,8 @@ def _sync_approval_transition(user, key, month, action, comment, revision):
             target = transitions.get((row["status"],action))
             if not target or revision != row["revision"]:
                 return 409, {"error":"approval_conflict"}
+            if portal and stored is None:
+                cur.execute("INSERT INTO timesheet_approvals(restaurant_key,month_start) VALUES (%s,%s)", (key,month))
             has_registers = False
             if action in ("reopen", "approve"):
                 cur.execute("SELECT to_regclass('timesheet_payment_register_lines') AS register_table")
@@ -2569,11 +2654,18 @@ async def handle_approval_transition(request):
 
 
 
-def _sync_approval_status(user, key, month):
+def _sync_approval_status(user, key, month, *, portal=False):
     with get_conn() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            cur.execute("SELECT territory_manager_id FROM restaurants WHERE key=%s", (key,))
-            restaurant = cur.fetchone()
+            if portal:
+                cur.execute("SELECT * FROM users WHERE user_id=%s FOR SHARE", (user["user_id"],))
+                user = cur.fetchone()
+                if not portal_timesheet_allowed(user):
+                    return None
+                restaurant = _portal_restaurant(cur, user, key)
+            else:
+                cur.execute("SELECT territory_manager_id FROM restaurants WHERE key=%s", (key,))
+                restaurant = cur.fetchone()
             if not restaurant or not _timesheet_role_allowed(user):
                 return None
             privileged = operations_admin(user)
@@ -2581,6 +2673,23 @@ def _sync_approval_status(user, key, month):
                 return None
             cur.execute("SELECT status,revision FROM timesheet_approvals WHERE restaurant_key=%s AND month_start=%s", (key,month))
             row = cur.fetchone() or {"status":"draft","revision":0}
+            assigned_tu = bool(_is_tu(user) and restaurant["territory_manager_id"] == user["user_id"])
+            if portal:
+                allowed = []
+                if assigned_tu and _portal_timesheet_action(user, "write"):
+                    if row["status"] in ("draft","returned"):
+                        allowed.append("tu_confirm")
+                    elif row["status"] == "tu_approved":
+                        allowed.append("submit")
+                if _is_hr_or_super(user) and _portal_timesheet_action(user, "approve"):
+                    if row["status"] == "pending":
+                        allowed.append("return")
+                        if _can_approve_timesheet(user):
+                            allowed.append("approve")
+                    elif row["status"] == "approved":
+                        allowed.append("reopen")
+                return {**row, "actions":allowed, "can_edit":_portal_timesheet_action(user,"write")
+                        and row["status"] in ("draft","returned")}
             cur.execute("""SELECT h.revision,h.previous_status,h.new_status,h.comment,
                            h.created_at::text AS created_at,u.full_name AS actor_name
                            FROM timesheet_approval_history h LEFT JOIN users u ON u.user_id=h.actor_id

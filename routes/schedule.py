@@ -32,6 +32,11 @@ async def _dispatch(request, action):
     user, err = await get_auth_user(request)
     if err or not user:
         return respond({"error":"Доступ запрещён"},403 if err in (403,"fired") else 401)
+    return await handle_schedule(request, action, user)
+
+
+async def handle_schedule(request, action, user):
+    """Shared application dispatch after the calling route authenticates the user."""
     try:
         if request.content_length is not None and request.content_length > 262144:
             return respond({"error":"Слишком большой запрос"},413)

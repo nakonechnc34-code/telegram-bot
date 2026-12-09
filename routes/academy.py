@@ -23,8 +23,8 @@ def _parse_json_field(val, default):
 
 # ================== СОТРУДНИК: АКАДЕМИЯ ==================
 @routes.post('/api/academy/courses')
-async def handle_academy_courses(request):
-    user, err = await get_auth_user(request)
+async def handle_academy_courses(request, *, portal_user=None):
+    user, err = (portal_user, None) if portal_user is not None else await get_auth_user(request)
     if err:
         return denied(err)
     if not academy_allowed(user):
@@ -51,8 +51,8 @@ async def handle_academy_courses(request):
 
 
 @routes.post('/api/academy/course')
-async def handle_academy_course_detail(request):
-    user, err = await get_auth_user(request)
+async def handle_academy_course_detail(request, *, portal_user=None):
+    user, err = (portal_user, None) if portal_user is not None else await get_auth_user(request)
     if err:
         return denied(err)
     if not academy_allowed(user):
@@ -92,8 +92,8 @@ async def handle_academy_course_detail(request):
 
 
 @routes.post('/api/academy/submit')
-async def handle_academy_submit_test(request):
-    user, err = await get_auth_user(request)
+async def handle_academy_submit_test(request, *, portal_user=None):
+    user, err = (portal_user, None) if portal_user is not None else await get_auth_user(request)
     if err:
         return denied(err)
     if not academy_allowed(user):
@@ -138,6 +138,8 @@ async def handle_academy_submit_test(request):
                     )
                 except Exception:
                     conn.rollback()
+                    if portal_user is not None:
+                        raise
                 return correct, total, passed
 
     result = await _run(_sync)

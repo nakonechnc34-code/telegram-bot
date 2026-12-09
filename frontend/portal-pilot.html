@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WOKKER · Рабочее пространство</title>
+  <link rel="stylesheet" href="/portal-pilot.css">
+  <script defer src="/portal-pilot.js"></script>
+</head>
+<body>
+  <header><div class="frame bar"><span class="brand"><b aria-hidden="true">W</b> WOKKER</span><button id="leave" type="button" hidden>Выйти</button></div></header>
+  <main class="frame">
+    <p id="status" role="status">Проверяем вход…</p>
+    <div id="entry" hidden>
+      <section><p class="label">РАБОЧЕЕ ПРОСТРАНСТВО</p><h1>Добро пожаловать<br>в <span>WOKKER</span></h1><p>Один вход для сотрудников сети.</p></section>
+      <form id="login" method="post" action="/api/portal/login">
+        <h2>Вход в систему</h2>
+        <label for="username">Логин</label><input id="username" autocomplete="username" required>
+        <label for="password">Пароль</label><input id="password" type="password" autocomplete="current-password" required>
+        <button id="submit" class="primary" type="submit">Войти</button>
+      </form>
+    </div>
+    <section id="workspace" hidden>
+      <p class="label">РАБОЧЕЕ ПРОСТРАНСТВО</p><h1 id="welcome">Добро пожаловать</h1>
+      <p id="position"></p>
+      <h2>Доступные разделы</h2>
+      <p id="empty-sections" hidden>Для этой учётной записи нет подключённых разделов.</p>
+      <ul id="sections"></ul>
+    </section>
+  </main>
+</body>
+</html>

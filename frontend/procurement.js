@@ -1,6 +1,7 @@
 "use strict";
 const $=id=>document.getElementById(id);
-let token=sessionStorage.getItem("wokker_orders_session")||"", model, mode, selection, pending=false, loadSeq=0;
+const PILOT=location.pathname==="/portal-pilot/orders";
+let token=PILOT?"":sessionStorage.getItem("wokker_orders_session")||"", model, mode, selection, pending=false, loadSeq=0;
 const panel=$("panel");
 const tabs={manager:["Новый заказ","Выбери ресторан и поставщика. После передачи заказ нельзя изменить."],
   territory:["Сводная территории","Проверь, кто уже сдал заказ, и собери один файл по поставщику."],
@@ -13,8 +14,9 @@ function option(v,t){const n=el("option",t);n.value=v;return n}
 function button(s,fn,style="outline"){const b=el("button",s,style);b.type="button";b.onclick=fn;return b}
 function field(name,node){const n=el("label",name);n.append(node);return n}
 async function request(path,data,{auth=true,file=false}={}){
-  const headers={"Content-Type":"application/json"};if(auth)headers.Authorization="Bearer "+token;
+  const headers={"Content-Type":"application/json"};if(auth&&!PILOT)headers.Authorization="Bearer "+token;
   const r=await fetch(path,{method:"POST",headers,body:JSON.stringify(data),cache:"no-store"});
+  if(PILOT&&r.status===401){location.replace("/portal-pilot");throw Error("Сессия истекла.");}
   if(r.ok&&file)return r.blob();
   let body;try{body=await r.json()}catch{throw Error("Сервер недоступен ("+r.status+").")}
   if(!r.ok){const friendly={invalid_credentials:"Неверный логин или пароль.",invalid_login_format:"Проверь корпоративный логин.",
@@ -23,7 +25,7 @@ async function request(path,data,{auth=true,file=false}={}){
   return body;
 }
 async function api(action,data={},file=false){
-  const r=await request("/api/orders/"+action,data,{file});return file?r:r.data;
+  const r=await request((PILOT?"/api/portal/orders/":"/api/orders/")+action,data,{file});return file?r:r.data;
 }
 function reset(){
   loadSeq++; token=""; model=null; mode=null; selection=null;
@@ -49,8 +51,8 @@ $("staff-login").onsubmit=e=>{e.preventDefault();login(e.currentTarget,false)};
 $("vendor-login").onsubmit=e=>{e.preventDefault();login(e.currentTarget,true)};
 async function enter(){
   model=await api("setup");
-  sessionStorage.setItem("wokker_orders_session",token);$("date").value=model.today;
-  $("login").hidden=true;$("workspace").hidden=false;$("logout").hidden=false;
+  if(!PILOT)sessionStorage.setItem("wokker_orders_session",token);$("date").value=model.today;
+  $("login").hidden=true;$("workspace").hidden=false;$("logout").hidden=PILOT;
   $("restaurant").replaceChildren(...model.restaurants.map(x=>option(x.key,x.name)));
   suppliers();
   const available=[...(model.restaurants.length?["manager"]:[]),...(model.territory.length?["territory"]:[]),
@@ -369,4 +371,8 @@ function templateControls(){
   select.onchange=()=>loadEditor().catch(err);
   loadEditor().catch(err);
 }
-if(token)enter().catch(e=>{reset();$("login-error").textContent=e.message});
+if(PILOT){
+  $("portal-home").hidden=false;
+  $("login").hidden=true;
+  enter().catch(e=>{$("portal-error").hidden=false;$("portal-error").textContent=e.message;});
+}else if(token)enter().catch(e=>{reset();$("login-error").textContent=e.message});

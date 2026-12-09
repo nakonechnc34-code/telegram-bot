@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Табель · WOKKER</title>
+  <link rel="stylesheet" href="/portal-pilot.css">
+  <link rel="stylesheet" href="/portal-pilot/timesheet.css">
+  <script defer src="/portal-pilot/timesheet.js"></script>
+</head>
+<body>
+  <header><div class="frame bar">
+    <a class="brand" href="/portal-pilot" aria-label="На главную портала"><b>W</b> WOKKER</a>
+    <button id="leave" type="button">Выйти</button>
+  </div></header>
+  <main class="frame">
+    <h1>Табель</h1>
+    <p>Пилот · Рабочий табель по ресторану. Выплаты здесь не подключены.</p>
+    <form id="filters">
+      <label>Месяц<input id="month" type="month" required></label>
+      <label>Ресторан<select id="restaurant" required disabled></select></label>
+      <button id="load" class="primary" type="submit" disabled>Показать</button>
+    </form>
+    <section id="approval" aria-label="Согласование" hidden>
+      <strong id="approval-status"></strong>
+      <div id="approval-actions"></div>
+      <button id="export" type="button">Скачать Excel</button>
+    </section>
+    <p id="status" role="status">Загружаем рестораны…</p>
+    <div id="matrix-wrap" tabindex="0" role="region" aria-label="Табель по дням" hidden>
+      <table id="matrix"></table>
+    </div>
+    <p>О: отпуск · Б: больничный · Н: неявка · —: нет записи</p>
+  </main>
+  <dialog id="edit-dialog">
+    <form id="edit-form">
+      <h2 id="edit-title">Правка дня</h2>
+      <label>Статус<select id="day-status">
+        <option value="work">Работа</option><option value="vacation">Отпуск</option>
+        <option value="sick">Больничный</option><option value="absent">Неявка</option>
+      </select></label>
+      <label>Отработано, минут<input id="minutes" type="number" min="0" max="1440" step="1" required></label>
+      <div class="shift"><label>Начало<input id="start" type="time"></label>
+        <label>Конец<input id="end" type="time"></label></div>
+      <label>Причина изменения<input id="edit-reason" maxlength="1000" required></label>
+      <p id="edit-status" role="status"></p>
+      <div class="dialog-actions"><button type="button" class="dismiss">Отмена</button>
+        <button type="submit" class="primary">Сохранить</button></div>
+    </form>
+  </dialog>
+  <dialog id="approval-dialog">
+    <form id="approval-form">
+      <h2 id="approval-title">Согласование табеля</h2>
+      <label>Комментарий<input id="approval-comment" maxlength="2000"></label>
+      <p id="approval-error" role="status"></p>
+      <div class="dialog-actions"><button type="button" class="dismiss">Отмена</button>
+        <button type="submit" class="primary">Подтвердить</button></div>
+    </form>
+  </dialog>
+</body>
+</html>

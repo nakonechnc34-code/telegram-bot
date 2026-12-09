@@ -1,0 +1,540 @@
+"""Portal entry and session tests; legacy routes are not gated by the pilot."""
+import asyncio
+from io import BytesIO
+import os
+from contextlib import contextmanager
+from datetime import datetime
+from zoneinfo import ZoneInfo
+from pathlib import Path
+from uuid import uuid4
+
+import asyncpg
+import psycopg2
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
+from openpyxl import load_workbook
+
+from routes import academy, auth, portal_academy, portal_pilot as pilot, portal_session as session, procurement, portal_staff, core, timesheet, sales
+from utils import auth_helpers, iiko_rating_worker, schedule_repository
+from utils.security import hash_password
+
+
+def test_pilot_is_disabled_by_default(monkeypatch):
+    for enabled in (None, "0", "1"):
+        monkeypatch.delenv("WOKKER_PORTAL_SESSION_SECRET", raising=False)
+        if enabled is None:
+            monkeypatch.delenv("WOKKER_PORTAL_PILOT", raising=False)
+        else:
+            monkeypatch.setenv("WOKKER_PORTAL_PILOT", enabled)
+        app = web.Application()
+        assert not pilot.register_portal_pilot(app)
+        assert not list(app.router.routes())
+
+
+def test_primary_home_is_opt_in_and_host_bound(monkeypatch):
+    canonical = make_mocked_request("GET", "/", headers={"Host": session.PORTAL_HOST})
+    other = make_mocked_request("GET", "/", headers={"Host": "alias.invalid"})
+    monkeypatch.setenv("WOKKER_PORTAL_PRIMARY", "1")
+    monkeypatch.delenv("WOKKER_PORTAL_PILOT", raising=False)
+    monkeypatch.delenv("WOKKER_PORTAL_SESSION_SECRET", raising=False)
+    assert pilot.primary_portal_page(canonical) is None
+    monkeypatch.setenv("WOKKER_PORTAL_PILOT", "1")
+    assert pilot.primary_portal_page(canonical) is None
+    monkeypatch.setenv("WOKKER_PORTAL_SESSION_SECRET", "8f" * 32)
+    assert pilot.primary_portal_page(other) is None
+    response = pilot.primary_portal_page(canonical)
+    assert response.status == 200 and response.headers["Cache-Control"] == "no-store"
+    assert "Доступные разделы" in response.text
+    assert "unsafe-inline" not in response.headers["Content-Security-Policy"]
+    monkeypatch.setenv("WOKKER_PORTAL_PRIMARY", "0")
+    assert pilot.primary_portal_page(canonical) is None
+
+
+def test_primary_legacy_pilot_home_returns_to_canonical_entry(monkeypatch):
+    monkeypatch.setenv("WOKKER_PORTAL_PILOT", "1")
+    monkeypatch.setenv("WOKKER_PORTAL_PRIMARY", "1")
+    monkeypatch.setenv("WOKKER_PORTAL_SESSION_SECRET", "8f" * 32)
+
+    async def scenario():
+        app = web.Application()
+        assert pilot.register_portal_pilot(app)
+        async with TestClient(TestServer(app)) as client:
+            response = await client.get("/portal-pilot?next=https://untrusted.invalid",
+                headers={"Host": session.PORTAL_HOST}, allow_redirects=False)
+            assert response.status == 303 and response.headers["Location"] == "/"
+            assert response.headers["Cache-Control"] == "no-store"
+            assert (await client.get("/portal-pilot", allow_redirects=False)).status == 404
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.skipif(not os.getenv("PORTAL_TEST_DSN"), reason="isolated PostgreSQL required")
+def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
+    dsn = os.environ["PORTAL_TEST_DSN"]
+    schema = "portal_pilot_" + uuid4().hex
+    source = Path(__file__).resolve().parents[1]
+    admin = psycopg2.connect(dsn)
+    admin.autocommit = True
+    with admin.cursor() as cur:
+        cur.execute(f"CREATE SCHEMA {schema}")
+
+    @contextmanager
+    def connect():
+        conn = psycopg2.connect(dsn, options=f"-c search_path={schema}")
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
+
+    async def scenario():
+        with connect() as db, db.cursor() as cur:
+            for migration in ("000_create_core_tables.sql", "002_create_sales_tables.sql",
+                              "004_sales_order_type_settings.sql",
+                              "008_control_templates.sql", "009_control_checks.sql", "014_control_photos.sql",
+                              "016_control_guest.sql", "027_control_report_management.sql", "028_control_self_start.sql",
+                              "007_attendance_imports.sql", "008_timesheet_approval.sql",
+                              "009_timesheet_approval_locks.sql", "010_timesheet_accrual_snapshots.sql",
+                              "011_timesheet_rounding_settings.sql",
+                              "012_timesheet_individual_rates.sql", "013_timesheet_daily_snapshots.sql",
+                              "021_timesheet_cell_edits.sql", "023_sales_daily_plans.sql",
+                              "024_timesheet_tu_approval.sql",
+                              "036_sales_iiko_pilot.sql", "037_restaurant_integrations.sql",
+                              "041_sales_hall_plans.sql", "043_schedule.sql", "044_sales_rating_goals.sql",
+                              "045_sales_rating_products.sql", "046_sales_rating_facts.sql",
+                              "049_sales_plan_hall_methods.sql", "051_sales_rating_attempt.sql",
+                              "054_supplier_orders.sql", "055_procurement_item_blocks.sql"):
+                cur.execute((source / "database" / migration).read_text())
+            cur.execute("ALTER TABLE news ADD COLUMN publish_at TIMESTAMPTZ")
+            cur.execute("CREATE TABLE control_guest_identity_history (user_id BIGINT NOT NULL)")
+            cur.execute("ALTER TABLE timesheet_records ADD COLUMN restaurant_key TEXT, ADD COLUMN start_time TIME, ADD COLUMN end_time TIME")
+            cur.execute("""INSERT INTO users(user_id,full_name,login,password_hash,position)
+                VALUES (1,'Тест УС','emp01',%s,'Управляющий сменой')""", (hash_password("test password"),))
+            cur.execute("""INSERT INTO academy_courses(id,title,is_published) VALUES
+                (1,'Курс для сотрудника',TRUE),(2,'Черновик',FALSE);
+                INSERT INTO academy_lessons(id,course_id,title,content) VALUES
+                (11,1,'Урок','Вложение: /uploads/lesson.txt'),(22,2,'Черновик','/uploads/hidden.txt');
+                INSERT INTO academy_questions(id,course_id,question,options,correct_index)
+                    VALUES (33,1,'Вопрос','["Нет","Да"]',1);
+                INSERT INTO users(user_id,full_name,position) VALUES (2,'ТУ 2','Территориальный управляющий');
+                INSERT INTO restaurants(key,name,territory_manager_id) VALUES ('my','Мой',2),('other','Другой',2);
+                UPDATE users SET restaurant_key='my' WHERE user_id=1;
+                INSERT INTO news(id,title,restaurant_key,status,image_url) VALUES
+                    (41,'News own','my','published','/uploads/lesson.png'),
+                    (42,'News other','other','published','/uploads/lesson.png'),
+                    (43,'News unpublished','my','pending','/uploads/lesson.png');
+                INSERT INTO procurement_suppliers(name,items)
+                    VALUES ('Поставщик','[{"sku":"RICE","name":"Рис","unit":"кг"}]');""")
+        (tmp_path / "lesson.txt").write_text("материал")
+        (tmp_path / "lesson.png").write_bytes(b"fixture-image")
+        (tmp_path / "hidden.txt").write_text("черновик")
+        monkeypatch.setenv("WOKKER_PORTAL_PILOT", "1")
+        monkeypatch.setenv("WOKKER_PORTAL_SESSION_SECRET", "8f" * 32)
+        for module in (auth, auth_helpers, session, portal_academy, academy, portal_staff, core, schedule_repository, timesheet):
+            monkeypatch.setattr(module, "get_conn", connect)
+
+        monkeypatch.setattr(core, "_read_medbook_refs", lambda _cursor: ([], [], []))
+        monkeypatch.setattr(timesheet, "_sync_employee_payment_summary", lambda uid, *_: {"account": uid})
+        app = web.Application()
+
+        async def original(request):
+            return web.Response(text="legacy")
+
+        app.router.add_get("/", original)
+        app.router.add_get("/orders", original)
+        app.add_routes(sales.routes)
+        assert pilot.register_portal_pilot(app, upload_dir=tmp_path)
+        headers = {"Host": session.PORTAL_HOST, "Origin": session.PORTAL_ORIGIN}
+        async with asyncpg.create_pool(dsn, min_size=1, max_size=2, server_settings={"search_path": schema}) as pool, \
+                TestClient(TestServer(app)) as client:
+            monkeypatch.setattr(procurement.db, "get_pool", lambda _app: pool)
+            for path in ("/", "/orders"):
+                assert await (await client.get(path, headers=headers)).text() == "legacy"
+            assert (await client.get("/portal-pilot")).status == 404
+            page = await client.get("/portal-pilot", headers=headers)
+            assert page.status == 200 and "Добро пожаловать" in await page.text()
+            assert "no-store" == page.headers["Cache-Control"]
+            assert (await client.get("/api/portal/workspace", headers=headers)).status == 401
+            front = "/portal-pilot/academy"
+            api = "/api/portal/academy"
+            denied = await client.get(front, headers=headers, allow_redirects=False)
+            assert denied.status == 303 and denied.headers["Location"] == "/portal-pilot"
+            assert (await client.post(api + "/courses", headers=headers, json={})).status == 401
+            orders = "/api/portal/orders"
+            orders_page = "/portal-pilot/orders"
+            assert (await client.get(orders_page, headers=headers, allow_redirects=False)).status == 303
+            assert (await client.post(orders + "/setup", headers=headers, json={})).status == 401
+            schedule = "/api/portal/schedule"
+            schedule_page = "/portal-pilot/schedule"
+            week = {"monday": "2026-12-07"}
+            assert (await client.get(schedule_page, headers=headers, allow_redirects=False)).status == 303
+            assert (await client.post(schedule + "/overview", headers={**headers, "Authorization": "Bearer legacy"}, json=week)).status == 401
+            time_api = "/api/portal/timesheet"
+            time_page = "/portal-pilot/timesheet"
+            time_form = {"month":"2026-12", "restaurant":"my"}
+            assert (await client.get(time_page, headers=headers, allow_redirects=False)).status == 303
+            assert (await client.post(time_api + "/matrix", headers=headers, json=time_form)).status == 401
+            sales_api = "/api/portal/sales/overview"
+            sales_page = "/portal-pilot/sales"
+            assert (await client.get(sales_page, headers=headers, allow_redirects=False)).status == 303
+            assert (await client.post(sales_api, headers=headers, json={})).status == 401
+            form = {"login": "emp01", "password": "test password"}
+            response = await client.post("/api/portal/login", headers=headers, json=form)
+            assert response.status == 200, await response.text()
+            cookie = response.cookies[session.PORTAL_COOKIE_NAME]
+            assert cookie["secure"] and cookie["httponly"]
+            signed_in = {**headers, "Cookie": f"{session.PORTAL_COOKIE_NAME}={cookie.value}"}
+            result = await client.get("/api/portal/workspace", headers=signed_in)
+            assert await result.json() == {"name": "Тест УС", "position": "Управляющий сменой",
+                                           "preview_modules": ["staff", "academy", "orders"],
+                                           "connected_modules": {"academy": front, "orders": "/portal-pilot/orders", "staff": "/portal-pilot/employee"}}
+            assert (await client.get(schedule_page, headers=signed_in, allow_redirects=False)).status == 303
+            assert (await client.post(schedule + "/overview", headers=signed_in, json=week)).status == 403
+            assert (await client.post(time_api + "/matrix", headers=signed_in, json=time_form)).status == 403
+            staff = "/api/portal/employee"
+            assert (await client.get("/portal-pilot/employee", headers=headers, allow_redirects=False)).status == 303
+            assert (await client.get("/portal-pilot/employee", headers=signed_in)).status == 200
+            boot = await client.post(staff + "/bootstrap", headers=signed_in, json={})
+            assert boot.status == 200, await boot.text()
+            boot_data = await boot.json()
+            assert boot_data["profile"]["user_id"] == 1
+            assert boot_data["profile"]["can_access_timesheet"] is False
+            assert [row["id"] for row in boot_data["news"]] == [41]
+            assert await (await client.get(boot_data["news"][0]["image_url"], headers=signed_in)).read() == b"fixture-image"
+            for ident in (42,43):
+                assert (await client.get(staff + f"/media/news-image/{ident}", headers=signed_in)).status == 404
+            pay = await client.post(staff + "/pay", headers=signed_in,
+                                    json={"user_id":2,"date_from":"2026-12-01","date_to":"2026-12-03"})
+            assert await pay.json() == {"account": 1}
+            order_page = await client.get(orders_page, headers=signed_in)
+            assert order_page.status == 200 and '<section id="login" class="card entry" hidden>' in await order_page.text()
+            response = await client.post(orders + "/setup", headers=signed_in, json={})
+            setup = (await response.json())["data"]
+            assert setup["restaurants"] == [{"key": "my", "name": "Мой"}]
+            assert setup["territory"] == [] and setup["configure"] is False
+            base = {"supplier": 1, "date": setup["today"], "quantities": {"RICE":"2"}}
+            assert (await client.post(orders + "/form", headers=signed_in, json={**base,"restaurant":"other"})).status == 403
+            assert (await client.post(orders + "/submit", headers={**signed_in,"Origin":"https://other.invalid"}, json={**base,"restaurant":"my"})).status == 401
+            assert (await client.post(orders + "/supplier", headers=signed_in, json=base)).status == 403
+            assert (await client.post(orders + "/configure", headers=signed_in, json={})).status == 403
+            assert (await client.post(orders + "/submit", headers=signed_in, json={**base,"restaurant":"my"})).status == 200
+            assert (await client.post(orders + "/submit", headers=signed_in, json={**base,"restaurant":"my"})).status == 409
+            assert (await client.get(front, headers=signed_in)).status == 200
+            assert (await client.post(api + "/courses", headers={**signed_in, "Origin":"https://other.invalid"}, json={})).status == 401
+            courses = await client.post(api + "/courses", headers=signed_in, json={})
+            assert [c["id"] for c in (await courses.json())["courses"]] == [1]
+            course = await client.post(api + "/course", headers=signed_in, json={"course_id":1})
+            assert (await course.json())["questions"] == [{"id":33,"course_id":1,"question":"Вопрос","options":["Нет","Да"]}]
+            draft = await client.post(api + "/course", headers=signed_in, json={"course_id":2})
+            assert draft.status == 404
+            answer = await client.post(api + "/submit", headers=signed_in, json={"course_id":1,"answers":{"33":1}})
+            assert (await answer.json())["score"] == 100
+            file = await client.get(api + "/lessons/11/attachment?file=lesson.txt", headers=signed_in)
+            assert file.status == 200 and await file.read() == "материал".encode()
+            assert file.headers["Content-Disposition"].startswith("attachment;")
+            assert (await client.get(api + "/lessons/22/attachment?file=hidden.txt", headers=signed_in)).status == 404
+            assert (await client.get(api + "/lessons/11/attachment?file=hidden.txt", headers=signed_in)).status == 404
+            with connect() as db, db.cursor() as cur:
+                cur.execute("SELECT user_id,score_pct FROM academy_test_results")
+                assert cur.fetchall() == [(1,100)]
+                cur.execute("""UPDATE users SET position='Территориальный управляющий' WHERE user_id=1;
+                    UPDATE restaurants SET territory_manager_id=1 WHERE key='my';
+                    INSERT INTO schedule_restaurant_settings(restaurant_key,fot_percent) VALUES ('my',18);
+                    INSERT INTO schedule_restaurant_hours
+                        SELECT 'my',i,600,1380 FROM generate_series(0,6) i""")
+            result = await client.get("/api/portal/workspace", headers=signed_in)
+            assert (await result.json())["connected_modules"]["schedule"] == schedule_page
+            assert "schedule.js" in await (await client.get(schedule_page, headers=signed_in)).text()
+            listing = await client.post(schedule + "/overview", headers=signed_in, json=week)
+            assert listing.status == 200, await listing.text()
+            overview = (await listing.json())["data"]
+            assert [row["key"] for row in overview["restaurants"]] == ["my"]
+            assert not overview["can_configure"]
+            for key, status in (("other", 403), ("my", 200)):
+                assert (await client.post(schedule + "/week", headers=signed_in,
+                                          json={**week, "restaurant_key": key})).status == status
+                payload = {"date": week["monday"], "restaurant_key": key, "revision": 0, "shifts": []}
+                assert (await client.post(schedule + "/day/save", headers={**signed_in, "Origin":"https://other.invalid"},
+                                          json=payload)).status == 401
+                assert (await client.post(schedule + "/day/save", headers=signed_in, json=payload)).status == status
+            assert (await client.post(schedule + "/settings", headers=signed_in, json={})).status == 403
+            assert (await client.post(time_api + "/matrix", headers=signed_in, json=time_form)).status == 403
+            with connect() as db, db.cursor() as cur:
+                cur.execute("""UPDATE users SET is_admin=TRUE,permissions='{"timesheet_access":true}' WHERE user_id=1;
+                    INSERT INTO users(user_id,full_name,login,position,restaurant_key) VALUES
+                        (31,'Свой повар','cook01','Жарщик','my'),
+                        (32,'Другой повар','cook02','Жарщик','other'),
+                        (33,'Закрытая роль','hidden01','Тайный гость','my'),
+                        (34,'Закрытая история','hidden02','Жарщик','my');
+                    INSERT INTO control_guest_identity_history VALUES (34);
+                    INSERT INTO timesheet_individual_rates(user_id,hourly_rate) VALUES (31,456),(33,400),(34,400);
+                    INSERT INTO timesheet_records(user_id,work_date,hours,restaurant_key) VALUES
+                        (31,'2026-12-07',8,'my'),(31,'2026-12-08',9,'my'),(31,'2026-12-09',7,'other'),
+                        (32,'2026-12-07',8,'other'),(33,'2026-12-07',8,'my'),(34,'2026-12-07',8,'my');
+                    INSERT INTO attendance_imports(date_from,date_to) VALUES ('2026-12-08','2026-12-08');
+                    INSERT INTO attendance_import_days(import_id,user_id,work_date,restaurant_key,status,worked_minutes)
+                    VALUES (1,31,'2026-12-08','my','work',425)""")
+            result = await client.get("/api/portal/workspace", headers=signed_in)
+            assert (await result.json())["connected_modules"]["time"] == time_page
+            assert "Рабочий табель" in await (await client.get(time_page, headers=signed_in)).text()
+            allowed_restaurants = await client.post(time_api + "/restaurants", headers=signed_in, json={})
+            assert await allowed_restaurants.json() == {"restaurants":[{"key":"my","name":"Мой"}]}
+            matrix = await client.post(time_api + "/matrix", headers=signed_in, json=time_form)
+            assert matrix.status == 200, await matrix.text()
+            matrix_data = await matrix.json()
+            assert matrix_data["approval"] == {"status":"draft","revision":0,"actions":["tu_confirm"],"can_edit":True}
+            manual = matrix_data["employees"][0]["days"]["2026-12-07"]
+            assert manual["expected"] and matrix_data["employees"] == [
+                {"employee":"31","home":True,"name":"Свой повар","position":"Жарщик","days":{
+                    "2026-12-07":{"minutes":480,"status":"work","imported":False,"start":"","end":"",
+                                  "input_minutes":480,"expected":manual["expected"]},
+                    "2026-12-08":{"minutes":425,"status":"work","imported":True}}}
+            ]
+            exported = await client.post(time_api + "/export", headers=signed_in, json=time_form)
+            assert exported.status == 200 and exported.headers["Content-Disposition"].endswith('"timesheet.xlsx"')
+            sheet = load_workbook(BytesIO(await exported.read())).active
+            assert list(sheet.values)[1][:3] == ("Свой повар","Жарщик","my")
+            assert sheet.max_row == 2
+            assert (await client.post(time_api + "/export", headers=signed_in,
+                                      json={**time_form,"restaurant":"other"})).status == 403
+            change = {**time_form,"employee":"31","day":"2026-12-07","minutes":450,"status":"work",
+                      "start":"11:00","end":"19:00","reason":"Проверка правки","expected":manual["expected"]}
+            async def submit_edit(body):
+                return await client.post(time_api + "/edit", headers=signed_in, json=body)
+            for hidden in ("32","33","34"):
+                assert (await submit_edit({**change,"employee":hidden})).status == 403
+            assert (await submit_edit({**change,"day":"2026-12-08","expected":None})).status == 409
+            writes = await asyncio.gather(submit_edit(change), submit_edit({**change,"minutes":465}))
+            assert sorted(response.status for response in writes) == [200,409]
+            changed = await (await client.post(time_api + "/matrix", headers=signed_in, json=time_form)).json()
+            updated = changed["employees"][0]["days"]["2026-12-07"]
+            assert updated["minutes"] in (450,465) and updated["start"] == "11:00"
+            with connect() as db, db.cursor() as cur:
+                cur.execute("SELECT actor_id,reason FROM timesheet_cell_edits")
+                assert cur.fetchall() == [(1,"Проверка правки")]
+            async def approve(action, revision, comment=""):
+                return await client.post(time_api + "/transition", headers=signed_in,
+                                         json={**time_form,"action":action,"revision":revision,"comment":comment})
+            assert (await approve("approve",0)).status == 403
+            assert await (await approve("tu_confirm",0)).json() == {"status":"tu_approved","revision":1}
+            assert (await submit_edit({**change,"expected":updated["expected"]})).status == 409
+            assert await (await approve("submit",1)).json() == {"status":"pending","revision":2}
+            assert (await approve("approve",2)).status == 403
+            assert (await client.post(time_api + "/matrix", headers=signed_in,
+                                      json={**time_form,"restaurant":"other"})).status == 403
+            assert (await client.post(time_api + "/matrix", headers=signed_in,
+                                      json={**time_form,"month":"2026-13"})).status == 400
+            assert (await client.post(time_api + "/matrix", headers={**signed_in,"Origin":"https://other.invalid"},
+                                      json=time_form)).status == 401
+            for excluded in ("save_cell", "export_excel", "approval/transition", "payment-registers"):
+                assert (await client.post(time_api + "/" + excluded, headers=signed_in, json=time_form)).status == 404
+            with connect() as db, db.cursor() as cur:
+                cur.execute("UPDATE users SET position='HR',permissions='{}' WHERE user_id=1")
+            hr_list = await client.post(time_api + "/restaurants", headers=signed_in, json={})
+            assert {row["key"] for row in (await hr_list.json())["restaurants"]} == {"my", "other"}
+            hr_matrix = await client.post(time_api + "/matrix", headers=signed_in, json=time_form)
+            assert hr_matrix.status == 200
+            hr_data = await hr_matrix.json()
+            assert hr_data["employees"] == changed["employees"]
+            assert hr_data["approval"] == {"status":"pending","revision":2,"actions":["return","approve"],"can_edit":False}
+            assert (await approve("approve",1)).status == 409
+            approved = await approve("approve",2)
+            assert approved.status == 200, await approved.text()
+            assert await approved.json() == {"status":"approved","revision":3}
+            with connect() as db, db.cursor() as cur:
+                cur.execute("SELECT worked_minutes FROM timesheet_accrual_snapshots WHERE restaurant_key='my' AND revision=3 AND user_id=31")
+                assert cur.fetchone() == (updated["minutes"] + 425,)
+
+            with connect() as db, db.cursor() as cur:
+                cur.execute("""UPDATE users SET position='Территориальный управляющий',is_admin=TRUE,
+                                  permissions='{"control_access":true}' WHERE user_id=1;
+                    INSERT INTO restaurants(key,name,territory_manager_id,force_status) VALUES
+                        ('zero','Открыт без продаж',1,NULL),('closed','Закрыт',1,'closed'),
+                        ('paused','Временно закрыт',1,'temporarily_closed'),('office','Офис',1,NULL);
+                    INSERT INTO sales_imports(id,restaurant_key,filename,file_path)
+                        VALUES (91,'my','Не выдавать.xlsx','test path');
+                    INSERT INTO sales_records(import_id,restaurant_key,sale_date,total_amount,payment_method) VALUES
+                        (91,'my','2020-05-01',120.50,'Наличные'), (91,'my','2020-05-01',30.25,'Яндекс.Еда'),
+                        (91,'other','2020-05-01',800,'Наличные'), (91,'closed','2020-05-01',90,'Наличные'),
+                        (91,'paused','2020-05-01',50,'Наличные'), (91,'office','2020-05-01',450,'Наличные');""")
+            control_api, control_page = "/api/portal/control", "/portal-pilot/control"
+            assert (await client.post(control_api + "/registry", headers=headers, json={})).status == 401
+            assert (await client.get(control_page, headers=headers, allow_redirects=False)).status == 303
+            with connect() as db, db.cursor() as cur:
+                cur.execute("""INSERT INTO control_templates (id,title,created_by) VALUES
+                    (70,'Обычная проверка',1),(71,'Закрытая категория',1);
+                    INSERT INTO control_template_versions(id,template_id,version,definition) VALUES
+                        (70,70,1,'{"title":"Аудит зала","category":"audit","sections":[{"title":"Зал","questions":[
+                         {"text":"Стандарт","type":"yes_no_na","weight":5,"photo_required":true}]}]}'),
+                        (71,71,1,'{"title":"Гостевой отчёт","category":"mystery_guest","sections":[]}');
+                    INSERT INTO control_checks(id,restaurant_key,version_id,assigned_by,due_at,completed_at,score,answers,guest_id)
+                       VALUES (70,'my',70,1,'2026-12-01 10:00+03','2026-12-01 09:00+03',100,
+                          '{"0:0":{"value":"yes","comment":"Скрытый текст"}}',NULL),
+                        (71,'other',70,1,'2026-12-01 10:00+03','2026-12-01 09:00+03',82,'{}',NULL),
+                        (72,'my',71,1,'2026-12-01 10:00+03','2026-12-01 09:00+03',95,'{}',NULL),
+                        (73,'my',70,1,'2026-12-02 10:00+03','2026-12-01 09:00+03',60,'{}',33),
+                        (74,'paused',70,1,'2026-12-01 10:00+03','2026-12-01 09:00+03',75,'{}',NULL),
+                        (75,'my',70,1,'2026-12-03 10:00+03',NULL,NULL,NULL,NULL),
+                        (76,'my',70,1,'2026-12-04 10:00+03',NULL,NULL,NULL,NULL),
+                        (77,'office',70,1,'2026-12-01 10:00+03','2026-12-01 09:00+03',75,'{}',NULL);
+                    UPDATE control_checks SET self_started_by=2 WHERE id=76;
+                    INSERT INTO control_check_photos(check_id,question_key,uploaded_by,content_type,content)
+                        VALUES (70,'0:0',1,'image/png',decode('1234','hex'));
+                    UPDATE users SET permissions='{"control_access":true,"control_view_all":true}' WHERE user_id=1;""")
+            workspace = await (await client.get("/api/portal/workspace", headers=signed_in)).json()
+            assert workspace["connected_modules"]["control"] == control_page
+            response = await client.get(control_page, headers=signed_in)
+            assert response.status == 200 and response.headers["Cache-Control"] == "no-store"
+            async def get_registry(mode, search=""):
+                return await client.post(control_api + "/registry", headers=signed_in, json={"mode":mode,"search":search})
+            pending = await get_registry("pending")
+            assert pending.status == 200, await pending.text()
+            assert [item["id"] for item in (await pending.json())["checks"]] == ["75"]
+            done = await get_registry("completed","ЗАЛ")
+            assert [item["id"] for item in (await done.json())["checks"]] == ["70"]
+            assert (await get_registry("trash")).status == 400
+            detail = await client.post(control_api + "/report", headers=signed_in, json={"id":"70"})
+            assert detail.status == 200, await detail.text()
+            summary = await detail.json()
+            assert set(summary) == {"check","sections"}
+            assert summary["sections"] == [{"title":"Зал","earned":5,"possible":5,"score":100.0,
+                                            "passed":1,"failed":0,"unanswered":0}]
+            assert "Скрытый текст" not in str(summary) and "photo" not in str(summary)
+            for hidden in ("71","72","73","74","75","77"):
+                assert (await client.post(control_api + "/report", headers=signed_in,json={"id":hidden})).status == 404
+            for invalid in ("9223372036854775808", "0000", 70, ["70"]):
+                assert (await client.post(control_api + "/report", headers=signed_in,json={"id":invalid})).status == 400
+            assert (await client.post(control_api + "/report",headers={**signed_in,"Origin":"https://other.invalid"},
+                                      json={"id":"70"})).status == 401
+            for excluded in ("assign", "delete", "draft", "photos", "pdf", "guest"):
+                assert (await client.post(control_api + "/" + excluded, headers=signed_in, json={})).status == 404
+            with connect() as db, db.cursor() as cur:
+                cur.execute("UPDATE users SET position='HR' WHERE user_id=1")
+            network_control = await get_registry("completed")
+            assert {item["id"] for item in (await network_control.json())["checks"]} == {"70","71"}
+            with connect() as db, db.cursor() as cur:
+                cur.execute("UPDATE users SET position='Тайный гость' WHERE user_id=1")
+            assert (await get_registry("completed")).status == 401
+            with connect() as db, db.cursor() as cur:
+                cur.execute("UPDATE users SET position='Территориальный управляющий' WHERE user_id=1")
+
+            sales_filter = {"period":"custom","date_from":"2020-05-01","date_to":"2020-05-01"}
+            assert (await client.post(sales_api, headers=signed_in, json=sales_filter)).status == 403
+            assert "sales" not in (await (await client.get("/api/portal/workspace", headers=signed_in)).json())["preview_modules"]
+            with connect() as db, db.cursor() as cur:
+                cur.execute("""UPDATE users SET permissions='{"sales_access": true}' WHERE user_id=1""")
+            assert (await get_registry("completed")).status == 403
+            assert (await client.get(control_page, headers=signed_in, allow_redirects=False)).status == 303
+            assert (await client.get(sales_page, headers=signed_in)).status == 200
+            assert (await client.get("/api/portal/workspace", headers=signed_in)).status == 200
+            workspace = await (await client.get("/api/portal/workspace", headers=signed_in)).json()
+            assert workspace["connected_modules"]["sales"] == sales_page
+            overview = await client.post(sales_api, headers=signed_in, json=sales_filter)
+            assert overview.status == 200, await overview.text()
+            assert overview.headers["Cache-Control"] == "no-store"
+            assert await overview.json() == {"date_from":"2020-05-01","date_to":"2020-05-01",
+                "cutoff_hour":None,"turnover":150.75,"has_data":True,
+                "restaurants":[{"key":"my","name":"Мой","turnover":150.75},
+                               {"key":"zero","name":"Открыт без продаж","turnover":0.0}]}
+            cash = await client.post(sales_api, headers=signed_in, json={**sales_filter,"channel":"hall"})
+            assert (await cash.json())["turnover"] == 120.5
+            for forbidden in ("other", "closed", "paused", "office"):
+                assert (await client.post(sales_api, headers=signed_in,
+                    json={**sales_filter,"restaurant_key":forbidden})).status == 403
+            for invalid in ({"live_turnover":"only"}, {"restaurant_keys":[]}, {"period":[]}, {"channel":"bad"},
+                            {"date_from":"2020-06-02"}, {"restaurant_key":""}):
+                assert (await client.post(sales_api, headers=signed_in, json={**sales_filter,**invalid})).status == 400
+            assert (await client.post(sales_api, headers={**signed_in,"Origin":"https://other.invalid"},
+                                      json=sales_filter)).status == 401
+            assert (await client.post("/api/sales/dashboard", headers=signed_in, json=sales_filter)).status == 403
+            plans_api, rating_api = "/api/portal/sales/plans", "/api/portal/sales/rating"
+            period = {k: v for k,v in sales_filter.items() if k != "period"}
+            today = datetime.now(ZoneInfo("Europe/Moscow")).date()
+            rating_form = {"category":"extras","date_from":today.isoformat(),"date_to":today.isoformat(),
+                           "restaurant_keys":[]}
+            with connect() as db, db.cursor() as cur:
+                cur.execute("""INSERT INTO sales_daily_plans(restaurant_key,plan_date,amount,updated_by)
+                    VALUES ('my','2020-05-01',300,1),('other','2020-05-01',1000,1),
+                           ('zero','2020-05-01',400,1),('closed','2020-05-01',500,1);
+                    INSERT INTO sales_hall_daily_plans(restaurant_key,plan_date,amount,updated_by)
+                    VALUES ('my','2020-05-01',800,1);
+                    INSERT INTO sales_order_type_settings(id,mapping,hall_methods)
+                       VALUES (1,'{"Наличные":"Зал","Яндекс.Еда":"Доставка"}','["Наличные"]')
+                       ON CONFLICT(id) DO UPDATE SET mapping=EXCLUDED.mapping,hall_methods=EXCLUDED.hall_methods;
+                    INSERT INTO sales_rating_product_settings(category,product_ids,updated_by)
+                       VALUES ('extras',ARRAY['11111111-1111-1111-1111-111111111111'::uuid],1);
+                    INSERT INTO restaurant_integrations(restaurant_key,iiko_name,iiko_code)
+                       VALUES ('my','Наш','one'),('other','Чужой','two');""")
+                cur.execute("INSERT INTO sales_rating_goal_versions(effective_from,extras,updated_by) VALUES (%s,6,1)",(today,))
+                for key, name, code, num in (("my","Наш","one",4),("other","Чужой","two",9)):
+                    fingerprint = iiko_rating_worker.fingerprint({"iiko_name":name,"iiko_code":code},
+                        {"Наличные":"Зал","Яндекс.Еда":"Доставка"},{"extras":{"11111111-1111-1111-1111-111111111111"}})
+                    cur.execute("""INSERT INTO sales_rating_daily_facts(restaurant_key,sale_date,fingerprint,quantities)
+                          VALUES (%s,%s,%s,jsonb_build_object('extras',%s))""",(key,today,fingerprint,num))
+            report = await client.post(plans_api, headers=signed_in, json=period)
+            assert report.status == 200, await report.text()
+            plan_data = (await report.json())["data"]
+            by_key = {row["key"]:row for row in plan_data["restaurants"]}
+            assert set(by_key) == {"my","zero"} and not plan_data["can_edit"]
+            assert (by_key["my"]["plan"],by_key["my"]["actual"],by_key["zero"]["plan"]) == (300,150.75,400)
+            hall = await client.post(plans_api, headers=signed_in, json={**period,"channel":"hall","restaurant_key":"my"})
+            hall_data = (await hall.json())["data"]["restaurants"][0]
+            assert (hall_data["plan"],hall_data["actual"]) == (800,120.50)
+            assert (await client.post(plans_api, headers=signed_in, json={**period,"restaurant_key":"other"})).status == 403
+            rating = await client.post(rating_api, headers=signed_in, json=rating_form)
+            assert rating.status == 200, await rating.text()
+            assert await rating.json() == {"success":True,"category":"extras","period_goal":6,"configured":True,
+                "rows":[{"key":"my","name":"Мой","quantity":4},{"key":"zero","name":"Открыт без продаж","quantity":None}]}
+            assert (await client.post(rating_api, headers=signed_in, json={**rating_form,"restaurant_keys":["other"]})).status == 403
+            assert (await client.post(rating_api, headers={**signed_in,"Origin":"https://other.invalid"},json=rating_form)).status == 401
+            with connect() as db, db.cursor() as cur:
+                cur.execute("UPDATE users SET is_super_admin=TRUE WHERE user_id=1")
+            assert (await client.post(plans_api, headers=signed_in, json={**period,"action":"save",
+                                      "amount":950,"restaurant_key":"my"})).status == 400
+            with connect() as db, db.cursor() as cur:
+                cur.execute("SELECT amount FROM sales_daily_plans WHERE restaurant_key='my' AND plan_date='2020-05-01'")
+                assert cur.fetchone() == (300,)
+                cur.execute("UPDATE users SET is_super_admin=FALSE WHERE user_id=1")
+            for excluded in ("import", "settings", "manual-turnover"):
+                assert (await client.post("/api/portal/sales/" + excluded, headers=signed_in, json={})).status == 404
+            with connect() as db, db.cursor() as cur:
+                cur.execute("UPDATE restaurants SET territory_manager_id=2 WHERE territory_manager_id=1")
+            empty = await client.post(sales_api, headers=signed_in, json=sales_filter)
+            assert (await empty.json())["restaurants"] == []
+            with connect() as db, db.cursor() as cur:
+                cur.execute("UPDATE users SET position='HR' WHERE user_id=1")
+            network = await client.post(sales_api, headers=signed_in, json=sales_filter)
+            assert (await network.json())["turnover"] == 950.75
+            with connect() as db, db.cursor() as cur:
+                cur.execute("""UPDATE users SET position='Управляющий' WHERE user_id=1""")
+            assert (await client.post(sales_api, headers=signed_in, json=sales_filter)).status == 403
+            with connect() as db, db.cursor() as cur:
+                cur.execute("""UPDATE users SET position='Территориальный управляющий',
+                                is_admin=FALSE,permissions='{}' WHERE user_id=1""")
+            assert (await client.post(time_api + "/matrix", headers=signed_in, json=time_form)).status == 403
+            with connect() as db, db.cursor() as cur:
+                cur.execute("SELECT restaurant_key,actor_id FROM schedule_day_history")
+                assert cur.fetchall() == [("my", 1)]
+                cur.execute("UPDATE users SET position='Сотрудник' WHERE user_id=1")
+            assert (await client.post(schedule + "/overview", headers=signed_in, json=week)).status == 403
+            result = await client.get("/api/portal/workspace", headers=signed_in)
+            assert (await result.json())["preview_modules"] == ["staff", "academy"]
+            assert (await client.post(orders + "/setup", headers=signed_in, json={})).status == 403
+            with connect() as db, db.cursor() as cur:
+                cur.execute("UPDATE users SET is_admin=TRUE,permissions='{}' WHERE user_id=1")
+            assert (await client.post(api + "/courses", headers=signed_in, json={})).status == 403
+            assert (await client.get(front, headers=signed_in, allow_redirects=False)).status == 303
+            assert (await client.post("/api/portal/logout", headers=signed_in, json={})).status == 200
+            assert (await client.get(api + "/lessons/11/attachment?file=lesson.txt", headers=signed_in)).status == 404
+            assert (await client.get("/api/portal/workspace", headers=signed_in)).status == 401
+            assert (await client.post(schedule + "/overview", headers=signed_in, json=week)).status == 401
+            assert (await client.post(time_api + "/matrix", headers=signed_in, json=time_form)).status == 401
+            assert (await client.post(sales_api, headers=signed_in, json=sales_filter)).status == 401
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        with admin.cursor() as cur:
+            cur.execute(f"DROP SCHEMA {schema} CASCADE")
+        admin.close()

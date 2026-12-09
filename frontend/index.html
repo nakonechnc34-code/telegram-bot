@@ -255,6 +255,7 @@
   <div style="font-weight: 700; color: var(--text-muted); font-size: 16px;">Загрузка...</div>
 </div>
 
+<p id="pilot-staff-error" role="alert" hidden>Не удалось загрузить личный кабинет. <a href="/portal-pilot">На портал</a></p>
 <div id="main-app" style="display:none;">
   
   <div class="section active" id="sec-profile">
@@ -335,6 +336,8 @@
 <script>
 /* ================== CONFIG ================== */
 const TOKEN_KEY = 'wokker_staff_token';
+const PILOT = location.pathname === '/portal-pilot/employee';
+const PILOT_MEDIA = /^\/api\/portal\/employee\/media\/(?:news-image|standard-image|standard-file)\/\d+$/;
 const SEEN_NEWS_KEY = 'wokker_seen_news';
 const LOGIN_RE = /^[a-z]{3}\d{2}$/;
 
@@ -348,12 +351,13 @@ const $ = id => document.getElementById(id);
 
 function getToken() { return localStorage.getItem(TOKEN_KEY) || ''; }
 function setToken(t) { localStorage.setItem(TOKEN_KEY, t); }
-function clearToken() { localStorage.removeItem(TOKEN_KEY); }
+function clearToken() { if (!PILOT) localStorage.removeItem(TOKEN_KEY); }
 
 function buildProtectedMediaUrl(url) {
   if (!url) return '';
   const raw = String(url).trim();
   if (!raw) return '';
+  if (PILOT) return PILOT_MEDIA.test(raw) ? esc(raw) : '';
   if (/^https?:\/\//i.test(raw)) {
     try {
       const parsed = new URL(raw, window.location.origin);
@@ -441,9 +445,15 @@ function showToast(text, type) {
 }
 
 async function api(path, body) {
-  const payload = { webToken: getToken() };
+  const mapped = {
+    '/api/bootstrap': '/api/portal/employee/bootstrap',
+    '/api/payments/employee': '/api/portal/employee/pay',
+    '/api/auth/logout': '/api/portal/logout',
+  };
+  if (PILOT && !mapped[path]) throw new Error('forbidden');
+  const payload = PILOT ? {} : { webToken: getToken() };
   if (body && typeof body === 'object') Object.assign(payload, body);
-  const res = await fetch(path, {
+  const res = await fetch(PILOT ? mapped[path] : path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -492,6 +502,7 @@ function formatDateShort(d) {
 
 /* ================== AUTH ================== */
 function showLogin() {
+  if (PILOT) { location.replace("/portal-pilot"); return; }
   $('main-app').style.display = 'none';
   $('global-loader').style.display = 'none';
   $('login-screen').style.display = 'flex';
@@ -556,12 +567,12 @@ async function loadAndRender() {
     BOOT = data;
     if (!BOOT.profile) { showToast('Профиль не найден', 'error'); showLogin(); return; }
     
-    localStorage.setItem('wokker_staff_name', BOOT.profile.first_name || 'Сотрудник');
+    if (!PILOT) localStorage.setItem('wokker_staff_name', BOOT.profile.first_name || 'Сотрудник');
     
     $('global-loader').style.display = 'none';
     showMainApp();
 
-    if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
+    if (!PILOT && 'serviceWorker' in navigator && navigator.serviceWorker.controller) {
         navigator.serviceWorker.controller.postMessage({
             type: 'SET_TOKEN',
             token: getToken()
@@ -579,6 +590,7 @@ async function loadAndRender() {
     $('global-loader').style.display = 'none';
     if (e.message !== 'unauthorized' && e.message !== 'fired') {
       showToast('Ошибка загрузки. Проверьте интернет.', 'error');
+      if (PILOT) { $('pilot-staff-error').hidden = false; return; }
       $('login-screen').style.display = 'flex';
     }
   }
@@ -858,9 +870,10 @@ function renderProfileFromBoot() {
 
         <a href="/timesheet" id="open-timesheet-btn" class="action-btn" style="display:none; background: linear-gradient(135deg, #00B0FF 0%, #007AFF 100%); color: #fff; text-decoration: none; border: none; box-shadow: 0 8px 24px rgba(0,122,255,0.3);">⏱ Открыть Табель</a>
 
-        <a href="/academy" class="action-btn" style="background: linear-gradient(135deg, #FF007F 0%, #FF7A00 100%); color: #fff; text-decoration: none; border: none; box-shadow: 0 8px 24px rgba(255,0,127,0.3);">🎓 Перейти в Академию</a>
+        <a href="${PILOT ? '/portal-pilot/academy' : '/academy'}" class="action-btn" style="background: linear-gradient(135deg, #FF007F 0%, #FF7A00 100%); color: #fff; text-decoration: none; border: none; box-shadow: 0 8px 24px rgba(255,0,127,0.3);">🎓 Перейти в Академию</a>
         
-        ${p.is_admin ? `<button class="action-btn admin" id="open-admin-btn">🛠 Открыть админ-панель</button>` : ''}
+        ${p.is_admin && !PILOT ? `<button class="action-btn admin" id="open-admin-btn">🛠 Открыть админ-панель</button>` : ''}
+        ${PILOT ? '<a class="action-btn" href="/portal-pilot">← На портал</a>' : ''}
         <button class="action-btn danger" id="logout-btn">🚪 Выйти из аккаунта</button>
       </div>
     </div>
@@ -878,12 +891,14 @@ function renderProfileFromBoot() {
   if (!p.is_admin) {
     renderSalaryWidgetData();
   }
-  initPushNotifications();
+  if (!PILOT) initPushNotifications();
 }
 
 async function logout() {
   if (!confirm('Выйти из аккаунта?')) return;
-  try { await api('/api/auth/logout', {}); } catch (e) {}
+  try { await api('/api/auth/logout', {}); }
+  catch (e) { if (PILOT) { showToast('Не удалось выйти. Попробуй ещё раз.', 'error'); return; } }
+  if (PILOT) { showLogin(); return; }
   clearToken();
   localStorage.removeItem('wokker_staff_name');
   BOOT = null;
@@ -1293,7 +1308,8 @@ async function downloadFile(url, filename) {
     const token = getToken();
     const apiUrl = `/api/download/${encodeURIComponent(fileName)}?token=${encodeURIComponent(token)}&webToken=${encodeURIComponent(token)}`;
     
-    const response = await fetch(apiUrl);
+    if (PILOT && !PILOT_MEDIA.test(url)) throw new Error("Недоступный файл");
+    const response = await fetch(PILOT ? url : apiUrl);
     if (!response.ok) throw new Error(`Ошибка сервера (код ${response.status})`);
     
     const blob = await response.blob();
@@ -1390,14 +1406,14 @@ $('standard-search').addEventListener('input', () => {
   drawStandardsList();
 });
 
-if ('serviceWorker' in navigator) {
+if (!PILOT && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('/sw.js').catch(() => {});
   });
 }
 
 (async function init() {
-  if (!getToken()) { 
+  if (!PILOT && !getToken()) {
     showLogin(); 
     return; 
   }

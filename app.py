@@ -73,6 +73,7 @@ from routes.control import routes as control_routes, schedule_worker
 from routes.control_email import routes as control_email_routes, email_worker
 from routes.schedule import routes as schedule_routes
 from routes.procurement import routes as procurement_routes
+from routes.portal_pilot import primary_portal_page, register_portal_pilot
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
@@ -305,10 +306,12 @@ async def security_headers_middleware(request, handler):
         "connect-src 'self' https://fonts.googleapis.com; "
         "frame-ancestors 'none'; child-src 'none';"
     )
+    if request.path == "/":
+        csp += " worker-src 'self';"
     if request.path in ("/control/mobile", "/control/mobile/"):
         # Authenticated evidence is rendered from same-document object URLs.
         csp = csp.replace("img-src 'self' data:", "img-src 'self' data: blob:")
-    if request.path in ("/control/operational", "/orders", "/orders/"):
+    if request.path in ("/control/operational", "/orders", "/orders/", "/portal-pilot/orders"):
         csp = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; "
                "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self';")
         response.headers["Referrer-Policy"] = "no-referrer"
@@ -318,7 +321,8 @@ async def security_headers_middleware(request, handler):
         csp = ("default-src 'none'; script-src 'self' https://telegram.org; "
                "style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; "
                "form-action 'none'; frame-ancestors https://web.telegram.org;")
-    response.headers["Content-Security-Policy"] = csp
+    if request.path not in {"/", "/portal-pilot", "/portal-pilot/sales", "/portal-pilot/control"} or "Content-Security-Policy" not in response.headers:
+        response.headers["Content-Security-Policy"] = csp
     if response.content_type == "text/html":
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
         response.headers["Pragma"] = "no-cache"
@@ -375,6 +379,9 @@ async def _handle_html(name, cache):
 
 
 async def handle_index(request):
+    portal_page = primary_portal_page(request)
+    if portal_page is not None:
+        return portal_page
     return await _handle_html("index.html", _INDEX_CACHE)
 
 
@@ -500,7 +507,9 @@ async def handle_manifest(request):
 
 
 async def handle_sw(request):
-    return await _send_static_file("sw.js", "application/javascript")
+    response = await _send_static_file("sw.js", "application/javascript")
+    response.headers["Cache-Control"] = "no-cache"
+    return response
 
 
 async def handle_icon192(request):
@@ -622,6 +631,8 @@ app.add_routes(control_routes)
 app.add_routes(control_email_routes)
 app.add_routes(schedule_routes)
 app.add_routes(procurement_routes)
+
+register_portal_pilot(app)
 
 app.router.add_get("/", handle_index)
 async def handle_schedule_page(request):

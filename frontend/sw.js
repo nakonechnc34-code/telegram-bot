@@ -1,50 +1,33 @@
-const CACHE_NAME = 'wokker-cache-v6'; // Подняли версию, чтобы обновить кэш
+const CACHE_NAME = 'wokker-cache-v7';
+// HTML, API data and authenticated resources must always reach the server.
+// Keep only immutable, public installation metadata in the root worker.
 const ASSETS = [
-    '/',              // Главная (index.html)
-    '/admin',         // Админка (admin.html)
-    '/timesheet',     // Табель
-    '/timesheet.js',
-    '/academy',       // Академия
     '/manifest.json',
     '/static/icon-192.svg',
     '/static/icon-512.svg'
 ];
 
 self.addEventListener('install', (event) => {
-    self.skipWaiting();
-    event.waitUntil(
-        caches.open(CACHE_NAME).then((cache) => {
-            return cache.addAll(ASSETS);
-        })
-    );
+    event.waitUntil(caches.open(CACHE_NAME)
+        .then((cache) => cache.addAll(ASSETS))
+        .then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (event) => {
-    event.waitUntil(
-        caches.keys().then((cacheNames) => {
-            return Promise.all(
-                cacheNames.map((cache) => {
-                    if (cache.startsWith("wokker-cache-") && cache !== CACHE_NAME) {
-                        return caches.delete(cache);
-                    }
-                })
-            );
-        })
-    );
-    self.clients.claim();
+    event.waitUntil(caches.keys().then((cacheNames) => Promise.all(
+        cacheNames.filter((key) => key.startsWith('wokker-cache-') && key !== CACHE_NAME)
+            .map((key) => caches.delete(key))
+    )).then(() => self.clients.claim()));
 });
 
 self.addEventListener('fetch', (event) => {
-    const url = new URL(event.request.url);
-
-    // Игнорируем API и скачивание файлов, чтобы не ломать авторизацию
-    if (url.pathname.startsWith('/uploads/') || url.pathname.startsWith('/api/') || url.pathname.startsWith('/control')) {
-        return; 
+    const { request } = event;
+    const url = new URL(request.url);
+    if (request.method !== 'GET' || url.origin !== self.location.origin ||
+        url.search || request.headers.has('Authorization') || !ASSETS.includes(url.pathname)) {
+        return;
     }
-
-    event.respondWith(
-        caches.match(event.request).then((response) => {
-            return response || fetch(event.request);
-        })
-    );
+    event.respondWith(caches.open(CACHE_NAME).then(async (cache) =>
+        (await cache.match(request)) || fetch(request)
+    ));
 });

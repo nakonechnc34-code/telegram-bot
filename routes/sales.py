@@ -757,13 +757,13 @@ def _is_sales_office(name, key=None):
             or str(name or "").strip().casefold() == "офис")
 
 
-async def _sales_restaurant_scope(request, conn=None, *, active_only=False, period=None):
+async def _sales_restaurant_scope(request, conn=None, *, active_only=False, period=None, user=None):
     """Use the Sales directory, not the presence of revenue, to choose points.
 
     For a past-only report preserve closed points with actual historical activity.
     Current reports never reintroduce a closed point due to stored transactions.
     """
-    allowed = await _allowed_rests(request["admin"])
+    allowed = await _allowed_rests(request["admin"] if user is None else user)
     clause, params = "", []
     if active_only:
         clause = " WHERE " + active_sql("r.force_status")
@@ -1731,9 +1731,17 @@ async def _sales_hourly_pace(conn, rows, now, methods):
 @routes.post("/api/sales/plans")
 @sales_required
 async def sales_plans(request: web.Request) -> web.Response:
-    user = request["admin"]
     try:
         body = await request.json()
+    except (ValueError, TypeError):
+        body = None
+    return await sales_plans_data(request, body)
+
+
+async def sales_plans_data(request, body, *, portal_user=None):
+    """Reuse the legacy comparison; portal callers can read only."""
+    user = request["admin"] if portal_user is None else portal_user
+    try:
         if not isinstance(body, dict):
             raise ValueError()
         action = body.get("action", "get")
@@ -1750,9 +1758,12 @@ async def sales_plans(request: web.Request) -> web.Response:
             raise ValueError()
     except (KeyError, ValueError, TypeError):
         return web.json_response({"error": "Выберите корректный день или полный календарный месяц"}, status=400)
-    if action != "get" and not user.get("is_super_admin"):
+    if action != "get" and (portal_user is not None or not user.get("is_super_admin")):
         return web.json_response({"error": "Редактирование планов доступно супер-администратору"}, status=403)
-    allowed = await _sales_restaurant_scope(request, active_only=action != "get", period=(start, end))
+    if portal_user is None:
+        allowed = await _sales_restaurant_scope(request, active_only=action != "get", period=(start, end))
+    else:
+        allowed = await _sales_restaurant_scope(request, user=portal_user, active_only=True)
     key = body.get("restaurant_key")
     selected = body.get("restaurant_keys")
     if key is not None and (not isinstance(key, str) or not key or len(key) > 200):
@@ -1838,7 +1849,7 @@ async def sales_plans(request: web.Request) -> web.Response:
         return web.json_response({"error": "Требуется миграция планов Sales"}, status=503)
     return web.json_response({"success": True, "data": {
         "date_from": str(start), "date_to": str(end), "days": days,
-        "hall_configured": hall_configured, "intraday": intraday, "pace_ready": pace_ready, "can_edit": bool(user.get("is_super_admin")),
+        "hall_configured": hall_configured, "intraday": intraday, "pace_ready": pace_ready, "can_edit": portal_user is None and bool(user.get("is_super_admin")),
         "restaurants": [{"key": row["key"], "name": row["name"],
             "plan": float(row["plan"]) if row["plan"] is not None else None,
             "plan_days": int(row["plan_days"] or 0),
@@ -1878,8 +1889,11 @@ def _sales_completed_hour_condition(cutoff):
 @routes.post("/api/sales/dashboard")
 @sales_required
 async def sales_dashboard(request: web.Request) -> web.Response:
-    user = request['admin']
-    body = await request.json()
+    return await sales_dashboard_data(request, await request.json())
+
+
+async def sales_dashboard_data(request, body, *, portal_user=None):
+    """Use the same revenue, channel and completed-hour definitions in both web readers."""
     if not isinstance(body, dict):
         return web.json_response({"error": "Некорректный запрос"}, status=400)
     channel = body.get("channel", "all")
@@ -1893,7 +1907,10 @@ async def sales_dashboard(request: web.Request) -> web.Response:
     key = body.get("restaurant_key")
     if key is not None and (not isinstance(key, str) or not key):
         return web.json_response({"error": "Некорректный ресторан"}, status=400)
-    if period == "custom":
+    if portal_user is not None and period == "yesterday":
+        date_from = date_to = now_moscow.date() - timedelta(days=1)
+        days = 1
+    elif period == "custom":
         try:
             date_from = date.fromisoformat(body["date_from"])
             date_to = date.fromisoformat(body["date_to"])
@@ -1906,7 +1923,10 @@ async def sales_dashboard(request: web.Request) -> web.Response:
         days = {"1d": 1, "7d": 7, "30d": 30, "90d": 90, "365d": 365}.get(period, 30)
         date_to = now_moscow.date()
         date_from = date_to - timedelta(days=days - 1)
-    allowed = await _sales_restaurant_scope(request, period=(date_from, date_to))
+    if portal_user is None:
+        allowed = await _sales_restaurant_scope(request, period=(date_from, date_to))
+    else:
+        allowed = await _sales_restaurant_scope(request, user=portal_user, active_only=True)
     if allowed is not None and key and key not in allowed:
         return web.json_response({"error": "Forbidden"}, status=403)
     # An empty authorized selection must stay empty, not fall back to all points.
@@ -2038,6 +2058,14 @@ async def sales_dashboard(request: web.Request) -> web.Response:
               ON sr.restaurant_key = r.key AND sr.sale_date >= $1 AND sr.sale_date < $2 {join_filter}
             {rest_filter}
             GROUP BY r.key, r.name, r.territory_manager_id, u.position, u.full_name ORDER BY total DESC NULLS LAST, r.name""", *params)
+
+        if portal_user is not None:
+            return web.json_response({
+                "date_from": date_from.isoformat(), "date_to": date_to.isoformat(),
+                "turnover": ts, "has_data": overview["has_data"], "cutoff_hour": cutoff,
+                "restaurants": [{"key": row["key"], "name": row["name"],
+                                 "turnover": float(row["total"] or 0)} for row in by_rest],
+            })
 
         # Per-restaurant channel split uses the same authorized scope and date range.
         restaurant_channel_rows = await conn.fetch(

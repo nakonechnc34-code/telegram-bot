@@ -1,0 +1,11 @@
+.brand{color:inherit;text-decoration:none}
+#views{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0}
+#views button[aria-pressed=true]{background:#f9edf0;color:#831328;border-color:#deb4bd;font-weight:650}
+#filters{display:flex;align-items:end;gap:10px;padding:14px;margin-bottom:16px}
+#filters label{flex:1;min-width:0}#filters input{margin:4px 0 0}
+#checks,#sections{list-style:none;padding:0;display:grid;gap:8px}
+#checks li,#sections li,#report{background:#fff;border:1px solid var(--line);border-radius:12px;padding:12px 14px;overflow-wrap:anywhere}
+#checks li{display:flex;justify-content:space-between;align-items:center;gap:10px 20px;flex-wrap:wrap}
+#checks p,#sections p{margin:3px 0 0}
+#report{margin-top:16px}
+@media(max-width:450px){#checks button{width:100%}}

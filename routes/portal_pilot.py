@@ -1,0 +1,130 @@
+"""Opt-in corporate portal; primary entry has a separate rollout switch."""
+import os
+from pathlib import Path
+
+from aiohttp import web
+
+from routes.portal_access import role_for
+from routes.portal_academy import PREFIX as ACADEMY_PATH, register_academy
+from routes.portal_control import PREFIX as CONTROL_PATH, control_scope, register_control
+from routes.portal_orders import PREFIX as ORDERS_PATH, orders_role_allowed, register_orders
+from routes.portal_sales import PREFIX as SALES_PATH, register_sales, sales_allowed
+from routes.portal_schedule import PREFIX as SCHEDULE_PATH, register_schedule, schedule_allowed
+from routes.portal_timesheet import PREFIX as TIMESHEET_PATH, register_timesheet
+from routes.timesheet import portal_timesheet_allowed
+from routes.portal_staff import PREFIX as STAFF_PATH, register_staff
+from utils.auth_helpers import academy_allowed
+from routes.portal_session import (
+    _portal_secret, get_portal_session_user, is_portal_host,
+    register_portal_session_routes,
+)
+from utils.portal_policy import ENTRY_ACTION, Scope, action_scope
+
+
+_ASSETS = {
+    "/portal-pilot": ("portal-pilot.html", "text/html"),
+    "/portal-pilot.css": ("portal-pilot.css", "text/css"),
+    "/portal-pilot.js": ("portal-pilot.js", "application/javascript"),
+    "/portal-pilot/control.js": ("portal-control.js", "application/javascript"),
+    "/portal-pilot/control.css": ("portal-control.css", "text/css"),
+    "/portal-pilot/sales.js": ("portal-sales.js", "application/javascript"),
+    "/portal-pilot/sales.css": ("portal-sales.css", "text/css"),
+    "/portal-pilot/timesheet.js": ("portal-timesheet.js", "application/javascript"),
+    "/portal-pilot/timesheet.css": ("portal-timesheet.css", "text/css"),
+}
+_HEADERS = {
+    "Cache-Control": "no-store",
+    "Referrer-Policy": "no-referrer",
+    "Content-Security-Policy": (
+        "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+        "frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
+    ),
+}
+
+
+
+def module_allowed(user, key):
+    role = role_for(user.get("position"), user.get("is_super_admin") is True)
+    if key not in ENTRY_ACTION or action_scope(role, ENTRY_ACTION[key]) == Scope.NONE:
+        return False
+    return key != "academy" or academy_allowed(user)
+
+
+def orders_allowed(user, key):
+    role = role_for(user.get("position"), user.get("is_super_admin") is True)
+    return orders_role_allowed(role) and module_allowed(user, key)
+
+
+def pilot_enabled():
+    return os.getenv("WOKKER_PORTAL_PILOT") == "1" and _portal_secret() is not None
+
+
+def primary_enabled(request):
+    return is_portal_host(request) and pilot_enabled() and os.getenv("WOKKER_PORTAL_PRIMARY") == "1"
+
+
+_DIRECTORY = Path(__file__).resolve().parents[1] / "frontend"
+
+
+def primary_portal_page(request):
+    if not primary_enabled(request):
+        return None
+    headers = {**_HEADERS, "Content-Security-Policy": _HEADERS["Content-Security-Policy"] + "; worker-src 'self'"}
+    return web.Response(body=(_DIRECTORY / "portal-pilot.html").read_bytes(),
+                        content_type="text/html", charset="utf-8", headers=headers)
+
+
+def register_portal_pilot(app, frontend=None, *, upload_dir=None):
+    if not pilot_enabled():
+        return False
+
+    directory = frontend or _DIRECTORY
+
+    async def asset(request):
+        if not is_portal_host(request):
+            return web.Response(status=404, headers=_HEADERS)
+        if request.path == "/portal-pilot" and primary_enabled(request):
+            return web.Response(status=303, headers={**_HEADERS, "Location": "/"})
+        name, mime = _ASSETS[request.path]
+        return web.Response(body=(directory / name).read_bytes(), content_type=mime,
+                            charset="utf-8", headers=_HEADERS)
+
+    async def workspace(request):
+        user = await get_portal_session_user(request)
+        if user is None:
+            return web.json_response({"error": "unauthorized"}, status=401, headers=_HEADERS)
+        modules = [key for key in ENTRY_ACTION if module_allowed(user, key)
+                   and (key != "sales" or sales_allowed(user))
+                   and (key != "control" or control_scope(user) in {Scope.TERRITORY, Scope.NETWORK})]
+        connected = {"academy": ACADEMY_PATH} if "academy" in modules else {}
+        if "staff" in modules:
+            connected["staff"] = STAFF_PATH
+        if orders_allowed(user, "orders"):
+            connected["orders"] = ORDERS_PATH
+        if sales_allowed(user):
+            connected["sales"] = SALES_PATH
+        if "control" in modules:
+            connected["control"] = CONTROL_PATH
+        if schedule_allowed(user):
+            connected["schedule"] = SCHEDULE_PATH
+        if portal_timesheet_allowed(user):
+            connected["time"] = TIMESHEET_PATH
+        return web.json_response({
+            "name": user.get("full_name") or "",
+            "position": user.get("position") or "",
+            "preview_modules": modules,
+            "connected_modules": connected,
+        }, headers=_HEADERS)
+
+    for path in _ASSETS:
+        app.router.add_get(path, asset)
+    app.router.add_get("/api/portal/workspace", workspace, allow_head=False)
+    register_portal_session_routes(app)
+    register_academy(app, directory, module_allowed, upload_dir)
+    register_orders(app, directory, orders_allowed)
+    register_staff(app, directory, module_allowed, upload_dir)
+    register_control(app, directory)
+    register_sales(app, directory)
+    register_schedule(app, directory)
+    register_timesheet(app, directory)
+    return True

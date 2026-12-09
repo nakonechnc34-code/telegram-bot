@@ -10,7 +10,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from routes import auth, portal_pilot as pilot, portal_session as session
+from routes import academy, auth, portal_academy, portal_pilot as pilot, portal_session as session
 from utils import auth_helpers
 from utils.security import hash_password
 
@@ -28,7 +28,7 @@ def test_pilot_is_disabled_by_default(monkeypatch):
 
 
 @pytest.mark.skipif(not os.getenv("PORTAL_TEST_DSN"), reason="isolated PostgreSQL required")
-def test_pilot_login_live_role_and_logout(monkeypatch):
+def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
     dsn = os.environ["PORTAL_TEST_DSN"]
     schema = "portal_pilot_" + uuid4().hex
     source = Path(__file__).resolve().parents[1]
@@ -51,9 +51,17 @@ def test_pilot_login_live_role_and_logout(monkeypatch):
             cur.execute((source / "database/000_create_core_tables.sql").read_text())
             cur.execute("""INSERT INTO users(user_id,full_name,login,password_hash,position)
                 VALUES (1,'Тест УС','emp01',%s,'Управляющий сменой')""", (hash_password("test password"),))
+            cur.execute("""INSERT INTO academy_courses(id,title,is_published) VALUES
+                (1,'Курс для сотрудника',TRUE),(2,'Черновик',FALSE);
+                INSERT INTO academy_lessons(id,course_id,title,content) VALUES
+                (11,1,'Урок','Вложение: /uploads/lesson.txt'),(22,2,'Черновик','/uploads/hidden.txt');
+                INSERT INTO academy_questions(id,course_id,question,options,correct_index)
+                    VALUES (33,1,'Вопрос','["Нет","Да"]',1);""")
+        (tmp_path / "lesson.txt").write_text("материал")
+        (tmp_path / "hidden.txt").write_text("черновик")
         monkeypatch.setenv("WOKKER_PORTAL_PILOT", "1")
         monkeypatch.setenv("WOKKER_PORTAL_SESSION_SECRET", "8f" * 32)
-        for module in (auth, auth_helpers, session):
+        for module in (auth, auth_helpers, session, portal_academy, academy):
             monkeypatch.setattr(module, "get_conn", connect)
 
         app = web.Application()
@@ -63,7 +71,7 @@ def test_pilot_login_live_role_and_logout(monkeypatch):
 
         app.router.add_get("/", original)
         app.router.add_get("/orders", original)
-        assert pilot.register_portal_pilot(app)
+        assert pilot.register_portal_pilot(app, upload_dir=tmp_path)
         headers = {"Host": session.PORTAL_HOST, "Origin": session.PORTAL_ORIGIN}
         async with TestClient(TestServer(app)) as client:
             for path in ("/", "/orders"):
@@ -73,6 +81,11 @@ def test_pilot_login_live_role_and_logout(monkeypatch):
             assert page.status == 200 and "Добро пожаловать" in await page.text()
             assert "no-store" == page.headers["Cache-Control"]
             assert (await client.get("/api/portal/workspace", headers=headers)).status == 401
+            front = "/portal-pilot/academy"
+            api = "/api/portal/academy"
+            denied = await client.get(front, headers=headers, allow_redirects=False)
+            assert denied.status == 303 and denied.headers["Location"] == "/portal-pilot"
+            assert (await client.post(api + "/courses", headers=headers, json={})).status == 401
             form = {"login": "emp01", "password": "test password"}
             response = await client.post("/api/portal/login", headers=headers, json=form)
             assert response.status == 200, await response.text()
@@ -81,12 +94,35 @@ def test_pilot_login_live_role_and_logout(monkeypatch):
             signed_in = {**headers, "Cookie": f"{session.PORTAL_COOKIE_NAME}={cookie.value}"}
             result = await client.get("/api/portal/workspace", headers=signed_in)
             assert await result.json() == {"name": "Тест УС", "position": "Управляющий сменой",
-                                           "preview_modules": ["staff", "academy", "orders"]}
+                                           "preview_modules": ["staff", "academy", "orders"],
+                                           "connected_modules": {"academy": front}}
+            assert (await client.get(front, headers=signed_in)).status == 200
+            assert (await client.post(api + "/courses", headers={**signed_in, "Origin":"https://other.invalid"}, json={})).status == 401
+            courses = await client.post(api + "/courses", headers=signed_in, json={})
+            assert [c["id"] for c in (await courses.json())["courses"]] == [1]
+            course = await client.post(api + "/course", headers=signed_in, json={"course_id":1})
+            assert (await course.json())["questions"] == [{"id":33,"course_id":1,"question":"Вопрос","options":["Нет","Да"]}]
+            draft = await client.post(api + "/course", headers=signed_in, json={"course_id":2})
+            assert draft.status == 404
+            answer = await client.post(api + "/submit", headers=signed_in, json={"course_id":1,"answers":{"33":1}})
+            assert (await answer.json())["score"] == 100
+            file = await client.get(api + "/lessons/11/attachment?file=lesson.txt", headers=signed_in)
+            assert file.status == 200 and await file.read() == "материал".encode()
+            assert file.headers["Content-Disposition"].startswith("attachment;")
+            assert (await client.get(api + "/lessons/22/attachment?file=hidden.txt", headers=signed_in)).status == 404
+            assert (await client.get(api + "/lessons/11/attachment?file=hidden.txt", headers=signed_in)).status == 404
             with connect() as db, db.cursor() as cur:
+                cur.execute("SELECT user_id,score_pct FROM academy_test_results")
+                assert cur.fetchall() == [(1,100)]
                 cur.execute("UPDATE users SET position='Сотрудник' WHERE user_id=1")
             result = await client.get("/api/portal/workspace", headers=signed_in)
             assert (await result.json())["preview_modules"] == ["staff", "academy"]
+            with connect() as db, db.cursor() as cur:
+                cur.execute("UPDATE users SET is_admin=TRUE,permissions='{}' WHERE user_id=1")
+            assert (await client.post(api + "/courses", headers=signed_in, json={})).status == 403
+            assert (await client.get(front, headers=signed_in, allow_redirects=False)).status == 303
             assert (await client.post("/api/portal/logout", headers=signed_in, json={})).status == 200
+            assert (await client.get(api + "/lessons/11/attachment?file=lesson.txt", headers=signed_in)).status == 404
             assert (await client.get("/api/portal/workspace", headers=signed_in)).status == 401
 
     try:

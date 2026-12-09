@@ -72,7 +72,7 @@
 
 <div class="header">
   <div class="logo">🎓 Академия</div>
-  <a href="/" class="btn-close">← На портал</a>
+  <a href="/" id="portal-link" class="btn-close">← На портал</a>
 </div>
 
 <div class="content" id="app-content">
@@ -95,6 +95,8 @@
 
 <script>
 const TOKEN_KEY = 'wokker_staff_token';
+const PILOT = location.pathname === '/portal-pilot/academy';
+const PORTAL = PILOT ? '/portal-pilot' : '/';
 const $ = id => document.getElementById(id);
 const esc = s => (s == null ? '' : String(s)).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
@@ -112,41 +114,38 @@ function showToast(text, type) {
 }
 
 // ================== СКАЧИВАНИЕ ФАЙЛОВ ==================
-function downloadProtectedFile(fileUrl) {
-    const token = getToken();
-    if (!token) {
-        showToast('Вы не авторизованы', 'error');
-        return;
-    }
-    // GET-запрос — токен в URL допустим (backend читает query)
-    const urlWithToken = `${fileUrl}?webToken=${token}`;
-    window.open(urlWithToken, '_blank');
-}
-
-function formatContent(content) {
+function formatContent(content, lessonId) {
     if (!content) return '';
-    let safe = esc(content);
-    const fileRegex = /(\/uploads\/[^\s<]+)/g;
-    safe = safe.replace(fileRegex, (match) => {
-        const fileName = match.split('/').pop();
-        const apiUrl = '/api/download/' + fileName;
-        return `<br><a href="javascript:void(0)" onclick="downloadProtectedFile('${apiUrl}')" class="file-btn">📄 Скачать: ${fileName}</a>`;
-    });
-    return safe;
+    let start = 0, result = '';
+    for (const match of String(content).matchAll(/\/uploads\/([^\s<>\x00-\x1f]+)/g)) {
+        const fileName = match[1];
+        result += esc(content.slice(start, match.index));
+        if (fileName.includes('/') || fileName.includes('\\')) {
+            result += esc(match[0]);
+        } else {
+            const url = PILOT
+                ? '/api/portal/academy/lessons/' + encodeURIComponent(lessonId) + '/attachment?file=' + encodeURIComponent(fileName)
+                : '/api/download/' + encodeURIComponent(fileName) + '?webToken=' + encodeURIComponent(getToken());
+            result += `<br><a href="${esc(url)}" target="_blank" rel="noopener noreferrer" class="file-btn">📄 Скачать: ${esc(fileName)}</a>`;
+        }
+        start = match.index + match[0].length;
+    }
+    return result + esc(content.slice(start));
 }
 // =========================================================
 
 // ✅ ИСПРАВЛЕНО: токен теперь в заголовке Authorization, а не в теле
 async function api(path, body) {
-  const res = await fetch(path, {
+  const target = PILOT ? path.replace('/api/academy/', '/api/portal/academy/') : path;
+  const res = await fetch(target, {
     method: 'POST',
     headers: {
         'Content-Type': 'application/json',
-        'Authorization': 'Bearer ' + getToken()
+        ...(!PILOT && {'Authorization': 'Bearer ' + getToken()})
     },
     body: JSON.stringify(body || {}),
   });
-  if (res.status === 401) { window.location.href = '/'; throw new Error('unauthorized'); }
+  if (res.status === 401) { window.location.href = PORTAL; throw new Error('unauthorized'); }
   if (!res.ok) {
     let msg = 'error';
     try { const j = await res.json(); msg = j.error || msg; } catch (e) {}
@@ -201,11 +200,12 @@ async function openCourse(courseId) {
     const lessonsHtml = res.lessons.map(l => `
       <div class="lesson-card">
         <div class="lesson-title">${esc(l.title)}</div>
-        <div class="lesson-content">${formatContent(l.content)}</div>
+        <div class="lesson-content">${formatContent(l.content, l.id)}</div>
       </div>
     `).join('');
 
-    const hasTests = res.tests && res.tests.length > 0;
+    const questions = res.questions || res.tests || [];
+    const hasTests = questions.length > 0;
     let testHtml = '';
 
     if (hasTests) {
@@ -215,7 +215,7 @@ async function openCourse(courseId) {
           <p style="color: var(--text-muted); margin-top: 8px;">Ответьте на вопросы, чтобы завершить курс.</p>
         </div>
         <div id="test-container">
-          ${res.tests.map((t, idx) => `
+          ${questions.map((t, idx) => `
             <div class="test-question">
               <div class="test-q-text">${idx + 1}. ${esc(t.question)}</div>
               <div class="test-options" data-qid="${t.id}">
@@ -293,7 +293,7 @@ async function submitTest(courseId) {
   btn.textContent = 'Проверяем...';
 
   try {
-    const res = await api('/api/academy/submit-test', { course_id: courseId, answers });
+    const res = await api('/api/academy/submit', { course_id: courseId, answers });
 
     if (res.passed) {
       $('course-view').innerHTML = `
@@ -322,7 +322,8 @@ async function submitTest(courseId) {
 }
 
 (async function init() {
-  if (!getToken()) { window.location.href = '/'; return; }
+  $('portal-link').href = PORTAL;
+  if (!PILOT && !getToken()) { window.location.href = PORTAL; return; }
   await loadCourses();
 })();
 </script>

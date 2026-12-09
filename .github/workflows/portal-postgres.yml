@@ -5,6 +5,8 @@ on:
       - 'routes/portal_*.py'
       - 'app.py'
       - 'frontend/portal-pilot.*'
+      - 'frontend/academy.html'
+      - 'routes/academy.py'
       - 'utils/portal_policy.py'
       - 'database/056_portal_grants.sql'
       - 'tests/test_portal_*.py'

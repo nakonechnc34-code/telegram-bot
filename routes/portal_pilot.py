@@ -5,6 +5,8 @@ from pathlib import Path
 from aiohttp import web
 
 from routes.portal_access import role_for
+from routes.portal_academy import PREFIX as ACADEMY_PATH, register_academy
+from utils.auth_helpers import academy_allowed
 from routes.portal_session import (
     _portal_secret, get_portal_session_user, is_portal_host,
     register_portal_session_routes,
@@ -27,7 +29,15 @@ _HEADERS = {
 }
 
 
-def register_portal_pilot(app, frontend=None):
+
+def module_allowed(user, key):
+    role = role_for(user.get("position"), user.get("is_super_admin") is True)
+    if key not in ENTRY_ACTION or action_scope(role, ENTRY_ACTION[key]) == Scope.NONE:
+        return False
+    return key != "academy" or academy_allowed(user)
+
+
+def register_portal_pilot(app, frontend=None, *, upload_dir=None):
     if os.getenv("WOKKER_PORTAL_PILOT") != "1" or _portal_secret() is None:
         return False
 
@@ -44,18 +54,17 @@ def register_portal_pilot(app, frontend=None):
         user = await get_portal_session_user(request)
         if user is None:
             return web.json_response({"error": "unauthorized"}, status=401, headers=_HEADERS)
-        role = role_for(user.get("position"), user.get("is_super_admin") is True)
-        # Expected tiles from the draft policy only. These are not module grants.
-        modules = [key for key, action in ENTRY_ACTION.items()
-                   if action_scope(role, action) != Scope.NONE]
+        modules = [key for key in ENTRY_ACTION if module_allowed(user, key)]
         return web.json_response({
             "name": user.get("full_name") or "",
             "position": user.get("position") or "",
             "preview_modules": modules,
+            "connected_modules": {"academy": ACADEMY_PATH} if "academy" in modules else {},
         }, headers=_HEADERS)
 
     for path in _ASSETS:
         app.router.add_get(path, asset)
     app.router.add_get("/api/portal/workspace", workspace, allow_head=False)
     register_portal_session_routes(app)
+    register_academy(app, directory, module_allowed, upload_dir)
     return True

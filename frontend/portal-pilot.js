@@ -34,8 +34,14 @@ async function loadWorkspace() {
   for (const key of user.preview_modules) {
     if (!names.has(key)) continue;
     const tile = document.createElement("li"), detail = document.createElement("small");
-    tile.textContent = names.get(key);
-    detail.textContent = "Предпросмотр";
+    const connected = key === "academy" && user.connected_modules?.academy === "/portal-pilot/academy";
+    if (connected) {
+      const link = document.createElement("a");
+      link.href = user.connected_modules.academy;
+      link.textContent = names.get(key);
+      tile.append(link);
+    } else tile.textContent = names.get(key);
+    detail.textContent = connected ? "Открыть без повторного входа" : "Предпросмотр";
     tile.append(detail);
     node("sections").append(tile);
   }

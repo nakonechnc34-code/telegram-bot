@@ -11,6 +11,19 @@ const sections = [
   ["admin", "Админ-панель", "/admin", null],
 ];
 const atHome = location.pathname === "/";
+document.documentElement.classList.toggle("portal-primary", atHome);
+
+const password = node("password"), passwordToggle = node("entry-password-toggle");
+const desktopEntry = matchMedia("(min-width: 741px) and (hover: hover) and (pointer: fine)");
+function setPasswordVisible(visible) {
+  password.type = visible ? "text" : "password";
+  passwordToggle?.setAttribute("aria-label", visible ? "Скрыть пароль" : "Показать пароль");
+  passwordToggle?.setAttribute("aria-pressed", String(visible));
+}
+passwordToggle?.addEventListener("click", () => {
+  if (atHome && desktopEntry.matches) setPasswordVisible(password.type === "password");
+});
+desktopEntry.addEventListener("change", () => setPasswordVisible(false));
 
 async function request(path, body) {
   const options = {credentials: "same-origin", cache: "no-store"};
@@ -75,7 +88,8 @@ node("login").addEventListener("submit", async event => {
   } catch {
     node("status").textContent = "Не удалось связаться с порталом. Попробуйте ещё раз.";
   } finally {
-    node("password").value = "";
+    password.value = "";
+    setPasswordVisible(false);
     button.disabled = false;
   }
 });

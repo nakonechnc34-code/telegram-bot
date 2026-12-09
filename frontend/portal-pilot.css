@@ -5,3 +5,63 @@ main{padding:42px 0}#status{margin-top:0}#entry{display:grid;grid-template-colum
 form,#sections li{background:white;border:1px solid var(--line);border-radius:16px;padding:24px}form{display:grid;gap:9px}form h2{margin:0 0 6px}label{font-weight:650}input,button{font:inherit;border:1px solid #c7c7cf;border-radius:10px;padding:10px 12px;color:inherit;background:white}input{width:100%;margin-bottom:8px}button{cursor:pointer}.primary{background:var(--accent);color:white;border-color:var(--accent);font-weight:700}button:disabled{opacity:.6;cursor:wait}input:focus-visible,button:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 #sections{list-style:none;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}#sections li{font-weight:700}#sections small{display:block;color:var(--muted);font-weight:400}
 @media(max-width:650px){main{padding:24px 0}#entry{grid-template-columns:1fr;gap:18px}}
+
+/* The signed-out primary entry only. Keep the existing phone layout and workspace. */
+.entry-identity,.entry-desktop-title,#entry .entry-catalog,#entry-password-toggle{display:none}
+#entry .entry-password{display:contents}
+#entry input::placeholder{color:transparent}
+@media(min-width:741px) and (hover:hover) and (pointer:fine){
+  .portal-primary:has(#entry:not([hidden])){background:#fff}
+  .portal-primary body:has(#entry:not([hidden]))>header{display:none}
+  .portal-primary main:has(#entry:not([hidden])){
+    position:relative;display:grid;align-content:center;justify-items:center;min-height:100svh;
+    width:min(1120px,calc(100% - 56px));padding:95px 0 46px;grid-template-columns:minmax(0,1fr);
+  }
+  .portal-primary #entry{display:grid;justify-items:center;gap:25px;width:min(505px,100%);color:#231e23}
+  .portal-primary #entry>section:first-child,.portal-primary #entry .entry-phone-title{display:none}
+  .portal-primary #status:empty{position:absolute}
+  .portal-primary main:has(#entry:not([hidden])) #status{color:#8f1833;text-align:center;margin:0 0 14px;max-width:505px}
+  .portal-primary #entry .entry-identity{position:absolute;top:33px;left:0;display:flex;align-items:center;gap:12px}
+  .portal-primary #entry .entry-identity p{display:grid;gap:1px;margin:0;line-height:1.2}
+  .portal-primary #entry .entry-identity strong{font-size:1.125rem;letter-spacing:-.03em;color:#251e24}
+  .portal-primary #entry .entry-identity p span{font-size:.875rem;color:#71646d}
+  .portal-primary #entry .entry-smile{display:block;color:#d7193e;flex:none}
+  .portal-primary #entry .entry-desktop-title{
+    display:block;color:#231e23;text-align:center;font-size:1.2rem;line-height:1.15;
+    letter-spacing:-.035em;margin:0 0 13px;
+  }
+  .portal-primary #entry #login{
+    width:min(360px,100%);padding:0;border:0;border-radius:0;background:transparent;gap:4px;
+  }
+  .portal-primary #entry label{font-size:.8125rem}
+  .portal-primary #entry input{
+    min-height:47px;border:1px solid #dfd4d9;border-radius:15px;
+    background:#fcfafb;padding:10px 12px;color:#231e23;margin-bottom:8px;
+  }
+  .portal-primary #entry input::placeholder{color:#74676e}
+  .portal-primary #entry .entry-password{display:block;position:relative}
+  .portal-primary #entry .entry-password input{padding-right:49px}
+  .portal-primary #entry-password-toggle{
+    display:grid;place-items:center;position:absolute;right:3px;top:3px;
+    width:41px;height:41px;border:0;border-radius:12px;padding:0;color:#6e5a65;background:transparent;
+  }
+  .portal-primary #entry-password-toggle:hover,.portal-primary #entry-password-toggle[aria-pressed=true]{background:#fff0f3}
+  .portal-primary #entry-password-toggle svg,.portal-primary .entry-catalog svg{
+    width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.55;stroke-linecap:round;stroke-linejoin:round;
+  }
+  .portal-primary #entry #submit{
+    min-height:48px;margin-top:3px;border:0;border-radius:999px;background:#be153c;color:#fff;
+    box-shadow:0 8px 18px -13px #b2173c86;
+  }
+  .portal-primary #entry #submit:hover:not(:disabled){background:#a71035}
+  .portal-primary #entry .entry-catalog{display:block;width:100%;border-top:1px solid #eadfe4;padding:12px 0 0}
+  .portal-primary #entry .entry-catalog h2{text-align:center;font-size:.83rem;margin:0 0 11px;color:#543946}
+  .portal-primary #entry .entry-catalog ul{
+    display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px;list-style:none;padding:0;margin:0;
+  }
+  .portal-primary #entry .entry-catalog li{display:grid;justify-items:center;gap:6px;color:#533c48;font-size:.73rem;font-weight:650}
+  .portal-primary #entry .entry-catalog li span{
+    display:grid;place-items:center;width:23px;height:23px;border-radius:7px;background:#ffeff3;color:#af193c;
+  }
+  .portal-primary #entry .entry-catalog svg{width:15px;height:15px}
+}

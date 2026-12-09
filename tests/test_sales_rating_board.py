@@ -36,7 +36,7 @@ def test_background_priority_and_settings_fingerprint():
     assert worker.quantities({"topping": {"outcome": "ambiguous_payments"},
         "extras": {"outcome": "no_cash_receipts"}, "lemonades": {"outcome": "no_product_rows"},
         "starters": {"outcome": "no_selected_products"}}) == {
-            "topping": None, "extras": 0, "lemonades": None, "starters": 0,
+            "topping": None, "extras": 0, "lemonades": 0, "starters": 0,
         }
 
 

@@ -7,6 +7,7 @@ import time
 from aiohttp import web
 
 import db
+from utils.sales_restaurant_status import active_sql
 from scripts import sales_telegram_demo as demo
 
 
@@ -58,9 +59,9 @@ async def private_preview(request):
         updates = await asyncio.to_thread(api.call, "getUpdates", timeout=0, limit=100)
         recipient = demo.find_recipient(updates, state["nonce"], state["issued_epoch"], int(time.time()))
         async with pool.acquire() as conn:
-            restaurants = await conn.fetch("""
+            restaurants = await conn.fetch(f"""
                 SELECT name FROM restaurants
-                WHERE COALESCE(force_status, 'open') <> 'closed'
+                WHERE {active_sql()}
                   AND lower(btrim(key)) <> 'office' AND lower(btrim(name)) <> 'офис'
                   AND btrim(name) <> ''
                 ORDER BY CASE lower(btrim(name))

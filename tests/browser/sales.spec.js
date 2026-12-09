@@ -1238,7 +1238,8 @@ test('Today uses matching pace and snapshot in both plan modes', async ({page})=
         {key:'a',name:'Беляево',plan:all?800000:500000,plan_days:1,actual:all?300000:218000,actual_days:1,
           pace:{history_days:3,actual:all?300000:218000,plan_to_now:all?375000:210000,as_of:calls>1?'14:32':'14:31',hourly_plan:plan}},
         {key:'b',name:'ЦДМ',plan:500000,plan_days:1,actual:0,actual_days:1,
-          pace:{history_days:1,as_of:'14:30',actual:0,plan_to_now:null}}
+          pace:{history_days:1,as_of:'14:30',actual:0,plan_to_now:null}},
+        {key:'unknown',name:'Не загрузился',plan:500000,plan_days:1,actual:null,actual_days:0,pace:null}
       ]}}});
     }
     const data=path==='/api/sales/dashboard'?{overview:{},imports:[]}:[];
@@ -1251,6 +1252,9 @@ test('Today uses matching pace and snapshot in both plan modes', async ({page})=
   await expect(result).toContainText('Опережает · 103.8%');
   await expect(result).toContainText('на 14:31 МСК');
   await expect(page.getByRole('row').filter({hasText:'ЦДМ'})).toContainText('1 из 3 полных дней · нужно 2');
+  const planTable=page.locator('#exec-plan-table');
+  await expect(planTable.getByRole('row').filter({hasText:'ЦДМ'}).getByRole('cell').nth(2)).toHaveText(/0(?:,00)?\s*₽/);
+  await expect(planTable.getByRole('row').filter({hasText:'Не загрузился'}).getByRole('cell').nth(2)).not.toHaveText(/0\s*₽/);
   await result.getByText('План по часам').click();
   await page.clock.fastForward(61000);
   await expect(result).toContainText('на 14:32 МСК');

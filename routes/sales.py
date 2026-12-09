@@ -35,6 +35,7 @@ from utils.auth_helpers import _is_tu, _sync_get_tu_rests
 from scripts import check_iiko_sales_access as iiko_probe, check_iiko_sales_rating as iiko_rating_probe
 from utils import iiko_rating_cash_check, iiko_rating_preview, iiko_sales, iiko_sales_resync
 from utils.sales_monthly_plan import allocate_month
+from utils.sales_restaurant_status import active_sql
 from utils.sales_hourly_plan import goal_through, hourly_goals, reference_dates
 from utils.iiko_sales_worker import ACTIVE_CARD_RESTAURANTS, CARD_IDENTITY, RESTAURANT_ACTIVE
 
@@ -743,15 +744,31 @@ def _is_sales_office(name, key=None):
             or str(name or "").strip().casefold() == "офис")
 
 
-async def _sales_restaurant_scope(request, conn=None, *, active_only=False):
-    """Sales-only scope; never modify the shared restaurant directory."""
+async def _sales_restaurant_scope(request, conn=None, *, active_only=False, period=None):
+    """Use the Sales directory, not the presence of revenue, to choose points.
+
+    For a past-only report preserve closed points with actual historical activity.
+    Current reports never reintroduce a closed point due to stored transactions.
+    """
     allowed = await _allowed_rests(request["admin"])
-    query = "SELECT key, name FROM restaurants" + (" WHERE COALESCE(force_status, 'open') <> 'closed'" if active_only else "")
+    clause, params = "", []
+    if active_only:
+        clause = " WHERE " + active_sql("r.force_status")
+    elif period is not None:
+        start, end = period
+        clause = " WHERE " + active_sql("r.force_status")
+        if end < datetime.now(ZoneInfo("Europe/Moscow")).date():
+            clause += """
+                OR EXISTS (SELECT 1 FROM sales_records sr WHERE sr.restaurant_key=r.key
+                           AND sr.sale_date BETWEEN $1 AND $2)
+            """
+            params = [start, end]
+    query = "SELECT r.key, r.name FROM restaurants r" + clause
     if conn is None:
         async with db.get_pool(request.app).acquire() as connection:
-            rows = await connection.fetch(query)
+            rows = await connection.fetch(query, *params)
     else:
-        rows = await conn.fetch(query)
+        rows = await conn.fetch(query, *params)
     return [r["key"] for r in rows if not _is_sales_office(r["name"], r["key"])
             and (allowed is None or r["key"] in allowed)]
 
@@ -1353,7 +1370,7 @@ async def sales_hourly_comparison(request: web.Request) -> web.Response:
             raise ValueError()
     except (ValueError, TypeError, KeyError):
         return web.json_response({"error": "Укажите две разные даты и час от 0 до 24"}, status=400)
-    allowed = await _sales_restaurant_scope(request)
+    allowed = await _sales_restaurant_scope(request, period=(current, current))
     async with db.get_pool(request.app).acquire() as conn:
         restaurants = await conn.fetch(
             "SELECT r.key, r.name, CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL ELSE r.territory_manager_id END AS territory_manager_id, CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL ELSE u.full_name END AS territory_manager_name "
@@ -1386,8 +1403,7 @@ async def sales_hourly_comparison(request: web.Request) -> web.Response:
          "territory_manager_id": str(r["territory_manager_id"]) if r["territory_manager_id"] is not None else None,
          "territory_manager_name": r["territory_manager_name"],
          "current": buckets.get((r["key"], current)),
-         "previous": buckets.get((r["key"], previous))} for r in restaurants
-        if (r["key"], current) in buckets or (r["key"], previous) in buckets]})
+         "previous": buckets.get((r["key"], previous))} for r in restaurants]})
 
 
 @routes.post("/api/sales/hourly-average")
@@ -1440,7 +1456,7 @@ async def sales_restaurant_turnover(request: web.Request) -> web.Response:
             raise ValueError()
     except (ValueError, TypeError, KeyError):
         return web.json_response({"error": "Выберите период от 1 до 367 дней"}, status=400)
-    allowed = await _sales_restaurant_scope(request)
+    allowed = await _sales_restaurant_scope(request, period=(start, end))
     async with db.get_pool(request.app).acquire() as conn:
         restaurants = await conn.fetch(
             "SELECT r.key, r.name, CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL ELSE r.territory_manager_id END AS territory_manager_id, CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL ELSE u.full_name END AS territory_manager_name "
@@ -1465,7 +1481,7 @@ async def sales_restaurant_turnover(request: web.Request) -> web.Response:
         {"key": r["key"], "name": r["name"],
          "territory_manager_id": str(r["territory_manager_id"]) if r["territory_manager_id"] is not None else None,
          "territory_manager_name": r["territory_manager_name"], "turnover": buckets.get(r["key"])}
-        for r in restaurants if r["key"] in buckets]})
+        for r in restaurants]})
 
 
 @routes.post("/api/sales/order-type-report")
@@ -1479,7 +1495,7 @@ async def sales_order_type_report(request: web.Request) -> web.Response:
             raise ValueError()
     except (ValueError, TypeError, KeyError):
         return web.json_response({"error": "Выберите период от 1 до 367 дней"}, status=400)
-    allowed = await _sales_restaurant_scope(request)
+    allowed = await _sales_restaurant_scope(request, period=(start, end))
     async with db.get_pool(request.app).acquire() as conn:
         restaurants = await conn.fetch(
             "SELECT r.key, r.name, CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL ELSE r.territory_manager_id END AS territory_manager_id, CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL ELSE u.full_name END AS territory_manager_name "
@@ -1512,7 +1528,7 @@ async def sales_order_type_report(request: web.Request) -> web.Response:
         {"key": r["key"], "name": r["name"],
          "territory_manager_id": str(r["territory_manager_id"]) if r["territory_manager_id"] is not None else None,
          "territory_manager_name": r["territory_manager_name"], "metrics": buckets.get(r["key"])}
-        for r in restaurants if r["key"] in buckets]})
+        for r in restaurants]})
 
 
 
@@ -1719,7 +1735,7 @@ async def sales_plans(request: web.Request) -> web.Response:
         return web.json_response({"error": "Выберите корректный день или полный календарный месяц"}, status=400)
     if action != "get" and not user.get("is_super_admin"):
         return web.json_response({"error": "Редактирование планов доступно супер-администратору"}, status=403)
-    allowed = await _sales_restaurant_scope(request, active_only=action != "get")
+    allowed = await _sales_restaurant_scope(request, active_only=action != "get", period=(start, end))
     key = body.get("restaurant_key")
     selected = body.get("restaurant_keys")
     if key is not None and (not isinstance(key, str) or not key or len(key) > 200):
@@ -1749,7 +1765,7 @@ async def sales_plans(request: web.Request) -> web.Response:
                     return web.json_response({"error": str(exc)}, status=400)
                 today = datetime.now(ZoneInfo("Europe/Moscow")).date()
                 async with conn.transaction():
-                    query = "SELECT key FROM restaurants WHERE key=$1 AND COALESCE(force_status, 'open') <> 'closed'"
+                    query = "SELECT key FROM restaurants WHERE key=$1 AND " + active_sql()
                     if action != "preview_month":
                         query += " FOR NO KEY UPDATE"
                     if not await conn.fetchval(query, key):
@@ -1769,22 +1785,34 @@ async def sales_plans(request: web.Request) -> web.Response:
                     FROM {table} WHERE plan_date BETWEEN $1 AND $2
                       AND ($3::text[] IS NULL OR restaurant_key=ANY($3::text[]))
                     GROUP BY restaurant_key
+                ), actual_by_day AS (
+                    SELECT sr.restaurant_key, sr.sale_date,
+                      CASE
+                        WHEN $4::text[] IS NULL THEN SUM(sr.total_amount)
+                        WHEN cardinality($4::text[]) = 0 THEN NULL
+                        WHEN COUNT(*) FILTER (WHERE sr.payment_method=ANY($4::text[])) > 0
+                          THEN SUM(sr.total_amount) FILTER (WHERE sr.payment_method=ANY($4::text[]))
+                        -- Only a verified full iiko snapshot may establish zero for
+                        -- a channel omitted from the report. Other imports can be partial.
+                        WHEN BOOL_OR(s.import_id IS NOT NULL) THEN 0
+                      END AS amount
+                    FROM sales_records sr
+                    LEFT JOIN sales_iiko_snapshots s ON s.restaurant_key=sr.restaurant_key
+                            AND s.sale_date=sr.sale_date AND s.import_id=sr.import_id
+                    WHERE sr.sale_date BETWEEN $1 AND $2
+                      AND ($3::text[] IS NULL OR sr.restaurant_key=ANY($3::text[]))
+                    GROUP BY sr.restaurant_key, sr.sale_date
                 ), actual AS (
-                    SELECT restaurant_key,
-                      CASE WHEN COUNT(*) FILTER (WHERE $4::text[] IS NULL OR payment_method=ANY($4::text[])) > 0
-                        THEN SUM(total_amount) FILTER (WHERE $4::text[] IS NULL OR payment_method=ANY($4::text[])) END AS actual,
-                      COUNT(DISTINCT sale_date) FILTER (WHERE $4::text[] IS NULL OR payment_method=ANY($4::text[])) AS actual_days
-                    FROM sales_records WHERE sale_date BETWEEN $1 AND $2
-                      AND ($3::text[] IS NULL OR restaurant_key=ANY($3::text[]))
-                    GROUP BY restaurant_key
+                    SELECT restaurant_key, SUM(amount) AS actual, COUNT(amount) AS actual_days
+                    FROM actual_by_day GROUP BY restaurant_key
                 )
                 SELECT r.key,r.name,p.plan,p.plan_days,a.actual,a.actual_days
                 FROM restaurants r LEFT JOIN plans p ON p.restaurant_key=r.key
                 LEFT JOIN actual a ON a.restaurant_key=r.key
                 WHERE ($3::text[] IS NULL OR r.key=ANY($3::text[]))
-                  AND (COALESCE(r.force_status, 'open') <> 'closed' OR (NOT $5::boolean AND a.restaurant_key IS NOT NULL))
+                  AND ({active_sql('r.force_status')} OR (NOT $5::boolean AND a.restaurant_key IS NOT NULL))
                 ORDER BY r.name
-            """, start, end, scoped, hall, intraday)
+            """, start, end, scoped, hall, end >= now.date())
             if intraday:
                 pace_ready = channel == "all" or (hall_configured and bool(hall))
                 if pace_ready:
@@ -1848,19 +1876,6 @@ async def sales_dashboard(request: web.Request) -> web.Response:
     key = body.get("restaurant_key")
     if key is not None and (not isinstance(key, str) or not key):
         return web.json_response({"error": "Некорректный ресторан"}, status=400)
-    allowed = await _sales_restaurant_scope(request)
-    if allowed is not None and key and key not in allowed:
-        return web.json_response({"error": "Forbidden"}, status=403)
-    # None means all restaurants (unrestricted admin). An empty list means no
-    # restaurants. Never silently replace "all" with the TU's first restaurant.
-    scoped_keys = [key] if key else allowed
-    if not key and "restaurant_keys" in body and body["restaurant_keys"] is not None:
-        selected = body["restaurant_keys"]
-        if not isinstance(selected, list) or any(not isinstance(k, str) or not k for k in selected):
-            return web.json_response({"error": "Некорректный список ресторанов"}, status=400)
-        if allowed is not None and any(k not in allowed for k in selected):
-            return web.json_response({"error": "Forbidden"}, status=403)
-        scoped_keys = list(dict.fromkeys(selected))
     if period == "custom":
         try:
             date_from = date.fromisoformat(body["date_from"])
@@ -1874,6 +1889,18 @@ async def sales_dashboard(request: web.Request) -> web.Response:
         days = {"1d": 1, "7d": 7, "30d": 30, "90d": 90, "365d": 365}.get(period, 30)
         date_to = now_moscow.date()
         date_from = date_to - timedelta(days=days - 1)
+    allowed = await _sales_restaurant_scope(request, period=(date_from, date_to))
+    if allowed is not None and key and key not in allowed:
+        return web.json_response({"error": "Forbidden"}, status=403)
+    # An empty authorized selection must stay empty, not fall back to all points.
+    scoped_keys = [key] if key else allowed
+    if not key and "restaurant_keys" in body and body["restaurant_keys"] is not None:
+        selected = body["restaurant_keys"]
+        if not isinstance(selected, list) or any(not isinstance(k, str) or not k for k in selected):
+            return web.json_response({"error": "Некорректный список ресторанов"}, status=400)
+        if allowed is not None and any(k not in allowed for k in selected):
+            return web.json_response({"error": "Forbidden"}, status=403)
+        scoped_keys = list(dict.fromkeys(selected))
     end_exclusive = date_to + timedelta(days=1)
     conditions = ["sr.sale_date >= $1", "sr.sale_date < $2"]
     params = [date_from, end_exclusive]
@@ -1933,7 +1960,7 @@ async def sales_dashboard(request: web.Request) -> web.Response:
             # Mix in the cutoff and channel configuration because both affect the
             # closed-hour view independently of any newly written sales rows.
             closed_revision = hashlib.sha256(json.dumps([
-                date_to.isoformat(), cutoff, order_mapping,
+                date_to.isoformat(), cutoff, order_mapping, sorted(scoped_keys or []),
                 sorted((r["method"] or "", r["closed_count"], r["closed_latest_id"])
                        for r in live_rows if r["closed_count"]),
             ], sort_keys=True).encode()).hexdigest()
@@ -1988,12 +2015,12 @@ async def sales_dashboard(request: web.Request) -> web.Response:
             join_filter += " AND " + channel_condition
         by_rest = await conn.fetch(f"""
             SELECT r.name, r.key, CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL ELSE r.territory_manager_id END AS territory_manager_id,
-                   CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL ELSE u.full_name END AS territory_manager_name, COALESCE(SUM(sr.total_amount),0) total,
-                   COALESCE(SUM(sr.profit_amount),0) profit
+                   CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL ELSE u.full_name END AS territory_manager_name, SUM(sr.total_amount) total,
+                   SUM(sr.profit_amount) profit
             FROM restaurants r LEFT JOIN users u ON u.user_id = r.territory_manager_id LEFT JOIN sales_records sr
               ON sr.restaurant_key = r.key AND sr.sale_date >= $1 AND sr.sale_date < $2 {join_filter}
             {rest_filter}
-            GROUP BY r.key, r.name, r.territory_manager_id, u.position, u.full_name HAVING COUNT(sr.restaurant_key) > 0 ORDER BY total DESC""", *params)
+            GROUP BY r.key, r.name, r.territory_manager_id, u.position, u.full_name ORDER BY total DESC NULLS LAST, r.name""", *params)
 
         # Per-restaurant channel split uses the same authorized scope and date range.
         restaurant_channel_rows = await conn.fetch(
@@ -2316,7 +2343,8 @@ async def sales_dashboard(request: web.Request) -> web.Response:
         "executive_restaurants": executive_restaurants,
         "turnover_chart": chart_series,
         "by_restaurant": [{"key": r["key"], "name": r["name"],
-                           "total_sales": float(r["total"] or 0), "profit": float(r["profit"] or 0)} for r in by_rest],
+                           "total_sales": float(r["total"]) if r["total"] is not None else None,
+                           "profit": float(r["profit"]) if r["profit"] is not None else None} for r in by_rest],
         "by_payment": [{"method": r["method"], "total_sales": float(r["total"] or 0),
                         "count": r["c"]} for r in by_payment],
         "imports": [{"id": i["id"], "filename": i["filename"], "restaurant_key": i["restaurant_key"],
@@ -2342,7 +2370,7 @@ async def sales_products(request: web.Request) -> web.Response:
     user = request["admin"]
     body = await request.json()
     key = body.get("restaurant_key")
-    allowed = await _sales_restaurant_scope(request)
+    allowed = await _sales_restaurant_scope(request, active_only=True)
     if allowed is not None and key and key not in allowed:
         return web.json_response({"error": "Forbidden"}, status=403)
 
@@ -2393,7 +2421,7 @@ async def sales_records(request: web.Request) -> web.Response:
     df, dt = _to_date(body.get("date_from")), _to_date(body.get("date_to"))
     cat = body.get("category"); prod = body.get("product_name")
     page = max(1, int(body.get("page", 1) or 1)); limit = max(1, min(500, int(body.get("limit", 100) or 100)))
-    allowed = await _sales_restaurant_scope(request)
+    allowed = await _sales_restaurant_scope(request, active_only=dt is None or df is None, period=(df, dt) if df and dt else None)
 
     cond, params, idx = [], [], 1
     if allowed is not None:
@@ -2453,12 +2481,10 @@ async def sales_restaurants(request: web.Request) -> web.Response:
                 raise ValueError()
         except (KeyError, TypeError, ValueError):
             return web.json_response({"error": "Некорректный период"}, status=400)
-    allowed = await _sales_restaurant_scope(request, active_only=start is None)
     pool = db.get_pool(request.app)
     async with pool.acquire() as conn:
-        if start is not None:
-            allowed = [r["restaurant_key"] for r in await conn.fetch("""SELECT DISTINCT restaurant_key FROM sales_records
-                WHERE restaurant_key=ANY($1::text[]) AND sale_date BETWEEN $2 AND $3""", allowed, start, end)]
+        allowed = await _sales_restaurant_scope(request, conn, active_only=start is None,
+                                               period=(start, end) if start is not None else None)
         # Period filters need only the directory. Avoid three correlated,
         # all-history sales scans per restaurant unless requested by a legacy caller.
         directory_fields = """
@@ -2506,7 +2532,7 @@ async def export_sales(request: web.Request) -> web.Response:
     if not df and isinstance(body.get("period"), str):
         days = {"7d": 7, "30d": 30, "90d": 90}.get(body["period"], 30)
         df = datetime.utcnow().date() - timedelta(days=days)
-    allowed = await _sales_restaurant_scope(request)
+    allowed = await _sales_restaurant_scope(request, active_only=dt is None or df is None, period=(df, dt) if df and dt else None)
 
     cond, params, idx = [], [], 1
     if allowed is not None:

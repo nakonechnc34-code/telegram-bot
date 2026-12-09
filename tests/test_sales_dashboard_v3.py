@@ -93,7 +93,9 @@ def test_sales_plan_authorization_and_scope_before_database(monkeypatch):
     class Request(dict):
         async def json(self):
             return self["body"]
-    async def scope(request, *, active_only=False):
+    async def scope(request, *, active_only=False, period=None):
+        assert tuple(day.isoformat() for day in period) == ("2026-11-28", "2026-11-28")
+        assert active_only is (request["body"].get("action") != "get")
         return ["a"]
     monkeypatch.setattr(sales, "_sales_restaurant_scope", scope)
     base = {"date_from": "2026-11-28", "date_to": "2026-11-28"}

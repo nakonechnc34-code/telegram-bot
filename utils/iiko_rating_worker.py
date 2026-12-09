@@ -88,7 +88,7 @@ def quantities(results):
             result[key] = row["quantity"]
         elif outcome == "ambiguous_payments" and type(row.get("confirmed_quantity")) is int:
             result[key] = {"confirmed_quantity": row["confirmed_quantity"]}
-        elif outcome in {"no_cash_receipts", "no_selected_products"}:
+        elif outcome in {"no_cash_receipts", "no_selected_products", "no_product_rows"}:
             # A complete parsed report proved no matching cash sales in this category.
             result[key] = 0
         else:

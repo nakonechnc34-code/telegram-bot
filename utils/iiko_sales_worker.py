@@ -17,8 +17,10 @@ from utils.iiko_sales import (
     INTERVAL_SECONDS, RestaurantCard, fetch_card_sales, fetch_snapshot, read_verified_card_mapping,
 )
 
-RESTAURANT_ACTIVE = """
-    SELECT key FROM restaurants WHERE key=$1 AND COALESCE(force_status, 'open') <> 'closed'
+from utils.sales_restaurant_status import active_sql
+
+RESTAURANT_ACTIVE = f"""
+    SELECT key FROM restaurants WHERE key=$1 AND {active_sql()}
     AND lower(btrim(key)) <> 'office' AND lower(btrim(name)) <> 'офис'
 """
 CLOCK = ZoneInfo("Europe/Moscow")
@@ -85,10 +87,10 @@ CARD_IDENTITY = """
     SELECT 1 FROM restaurant_integrations WHERE restaurant_key=$1 AND iiko_name=$2 AND iiko_code=$3
 """
 
-ACTIVE_CARD_RESTAURANTS = """
+ACTIVE_CARD_RESTAURANTS = f"""
     SELECT r.key, r.name, ri.iiko_name, ri.iiko_code
       FROM restaurants r JOIN restaurant_integrations ri ON ri.restaurant_key = r.key
-     WHERE COALESCE(r.force_status, 'open') <> 'closed'
+     WHERE {active_sql('r.force_status')}
        AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис'
        AND ri.iiko_name IS NOT NULL AND ri.iiko_code IS NOT NULL
 """
@@ -102,11 +104,11 @@ async def configured_cards(pool):
 
 async def card_mappings(pool):
     async with pool.acquire() as conn:
-        rows = await conn.fetch("""
+        rows = await conn.fetch(f"""
             SELECT r.key, ri.iiko_name, ri.iiko_code, v.mapping_sha256, v.card_mapping::text AS mapping
             FROM sales_iiko_verified v JOIN restaurants r ON r.key=v.restaurant_key
             JOIN restaurant_integrations ri ON ri.restaurant_key=r.key
-            WHERE v.card_mapping IS NOT NULL AND COALESCE(r.force_status, 'open') <> 'closed'
+            WHERE v.card_mapping IS NOT NULL AND {active_sql('r.force_status')}
               AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис'
             ORDER BY r.key
         """)

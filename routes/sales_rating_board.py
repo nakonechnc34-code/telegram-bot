@@ -7,6 +7,7 @@ from aiohttp import web
 from asyncpg.exceptions import UndefinedTableError
 
 import db
+from utils.sales_restaurant_status import active_sql
 from utils import iiko_rating_worker as facts
 from utils.iiko_sales_worker import ACTIVE_CARD_RESTAURANTS, CLOCK
 
@@ -87,7 +88,7 @@ async def board(request, allowed):
                 configured = await conn.fetch(ACTIVE_CARD_RESTAURANTS + " AND r.key=ANY($1::text[])", selected)
                 directory = {r["key"]: r["name"] for r in await conn.fetch(
                     "SELECT key,name FROM restaurants WHERE key=ANY($1::text[]) "
-                    "AND COALESCE(force_status, 'open') <> 'closed' "
+                    f"AND {active_sql()} "
                     "AND lower(btrim(key)) <> 'office' AND lower(btrim(name)) <> 'офис'", selected)}
                 mapping, groups = await facts.configuration(conn)
                 versions = {r["key"]: facts.fingerprint(r, mapping, groups) for r in configured}

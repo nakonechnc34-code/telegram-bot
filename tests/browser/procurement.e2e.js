@@ -132,9 +132,18 @@ test('owner can block an item while a manager has the form open',async({browser,
   await phone.getByLabel('Поставщик',{exact:true}).selectOption({label:'Импорт для теста'});
   const amount=phone.getByLabel('Новое имя товара, кг');
   await amount.fill('2');
-  await login(page,'ord01');
-  await page.getByRole('button',{name:'Поставщики и бланки'}).click();
-  await page.getByLabel('Настроить поставщика').selectOption({label:'Импорт для теста'});
+  // The initial territory summary can still be loading when the owner opens settings.
+  let releaseSummary;
+  const initialSummary = new Promise(resolve => { releaseSummary=resolve; });
+  await page.route('**/api/orders/summary', async route => {
+    await initialSummary;
+    await route.continue();
+  }, {times:1});
+  try {
+    await login(page,'ord01');
+    await page.getByRole('button',{name:'Поставщики и бланки'}).click();
+    await page.getByLabel('Настроить поставщика').selectOption({label:'Импорт для теста'});
+  } finally { releaseSummary(); }
   await page.getByText('Карточки товаров · 1',{exact:true}).click();
   await page.getByText('Новое имя товара',{exact:true}).click();
   await page.getByRole('button',{name:'Временно заблокировать'}).click();

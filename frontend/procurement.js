@@ -3,7 +3,7 @@ const $=id=>document.getElementById(id);
 const PORTAL_ORIGINAL=!!document.querySelector('meta[name="wokker-portal"][content="orders"]');
 const PILOT=PORTAL_ORIGINAL||location.pathname==="/portal-pilot/orders";
 const PORTAL_HOME=PORTAL_ORIGINAL?"/":"/portal-pilot";
-let token=PILOT?"":sessionStorage.getItem("wokker_orders_session")||"", model, mode, selection, pending=false, loadSeq=0;
+let token=PILOT?"":sessionStorage.getItem("wokker_orders_session")||"", model, mode, selection, pending=false, loginPending=false, loadSeq=0;
 const panel=$("panel");
 const tabs={manager:["Новый заказ","Выбери ресторан и поставщика. После передачи заказ нельзя изменить."],
   territory:["Сводная территории","Проверь, кто уже сдал заказ, и собери один файл по поставщику."],
@@ -39,15 +39,15 @@ function loginTab(v){
   for(const [id,on] of [["staff-tab",!v],["vendor-tab",v]]){$(id).classList.toggle("selected",on);$(id).setAttribute("aria-pressed",on)}
 }
 $("staff-tab").onclick=()=>loginTab(false);$("vendor-tab").onclick=()=>loginTab(true);
-$("logout").onclick=async()=>{if(pending)return;try{if(!token.startsWith("order_"))await request("/api/auth/logout",{})}catch{}reset()};
+$("logout").onclick=async()=>{if(pending||loginPending)return;try{if(!token.startsWith("order_"))await request("/api/auth/logout",{})}catch{}reset()};
 async function login(form,v){
-  if(pending)return;pending=true;$("login-error").textContent="";const b=form.querySelector("button");b.disabled=true;
+  if(pending||loginPending)return;loginPending=true;$("login-error").textContent="";const b=form.querySelector("button");b.disabled=true;
   try{
     const data=Object.fromEntries(new FormData(form));token=v?data.key.trim():(await request("/api/auth/login",data,{auth:false})).token;
     if(!token)throw Error("Не удалось войти.");
     await enter();form.reset();
   }catch(e){if(token&&!token.startsWith("order_")){try{await request("/api/auth/logout",{})}catch{}}reset();$("login-error").textContent=e.message}
-  finally{pending=false;b.disabled=false}
+  finally{loginPending=false;b.disabled=false}
 }
 $("staff-login").onsubmit=e=>{e.preventDefault();login(e.currentTarget,false)};
 $("vendor-login").onsubmit=e=>{e.preventDefault();login(e.currentTarget,true)};

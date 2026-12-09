@@ -7,6 +7,7 @@ from aiohttp import web
 from routes.portal_access import role_for
 from routes.portal_academy import PREFIX as ACADEMY_PATH, register_academy
 from routes.portal_orders import PREFIX as ORDERS_PATH, orders_role_allowed, register_orders
+from routes.portal_sales import PREFIX as SALES_PATH, register_sales, sales_allowed
 from routes.portal_schedule import PREFIX as SCHEDULE_PATH, register_schedule, schedule_allowed
 from routes.portal_timesheet import PREFIX as TIMESHEET_PATH, register_timesheet
 from routes.timesheet import portal_timesheet_allowed
@@ -23,6 +24,8 @@ _ASSETS = {
     "/portal-pilot": ("portal-pilot.html", "text/html"),
     "/portal-pilot.css": ("portal-pilot.css", "text/css"),
     "/portal-pilot.js": ("portal-pilot.js", "application/javascript"),
+    "/portal-pilot/sales.js": ("portal-sales.js", "application/javascript"),
+    "/portal-pilot/sales.css": ("portal-sales.css", "text/css"),
     "/portal-pilot/timesheet.js": ("portal-timesheet.js", "application/javascript"),
     "/portal-pilot/timesheet.css": ("portal-timesheet.css", "text/css"),
 }
@@ -66,12 +69,15 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
         user = await get_portal_session_user(request)
         if user is None:
             return web.json_response({"error": "unauthorized"}, status=401, headers=_HEADERS)
-        modules = [key for key in ENTRY_ACTION if module_allowed(user, key)]
+        modules = [key for key in ENTRY_ACTION if module_allowed(user, key)
+                   and (key != "sales" or sales_allowed(user))]
         connected = {"academy": ACADEMY_PATH} if "academy" in modules else {}
         if "staff" in modules:
             connected["staff"] = STAFF_PATH
         if orders_allowed(user, "orders"):
             connected["orders"] = ORDERS_PATH
+        if sales_allowed(user):
+            connected["sales"] = SALES_PATH
         if schedule_allowed(user):
             connected["schedule"] = SCHEDULE_PATH
         if portal_timesheet_allowed(user):
@@ -90,6 +96,7 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
     register_academy(app, directory, module_allowed, upload_dir)
     register_orders(app, directory, orders_allowed)
     register_staff(app, directory, module_allowed, upload_dir)
+    register_sales(app, directory)
     register_schedule(app, directory)
     register_timesheet(app, directory)
     return True

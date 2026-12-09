@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sales · WOKKER</title>
+  <link rel="stylesheet" href="/portal-pilot.css">
+  <link rel="stylesheet" href="/portal-pilot/sales.css">
+  <script defer src="/portal-pilot/sales.js"></script>
+</head>
+<body>
+  <header><div class="frame bar">
+    <a class="brand" href="/portal-pilot" aria-label="На главную портала"><b>W</b> WOKKER</a>
+    <button id="leave" type="button">Выйти</button>
+  </div></header>
+  <main class="frame">
+    <h1>Sales</h1>
+    <form id="filters">
+      <label>Период<select id="period">
+        <option value="1d">Сегодня</option><option value="yesterday">Вчера</option>
+        <option value="7d">7 дней</option><option value="30d">30 дней</option>
+        <option value="custom">Свои даты</option>
+      </select></label>
+      <label>Канал<select id="channel">
+        <option value="all">Все каналы</option><option value="hall">Касса</option>
+        <option value="delivery">Доставка</option><option value="app">Приложение</option>
+        <option value="kiosk">Киоск</option><option value="other">Не распределено</option>
+      </select></label>
+      <div id="dates" hidden>
+        <label>С<input id="date-from" type="date" disabled required></label>
+        <label>По<input id="date-to" type="date" disabled required></label>
+      </div>
+      <button class="primary" type="submit">Показать</button>
+    </form>
+    <p id="status" role="status">Загружаем выручку…</p>
+    <section id="report" aria-labelledby="turnover-label" hidden>
+      <div class="total">
+        <div><h2 id="turnover-label">Выручка</h2><p id="as-of"></p></div>
+        <strong id="total"></strong>
+      </div>
+      <table id="restaurants" hidden>
+        <caption>Выручка по ресторанам</caption>
+        <thead><tr><th scope="col">Ресторан</th><th scope="col">Выручка</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </section>
+  </main>
+</body>
+</html>

@@ -757,13 +757,13 @@ def _is_sales_office(name, key=None):
             or str(name or "").strip().casefold() == "офис")
 
 
-async def _sales_restaurant_scope(request, conn=None, *, active_only=False, period=None):
+async def _sales_restaurant_scope(request, conn=None, *, active_only=False, period=None, user=None):
     """Use the Sales directory, not the presence of revenue, to choose points.
 
     For a past-only report preserve closed points with actual historical activity.
     Current reports never reintroduce a closed point due to stored transactions.
     """
-    allowed = await _allowed_rests(request["admin"])
+    allowed = await _allowed_rests(request["admin"] if user is None else user)
     clause, params = "", []
     if active_only:
         clause = " WHERE " + active_sql("r.force_status")
@@ -1878,8 +1878,11 @@ def _sales_completed_hour_condition(cutoff):
 @routes.post("/api/sales/dashboard")
 @sales_required
 async def sales_dashboard(request: web.Request) -> web.Response:
-    user = request['admin']
-    body = await request.json()
+    return await sales_dashboard_data(request, await request.json())
+
+
+async def sales_dashboard_data(request, body, *, portal_user=None):
+    """Use the same revenue, channel and completed-hour definitions in both web readers."""
     if not isinstance(body, dict):
         return web.json_response({"error": "Некорректный запрос"}, status=400)
     channel = body.get("channel", "all")
@@ -1906,7 +1909,10 @@ async def sales_dashboard(request: web.Request) -> web.Response:
         days = {"1d": 1, "7d": 7, "30d": 30, "90d": 90, "365d": 365}.get(period, 30)
         date_to = now_moscow.date()
         date_from = date_to - timedelta(days=days - 1)
-    allowed = await _sales_restaurant_scope(request, period=(date_from, date_to))
+    if portal_user is None:
+        allowed = await _sales_restaurant_scope(request, period=(date_from, date_to))
+    else:
+        allowed = await _sales_restaurant_scope(request, user=portal_user, active_only=True)
     if allowed is not None and key and key not in allowed:
         return web.json_response({"error": "Forbidden"}, status=403)
     # An empty authorized selection must stay empty, not fall back to all points.
@@ -2038,6 +2044,14 @@ async def sales_dashboard(request: web.Request) -> web.Response:
               ON sr.restaurant_key = r.key AND sr.sale_date >= $1 AND sr.sale_date < $2 {join_filter}
             {rest_filter}
             GROUP BY r.key, r.name, r.territory_manager_id, u.position, u.full_name ORDER BY total DESC NULLS LAST, r.name""", *params)
+
+        if portal_user is not None:
+            return web.json_response({
+                "date_from": date_from.isoformat(), "date_to": date_to.isoformat(),
+                "turnover": ts, "has_data": overview["has_data"], "cutoff_hour": cutoff,
+                "restaurants": [{"key": row["key"], "name": row["name"],
+                                 "turnover": float(row["total"] or 0)} for row in by_rest],
+            })
 
         # Per-restaurant channel split uses the same authorized scope and date range.
         restaurant_channel_rows = await conn.fetch(

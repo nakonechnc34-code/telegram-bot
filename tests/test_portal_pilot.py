@@ -13,7 +13,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from openpyxl import load_workbook
 
-from routes import academy, auth, portal_academy, portal_pilot as pilot, portal_session as session, procurement, portal_staff, core, timesheet
+from routes import academy, auth, portal_academy, portal_pilot as pilot, portal_session as session, procurement, portal_staff, core, timesheet, sales
 from utils import auth_helpers, schedule_repository
 from utils.security import hash_password
 
@@ -52,6 +52,7 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
     async def scenario():
         with connect() as db, db.cursor() as cur:
             for migration in ("000_create_core_tables.sql", "002_create_sales_tables.sql",
+                              "004_sales_order_type_settings.sql",
                               "007_attendance_imports.sql", "008_timesheet_approval.sql",
                               "009_timesheet_approval_locks.sql", "010_timesheet_accrual_snapshots.sql",
                               "011_timesheet_rounding_settings.sql",
@@ -97,6 +98,7 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
 
         app.router.add_get("/", original)
         app.router.add_get("/orders", original)
+        app.add_routes(sales.routes)
         assert pilot.register_portal_pilot(app, upload_dir=tmp_path)
         headers = {"Host": session.PORTAL_HOST, "Origin": session.PORTAL_ORIGIN}
         async with asyncpg.create_pool(dsn, min_size=1, max_size=2, server_settings={"search_path": schema}) as pool, \
@@ -128,6 +130,10 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
             time_form = {"month":"2026-12", "restaurant":"my"}
             assert (await client.get(time_page, headers=headers, allow_redirects=False)).status == 303
             assert (await client.post(time_api + "/matrix", headers=headers, json=time_form)).status == 401
+            sales_api = "/api/portal/sales/overview"
+            sales_page = "/portal-pilot/sales"
+            assert (await client.get(sales_page, headers=headers, allow_redirects=False)).status == 303
+            assert (await client.post(sales_api, headers=headers, json={})).status == 401
             form = {"login": "emp01", "password": "test password"}
             response = await client.post("/api/portal/login", headers=headers, json=form)
             assert response.status == 200, await response.text()
@@ -296,9 +302,60 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
                 assert cur.fetchone() == (updated["minutes"] + 425,)
 
             with connect() as db, db.cursor() as cur:
-                cur.execute("UPDATE users SET position='Территориальный управляющий' WHERE user_id=1")
+                cur.execute("""UPDATE users SET position='Территориальный управляющий',is_admin=TRUE,
+                                  permissions='{"control_access":true}' WHERE user_id=1;
+                    INSERT INTO restaurants(key,name,territory_manager_id,force_status) VALUES
+                        ('zero','Открыт без продаж',1,NULL),('closed','Закрыт',1,'closed'),
+                        ('paused','Временно закрыт',1,'temporarily_closed'),('office','Офис',1,NULL);
+                    INSERT INTO sales_imports(id,restaurant_key,filename,file_path)
+                        VALUES (91,'my','Не выдавать.xlsx','test path');
+                    INSERT INTO sales_records(import_id,restaurant_key,sale_date,total_amount,payment_method) VALUES
+                        (91,'my','2020-05-01',120.50,'Наличные'), (91,'my','2020-05-01',30.25,'Яндекс.Еда'),
+                        (91,'other','2020-05-01',800,'Наличные'), (91,'closed','2020-05-01',90,'Наличные'),
+                        (91,'paused','2020-05-01',50,'Наличные'), (91,'office','2020-05-01',450,'Наличные');""")
+            sales_filter = {"period":"custom","date_from":"2020-05-01","date_to":"2020-05-01"}
+            assert (await client.post(sales_api, headers=signed_in, json=sales_filter)).status == 403
+            assert "sales" not in (await (await client.get("/api/portal/workspace", headers=signed_in)).json())["preview_modules"]
             with connect() as db, db.cursor() as cur:
-                cur.execute("UPDATE users SET is_admin=FALSE,permissions='{}' WHERE user_id=1")
+                cur.execute("""UPDATE users SET permissions='{"sales_access": true}' WHERE user_id=1""")
+            assert (await client.get(sales_page, headers=signed_in)).status == 200
+            assert (await client.get("/api/portal/workspace", headers=signed_in)).status == 200
+            workspace = await (await client.get("/api/portal/workspace", headers=signed_in)).json()
+            assert workspace["connected_modules"]["sales"] == sales_page
+            overview = await client.post(sales_api, headers=signed_in, json=sales_filter)
+            assert overview.status == 200, await overview.text()
+            assert overview.headers["Cache-Control"] == "no-store"
+            assert await overview.json() == {"date_from":"2020-05-01","date_to":"2020-05-01",
+                "cutoff_hour":None,"turnover":150.75,"has_data":True,
+                "restaurants":[{"key":"my","name":"Мой","turnover":150.75},
+                               {"key":"zero","name":"Открыт без продаж","turnover":0.0}]}
+            cash = await client.post(sales_api, headers=signed_in, json={**sales_filter,"channel":"hall"})
+            assert (await cash.json())["turnover"] == 120.5
+            for forbidden in ("other", "closed", "paused", "office"):
+                assert (await client.post(sales_api, headers=signed_in,
+                    json={**sales_filter,"restaurant_key":forbidden})).status == 403
+            for invalid in ({"live_turnover":"only"}, {"restaurant_keys":[]}, {"period":[]}, {"channel":"bad"},
+                            {"date_from":"2020-06-02"}, {"restaurant_key":""}):
+                assert (await client.post(sales_api, headers=signed_in, json={**sales_filter,**invalid})).status == 400
+            assert (await client.post(sales_api, headers={**signed_in,"Origin":"https://other.invalid"},
+                                      json=sales_filter)).status == 401
+            assert (await client.post("/api/sales/dashboard", headers=signed_in, json=sales_filter)).status == 403
+            for excluded in ("plans", "import", "settings", "manual-turnover"):
+                assert (await client.post("/api/portal/sales/" + excluded, headers=signed_in, json={})).status == 404
+            with connect() as db, db.cursor() as cur:
+                cur.execute("UPDATE restaurants SET territory_manager_id=2 WHERE territory_manager_id=1")
+            empty = await client.post(sales_api, headers=signed_in, json=sales_filter)
+            assert (await empty.json())["restaurants"] == []
+            with connect() as db, db.cursor() as cur:
+                cur.execute("UPDATE users SET position='HR' WHERE user_id=1")
+            network = await client.post(sales_api, headers=signed_in, json=sales_filter)
+            assert (await network.json())["turnover"] == 950.75
+            with connect() as db, db.cursor() as cur:
+                cur.execute("""UPDATE users SET position='Управляющий' WHERE user_id=1""")
+            assert (await client.post(sales_api, headers=signed_in, json=sales_filter)).status == 403
+            with connect() as db, db.cursor() as cur:
+                cur.execute("""UPDATE users SET position='Территориальный управляющий',
+                                is_admin=FALSE,permissions='{}' WHERE user_id=1""")
             assert (await client.post(time_api + "/matrix", headers=signed_in, json=time_form)).status == 403
             with connect() as db, db.cursor() as cur:
                 cur.execute("SELECT restaurant_key,actor_id FROM schedule_day_history")
@@ -317,6 +374,7 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
             assert (await client.get("/api/portal/workspace", headers=signed_in)).status == 401
             assert (await client.post(schedule + "/overview", headers=signed_in, json=week)).status == 401
             assert (await client.post(time_api + "/matrix", headers=signed_in, json=time_form)).status == 401
+            assert (await client.post(sales_api, headers=signed_in, json=sales_filter)).status == 401
 
     try:
         asyncio.run(scenario())

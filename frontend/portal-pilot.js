@@ -96,3 +96,8 @@ window.addEventListener("pageshow", event => {
     loadWorkspace().catch(() => showLogin("Портал временно недоступен."));
   }
 });
+
+// The primary page upgrades the old worker without caching login or work pages.
+if (location.pathname === "/" && "serviceWorker" in navigator) {
+  navigator.serviceWorker.register("/sw.js", {updateViaCache: "none"}).catch(() => {});
+}

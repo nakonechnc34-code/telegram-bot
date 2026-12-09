@@ -12,7 +12,7 @@ import asyncpg
 import psycopg2
 import pytest
 from aiohttp import web
-from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from openpyxl import load_workbook
 
 from routes import academy, auth, portal_academy, portal_pilot as pilot, portal_session as session, procurement, portal_staff, core, timesheet, sales
@@ -30,6 +30,43 @@ def test_pilot_is_disabled_by_default(monkeypatch):
         app = web.Application()
         assert not pilot.register_portal_pilot(app)
         assert not list(app.router.routes())
+
+
+def test_primary_home_is_opt_in_and_host_bound(monkeypatch):
+    canonical = make_mocked_request("GET", "/", headers={"Host": session.PORTAL_HOST})
+    other = make_mocked_request("GET", "/", headers={"Host": "alias.invalid"})
+    monkeypatch.setenv("WOKKER_PORTAL_PRIMARY", "1")
+    monkeypatch.delenv("WOKKER_PORTAL_PILOT", raising=False)
+    monkeypatch.delenv("WOKKER_PORTAL_SESSION_SECRET", raising=False)
+    assert pilot.primary_portal_page(canonical) is None
+    monkeypatch.setenv("WOKKER_PORTAL_PILOT", "1")
+    assert pilot.primary_portal_page(canonical) is None
+    monkeypatch.setenv("WOKKER_PORTAL_SESSION_SECRET", "8f" * 32)
+    assert pilot.primary_portal_page(other) is None
+    response = pilot.primary_portal_page(canonical)
+    assert response.status == 200 and response.headers["Cache-Control"] == "no-store"
+    assert "Доступные разделы" in response.text
+    assert "unsafe-inline" not in response.headers["Content-Security-Policy"]
+    monkeypatch.setenv("WOKKER_PORTAL_PRIMARY", "0")
+    assert pilot.primary_portal_page(canonical) is None
+
+
+def test_primary_legacy_pilot_home_returns_to_canonical_entry(monkeypatch):
+    monkeypatch.setenv("WOKKER_PORTAL_PILOT", "1")
+    monkeypatch.setenv("WOKKER_PORTAL_PRIMARY", "1")
+    monkeypatch.setenv("WOKKER_PORTAL_SESSION_SECRET", "8f" * 32)
+
+    async def scenario():
+        app = web.Application()
+        assert pilot.register_portal_pilot(app)
+        async with TestClient(TestServer(app)) as client:
+            response = await client.get("/portal-pilot?next=https://untrusted.invalid",
+                headers={"Host": session.PORTAL_HOST}, allow_redirects=False)
+            assert response.status == 303 and response.headers["Location"] == "/"
+            assert response.headers["Cache-Control"] == "no-store"
+            assert (await client.get("/portal-pilot", allow_redirects=False)).status == 404
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.skipif(not os.getenv("PORTAL_TEST_DSN"), reason="isolated PostgreSQL required")

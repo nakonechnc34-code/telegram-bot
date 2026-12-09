@@ -16,8 +16,25 @@ test('CONTROL worker isolates public shell from APIs and other products',async()
  for(const p of ['/api/control/checks','/sales','/timesheet','/admin','/control/mobile?token=x','/uploads/photo.jpg'])expect(request(p).intercepted).toBe(false);
  expect(request('/control/mobile','POST').intercepted).toBe(false);expect(request('/control/mobile','GET',true).intercepted).toBe(false);expect(await request('/control/mobile/').response).toBe('/control/mobile');
 });
-test('Root portal worker preserves CONTROL caches',async()=>{
- const handlers={},deleted=[];vm.runInNewContext(fs.readFileSync(path.join(root,'sw.js'),'utf8'),{URL,self:{addEventListener:(n,f)=>handlers[n]=f,clients:{claim:()=>{}}},caches:{keys:async()=>['wokker-cache-v4','wokker-cache-v5','wokker-cache-v6','wokker-control-shell-v1','other'],delete:async k=>deleted.push(k)}});
- let promise;handlers.activate({waitUntil:p=>promise=p});await promise;expect(deleted).toEqual(['wokker-cache-v4','wokker-cache-v5']);
- let intercept=false;handlers.fetch({request:{url:'https://example.test/control/mobile'},respondWith:()=>intercept=true});expect(intercept).toBe(false);
+test('Root portal worker caches public assets only and retires old document caches',async()=>{
+ const handlers={},deleted=[],assets=[];const origin='https://example.test';
+ const cache={addAll:async paths=>assets.push(...paths),match:async request=>request.url};
+ vm.runInNewContext(fs.readFileSync(path.join(root,'sw.js'),'utf8'),{URL,
+   self:{location:{origin},addEventListener:(n,f)=>handlers[n]=f,clients:{claim:async()=>{}},skipWaiting:async()=>{}},
+   caches:{open:async()=>cache,keys:async()=>['wokker-cache-v4','wokker-cache-v5','wokker-cache-v6','wokker-cache-v7','wokker-control-shell-v1','other'],delete:async k=>deleted.push(k)}});
+ let promise;handlers.install({waitUntil:p=>promise=p});await promise;
+ expect(assets).toEqual(['/manifest.json','/static/icon-192.svg','/static/icon-512.svg']);
+ handlers.activate({waitUntil:p=>promise=p});await promise;
+ expect(deleted).toEqual(['wokker-cache-v4','wokker-cache-v5','wokker-cache-v6']);
+ function intercept(path,method='GET',auth=false){
+   let result;handlers.fetch({request:{url:new URL(path,origin).href,method,headers:{has:()=>auth}},
+     respondWith:p=>result=p});return result;
+ }
+ for(const path of ['/','/admin','/academy','/timesheet','/portal-pilot','/portal-pilot/employee','/control/mobile',
+     '/api/portal/workspace','/manifest.json?token=something','https://other.invalid/manifest.json']){
+   expect(intercept(path)).toBeUndefined();
+ }
+ expect(intercept('/manifest.json','GET',true)).toBeUndefined();
+ expect(intercept('/manifest.json','POST')).toBeUndefined();
+ expect(await intercept('/manifest.json')).toBe(origin+'/manifest.json');
 });

@@ -1,4 +1,4 @@
-"""Opt-in browser pilot. Never changes the root URL or legacy module auth."""
+"""Opt-in corporate portal; primary entry has a separate rollout switch."""
 import os
 from pathlib import Path
 
@@ -55,15 +55,36 @@ def orders_allowed(user, key):
     return orders_role_allowed(role) and module_allowed(user, key)
 
 
+def pilot_enabled():
+    return os.getenv("WOKKER_PORTAL_PILOT") == "1" and _portal_secret() is not None
+
+
+def primary_enabled(request):
+    return is_portal_host(request) and pilot_enabled() and os.getenv("WOKKER_PORTAL_PRIMARY") == "1"
+
+
+_DIRECTORY = Path(__file__).resolve().parents[1] / "frontend"
+
+
+def primary_portal_page(request):
+    if not primary_enabled(request):
+        return None
+    headers = {**_HEADERS, "Content-Security-Policy": _HEADERS["Content-Security-Policy"] + "; worker-src 'self'"}
+    return web.Response(body=(_DIRECTORY / "portal-pilot.html").read_bytes(),
+                        content_type="text/html", charset="utf-8", headers=headers)
+
+
 def register_portal_pilot(app, frontend=None, *, upload_dir=None):
-    if os.getenv("WOKKER_PORTAL_PILOT") != "1" or _portal_secret() is None:
+    if not pilot_enabled():
         return False
 
-    directory = frontend or Path(__file__).resolve().parents[1] / "frontend"
+    directory = frontend or _DIRECTORY
 
     async def asset(request):
         if not is_portal_host(request):
             return web.Response(status=404, headers=_HEADERS)
+        if request.path == "/portal-pilot" and primary_enabled(request):
+            return web.Response(status=303, headers={**_HEADERS, "Location": "/"})
         name, mime = _ASSETS[request.path]
         return web.Response(body=(directory / name).read_bytes(), content_type=mime,
                             charset="utf-8", headers=_HEADERS)

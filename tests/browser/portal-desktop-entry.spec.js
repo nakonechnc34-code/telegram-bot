@@ -27,18 +27,23 @@ async function primaryPage(page, { allowLogin = false } = {}) {
   return attempts;
 }
 
-test('white desktop entry follows the approved design without publishing work links before sign-in', async ({ page }) => {
+test('compact desktop entry follows the approved design without publishing work links before sign-in', async ({ page }) => {
   await page.setViewportSize({ width: 1360, height: 900 });
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   const attempts = await primaryPage(page, { allowLogin: true });
   await expect(page.getByRole('heading', { name: 'Вход для сотрудников' })).toBeVisible();
-  await expect(page.locator('html')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+  await expect(page.locator('html')).toHaveCSS('background-color', 'rgb(255, 253, 253)');
+  await expect(page.locator('.entry-dots:visible')).toHaveCount(2);
+  await expect(page.locator('.entry-dots--right')).toHaveCSS('pointer-events', 'none');
   await expect(page.getByText('сети ресторанов Wokker', { exact: true })).toBeVisible();
   const identity = await page.locator('.entry-identity').boundingBox();
   const form = await page.locator('#login').boundingBox();
   const catalog = await page.locator('.entry-catalog').boundingBox();
-  expect(form.width).toBe(360);
+  expect(form.width).toBe(264);
+  await expect(page.locator('#username')).toHaveCSS('min-height', '54px');
+  await expect(page.locator('#submit')).toHaveCSS('min-height', '56px');
+  expect(catalog.width).toBe(588);
   expect(Math.abs(form.x + form.width / 2 - 680)).toBeLessThan(2);
   expect(catalog.y).toBeGreaterThan(form.y + form.height);
   expect(identity.x).toBeLessThan(form.x);
@@ -65,6 +70,7 @@ test('white desktop entry follows the approved design without publishing work li
   await expect(page.getByRole('link', { name: 'Академия' })).toHaveAttribute('href', '/academy');
   await expect(page.getByRole('link')).toHaveCount(2);
   await expect(page.locator('.entry-catalog')).not.toBeVisible();
+  await expect(page.locator('.entry-dots:visible')).toHaveCount(0);
   await page.getByRole('button', { name: 'Выйти' }).click();
   await expect(page.getByRole('heading', { name: 'Вход для сотрудников' })).toBeVisible();
   await expect(password).toHaveValue('');
@@ -81,6 +87,7 @@ test('phone entry and legacy desktop pilot keep the original form', async ({ pag
   await expect(page.getByRole('heading', { name: 'Добро пожаловать в WOKKER' })).toBeVisible();
   await expect(page.locator('.entry-identity')).not.toBeVisible();
   await expect(page.locator('.entry-catalog')).not.toBeVisible();
+  await expect(page.locator('.entry-dots:visible')).toHaveCount(0);
   await expect(page.locator('#entry-password-toggle')).not.toBeVisible();
   await expect(page.locator('header')).toBeVisible();
 
@@ -88,4 +95,16 @@ test('phone entry and legacy desktop pilot keep the original form', async ({ pag
   await page.goto('/portal-pilot.html');
   await expect(page.getByRole('heading', { name: 'Вход в систему' })).toBeVisible();
   await expect(page.locator('.entry-catalog')).not.toBeVisible();
+});
+
+test('compact desktop login fits a short viewport without wrapping the title', async ({ page }) => {
+  await page.setViewportSize({ width: 768, height: 540 });
+  await primaryPage(page);
+  const title = await page.getByRole('heading', { name: 'Вход для сотрудников' }).boundingBox();
+  const identity = await page.locator('.entry-identity').boundingBox();
+  const catalog = await page.locator('.entry-catalog').boundingBox();
+  expect(title.height).toBeLessThan(40);
+  expect(identity.y + identity.height).toBeLessThan(title.y);
+  expect(catalog.y + catalog.height).toBeLessThanOrEqual(540);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(768);
 });

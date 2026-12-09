@@ -1,5 +1,6 @@
 const { test, expect } = require('@playwright/test');
 const path = require('node:path');
+test.use({ serviceWorkers: 'block' });
 const frontend = path.resolve(__dirname, '../../frontend');
 const csp = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'; worker-src 'self'";
 
@@ -10,7 +11,6 @@ async function primaryPage(page, { allowLogin = false } = {}) {
     path: path.join(frontend, 'portal-pilot.html'),
     headers: { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': csp },
   }));
-  await page.route('**/sw.js', route => route.abort());
   await page.route('**/api/portal/workspace', route => authenticated
     ? route.fulfill({ json: { name: 'Тестовый сотрудник', position: 'Сотрудник', connected_modules: { staff: '/employer', academy: '/academy' } } })
     : route.fulfill({ status: 401, json: { error: 'unauthorized' } }));
@@ -37,6 +37,10 @@ test('white desktop entry follows the approved design without publishing work li
   await expect(page.getByText('сети ресторанов Wokker', { exact: true })).toBeVisible();
   const identity = await page.locator('.entry-identity').boundingBox();
   const form = await page.locator('#login').boundingBox();
+  const catalog = await page.locator('.entry-catalog').boundingBox();
+  expect(form.width).toBe(360);
+  expect(Math.abs(form.x + form.width / 2 - 680)).toBeLessThan(2);
+  expect(catalog.y).toBeGreaterThan(form.y + form.height);
   expect(identity.x).toBeLessThan(form.x);
   expect(identity.y).toBeLessThan(form.y);
   await expect(page.locator('.entry-catalog li')).toHaveText(['Кабинет', 'Sales', 'Control', 'Расписание', 'Заказы', 'Академия']);

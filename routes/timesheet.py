@@ -80,7 +80,26 @@ _BASIC_ADMIN_ATTENDANCE_READS = frozenset({
 })
 
 
+def _uses_original_portal(request):
+    return request.headers.get("X-Wokker-Portal") == "timesheet"
+
+
 async def _timesheet_user(request):
+    if _uses_original_portal(request):
+        # Keep the original module's handlers and object-level permissions.
+        # This marker selects an authenticator; it is not itself a credential.
+        from routes.portal_pilot import primary_enabled
+        from routes.portal_session import get_portal_session_user
+
+        if not primary_enabled(request):
+            return None, 401
+        user = await get_portal_session_user(request)
+        if not user:
+            return None, 401
+        if not portal_timesheet_allowed(user):
+            return None, 403
+        return user, None
+
     token = await _extract_token(request, allow_query=False)
     user = await _run(_sync_timesheet_session, token) if token else None
     if not user:
@@ -2071,7 +2090,7 @@ def _timesheet_matrix_workbook(employees, start, end, restaurant="", search="", 
 @routes.get('/api/timesheet/export_excel')
 async def handle_timesheet_export_excel(request):
     user, err = await _timesheet_user(request)
-    if err and request.query.get("only_me") == "true":
+    if err and request.query.get("only_me") == "true" and not _uses_original_portal(request):
         user, err = await get_auth_user(request)
     if err:
         return denied(err)

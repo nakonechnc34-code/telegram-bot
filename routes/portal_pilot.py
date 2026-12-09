@@ -74,6 +74,26 @@ def primary_portal_page(request):
                         content_type="text/html", charset="utf-8", headers=headers)
 
 
+def connected_for(user):
+    modules = [key for key in ENTRY_ACTION if module_allowed(user, key)
+               and (key != "sales" or sales_allowed(user))
+               and (key != "control" or control_scope(user) in {Scope.TERRITORY, Scope.NETWORK})]
+    connected = {"academy": ACADEMY_PATH} if "academy" in modules else {}
+    if "staff" in modules:
+        connected["staff"] = STAFF_PATH
+    if orders_allowed(user, "orders"):
+        connected["orders"] = ORDERS_PATH
+    if sales_allowed(user):
+        connected["sales"] = SALES_PATH
+    if "control" in modules:
+        connected["control"] = CONTROL_PATH
+    if schedule_allowed(user):
+        connected["schedule"] = SCHEDULE_PATH
+    if portal_timesheet_allowed(user):
+        connected["time"] = TIMESHEET_PATH
+    return modules, connected
+
+
 def register_portal_pilot(app, frontend=None, *, upload_dir=None):
     if not pilot_enabled():
         return False
@@ -93,22 +113,10 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
         user = await get_portal_session_user(request)
         if user is None:
             return web.json_response({"error": "unauthorized"}, status=401, headers=_HEADERS)
-        modules = [key for key in ENTRY_ACTION if module_allowed(user, key)
-                   and (key != "sales" or sales_allowed(user))
-                   and (key != "control" or control_scope(user) in {Scope.TERRITORY, Scope.NETWORK})]
-        connected = {"academy": ACADEMY_PATH} if "academy" in modules else {}
-        if "staff" in modules:
-            connected["staff"] = STAFF_PATH
-        if orders_allowed(user, "orders"):
-            connected["orders"] = ORDERS_PATH
-        if sales_allowed(user):
-            connected["sales"] = SALES_PATH
-        if "control" in modules:
-            connected["control"] = CONTROL_PATH
-        if schedule_allowed(user):
-            connected["schedule"] = SCHEDULE_PATH
-        if portal_timesheet_allowed(user):
-            connected["time"] = TIMESHEET_PATH
+        modules, connected = connected_for(user)
+        if primary_enabled(request):
+            from routes.portal_original import original_links
+            connected = original_links(user, connected)
         return web.json_response({
             "name": user.get("full_name") or "",
             "position": user.get("position") or "",

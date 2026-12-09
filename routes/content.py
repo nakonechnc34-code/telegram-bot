@@ -1,14 +1,74 @@
 from aiohttp import web
 from psycopg2.extras import RealDictCursor
 from db import get_conn, _run
-from utils.auth_helpers import get_auth_user, get_admin_user, denied, require_perm, _is_tu, _sync_get_tu_rests, operations_admin
+from utils.auth_helpers import (
+    get_auth_user, get_admin_user, denied, require_perm, _is_tu, _sync_get_tu_rests,
+    operations_admin, portal_admin_request,
+)
 from utils.common import safe_int
 from utils.security import sanitize_html, sanitize_standard_html
 import json
+import os
+from pathlib import Path
+import re
 from utils.standard_docx import convert_standard_docx
 from zipfile import BadZipFile, ZipFile
 
 routes = web.RouteTableDef()
+
+
+_ADMIN_IMAGE_TYPES = {
+    ".avif": "image/avif", ".gif": "image/gif", ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp",
+}
+_ADMIN_IMAGE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,156}\.(?:avif|gif|jpe?g|png|webp)", re.IGNORECASE)
+
+
+def _admin_content_image_exists(filename):
+    from routes.portal_session import PORTAL_ORIGIN
+    paths = [prefix + base + filename for prefix in ("", PORTAL_ORIGIN)
+             for base in ("/uploads/", "/api/download/")]
+    with get_conn() as db, db.cursor() as cur:
+        # Only image references in the two admin content lists are eligible.
+        # An arbitrary upload, a medical-book file or Control evidence is not.
+        cur.execute("""
+            SELECT EXISTS (SELECT 1 FROM news WHERE image_url = ANY(%s))
+                OR EXISTS (SELECT 1 FROM standards WHERE image_url = ANY(%s))
+        """, (paths, paths))
+        return cur.fetchone()[0]
+
+
+@routes.post("/api/admin/content-image")
+async def handle_admin_content_image(request):
+    headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+    if not portal_admin_request(request):
+        return web.Response(status=404, headers=headers)
+    _, err = await get_admin_user(request)
+    if err:
+        return web.Response(status=401 if err == 401 else 403, headers=headers)
+    if request.content_type != "application/json" or request.content_length is None or request.content_length > 512:
+        return web.Response(status=400, headers=headers)
+    try:
+        body = await request.json()
+        name = body.get("name") if isinstance(body, dict) and set(body) == {"name"} else None
+        if not isinstance(name, str) or not _ADMIN_IMAGE_NAME.fullmatch(name):
+            raise ValueError()
+    except (ValueError, RecursionError):
+        return web.Response(status=400, headers=headers)
+    root = Path(os.getenv("DATA_DIR") or ("/data" if os.path.isdir("/data") else Path(__file__).resolve().parents[1]))
+    directory = (root / "uploads").resolve()
+    target = directory / name
+    try:
+        info = target.stat()
+        if target.is_symlink() or not target.is_file() or not 1 <= info.st_size <= 5 * 1024 * 1024:
+            return web.Response(status=404, headers=headers)
+    except OSError:
+        return web.Response(status=404, headers=headers)
+    if not await _run(_admin_content_image_exists, name):
+        return web.Response(status=404, headers=headers)
+    mime = _ADMIN_IMAGE_TYPES[target.suffix.lower()]
+    # Do not let a file extension or stored URL select an executable response type.
+    return web.FileResponse(target, headers={**headers, "Content-Type": mime})
 
 
 async def _can_manage_content_row(admin, row, allowed_rests):
@@ -814,7 +874,10 @@ async def handle_admin_standard_reject(request):
 @routes.post('/api/faq')
 @routes.post('/api/admin/faq')
 async def handle_faq(request):
-    user, err = await get_auth_user(request)
+    if request.path == "/api/admin/faq" and request.headers.getall("X-Wokker-Portal", []):
+        user, err = await get_admin_user(request)
+    else:
+        user, err = await get_auth_user(request)
     if err:
         return denied(err)
 

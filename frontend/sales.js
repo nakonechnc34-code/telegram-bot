@@ -1,6 +1,10 @@
 (function () {
     'use strict';
 
+    const inPortal = document.querySelector('meta[name="wokker-portal"]')?.content === 'sales';
+    const portalSession = Symbol('portal-browser-session');
+    const salesSessionKey = inPortal ? 'wokker_portal_sales_report' : 'wokker_sales_report';
+
     const state = {
         token: null,
         restaurantKey: null,
@@ -41,11 +45,11 @@
         DOM.workspace = document.querySelector('.workspace');
     }
 
-    function getToken() { return sessionStorage.getItem('wokker_sales_token') || null; }
-    function showSalesLogin(message='') {
+    function getToken() { return inPortal ? portalSession : sessionStorage.getItem('wokker_sales_token') || null; }
+    function clearSalesState() {
         cancelLiveTurnover();
-        sessionStorage.removeItem('wokker_sales_token');
-        sessionStorage.removeItem('wokker_sales_report');
+        if (!inPortal) sessionStorage.removeItem('wokker_sales_token');
+        sessionStorage.removeItem(salesSessionKey);
         state.reportIndex = null;
         state.token = null;
         state.canEnterSalesTurnover = false;
@@ -78,7 +82,11 @@
         syncExecutiveChannelFilter();
         setSalesMenuOpen(false, false);
         document.getElementById('sales-app-shell').hidden = true;
-        document.getElementById('sales-login-screen').hidden = false;
+    }
+    function showSalesLogin(message='') {
+        clearSalesState();
+        document.getElementById('sales-login-screen').hidden = inPortal;
+        if (inPortal) { location.replace('/'); return; }
         document.getElementById('sales-login-error').textContent = message;
     }
     function showSalesApp() {
@@ -104,6 +112,17 @@
         } catch (error) { errorEl.textContent = error.message; }
     }
     async function salesLogout() {
+        if (inPortal) {
+            try {
+                const response = await fetch('/api/portal/logout', {
+                    method:'POST', credentials:'same-origin', cache:'no-store',
+                    headers:{'Content-Type':'application/json'}, body:'{}'
+                });
+                if (!response.ok) throw new Error('Выйти не удалось');
+                showSalesLogin();
+            } catch (_) { showToast('Не удалось завершить сеанс. Повторите попытку.', 'error'); }
+            return;
+        }
         try { await apiFetch('/api/sales/logout', {method:'POST',body:'{}'}); } catch (_) {}
         showSalesLogin();
     }
@@ -134,13 +153,14 @@
     }
 
     async function apiFetch(url, options = {}, responseType = "json") {
-        const token = getToken() || '';
+        const auth = inPortal ? {'X-Wokker-Portal':'sales'} : {'Authorization':'Bearer ' + (getToken() || '')};
         const res = await fetch(url, {
             ...options,
-            headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token, ...(options.headers || {}) },
+            ...(inPortal ? {credentials:'same-origin', cache:'no-store'} : {}),
+            headers: { 'Content-Type':'application/json', ...(options.headers || {}), ...auth },
         });
         if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-        if (res.status === 401 || res.status === 403) { showSalesLogin('Сессия завершена или право доступа отозвано'); throw new Error('unauthorized'); }
+        if (res.status === 401 || (!inPortal && res.status === 403)) { showSalesLogin('Сессия завершена или право доступа отозвано'); throw new Error('unauthorized'); }
         if (!res.ok) { let msg = 'error'; try { const j = await res.json(); msg = j.error || msg; } catch (e) {} throw new Error(msg); }
         return responseType === "blob" ? res.blob() : res.json();
     }
@@ -568,11 +588,13 @@
     function saveReportState(){
         if((state.view!=='reports'&&!salesAnalyticReports.has(state.view))||state.reportIndex===null)return;
         const filters=Object.fromEntries(Array.from(DOM.content.querySelectorAll('.hourly-report-filters input, .hourly-report-filters select')).map(el=>[el.id,el.value]));
-        sessionStorage.setItem('wokker_sales_report',JSON.stringify({index:state.reportIndex,filters}));
+        const serialized = JSON.stringify({index:state.reportIndex,filters});
+        if (inPortal) sessionStorage.setItem(salesSessionKey,serialized);
+        else sessionStorage.setItem('wokker_sales_report',serialized);
     }
     function restoreReportFilters(){
         let saved;
-        try{saved=JSON.parse(sessionStorage.getItem('wokker_sales_report'));}catch(_){return;}
+        try{saved=JSON.parse(sessionStorage.getItem(salesSessionKey));}catch(_){return;}
         if(!saved||saved.index!==state.reportIndex)return;
         for(const el of DOM.content.querySelectorAll('.hourly-report-filters input, .hourly-report-filters select')){
             const value=saved.filters?.[el.id];
@@ -639,7 +661,7 @@
         state.view='reports';
         state.reportIndex=null;
         syncExecutiveChannelFilter();
-        sessionStorage.removeItem('wokker_sales_report');
+        sessionStorage.removeItem(salesSessionKey);
         const prefs=executiveReportPrefs();
         const shortcuts=(title,ids)=>ids.length?'<section class="panel executive-report-shortcuts"><h3>'+title+'</h3><div>'+ (ids.length?ids.map(i=>'<button type="button" class="btn btn-secondary" data-report-index="'+i+'">'+esc(salesReportCatalog[i].name)+'</button>').join(''):'<p class="section-note">Пока нет отчётов</p>')+'</div></section>':'';
         DOM.content.innerHTML=
@@ -2937,7 +2959,7 @@
             state.view = button.dataset.view;
             syncExecutiveChannelFilter();
             state.reportIndex = null;
-            sessionStorage.removeItem('wokker_sales_report');
+            sessionStorage.removeItem(salesSessionKey);
             ++state.recordsRequest;
             ++state.productsRequest;
             navLinks.forEach(link => {
@@ -3028,7 +3050,7 @@
         showSalesApp();
         await loadRestaurants();
         let saved;
-        try{saved=JSON.parse(sessionStorage.getItem('wokker_sales_report'));}catch(_){}
+        try{saved=JSON.parse(sessionStorage.getItem(salesSessionKey));}catch(_){}
         if(saved&&Number.isInteger(saved.index)&&salesReportCatalog[saved.index]){
             state.view='reports';
             syncExecutiveChannelFilter();
@@ -3049,7 +3071,14 @@
 
     async function init() {
         cacheDOM();
-        document.getElementById('sales-login-form').addEventListener('submit',submitSalesLogin);
+        if (!inPortal) document.getElementById('sales-login-form').addEventListener('submit',submitSalesLogin);
+        if (inPortal) {
+            document.getElementById('sales-portal-home').hidden = false;
+            window.addEventListener('pagehide', () => { document.getElementById('sales-app-shell').hidden = true; });
+            window.addEventListener('pageshow', event => {
+                if (event.persisted) { clearSalesState(); startSales(); }
+            });
+        }
         document.getElementById('sales-logout').addEventListener('click',salesLogout);
         if (!getToken()) { showSalesLogin(); return; }
         await startSales();

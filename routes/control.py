@@ -26,6 +26,8 @@ SESSION_COOKIE_NAMES = {"desktop": "wokker_control_resume_desktop", "mobile": "w
 
 def browser_session_kind(request):
     """Cookie recovery is opt-in and only accessible to same-origin browser JS."""
+    if "X-Wokker-Portal" in request.headers:
+        return None  # Portal requests never mint or resume a legacy Control session.
     kind = request.headers.get("X-Control-Session")
     if kind not in SESSION_COOKIE_NAMES:
         return None
@@ -145,7 +147,44 @@ def desktop_session(user):
     return user.get("control_client_kind") == "desktop"
 
 
+def portal_control_desktop_allowed(user):
+    """Admit only network-wide Control roles already eligible for guest records.
+
+    The legacy Control territory role sees the network. Until the scope of every
+    desktop operation is verified, never grant that workspace through the portal
+    to territory managers, project leads or auditors. HR still needs its explicit
+    platform grant, whereas the owner retains the original owner exception.
+    """
+    from routes.portal_access import role_for
+    from utils.portal_policy import Role
+
+    if not control_allowed(user) or (user.get("position") or "").strip().casefold() == "тайный гость":
+        return False
+    if user.get("is_super_admin") is True:
+        return True
+    return (user.get("is_admin") is True and role_for(user.get("position")) is Role.HR
+            and _is_hr_or_super(user) and control_permission(user, "control_access"))
+
+
+async def portal_control_user(request):
+    from routes.portal_pilot import primary_enabled
+    from routes.portal_session import get_portal_session_user
+    if (request.headers.getall("X-Wokker-Portal", []) != ["control"]
+            or not request.path.startswith("/api/control/")
+            or request.path in EXECUTION_PATHS
+            or not primary_enabled(request)):
+        return None
+    user = await get_portal_session_user(request)
+    if not portal_control_desktop_allowed(user):
+        return None
+    return {**user, "control_client_kind": "desktop"}
+
+
 async def control_user(request, *, session_digest=None):
+    if "X-Wokker-Portal" in request.headers:
+        if session_digest is not None:
+            return None
+        return await portal_control_user(request)
     digest = session_digest if session_digest is not None else token_hash(request)
     if not digest:
         return None
@@ -171,6 +210,8 @@ async def control_user(request, *, session_digest=None):
 @routes.post("/api/control/login")
 @routes.post("/api/control/mobile/login")
 async def login(request):
+    if "X-Wokker-Portal" in getattr(request, "headers", {}):
+        return web.json_response({"error": "Доступ запрещён"}, status=403, headers=NO_STORE)
     try:
         body = await request.json()
         if not isinstance(body, dict):
@@ -224,6 +265,8 @@ async def resume_session(request):
 
 @routes.post("/api/control/logout")
 async def logout(request):
+    if "X-Wokker-Portal" in request.headers:
+        return web.json_response({"error": "Доступ запрещён"}, status=403, headers=NO_STORE)
     digest = token_hash(request)
     if digest:
         async with db.get_pool(request.app).acquire() as conn:

@@ -5,6 +5,10 @@
 window.addEventListener('error', e => { e.preventDefault(); console.error('[global]', e.error); });
 
 const TOKEN_KEY = 'wokker_admin_token';
+const PORTAL_ADMIN = document.querySelector('meta[name="wokker-portal"]')?.content === 'admin';
+let portalSession = PORTAL_ADMIN ? Symbol('portal-admin-session') : null;
+let portalNavigating = false;
+const portalImagePreviews = new Map();
 const LOGIN_RE = /^[a-z]{3}\d{2}$/;
 let ME = null;
 let _cache = {};
@@ -12,13 +16,62 @@ let _adminPermsMap = {};
 
 const $ = id => document.getElementById(id);
 const esc = s => (s == null ? '' : String(s)).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-function getToken() { return localStorage.getItem(TOKEN_KEY) || ''; }
-function setToken(t) { localStorage.setItem(TOKEN_KEY, t); }
-function clearToken() { localStorage.removeItem(TOKEN_KEY); }
+function getToken() { return PORTAL_ADMIN ? portalSession : localStorage.getItem(TOKEN_KEY) || ''; }
+function setToken(t) { if (!PORTAL_ADMIN) localStorage.setItem(TOKEN_KEY, t); }
+function clearToken() {
+    if (PORTAL_ADMIN) portalSession = null;
+    else localStorage.removeItem(TOKEN_KEY);
+}
+function adminHeaders(multipart = false) {
+    if (PORTAL_ADMIN) return { 'X-Wokker-Portal': 'admin' };
+    return multipart ? { 'X-Token': getToken() } : { 'Authorization': 'Bearer ' + getToken() };
+}
+function clearPortalPreviews() { portalImagePreviews.clear(); }
+function portalImageName(raw) {
+    if (!raw) return '';
+    try {
+        const url = new URL(raw, location.origin);
+        if (url.origin !== location.origin || url.search || url.hash) return '';
+        return url.pathname.match(/^\/(?:uploads|api\/download)\/([A-Za-z0-9][A-Za-z0-9_.-]{0,156}\.(?:avif|gif|jpe?g|png|webp))$/i)?.[1] || '';
+    } catch (_) { return ''; }
+}
+function imageData(blob) {
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = reject;
+        reader.readAsDataURL(blob);
+    });
+}
+function adminImageAttributes(raw) {
+    const name = PORTAL_ADMIN && portalImageName(raw);
+    if (!name) return 'src="' + esc(getFileUrl(raw)) + '"';
+    const preview = portalImagePreviews.get(name);
+    return preview ? 'src="' + esc(preview) + '"' : 'data-portal-image="' + esc(name) + '"';
+}
+function loadPortalImages() {
+    for (const image of document.querySelectorAll('img[data-portal-image]')) {
+        const name = image.dataset.portalImage;
+        delete image.dataset.portalImage;
+        const session = getToken();
+        if (!session) continue;
+        fetch('/api/admin/content-image', {
+            method:'POST', credentials:'same-origin', cache:'no-store',
+            headers:{'Content-Type':'application/json',...adminHeaders()},
+            body:JSON.stringify({name}),
+        }).then(response => {
+            if (!response.ok || !response.headers.get('Content-Type')?.startsWith('image/')) return null;
+            return response.blob();
+        }).then(blob => blob && imageData(blob)).then(url => {
+            if (url && image.isConnected && getToken() === session) image.src = url;
+        }).catch(() => {});
+    }
+}
 function getFileUrl(url) {
     if (!url) return '';
     if (/^https?:\/\//i.test(url) || url.startsWith('data:')) return url;
     const cleanPath = url.startsWith('/') ? url : '/' + url;
+    if (PORTAL_ADMIN) return portalImagePreviews.get(portalImageName(cleanPath)) || '';
     return cleanPath + (cleanPath.includes('?') ? '&' : '?') + 'webToken=' + encodeURIComponent(getToken());
 }
 
@@ -79,9 +132,10 @@ async function api(path, body) {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
-            'Authorization': 'Bearer ' + sessionToken,
+            ...adminHeaders(),
         },
         body: JSON.stringify(body || {}),
+        ...(PORTAL_ADMIN ? {credentials:'same-origin', cache:'no-store'} : {}),
     });
     if (sessionToken !== getToken()) throw new Error('unauthorized');
     if (res.status === 401) { clearToken(); showLogin(); throw new Error('unauthorized'); }
@@ -108,11 +162,17 @@ async function uploadFile(file) {
     try {
         const res = await fetch('/api/admin/upload', {
             method: 'POST',
-            headers: { 'X-Token': getToken() },
+            headers: adminHeaders(true),
             body: formData,
+            ...(PORTAL_ADMIN ? {credentials:'same-origin', cache:'no-store'} : {}),
         });
         if (!res.ok) { const err = await res.json().catch(() => ({})); throw new Error(err.error || 'Upload failed'); }
-        return await res.json();
+        const payload = await res.json();
+        const imageName = PORTAL_ADMIN && portalImageName(payload.url);
+        if (imageName && /^image\/(?:avif|gif|jpeg|png|webp)$/.test(file.type)) {
+            portalImagePreviews.set(imageName, await imageData(file));
+        }
+        return payload;
     } catch (e) { throw new Error(e.message || 'Ошибка сети при загрузке файла'); }
 }
 
@@ -195,6 +255,7 @@ function closeModal() {
 
 function showLogin() {
     ME = null;
+    clearPortalPreviews();
     _adminPermsMap = {};
     window._restaurants = [];
     window._tuCandidates = [];
@@ -206,7 +267,11 @@ function showLogin() {
     }
     const appEl = $('app'); const loginScreenEl = $('login-screen');
     if (appEl) appEl.style.display = 'none';
-    if (loginScreenEl) loginScreenEl.style.display = 'flex';
+    if (loginScreenEl) loginScreenEl.style.display = PORTAL_ADMIN ? 'none' : 'flex';
+    if (PORTAL_ADMIN && !portalNavigating) {
+        portalNavigating = true;
+        location.replace('/');
+    }
     const errEl = $('login-error'); if (errEl) errEl.textContent = '';
     const loginInput = $('login-login'); const passInput = $('login-password');
     if (loginInput) loginInput.value = ''; if (passInput) passInput.value = '';
@@ -219,6 +284,7 @@ function showApp() {
 }
 
 async function doLogin() {
+    if (PORTAL_ADMIN) return;
     const loginInput = $('login-login'); const passwordInput = $('login-password');
     if (!loginInput || !passwordInput) return;
     const login = loginInput.value.trim().toLowerCase(); const password = passwordInput.value;
@@ -256,7 +322,7 @@ async function checkAdminAndLoad() {
         const adminsNav = $('nav-admins'); if (adminsNav) adminsNav.style.display = ME.is_super_admin ? 'flex' : 'none';
         const avatarEl = $('topbar-avatar'); if (avatarEl && ME.full_name) avatarEl.textContent = ME.full_name.charAt(0).toUpperCase();
         showApp();
-        if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
+        if (!PORTAL_ADMIN && 'serviceWorker' in navigator && navigator.serviceWorker.controller) {
             navigator.serviceWorker.controller.postMessage({ type: 'SET_TOKEN', token: getToken() });
         }
         navigate('dashboard');
@@ -1288,7 +1354,8 @@ function bindStandardDocxImport() {
         button.disabled = true;
         try {
             const response = await fetch('/api/admin/standard/import-docx', {
-                method: 'POST', headers: { 'X-Token': getToken() }, body: form
+                method: 'POST', headers: adminHeaders(true), body: form,
+                ...(PORTAL_ADMIN ? {credentials:'same-origin', cache:'no-store'} : {})
             });
             const data = await response.json();
             if (!response.ok || !data.ok) throw new Error(data.error || 'Ошибка импорта Word');
@@ -1482,7 +1549,7 @@ async function loadNews() {
                     if (n.status==='pending' && canPublish()) acts += `<button class="btn btn--sm btn--outline-danger" style="margin-left:8px;" onclick="rejectNews(${n.id})">Отклонить</button>`;
                     if (canEdit) acts += `<button class="btn btn--sm btn--outline" style="margin-left:8px;" onclick="openNewsEdit(${n.id})">Изменить</button>`;
                     if (canEdit && n.status !== 'pending') acts += `<button class="btn btn--sm btn--outline-danger" style="margin-left:8px;" onclick="deleteNews(${n.id})">Удалить</button>`;
-                    return `<tr><td style="text-align:center;">${n.image_url ? `<img src="${esc(getFileUrl(n.image_url))}" style="width:48px;height:48px;object-fit:cover;border-radius:6px;box-shadow:var(--shadow-sm);">` : '<span style="color:var(--text-sec);">—</span>'}</td>
+                    return `<tr><td style="text-align:center;">${n.image_url ? `<img ${adminImageAttributes(n.image_url)} style="width:48px;height:48px;object-fit:cover;border-radius:6px;box-shadow:var(--shadow-sm);">` : '<span style="color:var(--text-sec);">—</span>'}</td>
                         <td style="font-weight:600;">${esc(n.title||'—')}</td><td>${esc(n.proposed_by||'—')}</td><td style="color:var(--text-sec);">${fmtDate(n.created_at)}</td><td><span class="tag ${st}">${tx}</span></td><td>${acts}</td></tr>`;
                 }).join('') || '<tr><td colspan="6" style="text-align:center;padding:40px;">Нет новостей</td></tr>'}</tbody></table>
             </div>
@@ -1641,7 +1708,7 @@ async function openNewsEdit(id) {
             <input type="file" id="n-image-file-edit" accept="image/*" style="display:none;">
             <button type="button" class="btn btn--ghost" id="n-image-btn-edit" style="width:100%;padding:24px;border:2px dashed var(--border);border-radius:8px;">${n.image_url ? 'Заменить фото' : 'Прикрепить фото'}</button>
             <div id="n-image-preview-box-edit" style="display:${n.image_url ? 'block' : 'none'};margin-top:16px;text-align:center;">
-                <img id="n-image-preview-edit" src="${esc(getFileUrl(n.image_url))}" style="max-width:100%;max-height:150px;border-radius:8px;object-fit:contain;box-shadow:var(--shadow-sm);">
+                <img id="n-image-preview-edit" ${adminImageAttributes(n.image_url)} style="max-width:100%;max-height:150px;border-radius:8px;object-fit:contain;box-shadow:var(--shadow-sm);">
             </div>
         </div>
         <div class="form-group"><label>Заголовок</label><input class="form-input" id="edit-n-title" value="${esc(n.title)}"></div>
@@ -1733,7 +1800,7 @@ async function loadStandards() {
                     if (s.status==='pending' && canPublish()) acts += `<button class="btn btn--sm btn--outline-danger" style="margin-left:8px;" onclick="rejectStandard(${s.id})">Отклонить</button>`;
                     if (canEdit) acts += `<button class="btn btn--sm btn--outline" style="margin-left:8px;" onclick="openStdEdit(${s.id})">Изменить</button>`;
                     if (canEdit && s.status !== 'pending') acts += `<button class="btn btn--sm btn--outline-danger" style="margin-left:8px;" onclick="deleteStandard(${s.id})">Удалить</button>`;
-                    return `<tr><td style="text-align:center;">${s.image_url ? `<img src="${getFileUrl(s.image_url)}" style="width:48px;height:48px;object-fit:cover;border-radius:6px;box-shadow:var(--shadow-sm);">` : '<span style="color:var(--text-sec);">—</span>'}</td>
+                    return `<tr><td style="text-align:center;">${s.image_url ? `<img ${adminImageAttributes(s.image_url)} style="width:48px;height:48px;object-fit:cover;border-radius:6px;box-shadow:var(--shadow-sm);">` : '<span style="color:var(--text-sec);">—</span>'}</td>
                         <td><span class="tag">${esc(s.number||'—')}</span></td><td><span class="tag tag--purple">${esc(s.group_name||'Общее')}</span></td>
                         <td style="font-weight:600;">${esc(s.title||'—')}</td><td>${s.file_url ? 'Да' : '—'}</td>
                         <td><span class="tag ${st}">${tx}</span></td><td>${acts}</td></tr>`;
@@ -1956,7 +2023,7 @@ async function openStdEdit(sid) {
                 <input type="file" id="std-image-file" accept="image/*" style="display:none;">
                 <button type="button" class="btn btn--ghost" id="std-image-btn" style="width:100%;padding:16px;border:2px dashed var(--border);border-radius:8px;">${std.image_url ? 'Заменить фото' : 'Прикрепить фото'}</button>
                 <div id="std-image-preview-box" style="display:${std.image_url ? 'block' : 'none'};margin-top:12px;text-align:center;">
-                    <img id="std-image-preview" src="${esc(getFileUrl(std.image_url))}" style="max-width:100%;max-height:100px;border-radius:8px;box-shadow:var(--shadow-sm);">
+                    <img id="std-image-preview" ${adminImageAttributes(std.image_url)} style="max-width:100%;max-height:100px;border-radius:8px;box-shadow:var(--shadow-sm);">
                 </div>
             </div>
             <div class="form-group">
@@ -2879,9 +2946,35 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Logout
     $('logout-btn')?.addEventListener('click', async () => {
-        try { await api('/api/auth/logout', { webToken: getToken() }); } catch (e) {}
+        if (PORTAL_ADMIN) {
+            try {
+                await api('/api/portal/logout', {});
+            } catch (_) {
+                toast('Не удалось выйти. Попробуйте ещё раз.', 'error');
+                return;
+            }
+        } else {
+            try { await api('/api/auth/logout', { webToken: getToken() }); } catch (_) {}
+        }
         clearToken(); clearCache(); showLogin();
     });
+
+    if (PORTAL_ADMIN) {
+        $('portal-admin-home').hidden = false;
+        $('login-screen').style.display = 'none';
+        const images = new MutationObserver(loadPortalImages);
+        for (const id of ['page-content', 'modal-body']) images.observe($(id), {childList:true, subtree:true});
+        // Never paint a previously rendered admin workspace restored from history.
+        window.addEventListener('pagehide', () => {
+            $('app').style.display = 'none';
+            portalSession = Symbol('portal-admin-return');
+            clearCache();
+            clearPortalPreviews();
+        });
+        window.addEventListener('pageshow', event => {
+            if (event.persisted && !portalNavigating) checkAdminAndLoad();
+        });
+    }
 
     // Change password
     $('change-password-btn')?.addEventListener('click', () => {

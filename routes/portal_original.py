@@ -1,0 +1,75 @@
+"""Canonical links render the established workspaces, never replacement screens."""
+
+from pathlib import Path
+
+from aiohttp import web
+
+from routes.portal_session import get_portal_session_user
+
+
+DOCUMENTS = {
+    "staff": ("/employer", "index.html", "/portal-pilot/employee"),
+    "academy": ("/academy", "academy.html", "/portal-pilot/academy"),
+    "orders": ("/orders", "procurement.html", "/portal-pilot/orders"),
+    "sales": ("/sales", "sales.html", "/portal-pilot/sales"),
+    "time": ("/timesheet", "timesheet.html", "/portal-pilot/timesheet"),
+    "schedule": ("/schedule", "schedule.html", "/portal-pilot/schedule"),
+    "control": ("/control", "control.html", "/portal-pilot/control"),
+    "admin": ("/admin", "admin.html", None),
+}
+_DIRECTORY = Path(__file__).resolve().parents[1] / "frontend"
+_HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
+
+
+def original_links(user, connected):
+    from routes.control import portal_control_desktop_allowed
+    from utils.auth_helpers import portal_admin_allowed
+    links = {key: DOCUMENTS[key][0] for key in connected if key in DOCUMENTS}
+    if not portal_control_desktop_allowed(user):
+        links.pop("control", None)
+    if portal_admin_allowed(user):
+        links["admin"] = DOCUMENTS["admin"][0]
+    return links
+
+
+async def original_document(request, key):
+    """Return None for the separate legacy login, if no compatible portal session exists."""
+    from routes.portal_pilot import connected_for, primary_enabled
+    if not primary_enabled(request):
+        return None
+    user = await get_portal_session_user(request)
+    if user is None:
+        return None
+    canonical, filename, _ = DOCUMENTS[key]
+    _, connected = connected_for(user)
+    if original_links(user, connected).get(key) != canonical:
+        return None
+    if request.path != canonical:
+        return web.Response(status=303, headers={**_HEADERS, "Location": canonical})
+    raw = (_DIRECTORY / filename).read_text(encoding="utf-8")
+    mode = "timesheet" if key == "time" else key
+    raw = raw.replace("<head>", f'<head><meta name="wokker-portal" content="{mode}">\n', 1)
+    if key == "control":
+        raw = raw.replace('<section id="login" class="login">', '<section id="login" class="login" hidden>', 1)
+    if key == "orders":
+        raw = raw.replace('<section id="login" class="card entry">',
+                          '<section id="login" class="card entry" hidden>', 1)
+    return web.Response(text=raw, content_type="text/html", headers=_HEADERS)
+
+
+async def employee_document(request):
+    response = await original_document(request, "staff")
+    if response is not None:
+        return response
+    return web.Response(status=303, headers={**_HEADERS, "Location": "/"})
+
+
+@web.middleware
+async def retire_pilot_documents(request, handler):
+    from routes.portal_pilot import primary_enabled
+    if request.method in {"GET", "HEAD"} and primary_enabled(request):
+        destination = next((path for path, _, prior in DOCUMENTS.values()
+                            if prior is not None and request.path.removesuffix("/") == prior), None)
+        if destination is not None:
+            return web.Response(status=303, headers={**_HEADERS, "Location": destination})
+    return await handler(request)

@@ -7,7 +7,9 @@ const editor = byId('editor');
 const editForm = byId('edit-form');
 const statusLine = byId('status');
 const labels = { work: 'Работа', vacation: 'Отпуск', sick: 'Больничный', absent: 'Неявка' };
-let token = sessionStorage.getItem('wokker_timesheet_token');
+const portalTimesheet = document.querySelector('meta[name="wokker-portal"][content="timesheet"]') !== null;
+// A local session marker only. Portal requests never send or store a bearer token.
+let token = portalTimesheet ? true : sessionStorage.getItem('wokker_timesheet_token');
 let sessionRevision = 0;
 let selected;
 let loadVersion = 0;
@@ -20,16 +22,19 @@ async function api(path, { body, method = 'POST', binary = false } = {}) {
     const ensureSession = () => {
         if (token !== requestToken || revision !== sessionRevision) throw new Error('Сессия изменилась');
     };
-    const headers = { Authorization: 'Bearer ' + requestToken };
+    const headers = portalTimesheet ? { 'X-Wokker-Portal': 'timesheet' } : { Authorization: 'Bearer ' + requestToken };
     if (typeof body === 'string') headers['Content-Type'] = 'application/json';
-    const response = await fetch(path, { method, headers, body });
+    const response = await fetch(path, { method, headers, body, credentials: 'same-origin', ...(portalTimesheet ? { cache: 'no-store' } : {}) });
     ensureSession();
     if (!response.ok) {
         const error = await response.json().catch(() => ({}));
         ensureSession();
         if (response.status === 403) throw new Error('Нет доступа к этой операции');
         if (response.status === 401) {
-            if (token === requestToken) clearSession();
+            if (token === requestToken) {
+                clearSession();
+                if (portalTimesheet) location.replace('/');
+            }
             throw new Error('Сессия завершилась. Войдите снова');
         }
         const failure = new Error(error.error || 'Запрос не выполнен');
@@ -892,14 +897,14 @@ function clearSession(){
     byId('upload-recent').replaceChildren();
     byId('attendance-history-status').textContent = '';
     clearAttendancePreview();
-    sessionStorage.removeItem('wokker_timesheet_token');
+    if (!portalTimesheet) sessionStorage.removeItem('wokker_timesheet_token');
     resetMonthlyAccruals();
     token=null;accrualVersion++;accrualRows=[];accrualReady=false;byId('accruals-summary').hidden=true;for(const id of ['accruals-hours','accruals-count','accruals-amount'])byId(id).textContent='—';byId('accruals-rows').replaceChildren();byId('accruals-total').textContent='';byId('accruals-status').textContent='';loadVersion++;employeesData=[];loadedRange=null;table.replaceChildren();
     if(editor.open)editor.close();
     byId('attendance-shell').hidden=true;
     document.querySelector('aside').hidden=true;
     document.querySelector('main').hidden=true;
-    byId('login-panel').hidden=false;
+    byId('login-panel').hidden=portalTimesheet;
 }
 async function startTimesheet(){
     if(!token){clearSession();return;}
@@ -921,10 +926,17 @@ async function startTimesheet(){
         if(!token||revision!==sessionRevision)return;
         await loadDay();
         if (token && revision===sessionRevision) loadHomeMonth();
-    }catch(error){if(revision===sessionRevision){clearSession();byId('login-error').textContent=error.message;}}
+    }catch(error){if(revision===sessionRevision){
+        clearSession();
+        if (portalTimesheet) {
+            byId('portal-timesheet-error').hidden = false;
+            byId('portal-timesheet-error-message').textContent = error.message;
+        } else byId('login-error').textContent=error.message;
+    }}
 }
 byId('login-form').addEventListener('submit',async event=>{
     event.preventDefault();
+    if (portalTimesheet) return;
     const button=event.submitter;button.disabled=true;
     try{
         const response=await fetch('/api/timesheet/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.fromEntries(new FormData(event.currentTarget)))});
@@ -937,8 +949,31 @@ byId('login-form').addEventListener('submit',async event=>{
     }catch(error){byId('login-error').textContent=error.message;}finally{button.disabled=false;}
 });
 byId('logout').addEventListener('click',async()=>{
+    if (portalTimesheet) {
+        const button = byId('logout');
+        button.disabled = true;
+        try {
+            const response = await fetch('/api/portal/logout', {
+                method: 'POST', credentials: 'same-origin', cache: 'no-store'
+            });
+            if (!response.ok) throw new Error();
+            clearSession();
+            location.replace('/');
+        } catch {
+            statusLine.textContent = 'Не удалось выйти. Попробуйте ещё раз.';
+        } finally { button.disabled = false; }
+        return;
+    }
     try{await api('/api/timesheet/logout');}finally{clearSession();location.reload();}
 });
+if (portalTimesheet) {
+    byId('portal-timesheet-home').hidden = false;
+    window.addEventListener('pagehide', () => {
+        sessionRevision++;
+        byId('attendance-shell').hidden = true;
+    });
+    window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
+}
 
 
 let accrualRows = [], accrualVersion = 0, accrualReady = false;

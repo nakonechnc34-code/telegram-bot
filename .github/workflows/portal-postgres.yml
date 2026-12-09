@@ -4,6 +4,10 @@ on:
     paths:
       - 'routes/portal_*.py'
       - 'app.py'
+      - 'routes/core.py'
+      - 'routes/timesheet.py'
+      - 'frontend/index.html'
+      - 'frontend/sw.js'
       - 'frontend/portal-pilot.*'
       - 'frontend/academy.html'
       - 'routes/academy.py'

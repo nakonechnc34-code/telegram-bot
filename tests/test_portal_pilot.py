@@ -11,7 +11,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from routes import academy, auth, portal_academy, portal_pilot as pilot, portal_session as session, procurement
+from routes import academy, auth, portal_academy, portal_pilot as pilot, portal_session as session, procurement, portal_staff, core, timesheet
 from utils import auth_helpers
 from utils.security import hash_password
 
@@ -51,6 +51,7 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
         with connect() as db, db.cursor() as cur:
             for migration in ("000_create_core_tables.sql", "054_supplier_orders.sql", "055_procurement_item_blocks.sql"):
                 cur.execute((source / "database" / migration).read_text())
+            cur.execute("ALTER TABLE news ADD COLUMN publish_at TIMESTAMPTZ")
             cur.execute("""INSERT INTO users(user_id,full_name,login,password_hash,position)
                 VALUES (1,'Тест УС','emp01',%s,'Управляющий сменой')""", (hash_password("test password"),))
             cur.execute("""INSERT INTO academy_courses(id,title,is_published) VALUES
@@ -62,15 +63,22 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
                 INSERT INTO users(user_id,full_name,position) VALUES (2,'ТУ 2','Территориальный управляющий');
                 INSERT INTO restaurants(key,name,territory_manager_id) VALUES ('my','Мой',2),('other','Другой',2);
                 UPDATE users SET restaurant_key='my' WHERE user_id=1;
+                INSERT INTO news(id,title,restaurant_key,status,image_url) VALUES
+                    (41,'News own','my','published','/uploads/lesson.png'),
+                    (42,'News other','other','published','/uploads/lesson.png'),
+                    (43,'News unpublished','my','pending','/uploads/lesson.png');
                 INSERT INTO procurement_suppliers(name,items)
                     VALUES ('Поставщик','[{"sku":"RICE","name":"Рис","unit":"кг"}]');""")
         (tmp_path / "lesson.txt").write_text("материал")
+        (tmp_path / "lesson.png").write_bytes(b"fixture-image")
         (tmp_path / "hidden.txt").write_text("черновик")
         monkeypatch.setenv("WOKKER_PORTAL_PILOT", "1")
         monkeypatch.setenv("WOKKER_PORTAL_SESSION_SECRET", "8f" * 32)
-        for module in (auth, auth_helpers, session, portal_academy, academy):
+        for module in (auth, auth_helpers, session, portal_academy, academy, portal_staff, core):
             monkeypatch.setattr(module, "get_conn", connect)
 
+        monkeypatch.setattr(core, "_read_medbook_refs", lambda _cursor: ([], [], []))
+        monkeypatch.setattr(timesheet, "_sync_employee_payment_summary", lambda uid, *_: {"account": uid})
         app = web.Application()
 
         async def original(request):
@@ -108,7 +116,22 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
             result = await client.get("/api/portal/workspace", headers=signed_in)
             assert await result.json() == {"name": "Тест УС", "position": "Управляющий сменой",
                                            "preview_modules": ["staff", "academy", "orders"],
-                                           "connected_modules": {"academy": front, "orders": "/portal-pilot/orders"}}
+                                           "connected_modules": {"academy": front, "orders": "/portal-pilot/orders", "staff": "/portal-pilot/employee"}}
+            staff = "/api/portal/employee"
+            assert (await client.get("/portal-pilot/employee", headers=headers, allow_redirects=False)).status == 303
+            assert (await client.get("/portal-pilot/employee", headers=signed_in)).status == 200
+            boot = await client.post(staff + "/bootstrap", headers=signed_in, json={})
+            assert boot.status == 200, await boot.text()
+            boot_data = await boot.json()
+            assert boot_data["profile"]["user_id"] == 1
+            assert boot_data["profile"]["can_access_timesheet"] is False
+            assert [row["id"] for row in boot_data["news"]] == [41]
+            assert await (await client.get(boot_data["news"][0]["image_url"], headers=signed_in)).read() == b"fixture-image"
+            for ident in (42,43):
+                assert (await client.get(staff + f"/media/news-image/{ident}", headers=signed_in)).status == 404
+            pay = await client.post(staff + "/pay", headers=signed_in,
+                                    json={"user_id":2,"date_from":"2026-12-01","date_to":"2026-12-03"})
+            assert await pay.json() == {"account": 1}
             order_page = await client.get(orders_page, headers=signed_in)
             assert order_page.status == 200 and '<section id="login" class="card entry" hidden>' in await order_page.text()
             response = await client.post(orders + "/setup", headers=signed_in, json={})

@@ -2361,8 +2361,8 @@ def _sync_employee_payment_summary(user_id, date_from, date_to):
 
 
 @routes.post('/api/payments/employee')
-async def handle_employee_payment_summary(request):
-    user, err = await get_auth_user(request)
+async def handle_employee_payment_summary(request, *, portal_user=None):
+    user, err = (portal_user, None) if portal_user is not None else await get_auth_user(request)
     if err:
         return denied(err)
     if _private_guest(user):

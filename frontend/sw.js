@@ -38,7 +38,7 @@ self.addEventListener('fetch', (event) => {
     const url = new URL(event.request.url);
 
     // Игнорируем API и скачивание файлов, чтобы не ломать авторизацию
-    if (url.pathname.startsWith('/uploads/') || url.pathname.startsWith('/api/') || url.pathname.startsWith('/control')) {
+    if (url.pathname.startsWith('/uploads/') || url.pathname.startsWith('/api/') || url.pathname.startsWith('/control') || url.pathname.startsWith('/portal-pilot')) {
         return; 
     }
 

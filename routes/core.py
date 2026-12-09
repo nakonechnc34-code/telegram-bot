@@ -112,8 +112,8 @@ def _sync_bootstrap(user_id):
 
 
 @routes.post('/api/bootstrap')
-async def handle_bootstrap(request):
-    user, err = await get_auth_user(request)
+async def handle_bootstrap(request, *, portal_user=None):
+    user, err = (portal_user, None) if portal_user is not None else await get_auth_user(request)
     if err:
         return denied(err)
     result = await _run(_sync_bootstrap, user["user_id"])
@@ -190,6 +190,34 @@ async def handle_bootstrap(request):
             "citizenship_name": t.get("citizenship_name") or "—",
         })
 
+    if portal_user is not None:
+        if u.get("is_fired") or (u.get("position") or "").strip().casefold()=="тайный гость":
+            return denied(403)
+        if u.get("restaurant_key") != portal_user.get("restaurant_key"):
+            return denied(403)
+        profile["can_access_timesheet"] = False  # This legacy module is not bridged yet.
+        def media_rows(rows, fields, allowed):
+            output = []
+            for item in rows:
+                if item.get("restaurant_key") and (
+                    item["restaurant_key"] != restaurant_key or not restaurant_name
+                ):
+                    continue
+                row = {key: item[key] for key in allowed if key in item}
+                if hasattr(row.get("created_at"), "isoformat"):
+                    row["created_at"] = row["created_at"].isoformat()
+                for field, kind in fields.items():
+                    row[field] = (f"/api/portal/employee/media/{kind}/{item['id']}"
+                                  if item.get(field) else None)
+                output.append(row)
+            return output
+        news_rows = media_rows(news_rows, {"image_url": "news-image"},
+                               ("id","title","body","created_at","status","level"))
+        std_rows = media_rows(std_rows, {"image_url": "standard-image", "file_url": "standard-file"},
+                              ("id","title","body","number","group_name","content_type","content_data","file_name"))
+        rest_rows = [{key: row.get(key) for key in
+                      ("key","name","address","hours","phone","org","force_status")} for row in rest_rows]
+
     return web.json_response({
         "profile": profile,
         "medbook": medbook_payload,
@@ -200,7 +228,7 @@ async def handle_bootstrap(request):
         "team": team_list,
         "can_see_team": can_see_team,
         # Only the public key is sent to clients; rotation does not require a frontend rebuild.
-        "push_public_key": VAPID_PUBLIC_KEY if ENABLE_PUSH else None,
+        "push_public_key": VAPID_PUBLIC_KEY if ENABLE_PUSH and portal_user is None else None,
     })
 
 

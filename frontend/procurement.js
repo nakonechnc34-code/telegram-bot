@@ -104,14 +104,38 @@ async function load(clear=true){
 function items(catalog,values,locked){
   const holder=el("div"), inputs=new Map();
   for(const item of catalog){
-    const row=el("label",undefined,"li qty"), desc=el("span",item.name);
-    desc.append(el("small",item.unit+" · "+item.sku));
+    const row=el("div",undefined,"li qty"), desc=el("span",item.name);
+    desc.append(el("small",[item.unit||"Единица не указана в бланке",
+      Object.hasOwn(item,"article")?item.article:item.sku].filter(Boolean).join(" · ")));
     const input=el("input");input.inputMode="decimal";input.maxLength=10;input.pattern="[0-9]{1,6}([.,][0-9]{1,3})?";input.placeholder="0";
-    input.value=Object.hasOwn(values,item.sku)?values[item.sku]:"";input.readOnly=locked;input.setAttribute("aria-label",item.name+", "+item.unit);
-    row.append(desc,input);holder.append(row);inputs.set(item.sku,input);
+    const raw=Object.hasOwn(values,item.sku)?values[item.sku]:"";
+    const [amount,suffix=""]=raw.split(" ");
+    input.value=amount;input.readOnly=locked;input.setAttribute("aria-label",item.name+", "+item.unit);
+    const controls=el("div",undefined,"qty-controls");controls.append(input);
+    let select=null;
+    if(item.suffixes?.length){
+      select=el("select");
+      select.setAttribute("aria-label","Единица заказа: "+item.name);
+      const labels={к:"к · коробка",п:"п · пачка",б:"б · из бланка",шт:"шт",уп:"уп"};
+      select.append(option("",item.unit||"Выбрать единицу"),...item.suffixes.map(v=>option(v,labels[v]||v)));
+      select.value=suffix;select.disabled=locked;controls.append(select);
+    }
+    row.append(desc,controls);holder.append(row);inputs.set(item.sku,{input,select,item});
   }
-  return {holder, values:()=>Object.fromEntries([...inputs].filter(([,n])=>n.value.trim()).map(([sku,n])=>[sku,n.value.trim()])),
-          valid:()=>[...inputs.values()].every(n=>n.reportValidity())};
+  return {holder, values:()=>Object.fromEntries([...inputs].filter(([,n])=>n.input.value.trim()).map(([sku,n])=>
+       [sku,n.input.value.trim()+(n.select?.value?" "+n.select.value:"")])),
+          valid:()=>[...inputs.values()].every(({input,select,item})=>{
+            input.setCustomValidity(!item.unit&&Number(input.value.replace(",","."))>0&&!select?.value?
+              "Выбери единицу для этой позиции.":"");
+            return input.reportValidity();
+          })};
+}
+function searchableCatalog(grid){
+  const search=el("input");search.type="search";search.placeholder="Название или артикул";
+  const update=()=>{const q=search.value.trim().toLocaleLowerCase("ru");for(const row of grid.holder.children)
+       row.hidden=!!q&&!row.firstChild.textContent.toLocaleLowerCase("ru").includes(q);};
+  search.addEventListener("input", update);
+  return search;
 }
 async function mutate(b,fn,s,refresh=true){
   if(pending)return;pending=true;b.disabled=true;$("error").textContent="";
@@ -122,15 +146,17 @@ async function mutate(b,fn,s,refresh=true){
 function managerPanel(model,selected){
   const c=el("div",undefined,"card");c.append(el("h2","Позиции заказа"));
   if(model.locked)c.append(el("p",model.submitted?"Передано · изменения недоступны":model.past?"Приём за прошлую дату закрыт":"Территория уже утвердила сводную","badge lock"));
-  const grid=items(model.catalog,model.quantities,model.locked);c.append(grid.holder);
+  const grid=items(model.catalog,model.quantities,model.locked);
+  if(model.catalog.length>12)c.append(field("Найти товар",searchableCatalog(grid)));
+  c.append(grid.holder);
   if(!model.locked){
     const actions=el("div",undefined,"actions");
     const submit=button("Передать заказ",()=>{if(!grid.valid())return;const q=grid.values();
-      if(!Object.values(q).some(v=>Number(v.replace(",","."))>0)){err(Error("Введи количество или выбери «Заказ не нужен»."));return}
-      if(confirm("Передать заказ в территорию? После передачи изменить его нельзя."))mutate(submit,()=>api("submit",{...selected,quantities:q}),"Заказ передан.");
+      if(!Object.values(q).some(v=>Number(v.split(" ")[0].replace(",","."))>0)){err(Error("Введи количество или выбери «Заказ не нужен»."));return}
+      if(confirm("Передать заказ в территорию? После передачи изменить его нельзя."))mutate(submit,()=>api("submit",{...selected,version:model.version,quantities:q}),"Заказ передан.");
     },"primary");
     const skip=button("Заказ не нужен",()=>{if(confirm("Передать, что ресторану ничего не нужно на эту дату?"))
-      mutate(skip,()=>api("submit",{...selected,quantities:{}}),"Отметка передана.");});
+      mutate(skip,()=>api("submit",{...selected,version:model.version,quantities:{}}),"Отметка передана.");});
     actions.append(submit,skip);c.append(actions);
   }
   panel.append(c);
@@ -138,7 +164,7 @@ function managerPanel(model,selected){
 function totalCard(catalog, values, heading){
   const c=el("div",undefined,"card");c.append(el("h2",heading));
   const nonempty=catalog.filter(i=>Object.hasOwn(values,i.sku));
-  for(const i of nonempty){const r=el("div",undefined,"li");r.append(el("span",i.name),el("strong",values[i.sku].replace(".",",")+" "+i.unit));c.append(r)}
+  for(const i of nonempty){const r=el("div",undefined,"li");r.append(el("span",i.name),el("strong",values[i.sku].split(" + ").map(v=>v.replace(".",",")+(v.includes(" ")?"":(i.unit?" "+i.unit:""))).join(" + ")));c.append(r)}
   if(!nonempty.length)c.append(el("p","Нет заказанных позиций.","muted"));
   return c;
 }
@@ -157,6 +183,7 @@ function territoryPanel(s,selected){
     d.append(sum);
     if(o.note)d.append(el("p","Последняя правка: "+o.note,"muted"));
     const form=items(s.catalog,o.quantities,s.finalized);
+    if(s.catalog.length>12)d.append(field("Найти товар",searchableCatalog(form)));
     d.append(form.holder);
     if(!s.finalized){
       const note=el("input");note.maxLength=300;
@@ -179,12 +206,17 @@ function territoryPanel(s,selected){
       const actions=el("div",undefined,"actions");actions.append(share);process.append(actions);
     }
   }else if(s.orders.length){
-    const allow=el("input");allow.type="checkbox";
+    const allow=el("input"), unmatched=el("input");allow.type=unmatched.type="checkbox";
     if(s.missing.length){const l=el("label",undefined,"check");l.append(allow,el("span","Утвердить без ответов от всех ресторанов"));process.append(l)}
+    if(s.unmapped?.length){
+      process.append(el("p","Без настройки колонки: "+s.unmapped.join(", ")+". Адреса и телефоны не подставляются.","muted"));
+      const l=el("label",undefined,"check");l.append(unmatched,el("span","Выгрузить эти рестораны отдельными колонками"));process.append(l);
+    }
     const approve=button("Утвердить сводную",()=>{
       if(s.missing.length&&!allow.checked){err(Error("Есть рестораны без ответа. Подтверди неполную сводную."));return}
+      if(s.unmapped?.length&&!unmatched.checked){err(Error("Подтверди отдельные колонки или настрой бланк."));return}
       if(confirm("Утвердить сводную? После утверждения правки закрываются. Поставщик её пока не увидит."))
-        mutate(approve,()=>api("finalize",{...selected,revision:s.revision,allow_incomplete:allow.checked}),"Сводная утверждена.");
+        mutate(approve,()=>api("finalize",{...selected,revision:s.revision,allow_incomplete:allow.checked,allow_unmapped:unmatched.checked}),"Сводная утверждена.");
     },"primary");
     const a=el("div",undefined,"actions");a.append(approve);process.append(a);
   }else process.append(el("p","Файл появится после первого ответа ресторана.","muted"));
@@ -210,6 +242,7 @@ function setupPanel(){
     await api("configure",{action:"create",name:name.value,items});
     model=await api("setup");suppliers();
   },"Поставщик и бланк созданы."),"primary");card.append(add);panel.append(card);
+  templateControls();
   if(!model.suppliers.length)return;
   const access=el("div",undefined,"card setup"), select=el("select"), label=el("input"), list=el("div"), code=el("p",undefined,"download-key");
   select.append(...model.suppliers.map(x=>option(x.id,x.name)));label.maxLength=120;
@@ -231,5 +264,101 @@ function setupPanel(){
     code.textContent=result.token;label.value="";await accounts();
   },"Ключ показывается один раз. Передай его поставщику лично.",false),"primary");
   access.append(issue,code,list);panel.append(access);accounts().catch(err);
+}
+function templateControls(){
+  const imp=el("div",undefined,"card setup");imp.append(el("h2","Загрузить пакет бланков"),
+    el("p","Импортируй подготовленный JSON. Уже настроенные бланки и карточки не будут перезаписаны.","muted"));
+  const file=el("input");file.type="file";file.accept=".json,application/json";
+  imp.append(field("Файл бланков",file));
+  const result=el("div"), a=el("div",undefined,"actions");let payload=null;
+  const apply=button("Добавить бланки",()=>{
+    if(!payload||!confirm("Добавить новые бланки и поставщиков?"))return;
+    mutate(apply,async()=>{await api("configure",{action:"import",package:payload});model=await api("setup");suppliers()},
+    "Новые бланки добавлены. Ранее настроенные данные сохранены.");
+  },"primary");apply.hidden=true;
+  const preview=button("Проверить файл",()=>mutate(preview,async()=>{
+    payload=null;apply.hidden=true;result.replaceChildren();
+    const f=file.files[0];if(!f||f.size>500000)throw Error("Выбери подготовленный JSON-файл до 500 КБ.");
+    const parsed=JSON.parse(await f.text());
+    const rows=await api("configure",{action:"preview_import",package:parsed});
+    for(const row of rows){const line=el("div",undefined,"li");line.append(el("strong",row.name),
+      el("span","В заказе: "+row.active+" · скрыто: "+row.hidden+(row.without_unit?" · без единицы: "+row.without_unit:"")));
+      result.append(line);}
+    payload=parsed;apply.hidden=false;
+  },"Пакет проверен.",false));
+  file.onchange=()=>{payload=null;apply.hidden=true;result.replaceChildren()};
+  a.append(preview,apply);imp.append(a,result);panel.append(imp);
+  if(!model.suppliers.length)return;
+  const edit=el("div",undefined,"card setup"), select=el("select"), detail=el("div");
+  select.append(...model.suppliers.map(x=>option(x.id,x.name)));
+  edit.append(el("h2","Бланк, товары и рестораны"),field("Настроить поставщика",select),detail);panel.append(edit);
+  let seq=0;
+  async function loadEditor(){
+    const id=Number(select.value), token=++seq;detail.replaceChildren();
+    const [s,templates]=await Promise.all([api("configure",{action:"catalog",supplier:id}),api("configure",{action:"templates"})]);
+    if(token!==seq||!detail.isConnected)return;
+    const base={supplier:id,version:s.version};
+    const name=el("input");name.maxLength=120;name.value=s.name;
+    const rename=button("Сохранить название",()=>mutate(rename,async()=>{
+      await api("configure",{action:"rename",...base,name:name.value});model=await api("setup");suppliers();
+      select.replaceChildren(...model.suppliers.map(x=>option(x.id,x.name)));select.value=String(id);await loadEditor();
+    },"Название поставщика сохранено.",false));
+    detail.append(field("Название поставщика",name),rename);
+    if(templates.length){
+      const choose=el("select");choose.append(option("","Выбрать бланк"),...templates.map(x=>option(x.id,x.name)));
+      choose.value=s.template_id?String(s.template_id):"";
+      const save=button("Назначить бланк",()=>{if(!choose.value){err(Error("Выбери бланк."));return;}
+        if(confirm("Для новых заказов заменятся каталог и настройки колонок. Уже начатые сводные не изменятся. Назначить бланк?"))
+          mutate(save,async()=>{await api("configure",{action:"bind",...base,template_id:Number(choose.value)});await loadEditor()},
+                 "Бланк назначен.",false);
+      },"outline");
+      const block=el("div",undefined,"actions");block.append(save);
+      detail.append(field("Бланк поставщика",choose),block);
+    }
+    if(s.sites.length){
+      const section=el("details",undefined,"subpanel"), inputs=[];
+      section.append(el("summary","Рестораны в Excel"),
+        el("p","Слева название из исходного бланка. Справа ресторан из справочника. Если не выбрано, применяется точное совпадение названия или указанного варианта.","muted"));
+      for(const row of s.sites){
+        const norm=v=>v.normalize("NFKC").toLocaleLowerCase("ru").replace(/ё/g,"е").replace(/[^\p{L}\p{N}_]+/gu," ").trim().replace(/ +/g," ");
+        const hits=s.directory.filter(x=>row.aliases.includes(norm(x.name)));
+        const auto=hits.length===1?"Авто: "+hits[0].name:"Не найдено автоматически";
+        const dropdown=el("select");dropdown.append(option("",auto),...s.directory.map(x=>option(x.key,x.name)));
+        if(row.key&&!s.directory.some(x=>x.key===row.key))dropdown.append(option(row.key,"Ресторан больше недоступен"));
+        dropdown.value=row.key||"";
+        section.append(field(row.name,dropdown));inputs.push(dropdown);
+      }
+      const save=button("Сохранить рестораны",()=>mutate(save,async()=>{
+        await api("configure",{action:"map_restaurants",...base,restaurants:inputs.map(n=>n.value||null)});await loadEditor();
+      },"Колонки ресторанов настроены.",false),"primary");
+      section.append(save);detail.append(section);
+    }
+    const products=el("details",undefined,"subpanel");products.append(el("summary","Карточки товаров · "+s.items.length));
+    const search=el("input");search.type="search";search.placeholder="Найти по названию или артикулу";
+    products.append(field("Поиск по каталогу",search));detail.append(products);
+    const list=el("div");products.append(list);
+    function showItems(){
+      const q=search.value.trim().toLocaleLowerCase("ru");
+      list.replaceChildren();
+      for(const row of s.items.filter(r=>(r.name+" "+(r.article??r.sku)).toLocaleLowerCase("ru").includes(q))){
+        const rowBox=el("details",undefined,"product-edit");
+        rowBox.append(el("summary",row.name+(row.hidden?" · скрыт":"")));
+        const title=el("input");title.value=row.name;title.maxLength=160;
+        const article=el("input");article.value=row.article??row.sku;article.maxLength=40;
+        const unit=el("input");unit.value=row.unit;unit.maxLength=32;
+        const check=el("input");check.type="checkbox";check.checked=!!row.hidden;
+        const hide=el("label",undefined,"check");hide.append(check,el("span","Скрыть из новых заказов"));
+        const b=button("Сохранить карточку",()=>mutate(b,async()=>{
+          await api("configure",{action:"edit_item",...base,sku:row.sku,name:title.value,article:article.value,unit:unit.value,hidden:check.checked});
+          await loadEditor();
+        },"Карточка сохранена для новых заказов.",false),"primary");
+        rowBox.append(field("Название товара",title),field("Артикул",article),field("Единица",unit),hide,b);
+        list.append(rowBox);
+      }
+    }
+    search.oninput=showItems;showItems();
+  }
+  select.onchange=()=>loadEditor().catch(err);
+  loadEditor().catch(err);
 }
 if(token)enter().catch(e=>{reset();$("login-error").textContent=e.message});

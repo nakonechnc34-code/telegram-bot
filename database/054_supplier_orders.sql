@@ -57,3 +57,30 @@ CREATE INDEX IF NOT EXISTS procurement_adjustments_latest
     ON procurement_adjustments (batch_id, restaurant_key, revision DESC);
 CREATE INDEX IF NOT EXISTS procurement_finalized_supplier
     ON procurement_batches (supplier_id, delivery_date) WHERE shared_at IS NOT NULL;
+
+-- Layout is versioned together with the catalog when a batch opens.
+ALTER TABLE procurement_suppliers ADD COLUMN IF NOT EXISTS layout jsonb;
+ALTER TABLE procurement_batches ADD COLUMN IF NOT EXISTS layout jsonb;
+
+CREATE TABLE IF NOT EXISTS procurement_templates (
+    id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    name text NOT NULL UNIQUE,
+    items jsonb NOT NULL CHECK (jsonb_typeof(items) = 'array'),
+    layout jsonb NOT NULL CHECK (jsonb_typeof(layout) = 'object')
+);
+ALTER TABLE procurement_suppliers ADD COLUMN IF NOT EXISTS template_id integer REFERENCES procurement_templates(id);
+CREATE TABLE IF NOT EXISTS procurement_catalog_audit (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    supplier_id integer NOT NULL REFERENCES procurement_suppliers(id),
+    sku text NOT NULL,
+    actor_id bigint NOT NULL,
+    old_card jsonb NOT NULL,
+    new_card jsonb NOT NULL,
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS procurement_receiving (
+    restaurant_key text PRIMARY KEY REFERENCES restaurants(key) ON DELETE CASCADE,
+    window_text text NOT NULL CHECK (window_text ~ '^([01][0-9]|2[0-3]):[0-5][0-9]–([01][0-9]|2[0-3]):[0-5][0-9]$'),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    actor_id bigint NOT NULL
+);

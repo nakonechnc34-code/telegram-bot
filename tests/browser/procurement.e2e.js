@@ -70,3 +70,57 @@ test('real desktop and mobile order workflow',async({browser,page})=>{
   await expect(supplier.getByText('Причина правки')).toHaveCount(0);
   await supplier.close();
 });
+
+test('owner imports and assigns a template, edits a product and receiving hours',async({page})=>{
+  page.on('dialog',d=>d.accept());
+  await page.goto('/admin');
+  await page.locator('#login-login').fill('ord01');
+  await page.locator('#login-password').fill('order-ci-only');
+  await page.locator('#login-btn').click();
+  await expect(page.locator('#app')).toBeVisible();
+  await page.locator('.nav-item[data-page="restaurants"]').click();
+  await page.getByRole('button',{name:'Тест Сокол',exact:true}).click();
+  await page.locator('#workspace-restaurant-edit').click();
+  await page.getByLabel('Приёмка с').fill('09:00');
+  await page.getByLabel('Приёмка до').fill('13:00');
+  await page.locator('#er-save').click();
+  await page.getByRole('button',{name:'Тест Сокол',exact:true}).click();
+  await expect(page.locator('#modal-body')).toContainText('09:00–13:00');
+
+  await login(page,'ord01');
+  await page.getByRole('button',{name:'Поставщики и бланки'}).click();
+  const pack={version:1,suppliers:[{
+    name:"Импорт для теста",sheet:"Матрица",headers:["№","Товар","Единица"],header_row:6,unit_column:3,
+    site_fields:{name:3,address:4,window:5,phone:6},suffixes:["к"],
+    sites:[{name:"Название в бланке",aliases:[]}],
+    items:[{sku:"test-1",name:"Тестовый товар",unit:"кг",article:"005",row:7,hidden:false,cells:["005","Тестовый товар","кг"]}]
+  }]};
+  await page.getByLabel('Файл бланков').setInputFiles({name:'demo.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(pack))});
+  await page.getByRole('button',{name:'Проверить файл'}).click();
+  await expect(page.getByText('В заказе: 1 · скрыто: 0')).toBeVisible();
+  await page.getByRole('button',{name:'Добавить бланки'}).click();
+  await expect(page.getByRole('status')).toContainText('Новые бланки добавлены');
+  await page.getByLabel('Настроить поставщика').selectOption({label:'Импорт для теста'});
+  await expect(page.getByLabel('Бланк поставщика').locator('option:checked')).toHaveText('Импорт для теста');
+  await page.getByText('Рестораны в Excel',{exact:true}).click();
+  await page.getByLabel('Название в бланке').selectOption('order-a');
+  await page.getByRole('button',{name:'Сохранить рестораны'}).click();
+  await expect(page.getByRole('status')).toHaveText('Колонки ресторанов настроены.');
+  await page.getByText('Рестораны в Excel',{exact:true}).click();
+  await expect(page.getByLabel('Название в бланке')).toHaveValue('order-a');
+  await page.getByText('Карточки товаров · 1',{exact:true}).click();
+  await page.getByText('Тестовый товар',{exact:true}).click();
+  await page.getByLabel('Название товара').fill('Новое имя товара');
+  await page.getByRole('button',{name:'Сохранить карточку'}).click();
+  await expect(page.getByRole('status')).toHaveText('Карточка сохранена для новых заказов.');
+  await page.getByText('Карточки товаров · 1',{exact:true}).click();
+  await expect(page.getByText('Новое имя товара',{exact:true})).toBeVisible();
+
+  await page.getByRole('button',{name:'Выйти',exact:true}).click();
+  await login(page,'ord02');
+  await page.getByLabel('Поставщик',{exact:true}).selectOption({label:'Импорт для теста'});
+  await page.getByLabel('Новое имя товара, кг').fill('2');
+  await page.getByLabel('Единица заказа: Новое имя товара').selectOption('к');
+  await page.getByRole('button',{name:'Передать заказ',exact:true}).click();
+  await expect(page.getByText('Передано · изменения недоступны')).toBeVisible();
+});

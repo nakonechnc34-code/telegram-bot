@@ -26,3 +26,8 @@ summary{cursor:pointer;font-weight:680;min-height:2rem}.grid{display:grid;grid-t
 @media(max-width:37rem){.top,main{width:calc(100% - 1.25rem)}main{padding-top:1rem}.card{padding:.85rem}.entry{margin:.75rem auto}.filters,.filters:has([hidden]){grid-template-columns:repeat(2,minmax(0,1fr))}.filters label:first-child,.filters button{grid-column:span 2}.qty{grid-template-columns:minmax(0,1fr) 6rem}.li{gap:.4rem}}
 
 .li details{width:100%}
+.qty-controls{display:grid;gap:.22rem}
+.qty-controls select{margin:0;font-size:.875rem;min-height:2.15rem;padding:.25rem .4rem}
+.subpanel{border-top:1px solid var(--line);margin-top:1.05rem;padding-top:1rem}
+.product-edit{border-bottom:1px solid var(--line);padding:.55rem 0}
+.product-edit label{margin:.5rem 0}

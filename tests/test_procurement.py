@@ -142,7 +142,98 @@ def test_real_http_postgres_workflow():
                         accounts=await send(1,"configure",{"action":"accounts","supplier":sup})
                         await send(1,"configure",{"action":"revoke","supplier":sup,"id":accounts[0]["id"]})
                         await send(a,"supplier",base,401)
+                        package=fixture_package()
+                        preview=await send(1,"configure",{"action":"preview_import","package":package})
+                        assert preview==[{"name":"Тестовый бланк","active":2,"hidden":1,"without_unit":1}]
+                        assert not await send(1,"configure",{"action":"templates"})
+                        await send(3,"configure",{"action":"import","package":package},403)
+                        await send(1,"configure",{"action":"import","package":package})
+                        tid=(await send(1,"configure",{"action":"templates"}))[0]["id"]
+                        cat=await send(1,"configure",{"action":"catalog","supplier":sup2})
+                        await send(1,"configure",{"action":"bind","supplier":sup2,"template_id":tid,"version":cat["version"]})
+                        cat=await send(1,"configure",{"action":"catalog","supplier":sup2})
+                        assert cat["template_id"]==tid and len(cat["items"])==3
+                        await send(1,"configure",{"action":"map_restaurants","supplier":sup2,"version":cat["version"],"restaurants":["a","a"]},400)
+                        await send(1,"configure",{"action":"map_restaurants","supplier":sup2,"version":cat["version"],"restaurants":["a","closed"]},400)
+                        await send(1,"configure",{"action":"map_restaurants","supplier":sup2,"version":cat["version"],"restaurants":["a","b"]})
+                        cat=await send(1,"configure",{"action":"catalog","supplier":sup2})
+                        await pool.execute("""UPDATE restaurants SET org='Тест ООО', address='Новый адрес', phone='НОВЫЙ'
+                            WHERE key='a'; INSERT INTO procurement_receiving (restaurant_key,window_text,actor_id)
+                            VALUES ('a','09:00–13:00',1)""")
+                        base2={**base,"supplier":sup2}
+                        form=await send(3,"form",{**base2,"restaurant":"a"})
+                        await send(3,"submit",{**base2,"restaurant":"a","version":form["version"],"quantities":{"same1":"2к"}})
+                        update={"action":"edit_item","supplier":sup2,"version":cat["version"],"sku":"same1",
+                                "name":"Новый товар","unit":"шт","article":"010","hidden":False}
+                        await send(2,"configure",update,403)
+                        await send(1,"configure",update)
+                        await send(1,"configure",update,409)
+                        new=await send(1,"configure",{"action":"catalog","supplier":sup2})
+                        assert new["items"][0]["name"]=="Новый товар"
+                        assert await pool.fetchval("SELECT count(*) FROM procurement_catalog_audit")==1
+                        s2=await send(1,"summary",base2)
+                        assert s2["catalog"][0]["name"]=="Товар"
+                        await send(1,"finalize",{**base2,"revision":s2["revision"],"allow_incomplete":True})
+                        binary=await send(1,"export",base2,file=True)
+                        xlsx=load_workbook(BytesIO(binary))
+                        assert xlsx["Заказ"]["A7"].value=="007"
+                        assert xlsx["Заказ"]["D3"].value=="А"
+                        assert xlsx["Заказ"]["D5"].value=="09:00–13:00"
+                        assert xlsx["Заказ"]["D7"].value=="2к"
+                        assert xlsx["Данные ресторанов"]["C2"].value=="Тест ООО"
+
         finally:
             await admin.execute(f"DROP SCHEMA {schema} CASCADE")
             await admin.close()
     asyncio.run(scenario())
+
+
+def fixture_package():
+    return {"version":1,"suppliers":[{
+        "name":"Тестовый бланк","sheet":"Заказ","headers":["№","Номенклатура","Единица"],
+        "header_row":6,"unit_column":3,"site_fields":{"name":3,"address":4,"window":5,"phone":6},
+        "suffixes":["к","б"],"sites":[{"name":"Старое название","aliases":["А"],"phone":"OLD_PHONE"},
+                                   {"name":"Б","aliases":[]}],
+        "items":[{"sku":"same1","name":"Товар","unit":"кг","article":"007","row":7,
+                  "hidden":False,"cells":["007","Товар","кг"]},
+                 {"sku":"same2","name":"Товар 2","unit":"","article":"007","row":8,
+                  "hidden":False,"cells":["007","Товар 2",""]},
+                 {"sku":"same3","name":"Скрыть","unit":"кг","article":"","row":9,
+                  "hidden":True,"cells":["","Скрыть","кг"]}],
+    }]}
+
+
+def test_supplier_layout_uses_current_directory_and_separate_units():
+    name,catalog,layout=p.layouts.parse_package(fixture_package())[0]
+    assert len(p.public_catalog(catalog)) == 2
+    assert {i["article"] for i in catalog if i["sku"] in ("same1","same2")} == {"007"}
+    assert p.quantities({"same1":"1 кор.","same2":"2б"},catalog)=={"same1":"1 к","same2":"2 б"}
+    with pytest.raises(p.OrderError):
+        p.quantities({"same2":"2"},catalog)
+    with pytest.raises(p.OrderError):
+        p.quantities({"same3":"1"},catalog)
+    sample=[{"key":"r1","name":"А","quantities":{"same1":"1 к"}},
+            {"key":"r2","name":"Б","quantities":{"same1":"2.5","same2":"1 б"}}]
+    assert p.totals(sample)["same1"]=="2.5 + 1 к"
+    official={"r1":{"name":"А (WOKKER)","address":"Новый адрес","window":"09:00–13:00",
+                    "legal":"Тест ООО","phone":"NEW_PHONE"}}
+    b=load_workbook(BytesIO(p.workbook(name,"2026-12-10",catalog,sample,layout,"2026-12-09",official)))
+    s=b["Заказ"]
+    assert s["A7"].value=="007" and s["A8"].value=="007"
+    assert s["D3"].value=="А (WOKKER)" and s["E3"].value=="Б"
+    assert s["D5"].value=="09:00–13:00" and s["D6"].value=="NEW_PHONE"
+    assert s["D7"].value=="1к" and s["E7"].value==2.5 and s["E8"].value=="1б"
+    assert s.row_dimensions[9].hidden
+    assert b["Данные ресторанов"]["C2"].value=="Тест ООО"
+    assert "OLD_PHONE" not in [c.value for row in s for c in row]
+    layout["sites"][0]["restaurant_key"]="r2"
+    assert [r["key"] for _,r,site in p.layouts.placements(sample,layout) if not site]==["r1"]
+
+
+def test_receiving_window_validation():
+    from routes.core import _receiving_window
+    assert _receiving_window("09:00 - 13:15")=="09:00–13:15"
+    assert _receiving_window("") is None
+    for value in ("24:00–13:15","09:00–09:00","9:00–13:15",None):
+        with pytest.raises(ValueError):
+            _receiving_window(value)

@@ -9,11 +9,13 @@ import re
 from zoneinfo import ZoneInfo
 
 from aiohttp import web
+import asyncpg
 from openpyxl import Workbook
 
 import db
 from utils.auth_helpers import get_auth_user
 from utils.sales_restaurant_status import active_sql
+from utils import procurement_layout as layouts
 
 routes = web.RouteTableDef()
 NO_CACHE = {"Cache-Control": "no-store"}
@@ -22,7 +24,6 @@ MANAGERS = frozenset({"управляющий", "управляющий рест
 ACTIVE = active_sql("r.force_status") + (
     " AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис'"
 )
-QTY = re.compile(r"[0-9]{1,6}(?:[.,][0-9]{1,3})?")
 SKU = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,39}")
 
 
@@ -79,25 +80,35 @@ def parse_catalog(rows):
 
 
 def quantities(values, catalog):
-    allowed = {item["sku"] for item in catalog}
-    if not isinstance(values, dict) or not values.keys() <= allowed:
-        raise OrderError("В заказе есть позиции, которых нет в бланке.")
+    allowed = {item["sku"]:item for item in catalog if not item.get("hidden")}
+    if not isinstance(values, dict) or not values.keys() <= allowed.keys():
+        raise OrderError("В заказе есть недоступные позиции.")
     result = {}
     for sku, value in values.items():
-        if not isinstance(value, str) or not QTY.fullmatch(value):
-            raise OrderError("Количества должны быть от 0 до 999999,999, не более трёх знаков после запятой.")
-        amount = Decimal(value.replace(",", "."))
+        try:
+            amount, suffix = layouts.split_count(value)
+        except ValueError:
+            raise OrderError("Введите количество от 0 до 999999,999. Проверьте единицу.")
+        if suffix and suffix not in allowed[sku].get("suffixes", []):
+            raise OrderError("Для этой позиции такой формат количества не предусмотрен.")
+        if amount and not suffix and not allowed[sku]["unit"]:
+            raise OrderError("В бланке нет единицы для этой позиции. Укажите её перед отправкой.")
         if amount:
-            result[sku] = format(amount, "f")
+            result[sku] = layouts.format_count(amount,suffix)
     return result
 
 
 def totals(orders):
-    result = {}
-    for order in orders:
-        for sku, value in order["quantities"].items():
-            result[sku] = result.get(sku, Decimal(0)) + Decimal(value)
-    return {sku: format(value, "f") for sku, value in result.items()}
+    return layouts.subtotal(orders)
+
+
+def public_catalog(catalog):
+    return [{k:row[k] for k in ("sku","name","unit","article","suffixes") if k in row}
+            for row in catalog if not row.get("hidden")]
+
+
+def catalog_version(catalog):
+    return hashlib.sha256(json.dumps(catalog,ensure_ascii=False,sort_keys=True).encode()).hexdigest()
 
 
 def iso(value):
@@ -129,9 +140,9 @@ async def access(conn, actor_id, *, lock=False):
 
 async def batch(conn, territory_id, supplier, day, *, create=False, lock=False):
     if create:
-        await conn.execute("""INSERT INTO procurement_batches (territory_id,supplier_id,delivery_date,catalog)
-            VALUES ($1,$2,$3,$4::jsonb) ON CONFLICT (territory_id,supplier_id,delivery_date) DO NOTHING""",
-            territory_id, supplier["id"], day, supplier["items"])
+        await conn.execute("""INSERT INTO procurement_batches (territory_id,supplier_id,delivery_date,catalog,layout)
+            VALUES ($1,$2,$3,$4::jsonb,$5::jsonb) ON CONFLICT (territory_id,supplier_id,delivery_date) DO NOTHING""",
+            territory_id, supplier["id"], day, supplier["items"], supplier["layout"])
     return await conn.fetchrow("""SELECT * FROM procurement_batches
         WHERE territory_id=$1 AND supplier_id=$2 AND delivery_date=$3"""
         + (" FOR UPDATE" if lock else ""), territory_id, supplier["id"], day)
@@ -157,7 +168,9 @@ def external(orders):
     return [{key: row[key] for key in ("key", "name", "quantities")} for row in orders]
 
 
-def workbook(name, day, catalog, orders):
+def workbook(name, day, catalog, orders, layout=None, order_day=None, routing=None):
+    if layout:
+        return layouts.matrix(name,day,catalog,orders,layout,order_day,routing)
     book = Workbook()
     summary = book.active
     summary.title = "Сводная"
@@ -188,7 +201,29 @@ def workbook(name, day, catalog, orders):
     return payload.getvalue()
 
 
-async def _configure(conn, body):
+async def _configure(conn, actor, body):
+    if body["action"] in ("preview_import", "import"):
+        try:
+            package=layouts.parse_package(body["package"])
+        except (ValueError,TypeError,KeyError,AttributeError):
+            raise OrderError("Не удалось прочитать пакет бланков. Проверьте формат и повторите.")
+        if body["action"] == "import":
+            for name, items, layout in package:
+                raw_items,raw_layout=json.dumps(items),json.dumps(layout)
+                tid=await conn.fetchval("""INSERT INTO procurement_templates (name,items,layout)
+                    VALUES ($1,$2::jsonb,$3::jsonb)
+                    ON CONFLICT(name) DO NOTHING RETURNING id""", name,raw_items,raw_layout)
+                if tid:
+                    await conn.execute("""INSERT INTO procurement_suppliers (name,items,layout,template_id)
+                        VALUES ($1,$2::jsonb,$3::jsonb,$4) ON CONFLICT(name) DO NOTHING""",
+                        name,raw_items,raw_layout,tid)
+        return [{"name":name,"active":sum(not i["hidden"] for i in items),
+                 "hidden":sum(i["hidden"] for i in items),
+                 "without_unit":sum(not i["unit"] and not i["hidden"] for i in items)}
+                for name,items,_ in package]
+    if body["action"] == "templates":
+        rows=await conn.fetch("SELECT id,name FROM procurement_templates ORDER BY name,id")
+        return [dict(row) for row in rows]
     if body["action"] == "create":
         name = text(body["name"], 120)
         catalog = parse_catalog(body["items"])
@@ -199,9 +234,77 @@ async def _configure(conn, body):
             raise conflict("Поставщик с таким названием уже есть.")
         return {"id": sid}
     sid = integer(body["supplier"])
-    supplier = await conn.fetchval("SELECT id FROM procurement_suppliers WHERE id=$1", sid)
+    supplier = await conn.fetchrow("SELECT * FROM procurement_suppliers WHERE id=$1"
+        + (" FOR UPDATE" if body["action"] in ("edit_item","bind","rename","map_restaurants") else ""),sid)
     if not supplier:
         raise OrderError("Поставщик не найден.", 404)
+    if body["action"] in ("catalog","edit_item","bind","rename","map_restaurants"):
+        items=json.loads(supplier["items"])
+        layout=json.loads(supplier["layout"]) if supplier["layout"] else None
+        version=catalog_version([items,layout,supplier["name"],supplier["template_id"]])
+        if body["action"] == "catalog":
+            directory=await conn.fetch(f"SELECT r.key,r.name FROM restaurants r WHERE {ACTIVE} ORDER BY r.name,r.key")
+            return {"name":supplier["name"],"template_id":supplier["template_id"],"version":version,
+                    "directory":[dict(r) for r in directory],
+                    "sites":[{"name":r["name"],"key":r.get("restaurant_key"),"aliases":r["aliases"]}
+                             for r in layout["sites"]] if layout else [],
+                    "items":[{k:row[k] for k in ("sku","name","unit","article","hidden") if k in row}
+                             for row in items]}
+        if body.get("version")!=version:
+            raise conflict("Справочник изменился. Откройте настройки заново.")
+        if body["action"] == "rename":
+            name=text(body["name"],120)
+            try:
+                await conn.execute("UPDATE procurement_suppliers SET name=$2 WHERE id=$1",sid,name)
+            except asyncpg.UniqueViolationError:
+                raise conflict("Поставщик с таким названием уже есть.")
+            return {"ok":True}
+        if body["action"] == "map_restaurants":
+            mapping=body.get("restaurants")
+            if not layout or not isinstance(mapping,list) or len(mapping)!=len(layout["sites"]):
+                raise ValueError()
+            keys=[text(x,200) for x in mapping if x is not None]
+            if len(keys)!=len(set(keys)):
+                raise OrderError("Один ресторан нельзя назначить в две колонки.")
+            directory=await conn.fetch(f"""SELECT r.key FROM restaurants r
+                WHERE {ACTIVE} AND r.key=ANY($1::text[]) FOR SHARE""",keys)
+            if set(keys)!={r["key"] for r in directory}:
+                raise OrderError("В списке есть закрытый или недоступный ресторан.")
+            for key,site in zip(mapping,layout["sites"]):
+                site["restaurant_key"]=key
+            await conn.execute("UPDATE procurement_suppliers SET layout=$2::jsonb WHERE id=$1",sid,json.dumps(layout))
+            return {"ok":True}
+        if body["action"] == "bind":
+            tid=integer(body["template_id"])
+            template=await conn.fetchrow("SELECT * FROM procurement_templates WHERE id=$1",tid)
+            if not template:
+                raise OrderError("Бланк не найден.",404)
+            await conn.execute("""UPDATE procurement_suppliers SET template_id=$2,items=$3::jsonb,
+                layout=$4::jsonb WHERE id=$1""",sid,tid,template["items"],template["layout"])
+            return {"ok":True}
+        sku=text(body["sku"],40)
+        index=next((i for i,row in enumerate(items) if row["sku"]==sku),None)
+        if index is None:
+            raise OrderError("Товар не найден.",404)
+        old=items[index]
+        new={**old,"name":text(body["name"],160),"unit":layouts.clean(body["unit"],32,empty=True),
+             "article":layouts.clean(body["article"],40,empty=True),"hidden":body["hidden"]}
+        if type(new["hidden"]) is not bool:
+            raise ValueError()
+        if not new["unit"] and not new.get("suffixes") and not new["hidden"]:
+            raise OrderError("У открытой для заказа позиции должна быть единица.")
+        if "cells" in old:
+            unit_col=layout["unit_column"]
+            new["cells"]=old["cells"].copy()
+            new["cells"][0]=new["article"]
+            new["cells"][1]=new["name"]
+            new["cells"][unit_col-1]=new["unit"]
+        if new!=old:
+            items[index]=new
+            await conn.execute("UPDATE procurement_suppliers SET items=$2::jsonb WHERE id=$1",sid,json.dumps(items))
+            await conn.execute("""INSERT INTO procurement_catalog_audit (supplier_id,sku,actor_id,old_card,new_card)
+                VALUES ($1,$2,$3,$4::jsonb,$5::jsonb)""",sid,sku,actor,json.dumps(old),json.dumps(new))
+        return {"ok":True}
     if body["action"] == "accounts":
         rows = await conn.fetch("""SELECT id,label,revoked_at FROM procurement_supplier_access
             WHERE supplier_id=$1 ORDER BY id""",sid)
@@ -241,7 +344,9 @@ async def supplier_operation(conn, token, action, body):
         WHERE b.supplier_id=$1 AND b.delivery_date=$2 AND b.shared_at IS NOT NULL ORDER BY b.id""", sid, day)
     if action == "supplier":
         return [{"id":str(r["id"]), "name":r["name"],"shared_at":iso(r["shared_at"]),
-                 **json.loads(r["final_snapshot"])} for r in rows]
+                 "orders":json.loads(r["final_snapshot"])["orders"],
+                 "totals":json.loads(r["final_snapshot"])["totals"],
+                 "catalog":public_catalog(json.loads(r["final_snapshot"])["catalog"])} for r in rows]
     ident = body["batch"]
     if not isinstance(ident,str) or not re.fullmatch(r"[0-9]{1,19}",ident):
         raise ValueError()
@@ -249,7 +354,8 @@ async def supplier_operation(conn, token, action, body):
     for row in rows:
         if row["id"] == bid:
             snapshot = json.loads(row["final_snapshot"])
-            return workbook(row["name"], day.isoformat(), snapshot["catalog"], snapshot["orders"])
+            return workbook(row["name"], day.isoformat(), snapshot["catalog"], snapshot["orders"],
+                                snapshot.get("layout"),snapshot.get("order_day"),snapshot.get("routing"))
     raise denied()
 
 
@@ -267,7 +373,7 @@ async def operation(conn, actor, action, body):
     if action == "configure":
         if not configure:
             raise denied()
-        return await _configure(conn, body)
+        return await _configure(conn, actor, body)
     sid = integer(body["supplier"])
     day = order_date(body["date"])
     if action in ("supplier", "supplier_export"):
@@ -291,6 +397,8 @@ async def operation(conn, actor, action, body):
     record = await batch(conn, territory_id, supplier, day, create=action=="submit",
                          lock=action in {"submit","adjust","finalize","share"})
     catalog = json.loads(record["catalog"] if record else supplier["items"])
+    raw_layout = record["layout"] if record else supplier["layout"]
+    layout = json.loads(raw_layout) if raw_layout else None
     final = bool(record and record["finalized_at"])
     past = day < today()
     if action in ("form", "submit"):
@@ -298,12 +406,15 @@ async def operation(conn, actor, action, body):
             JOIN procurement_batches b ON b.id=o.batch_id
             WHERE o.supplier_id=$1 AND o.delivery_date=$2 AND o.restaurant_key=$3""", sid, day, key)
         if action == "form":
-            return {"catalog":json.loads(order["catalog"]) if order else catalog,
+            return {"catalog":public_catalog(json.loads(order["catalog"]) if order else catalog),
+                    "version":catalog_version(catalog),
                     "locked":bool(order or final or past),
                     "submitted":bool(order), "finalized":final, "past":past,
                     "quantities":json.loads(order["original"]) if order else {}}
         if order or final or past:
             raise conflict("Заказ уже отправлен либо приём на эту дату завершён.")
+        if layout and body.get("version") != catalog_version(catalog):
+            raise conflict("Бланк успели обновить. Откройте заказ заново.")
         values = quantities(body["quantities"], catalog)
         inserted = await conn.fetchval("""INSERT INTO procurement_orders
             (batch_id,supplier_id,delivery_date,restaurant_key,restaurant_name,submitted_by,original)
@@ -319,15 +430,17 @@ async def operation(conn, actor, action, body):
     missing = [{"key":r["key"],"name":r["name"]} for r in territory
                if r["key"] not in {o["key"] for o in orders}]
     revision = record["revision"] if record else 0
+    unmapped = [order["name"] for _,order,site in layouts.placements(orders,layout) if not site] if layout else []
     if action == "summary":
-        return {"catalog":catalog, "orders":orders, "totals":totals(orders),
-                "missing":missing, "revision":revision, "finalized":final,
+        return {"catalog":public_catalog(catalog), "orders":orders, "totals":totals(orders),
+                "missing":missing,"unmapped":unmapped,"revision":revision,"finalized":final,
                 "shared":bool(record and record["shared_at"])}
     if action == "export":
         if not final:
             raise conflict("Сначала утвердите сводную.")
         snapshot = json.loads(record["final_snapshot"])
-        return workbook(supplier["name"], day.isoformat(), snapshot["catalog"], snapshot["orders"])
+        return workbook(supplier["name"], day.isoformat(), snapshot["catalog"], snapshot["orders"],
+                                snapshot.get("layout"),snapshot.get("order_day"),snapshot.get("routing"))
     if action == "share":
         if not final:
             raise conflict("Сначала утвердите сводную.")
@@ -352,7 +465,19 @@ async def operation(conn, actor, action, body):
             raise OrderError("Нет отправленных заказов.")
         if missing and body.get("allow_incomplete") is not True:
             raise conflict("Не все рестораны отправили заказ. Подтвердите неполную сводную.")
-        snap = {"catalog":catalog,"orders":external(orders),"totals":totals(orders)}
+        if unmapped and body.get("allow_unmapped") is not True:
+            raise conflict("Есть рестораны без колонки бланка. Подтвердите отдельные колонки.")
+        routing={}
+        if layout:
+            issued = [r["key"] for r in orders if r["quantities"]]
+            rows = await conn.fetch(f"""SELECT r.key,r.name,r.address,r.org AS legal,r.phone,
+                    p.window_text AS window FROM restaurants r
+                    LEFT JOIN procurement_receiving p ON p.restaurant_key=r.key
+                    WHERE {ACTIVE} AND r.territory_manager_id=$1 AND r.key=ANY($2::text[])""",
+                    territory_id,issued)
+            routing={r["key"]:{f:r[f] or "" for f in ("name","address","legal","phone","window")} for r in rows}
+        snap = {"catalog":catalog,"orders":external(orders),"totals":totals(orders),
+                "layout":layout,"order_day":today().isoformat(),"routing":routing}
         await conn.execute("""UPDATE procurement_batches SET revision=revision+1,
                      final_snapshot=$2::jsonb,finalized_at=now() WHERE id=$1""", record["id"], json.dumps(snap))
     else:
@@ -383,7 +508,7 @@ async def handle(request):
         raw = bytearray()
         async for part in request.content.iter_chunked(16384):
             raw.extend(part)
-            if len(raw) > 160000:
+            if len(raw) > (650000 if action=="configure" else 160000):
                 raise OrderError("Слишком большой запрос.",413)
         body = json.loads(raw)
         if not isinstance(body, dict):

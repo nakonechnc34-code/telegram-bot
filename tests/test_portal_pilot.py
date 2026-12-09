@@ -1,5 +1,6 @@
 """Portal entry and session tests; legacy routes are not gated by the pilot."""
 import asyncio
+from io import BytesIO
 import os
 from contextlib import contextmanager
 from pathlib import Path
@@ -10,6 +11,7 @@ import psycopg2
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from openpyxl import load_workbook
 
 from routes import academy, auth, portal_academy, portal_pilot as pilot, portal_session as session, procurement, portal_staff, core, timesheet
 from utils import auth_helpers, schedule_repository
@@ -50,8 +52,12 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
     async def scenario():
         with connect() as db, db.cursor() as cur:
             for migration in ("000_create_core_tables.sql", "002_create_sales_tables.sql",
-                              "007_attendance_imports.sql", "011_timesheet_rounding_settings.sql",
-                              "012_timesheet_individual_rates.sql", "023_sales_daily_plans.sql",
+                              "007_attendance_imports.sql", "008_timesheet_approval.sql",
+                              "009_timesheet_approval_locks.sql", "010_timesheet_accrual_snapshots.sql",
+                              "011_timesheet_rounding_settings.sql",
+                              "012_timesheet_individual_rates.sql", "013_timesheet_daily_snapshots.sql",
+                              "021_timesheet_cell_edits.sql", "023_sales_daily_plans.sql",
+                              "024_timesheet_tu_approval.sql",
                               "043_schedule.sql", "054_supplier_orders.sql", "055_procurement_item_blocks.sql"):
                 cur.execute((source / "database" / migration).read_text())
             cur.execute("ALTER TABLE news ADD COLUMN publish_at TIMESTAMPTZ")
@@ -211,7 +217,7 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
                         (33,'Закрытая роль','hidden01','Тайный гость','my'),
                         (34,'Закрытая история','hidden02','Жарщик','my');
                     INSERT INTO control_guest_identity_history VALUES (34);
-                    INSERT INTO timesheet_individual_rates(user_id,hourly_rate) VALUES (31,456);
+                    INSERT INTO timesheet_individual_rates(user_id,hourly_rate) VALUES (31,456),(33,400),(34,400);
                     INSERT INTO timesheet_records(user_id,work_date,hours,restaurant_key) VALUES
                         (31,'2026-12-07',8,'my'),(31,'2026-12-08',9,'my'),(31,'2026-12-09',7,'other'),
                         (32,'2026-12-07',8,'other'),(33,'2026-12-07',8,'my'),(34,'2026-12-07',8,'my');
@@ -220,16 +226,50 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
                     VALUES (1,31,'2026-12-08','my','work',425)""")
             result = await client.get("/api/portal/workspace", headers=signed_in)
             assert (await result.json())["connected_modules"]["time"] == time_page
-            assert "Только просмотр часов" in await (await client.get(time_page, headers=signed_in)).text()
+            assert "Рабочий табель" in await (await client.get(time_page, headers=signed_in)).text()
             allowed_restaurants = await client.post(time_api + "/restaurants", headers=signed_in, json={})
             assert await allowed_restaurants.json() == {"restaurants":[{"key":"my","name":"Мой"}]}
             matrix = await client.post(time_api + "/matrix", headers=signed_in, json=time_form)
             assert matrix.status == 200, await matrix.text()
-            assert await matrix.json() == {"first":"2026-12-01", "last":"2026-12-31", "employees":[
-                {"name":"Свой повар","position":"Жарщик","days":{
-                    "2026-12-07":{"minutes":480,"status":"work","imported":False},
+            matrix_data = await matrix.json()
+            assert matrix_data["approval"] == {"status":"draft","revision":0,"actions":["tu_confirm"],"can_edit":True}
+            manual = matrix_data["employees"][0]["days"]["2026-12-07"]
+            assert manual["expected"] and matrix_data["employees"] == [
+                {"employee":"31","home":True,"name":"Свой повар","position":"Жарщик","days":{
+                    "2026-12-07":{"minutes":480,"status":"work","imported":False,"start":"","end":"",
+                                  "input_minutes":480,"expected":manual["expected"]},
                     "2026-12-08":{"minutes":425,"status":"work","imported":True}}}
-            ]}
+            ]
+            exported = await client.post(time_api + "/export", headers=signed_in, json=time_form)
+            assert exported.status == 200 and exported.headers["Content-Disposition"].endswith('"timesheet.xlsx"')
+            sheet = load_workbook(BytesIO(await exported.read())).active
+            assert list(sheet.values)[1][:3] == ("Свой повар","Жарщик","my")
+            assert sheet.max_row == 2
+            assert (await client.post(time_api + "/export", headers=signed_in,
+                                      json={**time_form,"restaurant":"other"})).status == 403
+            change = {**time_form,"employee":"31","day":"2026-12-07","minutes":450,"status":"work",
+                      "start":"11:00","end":"19:00","reason":"Проверка правки","expected":manual["expected"]}
+            async def submit_edit(body):
+                return await client.post(time_api + "/edit", headers=signed_in, json=body)
+            for hidden in ("32","33","34"):
+                assert (await submit_edit({**change,"employee":hidden})).status == 403
+            assert (await submit_edit({**change,"day":"2026-12-08","expected":None})).status == 409
+            writes = await asyncio.gather(submit_edit(change), submit_edit({**change,"minutes":465}))
+            assert sorted(response.status for response in writes) == [200,409]
+            changed = await (await client.post(time_api + "/matrix", headers=signed_in, json=time_form)).json()
+            updated = changed["employees"][0]["days"]["2026-12-07"]
+            assert updated["minutes"] in (450,465) and updated["start"] == "11:00"
+            with connect() as db, db.cursor() as cur:
+                cur.execute("SELECT actor_id,reason FROM timesheet_cell_edits")
+                assert cur.fetchall() == [(1,"Проверка правки")]
+            async def approve(action, revision, comment=""):
+                return await client.post(time_api + "/transition", headers=signed_in,
+                                         json={**time_form,"action":action,"revision":revision,"comment":comment})
+            assert (await approve("approve",0)).status == 403
+            assert await (await approve("tu_confirm",0)).json() == {"status":"tu_approved","revision":1}
+            assert (await submit_edit({**change,"expected":updated["expected"]})).status == 409
+            assert await (await approve("submit",1)).json() == {"status":"pending","revision":2}
+            assert (await approve("approve",2)).status == 403
             assert (await client.post(time_api + "/matrix", headers=signed_in,
                                       json={**time_form,"restaurant":"other"})).status == 403
             assert (await client.post(time_api + "/matrix", headers=signed_in,
@@ -243,7 +283,18 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
             hr_list = await client.post(time_api + "/restaurants", headers=signed_in, json={})
             assert {row["key"] for row in (await hr_list.json())["restaurants"]} == {"my", "other"}
             hr_matrix = await client.post(time_api + "/matrix", headers=signed_in, json=time_form)
-            assert hr_matrix.status == 200 and await hr_matrix.json() == await matrix.json()
+            assert hr_matrix.status == 200
+            hr_data = await hr_matrix.json()
+            assert hr_data["employees"] == changed["employees"]
+            assert hr_data["approval"] == {"status":"pending","revision":2,"actions":["return","approve"],"can_edit":False}
+            assert (await approve("approve",1)).status == 409
+            approved = await approve("approve",2)
+            assert approved.status == 200, await approved.text()
+            assert await approved.json() == {"status":"approved","revision":3}
+            with connect() as db, db.cursor() as cur:
+                cur.execute("SELECT worked_minutes FROM timesheet_accrual_snapshots WHERE restaurant_key='my' AND revision=3 AND user_id=31")
+                assert cur.fetchone() == (updated["minutes"] + 425,)
+
             with connect() as db, db.cursor() as cur:
                 cur.execute("UPDATE users SET position='Территориальный управляющий' WHERE user_id=1")
             with connect() as db, db.cursor() as cur:

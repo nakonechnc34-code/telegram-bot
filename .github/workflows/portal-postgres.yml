@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'routes/portal_*.py'
+      - 'app.py'
+      - 'frontend/portal-pilot.*'
       - 'utils/portal_policy.py'
       - 'database/056_portal_grants.sql'
       - 'tests/test_portal_*.py'
@@ -38,4 +40,4 @@ jobs:
         with:
           python-version: '3.11'
       - run: python -m pip install -r requirements.txt
-      - run: python -m pytest -q tests/test_portal_access.py tests/test_portal_documents.py tests/test_portal_policy.py tests/test_portal_session.py
+      - run: python -m pytest -q tests/test_portal_access.py tests/test_portal_documents.py tests/test_portal_policy.py tests/test_portal_session.py tests/test_portal_pilot.py

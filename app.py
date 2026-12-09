@@ -73,6 +73,7 @@ from routes.control import routes as control_routes, schedule_worker
 from routes.control_email import routes as control_email_routes, email_worker
 from routes.schedule import routes as schedule_routes
 from routes.procurement import routes as procurement_routes
+from routes.portal_pilot import register_portal_pilot
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
@@ -318,7 +319,8 @@ async def security_headers_middleware(request, handler):
         csp = ("default-src 'none'; script-src 'self' https://telegram.org; "
                "style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; "
                "form-action 'none'; frame-ancestors https://web.telegram.org;")
-    response.headers["Content-Security-Policy"] = csp
+    if request.path != "/portal-pilot" or "Content-Security-Policy" not in response.headers:
+        response.headers["Content-Security-Policy"] = csp
     if response.content_type == "text/html":
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
         response.headers["Pragma"] = "no-cache"
@@ -622,6 +624,8 @@ app.add_routes(control_routes)
 app.add_routes(control_email_routes)
 app.add_routes(schedule_routes)
 app.add_routes(procurement_routes)
+
+register_portal_pilot(app)
 
 app.router.add_get("/", handle_index)
 async def handle_schedule_page(request):

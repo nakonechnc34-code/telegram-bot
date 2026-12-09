@@ -1,0 +1,97 @@
+"""Portal entry and session tests; legacy routes are not gated by the pilot."""
+import asyncio
+import os
+from contextlib import contextmanager
+from pathlib import Path
+from uuid import uuid4
+
+import psycopg2
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+
+from routes import auth, portal_pilot as pilot, portal_session as session
+from utils import auth_helpers
+from utils.security import hash_password
+
+
+def test_pilot_is_disabled_by_default(monkeypatch):
+    for enabled in (None, "0", "1"):
+        monkeypatch.delenv("WOKKER_PORTAL_SESSION_SECRET", raising=False)
+        if enabled is None:
+            monkeypatch.delenv("WOKKER_PORTAL_PILOT", raising=False)
+        else:
+            monkeypatch.setenv("WOKKER_PORTAL_PILOT", enabled)
+        app = web.Application()
+        assert not pilot.register_portal_pilot(app)
+        assert not list(app.router.routes())
+
+
+@pytest.mark.skipif(not os.getenv("PORTAL_TEST_DSN"), reason="isolated PostgreSQL required")
+def test_pilot_login_live_role_and_logout(monkeypatch):
+    dsn = os.environ["PORTAL_TEST_DSN"]
+    schema = "portal_pilot_" + uuid4().hex
+    source = Path(__file__).resolve().parents[1]
+    admin = psycopg2.connect(dsn)
+    admin.autocommit = True
+    with admin.cursor() as cur:
+        cur.execute(f"CREATE SCHEMA {schema}")
+
+    @contextmanager
+    def connect():
+        conn = psycopg2.connect(dsn, options=f"-c search_path={schema}")
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
+
+    async def scenario():
+        with connect() as db, db.cursor() as cur:
+            cur.execute((source / "database/000_create_core_tables.sql").read_text())
+            cur.execute("""INSERT INTO users(user_id,full_name,login,password_hash,position)
+                VALUES (1,'Тест УС','emp01',%s,'Управляющий сменой')""", (hash_password("test password"),))
+        monkeypatch.setenv("WOKKER_PORTAL_PILOT", "1")
+        monkeypatch.setenv("WOKKER_PORTAL_SESSION_SECRET", "8f" * 32)
+        for module in (auth, auth_helpers, session):
+            monkeypatch.setattr(module, "get_conn", connect)
+
+        app = web.Application()
+
+        async def original(request):
+            return web.Response(text="legacy")
+
+        app.router.add_get("/", original)
+        app.router.add_get("/orders", original)
+        assert pilot.register_portal_pilot(app)
+        headers = {"Host": session.PORTAL_HOST, "Origin": session.PORTAL_ORIGIN}
+        async with TestClient(TestServer(app)) as client:
+            for path in ("/", "/orders"):
+                assert await (await client.get(path, headers=headers)).text() == "legacy"
+            assert (await client.get("/portal-pilot")).status == 404
+            page = await client.get("/portal-pilot", headers=headers)
+            assert page.status == 200 and "Добро пожаловать" in await page.text()
+            assert "no-store" == page.headers["Cache-Control"]
+            assert (await client.get("/api/portal/workspace", headers=headers)).status == 401
+            form = {"login": "emp01", "password": "test password"}
+            response = await client.post("/api/portal/login", headers=headers, json=form)
+            assert response.status == 200, await response.text()
+            cookie = response.cookies[session.PORTAL_COOKIE_NAME]
+            assert cookie["secure"] and cookie["httponly"]
+            signed_in = {**headers, "Cookie": f"{session.PORTAL_COOKIE_NAME}={cookie.value}"}
+            result = await client.get("/api/portal/workspace", headers=signed_in)
+            assert await result.json() == {"name": "Тест УС", "position": "Управляющий сменой",
+                                           "preview_modules": ["staff", "academy", "orders"]}
+            with connect() as db, db.cursor() as cur:
+                cur.execute("UPDATE users SET position='Сотрудник' WHERE user_id=1")
+            result = await client.get("/api/portal/workspace", headers=signed_in)
+            assert (await result.json())["preview_modules"] == ["staff", "academy"]
+            assert (await client.post("/api/portal/logout", headers=signed_in, json={})).status == 200
+            assert (await client.get("/api/portal/workspace", headers=signed_in)).status == 401
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        with admin.cursor() as cur:
+            cur.execute(f"DROP SCHEMA {schema} CASCADE")
+        admin.close()

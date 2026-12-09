@@ -1,0 +1,61 @@
+"""Opt-in browser pilot. Never changes the root URL or legacy module auth."""
+import os
+from pathlib import Path
+
+from aiohttp import web
+
+from routes.portal_access import role_for
+from routes.portal_session import (
+    _portal_secret, get_portal_session_user, is_portal_host,
+    register_portal_session_routes,
+)
+from utils.portal_policy import ENTRY_ACTION, Scope, action_scope
+
+
+_ASSETS = {
+    "/portal-pilot": ("portal-pilot.html", "text/html"),
+    "/portal-pilot.css": ("portal-pilot.css", "text/css"),
+    "/portal-pilot.js": ("portal-pilot.js", "application/javascript"),
+}
+_HEADERS = {
+    "Cache-Control": "no-store",
+    "Referrer-Policy": "no-referrer",
+    "Content-Security-Policy": (
+        "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+        "frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
+    ),
+}
+
+
+def register_portal_pilot(app, frontend=None):
+    if os.getenv("WOKKER_PORTAL_PILOT") != "1" or _portal_secret() is None:
+        return False
+
+    directory = frontend or Path(__file__).resolve().parents[1] / "frontend"
+
+    async def asset(request):
+        if not is_portal_host(request):
+            return web.Response(status=404, headers=_HEADERS)
+        name, mime = _ASSETS[request.path]
+        return web.Response(body=(directory / name).read_bytes(), content_type=mime,
+                            charset="utf-8", headers=_HEADERS)
+
+    async def workspace(request):
+        user = await get_portal_session_user(request)
+        if user is None:
+            return web.json_response({"error": "unauthorized"}, status=401, headers=_HEADERS)
+        role = role_for(user.get("position"), user.get("is_super_admin") is True)
+        # Expected tiles from the draft policy only. These are not module grants.
+        modules = [key for key, action in ENTRY_ACTION.items()
+                   if action_scope(role, action) != Scope.NONE]
+        return web.json_response({
+            "name": user.get("full_name") or "",
+            "position": user.get("position") or "",
+            "preview_modules": modules,
+        }, headers=_HEADERS)
+
+    for path in _ASSETS:
+        app.router.add_get(path, asset)
+    app.router.add_get("/api/portal/workspace", workspace, allow_head=False)
+    register_portal_session_routes(app)
+    return True

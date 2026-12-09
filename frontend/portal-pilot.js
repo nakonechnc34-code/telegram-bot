@@ -1,10 +1,14 @@
 "use strict";
 const node = id => document.getElementById(id);
-const names = new Map([
-  ["staff", "Портал сотрудника"], ["academy", "Академия"], ["orders", "Заказы"],
-  ["sales", "Sales"], ["time", "Табель"], ["schedule", "Расписание"],
-  ["control", "Control"], ["admin", "Админ-панель"],
-]);
+const sections = [
+  ["staff", "Портал сотрудника", "/portal-pilot/employee"],
+  ["academy", "Академия", "/portal-pilot/academy"],
+  ["orders", "Заказы", "/portal-pilot/orders"],
+  ["sales", "Sales", "/portal-pilot/sales"],
+  ["time", "Табель", "/portal-pilot/timesheet"],
+  ["schedule", "Расписание", "/portal-pilot/schedule"],
+  ["control", "Control", "/portal-pilot/control"],
+];
 
 async function request(path, body) {
   const options = {credentials: "same-origin", cache: "no-store"};
@@ -31,21 +35,15 @@ async function loadWorkspace() {
   node("welcome").textContent = user.name ? "Здравствуйте, " + user.name : "Добро пожаловать";
   node("position").textContent = user.position;
   node("sections").replaceChildren();
-  for (const key of user.preview_modules) {
-    if (!names.has(key)) continue;
-    const tile = document.createElement("li"), detail = document.createElement("small");
-    const sectionPath = {staff: "/portal-pilot/employee", academy: "/portal-pilot/academy", orders: "/portal-pilot/orders", sales: "/portal-pilot/sales", control: "/portal-pilot/control", schedule: "/portal-pilot/schedule", time: "/portal-pilot/timesheet"}[key];
-    const connected = sectionPath && user.connected_modules?.[key] === sectionPath;
-    if (connected) {
-      const link = document.createElement("a");
-      link.href = sectionPath;
-      link.textContent = names.get(key);
-      tile.append(link);
-    } else tile.textContent = names.get(key);
-    detail.textContent = connected ? "Открыть без повторного входа" : "Предпросмотр";
-    tile.append(detail);
+  for (const [key, name, path] of sections) {
+    if (user.connected_modules?.[key] !== path) continue;
+    const tile = document.createElement("li"), link = document.createElement("a");
+    link.href = path;
+    link.textContent = name;
+    tile.append(link);
     node("sections").append(tile);
   }
+  node("empty-sections").hidden = node("sections").childElementCount > 0;
   node("entry").hidden = true;
   node("workspace").hidden = false;
   node("leave").hidden = false;

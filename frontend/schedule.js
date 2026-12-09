@@ -21,6 +21,10 @@ function resetSession(){token="";sessionStorage.removeItem("wokker_schedule_sess
 async function request(path,data,auth=true){const headers={"Content-Type":"application/json"};if(auth&&!portal)headers.Authorization="Bearer "+token;const response=await fetch(path,{method:"POST",headers,body:JSON.stringify(data),cache:"no-store"});let result;try{result=await response.json()}catch{throw Error("Сервер недоступен ("+response.status+")")}if(portal&&response.status===401)location.replace("/portal-pilot");else if(!portal&&(response.status===401||response.status===403)&&auth)resetSession();if(!response.ok)throw Error(result.error||"Ошибка сервера");return result}
 async function api(path,data){const result=await request((portal?"/api/portal/schedule/":"/api/schedule/")+path,data);if(!result.success)throw Error("Не удалось получить данные");return result.data}
 function allowed(){return !dirty&&!settingsDirty||window.confirm("Несохранённые изменения будут потеряны. Продолжить?")}
+if (portal) {
+  $("portal-home").hidden = false;
+  $("portal-home").addEventListener("click", event => { if (!allowed()) event.preventDefault(); });
+}
 function current(){return workspace?.days.find(d=>d.date===selectedDay)}
 function canEdit(){const d=current();return !!(workspace?.can_edit&&d?.can_edit&&d.open!=null&&d.close!=null)}
 function setBusy(value){busy=value;for(const id of ["previous","next","period","logout","nav-schedule","nav-staff","nav-settings","details"])$(id).disabled=value;$("add").disabled=value||!canEdit();$("save").disabled=value||!canEdit();$("workspace").setAttribute("aria-busy",String(value))}

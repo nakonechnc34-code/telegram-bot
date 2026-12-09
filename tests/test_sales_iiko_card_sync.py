@@ -871,3 +871,123 @@ def test_sales_file_entrypoints_isolate_legacy_history():
     assert paths["/api/sales/upload"] is paths["/api/sales/imports/delete"]
     result = asyncio.run(paths["/api/sales/upload"].__wrapped__(None))
     assert result.status == 410
+
+
+@pytest.mark.skipif(not os.getenv("SALES_TEST_DSN"), reason="isolated PostgreSQL required")
+def test_confirmed_empty_card_day_is_a_zero_fact_not_a_transaction(monkeypatch):
+    from zoneinfo import ZoneInfo
+    tz = ZoneInfo("Europe/Moscow")
+    stamp = datetime(2026, 12, 4, 17, tzinfo=tz)
+    day = stamp.date() - timedelta(days=1)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return stamp.astimezone(tz) if tz else stamp.replace(tzinfo=None)
+
+    class Request(dict):
+        app = None
+
+        async def json(self):
+            return self["body"]
+
+    async def scenario():
+        dsn = os.environ["SALES_TEST_DSN"]
+        schema = "sales_zero_day_" + uuid4().hex
+        setup = await asyncpg.connect(dsn)
+        try:
+            await setup.execute(f'CREATE SCHEMA "{schema}"')
+            async with asyncpg.create_pool(dsn, min_size=1, max_size=2,
+                                           server_settings={"search_path": schema}) as pool:
+                await pool.execute("""
+                    CREATE TABLE restaurants (key text PRIMARY KEY, name text NOT NULL,
+                        force_status text, territory_manager_id bigint, sort integer);
+                    CREATE TABLE users (user_id bigint PRIMARY KEY, position text, full_name text);
+                    CREATE TABLE control_guest_identity_history (user_id bigint NOT NULL, full_name text, login text);
+                    INSERT INTO users VALUES (1,'Admin','Test');
+                    INSERT INTO restaurants(key,name,force_status)
+                    VALUES ('empty','Zero','open'),('missing','Unknown','open'),('other','Positive','open');
+                """)
+                db_dir = Path(__file__).resolve().parents[1] / "database"
+                for file in ("002_create_sales_tables.sql", "004_sales_order_type_settings.sql",
+                             "023_sales_daily_plans.sql", "036_sales_iiko_pilot.sql", "037_restaurant_integrations.sql",
+                             "040_sales_iiko_unknown_metrics.sql", "041_sales_hall_plans.sql",
+                             "049_sales_plan_hall_methods.sql"):
+                    await pool.execute((db_dir / file).read_text())
+                await pool.execute("""
+                    INSERT INTO restaurant_integrations(restaurant_key,iiko_name,iiko_code)
+                    VALUES ('empty','Zero','З'),('missing','Unknown','Н'),('other','Positive','П');
+                    INSERT INTO sales_order_type_settings (id,mapping,hall_methods)
+                    VALUES (1,'{"Cash":"Зал"}','["Cash"]');
+                """)
+                await pool.execute("""
+                    INSERT INTO sales_daily_plans(restaurant_key,plan_date,amount,updated_by)
+                    SELECT r.key,$1,100,1 FROM restaurants r;
+                """, day)
+                await pool.execute("""
+                    INSERT INTO sales_hall_daily_plans(restaurant_key,plan_date,amount,updated_by)
+                    SELECT r.key,$1,100,1 FROM restaurants r;
+                """, day)
+                monkeypatch.setattr(sales.db, "get_pool", lambda app: pool)
+                monkeypatch.setattr(sales, "datetime", Clock)
+                monkeypatch.setattr(worker, "datetime", Clock)
+                cards = {card.restaurant_key: card for card in await worker.configured_cards(pool)}
+
+                def valid(day, amount):
+                    return [{"opening_hour": 13, "payment_method": "Cash", "total_amount": Decimal(amount)}]
+
+                async def run(key, source):
+                    return await worker.run_card_once(pool, cards[key], stamp.date(),
+                        save_records=sales._save_records, recalc_summary=sales._recalc_summary, fetch=source)
+
+                async def request(handler, **extra):
+                    rsp = await handler.__wrapped__(Request(admin={"user_id":1,"is_super_admin":True},
+                        body={"date_from":str(day),"date_to":str(day),**extra}))
+                    assert rsp.status == 200, rsp.text
+                    return json.loads(rsp.text)
+
+                def outage(card, day):
+                    raise worker.ProbeHTTPError("test", status=503)
+
+                assert await run("missing", outage) == "provider_error"
+                from utils.sales_hourly_plan import reference_dates
+                async with pool.acquire() as conn:
+                    for ref in reference_dates(stamp.date())[:2]:
+                        await worker._store_snapshot(conn,"empty",ref,valid(ref,"20"),sales._save_records,
+                            observed_at=datetime.combine(ref+timedelta(days=1), stamp.timetz()))
+                for table in ("sales_daily_plans", "sales_hall_daily_plans"):
+                    await pool.execute(f"""
+                        INSERT INTO {table}(restaurant_key,plan_date,amount,updated_by)
+                        VALUES ('empty',$1,100,1);
+                    """, stamp.date())
+                assert await run("empty", lambda *_: {day:[], stamp.date():[]}) == "imported"
+                assert await run("other", lambda *_: {day:valid(day,"140")}) == "imported"
+                for channel in ("all", "hall"):
+                    plan = (await request(sales.sales_plans,channel=channel))["data"]["restaurants"]
+                    rows = {r["key"]:r for r in plan}
+                    assert (rows["empty"]["plan"], rows["empty"]["actual"], rows["empty"]["actual_days"]) == (100,0,1)
+                    assert (rows["missing"]["actual"], rows["missing"]["actual_days"]) == (None,0)
+                    paired = [r for r in plan if r["actual_days"] == 1]
+                    assert sum(r["actual"] for r in paired) == 140
+                    assert sum(r["plan"] for r in paired) == 200
+                    today = (await request(sales.sales_plans,channel=channel,
+                        date_from=str(stamp.date()),date_to=str(stamp.date())))["data"]["restaurants"]
+                    pace = next(r["pace"] for r in today if r["key"]=="empty")
+                    assert pace["actual"] == 0 and pace["plan_to_now"] == 100
+                    assert pace["as_of"] == "17:00" and pace["history_days"] == 2
+                turnover = {r["key"]:r["turnover"] for r in
+                            (await request(sales.sales_restaurant_turnover))["data"]}
+                assert turnover["empty"]["total"] == 0 and turnover["missing"] is None
+                assert (await request(sales.sales_records,restaurant_key="empty"))["data"]["records"] == []
+                await pool.execute("UPDATE sales_iiko_schedule SET next_attempt=NOW()-INTERVAL '1 sec'")
+                assert await run("empty", lambda *_: {day:[]}) == "unchanged"
+                await pool.execute("UPDATE sales_iiko_schedule SET next_attempt=NOW()-INTERVAL '1 sec'")
+                assert await run("empty", lambda *_: {day:valid(day,"20")}) == "imported"
+                await pool.execute("UPDATE sales_iiko_schedule SET next_attempt=NOW()-INTERVAL '1 sec'")
+                assert await run("empty", lambda *_: {day:[]}) == "empty"
+                assert await pool.fetchval("SELECT SUM(total_amount) FROM sales_records WHERE restaurant_key='empty' AND sale_date=$1", day) == 20
+        finally:
+            await setup.execute(f'DROP SCHEMA "{schema}" CASCADE')
+            await setup.close()
+
+    asyncio.run(scenario())

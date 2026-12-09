@@ -9,6 +9,7 @@ import logging
 import os
 import time
 from datetime import datetime
+from decimal import Decimal
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -157,8 +158,10 @@ def _fingerprint(rows):
     return hashlib.sha256(json.dumps(rows, sort_keys=True, default=str).encode()).hexdigest()
 
 
-async def _store_snapshot(conn, key, day, rows, save_records, *, observed_at=None):
-    if not rows:
+async def _store_snapshot(conn, key, day, rows, save_records, *, observed_at=None,
+                          confirm_empty=False):
+    empty = not rows
+    if empty and not confirm_empty:
         return "empty"
     observed_at = observed_at or datetime.now(CLOCK)
     source = await conn.fetchrow("""
@@ -167,12 +170,21 @@ async def _store_snapshot(conn, key, day, rows, save_records, *, observed_at=Non
         """, key, day)
     previous = source["import_id"] if source else None
     if source and previous is None:
-        return "deleted"
+        return "empty" if empty else "deleted"
     if await conn.fetchval("""
         SELECT EXISTS(SELECT 1 FROM sales_records WHERE restaurant_key=$1 AND sale_date=$2
           AND import_id IS DISTINCT FROM $3)
         """, key, day, previous):
-        return "excel"
+        return "empty" if empty else "excel"
+    stored_fingerprint = source["fingerprint"] if source else ""
+    if empty:
+        # A validated empty report establishes zero only when no stronger
+        # snapshot exists. Never zero out previously imported revenue, refresh
+        # its timestamp, or overrule a deleted snapshot or an Excel report.
+        if source and not stored_fingerprint.startswith("confirmed-empty:"):
+            return "empty"
+        rows = [{"opening_hour": 0, "payment_method": None, "total_amount": Decimal("0.00"),
+                 "iiko_hour_checks_contribution": 0, "iiko_hour_discount_contribution": "0.00"}]
     # Contributions come from a separate report without payment grouping.
     # Do not turn them into payment-row quantities or discounts.
     raw_rows = rows
@@ -188,7 +200,9 @@ async def _store_snapshot(conn, key, day, rows, save_records, *, observed_at=Non
         for output, original in zip(rows, raw_rows):
             output.update({check_key: original[check_key], discount_key: original[discount_key]})
     fingerprint = revenue_fingerprint + ":" + _fingerprint(rows) if has_metrics else revenue_fingerprint
-    stored_fingerprint = source["fingerprint"] if source else ""
+    if empty:
+        fingerprint = "confirmed-empty:" + fingerprint
+        rows[0].update(iiko_confirmed_empty=True, check_count=0)
     retain_metrics = not has_metrics and stored_fingerprint.startswith(revenue_fingerprint + ":")
     if source and (stored_fingerprint == fingerprint or retain_metrics) and await conn.fetchval("""
         SELECT EXISTS (SELECT 1 FROM sales_records WHERE restaurant_key=$1 AND sale_date=$2 AND import_id=$3)
@@ -241,8 +255,13 @@ async def _save(pool, key, mapping_sha256, card_identity, attempt, snapshots, *,
             elif card_identity and not await conn.fetchval(CARD_IDENTITY + " FOR SHARE", key, *card_identity):
                 state = "not_verified"
             else:
-                results = {day: await _store_snapshot(conn, key, day, rows, save_records, observed_at=observed_at)
-                           for day, rows in snapshots.items()}
+                # This path is the verified, department-scoped card report.
+                # Timeouts/malformed responses raise before reaching the writer.
+                # Legacy pilot and manual backfill empty results remain unchanged.
+                confirm_empty = card_identity is not None and mapping_sha256 is None
+                results = {day: await _store_snapshot(
+                    conn, key, day, rows, save_records, observed_at=observed_at,
+                    confirm_empty=confirm_empty) for day, rows in snapshots.items()}
                 states = set(results.values())
                 state = next((state for state in ("imported", "unchanged", "excel", "deleted") if state in states), "empty")
                 changed_dates = sorted(day for day, result in results.items() if result == "imported")

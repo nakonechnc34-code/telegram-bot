@@ -2356,7 +2356,7 @@ function openWorkspaceRestaurantCard(restaurant) {
     const canManageIntegrations = (isSuperAdmin()) && !['office', 'офис'].includes(String(restaurant.key || '').trim().toLowerCase()) && String(restaurant.name || '').trim().toLowerCase() !== 'офис';
     openModal('Карточка ресторана',
         `<div class="workspace-record-header"><div class="workspace-record-avatar">W</div><div><h3>${esc(restaurant.name || restaurant.key)}</h3><p>${esc(restaurant.address || 'Адрес не указан')}</p></div><span class="tag ${closed ? 'tag--pink' : 'tag--green'}">${closed ? 'Закрыт' : 'Открыт'}</span></div>
-        <h4 class="workspace-record-section">Основные сведения</h4>${workspaceCardFields([['Ключ ресторана',restaurant.key],['Территориальный управляющий',restaurant.territory_manager_name],['Адрес',restaurant.address],['Телефон',restaurant.phone],['Часы работы',restaurant.hours],['Организация',restaurant.org]])}
+        <h4 class="workspace-record-section">Основные сведения</h4>${workspaceCardFields([['Ключ ресторана',restaurant.key],['Территориальный управляющий',restaurant.territory_manager_name],['Адрес',restaurant.address],['Телефон',restaurant.phone],['Часы работы',restaurant.hours],['Время приёмки',restaurant.receiving_window],['Организация',restaurant.org]])}
         <button class="btn btn--outline" type="button" id="workspace-restaurant-team">Сотрудники ресторана →</button>`,
         `<button class="btn btn--ghost" onclick="closeModal()">Закрыть</button>${hasPerm('restaurant_tu') ? '<button type="button" class="btn btn--outline" id="workspace-restaurant-tu">Назначить ТУ</button>' : ''}${canManageIntegrations ? '<button type="button" class="btn btn--outline" id="workspace-restaurant-integrations">iiko и почта</button>' : ''}${hasPerm('restaurant_edit') ? '<button type="button" class="btn btn--primary" id="workspace-restaurant-edit">Редактировать</button>' : ''}`, {wide:true,drawer:true});
     const valid = () => token === getToken() && $('page-content').dataset.page === 'restaurants';
@@ -2522,6 +2522,8 @@ function openAddRestaurant() {
 function openEditRestaurant(key) {
     const r = (window._restaurants || []).find(x => x.key === key);
     if (!r) return;
+    const canSetReceiving = isSuperAdmin() && String(r.key).toLowerCase() !== 'office' && String(r.name).trim().toLowerCase() !== 'офис';
+    const [receivingFrom='',receivingTo=''] = (r.receiving_window || '').split('–');
     openModal('Редактировать: ' + (r.name || key), `
         <div class="form-group"><label>Название</label><input class="form-input" id="er-name" value="${esc(r.name || '')}"></div>
         <div class="form-group"><label>Адрес</label><input class="form-input" id="er-address" value="${esc(r.address || '')}"></div>
@@ -2530,11 +2532,21 @@ function openEditRestaurant(key) {
             <div class="form-group"><label>Часы</label><input class="form-input" id="er-hours" value="${esc(r.hours || '')}"></div>
         </div>
         <div class="form-group"><label>Организация</label><input class="form-input" id="er-org" value="${esc(r.org || '')}"></div>
+        ${canSetReceiving ? `<div class="form-row" style="display:grid;grid-template-columns:1fr 1fr;gap:16px;">
+          <div class="form-group"><label for="er-receiving-from">Приёмка с</label><input class="form-input" type="time" id="er-receiving-from" value="${esc(receivingFrom)}"></div>
+          <div class="form-group"><label for="er-receiving-to">Приёмка до</label><input class="form-input" type="time" id="er-receiving-to" value="${esc(receivingTo)}"></div>
+        </div><p class="form-hint">Время приёмки попадёт в бланк поставщику. Часы работы не изменятся.</p>` : ''}
         <div class="form-hint" id="er-error"></div>
     `, `<button class="btn btn--ghost" onclick="closeModal()">Отмена</button><button class="btn btn--primary" id="er-save">Сохранить</button>`);
     $('er-save').addEventListener('click', async () => {
         const errEl = $('er-error'); errEl.textContent = '';
         try {
+            const from = $('er-receiving-from')?.value || '';
+            const to = $('er-receiving-to')?.value || '';
+            if (canSetReceiving && (!!from !== !!to || (from && from === to))) {
+                errEl.textContent = 'Укажи разное время начала и окончания приёмки или оставь оба поля пустыми.';
+                return;
+            }
             await api('/api/admin/restaurant/update', {
                 key,
                 updates: {
@@ -2543,6 +2555,7 @@ function openEditRestaurant(key) {
                     phone: $('er-phone').value.trim(),
                     hours: $('er-hours').value.trim(),
                     org: $('er-org').value.trim(),
+                    ...(canSetReceiving ? {receiving_window: from ? from+'–'+to : ''} : {}),
                 }
             });
             clearCache();

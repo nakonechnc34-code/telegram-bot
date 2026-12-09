@@ -72,6 +72,7 @@ from routes import telegram_group_reminders as telegram_reminder_routes
 from routes.control import routes as control_routes, schedule_worker
 from routes.control_email import routes as control_email_routes, email_worker
 from routes.schedule import routes as schedule_routes
+from routes.procurement import routes as procurement_routes
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
@@ -226,6 +227,7 @@ def run_migrations():
                 cur.execute((migrations / "051_sales_rating_attempt.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "052_admin_office_employee.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "053_sales_manual_turnover.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "054_supplier_orders.sql").read_text(encoding="utf-8"))
                 cur.execute("SELECT 1 FROM users LIMIT 1")
                 if cur.fetchone() is None:
                     if not config.LOGIN_RE.fullmatch(config.ADMIN_LOGIN):
@@ -305,7 +307,7 @@ async def security_headers_middleware(request, handler):
     if request.path in ("/control/mobile", "/control/mobile/"):
         # Authenticated evidence is rendered from same-document object URLs.
         csp = csp.replace("img-src 'self' data:", "img-src 'self' data: blob:")
-    if request.path == "/control/operational":
+    if request.path in ("/control/operational", "/orders", "/orders/"):
         csp = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; "
                "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self';")
         response.headers["Referrer-Policy"] = "no-referrer"
@@ -618,6 +620,7 @@ app.add_routes(telegram_reminder_routes.routes)
 app.add_routes(control_routes)
 app.add_routes(control_email_routes)
 app.add_routes(schedule_routes)
+app.add_routes(procurement_routes)
 
 app.router.add_get("/", handle_index)
 async def handle_schedule_page(request):
@@ -635,6 +638,22 @@ async def handle_schedule_js(request):
     response.headers["Cache-Control"] = "no-store"
     return response
 
+
+async def handle_orders_page(request):
+    return await _handle_html("procurement.html", _STATIC_FILES_CACHE.setdefault("procurement.html", {"data": None, "mtime": 0.0}))
+
+
+async def handle_orders_asset(request):
+    asset = request.match_info["asset"]
+    mime = {"css": "text/css", "js": "application/javascript"}[asset]
+    response = await _send_static_file(f"procurement.{asset}", mime)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+app.router.add_get("/orders", handle_orders_page)
+app.router.add_get("/orders/", handle_orders_page)
+app.router.add_get(r"/orders.{asset:css|js}", handle_orders_asset)
 
 app.router.add_get("/schedule", handle_schedule_page)
 app.router.add_get("/schedule/", handle_schedule_page)

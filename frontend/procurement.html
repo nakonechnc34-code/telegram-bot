@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Заказы · WOKKER</title><link rel="stylesheet" href="/orders.css"><script defer src="/orders.js"></script>
+</head>
+<body>
+<header><div class="top"><div class="brand"><b>W</b><span>Заказы</span></div><button id="logout" class="bare" hidden>Выйти</button></div></header>
+<main>
+<section id="login" class="card entry">
+<p class="caps">WOKKER</p><h1>Заказы поставщикам</h1>
+<p class="muted">У сотрудников корпоративный вход. У поставщика отдельный ключ доступа.</p>
+<div class="tabs"><button class="tab selected" id="staff-tab" aria-pressed="true" type="button">Сотрудник</button><button class="tab" id="vendor-tab" aria-pressed="false" type="button">Поставщик</button></div>
+<form id="staff-login">
+<label>Логин<input name="login" autocomplete="username" required></label>
+<label>Пароль<input name="password" type="password" autocomplete="current-password" required></label>
+<button class="primary">Войти</button>
+</form>
+<form id="vendor-login" hidden>
+<label>Ключ доступа<input name="key" type="password" maxlength="60" autocomplete="off" required></label>
+<button class="primary">Открыть заказы</button>
+</form>
+<p id="login-error" role="alert" class="error"></p>
+</section>
+<section id="workspace" hidden>
+<div class="intro"><p class="caps" id="role"></p><h1 id="heading"></h1><p class="muted" id="lead"></p></div>
+<div class="tabs" id="modes" aria-label="Раздел заказа"></div>
+<form class="card filters" id="filters">
+<label id="restaurant-field">Ресторан<select id="restaurant"></select></label>
+<label>Поставщик<select id="supplier" required></select></label>
+<label>Дата поставки<input type="date" id="date" required></label>
+<button class="outline" type="submit">Открыть</button>
+</form>
+<p id="error" role="alert" class="error"></p>
+<p id="notice" role="status" class="notice"></p>
+<section id="panel" aria-live="polite"></section>
+</section>
+</main>
+</body></html>

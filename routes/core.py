@@ -4,6 +4,7 @@ import os
 import uuid
 import json
 import logging
+import re
 from aiohttp import web
 from psycopg2.extras import RealDictCursor, Json
 from psycopg2 import sql, errors
@@ -206,7 +207,7 @@ async def handle_bootstrap(request):
 def _sync_restaurants():
     with get_conn() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            cur.execute("SELECT r.*, CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL ELSE u.full_name END AS territory_manager_name, CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL ELSE r.territory_manager_id END AS territory_manager_id FROM restaurants r LEFT JOIN users u ON r.territory_manager_id = u.user_id ORDER BY r.sort, r.name")
+            cur.execute("SELECT r.*, (SELECT pr.window_text FROM procurement_receiving pr WHERE pr.restaurant_key=r.key) AS receiving_window, CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL ELSE u.full_name END AS territory_manager_name, CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL ELSE r.territory_manager_id END AS territory_manager_id FROM restaurants r LEFT JOIN users u ON r.territory_manager_id = u.user_id ORDER BY r.sort, r.name")
             result = [dict(r) for r in cur.fetchall()]
     return result
 
@@ -215,7 +216,7 @@ def _sync_restaurants_by_tu(user_id):
     with get_conn() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute(
-                "SELECT r.*, CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL ELSE u.full_name END AS territory_manager_name, CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL ELSE r.territory_manager_id END AS territory_manager_id FROM restaurants r "
+                "SELECT r.*, (SELECT pr.window_text FROM procurement_receiving pr WHERE pr.restaurant_key=r.key) AS receiving_window, CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL ELSE u.full_name END AS territory_manager_name, CASE WHEN lower(btrim(COALESCE(u.position, ''))) = 'тайный гость' THEN NULL ELSE r.territory_manager_id END AS territory_manager_id FROM restaurants r "
                 "LEFT JOIN users u ON r.territory_manager_id = u.user_id "
                 "WHERE r.territory_manager_id = %s ORDER BY r.sort, r.name",
                 (user_id,)
@@ -284,6 +285,18 @@ async def handle_admin_restaurant_add(request):
     return web.json_response({"ok": True})
 
 
+def _receiving_window(value):
+    if not isinstance(value,str):
+        raise ValueError()
+    v=value.strip()
+    if not v:
+        return None
+    m=re.fullmatch(r"((?:[01][0-9]|2[0-3]):[0-5][0-9])\s*[–-]\s*((?:[01][0-9]|2[0-3]):[0-5][0-9])",v)
+    if not m or m[1]==m[2]:
+        raise ValueError()
+    return m[1]+"–"+m[2]
+
+
 @routes.post('/api/admin/restaurant/update')
 async def handle_admin_restaurant_update(request):
     admin, err = await get_admin_user(request)
@@ -298,20 +311,47 @@ async def handle_admin_restaurant_update(request):
         return web.json_response({"error": "invalid_json"}, status=400)
     key = body.get("key") or ""
     updates = body.get("updates") or {}
+    if not isinstance(updates,dict):
+        return web.json_response({"error":"Некорректные данные."},status=400)
     allowed = {"name", "address", "phone", "hours", "org", "lat", "lon"}
+    receiving = "receiving_window" in updates
+    value = None
+    if receiving:
+        if admin.get("is_super_admin") is not True:
+            return web.json_response({"error":"forbidden"},status=403)
+        try:
+            value = _receiving_window(updates["receiving_window"])
+        except ValueError:
+            return web.json_response({"error":"Укажи начало и конец приёмки в формате ЧЧ:ММ."},status=400)
 
     def _sync():
         with get_conn() as conn:
             with conn.cursor() as cur:
+                if receiving:
+                    cur.execute("""SELECT 1 FROM restaurants WHERE key=%s
+                        AND lower(btrim(key)) <> 'office' AND lower(btrim(name)) <> 'офис'
+                        FOR NO KEY UPDATE""",(key,))
+                    if not cur.fetchone():
+                        return False
                 for k, v in updates.items():
                     if k in allowed:
                         query = sql.SQL("UPDATE restaurants SET {} = %s WHERE key = %s").format(sql.Identifier(k))
                         cur.execute(query, (v, key))
+                if receiving and value:
+                    cur.execute("""INSERT INTO procurement_receiving (restaurant_key,window_text,actor_id)
+                        VALUES (%s,%s,%s) ON CONFLICT (restaurant_key) DO UPDATE SET
+                        window_text=EXCLUDED.window_text, actor_id=EXCLUDED.actor_id, updated_at=now()""",
+                        (key,value,admin["user_id"]))
+                elif receiving:
+                    cur.execute("DELETE FROM procurement_receiving WHERE restaurant_key=%s",(key,))
                 cur.execute(
                     "INSERT INTO admin_audit (admin_id, action, target_type, target_id, details) VALUES (%s,%s,%s,%s,%s)",
-                    (admin["user_id"], "restaurant_update", "restaurant", key, f"fields={','.join(updates.keys())}")
+                    (admin["user_id"], "restaurant_update", "restaurant", key,
+                     "fields="+",".join(k for k in updates if k in allowed or k=="receiving_window"))
                 )
-    await _run(_sync)
+        return True
+    if not await _run(_sync):
+        return web.json_response({"error":"Ресторан не найден или недоступен."},status=404)
     clear_cache("restaurants_all")
     return web.json_response({"ok": True})
 

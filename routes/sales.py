@@ -1731,9 +1731,17 @@ async def _sales_hourly_pace(conn, rows, now, methods):
 @routes.post("/api/sales/plans")
 @sales_required
 async def sales_plans(request: web.Request) -> web.Response:
-    user = request["admin"]
     try:
         body = await request.json()
+    except (ValueError, TypeError):
+        body = None
+    return await sales_plans_data(request, body)
+
+
+async def sales_plans_data(request, body, *, portal_user=None):
+    """Reuse the legacy comparison; portal callers can read only."""
+    user = request["admin"] if portal_user is None else portal_user
+    try:
         if not isinstance(body, dict):
             raise ValueError()
         action = body.get("action", "get")
@@ -1750,9 +1758,12 @@ async def sales_plans(request: web.Request) -> web.Response:
             raise ValueError()
     except (KeyError, ValueError, TypeError):
         return web.json_response({"error": "Выберите корректный день или полный календарный месяц"}, status=400)
-    if action != "get" and not user.get("is_super_admin"):
+    if action != "get" and (portal_user is not None or not user.get("is_super_admin")):
         return web.json_response({"error": "Редактирование планов доступно супер-администратору"}, status=403)
-    allowed = await _sales_restaurant_scope(request, active_only=action != "get", period=(start, end))
+    if portal_user is None:
+        allowed = await _sales_restaurant_scope(request, active_only=action != "get", period=(start, end))
+    else:
+        allowed = await _sales_restaurant_scope(request, user=portal_user, active_only=True)
     key = body.get("restaurant_key")
     selected = body.get("restaurant_keys")
     if key is not None and (not isinstance(key, str) or not key or len(key) > 200):
@@ -1838,7 +1849,7 @@ async def sales_plans(request: web.Request) -> web.Response:
         return web.json_response({"error": "Требуется миграция планов Sales"}, status=503)
     return web.json_response({"success": True, "data": {
         "date_from": str(start), "date_to": str(end), "days": days,
-        "hall_configured": hall_configured, "intraday": intraday, "pace_ready": pace_ready, "can_edit": bool(user.get("is_super_admin")),
+        "hall_configured": hall_configured, "intraday": intraday, "pace_ready": pace_ready, "can_edit": portal_user is None and bool(user.get("is_super_admin")),
         "restaurants": [{"key": row["key"], "name": row["name"],
             "plan": float(row["plan"]) if row["plan"] is not None else None,
             "plan_days": int(row["plan_days"] or 0),
@@ -1896,7 +1907,10 @@ async def sales_dashboard_data(request, body, *, portal_user=None):
     key = body.get("restaurant_key")
     if key is not None and (not isinstance(key, str) or not key):
         return web.json_response({"error": "Некорректный ресторан"}, status=400)
-    if period == "custom":
+    if portal_user is not None and period == "yesterday":
+        date_from = date_to = now_moscow.date() - timedelta(days=1)
+        days = 1
+    elif period == "custom":
         try:
             date_from = date.fromisoformat(body["date_from"])
             date_to = date.fromisoformat(body["date_to"])

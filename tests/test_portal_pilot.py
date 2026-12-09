@@ -3,6 +3,8 @@ import asyncio
 from io import BytesIO
 import os
 from contextlib import contextmanager
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from uuid import uuid4
 
@@ -14,7 +16,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from openpyxl import load_workbook
 
 from routes import academy, auth, portal_academy, portal_pilot as pilot, portal_session as session, procurement, portal_staff, core, timesheet, sales
-from utils import auth_helpers, schedule_repository
+from utils import auth_helpers, iiko_rating_worker, schedule_repository
 from utils.security import hash_password
 
 
@@ -59,7 +61,11 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
                               "012_timesheet_individual_rates.sql", "013_timesheet_daily_snapshots.sql",
                               "021_timesheet_cell_edits.sql", "023_sales_daily_plans.sql",
                               "024_timesheet_tu_approval.sql",
-                              "043_schedule.sql", "054_supplier_orders.sql", "055_procurement_item_blocks.sql"):
+                              "036_sales_iiko_pilot.sql", "037_restaurant_integrations.sql",
+                              "041_sales_hall_plans.sql", "043_schedule.sql", "044_sales_rating_goals.sql",
+                              "045_sales_rating_products.sql", "046_sales_rating_facts.sql",
+                              "049_sales_plan_hall_methods.sql", "051_sales_rating_attempt.sql",
+                              "054_supplier_orders.sql", "055_procurement_item_blocks.sql"):
                 cur.execute((source / "database" / migration).read_text())
             cur.execute("ALTER TABLE news ADD COLUMN publish_at TIMESTAMPTZ")
             cur.execute("CREATE TABLE control_guest_identity_history (user_id BIGINT NOT NULL)")
@@ -340,7 +346,55 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
             assert (await client.post(sales_api, headers={**signed_in,"Origin":"https://other.invalid"},
                                       json=sales_filter)).status == 401
             assert (await client.post("/api/sales/dashboard", headers=signed_in, json=sales_filter)).status == 403
-            for excluded in ("plans", "import", "settings", "manual-turnover"):
+            plans_api, rating_api = "/api/portal/sales/plans", "/api/portal/sales/rating"
+            period = {k: v for k,v in sales_filter.items() if k != "period"}
+            today = datetime.now(ZoneInfo("Europe/Moscow")).date()
+            rating_form = {"category":"extras","date_from":today.isoformat(),"date_to":today.isoformat(),
+                           "restaurant_keys":[]}
+            with connect() as db, db.cursor() as cur:
+                cur.execute("""INSERT INTO sales_daily_plans(restaurant_key,plan_date,amount,updated_by)
+                    VALUES ('my','2020-05-01',300,1),('other','2020-05-01',1000,1),
+                           ('zero','2020-05-01',400,1),('closed','2020-05-01',500,1);
+                    INSERT INTO sales_hall_daily_plans(restaurant_key,plan_date,amount,updated_by)
+                    VALUES ('my','2020-05-01',800,1);
+                    INSERT INTO sales_order_type_settings(id,mapping,hall_methods)
+                       VALUES (1,'{"Наличные":"Зал","Яндекс.Еда":"Доставка"}','["Наличные"]')
+                       ON CONFLICT(id) DO UPDATE SET mapping=EXCLUDED.mapping,hall_methods=EXCLUDED.hall_methods;
+                    INSERT INTO sales_rating_product_settings(category,product_ids,updated_by)
+                       VALUES ('extras',ARRAY['11111111-1111-1111-1111-111111111111'::uuid],1);
+                    INSERT INTO restaurant_integrations(restaurant_key,iiko_name,iiko_code)
+                       VALUES ('my','Наш','one'),('other','Чужой','two');""")
+                cur.execute("INSERT INTO sales_rating_goal_versions(effective_from,extras,updated_by) VALUES (%s,6,1)",(today,))
+                for key, name, code, num in (("my","Наш","one",4),("other","Чужой","two",9)):
+                    fingerprint = iiko_rating_worker.fingerprint({"iiko_name":name,"iiko_code":code},
+                        {"Наличные":"Зал","Яндекс.Еда":"Доставка"},{"extras":{"11111111-1111-1111-1111-111111111111"}})
+                    cur.execute("""INSERT INTO sales_rating_daily_facts(restaurant_key,sale_date,fingerprint,quantities)
+                          VALUES (%s,%s,%s,jsonb_build_object('extras',%s))""",(key,today,fingerprint,num))
+            report = await client.post(plans_api, headers=signed_in, json=period)
+            assert report.status == 200, await report.text()
+            plan_data = (await report.json())["data"]
+            by_key = {row["key"]:row for row in plan_data["restaurants"]}
+            assert set(by_key) == {"my","zero"} and not plan_data["can_edit"]
+            assert (by_key["my"]["plan"],by_key["my"]["actual"],by_key["zero"]["plan"]) == (300,150.75,400)
+            hall = await client.post(plans_api, headers=signed_in, json={**period,"channel":"hall","restaurant_key":"my"})
+            hall_data = (await hall.json())["data"]["restaurants"][0]
+            assert (hall_data["plan"],hall_data["actual"]) == (800,120.50)
+            assert (await client.post(plans_api, headers=signed_in, json={**period,"restaurant_key":"other"})).status == 403
+            rating = await client.post(rating_api, headers=signed_in, json=rating_form)
+            assert rating.status == 200, await rating.text()
+            assert await rating.json() == {"success":True,"category":"extras","period_goal":6,"configured":True,
+                "rows":[{"key":"my","name":"Мой","quantity":4},{"key":"zero","name":"Открыт без продаж","quantity":None}]}
+            assert (await client.post(rating_api, headers=signed_in, json={**rating_form,"restaurant_keys":["other"]})).status == 403
+            assert (await client.post(rating_api, headers={**signed_in,"Origin":"https://other.invalid"},json=rating_form)).status == 401
+            with connect() as db, db.cursor() as cur:
+                cur.execute("UPDATE users SET is_super_admin=TRUE WHERE user_id=1")
+            assert (await client.post(plans_api, headers=signed_in, json={**period,"action":"save",
+                                      "amount":950,"restaurant_key":"my"})).status == 400
+            with connect() as db, db.cursor() as cur:
+                cur.execute("SELECT amount FROM sales_daily_plans WHERE restaurant_key='my' AND plan_date='2020-05-01'")
+                assert cur.fetchone() == (300,)
+                cur.execute("UPDATE users SET is_super_admin=FALSE WHERE user_id=1")
+            for excluded in ("import", "settings", "manual-turnover"):
                 assert (await client.post("/api/portal/sales/" + excluded, headers=signed_in, json={})).status == 404
             with connect() as db, db.cursor() as cur:
                 cur.execute("UPDATE restaurants SET territory_manager_id=2 WHERE territory_manager_id=1")

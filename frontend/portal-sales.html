@@ -15,16 +15,28 @@
   </div></header>
   <main class="frame">
     <h1>Sales</h1>
+    <nav id="views" aria-label="Отчёты Sales">
+      <button type="button" data-view="overview" aria-pressed="true">Обзор</button>
+      <button type="button" data-view="plans" aria-pressed="false">План-факт</button>
+      <button type="button" data-view="rating" aria-pressed="false">Рейтинг продаж</button>
+    </nav>
     <form id="filters">
       <label>Период<select id="period">
         <option value="1d">Сегодня</option><option value="yesterday">Вчера</option>
         <option value="7d">7 дней</option><option value="30d">30 дней</option>
         <option value="custom">Свои даты</option>
       </select></label>
-      <label>Канал<select id="channel">
+      <label id="channel-label">Канал<select id="channel">
         <option value="all">Все каналы</option><option value="hall">Касса</option>
         <option value="delivery">Доставка</option><option value="app">Приложение</option>
         <option value="kiosk">Киоск</option><option value="other">Не распределено</option>
+      </select></label>
+      <label id="plan-channel-label" hidden>Канал плана<select id="plan-channel">
+        <option value="all">Все каналы</option><option value="hall">Зал</option>
+      </select></label>
+      <label id="category-label" hidden>Категория<select id="category">
+        <option value="starters">Закуски</option><option value="extras">Допы</option>
+        <option value="topping">Топпинг</option><option value="lemonades">Лимонады</option>
       </select></label>
       <div id="dates" hidden>
         <label>С<input id="date-from" type="date" disabled required></label>
@@ -43,6 +55,11 @@
         <thead><tr><th scope="col">Ресторан</th><th scope="col">Выручка</th></tr></thead>
         <tbody id="rows"></tbody>
       </table>
+    </section>
+    <section id="details" aria-labelledby="details-title" hidden>
+      <h2 id="details-title"></h2>
+      <p id="details-meta"></p>
+      <ol id="details-rows"></ol>
     </section>
   </main>
 </body>

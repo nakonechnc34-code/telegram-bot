@@ -74,6 +74,7 @@ from routes.control_email import routes as control_email_routes, email_worker
 from routes.schedule import routes as schedule_routes
 from routes.procurement import routes as procurement_routes
 from routes.portal_pilot import primary_portal_page, register_portal_pilot
+from routes.portal_original import employee_document, original_document, retire_pilot_documents
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
@@ -386,18 +387,30 @@ async def handle_index(request):
 
 
 async def handle_admin_page(request):
+    original = await original_document(request, "admin")
+    if original is not None:
+        return original
     return await _handle_html("admin.html", _ADMIN_CACHE)
 
 
 async def handle_academy_page(request):
+    original = await original_document(request, "academy")
+    if original is not None:
+        return original
     return await _handle_html("academy.html", _ACADEMY_CACHE)
 
 
 async def handle_timesheet_page(request):
+    original = await original_document(request, "time")
+    if original is not None:
+        return original
     return await _handle_html("timesheet.html", _TIMESHEET_CACHE)
 
 
 async def handle_sales_page(request):
+    original = await original_document(request, "sales")
+    if original is not None:
+        return original
     return await _handle_html("sales.html", _SALES_CACHE)
 
 
@@ -612,6 +625,7 @@ app = web.Application(
         api_rate_middleware,
         gzip_middleware,
         security_headers_middleware,
+        retire_pilot_documents,
     ],
     client_max_size=20 * 1024 * 1024,
 )
@@ -635,7 +649,12 @@ app.add_routes(procurement_routes)
 register_portal_pilot(app)
 
 app.router.add_get("/", handle_index)
+app.router.add_get("/employer", employee_document)
+app.router.add_get("/employer/", employee_document)
 async def handle_schedule_page(request):
+    original = await original_document(request, "schedule")
+    if original is not None:
+        return original
     return await _handle_html("schedule.html", _STATIC_FILES_CACHE.setdefault("schedule.html", {"data": None, "mtime": 0.0}))
 
 
@@ -652,6 +671,9 @@ async def handle_schedule_js(request):
 
 
 async def handle_orders_page(request):
+    original = await original_document(request, "orders")
+    if original is not None:
+        return original
     return await _handle_html("procurement.html", _STATIC_FILES_CACHE.setdefault("procurement.html", {"data": None, "mtime": 0.0}))
 
 
@@ -684,6 +706,9 @@ app.router.add_get("/timesheet", handle_timesheet_page)
 app.router.add_get("/timesheet/", handle_timesheet_page)
 app.router.add_get("/timesheet.js", handle_timesheet_js)
 async def handle_control_page(request):
+    original = await original_document(request, "control")
+    if original is not None:
+        return original
     return await _handle_html("control.html", _STATIC_FILES_CACHE.setdefault("control.html", {"data": None, "mtime": 0.0}))
 
 async def handle_control_css(request):

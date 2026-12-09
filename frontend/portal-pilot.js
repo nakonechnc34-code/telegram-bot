@@ -1,14 +1,16 @@
 "use strict";
 const node = id => document.getElementById(id);
 const sections = [
-  ["staff", "Портал сотрудника", "/portal-pilot/employee"],
-  ["academy", "Академия", "/portal-pilot/academy"],
-  ["orders", "Заказы", "/portal-pilot/orders"],
-  ["sales", "Sales", "/portal-pilot/sales"],
-  ["time", "Табель", "/portal-pilot/timesheet"],
-  ["schedule", "Расписание", "/portal-pilot/schedule"],
-  ["control", "Control", "/portal-pilot/control"],
+  ["staff", "Личный кабинет", "/employer", "/portal-pilot/employee"],
+  ["academy", "Академия", "/academy", "/portal-pilot/academy"],
+  ["orders", "Заказы", "/orders", "/portal-pilot/orders"],
+  ["sales", "Sales", "/sales", "/portal-pilot/sales"],
+  ["time", "Табель", "/timesheet", "/portal-pilot/timesheet"],
+  ["schedule", "Расписание", "/schedule", "/portal-pilot/schedule"],
+  ["control", "Control", "/control", "/portal-pilot/control"],
+  ["admin", "Админ-панель", "/admin", null],
 ];
+const atHome = location.pathname === "/";
 
 async function request(path, body) {
   const options = {credentials: "same-origin", cache: "no-store"};
@@ -35,8 +37,9 @@ async function loadWorkspace() {
   node("welcome").textContent = user.name ? "Здравствуйте, " + user.name : "Добро пожаловать";
   node("position").textContent = user.position;
   node("sections").replaceChildren();
-  for (const [key, name, path] of sections) {
-    if (user.connected_modules?.[key] !== path) continue;
+  for (const [key, name, original, prior] of sections) {
+    const path = atHome ? original : prior;
+    if (!path || user.connected_modules?.[key] !== path) continue;
     const tile = document.createElement("li"), link = document.createElement("a");
     link.href = path;
     link.textContent = name;

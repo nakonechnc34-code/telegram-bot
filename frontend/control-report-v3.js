@@ -35,9 +35,9 @@ function downloadNative(raw,token,kind,current){
  document.body.append(form);
  try{form.submit()}finally{setTimeout(()=>form.remove(),1000)}
 }
-async function pdfFile(raw,token,current){
+async function pdfFile(raw,token,current,headers){
  const id=reportId(raw);
- const response=await fetch('/api/control/checks/operational/pdf',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+token},body:'{"id":'+id+'}',cache:'no-store'});
+ const response=await fetch('/api/control/checks/operational/pdf',{method:'POST',headers:{'Content-Type':'application/json',...(headers||{Authorization:'Bearer '+token})},body:'{"id":'+id+'}',cache:'no-store'});
  if(!current())return null;
  if(!response.ok)throw Error(response.status===413?'Отчёт превышает допустимый объём фотографий.':response.status===401||response.status===403?'Доступ запрещён. Войдите повторно.':response.status===404?'Отчёт недоступен.':'Не удалось сформировать PDF.');
  const blob=await response.blob();
@@ -68,7 +68,7 @@ function reportActions(root,report,opts){
     notice.textContent='Запрошено скачивание PDF.';
    }else{
     notice.textContent='Формирование PDF…';
-    const file=await pdfFile(report.id,opts.token,current);if(!file||!current())return;
+    const file=await pdfFile(report.id,opts.token,current,opts.headers);if(!file||!current())return;
     downloadFile(file);notice.textContent='PDF передан браузеру для скачивания.';
    }
   }catch(e){if(current()){notice.textContent=e.message;opts.onError(e)}}
@@ -82,7 +82,7 @@ function reportActions(root,report,opts){
     if(!prepared){
      notice.textContent='Подготовка PDF…';
      try{
-      const file=await pdfFile(report.id,opts.token,current);if(!file||!current())return;
+      const file=await pdfFile(report.id,opts.token,current,opts.headers);if(!file||!current())return;
       if(!fileShareSupported(file)){notice.textContent='Отправка файлов не поддерживается. Скачайте PDF и отправьте его из «Файлов».';return}
       prepared=file;share.textContent='Отправить PDF';notice.textContent='PDF готов. Нажмите «Отправить PDF».';
      }catch(e){if(current()){notice.textContent=e.message;opts.onError(e)}}
@@ -111,7 +111,7 @@ function render(target,r,opts){
  for(const [name,value] of [['Итоговая оценка',score(r.score)],['Нарушения',s.failed],['Соответствует',s.passed],['Баллы',s.earned+' / '+s.possible]]){const box=add(metrics,'div','','report-metric');add(box,'span',name);add(box,'strong',String(value))}
  add(root,'p','Не применимо: '+s.excluded+' · Доказательства: '+s.evidence+' · Без ответа: '+s.unanswered,'report-muted');if(s.unknown)add(root,'p','Некоторые исторические ответы требуют проверки. Итоговая оценка сохранена без пересчёта.','report-warning');
  reportActions(root,r,opts);
- async function loadPhoto(item){if(item.loaded)return;if(!opts.current()||!root.isConnected)throw Error('Отчёт закрыт.');if(item.pending)return item.pending;item.pending=(async()=>{const response=await fetch('/api/control/checks/report/photo',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+opts.token},body:JSON.stringify({id:r.id,photo_id:item.id}),cache:'no-store'});if(!response.ok)throw Error('Фото недоступно.');const blob=await response.blob();if(!['image/jpeg','image/png'].includes(blob.type))throw Error('Формат фотографии не поддерживается.');const src=await readBlob(blob);if(!opts.current()||!root.isConnected)throw Error('Отчёт закрыт.');const image=add(item.box,'img','','report-photo');image.alt='Фото пункта проверки';image.src=src;try{await image.decode()}catch(e){image.remove();throw Error('Не удалось открыть фото.')}item.loaded=true;item.button.hidden=true})();try{await item.pending}finally{item.pending=null}}
+ async function loadPhoto(item){if(item.loaded)return;if(!opts.current()||!root.isConnected)throw Error('Отчёт закрыт.');if(item.pending)return item.pending;item.pending=(async()=>{const response=await fetch('/api/control/checks/report/photo',{method:'POST',headers:{'Content-Type':'application/json',...(opts.headers||{Authorization:'Bearer '+opts.token})},body:JSON.stringify({id:r.id,photo_id:item.id}),cache:'no-store'});if(!response.ok)throw Error('Фото недоступно.');const blob=await response.blob();if(!['image/jpeg','image/png'].includes(blob.type))throw Error('Формат фотографии не поддерживается.');const src=await readBlob(blob);if(!opts.current()||!root.isConnected)throw Error('Отчёт закрыт.');const image=add(item.box,'img','','report-photo');image.alt='Фото пункта проверки';image.src=src;try{await image.decode()}catch(e){image.remove();throw Error('Не удалось открыть фото.')}item.loaded=true;item.button.hidden=true})();try{await item.pending}finally{item.pending=null}}
 
  for(const section of r.sections){const block=add(root,'section','','report-section'),top=add(block,'div','','report-section-top');add(top,'h3',section.title);add(top,'strong',score(section.score));add(block,'p',section.earned+' / '+section.possible+' баллов · Нарушения: '+section.failed,'report-muted');
  for(const q of section.items){const row=add(block,'div','','report-question'),line=add(row,'div','','report-question-head');add(line,'strong',q.text);add(line,'span',statusLabels[q.status]||'—','report-state '+q.status);if(q.critical)add(row,'span','Критический пункт','report-critical');add(row,'p','Ответ: '+val(q));if(['number','temperature'].includes(q.type))add(row,'p','Допустимый диапазон: '+q.lower+' … '+q.upper,'report-muted');if(q.comment)add(row,'p','Комментарий: '+q.comment,'report-comment');for(const pid of q.photo_ids||(q.photo_id?[q.photo_id]:[])){const box=add(row,'div','','report-photo-box'),item={id:pid,box,loaded:false,pending:null};item.button=button(box,'Показать фото',async()=>{try{await loadPhoto(item)}catch(e){opts.onError(e)}})}}}

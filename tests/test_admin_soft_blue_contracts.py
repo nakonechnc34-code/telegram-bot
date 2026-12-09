@@ -75,4 +75,4 @@ def test_redesign_is_isolated_from_existing_routing():
     assert "loader(options).then(" in JS
     assert "function navigate(page, options)" in JS
     assert '<link rel="stylesheet" href="/admin-soft-depth.css?v=admin-motion-1">' in HTML
-    assert '<script src="/admin.js?v=admin-motion-1"></script>' in HTML
+    assert '<script src="/admin.js?v=admin-portal-1"></script>' in HTML

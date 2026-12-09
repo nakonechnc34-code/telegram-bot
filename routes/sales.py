@@ -91,12 +91,33 @@ async def _sales_user(request):
 def sales_required(handler):
     @wraps(handler)
     async def wrapper(request):
-        user = await _sales_user(request)
-        if not user:
-            return web.json_response({"error": "Sales: требуется вход или право доступа"}, status=403)
+        headers = getattr(request, "headers", {})
+        portal_request = "X-Wokker-Portal" in headers
+        if portal_request:
+            # Independent browser opt-in. Do not accept native/legacy bearer tokens
+            # as a fallback and never advertise a second session to the frontend.
+            from routes.portal_pilot import primary_enabled
+            from routes.portal_sales import sales_allowed
+            from routes.portal_session import get_portal_session_user
+
+            no_cache = {"Cache-Control": "no-store"}
+            if headers.getall("X-Wokker-Portal") != ["sales"] or not primary_enabled(request):
+                return web.json_response({"error": "Sales: запрещённый контекст"}, status=403, headers=no_cache)
+            user = await get_portal_session_user(request)
+            if not user:
+                return web.json_response({"error": "Sales: требуется вход"}, status=401, headers=no_cache)
+            if not sales_allowed(user):
+                return web.json_response({"error": "Sales: право доступа отсутствует"}, status=403, headers=no_cache)
+        else:
+            user = await _sales_user(request)
+            if not user:
+                return web.json_response({"error": "Sales: требуется вход или право доступа"}, status=403)
         request["admin"] = user
         request["user"] = user
-        return await handler(request)
+        response = await handler(request)
+        if portal_request:
+            response.headers["Cache-Control"] = "no-store"
+        return response
     return wrapper
 
 

@@ -237,7 +237,34 @@ def require_perm(user, perm):
     return None
 
 
+def portal_admin_allowed(user):
+    """Only roles with audited network access can use the original admin in the portal."""
+    if not admin_panel_allowed(user):
+        return False
+    # The original admin contains several network-wide views. A territory
+    # grant must never turn into network access on those views.
+    from routes.portal_access import role_for
+    from utils.portal_policy import Role, Scope, action_scope
+    role = role_for(user.get("position"), user.get("is_super_admin") is True)
+    return role in {Role.OWNER, Role.HR} and action_scope(role, "admin.open") == Scope.NETWORK
+
+
+def portal_admin_request(request):
+    return request.headers.getall("X-Wokker-Portal", []) == ["admin"]
+
+
 async def get_admin_user(request):
+    if request.path.startswith("/api/admin/") and request.headers.getall("X-Wokker-Portal", []):
+        from routes.portal_pilot import primary_enabled
+        from routes.portal_session import get_portal_session_user, is_portal_same_origin
+        if not (portal_admin_request(request) and primary_enabled(request) and is_portal_same_origin(request)):
+            return None, 403
+        user = await get_portal_session_user(request)
+        if user is None:
+            return None, 401
+        if not portal_admin_allowed(user):
+            return None, 403
+        return user, None
     user, err = await get_auth_user(request)
     if err:
         return None, err

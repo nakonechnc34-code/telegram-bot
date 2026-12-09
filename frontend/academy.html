@@ -95,8 +95,9 @@
 
 <script>
 const TOKEN_KEY = 'wokker_staff_token';
-const PILOT = location.pathname === '/portal-pilot/academy';
-const PORTAL = PILOT ? '/portal-pilot' : '/';
+const PORTAL_ORIGINAL = !!document.querySelector('meta[name="wokker-portal"][content="academy"]');
+const PILOT = PORTAL_ORIGINAL || location.pathname === '/portal-pilot/academy';
+const PORTAL = PILOT && !PORTAL_ORIGINAL ? '/portal-pilot' : '/';
 const $ = id => document.getElementById(id);
 const esc = s => (s == null ? '' : String(s)).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 

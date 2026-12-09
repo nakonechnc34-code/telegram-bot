@@ -14,7 +14,8 @@ from config import (
     CACHE_TTL_RESTAURANTS, CACHE_TTL_MEDBOOK_REF, CACHE_TTL_NEWS
 )
 from utils.auth_helpers import (
-    get_admin_user, get_auth_user, denied, require_perm, _is_hr_or_super, _is_tu, _sync_get_tu_rests, admin_panel_allowed, operations_admin
+    get_admin_user, get_auth_user, denied, require_perm, _is_hr_or_super, _is_tu, _sync_get_tu_rests,
+    admin_panel_allowed, operations_admin, portal_admin_request
 )
 from utils.security import hash_password, verify_password
 from routes.medbooks import (
@@ -791,32 +792,35 @@ async def handle_admin_change_password(request):
 
 @routes.post('/api/admin/upload')
 async def handle_admin_upload(request):
-    token = request.query.get('webToken') or request.headers.get('X-Token')
-    if not token and request.headers.get('Authorization', '').startswith('Bearer '):
-        token = request.headers['Authorization'].split(' ', 1)[1]
+    if portal_admin_request(request):
+        admin, err = await get_admin_user(request)
+    else:
+        token = request.query.get('webToken') or request.headers.get('X-Token')
+        if not token and request.headers.get('Authorization', '').startswith('Bearer '):
+            token = request.headers['Authorization'].split(' ', 1)[1]
 
-    if not token:
-        return web.json_response({"error": "Unauthorized: No token provided"}, status=401)
+        if not token:
+            return web.json_response({"error": "Unauthorized: No token provided"}, status=401)
 
-    from multidict import CIMultiDict
+        from multidict import CIMultiDict
 
-    class TokenRequest:
-        def __init__(self, orig, tok):
-            self._orig = orig
-            self._token = tok
-            self.headers = CIMultiDict(orig.headers)
-            self.headers['Authorization'] = f'Bearer {tok}'
-            self.query = orig.query
-            self.match_info = orig.match_info
+        class TokenRequest:
+            def __init__(self, orig, tok):
+                self._orig = orig
+                self._token = tok
+                self.headers = CIMultiDict(orig.headers)
+                self.headers['Authorization'] = f'Bearer {tok}'
+                self.query = orig.query
+                self.match_info = orig.match_info
 
-        async def json(self):
-            return {"webToken": self._token}
+            async def json(self):
+                return {"webToken": self._token}
 
-        def __getattr__(self, name):
-            return getattr(self._orig, name)
+            def __getattr__(self, name):
+                return getattr(self._orig, name)
 
-    auth_req = TokenRequest(request, token)
-    admin, err = await get_admin_user(auth_req)
+        auth_req = TokenRequest(request, token)
+        admin, err = await get_admin_user(auth_req)
     if err:
         return denied(err)
 

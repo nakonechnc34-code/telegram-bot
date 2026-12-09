@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Control · WOKKER</title>
+  <link rel="stylesheet" href="/portal-pilot.css">
+  <link rel="stylesheet" href="/portal-pilot/control.css">
+  <script defer src="/portal-pilot/control.js"></script>
+</head>
+<body>
+  <header><div class="frame bar">
+    <a class="brand" href="/portal-pilot" aria-label="На главную портала"><b>W</b> WOKKER</a>
+    <button id="leave" type="button">Выйти</button>
+  </div></header>
+  <main class="frame">
+    <h1>Проверки Control</h1>
+    <p>Обычные проверки и результаты · Только просмотр</p>
+    <nav id="views" aria-label="Виды проверок">
+      <button type="button" data-view="pending" aria-pressed="true">Проводятся</button>
+      <button type="button" data-view="completed" aria-pressed="false">Проведены</button>
+    </nav>
+    <form id="filters">
+      <label>Найти проверку<input id="search" type="search" maxlength="160" placeholder="Ресторан, название или номер"></label>
+      <button class="primary" type="submit">Найти</button>
+    </form>
+    <p id="status" role="status">Загружаем проверки…</p>
+    <ul id="checks" aria-label="Проверки"></ul>
+    <button id="more" type="button" hidden>Показать ещё</button>
+    <section id="report" aria-labelledby="report-title" hidden>
+      <h2 id="report-title" tabindex="-1"></h2>
+      <p id="report-total"></p>
+      <ul id="sections"></ul>
+      <button id="close" type="button">К списку проверок</button>
+    </section>
+  </main>
+</body>
+</html>

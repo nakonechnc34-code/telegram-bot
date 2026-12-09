@@ -319,7 +319,7 @@ async def security_headers_middleware(request, handler):
         csp = ("default-src 'none'; script-src 'self' https://telegram.org; "
                "style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; "
                "form-action 'none'; frame-ancestors https://web.telegram.org;")
-    if request.path not in {"/portal-pilot", "/portal-pilot/sales"} or "Content-Security-Policy" not in response.headers:
+    if request.path not in {"/portal-pilot", "/portal-pilot/sales", "/portal-pilot/control"} or "Content-Security-Policy" not in response.headers:
         response.headers["Content-Security-Policy"] = csp
     if response.content_type == "text/html":
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"

@@ -6,6 +6,7 @@ from aiohttp import web
 
 from routes.portal_access import role_for
 from routes.portal_academy import PREFIX as ACADEMY_PATH, register_academy
+from routes.portal_control import PREFIX as CONTROL_PATH, control_scope, register_control
 from routes.portal_orders import PREFIX as ORDERS_PATH, orders_role_allowed, register_orders
 from routes.portal_sales import PREFIX as SALES_PATH, register_sales, sales_allowed
 from routes.portal_schedule import PREFIX as SCHEDULE_PATH, register_schedule, schedule_allowed
@@ -24,6 +25,8 @@ _ASSETS = {
     "/portal-pilot": ("portal-pilot.html", "text/html"),
     "/portal-pilot.css": ("portal-pilot.css", "text/css"),
     "/portal-pilot.js": ("portal-pilot.js", "application/javascript"),
+    "/portal-pilot/control.js": ("portal-control.js", "application/javascript"),
+    "/portal-pilot/control.css": ("portal-control.css", "text/css"),
     "/portal-pilot/sales.js": ("portal-sales.js", "application/javascript"),
     "/portal-pilot/sales.css": ("portal-sales.css", "text/css"),
     "/portal-pilot/timesheet.js": ("portal-timesheet.js", "application/javascript"),
@@ -70,7 +73,8 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
         if user is None:
             return web.json_response({"error": "unauthorized"}, status=401, headers=_HEADERS)
         modules = [key for key in ENTRY_ACTION if module_allowed(user, key)
-                   and (key != "sales" or sales_allowed(user))]
+                   and (key != "sales" or sales_allowed(user))
+                   and (key != "control" or control_scope(user) in {Scope.TERRITORY, Scope.NETWORK})]
         connected = {"academy": ACADEMY_PATH} if "academy" in modules else {}
         if "staff" in modules:
             connected["staff"] = STAFF_PATH
@@ -78,6 +82,8 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
             connected["orders"] = ORDERS_PATH
         if sales_allowed(user):
             connected["sales"] = SALES_PATH
+        if "control" in modules:
+            connected["control"] = CONTROL_PATH
         if schedule_allowed(user):
             connected["schedule"] = SCHEDULE_PATH
         if portal_timesheet_allowed(user):
@@ -96,6 +102,7 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
     register_academy(app, directory, module_allowed, upload_dir)
     register_orders(app, directory, orders_allowed)
     register_staff(app, directory, module_allowed, upload_dir)
+    register_control(app, directory)
     register_sales(app, directory)
     register_schedule(app, directory)
     register_timesheet(app, directory)

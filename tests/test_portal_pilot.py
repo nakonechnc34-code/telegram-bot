@@ -55,6 +55,8 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
         with connect() as db, db.cursor() as cur:
             for migration in ("000_create_core_tables.sql", "002_create_sales_tables.sql",
                               "004_sales_order_type_settings.sql",
+                              "008_control_templates.sql", "009_control_checks.sql", "014_control_photos.sql",
+                              "016_control_guest.sql", "027_control_report_management.sql", "028_control_self_start.sql",
                               "007_attendance_imports.sql", "008_timesheet_approval.sql",
                               "009_timesheet_approval_locks.sql", "010_timesheet_accrual_snapshots.sql",
                               "011_timesheet_rounding_settings.sql",
@@ -319,11 +321,74 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
                         (91,'my','2020-05-01',120.50,'Наличные'), (91,'my','2020-05-01',30.25,'Яндекс.Еда'),
                         (91,'other','2020-05-01',800,'Наличные'), (91,'closed','2020-05-01',90,'Наличные'),
                         (91,'paused','2020-05-01',50,'Наличные'), (91,'office','2020-05-01',450,'Наличные');""")
+            control_api, control_page = "/api/portal/control", "/portal-pilot/control"
+            assert (await client.post(control_api + "/registry", headers=headers, json={})).status == 401
+            assert (await client.get(control_page, headers=headers, allow_redirects=False)).status == 303
+            with connect() as db, db.cursor() as cur:
+                cur.execute("""INSERT INTO control_templates (id,title,created_by) VALUES
+                    (70,'Обычная проверка',1),(71,'Закрытая категория',1);
+                    INSERT INTO control_template_versions(id,template_id,version,definition) VALUES
+                        (70,70,1,'{"title":"Аудит зала","category":"audit","sections":[{"title":"Зал","questions":[
+                         {"text":"Стандарт","type":"yes_no_na","weight":5,"photo_required":true}]}]}'),
+                        (71,71,1,'{"title":"Гостевой отчёт","category":"mystery_guest","sections":[]}');
+                    INSERT INTO control_checks(id,restaurant_key,version_id,assigned_by,due_at,completed_at,score,answers,guest_id)
+                       VALUES (70,'my',70,1,'2026-12-01 10:00+03','2026-12-01 09:00+03',100,
+                          '{"0:0":{"value":"yes","comment":"Скрытый текст"}}',NULL),
+                        (71,'other',70,1,'2026-12-01 10:00+03','2026-12-01 09:00+03',82,'{}',NULL),
+                        (72,'my',71,1,'2026-12-01 10:00+03','2026-12-01 09:00+03',95,'{}',NULL),
+                        (73,'my',70,1,'2026-12-02 10:00+03','2026-12-01 09:00+03',60,'{}',33),
+                        (74,'paused',70,1,'2026-12-01 10:00+03','2026-12-01 09:00+03',75,'{}',NULL),
+                        (75,'my',70,1,'2026-12-03 10:00+03',NULL,NULL,NULL,NULL),
+                        (76,'my',70,1,'2026-12-04 10:00+03',NULL,NULL,NULL,NULL),
+                        (77,'office',70,1,'2026-12-01 10:00+03','2026-12-01 09:00+03',75,'{}',NULL);
+                    UPDATE control_checks SET self_started_by=2 WHERE id=76;
+                    INSERT INTO control_check_photos(check_id,question_key,uploaded_by,content_type,content)
+                        VALUES (70,'0:0',1,'image/png',decode('1234','hex'));
+                    UPDATE users SET permissions='{"control_access":true,"control_view_all":true}' WHERE user_id=1;""")
+            workspace = await (await client.get("/api/portal/workspace", headers=signed_in)).json()
+            assert workspace["connected_modules"]["control"] == control_page
+            response = await client.get(control_page, headers=signed_in)
+            assert response.status == 200 and response.headers["Cache-Control"] == "no-store"
+            async def get_registry(mode, search=""):
+                return await client.post(control_api + "/registry", headers=signed_in, json={"mode":mode,"search":search})
+            pending = await get_registry("pending")
+            assert pending.status == 200, await pending.text()
+            assert [item["id"] for item in (await pending.json())["checks"]] == ["75"]
+            done = await get_registry("completed","ЗАЛ")
+            assert [item["id"] for item in (await done.json())["checks"]] == ["70"]
+            assert (await get_registry("trash")).status == 400
+            detail = await client.post(control_api + "/report", headers=signed_in, json={"id":"70"})
+            assert detail.status == 200, await detail.text()
+            summary = await detail.json()
+            assert set(summary) == {"check","sections"}
+            assert summary["sections"] == [{"title":"Зал","earned":5,"possible":5,"score":100.0,
+                                            "passed":1,"failed":0,"unanswered":0}]
+            assert "Скрытый текст" not in str(summary) and "photo" not in str(summary)
+            for hidden in ("71","72","73","74","75","77"):
+                assert (await client.post(control_api + "/report", headers=signed_in,json={"id":hidden})).status == 404
+            for invalid in ("9223372036854775808", "0000", 70, ["70"]):
+                assert (await client.post(control_api + "/report", headers=signed_in,json={"id":invalid})).status == 400
+            assert (await client.post(control_api + "/report",headers={**signed_in,"Origin":"https://other.invalid"},
+                                      json={"id":"70"})).status == 401
+            for excluded in ("assign", "delete", "draft", "photos", "pdf", "guest"):
+                assert (await client.post(control_api + "/" + excluded, headers=signed_in, json={})).status == 404
+            with connect() as db, db.cursor() as cur:
+                cur.execute("UPDATE users SET position='HR' WHERE user_id=1")
+            network_control = await get_registry("completed")
+            assert {item["id"] for item in (await network_control.json())["checks"]} == {"70","71"}
+            with connect() as db, db.cursor() as cur:
+                cur.execute("UPDATE users SET position='Тайный гость' WHERE user_id=1")
+            assert (await get_registry("completed")).status == 401
+            with connect() as db, db.cursor() as cur:
+                cur.execute("UPDATE users SET position='Территориальный управляющий' WHERE user_id=1")
+
             sales_filter = {"period":"custom","date_from":"2020-05-01","date_to":"2020-05-01"}
             assert (await client.post(sales_api, headers=signed_in, json=sales_filter)).status == 403
             assert "sales" not in (await (await client.get("/api/portal/workspace", headers=signed_in)).json())["preview_modules"]
             with connect() as db, db.cursor() as cur:
                 cur.execute("""UPDATE users SET permissions='{"sales_access": true}' WHERE user_id=1""")
+            assert (await get_registry("completed")).status == 403
+            assert (await client.get(control_page, headers=signed_in, allow_redirects=False)).status == 303
             assert (await client.get(sales_page, headers=signed_in)).status == 200
             assert (await client.get("/api/portal/workspace", headers=signed_in)).status == 200
             workspace = await (await client.get("/api/portal/workspace", headers=signed_in)).json()

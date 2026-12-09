@@ -221,7 +221,8 @@ def test_supplier_layout_uses_current_directory_and_separate_units():
     s=b["Заказ"]
     assert s["A7"].value=="007" and s["A8"].value=="007"
     assert s["D3"].value=="А (WOKKER)" and s["E3"].value=="Б"
-    assert s["D5"].value=="09:00–13:00" and s["D6"].value=="NEW_PHONE"
+    assert s["D5"].value=="09:00–13:00" and s["D6"].value=="Кол-во"
+    assert b["Данные ресторанов"]["E2"].value=="NEW_PHONE"
     assert s["D7"].value=="1к" and s["E7"].value==2.5 and s["E8"].value=="1б"
     assert s.row_dimensions[9].hidden
     assert b["Данные ресторанов"]["C2"].value=="Тест ООО"
@@ -237,3 +238,23 @@ def test_receiving_window_validation():
     for value in ("24:00–13:15","09:00–09:00","9:00–13:15",None):
         with pytest.raises(ValueError):
             _receiving_window(value)
+
+
+def test_export_omits_remarks_without_shifting_the_wrong_values():
+    packet=fixture_package()
+    data=packet["suppliers"][0]
+    data["headers"].insert(2,"Примечание")
+    data["unit_column"]=4
+    for row in data["items"]:
+        row["cells"].insert(2,"не должно попасть в файл")
+    name,catalog,layout=p.layouts.parse_package(packet)[0]
+    order=[{"key":"r1","name":"А","quantities":{"same1":"3","same2":"1 к"}}]
+    wb=load_workbook(BytesIO(p.workbook(name,"2026-12-10",catalog,order,layout,"2026-12-09")))
+    s=wb["Заказ"]
+    assert s["A1"].value=="WOKKER  /  Заказ поставщику «Тестовый бланк»"
+    assert s["C6"].value=="Ед. изм." and s["D6"].value=="Кол-во"
+    assert s["C7"].value=="кг" and s["D7"].value==3 and s["D7"].number_format=="General"
+    assert s["D8"].value=="1к" and s["A7"].value=="007"
+    assert s.column_dimensions["A"].width < s.column_dimensions["B"].width
+    assert s.column_dimensions["C"].width < 11
+    assert not any(c.value=="не должно попасть в файл" for row in s for c in row)

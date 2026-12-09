@@ -7,7 +7,7 @@ def test_soft_depth_assets_are_wired():
     html = (ROOT / "admin.html").read_text(encoding="utf-8")
     assert 'href="/admin-soft-depth.css?v=admin-motion-1"' in html
     assert 'src="/admin-dashboard-soft-depth.js"' in html
-    assert html.index('src="/admin.js?v=admin-motion-1"') < html.index('src="/admin-dashboard-soft-depth.js"')
+    assert html.index('src="/admin.js?v=admin-portal-1"') < html.index('src="/admin-dashboard-soft-depth.js"')
 
 def test_dashboard_preserves_existing_endpoint_and_router():
     js = (ROOT / "admin-dashboard-soft-depth.js").read_text(encoding="utf-8")

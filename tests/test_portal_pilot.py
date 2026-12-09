@@ -12,7 +12,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from routes import academy, auth, portal_academy, portal_pilot as pilot, portal_session as session, procurement, portal_staff, core, timesheet
-from utils import auth_helpers
+from utils import auth_helpers, schedule_repository
 from utils.security import hash_password
 
 
@@ -49,9 +49,12 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
 
     async def scenario():
         with connect() as db, db.cursor() as cur:
-            for migration in ("000_create_core_tables.sql", "054_supplier_orders.sql", "055_procurement_item_blocks.sql"):
+            for migration in ("000_create_core_tables.sql", "002_create_sales_tables.sql",
+                              "023_sales_daily_plans.sql",
+                              "043_schedule.sql", "054_supplier_orders.sql", "055_procurement_item_blocks.sql"):
                 cur.execute((source / "database" / migration).read_text())
             cur.execute("ALTER TABLE news ADD COLUMN publish_at TIMESTAMPTZ")
+            cur.execute("CREATE TABLE control_guest_identity_history (user_id BIGINT NOT NULL)")
             cur.execute("""INSERT INTO users(user_id,full_name,login,password_hash,position)
                 VALUES (1,'Тест УС','emp01',%s,'Управляющий сменой')""", (hash_password("test password"),))
             cur.execute("""INSERT INTO academy_courses(id,title,is_published) VALUES
@@ -74,7 +77,7 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
         (tmp_path / "hidden.txt").write_text("черновик")
         monkeypatch.setenv("WOKKER_PORTAL_PILOT", "1")
         monkeypatch.setenv("WOKKER_PORTAL_SESSION_SECRET", "8f" * 32)
-        for module in (auth, auth_helpers, session, portal_academy, academy, portal_staff, core):
+        for module in (auth, auth_helpers, session, portal_academy, academy, portal_staff, core, schedule_repository):
             monkeypatch.setattr(module, "get_conn", connect)
 
         monkeypatch.setattr(core, "_read_medbook_refs", lambda _cursor: ([], [], []))
@@ -107,6 +110,11 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
             orders_page = "/portal-pilot/orders"
             assert (await client.get(orders_page, headers=headers, allow_redirects=False)).status == 303
             assert (await client.post(orders + "/setup", headers=headers, json={})).status == 401
+            schedule = "/api/portal/schedule"
+            schedule_page = "/portal-pilot/schedule"
+            week = {"monday": "2026-12-07"}
+            assert (await client.get(schedule_page, headers=headers, allow_redirects=False)).status == 303
+            assert (await client.post(schedule + "/overview", headers={**headers, "Authorization": "Bearer legacy"}, json=week)).status == 401
             form = {"login": "emp01", "password": "test password"}
             response = await client.post("/api/portal/login", headers=headers, json=form)
             assert response.status == 200, await response.text()
@@ -117,6 +125,8 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
             assert await result.json() == {"name": "Тест УС", "position": "Управляющий сменой",
                                            "preview_modules": ["staff", "academy", "orders"],
                                            "connected_modules": {"academy": front, "orders": "/portal-pilot/orders", "staff": "/portal-pilot/employee"}}
+            assert (await client.get(schedule_page, headers=signed_in, allow_redirects=False)).status == 303
+            assert (await client.post(schedule + "/overview", headers=signed_in, json=week)).status == 403
             staff = "/api/portal/employee"
             assert (await client.get("/portal-pilot/employee", headers=headers, allow_redirects=False)).status == 303
             assert (await client.get("/portal-pilot/employee", headers=signed_in)).status == 200
@@ -163,7 +173,32 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
             with connect() as db, db.cursor() as cur:
                 cur.execute("SELECT user_id,score_pct FROM academy_test_results")
                 assert cur.fetchall() == [(1,100)]
+                cur.execute("""UPDATE users SET position='Территориальный управляющий' WHERE user_id=1;
+                    UPDATE restaurants SET territory_manager_id=1 WHERE key='my';
+                    INSERT INTO schedule_restaurant_settings(restaurant_key,fot_percent) VALUES ('my',18);
+                    INSERT INTO schedule_restaurant_hours
+                        SELECT 'my',i,600,1380 FROM generate_series(0,6) i""")
+            result = await client.get("/api/portal/workspace", headers=signed_in)
+            assert (await result.json())["connected_modules"]["schedule"] == schedule_page
+            assert "schedule.js" in await (await client.get(schedule_page, headers=signed_in)).text()
+            listing = await client.post(schedule + "/overview", headers=signed_in, json=week)
+            assert listing.status == 200, await listing.text()
+            overview = (await listing.json())["data"]
+            assert [row["key"] for row in overview["restaurants"]] == ["my"]
+            assert not overview["can_configure"]
+            for key, status in (("other", 403), ("my", 200)):
+                assert (await client.post(schedule + "/week", headers=signed_in,
+                                          json={**week, "restaurant_key": key})).status == status
+                payload = {"date": week["monday"], "restaurant_key": key, "revision": 0, "shifts": []}
+                assert (await client.post(schedule + "/day/save", headers={**signed_in, "Origin":"https://other.invalid"},
+                                          json=payload)).status == 401
+                assert (await client.post(schedule + "/day/save", headers=signed_in, json=payload)).status == status
+            assert (await client.post(schedule + "/settings", headers=signed_in, json={})).status == 403
+            with connect() as db, db.cursor() as cur:
+                cur.execute("SELECT restaurant_key,actor_id FROM schedule_day_history")
+                assert cur.fetchall() == [("my", 1)]
                 cur.execute("UPDATE users SET position='Сотрудник' WHERE user_id=1")
+            assert (await client.post(schedule + "/overview", headers=signed_in, json=week)).status == 403
             result = await client.get("/api/portal/workspace", headers=signed_in)
             assert (await result.json())["preview_modules"] == ["staff", "academy"]
             assert (await client.post(orders + "/setup", headers=signed_in, json={})).status == 403
@@ -174,6 +209,7 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
             assert (await client.post("/api/portal/logout", headers=signed_in, json={})).status == 200
             assert (await client.get(api + "/lessons/11/attachment?file=lesson.txt", headers=signed_in)).status == 404
             assert (await client.get("/api/portal/workspace", headers=signed_in)).status == 401
+            assert (await client.post(schedule + "/overview", headers=signed_in, json=week)).status == 401
 
     try:
         asyncio.run(scenario())

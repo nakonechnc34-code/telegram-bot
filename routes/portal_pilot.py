@@ -7,6 +7,7 @@ from aiohttp import web
 from routes.portal_access import role_for
 from routes.portal_academy import PREFIX as ACADEMY_PATH, register_academy
 from routes.portal_orders import PREFIX as ORDERS_PATH, orders_role_allowed, register_orders
+from routes.portal_schedule import PREFIX as SCHEDULE_PATH, register_schedule, schedule_allowed
 from routes.portal_staff import PREFIX as STAFF_PATH, register_staff
 from utils.auth_helpers import academy_allowed
 from routes.portal_session import (
@@ -67,6 +68,8 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
             connected["staff"] = STAFF_PATH
         if orders_allowed(user, "orders"):
             connected["orders"] = ORDERS_PATH
+        if schedule_allowed(user):
+            connected["schedule"] = SCHEDULE_PATH
         return web.json_response({
             "name": user.get("full_name") or "",
             "position": user.get("position") or "",
@@ -81,4 +84,5 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
     register_academy(app, directory, module_allowed, upload_dir)
     register_orders(app, directory, orders_allowed)
     register_staff(app, directory, module_allowed, upload_dir)
+    register_schedule(app, directory)
     return True

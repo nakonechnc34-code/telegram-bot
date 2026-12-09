@@ -38,7 +38,8 @@ def test_no_fake_sales_metrics_or_new_public_endpoints():
     source = (ROOT / "routes/sales.py").read_text(encoding="utf-8")
     assert '@routes.post("/api/sales/export")\n@sales_required\nasync def export_sales' in source
     export = source.split("async def export_sales(", 1)[1].split('@routes.get("/api/sales/template")', 1)[0]
-    assert "allowed = await _sales_restaurant_scope(request)" in export
+    assert "allowed = await _sales_restaurant_scope(request, active_only=dt is None or df is None," in export
+    assert "period=(df, dt) if df and dt else None)" in export
     assert "key not in allowed" in export
     assert "sr.restaurant_key = ANY(" in export
 

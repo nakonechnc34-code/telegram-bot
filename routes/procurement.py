@@ -1,0 +1,404 @@
+"""Supplier orders. Submitted orders are immutable; territory corrections are append-only."""
+from datetime import date, datetime, timedelta
+from decimal import Decimal
+from io import BytesIO
+import hashlib
+import json
+import secrets
+import re
+from zoneinfo import ZoneInfo
+
+from aiohttp import web
+from openpyxl import Workbook
+
+import db
+from utils.auth_helpers import get_auth_user
+from utils.sales_restaurant_status import active_sql
+
+routes = web.RouteTableDef()
+NO_CACHE = {"Cache-Control": "no-store"}
+MOSCOW = ZoneInfo("Europe/Moscow")
+MANAGERS = frozenset({"управляющий", "управляющий рестораном", "управляющий ресторана"})
+ACTIVE = active_sql("r.force_status") + (
+    " AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис'"
+)
+QTY = re.compile(r"[0-9]{1,6}(?:[.,][0-9]{1,3})?")
+SKU = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,39}")
+
+
+class OrderError(Exception):
+    def __init__(self, message, status=400):
+        super().__init__(message)
+        self.status = status
+
+
+def denied():
+    return OrderError("Доступ к этому заказу не предоставлен.", 403)
+
+
+def conflict(message="Сводная изменилась. Обновите её и повторите действие."):
+    return OrderError(message, 409)
+
+
+def today():
+    return datetime.now(MOSCOW).date()
+
+
+def text(value, maximum):
+    if not isinstance(value, str) or not 1 <= len(value.strip()) <= maximum or not value.isprintable():
+        raise ValueError()
+    return value.strip()
+
+
+def integer(value, minimum=1, maximum=2**31 - 1):
+    if type(value) is not int or not minimum <= value <= maximum:
+        raise ValueError()
+    return value
+
+
+def order_date(value):
+    day = date.fromisoformat(value)
+    if value != day.isoformat() or day < date(2000, 1, 1) or day > today() + timedelta(days=366):
+        raise ValueError()
+    return day
+
+
+def parse_catalog(rows):
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 500:
+        raise OrderError("Добавьте от 1 до 500 позиций.")
+    result, seen = [], set()
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError()
+        sku = text(row["sku"], 40)
+        if not SKU.fullmatch(sku) or sku.casefold() in seen:
+            raise OrderError("Коды позиций должны быть уникальными: латиница, цифры, точка, дефис или подчёркивание.")
+        seen.add(sku.casefold())
+        result.append({"sku": sku, "name": text(row["name"], 160), "unit": text(row["unit"], 32)})
+    return result
+
+
+def quantities(values, catalog):
+    allowed = {item["sku"] for item in catalog}
+    if not isinstance(values, dict) or not values.keys() <= allowed:
+        raise OrderError("В заказе есть позиции, которых нет в бланке.")
+    result = {}
+    for sku, value in values.items():
+        if not isinstance(value, str) or not QTY.fullmatch(value):
+            raise OrderError("Количества должны быть от 0 до 999999,999, не более трёх знаков после запятой.")
+        amount = Decimal(value.replace(",", "."))
+        if amount:
+            result[sku] = format(amount, "f")
+    return result
+
+
+def totals(orders):
+    result = {}
+    for order in orders:
+        for sku, value in order["quantities"].items():
+            result[sku] = result.get(sku, Decimal(0)) + Decimal(value)
+    return {sku: format(value, "f") for sku, value in result.items()}
+
+
+def iso(value):
+    return value.isoformat() if value is not None else None
+
+
+async def access(conn, actor_id, *, lock=False):
+    # Re-read live permissions inside the same transaction. No generic admin or HR access.
+    user = await conn.fetchrow(
+        "SELECT position, restaurant_key, is_super_admin, is_fired FROM users WHERE user_id=$1"
+        + (" FOR SHARE" if lock else ""), actor_id)
+    if not user or user["is_fired"]:
+        raise denied()
+    position = " ".join((user["position"] or "").casefold().split())
+    if position == "тайный гость":
+        raise denied()
+    territory = []
+    own = []
+    if user["is_super_admin"] or position == "территориальный управляющий":
+        territory = await conn.fetch(f"""SELECT r.key,r.name FROM restaurants r
+            WHERE {ACTIVE} AND r.territory_manager_id=$1 ORDER BY r.sort,r.name,r.key"""
+            + (" FOR SHARE" if lock else ""), actor_id)
+    if position in MANAGERS and user["restaurant_key"]:
+        own = await conn.fetch(f"""SELECT r.key,r.name,r.territory_manager_id FROM restaurants r
+            WHERE {ACTIVE} AND r.key=$1 AND r.territory_manager_id IS NOT NULL"""
+            + (" FOR SHARE" if lock else ""), user["restaurant_key"])
+    return user["is_super_admin"], territory, own
+
+
+async def batch(conn, territory_id, supplier, day, *, create=False, lock=False):
+    if create:
+        await conn.execute("""INSERT INTO procurement_batches (territory_id,supplier_id,delivery_date,catalog)
+            VALUES ($1,$2,$3,$4::jsonb) ON CONFLICT (territory_id,supplier_id,delivery_date) DO NOTHING""",
+            territory_id, supplier["id"], day, supplier["items"])
+    return await conn.fetchrow("""SELECT * FROM procurement_batches
+        WHERE territory_id=$1 AND supplier_id=$2 AND delivery_date=$3"""
+        + (" FOR UPDATE" if lock else ""), territory_id, supplier["id"], day)
+
+
+async def effective(conn, batch_id):
+    rows = await conn.fetch("""SELECT o.restaurant_key,o.restaurant_name,o.submitted_at,
+        o.original,COALESCE(a.quantities,o.original) AS quantities,
+        a.note,a.saved_at FROM procurement_orders o
+        LEFT JOIN LATERAL (
+          SELECT quantities,note,saved_at FROM procurement_adjustments
+          WHERE batch_id=o.batch_id AND restaurant_key=o.restaurant_key ORDER BY revision DESC LIMIT 1
+        ) a ON TRUE
+        WHERE o.batch_id=$1 ORDER BY o.restaurant_name,o.restaurant_key""", batch_id)
+    return [{"key":row["restaurant_key"],"name":row["restaurant_name"],
+             "submitted_at":iso(row["submitted_at"]), "original":json.loads(row["original"]),
+             "quantities":json.loads(row["quantities"]), "note":row["note"],
+             "adjusted_at":iso(row["saved_at"])} for row in rows]
+
+
+def external(orders):
+    # Supplier never sees original quantities, internal notes, or who placed each order.
+    return [{key: row[key] for key in ("key", "name", "quantities")} for row in orders]
+
+
+def workbook(name, day, catalog, orders):
+    book = Workbook()
+    summary = book.active
+    summary.title = "Сводная"
+    detail = book.create_sheet("По ресторанам")
+    summary.append(["Поставщик", name, "Дата поставки", day])
+    detail.append(["Поставщик", name, "Дата поставки", day])
+    summary.append(["Артикул", "Товар", "Ед.", "Всего"])
+    detail.append(["Ресторан", "Артикул", "Товар", "Ед.", "Количество"])
+    summed = totals(orders)
+    indexed = {item["sku"]: item for item in catalog}
+    for item in catalog:
+        if item["sku"] in summed:
+            summary.append([item["sku"], item["name"], item["unit"], Decimal(summed[item["sku"]])])
+    for row in orders:
+        for sku, count in row["quantities"].items():
+            item = indexed[sku]
+            detail.append([row["name"], sku, item["name"], item["unit"], Decimal(count)])
+    for sheet in book:
+        sheet.freeze_panes = "A3"
+        for col, width in zip("ABCDE", (24, 42, 28, 18, 18)):
+            sheet.column_dimensions[col].width = width
+        for row in sheet.iter_rows():
+            for cell in row:
+                if isinstance(cell.value, str):
+                    cell.data_type = "s"  # names/catalog can never become formulas or Excel errors
+    payload = BytesIO()
+    book.save(payload)
+    return payload.getvalue()
+
+
+async def _configure(conn, body):
+    if body["action"] == "create":
+        name = text(body["name"], 120)
+        catalog = parse_catalog(body["items"])
+        sid = await conn.fetchval("""INSERT INTO procurement_suppliers (name,items)
+                     VALUES ($1,$2::jsonb) ON CONFLICT (name) DO NOTHING RETURNING id""",
+                     name, json.dumps(catalog))
+        if not sid:
+            raise conflict("Поставщик с таким названием уже есть.")
+        return {"id": sid}
+    sid = integer(body["supplier"])
+    supplier = await conn.fetchval("SELECT id FROM procurement_suppliers WHERE id=$1", sid)
+    if not supplier:
+        raise OrderError("Поставщик не найден.", 404)
+    if body["action"] == "accounts":
+        rows = await conn.fetch("""SELECT id,label,revoked_at FROM procurement_supplier_access
+            WHERE supplier_id=$1 ORDER BY id""",sid)
+        return [{"id":r["id"],"label":r["label"],"revoked":bool(r["revoked_at"])} for r in rows]
+    if body["action"] == "grant":
+        label = text(body["label"], 120)
+        token = "order_" + secrets.token_urlsafe(32)
+        created = await conn.fetchval("""INSERT INTO procurement_supplier_access (supplier_id,label,token_hash)
+            VALUES ($1,$2,$3) ON CONFLICT (supplier_id,label) DO NOTHING RETURNING id""",
+            sid,label,hashlib.sha256(token.encode()).hexdigest())
+        if not created:
+            raise conflict("Такое имя доступа уже используется. Укажите другое.")
+        return {"token":token}
+    if body["action"] == "revoke":
+        await conn.execute("""UPDATE procurement_supplier_access SET revoked_at=now()
+            WHERE supplier_id=$1 AND id=$2 AND revoked_at IS NULL""", sid, integer(body["id"]))
+        return {"ok":True}
+    raise ValueError()
+
+
+async def supplier_operation(conn, token, action, body):
+    # This bearer never reaches corporate session parsing or grants access to other systems.
+    sid = await conn.fetchval("""SELECT supplier_id FROM procurement_supplier_access
+         WHERE token_hash=$1 AND revoked_at IS NULL FOR SHARE""",
+         hashlib.sha256(token.encode()).hexdigest())
+    if not sid:
+        raise OrderError("Ключ поставщика недействителен.",401)
+    if action == "setup":
+        name = await conn.fetchval("SELECT name FROM procurement_suppliers WHERE id=$1",sid)
+        return {"suppliers":[{"id":sid,"name":name}], "supplier_access":[sid],"today":today().isoformat(),
+                "restaurants":[],"territory":[],"configure":False}
+    if action not in ("supplier", "supplier_export") or integer(body["supplier"]) != sid:
+        raise denied()
+    day = order_date(body["date"])
+    rows = await conn.fetch("""SELECT b.id,b.final_snapshot,b.shared_at,s.name
+        FROM procurement_batches b JOIN procurement_suppliers s ON s.id=b.supplier_id
+        WHERE b.supplier_id=$1 AND b.delivery_date=$2 AND b.shared_at IS NOT NULL ORDER BY b.id""", sid, day)
+    if action == "supplier":
+        return [{"id":str(r["id"]), "name":r["name"],"shared_at":iso(r["shared_at"]),
+                 **json.loads(r["final_snapshot"])} for r in rows]
+    ident = body["batch"]
+    if not isinstance(ident,str) or not re.fullmatch(r"[0-9]{1,19}",ident):
+        raise ValueError()
+    bid = integer(int(ident), maximum=2**63-1)
+    for row in rows:
+        if row["id"] == bid:
+            snapshot = json.loads(row["final_snapshot"])
+            return workbook(row["name"], day.isoformat(), snapshot["catalog"], snapshot["orders"])
+    raise denied()
+
+
+async def operation(conn, actor, action, body):
+    configure, territory, own = await access(
+        conn, actor, lock=action in {"submit","adjust","finalize","share","configure"})
+    if action == "setup":
+        if not (configure or territory or own):
+            raise denied()
+        rows = await conn.fetch("SELECT id,name FROM procurement_suppliers ORDER BY name,id")
+        return {"configure":configure,"territory":[dict(r) for r in territory],
+                "restaurants":[{"key": r["key"],"name":r["name"]} for r in own],
+                "supplier_access": [],"suppliers":[dict(r) for r in rows],
+                "today":today().isoformat()}
+    if action == "configure":
+        if not configure:
+            raise denied()
+        return await _configure(conn, body)
+    sid = integer(body["supplier"])
+    day = order_date(body["date"])
+    if action in ("supplier", "supplier_export"):
+        raise denied()
+
+    if action in ("form", "submit"):
+        key = text(body["restaurant"], 200)
+        restaurant = next((r for r in own if r["key"] == key), None)
+        if not restaurant:
+            raise denied()
+        territory_id = restaurant["territory_manager_id"]
+        # Never accept a client-supplied territory or another manager's restaurant.
+    else:
+        if not territory:
+            raise denied()
+        territory_id = actor
+
+    supplier = await conn.fetchrow("SELECT * FROM procurement_suppliers WHERE id=$1", sid)
+    if not supplier:
+        raise OrderError("Поставщик не найден.", 404)
+    record = await batch(conn, territory_id, supplier, day, create=action=="submit",
+                         lock=action in {"submit","adjust","finalize","share"})
+    catalog = json.loads(record["catalog"] if record else supplier["items"])
+    final = bool(record and record["finalized_at"])
+    past = day < today()
+    if action in ("form", "submit"):
+        order = await conn.fetchrow("""SELECT o.original,o.submitted_at,b.catalog FROM procurement_orders o
+            JOIN procurement_batches b ON b.id=o.batch_id
+            WHERE o.supplier_id=$1 AND o.delivery_date=$2 AND o.restaurant_key=$3""", sid, day, key)
+        if action == "form":
+            return {"catalog":json.loads(order["catalog"]) if order else catalog,
+                    "locked":bool(order or final or past),
+                    "submitted":bool(order), "finalized":final, "past":past,
+                    "quantities":json.loads(order["original"]) if order else {}}
+        if order or final or past:
+            raise conflict("Заказ уже отправлен либо приём на эту дату завершён.")
+        values = quantities(body["quantities"], catalog)
+        inserted = await conn.fetchval("""INSERT INTO procurement_orders
+            (batch_id,supplier_id,delivery_date,restaurant_key,restaurant_name,submitted_by,original)
+            VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb)
+            ON CONFLICT (supplier_id,delivery_date,restaurant_key) DO NOTHING RETURNING TRUE""",
+            record["id"], sid, day, key, restaurant["name"], actor, json.dumps(values))
+        if not inserted:
+            raise conflict("Заказ на эту дату уже передан.")
+        await conn.execute("UPDATE procurement_batches SET revision=revision+1 WHERE id=$1", record["id"])
+        return {"submitted":True}
+
+    orders = await effective(conn, record["id"]) if record else []
+    missing = [{"key":r["key"],"name":r["name"]} for r in territory
+               if r["key"] not in {o["key"] for o in orders}]
+    revision = record["revision"] if record else 0
+    if action == "summary":
+        return {"catalog":catalog, "orders":orders, "totals":totals(orders),
+                "missing":missing, "revision":revision, "finalized":final,
+                "shared":bool(record and record["shared_at"])}
+    if action == "export":
+        if not final:
+            raise conflict("Сначала утвердите сводную.")
+        snapshot = json.loads(record["final_snapshot"])
+        return workbook(supplier["name"], day.isoformat(), snapshot["catalog"], snapshot["orders"])
+    if action == "share":
+        if not final:
+            raise conflict("Сначала утвердите сводную.")
+        await conn.execute("UPDATE procurement_batches SET shared_at=now() WHERE id=$1 AND shared_at IS NULL",
+                           record["id"])
+        return {"ok":True}
+    if not record or final or integer(body["revision"], 0) != revision:
+        raise conflict()
+    if action == "adjust":
+        key = text(body["restaurant"], 200)
+        if not any(row["key"] == key for row in orders):
+            raise OrderError("Ресторан ещё не передал заказ.", 404)
+        values = quantities(body["quantities"], catalog)
+        note = text(body["note"], 300)
+        await conn.execute("""INSERT INTO procurement_adjustments
+            (batch_id,restaurant_key,revision,quantities,note,actor_id)
+            VALUES ($1,$2,$3,$4::jsonb,$5,$6)""",
+            record["id"], key, revision + 1, json.dumps(values), note, actor)
+        await conn.execute("UPDATE procurement_batches SET revision=revision+1 WHERE id=$1", record["id"])
+    elif action == "finalize":
+        if not orders:
+            raise OrderError("Нет отправленных заказов.")
+        if missing and body.get("allow_incomplete") is not True:
+            raise conflict("Не все рестораны отправили заказ. Подтвердите неполную сводную.")
+        snap = {"catalog":catalog,"orders":external(orders),"totals":totals(orders)}
+        await conn.execute("""UPDATE procurement_batches SET revision=revision+1,
+                     final_snapshot=$2::jsonb,finalized_at=now() WHERE id=$1""", record["id"], json.dumps(snap))
+    else:
+        raise ValueError()
+    return {"ok":True}
+
+
+ACTIONS = {"setup","form","submit","summary","adjust","finalize","export",
+           "supplier","supplier_export","configure","share"}
+
+
+@routes.post("/api/orders/{action}")
+async def handle(request):
+    action = request.match_info["action"]
+    if action not in ACTIONS:
+        return web.json_response({"error":"Действие не найдено."},status=404,headers=NO_CACHE)
+    auth = request.headers.get("Authorization", "")
+    if not auth.startswith("Bearer ") or not auth[7:].strip():
+        return web.json_response({"error":"Войдите в систему."},status=401,headers=NO_CACHE)
+    token = auth[7:].strip()
+    is_supplier = bool(re.fullmatch(r"order_[A-Za-z0-9_-]{43}",token))
+    if not is_supplier:
+        user, error = await get_auth_user(request)
+        if error or not user:
+            return web.json_response({"error":"Доступ запрещён."},status=403 if error=="fired" else 401,headers=NO_CACHE)
+    try:
+        # aiohttp's app limit is larger because other modules accept attachments.
+        raw = bytearray()
+        async for part in request.content.iter_chunked(16384):
+            raw.extend(part)
+            if len(raw) > 160000:
+                raise OrderError("Слишком большой запрос.",413)
+        body = json.loads(raw)
+        if not isinstance(body, dict):
+            raise ValueError()
+        async with db.get_pool(request.app).acquire() as conn:
+            async with conn.transaction():
+                if is_supplier:
+                    data = await supplier_operation(conn,token,action,body)
+                else:
+                    data = await operation(conn,user["user_id"],action,body)
+        if isinstance(data, bytes):
+            return web.Response(body=data,headers={**NO_CACHE,"Content-Disposition":"attachment; filename=wokker-order.xlsx"},
+                                content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        return web.json_response({"data":data},headers=NO_CACHE)
+    except OrderError as exc:
+        return web.json_response({"error":str(exc)},status=exc.status,headers=NO_CACHE)
+    except (ValueError, KeyError, TypeError, UnicodeError, RecursionError):
+        return web.json_response({"error":"Проверьте заполнение формы."},status=400,headers=NO_CACHE)

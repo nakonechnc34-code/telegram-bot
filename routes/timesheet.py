@@ -21,6 +21,8 @@ import hashlib
 from middleware.rate_limit import get_client_ip
 from utils.security import validate_login_data, verify_password, _check_rate_limit, _reset_rate_limit
 from routes.auth import _sync_get_user_by_login
+from routes.portal_access import role_for
+from utils.portal_policy import Scope, action_scope
 from utils.auth_helpers import _extract_token
 
 routes = web.RouteTableDef()
@@ -43,6 +45,15 @@ def _timesheet_role_allowed(user):
 
 def timesheet_allowed(user):
     return bool(user and _timesheet_role_allowed(user) and _sync_user_has_perm(user, "timesheet_access"))
+
+
+def portal_timesheet_allowed(user):
+    if not timesheet_allowed(user):
+        return False
+    role = role_for(user.get("position"), user.get("is_super_admin") is True)
+    return action_scope(role, "time.open") != Scope.NONE and (
+        operations_admin(user) or _is_tu(user)
+    )
 
 
 # Delegating platform entry to an ordinary admin must not delegate payroll,
@@ -363,11 +374,24 @@ async def handle_timesheet_restaurants(request):
     return web.json_response({"restaurants": rests}, headers={"Cache-Control": "no-store"})
 
 
-def _sync_timesheet_matrix(user_id, date_from, date_to, include_imports=False, include_edits=False):
+def _sync_timesheet_matrix(user_id, date_from, date_to, include_imports=False, include_edits=False, *, portal_restaurant=None):
     with get_conn() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            cur.execute("SELECT * FROM users WHERE user_id = %s", (user_id,))
+            if portal_restaurant is None:
+                cur.execute("SELECT * FROM users WHERE user_id = %s", (user_id,))
+            else:
+                cur.execute("SELECT * FROM users WHERE user_id = %s FOR SHARE", (user_id,))
             u = cur.fetchone()
+            if portal_restaurant is not None:
+                if not portal_timesheet_allowed(u):
+                    raise PermissionError()
+                cur.execute("""SELECT 1 FROM restaurants WHERE key=%s
+                    AND COALESCE(force_status, 'open') <> 'closed'
+                    AND lower(btrim(key)) NOT IN ('office','офис') AND lower(btrim(name)) <> 'офис'
+                    AND (%s OR territory_manager_id=%s) FOR SHARE""",
+                    (portal_restaurant, operations_admin(u), user_id))
+                if not cur.fetchone():
+                    raise PermissionError()
             if not u:
                 return []
 
@@ -375,10 +399,15 @@ def _sync_timesheet_matrix(user_id, date_from, date_to, include_imports=False, i
             is_tu = _is_tu(u)
             is_us = "управляющий сменой" in (u.get("position") or "").lower()
 
-            query = """SELECT u.user_id, u.full_name, u.position, u.restaurant_key AS main_restaurant_key,
-                       COALESCE(ir.hourly_rate, 0) AS rate, u.payment_type, r.name AS restaurant_name
+            payroll_columns = "" if portal_restaurant is not None else """,
+                       COALESCE(ir.hourly_rate, 0) AS rate, u.payment_type"""
+            rates_join = "" if portal_restaurant is not None else (
+                "LEFT JOIN timesheet_individual_rates ir ON ir.user_id=u.user_id"
+            )
+            query = f"""SELECT u.user_id, u.full_name, u.position, u.restaurant_key AS main_restaurant_key,
+                       r.name AS restaurant_name {payroll_columns}
                 FROM users u LEFT JOIN restaurants r ON u.restaurant_key = r.key
-                LEFT JOIN timesheet_individual_rates ir ON ir.user_id=u.user_id
+                {rates_join}
                 WHERE COALESCE(u.is_fired, FALSE) = FALSE
                   AND COALESCE(u.is_admin, FALSE) = FALSE
                   AND (r.key IS NULL OR (COALESCE(r.force_status, 'open') <> 'closed'
@@ -386,7 +415,7 @@ def _sync_timesheet_matrix(user_id, date_from, date_to, include_imports=False, i
                   AND u.login IS NOT NULL
                   """
             params = []
-            if not _is_hr_or_super(u):
+            if portal_restaurant is not None or not _is_hr_or_super(u):
                 query += " AND lower(btrim(COALESCE(u.position, ''))) <> 'тайный гость'"
                 query += " AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=u.user_id)"
             if is_us:
@@ -398,6 +427,17 @@ def _sync_timesheet_matrix(user_id, date_from, date_to, include_imports=False, i
             elif not network_access:
                 query += " AND u.user_id = %s"
                 params.append(user_id)
+            if portal_restaurant is not None:
+                # Read only assigned staff or staff with a recorded shift in the chosen restaurant.
+                query += """ AND (u.restaurant_key = %s OR EXISTS (
+                        SELECT 1 FROM timesheet_records t WHERE t.user_id=u.user_id AND t.restaurant_key=%s
+                        AND t.work_date BETWEEN %s::date AND %s::date
+                    ) OR EXISTS (
+                        SELECT 1 FROM attendance_import_days d WHERE d.user_id=u.user_id AND d.restaurant_key=%s
+                        AND d.work_date BETWEEN %s::date AND %s::date
+                    ))"""
+                params.extend((portal_restaurant, portal_restaurant, date_from, date_to,
+                               portal_restaurant, date_from, date_to))
             query += " ORDER BY r.name, u.full_name"
 
             cur.execute(query, params)

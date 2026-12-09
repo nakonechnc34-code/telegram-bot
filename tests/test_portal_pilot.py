@@ -50,11 +50,13 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
     async def scenario():
         with connect() as db, db.cursor() as cur:
             for migration in ("000_create_core_tables.sql", "002_create_sales_tables.sql",
-                              "023_sales_daily_plans.sql",
+                              "007_attendance_imports.sql", "011_timesheet_rounding_settings.sql",
+                              "012_timesheet_individual_rates.sql", "023_sales_daily_plans.sql",
                               "043_schedule.sql", "054_supplier_orders.sql", "055_procurement_item_blocks.sql"):
                 cur.execute((source / "database" / migration).read_text())
             cur.execute("ALTER TABLE news ADD COLUMN publish_at TIMESTAMPTZ")
             cur.execute("CREATE TABLE control_guest_identity_history (user_id BIGINT NOT NULL)")
+            cur.execute("ALTER TABLE timesheet_records ADD COLUMN restaurant_key TEXT, ADD COLUMN start_time TIME, ADD COLUMN end_time TIME")
             cur.execute("""INSERT INTO users(user_id,full_name,login,password_hash,position)
                 VALUES (1,'Тест УС','emp01',%s,'Управляющий сменой')""", (hash_password("test password"),))
             cur.execute("""INSERT INTO academy_courses(id,title,is_published) VALUES
@@ -77,7 +79,7 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
         (tmp_path / "hidden.txt").write_text("черновик")
         monkeypatch.setenv("WOKKER_PORTAL_PILOT", "1")
         monkeypatch.setenv("WOKKER_PORTAL_SESSION_SECRET", "8f" * 32)
-        for module in (auth, auth_helpers, session, portal_academy, academy, portal_staff, core, schedule_repository):
+        for module in (auth, auth_helpers, session, portal_academy, academy, portal_staff, core, schedule_repository, timesheet):
             monkeypatch.setattr(module, "get_conn", connect)
 
         monkeypatch.setattr(core, "_read_medbook_refs", lambda _cursor: ([], [], []))
@@ -115,6 +117,11 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
             week = {"monday": "2026-12-07"}
             assert (await client.get(schedule_page, headers=headers, allow_redirects=False)).status == 303
             assert (await client.post(schedule + "/overview", headers={**headers, "Authorization": "Bearer legacy"}, json=week)).status == 401
+            time_api = "/api/portal/timesheet"
+            time_page = "/portal-pilot/timesheet"
+            time_form = {"month":"2026-12", "restaurant":"my"}
+            assert (await client.get(time_page, headers=headers, allow_redirects=False)).status == 303
+            assert (await client.post(time_api + "/matrix", headers=headers, json=time_form)).status == 401
             form = {"login": "emp01", "password": "test password"}
             response = await client.post("/api/portal/login", headers=headers, json=form)
             assert response.status == 200, await response.text()
@@ -127,6 +134,7 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
                                            "connected_modules": {"academy": front, "orders": "/portal-pilot/orders", "staff": "/portal-pilot/employee"}}
             assert (await client.get(schedule_page, headers=signed_in, allow_redirects=False)).status == 303
             assert (await client.post(schedule + "/overview", headers=signed_in, json=week)).status == 403
+            assert (await client.post(time_api + "/matrix", headers=signed_in, json=time_form)).status == 403
             staff = "/api/portal/employee"
             assert (await client.get("/portal-pilot/employee", headers=headers, allow_redirects=False)).status == 303
             assert (await client.get("/portal-pilot/employee", headers=signed_in)).status == 200
@@ -194,6 +202,53 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
                                           json=payload)).status == 401
                 assert (await client.post(schedule + "/day/save", headers=signed_in, json=payload)).status == status
             assert (await client.post(schedule + "/settings", headers=signed_in, json={})).status == 403
+            assert (await client.post(time_api + "/matrix", headers=signed_in, json=time_form)).status == 403
+            with connect() as db, db.cursor() as cur:
+                cur.execute("""UPDATE users SET is_admin=TRUE,permissions='{"timesheet_access":true}' WHERE user_id=1;
+                    INSERT INTO users(user_id,full_name,login,position,restaurant_key) VALUES
+                        (31,'Свой повар','cook01','Жарщик','my'),
+                        (32,'Другой повар','cook02','Жарщик','other'),
+                        (33,'Закрытая роль','hidden01','Тайный гость','my'),
+                        (34,'Закрытая история','hidden02','Жарщик','my');
+                    INSERT INTO control_guest_identity_history VALUES (34);
+                    INSERT INTO timesheet_individual_rates(user_id,hourly_rate) VALUES (31,456);
+                    INSERT INTO timesheet_records(user_id,work_date,hours,restaurant_key) VALUES
+                        (31,'2026-12-07',8,'my'),(31,'2026-12-08',9,'my'),(31,'2026-12-09',7,'other'),
+                        (32,'2026-12-07',8,'other'),(33,'2026-12-07',8,'my'),(34,'2026-12-07',8,'my');
+                    INSERT INTO attendance_imports(date_from,date_to) VALUES ('2026-12-08','2026-12-08');
+                    INSERT INTO attendance_import_days(import_id,user_id,work_date,restaurant_key,status,worked_minutes)
+                    VALUES (1,31,'2026-12-08','my','work',425)""")
+            result = await client.get("/api/portal/workspace", headers=signed_in)
+            assert (await result.json())["connected_modules"]["time"] == time_page
+            assert "Только просмотр часов" in await (await client.get(time_page, headers=signed_in)).text()
+            allowed_restaurants = await client.post(time_api + "/restaurants", headers=signed_in, json={})
+            assert await allowed_restaurants.json() == {"restaurants":[{"key":"my","name":"Мой"}]}
+            matrix = await client.post(time_api + "/matrix", headers=signed_in, json=time_form)
+            assert matrix.status == 200, await matrix.text()
+            assert await matrix.json() == {"first":"2026-12-01", "last":"2026-12-31", "employees":[
+                {"name":"Свой повар","position":"Жарщик","days":{
+                    "2026-12-07":{"minutes":480,"status":"work","imported":False},
+                    "2026-12-08":{"minutes":425,"status":"work","imported":True}}}
+            ]}
+            assert (await client.post(time_api + "/matrix", headers=signed_in,
+                                      json={**time_form,"restaurant":"other"})).status == 403
+            assert (await client.post(time_api + "/matrix", headers=signed_in,
+                                      json={**time_form,"month":"2026-13"})).status == 400
+            assert (await client.post(time_api + "/matrix", headers={**signed_in,"Origin":"https://other.invalid"},
+                                      json=time_form)).status == 401
+            for excluded in ("save_cell", "export_excel", "approval/transition", "payment-registers"):
+                assert (await client.post(time_api + "/" + excluded, headers=signed_in, json=time_form)).status == 404
+            with connect() as db, db.cursor() as cur:
+                cur.execute("UPDATE users SET position='HR',permissions='{}' WHERE user_id=1")
+            hr_list = await client.post(time_api + "/restaurants", headers=signed_in, json={})
+            assert {row["key"] for row in (await hr_list.json())["restaurants"]} == {"my", "other"}
+            hr_matrix = await client.post(time_api + "/matrix", headers=signed_in, json=time_form)
+            assert hr_matrix.status == 200 and await hr_matrix.json() == await matrix.json()
+            with connect() as db, db.cursor() as cur:
+                cur.execute("UPDATE users SET position='Территориальный управляющий' WHERE user_id=1")
+            with connect() as db, db.cursor() as cur:
+                cur.execute("UPDATE users SET is_admin=FALSE,permissions='{}' WHERE user_id=1")
+            assert (await client.post(time_api + "/matrix", headers=signed_in, json=time_form)).status == 403
             with connect() as db, db.cursor() as cur:
                 cur.execute("SELECT restaurant_key,actor_id FROM schedule_day_history")
                 assert cur.fetchall() == [("my", 1)]
@@ -210,6 +265,7 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
             assert (await client.get(api + "/lessons/11/attachment?file=lesson.txt", headers=signed_in)).status == 404
             assert (await client.get("/api/portal/workspace", headers=signed_in)).status == 401
             assert (await client.post(schedule + "/overview", headers=signed_in, json=week)).status == 401
+            assert (await client.post(time_api + "/matrix", headers=signed_in, json=time_form)).status == 401
 
     try:
         asyncio.run(scenario())

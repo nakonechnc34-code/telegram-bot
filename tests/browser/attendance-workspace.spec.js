@@ -82,10 +82,10 @@ for(const width of [1440,390]){
     await openAttendanceNavigation(page);
     await page.locator('aside nav [data-page="5"]').click();
     await page.locator('[data-settings=general]').click();
-    await expect(page.locator('#workspace-general-status')).toContainText('Настройки доступны HR');
+    await expect(page.locator('#workspace-general-status')).toContainText('Изменять настройки может только супер-администратор.');
     await expect(page.locator('#workspace-general-form')).toBeHidden();
     await page.locator('[data-settings=options]').click();
-    await expect(page.locator('#workspace-options-status')).toContainText('Настройки доступны HR');
+    await expect(page.locator('#workspace-options-status')).toContainText('Изменять настройки может только супер-администратор.');
     await expect(page.locator('#workspace-options-form')).toBeHidden();
     await expect(page.locator('#rounding-form')).toBeHidden();
     await openAttendanceNavigation(page);

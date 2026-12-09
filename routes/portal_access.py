@@ -13,8 +13,7 @@ from utils.portal_policy import ACTIONS, GUEST, Role, Scope, SCOPE_RANK, action_
 
 routes = web.RouteTableDef()
 NAMES = {
-    "управляющий": Role.MANAGER, "управляющий рестораном": Role.MANAGER,
-    "управляющий ресторана": Role.MANAGER,
+    "управляющий сменой": Role.MANAGER,
     "территориальный управляющий": Role.TERRITORY,
     "hr": Role.HR, "hr-специалист": Role.HR, "hr специалист": Role.HR,
     "руководитель проекта": Role.PROJECT, "тайный гость": Role.GUEST,

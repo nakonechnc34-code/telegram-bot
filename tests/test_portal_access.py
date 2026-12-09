@@ -25,6 +25,9 @@ def test_catalog_is_editable_only_within_the_role_ceiling():
             p.clean_grants(val,Role.MANAGER)
     assert p.role_for(" HR‑специалист ")==Role.HR
     assert p.role_for("Специалист офиса")==Role.OTHER
+    assert p.role_for("Управляющий")==Role.OTHER
+    assert p.role_for("Территориальный управляющий")==Role.TERRITORY
+    assert p.role_for("Управляющий сменой")==Role.MANAGER
 
 
 @pytest.mark.skipif(not os.environ.get("PORTAL_TEST_DSN"),reason="isolated PostgreSQL required")
@@ -52,9 +55,9 @@ def test_owner_can_set_position_and_person_overrides_without_changing_original_r
             for _ in range(2):
                 c.execute((source/"database/056_portal_grants.sql").read_text())
             c.execute("""INSERT INTO positions (id,name) VALUES
-                (10,'Управляющий рестораном'),(11,'Тайный гость');
+                (10,'Управляющий сменой'),(11,'Тайный гость');
                 INSERT INTO users (user_id,full_name,position,is_super_admin)
-                 VALUES (1,'Владелец','Администратор',TRUE),(2,'Тест УС','Управляющий рестораном',FALSE),
+                 VALUES (1,'Владелец','Администратор',TRUE),(2,'Тест УС','Управляющий сменой',FALSE),
                         (3,'Тест гость','Тайный гость',FALSE);""")
         app=web.Application()
         app.add_routes(p.routes)
@@ -86,7 +89,7 @@ def test_owner_can_set_position_and_person_overrides_without_changing_original_r
             c.execute("SELECT COUNT(*) FROM portal_grants_history")
             assert c.fetchone()[0]==3
             c.execute("SELECT is_admin,position,permissions FROM users WHERE user_id=2")
-            assert c.fetchone()==(False,"Управляющий рестораном",{})
+            assert c.fetchone()==(False,"Управляющий сменой",{})
     try:
         asyncio.run(scenario())
     finally:

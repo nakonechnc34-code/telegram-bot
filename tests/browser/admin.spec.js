@@ -871,7 +871,7 @@ test('Create employee uses one accessible form and keeps values on a failed save
   const form=page.locator('#user-create-form'), modal=page.locator('#modal-box');
   await expect(modal.getByRole('heading',{name:'Добавить сотрудника'})).toBeVisible();
   await expect(form.getByLabel('ФИО')).toBeFocused();
-  await expect(form.getByLabel('Ресторан').locator('option')).toHaveCount(2);
+  await expect(form.locator('#user-restaurant').locator('option')).toHaveCount(3);
   await expect(form.getByLabel('Должность').locator('option')).toHaveCount(2);
   const button=modal.getByRole('button',{name:'Создать сотрудника'});
   await button.click();
@@ -885,7 +885,7 @@ test('Create employee uses one accessible form and keeps values on a failed save
   await expect(form.getByText(/получит доступ только к WOKKER CONTROL/)).toBeVisible();
   await form.getByLabel('Должность').selectOption({label:'Повар'});
   await expect(form.getByText(/получит доступ только к WOKKER CONTROL/)).toBeHidden();
-  await form.getByLabel('Ресторан').selectOption('demo');
+  await form.locator('#user-restaurant').selectOption('demo');
   await form.getByLabel('Дата трудоустройства').fill('2026-12-05');
   await form.getByLabel('Табельный номер').fill('1024');
   await form.getByLabel('Пароль').fill('sample-only-not-a-real-password');
@@ -897,7 +897,7 @@ test('Create employee uses one accessible form and keeps values on a failed save
   release();
   await expect(form.getByRole('alert')).toContainText('Табельный номер уже используется');
   await expect(form.getByLabel('ФИО')).toHaveValue('Тестов Алексей Петрович');
-  await expect(form.getByLabel('Ресторан')).toHaveValue('demo');
+  await expect(form.locator('#user-restaurant')).toHaveValue('demo');
   await form.getByLabel('Табельный номер').fill('1025');
   await button.click();
   await expect(form).toBeHidden();
@@ -959,4 +959,54 @@ test('Shared admin dialogs animate only when motion is allowed', async ({page})=
   await page.emulateMedia({reducedMotion:'reduce'});
   await add.click();
   await expect(modal).toHaveCSS('animation-name','none');
+});
+
+test('Office is available in employee create and edit but not sent as a restaurant key', async ({page})=>{
+  await login(page);
+  const employee={user_id:11,full_name:'Тестовый сотрудник',login:'test11',position:'Повар',
+    restaurant_key:'demo',restaurant_name:'Беляево',office_employee:false};
+  const calls=[];
+  await page.route('**/api/admin/users', r=>r.fulfill({json:{users:[employee]}}));
+  await page.route('**/api/admin/user/get', r=>r.fulfill({json:{user:employee}}));
+  await page.route('**/api/admin/restaurants', r=>r.fulfill({json:{restaurants:[
+    {key:'demo',name:'Беляево'},{key:'hq',name:'Офис'},{key:'old',name:'Закрытый',force_status:'closed'},
+  ]}}));
+  await page.route('**/api/admin/positions', r=>r.fulfill({json:{positions:[{name:'Повар'}]}}));
+  await page.route('**/api/admin/citizenships', r=>r.fulfill({json:{citizenships:[{id:7,name:'Россия'}]}}));
+  await page.route('**/api/admin/user/create', r=>{
+    calls.push(r.request().postDataJSON());
+    return r.fulfill({json:{ok:true}});
+  });
+  await page.route('**/api/admin/user/update', r=>{
+    const {updates}=r.request().postDataJSON();
+    calls.push(updates);
+    Object.assign(employee,updates,{restaurant_name:updates.restaurant_key?'Беляево':null});
+    return r.fulfill({json:{ok:true,user:employee}});
+  });
+
+  await page.locator('.nav-item[data-page="users"]').click();
+  await page.getByRole('button',{name:'Добавить',exact:true}).click();
+  const create=page.locator('#user-create-form');
+  const place=create.locator('#user-restaurant');
+  expect(await place.locator('option').allTextContents()).toEqual(['Не выбрано','Офис','Беляево']);
+  await place.selectOption({label:'Офис'});
+  await create.getByLabel('ФИО').fill('Работник офиса тестовый');
+  await create.getByLabel('Пароль').fill('fixture-password');
+  await page.getByRole('button',{name:'Создать сотрудника'}).click();
+  await expect(create).toBeHidden();
+  expect(calls[0]).toMatchObject({office_employee:true,restaurant_key:''});
+
+  await page.getByRole('button',{name:'Изменить',exact:true}).click();
+  await page.locator('#ed-restaurant').selectOption({label:'Офис'});
+  await page.locator('#ed-save').click();
+  await expect(page.locator('#ed-save')).toBeHidden();
+  expect(calls[1]).toMatchObject({office_employee:true,restaurant_key:''});
+  await expect(page.getByRole('cell',{name:'Офис',exact:true})).toBeVisible();
+
+  await page.getByRole('button',{name:'Изменить',exact:true}).click();
+  await expect(page.locator('#ed-restaurant option:checked')).toHaveText('Офис');
+  await page.locator('#ed-restaurant').selectOption({label:'Беляево'});
+  await page.locator('#ed-save').click();
+  await expect(page.locator('#ed-save')).toBeHidden();
+  expect(calls[2]).toMatchObject({office_employee:false,restaurant_key:'demo'});
 });

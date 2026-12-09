@@ -1,3 +1,4 @@
+from utils.auth_helpers import operations_admin
 """Read-only workspace data; reuse the SALES hourly report semantics."""
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -27,7 +28,7 @@ def _actor(cur, actor_id):
     if not actor or actor["is_fired"]:
         raise store.ScheduleForbidden()
     position = (actor["position"] or "").strip().casefold()
-    privileged = bool(actor["is_super_admin"] or (actor["is_admin"] and position == "hr"))
+    privileged = operations_admin(actor)
     if position == "тайный гость" or not (privileged or "территориальный" in position):
         raise store.ScheduleForbidden()
     return privileged
@@ -45,7 +46,7 @@ def restaurants(actor_id, monday):
                          AND (%s OR r.territory_manager_id=%s)
                        GROUP BY r.key,r.name,r.sort ORDER BY r.sort,r.name,r.key""",
                     (monday,monday+timedelta(days=6),privileged,actor_id))
-        return {"can_edit": not privileged, "restaurants": [dict(row) for row in cur.fetchall()]}
+        return {"can_edit": True, "restaurants": [dict(row) for row in cur.fetchall()]}
 
 
 def _forecast(cur, key, days, today):
@@ -123,7 +124,7 @@ def week(actor_id, key, monday, *, today=None):
             if not forecast[day]["complete"]:
                 warnings.append({"code":"incomplete_sales_history","date":day.isoformat()})
             output.append({"date":day,"revision":row["revision"] if row else 0,
-                           "shifts":visible,"can_edit":not privileged and not unavailable,
+                           "shifts":visible,"can_edit":not unavailable,
                            "open":period[0] if period else None,"close":period[1] if period else None,
                            "plan":plans.get(day),"forecast":forecast[day]})
             if period and not unavailable:
@@ -144,7 +145,7 @@ def week(actor_id, key, monday, *, today=None):
         if summary:
             warnings.extend(summary["warnings"])
         return {"restaurant":{"key":rest["key"],"name":rest["name"]},"monday":monday,
-                "can_edit":not privileged,"employees":employees,"roles":roles,
+                "can_edit":True,"employees":employees,"roles":roles,
                 "fot_percent":settings["fot_percent"] if settings else None,
                 "days":output,"summary":summary,"warnings":warnings}
 
@@ -165,7 +166,7 @@ def overview(actor_id,monday):
         rests = [dict(r) for r in cur.fetchall()]
         keys = [r["key"] for r in rests]
         if not keys:
-            return {"can_edit":not privileged,"restaurants":[]}
+            return {"can_edit":True,"restaurants":[]}
         cur.execute("""SELECT restaurant_key,weekday,open_minute,close_minute
                        FROM schedule_restaurant_hours WHERE restaurant_key=ANY(%s::text[])""",(keys,))
         hours = {(r["restaurant_key"],r["weekday"]):(r["open_minute"],r["close_minute"]) for r in cur.fetchall()}
@@ -226,4 +227,4 @@ def overview(actor_id,monday):
                            "fot":{"budget":summary["budget"],"scheduled_cost":summary["scheduled_cost"],
                                   "difference":summary["difference"],"scheduled_percent":summary["scheduled_percent"],
                                   "complete":saved_count==7} if summary else None})
-        return {"can_edit":not privileged,"restaurants":result}
+        return {"can_edit":True,"restaurants":result}

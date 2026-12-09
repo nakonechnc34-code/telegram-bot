@@ -213,7 +213,7 @@ def test_public_report_page_is_only_shell_and_has_security_headers():
 
 @pytest.mark.parametrize("role,scope,all_evidence",[
     ({"position":"HR","is_admin":True,"permissions":{"control_access":True}},None,True),
-    ({"position":"HR","is_admin":True,"permissions":{}},[],False),
+    ({"position":"HR","is_admin":True,"permissions":{}},None,True),
     ({"position":"HR","is_admin":True,"is_fired":True,"permissions":{"control_access":True}},[],False),
     ({"position":"УС","permissions":{"control_access":True,"control_view_all":True}},["a"],False),
     ({"position":"Кассир","permissions":{"control_access":True}},[],False),
@@ -224,8 +224,8 @@ def test_completed_report_permission_matrix(role,scope,all_evidence):
     assert asyncio.run(control.completed_report_scope(user))==scope
     assert control.completed_report_task_view(user) is all_evidence
     if role["position"]=="HR" and all_evidence:
-        assert asyncio.run(control.restaurant_scope(user))==["a"]
-        assert not control.task_manager(user)
+        assert asyncio.run(control.restaurant_scope(user)) is None
+        assert control.task_manager(user)
 
 
 @pytest.mark.parametrize("role,scope,manager",[

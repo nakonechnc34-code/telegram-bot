@@ -39,6 +39,8 @@ async def _dispatch(request, action):
         if not isinstance(body,dict):
             raise store.ScheduleInvalid("Некорректный запрос")
         if action.startswith("settings_"):
+            if user.get("is_super_admin") is not True:
+                raise store.ScheduleForbidden()
             key = body.get("restaurant_key")
             if key is not None and (not isinstance(key,str) or not key or len(key)>200):
                 raise store.ScheduleInvalid("Некорректный ресторан")
@@ -62,6 +64,7 @@ async def _dispatch(request, action):
         actor = user["user_id"]
         if action=="overview":
             result = await _run(workspace.overview,actor,day)
+            result["can_configure"] = user.get("is_super_admin") is True
         elif action=="restaurants":
             result = await _run(workspace.restaurants,actor,day)
         else:

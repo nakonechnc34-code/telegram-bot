@@ -13,7 +13,7 @@ from config import (
     CACHE_TTL_RESTAURANTS, CACHE_TTL_MEDBOOK_REF, CACHE_TTL_NEWS
 )
 from utils.auth_helpers import (
-    get_admin_user, get_auth_user, denied, require_perm, _is_hr_or_super, _is_tu, _sync_get_tu_rests, admin_panel_allowed
+    get_admin_user, get_auth_user, denied, require_perm, _is_hr_or_super, _is_tu, _sync_get_tu_rests, admin_panel_allowed, operations_admin
 )
 from utils.security import hash_password, verify_password
 from routes.medbooks import (
@@ -78,7 +78,7 @@ def _sync_bootstrap(user_id):
             is_hr = _is_hr_or_super(user)
             is_tu = "территориальный" in pos_lower
             is_us = "управляющий сменой" in pos_lower
-            can_see_team = is_hr or is_tu or is_us
+            can_see_team = operations_admin(user) or is_tu or is_us
 
             team_rows = []
             if can_see_team:
@@ -382,7 +382,7 @@ async def handle_admin_restaurant_integrations(request):
     admin, err = await get_admin_user(request)
     if err:
         return denied(err)
-    if not _is_hr_or_super(admin) or require_perm(admin, "restaurant_edit") is not None:
+    if admin.get("is_super_admin") is not True:
         return web.json_response({"error": "forbidden"}, status=403, headers=headers)
     try:
         body = await request.json()

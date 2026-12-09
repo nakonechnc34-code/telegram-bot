@@ -29,7 +29,8 @@ from routes.control import control_allowed, restaurant_scope
 
 @pytest.mark.parametrize(("role", "expected_scope", "editor"), [
     ({"is_super_admin": True}, None, True),
-    ({"position": "HR", "is_admin": True}, ["a"], True),
+    ({"position": "HR", "is_admin": True}, None, True),
+    ({"position": "Руководитель проекта", "is_admin": True}, None, True),
     ({"position": "Администратор", "is_admin": True}, ["a"], True),
     ({"position": "Территориальный управляющий"}, None, False),
     ({"position": "УС", "is_admin": True}, ["a"], False),
@@ -56,7 +57,6 @@ def test_us_cannot_inherit_network_scope():
     assert asyncio.run(restaurant_scope(user)) == ["a"]
 
 @pytest.mark.parametrize("role", [
-    {"position":"HR","is_admin":True},
     {"position":"Администратор","is_admin":True},
     {"position":"Территориальный управляющий"},
     {"position":"УС"},

@@ -474,7 +474,7 @@ def test_rounding_settings_rejects_invalid_payload(monkeypatch, body):
     run.assert_not_awaited()
 
 
-@pytest.mark.parametrize("role", [{"is_super_admin": True}, {"is_admin": True, "position": "HR"}])
+@pytest.mark.parametrize("role", [{"is_super_admin": True}, {"is_admin": True, "position": "HR"}, {"is_admin": True, "position": "Руководитель проекта"}])
 def test_rounding_settings_read_write_and_conflict(monkeypatch, role):
     user = {"user_id": 42, **role}
     monkeypatch.setattr(timesheet, "_timesheet_user", AsyncMock(return_value=(user, None)))
@@ -488,12 +488,16 @@ def test_rounding_settings_read_write_and_conflict(monkeypatch, role):
     response = asyncio.run(timesheet.handle_timesheet_rounding(req))
     assert response.status == 200
     assert response.headers["Cache-Control"] == "no-store"
-    assert json.loads(response.body) == current
+    assert json.loads(response.body) == {**current, "can_manage": role.get("is_super_admin") is True}
     run.assert_awaited_with(timesheet._sync_rounding_settings, user, None)
     body = {"step_minutes": 15, "revision": 0}
     response = asyncio.run(timesheet.handle_timesheet_rounding(request(body)))
+    if role.get("is_super_admin") is not True:
+        assert response.status == 403
+        assert run.await_count == 1
+        return
     assert response.status == 200
-    assert json.loads(response.body) == changed
+    assert json.loads(response.body) == {**changed, "can_manage": True}
     run.assert_awaited_with(timesheet._sync_rounding_settings, user, body)
     assert asyncio.run(timesheet.handle_timesheet_rounding(request(body))).status == 409
 

@@ -48,6 +48,8 @@
         sessionStorage.removeItem('wokker_sales_report');
         state.reportIndex = null;
         state.token = null;
+        state.canEnterSalesTurnover = false;
+        document.querySelector('[data-view="manual-turnover"]')?.setAttribute('hidden','');
         executiveCardValues.clear();
         executiveReviewedAlerts.clear();
         document.getElementById('executive-search-dialog')?.close();
@@ -346,10 +348,10 @@
     const hasChannelActivity=item=>item!=null&&(item.has_activity===true||item.checks>0||(item.sales!=null&&item.sales!==0));
     function syncExecutiveChannelFilter(){DOM.workspace.dataset.salesView=state.view;
         if(state.view!=='overview')overviewChoiceFilters.forEach(filter=>filter.close());
-        const headings={overview:['Обзор продаж','Оперативная аналитика товарооборота сети'],restaurants:['Паспорт эффективности','Сравнение ресторанов по чекам, среднему чеку и вкладу в территорию'],plans:['Выполнение плана','Цели продаж и отклонения по ресторанам'],factors:['Факторы изменения ТО','Разложение изменения выручки на количество чеков и средний чек'],channels:['Эффективность каналов','Зал и доставка: вклад в изменение продаж'],deviations:['Контроль отклонений','Приоритеты для территориального управляющего'],reports:['Отчёты','Быстрый доступ к рабочей аналитике'],ratings:['Рейтинг продаж','Продажи в штуках по ресторанам'],settings:['Настройки','Подключение iiko, каналы продаж и получатели отчёта'],discounts:['Скидки','Сумма и доля скидок']};
+        const headings={overview:['Обзор продаж','Оперативная аналитика товарооборота сети'],restaurants:['Паспорт эффективности','Сравнение ресторанов по чекам, среднему чеку и вкладу в территорию'],plans:['Выполнение плана','Цели продаж и отклонения по ресторанам'],factors:['Факторы изменения ТО','Разложение изменения выручки на количество чеков и средний чек'],channels:['Эффективность каналов','Зал и доставка: вклад в изменение продаж'],deviations:['Контроль отклонений','Приоритеты для территориального управляющего'],reports:['Отчёты','Быстрый доступ к рабочей аналитике'],ratings:['Рейтинг продаж','Продажи в штуках по ресторанам'],'manual-turnover':['Ручной товарооборот','Фактические суммы, внесённые вручную'],settings:['Настройки','Подключение iiko, каналы продаж и получатели отчёта'],discounts:['Скидки','Сумма и доля скидок']};
         const heading=headings[state.view];if(heading){document.getElementById('v47-page-title').textContent=heading[0];document.getElementById('v47-page-subtitle').textContent=heading[1];}
-        document.getElementById('sales-mobile-filter-toggle').hidden=['reports','ratings'].includes(state.view);
-        document.getElementById('btn-export').hidden=state.view==='ratings';
+        document.getElementById('sales-mobile-filter-toggle').hidden=['reports','ratings','manual-turnover'].includes(state.view);
+        document.getElementById('btn-export').hidden=['ratings','manual-turnover'].includes(state.view);
         if(state.view!=='overview'){document.querySelector('.v47-page-actions .v47-workspace-select')?.remove();document.querySelector('.v47-page-actions #executive-customize')?.remove();}document.getElementById('sales-channel-field').hidden=!executiveChannelViews.has(state.view);document.getElementById('sales-territory-field').hidden=!(executiveChannelViews.has(state.view)||state.view==='plans');}
     let liveTurnoverTimer, liveTurnoverController;
     function cancelLiveTurnover() {
@@ -451,6 +453,7 @@
         const exportButton=document.getElementById('btn-export');
         if(state.view==='reports' && state.reportIndex!==null)return;
         if(state.view==='ratings'){renderRatingBoard();return;}
+        if(state.view==='manual-turnover'){renderManualTurnover();return;}
         if(state.view==='settings'){await loadOrderTypeSettings();return;}
         if(state.view==='plans'){await renderExecutivePlans();return;}
         executiveChartCleanup?.();
@@ -1870,6 +1873,96 @@
         commit.addEventListener('click',()=>run(true));
     }
 
+    function renderManualTurnover() {
+        if (!state.canEnterSalesTurnover) {
+            DOM.content.replaceChildren();
+            return;
+        }
+        const today = new Intl.DateTimeFormat('en-CA', {timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+        DOM.content.innerHTML = `<section class="panel sales-manual-panel">
+            <h2>Ввод фактической выручки</h2>
+            <p class="section-note">Отдельный журнал за день. Ручная сумма не заменяет данные iiko и пока не включается в сводки или план-факт.</p>
+            <form class="sales-manual-form">
+                <label>Учётный день (МСК)<input type="date" name="day" class="form-input" required max="${today}" value="${today}"></label>
+                <label>Ресторан<select name="restaurant" class="form-input" required disabled></select></label>
+                <p class="sales-manual-note" data-source></p>
+                <label>Чистый товарооборот, ₽<input class="form-input" name="amount" inputmode="decimal" maxlength="15" placeholder="Например, 52143,90" required disabled></label>
+                <label>Основание<textarea name="note" class="form-input" rows="2" maxlength="300" required disabled placeholder="Например, по итоговой сверке за день"></textarea></label>
+                <div class="sales-manual-actions"><button type="submit" class="btn btn-primary" disabled>Сохранить сумму</button>
+                <button type="button" class="btn btn-secondary" data-reload>Обновить день</button></div>
+                <p class="sales-manual-note" role="status" aria-live="polite"></p>
+            </form>
+        </section>`;
+        const form=DOM.content.querySelector('.sales-manual-form'), fields=form.elements;
+        const day=fields.day, restaurant=fields.restaurant, amount=fields.amount, note=fields.note;
+        const save=form.querySelector('button[type="submit"]'), status=form.querySelector('[role="status"]');
+        const source=form.querySelector('[data-source]'), reload=form.querySelector('[data-reload]');
+        let rows=[], generation=0, controller, loading=false, saving=false;
+        const selected=()=>rows.find(item=>item.key===restaurant.value);
+        const current=()=>form.isConnected && state.view==='manual-turnover';
+        const enableFields=()=>{
+            const editable=Boolean(selected())&&!loading&&!saving;
+            day.disabled=saving;
+            restaurant.disabled=loading||saving||!rows.length;
+            reload.disabled=loading||saving;
+            save.disabled=amount.disabled=note.disabled=!editable;
+        };
+        function showSelection() {
+            const row=selected();
+            amount.value=row?.amount??'';
+            note.value='';
+            source.textContent=row
+                ? (row.amount==null?'Ручной суммы пока нет.':'Последняя ручная запись: '+row.amount.replace('.',',')+' ₽. Основание: '+row.note+'.')
+                    +(row.has_sales?' В Sales уже есть выручка из основного источника. Она не изменится.':' В основном источнике нет загруженных строк за этот день.')
+                : '';
+            enableFields();
+        }
+        async function loadDay(preferred='', message='') {
+            controller?.abort();
+            const call=++generation;
+            rows=[];
+            loading=false;
+            restaurant.replaceChildren(new Option('Выберите ресторан',''));
+            showSelection();
+            if (!day.value || !day.checkValidity()) {status.textContent='Выберите дату не позднее сегодняшней.';return;}
+            loading=true;
+            enableFields();
+            status.textContent='Загружаем рестораны…';
+            controller=new AbortController();
+            try {
+                const res=await apiFetch('/api/sales/manual-turnover?day='+encodeURIComponent(day.value),{signal:controller.signal});
+                if(!current()||call!==generation)return;
+                rows=res.restaurants||[];
+                restaurant.replaceChildren(new Option('Выберите ресторан',''),...rows.map(row=>new Option(row.name,row.key)));
+                if(rows.some(row=>row.key===preferred))restaurant.value=preferred;
+                status.textContent=message||(rows.length?'':'Нет открытых ресторанов в доступном списке.');
+            } catch(error) {
+                if(current()&&call===generation&&error.name!=='AbortError') status.textContent=error.message;
+            } finally {
+                if(current()&&call===generation){loading=false;showSelection();}
+            }
+        }
+        day.addEventListener('change',()=>loadDay(restaurant.value));
+        restaurant.addEventListener('change',showSelection);
+        reload.addEventListener('click',()=>loadDay(restaurant.value));
+        form.addEventListener('submit',async event=>{
+            event.preventDefault();
+            const row=selected();
+            if(!row||saving||loading)return;
+            saving=true;
+            enableFields();
+            status.textContent='Сохраняем…';
+            try {
+                const res=await apiFetch('/api/sales/manual-turnover',{method:'POST',
+                    body:JSON.stringify({day:day.value,restaurant_key:row.key,amount:amount.value.trim(),note:note.value.trim(),revision:row.revision})});
+                if(current()&&res.success){saving=false;await loadDay(row.key,'Ручная сумма сохранена. Данные iiko не изменились.');}
+            } catch(error) {
+                if(current())status.textContent=error.message;
+            } finally {saving=false;if(current())enableFields();}
+        });
+        loadDay();
+    }
+
     async function loadOrderTypeSettings() {
         let paymentCard=document.getElementById('sales-settings-payments');
         if(!paymentCard){
@@ -2924,6 +3017,8 @@
         try {
             const meRes = await apiFetch('/api/sales/me', {method:'POST',body:'{}'});
             state.canCheckIiko=meRes.can_check_iiko===true;
+            state.canEnterSalesTurnover=meRes.can_enter_sales_turnover===true;
+            document.querySelector('[data-view="manual-turnover"]').hidden=!state.canEnterSalesTurnover;
             document.querySelector('.side-nav [data-view="ratings"]').hidden=false;
             state.canPreviewIiko=meRes.can_preview_iiko===true;
             state.iikoRestaurantKeys=Array.isArray(meRes.iiko_restaurant_keys)?meRes.iiko_restaurant_keys:[];

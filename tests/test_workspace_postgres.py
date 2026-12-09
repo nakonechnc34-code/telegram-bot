@@ -3,6 +3,7 @@ import asyncio
 import json
 import os
 import uuid
+from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, closing
 from threading import Barrier
@@ -60,6 +61,7 @@ def workspace_db(monkeypatch):
                   (7,'Former staff','Cook','a','aaa07',false,false,true,'{}','{}');
                 ALTER TABLE users ADD COLUMN citizenship_id integer;
                 """)
+            cur.execute((Path(__file__).parents[1] / "database/052_admin_office_employee.sql").read_text())
         for module in (content, core, medbooks):
             monkeypatch.setattr(module, "get_conn", connect)
         monkeypatch.setattr(medbooks, "_sync_get_medbook_refs", lambda: ([], [], []))
@@ -271,3 +273,55 @@ def test_medbook_citizenship_rules_postgres(workspace_db, monkeypatch):
         "user_id": 4, "medbook": {"tests": {"1": "01.01.2099", "2": "01.01.2000"}},
     }))).status == 200
     assert card(4)["status"] == "ok" and card(4)["validity_months"] is None
+
+
+def test_office_assignment_is_admin_only_and_preserves_legacy(workspace_db, monkeypatch):
+    monkeypatch.setattr(users, "get_conn", workspace_db)
+    with workspace_db() as conn, conn.cursor() as cur:
+        cur.execute("""ALTER TABLE restaurants ADD COLUMN force_status text DEFAULT 'open';
+            INSERT INTO restaurants(key,name) VALUES ('hq','Офис');
+            CREATE TABLE citizenships(id serial PRIMARY KEY,name text);
+            CREATE SEQUENCE user_id_seq START 10;
+            ALTER TABLE users ALTER COLUMN user_id SET DEFAULT nextval('user_id_seq');
+            ALTER TABLE users ADD COLUMN password_hash text, ADD COLUMN personnel_number text,
+                ADD COLUMN phone text, ADD COLUMN birth_date text, ADD COLUMN is_certified boolean,
+                ADD COLUMN created_at text, ADD COLUMN last_seen_at text, ADD COLUMN fired_at text,
+                ADD COLUMN fired_by text, ADD COLUMN hire_date text, ADD COLUMN payment_type text;
+            UPDATE users SET restaurant_key = 'hq' WHERE user_id = 5;""")
+        migration = (Path(__file__).parents[1] / "database/052_admin_office_employee.sql").read_text()
+        cur.execute(migration)  # Idempotent on an already migrated database, including legacy Office.
+    superadmin(monkeypatch, users)
+    payload = {"full_name":"Работник Офиса Тестовый","password":"fixture-password","office_employee":True}
+    created = asyncio.run(users.handle_admin_user_create(req(payload)))
+    assert created.status == 200
+    user = json.loads(created.text)["user"]
+    uid = user["user_id"]
+    assert user["office_employee"] is True and user["restaurant_key"] == ""
+    assert asyncio.run(users.handle_admin_user_create(req({**payload,"restaurant_key":"a"}))).status == 400
+    assert asyncio.run(users.handle_admin_user_create(req({**payload,"office_employee":"true"}))).status == 400
+    assert asyncio.run(users.handle_admin_user_create(req({**payload,"office_employee":False,"restaurant_key":"hq"}))).status == 400
+    record = asyncio.run(users.handle_admin_user_get(req({"user_id":uid})))
+    data = json.loads(record.text)["user"]
+    assert data["office_employee"] is True and data["restaurant_name"] is None
+    assert users._sync_get_user_by_id(5)["office_employee"] is True
+    assert users._sync_update_user(5, {"full_name":"Тестовый сотрудник"}) is None
+    assert read(workspace_db, "SELECT restaurant_key FROM users WHERE user_id=5") == [("hq",)]
+    assert users._sync_update_user(uid, {"restaurant_key":"a"}) == "office_employee_requires_no_restaurant"
+    # Invalid role change must not leave the location half-applied.
+    assert users._sync_update_user(uid, {"office_employee":False,"restaurant_key":"a","guest_control_access":True}) == "invalid_guest_control_access"
+    assert read(workspace_db, f"SELECT office_employee,restaurant_key FROM users WHERE user_id={uid}") == [(True,"")]
+    assert users._sync_update_user(uid, {"office_employee":False,"restaurant_key":"a"}) is None
+    assert users._sync_get_user_by_id(uid)["restaurant_key"] == "a"
+    assert users._sync_update_user(uid, {"office_employee":True}) is None
+    assert users._sync_get_user_by_id(uid)["restaurant_key"] == ""
+    assert read(workspace_db, "SELECT key FROM restaurants ORDER BY key") == [("a",),("b",),("hq",)]
+
+    actor = {"user_id":42,"position":"Территориальный управляющий","is_admin":True,
+             "is_super_admin":False,"permissions":{"users_create":True,"users_edit":True}}
+    monkeypatch.setattr(users, "get_admin_user", AsyncMock(return_value=(actor,None)))
+    monkeypatch.setattr(users, "_sync_get_tu_rests", lambda uid: ["a"])
+    denied_create = asyncio.run(users.handle_admin_user_create(req(payload)))
+    assert denied_create.status == 403
+    denied_update = asyncio.run(users.handle_admin_user_update(req({"user_id":4,"updates":{"office_employee":True}})))
+    assert denied_update.status == 403
+    assert users._sync_get_user_by_id(4)["restaurant_key"] == "a"

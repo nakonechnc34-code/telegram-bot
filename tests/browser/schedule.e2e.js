@@ -14,7 +14,7 @@ async function rpc(page,route,body){
   return {status:r.status,data:await r.json()};
  },{route,body});
 }
-test('real PostgreSQL: TU saves shift and weekly FOT, HR reads, scope and conflict enforced',async({page,browser})=>{
+test('real PostgreSQL: TU scope, HR and project lead can edit shifts but not settings',async({page,browser})=>{
  await login(page,'sch01');
  await expect(page.locator('.restaurant-select')).toHaveCount(1);
  await expect(page.locator('.restaurant-select')).toContainText('Тест А1');
@@ -43,16 +43,24 @@ test('real PostgreSQL: TU saves shift and weekly FOT, HR reads, scope and confli
  expect(result.data.data.days[0].revision).toBe(1);
  const stale=await rpc(page,'day/save',{restaurant_key:'schedule-ci-a',date:monday,revision:0,shifts:[]});
  expect(stale.status).toBe(409);
- const hr=await browser.newPage();
- try{
-  await login(hr,'sch03');
-  await hr.locator('.restaurant-select').filter({hasText:'Тест А1'}).click();
-  await expect(hr.locator('#workspace')).toHaveAttribute('aria-busy','false');
-  await hr.locator('.day').first().click();
-  await expect(hr.locator('.shift-bar')).toHaveCount(1);
-  await expect(hr.locator('#add')).toBeDisabled();
-  await expect(hr.locator('#save')).toBeDisabled();
-  const denied=await rpc(hr,'day/save',{restaurant_key:'schedule-ci-a',date:monday,revision:1,shifts:[]});
-  expect(denied.status).toBe(403);
- }finally{await hr.close()}
+ for (const [loginName, revision] of [['sch03', 1], ['sch05', 2]]) {
+  const ops=await browser.newPage();
+  try{
+   await login(ops,loginName);
+   await expect(ops.locator('.restaurant-select')).toHaveCount(2);
+   await ops.locator('.restaurant-select').filter({hasText:'Тест А1'}).click();
+   await expect(ops.locator('#workspace')).toHaveAttribute('aria-busy','false');
+   await ops.locator('.day').first().click();
+   if(revision===1)await expect(ops.locator('.shift-bar')).toHaveCount(1);
+   await expect(ops.locator('#add')).toBeEnabled();
+   await expect(ops.locator('#nav-settings')).toBeHidden();
+   const work=await rpc(ops,'week',{monday,restaurant_key:'schedule-ci-a'});
+   const previous=result.data.data.days[0].shifts;
+   const update=await rpc(ops,'day/save',{restaurant_key:'schedule-ci-a',date:monday,revision,shifts:revision===1?[]:previous});
+   expect(work.status).toBe(200);
+   expect(update.status).toBe(200);
+   const denied=await rpc(ops,'settings/company/save',{revision:0,roles:[]});
+   expect(denied.status).toBe(403);
+  }finally{await ops.close()}
+ }
 });

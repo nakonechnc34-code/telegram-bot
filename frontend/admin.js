@@ -133,7 +133,7 @@ function isHR() {
     if (ME.is_hr) return true;
     return String(ME.position || '').trim().toUpperCase() === 'HR';
 }
-function canPublish() { return isSuperAdmin() || isHR(); }
+function canPublish() { return isSuperAdmin() || ME?.operations_delegate === true || isHR(); }
 function workspaceAssignedPermission(permissions, key) {
     let p=permissions;
     if(typeof p==='string'){try{p=JSON.parse(p);}catch(_){return false;}}
@@ -148,6 +148,7 @@ function hasPerm(perm) {
     if (['admin_access','academy_access','academy_edit','sales_access','timesheet_access','control_access','control_view_all','control_manage','control_receipts_view'].includes(perm)) {
         return ['role','direct'].includes(workspacePermissionCell(ME,perm));
     }
+    if (ME.operations_delegate === true) return ['role','direct'].includes(workspacePermissionCell(ME,perm));
     if (ME.is_super_admin || isHR()) return true;
     return workspaceAssignedPermission(ME.permissions,perm);
 }
@@ -249,7 +250,7 @@ async function checkAdminAndLoad() {
         const loginEl = $('admin-login'); if (loginEl) loginEl.textContent = '@' + (ME.login || '');
         const roleEl = $('admin-role');
         if (roleEl) {
-            roleEl.textContent = ME.is_super_admin ? 'Супер-админ' : isHR() ? 'HR' : 'Админ';
+            roleEl.textContent = ME.is_super_admin ? 'Супер-админ' : isHR() ? 'HR' : ME.operations_delegate ? 'Руководитель проекта' : 'Админ';
             roleEl.className = 'badge-role ' + (ME.is_super_admin ? 'super' : isHR() ? 'hr' : 'regular');
         }
         const adminsNav = $('nav-admins'); if (adminsNav) adminsNav.style.display = ME.is_super_admin ? 'flex' : 'none';
@@ -576,7 +577,9 @@ async function loadUsers(options = {}) {
             const restaurants = new Map();
             for (const user of all.users || []) {
                 if (user.position) positions.set(user.position, user.position);
-                if (user.restaurant_key && user.restaurant_name) {
+                if (user.office_employee) {
+                    restaurants.set(OFFICE_ASSIGNMENT, 'Офис');
+                } else if (user.restaurant_key && user.restaurant_name) {
                     restaurants.set(user.restaurant_key, user.restaurant_name);
                 }
             }
@@ -596,7 +599,7 @@ async function loadUsers(options = {}) {
             updateReset();
 
             const matchingFilters = user => (!position || user.position === position)
-                && (!restaurantKey || user.restaurant_key === restaurantKey);
+                && (!restaurantKey || (user.office_employee ? OFFICE_ASSIGNMENT : user.restaurant_key) === restaurantKey);
             const users = (data.users || []).filter(matchingFilters);
             resultCount.textContent = `Показано: ${users.length} из ${(all.users || []).length}`;
             const tbody = table;
@@ -607,7 +610,7 @@ async function loadUsers(options = {}) {
                         <td>${u.login ? esc(u.login) : '<span class="tag">нет</span>'}</td>
                         <td><div class="name-cell"><div class="avatar" style="background:${getAvatarGradient(i)}">${esc((u.full_name||'?').charAt(0).toUpperCase())}</div><button type="button" class="workspace-record-link" data-user-card="${i}">${esc(u.full_name||'—')}</button></div></td>
                         <td>${esc(u.position||'—')}</td>
-                        <td>${esc(u.restaurant_name||'—')}</td>
+                        <td>${esc(employeeAssignmentLabel(u))}</td>
                         <td><span class="tag tag--amber">Уволен</span></td>
                         <td>
                             <div style="display:flex; gap:8px; white-space:nowrap;">
@@ -632,7 +635,7 @@ async function loadUsers(options = {}) {
                         </div>
                     </td>
                     <td>${esc(u.position||'—')}</td>
-                    <td>${esc(u.restaurant_name||'—')}</td>
+                    <td>${esc(employeeAssignmentLabel(u))}</td>
                     <td><span class="tag ${u.is_fired ? 'tag--amber' : 'tag--green'}">${u.is_fired ? 'Уволен' : 'Активен'}</span></td>
                     <td>
                         <div style="display:flex; gap:8px; white-space:nowrap;">
@@ -671,7 +674,7 @@ function openWorkspaceUserCard(user) {
     const payment = user.payment_type === 'fixed' ? 'Фиксированный оклад' : user.payment_type === 'hourly' ? 'Почасовая' : '—';
     openModal('Карточка сотрудника',
         `<div class="workspace-record-header"><div class="workspace-record-avatar">${esc((user.full_name || '?').charAt(0).toUpperCase())}</div><div><h3>${esc(user.full_name || '—')}</h3><p>${esc(user.position || 'Должность не указана')}</p></div><span class="tag ${isFired ? 'tag--amber' : 'tag--green'}">${status}</span></div>
-        <h4 class="workspace-record-section">Основные сведения</h4>${workspaceCardFields([['Логин',user.login],['Табельный номер',user.personnel_number],['Должность',user.position],['Ресторан',user.restaurant_name],['Тип оплаты',payment],['Дата трудоустройства',user.hire_date]])}
+        <h4 class="workspace-record-section">Основные сведения</h4>${workspaceCardFields([['Логин',user.login],['Табельный номер',user.personnel_number],['Должность',user.position],['Место работы',employeeAssignmentLabel(user)],['Тип оплаты',payment],['Дата трудоустройства',user.hire_date]])}
         ${user.restaurant_key ? '<button class="btn btn--outline" type="button" id="workspace-user-restaurant">Открыть ресторан →</button>' : ''}
         ${canLinkMedbook ? '<button class="btn btn--outline" type="button" id="workspace-user-medbook">Медкнижка →</button>' : ''}`,
         `<button class="btn btn--ghost" onclick="closeModal()">Закрыть</button>${canEdit ? '<button type="button" class="btn btn--primary" id="workspace-user-edit">Редактировать</button>' : ''}`, {wide:true,drawer:true});
@@ -687,6 +690,17 @@ function openWorkspaceUserCard(user) {
         if (!valid()) return;
         closeModal(); navigate('restaurants', {restaurantKey:user.restaurant_key});
     });
+}
+
+const OFFICE_ASSIGNMENT = '__wokker_employee_office__';
+function canAssignOfficeEmployee() {
+    return isSuperAdmin() || isHR() || !String(ME?.position || '').toLocaleLowerCase('ru').includes('территориальный');
+}
+function employeeOfficeOption(selected = false) {
+    return canAssignOfficeEmployee() ? `<option value="${OFFICE_ASSIGNMENT}" ${selected ? 'selected' : ''}>Офис</option>` : '';
+}
+function employeeAssignmentLabel(user) {
+    return user.office_employee ? 'Офис' : (user.restaurant_name || '—');
 }
 
 async function openAddUser() {
@@ -724,7 +738,7 @@ async function openAddUser() {
                     <h4 id="user-create-work"><span aria-hidden="true">02</span> Работа</h4>
                     <div class="user-create-pair">
                         <div class="form-group"><label for="user-position">Должность</label><select class="form-select" id="user-position">${positions.map(p=>`<option value="${esc(p.name)}">${esc(p.name)}</option>`).join('')}</select></div>
-                        <div class="form-group"><label for="user-restaurant">Ресторан</label><select class="form-select" id="user-restaurant"><option value="">Не выбран</option>${restaurants.map(r=>`<option value="${esc(r.key)}">${esc(r.name)}</option>`).join('')}</select></div>
+                        <div class="form-group"><label for="user-restaurant">Место работы (ресторан или офис)</label><select class="form-select" id="user-restaurant"><option value="">Не выбрано</option>${employeeOfficeOption()}${restaurants.map(r=>`<option value="${esc(r.key)}">${esc(r.name)}</option>`).join('')}</select></div>
                         <div class="form-group"><label for="user-hire">Дата трудоустройства</label><input class="form-input" id="user-hire" type="date"></div>
                         <div class="form-group"><label for="user-persnum">Табельный номер</label><input class="form-input" id="user-persnum" autocomplete="off" placeholder="Например: 1024"></div>
                     </div>
@@ -770,7 +784,9 @@ async function openAddUser() {
             await api('/api/admin/user/create', {
                 full_name: fn, password: pw, phone: $('user-phone').value.trim(),
                 birth_date: $('user-birth').value.trim(), position: $('user-position').value,
-                restaurant_key: $('user-restaurant').value, citizenship_id: $('user-citizen').value,
+                restaurant_key: $('user-restaurant').value === OFFICE_ASSIGNMENT ? '' : $('user-restaurant').value,
+                ...($('user-restaurant').value === OFFICE_ASSIGNMENT ? {office_employee: true} : {}),
+                citizenship_id: $('user-citizen').value,
                 hire_date: $('user-hire').value, personnel_number: $('user-persnum').value.trim(),
                 payment_type: $('user-payment').value
             });
@@ -803,7 +819,7 @@ async function openEditUser(uid) {
         </div>
         <div class="form-row" style="display:grid;grid-template-columns:1fr 1fr;gap:16px;">
             <div class="form-group"><label>Должность</label><select class="form-select" id="ed-position">${positions.filter(p=>!p.is_archived).map(p=>`<option value="${esc(p.name)}" ${p.name===user.position?'selected':''}>${esc(p.name)}</option>`).join('')}</select></div>
-            <div class="form-group"><label>Ресторан</label><select class="form-select" id="ed-restaurant"><option value="" ${restaurants.some(r=>r.key===user.restaurant_key)?'':'selected'}>${user.restaurant_key && !restaurants.some(r=>r.key===user.restaurant_key)?'Текущее назначение (недоступно)':'—'}</option>${restaurants.map(r=>`<option value="${esc(r.key)}" ${r.key===user.restaurant_key?'selected':''}>${esc(r.name)}</option>`).join('')}</select></div>
+            <div class="form-group"><label for="ed-restaurant">Место работы (ресторан или офис)</label><select class="form-select" id="ed-restaurant"><option value="" ${!user.office_employee && !restaurants.some(r=>r.key===user.restaurant_key)?'selected':''}>${!user.office_employee && user.restaurant_key && !restaurants.some(r=>r.key===user.restaurant_key)?'Текущее назначение (недоступно)':'Не выбрано'}</option>${employeeOfficeOption(user.office_employee)}${restaurants.map(r=>`<option value="${esc(r.key)}" ${!user.office_employee && r.key===user.restaurant_key?'selected':''}>${esc(r.name)}</option>`).join('')}</select></div>
         </div>
         <div class="form-row" style="display:grid;grid-template-columns:1fr 1fr;gap:16px;">
             <div class="form-group"><label>Гражданство</label><select class="form-select" id="ed-citizen">${citizens.map(c=>`<option value="${c.id}" ${c.id===user.citizenship_id?'selected':''}>${esc(c.name)}</option>`).join('')}</select></div>
@@ -813,7 +829,7 @@ async function openEditUser(uid) {
             <div class="form-group"><label>Табельный номер</label><input class="form-input" id="ed-persnum" value="${esc(user.personnel_number||'')}"></div>
             <div class="form-group"><label>Тип оплаты</label><select class="form-select" id="ed-payment"><option value="hourly" ${user.payment_type==='hourly'?'selected':''}>Почасовая</option><option value="fixed" ${user.payment_type==='fixed'?'selected':''}>Фиксированный оклад</option></select></div>
         </div>
-        ${isSuperAdmin() && !user.is_super_admin ? `<div class="form-group"><label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="ed-isadmin" ${user.is_admin?'checked':''}> Права администратора</label><p class="form-hint">Вход в платформы назначается отдельно в разделе «Администраторы».</p></div>` : ''}
+        ${isSuperAdmin() && !user.is_super_admin ? `<div class="form-group"><label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="ed-isadmin" ${user.is_admin?'checked':''}> Права администратора</label><p class="form-hint">Для руководителя проекта и HR включает рабочие права по всей сети. Для остальных вход в платформы назначается отдельно в разделе «Администраторы».</p></div>` : ''}
         ${(isSuperAdmin() || isHR()) && !user.is_super_admin && !user.is_fired ? `<div class="form-group" id="ed-guest-control-group" hidden><label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="ed-guest-control" ${user.permissions?.control_access===true?'checked':''}> Доступ к WOKKER CONTROL</label><p class="form-hint">Разрешает вход тайному гостю и назначение проверок. Не выдаёт права администратора.</p></div>` : ''}
         <div class="form-hint" id="ed-error"></div>
     `, `<button class="btn btn--ghost" onclick="closeModal()">Отмена</button><button class="btn btn--primary" id="ed-save">Сохранить</button>`);
@@ -842,7 +858,15 @@ async function openEditUser(uid) {
         };
         const selectedRestaurant = $('ed-restaurant').value;
         const originalRestaurant = user.restaurant_key || '';
-        if (selectedRestaurant !== originalRestaurant && (selectedRestaurant || restaurants.some(r=>r.key===originalRestaurant))) {
+        if (selectedRestaurant === OFFICE_ASSIGNMENT) {
+            if (!user.office_employee) {
+                updates.restaurant_key = '';
+                updates.office_employee = true;
+            }
+        } else if (user.office_employee && canAssignOfficeEmployee()) {
+            updates.restaurant_key = selectedRestaurant;
+            updates.office_employee = false;
+        } else if (selectedRestaurant !== originalRestaurant && (selectedRestaurant || restaurants.some(r=>r.key===originalRestaurant))) {
             updates.restaurant_key = selectedRestaurant;
         }
         const pw = $('ed-password').value; if (pw) updates.password = pw;
@@ -2329,7 +2353,7 @@ function openWorkspaceRestaurantCard(restaurant) {
     if (!restaurant || !getToken() || $('page-content').dataset.page !== 'restaurants') return;
     const token = getToken();
     const closed = restaurant.force_status === 'closed';
-    const canManageIntegrations = (isSuperAdmin() || isHR()) && !['office', 'офис'].includes(String(restaurant.key || '').trim().toLowerCase()) && String(restaurant.name || '').trim().toLowerCase() !== 'офис';
+    const canManageIntegrations = (isSuperAdmin()) && !['office', 'офис'].includes(String(restaurant.key || '').trim().toLowerCase()) && String(restaurant.name || '').trim().toLowerCase() !== 'офис';
     openModal('Карточка ресторана',
         `<div class="workspace-record-header"><div class="workspace-record-avatar">W</div><div><h3>${esc(restaurant.name || restaurant.key)}</h3><p>${esc(restaurant.address || 'Адрес не указан')}</p></div><span class="tag ${closed ? 'tag--pink' : 'tag--green'}">${closed ? 'Закрыт' : 'Открыт'}</span></div>
         <h4 class="workspace-record-section">Основные сведения</h4>${workspaceCardFields([['Ключ ресторана',restaurant.key],['Территориальный управляющий',restaurant.territory_manager_name],['Адрес',restaurant.address],['Телефон',restaurant.phone],['Часы работы',restaurant.hours],['Организация',restaurant.org]])}

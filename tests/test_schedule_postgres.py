@@ -57,7 +57,8 @@ def database(monkeypatch):
                     (5,'Жарщик','a',false,false,false),(6,'Жарщик','b',false,false,false),
                     (7,'Тайный гость','a',true,false,false),(8,'Жарщик','a',false,false,true),
                     (9,'Территориальный управляющий','a',true,false,true),
-                    (10,'Холодный цех','a',false,false,false);
+                    (10,'Холодный цех','a',false,false,false),
+                    (11,'Руководитель проекта','b',true,false,false);
                 INSERT INTO positions VALUES (1,'Жарщик',false),(2,'Холодный цех',false),
                     (3,'Тайный гость',false),(4,'Жарщик',true);
             """)
@@ -110,11 +111,10 @@ def test_read_write_scope(database,actor,key):
         store.save_day(actor,key,MONDAY,0,[])
 
 
-@pytest.mark.parametrize("actor",[3,4])
-def test_hr_and_super_read_only(database,actor):
+@pytest.mark.parametrize("actor",[3,4,11])
+def test_network_operations_can_edit_schedules(database,actor):
     assert len(store.read_week(actor,"a",MONDAY)) == 7
-    with pytest.raises(store.ScheduleForbidden):
-        store.save_day(actor,"a",MONDAY,0,[])
+    assert store.save_day(actor,"a",MONDAY,0,[shift()])["revision"] == 1
 
 
 @pytest.mark.parametrize("bad",[shift(6),shift(7,3),shift(8),shift(5,2),shift(5,4)])
@@ -242,17 +242,17 @@ def restaurant_hours():
 def test_company_settings_version_and_history(database):
     from utils import schedule_settings as settings
     from decimal import Decimal
-    assert settings.read(3)["company_revision"] == 0
-    assert settings.save_company(3,0,[role_rule()]) == {"revision":1}
+    assert settings.read(4)["company_revision"] == 0
+    assert settings.save_company(4,0,[role_rule()]) == {"revision":1}
     assert settings.save_company(4,1,[role_rule()]) == {"revision":1}
     with pytest.raises(store.ScheduleConflict):
-        settings.save_company(3,0,[role_rule(rate="450.00")])
+        settings.save_company(4,0,[role_rule(rate="450.00")])
     assert settings.save_company(4,1,[role_rule(rate="450.00")]) == {"revision":2}
     assert query(database,"SELECT hourly_rate FROM schedule_role_rules") == [(Decimal("450.00"),)]
     assert query(database,"SELECT revision FROM schedule_settings_history ORDER BY revision") == [(1,),(2,)]
 
 
-@pytest.mark.parametrize("actor",[1,2,5,7,9])
+@pytest.mark.parametrize("actor",[1,2,3,5,7,9,11])
 def test_settings_are_privileged(database,actor):
     from utils import schedule_settings as settings
     with pytest.raises(store.ScheduleForbidden):
@@ -267,14 +267,14 @@ def test_settings_reject_hidden_or_archived_role(database):
     from utils import schedule_settings as settings
     for pid in (3,4,99):
         with pytest.raises(store.ScheduleInvalid):
-            settings.save_company(3,0,[role_rule(position_id=pid)])
+            settings.save_company(4,0,[role_rule(position_id=pid)])
     assert query(database,"SELECT count(*) FROM schedule_role_rules") == [(0,)]
 
 
 def test_restaurant_settings_validation_and_revision(database):
     from utils import schedule_settings as settings
-    assert settings.save_restaurant(3,"a",0,18,restaurant_hours()) == {"revision":0}
-    assert settings.save_restaurant(3,"a",0,"19.25",restaurant_hours()) == {"revision":1}
+    assert settings.save_restaurant(4,"a",0,18,restaurant_hours()) == {"revision":0}
+    assert settings.save_restaurant(4,"a",0,"19.25",restaurant_hours()) == {"revision":1}
     assert settings.read(4,"a")["restaurant"]["fot_percent"] == "19.25"
     with pytest.raises(store.ScheduleConflict):
         settings.save_restaurant(4,"a",0,20,restaurant_hours())
@@ -292,8 +292,8 @@ def test_overview_weekly_status_and_privacy(database):
     from utils import schedule_settings as settings
     from decimal import Decimal
     from datetime import timedelta
-    settings.save_company(3,0,[role_rule(),role_rule(2,"350.00")])
-    settings.save_restaurant(3,"a",0,1,restaurant_hours())
+    settings.save_company(4,0,[role_rule(),role_rule(2,"350.00")])
+    settings.save_restaurant(4,"a",0,1,restaurant_hours())
     with database() as conn, conn.cursor() as cur:
         cur.execute("""INSERT INTO sales_daily_plans
                        SELECT 'a', DATE '2026-12-07'+i, 100000 FROM generate_series(0,6) i""")

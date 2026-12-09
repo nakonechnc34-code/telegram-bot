@@ -3,7 +3,6 @@ from decimal import Decimal
 from psycopg2.extras import RealDictCursor, Json
 from utils import schedule_repository as store
 from utils.schedule_calculations import minute, number, money
-from utils.schedule_workspace import _actor
 
 
 def _revision(value):
@@ -57,7 +56,9 @@ def _hours(items):
 
 
 def _privileged(cur,actor_id):
-    if not _actor(cur,actor_id):
+    cur.execute("SELECT is_super_admin FROM users WHERE user_id=%s AND NOT COALESCE(is_fired,FALSE) FOR SHARE", (actor_id,))
+    actor = cur.fetchone()
+    if not actor or actor["is_super_admin"] is not True:
         raise store.ScheduleForbidden()
 
 

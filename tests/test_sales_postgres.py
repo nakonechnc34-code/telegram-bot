@@ -92,17 +92,19 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch, tmp_path):
                 return {row["key"]:row for row in result}
 
             compared = await hourly(16)
-            assert set(compared) == {"a"}
+            assert set(compared) == {"a", "empty"}
+            assert compared["empty"]["current"] is None and compared["empty"]["previous"] is None
             assert compared["a"]["current"] == {"hall":800,"delivery":200,"other":0,"total":1000}
             assert compared["a"]["previous"] == {"hall":500,"delivery":300,"other":0,"total":800}
             for cutoff in (0,10):
                 early = await hourly(cutoff)
-                assert not early
+                assert set(early) == {"a", "empty"}
+                assert all(row["current"] is None and row["previous"] is None for row in early.values())
             assert (await hourly(11))["a"]["current"]["total"] == 200
             assert (await hourly(17))["a"]["current"]["total"] == 1300
             assert (await hourly(24))["a"]["previous"]["total"] == 1700
             network = await hourly(16,admin)
-            assert set(network) == {"a","b"}
+            assert set(network) == {"a","b","empty"}
             assert network["b"]["current"]["other"] == 9999
             assert network["b"]["previous"] is None
             for invalid in (-1,25,True,"16"):
@@ -114,7 +116,8 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch, tmp_path):
 
             current_report = await period_report(sales.sales_order_type_report,"2026-11-28")
             prior_report = await period_report(sales.sales_order_type_report,"2026-11-21")
-            assert set(current_report) == {"a"}
+            assert set(current_report) == {"a", "empty"}
+            assert current_report["empty"]["metrics"] is None
             assert current_report["a"]["metrics"] == {
                 "total":{"sales":1399,"checks":None},
                 "hall":{"sales":1199,"checks":None},
@@ -127,7 +130,7 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch, tmp_path):
             }
             turnover = await period_report(sales.sales_restaurant_turnover,"2026-11-28")
             assert turnover["a"]["turnover"] == {"total":1399,"hall":1199,"delivery":200}
-            assert set(await period_report(sales.sales_order_type_report,"2026-11-28",admin)) == {"a","b"}
+            assert set(await period_report(sales.sales_order_type_report,"2026-11-28",admin)) == {"a","b","empty"}
             average = await sales.sales_hourly_average.__wrapped__(Request(body={"restaurant_key":"a"},admin=manager))
             assert average.status == 200, average.text
             result = json.loads(average.text)
@@ -154,15 +157,15 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch, tmp_path):
             # Closed restaurants disappear from the live catalog but retain historical sales.
             await conn.execute("UPDATE restaurants SET force_status=\'closed\' WHERE key=\'a\'")
             assert {r["key"] for r in await call(sales.sales_restaurants, {})} == {"empty"}
-            assert {r["key"] for r in await call(sales.sales_restaurants, {"date_from":"2026-11-21","date_to":"2026-11-21"})} == {"a"}
-            assert not await call(sales.sales_restaurants, {"date_from":"2026-11-20","date_to":"2026-11-20"})
+            assert {r["key"] for r in await call(sales.sales_restaurants, {"date_from":"2026-11-21","date_to":"2026-11-21"})} == {"a", "empty"}
+            assert {r["key"] for r in await call(sales.sales_restaurants, {"date_from":"2026-11-20","date_to":"2026-11-20"})} == {"empty"}
             assert {r["key"] for r in await call(sales.sales_restaurants, {
                 "directory_only":True,"date_from":"2026-11-21","date_to":"2026-11-21",
-            })} == {"a"}
+            })} == {"a", "empty"}
             assert {r["key"] for r in await call(sales.sales_restaurants, {"directory_only":True})} == {"empty"}
             historic = await period_report(sales.sales_restaurant_turnover,"2026-11-21")
             assert historic["a"]["turnover"]["total"] == 1700
-            assert not await period_report(sales.sales_restaurant_turnover,"2026-11-20")
+            assert (await period_report(sales.sales_restaurant_turnover,"2026-11-20"))["empty"]["turnover"] is None
             await conn.execute("INSERT INTO sales_records (import_id,restaurant_key,sale_date,quantity,total_amount,payment_method) VALUES (1,\'empty\',\'2026-11-20\',0,0,\'Cash\')")
             zero = await period_report(sales.sales_restaurant_turnover,"2026-11-20")
             assert zero["empty"]["turnover"]["total"] == 0
@@ -232,7 +235,8 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch, tmp_path):
             assert overview["previous_metrics"]["total_sales"] == 800
             assert overview["previous_metrics"]["delivery_sales"] == 300
             assert data["previous_total_sales"] == 800
-            assert {r["key"] for r in data["executive_restaurants"]} == {"a"}
+            assert {r["key"] for r in data["executive_restaurants"]} == {"a", "empty"}
+            assert next(r for r in data["executive_restaurants"] if r["key"]=="empty")["current"] is None
             rows = {r["key"]: r for r in data["executive_restaurants"]}
             assert rows["a"]["current"]["sales"] == 1000
             assert rows["a"]["current"]["hall_checks"] == 8
@@ -336,6 +340,29 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch, tmp_path):
             assert rows["a"]["plan"] == 2500.5
             assert rows["a"]["actual"] == 1399
             assert rows["empty"]["plan"] is None and rows["empty"]["actual"] is None
+            # A present zero is comparable, unlike a missing or failed load.
+            await conn.execute("""
+                INSERT INTO sales_daily_plans(restaurant_key,plan_date,amount,updated_by)
+                VALUES ('empty','2026-11-28',500,1);
+                INSERT INTO sales_records (import_id,restaurant_key,sale_date,quantity,total_amount,payment_method,extra_data)
+                VALUES (1,'empty','2026-11-28',0,0,'Cash','{"opening_hour":14,"check_count":0}');
+            """)
+            zero = {r["key"]: r for r in (await call(sales.sales_plans, day))["restaurants"]}["empty"]
+            assert (zero["plan"], zero["actual"], zero["actual_days"]) == (500, 0, 1)
+            assert (await hourly(16))["empty"]["current"]["total"] == 0
+            zero_metrics = (await period_report(sales.sales_order_type_report,"2026-11-28"))["empty"]["metrics"]
+            assert zero_metrics["total"] == {"sales":0,"checks":0}
+            data_zero = await call(sales.sales_dashboard, {"period":"1d"})
+            assert next(r for r in data_zero["executive_restaurants"] if r["key"]=="empty")["current"]["sales"] == 0
+            await conn.execute("UPDATE restaurants SET force_status='temporarily_closed' WHERE key='empty'")
+            assert set(await hourly(16)) == {"a"}
+            assert set(r["key"] for r in (await call(sales.sales_plans, day))["restaurants"]) == {"a"}
+            assert set(r["key"] for r in (await call(sales.sales_dashboard, {"period":"1d"}))["executive_restaurants"]) == {"a"}
+            await conn.execute("""
+                UPDATE restaurants SET force_status='open' WHERE key='empty';
+                DELETE FROM sales_daily_plans WHERE restaurant_key='empty';
+                DELETE FROM sales_records WHERE restaurant_key='empty';
+            """)
             month = {"channel":"hall","date_from":"2026-11-01","date_to":"2026-11-30",
                      "restaurant_key":"a","amount":"3100.01"}
             await call(sales.sales_plans, {"action":"preview_month",**month}, status=403)
@@ -1223,6 +1250,7 @@ def test_today_pace_uses_the_same_minute_but_separate_basis_per_channel(monkeypa
             assert pace["as_of"] == "14:31"
             assert pace["plan_to_now"] == 379166.66
             assert pace["history_days"] == 2 and sum(pace["hourly_plan"]) == 500000
+            assert rows["b"]["actual"] == 0 and rows["b"]["actual_days"] == 1
             assert rows["b"]["pace"]["actual"] == 0
             assert rows["b"]["pace"]["plan_to_now"] is None
             _, data = await get(channel="all")

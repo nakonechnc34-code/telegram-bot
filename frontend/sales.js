@@ -916,7 +916,7 @@
         const discountDetail=id==='discounts';
         table.innerHTML='<thead><tr><th>Ресторан</th><th>Текущий период</th><th>Сравнение</th><th>Изменение</th>'+(discountDetail?'<th>Доля скидок</th><th>Прошлая доля</th><th>Изм., п.п.</th>':'')+'</tr></thead><tbody></tbody>';
         const body=table.querySelector('tbody'), format=v=>v==null?'—':metric==='checks'?formatNumber(v):money(v);
-        const rows=(data.executive_restaurants||[]).filter(r=>r.current||r.previous);
+        const rows=[...(data.executive_restaurants||[])];
         rows.sort((a,b)=>(b.current?.[discountDetail?'discount_share':metric]??-Infinity)-(a.current?.[discountDetail?'discount_share':metric]??-Infinity));
         rows.forEach(r=>{const c=r.current?.[metric],p=r.previous?.[metric];const tr=document.createElement('tr');const values=[r.name,format(c),format(p),format(c==null||p==null?null:c-p)];if(discountDetail){const cs=r.current?.discount_share,ps=r.previous?.discount_share;values.push(cs==null?'—':cs.toFixed(1)+'%',ps==null?'—':ps.toFixed(1)+'%',cs==null||ps==null?'—':((cs-ps)>0?'+':'')+(cs-ps).toFixed(1));}values.forEach((value,i)=>{const td=document.createElement(i===0?'th':'td');if(i===0)td.scope='row';td.textContent=value;tr.append(td);});body.append(tr);});
         if(!rows.length){const tr=document.createElement('tr'),td=document.createElement('td');td.colSpan=discountDetail?7:4;td.textContent='Нет данных за выбранный период';tr.append(td);body.append(tr);}

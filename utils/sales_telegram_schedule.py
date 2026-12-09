@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 from urllib.parse import parse_qs, urlsplit
 
 from routes.sales_rating_board import summarize
+from utils.sales_restaurant_status import active_sql
 from scripts.sales_telegram_demo import BOT, DemoError, Telegram
 from utils import iiko_rating_worker as facts
 from utils.iiko_sales_worker import ACTIVE_CARD_RESTAURANTS, CLOCK
@@ -21,11 +22,11 @@ PREFLIGHT_RETRY = timedelta(minutes=1)
 MONTHS = ("января", "февраля", "марта", "апреля", "мая", "июня",
           "июля", "августа", "сентября", "октября", "ноября", "декабря")
 CATEGORY_ORDER = ("топпинг", "допы", "закуски", "лимонады")
-TERRITORIES = """
+TERRITORIES = f"""
  SELECT u.user_id, u.full_name FROM users u WHERE NOT COALESCE(u.is_fired, FALSE)
  AND lower(btrim(COALESCE(u.position, ''))) <> 'тайный гость'
  AND EXISTS (SELECT 1 FROM restaurants r WHERE r.territory_manager_id=u.user_id
-  AND COALESCE(r.force_status, 'open') <> 'closed'
+  AND {active_sql('r.force_status')}
   AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис')
 """
 
@@ -156,9 +157,9 @@ async def report(conn, territory_id, at, now):
     valid = await conn.fetchval("SELECT EXISTS(SELECT 1 FROM (" + TERRITORIES + ") t WHERE user_id=$1)", territory_id)
     if not valid:
         return None
-    rows = await conn.fetch("""
+    rows = await conn.fetch(f"""
         SELECT key,name FROM restaurants WHERE territory_manager_id=$1
-        AND COALESCE(force_status, 'open') <> 'closed'
+        AND {active_sql()}
         AND lower(btrim(key)) <> 'office' AND lower(btrim(name)) <> 'офис'
     """, territory_id)
     directory = {r["key"]: r["name"] for r in rows}

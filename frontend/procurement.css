@@ -31,3 +31,4 @@ summary{cursor:pointer;font-weight:680;min-height:2rem}.grid{display:grid;grid-t
 .subpanel{border-top:1px solid var(--line);margin-top:1.05rem;padding-top:1rem}
 .product-edit{border-bottom:1px solid var(--line);padding:.55rem 0}
 .product-edit label{margin:.5rem 0}
+.qty .blocked-label{color:var(--accent);font-weight:650}

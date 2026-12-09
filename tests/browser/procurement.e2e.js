@@ -124,3 +124,31 @@ test('owner imports and assigns a template, edits a product and receiving hours'
   await page.getByRole('button',{name:'Передать заказ',exact:true}).click();
   await expect(page.getByText('Передано · изменения недоступны')).toBeVisible();
 });
+
+test('owner can block an item while a manager has the form open',async({browser,page})=>{
+  const phone=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
+  phone.on('dialog',d=>d.accept());
+  await login(phone,'ord03');
+  await phone.getByLabel('Поставщик',{exact:true}).selectOption({label:'Импорт для теста'});
+  const amount=phone.getByLabel('Новое имя товара, кг');
+  await amount.fill('2');
+  await login(page,'ord01');
+  await page.getByRole('button',{name:'Поставщики и бланки'}).click();
+  await page.getByLabel('Настроить поставщика').selectOption({label:'Импорт для теста'});
+  await page.getByText('Карточки товаров · 1',{exact:true}).click();
+  await page.getByText('Новое имя товара',{exact:true}).click();
+  await page.getByRole('button',{name:'Временно заблокировать'}).click();
+  await expect(page.getByRole('status')).toContainText('Позиция заблокирована');
+  await phone.getByRole('button',{name:'Передать заказ',exact:true}).click();
+  await expect(phone.locator('#error')).toContainText('временно заблокирован');
+  await phone.getByRole('button',{name:'Открыть',exact:true}).click();
+  await expect(amount).toHaveAttribute('readonly','');
+  await expect(phone.getByText('Временно заблокирован',{exact:true})).toBeVisible();
+  await page.getByText('Карточки товаров · 1',{exact:true}).click();
+  await page.getByText('Новое имя товара · заблокирован',{exact:true}).click();
+  await page.getByRole('button',{name:'Разблокировать позицию'}).click();
+  await expect(page.getByRole('status')).toHaveText('Позиция снова доступна.');
+  await phone.getByRole('button',{name:'Открыть',exact:true}).click();
+  await expect(amount).toBeEditable();
+  await phone.close();
+});

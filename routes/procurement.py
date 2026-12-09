@@ -102,9 +102,28 @@ def totals(orders):
     return layouts.subtotal(orders)
 
 
-def public_catalog(catalog):
-    return [{k:row[k] for k in ("sku","name","unit","article","suffixes") if k in row}
+def public_catalog(catalog, blocked=frozenset()):
+    return [{**{k:row[k] for k in ("sku","name","unit","article","suffixes") if k in row},
+             **({"blocked":True} if row["sku"] in blocked else {})}
             for row in catalog if not row.get("hidden")]
+
+
+def enforce_item_blocks(values, blocked, catalog, previous=None):
+    """Stop adding or increasing a blocked item, but never rewrite prior orders."""
+    previous = previous or {}
+    by_sku={row["sku"]:row["name"] for row in catalog}
+    for sku in values.keys() & blocked:
+        amount,suffix=layouts.split_count(values[sku])
+        if sku in previous:
+            before,before_suffix=layouts.split_count(previous[sku])
+            if suffix==before_suffix and amount<=before:
+                continue
+        raise conflict(f"«{by_sku[sku]}» временно заблокирован. Уберите его или не увеличивайте прежнее количество.")
+
+
+async def active_blocks(conn, supplier_id):
+    rows=await conn.fetch("SELECT sku FROM procurement_item_blocks WHERE supplier_id=$1",supplier_id)
+    return {row["sku"] for row in rows}
 
 
 def catalog_version(catalog):
@@ -235,20 +254,22 @@ async def _configure(conn, actor, body):
         return {"id": sid}
     sid = integer(body["supplier"])
     supplier = await conn.fetchrow("SELECT * FROM procurement_suppliers WHERE id=$1"
-        + (" FOR UPDATE" if body["action"] in ("edit_item","bind","rename","map_restaurants") else ""),sid)
+        + (" FOR UPDATE" if body["action"] in ("edit_item","bind","rename","map_restaurants","set_block") else ""),sid)
     if not supplier:
         raise OrderError("Поставщик не найден.", 404)
-    if body["action"] in ("catalog","edit_item","bind","rename","map_restaurants"):
+    if body["action"] in ("catalog","edit_item","bind","rename","map_restaurants","set_block"):
         items=json.loads(supplier["items"])
         layout=json.loads(supplier["layout"]) if supplier["layout"] else None
-        version=catalog_version([items,layout,supplier["name"],supplier["template_id"]])
+        blocked=await active_blocks(conn,sid)
+        version=catalog_version([items,layout,supplier["name"],supplier["template_id"],sorted(blocked)])
         if body["action"] == "catalog":
             directory=await conn.fetch(f"SELECT r.key,r.name FROM restaurants r WHERE {ACTIVE} ORDER BY r.name,r.key")
             return {"name":supplier["name"],"template_id":supplier["template_id"],"version":version,
                     "directory":[dict(r) for r in directory],
                     "sites":[{"name":r["name"],"key":r.get("restaurant_key"),"aliases":r["aliases"]}
                              for r in layout["sites"]] if layout else [],
-                    "items":[{k:row[k] for k in ("sku","name","unit","article","hidden") if k in row}
+                    "items":[{**{k:row[k] for k in ("sku","name","unit","article","hidden") if k in row},
+                               "blocked":row["sku"] in blocked}
                              for row in items]}
         if body.get("version")!=version:
             raise conflict("Справочник изменился. Откройте настройки заново.")
@@ -287,6 +308,23 @@ async def _configure(conn, actor, body):
         if index is None:
             raise OrderError("Товар не найден.",404)
         old=items[index]
+        if body["action"] == "set_block":
+            state=body.get("blocked")
+            if type(state) is not bool:
+                raise ValueError()
+            was=sku in blocked
+            if state!=was:
+                if state:
+                    await conn.execute("""INSERT INTO procurement_item_blocks (supplier_id,sku,changed_by)
+                        VALUES ($1,$2,$3)""",sid,sku,actor)
+                else:
+                    await conn.execute("DELETE FROM procurement_item_blocks WHERE supplier_id=$1 AND sku=$2",
+                                       sid,sku)
+                await conn.execute("""INSERT INTO procurement_catalog_audit
+                    (supplier_id,sku,actor_id,old_card,new_card) VALUES ($1,$2,$3,$4::jsonb,$5::jsonb)""",
+                    sid,sku,actor,json.dumps({"blocked":was}),json.dumps({"blocked":state}))
+            return {"ok":True}
+
         new={**old,"name":text(body["name"],160),"unit":layouts.clean(body["unit"],32,empty=True),
              "article":layouts.clean(body["article"],40,empty=True),"hidden":body["hidden"]}
         if type(new["hidden"]) is not bool:
@@ -391,9 +429,13 @@ async def operation(conn, actor, action, body):
             raise denied()
         territory_id = actor
 
-    supplier = await conn.fetchrow("SELECT * FROM procurement_suppliers WHERE id=$1", sid)
+    # A stop-list write locks this same supplier row exclusively. Requests already
+    # committed remain original; a blocked SKU cannot slip through a stale form.
+    supplier = await conn.fetchrow("SELECT * FROM procurement_suppliers WHERE id=$1"
+        + (" FOR SHARE" if action in ("submit","adjust") else ""), sid)
     if not supplier:
         raise OrderError("Поставщик не найден.", 404)
+    blocked = await active_blocks(conn,sid) if action in ("form","summary","submit","adjust") else set()
     record = await batch(conn, territory_id, supplier, day, create=action=="submit",
                          lock=action in {"submit","adjust","finalize","share"})
     catalog = json.loads(record["catalog"] if record else supplier["items"])
@@ -406,7 +448,7 @@ async def operation(conn, actor, action, body):
             JOIN procurement_batches b ON b.id=o.batch_id
             WHERE o.supplier_id=$1 AND o.delivery_date=$2 AND o.restaurant_key=$3""", sid, day, key)
         if action == "form":
-            return {"catalog":public_catalog(json.loads(order["catalog"]) if order else catalog),
+            return {"catalog":public_catalog(json.loads(order["catalog"]) if order else catalog, blocked),
                     "version":catalog_version(catalog),
                     "locked":bool(order or final or past),
                     "submitted":bool(order), "finalized":final, "past":past,
@@ -416,6 +458,7 @@ async def operation(conn, actor, action, body):
         if layout and body.get("version") != catalog_version(catalog):
             raise conflict("Бланк успели обновить. Откройте заказ заново.")
         values = quantities(body["quantities"], catalog)
+        enforce_item_blocks(values,blocked,catalog)
         inserted = await conn.fetchval("""INSERT INTO procurement_orders
             (batch_id,supplier_id,delivery_date,restaurant_key,restaurant_name,submitted_by,original)
             VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb)
@@ -432,7 +475,7 @@ async def operation(conn, actor, action, body):
     revision = record["revision"] if record else 0
     unmapped = [order["name"] for _,order,site in layouts.placements(orders,layout) if not site] if layout else []
     if action == "summary":
-        return {"catalog":public_catalog(catalog), "orders":orders, "totals":totals(orders),
+        return {"catalog":public_catalog(catalog,blocked), "orders":orders, "totals":totals(orders),
                 "missing":missing,"unmapped":unmapped,"revision":revision,"finalized":final,
                 "shared":bool(record and record["shared_at"])}
     if action == "export":
@@ -451,9 +494,11 @@ async def operation(conn, actor, action, body):
         raise conflict()
     if action == "adjust":
         key = text(body["restaurant"], 200)
-        if not any(row["key"] == key for row in orders):
+        current = next((row for row in orders if row["key"]==key),None)
+        if current is None:
             raise OrderError("Ресторан ещё не передал заказ.", 404)
         values = quantities(body["quantities"], catalog)
+        enforce_item_blocks(values,blocked,catalog,current["quantities"])
         note = text(body["note"], 300)
         await conn.execute("""INSERT INTO procurement_adjustments
             (batch_id,restaurant_key,revision,quantities,note,actor_id)

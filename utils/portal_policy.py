@@ -69,6 +69,7 @@ ACTIONS = {
 }
 SELF = frozenset({"staff.open", "academy.open", "academy.learn"})
 GUEST = frozenset({"control.guest.open", "control.guest.submit"})
+SHIFT = SELF | {"orders.open", "orders.submit"}
 LOCAL = frozenset({
     "orders.open", "orders.submit", "sales.open", "sales.read", "time.open", "time.write",
     "schedule.open", "schedule.write", "control.open", "control.audit", "control.reports",
@@ -91,7 +92,7 @@ def default_scope(role, action):
     if role == Role.OWNER:
         return Scope.NETWORK
     if role == Role.MANAGER:
-        return Scope.OWN if action in LOCAL else Scope.NONE
+        return Scope.OWN if action in SHIFT else Scope.NONE
     if role == Role.TERRITORY:
         return Scope.TERRITORY if action in LOCAL or action in {
             "orders.consolidate", "orders.share", "admin.open", "admin.people"
@@ -107,6 +108,8 @@ def resolve(role, action, by_position=None, for_person=None):
         return Scope.NONE
     if role in (Role.OWNER, Role.GUEST):
         return default_scope(role, action)
+    if role == Role.MANAGER and action not in SHIFT:
+        return Scope.NONE
     if ACTIONS[action].owner_only or action in GUEST or (action in HR_RESTRICTED and role != Role.HR):
         return Scope.NONE
     requested = default_scope(role, action)

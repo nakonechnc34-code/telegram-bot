@@ -16,11 +16,11 @@ from utils.portal_policy import Role
 
 
 def test_catalog_is_editable_only_within_the_role_ceiling():
-    assert p.clean_grants({"schedule.open":"own_restaurant","time.write":None},Role.MANAGER)=={
-        "schedule.open":"own_restaurant"}
-    assert p.clean_grants({"sales.read":"none"},Role.HR)=={"sales.read":"none"}
-    for val in ({"sales.read":"network"},{"admin.rights":"none"},{"control.guest.open":"assigned_tasks"},
-                {"time.approve":"own_restaurant"},{"sales.read":"self"}):
+    assert p.clean_grants({"orders.open":"own_restaurant","orders.submit":None},Role.MANAGER)=={
+        "orders.open":"own_restaurant"}
+    assert p.clean_grants({"orders.submit":"none"},Role.HR)=={"orders.submit":"none"}
+    for val in ({"orders.submit":"network"},{"admin.rights":"none"},{"control.guest.open":"assigned_tasks"},
+                {"time.approve":"own_restaurant"},{"orders.submit":"self"}):
         with pytest.raises(ValueError):
             p.clean_grants(val,Role.MANAGER)
     assert p.role_for(" HR‑специалист ")==Role.HR
@@ -75,16 +75,16 @@ def test_owner_can_set_position_and_person_overrides_without_changing_original_r
                 await post("read",position,403,{"Origin":"https://other.invalid"})
                 await post("read",person,403,{"X-Test-Role":"manager"})
                 await post("read",{"kind":"person","id":3},403)
-                await post("save",{**position,"revision":0,"permissions":{"sales.read":"network"}},400)
-                assert (await post("read",position))["effective"]["sales.read"]=="own_restaurant"
-                r=await post("save",{**position,"revision":0,"permissions":{"sales.read":"none"}})
-                assert r["revision"]==1 and r["effective"]["sales.read"]=="none"
-                assert (await post("read",person))["effective"]["sales.read"]=="none"
+                await post("save",{**position,"revision":0,"permissions":{"orders.submit":"network"}},400)
+                assert (await post("read",position))["effective"]["orders.submit"]=="own_restaurant"
+                r=await post("save",{**position,"revision":0,"permissions":{"orders.submit":"none"}})
+                assert r["revision"]==1 and r["effective"]["orders.submit"]=="none"
+                assert (await post("read",person))["effective"]["orders.submit"]=="none"
                 await post("save",{**position,"revision":0,"permissions":{}},409)
-                r=await post("save",{**person,"revision":0,"permissions":{"sales.read":"own_restaurant"}})
-                assert r["effective"]["sales.read"]=="own_restaurant"
-                r=await post("save",{**person,"revision":1,"permissions":{"sales.read":None}})
-                assert r["effective"]["sales.read"]=="none"
+                r=await post("save",{**person,"revision":0,"permissions":{"orders.submit":"own_restaurant"}})
+                assert r["effective"]["orders.submit"]=="own_restaurant"
+                r=await post("save",{**person,"revision":1,"permissions":{"orders.submit":None}})
+                assert r["effective"]["orders.submit"]=="none"
         with connect() as db, db.cursor() as c:
             c.execute("SELECT COUNT(*) FROM portal_grants_history")
             assert c.fetchone()[0]==3

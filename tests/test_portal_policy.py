@@ -4,10 +4,14 @@ from utils.portal_policy import ACTIONS, GUEST, Role, Scope, resolve
 def test_manager_department_capabilities_and_ceiling():
     assert resolve(Role.EMPLOYEE, "academy.learn") == Scope.SELF
     assert resolve(Role.EMPLOYEE, "orders.open") == Scope.NONE
-    for action in ("orders.submit","sales.read","time.write","schedule.write","control.audit"):
+    for action in ("orders.open","orders.submit"):
         assert resolve(Role.MANAGER, action) == Scope.OWN
         assert resolve(Role.MANAGER, action, {action:"network"}) == Scope.NONE
         assert resolve(Role.MANAGER, action, {action:"own_restaurant"}, {action:"none"}) == Scope.NONE
+    for action in ("sales.open","time.open","schedule.open","control.open","admin.open"):
+        assert resolve(Role.MANAGER, action) == Scope.NONE
+        assert resolve(Role.MANAGER, action, {action:"own_restaurant"}) == Scope.NONE
+        assert resolve(Role.TERRITORY, action) == Scope.TERRITORY
     assert resolve(Role.OTHER, "sales.read", {"sales.read":"territory"}) == Scope.TERRITORY
     assert resolve(Role.OTHER, "sales.read", {"sales.read":"territory"}, {"sales.read":None}) == Scope.TERRITORY
 

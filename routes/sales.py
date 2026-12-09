@@ -783,6 +783,10 @@ _SALES_EMPLOYEE_NAME = """CASE WHEN EXISTS (
 ) THEN NULL ELSE sr.employee_name END AS employee_name"""
 
 
+# Zero-day evidence is an aggregate, not a payment, check or transaction.
+_SALES_ACTUAL_RECORD = "NOT (COALESCE(sr.extra_data::jsonb, '{}'::jsonb) ? 'iiko_confirmed_empty')"
+
+
 def _where(conditions, params):
     return f"WHERE {' AND '.join(conditions)}" if conditions else "", params
 
@@ -2298,7 +2302,7 @@ async def sales_dashboard(request: web.Request) -> web.Response:
         by_payment = await conn.fetch(
             f"SELECT COALESCE(sr.payment_method,'Не указан') method, "
             f"SUM(sr.total_amount) total, CASE WHEN COUNT(sr.quantity) = COUNT(*) THEN COUNT(*) END AS c "
-            f"FROM sales_records sr {w} GROUP BY sr.payment_method ORDER BY total DESC", *params)
+            f"FROM sales_records sr {w} AND {_SALES_ACTUAL_RECORD} GROUP BY sr.payment_method ORDER BY total DESC", *params)
 
         # An import may contain rows for multiple restaurants even when its
         # history record is attached to a single restaurant. Match deletion scope.
@@ -2423,7 +2427,7 @@ async def sales_records(request: web.Request) -> web.Response:
     page = max(1, int(body.get("page", 1) or 1)); limit = max(1, min(500, int(body.get("limit", 100) or 100)))
     allowed = await _sales_restaurant_scope(request, active_only=dt is None or df is None, period=(df, dt) if df and dt else None)
 
-    cond, params, idx = [], [], 1
+    cond, params, idx = [_SALES_ACTUAL_RECORD], [], 1
     if allowed is not None:
         if key and key not in allowed: return web.json_response({"error": "Forbidden"}, status=403)
         cond.append(f"sr.restaurant_key = ANY(${idx})"); params.append([key] if key else allowed); idx += 1
@@ -2534,7 +2538,7 @@ async def export_sales(request: web.Request) -> web.Response:
         df = datetime.utcnow().date() - timedelta(days=days)
     allowed = await _sales_restaurant_scope(request, active_only=dt is None or df is None, period=(df, dt) if df and dt else None)
 
-    cond, params, idx = [], [], 1
+    cond, params, idx = [_SALES_ACTUAL_RECORD], [], 1
     if allowed is not None:
         if key and key not in allowed: return web.json_response({"error": "Forbidden"}, status=403)
         cond.append(f"sr.restaurant_key = ANY(${idx})"); params.append([key] if key else allowed); idx += 1

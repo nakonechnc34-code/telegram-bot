@@ -542,7 +542,8 @@ def test_timesheet_role_permissions_at_login_and_existing_session_http():
         cases = [
             ("super", {"is_super_admin": True}, True, True),
             ("hr", {"is_admin": True, "position": "HR", "permissions": {"timesheet_access": True}}, True, True),
-            ("hr_without_permission", {"is_admin": True, "position": "HR"}, False, False),
+            ("hr_without_permission", {"is_admin": True, "position": "HR"}, True, True),
+            ("project_lead", {"is_admin": True, "position": "Руководитель проекта"}, True, False),
             ("explicit_admin", {"is_admin": True, "position": "Менеджер", "permissions": {"timesheet_access": True}}, True, False),
             ("tu", {"position": "Территориальный управляющий", "permissions": {"timesheet_access": True}}, True, False),
             ("tu_without_permission", {"position": "Территориальный управляющий", "permissions": {}}, False, False),
@@ -585,7 +586,7 @@ def test_timesheet_role_permissions_at_login_and_existing_session_http():
                     for method, url, permitted, expected_fn, body in [
                         ("POST", "/api/timesheet/restaurants", allowed, timesheet._sync_timesheet_restaurants, None),
                         ("GET", "/api/timesheet/workspace", allowed, timesheet._sync_workspace_settings, None),
-                        ("POST", "/api/timesheet/workspace", privileged, timesheet._sync_workspace_settings,
+                        ("POST", "/api/timesheet/workspace", role.get("is_super_admin") is True and allowed, timesheet._sync_workspace_settings,
                          {"name": "Test", "suggestions": True, "revision": 0, "default_month": None}),
                         ("GET", "/audit", privileged, timesheet._sync_workspace_audit, None),
                         ("GET", "/reports?kind=balances&date_from=2026-11-01&date_to=2026-11-30",
@@ -617,7 +618,8 @@ def test_account_payment_history_http_access_and_validation():
         cases = [
             ({"is_super_admin": True}, 200),
             ({"is_admin": True, "position": "HR", "permissions": {"timesheet_access": True}}, 200),
-            ({"is_admin": True, "position": "HR"}, 403),
+            ({"is_admin": True, "position": "HR"}, 200),
+            ({"is_admin": True, "position": "Руководитель проекта"}, 403),
             ({"position": "Территориальный управляющий", "permissions": {"timesheet_access": True}}, 403),
             ({"position": "Управляющий сменой", "permissions": {"timesheet_access": True}}, 403),
             ({"position": "Повар", "permissions": {"timesheet_access": True}}, 403),

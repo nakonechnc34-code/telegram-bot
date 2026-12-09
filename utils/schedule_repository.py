@@ -7,6 +7,7 @@ from datetime import date, timedelta
 from psycopg2.extras import RealDictCursor, Json
 from db import get_conn
 from utils.schedule_calculations import minute
+from utils.auth_helpers import operations_admin
 
 
 class ScheduleForbidden(Exception):
@@ -28,12 +29,9 @@ def _access(cur, actor_id, key, *, write=False):
     if not actor or actor["is_fired"]:
         raise ScheduleForbidden()
     position = (actor["position"] or "").strip().casefold()
-    hr = bool(actor["is_admin"] and position == "hr")
-    superadmin = bool(actor["is_super_admin"])
-    tu = "территориальный" in position and not (hr or superadmin)
-    if position == "тайный гость" or not (hr or superadmin or tu):
-        raise ScheduleForbidden()
-    if write and not tu:
+    network = operations_admin(actor)
+    tu = "территориальный" in position and not network
+    if position == "тайный гость" or not (network or tu):
         raise ScheduleForbidden()
     cur.execute("""SELECT key, name, territory_manager_id FROM restaurants
                    WHERE key=%s AND COALESCE(force_status,'open') <> 'closed'

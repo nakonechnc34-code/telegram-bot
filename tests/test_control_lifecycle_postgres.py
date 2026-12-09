@@ -838,7 +838,7 @@ def test_operational_network_as_of_audit_and_scope():
                 listed=await control.list_checks(request)
                 assert listed.status==200
                 ids={c["id"] for c in json.loads(listed.text)["checks"]}
-                assert cid in ids and incomplete not in ids
+                assert {cid, incomplete} <= ids
                 await report(token_hr,incomplete,404)
                 await pdf(token_hr,incomplete,404)
                 result=await report(token_admin,cid)
@@ -859,8 +859,8 @@ def test_operational_network_as_of_audit_and_scope():
                 assert hr["violations"][0]["correction"]["status"]=="review"
                 assert hr["auditor_identity"]=="hidden"
                 hr_user={"user_id":uid+3,"position":"HR","is_admin":True,"restaurant_key":rest[1],"permissions":{"control_access":True},"control_client_kind":"mobile"}
-                assert await control.restaurant_scope(hr_user)==[rest[1]]
-                assert not control.task_manager(hr_user)
+                assert await control.restaurant_scope(hr_user) is None
+                assert control.task_manager(hr_user)
                 assert await control.completed_report_scope(hr_user) is None
                 assert control.completed_report_task_view(hr_user)
                 for handler,endpoint,body in [(control.check_report,"checks/report",{"id":cid}),
@@ -899,7 +899,7 @@ def test_operational_network_as_of_audit_and_scope():
                     await pdf(token_foreign,cid,404)
                     await pdf("",cid,403)
                     assert len(seen)==n
-                await pool.execute("UPDATE users SET permissions='{}'::jsonb WHERE user_id=$1",uid+3)
+                await pool.execute("UPDATE users SET is_admin=FALSE, permissions='{}'::jsonb WHERE user_id=$1",uid+3)
                 await report(token_hr,cid,403)
                 await pdf(token_hr,cid,403)
                 await native_pdf(token_hr,cid,status=403)

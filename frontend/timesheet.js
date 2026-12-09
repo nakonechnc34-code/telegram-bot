@@ -1687,7 +1687,8 @@ function resetRounding(){
     byId('rounding-status').textContent='';
 }
 function renderRounding(data){
-    roundingRevision=data.revision;
+    roundingRevision=data.can_manage===false?null:data.revision;
+    byId('rounding-step').disabled = data.can_manage===false;
     byId('rounding-step').value=String(data.step_minutes);
     const rows=byId('rounding-rows');
     rows.replaceChildren();
@@ -1698,7 +1699,7 @@ function renderRounding(data){
         }
     }
     byId('rounding-form').hidden=false;
-    byId('rounding-form').querySelector('button').disabled=false;
+    byId('rounding-form').querySelector('button').disabled=data.can_manage===false;
     byId('rounding-history').hidden=settingsSection!=='work';
     byId('rounding-empty').hidden=!!data.history.length;byId('rounding-table').hidden=!data.history.length;
 }
@@ -3186,7 +3187,7 @@ function renderWorkspaceSettings(data){
     general.elements.name.value=data.name;general.elements.month.value=data.default_month?.slice(0,7)||'';
     options.elements.suggestions.checked=data.suggestions===true;
     general.hidden=options.hidden=data.can_manage!==true;
-    for(const id of ['workspace-general-status','workspace-options-status'])byId(id).textContent=data.can_manage?'':'Настройки доступны HR и супер-администратору.';
+    for(const id of ['workspace-general-status','workspace-options-status'])byId(id).textContent=data.can_manage?'':'Изменять настройки может только супер-администратор.';
 }
 async function loadWorkspaceSettings(initial=false){
     const version=++workspaceVersion,session=sessionRevision;

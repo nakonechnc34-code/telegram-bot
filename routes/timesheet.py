@@ -2,7 +2,7 @@ from aiohttp import web
 from psycopg2.extras import RealDictCursor
 from psycopg2.errors import CheckViolation
 from db import get_conn, _run
-from utils.auth_helpers import get_auth_user, denied, _is_hr_or_super, _is_hr_position, _is_tu, _sync_user_has_perm, _sync_get_tu_rests
+from utils.auth_helpers import get_auth_user, denied, _is_hr_or_super, _is_hr_position, _is_tu, _sync_user_has_perm, _sync_get_tu_rests, operations_admin, operations_delegate
 from utils.attendance_rounding import allocate_daily_minutes, round_daily_minutes
 import calendar
 from datetime import datetime, date, time
@@ -61,7 +61,7 @@ async def _timesheet_user(request):
         return None, 401
     if not timesheet_allowed(user):
         return None, 403
-    if not (_is_hr_or_super(user) or _is_tu(user)) and (
+    if not (operations_admin(user) or _is_tu(user)) and (
         (request.method, request.path) not in _BASIC_ADMIN_ATTENDANCE_READS
     ):
         return None, 403
@@ -152,7 +152,7 @@ def _shift_time(value):
 
 
 def _restaurant_in_scope(user, key, territory_keys):
-    if _is_hr_or_super(user):
+    if operations_admin(user):
         return True
     if _is_tu(user):
         return key in territory_keys
@@ -164,6 +164,12 @@ def _check_can_edit_user(editor_user, target_uid):
         return False
     if _is_hr_or_super(editor_user):
         return True
+    if operations_admin(editor_user):
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute("""SELECT 1 FROM users u WHERE u.user_id=%s AND NOT COALESCE(u.is_fired,FALSE)
+                AND lower(btrim(COALESCE(u.position,''))) <> 'тайный гость'
+                AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=u.user_id)""", (target_uid,))
+            return bool(cur.fetchone())
     if editor_user["user_id"] == target_uid:
         return True
     pos_lower = (editor_user.get("position") or "").lower()
@@ -215,10 +221,12 @@ async def handle_timesheet_rounding(request):
     user, err = await _timesheet_user(request)
     if err:
         return denied(err)
-    if not _is_hr_or_super(user):
+    if not operations_admin(user):
         return denied(403)
     change = None
     if request.method == "POST":
+        if user.get("is_super_admin") is not True:
+            return denied(403)
         try:
             change = await request.json()
         except (ValueError, TypeError):
@@ -232,7 +240,7 @@ async def handle_timesheet_rounding(request):
     result = await _run(_sync_rounding_settings, user, change)
     if result is None:
         return web.json_response({"error": "Настройки уже изменены"}, status=409)
-    return web.json_response(result, headers={"Cache-Control": "no-store"})
+    return web.json_response({**result, "can_manage": user.get("is_super_admin") is True}, headers={"Cache-Control": "no-store"})
 
 
 def _sync_workspace_settings(user, change=None):
@@ -253,7 +261,7 @@ def _sync_workspace_settings(user, change=None):
                 cur.execute("""INSERT INTO timesheet_workspace_history(revision,actor_id,before_data,after_data)
                     VALUES(%s,%s,%s::jsonb,%s::jsonb)""",(updated["revision"],user["user_id"],json.dumps(current),json.dumps(updated)))
                 current=updated
-        return {**current,"can_manage":bool(_is_hr_or_super(user))}
+        return {**current,"can_manage":user.get("is_super_admin") is True}
 
 
 @routes.get('/api/timesheet/workspace')
@@ -264,7 +272,7 @@ async def handle_workspace_settings(request):
         return denied(err)
     change=None
     if request.method=="POST":
-        if not _is_hr_or_super(user):
+        if user.get("is_super_admin") is not True:
             return denied(403)
         try:
             change=await request.json()
@@ -331,12 +339,12 @@ async def handle_workspace_audit(request):
 def _sync_timesheet_restaurants(user):
     with get_conn() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            if _is_hr_or_super(user):
-                cur.execute("SELECT key, name, territory_manager_id FROM restaurants WHERE COALESCE(force_status, 'open') <> 'closed' ORDER BY name")
+            if _is_hr_or_super(user) or operations_delegate(user):
+                cur.execute("SELECT key, name, territory_manager_id FROM restaurants WHERE COALESCE(force_status, 'open') <> 'closed' AND lower(btrim(key)) NOT IN ('office','офис') AND lower(btrim(name)) <> 'офис' ORDER BY name")
             elif _is_tu(user):
-                cur.execute("SELECT key, name, territory_manager_id FROM restaurants WHERE COALESCE(force_status, 'open') <> 'closed' AND territory_manager_id = %s ORDER BY name", (user["user_id"],))
+                cur.execute("SELECT key, name, territory_manager_id FROM restaurants WHERE COALESCE(force_status, 'open') <> 'closed' AND lower(btrim(key)) NOT IN ('office','офис') AND lower(btrim(name)) <> 'офис' AND territory_manager_id = %s ORDER BY name", (user["user_id"],))
             else:
-                cur.execute("SELECT key, name FROM restaurants WHERE COALESCE(force_status, 'open') <> 'closed' AND key = %s", (user.get("restaurant_key"),))
+                cur.execute("SELECT key, name FROM restaurants WHERE COALESCE(force_status, 'open') <> 'closed' AND lower(btrim(key)) NOT IN ('office','офис') AND lower(btrim(name)) <> 'офис' AND key = %s", (user.get("restaurant_key"),))
             return [
                 {"key": row["key"], "name": row["name"],
                  **({"territory_key": str(row["territory_manager_id"]) if row["territory_manager_id"] is not None else "unassigned"}
@@ -363,7 +371,7 @@ def _sync_timesheet_matrix(user_id, date_from, date_to, include_imports=False, i
             if not u:
                 return []
 
-            is_hr_or_super = _is_hr_or_super(u)
+            network_access = _is_hr_or_super(u) or operations_delegate(u)
             is_tu = _is_tu(u)
             is_us = "управляющий сменой" in (u.get("position") or "").lower()
 
@@ -373,11 +381,12 @@ def _sync_timesheet_matrix(user_id, date_from, date_to, include_imports=False, i
                 LEFT JOIN timesheet_individual_rates ir ON ir.user_id=u.user_id
                 WHERE COALESCE(u.is_fired, FALSE) = FALSE
                   AND COALESCE(u.is_admin, FALSE) = FALSE
-                  AND (r.key IS NULL OR COALESCE(r.force_status, 'open') <> 'closed')
+                  AND (r.key IS NULL OR (COALESCE(r.force_status, 'open') <> 'closed'
+                      AND lower(btrim(r.key)) NOT IN ('office','офис') AND lower(btrim(r.name)) <> 'офис'))
                   AND u.login IS NOT NULL
                   """
             params = []
-            if not is_hr_or_super:
+            if not _is_hr_or_super(u):
                 query += " AND lower(btrim(COALESCE(u.position, ''))) <> 'тайный гость'"
                 query += " AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=u.user_id)"
             if is_us:
@@ -386,7 +395,7 @@ def _sync_timesheet_matrix(user_id, date_from, date_to, include_imports=False, i
             elif is_tu:
                 query += " AND u.restaurant_key IN (SELECT key FROM restaurants WHERE territory_manager_id = %s)"
                 params.append(user_id)
-            elif not is_hr_or_super:
+            elif not network_access:
                 query += " AND u.user_id = %s"
                 params.append(user_id)
             query += " ORDER BY r.name, u.full_name"
@@ -406,8 +415,8 @@ def _sync_timesheet_matrix(user_id, date_from, date_to, include_imports=False, i
                          IN (SELECT key FROM restaurants WHERE territory_manager_id = %s))
                          OR (%s AND COALESCE(restaurant_key, (SELECT u.restaurant_key FROM users u WHERE u.user_id = timesheet_records.user_id)) = %s)
                          OR (%s AND user_id = %s))""",
-                (emp_ids, date_from, date_to, is_hr_or_super, is_tu, user_id,
-                 is_us, u.get("restaurant_key"), not (is_hr_or_super or is_tu or is_us), user_id)
+                (emp_ids, date_from, date_to, network_access, is_tu, user_id,
+                 is_us, u.get("restaurant_key"), not (network_access or is_tu or is_us), user_id)
             )
             records = cur.fetchall()
 
@@ -432,8 +441,8 @@ def _sync_timesheet_matrix(user_id, date_from, date_to, include_imports=False, i
                     AND (%s OR (%s AND r.territory_manager_id = %s)
                          OR (%s AND r.key = %s) OR (%s AND d.user_id = %s))
                     ORDER BY d.work_date, d.restaurant_key""",
-                    (emp_ids, date_from, date_to, is_hr_or_super, is_tu, user_id,
-                     is_us, u.get("restaurant_key"), not (is_hr_or_super or is_tu or is_us), user_id))
+                    (emp_ids, date_from, date_to, network_access, is_tu, user_id,
+                     is_us, u.get("restaurant_key"), not (network_access or is_tu or is_us), user_id))
                 for r in cur.fetchall():
                     day = r["work_date"].isoformat()
                     imported[r["user_id"]].setdefault(day, {})[r["restaurant_key"]] = {
@@ -477,7 +486,7 @@ def _sync_timesheet_matrix(user_id, date_from, date_to, include_imports=False, i
                         AND (h.new_restaurant IS NULL OR h.new_restaurant IN (SELECT key FROM restaurants WHERE territory_manager_id=%s))
                         AND COALESCE(h.new_restaurant,h.old_restaurant) IS NOT NULL))
                     ORDER BY h.user_id,h.work_date,h.id DESC
-                """, (emp_ids,date_from,date_to,is_hr_or_super,user_id,user_id))
+                """, (emp_ids,date_from,date_to,network_access,user_id,user_id))
                 for item in cur.fetchall():
                     row = dict(item)
                     day = row.pop("work_date").isoformat()
@@ -1156,7 +1165,7 @@ async def handle_attendance_history(request):
     if err:
         return denied(err)
     _require_timesheet_access(user)
-    if not (_is_hr_or_super(user) or _is_tu(user)):
+    if not (_is_hr_or_super(user) or operations_delegate(user) or _is_tu(user)):
         return web.json_response({"error": "Нет права на просмотр истории"}, status=403)
     records = await _run(_sync_attendance_history, user)
     return web.json_response({"records": records}, headers={"Cache-Control": "no-store"})
@@ -1183,7 +1192,7 @@ async def handle_delete_attendance(request):
     if err:
         return denied(err)
     _require_timesheet_access(user)
-    if not (_is_hr_or_super(user) or _is_tu(user)):
+    if not (_is_hr_or_super(user) or operations_delegate(user) or _is_tu(user)):
         return web.json_response({"error": "Нет права на удаление"}, status=403)
     try:
         body = await request.json()
@@ -1839,7 +1848,7 @@ def _sync_reports(user_id, date_from, date_to, only_me=False):
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("SELECT * FROM users WHERE user_id = %s", (user_id,))
             u = cur.fetchone()
-            is_hr_or_super = _is_hr_or_super(u)
+            network_access = _is_hr_or_super(u) or operations_delegate(u)
             is_tu = _is_tu(u)
             is_us = "управляющий сменой" in (u.get("position") or "").lower()
 
@@ -1860,7 +1869,7 @@ def _sync_reports(user_id, date_from, date_to, only_me=False):
                 WHERE COALESCE(u.is_fired, FALSE) = FALSE AND u.login IS NOT NULL"""
             
             params = [date_from, date_to]
-            if not is_hr_or_super:
+            if not _is_hr_or_super(u):
                 base += " AND lower(btrim(COALESCE(u.position, ''))) <> 'тайный гость'"
             
             if only_me:
@@ -1872,7 +1881,7 @@ def _sync_reports(user_id, date_from, date_to, only_me=False):
             elif is_tu:
                 base += " AND COALESCE(t.restaurant_key, u.restaurant_key) IN (SELECT key FROM restaurants WHERE territory_manager_id = %s)"
                 params.append(user_id)
-            elif not is_hr_or_super:
+            elif not network_access:
                 base += " AND u.user_id = %s"
                 params.append(user_id)
                 
@@ -2567,7 +2576,7 @@ def _sync_approval_status(user, key, month):
             restaurant = cur.fetchone()
             if not restaurant or not _timesheet_role_allowed(user):
                 return None
-            privileged = _is_hr_or_super(user)
+            privileged = operations_admin(user)
             if not privileged and restaurant["territory_manager_id"] != user["user_id"]:
                 return None
             cur.execute("SELECT status,revision FROM timesheet_approvals WHERE restaurant_key=%s AND month_start=%s", (key,month))
@@ -2618,7 +2627,7 @@ def _sync_approval_overview(user, month):
                 COALESCE(CASE WHEN r.status='approved' THEN frozen.minutes ELSE live.minutes END,0) AS worked_minutes
             FROM scoped r LEFT JOIN live ON live.key=r.key LEFT JOIN frozen ON frozen.key=r.key
             ORDER BY r.name,r.key
-        """, (month,_is_hr_or_super(user),user["user_id"],month,month,month))
+        """, (month,operations_admin(user),user["user_id"],month,month,month))
         result = []
         for record in cur.fetchall():
             row = dict(record)
@@ -2981,7 +2990,7 @@ async def handle_timesheet_kol(request):
     from decimal import Decimal
 
     user, err = await _timesheet_user(request)
-    if err or not _is_hr_or_super(user):
+    if err or not operations_admin(user):
         return denied(err or 403)
     try:
         body = await request.json()

@@ -16,7 +16,7 @@ import db
 from middleware.rate_limit import get_client_ip
 from utils.security import validate_login_data, verify_password, _check_rate_limit, _reset_rate_limit
 from routes.auth import _sync_get_user_by_login
-from utils.auth_helpers import _is_tu, _sync_get_tu_rests, _is_hr_or_super
+from utils.auth_helpers import _is_tu, _sync_get_tu_rests, _is_hr_or_super, operations_admin
 
 routes = web.RouteTableDef()
 NO_STORE = {"Cache-Control": "no-store"}
@@ -65,7 +65,7 @@ def is_auditor(user):
 def control_allowed(user):
     if not user or user.get("is_fired"):
         return False
-    if user.get("is_super_admin"):
+    if operations_admin(user):
         return True
     perms = user.get("permissions")
     if isinstance(perms, str):
@@ -92,7 +92,7 @@ def receipt_required(definition):
 def receipt_viewer(user):
     if not control_allowed(user) or is_mystery_guest(user) or not desktop_session(user):
         return False
-    if user.get("is_super_admin"):
+    if operations_admin(user):
         return True
     perms = user.get("permissions")
     if isinstance(perms, str):
@@ -467,7 +467,7 @@ def control_is_us(user):
 def control_network_view(user):
     if not control_allowed(user) or is_mystery_guest(user):
         return False
-    if user.get("is_super_admin"):
+    if operations_admin(user):
         return True
     if control_is_us(user):
         return False
@@ -1546,7 +1546,7 @@ async def delete_receipt(request):
 def task_manager(user):
     if not control_allowed(user) or is_mystery_guest(user):
         return False
-    if user.get("is_super_admin") or _is_tu(user):
+    if operations_admin(user) or _is_tu(user):
         return True
     perms=user.get("permissions")
     if isinstance(perms,str):

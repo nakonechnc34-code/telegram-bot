@@ -29,12 +29,15 @@ from middleware.rate_limit import get_client_ip
 from utils.security import validate_login_data, verify_password, _check_rate_limit, _reset_rate_limit
 from routes import sales_daily_report, sales_rating_board, sales_rating_goals, sales_rating_products
 from routes import sales_telegram_demo, sales_telegram_schedule
+from routes import sales_manual_turnover
 from routes.auth import _sync_get_user_by_login
 from utils.auth_helpers import _is_tu, _sync_get_tu_rests
+from utils.auth_helpers import can_enter_sales_turnover
 
 from scripts import check_iiko_sales_access as iiko_probe, check_iiko_sales_rating as iiko_rating_probe
 from utils import iiko_rating_cash_check, iiko_rating_preview, iiko_sales, iiko_sales_resync
 from utils.sales_monthly_plan import allocate_month
+from utils.auth_helpers import operations_admin
 from utils.sales_restaurant_status import active_sql
 from utils.sales_hourly_plan import goal_through, hourly_goals, reference_dates
 from utils.iiko_sales_worker import ACTIVE_CARD_RESTAURANTS, CARD_IDENTITY, RESTAURANT_ACTIVE
@@ -45,10 +48,10 @@ routes = web.RouteTableDef()
 # ==================== ХЕЛПЕРЫ ====================
 
 def _sales_allowed(user):
-    """Superadmins have implicit Sales access; other admins require an explicit grant."""
+    """Owner and operations delegates inherit Sales; other admins need a grant."""
     if not user or user.get("is_fired") or (user.get("position") or "").strip().casefold()=="тайный гость":
         return False
-    if user.get("is_super_admin"):
+    if operations_admin(user):
         return True
     if not user.get("is_admin"):
         return False
@@ -190,7 +193,17 @@ async def sales_me(request: web.Request) -> web.Response:
         "success": True, "full_name": user.get("full_name") or "", "layout_scope": str(user["user_id"]),
         "can_check_iiko": superadmin, "can_preview_iiko": bool(mappings),
         "iiko_restaurant_keys": [mapping.restaurant_key for mapping in mappings],
+        "can_enter_sales_turnover": can_enter_sales_turnover(user),
     }, headers={"Cache-Control": "no-store"})
+
+
+@routes.get("/api/sales/manual-turnover")
+@routes.post("/api/sales/manual-turnover")
+@sales_required
+async def sales_manual_turnover_entry(request: web.Request) -> web.Response:
+    return await sales_manual_turnover.settings(
+        request, permitted=can_enter_sales_turnover, scope=_sales_restaurant_scope, is_office=_is_sales_office,
+    )
 
 
 # This endpoint is opt-in per click and never runs at startup or writes Sales data.

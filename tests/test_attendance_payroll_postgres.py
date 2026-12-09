@@ -1116,7 +1116,7 @@ def test_approval_overview_scoped_live_and_frozen_minutes_postgres(monkeypatch):
         conn.close()
 
 
-def test_restaurant_directory_preserves_office_and_hides_closed_postgres(monkeypatch):
+def test_restaurant_directory_hides_office_and_closed_without_deleting_history_postgres(monkeypatch):
     import asyncio
     import json
     from contextlib import nullcontext
@@ -1133,7 +1133,7 @@ def test_restaurant_directory_preserves_office_and_hides_closed_postgres(monkeyp
                 INSERT INTO restaurants VALUES ('a','A',10,'open'),('b','B',10,'closed'),
                     ('office','Офис',10,'open'),('c','C',99,NULL);
                 CREATE TEMP TABLE timesheet_records (restaurant_key text, hours numeric);
-                INSERT INTO timesheet_records VALUES ('b',8);""")
+                INSERT INTO timesheet_records VALUES ('b',8),('office',4);""")
         monkeypatch.setattr(timesheet, "get_conn", lambda: nullcontext(conn))
         monkeypatch.setattr(timesheet, "_require_timesheet_access", lambda user: None)
         monkeypatch.setattr(timesheet, "_is_hr_or_super", lambda user: user["user_id"] == 30)
@@ -1148,15 +1148,17 @@ def test_restaurant_directory_preserves_office_and_hides_closed_postgres(monkeyp
             assert response.status == 200
             return {r["key"] for r in json.loads(response.text)["restaurants"]}
 
-        assert directory({"user_id": 30}) == {"a", "office", "c"}
-        assert directory({"user_id": 10}) == {"a", "office"}
+        assert directory({"user_id": 30}) == {"a", "c"}
+        assert directory({"user_id": 10}) == {"a"}
         assert directory({"user_id": 20, "restaurant_key": "b"}) == set()
-        assert directory({"user_id": 21, "restaurant_key": "office"}) == {"office"}
+        assert directory({"user_id": 21, "restaurant_key": "office"}) == set()
         with conn.cursor() as cur:
             cur.execute("SELECT hours FROM timesheet_records WHERE restaurant_key='b'")
             assert cur.fetchone()[0] == 8
+            cur.execute("SELECT hours FROM timesheet_records WHERE restaurant_key='office'")
+            assert cur.fetchone()[0] == 4
             cur.execute("UPDATE restaurants SET force_status='open' WHERE key='b'")
-        assert directory({"user_id": 30}) == {"a", "b", "office", "c"}
+        assert directory({"user_id": 30}) == {"a", "b", "c"}
     finally:
         conn.rollback()
         conn.close()

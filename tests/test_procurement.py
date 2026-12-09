@@ -52,7 +52,7 @@ def test_real_http_postgres_workflow():
             async with asyncpg.create_pool(dsn,min_size=1,max_size=5,server_settings={"search_path":schema}) as pool:
                 root = Path(__file__).resolve().parents[1]
                 for _ in range(2):
-                    for name in ("000_create_core_tables.sql","054_supplier_orders.sql"):
+                    for name in ("000_create_core_tables.sql","054_supplier_orders.sql","055_procurement_item_blocks.sql"):
                         await pool.execute((root/"database"/name).read_text())
                 await pool.execute("""INSERT INTO users (user_id,full_name,position,restaurant_key,is_super_admin)
                     VALUES (1,'ТУ 1','Территориальный управляющий','a',true),
@@ -181,6 +181,36 @@ def test_real_http_postgres_workflow():
                         assert xlsx["Заказ"]["D5"].value=="09:00–13:00"
                         assert xlsx["Заказ"]["D7"].value=="2к"
                         assert xlsx["Данные ресторанов"]["C2"].value=="Тест ООО"
+                        # A batch and a second manager's form already exist when the block is set.
+                        future={**base2,"date":(p.today()+p.timedelta(days=1)).isoformat()}
+                        form1=await send(3,"form",{**future,"restaurant":"a"})
+                        await send(3,"submit",{**future,"restaurant":"a","version":form1["version"],"quantities":{"same1":"3 к"}})
+                        stale=await send(4,"form",{**future,"restaurant":"b"})
+                        current=await send(1,"configure",{"action":"catalog","supplier":sup2})
+                        stop={"action":"set_block","supplier":sup2,"sku":"same1","version":current["version"],"blocked":True}
+                        await send(4,"configure",stop,403)
+                        await send(1,"configure",stop)
+                        await send(1,"configure",stop,409)
+                        fresh=await send(4,"form",{**future,"restaurant":"b"})
+                        assert fresh["catalog"][0]["blocked"] is True
+                        await send(4,"submit",{**future,"restaurant":"b","version":stale["version"],"quantities":{"same1":"2 к"}},409)
+                        existing=await send(3,"form",{**future,"restaurant":"a"})
+                        assert existing["quantities"]=={"same1":"3 к"}
+                        sum3=await send(1,"summary",future)
+                        amend={**future,"restaurant":"a","revision":sum3["revision"],"note":"Проверка"}
+                        await send(1,"adjust",{**amend,"quantities":{"same1":"4 к"}},409)
+                        await send(1,"adjust",{**amend,"quantities":{"same1":"1 б"}},409)
+                        await send(1,"adjust",{**amend,"quantities":{"same1":"2 к"}})
+                        sum3=await send(1,"summary",future)
+                        assert sum3["orders"][0]["original"]=={"same1":"3 к"} and sum3["totals"]=={"same1":"2 к"}
+                        current=await send(1,"configure",{"action":"catalog","supplier":sup2})
+                        await send(1,"configure",{**stop,"version":current["version"],"blocked":False})
+                        await send(4,"submit",{**future,"restaurant":"b","version":stale["version"],"quantities":{"same1":"2 к"}})
+                        sum3=await send(1,"summary",future)
+                        assert sum3["totals"]=={"same1":"4 к"}
+                        assert await pool.fetchval("SELECT count(*) FROM procurement_item_blocks")==0
+                        assert await pool.fetchval("SELECT count(*) FROM procurement_catalog_audit")==3
+
 
         finally:
             await admin.execute(f"DROP SCHEMA {schema} CASCADE")

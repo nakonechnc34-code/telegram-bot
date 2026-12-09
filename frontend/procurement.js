@@ -101,16 +101,17 @@ async function load(clear=true){
     else supplierPanel(data,selected);
   }catch(e){if(seq!==loadSeq)return;panel.replaceChildren();err(e)}
 }
-function items(catalog,values,locked){
+function items(catalog,values,locked,allowReduce=false){
   const holder=el("div"), inputs=new Map();
   for(const item of catalog){
     const row=el("div",undefined,"li qty"), desc=el("span",item.name);
     desc.append(el("small",[item.unit||"Единица не указана в бланке",
       Object.hasOwn(item,"article")?item.article:item.sku].filter(Boolean).join(" · ")));
+    if(item.blocked)desc.append(el("small","Временно заблокирован","blocked-label"));
     const input=el("input");input.inputMode="decimal";input.maxLength=10;input.pattern="[0-9]{1,6}([.,][0-9]{1,3})?";input.placeholder="0";
     const raw=Object.hasOwn(values,item.sku)?values[item.sku]:"";
     const [amount,suffix=""]=raw.split(" ");
-    input.value=amount;input.readOnly=locked;input.setAttribute("aria-label",item.name+", "+item.unit);
+    input.value=amount;input.readOnly=locked||(item.blocked&&(!allowReduce||!amount));input.setAttribute("aria-label",item.name+", "+item.unit);
     const controls=el("div",undefined,"qty-controls");controls.append(input);
     let select=null;
     if(item.suffixes?.length){
@@ -118,7 +119,7 @@ function items(catalog,values,locked){
       select.setAttribute("aria-label","Единица заказа: "+item.name);
       const labels={к:"к · коробка",п:"п · пачка",б:"б · из бланка",шт:"шт",уп:"уп"};
       select.append(option("",item.unit||"Выбрать единицу"),...item.suffixes.map(v=>option(v,labels[v]||v)));
-      select.value=suffix;select.disabled=locked;controls.append(select);
+      select.value=suffix;select.disabled=locked||!!item.blocked;controls.append(select);
     }
     row.append(desc,controls);holder.append(row);inputs.set(item.sku,{input,select,item});
   }
@@ -182,7 +183,7 @@ function territoryPanel(s,selected){
     sum.append(el("span",Object.keys(o.quantities).length?"Передан":Object.keys(o.original).length?"Обнулён при проверке":"Заказ не нужен","sub"));
     d.append(sum);
     if(o.note)d.append(el("p","Последняя правка: "+o.note,"muted"));
-    const form=items(s.catalog,o.quantities,s.finalized);
+    const form=items(s.catalog,o.quantities,s.finalized,true);
     if(s.catalog.length>12)d.append(field("Найти товар",searchableCatalog(form)));
     d.append(form.holder);
     if(!s.finalized){
@@ -342,7 +343,7 @@ function templateControls(){
       list.replaceChildren();
       for(const row of s.items.filter(r=>(r.name+" "+(r.article??r.sku)).toLocaleLowerCase("ru").includes(q))){
         const rowBox=el("details",undefined,"product-edit");
-        rowBox.append(el("summary",row.name+(row.hidden?" · скрыт":"")));
+        rowBox.append(el("summary",row.name+(row.hidden?" · скрыт":"")+(row.blocked?" · заблокирован":"")));
         const title=el("input");title.value=row.name;title.maxLength=160;
         const article=el("input");article.value=row.article??row.sku;article.maxLength=40;
         const unit=el("input");unit.value=row.unit;unit.maxLength=32;
@@ -352,7 +353,14 @@ function templateControls(){
           await api("configure",{action:"edit_item",...base,sku:row.sku,name:title.value,article:article.value,unit:unit.value,hidden:check.checked});
           await loadEditor();
         },"Карточка сохранена для новых заказов.",false),"primary");
-        rowBox.append(field("Название товара",title),field("Артикул",article),field("Единица",unit),hide,b);
+        const stop=button(row.blocked?"Разблокировать позицию":"Временно заблокировать",()=>{
+          mutate(stop,async()=>{
+            await api("configure",{action:"set_block",...base,sku:row.sku,blocked:!row.blocked});
+            await loadEditor();
+          },row.blocked?"Позиция снова доступна.":"Позиция заблокирована. Отправленные заказы сохранены.",false);
+        },"outline");
+        const actions=el("div",undefined,"actions");actions.append(b,stop);
+        rowBox.append(field("Название товара",title),field("Артикул",article),field("Единица",unit),hide,actions);
         list.append(rowBox);
       }
     }

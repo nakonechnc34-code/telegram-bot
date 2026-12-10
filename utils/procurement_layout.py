@@ -33,6 +33,23 @@ def normalized(value):
     return " ".join(re.sub(r"[^\w]+"," ",v).split())
 
 
+def price_column(layout):
+    """Edit a price only when the supplier template has one clear price column."""
+    columns = [i for i, header in enumerate((layout or {}).get("headers", ()))
+               if i >= 2 and i + 1 != (layout or {}).get("unit_column") and normalized(header) in {"цена", "прайс", "цена за единицу", "цена за шт", "цена за штуку", "цена за коробку"}]
+    return columns[0] if len(columns) == 1 else None
+
+
+def price_text(value):
+    """Accept an optional fixed-point ruble price, never a float or formula."""
+    raw = clean(value, 16, empty=True)
+    if not raw:
+        return ""
+    if not re.fullmatch(r"[0-9]{1,9}(?:[.,][0-9]{1,2})?", raw):
+        raise ValueError()
+    return format(Decimal(raw.replace(",", ".")), ".2f")
+
+
 def parse_package(body):
     if not isinstance(body,dict) or body.get("version")!=1:
         raise ValueError()

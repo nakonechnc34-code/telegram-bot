@@ -90,10 +90,10 @@ test('owner imports and assigns a template, edits a product and receiving hours'
   await login(page,'ord01');
   await page.getByRole('button',{name:'Поставщики и бланки'}).click();
   const pack={version:1,suppliers:[{
-    name:"Импорт для теста",sheet:"Матрица",headers:["№","Товар","Единица"],header_row:6,unit_column:3,
+    name:"Импорт для теста",sheet:"Матрица",headers:["№","Товар","Единица","Цена"],header_row:6,unit_column:3,
     site_fields:{name:3,address:4,window:5,phone:6},suffixes:["к"],
     sites:[{name:"Название в бланке",aliases:[]}],
-    items:[{sku:"test-1",name:"Тестовый товар",unit:"кг",article:"005",row:7,hidden:false,cells:["005","Тестовый товар","кг"]}]
+    items:[{sku:"test-1",name:"Тестовый товар",unit:"кг",article:"005",row:7,hidden:false,cells:["005","Тестовый товар","кг","4.68"]}]
   }]};
   await page.getByLabel('Файл бланков').setInputFiles({name:'demo.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(pack))});
   await page.getByRole('button',{name:'Проверить файл'}).click();
@@ -111,6 +111,8 @@ test('owner imports and assigns a template, edits a product and receiving hours'
   await page.getByText('Карточки товаров · 1',{exact:true}).click();
   await page.getByText('Тестовый товар',{exact:true}).click();
   await page.getByLabel('Название товара').fill('Новое имя товара');
+  await expect(page.getByLabel('Цена, ₽')).toHaveValue('4,68');
+  await page.getByLabel('Цена, ₽').fill('7,50');
   await page.getByRole('button',{name:'Сохранить карточку'}).click();
   await expect(page.getByRole('status')).toHaveText('Карточка сохранена для новых заказов.');
   await page.getByText('Карточки товаров · 1',{exact:true}).click();
@@ -119,6 +121,7 @@ test('owner imports and assigns a template, edits a product and receiving hours'
   await page.getByRole('button',{name:'Выйти',exact:true}).click();
   await login(page,'ord02');
   await page.getByLabel('Поставщик',{exact:true}).selectOption({label:'Импорт для теста'});
+  await expect(page.getByText('кг · 005 · 7,50 ₽')).toBeVisible();
   await page.getByLabel('Новое имя товара, кг').fill('2');
   await page.getByLabel('Единица заказа: Новое имя товара').selectOption('к');
   await page.getByRole('button',{name:'Передать заказ',exact:true}).click();

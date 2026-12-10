@@ -182,17 +182,19 @@ def matrix(name, day, catalog, orders, layout, order_day=None, routing=None, *, 
     ws=wb.active
     ws.title=layout["sheet"]
     prepared=placements(orders,layout)
-    original_fields=layout["fields"]
     original_head=layout["header_row"]
     include_contacts=bool(header_contacts and prepared)
     contact_names=(("address","Адрес"),("window","Время приёмки"),("phone","Телефон"))
-    pivot=original_fields["name"]
-    def rendered_row(row):
-        return row+len(contact_names) if include_contacts and row>pivot else row
-    head=rendered_row(original_head)
-    fields={field:rendered_row(row) for field,row in original_fields.items()}
     if include_contacts:
-        fields.update({field:pivot+offset for offset,(field,_) in enumerate(contact_names,1)})
+        # Keep only delivery essentials in the visible header. Product row offsets
+        # stay the same relative to the quantity header in the supplier template.
+        fields={"name":3, **{field:row for row,(field,_) in enumerate(contact_names,4)}}
+        head=7
+    else:
+        fields=layout["fields"]
+        head=original_head
+    def rendered_row(row):
+        return row+head-original_head
     # Keep supplier column order, but omit the retired remarks column at render time
     # so both old and newly imported layouts use the same presentation.
     def external_column(header):
@@ -323,19 +325,20 @@ def matrix(name, day, catalog, orders, layout, order_day=None, routing=None, *, 
         ws.row_dimensions[r].height=30
     ws.freeze_panes=f"{get_column_letter(first)}{head+1}"
     ws.print_area=f"A1:{get_column_letter(last)}{rendered_row(max(item['row'] for item in catalog))}"
-    contacts=wb.create_sheet("Данные ресторанов" if ws.title.casefold()!="данные ресторанов" else "Реквизиты ресторанов")
-    for j,key in enumerate(("Ресторан","Адрес","Организация","Приёмка","Телефон"),1):
-        cell=_write(contacts,1,j,key)
-        cell.font=Font(name="Arial",bold=True,color="70192B")
-        cell.fill=PatternFill("solid",fgColor="F2E6E9")
-        contacts.column_dimensions[get_column_letter(j)].width=(28,48,30,20,25)[j-1]
-    for row,(_,order,_) in enumerate(prepared,2):
-        info=(routing or {}).get(order["key"],{})
-        for j,value in enumerate((info.get("name") or order["name"],info.get("address"),
-                                   info.get("legal"),info.get("window"),info.get("phone")),1):
-            _write(contacts,row,j,value)
-    contacts.sheet_view.showGridLines=False
-    contacts.freeze_panes="A2"
+    if not include_contacts:
+        contacts=wb.create_sheet("Данные ресторанов" if ws.title.casefold()!="данные ресторанов" else "Реквизиты ресторанов")
+        for j,key in enumerate(("Ресторан","Адрес","Организация","Приёмка","Телефон"),1):
+            cell=_write(contacts,1,j,key)
+            cell.font=Font(name="Arial",bold=True,color="70192B")
+            cell.fill=PatternFill("solid",fgColor="F2E6E9")
+            contacts.column_dimensions[get_column_letter(j)].width=(28,48,30,20,25)[j-1]
+        for row,(_,order,_) in enumerate(prepared,2):
+            info=(routing or {}).get(order["key"],{})
+            for j,value in enumerate((info.get("name") or order["name"],info.get("address"),
+                                       info.get("legal"),info.get("window"),info.get("phone")),1):
+                _write(contacts,row,j,value)
+        contacts.sheet_view.showGridLines=False
+        contacts.freeze_panes="A2"
     output=BytesIO()
     wb.save(output)
     return output.getvalue()

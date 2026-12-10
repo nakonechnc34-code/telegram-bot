@@ -227,17 +227,17 @@ def test_real_http_postgres_workflow():
                         await pool.execute("UPDATE procurement_batches SET final_snapshot=final_snapshot-'header_contacts' WHERE supplier_id=$1",sup2)
                         binary=await send(1,"export",base2,file=True)
                         xlsx=load_workbook(BytesIO(binary))
-                        assert xlsx["Заказ"]["A10"].value=="007"
-                        assert xlsx["Заказ"]["D10"].value=="4.68"
+                        assert xlsx["Заказ"]["A8"].value=="007"
+                        assert xlsx["Заказ"]["D8"].value=="4.68"
                         assert xlsx["Заказ"]["E3"].value=="А"
                         assert [xlsx["Заказ"][f"E{row}"].value for row in (4,5,6)]==["Новый адрес","09:00–13:00","НОВЫЙ"]
-                        assert xlsx["Заказ"]["E10"].value=="2к"
-                        assert xlsx["Данные ресторанов"]["C2"].value=="Тест ООО"
+                        assert xlsx["Заказ"]["E8"].value=="2к"
+                        assert xlsx.sheetnames==["Заказ"]
                         await send(1,"mark_sent",base2)
                         assert await pool.fetchval("SELECT final_snapshot->>'header_contacts' FROM procurement_batches WHERE supplier_id=$1",sup2)=="true"
                         await pool.execute("UPDATE restaurants SET address='Изменённый адрес' WHERE key='a'")
                         latest=load_workbook(BytesIO(await send(1,"export",base2,file=True)))["Заказ"]
-                        assert latest["E4"].value=="Новый адрес" and latest["E10"].value=="2к"
+                        assert latest["E4"].value=="Новый адрес" and latest["E8"].value=="2к"
                         # Historical sent order without the format marker still renders as sent.
                         await pool.execute("UPDATE procurement_batches SET final_snapshot=final_snapshot-'header_contacts' WHERE supplier_id=$1",sup2)
                         historical=load_workbook(BytesIO(await send(1,"export",base2,file=True)))["Заказ"]
@@ -550,8 +550,8 @@ def test_real_http_postgres_workflow():
                             summ=await send(1,"summary",batch_data)
                             await send(1,"finalize",{**batch_data,"revision":summ["revision"],"allow_incomplete":True})
                             ws=load_workbook(BytesIO(await send(1,"export",batch_data,file=True)))["Заказ"]
-                            assert ws.cell(row+3,2).value=="Товар" and ws.cell(row+3,4).value==qty
-                            assert ws.cell(15 if row==7 else 10,2).value is None
+                            assert ws.cell(row+1,2).value=="Товар" and ws.cell(row+1,4).value==qty
+                            assert ws.cell(13 if row==7 else 8,2).value is None
                         catalog_before=await send(1,"configure",{"action":"catalog","supplier":newcomer})
                         add={"action":"add_item","supplier":newcomer,"version":catalog_before["version"],
                              "name":"Новая упаковка","article":"00077","unit":"коробка","row":11}
@@ -581,7 +581,7 @@ def test_real_http_postgres_workflow():
                         summ=await send(1,"summary",tomorrow)
                         await send(1,"finalize",{**tomorrow,"revision":summ["revision"],"allow_incomplete":True})
                         ws=load_workbook(BytesIO(await send(1,"export",tomorrow,file=True)))["Заказ"]
-                        assert [ws.cell(14,col).value for col in range(1,5)]==["00077","Новая упаковка","коробка",2]
+                        assert [ws.cell(12,col).value for col in range(1,5)]==["00077","Новая упаковка","коробка",2]
 
 
         finally:
@@ -649,15 +649,17 @@ def test_supplier_contacts_visible_below_each_restaurant_in_main_excel():
     b=load_workbook(BytesIO(p.workbook(name,"2026-12-10",catalog,orders,layout,"2026-12-09",routing,
                                        header_contacts=True)))
     s=b["Заказ"]
-    assert [s[f"B{i}"].value for i in range(3,8)]==["Рестораны","Адрес","Время приёмки","Телефон","Организация"]
-    assert [s[f"D{i}"].value for i in range(3,8)]==["А",routing["r1"]["address"],"09:00–13:00","+7 (000) 000-00-01","Тест ООО"]
-    assert [s[f"E{i}"].value for i in range(3,8)]==["Б","Другой адрес","—","+7 (000) 000-00-02","Тест 2"]
+    assert b.sheetnames==["Заказ"]
+    assert [s[f"B{i}"].value for i in range(3,8)]==["Рестораны","Адрес","Время приёмки","Телефон","Номенклатура"]
+    assert [s[f"D{i}"].value for i in range(3,8)]==["А",routing["r1"]["address"],"09:00–13:00","+7 (000) 000-00-01","Кол-во"]
+    assert [s[f"E{i}"].value for i in range(3,8)]==["Б","Другой адрес","—","+7 (000) 000-00-02","Кол-во"]
     assert s["D6"].data_type=="s" and s["D4"].alignment.wrap_text
     assert s.row_dimensions[4].height>19 and not s.row_dimensions[4].hidden
-    assert s["D9"].value=="Кол-во" and s["D10"].value==3 and s["E10"].value==7
-    assert s.freeze_panes=="D10" and s.row_dimensions[12].hidden
-    assert s.max_column==5 and "Не передавать поставщику" not in [c.value for row in s for c in row]
-    assert b["Данные ресторанов"]["E2"].value=="+7 (000) 000-00-01"
+    assert s["D8"].value==3 and s["E8"].value==7
+    assert s.freeze_panes=="D8" and s.row_dimensions[10].hidden
+    assert s.max_column==5
+    book_values=[c.value for row in s for c in row]
+    assert not any(v in book_values for v in ("Не передавать поставщику","Организация","Тест ООО"))
 
 
 def test_receiving_window_validation():

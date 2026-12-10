@@ -53,7 +53,14 @@ test('real desktop and mobile order workflow',async({browser,page})=>{
     await expect(phone.getByLabel('Рис жасмин, кг')).toHaveAttribute('readonly','');
     await phone.close();
   }
-  await page.getByRole('button',{name:'Заказы территории',exact:true}).click();
+  await page.getByRole('button',{name:'На согласование',exact:true}).click();
+  const picker=page.getByRole('button',{name:/Выбрать сводную: Пилот продукты/});
+  await expect(picker).toContainText('Ждём рестораны');
+  await page.getByLabel('Поиск поставщика').fill('Несущеcтвующий');
+  await page.getByRole('button',{name:'Найти',exact:true}).click();
+  await expect(page.getByText('По фильтру ничего не найдено')).toBeVisible();
+  await page.getByLabel('Поиск поставщика').fill('Пилот продукты');
+  await page.getByRole('button',{name:'Найти',exact:true}).click();
   const summaryLink=page.getByRole('button',{name:/Открыть сводную: Пилот продукты/});
   await expect(summaryLink).toBeVisible();
   await page.setViewportSize({width:390,height:844});
@@ -129,7 +136,8 @@ test('owner imports and assigns a template, edits a product and receiving hours'
   await page.getByRole('button',{name:'Добавить бланки'}).click();
   await expect(page.getByRole('status')).toContainText('Новые бланки добавлены');
   await page.getByRole('button',{name:'Поставщики',exact:true}).click();
-  await page.getByLabel('Настроить поставщика').selectOption({label:'Импорт для теста'});
+  await page.getByRole('button',{name:'Выбрать компанию: Импорт для теста'}).click();
+  await page.getByRole('button',{name:'Бланк и товары',exact:true}).click();
   await expect(page.getByLabel('Бланк поставщика').locator('option:checked')).toHaveText('Импорт для теста');
   await page.getByText('Рестораны в Excel',{exact:true}).click();
   await page.getByLabel('Название в бланке').selectOption('order-a');
@@ -146,7 +154,7 @@ test('owner imports and assigns a template, edits a product and receiving hours'
   await expect(page.getByRole('status')).toHaveText('Карточка сохранена для новых заказов.');
   await page.getByText('Карточки товаров · 1',{exact:true}).click();
   await expect(page.getByText('Новое имя товара',{exact:true})).toBeVisible();
-
+  await page.getByRole('button',{name:'Закрыть',exact:true}).click();
   await page.getByRole('button',{name:'Выйти',exact:true}).click();
   await login(page,'ord02');
   await page.getByRole('button',{name:'Сделать заказ',exact:true}).click();
@@ -176,7 +184,8 @@ test('owner can block an item while a manager has the form open',async({browser,
   try {
     await login(page,'ord01');
     await page.getByRole('button',{name:'Поставщики',exact:true}).click();
-    await page.getByLabel('Настроить поставщика').selectOption({label:'Импорт для теста'});
+    await page.getByRole('button',{name:'Выбрать компанию: Импорт для теста'}).click();
+    await page.getByRole('button',{name:'Бланк и товары',exact:true}).click();
   } finally { releaseSummary(); }
   await page.getByText('Карточки товаров · 1',{exact:true}).click();
   await page.getByText('Новое имя товара',{exact:true}).click();
@@ -204,7 +213,7 @@ test('shared template keeps the second supplier hidden until a restaurant is ass
   await page.getByLabel('Название компании').fill('Другая компания');
   await page.getByRole('button',{name:'Добавить компанию',exact:true}).click();
   await expect(page.getByRole('status')).toHaveText('Компания добавлена. Бланк уже назначен.');
-  await page.getByRole('button',{name:'Поставщики по ресторанам'}).click();
+  await page.getByRole('button',{name:'Назначения ресторанов',exact:true}).click();
   await page.getByLabel('Поставщик для выбранных ресторанов').selectOption({label:'Другая компания'});
   await page.getByLabel('Тест Выхино',{exact:true}).check();
   await page.getByRole('button',{name:'Назначить выбранным'}).click();
@@ -220,19 +229,48 @@ test('shared template keeps the second supplier hidden until a restaurant is ass
     await rest.close();
   }
   await page.getByRole('button',{name:'Поставщики',exact:true}).click();
-  await page.getByLabel('Настроить поставщика').selectOption({label:'Импорт для теста'});
-  await page.getByText('Убрать из новых заказов',{exact:true}).click();
+  await page.getByRole('button',{name:'Выбрать компанию: Импорт для теста'}).click();
   if(preview)await page.screenshot({path:join(preview,'wokker-orders-companies.png'),fullPage:true});
-  await page.getByLabel('Кому передать новые заказы').selectOption({label:'Другая компания'});
-  await page.getByRole('button',{name:'Перенести в архив'}).click();
-  await expect(page.getByRole('status')).toHaveText('Компания в архиве. Старые заказы сохранены.');
-  await expect(page.getByLabel('Настроить поставщика').locator('option').filter({hasText:'Импорт для теста'})).toHaveCount(0);
-  await page.getByRole('button',{name:'Архив',exact:true}).click();
-  await expect(page.getByLabel('Настроить поставщика').locator('option:checked')).toHaveText('Импорт для теста');
+  await page.getByRole('button',{name:'Удалить компанию',exact:true}).click();
+  const archiveDialog=page.getByRole('dialog',{name:'Удалить компанию «Импорт для теста»?'});
+  const archiveButton=archiveDialog.getByRole('button',{name:'Удалить компанию',exact:true});
+  await expect(archiveButton).toBeDisabled();
+  await expect(archiveDialog.getByText('Ресторанов, для которых поменяется поставщик новых заказов: 2.')).toBeVisible();
+  await archiveDialog.getByLabel('Что сделать с новыми заказами').selectOption({label:'Другая компания'});
+  await expect(archiveButton).toBeEnabled();
+  let simulateConflict=true;
+  const configRoute=async route=>{
+    if(simulateConflict&&route.request().postDataJSON().action==='archive_supplier'){
+      simulateConflict=false;
+      await route.fulfill({status:409,json:{error:'В тесте список компаний изменился.'}});
+    }else await route.continue();
+  };
+  await page.route('**/api/orders/configure',configRoute);
+  await archiveButton.click();
+  await expect(archiveDialog.getByRole('alert')).toHaveText('В тесте список компаний изменился.');
+  await expect(archiveButton).toBeEnabled();
+  await archiveButton.click();
+  await page.unroute('**/api/orders/configure',configRoute);
+  await expect(page.getByRole('status')).toHaveText('Компания удалена из действующих. Старые заказы сохранены.');
+  await expect(page.getByRole('button',{name:'Выбрать компанию: Импорт для теста'})).toHaveCount(0);
+  await page.getByRole('button',{name:/^Архив/}).click();
+  await expect(page.getByRole('button',{name:'Выбрать компанию: Импорт для теста'})).toBeVisible();
   await expect(page.getByRole('button',{name:'Вернуть компанию'})).toBeVisible();
   const past=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
   await login(past,'ord02');
   await past.getByRole('button',{name:/Открыть заказ: Импорт для теста/}).click();
   await expect(past.getByLabel('Новое имя товара, кг')).toHaveAttribute('readonly','');
   await past.close();
+  await page.getByRole('button',{name:/^Действующие/}).click();
+  await page.getByRole('button',{name:'Выбрать компанию: Другая компания'}).click();
+  await page.getByRole('button',{name:'Удалить компанию',exact:true}).click();
+  const remove=page.getByRole('dialog',{name:'Удалить компанию «Другая компания»?'});
+  await expect(remove.getByLabel('Что сделать с новыми заказами')).toHaveValue('no-replacement');
+  await expect(remove.getByText('Без замены эти рестораны не смогут оформить новый заказ',{exact:false})).toBeVisible();
+  await remove.getByRole('button',{name:'Удалить компанию',exact:true}).click();
+  await expect(page.getByRole('status')).toContainText('Компания удалена из действующих');
+  await page.getByRole('button',{name:'По ресторанам',exact:true}).click();
+  const routing=page.getByRole('combobox',{name:'Поставщик: Тест Выхино',exact:true});
+  await expect(routing).toHaveValue('');
+  await expect(routing.locator('option:checked')).toHaveText('Не назначен');
 });

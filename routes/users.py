@@ -10,6 +10,32 @@ from utils.common import safe_int, generate_login_for
 routes = web.RouteTableDef()
 
 
+def _additional_restaurants(value):
+    if (not isinstance(value,list) or len(value)>30 or any(
+            not isinstance(key,str) or not key or len(key)>100
+            or key!=key.strip() or not key.isprintable() for key in value)
+            or len(set(value))!=len(value)):
+        raise ValueError("invalid_mobile_restaurants")
+    return value
+
+
+def _mobile_assignment_error(cur, primary, keys, office, position, actor=None):
+    if not keys:
+        return None
+    if office or not primary or primary in keys or _private_guest_position(position):
+        return "invalid_mobile_restaurants"
+    requested = [primary,*keys]
+    cur.execute("""SELECT key,territory_manager_id FROM restaurants
+        WHERE key=ANY(%s) AND COALESCE(force_status,'open') NOT IN ('closed','temporarily_closed','temporary_closed')
+        AND lower(btrim(key))<>'office' AND lower(btrim(name))<>'офис' ORDER BY key FOR SHARE""",(requested,))
+    locations = {row[0]:row[1] for row in cur.fetchall()}
+    if len(locations)!=len(requested) or not locations.get(primary) or len(set(locations.values()))!=1:
+        return "mobile_restaurants_require_same_territory"
+    if actor is not None and _is_tu(actor) and locations[primary]!=actor["user_id"]:
+        return "forbidden"
+    return None
+
+
 def validate_user_create_data(body):
     if not isinstance(body, dict):
         return None, "invalid_json"
@@ -25,6 +51,12 @@ def validate_user_create_data(body):
     restaurant_key = (body.get("restaurant_key") or body.get("restaurant") or "")[:100]
     if office_employee and restaurant_key:
         return None, "office_employee_requires_no_restaurant"
+    try:
+        extra = _additional_restaurants(body.get("additional_restaurant_keys",[]))
+    except ValueError as exc:
+        return None,str(exc)
+    if extra and (office_employee or not restaurant_key or restaurant_key in extra or _private_guest_position(body.get("position"))):
+        return None,"invalid_mobile_restaurants"
     payment_type = body.get("payment_type") or "hourly"
     if payment_type not in ('hourly', 'fixed'):
         return None, "invalid_payment_type"
@@ -45,6 +77,7 @@ def validate_user_create_data(body):
         "position": (body.get("position") or "")[:100],
         "restaurant_key": restaurant_key,
         "office_employee": office_employee,
+        "additional_restaurant_keys": extra,
         "is_certified": bool(body.get("is_certified")),
         "hire_date": (body.get("hire_date") or "")[:20],
         "citizenship_id": citizenship_id,
@@ -60,6 +93,14 @@ def _sync_list_users(search="", fired=False, tu_rests=None, include_guests=False
     with get_conn() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             base = """SELECT u.user_id, u.login, u.full_name, u.personnel_number, u.phone, u.birth_date, u.position, u.restaurant_key, r.name AS restaurant_name,
+                       u.additional_restaurant_keys,
+                       ARRAY(SELECT other.name FROM restaurants other
+                             WHERE other.key=ANY(u.additional_restaurant_keys)
+                               AND other.territory_manager_id=r.territory_manager_id
+                               AND COALESCE(r.force_status,'open') NOT IN ('closed','temporarily_closed','temporary_closed')
+                               AND COALESCE(other.force_status,'open') NOT IN ('closed','temporarily_closed','temporary_closed')
+                               AND lower(btrim(other.key))<>'office' AND lower(btrim(other.name))<>'офис'
+                             ORDER BY other.name,other.key) AS additional_restaurant_names,
                        (u.office_employee OR COALESCE(lower(btrim(r.key)) = 'office' OR lower(btrim(r.name)) = 'офис', FALSE)) AS office_employee,
                        COALESCE(u.is_admin, FALSE) AS is_admin, COALESCE(u.is_super_admin, FALSE) AS is_super_admin,
                        COALESCE(u.is_fired, FALSE) AS is_fired, COALESCE(u.is_certified, FALSE) AS is_certified,
@@ -90,6 +131,14 @@ def _sync_get_user_by_id(user_id):
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute(
                 """SELECT u.user_id, u.login, u.full_name, u.personnel_number, u.phone, u.birth_date, u.position, u.restaurant_key, r.name AS restaurant_name,
+                       u.additional_restaurant_keys,
+                       ARRAY(SELECT other.name FROM restaurants other
+                             WHERE other.key=ANY(u.additional_restaurant_keys)
+                               AND other.territory_manager_id=r.territory_manager_id
+                               AND COALESCE(r.force_status,'open') NOT IN ('closed','temporarily_closed','temporary_closed')
+                               AND COALESCE(other.force_status,'open') NOT IN ('closed','temporarily_closed','temporary_closed')
+                               AND lower(btrim(other.key))<>'office' AND lower(btrim(other.name))<>'офис'
+                             ORDER BY other.name,other.key) AS additional_restaurant_names,
                        (u.office_employee OR COALESCE(lower(btrim(r.key)) = 'office' OR lower(btrim(r.name)) = 'офис', FALSE)) AS office_employee,
                        COALESCE(u.is_admin, FALSE) AS is_admin, COALESCE(u.is_super_admin, FALSE) AS is_super_admin,
                        COALESCE(u.is_fired, FALSE) AS is_fired, COALESCE(u.is_certified, FALSE) AS is_certified,
@@ -147,7 +196,7 @@ async def handle_admin_users(request):
     return web.json_response({"users": users})
 
 
-def _sync_create_user(data, existing_logins, admin_id=None):
+def _sync_create_user(data, existing_logins, admin_id=None, actor=None):
     full_name = data["full_name"]
     login = generate_login_for(full_name, existing_logins)
     restaurant_key = data.get("restaurant_key") or ""
@@ -160,16 +209,20 @@ def _sync_create_user(data, existing_logins, admin_id=None):
     pw_hash = hash_password(data["password"])
     with get_conn() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            extra = data.get("additional_restaurant_keys",[])
+            error = _mobile_assignment_error(cur,restaurant_key,extra,data.get("office_employee"),data.get("position"),actor)
+            if error:
+                return None,error
             try:
                 cur.execute(
-                    """INSERT INTO users (login, password_hash, full_name, personnel_number, phone, birth_date, position, restaurant_key, is_certified, hire_date, citizenship_id, payment_type, office_employee, permissions)
-                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
+                    """INSERT INTO users (login, password_hash, full_name, personnel_number, phone, birth_date, position, restaurant_key, is_certified, hire_date, citizenship_id, payment_type, office_employee, additional_restaurant_keys, permissions)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
                     (
                         login, pw_hash, full_name, data.get("personnel_number", ""),
                         data.get("phone", ""), data.get("birth_date", ""), data.get("position", ""),
                         restaurant_key, data.get("is_certified", False), data.get("hire_date", ""),
                         data.get("citizenship_id"), data.get("payment_type", "hourly"), data.get("office_employee", False),
-                        Json({"control_access": True} if _private_guest_position(data.get("position")) else {})
+                        extra, Json({"control_access": True} if _private_guest_position(data.get("position")) else {})
                     )
                 )
             except Exception as e:
@@ -217,7 +270,9 @@ async def handle_admin_user_create(request):
         if not rest_key or not allowed_rests or rest_key not in allowed_rests:
             return web.json_response({"error": "forbidden_restaurant"}, status=403)
     existing_logins = await _run(_sync_get_all_logins)
-    new_user, err_code = await _run(_sync_create_user, data, existing_logins, admin["user_id"])
+    new_user, err_code = await _run(_sync_create_user, data, existing_logins, admin["user_id"],admin)
+    if err_code == "forbidden":
+        return denied(403)
     if err_code:
         return web.json_response({"error": err_code}, status=400)
     new_user.pop("password_hash", None)
@@ -269,15 +324,16 @@ def _sync_update_user(uid, updates, actor=None):
                     or (_private_guest_position(locked[0]) and not _is_hr_or_super(actor))
                 ):
                     return "forbidden"
-            # Keep the boolean and restaurant scope consistent in a single row update.
-            if "office_employee" in updates or "restaurant_key" in updates:
+            # Keep primary assignment and mobile locations in one transaction.
+            assignment_changed = any(key in updates for key in ("office_employee","restaurant_key","additional_restaurant_keys"))
+            if assignment_changed:
                 if "office_employee" in updates and type(updates["office_employee"]) is not bool:
                     return "invalid_office_employee"
-                cur.execute("SELECT restaurant_key, office_employee FROM users WHERE user_id = %s FOR UPDATE", (uid,))
+                cur.execute("SELECT restaurant_key, office_employee, additional_restaurant_keys, position FROM users WHERE user_id = %s FOR UPDATE", (uid,))
                 assignment = cur.fetchone()
                 if not assignment:
                     return "not_found"
-                previous_restaurant, previous_office = assignment
+                previous_restaurant, previous_office, previous_extra, previous_position = assignment
                 restaurant_key = updates.get("restaurant_key", previous_restaurant) or ""
                 office_employee = updates.get("office_employee", previous_office)
                 if office_employee and restaurant_key:
@@ -292,6 +348,18 @@ def _sync_update_user(uid, updates, actor=None):
                         (restaurant_key,))
                     if not cur.fetchone():
                         return "invalid_restaurant"
+                try:
+                    extra = _additional_restaurants(updates.get("additional_restaurant_keys",previous_extra))
+                except ValueError as exc:
+                    return str(exc)
+                if (office_employee or not restaurant_key) and "additional_restaurant_keys" not in updates:
+                    extra = []
+                if ("additional_restaurant_keys" in updates or extra!=previous_extra
+                        or restaurant_key!=previous_restaurant or office_employee!=previous_office):
+                    error = _mobile_assignment_error(cur,restaurant_key,extra,office_employee,
+                                                     updates.get("position",previous_position),actor)
+                    if error:
+                        return error
             # Serialize role and permission changes for the same employee.
             if "position" in updates or "guest_control_access" in updates:
                 cur.execute("SELECT position, COALESCE(is_fired,FALSE), COALESCE(is_super_admin,FALSE) FROM users WHERE user_id = %s FOR UPDATE", (uid,))
@@ -304,9 +372,15 @@ def _sync_update_user(uid, updates, actor=None):
                     return "invalid_guest_control_access"
                 if previous_guest and not effective_guest:
                     cur.execute("UPDATE users SET permissions = COALESCE(permissions,'{}'::jsonb) - 'control_access' WHERE user_id = %s", (uid,))
-            if "office_employee" in updates or "restaurant_key" in updates:
-                cur.execute("UPDATE users SET restaurant_key = %s, office_employee = %s WHERE user_id = %s",
-                            (restaurant_key, office_employee, uid))
+            if assignment_changed:
+                cur.execute("UPDATE users SET restaurant_key=%s, office_employee=%s, additional_restaurant_keys=%s WHERE user_id=%s",
+                            (restaurant_key,office_employee,extra,uid))
+                if actor is not None and extra!=previous_extra:
+                    cur.execute("""INSERT INTO admin_audit(admin_id,action,target_type,target_id,details)
+                        VALUES (%s,'user_mobile_restaurants','user',%s,%s)""",
+                        (actor["user_id"],str(uid),",".join(extra)))
+            if _private_guest_position(updates.get("position")):
+                cur.execute("UPDATE users SET additional_restaurant_keys='{}' WHERE user_id=%s AND cardinality(additional_restaurant_keys)>0",(uid,))
             for k, v in updates.items():
                 if k in allowed_simple:
                     if k == "citizenship_id" and v == "":

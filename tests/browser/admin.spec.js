@@ -1010,3 +1010,43 @@ test('Office is available in employee create and edit but not sent as a restaura
   await expect(page.locator('#ed-save')).toBeHidden();
   expect(calls[2]).toMatchObject({office_employee:false,restaurant_key:'demo'});
 });
+
+test('Mobile employee keeps the current position and selects only local open restaurants', async ({page})=>{
+  await login(page);
+  const employee={user_id:11,full_name:'Тестовый повар',login:'test11',position:'Повар',
+    restaurant_key:'demo',restaurant_name:'Беляево',office_employee:false};
+  const calls=[];
+  await page.route('**/api/admin/users',r=>r.fulfill({json:{users:[employee]}}));
+  await page.route('**/api/admin/user/get',r=>r.fulfill({json:{user:employee}}));
+  await page.route('**/api/admin/restaurants',r=>r.fulfill({json:{restaurants:[
+    {key:'demo',name:'Беляево',territory_manager_id:1},
+    {key:'same',name:'Тёплый Стан',territory_manager_id:1},
+    {key:'other',name:'Другой район',territory_manager_id:2},
+    {key:'temp',name:'Перерыв',territory_manager_id:1,force_status:'temporarily_closed'},
+  ]}}));
+  await page.route('**/api/admin/positions',r=>r.fulfill({json:{positions:[{name:'Повар'}]}}));
+  await page.route('**/api/admin/citizenships',r=>r.fulfill({json:{citizenships:[{id:7,name:'Россия'}]}}));
+  await page.route('**/api/admin/user/update',r=>{
+    const {updates}=r.request().postDataJSON();calls.push(updates);
+    Object.assign(employee,updates,{additional_restaurant_names:updates.additional_restaurant_keys?.map(()=> 'Тёплый Стан')});
+    return r.fulfill({json:{ok:true,user:employee}});
+  });
+  await page.locator('.nav-item[data-page="users"]').click();
+  await page.getByRole('button',{name:'Изменить',exact:true}).click();
+  await page.getByRole('checkbox',{name:'Мобильный сотрудник'}).check();
+  await expect(page.getByRole('checkbox',{name:'Другой район'})).toHaveCount(0);
+  await expect(page.getByRole('checkbox',{name:'Перерыв'})).toHaveCount(0);
+  await page.locator('#ed-save').click();
+  await expect(page.locator('#ed-error')).toContainText('Выберите хотя бы один');
+  await page.getByRole('checkbox',{name:'Тёплый Стан'}).check();
+  await page.locator('#ed-save').click();
+  await expect(page.getByRole('cell',{name:'Мобильный: Беляево, Тёплый Стан'})).toBeVisible();
+  expect(calls[0]).toMatchObject({position:'Повар',additional_restaurant_keys:['same']});
+  expect(calls[0].restaurant_key).toBeUndefined();
+  await page.getByRole('button',{name:'Изменить',exact:true}).click();
+  await expect(page.getByRole('checkbox',{name:'Тёплый Стан'})).toBeChecked();
+  await page.getByRole('checkbox',{name:'Мобильный сотрудник'}).uncheck();
+  await page.locator('#ed-save').click();
+  await expect(page.getByRole('cell',{name:'Беляево',exact:true})).toBeVisible();
+  expect(calls[1].additional_restaurant_keys).toEqual([]);
+});

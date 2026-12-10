@@ -766,7 +766,67 @@ function employeeOfficeOption(selected = false) {
     return canAssignOfficeEmployee() ? `<option value="${OFFICE_ASSIGNMENT}" ${selected ? 'selected' : ''}>Офис</option>` : '';
 }
 function employeeAssignmentLabel(user) {
-    return user.office_employee ? 'Офис' : (user.restaurant_name || '—');
+    if (user.office_employee) return 'Офис';
+    const extra=user.additional_restaurant_names||[];
+    return extra.length ? 'Мобильный: '+[user.restaurant_name,...extra].filter(Boolean).join(', ') : (user.restaurant_name||'—');
+}
+
+function mobileAssignmentForm(prefix) {
+    return `<div class="form-group mobile-assignment">
+        <label class="mobile-assignment-toggle"><input type="checkbox" id="${prefix}-mobile"> Мобильный сотрудник</label>
+        <fieldset id="${prefix}-mobile-locations" hidden>
+            <legend>Дополнительные рестораны</legend>
+            <p class="form-hint">Укажите основной ресторан выше. Здесь можно выбрать другие точки той же территории.</p>
+            <div class="mobile-assignment-options" id="${prefix}-mobile-options"></div>
+        </fieldset>
+    </div>`;
+}
+
+function bindMobileAssignment(prefix, restaurants, user={}) {
+    const main=$(prefix+'-restaurant'), toggle=$(prefix+'-mobile'), position=$(prefix+'-position');
+    const box=$(prefix+'-mobile-locations'), options=$(prefix+'-mobile-options');
+    const initial=user.additional_restaurant_keys||[];
+    const chosen=new Set(initial);
+    const original=main.value;
+    toggle.checked=initial.length>0;
+    const validRest = r => r && !['closed','temporarily_closed','temporary_closed'].includes(r.force_status);
+    function paint(){
+        const primary=restaurants.find(r=>r.key===main.value);
+        const guest=position.value.trim().toLocaleLowerCase('ru')==='тайный гость';
+        toggle.disabled=guest||main.value===OFFICE_ASSIGNMENT;
+        if(toggle.disabled)toggle.checked=false;
+        box.hidden=!toggle.checked;
+        options.replaceChildren();
+        const scope=primary?.territory_manager_id;
+        const eligible=scope ? restaurants.filter(r=>validRest(primary)&&validRest(r)&&r.key!==primary.key
+            && String(r.territory_manager_id)===String(scope)) : [];
+        if(!eligible.length){
+            options.textContent='Сначала выберите основной ресторан с другими открытыми точками на его территории.';
+        }
+        for(const r of eligible){
+            const label=document.createElement('label'), check=document.createElement('input');
+            check.type='checkbox';check.value=r.key;check.checked=chosen.has(r.key);
+            check.addEventListener('change',()=>check.checked?chosen.add(r.key):chosen.delete(r.key));
+            label.append(check,document.createTextNode(r.name));options.append(label);
+        }
+    }
+    for(const input of [main,toggle,position])input.addEventListener('change',paint);
+    paint();
+    return () => {
+        if(!toggle.checked)return initial.length?[]:undefined;
+        const visible=[...options.querySelectorAll('input:checked')].map(e=>e.value);
+        if(main.value===original && initial.length && initial.every(x=>chosen.has(x)) && [...chosen].every(x=>initial.includes(x)))
+            return undefined;
+        if(!visible.length)throw Error('Выберите хотя бы один дополнительный ресторан.');
+        return visible;
+    };
+}
+
+function employeeAssignmentError(error) {
+    return ({
+        invalid_mobile_restaurants:'Проверьте основной ресторан и список дополнительных точек.',
+        mobile_restaurants_require_same_territory:'Все выбранные рестораны должны быть открыты и относиться к одной территории.',
+    })[error.message] || error.message;
 }
 
 async function openAddUser() {
@@ -808,6 +868,7 @@ async function openAddUser() {
                         <div class="form-group"><label for="user-hire">Дата трудоустройства</label><input class="form-input" id="user-hire" type="date"></div>
                         <div class="form-group"><label for="user-persnum">Табельный номер</label><input class="form-input" id="user-persnum" autocomplete="off" placeholder="Например: 1024"></div>
                     </div>
+                    ${mobileAssignmentForm('user')}
                     <div class="form-group"><label for="user-payment">Тип оплаты</label><select class="form-select" id="user-payment"><option value="hourly">Почасовая</option><option value="fixed">Фиксированный оклад</option></select></div>
                 </section>
             </div>
@@ -821,6 +882,7 @@ async function openAddUser() {
         </form>
     `, `<p class="user-create-ready" id="user-create-ready" role="status" hidden>✓ Обязательные поля заполнены</p><button class="btn btn--ghost" type="button" id="user-create-cancel">Отмена</button><button class="btn btn--primary" type="submit" form="user-create-form" id="user-save">Создать сотрудника</button>`, {wide:true});
     $('modal-box').classList.add('user-create-modal');
+    const getMobile=bindMobileAssignment('user',restaurants);
     const form=$('user-create-form'), save=$('user-save'), errEl=$('user-error'), fullName=$('user-full-name'), password=$('user-password');
     const guestInfo = () => { $('user-guest-info').hidden = $('user-position').value.trim().toLocaleLowerCase('ru') !== 'тайный гость'; };
     $('user-position').addEventListener('change',guestInfo); guestInfo();
@@ -852,6 +914,7 @@ async function openAddUser() {
                 birth_date: $('user-birth').value.trim(), position: $('user-position').value,
                 restaurant_key: $('user-restaurant').value === OFFICE_ASSIGNMENT ? '' : $('user-restaurant').value,
                 ...($('user-restaurant').value === OFFICE_ASSIGNMENT ? {office_employee: true} : {}),
+                additional_restaurant_keys:getMobile(),
                 citizenship_id: $('user-citizen').value,
                 hire_date: $('user-hire').value, personnel_number: $('user-persnum').value.trim(),
                 payment_type: $('user-payment').value
@@ -861,7 +924,7 @@ async function openAddUser() {
             toast('Сотрудник создан', 'success');
             if(isCurrent()) { password.value='';closeModal(); }
             if($('page-content').dataset.page==='users')loadUsers();
-        } catch (e) { if(isCurrent())errEl.textContent='Ошибка: '+e.message; }
+        } catch (e) { if(isCurrent())errEl.textContent='Ошибка: '+employeeAssignmentError(e); }
         finally { form.removeAttribute('aria-busy');reset(); }
     });
 }
@@ -887,6 +950,7 @@ async function openEditUser(uid) {
             <div class="form-group"><label>Должность</label><select class="form-select" id="ed-position">${positions.filter(p=>!p.is_archived).map(p=>`<option value="${esc(p.name)}" ${p.name===user.position?'selected':''}>${esc(p.name)}</option>`).join('')}</select></div>
             <div class="form-group"><label for="ed-restaurant">Место работы (ресторан или офис)</label><select class="form-select" id="ed-restaurant"><option value="" ${!user.office_employee && !restaurants.some(r=>r.key===user.restaurant_key)?'selected':''}>${!user.office_employee && user.restaurant_key && !restaurants.some(r=>r.key===user.restaurant_key)?'Текущее назначение (недоступно)':'Не выбрано'}</option>${employeeOfficeOption(user.office_employee)}${restaurants.map(r=>`<option value="${esc(r.key)}" ${!user.office_employee && r.key===user.restaurant_key?'selected':''}>${esc(r.name)}</option>`).join('')}</select></div>
         </div>
+        ${mobileAssignmentForm('ed')}
         <div class="form-row" style="display:grid;grid-template-columns:1fr 1fr;gap:16px;">
             <div class="form-group"><label>Гражданство</label><select class="form-select" id="ed-citizen">${citizens.map(c=>`<option value="${c.id}" ${c.id===user.citizenship_id?'selected':''}>${esc(c.name)}</option>`).join('')}</select></div>
             <div class="form-group"><label>Дата трудоустройства</label><input class="form-input" id="ed-hire" type="date" value="${esc(user.hire_date||'')}"></div>
@@ -900,6 +964,7 @@ async function openEditUser(uid) {
         <div class="form-hint" id="ed-error"></div>
     `, `<button class="btn btn--ghost" onclick="closeModal()">Отмена</button><button class="btn btn--primary" id="ed-save">Сохранить</button>`);
 
+    const getMobile=bindMobileAssignment('ed',restaurants,user);
     const wasGuest = String(user.position||'').trim().toLocaleLowerCase('ru') === 'тайный гость';
     const guestSelected = () => $('ed-position').value.trim().toLocaleLowerCase('ru') === 'тайный гость';
     const refreshGuestControl = () => {
@@ -941,13 +1006,14 @@ async function openEditUser(uid) {
         const reset=beginAdminSave(editSave);
         if(!reset)return;
         try {
+            updates.additional_restaurant_keys=getMobile();
             await api('/api/admin/user/update', { user_id: uid, updates });
             if(editToken!==getToken())return;
             clearCache();
             toast('Сохранено', 'success');
             if(editIsCurrent())closeModal();
             if($('page-content').dataset.page==='users')loadUsers();
-        } catch (e) { if(editIsCurrent())errEl.textContent = 'Ошибка: ' + e.message; }
+        } catch (e) { if(editIsCurrent())errEl.textContent = 'Ошибка: ' + employeeAssignmentError(e); }
         finally { reset(); }
     });
 }

@@ -422,6 +422,40 @@ def test_real_http_postgres_workflow():
                         await send(1,"move_delivery",{**moved,"revision":state["revision"],"new_date":day3},409)
                         await send(1,"matrix_save",{**moved,"revision":state["revision"],"changes":{"a":{}}},409)
 
+                        # Product placement is supplier-specific. Existing batches keep
+                        # both their item row and quantities even after an admin moves it.
+                        older={"supplier":newcomer,"date":day4}
+                        newer={"supplier":newcomer,"date":day5}
+                        before=await send(3,"form",{**older,"restaurant":"a"})
+                        await send(3,"submit",{**older,"restaurant":"a","version":before["version"],"quantities":{"same1":"3"}})
+                        cat=await send(1,"configure",{"action":"catalog","supplier":newcomer})
+                        assert cat["excel"]=={"sheet":"Заказ","min_row":7,"max_row":800}
+                        assert next(x for x in cat["items"] if x["sku"]=="same1")["row"]==7
+                        payload={"action":"edit_item","supplier":newcomer,"version":cat["version"],
+                                 "sku":"same1","name":"Товар","unit":"кг","article":"007","hidden":False}
+                        for invalid in (6,801,True,"12"):
+                            await send(1,"configure",{**payload,"row":invalid},400)
+                        await send(1,"configure",{**payload,"row":8},409)
+                        await send(1,"configure",{**payload,"row":9},409) # hidden rows are still occupied
+                        await send(2,"configure",{**payload,"row":12},403)
+                        await send(1,"configure",{**payload,"row":12})
+                        await send(1,"configure",{**payload,"row":14},409)
+                        approved=await send(1,"configure",{"action":"catalog","supplier":newcomer})
+                        assert next(x for x in approved["items"] if x["sku"]=="same1")["row"]==12
+                        template_items=await pool.fetchval("SELECT items->0->>'row' FROM procurement_templates WHERE id=$1",sole_tid)
+                        assert template_items=="7"
+                        audit=await pool.fetchval("""SELECT new_card->>'row' FROM procurement_catalog_audit
+                            WHERE supplier_id=$1 AND sku='same1'""",newcomer)
+                        assert audit=="12"
+                        newform=await send(3,"form",{**newer,"restaurant":"a"})
+                        await send(3,"submit",{**newer,"restaurant":"a","version":newform["version"],"quantities":{"same1":"5"}})
+                        for batch_data,row,qty in ((older,7,3),(newer,12,5)):
+                            summ=await send(1,"summary",batch_data)
+                            await send(1,"finalize",{**batch_data,"revision":summ["revision"],"allow_incomplete":True})
+                            ws=load_workbook(BytesIO(await send(1,"export",batch_data,file=True)))["Заказ"]
+                            assert ws.cell(row,2).value=="Товар" and ws.cell(row,4).value==qty
+                            assert ws.cell(12 if row==7 else 7,2).value is None
+
 
         finally:
             await admin.execute(f"DROP SCHEMA {schema} CASCADE")

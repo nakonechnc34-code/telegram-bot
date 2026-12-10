@@ -403,10 +403,12 @@ async def _configure(conn, actor, body):
             directory=await conn.fetch(f"SELECT r.key,r.name FROM restaurants r WHERE {ACTIVE} ORDER BY r.name,r.key")
             return {"name":supplier["name"],"template_id":supplier["template_id"],"version":version,
                     "archived":bool(supplier["archived_at"]),
+                    "excel":({"sheet":layout["sheet"],"min_row":layout["header_row"]+1,
+                              "max_row":layouts.MAX_PRODUCT_ROW} if layout else None),
                     "directory":[dict(r) for r in directory],
                     "sites":[{"name":r["name"],"key":r.get("restaurant_key"),"aliases":r["aliases"]}
                              for r in layout["sites"]] if layout else [],
-                    "items":[{**{k:row[k] for k in ("sku","name","unit","article","hidden") if k in row},
+                    "items":[{**{k:row[k] for k in ("sku","name","unit","article","hidden","row") if k in row},
                                "blocked":row["sku"] in blocked,
                                **({"price":product_price(row, price_col)} if price_col is not None and "cells" in row else {})}
                              for row in items]}
@@ -474,6 +476,17 @@ async def _configure(conn, actor, body):
             raise ValueError()
         if not new["unit"] and not new.get("suffixes") and not new["hidden"]:
             raise OrderError("У открытой для заказа позиции должна быть единица.")
+        if "row" in body:
+            if not layout or "row" not in old:
+                raise OrderError("Для этой компании не настроен Excel-бланк.")
+            row=body["row"]
+            minimum=layout["header_row"]+1
+            if type(row) is not int or not minimum<=row<=layouts.MAX_PRODUCT_ROW:
+                raise OrderError(f"Укажи строку Excel от {minimum} до {layouts.MAX_PRODUCT_ROW}.")
+            occupied=next((item for item in items if item["sku"]!=sku and item.get("row")==row),None)
+            if occupied:
+                raise conflict(f"Строка {row} уже занята товаром «{occupied['name']}».")
+            new["row"]=row
         if "cells" in old:
             unit_col=layout["unit_column"]
             new["cells"]=old["cells"].copy()
@@ -496,6 +509,8 @@ async def _configure(conn, actor, body):
                     new["cells"][price_col]=price
         if new!=old:
             items[index]=new
+            if layout and new.get("row")!=old.get("row"):
+                items.sort(key=lambda item:item["row"])
             await conn.execute("UPDATE procurement_suppliers SET items=$2::jsonb WHERE id=$1",sid,json.dumps(items))
             await conn.execute("""INSERT INTO procurement_catalog_audit (supplier_id,sku,actor_id,old_card,new_card)
                 VALUES ($1,$2,$3,$4::jsonb,$5::jsonb)""",sid,sku,actor,json.dumps(old),json.dumps(new))

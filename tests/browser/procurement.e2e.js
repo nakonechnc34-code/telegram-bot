@@ -186,15 +186,33 @@ test('owner imports and assigns a template, edits a product and receiving hours'
   await expect(page.getByRole('status')).toHaveText('Колонки ресторанов настроены.');
   await page.getByText('Рестораны в Excel',{exact:true}).click();
   await expect(page.getByLabel('Название в бланке')).toHaveValue('order-a');
-  await page.getByText('Карточки товаров · 1',{exact:true}).click();
   await page.getByText('Тестовый товар',{exact:true}).click();
   await page.getByLabel('Название товара').fill('Новое имя товара');
   await expect(page.getByLabel('Цена, ₽')).toHaveValue('4,68');
   await page.getByLabel('Цена, ₽').fill('7,50');
+  const excelRow=page.getByLabel('Строка Excel',{exact:true});
+  await expect(excelRow).toHaveValue('7');
+  await excelRow.fill('6');
   await page.getByRole('button',{name:'Сохранить карточку'}).click();
-  await expect(page.getByRole('status')).toHaveText('Карточка сохранена для новых заказов.');
-  await page.getByText('Карточки товаров · 1',{exact:true}).click();
+  expect(await excelRow.evaluate(el=>el.validity.rangeUnderflow)).toBe(true);
+  await excelRow.fill('11');
+  await page.getByRole('button',{name:'Сохранить карточку'}).click();
+  await expect(page.getByRole('status')).toHaveText('Строка Excel изменена для новых заказов.');
+  await expect(excelRow).toHaveValue('11');
+  const search=page.getByRole('searchbox',{name:'Поиск по каталогу',exact:true});
+  await search.fill('77');
+  await expect(page.getByText('Товары не найдены.',{exact:true})).toBeVisible();
+  await search.fill('11');
   await expect(page.getByText('Новое имя товара',{exact:true})).toBeVisible();
+  await expect(page.getByText('Строка 11',{exact:true})).toBeVisible();
+  for(const w of [390,320]){
+    await page.setViewportSize({width:w,height:820});
+    expect(await page.getByRole('dialog').evaluate(n=>n.scrollWidth)).toBeLessThanOrEqual(w);
+  }
+  await page.setViewportSize({width:1440,height:900});
+  await page.getByText('Новое имя товара',{exact:true}).click();
+  await expect(page.getByRole('button',{name:'Сохранить карточку'})).toBeInViewport();
+  if(preview)await page.screenshot({path:join(preview,'wokker-orders-product-admin.png')});
   await page.getByRole('button',{name:'Закрыть',exact:true}).click();
   await page.getByRole('button',{name:'Выйти',exact:true}).click();
   await login(page,'ord02');
@@ -226,7 +244,6 @@ test('owner can block an item while a manager has the form open',async({browser,
     await page.getByRole('button',{name:'Выбрать компанию: Импорт для теста'}).click();
     await page.getByRole('button',{name:'Бланк и товары',exact:true}).click();
   } finally { releaseSummary(); }
-  await page.getByText('Карточки товаров · 1',{exact:true}).click();
   await page.getByText('Новое имя товара',{exact:true}).click();
   await page.getByRole('button',{name:'Временно заблокировать'}).click();
   await expect(page.getByRole('status')).toContainText('Позиция заблокирована');
@@ -237,8 +254,7 @@ test('owner can block an item while a manager has the form open',async({browser,
   await phone.getByRole('dialog',{name:'Новый заказ'}).getByRole('button',{name:'Создать',exact:true}).click();
   await expect(amount).toHaveAttribute('readonly','');
   await expect(phone.getByText('Временно заблокирован',{exact:true})).toBeVisible();
-  await page.getByText('Карточки товаров · 1',{exact:true}).click();
-  await page.getByText('Новое имя товара · заблокирован',{exact:true}).click();
+  await expect(page.getByText('Новое имя товара · заблокирован',{exact:true})).toBeVisible();
   await page.getByRole('button',{name:'Разблокировать позицию'}).click();
   await expect(page.getByRole('status')).toHaveText('Позиция снова доступна.');
   await phone.getByRole('button',{name:'Изменить выбор',exact:true}).click();

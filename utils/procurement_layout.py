@@ -16,6 +16,7 @@ UNITS = {"к":"к","кор":"к","кор.":"к","коробка":"к","каро�
          "п":"п","пач":"п","пач.":"п","пачка":"п",
          "б":"б","шт":"шт","шт.":"шт","уп":"уп","уп.":"уп","упак":"уп","упак.":"уп"}
 UNIT_TYPES = ("к","п","б","шт","уп")
+MAX_PRODUCT_ROW = 800
 META = {"name","address","legal","window","phone","phone2"}
 
 
@@ -109,7 +110,7 @@ def parse_package(body):
             cells=r["cells"]
             if not SKU.fullmatch(sku) or sku.casefold() in keys or type(number) is not int:
                 raise ValueError()
-            if not header_row < number <= 800 or number in seen_rows:
+            if not header_row < number <= MAX_PRODUCT_ROW or number in seen_rows:
                 raise ValueError()
             if not isinstance(cells,list) or len(cells)!=len(headers) or type(r["hidden"]) is not bool:
                 raise ValueError()

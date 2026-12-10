@@ -1043,13 +1043,13 @@ function templateControls(seq){
 }
 function companyEditor(company){
   if(pending)return;
-  const {dialog,body:detail,footer}=dialogOpen(company.name,"Бланк, товары и колонки для Excel.");
+  const {dialog,body:detail,footer}=dialogOpen(company.name,"Карточки товаров и настройки бланка поставщика.");
   const editorError=el("p",undefined,"error"),editorStatus=el("p",undefined,"notice");
   editorError.dataset.editorError="";editorError.setAttribute("role","alert");
   editorStatus.dataset.editorStatus="";editorStatus.setAttribute("role","status");
-  footer.prepend(editorError,editorStatus);detail.classList.add("setup");
+  footer.prepend(editorError,editorStatus);detail.classList.add("setup","catalog-editor");
   const id=company.id;
-  let editorRequest=0,dirty=false;
+  let editorRequest=0,dirty=false,productQuery="",openProduct=null;
   dialog.onclose=()=>{if(dirty&&mode==="setup"&&!pending)load(false);};
   async function loadEditor(){
     const token=++editorRequest;detail.replaceChildren(el("p","Загружаем карточку…","muted"));
@@ -1093,29 +1093,55 @@ function companyEditor(company){
       },"Колонки ресторанов настроены.",false),"primary");
       section.append(save);detail.append(section);
     }
-    const products=el("details",undefined,"subpanel");products.append(el("summary","Карточки товаров · "+s.items.length),
-      el("p","Открой товар, чтобы изменить его карточку. Уже начатые заказы сохранят прежние данные.","muted"));
-    const search=el("input");search.type="search";search.placeholder="Найти по названию или артикулу";
-    products.append(field("Поиск по каталогу",search));detail.append(products);
-    const list=el("div");products.append(list);
+    const products=el("section",undefined,"catalog-products");
+    const titleRow=el("div",undefined,"catalog-title");
+    titleRow.append(el("h3","Карточки товаров"),el("span",String(s.items.length),"catalog-count"));
+    products.append(titleRow,el("p",s.excel?"Лист «"+s.excel.sheet+"». Количества попадут в строку товара, в колонку нужного ресторана.":
+      "Excel-бланк не назначен. Можно настроить карточки товаров без привязки к строкам.","muted catalog-hint"));
+    const search=el("input");search.type="search";search.placeholder="Название, артикул или строка";search.value=productQuery;
+    products.append(field("Поиск по каталогу",search));detail.prepend(products);
+    const list=el("div",undefined,"catalog-list");products.append(list);
     function showItems(){
       const q=search.value.trim().toLocaleLowerCase("ru");
       list.replaceChildren();
-      for(const row of s.items.filter(r=>(r.name+" "+(r.article??r.sku)).toLocaleLowerCase("ru").includes(q))){
-        const rowBox=el("details",undefined,"product-edit");
-        rowBox.append(el("summary",row.name+(row.hidden?" · скрыт":"")+(row.blocked?" · заблокирован":"")));
+      const matches=s.items.filter(r=>!q||(r.name+" "+(r.article??r.sku)).toLocaleLowerCase("ru").includes(q)
+        ||(/^[0-9]+$/.test(q)&&String(r.row)===q));
+      const selected=matches.find(row=>row.sku===openProduct);
+      if(!selected)openProduct=null;
+      list.classList.toggle("catalog-list-editing",!!selected);
+      if(!matches.length){list.append(el("p","Товары не найдены.","muted catalog-no-match"));return;}
+      for(const row of selected?[selected]:matches){
+        const rowBox=el("details",undefined,"product-edit"), summary=el("summary");
+        const meta=el("span",undefined,"catalog-row-meta");
+        meta.append(el("span",row.unit||"Без единицы","catalog-unit"));
+        if(Number.isInteger(row.row))meta.append(el("span","Строка "+row.row,"catalog-row-num"));
+        summary.append(el("span",row.name+(row.hidden?" · скрыт":"")+(row.blocked?" · заблокирован":"")),meta);
+        rowBox.append(summary);rowBox.open=openProduct===row.sku;rowBox.dataset.sku=row.sku;
+        summary.onclick=e=>{
+          e.preventDefault();openProduct=rowBox.open?null:row.sku;showItems();
+          [...list.children].find(r=>r.dataset.sku===row.sku)?.querySelector("summary").focus();
+        };
         const title=el("input");title.value=row.name;title.maxLength=160;
         const article=el("input");article.value=row.article??row.sku;article.maxLength=40;
         const unit=el("input");unit.value=row.unit;unit.maxLength=32;
+        const excelRow=s.excel&&Number.isInteger(row.row)?el("input"):null;
+        if(excelRow){
+          excelRow.type="number";excelRow.step="1";excelRow.required=true;
+          excelRow.min=s.excel.min_row;excelRow.max=s.excel.max_row;excelRow.value=row.row;
+        }
         const price=Object.hasOwn(row,"price")?el("input"):null;
         if(price){price.defaultValue=row.price.replace(".",",");price.inputMode="decimal";price.maxLength=12;price.placeholder="Не указана";}
         const check=el("input");check.type="checkbox";check.checked=!!row.hidden;
         const hide=el("label",undefined,"check");hide.append(check,el("span","Скрыть из новых заказов"));
-        const b=button("Сохранить карточку",()=>mutate(b,async()=>{
-          await api("configure",{action:"edit_item",...base,sku:row.sku,name:title.value,article:article.value,unit:unit.value,hidden:check.checked,
-            ...(price&&price.value!==price.defaultValue?{price:price.value}:{})});
-          await loadEditor();
-        },"Карточка сохранена для новых заказов.",false),"primary");
+        const b=button("Сохранить карточку",()=>{
+          if(excelRow&&!excelRow.reportValidity())return;
+          const destination=excelRow?.valueAsNumber, move=excelRow&&destination!==row.row;
+          mutate(b,async()=>{
+            await api("configure",{action:"edit_item",...base,sku:row.sku,name:title.value,article:article.value,unit:unit.value,hidden:check.checked,
+              ...(move?{row:destination}:{}),...(price&&price.value!==price.defaultValue?{price:price.value}:{})});
+            openProduct=row.sku;await loadEditor();
+          },move?"Строка Excel изменена для новых заказов.":"Карточка сохранена для новых заказов.",false);
+        },"primary");
         const stop=button(row.blocked?"Разблокировать позицию":"Временно заблокировать",()=>{
           mutate(stop,async()=>{
             await api("configure",{action:"set_block",...base,sku:row.sku,blocked:!row.blocked});
@@ -1123,13 +1149,16 @@ function companyEditor(company){
           },row.blocked?"Позиция снова доступна.":"Позиция заблокирована. Отправленные заказы сохранены.",false);
         },"outline");
         const actions=el("div",undefined,"actions");actions.append(b,stop);
-        rowBox.append(field("Название товара",title),field("Артикул",article),field("Единица",unit));
-        if(price)rowBox.append(field("Цена, ₽",price));
-        rowBox.append(hide,actions);
+        const form=el("div",undefined,"catalog-form");
+        const nameField=field("Название товара",title);nameField.classList.add("catalog-wide");
+        form.append(nameField,field("Артикул",article),field("Единица",unit));
+        if(price)form.append(field("Цена, ₽",price));
+        if(excelRow)form.append(field("Строка Excel",excelRow));
+        rowBox.append(form,hide,el("p","Изменения применяются к новым заказам. Ранее открытые сводные и выгрузки не меняются.","muted catalog-hint"),actions);
         list.append(rowBox);
       }
     }
-    search.oninput=showItems;showItems();
+    search.oninput=()=>{productQuery=search.value;showItems();};showItems();
   }
   loadEditor().catch(e=>{if(detail.isConnected)detail.replaceChildren(el("p",e.message,"error"));});
 }

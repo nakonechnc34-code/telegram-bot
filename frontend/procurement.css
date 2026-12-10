@@ -350,3 +350,30 @@ summary{cursor:pointer;font-weight:680;min-height:2rem}.grid{display:grid;grid-t
   .shift-tally,.shift-order-actions p{grid-column:1/-1}
   .shift-tally{margin:0}
 }
+
+/* Product cards and their Excel positions are the first thing in supplier settings. */
+.catalog-editor .catalog-products{margin-bottom:1.15rem;border-bottom:1px solid var(--line);padding-bottom:1rem}
+.catalog-title{display:flex;align-items:center;gap:.45rem}
+.catalog-title h3{margin:0;font-size:1.12rem;letter-spacing:-.02em}
+.catalog-count,.catalog-unit,.catalog-row-num{display:inline-block;border-radius:.37rem;font-weight:650;font-size:.73rem;padding:.17rem .4rem;background:#f4f1f3;color:#4f4851}
+.catalog-row-num{background:#faeef0;color:#852338;white-space:nowrap}
+.catalog-hint,.catalog-no-match{font-size:.84rem;margin:.4rem 0 .75rem}
+.catalog-list{border:1px solid var(--line);border-radius:.7rem;overflow:auto;max-height:24rem}
+.catalog-list .product-edit{padding:0}
+.catalog-list .product-edit:last-child{border-bottom:0}
+.catalog-list summary{display:flex;align-items:center;justify-content:space-between;gap:.45rem;padding:.65rem .7rem;min-height:2.7rem;font-size:.88rem}
+.catalog-list summary>span:first-child{min-width:0;overflow-wrap:anywhere}
+.catalog-list summary:hover,.catalog-list .product-edit[open]>summary{background:#faf6f7}
+.catalog-row-meta{flex:none;display:flex;flex-wrap:wrap;justify-content:flex-end;gap:.3rem;max-width:45%}
+.catalog-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.15rem .65rem}
+.catalog-form label{margin:.28rem 0}
+.catalog-list .catalog-form,.catalog-list .check,.catalog-list .catalog-hint,.catalog-list .actions{margin-inline:.7rem}
+.catalog-wide{grid-column:1/-1}
+.catalog-list .actions{padding-bottom:.8rem;margin-top:.55rem}
+.catalog-no-match{margin:.75rem}
+@media(max-width:34rem){.catalog-list{max-height:20rem}.catalog-list summary{padding-inline:.5rem}.catalog-row-meta{gap:.15rem}}
+.catalog-list summary::after{content:"";flex:none;width:.42rem;height:.42rem;margin-inline:.12rem .2rem;border:solid #776971;border-width:0 1.5px 1.5px 0;transform:rotate(-45deg)}
+.catalog-list .product-edit[open]>summary::after{transform:rotate(45deg)}
+.catalog-list summary>span:first-child{flex:1}
+
+.catalog-list.catalog-list-editing{max-height:none;overflow:visible}

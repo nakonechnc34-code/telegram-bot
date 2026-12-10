@@ -191,6 +191,15 @@ async def handle_bootstrap(request, *, portal_user=None, workdesk=False):
             restaurant_name = r["name"]
             break
 
+    primary = next((r for r in rest_rows if r["key"]==restaurant_key),None)
+    mobile_locations = []
+    not_active = {"closed","temporarily_closed","temporary_closed"}
+    if (primary and primary.get("territory_manager_id") and primary.get("force_status") not in not_active
+            and not u.get("office_employee")):
+        extra = set(u.get("additional_restaurant_keys") or ())
+        mobile_locations = [r["name"] for r in rest_rows if r["key"] in extra
+            and r.get("territory_manager_id")==primary["territory_manager_id"]
+            and r.get("force_status") not in not_active]
     profile = {
         "user_id": u["user_id"],
         "full_name": u.get("full_name") or "",
@@ -199,6 +208,7 @@ async def handle_bootstrap(request, *, portal_user=None, workdesk=False):
         "birth_date": u.get("birth_date") or "",
         "position": u.get("position") or "—",
         "restaurant": restaurant_name or "—",
+        **({"work_restaurants": [restaurant_name,*mobile_locations]} if mobile_locations else {}),
         "restaurant_key": restaurant_key,
         "is_certified": bool(u.get("is_certified")),
         "is_admin": admin_panel_allowed(u),

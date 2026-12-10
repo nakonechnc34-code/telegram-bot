@@ -105,7 +105,7 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
                               "041_sales_hall_plans.sql", "043_schedule.sql", "044_sales_rating_goals.sql",
                               "045_sales_rating_products.sql", "046_sales_rating_facts.sql",
                               "049_sales_plan_hall_methods.sql", "051_sales_rating_attempt.sql",
-                              "054_supplier_orders.sql", "055_procurement_item_blocks.sql","057_procurement_dispatch.sql"):
+                              "052_admin_office_employee.sql", "054_supplier_orders.sql", "055_procurement_item_blocks.sql","057_procurement_dispatch.sql", "058_mobile_staff_assignment.sql"):
                 cur.execute((source / "database" / migration).read_text())
             cur.execute("ALTER TABLE news ADD COLUMN publish_at TIMESTAMPTZ")
             cur.execute("CREATE TABLE control_guest_identity_history (user_id BIGINT NOT NULL)")
@@ -206,6 +206,15 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
             assert [person["user_id"] for person in boot_data["team"]] == [701]
             assert boot_data["team"][0]["birth_date"] == "18.04.2001"
             assert boot_data["team"][0]["medbook_issues"] == []
+            with connect() as db, db.cursor() as cur:
+                cur.execute("""INSERT INTO restaurants(key,name,territory_manager_id,force_status)
+                    VALUES ('foreign-location','Чужая точка',3,'open'),('inactive-location','Закрыта',2,'temporarily_closed');
+                    UPDATE users SET additional_restaurant_keys=ARRAY['other','foreign-location','inactive-location'] WHERE user_id=1""")
+            personal = await client.post(staff + "/bootstrap", headers=signed_in, json={})
+            assert (await personal.json())["profile"]["work_restaurants"] == ["Мой","Другой"]
+            with connect() as db, db.cursor() as cur:
+                cur.execute("UPDATE users SET additional_restaurant_keys='{}' WHERE user_id=1")
+                cur.execute("DELETE FROM restaurants WHERE key IN ('foreign-location','inactive-location')")
             assert (await client.post(staff + "/workdesk", headers=headers, json={})).status == 401
             desk = await client.post(staff + "/workdesk", headers=signed_in, json={})
             assert desk.status == 200 and desk.headers["Cache-Control"] == "no-store"

@@ -283,7 +283,7 @@ function profile(container,epoch) {
   create(name,"strong",null,p.full_name||"Сотрудник");
   create(name,"p",null,text(p.position));
   create(card,"h2",null,"Мои данные");
-  fields(card,[["Телефон",phoneNode(p.phone)],["Дата рождения",p.birth_date],["Ресторан",p.restaurant],["Дата трудоустройства",p.hire_date]],"fields");
+  fields(card,[["Телефон",phoneNode(p.phone)],["Дата рождения",p.birth_date],[p.work_restaurants?.length ? "Места работы" : "Ресторан",p.work_restaurants?.length ? p.work_restaurants.join(" · ") : p.restaurant],["Дата трудоустройства",p.hire_date]],"fields");
   const mb=data.medbook;
   if(mb&&!p.is_admin){
     const docs=create(container,"section","profile-card");

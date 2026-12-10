@@ -62,6 +62,7 @@ def workspace_db(monkeypatch):
                 ALTER TABLE users ADD COLUMN citizenship_id integer;
                 """)
             cur.execute((Path(__file__).parents[1] / "database/052_admin_office_employee.sql").read_text())
+            cur.execute((Path(__file__).parents[1] / "database/058_mobile_staff_assignment.sql").read_text())
         for module in (content, core, medbooks):
             monkeypatch.setattr(module, "get_conn", connect)
         monkeypatch.setattr(medbooks, "_sync_get_medbook_refs", lambda: ([], [], []))
@@ -325,3 +326,26 @@ def test_office_assignment_is_admin_only_and_preserves_legacy(workspace_db, monk
     denied_update = asyncio.run(users.handle_admin_user_update(req({"user_id":4,"updates":{"office_employee":True}})))
     assert denied_update.status == 403
     assert users._sync_get_user_by_id(4)["restaurant_key"] == "a"
+
+def test_mobile_workplaces_remain_in_one_territory_without_new_access(workspace_db, monkeypatch):
+    monkeypatch.setattr(users, "get_conn", workspace_db)
+    with workspace_db() as conn, conn.cursor() as cur:
+        cur.execute("""ALTER TABLE restaurants ADD COLUMN force_status text DEFAULT 'open';
+            INSERT INTO restaurants(key,name,territory_manager_id,force_status) VALUES
+                ('same','Другая точка',42,'open'),('temp','Не работает',42,'temporarily_closed'),
+                ('hq','Офис',42,'open'),('unset','Без территории',NULL,'open')""")
+        cur.execute((Path(__file__).parents[1]/"database/058_mobile_staff_assignment.sql").read_text())
+    actor={"user_id":42,"position":"Территориальный управляющий","is_admin":True,"is_super_admin":False}
+    assert users._sync_update_user(4, {"additional_restaurant_keys":["same"]}, actor) is None
+    data = read(workspace_db,"SELECT position,restaurant_key,additional_restaurant_keys,permissions,office_employee FROM users WHERE user_id=4")
+    assert data == [("Cook","a",["same"],{},False)]
+    for keys in (["b"],["temp"],["hq"],["unset"],["missing"]):
+        assert users._sync_update_user(4, {"additional_restaurant_keys":keys},actor) == "mobile_restaurants_require_same_territory"
+    for keys in (["a"],["same","same"],"same",[123],[" same"]):
+        assert users._sync_update_user(4, {"additional_restaurant_keys":keys},actor) == "invalid_mobile_restaurants"
+    assert users._sync_update_user(4, {"restaurant_key":"b"},actor)=="mobile_restaurants_require_same_territory"
+    assert users._sync_update_user(4, {"additional_restaurant_keys":["same"]},{**actor,"user_id":43}) == "forbidden"
+    assert users._sync_update_user(4, {"additional_restaurant_keys":["b"]},{**actor,"user_id":43})=="mobile_restaurants_require_same_territory"
+    assert users._sync_update_user(4, {"office_employee":True}) is None
+    assert read(workspace_db,"SELECT restaurant_key,additional_restaurant_keys,office_employee FROM users WHERE user_id=4")==[("",[],True)]
+    assert len(read(workspace_db,"SELECT * FROM admin_audit WHERE action='user_mobile_restaurants'"))==1

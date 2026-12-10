@@ -235,7 +235,7 @@
   .toast.error { background: var(--red-text); }
 
   .team-card-link {background:none;border:0;padding:0;text-align:left;color:inherit;font:inherit;cursor:pointer;text-decoration:underline;text-underline-offset:3px}
-  #team-person-dialog {color:var(--text-main);background:var(--card,#fff);border:1px solid #e8dee3;border-radius:20px;padding:20px;width:min(540px,calc(100% - 24px));max-height:calc(100dvh - 24px)}
+  #team-person-dialog {box-sizing:border-box;position:fixed;inset:0;margin:auto;color:var(--text-main);background:var(--card,#fff);border:1px solid #e8dee3;border-radius:20px;padding:20px;width:min(540px,calc(100% - 24px));max-height:calc(100dvh - 24px)}
   #team-person-dialog::backdrop {background:#24132199}
   #team-person-dialog h2 {margin:0 0 15px}
   #team-person-dialog h3 {margin:12px 0 4px}

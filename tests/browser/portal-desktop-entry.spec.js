@@ -136,6 +136,12 @@ for (const [role, title, allowed, team] of [
     await page.route('**/api/portal/employee/workdesk', route => route.fulfill({
       json:{profile:true,can_see_team:team,personal:role==='employee'?{shift:{date:'2026-12-10',start:720,end:1260,restaurant:'Беляево'},approved_minutes:3870}:null,news:[{title:'Проверочная новость',status:'published'}]},
     }));
+    await page.route('**/api/portal/workdesk/events', route => route.fulfill({
+      json:{events:[
+        {module:'schedule',restaurant:'Беляево',title:'Расписание обновлено',time:'2026-12-10T07:25:00Z',action:false},
+        {module:'time',restaurant:'Беляево',title:'Табель утверждён',time:'2026-12-10T07:14:00Z',action:true},
+      ]},
+    }));
     await page.goto('/');
     await expect(page.getByRole('heading', {name:'Рабочий стол'})).toBeVisible();
     await expect(page.locator('.bar .brand svg path')).toHaveAttribute('d', await page.locator('.entry-smile path').getAttribute('d'));
@@ -153,7 +159,40 @@ for (const [role, title, allowed, team] of [
       await expect(page.getByText('12:00–21:00')).toBeVisible();
       await expect(page.getByText('64 ч 30 мин')).toBeVisible();
     }
-    await expect(page.getByRole('heading',{name:'Уведомления'})).toHaveCount(0);
+    const getsEvents = ['territory_manager','hr'].includes(role);
+    await expect(page.getByRole('heading',{name:'Уведомления'})).toHaveCount(getsEvents?1:0);
+    if (getsEvents) {
+      await expect(page.getByText('Табель утверждён')).toHaveCount(0); // Not authorized in this fixture.
+      await page.getByRole('button',{name:'К действию'}).click();
+      await expect(page.getByText('Нет срочных событий')).toBeVisible();
+    }
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   });
 }
+
+test('team employee opens a centered card with scoped medbook statuses', async ({page}) => {
+  const {readFileSync} = require('node:fs');
+  await page.setViewportSize({width:390,height:785});
+  const html = readFileSync(path.join(frontend,'index.html'),'utf8').replace('<head>',
+    '<head><meta name="wokker-portal" content="staff">');
+  await page.route(url => url.pathname==='/employer', route => route.fulfill({body:html, contentType:'text/html; charset=utf-8'}));
+  await page.route('**/api/portal/employee/bootstrap', route => route.fulfill({
+    json: {profile:{user_id:1,full_name:'Тест УС',first_name:'Ирина',position:'Управляющий сменой'},
+      can_see_team:true,news:[],restaurants:[],standards:[],
+      team:[{user_id:2,full_name:'Анна К.',position:'Повар холодного цеха',restaurant_name:'Беляево',
+        phone:'+7 (000) 000-00-00',birth_date:'18.04.2001',medbook_status:'invalid',
+        medbook_issues:[{name:'Гигиеническая аттестация',status:'missing'}]}]},
+  }));
+  await page.goto('/employer?view=team');
+  const employee = page.getByRole('button',{name:'Анна К.',exact:true});
+  await employee.click();
+  const dialog = page.getByRole('dialog',{name:'Карточка сотрудника'});
+  await expect(dialog.getByText('18.04.2001')).toBeVisible();
+  const rect = await dialog.boundingBox();
+  expect(Math.abs(rect.x+rect.width/2-195)).toBeLessThan(3);
+  await dialog.getByText('Медкнижка: Не всё пройдено').click();
+  await expect(dialog.getByText('Гигиеническая аттестация: Не пройдено')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(employee).toBeFocused();
+});

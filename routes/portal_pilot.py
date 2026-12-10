@@ -18,7 +18,7 @@ from routes.portal_session import (
     _portal_secret, get_portal_session_user, is_portal_host,
     register_portal_session_routes,
 )
-from utils.portal_policy import ENTRY_ACTION, Scope, action_scope
+from utils.portal_policy import ENTRY_ACTION, Role, Scope, action_scope
 
 
 _ASSETS = {
@@ -126,9 +126,27 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
             "connected_modules": connected,
         }, headers=_HEADERS)
 
+    async def workdesk_events(request):
+        from db import _run
+        from routes.portal_original import original_links
+        from routes.portal_workdesk_events import recent_workdesk_events
+        from utils.auth_helpers import operations_admin
+        user = await get_portal_session_user(request)
+        if user is None:
+            return web.json_response({"error": "unauthorized"}, status=401, headers=_HEADERS)
+        role = role_for(user.get("position"), user.get("is_super_admin") is True)
+        if not primary_enabled(request) or role not in {Role.TERRITORY, Role.HR} or (
+                role == Role.HR and not operations_admin(user)):
+            return web.json_response({"error": "forbidden"}, status=403, headers=_HEADERS)
+        _, connected = connected_for(user, primary=True)
+        visible = original_links(user, connected)
+        return web.json_response({"events": await _run(recent_workdesk_events, user["user_id"],
+                                                  role == Role.HR, visible)}, headers=_HEADERS)
+
     for path in _ASSETS:
         app.router.add_get(path, asset)
     app.router.add_get("/api/portal/workspace", workspace, allow_head=False)
+    app.router.add_get("/api/portal/workdesk/events", workdesk_events, allow_head=False)
     register_portal_session_routes(app)
     register_academy(app, directory, module_allowed, upload_dir)
     register_orders(app, directory, orders_allowed)

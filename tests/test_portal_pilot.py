@@ -16,6 +16,7 @@ from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from openpyxl import load_workbook
 
 from routes import academy, auth, portal_academy, portal_pilot as pilot, portal_session as session, procurement, portal_staff, core, timesheet, sales
+from routes import portal_workdesk_events
 from utils import auth_helpers, iiko_rating_worker, schedule_repository
 from utils.security import hash_password
 
@@ -135,7 +136,7 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
         (tmp_path / "hidden.txt").write_text("черновик")
         monkeypatch.setenv("WOKKER_PORTAL_PILOT", "1")
         monkeypatch.setenv("WOKKER_PORTAL_SESSION_SECRET", "8f" * 32)
-        for module in (auth, auth_helpers, session, portal_academy, academy, portal_staff, core, schedule_repository, timesheet):
+        for module in (auth, auth_helpers, session, portal_academy, academy, portal_staff, portal_workdesk_events, core, schedule_repository, timesheet):
             monkeypatch.setattr(module, "get_conn", connect)
 
         monkeypatch.setattr(core, "_read_medbook_refs", lambda _cursor: ([], [], []))
@@ -225,6 +226,7 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
             assert (await client.post(schedule + "/week", headers=signed_in,
                                       json={**week, "restaurant_key": "other"})).status == 403
             assert (await client.post(schedule + "/day/save", headers=signed_in, json={})).status == 403
+            assert (await client.get("/api/portal/workdesk/events", headers=signed_in)).status == 403
             monkeypatch.delenv("WOKKER_PORTAL_PRIMARY")
             with connect() as db, db.cursor() as cur:
                 cur.execute("UPDATE users SET password_hash=%s WHERE user_id=701",
@@ -309,6 +311,24 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
                                           json=payload)).status == 401
                 assert (await client.post(schedule + "/day/save", headers=signed_in, json=payload)).status == status
             assert (await client.post(schedule + "/settings", headers=signed_in, json={})).status == 403
+            with connect() as db, db.cursor() as cur:
+                cur.execute("""INSERT INTO schedule_day_history(restaurant_key,work_date,revision,shifts,actor_id)
+                             VALUES ('other','2026-12-07',1,'[]',2)""")
+            monkeypatch.setenv("WOKKER_PORTAL_PRIMARY", "1")
+            events_response = await client.get("/api/portal/workdesk/events", headers=signed_in)
+            assert events_response.status == 200 and events_response.headers["Cache-Control"] == "no-store"
+            events = (await events_response.json())["events"]
+            assert events and {e["restaurant"] for e in events} == {"Мой"}
+            assert any(e["module"] == "schedule" for e in events)
+            with connect() as db, db.cursor() as cur:
+                cur.execute("UPDATE users SET position='HR',is_admin=TRUE WHERE user_id=1")
+            hr_events = await client.get("/api/portal/workdesk/events", headers=signed_in)
+            assert hr_events.status == 200
+            assert {e["restaurant"] for e in (await hr_events.json())["events"]} == {"Мой", "Другой"}
+            monkeypatch.delenv("WOKKER_PORTAL_PRIMARY")
+            with connect() as db, db.cursor() as cur:
+                cur.execute("UPDATE users SET position='Территориальный управляющий',is_admin=FALSE WHERE user_id=1")
+                cur.execute("DELETE FROM schedule_day_history WHERE restaurant_key='other'")
             assert (await client.post(time_api + "/matrix", headers=signed_in, json=time_form)).status == 403
             with connect() as db, db.cursor() as cur:
                 cur.execute("""UPDATE users SET is_admin=TRUE,permissions='{"timesheet_access":true}' WHERE user_id=1;

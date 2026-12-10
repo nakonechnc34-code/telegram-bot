@@ -117,3 +117,13 @@ html.workdesk{background:#fcfafb;color:#261f24;--line:#e8dfe4;--accent:#a22c51;-
 .workdesk #personal-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;list-style:none;padding:0;margin:0}
 .workdesk #personal-cards li{background:white;border:1px solid var(--line);border-radius:12px;padding:9px 11px;font-size:.84rem}
 .workdesk #personal-cards strong{display:block;font-size:1.04rem;line-height:1.25;margin:3px 0}
+
+.workdesk .workdesk-soon,.workdesk #event-links{margin:0;padding:9px 11px;background:white;border:1px solid var(--line);border-radius:11px;font-size:.86rem}
+.workdesk #event-links{list-style:none;padding:0}
+.workdesk #event-links li{padding:8px 11px}
+.workdesk #event-links li+li{border-top:1px solid var(--line)}
+.workdesk #event-links a{color:inherit;text-decoration:none;font-weight:650}
+.workdesk #event-links a:hover{text-decoration:underline}
+.workdesk .events-toggle{display:flex;gap:4px;margin-bottom:6px}
+.workdesk .events-toggle button{font-size:.76rem;padding:4px 8px;border-color:transparent;background:transparent}
+.workdesk .events-toggle button[aria-pressed=true]{color:var(--accent);border-color:#e8ced9;background:#fff}

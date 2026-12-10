@@ -43,6 +43,7 @@ const resourceIconPaths = {
   "Табель": "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Zm0-14v5l3 2",
 };
 let workspaceVersion = 0;
+let workdeskEvents = [];
 const iconFor = (name, fallback = "Кабинет") => {
   const box = document.createElement("span");
   box.className = "desk-icon";
@@ -91,12 +92,13 @@ function appendTile(list, name, path, subtitle, iconName = name) {
 }
 function clearWorkdesk() {
   node("workdesk-actions").hidden = true;
-  for (const id of ["workdesk-admin", "workdesk-profile", "workdesk-personal", "workdesk-resources", "workdesk-side", "workdesk-shift", "workdesk-news"]) {
+  for (const id of ["workdesk-admin", "workdesk-profile", "workdesk-personal", "workdesk-resources", "workdesk-side", "workdesk-shift", "workdesk-tasks", "workdesk-events", "workdesk-news"]) {
     node(id).hidden = true;
   }
-  for (const id of ["resources", "news-links", "personal-cards"]) node(id).replaceChildren();
+  for (const id of ["resources", "news-links", "personal-cards", "event-links"]) node(id).replaceChildren();
   for (const id of ["workdesk-admin", "workdesk-profile", "order-shortcut", "all-news"]) node(id).removeAttribute("href");
   node("workdesk-name").textContent = "";
+  workdeskEvents = [];
   document.documentElement.classList.remove("workdesk");
   brandFor(false);
 }
@@ -110,6 +112,47 @@ function showLogin(message = "") {
   node("position").textContent = "";
   node("sections").replaceChildren();
   node("status").textContent = message;
+}
+function renderWorkdeskEvents(actionOnly = false) {
+  node("events-all").setAttribute("aria-pressed", String(!actionOnly));
+  node("events-action").setAttribute("aria-pressed", String(actionOnly));
+  const list = node("event-links");
+  list.replaceChildren();
+  const events = workdeskEvents.filter(e => !actionOnly || e.action === true);
+  for (const event of events) {
+    const row = document.createElement("li"), link = document.createElement("a");
+    const [, label, target] = sections.find(s => s[0] === event.module);
+    link.href = target;
+    link.textContent = event.title;
+    const small = document.createElement("small");
+    const when = new Date(event.time);
+    small.textContent = [event.restaurant, label, Number.isNaN(when.getTime()) ? "" :
+      when.toLocaleString("ru-RU", {timeZone:"Europe/Moscow", day:"numeric", month:"short", hour:"2-digit", minute:"2-digit"})]
+      .filter(Boolean).join(" · ");
+    row.append(link, small);
+    list.append(row);
+  }
+  if (!list.children.length) {
+    const row = document.createElement("li");
+    row.textContent = actionOnly ? "Нет срочных событий" : "Нет новых событий";
+    list.append(row);
+  }
+}
+node("events-all").addEventListener("click", () => renderWorkdeskEvents());
+node("events-action").addEventListener("click", () => renderWorkdeskEvents(true));
+async function loadWorkdeskEvents(version, attached) {
+  try {
+    const response = await request("/api/portal/workdesk/events");
+    if (!response.ok || version !== workspaceVersion) return;
+    const data = await response.json();
+    if (version !== workspaceVersion || !Array.isArray(data.events)) return;
+    workdeskEvents = data.events.filter(e => sections.some(([key,,url]) => key === e.module && attached?.[key] === url));
+    renderWorkdeskEvents();
+    node("workdesk-events").hidden = false;
+    node("workdesk-side").hidden = false;
+  } catch {
+    // Events must not block opening authorized modules.
+  }
 }
 async function loadWorkdeskStaff(version, role) {
   try {
@@ -213,6 +256,11 @@ async function loadWorkspace() {
     node("workdesk-shift").hidden = false;
     node("workdesk-side").hidden = false;
   }
+  if (redesigned && ["territory_manager", "hr", "project_lead", "owner"].includes(role)) {
+    node("workdesk-tasks").hidden = false;
+    node("workdesk-side").hidden = false;
+  }
+  if (redesigned && ["territory_manager", "hr"].includes(role)) void loadWorkdeskEvents(version, user.connected_modules);
   if (redesigned && user.connected_modules?.staff === "/employer") void loadWorkdeskStaff(version, role);
 }
 

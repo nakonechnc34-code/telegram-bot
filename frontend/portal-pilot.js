@@ -15,15 +15,21 @@ document.documentElement.classList.toggle("portal-primary", atHome);
 
 const password = node("password"), passwordToggle = node("entry-password-toggle");
 const desktopEntry = matchMedia("(min-width: 741px) and (hover: hover) and (pointer: fine)");
+const mobileEntry = matchMedia("(max-width: 740px), (pointer: coarse) and (hover: none)");
+const touchControl = matchMedia("(pointer: coarse) and (hover: none)");
 function setPasswordVisible(visible) {
   password.type = visible ? "text" : "password";
   passwordToggle?.setAttribute("aria-label", visible ? "Скрыть пароль" : "Показать пароль");
   passwordToggle?.setAttribute("aria-pressed", String(visible));
 }
 passwordToggle?.addEventListener("click", () => {
-  if (atHome && desktopEntry.matches) setPasswordVisible(password.type === "password");
+  if (atHome && (desktopEntry.matches || mobileEntry.matches)) setPasswordVisible(password.type === "password");
 });
 desktopEntry.addEventListener("change", () => setPasswordVisible(false));
+mobileEntry.addEventListener("change", () => setPasswordVisible(false));
+touchControl.addEventListener("change", () => {
+  if (atHome && !node("workspace").hidden) loadWorkspace().catch(() => showLogin("Портал временно недоступен."));
+});
 
 async function request(path, body) {
   const options = {credentials: "same-origin", cache: "no-store"};
@@ -260,6 +266,10 @@ async function loadWorkspace() {
       const [, name, target] = sections.find(item => item[0] === key);
       const hasAccess = maybe[key] === target;
       const ready = full || liveForRole[role]?.has(key);
+      if (key === "control" && touchControl.matches) {
+        if (ready && user.control_mobile === "/control/mobile") appendTile(node("sections"), name, "/control/mobile");
+        continue;
+      }
       if (ready && hasAccess) appendTile(node("sections"), name, target);
       else if (["schedule", "time", "academy"].includes(key)) appendTile(node("sections"), name, null, soon);
     }

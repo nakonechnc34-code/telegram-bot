@@ -80,22 +80,74 @@ test('compact desktop entry follows the approved design without publishing work 
   expect(errors).toEqual([]);
 });
 
-test('phone entry and legacy desktop pilot keep the original form', async ({ page }) => {
+test('phone entry uses the approved identity, legacy pilot remains unchanged', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await primaryPage(page);
-  await expect(page.getByRole('heading', { name: 'Вход в систему' })).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Добро пожаловать в WOKKER' })).toBeVisible();
-  await expect(page.locator('.entry-identity')).not.toBeVisible();
-  await expect(page.locator('.entry-catalog')).not.toBeVisible();
+  await primaryPage(page, { allowLogin: true });
+  await expect(page.getByRole('heading', { name: 'Вход для сотрудников' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Добро пожаловать в WOKKER' })).toHaveCount(0);
+  await expect(page.locator('.entry-identity')).toBeVisible();
+  await expect(page.locator('.entry-catalog')).toBeVisible();
   await expect(page.locator('.entry-dots:visible')).toHaveCount(0);
-  await expect(page.locator('#entry-password-toggle')).not.toBeVisible();
-  await expect(page.locator('header')).toBeVisible();
-
+  await expect(page.locator('header')).toBeHidden();
+  const toggle = page.getByRole('button', {name:'Показать пароль'});
+  await toggle.click();
+  await expect(page.locator('#password')).toHaveAttribute('type','text');
+  await page.getByRole('button', {name:'Скрыть пароль'}).click();
+  await expect(page.locator('#password')).toHaveAttribute('type','password');
+  await expect(page.getByRole('link')).toHaveCount(0);
+  await page.setViewportSize({ width: 320, height: 640 });
+  await expect(page.getByRole('heading', { name: 'Вход для сотрудников' })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+  await page.getByPlaceholder('Рабочий логин').fill('fixture-user');
+  await page.getByPlaceholder('Рабочий пароль').fill('fixture-password');
+  await page.getByRole('button',{name:'Войти',exact:true}).click();
+  await expect(page.getByRole('link',{name:'Личный кабинет'})).toHaveAttribute('href','/employer');
+  await page.getByRole('button',{name:'Выйти',exact:true}).click();
   await page.setViewportSize({ width: 1360, height: 900 });
   await page.goto('/portal-pilot.html');
   await expect(page.getByRole('heading', { name: 'Вход в систему' })).toBeVisible();
   await expect(page.locator('.entry-catalog')).not.toBeVisible();
 });
+
+for (const [label, touch, role, desktopGrant, mobileGrant, expected] of [
+  ['phone uses the existing mobile page',true,'territory_manager',false,true,'/control/mobile'],
+  ['phone chooses mobile even for a desktop eligible account',true,'owner',true,true,'/control/mobile'],
+  ['desktop keeps its existing document',false,'owner',true,true,'/control'],
+  ['desktop does not receive a mobile-only grant',false,'territory_manager',false,true,null],
+  ['mobile does not use a desktop grant as mobile permission',true,'owner',true,false,null],
+  ['shift-manager staged rollout cannot gain an extra tile',true,'manager',false,true,null],
+]) {
+  test(label, async ({browser}) => {
+    const context = await browser.newContext({hasTouch:touch,isMobile:touch,serviceWorkers:'block',
+      viewport:touch?{width:390,height:844}:{width:1280,height:800}});
+    const page = await context.newPage();
+    await page.route(url => url.pathname==='/', route => route.fulfill({
+      path:path.join(frontend,'portal-pilot.html'), contentType:'text/html; charset=utf-8',
+      headers:{'Content-Security-Policy':csp},
+    }));
+    await page.route('**/api/portal/workspace', route => route.fulfill({
+      json:{name:'Тест',workdesk_role:role,
+        connected_modules:{staff:'/employer',...(desktopGrant?{control:'/control'}:{})},
+        ...(mobileGrant?{control_mobile:'/control/mobile'}:{})},
+    }));
+    for (const [url, file] of [['/control','control.html'],['/control/mobile','control-mobile-v3.html']]) {
+      await page.route(req => req.pathname===url, route => route.fulfill({
+        path:path.join(frontend,file),contentType:'text/html; charset=utf-8',
+      }));
+    }
+    await page.route('**/api/control/session/resume', route => route.fulfill({status:401,json:{error:'Сессия отсутствует'}}));
+    await page.goto('http://127.0.0.1:8765/');
+    await expect(page.getByRole('heading',{name:'Рабочий стол'})).toBeVisible();
+    const tile = page.getByRole('link',{name:'Control',exact:true});
+    if(expected){
+      await expect(tile).toHaveAttribute('href',expected);
+      await tile.click();
+      await expect(page).toHaveURL(new RegExp(expected+'$'));
+      await expect(page).toHaveTitle(expected==='/control/mobile'?'WOKKER CONTROL — мобильное рабочее место':'WOKKER CONTROL');
+    }else await expect(tile).toHaveCount(0);
+    await context.close();
+  });
+}
 
 test('compact desktop login fits a short viewport without wrapping the title', async ({ page }) => {
   await page.setViewportSize({ width: 768, height: 540 });

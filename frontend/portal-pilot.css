@@ -133,3 +133,67 @@ html.workdesk{background:#fcfafb;color:#261f24;--line:#e8dfe4;--accent:#a22c51;-
 .workdesk .desk-soon{text-align:left;width:100%;font-family:inherit}
 .workdesk #workdesk-profile[aria-disabled=true]{cursor:default}
 .workdesk #all-news:not([href]){display:none}
+
+/* The phone uses the same identity and form as the approved desktop entry. */
+@media(max-width:740px), (pointer:coarse) and (hover:none){
+  .portal-primary:has(#entry:not([hidden])){
+    min-height:100svh;
+    background:radial-gradient(ellipse at 100% 0%,#fbebf0,transparent 58%) no-repeat,#fffdfd;
+  }
+  .portal-primary body:has(#entry:not([hidden]))>header{display:none}
+  .portal-primary main:has(#entry:not([hidden])){
+    width:min(440px,calc(100% - 44px));
+    padding:clamp(24px,6svh,56px) 0 24px;
+  }
+  .portal-primary #entry{display:grid;grid-template-columns:minmax(0,1fr);gap:clamp(22px,6svh,52px)}
+  .portal-primary #entry>section:first-child,.portal-primary #entry .entry-phone-title{display:none}
+  .portal-primary #entry .entry-identity{display:flex;align-items:center;gap:12px}
+  .portal-primary #entry .entry-smile{display:block;color:#d7193e;flex:none;width:40px;height:40px}
+  .portal-primary #entry .entry-identity p{display:grid;gap:3px;margin:0;line-height:1.2}
+  .portal-primary #entry .entry-identity strong{font-size:1.03rem;color:#251e24;letter-spacing:-.02em}
+  .portal-primary #entry .entry-identity p span{font-size:.83rem;color:#71646d}
+  .portal-primary main:has(#entry:not([hidden])) #status{color:#8f1833;margin:0 0 12px}
+  .portal-primary main:has(#entry:not([hidden])) #status:empty{position:absolute;margin:0}
+  .portal-primary #entry #login{
+    width:min(100%,320px);justify-self:center;padding:0;border:0;border-radius:0;background:transparent;
+    gap:6px;grid-template-columns:minmax(0,1fr);
+  }
+  .portal-primary #entry .entry-desktop-title{
+    display:block;color:#231e23;text-align:left;font-size:clamp(1.38rem,5.8vw,1.65rem);
+    line-height:1.16;letter-spacing:-.035em;margin:0 0 14px;
+  }
+  .portal-primary #entry label{font-size:.89rem}
+  .portal-primary #entry input{
+    min-height:51px;border:1px solid #dfd4d9;border-radius:14px;
+    background:#fcfafb;padding:9px 13px;color:#231e23;margin-bottom:10px;font-size:16px;
+  }
+  .portal-primary #entry input::placeholder{color:#74676e}
+  .portal-primary #entry .entry-password{display:block;position:relative}
+  .portal-primary #entry .entry-password input{padding-right:49px}
+  .portal-primary #entry-password-toggle{
+    display:grid;place-items:center;position:absolute;right:4px;top:3px;width:44px;height:44px;
+    border:0;border-radius:11px;padding:0;color:#6e5a65;background:transparent;
+  }
+  .portal-primary #entry-password-toggle[aria-pressed=true]{background:#fff0f3}
+  .portal-primary #entry-password-toggle svg,.portal-primary .entry-catalog svg{
+    width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.55;stroke-linecap:round;stroke-linejoin:round;
+  }
+  .portal-primary #entry #submit{
+    min-height:51px;margin-top:3px;border:0;border-radius:999px;background:#be153c;color:#fff;
+    box-shadow:0 8px 18px -13px #b2173c86;
+  }
+  .portal-primary #entry .entry-catalog{display:block;width:min(100%,340px);justify-self:center;border-top:1px solid #eadfe4;padding-top:14px}
+  .portal-primary #entry .entry-catalog h2{font-size:.83rem;margin:0 0 10px;color:#5e4452;text-align:center}
+  .portal-primary #entry .entry-catalog ul{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px 6px;list-style:none;padding:0;margin:0}
+  .portal-primary #entry .entry-catalog li{display:grid;justify-items:center;gap:3px;color:#533c48;font-size:.73rem;font-weight:650}
+  .portal-primary #entry .entry-catalog li span{display:grid;place-items:center;width:30px;height:30px;border-radius:9px;background:#ffeff3;color:#af193c}
+}
+@media(max-width:460px){
+  .workdesk .bar{min-height:70px;gap:7px;padding:8px 0}
+  .workdesk .brand{gap:7px;line-height:1.16;font-size:.73rem;max-width:54%}
+  .workdesk .brand small{font-size:.64rem;margin-top:3px}
+  .workdesk #workdesk-actions{column-gap:4px;row-gap:2px;max-width:47%}
+  .workdesk #workdesk-profile,.workdesk #workdesk-admin{padding:4px 6px;line-height:1.17}
+  .workdesk #workdesk-profile small{font-size:.63rem;margin-top:2px}
+  .workdesk #leave{padding:3px 4px;min-height:28px}
+}

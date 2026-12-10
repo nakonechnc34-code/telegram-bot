@@ -113,17 +113,23 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
         user = await get_portal_session_user(request)
         if user is None:
             return web.json_response({"error": "unauthorized"}, status=401, headers=_HEADERS)
-        modules, connected = connected_for(user, primary=primary_enabled(request))
-        if primary_enabled(request):
+        primary = primary_enabled(request)
+        modules, connected = connected_for(user, primary=primary)
+        mobile_link = {}
+        if primary:
+            from routes.control import control_allowed, is_mystery_guest
             from routes.portal_original import original_links
             connected = original_links(user, connected)
+            if "control" in modules and control_allowed(user) and not is_mystery_guest(user):
+                mobile_link = {"control_mobile": "/control/mobile"}
         return web.json_response({
             "name": user.get("full_name") or "",
             "position": user.get("position") or "",
             **({"workdesk_role": role_for(user.get("position"), user.get("is_super_admin") is True).value}
-               if primary_enabled(request) else {}),
+               if primary else {}),
             "preview_modules": modules,
             "connected_modules": connected,
+            **mobile_link,
         }, headers=_HEADERS)
 
     async def workdesk_events(request):

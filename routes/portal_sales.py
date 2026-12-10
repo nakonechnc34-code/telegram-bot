@@ -51,7 +51,7 @@ def response(body, status):
     return web.json_response(body, status=status, headers=_HEADERS)
 
 def validate_overview(body):
-    if set(body) - {"period", "channel", "date_from", "date_to", "restaurant_key", "mobile_summary", "restaurant_keys"}:
+    if set(body) - {"period", "channel", "date_from", "date_to", "restaurant_key", "mobile_summary", "mobile_refresh", "restaurant_keys"}:
         raise ValueError()
     period, channel = body.get("period", "1d"), body.get("channel", "all")
     if period not in _PERIODS or channel not in _CHANNELS:
@@ -60,6 +60,9 @@ def validate_overview(body):
     if dates != ({"date_from", "date_to"} if period == "custom" else set()):
         raise ValueError()
     if "mobile_summary" in body and body["mobile_summary"] is not True:
+        raise ValueError()
+    if "mobile_refresh" in body and (body["mobile_refresh"] is not True or
+                                      body.get("mobile_summary") is not True or period != "1d"):
         raise ValueError()
     if "restaurant_keys" in body:
         keys = body["restaurant_keys"]

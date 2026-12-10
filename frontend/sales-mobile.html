@@ -8,8 +8,8 @@
   <title>W|Sales</title>
   <link rel="manifest" href="/sales/mobile/manifest.webmanifest">
   <link rel="apple-touch-icon" href="/sales/mobile/icon-192.png">
-  <link rel="stylesheet" href="/sales/mobile/app.css">
-  <script defer src="/sales/mobile/app.js"></script>
+  <link rel="stylesheet" href="/sales/mobile/app.css?v=2">
+  <script defer src="/sales/mobile/app.js?v=2"></script>
 </head>
 <body>
   <svg class="definitions" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -20,7 +20,7 @@
     <symbol id="calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M8 3v4m8-4v4M3 10h18"/></symbol>
     <symbol id="refresh" viewBox="0 0 24 24"><path d="M20 5v6h-6m6 0a8 8 0 1 0-2 7"/></symbol>
   </svg>
-  <header class="top frame"><a href="/" aria-label="На рабочий стол WOKKER">‹ WOKKER</a><strong>W|Sales</strong><button id="refresh" class="icon" aria-label="Обновить отчёт"><svg><use href="#refresh"/></svg></button></header>
+  <header class="top frame"><a href="/" aria-label="На рабочий стол WOKKER">‹ WOKKER</a><strong>W|Sales</strong></header>
   <main class="frame">
     <h1 class="sr" id="heading">Сводка</h1>
     <section id="filters" aria-label="Фильтры отчёта">
@@ -33,9 +33,6 @@
       </div>
       <p class="filter-label" id="date-label"></p>
       <div class="selects">
-        <label id="channel-wrap" class="select"><span>Канал</span><select id="channel">
-          <option value="all">Все каналы</option><option value="hall">Касса</option><option value="delivery">Доставка</option><option value="app">Приложение</option><option value="kiosk">Киоск</option><option value="other">Не распределено</option>
-        </select></label>
         <label id="plan-wrap" class="select" hidden><span>Канал плана</span><select id="plan-channel"><option value="all">Все каналы</option><option value="hall">Зал</option></select></label>
         <label id="category-wrap" class="select" hidden><span>Категория</span><select id="category">
           <option value="starters">Закуски</option><option value="extras">Допы</option><option value="topping">Топпинг</option><option value="lemonades">Лимонады</option>
@@ -43,6 +40,7 @@
       </div>
     </section>
     <p id="status" role="status">Загружаем отчёт…</p>
+    <button id="retry" class="link" hidden>Повторить загрузку</button>
     <div id="report"></div>
   </main>
   <nav aria-label="Разделы Sales" class="tabs"><div class="frame">
@@ -52,7 +50,7 @@
     <button data-view="more"><span><svg><use href="#menu"/></svg></span>Ещё</button>
   </div></nav>
   <dialog id="restaurants"><form id="restaurant-form">
-    <h2>Рестораны</h2><button class="link" id="select-all" type="button">Выбрать все</button><div id="restaurant-list"></div>
+    <h2>Рестораны</h2><label class="sr" for="restaurant-search">Поиск ресторана</label><input id="restaurant-search" type="search" placeholder="Найти ресторан" autocomplete="off"><button class="link" id="select-all" type="button">Выбрать все</button><p id="restaurant-no-match" class="muted" hidden>Ничего не найдено</p><div id="restaurant-list"></div>
     <div class="dialog-actions"><button type="button" data-close="restaurants">Отмена</button><button class="primary" type="submit">Применить</button></div>
   </form></dialog>
   <dialog id="calendar-dialog"><form id="date-form">

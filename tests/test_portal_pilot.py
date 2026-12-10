@@ -566,6 +566,41 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
                                               json={"period":"1d","mobile_summary":True})
             assert today_overview.status == 200, await today_overview.text()
             assert "live_today" in await today_overview.json()
+            live_form = {"period":"1d","mobile_summary":True,"mobile_refresh":True,"restaurant_keys":["my"]}
+            live_response = await client.post(sales_api, headers=signed_in, json=live_form)
+            assert live_response.status == 200 and set(await live_response.json()) == {"live_today"}
+            assert (await client.post(sales_api, headers=signed_in,
+                                      json={**live_form,"restaurant_keys":["other"]})).status == 403
+            assert (await client.post(sales_api, headers=signed_in,
+                                      json={**live_form,"period":"yesterday"})).status == 400
+            assert report["comparisons"] == [{"key":"my","name":"Мой","current":
+                {"sales":150.75,"checks":None,"avg_check":None,"hall":120.5,"delivery":30.25,
+                 "app":0,"kiosk":0,"other":0},"previous":None}]
+            actual_now = datetime.now(ZoneInfo("Europe/Moscow"))
+            with monkeypatch.context() as frozen:
+                class FixedDatetime(datetime):
+                    @classmethod
+                    def now(cls, tz=None):
+                        return actual_now.replace(year=2026,month=12,day=10,hour=15).astimezone(tz)
+                frozen.setattr(sales, "datetime", FixedDatetime)
+                with connect() as db, db.cursor() as cur:
+                    cur.execute("""INSERT INTO sales_imports(id,restaurant_key,filename,file_path)
+                        VALUES (1000,'my','mobile-fixture.xlsx','/tmp/mobile-fixture.xlsx');
+                        INSERT INTO sales_records(import_id,restaurant_key,sale_date,total_amount,payment_method,extra_data)
+                        VALUES (1000,'my','2026-12-01',950,'Наличные','{"opening_hour":"13","reported_discount":50}'),
+                               (1000,'my','2026-11-01',960,'Наличные','{"opening_hour":"13","reported_discount":40}'),
+                               (1000,'my','2026-12-10',500,'Наличные','{"opening_hour":"14","reported_discount":400}'),
+                               (1000,'other','2026-12-01',10000,'Наличные','{"opening_hour":"13","reported_discount":1000}')""")
+                dated = await client.post(sales_api, headers=signed_in, json=summary)
+                assert dated.status == 200, await dated.text()
+                discount = (await dated.json())["discount_month"]
+                assert (discount["start"], discount["end"], discount["previous_start"],
+                        discount["previous_end"]) == ("2026-12-01","2026-12-09","2026-11-01","2026-11-09")
+                assert (discount["current"], discount["previous"]) == (0.05, 0.04)
+                assert [row["key"] for row in discount["restaurants"]] == ["my"]
+                assert discount["restaurants"][0]["current"]["discount_share"] == 0.05
+                with connect() as db, db.cursor() as cur:
+                    cur.execute("DELETE FROM sales_imports WHERE id=1000")
             cash = await client.post(sales_api, headers=signed_in, json={**sales_filter,"channel":"hall"})
             assert (await cash.json())["turnover"] == 120.5
             for forbidden in ("other", "closed", "paused", "office"):

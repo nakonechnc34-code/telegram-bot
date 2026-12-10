@@ -37,6 +37,8 @@ jobs:
       DATABASE_URL: postgresql://procurement_ci:ci-only@127.0.0.1:5432/procurement_browser_test
       PROCUREMENT_TEST_DSN: postgresql://procurement_ci:ci-only@127.0.0.1:5432/procurement_browser_test
       ADMIN_PASSWORD: ci-only-placeholder-not-used-for-login
+      # Both roles and supplier browser contexts share the loopback IP in CI.
+      API_RATE_LIMIT_PER_MINUTE: 250
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

@@ -231,6 +231,7 @@ def run_migrations():
                 cur.execute((migrations / "053_sales_manual_turnover.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "054_supplier_orders.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "055_procurement_item_blocks.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "057_procurement_dispatch.sql").read_text(encoding="utf-8"))
                 cur.execute("SELECT 1 FROM users LIMIT 1")
                 if cur.fetchone() is None:
                     if not config.LOGIN_RE.fullmatch(config.ADMIN_LOGIN):

@@ -105,7 +105,7 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
                               "041_sales_hall_plans.sql", "043_schedule.sql", "044_sales_rating_goals.sql",
                               "045_sales_rating_products.sql", "046_sales_rating_facts.sql",
                               "049_sales_plan_hall_methods.sql", "051_sales_rating_attempt.sql",
-                              "054_supplier_orders.sql", "055_procurement_item_blocks.sql"):
+                              "054_supplier_orders.sql", "055_procurement_item_blocks.sql","057_procurement_dispatch.sql"):
                 cur.execute((source / "database" / migration).read_text())
             cur.execute("ALTER TABLE news ADD COLUMN publish_at TIMESTAMPTZ")
             cur.execute("CREATE TABLE control_guest_identity_history (user_id BIGINT NOT NULL)")
@@ -272,6 +272,11 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
             assert (await client.post(orders + "/configure", headers=signed_in, json={})).status == 403
             assert (await client.post(orders + "/submit", headers=signed_in, json={**base,"restaurant":"my"})).status == 200
             assert (await client.post(orders + "/submit", headers=signed_in, json={**base,"restaurant":"my"})).status == 409
+            history = await client.post(orders + "/history", headers=signed_in, json={"restaurant":"other"})
+            assert history.status == 200
+            assert [(r["restaurant"],r["status"]) for r in (await history.json())["data"]["orders"]]==[("my","submitted")]
+            assert (await client.post(orders + "/save_supplier_routes", headers=signed_in, json={})).status == 403
+            assert (await client.post(orders + "/history", headers={**signed_in,"Origin":"https://other.invalid"}, json={})).status == 401
             assert (await client.get(front, headers=signed_in)).status == 200
             assert (await client.post(api + "/courses", headers={**signed_in, "Origin":"https://other.invalid"}, json={})).status == 401
             courses = await client.post(api + "/courses", headers=signed_in, json={})

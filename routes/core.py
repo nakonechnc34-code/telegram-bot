@@ -54,9 +54,10 @@ def _sync_bootstrap(user_id):
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("UPDATE users SET last_seen_at = NOW() WHERE user_id = %s", (user_id,))
             cur.execute("SELECT u.*, c.name AS citizenship_name FROM users u LEFT JOIN citizenships c ON u.citizenship_id = c.id WHERE u.user_id = %s", (user_id,))
-            user = dict(cur.fetchone())
-            if not user:
+            row = cur.fetchone()
+            if not row:
                 return None
+            user = dict(row)
             _auto_publish_scheduled(cur)
 
             cur.execute("SELECT n.* FROM news n LEFT JOIN restaurants r ON n.restaurant_key = r.key WHERE n.status = 'published' AND (r.key IS NULL OR (COALESCE(r.force_status, 'open') <> 'closed' AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис')) ORDER BY n.created_at DESC LIMIT 50")
@@ -87,7 +88,7 @@ def _sync_bootstrap(user_id):
                 cur.execute("""
                     SELECT u.user_id, u.full_name, u.position, u.phone, u.restaurant_key, r.name AS restaurant_name,
                            COALESCE(u.is_certified, FALSE) AS is_certified, u.medbook, CASE WHEN %s OR lower(btrim(COALESCE(mgr.position, ''))) <> 'тайный гость' THEN mgr.full_name ELSE NULL END AS manager_name,
-                           c.name AS citizenship_name, u.citizenship_id, u.hire_date
+                           c.name AS citizenship_name, u.citizenship_id, u.hire_date, u.birth_date
                     FROM users u
                     LEFT JOIN restaurants r ON u.restaurant_key = r.key
                     LEFT JOIN users mgr ON r.territory_manager_id = mgr.user_id
@@ -100,7 +101,7 @@ def _sync_bootstrap(user_id):
 
                 if is_us:
                     my_rest = user.get("restaurant_key")
-                    team_rows = [s for s in all_staff if s.get("restaurant_key") == my_rest]
+                    team_rows = [s for s in all_staff if my_rest and s.get("restaurant_key") == my_rest]
                 elif is_tu:
                     cur.execute("SELECT key FROM restaurants WHERE territory_manager_id = %s", (user_id,))
                     my_rests = {r["key"] for r in cur.fetchall()}
@@ -112,8 +113,55 @@ def _sync_bootstrap(user_id):
     return (user, news_rows, std_rows, faq_rows, rest_rows, doctors, tests, vaccines, team_rows, can_see_team)
 
 
+def _workdesk_personal_context(user_id):
+    """Only the account's own current assignment and approved monthly minutes."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    now = datetime.now(ZoneInfo("Europe/Moscow"))
+    with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("""SELECT restaurant_key, position, is_fired, is_admin, is_super_admin
+                       FROM users WHERE user_id=%s FOR SHARE""", (user_id,))
+        account = cur.fetchone()
+        if not account or account["is_fired"] or account["is_admin"] or account["is_super_admin"]:
+            return None
+        position = (account["position"] or "").strip().casefold()
+        if position == "тайный гость" or any(word in position for word in
+                ("управляющ", "руководител", "hr", "администратор")):
+            return None
+        rest = account["restaurant_key"]
+        current_minute = now.hour * 60 + now.minute
+        cur.execute("""SELECT d.work_date, s.shift->>'start' AS start, s.shift->>'end' AS stop,
+                              r.name AS restaurant
+                       FROM schedule_days d JOIN restaurants r ON r.key=d.restaurant_key
+                       CROSS JOIN LATERAL jsonb_array_elements(d.shifts) s(shift)
+                       WHERE d.restaurant_key=%s AND d.work_date BETWEEN %s AND %s + 31
+                         AND COALESCE(r.force_status,'open') <> 'closed'
+                         AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис'
+                         AND s.shift->>'employee_id'=%s
+                         AND CASE WHEN s.shift->>'start' ~ '^[0-9]{1,4}$'
+                                       AND s.shift->>'end' ~ '^[0-9]{1,4}$'
+                                  THEN (s.shift->>'start')::int BETWEEN 0 AND 1439
+                                   AND (s.shift->>'end')::int BETWEEN 1 AND 1440
+                                   AND (s.shift->>'start')::int < (s.shift->>'end')::int
+                                   AND (d.work_date > %s OR (s.shift->>'start')::int >= %s)
+                                  ELSE FALSE END
+                       ORDER BY d.work_date,(s.shift->>'start')::int LIMIT 1""",
+                    (rest, now.date(), now.date(), str(user_id), now.date(), current_minute))
+        shift = cur.fetchone()
+        cur.execute("""SELECT SUM(s.worked_minutes) AS minutes
+                       FROM timesheet_accrual_snapshots s
+                       JOIN timesheet_approvals a ON a.restaurant_key=s.restaurant_key
+                         AND a.month_start=s.month_start AND a.revision=s.revision
+                       WHERE s.user_id=%s AND s.month_start=%s AND a.status='approved'""",
+                    (user_id, now.date().replace(day=1)))
+        minutes = cur.fetchone()["minutes"]
+        return {"shift": {"date":shift["work_date"].isoformat(), "start":int(shift["start"]),
+                          "end":int(shift["stop"]), "restaurant":shift["restaurant"]} if shift else None,
+                "approved_minutes": int(minutes) if minutes is not None else None}
+
+
 @routes.post('/api/bootstrap')
-async def handle_bootstrap(request, *, portal_user=None):
+async def handle_bootstrap(request, *, portal_user=None, workdesk=False):
     user, err = (portal_user, None) if portal_user is not None else await get_auth_user(request)
     if err:
         return denied(err)
@@ -124,6 +172,20 @@ async def handle_bootstrap(request, *, portal_user=None):
 
     restaurant_name = ""
     restaurant_key = u.get("restaurant_key") or ""
+    if workdesk:
+        if (portal_user is None or u.get("is_fired")
+                or (u.get("position") or "").strip().casefold() == "тайный гость"
+                or u.get("restaurant_key") != portal_user.get("restaurant_key")):
+            return denied(403)
+        active_rest = any(row["key"] == restaurant_key for row in rest_rows)
+        return web.json_response({
+            "profile": True,
+            "can_see_team": can_see_team,
+            "personal": await _run(_workdesk_personal_context, u["user_id"]),
+            "news": [{"title": item["title"], "status": "published"} for item in news_rows
+                     if not item.get("restaurant_key") or
+                     (active_rest and item["restaurant_key"] == restaurant_key)][:3],
+        })
     for r in rest_rows:
         if r["key"] == restaurant_key:
             restaurant_name = r["name"]
@@ -196,6 +258,19 @@ async def handle_bootstrap(request, *, portal_user=None):
             return denied(403)
         if u.get("restaurant_key") != portal_user.get("restaurant_key"):
             return denied(403)
+        for public, row in zip(team_list, team_rows):
+            mb = _medbook_dict(row.get("medbook"))
+            issues = []
+            for section, refs in (("doctors", doctors), ("tests", tests), ("vaccines", vaccines)):
+                for ref in refs:
+                    if section == "tests" and not _test_required(ref, row.get("citizenship_id")):
+                        continue
+                    status = entry_status(_entry_date(mb, section, ref["id"]), ref["validity_months"])
+                    if status in {"missing", "invalid_date", "expired", "expiring"}:
+                        issues.append({"name": ref["name"], "status": status})
+            public["birth_date"] = row.get("birth_date") or ""
+            public["medbook_issues"] = issues
+
         profile["can_access_timesheet"] = False  # This legacy module is not bridged yet.
         def media_rows(rows, fields, allowed):
             output = []

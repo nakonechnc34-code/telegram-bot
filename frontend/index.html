@@ -233,6 +233,21 @@
   .toast { position: fixed; bottom: 110px; left: 50%; transform: translateX(-50%) translateY(20px); background: var(--text-main); color: #fff; padding: 16px 28px; border-radius: 100px; font-size: 14px; font-weight: 700; z-index: 2000; opacity: 0; pointer-events: none; transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1); box-shadow: 0 10px 30px rgba(0,0,0,0.2); }
   .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
   .toast.error { background: var(--red-text); }
+
+  #directory-home {display:inline-block;margin:12px 0;color:var(--text-main);font-weight:650}
+  #directory-home[hidden] {display:none}
+  .team-card-link {background:none;border:0;padding:0;text-align:left;color:inherit;font:inherit;cursor:pointer;text-decoration:underline;text-underline-offset:3px}
+  #team-person-dialog {box-sizing:border-box;position:fixed;inset:0;margin:auto;color:var(--text-main);background:var(--card,#fff);border:1px solid #e8dee3;border-radius:20px;padding:20px;width:min(540px,calc(100% - 24px));max-height:calc(100dvh - 24px)}
+  #team-person-dialog::backdrop {background:#24132199}
+  #team-person-dialog h2 {margin:0 0 15px}
+  #team-person-dialog h3 {margin:12px 0 4px}
+  #team-person-dialog p {margin:4px 0 12px}
+  #team-person-dialog dl {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:12px 0}
+  #team-person-dialog dl>div {padding:8px;border:1px solid #e8dee3;border-radius:8px;overflow-wrap:anywhere}
+  #team-person-dialog dt {font-size:12px}
+  #team-person-dialog dd {margin:2px 0 0;font-weight:650}
+  #team-person-dialog footer {margin-top:16px;display:flex;justify-content:flex-end}
+  #team-person-dialog button {cursor:pointer;border:1px solid #d5bdc9;border-radius:8px;color:inherit;background:transparent;padding:7px 10px}
 </style>
 </head>
 <body>
@@ -272,6 +287,7 @@
   </div>
 
   <div class="section" id="sec-restaurants">
+    <a id="directory-home" href="/" hidden>← На рабочий стол</a>
     <div class="page-header">
       <div class="page-title">Рестораны</div>
       <div class="page-sub">Выберите точку в списке</div>
@@ -333,12 +349,18 @@
 
 <div class="toast" id="toast"></div>
 
+<dialog id="team-person-dialog" aria-labelledby="team-person-title">
+  <h2 id="team-person-title">Карточка сотрудника</h2>
+  <div id="team-person-content"></div>
+  <footer><button type="button" id="team-person-close" autofocus>Закрыть</button></footer>
+</dialog>
 <script>
 /* ================== CONFIG ================== */
 const TOKEN_KEY = 'wokker_staff_token';
 const PORTAL_ORIGINAL = !!document.querySelector('meta[name="wokker-portal"][content="staff"]');
 const PILOT = PORTAL_ORIGINAL || location.pathname === '/portal-pilot/employee';
 const PORTAL_HOME = PORTAL_ORIGINAL ? '/' : '/portal-pilot';
+const DIRECTORY_VIEW = PORTAL_ORIGINAL && new URLSearchParams(location.search).get('view') === 'directory';
 const PILOT_MEDIA = /^\/api\/portal\/employee\/media\/(?:news-image|standard-image|standard-file)\/\d+$/;
 const SEEN_NEWS_KEY = 'wokker_seen_news';
 const LOGIN_RE = /^[a-z]{3}\d{2}$/;
@@ -573,6 +595,14 @@ async function loadAndRender() {
     
     $('global-loader').style.display = 'none';
     showMainApp();
+    if (DIRECTORY_VIEW) {
+      $('main-tabs').style.display = 'none';
+      $('directory-home').hidden = false;
+      document.querySelectorAll('.section').forEach(section => section.classList.remove('active'));
+      $('sec-restaurants').classList.add('active');
+      renderRestaurants();
+      return;
+    }
 
     if (!PILOT && 'serviceWorker' in navigator && navigator.serviceWorker.controller) {
         navigator.serviceWorker.controller.postMessage({
@@ -588,6 +618,14 @@ async function loadAndRender() {
     renderNewsFromBoot();
     renderRestaurants();
     renderStandardsFromBoot();
+    if (PORTAL_ORIGINAL) {
+      const tabs = {team: "tab-team", restaurants: "sec-restaurants", news: "sec-news", standards: "sec-standards"};
+      const view = new URLSearchParams(location.search).get("view");
+      if (view === "team" && BOOT.can_see_team) $("tab-team").click();
+      if (["restaurants", "news", "standards"].includes(view)) {
+        document.querySelector('.tabs button[data-sec="' + tabs[view] + '"]')?.click();
+      }
+    }
   } catch (e) {
     $('global-loader').style.display = 'none';
     if (e.message !== 'unauthorized' && e.message !== 'fired') {
@@ -1020,7 +1058,7 @@ function renderTeamCard(t) {
     <div class="team-card">
       <div class="team-avatar">${esc(initial)}</div>
       <div class="team-info">
-        <div class="team-name">${esc(t.full_name || "—")}</div>
+        <div class="team-name">${PORTAL_ORIGINAL ? `<button type="button" class="team-card-link" data-team-person="${esc(t.user_id)}">${esc(t.full_name || "—")}</button>` : esc(t.full_name || "—")}</div>
         <div class="team-pos">${esc(t.position || "—")}</div>
         <div class="team-badges">${badges.join("")}</div>
       </div>
@@ -1028,11 +1066,32 @@ function renderTeamCard(t) {
     </div>`;
 }
 
+const teamPersonDialog = $("team-person-dialog");
+$("team-person-close").addEventListener("click", () => teamPersonDialog.close());
+teamPersonDialog.addEventListener("close", () => $("team-person-content").replaceChildren());
+$("team-list").addEventListener("click", event => {
+  const button = event.target.closest("[data-team-person]");
+  if (!PORTAL_ORIGINAL || !button || !BOOT?.can_see_team) return;
+  const person = (BOOT.team || []).find(t => String(t.user_id) === button.dataset.teamPerson);
+  if (!person) return;
+  const fields = [["Телефон", person.phone], ["Дата рождения", person.birth_date],
+    ["Дата трудоустройства", person.hire_date], ["Ресторан", person.restaurant_name]];
+  const statuses = {ok: "В порядке", expiring: "Скоро истекает", invalid: "Не всё пройдено"};
+  const issues = {missing: "Не пройдено", invalid_date: "Проверьте дату", expired: "Просрочено", expiring: "Скоро истекает"};
+  const todo = (person.medbook_issues || []).map(x => `<li>${esc(x.name)}: ${esc(issues[x.status] || "—")}</li>`).join("");
+  const phone = String(person.phone || "").replace(/[^+0-9]/g, "");
+  $("team-person-content").innerHTML =
+    `<h3>${esc(person.full_name)}</h3><p>${esc(person.position)}</p><dl>${fields.map(([name, value]) =>
+      `<div><dt>${esc(name)}</dt><dd>${name === "Телефон" && phone ? `<a href="tel:${phone}">${esc(value)}</a>` : esc(value || "—")}</dd></div>`).join("")}</dl>
+    <details><summary>Медкнижка: ${esc(statuses[person.medbook_status] || "Нет сведений")}</summary>${todo ? `<ul>${todo}</ul>` : "<p>Нет пунктов, требующих внимания.</p>"}</details>`;
+  teamPersonDialog.showModal();
+});
+
 function renderTeamFromBoot() {
   const box = $('team-list');
   const team = (BOOT && BOOT.team) || [];
   const pos = (BOOT && BOOT.profile && BOOT.profile.position || "").toLowerCase();
-  const isHR = pos.trim() === "hr";
+  const isHR = ["hr", "hr специалист", "hr-специалист", "руководитель проекта", "администратор"].includes(pos.trim());
   const isTU = pos.includes("территориальный");
 
   const subtitle = $('team-subtitle');
@@ -1156,7 +1215,7 @@ function showRestaurantDetail(key) {
 }
 
 $('detail-back').addEventListener('click', () => {
-  document.querySelector('.tabs').style.display = 'flex';
+  document.querySelector('.tabs').style.display = DIRECTORY_VIEW ? 'none' : 'flex';
   document.querySelectorAll('.tabs button').forEach(b => b.classList.remove('active'));
   document.querySelector('.tabs button[data-sec="sec-restaurants"]').classList.add('active');
   document.querySelectorAll('.section').forEach(s => s.classList.remove('active'));

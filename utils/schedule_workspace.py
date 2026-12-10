@@ -228,3 +228,64 @@ def overview(actor_id,monday):
                                   "difference":summary["difference"],"scheduled_percent":summary["scheduled_percent"],
                                   "complete":saved_count==7} if summary else None})
         return {"can_edit":True,"restaurants":result}
+
+
+def shift_manager_view(actor_id, monday, key=None):
+    """Read shifts for the current restaurant, never SALES, rates or staffing budgets."""
+    _week_date(monday)
+    dates = [monday + timedelta(days=i) for i in range(7)]
+    with store.get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("""SELECT restaurant_key, position, is_fired FROM users
+                       WHERE user_id=%s FOR SHARE""", (actor_id,))
+        actor = cur.fetchone()
+        if (not actor or actor["is_fired"]
+                or " ".join((actor["position"] or "").casefold().split()) != "управляющий сменой"
+                or not actor["restaurant_key"] or (key is not None and key != actor["restaurant_key"])):
+            raise store.ScheduleForbidden()
+        home = actor["restaurant_key"]
+        cur.execute("""SELECT key,name FROM restaurants WHERE key=%s
+                        AND COALESCE(force_status,'open') <> 'closed'
+                        AND lower(btrim(key)) <> 'office' AND lower(btrim(name)) <> 'офис'
+                        FOR SHARE""", (home,))
+        rest = cur.fetchone()
+        if not rest:
+            if key is not None:
+                raise store.ScheduleForbidden()
+            return {"can_edit": False, "can_configure": False, "restaurants": []}
+        cur.execute("""SELECT work_date,revision,shifts FROM schedule_days
+                        WHERE restaurant_key=%s AND work_date BETWEEN %s AND %s""",
+                    (home, dates[0], dates[-1]))
+        stored = {r["work_date"]: r for r in cur.fetchall()}
+        if key is None:
+            count = len(stored)
+            return {"can_edit": False, "can_configure": False, "restaurants": [
+                {**dict(rest), "saved_days": count, "status": "ready" if count == 7 else
+                 ("in_progress" if count else "not_created"),
+                 "days": [{"date": d, "saved": d in stored} for d in dates]}]}
+        cur.execute("""SELECT u.user_id,u.full_name,p.id AS role_id,p.name AS role_name
+                       FROM users u JOIN positions p ON lower(btrim(p.name))=lower(btrim(u.position))
+                       WHERE u.restaurant_key=%s AND NOT COALESCE(u.is_fired,FALSE)
+                         AND NOT COALESCE(p.is_archived,FALSE)
+                         AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=u.user_id)
+                       ORDER BY u.full_name,u.user_id,p.id""", (home,))
+        staff = [r for r in cur.fetchall()
+                 if (r["role_name"] or "").strip().casefold() != "тайный гость"]
+        allowed = {(r["user_id"], r["role_id"]) for r in staff}
+        roles = {r["role_id"]: {"id": r["role_id"], "name": r["role_name"]} for r in staff}
+        cur.execute("""SELECT weekday,open_minute,close_minute FROM schedule_restaurant_hours
+                        WHERE restaurant_key=%s""", (home,))
+        hours = {r["weekday"]: (r["open_minute"],r["close_minute"]) for r in cur.fetchall()}
+        days = []
+        for d in dates:
+            row = stored.get(d)
+            shifts = [{k: shift[k] for k in ("employee_id", "role_id", "start", "end", "breaks") if k in shift}
+                      for shift in (row["shifts"] if row else [])
+                      if (shift["employee_id"],shift["role_id"]) in allowed]
+            first, last = hours.get(d.weekday(), (None,None))
+            if shifts and first is None:
+                first, last = min(s["start"] for s in shifts), max(s["end"] for s in shifts)
+            days.append({"date": d, "revision": row["revision"] if row else 0,
+                         "can_edit": False, "open": first, "close": last, "shifts": shifts})
+        return {"restaurant": dict(rest), "can_edit": False, "shift_manager_view": True,
+                "roles": list(roles.values()), "days": days, "warnings": [],
+                "employees": [{k: r[k] for k in ("user_id", "full_name", "role_id")} for r in staff]}

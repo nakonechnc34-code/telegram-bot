@@ -4,11 +4,15 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>WOKKER · Рабочее пространство</title>
-  <link rel="stylesheet" href="/portal-pilot.css?v=3">
-  <script defer src="/portal-pilot.js?v=2"></script>
+  <link rel="stylesheet" href="/portal-pilot.css?v=5">
+  <script defer src="/portal-pilot.js?v=4"></script>
 </head>
 <body>
-  <header><div class="frame bar"><span class="brand"><b aria-hidden="true">W</b> WOKKER</span><button id="leave" type="button" hidden>Выйти</button></div></header>
+  <header><div class="frame bar"><span class="brand"><b aria-hidden="true">W</b> WOKKER</span><div id="workdesk-actions" hidden>
+      <a id="workdesk-admin" hidden>Админ-панель</a>
+      <a id="workdesk-profile" hidden><span class="desk-icon" aria-hidden="true"></span><span><strong id="workdesk-name"></strong><small id="workdesk-profile-caption">Личный кабинет</small></span></a>
+      <button id="leave" type="button" hidden>Выйти</button>
+    </div></div></header>
   <main class="frame">
     <p id="status" role="status">Проверяем вход…</p>
     <div id="entry" hidden>
@@ -90,9 +94,24 @@
     <section id="workspace" hidden>
       <p class="label">РАБОЧЕЕ ПРОСТРАНСТВО</p><h1 id="welcome">Добро пожаловать</h1>
       <p id="position"></p>
-      <h2>Доступные разделы</h2>
+      <p id="workdesk-status" class="desk-status" role="status"></p>
+      <div class="desk-columns"><div>
+      <section id="workdesk-personal" hidden><h2>Моя работа</h2><ul id="personal-cards"></ul></section>
+      <h2 id="module-title">Доступные разделы</h2>
       <p id="empty-sections" hidden>Для этой учётной записи нет подключённых разделов.</p>
       <ul id="sections"></ul>
+      <section id="workdesk-resources" hidden><h2>Под рукой</h2><ul id="resources"></ul></section>
+      </div>
+      <aside id="workdesk-side" hidden>
+        <section id="workdesk-shift" hidden><h2>На смене</h2><a id="order-shortcut">Подготовить заказ ресторана</a></section>
+        <section id="workdesk-tasks" hidden><h2>Задачи</h2><p class="workdesk-soon">Скоро</p></section>
+        <section id="workdesk-events" hidden><h2>Уведомления</h2>
+          <div class="events-toggle"><button id="events-all" type="button" aria-pressed="true">Все события</button>
+            <button id="events-action" type="button" aria-pressed="false">К действию</button></div>
+          <ul id="event-links"></ul>
+        </section>
+        <section id="workdesk-news" hidden><h2>Новости Wokker</h2><ul id="news-links"></ul><a id="all-news">Все новости</a></section>
+      </aside></div>
     </section>
   </main>
 </body>

@@ -9,7 +9,7 @@ from routes.portal_academy import PREFIX as ACADEMY_PATH, register_academy
 from routes.portal_control import PREFIX as CONTROL_PATH, control_scope, register_control
 from routes.portal_orders import PREFIX as ORDERS_PATH, orders_role_allowed, register_orders
 from routes.portal_sales import PREFIX as SALES_PATH, register_sales, sales_allowed
-from routes.portal_schedule import PREFIX as SCHEDULE_PATH, register_schedule, schedule_allowed
+from routes.portal_schedule import PREFIX as SCHEDULE_PATH, register_schedule, schedule_allowed, primary_shift_manager
 from routes.portal_timesheet import PREFIX as TIMESHEET_PATH, register_timesheet
 from routes.timesheet import portal_timesheet_allowed
 from routes.portal_staff import PREFIX as STAFF_PATH, register_staff
@@ -18,7 +18,7 @@ from routes.portal_session import (
     _portal_secret, get_portal_session_user, is_portal_host,
     register_portal_session_routes,
 )
-from utils.portal_policy import ENTRY_ACTION, Scope, action_scope
+from utils.portal_policy import ENTRY_ACTION, Role, Scope, action_scope
 
 
 _ASSETS = {
@@ -74,7 +74,7 @@ def primary_portal_page(request):
                         content_type="text/html", charset="utf-8", headers=headers)
 
 
-def connected_for(user):
+def connected_for(user, *, primary=False):
     modules = [key for key in ENTRY_ACTION if module_allowed(user, key)
                and (key != "sales" or sales_allowed(user))
                and (key != "control" or control_scope(user) in {Scope.TERRITORY, Scope.NETWORK})]
@@ -87,7 +87,7 @@ def connected_for(user):
         connected["sales"] = SALES_PATH
     if "control" in modules:
         connected["control"] = CONTROL_PATH
-    if schedule_allowed(user):
+    if schedule_allowed(user) or (primary and primary_shift_manager(user)):
         connected["schedule"] = SCHEDULE_PATH
     if portal_timesheet_allowed(user):
         connected["time"] = TIMESHEET_PATH
@@ -113,20 +113,40 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
         user = await get_portal_session_user(request)
         if user is None:
             return web.json_response({"error": "unauthorized"}, status=401, headers=_HEADERS)
-        modules, connected = connected_for(user)
+        modules, connected = connected_for(user, primary=primary_enabled(request))
         if primary_enabled(request):
             from routes.portal_original import original_links
             connected = original_links(user, connected)
         return web.json_response({
             "name": user.get("full_name") or "",
             "position": user.get("position") or "",
+            **({"workdesk_role": role_for(user.get("position"), user.get("is_super_admin") is True).value}
+               if primary_enabled(request) else {}),
             "preview_modules": modules,
             "connected_modules": connected,
         }, headers=_HEADERS)
 
+    async def workdesk_events(request):
+        from db import _run
+        from routes.portal_original import original_links
+        from routes.portal_workdesk_events import recent_workdesk_events
+        from utils.auth_helpers import operations_admin
+        user = await get_portal_session_user(request)
+        if user is None:
+            return web.json_response({"error": "unauthorized"}, status=401, headers=_HEADERS)
+        role = role_for(user.get("position"), user.get("is_super_admin") is True)
+        if not primary_enabled(request) or role not in {Role.TERRITORY, Role.HR} or (
+                role == Role.HR and not operations_admin(user)):
+            return web.json_response({"error": "forbidden"}, status=403, headers=_HEADERS)
+        _, connected = connected_for(user, primary=True)
+        visible = original_links(user, connected)
+        return web.json_response({"events": await _run(recent_workdesk_events, user["user_id"],
+                                                  role == Role.HR, visible)}, headers=_HEADERS)
+
     for path in _ASSETS:
         app.router.add_get(path, asset)
     app.router.add_get("/api/portal/workspace", workspace, allow_head=False)
+    app.router.add_get("/api/portal/workdesk/events", workdesk_events, allow_head=False)
     register_portal_session_routes(app)
     register_academy(app, directory, module_allowed, upload_dir)
     register_orders(app, directory, orders_allowed)

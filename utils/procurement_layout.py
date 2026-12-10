@@ -183,7 +183,12 @@ def matrix(name, day, catalog, orders, layout, order_day=None, routing=None):
     fields=layout["fields"]
     # Keep supplier column order, but omit the retired remarks column at render time
     # so both old and newly imported layouts use the same presentation.
-    source_cols=[i for i,h in enumerate(layout["headers"]) if not normalized(h).startswith("примечан")]
+    def external_column(header):
+        name=normalized(header)
+        return not name.startswith("примечан") and not (
+            name.startswith(("сумма","стоимость","итого в руб","итого руб","всего в руб","всего руб"))
+            or name in {"итого","итого ₽"})
+    source_cols=[i for i,h in enumerate(layout["headers"]) if external_column(h)]
     first=len(source_cols)+1
     prepared=placements(orders,layout)
     last=first+len(prepared)-1

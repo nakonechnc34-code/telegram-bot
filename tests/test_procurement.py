@@ -52,7 +52,7 @@ def test_real_http_postgres_workflow():
             async with asyncpg.create_pool(dsn,min_size=1,max_size=5,server_settings={"search_path":schema}) as pool:
                 root = Path(__file__).resolve().parents[1]
                 for _ in range(2):
-                    for name in ("000_create_core_tables.sql","054_supplier_orders.sql","055_procurement_item_blocks.sql","057_procurement_dispatch.sql","059_procurement_admin_workspace.sql"):
+                    for name in ("000_create_core_tables.sql","054_supplier_orders.sql","055_procurement_item_blocks.sql","057_procurement_dispatch.sql","059_procurement_admin_workspace.sql","060_procurement_territory_matrix.sql"):
                         await pool.execute((root/"database"/name).read_text())
                 await pool.execute("""INSERT INTO users (user_id,full_name,position,restaurant_key,is_super_admin)
                     VALUES (1,'ТУ 1','Территориальный управляющий','a',true),
@@ -369,6 +369,58 @@ def test_real_http_postgres_workflow():
                         await send(9,"save_supplier_routes",{"template":sole_tid,"restaurants":{"a":newcomer}})
                         assert newcomer in await send(3,"supplier_choices",{"restaurant":"a","date":day2})
                         assert newcomer not in await send(4,"supplier_choices",{"restaurant":"b","date":day2})
+
+                        # The matrix can add an order on behalf of a restaurant, preserve the
+                        # employee's original quantities, and safely move the entire batch.
+                        sid=(await send(1,"configure",{"action":"create","name":"Матрица ТУ","items":catalog}))["id"]
+                        day3=(p.today()+p.timedelta(days=3)).isoformat()
+                        day4=(p.today()+p.timedelta(days=4)).isoformat()
+                        day5=(p.today()+p.timedelta(days=5)).isoformat()
+                        edit={"supplier":sid,"date":day3}
+                        await send(3,"submit",{**edit,"restaurant":"a","quantities":{"RICE":"1.5"}})
+                        state=await send(1,"summary",edit)
+                        await send(3,"matrix_save",{**edit,"revision":state["revision"],"changes":{"a":{"RICE":"4"}}},403)
+                        await send(1,"matrix_save",{**edit,"revision":state["revision"],"changes":{"d":{"RICE":"3"}}},403)
+                        # Invalid second row rolls back the entire change including attribution.
+                        await send(1,"matrix_save",{**edit,"revision":state["revision"],"changes":{"a":{"RICE":"3"},"b":{"BAD":"1"}}},400)
+                        assert (await send(1,"summary",edit))["totals"]=={"RICE":"1.5"}
+                        await send(1,"matrix_save",{**edit,"revision":state["revision"],"changes":{"a":{"RICE":"3"},"b":{"RICE":"5"}}})
+                        added=await send(4,"form",{**edit,"restaurant":"b"})
+                        assert added["created_by_territory"] and added["quantities"]=={"RICE":"5"}
+                        original=await send(3,"form",{**edit,"restaurant":"a"})
+                        assert original["adjusted_by_territory"] and original["quantities"]=={"RICE":"3"}
+                        assert (await send(1,"summary",edit))["orders"][0]["original"]=={"RICE":"1.5"}
+                        await send(1,"move_delivery",{**edit,"revision":0,"new_date":day4},409)
+                        state=await send(1,"summary",edit)
+                        await send(1,"finalize",{**edit,"revision":state["revision"],"allow_incomplete":True,"matrix":True})
+                        state=await send(1,"summary",edit)
+                        await send(1,"matrix_save",{**edit,"revision":state["revision"],"changes":{"a":{"RICE":"2"}}})
+                        state=await send(1,"summary",edit)
+                        assert not state["finalized"]
+                        await send(1,"finalize",{**edit,"revision":state["revision"],"allow_incomplete":True,"matrix":True})
+                        state=await send(1,"summary",edit)
+                        await send(1,"matrix_send",edit,409) # no vendor access
+                        await send(3,"submit",{**edit,"date":day5,"restaurant":"a","quantities":{"RICE":"1"}})
+                        await send(1,"move_delivery",{**edit,"revision":state["revision"],"new_date":day5},409)
+                        await send(1,"move_delivery",{**edit,"revision":state["revision"],"new_date":day4})
+                        moved={**edit,"date":day4}
+                        assert not (await send(1,"summary",edit))["orders"]
+                        state=await send(1,"summary",moved)
+                        assert state["totals"]=={"RICE":"7"} and not state["finalized"]
+                        assert (await send(4,"form",{**moved,"restaurant":"b"}))["created_by_territory"]
+                        assert (await send(4,"history",{}))["orders"][0]["date"]==day4
+                        assert await pool.fetchval("SELECT count(*) FROM procurement_delivery_audit")==1
+                        assert len((await send(1,"territory_queue",{"supplier":sid,"restaurant":"b","from_date":day4,"to_date":day4}))["orders"])==1
+                        assert not (await send(1,"territory_queue",{"supplier":sid,"from_date":day3,"to_date":day3}))["orders"]
+                        await send(1,"finalize",{**moved,"revision":state["revision"],"allow_incomplete":True,"matrix":True})
+                        token=(await send(1,"configure",{"action":"grant","supplier":sid,"label":"Кабинет ТУ тест"}))["token"]
+                        await send(1,"matrix_send",moved)
+                        sent=await send(token,"supplier",moved)
+                        assert sent[0]["totals"]=={"RICE":"7"} and "created_by_territory" not in sent[0]["orders"][1]
+                        state=await send(1,"summary",moved)
+                        assert state["sent"] and state["shared"] and not state["editable"]
+                        await send(1,"move_delivery",{**moved,"revision":state["revision"],"new_date":day3},409)
+                        await send(1,"matrix_save",{**moved,"revision":state["revision"],"changes":{"a":{}}},409)
 
 
         finally:

@@ -52,7 +52,7 @@ def test_real_http_postgres_workflow():
             async with asyncpg.create_pool(dsn,min_size=1,max_size=5,server_settings={"search_path":schema}) as pool:
                 root = Path(__file__).resolve().parents[1]
                 for _ in range(2):
-                    for name in ("000_create_core_tables.sql","054_supplier_orders.sql","055_procurement_item_blocks.sql"):
+                    for name in ("000_create_core_tables.sql","054_supplier_orders.sql","055_procurement_item_blocks.sql","057_procurement_dispatch.sql"):
                         await pool.execute((root/"database"/name).read_text())
                 await pool.execute("""INSERT INTO users (user_id,full_name,position,restaurant_key,is_super_admin)
                     VALUES (1,'ТУ 1','Территориальный управляющий','a',true),
@@ -110,6 +110,11 @@ def test_real_http_postgres_workflow():
                         assert summary["totals"] == {"RICE":"5.5"}
                         assert [i["key"] for i in summary["missing"]] == ["c"]
                         assert (await send(3,"form",{**base,"restaurant":"a"}))["locked"]
+                        own = (await send(3,"history",{"restaurant":"b"}))["orders"]
+                        assert [(r["restaurant"],r["status"],r["positions"]) for r in own]==[("a","submitted",1)]
+                        await send(2,"history",{},403)
+                        await send(a,"history",{},403)
+                        await send(1,"mark_sent",base,409)
                         assert (await send(2,"summary",base))["totals"] == {"RICE":"9"}
                         await send(3,"adjust",{**base,"restaurant":"a"},403)
                         await send(1,"adjust",{**base,"restaurant":"b","revision":summary["revision"]-1},409)
@@ -125,6 +130,18 @@ def test_real_http_postgres_workflow():
                         assert summary["orders"][2]["quantities"] == {}
                         await send(1,"export",base,409)
                         await send(1,"finalize",{**base,"revision":summary["revision"]})
+                        assert (await send(3,"history",{}))["orders"][0]["status"]=="approved"
+                        assert (await send(8,"history",{}))["orders"][0]["status"]=="not_needed"
+                        await send(1,"export",base,file=True)
+                        assert not (await send(1,"summary",base))["sent"]
+                        await send(3,"mark_sent",base,403)
+                        await send(2,"mark_sent",base,409)
+                        await send(1,"mark_sent",base)
+                        marked = await pool.fetchval("SELECT sent_at FROM procurement_batches WHERE sent_by=1")
+                        await send(1,"mark_sent",base)
+                        assert await pool.fetchval("SELECT sent_at FROM procurement_batches WHERE sent_by=1")==marked
+                        assert (await send(3,"history",{}))["orders"][0]["status"]=="sent"
+                        assert (await send(8,"history",{}))["orders"][0]["status"]=="not_needed"
                         await send(1,"adjust",{**base,"revision":summary["revision"]+1},409)
                         assert await send(a,"supplier",base) == []
                         await send(2,"share",base,409)
@@ -219,6 +236,30 @@ def test_real_http_postgres_workflow():
                         assert sum3["totals"]=={"same1":"4 к"}
                         assert await pool.fetchval("SELECT count(*) FROM procurement_item_blocks")==0
                         assert await pool.fetchval("SELECT count(*) FROM procurement_catalog_audit")==3
+                        other=(await send(1,"configure",{"action":"create_from_template","template_id":tid,"name":"Компания Б"}))["id"]
+                        day2=(p.today()+p.timedelta(days=8)).isoformat()
+                        tours=await send(1,"supplier_routes",{})
+                        assert {r["key"] for r in tours[0]["restaurants"]}=={"a","b","c"}
+                        await send(3,"save_supplier_routes",{"template":tid,"restaurants":{"a":other}},403)
+                        await send(1,"save_supplier_routes",{"template":tid,"restaurants":{"d":other}},403)
+                        await send(1,"save_supplier_routes",{"template":tid,"restaurants":{"c":sup}},409)
+                        await send(1,"save_supplier_routes",{"template":tid,"restaurants":{"c":other}})
+                        first=(await send(1,"supplier_routes",{}))[0]["restaurants"][0]["supplier"]
+                        assert first!=other
+                        assert other not in await send(3,"supplier_choices",{"restaurant":"a","date":day2})
+                        assert other in await send(8,"supplier_choices",{"restaurant":"c","date":day2})
+                        await send(3,"form",{"supplier":other,"restaurant":"a","date":day2},403)
+                        order2={"supplier":other,"restaurant":"c","date":day2}
+                        f2=await send(8,"form",order2)
+                        await send(8,"submit",{**order2,"version":f2["version"],"quantities":{"same1":"3 к"}})
+                        chosen_summary=await send(1,"summary",{"supplier":other,"date":day2})
+                        assert chosen_summary["totals"]=={"same1":"3 к"} and chosen_summary["missing"]==[]
+                        other_summary=await send(1,"summary",{"supplier":first,"date":day2})
+                        assert {r["key"] for r in other_summary["missing"]}=={"a","b"}
+                        await send(1,"save_supplier_routes",{"template":tid,"restaurants":{"c":first}})
+                        assert other in await send(8,"supplier_choices",{"restaurant":"c","date":day2})
+                        assert (await send(8,"form",order2))["locked"]
+                        await send(8,"submit",{**order2,"supplier":first,"version":f2["version"],"quantities":{"same1":"3 к"}},403)
 
 
         finally:

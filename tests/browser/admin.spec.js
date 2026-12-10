@@ -854,7 +854,7 @@ test('Create employee uses one accessible form and keeps values on a failed save
   await page.setViewportSize({width:1440,height:950});
   await login(page);
   await page.route('**/api/admin/restaurants', r=>r.fulfill({json:{restaurants:[
-    {key:'demo',name:'Беляево'}, {key:'old',name:'Закрытая точка',force_status:'closed'}, {key:'office',name:'Офис'},
+    {key:'demo',name:'Беляево',territory_manager_id:1}, {key:'same',name:'Тёплый Стан',territory_manager_id:1}, {key:'second',name:'ЦДМ',territory_manager_id:1}, {key:'old',name:'Закрытая точка',force_status:'closed'}, {key:'office',name:'Офис'},
   ]}}));
   await page.route('**/api/admin/positions', r=>r.fulfill({json:{positions:[{name:'Повар'},{name:'Тайный гость'},{name:'Архив',is_archived:true}]}}));
   await page.route('**/api/admin/citizenships', r=>r.fulfill({json:{citizenships:[{id:7,name:'Россия'}]}}));
@@ -871,7 +871,7 @@ test('Create employee uses one accessible form and keeps values on a failed save
   const form=page.locator('#user-create-form'), modal=page.locator('#modal-box');
   await expect(modal.getByRole('heading',{name:'Добавить сотрудника'})).toBeVisible();
   await expect(form.getByLabel('ФИО')).toBeFocused();
-  await expect(form.locator('#user-restaurant').locator('option')).toHaveCount(3);
+  await expect(form.locator('#user-restaurant').locator('option')).toHaveCount(5);
   await expect(form.getByLabel('Должность').locator('option')).toHaveCount(2);
   const button=modal.getByRole('button',{name:'Создать сотрудника'});
   await button.click();
@@ -886,6 +886,9 @@ test('Create employee uses one accessible form and keeps values on a failed save
   await form.getByLabel('Должность').selectOption({label:'Повар'});
   await expect(form.getByText(/получит доступ только к WOKKER CONTROL/)).toBeHidden();
   await form.locator('#user-restaurant').selectOption('demo');
+  await form.getByRole('checkbox',{name:'Мобильный сотрудник'}).check();
+  await form.getByRole('checkbox',{name:'Тёплый Стан'}).check();
+  await form.getByRole('checkbox',{name:'ЦДМ'}).check();
   await form.getByLabel('Дата трудоустройства').fill('2026-12-05');
   await form.getByLabel('Табельный номер').fill('1024');
   await form.getByLabel('Пароль').fill('sample-only-not-a-real-password');
@@ -898,6 +901,8 @@ test('Create employee uses one accessible form and keeps values on a failed save
   await expect(form.getByRole('alert')).toContainText('Табельный номер уже используется');
   await expect(form.getByLabel('ФИО')).toHaveValue('Тестов Алексей Петрович');
   await expect(form.locator('#user-restaurant')).toHaveValue('demo');
+  await expect(form.getByRole('checkbox',{name:'Тёплый Стан'})).toBeChecked();
+  await expect(form.getByRole('checkbox',{name:'ЦДМ'})).toBeChecked();
   await form.getByLabel('Табельный номер').fill('1025');
   await button.click();
   await expect(form).toBeHidden();
@@ -905,7 +910,7 @@ test('Create employee uses one accessible form and keeps values on a failed save
   expect(attempts).toHaveLength(2);
   expect(attempts[1]).toEqual({full_name:'Тестов Алексей Петрович',password:'sample-only-not-a-real-password',
     phone:'+7 900 000 00 00',birth_date:'01.02.2000',position:'Повар',restaurant_key:'demo',
-    citizenship_id:'7',hire_date:'2026-12-05',personnel_number:'1025',payment_type:'hourly'});
+    citizenship_id:'7',hire_date:'2026-12-05',personnel_number:'1025',payment_type:'hourly',additional_restaurant_keys:['same','second']});
 });
 
 test('Medical book sections retain dates during error and prevent duplicate saves', async ({page})=>{

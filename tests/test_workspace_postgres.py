@@ -349,3 +349,45 @@ def test_mobile_workplaces_remain_in_one_territory_without_new_access(workspace_
     assert users._sync_update_user(4, {"office_employee":True}) is None
     assert read(workspace_db,"SELECT restaurant_key,additional_restaurant_keys,office_employee FROM users WHERE user_id=4")==[("",[],True)]
     assert len(read(workspace_db,"SELECT * FROM admin_audit WHERE action='user_mobile_restaurants'"))==1
+
+
+def test_create_mobile_employee_validates_and_persists_workplaces(workspace_db, monkeypatch):
+    monkeypatch.setattr(users, "get_conn", workspace_db)
+    from utils import auth_helpers
+    monkeypatch.setattr(auth_helpers, "get_conn", workspace_db)
+    with workspace_db() as conn, conn.cursor() as cur:
+        cur.execute("""ALTER TABLE restaurants ADD COLUMN force_status text DEFAULT 'open';
+            INSERT INTO restaurants(key,name,territory_manager_id,force_status) VALUES
+                ('same','Другая точка',42,'open'),('third','Третья точка',42,'open'),
+                ('closed','Закрытая точка',42,'temporarily_closed');
+            CREATE SEQUENCE user_id_seq START 10;
+            ALTER TABLE users ALTER COLUMN user_id SET DEFAULT nextval('user_id_seq');
+            ALTER TABLE users ADD COLUMN password_hash text, ADD COLUMN personnel_number text,
+                ADD COLUMN phone text, ADD COLUMN birth_date text, ADD COLUMN is_certified boolean,
+                ADD COLUMN hire_date text, ADD COLUMN payment_type text;""")
+    superadmin(monkeypatch, users)
+    payload = {"full_name":"Мобильный сотрудник Тестовый","password":"fixture-password",
+               "restaurant_key":"a","position":"Повар","payment_type":"fixed",
+               "additional_restaurant_keys":["same","third"]}
+    response = asyncio.run(users.handle_admin_user_create(req(payload)))
+    assert response.status == 200
+    user = json.loads(response.text)["user"]
+    assert user["position"] == "Повар" and user["restaurant_key"] == "a"
+    assert user["additional_restaurant_keys"] == ["same","third"]
+    assert user["payment_type"] == "fixed" and user["permissions"] == {}
+    assert "password_hash" not in user
+
+    for keys in (["b"],["closed"],["missing"]):
+        response = asyncio.run(users.handle_admin_user_create(req({**payload,"additional_restaurant_keys":keys})))
+        assert response.status == 400
+        assert json.loads(response.text)["error"] == "mobile_restaurants_require_same_territory"
+
+    actor = {"user_id":42,"position":"Территориальный управляющий","is_super_admin":False,
+             "is_admin":True,"permissions":{"users_create":True}}
+    monkeypatch.setattr(users, "get_admin_user", AsyncMock(return_value=(actor,None)))
+    response = asyncio.run(users.handle_admin_user_create(req({**payload,"full_name":"Повар Территориальный Тестовый"})))
+    assert response.status == 200
+    assert json.loads(response.text)["user"]["additional_restaurant_keys"] == ["same","third"]
+    assert read(workspace_db,"SELECT restaurant_key, additional_restaurant_keys, position FROM users WHERE user_id>=10 ORDER BY user_id") == [
+        ("a",["same","third"],"Повар"),("a",["same","third"],"Повар")]
+    assert len(read(workspace_db,"SELECT * FROM admin_audit WHERE action='user_create'")) == 2

@@ -208,11 +208,14 @@ def _sync_create_user(data, existing_logins, admin_id=None, actor=None):
                     return None, "invalid_restaurant"
     pw_hash = hash_password(data["password"])
     with get_conn() as conn:
-        with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            extra = data.get("additional_restaurant_keys",[])
-            error = _mobile_assignment_error(cur,restaurant_key,extra,data.get("office_employee"),data.get("position"),actor)
+        extra = data.get("additional_restaurant_keys",[])
+        # The shared workplace validator reads tuple rows. Keep its locks in the
+        # same transaction as the INSERT, whose result needs a named cursor.
+        with conn.cursor() as validation_cursor:
+            error = _mobile_assignment_error(validation_cursor,restaurant_key,extra,data.get("office_employee"),data.get("position"),actor)
             if error:
                 return None,error
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
             try:
                 cur.execute(
                     """INSERT INTO users (login, password_hash, full_name, personnel_number, phone, birth_date, position, restaurant_key, is_certified, hire_date, citizenship_id, payment_type, office_employee, additional_restaurant_keys, permissions)

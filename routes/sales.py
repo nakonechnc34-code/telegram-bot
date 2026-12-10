@@ -1922,7 +1922,8 @@ async def sales_dashboard_data(request, body, *, portal_user=None):
         return web.json_response({"error": "Некорректный канал продаж"}, status=400)
     now_moscow = datetime.now(ZoneInfo("Europe/Moscow"))
     period = body.get("period", "1d")
-    live_turnover = body.get("live_turnover")
+    mobile_summary = portal_user is not None and body.get("mobile_summary") is True
+    live_turnover = "include" if mobile_summary and period == "1d" else body.get("live_turnover")
     if live_turnover is not None and (live_turnover not in ("include", "only") or period != "1d"):
         return web.json_response({"error": "Оперативный товарооборот доступен только за сегодня."}, status=400)
     key = body.get("restaurant_key")
@@ -2081,7 +2082,66 @@ async def sales_dashboard_data(request, body, *, portal_user=None):
             GROUP BY r.key, r.name, r.territory_manager_id, u.position, u.full_name ORDER BY total DESC NULLS LAST, r.name""", *params)
 
         if portal_user is not None:
+            mobile = {}
+            if mobile_summary:
+                # Match the completed-hour comparison used by the desktop reader.
+                prev_end = date_from - timedelta(days=6) if days == 1 else date_from
+                prev_start = prev_end - timedelta(days=days)
+                prev_where, _ = _where(conditions, [prev_start, prev_end, *params[2:]])
+                async def summary_groups(where_sql, query_args):
+                    return await conn.fetch(f"""
+                        SELECT sr.payment_method AS method, sr.sale_date AS day,
+                               CASE WHEN (sr.extra_data::jsonb->>'opening_hour') ~ '^(?:[0-9]|1[0-9]|2[0-3])$'
+                                    THEN (sr.extra_data::jsonb->>'opening_hour')::int END AS hour,
+                               SUM(sr.total_amount) AS sales,
+                               COUNT(*) AS row_count, COUNT({checks_value}) AS check_rows,
+                               SUM({checks_value}) AS checks,
+                               COUNT({discounts_value}) AS discount_rows,
+                               SUM({discounts_value}) AS discounts,
+                               0 AS guest_rows, NULL AS guests
+                        FROM sales_records sr {where_sql} GROUP BY 1, 2, 3
+                    """, *query_args)
+                current = await summary_groups(w, params)
+                previous = await summary_groups(prev_where, [prev_start, prev_end, *params[2:]])
+                prev_total = float(sum(group["sales"] for group in previous))
+                current_metrics = _sales_period_metrics(current, ts)
+                previous_metrics = _sales_period_metrics(previous, prev_total)
+                def exposed(metrics, sales):
+                    discounts = metrics["discounts"]
+                    return {"checks": metrics["checks"], "avg_check": metrics["avg_check"],
+                            "discount_share": discounts / sales if sales > 0 and discounts is not None else None}
+                def buckets(groups):
+                    amounts = {}
+                    for group in groups:
+                        label = group["hour"] if days == 1 else group["day"].isoformat()
+                        if label is not None:
+                            amounts[label] = amounts.get(label, 0) + float(group["sales"])
+                    return amounts
+                now_buckets, prev_buckets = buckets(current), buckets(previous)
+                if days == 1:
+                    keys = sorted(now_buckets.keys() | prev_buckets.keys())
+                    timeline = [{"label": f"{h:02d}:00", "actual": now_buckets.get(h), "previous": prev_buckets.get(h)}
+                                for h in keys]
+                else:
+                    timeline = [{"label": str(date_from + timedelta(days=i)),
+                                 "actual": now_buckets.get(str(date_from + timedelta(days=i))),
+                                 "previous": prev_buckets.get(str(prev_start + timedelta(days=i)))}
+                                for i in range(days)
+                                if (str(date_from + timedelta(days=i)) in now_buckets or
+                                    str(prev_start + timedelta(days=i)) in prev_buckets)]
+                totals = {}
+                for group in current:
+                    name = order_mapping.get(group["method"] or "", "Не распределено")
+                    totals[name] = totals.get(name, 0) + float(group["sales"])
+                mobile = {"metrics": exposed(current_metrics, ts),
+                          "previous_metrics": exposed(previous_metrics, prev_total),
+                          "previous_turnover": prev_total if previous else None,
+                          "previous_date_from": str(prev_start),
+                          "previous_date_to": str(prev_end - timedelta(days=1)),
+                          "channels": [{"name": name, "turnover": total} for name, total in totals.items() if total],
+                          "live_today": live_today, "timeline": timeline}
             return web.json_response({
+                **mobile,
                 "date_from": date_from.isoformat(), "date_to": date_to.isoformat(),
                 "turnover": ts, "has_data": overview["has_data"], "cutoff_hour": cutoff,
                 "restaurants": [{"key": row["key"], "name": row["name"],

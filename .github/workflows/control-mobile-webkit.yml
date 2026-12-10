@@ -25,7 +25,7 @@ jobs:
           node-version: '22'
       - run: npm install --no-audit --no-fund
       - run: npx playwright install --with-deps webkit
-      - run: npx playwright test control-mobile-5.spec.js control-v3-workspaces.spec.js control-pwa.spec.js --browser=webkit
+      - run: npx playwright test control-mobile-5.spec.js control-v3-workspaces.spec.js control-pwa.spec.js sales-mobile.spec.js --browser=webkit
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

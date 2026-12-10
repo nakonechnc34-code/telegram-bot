@@ -540,6 +540,32 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
                 "cutoff_hour":None,"turnover":150.75,"has_data":True,
                 "restaurants":[{"key":"my","name":"Мой","turnover":150.75},
                                {"key":"zero","name":"Открыт без продаж","turnover":0.0}]}
+            mobile_page = "/sales/mobile"
+            assert (await client.get(mobile_page, headers=signed_in)).status == 404
+            with monkeypatch.context() as primary:
+                primary.setenv("WOKKER_PORTAL_PRIMARY", "1")
+                anon = await client.get(mobile_page, headers=headers, allow_redirects=False)
+                assert anon.status == 303 and anon.headers["Location"] == "/"
+                page = await client.get(mobile_page, headers=signed_in)
+                assert page.status == 200 and '<link rel="manifest"' in await page.text()
+                assert "manifest-src 'self'" in page.headers["Content-Security-Policy"]
+                manifest = await client.get(mobile_page + "/manifest.webmanifest", headers=headers)
+                assert manifest.content_type == "application/manifest+json"
+                assert (await manifest.json(content_type=None))["start_url"] == mobile_page
+                assert (await client.get(mobile_page, headers={"Host": "alias.invalid"})).status == 404
+            summary = {**sales_filter,"mobile_summary":True,"restaurant_keys":["my"]}
+            mobile = await client.post(sales_api, headers=signed_in, json=summary)
+            assert mobile.status == 200, await mobile.text()
+            report = await mobile.json()
+            assert report["turnover"] == 150.75 and report["previous_turnover"] is None
+            assert report["metrics"] == {"checks":None,"avg_check":None,"discount_share":None}
+            assert [r["key"] for r in report["restaurants"]] == ["my"]
+            assert (await client.post(sales_api, headers=signed_in,
+                                      json={**summary,"restaurant_keys":["other"]})).status == 403
+            today_overview = await client.post(sales_api, headers=signed_in,
+                                              json={"period":"1d","mobile_summary":True})
+            assert today_overview.status == 200, await today_overview.text()
+            assert "live_today" in await today_overview.json()
             cash = await client.post(sales_api, headers=signed_in, json={**sales_filter,"channel":"hall"})
             assert (await cash.json())["turnover"] == 120.5
             for forbidden in ("other", "closed", "paused", "office"):

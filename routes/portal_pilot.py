@@ -25,6 +25,8 @@ _ASSETS = {
     "/portal-pilot": ("portal-pilot.html", "text/html"),
     "/portal-pilot.css": ("portal-pilot.css", "text/css"),
     "/portal-pilot.js": ("portal-pilot.js", "application/javascript"),
+    "/employee-workspace.css": ("employee-workspace.css", "text/css"),
+    "/employee-workspace.js": ("employee-workspace.js", "application/javascript"),
     "/portal-pilot/control.js": ("portal-control.js", "application/javascript"),
     "/portal-pilot/control.css": ("portal-control.css", "text/css"),
     "/portal-pilot/sales.js": ("portal-sales.js", "application/javascript"),

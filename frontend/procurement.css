@@ -395,3 +395,6 @@ summary{cursor:pointer;font-weight:680;min-height:2rem}.grid{display:grid;grid-t
 
 .products-head>div{min-width:0;overflow-wrap:anywhere}
 @media(max-width:35rem){.products-mode .intro{display:block}.products-mode #heading-action{margin-top:.55rem}}
+
+/* Mutation feedback must not move the catalogue below the viewport. */
+.products-mode #notice:not(:empty),.products-mode #error:not(:empty){position:fixed;z-index:3;inset:auto max(1rem,env(safe-area-inset-right)) max(1rem,env(safe-area-inset-bottom)) auto;max-width:min(26rem,calc(100% - 2rem));margin:0;padding:.6rem .8rem;background:#fff;border:1px solid var(--line);border-radius:.58rem;box-shadow:0 .25rem 1rem #211f2314;pointer-events:none}

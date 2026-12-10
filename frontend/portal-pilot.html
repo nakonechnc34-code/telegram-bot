@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>WOKKER · Рабочее пространство</title>
-  <link rel="stylesheet" href="/portal-pilot.css?v=5">
-  <script defer src="/portal-pilot.js?v=4"></script>
+  <link rel="stylesheet" href="/portal-pilot.css?v=6">
+  <script defer src="/portal-pilot.js?v=5"></script>
 </head>
 <body>
   <header><div class="frame bar"><span class="brand"><b aria-hidden="true">W</b> WOKKER</span><div id="workdesk-actions" hidden>
@@ -71,7 +71,7 @@
       <form id="login" method="post" action="/api/portal/login">
         <h2 class="entry-phone-title">Вход в систему</h2>
         <h1 class="entry-desktop-title">Вход для сотрудников</h1>
-        <label for="username">Логин</label><input id="username" autocomplete="username" placeholder="Рабочий логин" required>
+        <label for="username">Логин</label><input id="username" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="Рабочий логин" required>
         <label for="password">Пароль</label>
         <div class="entry-password">
           <input id="password" type="password" autocomplete="current-password" placeholder="Рабочий пароль" required>

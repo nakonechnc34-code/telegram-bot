@@ -14,6 +14,8 @@ def test_primary_original_routes_and_distinct_legacy_supplier(monkeypatch):
     owner = {"user_id": 1, "full_name":"Owner", "position":"Администратор",
              "is_super_admin":True, "is_admin":True, "permissions":{}}
     worker = {"user_id": 2, "full_name":"Worker", "position":"Сотрудник"}
+    territory = {"user_id": 3, "full_name":"Территория", "position":"Территориальный управляющий",
+                 "permissions":{"control_access":True}}
     account = [owner]
 
     async def current(request):
@@ -38,6 +40,7 @@ def test_primary_original_routes_and_distinct_legacy_supplier(monkeypatch):
             assert response.status == 200
             workspace = await response.json()
             assert workspace["workdesk_role"] == "owner"
+            assert workspace["control_mobile"] == "/control/mobile"
             assert workspace["connected_modules"] == {
                 key: item[0] for key,item in portal_original.DOCUMENTS.items()}
             for key,(path,_,old) in portal_original.DOCUMENTS.items():
@@ -53,8 +56,16 @@ def test_primary_original_routes_and_distinct_legacy_supplier(monkeypatch):
                     assert moved.status==303 and moved.headers["Location"]==path
             account[0] = worker
             worker_view = await client.get("/api/portal/workspace",headers=headers)
-            assert (await worker_view.json())["connected_modules"] == {
-                "staff":"/employer","academy":"/academy"}
+            ordinary = await worker_view.json()
+            assert ordinary["connected_modules"] == {"staff":"/employer","academy":"/academy"}
+            assert "control_mobile" not in ordinary
+            account[0] = territory
+            territory_view = await (await client.get("/api/portal/workspace",headers=headers)).json()
+            assert "control" not in territory_view["connected_modules"]
+            assert territory_view["control_mobile"] == "/control/mobile"
+            account[0] = {**territory, "permissions":{}}
+            revoked_view = await (await client.get("/api/portal/workspace",headers=headers)).json()
+            assert "control_mobile" not in revoked_view
             account[0] = None
             supplier = await client.get("/orders",headers=headers)
             assert await supplier.text() == "legacy orders"

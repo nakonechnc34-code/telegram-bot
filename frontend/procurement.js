@@ -327,14 +327,14 @@ function quickDate(key){return compactDate.format(new Date(key+"T00:00:00Z"));}
 function tuChoice(items, initial, name){
   const n=labeled("select",name);n.append(option("",initial),...items.map(([v,t])=>option(v,t)));return n;
 }
-const tuTabs={all:"Все",review:"К согласованию",approved:"К отправке",delivered:"Передано"};
+const tuTabs={all:"Все",review:"К согласованию",approved:"К отправке",delivered:"Отправлено"};
 function tuBadge(row){
   if(row.status==="cancelled")return statusChip("Отменено","neutral");
   if(row.status==="submitted"){
     if(row.archived)return statusChip("Поставщик в архиве","neutral");
     return row.missing_count?statusChip("Ждём рестораны","waiting"):statusChip("К согласованию","approved");
   }
-  return row.status==="approved"?statusChip("К отправке","approved"):statusChip("Передано","sent");
+  return row.status==="approved"?statusChip("К отправке","approved"):statusChip(row.status==="sent"?"Отправлен":"Передано","sent");
 }
 function tuSettings(){
   const card=opsCard("Настройки рабочего места","Меняются только твои фильтры и вид бланка.");
@@ -467,7 +467,7 @@ function territoryMatrix(s,pick,args){
   const info=el("div",undefined,"tu-context"), actions=el("div",undefined,"tu-actions");
   const back=button("← К заказам",()=>{if(!allowMatrixLeave())return;matrixSelection=null;matrixDirty=false;load()},"plain tu-back");
   const onlyCancelled=s.orders.length>0&&s.orders.every(r=>r.cancelled);
-  const state=s.sent||s.shared?"Передано":onlyCancelled?"Заказы отменены":s.finalized?"К отправке":s.missing.length?"Ждём рестораны":"К согласованию";
+  const state=s.sent?"Отправлен":s.shared?"Передано":onlyCancelled?"Заказы отменены":s.finalized?"К отправке":s.missing.length?"Ждём рестораны":"К согласованию";
   const dateLabel="Поставка "+quickDate(pick.date);
   const date=editable&&(s.movable??s.has_batch)?button(dateLabel,()=>moveDialog(),"outline tu-date"):el("span",dateLabel);
   if(date.tagName==="BUTTON")date.setAttribute("aria-label","Изменить дату поставки: "+quickDate(pick.date));
@@ -656,18 +656,14 @@ function territoryMatrix(s,pick,args){
       ()=>api("finalize",{...args,revision:s.revision,allow_incomplete:true,allow_unmapped:true,matrix:true}),"Бланк согласован."),"primary");
     footer.append(commit);
   },"primary");
-  const send=button("Отправить поставщику",()=>{
-    const {dialog,body,footer}=dialogOpen("Передать бланк поставщику",
-      "Публикация откроет заказ в кабинете поставщика. Письмо не отправится.");
-    const warning=el("p",undefined,"error");warning.setAttribute("role","alert");body.append(warning);
-    const publish=button("В кабинет поставщика",()=>dialogSave(publish,warning,dialog,
-      ()=>api("matrix_send",args),"Бланк передан в кабинет поставщика."),"primary");
-    const external=button("Отметить отправку Excel",()=>{
-      if(!confirm("Подтверди, что уже отправил Excel поставщику самостоятельно."))return;
-      dialogSave(external,warning,dialog,()=>api("mark_sent",args),"Ручная отправка отмечена.");
-    });
-    footer.append(external,publish);
-  });
+  const send=button("Отправить поставщику",()=>mutate(send,()=>api("mark_sent",args),
+    "Заказ отмечен как отправленный. WOKKER не отправляет письмо."));
+  if(s.finalized&&!s.sent&&!s.shared&&editable){
+    const sendHelp=el("small","Отправь Excel по почте вручную. Кнопка только отмечает отправку в WOKKER.","muted tu-send-help");
+    sendHelp.id="manual-dispatch-help";
+    send.setAttribute("aria-describedby",sendHelp.id);
+    top.append(sendHelp);
+  }
   const excel=button("Скачать Excel",()=>mutate(excel,()=>exportFile("export",args),"Excel скачан. Статус не изменился.",false));
   actions.append(approve,send,excel);
   approve.disabled=!editable||s.finalized||!amountExists();send.disabled=!s.finalized||s.sent||s.shared||!editable;excel.disabled=!s.finalized;

@@ -312,6 +312,28 @@ test('shared template keeps the second supplier hidden until a restaurant is ass
     await expect(picker.getByRole('combobox',{name:'Поставщик',exact:true}).locator('option').filter({hasText:hidden})).toHaveCount(0);
     await rest.close();
   }
+  // The missing restaurant can be added directly without changing its permanent supplier.
+  await page.getByRole('button',{name:'Заказы',exact:true}).click();
+  await page.getByLabel('Поиск поставщика').fill('Импорт для теста');
+  await page.getByRole('button',{name:'Найти',exact:true}).click();
+  await page.getByRole('button',{name:/Открыть бланк: Импорт для теста/}).click();
+  const rice=page.getByLabel('Новое имя товара — Тест Сокол',{exact:true});
+  await rice.fill('4');
+  await page.getByRole('button',{name:'+ Добавить ресторан',exact:true}).click();
+  const add=page.getByRole('dialog',{name:'Добавить ресторан'});
+  await add.getByLabel('Ресторан',{exact:true}).selectOption({label:'Тест Выхино'});
+  await add.getByRole('button',{name:'Добавить',exact:true}).click();
+  await expect(rice).toHaveValue('4');
+  const manual=page.getByLabel('Новое имя товара — Тест Выхино',{exact:true});
+  await manual.fill('2');
+  await page.getByRole('button',{name:'Сохранить правки'}).click();
+  await expect(page.getByRole('columnheader',{name:/Тест Выхино Заказ от ТУ/})).toBeVisible();
+  for(const w of [390,320]){
+    await page.setViewportSize({width:w,height:844});
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(w);
+    await expect(page.getByRole('button',{name:'Отменить заказ',exact:true})).toBeVisible();
+  }
+  await page.setViewportSize({width:1440,height:900});
   await page.getByRole('button',{name:'Поставщики',exact:true}).click();
   await page.getByRole('button',{name:'Выбрать компанию: Импорт для теста'}).click();
   if(preview)await page.screenshot({path:join(preview,'wokker-orders-companies.png'),fullPage:true});
@@ -340,6 +362,19 @@ test('shared template keeps the second supplier hidden until a restaurant is ass
   await page.getByRole('button',{name:/^Архив/}).click();
   await expect(page.getByRole('button',{name:'Выбрать компанию: Импорт для теста'})).toBeVisible();
   await expect(page.getByRole('button',{name:'Вернуть компанию'})).toBeVisible();
+  await page.getByRole('button',{name:'Заказы',exact:true}).click();
+  await page.getByRole('button',{name:/Открыть бланк: Импорт для теста/}).click();
+  await page.getByRole('button',{name:'Отменить заказ',exact:true}).click();
+  const cancel=page.getByRole('dialog',{name:'Отменить заказ ресторана'});
+  await cancel.getByLabel('Ресторан',{exact:true}).selectOption({label:'Тест Выхино'});
+  await cancel.getByRole('button',{name:'Подтвердить отмену'}).click();
+  await expect(page.getByRole('columnheader',{name:/Тест Выхино Отменён ТУ/})).toBeVisible();
+  await expect(rice).toHaveValue('4');
+  const cancelled=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
+  await login(cancelled,'ord04');
+  await expect(cancelled.getByRole('listitem').filter({hasText:'Импорт для теста'})).toContainText('Отменён ТУ');
+  await cancelled.close();
+  await page.getByRole('button',{name:'Поставщики',exact:true}).click();
   const past=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
   await login(past,'ord02');
   await past.getByRole('button',{name:/Открыть заказ: Импорт для теста/}).click();

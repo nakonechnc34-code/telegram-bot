@@ -52,7 +52,7 @@ def test_real_http_postgres_workflow():
             async with asyncpg.create_pool(dsn,min_size=1,max_size=5,server_settings={"search_path":schema}) as pool:
                 root = Path(__file__).resolve().parents[1]
                 for _ in range(2):
-                    for name in ("000_create_core_tables.sql","052_admin_office_employee.sql","054_supplier_orders.sql","055_procurement_item_blocks.sql","057_procurement_dispatch.sql","058_mobile_staff_assignment.sql","059_procurement_admin_workspace.sql","060_procurement_territory_matrix.sql"):
+                    for name in ("000_create_core_tables.sql","052_admin_office_employee.sql","054_supplier_orders.sql","055_procurement_item_blocks.sql","057_procurement_dispatch.sql","058_mobile_staff_assignment.sql","059_procurement_admin_workspace.sql","060_procurement_territory_matrix.sql", "061_procurement_order_cancellation.sql"):
                         await pool.execute((root/"database"/name).read_text())
                 await pool.execute("""INSERT INTO users (user_id,full_name,position,restaurant_key,is_super_admin)
                     VALUES (1,'ТУ 1','Территориальный управляющий','a',true),
@@ -77,7 +77,8 @@ def test_real_http_postgres_workflow():
                         async def send(who, action, body, status=200, file=False):
                             headers={"Authorization":f"Bearer {who}"} if who is not None else {}
                             async with client.post("/api/orders/"+action,json=body,headers=headers) as res:
-                                assert res.status == status, (action,res.status,await res.text() if res.status!=status else "")
+                                accepted=status if isinstance(status,tuple) else (status,)
+                                assert res.status in accepted, (action,res.status,await res.text())
                                 assert res.headers["Cache-Control"] == "no-store"
                                 return await res.read() if file else (await res.json()).get("data")
 
@@ -295,6 +296,31 @@ def test_real_http_postgres_workflow():
                         assert (routed["received"],routed["expected_count"],routed["missing_count"])==(1,1,0)
                         other_summary=await send(1,"summary",{"supplier":first,"date":day2})
                         assert {r["key"] for r in other_summary["missing"]}=={"a","b"}
+                        # A one-off column must not change the default or duplicate a response.
+                        manual_day=(p.today()+p.timedelta(days=12)).isoformat()
+                        manual_batch={"supplier":other,"date":manual_day}
+                        manual_summary=await send(1,"summary",manual_batch)
+                        assert {r["key"] for r in manual_summary["addable_restaurants"]}=={"a","b"}
+                        payload={**manual_batch,"revision":0,"changes":{"a":{"same1":"3 к"}}}
+                        await send(1,"matrix_save",payload,409)
+                        await send(1,"matrix_save",{**payload,"manual_restaurants":["d"],"changes":{"d":{"same1":"1 к"}}},403)
+                        assert (await send(1,"summary",manual_batch))["orders"]==[]
+                        await send(1,"matrix_save",{**payload,"manual_restaurants":["a"]})
+                        seen=await send(3,"form",{**manual_batch,"restaurant":"a"})
+                        assert seen["created_by_territory"] and seen["quantities"]=={"same1":"3 к"}
+                        assert first in await send(3,"supplier_choices",{"restaurant":"a","date":day2})
+                        assert first not in await send(3,"supplier_choices",{"restaurant":"a","date":manual_day})
+                        await send(1,"matrix_save",{"supplier":first,"date":day2,"revision":0,
+                            "manual_restaurants":["c"],"changes":{"c":{"same1":"1 к"}}},409)
+                        race_day=(p.today()+p.timedelta(days=13)).isoformat()
+                        race_form=await send(4,"form",{"supplier":first,"date":race_day,"restaurant":"b"})
+                        await asyncio.gather(
+                            send(4,"submit",{"supplier":first,"date":race_day,"restaurant":"b",
+                                "version":race_form["version"],"quantities":{"same1":"1 к"}},(200,403)),
+                            send(1,"matrix_save",{"supplier":other,"date":race_day,"revision":0,
+                                "manual_restaurants":["b"],"changes":{"b":{"same1":"1 к"}}},(200,409)))
+                        assert await pool.fetchval("SELECT count(*) FROM procurement_orders WHERE restaurant_key='b' AND delivery_date=$1",
+                            p.order_date(race_day))==1
                         await send(1,"save_supplier_routes",{"template":tid,"restaurants":{"c":first}})
                         assert other in await send(8,"supplier_choices",{"restaurant":"c","date":day2})
                         assert (await send(8,"form",order2))["locked"]
@@ -322,6 +348,21 @@ def test_real_http_postgres_workflow():
                         await send(3,"supplier_choices",{"restaurant":"b","date":future["date"],"detail":True},403)
                         await send(3,"submit",{"supplier":first,"restaurant":"a","date":day2,"quantities":{}},403)
                         assert (await send(1,"summary",future))["totals"]=={"same1":"4 к"}
+                        # An archived supplier still permits a local cancellation.
+                        archived=await send(1,"summary",future)
+                        cancel={**future,"restaurant":"b","revision":archived["revision"]}
+                        await send(4,"cancel_restaurant_order",cancel,403)
+                        await send(1,"cancel_restaurant_order",{**cancel,"restaurant":"d"},403)
+                        await send(1,"cancel_restaurant_order",{**cancel,"revision":0},409)
+                        assert (await send(1,"cancel_restaurant_order",cancel))["changed"]
+                        assert not (await send(1,"cancel_restaurant_order",cancel))["changed"]
+                        archived=await send(1,"summary",future)
+                        assert archived["totals"]=={"same1":"2 к"}
+                        assert next(o for o in archived["orders"] if o["key"]=="b")["original"]=={"same1":"2 к"}
+                        assert (await send(4,"form",{**future,"restaurant":"b"}))["cancelled"]
+                        assert any(o["status"]=="cancelled" and o["supplier"]==first and o["date"]==future["date"]
+                                   for o in (await send(4,"history",{}))["orders"])
+
                         assert (await send(3,"form",{**future,"restaurant":"a"}))["locked"]
                         assert (await send(8,"history",{}))["orders"][0]["supplier"]==other
                         assert await pool.fetchval("SELECT count(*) FROM admin_audit WHERE action='procurement_supplier_archive'")==1
@@ -413,7 +454,7 @@ def test_real_http_postgres_workflow():
                         state=await send(1,"summary",moved)
                         assert state["totals"]=={"RICE":"7"} and not state["finalized"]
                         assert (await send(4,"form",{**moved,"restaurant":"b"}))["created_by_territory"]
-                        assert (await send(4,"history",{}))["orders"][0]["date"]==day4
+                        assert next(o for o in (await send(4,"history",{}))["orders"] if o["supplier"]==sid)["date"]==day4
                         assert await pool.fetchval("SELECT count(*) FROM procurement_delivery_audit")==1
                         assert len((await send(1,"territory_queue",{"supplier":sid,"restaurant":"b","from_date":day4,"to_date":day4}))["orders"])==1
                         assert not (await send(1,"territory_queue",{"supplier":sid,"from_date":day3,"to_date":day3}))["orders"]
@@ -426,6 +467,14 @@ def test_real_http_postgres_workflow():
                         assert state["sent"] and state["shared"] and not state["editable"]
                         await send(1,"move_delivery",{**moved,"revision":state["revision"],"new_date":day3},409)
                         await send(1,"matrix_save",{**moved,"revision":state["revision"],"changes":{"a":{}}},409)
+                        sent_cancel={**moved,"restaurant":"b","revision":state["revision"]}
+                        await send(1,"cancel_restaurant_order",sent_cancel,409)
+                        await send(1,"cancel_restaurant_order",{**sent_cancel,"confirm_dispatched":True})
+                        assert (await send(1,"summary",moved))["totals"]=={"RICE":"2"}
+                        assert (await send(token,"supplier",moved))[0]==sent[0]
+                        published=load_workbook(BytesIO(await send(1,"export",moved,file=True)))
+                        assert published["Сводная"]["D3"].value==7
+
 
                         # Product placement is supplier-specific. Existing batches keep
                         # both their item row and quantities even after an admin moves it.

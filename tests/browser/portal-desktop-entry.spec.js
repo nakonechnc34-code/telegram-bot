@@ -109,23 +109,22 @@ test('compact desktop login fits a short viewport without wrapping the title', a
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(768);
 });
 
-for (const [role, title, allowed, team] of [
-  ['employee', 'Сотрудник', ['Расписание', 'Академия'], false],
-  ['manager', 'Управляющий сменой', ['Расписание', 'Заказы', 'Академия'], true],
-  ['territory_manager', 'Территориальный управляющий', ['Расписание', 'Заказы', 'Академия', 'Sales'], true],
-  ['hr', 'HR', ['Академия', 'Sales'], true],
-  ['project_lead', 'Руководитель проекта', ['Академия', 'Sales'], true],
-  ['owner', 'Администратор', ['Академия', 'Sales'], true],
+const readyModules = {
+  employee:[], other:[], manager:["orders"], territory_manager:["sales","control","orders"],
+  project_lead:["sales","control","orders"],
+};
+for (const [role, title] of [
+  ['employee','Сотрудник'], ['other','Повар холодного цеха'], ['manager','Управляющий сменой'],
+  ['territory_manager','Территориальный управляющий'], ['hr','HR'],
+  ['project_lead','Руководитель проекта'], ['owner','Администратор'],
 ]) {
-  test(`one workdesk design for ${role}, with authorized navigation`, async ({ page }) => {
+  test(`staged home for ${role} only opens ready and authorized modules`, async ({ page }) => {
     await page.setViewportSize({width: role === 'manager' ? 390 : 1120, height: 800});
-    const catalog = {'Расписание':'/schedule','Заказы':'/orders','Академия':'/academy','Sales':'/sales'};
-    const connected = {staff:'/employer'};
-    for (const [key,label] of [['schedule','Расписание'],['orders','Заказы'],['academy','Академия'],['sales','Sales']]) {
-      if (allowed.includes(label)) connected[key] = catalog[label];
-    }
-    if (role === 'manager') connected.control = '/control';
-    if (role === 'owner') connected.admin = '/admin';
+    const catalog = {schedule:['Расписание','/schedule'],orders:['Заказы','/orders'],academy:['Академия','/academy'],
+      sales:['Sales','/sales'],control:['Control','/control'],time:['Табель','/timesheet']};
+    const full = ['owner','hr'].includes(role);
+    const connected = {staff:'/employer', ...Object.fromEntries(Object.entries(catalog).map(([k,[,v]]) => [k,v]))};
+    if (['owner','hr','territory_manager'].includes(role)) connected.admin = '/admin';
     await page.route(url => url.pathname === '/', route => route.fulfill({
       path: path.join(frontend, 'portal-pilot.html'),
       headers: {'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':csp},
@@ -133,42 +132,57 @@ for (const [role, title, allowed, team] of [
     await page.route('**/api/portal/workspace', route => route.fulfill({
       json:{name:'Тестовый сотрудник', position:title, workdesk_role:role, connected_modules:connected},
     }));
-    await page.route('**/api/portal/employee/workdesk', route => route.fulfill({
-      json:{profile:true,can_see_team:team,personal:role==='employee'?{shift:{date:'2026-12-10',start:720,end:1260,restaurant:'Беляево'},approved_minutes:3870}:null,news:[{title:'Проверочная новость',status:'published'}]},
-    }));
-    await page.route('**/api/portal/workdesk/events', route => route.fulfill({
-      json:{events:[
-        {module:'schedule',restaurant:'Беляево',title:'Расписание обновлено',time:'2026-12-10T07:25:00Z',action:false},
-        {module:'time',restaurant:'Беляево',title:'Табель утверждён',time:'2026-12-10T07:14:00Z',action:true},
-      ]},
-    }));
+    const suspendedRequests = [];
+    page.on('request', r => {if (/\/(employee\/workdesk|workdesk\/events)$/.test(new URL(r.url()).pathname)) suspendedRequests.push(r.url())});
     await page.goto('/');
     await expect(page.getByRole('heading', {name:'Рабочий стол'})).toBeVisible();
     await expect(page.locator('.bar .brand svg path')).toHaveAttribute('d', await page.locator('.entry-smile path').getAttribute('d'));
-    await expect(page.getByRole('link',{name:/Личный кабинет/})).toHaveAttribute('href','/employer');
-    await expect(page.getByRole('link',{name:/Библиотека стандартов/})).toHaveAttribute('href','/employer?view=standards');
-    for (const name of allowed) await expect(page.getByRole('link', {name,exact:true})).toHaveAttribute('href',catalog[name]);
-    await expect(page.locator('#sections li')).toHaveCount(allowed.length);
+    await expect(page.getByRole('link',{name:/Личный кабинет/})).toHaveCount(full?1:0);
+    const standards = page.getByRole('button',{name:/Библиотека стандартов/});
+    await expect(standards).toContainText('Скоро здесь появятся данные');
+    await standards.click();
+    await expect(page.locator('#workdesk-status')).toContainText('скоро здесь появятся данные');
+    expect(new URL(page.url()).pathname).toBe('/');
+    const allowed = full ? Object.keys(catalog) : readyModules[role];
+    for (const [name,href] of allowed.map(k => catalog[k])) {
+      await expect(page.locator('#sections').getByRole('link', {name,exact:true})).toHaveAttribute('href',href);
+    }
+    await expect(page.locator('#sections a')).toHaveCount(allowed.length);
     await expect(page.locator('#sections a svg')).toHaveCount(allowed.length);
-    await expect(page.getByRole('link',{name:/Моя команда/})).toHaveCount(team?1:0);
-    await expect(page.getByRole('link',{name:'Админ-панель'})).toHaveCount(role==='owner'?1:0);
+    if (!full) {
+      await expect(page.getByRole('button',{name:/Расписание/})).toContainText('Скоро здесь появятся данные');
+      await expect(page.getByRole('button',{name:/Академия/})).toContainText('Скоро здесь появятся данные');
+    }
+    if (role==='territory_manager') await expect(page.getByRole('button',{name:/Табель/})).toBeVisible();
+    await expect(page.getByRole('link',{name:'Админ-панель'})).toHaveCount(connected.admin?1:0);
     await expect(page.getByRole('heading',{name:'На смене'})).toHaveCount(role==='manager'?1:0);
-    await expect(page.getByRole('link',{name:/Рестораны/})).toHaveCount(role==='manager'?0:1);
-    await expect(page.getByText('Проверочная новость')).toBeVisible();
-    if (role === 'employee') {
-      await expect(page.getByText('12:00–21:00')).toBeVisible();
-      await expect(page.getByText('64 ч 30 мин')).toBeVisible();
-    }
-    const getsEvents = ['territory_manager','hr'].includes(role);
-    await expect(page.getByRole('heading',{name:'Уведомления'})).toHaveCount(getsEvents?1:0);
-    if (getsEvents) {
-      await expect(page.getByText('Табель утверждён')).toHaveCount(0); // Not authorized in this fixture.
-      await page.getByRole('button',{name:'К действию'}).click();
-      await expect(page.getByText('Нет срочных событий')).toBeVisible();
-    }
+    await expect(page.getByRole('link',{name:/Рестораны/})).toHaveCount(full||['manager','employee','other'].includes(role)?1:0);
+    await expect(page.getByText('Скоро здесь появятся новости')).toBeVisible();
+    await expect(page.getByRole('heading',{name:'Уведомления'})).toHaveCount(0);
+    expect(suspendedRequests).toEqual([]);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   });
 }
+
+test('restaurant directory entry does not expose paused sections', async ({page}) => {
+  const {readFileSync} = require('node:fs');
+  const html = readFileSync(path.join(frontend,'index.html'),'utf8').replace('<head>',
+    '<head><meta name="wokker-portal" content="staff">');
+  await page.route(url => url.pathname==='/employer', route => route.fulfill({body:html, contentType:'text/html; charset=utf-8'}));
+  await page.route('**/api/portal/employee/bootstrap', route => route.fulfill({
+    json: {profile:{user_id:1,full_name:'Тест УС',first_name:'Ирина',position:'Управляющий сменой'},
+      can_see_team:true,news:[],standards:[],team:[],
+      restaurants:[{key:'a',name:'Беляево',address:'Москва, пример',phone:'+7 (000) 000-00-00',hours:'10:00–22:00'}]},
+  }));
+  await page.goto('/employer?view=directory');
+  await expect(page.locator('#main-tabs')).toBeHidden();
+  await expect(page.getByRole('link',{name:/На рабочий стол/})).toHaveAttribute('href','/');
+  await page.getByText('Беляево',{exact:true}).click();
+  await expect(page.getByRole('link',{name:'+7 (000) 000-00-00'})).toHaveAttribute('href','tel:+70000000000');
+  await expect(page.getByRole('link',{name:'Открыть в Яндекс Картах'})).toHaveAttribute('href', /https:\/\/yandex\.ru\/maps\//);
+  await page.getByRole('button',{name:/Назад к списку/}).click();
+  await expect(page.locator('#main-tabs')).toBeHidden();
+});
 
 test('team employee opens a centered card with scoped medbook statuses', async ({page}) => {
   const {readFileSync} = require('node:fs');

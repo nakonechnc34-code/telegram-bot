@@ -234,6 +234,8 @@
   .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
   .toast.error { background: var(--red-text); }
 
+  #directory-home {display:inline-block;margin:12px 0;color:var(--text-main);font-weight:650}
+  #directory-home[hidden] {display:none}
   .team-card-link {background:none;border:0;padding:0;text-align:left;color:inherit;font:inherit;cursor:pointer;text-decoration:underline;text-underline-offset:3px}
   #team-person-dialog {box-sizing:border-box;position:fixed;inset:0;margin:auto;color:var(--text-main);background:var(--card,#fff);border:1px solid #e8dee3;border-radius:20px;padding:20px;width:min(540px,calc(100% - 24px));max-height:calc(100dvh - 24px)}
   #team-person-dialog::backdrop {background:#24132199}
@@ -285,6 +287,7 @@
   </div>
 
   <div class="section" id="sec-restaurants">
+    <a id="directory-home" href="/" hidden>← На рабочий стол</a>
     <div class="page-header">
       <div class="page-title">Рестораны</div>
       <div class="page-sub">Выберите точку в списке</div>
@@ -357,6 +360,7 @@ const TOKEN_KEY = 'wokker_staff_token';
 const PORTAL_ORIGINAL = !!document.querySelector('meta[name="wokker-portal"][content="staff"]');
 const PILOT = PORTAL_ORIGINAL || location.pathname === '/portal-pilot/employee';
 const PORTAL_HOME = PORTAL_ORIGINAL ? '/' : '/portal-pilot';
+const DIRECTORY_VIEW = PORTAL_ORIGINAL && new URLSearchParams(location.search).get('view') === 'directory';
 const PILOT_MEDIA = /^\/api\/portal\/employee\/media\/(?:news-image|standard-image|standard-file)\/\d+$/;
 const SEEN_NEWS_KEY = 'wokker_seen_news';
 const LOGIN_RE = /^[a-z]{3}\d{2}$/;
@@ -591,6 +595,14 @@ async function loadAndRender() {
     
     $('global-loader').style.display = 'none';
     showMainApp();
+    if (DIRECTORY_VIEW) {
+      $('main-tabs').style.display = 'none';
+      $('directory-home').hidden = false;
+      document.querySelectorAll('.section').forEach(section => section.classList.remove('active'));
+      $('sec-restaurants').classList.add('active');
+      renderRestaurants();
+      return;
+    }
 
     if (!PILOT && 'serviceWorker' in navigator && navigator.serviceWorker.controller) {
         navigator.serviceWorker.controller.postMessage({
@@ -1203,7 +1215,7 @@ function showRestaurantDetail(key) {
 }
 
 $('detail-back').addEventListener('click', () => {
-  document.querySelector('.tabs').style.display = 'flex';
+  document.querySelector('.tabs').style.display = DIRECTORY_VIEW ? 'none' : 'flex';
   document.querySelectorAll('.tabs button').forEach(b => b.classList.remove('active'));
   document.querySelector('.tabs button[data-sec="sec-restaurants"]').classList.add('active');
   document.querySelectorAll('.section').forEach(s => s.classList.remove('active'));

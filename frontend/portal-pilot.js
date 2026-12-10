@@ -42,6 +42,28 @@ const resourceIconPaths = {
   "Рестораны": "M20 10c0 5-8 11-8 11s-8-6-8-11a8 8 0 1 1 16 0Zm-5 0a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z",
   "Табель": "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Zm0-14v5l3 2",
 };
+// Availability of tiles on the home screen. Real access is always checked by the server.
+const stagedModules = {
+  employee: ["schedule", "academy"],
+  other: ["schedule", "academy"],
+  manager: ["schedule", "orders", "academy"],
+  territory_manager: ["sales", "control", "orders", "schedule", "time", "academy"],
+  project_lead: ["sales", "control", "orders", "schedule", "time", "academy"],
+};
+const liveForRole = {
+  manager: new Set(["orders"]),
+  territory_manager: new Set(["sales", "control", "orders"]),
+  project_lead: new Set(["sales", "control", "orders"]),
+};
+const releasePilot = {
+  profile: false,
+  personalSummary: false,
+  team: false,
+  standards: false,
+  news: false,
+  events: false,
+};
+const soon = "Скоро здесь появятся данные";
 let workspaceVersion = 0;
 let workdeskEvents = [];
 const iconFor = (name, fallback = "Кабинет") => {
@@ -76,9 +98,16 @@ function brandFor(working) {
   target.replaceChildren(smile, identity);
 }
 function appendTile(list, name, path, subtitle, iconName = name) {
-  const tile = document.createElement("li"), link = document.createElement("a");
-  link.href = path;
-  if (name === "Библиотека стандартов") link.className = "standards-link";
+  const tile = document.createElement("li"), link = document.createElement(path ? "a" : "button");
+  if (path) link.href = path;
+  else {
+    link.type = "button";
+    link.classList.add("desk-soon");
+    link.addEventListener("click", () => {
+      node("workdesk-status").textContent = name + ": " + soon.toLocaleLowerCase("ru") + ".";
+    });
+  }
+  if (name === "Библиотека стандартов") link.classList.add("standards-link");
   const text = document.createElement("span");
   text.textContent = name;
   if (subtitle) {
@@ -98,6 +127,9 @@ function clearWorkdesk() {
   for (const id of ["resources", "news-links", "personal-cards", "event-links"]) node(id).replaceChildren();
   for (const id of ["workdesk-admin", "workdesk-profile", "order-shortcut", "all-news"]) node(id).removeAttribute("href");
   node("workdesk-name").textContent = "";
+  node("workdesk-status").textContent = "";
+  node("workdesk-profile").removeAttribute("aria-disabled");
+  node("workdesk-profile-caption").textContent = "Личный кабинет";
   workdeskEvents = [];
   document.documentElement.classList.remove("workdesk");
   brandFor(false);
@@ -160,7 +192,7 @@ async function loadWorkdeskStaff(version, role) {
     if (!response.ok || version !== workspaceVersion) return;
     const staff = await response.json();
     if (version !== workspaceVersion || !staff.profile) return;
-    if (staff.personal && ["employee", "other"].includes(role)) {
+    if (releasePilot.personalSummary && staff.personal && ["employee", "other"].includes(role)) {
       const {shift, approved_minutes} = staff.personal;
       const clock = n => String(Math.floor(n / 60)).padStart(2, "0") + ":" + String(n % 60).padStart(2, "0");
       const items = [
@@ -180,14 +212,7 @@ async function loadWorkdeskStaff(version, role) {
       }
       node("workdesk-personal").hidden = false;
     }
-    const shortcuts = node("resources");
-    if (staff.can_see_team === true && ["manager", "territory_manager", "hr", "project_lead", "owner"].includes(role)) {
-      appendTile(shortcuts, "Моя команда", "/employer?view=team",
-        role === "manager" ? "Сотрудники моего ресторана" : "Сотрудники");
-    }
-    appendTile(shortcuts, "Библиотека стандартов", "/employer?view=standards", "Регламенты и инструкции");
-    if (role !== "manager") appendTile(shortcuts, "Рестораны", "/employer?view=restaurants", "Адреса и телефоны");
-    node("workdesk-resources").hidden = false;
+    if (!releasePilot.news) return;
     const list = node("news-links");
     for (const news of (Array.isArray(staff.news) ? staff.news : []).filter(n => n.status === "published").slice(0, 3)) {
       const row = document.createElement("li");
@@ -226,24 +251,57 @@ async function loadWorkspace() {
     brandFor(true);
     node("workdesk-actions").hidden = false;
   }
-  const ordered = redesigned && role === "manager"
-    ? ["schedule", "orders", "academy", "staff", "admin"].map(key => sections.find(item => item[0] === key))
-    : sections;
-  for (const [key, name, original, prior] of ordered) {
-    const target = atHome ? original : prior;
-    if (!target || user.connected_modules?.[key] !== target) continue;
-    if (redesigned && (key === "staff" || key === "admin")) {
-      const link = node(key === "staff" ? "workdesk-profile" : "workdesk-admin");
-      link.href = target;
-      link.hidden = false;
-      if (key === "staff") {
-        node("workdesk-name").textContent = user.name || "Мой профиль";
-        link.querySelector(".desk-icon").replaceChildren(...iconFor("Кабинет").childNodes);
-      }
-      continue;
+  const full = ["owner", "hr"].includes(role);
+  if (redesigned) {
+    const maybe = user.connected_modules || {};
+    const roleModules = full ? sections.filter(([key]) => !["staff", "admin"].includes(key)).map(([key]) => key)
+      : stagedModules[role] || stagedModules.other;
+    for (const key of roleModules) {
+      const [, name, target] = sections.find(item => item[0] === key);
+      const hasAccess = maybe[key] === target;
+      const ready = full || liveForRole[role]?.has(key);
+      if (ready && hasAccess) appendTile(node("sections"), name, target);
+      else if (["schedule", "time", "academy"].includes(key)) appendTile(node("sections"), name, null, soon);
     }
-    if (redesigned && role === "manager" && !["academy", "schedule", "orders"].includes(key)) continue;
-    appendTile(node("sections"), name, target);
+    const profile = node("workdesk-profile");
+    if (maybe.staff === "/employer") {
+      node("workdesk-name").textContent = user.name || "Мой профиль";
+      profile.querySelector(".desk-icon").replaceChildren(...iconFor("Кабинет").childNodes);
+      profile.hidden = false;
+      if (full || releasePilot.profile) profile.href = "/employer";
+      else {
+        profile.setAttribute("aria-disabled", "true");
+        node("workdesk-profile-caption").textContent = "Личный кабинет · Скоро";
+      }
+    }
+    if (maybe.admin === "/admin" && (full || role === "territory_manager")) {
+      node("workdesk-admin").href = "/admin";
+      node("workdesk-admin").hidden = false;
+    }
+    const resources = node("resources");
+    if (maybe.staff === "/employer") {
+      if (["manager", "territory_manager", "hr", "project_lead", "owner"].includes(role)) {
+        appendTile(resources, "Моя команда", full || releasePilot.team ? "/employer?view=team" : null,
+          full || releasePilot.team ? "Сотрудники" : soon);
+      }
+      appendTile(resources, "Библиотека стандартов", releasePilot.standards ? "/employer?view=standards" : null, soon);
+      if (full || ["employee", "other", "manager"].includes(role)) {
+        appendTile(resources, "Рестораны", "/employer?view=directory", "Адреса и телефоны");
+      }
+      node("workdesk-resources").hidden = false;
+    }
+    if (!releasePilot.news) {
+      const row = document.createElement("li");
+      row.textContent = "Скоро здесь появятся новости";
+      node("news-links").append(row);
+      node("workdesk-news").hidden = false;
+      node("workdesk-side").hidden = false;
+    }
+  } else {
+    for (const [key, name, original, prior] of sections) {
+      const target = atHome ? original : prior;
+      if (target && user.connected_modules?.[key] === target) appendTile(node("sections"), name, target);
+    }
   }
   node("empty-sections").hidden = node("sections").childElementCount > 0;
   node("entry").hidden = true;
@@ -260,8 +318,8 @@ async function loadWorkspace() {
     node("workdesk-tasks").hidden = false;
     node("workdesk-side").hidden = false;
   }
-  if (redesigned && ["territory_manager", "hr"].includes(role)) void loadWorkdeskEvents(version, user.connected_modules);
-  if (redesigned && user.connected_modules?.staff === "/employer") void loadWorkdeskStaff(version, role);
+  if (releasePilot.events && redesigned && ["territory_manager", "hr"].includes(role)) void loadWorkdeskEvents(version, user.connected_modules);
+  if ((releasePilot.news || releasePilot.personalSummary) && redesigned && user.connected_modules?.staff === "/employer") void loadWorkdeskStaff(version, role);
 }
 
 node("login").addEventListener("submit", async event => {

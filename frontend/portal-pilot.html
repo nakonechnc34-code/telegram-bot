@@ -4,13 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>WOKKER · Рабочее пространство</title>
-  <link rel="stylesheet" href="/portal-pilot.css?v=4">
-  <script defer src="/portal-pilot.js?v=3"></script>
+  <link rel="stylesheet" href="/portal-pilot.css?v=5">
+  <script defer src="/portal-pilot.js?v=4"></script>
 </head>
 <body>
   <header><div class="frame bar"><span class="brand"><b aria-hidden="true">W</b> WOKKER</span><div id="workdesk-actions" hidden>
       <a id="workdesk-admin" hidden>Админ-панель</a>
-      <a id="workdesk-profile" hidden><span class="desk-icon" aria-hidden="true"></span><span><strong id="workdesk-name"></strong><small>Личный кабинет</small></span></a>
+      <a id="workdesk-profile" hidden><span class="desk-icon" aria-hidden="true"></span><span><strong id="workdesk-name"></strong><small id="workdesk-profile-caption">Личный кабинет</small></span></a>
       <button id="leave" type="button" hidden>Выйти</button>
     </div></div></header>
   <main class="frame">
@@ -94,6 +94,7 @@
     <section id="workspace" hidden>
       <p class="label">РАБОЧЕЕ ПРОСТРАНСТВО</p><h1 id="welcome">Добро пожаловать</h1>
       <p id="position"></p>
+      <p id="workdesk-status" class="desk-status" role="status"></p>
       <div class="desk-columns"><div>
       <section id="workdesk-personal" hidden><h2>Моя работа</h2><ul id="personal-cards"></ul></section>
       <h2 id="module-title">Доступные разделы</h2>

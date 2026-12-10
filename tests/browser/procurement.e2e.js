@@ -482,3 +482,48 @@ test('product blocking updates the affected row without refetching or moving the
   expect(await page.evaluate(()=>window.savedNeighbor===document.querySelector('tr[data-sku="ROW-17"]'))).toBe(true);
   expect(catalogReads).toHaveLength(oldReads);
 });
+
+test('already open restaurant tabs see a restored and a newly added supplier',async({browser,page})=>{
+  await login(page,'ord01');
+  await page.getByRole('button',{name:'Поставщики',exact:true}).click();
+  async function add(name){
+    await page.getByText('+ Добавить компанию',{exact:true}).click();
+    await page.getByText('Создать поставщика вручную',{exact:true}).click();
+    await page.getByLabel('Название',{exact:true}).fill(name);
+    await page.getByLabel('Бланк:').fill('VEG | Огурцы тестовые | кг');
+    await page.getByRole('button',{name:'Создать поставщика'}).click();
+    await expect(page.getByRole('status')).toHaveText('Поставщик и бланк созданы.');
+  }
+  const restored='Возвращённая компания', fresh='Новая компания после входа';
+  await add(restored);
+  await page.getByRole('button',{name:'Выбрать компанию: '+restored,exact:true}).click();
+  await page.getByRole('button',{name:'Удалить компанию',exact:true}).click();
+  const archive=page.getByRole('dialog',{name:'Удалить компанию «'+restored+'»?'});
+  await archive.getByRole('button',{name:'Удалить компанию',exact:true}).click();
+  await expect(page.getByRole('status')).toContainText('Компания удалена из действующих');
+  const staff=[];
+  for(const name of ['ord02','ord03']){
+    const client=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
+    await login(client,name);
+    await expect(client.getByRole('heading',{name:'Мои заказы',exact:true})).toBeVisible();
+    staff.push(client);
+  }
+  await page.getByRole('button',{name:/^Архив/}).click();
+  await page.getByRole('button',{name:'Выбрать компанию: '+restored,exact:true}).click();
+  await page.getByRole('button',{name:'Вернуть компанию',exact:true}).click();
+  await page.getByRole('button',{name:'Вернуть в работу',exact:true}).click();
+  await expect(page.getByRole('status')).toHaveText('Компания восстановлена.');
+  await add(fresh);
+  for(const [index,client] of staff.entries()){
+    await client.getByRole('button',{name:'Создать заказ',exact:true}).click();
+    const picker=client.getByRole('dialog',{name:'Новый заказ'});
+    const supplier=picker.getByRole('combobox',{name:'Поставщик',exact:true});
+    for(const name of [restored,fresh])await expect(supplier.getByRole('option',{name,exact:true})).toHaveCount(1);
+    const name=index===0?restored:fresh;
+    await supplier.selectOption({label:name});
+    await picker.getByRole('button',{name:'Создать',exact:true}).click();
+    await expect(client.locator('.shift-context')).toContainText(name);
+    await expect(client.getByLabel('Огурцы тестовые, кг')).toBeEditable();
+    await client.close();
+  }
+});

@@ -914,9 +914,10 @@ async def operation(conn, actor, action, body, *, from_portal=False):
         key, day = text(body["restaurant"],200), order_date(body["date"])
         if not any(r["key"]==key for r in own):
             raise denied()
-        rows = await conn.fetch("SELECT id,template_id FROM procurement_suppliers WHERE archived_at IS NULL ORDER BY id")
+        rows = await conn.fetch("SELECT id,name,template_id FROM procurement_suppliers WHERE archived_at IS NULL ORDER BY id")
         chosen = {tid:(await assigned_suppliers(conn,tid,[key],day)).get(key) for tid in {r["template_id"] for r in rows if r["template_id"]}}
-        ids = [r["id"] for r in rows if not r["template_id"] or chosen[r["template_id"]] in (None,r["id"])]
+        available = [r for r in rows if not r["template_id"] or chosen[r["template_id"]] in (None,r["id"])]
+        ids = [r["id"] for r in available]
         detail = body.get("detail",False)
         if type(detail) is not bool:
             raise ValueError()
@@ -925,7 +926,9 @@ async def operation(conn, actor, action, body, *, from_portal=False):
         locked = await conn.fetch("""SELECT s.id AS supplier,s.name FROM procurement_orders o
             JOIN procurement_suppliers s ON s.id=o.supplier_id
             WHERE o.restaurant_key=$1 AND o.delivery_date=$2 ORDER BY s.name,s.id""",key,day)
+        locked_ids={r["supplier"] for r in locked}
         return {"ids":list(dict.fromkeys([*ids,*(r["supplier"] for r in locked)])),
+                "available":[{"id":r["id"],"name":r["name"]} for r in available if r["id"] not in locked_ids],
                 "locked":[dict(r) for r in locked]}
     sid = integer(body["supplier"])
     day = order_date(body["date"])

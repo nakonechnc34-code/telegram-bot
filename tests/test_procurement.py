@@ -318,6 +318,8 @@ def test_real_http_postgres_workflow():
                         routing=await send(3,"supplier_choices",{"restaurant":"a","date":future["date"],"detail":True})
                         assert first in routing["ids"] and other not in routing["ids"]
                         assert routing["locked"]==[{"supplier":first,"name":"Поставщик 2"}]
+                        assert other not in {x["id"] for x in routing["available"]}
+                        assert {x["id"] for x in routing["available"]}==set(routing["ids"])-{first}
                         await send(3,"submit",{**future,"restaurant":"a","quantities":{}},403)
                         await send(3,"supplier_choices",{"restaurant":"b","date":future["date"],"detail":True},403)
                         await send(3,"submit",{"supplier":first,"restaurant":"a","date":day2,"quantities":{}},403)

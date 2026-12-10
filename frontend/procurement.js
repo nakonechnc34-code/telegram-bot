@@ -222,19 +222,26 @@ function newOrder(){
     field("Дата поставки",date),field("Поставщик",supplier),note);
   body.append(form);
   const create=button("Создать",()=>form.requestSubmit(),"primary");footer.append(create);
-  let requestID=0;
+  let requestID=0, shownSuppliers=new Map();
   async function refresh(){
-    const seq=++requestID;
+    const seq=++requestID;shownSuppliers.clear();
     supplier.replaceChildren(option("","Выбрать поставщика"));supplier.disabled=true;create.disabled=true;note.textContent="";
     if(!date.value||!date.validity.valid)return;
     note.textContent="Загружаем поставщиков…";
     try{
       const data=await api("supplier_choices",{restaurant:restaurant.value,date:date.value,detail:true});
       if(!dialog.open||!form.isConnected||seq!==requestID)return;
-      const eligible=model.suppliers.filter(x=>!x.archived&&data.ids.includes(x.id)
-        &&!data.locked.some(row=>row.supplier===x.id));
+      // New/restored companies can appear after the restaurant page was opened.
+      // Names and current availability come from the date-specific response.
+      const current=data.available??model.suppliers.filter(x=>!x.archived&&data.ids.includes(x.id));
+      const eligible=current.filter(x=>!data.locked.some(row=>row.supplier===x.id))
+        .sort((a,b)=>a.name.localeCompare(b.name,"ru"));
+      shownSuppliers=new Map(eligible.map(x=>[x.id,x]));
       supplier.append(...eligible.map(x=>option(x.id,x.name)));supplier.disabled=!eligible.length;
-      note.textContent=eligible.length?"":data.locked.length?"На эту дату нет новых бланков. Переданные заказы есть в «Моих заказах».":"Нет доступных поставщиков на эту дату.";
+      const used=[...new Set(data.locked.map(row=>row.name))];
+      note.textContent=used.length?
+        "На эту дату уже есть заявки или отметки: "+used.join(", ")+". Посмотреть их можно в «Моих заказах».":
+        eligible.length?"":"Нет доступных поставщиков на эту дату.";
     }catch(e){if(dialog.open&&form.isConnected&&seq===requestID)note.textContent=e.message;}
   }
   restaurant.onchange=date.onchange=refresh;
@@ -242,6 +249,10 @@ function newOrder(){
   form.onsubmit=e=>{
     e.preventDefault();
     if(create.disabled||supplier.disabled||!form.reportValidity()||!supplier.value||!allowDraftLeave())return;
+    const chosen=shownSuppliers.get(Number(supplier.value));
+    if(!chosen)return;
+    const known=model.suppliers.find(x=>x.id===chosen.id);
+    if(known)Object.assign(known,chosen,{archived:false});else model.suppliers.push({...chosen,archived:false});
     historySelection=null;shiftDraft=false;
     suppliers();$("supplier").value=supplier.value;$("restaurant").value=restaurant.value;$("date").value=date.value;
     dialog.close();switchMode("manager");

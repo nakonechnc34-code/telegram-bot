@@ -241,7 +241,7 @@ def test_real_http_postgres_workflow():
                         await send(1,"configure",stop)
                         await send(1,"configure",stop,409)
                         fresh=await send(4,"form",{**future,"restaurant":"b"})
-                        assert fresh["catalog"][0]["blocked"] is True
+                        assert "same1" not in {r["sku"] for r in fresh["catalog"]}
                         await send(4,"submit",{**future,"restaurant":"b","version":stale["version"],"quantities":{"same1":"2 к"}},409)
                         existing=await send(3,"form",{**future,"restaurant":"a"})
                         assert existing["quantities"]=={"same1":"3 к"}
@@ -429,7 +429,7 @@ def test_real_http_postgres_workflow():
                         before=await send(3,"form",{**older,"restaurant":"a"})
                         await send(3,"submit",{**older,"restaurant":"a","version":before["version"],"quantities":{"same1":"3"}})
                         cat=await send(1,"configure",{"action":"catalog","supplier":newcomer})
-                        assert cat["excel"]=={"sheet":"Заказ","min_row":7,"max_row":800}
+                        assert cat["excel"]=={"sheet":"Заказ","min_row":7,"max_row":800,"has_price":False}
                         assert next(x for x in cat["items"] if x["sku"]=="same1")["row"]==7
                         payload={"action":"edit_item","supplier":newcomer,"version":cat["version"],
                                  "sku":"same1","name":"Товар","unit":"кг","article":"007","hidden":False}
@@ -455,6 +455,36 @@ def test_real_http_postgres_workflow():
                             ws=load_workbook(BytesIO(await send(1,"export",batch_data,file=True)))["Заказ"]
                             assert ws.cell(row,2).value=="Товар" and ws.cell(row,4).value==qty
                             assert ws.cell(12 if row==7 else 7,2).value is None
+                        catalog_before=await send(1,"configure",{"action":"catalog","supplier":newcomer})
+                        add={"action":"add_item","supplier":newcomer,"version":catalog_before["version"],
+                             "name":"Новая упаковка","article":"00077","unit":"коробка","row":11}
+                        await send(2,"configure",add,403)
+                        await send(1,"configure",{**add,"row":12},409)
+                        await send(1,"configure",{**add,"row":9},409)
+                        await send(1,"configure",{**add,"row":6},400)
+                        await send(1,"configure",{**add,"unit":""},400)
+                        await send(1,"configure",{**add,"price":"7,5"},400)
+                        item=(await send(1,"configure",add))["sku"]
+                        await send(1,"configure",add,409)
+                        assert len(item)==40
+                        saved=await send(1,"configure",{"action":"catalog","supplier":newcomer})
+                        assert next(r for r in saved["items"] if r["sku"]==item)["row"]==11
+                        assert item not in {r["sku"] for r in (await send(3,"form",{**older,"restaurant":"a"}))["catalog"]}
+                        tomorrow={"supplier":newcomer,"date":(p.today()+p.timedelta(days=9)).isoformat()}
+                        open_form=await send(3,"form",{**tomorrow,"restaurant":"a"})
+                        assert item in {r["sku"] for r in open_form["catalog"]}
+                        block={"action":"set_block","supplier":newcomer,"sku":item,"version":saved["version"],"blocked":True}
+                        await send(1,"configure",block)
+                        assert item not in {r["sku"] for r in (await send(3,"form",{**tomorrow,"restaurant":"a"}))["catalog"]}
+                        await send(3,"submit",{**tomorrow,"restaurant":"a","version":open_form["version"],"quantities":{item:"2"}},409)
+                        saved=await send(1,"configure",{"action":"catalog","supplier":newcomer})
+                        await send(1,"configure",{**block,"version":saved["version"],"blocked":False})
+                        renewed=await send(3,"form",{**tomorrow,"restaurant":"a"})
+                        await send(3,"submit",{**tomorrow,"restaurant":"a","version":renewed["version"],"quantities":{item:"2"}})
+                        summ=await send(1,"summary",tomorrow)
+                        await send(1,"finalize",{**tomorrow,"revision":summ["revision"],"allow_incomplete":True})
+                        ws=load_workbook(BytesIO(await send(1,"export",tomorrow,file=True)))["Заказ"]
+                        assert [ws.cell(11,col).value for col in range(1,5)]==["00077","Новая упаковка","коробка",2]
 
 
         finally:

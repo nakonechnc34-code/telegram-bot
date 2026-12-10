@@ -3,18 +3,25 @@ const $=id=>document.getElementById(id);
 const PORTAL_ORIGINAL=!!document.querySelector('meta[name="wokker-portal"][content="orders"]');
 const PILOT=PORTAL_ORIGINAL||location.pathname==="/portal-pilot/orders";
 const PORTAL_HOME=PORTAL_ORIGINAL?"/":"/portal-pilot";
-let token=PILOT?"":sessionStorage.getItem("wokker_orders_session")||"", model, mode, selection, pending=false, loginPending=false, loadSeq=0, historySelection=null;
+let token=PILOT?"":sessionStorage.getItem("wokker_orders_session")||"", model, mode, selection, pending=false, loginPending=false, loadSeq=0, historySelection=null, queueStatus="review", companiesArchive=false, companyFocus=null;
 const panel=$("panel");
 const views=["history","manager","stocks"];
 const tabs={history:["Мои заказы",""],manager:["Новый заказ","Выбери поставщика и дату поставки."],
   stocks:["Остатки",""],
+  queue:["Заказы территории","Открой заявку ресторана, проверь сводную и утверди её."],
   routing:["Поставщики по ресторанам","Назначь поставщика для новых заказов ресторанов своей территории."],
   territory:["Сводная территории","Проверь, кто уже сдал заказ, и собери один файл по поставщику."],
   supplier:["Заказы поставщика","Здесь только утверждённые заявки по твоему ключу."],
-  setup:["Поставщики и бланки","Добавь справочник товаров и выдай поставщику отдельный доступ."]};
+  setup:["Поставщики","Компании, которым рестораны отправляют заказы."],
+  templates:["Бланки","Шаблоны Excel отдельно от компаний, которые ими пользуются."]};
 function el(tag, words, className){const n=document.createElement(tag);if(words!==undefined)n.textContent=words;if(className)n.className=className;return n}
-const navLabels={history:"Мои заказы",manager:"Сделать заказ",stocks:"Остатки"};
+const navLabels={history:"Мои заказы",manager:"Сделать заказ",stocks:"Остатки",
+  queue:"Заказы территории",territory:"Сводная территории",routing:"Поставщики по ресторанам",setup:"Поставщики",templates:"Бланки Excel"};
+const opsTitles={queue:"Заказы территории",territory:"Сводная",routing:"По ресторанам",setup:"Поставщики",templates:"Бланки Excel"};
 const navIcons={history:"M5 5h14v14H5z M8 9h8 M8 12h8 M8 15h5",
+                queue:"M5 5h14v14H5z M8 10l2 2 4-4 M8 16h8",territory:"M5 5h14v14H5z M8 15v-3 M12 15v-6 M16 15v-8",
+                routing:"M6 4v16 M18 4v16 M6 8h12 M6 16h12",setup:"M4 10v10h16V10 M3 10l2-6h14l2 6 M10 20v-6h4v6",
+                templates:"M4 4h16v16H4z M4 10h16 M4 15h16 M10 4v16",
                 manager:"M12 5v14 M5 12h14",open:"M9 6l6 6-6 6",stocks:"M4 8l8 -4 8 4v9l-8 4 -8 -4z M4 8l8 4 8 -4 M12 12v9"};
 const historyStatus={
   submitted:["На согласовании","Ожидает утверждения ТУ","waiting"],
@@ -49,7 +56,7 @@ async function api(action,data={},file=false){
   const r=await request((PILOT?"/api/portal/orders/":"/api/orders/")+action,data,{file});return file?r:r.data;
 }
 function reset(){
-  loadSeq++; token=""; model=null; mode=null; selection=null; historySelection=null;
+  loadSeq++; token=""; model=null; mode=null; selection=null; historySelection=null;queueStatus="review";companiesArchive=false;companyFocus=null;
   sessionStorage.removeItem("wokker_orders_session");$("workspace").hidden=true;$("logout").hidden=true;$("login").hidden=false;
   $("role").textContent="";panel.replaceChildren();$("modes").replaceChildren();$("restaurant-nav").replaceChildren();
 }
@@ -76,21 +83,24 @@ async function enter(){
   $("login").hidden=true;$("workspace").hidden=false;$("logout").hidden=PILOT;
   $("restaurant").replaceChildren(...model.restaurants.map(x=>option(x.key,x.name)));
   suppliers();
-  const available=[...(model.restaurants.length?["history"]:[]),...(model.territory.length?["territory","routing"]:[]),
-    ...(model.supplier_access.length?["supplier"]:[]),...(model.configure?["setup"]:[])];
-  const btns=available.map(m=>button(m==="history"?"Заказы ресторана":tabs[m][0],()=>switchMode(m),"tab"));
+  const available=[...(model.restaurants.length?["history"]:[]),...(model.territory.length?["queue","territory","routing"]:[]),
+    ...(model.supplier_access.length?["supplier"]:[]),...(model.configure?["setup","templates"]:[])];
+  const btns=available.filter(m=>m!=="supplier"&&m!=="history").map(m=>{
+    const b=button("",()=>switchMode(m),"side-link");b.dataset.mode=m;
+    b.setAttribute("aria-label",navLabels[m]);b.append(icon(m),el("span",opsTitles[m]));return b;
+  });
   $("restaurant-nav").replaceChildren(...views.map(m=>{
     const b=button("",()=>{if(mode!==m){if(m==="manager"){newOrder();return}switchMode(m)}},"side-link");
     b.dataset.view=m;b.append(icon(m),el("span",navLabels[m]));return b;
   }));
   $("sidebar-place").textContent=model.restaurants.map(x=>x.name).join(", ");
-  btns.forEach((b,i)=>b.dataset.mode=available[i]);$("modes").replaceChildren(...btns);
-  $("modes").hidden=available.length<2;
+  $("modes").replaceChildren(...btns);
+  $("modes").hidden=!btns.length;
   await switchMode(available[0]);
 }
 function suppliers(){
   const old=$("supplier").value;
-  $("supplier").replaceChildren(...model.suppliers.map(x=>option(x.id,x.name)));
+  $("supplier").replaceChildren(...model.suppliers.map(x=>option(x.id,x.name+(x.archived?" · архив":""))));
   if([...$("supplier").options].some(o=>o.value===old))$("supplier").value=old;
 }
 async function switchMode(next,afterSave=false){
@@ -98,15 +108,18 @@ async function switchMode(next,afterSave=false){
   if(next!=="manager"){historySelection=null;suppliers();}
   mode=next;
   const restaurantView=views.includes(next);
-  $("order-side").hidden=!restaurantView;
-  $("workspace").classList.toggle("restaurant-workspace",restaurantView);
-  $("role").textContent={history:"Заказы ресторана",manager:"Заказы ресторана",stocks:"Заказы ресторана",territory:"Территория",supplier:"Поставщик",setup:"Настройки",routing:"Настройки заказов"}[next];
+  $("order-side").hidden=next==="supplier";
+  $("restaurant-nav").hidden=!restaurantView && !model.restaurants.length;
+  $("sidebar-place").hidden=!restaurantView;
+  $("workspace").classList.toggle("restaurant-workspace",next!=="supplier");
+  $("role").textContent={history:"Заказы ресторана",manager:"Заказы ресторана",stocks:"Заказы ресторана",territory:"Территория",
+    queue:"Согласование",supplier:"Поставщик",setup:"Настройки заказов",templates:"Настройки заказов",routing:"Настройки заказов"}[next];
   $("heading").textContent=tabs[next][0];$("lead").textContent=tabs[next][1];
   $("lead").hidden=!tabs[next][1];
-  $("filters").hidden=["setup","routing","history","stocks"].includes(next);
+  $("filters").hidden=["setup","templates","queue","routing","history","stocks"].includes(next);
   $("restaurant-field").hidden=next!=="manager";
   for(const b of $("restaurant-nav").children){if(b.dataset.view===next)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current");}
-  for(const b of $("modes").children){const on=b.dataset.mode===(restaurantView?"history":next);b.classList.toggle("selected",on);b.setAttribute("aria-pressed",on)}
+  for(const b of $("modes").children){const on=b.dataset.mode===(restaurantView?"history":next);if(on)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current");}
   await load();
 }
 function statusCard(s){const c=el("div",undefined,"card");c.append(el("p",s,"muted"));return c}
@@ -126,6 +139,8 @@ async function load(clear=true){
   const seq=++loadSeq;selection=current();const selected=selection;const view=mode;
   $("error").textContent="";if(clear)msg("");panel.replaceChildren();
   if(view==="setup"){setupPanel();return}
+  if(view==="templates"){templateControls(seq);return}
+  if(view==="queue"){await queuePanel(seq);return}
   if(view==="routing"){await routePanel(seq);return}
   if(view==="history"){await historyPanel(seq);return}
   if(view==="stocks"){
@@ -207,6 +222,57 @@ async function historyPanel(seq){
   }
   await page(0);
 }
+const compactDate=new Intl.DateTimeFormat("ru-RU",{day:"numeric",month:"long",timeZone:"UTC"});
+const queueTabs={review:"На согласование",approved:"Одобрены",delivered:"Переданы",all:"Все заказы"};
+const queueEmpty={review:"Нет заказов на согласование",approved:"Нет одобренных заказов, ожидающих отправки",
+  delivered:"Переданных заказов пока нет",all:"На территории ещё нет заказов"};
+async function queuePanel(seq){
+  const toolbar=el("div",undefined,"queue-tabs");toolbar.setAttribute("aria-label","Статус сводной");
+  for(const [key,label] of Object.entries(queueTabs)){
+    const b=button(label,()=>{if(!pending&&queueStatus!==key){queueStatus=key;load()}},"tab");
+    b.setAttribute("aria-pressed",key===queueStatus?"true":"false");if(key===queueStatus)b.classList.add("selected");
+    toolbar.append(b);
+  }
+  const card=el("section",undefined,"card history-card queue-card");
+  card.append(el("p","Загружаем заказы…","muted history-loading"));panel.append(toolbar,card);
+  const state=queueStatus;
+  async function page(offset,more){
+    if(more)more.disabled=true;
+    try{
+      const data=await api("territory_queue",{status:state,offset});
+      if(seq!==loadSeq)return;
+      if(!offset)card.replaceChildren();
+      if(more)more.remove();
+      if(!offset&&!data.orders.length){
+        const blank=el("div",undefined,"orders-empty");blank.append(icon("queue"),el("h2",queueEmpty[state]));
+        if(state==="review")blank.append(el("p","Сводная появится здесь, когда ресторан передаст заказ.","muted"));
+        card.append(blank);return;
+      }
+      const list=offset?card.querySelector("ul"):el("ul",undefined,"history-list");
+      if(!offset){
+        const columns=el("div",undefined,"history-columns");
+        columns.append(el("span","Дата поставки"),el("span","Поставщик"),el("span","Статус"));
+        card.append(columns,list);
+      }
+      for(const row of data.orders){
+        const item=el("li",undefined,"history-row");
+        const formatted=compactDate.format(new Date(row.date+"T00:00:00Z"));
+        const date=el("time",formatted,"history-date");date.dateTime=row.date;
+        if(row.date.slice(0,4)!==model.today.slice(0,4))date.append(el("span",row.date.slice(0,4),"sub"));
+        const desc=el("div",undefined,"history-description");desc.append(el("strong",row.name),el("span","Ресторанов ответило: "+row.received,"sub"));
+        const label=el("div",undefined,"history-state"),[word,_,tone]=historyStatus[row.status];label.append(el("span",word,"state-chip "+tone));
+        const open=button("",()=>{
+          if(pending)return;
+          $("supplier").value=String(row.supplier);$("date").value=row.date;switchMode("territory");
+        },"outline history-open");
+        open.append(icon("open"));open.setAttribute("aria-label","Открыть сводную: "+row.name+", "+row.date);
+        item.append(date,desc,label,open);list.append(item);
+      }
+      if(data.next_offset!==null){const next=button("Показать ещё",()=>page(data.next_offset,next));card.append(next);}
+    }catch(e){if(seq===loadSeq){if(!offset)card.replaceChildren();if(more)more.disabled=false;err(e);}}
+  }
+  await page(0);
+}
 function items(catalog,values,locked,allowReduce=false){
   const holder=el("div"), inputs=new Map();
   for(const item of catalog){
@@ -282,11 +348,14 @@ async function exportFile(action,data){
 }
 function territoryPanel(s,selected){
   const grid=el("div",undefined,"grid"), left=el("div"), right=el("div"), calls=el("div",undefined,"card");
-  calls.append(el("h2","Ответы ресторанов"),el("p","Ответили: "+s.orders.length+" · ждём: "+s.missing.length,"muted"));
+  calls.append(el("h2","Ответы ресторанов"));
+  const counts=el("div",undefined,"summary-counts");
+  counts.append(el("span","Ответили: "+s.orders.length,"state-chip approved"),el("span","Ждём: "+s.missing.length,"state-chip neutral"));calls.append(counts);
   for(const missing of s.missing){const r=el("div",undefined,"li");r.append(el("span",missing.name),el("span","Не сдал","badge lock"));calls.append(r)}
   for(const o of s.orders){
     const d=el("details"), sum=el("summary",o.name);
-    sum.append(el("span",Object.keys(o.quantities).length?"Передан":Object.keys(o.original).length?"Обнулён при проверке":"Заказ не нужен","sub"));
+    const count=Object.keys(o.quantities).length;
+    sum.append(el("span",count?"Позиций: "+count:Object.keys(o.original).length?"Обнулён при проверке":"Заказ не нужен","sub"));
     d.append(sum);
     if(o.note)d.append(el("p","Последняя правка: "+o.note,"muted"));
     const form=items(s.catalog,o.quantities,s.finalized,true);
@@ -301,8 +370,8 @@ function territoryPanel(s,selected){
     const original=el("details"); original.append(el("summary","Исходный заказ"),totalCard(s.catalog,o.original,"При отправке"));d.append(original);
     const wrap=el("div",undefined,"li");wrap.append(d);calls.append(wrap);
   }
-  left.append(calls);right.append(totalCard(s.catalog,s.totals,"Итого по территории"));
-  const process=el("div",undefined,"card");process.append(el("h2",s.finalized?"Сводная утверждена":"Подготовить файл"));
+  left.append(calls);
+  const process=el("div",undefined,"card");process.append(el("h2",s.finalized?"Передача поставщику":"Согласование"));
   if(s.finalized){
     process.append(el("p","Скачай Excel и отправь его своим письмом. Система письма не отправляет.","muted"));
     const b=button("Скачать Excel",()=>mutate(b,()=>exportFile("export",selected),
@@ -337,7 +406,7 @@ function territoryPanel(s,selected){
     },"primary");
     const a=el("div",undefined,"actions");a.append(approve);process.append(a);
   }else process.append(el("p","Файл появится после первого ответа ресторана.","muted"));
-  right.append(process);grid.append(left,right);panel.append(grid);
+  right.append(process,totalCard(s.catalog,s.totals,"Итого по территории"));grid.append(left,right);panel.append(grid);
 }
 function supplierPanel(rows,selected){
   if(!rows.length){empty("На эту дату утверждённых заказов пока нет.");return}
@@ -387,33 +456,45 @@ async function routePanel(seq){
   }catch(e){if(seq===loadSeq){panel.replaceChildren();err(e)}}
 }
 function setupPanel(){
-  const card=el("div",undefined,"card setup");card.append(el("h2","Новый поставщик"));
+  const work=el("div",undefined,"company-work");
+  const tools=el("div",undefined,"queue-tabs");
+  for(const [flag,title] of [[false,"Действующие"],[true,"Архив"]]){
+    const b=button(title,()=>{if(!pending){companiesArchive=flag;companyFocus=null;load()}},"tab");
+    b.setAttribute("aria-pressed",flag===companiesArchive?"true":"false");
+    if(flag===companiesArchive)b.classList.add("selected");tools.append(b);
+  }
+  panel.append(tools,work);
+  companyEditor(work);
+  if(companiesArchive)return;
+  const forms=el("details",undefined,"card setup company-forms");forms.append(el("summary","+ Добавить компанию"));
+  panel.append(forms);
+  const card=el("details",undefined,"subpanel setup");card.append(el("summary","Создать поставщика вручную"));
   const name=el("input");name.maxLength=120;
   const catalog=el("textarea");catalog.rows=5;catalog.placeholder="RICE | Рис жасмин | кг";
   card.append(field("Название",name),field("Бланк: артикул | товар | ед. измерения",catalog));
   const add=button("Создать поставщика",()=>mutate(add,async()=>{
     const items=catalog.value.split("\n").filter(x=>x.trim()).map(x=>{const [sku,name,unit,...extra]=x.split("|").map(x=>x.trim());
       if(!sku||!name||!unit||extra.length)throw Error("Заполни каждую строку в формате «артикул | товар | ед.»");return {sku,name,unit}});
-    await api("configure",{action:"create",name:name.value,items});
-    model=await api("setup");suppliers();
-  },"Поставщик и бланк созданы."),"primary");card.append(add);panel.append(card);
-  templateControls();
+    const created=await api("configure",{action:"create",name:name.value,items});
+    companyFocus=created.id;model=await api("setup");suppliers();
+  },"Поставщик и бланк созданы."),"primary");card.append(add);forms.append(card);
   const view=loadSeq;
   api("configure",{action:"templates"}).then(templates=>{
     if(view!==loadSeq||!templates.length)return;
-    const c=el("div",undefined,"card setup"), name=el("input"), choose=el("select");
+    const c=el("div",undefined,"company-shared-form"), name=el("input"), choose=el("select");
     name.maxLength=120;choose.append(...templates.map(t=>option(t.id,t.name)));
     c.append(el("h2","Добавить компанию с готовым бланком"),field("Название компании",name),field("Общий бланк",choose));
     const b=button("Добавить компанию",()=>mutate(b,async()=>{
-      await api("configure",{action:"create_from_template",name:name.value,template_id:Number(choose.value)});
-      model=await api("setup");suppliers();
+      const created=await api("configure",{action:"create_from_template",name:name.value,template_id:Number(choose.value)});
+      companyFocus=created.id;model=await api("setup");suppliers();
     },"Компания добавлена. Бланк уже назначен."),"primary");
-    c.append(b);card.after(c);
+    c.append(b);card.before(c);
   }).catch(e=>{if(view===loadSeq)err(e)});
-  if(!model.suppliers.length)return;
-  const access=el("div",undefined,"card setup"), select=el("select"), label=el("input"), list=el("div"), code=el("p",undefined,"download-key");
-  select.append(...model.suppliers.map(x=>option(x.id,x.name)));label.maxLength=120;
-  access.append(el("h2","Доступ поставщика"),field("Поставщик",select),field("Для кого выдаётся ключ",label));
+  const suppliersList=model.suppliers.filter(x=>!x.archived);
+  if(!suppliersList.length)return;
+  const access=el("details",undefined,"card setup company-access"), select=el("select"), label=el("input"), list=el("div"), code=el("p",undefined,"download-key");
+  select.append(...suppliersList.map(x=>option(x.id,x.name)));label.maxLength=120;
+  access.append(el("summary","Доступ поставщика"),field("Поставщик",select),field("Для кого выдаётся ключ",label));
   async function accounts(){
     const sid=Number(select.value), rows=await api("configure",{action:"accounts",supplier:sid});if(sid!==Number(select.value))return;
     list.replaceChildren();
@@ -430,17 +511,31 @@ function setupPanel(){
     const result=await api("configure",{action:"grant",supplier:Number(select.value),label:label.value});
     code.textContent=result.token;label.value="";await accounts();
   },"Ключ показывается один раз. Передай его поставщику лично.",false),"primary");
-  access.append(issue,code,list);panel.append(access);accounts().catch(err);
+  access.append(issue,code,list);panel.append(access);
+  access.ontoggle=()=>{if(access.open)accounts().catch(err)};
 }
-function templateControls(){
+function templateControls(seq){
+  const previewList=el("div",undefined,"card templates-list");
+  previewList.append(el("h2","Сохранённые бланки"));panel.append(previewList);
+  api("configure",{action:"templates"}).then(rows=>{
+    if(seq!==loadSeq)return;
+    const items=el("ul",undefined,"history-list");
+    for(const row of rows){
+      const li=el("li",undefined,"li");const linked=model.suppliers.filter(s=>s.template_id===row.id&&!s.archived);
+      li.append(el("strong",row.name),el("span",linked.length?"Компаний: "+linked.length:"Нет компаний","state-chip neutral"));items.append(li);
+    }
+    previewList.append(rows.length?items:el("p","Пока нет сохранённых бланков.","muted"));
+  }).catch(e=>{if(seq===loadSeq)err(e)});
   const imp=el("div",undefined,"card setup");imp.append(el("h2","Загрузить пакет бланков"),
     el("p","Импортируй подготовленный JSON. Уже настроенные бланки и карточки не будут перезаписаны.","muted"));
   const file=el("input");file.type="file";file.accept=".json,application/json";
   imp.append(field("Файл бланков",file));
+  const withCompanies=el("input");withCompanies.type="checkbox";
+  const addCompanies=el("label",undefined,"check");addCompanies.append(withCompanies,el("span","Также создать компании с названиями из бланков"));imp.append(addCompanies);
   const result=el("div"), a=el("div",undefined,"actions");let payload=null;
   const apply=button("Добавить бланки",()=>{
-    if(!payload||!confirm("Добавить новые бланки и поставщиков?"))return;
-    mutate(apply,async()=>{await api("configure",{action:"import",package:payload});model=await api("setup");suppliers()},
+    if(!payload||!confirm(withCompanies.checked?"Добавить новые бланки и компании?":"Добавить только новые бланки?"))return;
+    mutate(apply,async()=>{await api("configure",{action:"import",package:payload,templates_only:!withCompanies.checked});model=await api("setup");suppliers()},
     "Новые бланки добавлены. Ранее настроенные данные сохранены.");
   },"primary");apply.hidden=true;
   const preview=button("Проверить файл",()=>mutate(preview,async()=>{
@@ -455,22 +550,33 @@ function templateControls(){
   },"Пакет проверен.",false));
   file.onchange=()=>{payload=null;apply.hidden=true;result.replaceChildren()};
   a.append(preview,apply);imp.append(a,result);panel.append(imp);
-  if(!model.suppliers.length)return;
+}
+function companyEditor(parent){
+  const visible=()=>model.suppliers.filter(x=>!!x.archived===companiesArchive);
+  if(!visible().length){parent.append(statusCard(companiesArchive?"В архиве пока нет компаний.":"Пока нет действующих компаний."));return;}
   const edit=el("div",undefined,"card setup"), select=el("select"), detail=el("div");
-  select.append(...model.suppliers.map(x=>option(x.id,x.name)));
-  edit.append(el("h2","Бланк, товары и рестораны"),field("Настроить поставщика",select),detail);panel.append(edit);
+  select.append(...visible().map(x=>option(x.id,x.name)));
+  if(visible().some(x=>x.id===companyFocus))select.value=String(companyFocus);
+  edit.append(el("h2",companiesArchive?"Архив компаний":"Карточка поставщика"),field("Настроить поставщика",select),detail);parent.append(edit);
   let seq=0;
   async function loadEditor(){
-    const id=Number(select.value), token=++seq;detail.replaceChildren();
+    const id=Number(select.value), token=++seq;companyFocus=id;detail.replaceChildren();
     const [s,templates]=await Promise.all([api("configure",{action:"catalog",supplier:id}),api("configure",{action:"templates"})]);
     if(token!==seq||!detail.isConnected)return;
     const base={supplier:id,version:s.version};
+    if(s.archived){
+      detail.append(el("p","Компания скрыта из новых заказов. Старые сводные и бланк сохранены.","muted"));
+      const restore=button("Вернуть компанию",()=>{if(confirm("Вернуть компанию в настройки? Рестораны не будут переназначены автоматически."))
+        mutate(restore,async()=>{await api("configure",{action:"restore_supplier",supplier:id});model=await api("setup");suppliers();companiesArchive=false;},"Компания восстановлена.");});
+      detail.append(restore);return;
+    }
     const name=el("input");name.maxLength=120;name.value=s.name;
     const rename=button("Сохранить название",()=>mutate(rename,async()=>{
       await api("configure",{action:"rename",...base,name:name.value});model=await api("setup");suppliers();
-      select.replaceChildren(...model.suppliers.map(x=>option(x.id,x.name)));select.value=String(id);await loadEditor();
+      select.replaceChildren(...visible().map(x=>option(x.id,x.name)));select.value=String(id);await loadEditor();
     },"Название поставщика сохранено.",false));
-    detail.append(field("Название поставщика",name),rename);
+    const settings=el("div",undefined,"settings-fields"), identity=el("div");
+    identity.append(field("Название поставщика",name),rename);settings.append(identity);detail.append(settings);
     if(templates.length){
       const choose=el("select");choose.append(option("","Выбрать бланк"),...templates.map(x=>option(x.id,x.name)));
       choose.value=s.template_id?String(s.template_id):"";
@@ -479,8 +585,7 @@ function templateControls(){
           mutate(save,async()=>{await api("configure",{action:"bind",...base,template_id:Number(choose.value)});await loadEditor()},
                  "Бланк назначен.",false);
       },"outline");
-      const block=el("div",undefined,"actions");block.append(save);
-      detail.append(field("Бланк поставщика",choose),block);
+      const block=el("div");block.append(field("Бланк поставщика",choose),save);settings.append(block);
     }
     if(s.sites.length){
       const section=el("details",undefined,"subpanel"), inputs=[];
@@ -537,6 +642,21 @@ function templateControls(){
       }
     }
     search.oninput=showItems;showItems();
+    const replacements=model.suppliers.filter(x=>s.template_id&&x.template_id===s.template_id&&x.id!==id&&!x.archived);
+    if(replacements.length){
+      const archive=el("details",undefined,"subpanel");
+      archive.append(el("summary","Убрать из новых заказов"),el("p","Бланк и старые заявки сохранятся. Назначения этой компании для новых заказов перейдут выбранной компании.","muted"));
+      const choice=el("select");choice.append(option("","Выбрать компанию"),...replacements.map(x=>option(x.id,x.name)));
+      archive.append(field("Кому передать новые заказы",choice));
+      const b=button("Перенести в архив",()=>{
+        if(!choice.value){err(Error("Выбери компанию для новых заказов."));return;}
+        if(confirm("Архивировать «"+s.name+"» и перевести её будущие назначения на выбранную компанию?"))
+          mutate(b,async()=>{await api("configure",{action:"archive_supplier",supplier:id,replacement:Number(choice.value)});
+            model=await api("setup");suppliers();companyFocus=Number(choice.value);},
+            "Компания в архиве. Старые заказы сохранены.");
+      });
+      archive.append(b);detail.append(archive);
+    }
   }
   select.onchange=()=>loadEditor().catch(err);
   loadEditor().catch(err);

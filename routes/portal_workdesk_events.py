@@ -46,5 +46,5 @@ def recent_workdesk_events(user_id, network, modules):
             for row in cur.fetchall():
                 events.append({"module": module, "restaurant": row["restaurant"],
                                "time": row["happened"].isoformat(), "title": _LABELS[row["event"]],
-                               "action": row["event"] in {"returned", "pending"}})
+                               "action": row["event"] == ("pending" if network else "returned")})
     return sorted(events, key=lambda x: x["time"], reverse=True)[:8]

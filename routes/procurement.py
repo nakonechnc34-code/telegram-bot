@@ -4,6 +4,7 @@ from decimal import Decimal
 from io import BytesIO
 import hashlib
 import json
+from uuid import uuid4
 import secrets
 import re
 from zoneinfo import ZoneInfo
@@ -224,11 +225,11 @@ def workbook(name, day, catalog, orders, layout=None, order_day=None, routing=No
     indexed = {item["sku"]: item for item in catalog}
     for item in catalog:
         if item["sku"] in summed:
-            summary.append([item["sku"], item["name"], item["unit"], Decimal(summed[item["sku"]])])
+            summary.append([item.get("article",item["sku"]), item["name"], item["unit"], Decimal(summed[item["sku"]])])
     for row in orders:
         for sku, count in row["quantities"].items():
             item = indexed[sku]
-            detail.append([row["name"], sku, item["name"], item["unit"], Decimal(count)])
+            detail.append([row["name"], item.get("article",sku), item["name"], item["unit"], Decimal(count)])
     for sheet in book:
         sheet.freeze_panes = "A3"
         for col, width in zip("ABCDE", (24, 42, 28, 18, 18)):
@@ -388,12 +389,12 @@ async def _configure(conn, actor, body):
     if body["action"] == "restore_supplier":
         return await restore_supplier(conn,actor,sid)
     supplier = await conn.fetchrow("SELECT * FROM procurement_suppliers WHERE id=$1"
-        + (" FOR UPDATE" if body["action"] in ("edit_item","bind","rename","map_restaurants","set_block","grant") else ""),sid)
+        + (" FOR UPDATE" if body["action"] in ("edit_item","add_item","bind","rename","map_restaurants","set_block","grant") else ""),sid)
     if not supplier:
         raise OrderError("Поставщик не найден.", 404)
     if supplier["archived_at"] and body["action"] not in ("catalog","accounts","revoke"):
         raise conflict("Компания в архиве.")
-    if body["action"] in ("catalog","edit_item","bind","rename","map_restaurants","set_block"):
+    if body["action"] in ("catalog","edit_item","add_item","bind","rename","map_restaurants","set_block"):
         items=json.loads(supplier["items"])
         layout=json.loads(supplier["layout"]) if supplier["layout"] else None
         blocked=await active_blocks(conn,sid)
@@ -403,10 +404,12 @@ async def _configure(conn, actor, body):
             directory=await conn.fetch(f"SELECT r.key,r.name FROM restaurants r WHERE {ACTIVE} ORDER BY r.name,r.key")
             return {"name":supplier["name"],"template_id":supplier["template_id"],"version":version,
                     "archived":bool(supplier["archived_at"]),
+                    "excel":({"sheet":layout["sheet"],"min_row":layout["header_row"]+1,
+                              "max_row":layouts.MAX_PRODUCT_ROW,"has_price":price_col is not None} if layout else None),
                     "directory":[dict(r) for r in directory],
                     "sites":[{"name":r["name"],"key":r.get("restaurant_key"),"aliases":r["aliases"]}
                              for r in layout["sites"]] if layout else [],
-                    "items":[{**{k:row[k] for k in ("sku","name","unit","article","hidden") if k in row},
+                    "items":[{**{k:row[k] for k in ("sku","name","unit","article","hidden","row") if k in row},
                                "blocked":row["sku"] in blocked,
                                **({"price":product_price(row, price_col)} if price_col is not None and "cells" in row else {})}
                              for row in items]}
@@ -446,6 +449,42 @@ async def _configure(conn, actor, body):
             await conn.execute("""UPDATE procurement_suppliers SET template_id=$2,items=$3::jsonb,
                 layout=$4::jsonb WHERE id=$1""",sid,tid,template["items"],template["layout"])
             return {"ok":True}
+        if body["action"] == "add_item":
+            if len(items)>=500:
+                raise conflict("В каталоге уже 500 товаров.")
+            name=text(body["name"],160)
+            unit=text(body["unit"],32)
+            article=layouts.clean(body.get("article",""),40,empty=True)
+            sku="product-"+uuid4().hex
+            new={"sku":sku,"name":name,"unit":unit,"article":article,"hidden":False}
+            if layout:
+                row=body.get("row")
+                minimum=layout["header_row"]+1
+                if type(row) is not int or not minimum<=row<=layouts.MAX_PRODUCT_ROW:
+                    raise OrderError(f"Укажи строку Excel от {minimum} до {layouts.MAX_PRODUCT_ROW}.")
+                occupied=next((i for i in items if i.get("row")==row),None)
+                if occupied:
+                    raise conflict(f"Строка {row} уже занята товаром «{occupied['name']}».")
+                cells=[""]*len(layout["headers"])
+                cells[0],cells[1],cells[layout["unit_column"]-1]=article,name,unit
+                if "price" in body:
+                    if price_col is None:
+                        raise OrderError("В бланке нет одной однозначной колонки цены.")
+                    try:
+                        cells[price_col]=layouts.price_text(body["price"])
+                    except ValueError:
+                        raise OrderError("Укажи цену числом, не больше двух знаков после запятой.")
+                new.update(row=row,cells=cells)
+            elif "row" in body or "price" in body:
+                raise OrderError("Для этой компании не настроен Excel-бланк.")
+            items.append(new)
+            if layout:
+                items.sort(key=lambda i:i["row"])
+            await conn.execute("UPDATE procurement_suppliers SET items=$2::jsonb WHERE id=$1",sid,json.dumps(items))
+            await conn.execute("""INSERT INTO procurement_catalog_audit
+                (supplier_id,sku,actor_id,old_card,new_card) VALUES ($1,$2,$3,'{}'::jsonb,$4::jsonb)""",
+                sid,sku,actor,json.dumps(new))
+            return {"sku":sku}
         sku=text(body["sku"],40)
         index=next((i for i,row in enumerate(items) if row["sku"]==sku),None)
         if index is None:
@@ -474,6 +513,17 @@ async def _configure(conn, actor, body):
             raise ValueError()
         if not new["unit"] and not new.get("suffixes") and not new["hidden"]:
             raise OrderError("У открытой для заказа позиции должна быть единица.")
+        if "row" in body:
+            if not layout or "row" not in old:
+                raise OrderError("Для этой компании не настроен Excel-бланк.")
+            row=body["row"]
+            minimum=layout["header_row"]+1
+            if type(row) is not int or not minimum<=row<=layouts.MAX_PRODUCT_ROW:
+                raise OrderError(f"Укажи строку Excel от {minimum} до {layouts.MAX_PRODUCT_ROW}.")
+            occupied=next((item for item in items if item["sku"]!=sku and item.get("row")==row),None)
+            if occupied:
+                raise conflict(f"Строка {row} уже занята товаром «{occupied['name']}».")
+            new["row"]=row
         if "cells" in old:
             unit_col=layout["unit_column"]
             new["cells"]=old["cells"].copy()
@@ -496,6 +546,8 @@ async def _configure(conn, actor, body):
                     new["cells"][price_col]=price
         if new!=old:
             items[index]=new
+            if layout and new.get("row")!=old.get("row"):
+                items.sort(key=lambda item:item["row"])
             await conn.execute("UPDATE procurement_suppliers SET items=$2::jsonb WHERE id=$1",sid,json.dumps(items))
             await conn.execute("""INSERT INTO procurement_catalog_audit (supplier_id,sku,actor_id,old_card,new_card)
                 VALUES ($1,$2,$3,$4::jsonb,$5::jsonb)""",sid,sku,actor,json.dumps(old),json.dumps(new))
@@ -912,7 +964,10 @@ async def operation(conn, actor, action, body, *, from_portal=False):
         if action == "form":
             visible_catalog = json.loads(order["catalog"]) if order else catalog
             visible_layout = (json.loads(order["layout"]) if order["layout"] else None) if order else layout
-            return {"catalog":public_catalog(visible_catalog,blocked,visible_layout),
+            # A stop applies to new forms, even when the batch snapshot predates it.
+            # Previously submitted orders remain readable with their original items.
+            show=visible_catalog if order else [i for i in visible_catalog if i["sku"] not in blocked]
+            return {"catalog":public_catalog(show,blocked,visible_layout),
                     "version":catalog_version(visible_catalog),
                     "locked":bool(order or final or past),
                     "submitted":bool(order), "finalized":bool(order["finalized_at"]) if order else final, "past":past,

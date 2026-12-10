@@ -6,7 +6,7 @@ const PORTAL_HOME=PORTAL_ORIGINAL?"/":"/portal-pilot";
 let token=PILOT?"":sessionStorage.getItem("wokker_orders_session")||"", model, mode, selection, pending=false, loginPending=false, loadSeq=0, historySelection=null, queueStatus="review", companiesArchive=false, companyFocus=null, routeTemplate=null;
 const panel=$("panel");
 const tuSettingsKey="wokker-orders-tu-display-v1";
-let shiftDraft=false;
+let shiftDraft=false, productSupplier=null;
 window.addEventListener("beforeunload",e=>{if(shiftDraft){e.preventDefault();e.returnValue="";}});
 let matrixSelection=null,matrixDirty=false,tuFilters={},tuDateFilters={},tuDefault="all",tuCompact=false;
 try{
@@ -24,15 +24,16 @@ const tabs={history:["Мои заказы",""],manager:["Новый заказ",
   routing:["Поставщики по ресторанам","Назначь поставщика для новых заказов ресторанов своей территории."],
   supplier:["Заказы поставщика","Здесь только утверждённые заявки по твоему ключу."],
   setup:["Поставщики","Компании, которым рестораны отправляют заказы."],
+  products:["Товары","Выбери компанию и настрой товары в её бланке."],
   templates:["Бланки","Шаблоны Excel отдельно от компаний, которые ими пользуются."]};
 function el(tag, words, className){const n=document.createElement(tag);if(words!==undefined)n.textContent=words;if(className)n.className=className;return n}
 const navLabels={history:"Мои заказы",manager:"Новый заказ",stocks:"Остатки",
   queue:"Заказы территории",territory:"Сводная территории",routing:"Поставщики по ресторанам",setup:"Поставщики",templates:"Бланки Excel"};
-const opsTitles={queue:"Заказы",dates:"Сводная по датам",tu_settings:"Настройки",routing:"По ресторанам",setup:"Поставщики",templates:"Бланки Excel"};
+const opsTitles={queue:"Заказы",dates:"Сводная по датам",tu_settings:"Настройки",routing:"По ресторанам",setup:"Поставщики",templates:"Бланки Excel",products:"Товары"};
 const navIcons={history:"M5 5h14v14H5z M8 9h8 M8 12h8 M8 15h5",
                 queue:"M5 5h14v14H5z M8 10l2 2 4-4 M8 16h8",territory:"M5 5h14v14H5z M8 15v-3 M12 15v-6 M16 15v-8",
                 routing:"M6 4v16 M18 4v16 M6 8h12 M6 16h12",setup:"M4 10v10h16V10 M3 10l2-6h14l2 6 M10 20v-6h4v6",
-                templates:"M4 4h16v16H4z M4 10h16 M4 15h16 M10 4v16",
+                edit:"M4 20l5-1 11-11-4-4L5 15z M13 7l4 4",templates:"M4 4h16v16H4z M4 10h16 M4 15h16 M10 4v16",
                 approve:"M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18 M12 7v5l3 2",
                 delivered:"M21 3 3 10l7 3 3 7 8-17 M10 13l11-10",
                 search:"M10 4a6 6 0 1 0 0 12 6 6 0 0 0 0-12m5 11 5 5",
@@ -71,7 +72,7 @@ async function api(action,data={},file=false){
   const r=await request((PILOT?"/api/portal/orders/":"/api/orders/")+action,data,{file});return file?r:r.data;
 }
 function reset(){
-  loadSeq++;shiftDraft=false; token=""; model=null; mode=null; selection=null; historySelection=null;queueStatus=tuDefault;matrixSelection=null;matrixDirty=false;tuFilters={};tuDateFilters={};companiesArchive=false;companyFocus=null;routeTemplate=null;
+  loadSeq++;shiftDraft=false;productSupplier=null; token=""; model=null; mode=null; selection=null; historySelection=null;queueStatus=tuDefault;matrixSelection=null;matrixDirty=false;tuFilters={};tuDateFilters={};companiesArchive=false;companyFocus=null;routeTemplate=null;
   document.body.classList.remove("ops-shell");if($("orders-dialog").open)$("orders-dialog").close();
   sessionStorage.removeItem("wokker_orders_session");$("workspace").hidden=true;$("logout").hidden=true;$("login").hidden=false;
   $("role").textContent="";panel.replaceChildren();$("modes").replaceChildren();$("restaurant-nav").replaceChildren();
@@ -119,7 +120,7 @@ async function enter(){
   }
   if(model.configure){
     btns.push(el("p","Настройки","ops-navcap"));
-    nav("setup");nav("templates");
+    nav("setup");nav("templates");nav("products",null,null,"stocks");
   }
   if(model.configure)nav("routing");
   $("restaurant-nav").replaceChildren(...views.map(m=>{
@@ -145,6 +146,7 @@ async function switchMode(next,afterSave=false){
   const restaurantView=views.includes(next), operational=!restaurantView&&next!=="supplier";
   document.body.classList.toggle("ops-shell",operational);
   $("workspace").classList.toggle("ops-workspace",operational);
+  $("workspace").classList.toggle("products-mode",next==="products");
   $("workspace").classList.toggle("shift-workspace",restaurantView);
   $("heading-action").replaceChildren();
   $("order-side").hidden=next==="supplier";
@@ -152,7 +154,7 @@ async function switchMode(next,afterSave=false){
   $("sidebar-place").hidden=!restaurantView;
   $("workspace").classList.toggle("restaurant-workspace",next!=="supplier");
   $("role").textContent={history:"Заказы ресторана",manager:"Заказы ресторана",stocks:"Заказы ресторана",dates:"Закупки территории",tu_settings:"Закупки территории",
-    queue:"Закупки территории",supplier:"Поставщик",setup:"Настройки заказов",templates:"Настройки заказов",routing:"Настройки заказов"}[next];
+    queue:"Закупки территории",supplier:"Поставщик",setup:"Настройки заказов",templates:"Настройки заказов",products:"Администрирование заказов",routing:"Настройки заказов"}[next];
   $("heading").textContent=tabs[next][0];
   $("lead").textContent=next==="routing"&&model.configure?"Назначь поставщика для новых заказов выбранных ресторанов.":tabs[next][1];
   $("lead").hidden=!tabs[next][1];
@@ -181,6 +183,7 @@ async function load(clear=true){
   $("error").textContent="";if(clear)msg("");panel.replaceChildren();
   if(view==="setup"){setupPanel();return}
   if(view==="templates"){templateControls(seq);return}
+  if(view==="products"){await productsPanel(seq);return}
   if(view==="queue"||view==="dates"){
     $("heading").textContent=tabs[view][0];$("role").textContent="Закупки территории";$("lead").hidden=false;
     await queuePanel(seq,view==="dates");return;
@@ -704,7 +707,7 @@ function managerPanel(formData,selected){
   if(info)c.append(el("p",info,"muted shift-order-note"));
   const catalog=formData.submitted?formData.catalog.filter(i=>Object.hasOwn(formData.quantities,i.sku)):formData.catalog;
   const grid=items(catalog,formData.quantities,formData.locked);
-  if(!catalog.length)c.append(el("p","Нет заказанных позиций.","muted shift-order-note"));
+  if(!catalog.length)c.append(el("p",formData.locked?"Нет заказанных позиций.":"Нет доступных позиций. Можно передать «Заказ не нужен».","muted shift-order-note"));
   else{
     if(!formData.locked&&catalog.length>1){const {search,empty}=searchableCatalog(grid);c.append(search,empty);}
     const cols=el("div",undefined,"shift-col-head"), units=el("div",undefined,"shift-quantity");
@@ -823,10 +826,10 @@ function dialogOpen(title,description){
   dialog.showModal();
   return {dialog,body,footer};
 }
-async function dialogSave(button,error,dialog,fn,notice){
+async function dialogSave(button,error,dialog,fn,notice,refresh=true){
   if(pending)return;
   pending=true;button.disabled=true;error.textContent="";
-  try{await fn();dialog.close();await load(false);msg(notice);}
+  try{await fn();dialog.close();if(refresh)await load(false);msg(notice);}
   catch(e){error.textContent=e.message||String(e);}
   finally{pending=false;button.disabled=false;}
 }
@@ -943,7 +946,9 @@ async function setupPanel(){
         const route=button("Назначения ресторанов",()=>{routeTemplate=company.template_id;switchMode("routing");},"primary");
         route.prepend(icon("open"));actions.append(route);
       }
-      const c=button("Бланк и товары",()=>companyEditor(company));c.prepend(icon("templates"));actions.append(c);
+      const c=button("Бланк и рестораны",()=>companyEditor(company));c.prepend(icon("templates"));actions.append(c);
+      const products=button("Товары компании",()=>{productSupplier=company.id;switchMode("products");});
+      products.prepend(icon("stocks"));actions.append(products);
       end.append(button("Удалить компанию",()=>archiveCompany(company),"bare ops-danger-link"),
         el("p","Старые заказы и бланк сохранятся.","muted"));
     }
@@ -1041,9 +1046,154 @@ function templateControls(seq){
   file.onchange=()=>{payload=null;apply.hidden=true;result.replaceChildren()};
   a.append(preview,apply);imp.append(a,result);panel.append(imp);
 }
+async function productsPanel(seq){
+  if(!model.configure){empty("Настройка товаров доступна суперадминистратору.");return;}
+  const companies=model.suppliers.filter(s=>!s.archived);
+  if(!companies.length){empty("Сначала добавь поставщика в разделе «Поставщики».");return;}
+  let active=companies.find(c=>c.id===productSupplier)||companies[0], state="all", catalog=null, revision=0;
+  productSupplier=active.id;
+  const picker=el("section",undefined,"card products-companies");
+  picker.append(el("p","Компания","muted"));
+  const companiesList=el("div",undefined,"products-pills");picker.append(companiesList);
+  const card=el("section",undefined,"card products-catalog");
+  const heading=el("div",undefined,"products-head"), captions=el("div");
+  const title=el("h2"), subtitle=el("p",undefined,"muted");captions.append(title,subtitle);
+  const add=button("Добавить товар",()=>openCard(),"primary");add.prepend(icon("manager"));heading.append(captions,add);
+  const tools=el("div",undefined,"products-tools"), search=labeled("input","Поиск товаров"), filters=el("div",undefined,"products-pills");
+  search.type="search";search.placeholder="Название, артикул или строка";
+  tools.append(search,filters);
+  const result=el("div"), foot=el("p",undefined,"muted products-foot");
+  card.append(heading,tools,result,foot);panel.append(picker,card);
+  const preview=button("Как видит ресторан",()=>{
+    if(!catalog||pending)return;
+    const {body,footer}=dialogOpen("Новый заказ",active.name+(catalog.excel?" · "+catalog.excel.sheet:""));
+    body.append(el("p","Предпросмотр нового бланка. Заблокированные и скрытые товары здесь не показываются.","muted"));
+    const visible=catalog.items.filter(row=>!row.blocked&&!row.hidden);
+    if(!visible.length)body.append(el("p","Нет доступных товаров.","muted"));
+    for(const row of visible){
+      const line=el("div",undefined,"products-preview-row"), amount=labeled("input","Количество: "+row.name);
+      amount.inputMode="decimal";amount.placeholder="0";
+      line.append(el("strong",row.name),el("span",row.unit||"Выбор единицы","state-chip neutral"),amount);body.append(line);
+    }
+    footer.firstChild.textContent="Назад к товарам";
+  });
+  preview.prepend(icon("open"));$("heading-action").replaceChildren(preview);
+  function paintCompanies(){
+    companiesList.replaceChildren(...companies.map(c=>{
+      const pick=button(c.name,()=>{if(pending||active.id===c.id)return;active=c;productSupplier=c.id;state="all";search.value="";msg("");refresh();},"outline");
+      pick.setAttribute("aria-pressed",String(c.id===active.id));return pick;
+    }));
+  }
+  async function refresh(){
+    if(seq!==loadSeq)return;
+    const requestId=++revision, id=active.id;
+    catalog=null;preview.disabled=add.disabled=true;paintCompanies();
+    title.textContent=active.name;subtitle.textContent="";foot.textContent="";filters.replaceChildren();
+    result.replaceChildren(el("p","Загружаем товары…","muted products-empty"));
+    try{
+      const data=await api("configure",{action:"catalog",supplier:id});
+      if(requestId!==revision||seq!==loadSeq)return;
+      catalog=data;preview.disabled=add.disabled=false;
+      subtitle.textContent=catalog.excel?"Бланк «"+catalog.excel.sheet+"»":"Excel-бланк не назначен";
+      draw();
+    }catch(e){if(requestId===revision&&seq===loadSeq){result.replaceChildren(button("Повторить",refresh));err(e);}}
+  }
+  function draw(){
+    if(!catalog)return;
+    const q=search.value.trim().toLocaleLowerCase("ru");
+    const allowed=row=>!row.blocked&&!row.hidden;
+    const total=catalog.items.length, visible=catalog.items.filter(allowed).length, blocked=catalog.items.filter(x=>x.blocked).length,hidden=total-visible-blocked;
+    const options=[["all","Все",total],["live","В бланке",visible],["blocked","Заблокированы",blocked]];
+    if(hidden||state==="hidden")options.push(["hidden","Скрытые",hidden]);
+    filters.replaceChildren(...options.map(([k,label,n])=>{
+      const b=button(label,()=>{state=k;draw();filters.querySelector('[aria-pressed=true]')?.focus();});
+      b.append(el("small",String(n)));b.setAttribute("aria-pressed",String(state===k));return b;
+    }));
+    foot.textContent="В новом бланке: "+visible+" из "+total+". Блокировка действует для всех ресторанов этого поставщика.";
+    const rows=catalog.items.filter(r=>(state==="all"||(state==="live"&&allowed(r))||(state==="blocked"&&r.blocked)||(state==="hidden"&&r.hidden&&!r.blocked))
+      &&(!q||(r.name+" "+(r.article??r.sku)).toLocaleLowerCase("ru").includes(q)||String(r.row)===q));
+    if(!rows.length){result.replaceChildren(el("p","Ничего не найдено.","muted products-empty"));return;}
+    const table=el("table",undefined,"products-table");
+    const cols=el("colgroup");
+    for(const k of ["name","article","unit","row","state","actions"])cols.append(el("col",undefined,"products-col-"+k));
+    const head=el("thead"), hr=el("tr");
+    for(const label of ["Товар","Артикул","Единица","Строка Excel","В бланке","Действия"]){const th=el("th",label);th.scope="col";hr.append(th);}
+    head.append(hr);
+    const body=el("tbody");
+    for(const row of rows){
+      const line=el("tr"), name=el("td"), edit=button(row.name,()=>openCard(row),"bare products-name");
+      name.append(edit);
+      const attr=(label,value)=>{const td=el("td");td.dataset.title=label;if(typeof value==="string")td.textContent=value;else td.append(value);return td;};
+      const status=el("td");status.append(statusChip(row.blocked?"Заблокирован":row.hidden?"Скрыт":"Доступен",row.blocked?"waiting":row.hidden?"neutral":"sent"));
+      const actions=el("td"), group=el("div",undefined,"products-actions");
+      const pencil=button("",()=>openCard(row),"outline");pencil.setAttribute("aria-label","Редактировать: "+row.name);pencil.append(icon("edit"));
+      const verb=row.blocked?"Разблокировать":"Заблокировать";
+      const toggle=button(verb,()=>{
+        if(pending||!catalog)return;
+        mutate(toggle,async()=>{
+          await api("configure",{action:"set_block",supplier:active.id,version:catalog.version,sku:row.sku,blocked:!row.blocked});
+          await refresh();
+          [...result.querySelectorAll("[data-sku-action]")].find(b=>b.dataset.skuAction===row.sku)?.focus();
+        },row.blocked?(row.hidden?"Блокировка снята. Товар по-прежнему скрыт в карточке.":"Товар снова доступен ресторанам поставщика."):"Товар скрыт из новых бланков поставщика.",false);
+      },"outline products-toggle");
+      toggle.dataset.skuAction=row.sku;toggle.setAttribute("aria-label",verb+": "+row.name);
+      group.append(pencil,toggle);actions.append(group);
+      line.append(name,attr("Артикул",row.article??row.sku),attr("Единица",statusChip(row.unit||"Выбор единицы","neutral")),
+        attr("Строка Excel",String(row.row??"—")),status,actions);body.append(line);
+    }
+    table.append(cols,head,body);result.replaceChildren(table);
+  }
+  function openCard(row=null){
+    if(!catalog||pending)return;
+    const snapshot=catalog, id=active.id;
+    const {dialog,body,footer}=dialogOpen(row?"Карточка товара":"Добавить товар",active.name+(snapshot.excel?" · бланк «"+snapshot.excel.sheet+"»":""));
+    const f=el("form",undefined,"products-form");
+    const title=el("input"), article=el("input"), unit=el("input"), datalist=el("datalist");datalist.id="products-unit-options";
+    title.value=row?.name||"";title.maxLength=160;title.required=true;
+    article.value=row?.article??row?.sku??"";article.maxLength=40;
+    unit.value=row?.unit||"";unit.maxLength=32;unit.setAttribute("list",datalist.id);unit.required=!row;
+    for(const v of ["кг","шт","л","коробка","упаковка","пачка","г"])datalist.append(option(v,v));
+    const entry=field("Название товара",title);entry.classList.add("products-full");
+    f.append(entry,field("Артикул",article),field("Единица измерения",unit),datalist);
+    let excel=null, price=null, hidden=null;
+    if(snapshot.excel){
+      const {min_row,max_row}=snapshot.excel, occupied=new Set(snapshot.items.map(i=>i.row));
+      let free=min_row;while(free<=max_row&&occupied.has(free))free++;
+      excel=el("input");excel.type="number";excel.min=min_row;excel.max=max_row;excel.step=1;excel.required=true;
+      excel.value=row?.row??(free<=max_row?free:"");f.append(field("Строка Excel",excel));
+      if(snapshot.excel.has_price){
+        price=el("input");price.value=(row?.price||"").replace(".",",");price.defaultValue=price.value;
+        price.inputMode="decimal";price.maxLength=16;f.append(field("Цена за единицу, ₽",price));
+      }
+    }
+    if(row){
+      hidden=el("input");hidden.type="checkbox";hidden.checked=row.hidden;
+      const label=el("label",undefined,"check products-full");label.append(hidden,el("span","Скрыть из новых заказов"));f.append(label);
+    }
+    const error=el("p",undefined,"error");error.setAttribute("role","alert");
+    body.append(f,el("p","Новые настройки применятся к ещё не начатым сводным. Переданные заказы не изменятся.","muted products-edit-note"),error);
+    const save=button(row?"Сохранить":"Добавить в бланк",()=>f.requestSubmit(),"primary");footer.append(save);
+    f.onsubmit=e=>{
+      e.preventDefault();if(!f.reportValidity())return;
+      const payload={action:row?"edit_item":"add_item",supplier:id,version:snapshot.version,
+        name:title.value,article:article.value,unit:unit.value,...(row?{sku:row.sku,hidden:hidden.checked}:{})};
+      if(excel&&(!row||excel.valueAsNumber!==row.row))payload.row=excel.valueAsNumber;
+      if(price&&price.value!==price.defaultValue)payload.price=price.value;
+      dialogSave(save,error,dialog,async()=>{
+        await api("configure",payload);
+        // Keep the new or updated row reachable if the old filter would hide it.
+        state="all";search.value=title.value.trim();await refresh();
+      },row?(payload.row?"Строка Excel изменена для новых заказов.":"Карточка сохранена для новых заказов."):"Товар добавлен в бланк.",false);
+    };
+  }
+  search.oninput=drawRowsSafe;
+  function drawRowsSafe(){if(!pending)draw();}
+  await refresh();
+}
+
 function companyEditor(company){
   if(pending)return;
-  const {dialog,body:detail,footer}=dialogOpen(company.name,"Бланк, товары и колонки для Excel.");
+  const {dialog,body:detail,footer}=dialogOpen(company.name,"Настройки бланка и колонок ресторанов.");
   const editorError=el("p",undefined,"error"),editorStatus=el("p",undefined,"notice");
   editorError.dataset.editorError="";editorError.setAttribute("role","alert");
   editorStatus.dataset.editorStatus="";editorStatus.setAttribute("role","status");
@@ -1093,43 +1243,6 @@ function companyEditor(company){
       },"Колонки ресторанов настроены.",false),"primary");
       section.append(save);detail.append(section);
     }
-    const products=el("details",undefined,"subpanel");products.append(el("summary","Карточки товаров · "+s.items.length),
-      el("p","Открой товар, чтобы изменить его карточку. Уже начатые заказы сохранят прежние данные.","muted"));
-    const search=el("input");search.type="search";search.placeholder="Найти по названию или артикулу";
-    products.append(field("Поиск по каталогу",search));detail.append(products);
-    const list=el("div");products.append(list);
-    function showItems(){
-      const q=search.value.trim().toLocaleLowerCase("ru");
-      list.replaceChildren();
-      for(const row of s.items.filter(r=>(r.name+" "+(r.article??r.sku)).toLocaleLowerCase("ru").includes(q))){
-        const rowBox=el("details",undefined,"product-edit");
-        rowBox.append(el("summary",row.name+(row.hidden?" · скрыт":"")+(row.blocked?" · заблокирован":"")));
-        const title=el("input");title.value=row.name;title.maxLength=160;
-        const article=el("input");article.value=row.article??row.sku;article.maxLength=40;
-        const unit=el("input");unit.value=row.unit;unit.maxLength=32;
-        const price=Object.hasOwn(row,"price")?el("input"):null;
-        if(price){price.defaultValue=row.price.replace(".",",");price.inputMode="decimal";price.maxLength=12;price.placeholder="Не указана";}
-        const check=el("input");check.type="checkbox";check.checked=!!row.hidden;
-        const hide=el("label",undefined,"check");hide.append(check,el("span","Скрыть из новых заказов"));
-        const b=button("Сохранить карточку",()=>mutate(b,async()=>{
-          await api("configure",{action:"edit_item",...base,sku:row.sku,name:title.value,article:article.value,unit:unit.value,hidden:check.checked,
-            ...(price&&price.value!==price.defaultValue?{price:price.value}:{})});
-          await loadEditor();
-        },"Карточка сохранена для новых заказов.",false),"primary");
-        const stop=button(row.blocked?"Разблокировать позицию":"Временно заблокировать",()=>{
-          mutate(stop,async()=>{
-            await api("configure",{action:"set_block",...base,sku:row.sku,blocked:!row.blocked});
-            await loadEditor();
-          },row.blocked?"Позиция снова доступна.":"Позиция заблокирована. Отправленные заказы сохранены.",false);
-        },"outline");
-        const actions=el("div",undefined,"actions");actions.append(b,stop);
-        rowBox.append(field("Название товара",title),field("Артикул",article),field("Единица",unit));
-        if(price)rowBox.append(field("Цена, ₽",price));
-        rowBox.append(hide,actions);
-        list.append(rowBox);
-      }
-    }
-    search.oninput=showItems;showItems();
   }
   loadEditor().catch(e=>{if(detail.isConnected)detail.replaceChildren(el("p",e.message,"error"));});
 }

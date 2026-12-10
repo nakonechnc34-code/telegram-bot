@@ -36,7 +36,9 @@ def test_primary_original_routes_and_distinct_legacy_supplier(monkeypatch):
         async with TestClient(TestServer(app)) as client:
             response = await client.get("/api/portal/workspace",headers=headers)
             assert response.status == 200
-            assert (await response.json())["connected_modules"] == {
+            workspace = await response.json()
+            assert workspace["workdesk_role"] == "owner"
+            assert workspace["connected_modules"] == {
                 key: item[0] for key,item in portal_original.DOCUMENTS.items()}
             for key,(path,_,old) in portal_original.DOCUMENTS.items():
                 view = await client.get(path,headers=headers)

@@ -120,6 +120,10 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
                 INSERT INTO users(user_id,full_name,position) VALUES (2,'ТУ 2','Территориальный управляющий');
                 INSERT INTO restaurants(key,name,territory_manager_id) VALUES ('my','Мой',2),('other','Другой',2);
                 UPDATE users SET restaurant_key='my' WHERE user_id=1;
+                INSERT INTO users(user_id,full_name,login,position,restaurant_key,birth_date)
+                    VALUES (701,'Карточка своего ресторана','team-fixture-one','Сотрудник','my','18.04.2001'),
+                           (702,'Карточка другого ресторана','team-fixture-two','Сотрудник','other','19.05.2002'),
+                           (703,'Сотрудник без ресторана','team-fixture-three','Сотрудник',NULL,NULL);
                 INSERT INTO news(id,title,restaurant_key,status,image_url) VALUES
                     (41,'News own','my','published','/uploads/lesson.png'),
                     (42,'News other','other','published','/uploads/lesson.png'),
@@ -198,6 +202,14 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
             boot = await client.post(staff + "/bootstrap", headers=signed_in, json={})
             assert boot.status == 200, await boot.text()
             boot_data = await boot.json()
+            assert [person["user_id"] for person in boot_data["team"]] == [701]
+            assert boot_data["team"][0]["birth_date"] == "18.04.2001"
+            assert boot_data["team"][0]["medbook_issues"] == []
+            assert (await client.post(staff + "/workdesk", headers=headers, json={})).status == 401
+            desk = await client.post(staff + "/workdesk", headers=signed_in, json={})
+            assert desk.status == 200 and desk.headers["Cache-Control"] == "no-store"
+            assert await desk.json() == {"profile": True, "can_see_team": True,
+                                         "news": [{"title":"News own","status":"published"}]}
             assert boot_data["profile"]["user_id"] == 1
             assert boot_data["profile"]["can_access_timesheet"] is False
             assert [row["id"] for row in boot_data["news"]] == [41]

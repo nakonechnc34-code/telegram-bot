@@ -108,3 +108,48 @@ test('compact desktop login fits a short viewport without wrapping the title', a
   expect(catalog.y + catalog.height).toBeLessThanOrEqual(540);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(768);
 });
+
+for (const [role, title, allowed, team] of [
+  ['employee', 'Сотрудник', ['Расписание', 'Академия'], false],
+  ['manager', 'Управляющий сменой', ['Расписание', 'Заказы', 'Академия'], true],
+  ['territory_manager', 'Территориальный управляющий', ['Расписание', 'Заказы', 'Академия', 'Sales'], true],
+  ['hr', 'HR', ['Академия', 'Sales'], true],
+  ['project_lead', 'Руководитель проекта', ['Академия', 'Sales'], true],
+  ['owner', 'Администратор', ['Академия', 'Sales'], true],
+]) {
+  test(`one workdesk design for ${role}, with authorized navigation`, async ({ page }) => {
+    await page.setViewportSize({width: role === 'manager' ? 390 : 1120, height: 800});
+    const catalog = {'Расписание':'/schedule','Заказы':'/orders','Академия':'/academy','Sales':'/sales'};
+    const connected = {staff:'/employer'};
+    for (const [key,label] of [['schedule','Расписание'],['orders','Заказы'],['academy','Академия'],['sales','Sales']]) {
+      if (allowed.includes(label)) connected[key] = catalog[label];
+    }
+    if (role === 'manager') connected.control = '/control';
+    if (role === 'owner') connected.admin = '/admin';
+    await page.route(url => url.pathname === '/', route => route.fulfill({
+      path: path.join(frontend, 'portal-pilot.html'),
+      headers: {'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':csp},
+    }));
+    await page.route('**/api/portal/workspace', route => route.fulfill({
+      json:{name:'Тестовый сотрудник', position:title, workdesk_role:role, connected_modules:connected},
+    }));
+    await page.route('**/api/portal/employee/workdesk', route => route.fulfill({
+      json:{profile:true,can_see_team:team,news:[{title:'Проверочная новость',status:'published'}]},
+    }));
+    await page.goto('/');
+    await expect(page.getByRole('heading', {name:'Рабочий стол'})).toBeVisible();
+    await expect(page.locator('.bar .brand svg path')).toHaveAttribute('d', await page.locator('.entry-smile path').getAttribute('d'));
+    await expect(page.getByRole('link',{name:/Личный кабинет/})).toHaveAttribute('href','/employer');
+    await expect(page.getByRole('link',{name:/Библиотека стандартов/})).toHaveAttribute('href','/employer?view=standards');
+    for (const name of allowed) await expect(page.getByRole('link', {name,exact:true})).toHaveAttribute('href',catalog[name]);
+    await expect(page.locator('#sections li')).toHaveCount(allowed.length);
+    await expect(page.locator('#sections a svg')).toHaveCount(allowed.length);
+    await expect(page.getByRole('link',{name:/Моя команда/})).toHaveCount(team?1:0);
+    await expect(page.getByRole('link',{name:'Админ-панель'})).toHaveCount(role==='owner'?1:0);
+    await expect(page.getByRole('heading',{name:'На смене'})).toHaveCount(role==='manager'?1:0);
+    await expect(page.getByRole('link',{name:/Рестораны/})).toHaveCount(role==='manager'?0:1);
+    await expect(page.getByText('Проверочная новость')).toBeVisible();
+    await expect(page.getByRole('heading',{name:'Уведомления'})).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  });
+}

@@ -70,8 +70,9 @@ def register_staff(app, frontend, can_open, upload_dir=None):
         user = await user_for(request)
         if not user:
             return web.json_response({"error": "unauthorized"}, status=401, headers=_HEADERS)
-        if request.match_info["action"] == "bootstrap":
-            response = await handle_bootstrap(request, portal_user=user)
+        if request.match_info["action"] in {"bootstrap", "workdesk"}:
+            response = await handle_bootstrap(request, portal_user=user,
+                                              workdesk=request.match_info["action"] == "workdesk")
         else:
             response = await handle_employee_payment_summary(request, portal_user=user)
         response.headers.update(_HEADERS)
@@ -101,5 +102,5 @@ def register_staff(app, frontend, can_open, upload_dir=None):
         return web.FileResponse(path, headers=headers)
 
     app.router.add_get(PREFIX, page)
-    app.router.add_post(API + "/{action:bootstrap|pay}", action)
+    app.router.add_post(API + "/{action:bootstrap|pay|workdesk}", action)
     app.router.add_get(API + r"/media/{kind:news-image|standard-image|standard-file}/{id:[0-9]+}", media)

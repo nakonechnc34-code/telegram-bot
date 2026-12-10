@@ -120,6 +120,8 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
         return web.json_response({
             "name": user.get("full_name") or "",
             "position": user.get("position") or "",
+            **({"workdesk_role": role_for(user.get("position"), user.get("is_super_admin") is True).value}
+               if primary_enabled(request) else {}),
             "preview_modules": modules,
             "connected_modules": connected,
         }, headers=_HEADERS)

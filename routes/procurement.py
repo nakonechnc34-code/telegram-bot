@@ -102,9 +102,16 @@ def totals(orders):
     return layouts.subtotal(orders)
 
 
-def public_catalog(catalog, blocked=frozenset()):
+def product_price(row, column):
+    cells = row.get("cells", ())
+    return cells[column] if column is not None and column < len(cells) else ""
+
+
+def public_catalog(catalog, blocked=frozenset(), layout=None):
+    column = layouts.price_column(layout)
     return [{**{k:row[k] for k in ("sku","name","unit","article","suffixes") if k in row},
-             **({"blocked":True} if row["sku"] in blocked else {})}
+             **({"blocked":True} if row["sku"] in blocked else {}),
+             **({"price":product_price(row, column)} if product_price(row, column) else {})}
             for row in catalog if not row.get("hidden")]
 
 
@@ -267,6 +274,7 @@ async def _configure(conn, actor, body):
         items=json.loads(supplier["items"])
         layout=json.loads(supplier["layout"]) if supplier["layout"] else None
         blocked=await active_blocks(conn,sid)
+        price_col=layouts.price_column(layout)
         version=catalog_version([items,layout,supplier["name"],supplier["template_id"],sorted(blocked)])
         if body["action"] == "catalog":
             directory=await conn.fetch(f"SELECT r.key,r.name FROM restaurants r WHERE {ACTIVE} ORDER BY r.name,r.key")
@@ -275,7 +283,8 @@ async def _configure(conn, actor, body):
                     "sites":[{"name":r["name"],"key":r.get("restaurant_key"),"aliases":r["aliases"]}
                              for r in layout["sites"]] if layout else [],
                     "items":[{**{k:row[k] for k in ("sku","name","unit","article","hidden") if k in row},
-                               "blocked":row["sku"] in blocked}
+                               "blocked":row["sku"] in blocked,
+                               **({"price":product_price(row, price_col)} if price_col is not None and "cells" in row else {})}
                              for row in items]}
         if body.get("version")!=version:
             raise conflict("Справочник изменился. Откройте настройки заново.")
@@ -343,6 +352,20 @@ async def _configure(conn, actor, body):
             new["cells"][0]=new["article"]
             new["cells"][1]=new["name"]
             new["cells"][unit_col-1]=new["unit"]
+        if "price" in body:
+            if price_col is None or "cells" not in new:
+                raise OrderError("В бланке нет одной однозначной колонки цены.")
+            try:
+                price=layouts.price_text(body["price"])
+            except ValueError:
+                raise OrderError("Укажи цену числом, не больше двух знаков после запятой, или оставь пустой.")
+            if price != product_price(old, price_col):
+                try:
+                    old_price=layouts.price_text(product_price(old, price_col))
+                except ValueError:
+                    old_price=None
+                if price != old_price:
+                    new["cells"][price_col]=price
         if new!=old:
             items[index]=new
             await conn.execute("UPDATE procurement_suppliers SET items=$2::jsonb WHERE id=$1",sid,json.dumps(items))
@@ -455,7 +478,7 @@ async def operation(conn, actor, action, body, *, from_portal=False):
             JOIN procurement_batches b ON b.id=o.batch_id
             WHERE o.supplier_id=$1 AND o.delivery_date=$2 AND o.restaurant_key=$3""", sid, day, key)
         if action == "form":
-            return {"catalog":public_catalog(json.loads(order["catalog"]) if order else catalog, blocked),
+            return {"catalog":public_catalog(json.loads(order["catalog"]) if order else catalog, blocked, layout),
                     "version":catalog_version(catalog),
                     "locked":bool(order or final or past),
                     "submitted":bool(order), "finalized":final, "past":past,
@@ -482,7 +505,7 @@ async def operation(conn, actor, action, body, *, from_portal=False):
     revision = record["revision"] if record else 0
     unmapped = [order["name"] for _,order,site in layouts.placements(orders,layout) if not site] if layout else []
     if action == "summary":
-        return {"catalog":public_catalog(catalog,blocked), "orders":orders, "totals":totals(orders),
+        return {"catalog":public_catalog(catalog,blocked,layout), "orders":orders, "totals":totals(orders),
                 "missing":missing,"unmapped":unmapped,"revision":revision,"finalized":final,
                 "shared":bool(record and record["shared_at"])}
     if action == "export":

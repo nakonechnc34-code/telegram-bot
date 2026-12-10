@@ -110,7 +110,7 @@ function items(catalog,values,locked,allowReduce=false){
   for(const item of catalog){
     const row=el("div",undefined,"li qty"), desc=el("span",item.name);
     desc.append(el("small",[item.unit||"Единица не указана в бланке",
-      Object.hasOwn(item,"article")?item.article:item.sku].filter(Boolean).join(" · ")));
+      Object.hasOwn(item,"article")?item.article:item.sku,item.price?item.price.replace(".",",")+" ₽":""].filter(Boolean).join(" · ")));
     if(item.blocked)desc.append(el("small","Временно заблокирован","blocked-label"));
     const input=el("input");input.inputMode="decimal";input.maxLength=10;input.pattern="[0-9]{1,6}([.,][0-9]{1,3})?";input.placeholder="0";
     const raw=Object.hasOwn(values,item.sku)?values[item.sku]:"";
@@ -338,7 +338,8 @@ function templateControls(){
       },"Колонки ресторанов настроены.",false),"primary");
       section.append(save);detail.append(section);
     }
-    const products=el("details",undefined,"subpanel");products.append(el("summary","Карточки товаров · "+s.items.length));
+    const products=el("details",undefined,"subpanel");products.append(el("summary","Карточки товаров · "+s.items.length),
+      el("p","Открой товар, чтобы изменить его карточку. Уже начатые заказы сохранят прежние данные.","muted"));
     const search=el("input");search.type="search";search.placeholder="Найти по названию или артикулу";
     products.append(field("Поиск по каталогу",search));detail.append(products);
     const list=el("div");products.append(list);
@@ -351,10 +352,13 @@ function templateControls(){
         const title=el("input");title.value=row.name;title.maxLength=160;
         const article=el("input");article.value=row.article??row.sku;article.maxLength=40;
         const unit=el("input");unit.value=row.unit;unit.maxLength=32;
+        const price=Object.hasOwn(row,"price")?el("input"):null;
+        if(price){price.defaultValue=row.price.replace(".",",");price.inputMode="decimal";price.maxLength=12;price.placeholder="Не указана";}
         const check=el("input");check.type="checkbox";check.checked=!!row.hidden;
         const hide=el("label",undefined,"check");hide.append(check,el("span","Скрыть из новых заказов"));
         const b=button("Сохранить карточку",()=>mutate(b,async()=>{
-          await api("configure",{action:"edit_item",...base,sku:row.sku,name:title.value,article:article.value,unit:unit.value,hidden:check.checked});
+          await api("configure",{action:"edit_item",...base,sku:row.sku,name:title.value,article:article.value,unit:unit.value,hidden:check.checked,
+            ...(price&&price.value!==price.defaultValue?{price:price.value}:{})});
           await loadEditor();
         },"Карточка сохранена для новых заказов.",false),"primary");
         const stop=button(row.blocked?"Разблокировать позицию":"Временно заблокировать",()=>{
@@ -364,7 +368,9 @@ function templateControls(){
           },row.blocked?"Позиция снова доступна.":"Позиция заблокирована. Отправленные заказы сохранены.",false);
         },"outline");
         const actions=el("div",undefined,"actions");actions.append(b,stop);
-        rowBox.append(field("Название товара",title),field("Артикул",article),field("Единица",unit),hide,actions);
+        rowBox.append(field("Название товара",title),field("Артикул",article),field("Единица",unit));
+        if(price)rowBox.append(field("Цена, ₽",price));
+        rowBox.append(hide,actions);
         list.append(rowBox);
       }
     }

@@ -143,6 +143,10 @@ def test_real_http_postgres_workflow():
                         await send(1,"configure",{"action":"revoke","supplier":sup,"id":accounts[0]["id"]})
                         await send(a,"supplier",base,401)
                         package=fixture_package()
+                        template=package["suppliers"][0]
+                        template["headers"].append("Цена")
+                        for item in template["items"]:
+                            item["cells"].append("4.68" if item["sku"]=="same1" else "")
                         preview=await send(1,"configure",{"action":"preview_import","package":package})
                         assert preview==[{"name":"Тестовый бланк","active":2,"hidden":1,"without_unit":1}]
                         assert not await send(1,"configure",{"action":"templates"})
@@ -153,6 +157,7 @@ def test_real_http_postgres_workflow():
                         await send(1,"configure",{"action":"bind","supplier":sup2,"template_id":tid,"version":cat["version"]})
                         cat=await send(1,"configure",{"action":"catalog","supplier":sup2})
                         assert cat["template_id"]==tid and len(cat["items"])==3
+                        assert cat["items"][0]["price"]=="4.68"
                         await send(1,"configure",{"action":"map_restaurants","supplier":sup2,"version":cat["version"],"restaurants":["a","a"]},400)
                         await send(1,"configure",{"action":"map_restaurants","supplier":sup2,"version":cat["version"],"restaurants":["a","closed"]},400)
                         await send(1,"configure",{"action":"map_restaurants","supplier":sup2,"version":cat["version"],"restaurants":["a","b"]})
@@ -164,26 +169,30 @@ def test_real_http_postgres_workflow():
                         form=await send(3,"form",{**base2,"restaurant":"a"})
                         await send(3,"submit",{**base2,"restaurant":"a","version":form["version"],"quantities":{"same1":"2к"}})
                         update={"action":"edit_item","supplier":sup2,"version":cat["version"],"sku":"same1",
-                                "name":"Новый товар","unit":"шт","article":"010","hidden":False}
+                                "name":"Новый товар","unit":"шт","article":"010","hidden":False,"price":"7,5"}
                         await send(2,"configure",update,403)
+                        await send(1,"configure",{**update,"price":"-1"},400)
+                        await send(1,"configure",{**update,"price":"1.234"},400)
                         await send(1,"configure",update)
                         await send(1,"configure",update,409)
                         new=await send(1,"configure",{"action":"catalog","supplier":sup2})
-                        assert new["items"][0]["name"]=="Новый товар"
+                        assert new["items"][0]["name"]=="Новый товар" and new["items"][0]["price"]=="7.50"
                         assert await pool.fetchval("SELECT count(*) FROM procurement_catalog_audit")==1
                         s2=await send(1,"summary",base2)
-                        assert s2["catalog"][0]["name"]=="Товар"
+                        assert s2["catalog"][0]["name"]=="Товар" and s2["catalog"][0]["price"]=="4.68"
                         await send(1,"finalize",{**base2,"revision":s2["revision"],"allow_incomplete":True})
                         binary=await send(1,"export",base2,file=True)
                         xlsx=load_workbook(BytesIO(binary))
                         assert xlsx["Заказ"]["A7"].value=="007"
-                        assert xlsx["Заказ"]["D3"].value=="А"
-                        assert xlsx["Заказ"]["D5"].value=="09:00–13:00"
-                        assert xlsx["Заказ"]["D7"].value=="2к"
+                        assert xlsx["Заказ"]["D7"].value=="4.68"
+                        assert xlsx["Заказ"]["E3"].value=="А"
+                        assert xlsx["Заказ"]["E5"].value=="09:00–13:00"
+                        assert xlsx["Заказ"]["E7"].value=="2к"
                         assert xlsx["Данные ресторанов"]["C2"].value=="Тест ООО"
                         # A batch and a second manager's form already exist when the block is set.
                         future={**base2,"date":(p.today()+p.timedelta(days=1)).isoformat()}
                         form1=await send(3,"form",{**future,"restaurant":"a"})
+                        assert form1["catalog"][0]["price"]=="7.50"
                         await send(3,"submit",{**future,"restaurant":"a","version":form1["version"],"quantities":{"same1":"3 к"}})
                         stale=await send(4,"form",{**future,"restaurant":"b"})
                         current=await send(1,"configure",{"action":"catalog","supplier":sup2})
@@ -288,3 +297,15 @@ def test_export_omits_remarks_without_shifting_the_wrong_values():
     assert s.column_dimensions["A"].width < s.column_dimensions["B"].width
     assert s.column_dimensions["C"].width < 11
     assert not any(c.value=="не должно попасть в файл" for row in s for c in row)
+
+def test_single_price_column_and_fixed_precision_validation():
+    from utils import procurement_layout as layout
+    assert layout.price_column(None) is None
+    assert layout.price_column({"headers":["Код","Товар","Единица","Цена"],"unit_column":3}) == 3
+    assert layout.price_column({"headers":["Код","Товар","Единица","Цена за шт.","Цена за коробку"],"unit_column":3}) is None
+    assert layout.price_text(" 4,6 ") == "4.60"
+    assert layout.price_text("0") == "0.00"
+    assert layout.price_text("") == ""
+    for price in (-1, "-1", "1.001", "=1+2", "1e2", "1 000", "1000000000"):
+        with pytest.raises(ValueError):
+            layout.price_text(price)

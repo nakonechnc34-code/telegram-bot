@@ -244,6 +244,8 @@ summary{cursor:pointer;font-weight:680;min-height:2rem}.grid{display:grid;grid-t
 .tu-matrix-card{padding:0;overflow:hidden;min-width:0}
 .tu-banner,.tu-save{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:9px 13px}
 .tu-banner{background:#faf7f8;border-bottom:1px solid #e6dee1}
+.tu-banner-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+.tu-cancel-order{color:#941f34}
 .tu-banner input{max-width:18rem;min-height:34px}
 .tu-scroller{overflow:auto;max-height:min(65vh,680px);width:100%;overscroll-behavior:contain}
 .tu-scroller:focus-visible{outline:2px solid #9a203b;outline-offset:-2px}

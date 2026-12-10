@@ -193,7 +193,7 @@ async def batch(conn, territory_id, supplier, day, *, create=False, lock=False):
 async def effective(conn, batch_id):
     rows = await conn.fetch("""SELECT o.restaurant_key,o.restaurant_name,o.submitted_at,
         o.original,o.created_by_territory,COALESCE(a.quantities,o.original) AS quantities,
-        a.note,a.saved_at FROM procurement_orders o
+        a.note,a.saved_at,o.cancelled_at FROM procurement_orders o
         LEFT JOIN LATERAL (
           SELECT quantities,note,saved_at FROM procurement_adjustments
           WHERE batch_id=o.batch_id AND restaurant_key=o.restaurant_key ORDER BY revision DESC LIMIT 1
@@ -201,7 +201,8 @@ async def effective(conn, batch_id):
         WHERE o.batch_id=$1 ORDER BY o.restaurant_name,o.restaurant_key""", batch_id)
     return [{"key":row["restaurant_key"],"name":row["restaurant_name"],
              "submitted_at":iso(row["submitted_at"]), "original":json.loads(row["original"]),
-             "quantities":json.loads(row["quantities"]), "note":row["note"],
+             "quantities":{} if row["cancelled_at"] else json.loads(row["quantities"]), "note":row["note"],
+             "cancelled":bool(row["cancelled_at"]),
              "adjusted_at":iso(row["saved_at"]),"created_by_territory":row["created_by_territory"]} for row in rows]
 
 
@@ -697,7 +698,7 @@ async def restaurant_history(conn, own, body):
     offset = integer(body.get("offset", 0), 0, maximum=100000)
     rows = await conn.fetch("""SELECT o.restaurant_key,o.restaurant_name,o.delivery_date,
             o.supplier_id,s.name AS supplier,b.finalized_at,b.shared_at,b.sent_at,
-            o.original,o.created_by_territory,COALESCE(a.quantities,o.original) AS quantities
+            o.original,o.created_by_territory,o.cancelled_at,COALESCE(a.quantities,o.original) AS quantities
         FROM procurement_orders o
         JOIN procurement_batches b ON b.id=o.batch_id
         JOIN procurement_suppliers s ON s.id=o.supplier_id
@@ -712,7 +713,7 @@ async def restaurant_history(conn, own, body):
     orders = []
     for row in rows[:25]:
         count = len(json.loads(row["quantities"]))
-        status = ("adjusted_empty" if json.loads(row["original"]) else "not_needed") if not count else (
+        status = "cancelled" if row["cancelled_at"] else ("adjusted_empty" if json.loads(row["original"]) else "not_needed") if not count else (
             "sent" if row["sent_at"] else "shared" if row["shared_at"] else
             "approved" if row["finalized_at"] else "submitted")
         orders.append({"restaurant":row["restaurant_key"],"restaurant_name":row["restaurant_name"],
@@ -727,6 +728,16 @@ async def missing_restaurants(conn, territory, supplier, template, day, answered
     assigned = (await assigned_suppliers(conn,template,[r["key"] for r in candidates],day)
                 if template and candidates else {})
     return [dict(r) for r in candidates if assigned.get(r["key"]) in (None,supplier)]
+
+
+async def template_responses(conn, template, day, keys):
+    if not template or not keys:
+        return set()
+    rows = await conn.fetch("""SELECT DISTINCT o.restaurant_key FROM procurement_orders o
+        JOIN procurement_suppliers s ON s.id=o.supplier_id
+        WHERE s.template_id=$1 AND o.delivery_date=$2 AND o.restaurant_key=ANY($3::text[])""",
+        template,day,keys)
+    return {r["restaurant_key"] for r in rows}
 
 
 async def save_territory_matrix(conn, actor, supplier, territory, record, day, body, catalog, orders, blocked):
@@ -744,14 +755,25 @@ async def save_territory_matrix(conn, actor, supplier, territory, record, day, b
     before={o["key"]:o for o in orders}
     pending=[]
     new_keys=[k for k in changes if k not in before]
+    manual=body.get("manual_restaurants",[])
+    if not isinstance(manual,list) or any(not isinstance(key,str) for key in manual):
+        raise ValueError()
+    manual=set(manual)
+    if (manual and not supplier["template_id"]) or not manual <= set(new_keys):
+        raise ValueError()
+    recorded=await template_responses(conn,supplier["template_id"],day,list(manual))
     routing=(await assigned_suppliers(conn,supplier["template_id"],new_keys,day)
              if supplier["template_id"] and new_keys else {})
     for key, raw in changes.items():
+        if before.get(key,{}).get("cancelled"):
+            raise conflict("Отменённый заказ нельзя редактировать.")
         previous=before.get(key,{}).get("quantities",{})
         vals=quantities(raw,catalog)
         if vals==previous:
             continue
-        if key not in before and routing.get(key) not in (None,supplier["id"]):
+        if key in manual and key in recorded:
+            raise conflict("У ресторана «"+own[key]["name"]+"» уже есть заказ или отметка по этому бланку на эту дату.")
+        if key not in before and key not in manual and routing.get(key) not in (None,supplier["id"]):
             raise conflict("У ресторана «"+own[key]["name"]+"» на эту дату другой поставщик.")
         enforce_item_blocks(vals,blocked,catalog,previous)
         pending.append((key,vals))
@@ -772,6 +794,28 @@ async def save_territory_matrix(conn, actor, supplier, territory, record, day, b
     await conn.execute("""UPDATE procurement_batches SET revision=$2,finalized_at=NULL,final_snapshot=NULL
                           WHERE id=$1""",record["id"],revision)
     return {"ok":True,"changed":True,"revision":revision}
+
+
+async def cancel_restaurant_order(conn, actor, territory, record, orders, body):
+    key=text(body["restaurant"],200)
+    if not any(r["key"]==key for r in territory):
+        raise denied()
+    order=next((o for o in orders if o["key"]==key),None)
+    if not order:
+        raise OrderError("У ресторана нет заказа в этом бланке.",404)
+    if order["cancelled"]:
+        return {"ok":True,"changed":False}
+    if integer(body["revision"],0)!=record["revision"]:
+        raise conflict("Бланк уже изменился. Откройте его заново перед отменой.")
+    dispatched=bool(record["shared_at"] or record["sent_at"])
+    if dispatched and body.get("confirm_dispatched") is not True:
+        raise conflict("Бланк уже передали. Подтвердите отмену только в WOKKER.")
+    await conn.execute("""UPDATE procurement_orders SET cancelled_at=now(),cancelled_by=$3
+        WHERE batch_id=$1 AND restaurant_key=$2""",record["id"],key,actor)
+    # Once shared or sent, the exact received version must stay reproducible.
+    await conn.execute("UPDATE procurement_batches SET revision=revision+1"+
+                       ("" if dispatched else ",finalized_at=NULL,final_snapshot=NULL")+" WHERE id=$1",record["id"])
+    return {"ok":True,"changed":True}
 
 
 async def move_delivery(conn, actor, supplier, territory, record, day, body, orders):
@@ -826,7 +870,10 @@ async def territory_queue(conn, actor, body, territory):
         SELECT b.id,b.supplier_id,s.name AS supplier,s.template_id,COALESCE(t.name,s.name) AS template_name,
             b.delivery_date,s.archived_at,
             CASE WHEN b.sent_at IS NOT NULL THEN 'sent' WHEN b.shared_at IS NOT NULL THEN 'shared'
-                 WHEN b.finalized_at IS NOT NULL THEN 'approved' ELSE 'submitted' END AS status
+                 WHEN b.finalized_at IS NOT NULL THEN 'approved'
+                 WHEN NOT EXISTS (SELECT 1 FROM procurement_orders o
+                     WHERE o.batch_id=b.id AND o.cancelled_at IS NULL) THEN 'cancelled'
+                 ELSE 'submitted' END AS status
         FROM procurement_batches b JOIN procurement_suppliers s ON s.id=b.supplier_id
         LEFT JOIN procurement_templates t ON t.id=s.template_id
         WHERE b.territory_id=$1 AND ($4='' OR strpos(lower(s.name),lower($4))>0
@@ -885,7 +932,7 @@ async def operation(conn, actor, action, body, *, from_portal=False):
         # Taking share locks on all restaurants here would deadlock simultaneous writes.
         await conn.fetchval("SELECT user_id FROM users WHERE user_id=$1 FOR SHARE",actor)
     configure, territory, own = await access(
-        conn, actor, lock=action in {"submit","adjust","finalize","share","mark_sent","configure","matrix_save","move_delivery","matrix_send"},
+        conn, actor, lock=action in {"submit","adjust","finalize","share","mark_sent","configure","matrix_save","move_delivery","matrix_send","cancel_restaurant_order"},
         from_portal=from_portal)
     if action == "setup":
         if not (configure or territory or own):
@@ -951,6 +998,10 @@ async def operation(conn, actor, action, body, *, from_portal=False):
            " FOR SHARE" if action in ("submit","adjust","matrix_send") else ""), sid)
     if not supplier:
         raise OrderError("Поставщик не найден.", 404)
+    if supplier["template_id"] and action in ("submit","matrix_save","move_delivery"):
+        # Serialize writes across companies that share a template. A manual addition
+        # and a simultaneous submit or delivery move must not create two responses.
+        await conn.execute("SELECT pg_advisory_xact_lock(17462308,$1::integer)",supplier["template_id"])
     if action in ("form","submit"):
         assigned = (await assigned_suppliers(conn,supplier["template_id"],[key],day)).get(key) if supplier["template_id"] else None
         if supplier["archived_at"] or assigned not in (None,sid):
@@ -960,14 +1011,14 @@ async def operation(conn, actor, action, body, *, from_portal=False):
                 raise denied()
     blocked = await active_blocks(conn,sid) if action in ("form","summary","submit","adjust","matrix_save") else set()
     record = await batch(conn, territory_id, supplier, day, create=action=="submit",
-                         lock=action in {"submit","adjust","finalize","share","mark_sent","matrix_save","move_delivery","matrix_send"})
+                         lock=action in {"submit","adjust","finalize","share","mark_sent","matrix_save","move_delivery","matrix_send","cancel_restaurant_order"})
     catalog = json.loads(record["catalog"] if record else supplier["items"])
     raw_layout = record["layout"] if record else supplier["layout"]
     layout = json.loads(raw_layout) if raw_layout else None
     final = bool(record and record["finalized_at"])
     past = day < today()
     if action in ("form", "submit"):
-        order = await conn.fetchrow("""SELECT o.original,o.submitted_at,o.created_by_territory,b.catalog,b.layout,b.finalized_at,
+        order = await conn.fetchrow("""SELECT o.original,o.submitted_at,o.created_by_territory,o.cancelled_at,b.catalog,b.layout,b.finalized_at,
             a.quantities,a.saved_at FROM procurement_orders o
             JOIN procurement_batches b ON b.id=o.batch_id
             LEFT JOIN LATERAL (SELECT quantities,saved_at FROM procurement_adjustments
@@ -982,7 +1033,7 @@ async def operation(conn, actor, action, body, *, from_portal=False):
             return {"catalog":public_catalog(show,blocked,visible_layout),
                     "version":catalog_version(visible_catalog),
                     "locked":bool(order or final or past),
-                    "submitted":bool(order), "finalized":bool(order["finalized_at"]) if order else final, "past":past,
+                    "submitted":bool(order), "cancelled":bool(order and order["cancelled_at"]), "finalized":bool(order["finalized_at"]) if order else final, "past":past,
                     "created_by_territory":bool(order and order["created_by_territory"]),
                     "adjusted_by_territory":bool(order and order["saved_at"]),
                     "quantities":json.loads(order["quantities"] or order["original"]) if order else {}}
@@ -1008,7 +1059,10 @@ async def operation(conn, actor, action, body, *, from_portal=False):
         missing = await missing_restaurants(conn,territory,sid,supplier["template_id"],day,
                                             {o["key"] for o in orders})
     revision = record["revision"] if record else 0
-    unmapped = [order["name"] for _,order,site in layouts.placements(orders,layout) if not site] if layout else []
+    active_orders=[o for o in orders if not o["cancelled"]]
+    unmapped = [order["name"] for _,order,site in layouts.placements(active_orders,layout) if not site] if layout else []
+    if action == "cancel_restaurant_order":
+        return await cancel_restaurant_order(conn,actor,territory,record,orders,body)
     if action == "matrix_save":
         return await save_territory_matrix(conn,actor,supplier,territory,record,day,body,catalog,orders,blocked)
     if action == "move_delivery":
@@ -1023,11 +1077,17 @@ async def operation(conn, actor, action, body, *, from_portal=False):
                             sent_at=COALESCE(sent_at,now()),sent_by=COALESCE(sent_by,$2) WHERE id=$1""",record["id"],actor)
         return {"ok":True}
     if action == "summary":
+        editable=not (supplier["archived_at"] or past or record and (record["shared_at"] or record["sent_at"]))
+        addable=[]
+        if editable and supplier["template_id"]:
+            included={r["key"] for r in [*orders,*missing]}
+            candidates=[dict(r) for r in territory if r["key"] not in included]
+            recorded=await template_responses(conn,supplier["template_id"],day,[r["key"] for r in candidates])
+            addable=[r for r in candidates if r["key"] not in recorded]
         return {"catalog":public_catalog(catalog,blocked,layout), "orders":orders, "totals":totals(orders),
                 "missing":missing,"unmapped":unmapped,"revision":revision,"finalized":final,
                 "shared":bool(record and record["shared_at"]), "sent":bool(record and record["sent_at"]),
-                "editable":not (supplier["archived_at"] or past or record and (record["shared_at"] or record["sent_at"])),
-                "has_batch":bool(record)}
+                "editable":editable,"addable_restaurants":addable,"has_batch":bool(record)}
     if action == "export":
         if not final:
             raise conflict("Сначала утвердите сводную.")
@@ -1055,6 +1115,8 @@ async def operation(conn, actor, action, body, *, from_portal=False):
         current = next((row for row in orders if row["key"]==key),None)
         if current is None:
             raise OrderError("Ресторан ещё не передал заказ.", 404)
+        if current["cancelled"]:
+            raise conflict("Отменённый заказ нельзя редактировать.")
         values = quantities(body["quantities"], catalog)
         enforce_item_blocks(values,blocked,catalog,current["quantities"])
         note = text(body["note"], 300)
@@ -1066,7 +1128,7 @@ async def operation(conn, actor, action, body, *, from_portal=False):
     elif action == "finalize":
         if body.get("matrix") is True and (past or supplier["archived_at"]):
             raise conflict("Этот бланк доступен только для просмотра.")
-        if not orders or body.get("matrix") is True and not any(o["quantities"] for o in orders):
+        if not active_orders or body.get("matrix") is True and not any(o["quantities"] for o in active_orders):
             raise OrderError("Нет заказанных позиций.")
         if missing and body.get("allow_incomplete") is not True:
             raise conflict("Не все рестораны отправили заказ. Подтвердите неполную сводную.")
@@ -1081,7 +1143,7 @@ async def operation(conn, actor, action, body, *, from_portal=False):
                     WHERE {ACTIVE} AND r.territory_manager_id=$1 AND r.key=ANY($2::text[])""",
                     territory_id,issued)
             routing={r["key"]:{f:r[f] or "" for f in ("name","address","legal","phone","window")} for r in rows}
-        snap = {"catalog":catalog,"orders":external(orders),"totals":totals(orders),
+        snap = {"catalog":catalog,"orders":external(active_orders),"totals":totals(active_orders),
                 "layout":layout,"order_day":today().isoformat(),"routing":routing}
         await conn.execute("""UPDATE procurement_batches SET revision=revision+1,
                      final_snapshot=$2::jsonb,finalized_at=now() WHERE id=$1""", record["id"], json.dumps(snap))
@@ -1092,7 +1154,7 @@ async def operation(conn, actor, action, body, *, from_portal=False):
 
 ACTIONS = {"setup","form","submit","summary","adjust","finalize","export",
            "supplier","supplier_export","configure","share","history","mark_sent","supplier_routes","save_supplier_routes","supplier_choices","territory_queue",
-           "matrix_save","move_delivery","matrix_send"}
+           "matrix_save","move_delivery","matrix_send","cancel_restaurant_order"}
 
 
 @routes.post("/api/orders/{action}")

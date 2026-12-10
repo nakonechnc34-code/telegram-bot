@@ -222,22 +222,29 @@ def test_real_http_postgres_workflow():
                         s2=await send(1,"summary",base2)
                         assert s2["catalog"][0]["name"]=="Товар" and s2["catalog"][0]["price"]=="4.68"
                         await send(1,"finalize",{**base2,"revision":s2["revision"],"allow_incomplete":True})
-                        # A pre-release approved form may be downloaded in the new presentation
-                        # until dispatch; dispatch freezes it for subsequent downloads.
-                        await pool.execute("UPDATE procurement_batches SET final_snapshot=final_snapshot-'header_contacts' WHERE supplier_id=$1",sup2)
+                        # Receiving is entered/changed in the restaurant directory after approval.
+                        # Model an existing approval with no stored hours as in the reported case.
+                        await pool.execute("""UPDATE procurement_batches
+                            SET final_snapshot=jsonb_set(final_snapshot-'header_contacts','{routing,a,window}','""'::jsonb)
+                            WHERE supplier_id=$1""",sup2)
+                        await pool.execute("UPDATE procurement_receiving SET window_text='10:00–14:00' WHERE restaurant_key='a'")
                         binary=await send(1,"export",base2,file=True)
                         xlsx=load_workbook(BytesIO(binary))
                         assert xlsx["Заказ"]["A8"].value=="007"
                         assert xlsx["Заказ"]["D8"].value=="4.68"
                         assert xlsx["Заказ"]["E3"].value=="А"
-                        assert [xlsx["Заказ"][f"E{row}"].value for row in (4,5,6)]==["Новый адрес","09:00–13:00","НОВЫЙ"]
+                        assert [xlsx["Заказ"][f"E{row}"].value for row in (4,5,6)]==["Новый адрес","10:00–14:00","НОВЫЙ"]
+                        assert await pool.fetchval("SELECT final_snapshot #>> '{routing,a,window}' FROM procurement_batches WHERE supplier_id=$1",sup2)==""
                         assert xlsx["Заказ"]["E8"].value=="2к"
                         assert xlsx.sheetnames==["Заказ"]
+                        await pool.execute("UPDATE procurement_receiving SET window_text='11:00–15:00' WHERE restaurant_key='a'")
                         await send(1,"mark_sent",base2)
+                        assert await pool.fetchval("SELECT final_snapshot #>> '{routing,a,window}' FROM procurement_batches WHERE supplier_id=$1",sup2)=="11:00–15:00"
                         assert await pool.fetchval("SELECT final_snapshot->>'header_contacts' FROM procurement_batches WHERE supplier_id=$1",sup2)=="true"
                         await pool.execute("UPDATE restaurants SET address='Изменённый адрес' WHERE key='a'")
+                        await pool.execute("UPDATE procurement_receiving SET window_text='12:00–16:00' WHERE restaurant_key='a'")
                         latest=load_workbook(BytesIO(await send(1,"export",base2,file=True)))["Заказ"]
-                        assert latest["E4"].value=="Новый адрес" and latest["E8"].value=="2к"
+                        assert latest["E4"].value=="Новый адрес" and latest["E5"].value=="11:00–15:00" and latest["E8"].value=="2к"
                         # Historical sent order without the format marker still renders as sent.
                         await pool.execute("UPDATE procurement_batches SET final_snapshot=final_snapshot-'header_contacts' WHERE supplier_id=$1",sup2)
                         historical=load_workbook(BytesIO(await send(1,"export",base2,file=True)))["Заказ"]

@@ -1098,50 +1098,99 @@ async function productsPanel(seq){
       draw();
     }catch(e){if(requestId===revision&&seq===loadSeq){result.replaceChildren(button("Повторить",refresh));err(e);}}
   }
-  function draw(){
-    if(!catalog)return;
-    const q=search.value.trim().toLocaleLowerCase("ru");
-    const allowed=row=>!row.blocked&&!row.hidden;
-    const total=catalog.items.length, visible=catalog.items.filter(allowed).length, blocked=catalog.items.filter(x=>x.blocked).length,hidden=total-visible-blocked;
-    const options=[["all","Все",total],["live","В бланке",visible],["blocked","Заблокированы",blocked]];
-    if(hidden||state==="hidden")options.push(["hidden","Скрытые",hidden]);
-    filters.replaceChildren(...options.map(([k,label,n])=>{
-      const b=button(label,()=>{state=k;draw();filters.querySelector('[aria-pressed=true]')?.focus();});
-      b.append(el("small",String(n)));b.setAttribute("aria-pressed",String(state===k));return b;
-    }));
+  const allowed=row=>!row.blocked&&!row.hidden;
+  function matches(row,q){
+    return (state==="all"||(state==="live"&&allowed(row))||(state==="blocked"&&row.blocked)||(state==="hidden"&&row.hidden&&!row.blocked))
+      &&(!q||(row.name+" "+(row.article??row.sku)).toLocaleLowerCase("ru").includes(q)||String(row.row)===q);
+  }
+  function updateCounts(){
+    const total=catalog.items.length, visible=catalog.items.filter(allowed).length;
+    const blocked=catalog.items.filter(x=>x.blocked).length, hidden=total-visible-blocked;
+    for(const [k,label,n] of [["all","Все",total],["live","В бланке",visible],["blocked","Заблокированы",blocked],["hidden","Скрытые",hidden]]){
+      let b=filters.querySelector('[data-filter="'+k+'"]');
+      if(!b){
+        b=button(label,()=>{state=k;draw();});
+        b.dataset.filter=k;b.append(el("small"));filters.append(b);
+      }
+      b.hidden=k==="hidden"&&!hidden&&state!=="hidden";
+      b.querySelector("small").textContent=String(n);
+      b.setAttribute("aria-pressed",String(state===k));
+    }
     foot.textContent="В новом бланке: "+visible+" из "+total+". Блокировка действует для всех ресторанов этого поставщика.";
-    const rows=catalog.items.filter(r=>(state==="all"||(state==="live"&&allowed(r))||(state==="blocked"&&r.blocked)||(state==="hidden"&&r.hidden&&!r.blocked))
-      &&(!q||(r.name+" "+(r.article??r.sku)).toLocaleLowerCase("ru").includes(q)||String(r.row)===q));
-    if(!rows.length){result.replaceChildren(el("p","Ничего не найдено.","muted products-empty"));return;}
+  }
+  function productTable(){
     const table=el("table",undefined,"products-table");
     const cols=el("colgroup");
     for(const k of ["name","article","unit","row","state","actions"])cols.append(el("col",undefined,"products-col-"+k));
     const head=el("thead"), hr=el("tr");
     for(const label of ["Товар","Артикул","Единица","Строка Excel","В бланке","Действия"]){const th=el("th",label);th.scope="col";hr.append(th);}
-    head.append(hr);
-    const body=el("tbody");
+    head.append(hr);table.append(cols,head,el("tbody"));
+    const blank=el("p","Ничего не найдено.","muted products-empty");
+    result.replaceChildren(table,blank);
+    return table;
+  }
+  function setRowState(line,row){
+    const status=line.querySelector("[data-product-state]"), toggle=line.querySelector("[data-sku-action]");
+    status.replaceChildren(statusChip(row.blocked?"Заблокирован":row.hidden?"Скрыт":"Доступен",row.blocked?"waiting":row.hidden?"neutral":"sent"));
+    const verb=row.blocked?"Разблокировать":"Заблокировать";
+    toggle.textContent=verb;toggle.setAttribute("aria-label",verb+": "+row.name);
+  }
+  function makeProductRow(row){
+    const line=el("tr"), name=el("td"), edit=button(row.name,()=>openCard(row),"bare products-name");
+    name.append(edit);line.dataset.sku=row.sku;
+    const attr=(label,value)=>{const td=el("td");td.dataset.title=label;if(typeof value==="string")td.textContent=value;else td.append(value);return td;};
+    const status=el("td");status.dataset.productState="";
+    const actions=el("td"), group=el("div",undefined,"products-actions");
+    const pencil=button("",()=>openCard(row),"outline");pencil.setAttribute("aria-label","Редактировать: "+row.name);pencil.append(icon("edit"));
+    const toggle=button("",()=>{
+      if(pending||!catalog)return;
+      const focus=document.activeElement===toggle;
+      const adjacent=(line.nextElementSibling||line.previousElementSibling)?.querySelector("[data-sku-action]");
+      mutate(toggle,async()=>{
+        const saved=await api("configure",{action:"set_block",supplier:active.id,version:catalog.version,sku:row.sku,blocked:!row.blocked});
+        applySaved(saved,false);
+        if(focus)requestAnimationFrame(()=>{
+          if(!catalog||seq!==loadSeq||!(document.activeElement===document.body||document.activeElement===toggle))return;
+          const target=toggle.isConnected?toggle:(adjacent?.isConnected?adjacent:filters.querySelector('[aria-pressed=true]'));
+          target?.focus({preventScroll:true});
+        });
+      },row.blocked?(row.hidden?"Блокировка снята. Товар по-прежнему скрыт в карточке.":"Товар снова доступен ресторанам поставщика."):"Товар скрыт из новых бланков поставщика.",false);
+    },"outline products-toggle");
+    toggle.dataset.skuAction=row.sku;group.append(pencil,toggle);actions.append(group);
+    line.append(name,attr("Артикул",row.article??row.sku),attr("Единица",statusChip(row.unit||"Выбор единицы","neutral")),
+      attr("Строка Excel",String(row.row??"—")),status,actions);
+    setRowState(line,row);return line;
+  }
+  function draw(changed=null, replace=false){
+    if(!catalog)return;
+    const q=search.value.trim().toLocaleLowerCase("ru");
+    updateCounts();
+    const rows=catalog.items.filter(r=>matches(r,q));
+    const table=result.querySelector("table")||productTable(), body=table.tBodies[0];
+    const previous=new Map([...body.rows].map(line=>[line.dataset.sku,line]));
+    const needed=new Set(rows.map(r=>r.sku));
+    for(const line of previous.values())if(!needed.has(line.dataset.sku))line.remove();
+    let cursor=body.firstElementChild;
     for(const row of rows){
-      const line=el("tr"), name=el("td"), edit=button(row.name,()=>openCard(row),"bare products-name");
-      name.append(edit);
-      const attr=(label,value)=>{const td=el("td");td.dataset.title=label;if(typeof value==="string")td.textContent=value;else td.append(value);return td;};
-      const status=el("td");status.append(statusChip(row.blocked?"Заблокирован":row.hidden?"Скрыт":"Доступен",row.blocked?"waiting":row.hidden?"neutral":"sent"));
-      const actions=el("td"), group=el("div",undefined,"products-actions");
-      const pencil=button("",()=>openCard(row),"outline");pencil.setAttribute("aria-label","Редактировать: "+row.name);pencil.append(icon("edit"));
-      const verb=row.blocked?"Разблокировать":"Заблокировать";
-      const toggle=button(verb,()=>{
-        if(pending||!catalog)return;
-        mutate(toggle,async()=>{
-          await api("configure",{action:"set_block",supplier:active.id,version:catalog.version,sku:row.sku,blocked:!row.blocked});
-          await refresh();
-          [...result.querySelectorAll("[data-sku-action]")].find(b=>b.dataset.skuAction===row.sku)?.focus();
-        },row.blocked?(row.hidden?"Блокировка снята. Товар по-прежнему скрыт в карточке.":"Товар снова доступен ресторанам поставщика."):"Товар скрыт из новых бланков поставщика.",false);
-      },"outline products-toggle");
-      toggle.dataset.skuAction=row.sku;toggle.setAttribute("aria-label",verb+": "+row.name);
-      group.append(pencil,toggle);actions.append(group);
-      line.append(name,attr("Артикул",row.article??row.sku),attr("Единица",statusChip(row.unit||"Выбор единицы","neutral")),
-        attr("Строка Excel",String(row.row??"—")),status,actions);body.append(line);
+      const old=previous.get(row.sku);
+      let line=old||makeProductRow(row);
+      if(old&&row.sku===changed){
+        if(replace){line=makeProductRow(row);old.replaceWith(line);if(cursor===old)cursor=line;}
+        else setRowState(line,row);
+      }
+      if(line!==cursor)body.insertBefore(line,cursor);
+      cursor=line.nextElementSibling;
     }
-    table.append(cols,head,body);result.replaceChildren(table);
+    table.hidden=!rows.length;result.querySelector(".products-empty").hidden=!!rows.length;
+  }
+  function applySaved(saved,replace){
+    if(!saved?.item||!saved.version)throw Error("Не удалось получить подтверждение сохранения. Открой каталог заново.");
+    const existing=catalog.items.find(r=>r.sku===saved.item.sku);
+    if(existing)Object.assign(existing,saved.item);
+    else catalog.items.push(saved.item);
+    if(replace&&catalog.excel)catalog.items.sort((a,b)=>a.row-b.row);
+    catalog.version=saved.version;
+    draw(saved.item.sku,replace);
   }
   function openCard(row=null){
     if(!catalog||pending)return;
@@ -1180,14 +1229,12 @@ async function productsPanel(seq){
       if(excel&&(!row||excel.valueAsNumber!==row.row))payload.row=excel.valueAsNumber;
       if(price&&price.value!==price.defaultValue)payload.price=price.value;
       dialogSave(save,error,dialog,async()=>{
-        await api("configure",payload);
-        // Keep the new or updated row reachable if the old filter would hide it.
-        state="all";search.value=title.value.trim();await refresh();
+        const saved=await api("configure",payload);
+        applySaved(saved,true);
       },row?(payload.row?"Строка Excel изменена для новых заказов.":"Карточка сохранена для новых заказов."):"Товар добавлен в бланк.",false);
     };
   }
-  search.oninput=drawRowsSafe;
-  function drawRowsSafe(){if(!pending)draw();}
+  search.oninput=()=>draw();
   await refresh();
 }
 

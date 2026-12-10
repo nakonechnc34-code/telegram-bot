@@ -238,7 +238,9 @@ def test_real_http_postgres_workflow():
                         current=await send(1,"configure",{"action":"catalog","supplier":sup2})
                         stop={"action":"set_block","supplier":sup2,"sku":"same1","version":current["version"],"blocked":True}
                         await send(4,"configure",stop,403)
-                        await send(1,"configure",stop)
+                        blocked_card=await send(1,"configure",stop)
+                        assert blocked_card["ok"] and blocked_card["item"]["sku"]=="same1"
+                        assert blocked_card["item"]["blocked"] is True and blocked_card["version"]!=stop["version"]
                         await send(1,"configure",stop,409)
                         fresh=await send(4,"form",{**future,"restaurant":"b"})
                         assert "same1" not in {r["sku"] for r in fresh["catalog"]}
@@ -253,7 +255,10 @@ def test_real_http_postgres_workflow():
                         sum3=await send(1,"summary",future)
                         assert sum3["orders"][0]["original"]=={"same1":"3 к"} and sum3["totals"]=={"same1":"2 к"}
                         current=await send(1,"configure",{"action":"catalog","supplier":sup2})
-                        await send(1,"configure",{**stop,"version":current["version"],"blocked":False})
+                        assert current["version"]==blocked_card["version"]
+                        unblocked=await send(1,"configure",{**stop,"version":blocked_card["version"],"blocked":False})
+                        assert unblocked["item"]["blocked"] is False
+                        assert unblocked["version"]==stop["version"]
                         await send(4,"submit",{**future,"restaurant":"b","version":stale["version"],"quantities":{"same1":"2 к"}})
                         sum3=await send(1,"summary",future)
                         assert sum3["totals"]=={"same1":"4 к"}

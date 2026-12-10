@@ -430,3 +430,55 @@ test('mobile shift manager orders for a selected restaurant without losing unsub
   await expect(quantity).toHaveValue('4.5');
   await expect(page.getByRole('button',{name:'Передать заказ',exact:true})).toHaveCount(0);
 });
+
+test('product blocking updates the affected row without refetching or moving the catalogue',async({page})=>{
+  await login(page,'ord01');
+  await page.getByRole('button',{name:'Поставщики',exact:true}).click();
+  await page.getByText('+ Добавить компанию',{exact:true}).click();
+  await page.getByText('Создать поставщика вручную',{exact:true}).click();
+  await page.getByLabel('Название',{exact:true}).fill('Проверка прокрутки товаров');
+  await page.getByLabel('Бланк:').fill(Array.from({length:32},(_,i)=>'ROW-'+(i+1)+' | Позиция '+(i+1)+' | кг').join('\n'));
+  await page.getByRole('button',{name:'Создать поставщика'}).click();
+  await expect(page.getByRole('status')).toHaveText('Поставщик и бланк созданы.');
+  await page.getByRole('button',{name:'Товары',exact:true}).click();
+  const catalogReads=[];
+  page.on('request',req=>{
+    if(req.url().endsWith('/api/orders/configure')&&req.postDataJSON()?.action==='catalog')catalogReads.push(req.url());
+  });
+  await page.getByRole('button',{name:'Проверка прокрутки товаров',exact:true}).click();
+  const search=page.getByRole('searchbox',{name:'Поиск товаров',exact:true});
+  await search.fill('Позиция');
+  const target=page.getByRole('button',{name:'Заблокировать: Позиция 18',exact:true});
+  const letThrough=page.getByRole('button',{name:'Разблокировать: Позиция 18',exact:true});
+  const neighbor=page.locator('tr[data-sku="ROW-17"]');
+  await expect(target).toBeVisible();
+  await page.setViewportSize({width:390,height:720});
+  await target.scrollIntoViewIfNeeded();
+  await page.evaluate(()=>{
+    window.savedCatalogue=document.querySelector('.products-table');
+    window.savedNeighbor=document.querySelector('tr[data-sku="ROW-17"]');
+    window.savedProduct=document.querySelector('tr[data-sku="ROW-18"]');
+  });
+  const position=await page.evaluate(()=>window.scrollY);
+  expect(position).toBeGreaterThan(100);
+  const oldReads=catalogReads.length;
+  for(const [action,next] of [[target,letThrough],[letThrough,target]]){
+    await action.click();
+    await expect(next).toBeVisible();
+    await expect(next).toBeEnabled();
+    await expect(search).toHaveValue('Позиция');
+    expect(await page.evaluate(()=>window.savedCatalogue===document.querySelector('.products-table')&&
+      window.savedNeighbor===document.querySelector('tr[data-sku="ROW-17"]')&&
+      window.savedProduct===document.querySelector('tr[data-sku="ROW-18"]'))).toBe(true);
+    expect(Math.abs(await page.evaluate(()=>window.scrollY)-position)).toBeLessThan(3);
+  }
+  await page.getByRole('button',{name:/^В бланке/}).click();
+  await target.scrollIntoViewIfNeeded();
+  await target.click();
+  await expect(target).toHaveCount(0);
+  await expect(page.getByRole('button',{name:/^В бланке/})).toHaveAttribute('aria-pressed','true');
+  await expect(search).toHaveValue('Позиция');
+  await expect(neighbor).toBeVisible();
+  expect(await page.evaluate(()=>window.savedNeighbor===document.querySelector('tr[data-sku="ROW-17"]'))).toBe(true);
+  expect(catalogReads).toHaveLength(oldReads);
+});

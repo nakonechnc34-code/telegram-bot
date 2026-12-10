@@ -399,7 +399,18 @@ async def _configure(conn, actor, body):
         layout=json.loads(supplier["layout"]) if supplier["layout"] else None
         blocked=await active_blocks(conn,sid)
         price_col=layouts.price_column(layout)
-        version=catalog_version([items,layout,supplier["name"],supplier["template_id"],sorted(blocked)])
+        def revision():
+            return catalog_version([items,layout,supplier["name"],supplier["template_id"],sorted(blocked)])
+
+        def public_row(row):
+            return {**{k:row[k] for k in ("sku","name","unit","article","hidden","row") if k in row},
+                    "blocked":row["sku"] in blocked,
+                    **({"price":product_price(row,price_col)} if price_col is not None and "cells" in row else {})}
+
+        def saved(row):
+            return {"ok":True,"sku":row["sku"],"item":public_row(row),"version":revision()}
+
+        version=revision()
         if body["action"] == "catalog":
             directory=await conn.fetch(f"SELECT r.key,r.name FROM restaurants r WHERE {ACTIVE} ORDER BY r.name,r.key")
             return {"name":supplier["name"],"template_id":supplier["template_id"],"version":version,
@@ -409,10 +420,7 @@ async def _configure(conn, actor, body):
                     "directory":[dict(r) for r in directory],
                     "sites":[{"name":r["name"],"key":r.get("restaurant_key"),"aliases":r["aliases"]}
                              for r in layout["sites"]] if layout else [],
-                    "items":[{**{k:row[k] for k in ("sku","name","unit","article","hidden","row") if k in row},
-                               "blocked":row["sku"] in blocked,
-                               **({"price":product_price(row, price_col)} if price_col is not None and "cells" in row else {})}
-                             for row in items]}
+                    "items":[public_row(row) for row in items]}
         if body.get("version")!=version:
             raise conflict("Справочник изменился. Откройте настройки заново.")
         if body["action"] == "rename":
@@ -484,7 +492,7 @@ async def _configure(conn, actor, body):
             await conn.execute("""INSERT INTO procurement_catalog_audit
                 (supplier_id,sku,actor_id,old_card,new_card) VALUES ($1,$2,$3,'{}'::jsonb,$4::jsonb)""",
                 sid,sku,actor,json.dumps(new))
-            return {"sku":sku}
+            return saved(new)
         sku=text(body["sku"],40)
         index=next((i for i,row in enumerate(items) if row["sku"]==sku),None)
         if index is None:
@@ -505,7 +513,11 @@ async def _configure(conn, actor, body):
                 await conn.execute("""INSERT INTO procurement_catalog_audit
                     (supplier_id,sku,actor_id,old_card,new_card) VALUES ($1,$2,$3,$4::jsonb,$5::jsonb)""",
                     sid,sku,actor,json.dumps({"blocked":was}),json.dumps({"blocked":state}))
-            return {"ok":True}
+            if state:
+                blocked.add(sku)
+            else:
+                blocked.discard(sku)
+            return saved(old)
 
         new={**old,"name":text(body["name"],160),"unit":layouts.clean(body["unit"],32,empty=True),
              "article":layouts.clean(body["article"],40,empty=True),"hidden":body["hidden"]}
@@ -551,7 +563,7 @@ async def _configure(conn, actor, body):
             await conn.execute("UPDATE procurement_suppliers SET items=$2::jsonb WHERE id=$1",sid,json.dumps(items))
             await conn.execute("""INSERT INTO procurement_catalog_audit (supplier_id,sku,actor_id,old_card,new_card)
                 VALUES ($1,$2,$3,$4::jsonb,$5::jsonb)""",sid,sku,actor,json.dumps(old),json.dumps(new))
-        return {"ok":True}
+        return saved(new)
     if body["action"] == "accounts":
         rows = await conn.fetch("""SELECT id,label,revoked_at FROM procurement_supplier_access
             WHERE supplier_id=$1 ORDER BY id""",sid)

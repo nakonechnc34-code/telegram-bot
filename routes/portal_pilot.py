@@ -120,7 +120,7 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
             from routes.control import control_allowed, is_mystery_guest
             from routes.portal_original import original_links
             connected = original_links(user, connected)
-            if control_allowed(user) and not is_mystery_guest(user):
+            if "control" in modules and control_allowed(user) and not is_mystery_guest(user):
                 mobile_link = {"control_mobile": "/control/mobile"}
         return web.json_response({
             "name": user.get("full_name") or "",

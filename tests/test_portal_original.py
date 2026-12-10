@@ -66,6 +66,9 @@ def test_primary_original_routes_and_distinct_legacy_supplier(monkeypatch):
             account[0] = {**territory, "permissions":{}}
             revoked_view = await (await client.get("/api/portal/workspace",headers=headers)).json()
             assert "control_mobile" not in revoked_view
+            account[0] = {"user_id": 4, "position":"HR", "is_admin":True, "permissions":{}}
+            without_control = await (await client.get("/api/portal/workspace",headers=headers)).json()
+            assert "control_mobile" not in without_control
             account[0] = None
             supplier = await client.get("/orders",headers=headers)
             assert await supplier.text() == "legacy orders"

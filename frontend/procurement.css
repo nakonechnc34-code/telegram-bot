@@ -241,6 +241,7 @@ summary{cursor:pointer;font-weight:680;min-height:2rem}.grid{display:grid;grid-t
 .tu-context{color:#625962;font-size:.86rem}
 .tu-date{border-color:#e8cbd3;color:#922139}
 .tu-actions{margin-left:auto}
+.tu-send-help{flex-basis:100%;text-align:right}
 .tu-matrix-card{padding:0;overflow:hidden;min-width:0}
 .tu-banner,.tu-save{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:9px 13px}
 .tu-banner{background:#faf7f8;border-bottom:1px solid #e6dee1}
@@ -275,6 +276,7 @@ summary{cursor:pointer;font-weight:680;min-height:2rem}.grid{display:grid;grid-t
   .tu-filter-row,.tu-filter-extra,.tu-tabs,.tu-banner,.tu-save{padding-inline:8px}
   .tu-filter-row>label,.tu-filter-extra>label{min-width:6.5rem}
   .tu-actions{margin-left:0}
+  .tu-send-help{text-align:left}
   .tu-actions button{min-height:36px;font-size:.79rem}
   .tu-scroller{max-height:52vh}
   .tu-table .tu-product{min-width:125px;max-width:126px}

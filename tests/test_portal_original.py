@@ -54,6 +54,12 @@ def test_primary_original_routes_and_distinct_legacy_supplier(monkeypatch):
                 if old:
                     moved=await client.get(old+"?next=https://untrusted.invalid",headers=headers,allow_redirects=False)
                     assert moved.status==303 and moved.headers["Location"]==path
+            for screen in ("profile", "directory", "restaurants", "news", "standards"):
+                joined = await client.get("/employer?view=" + screen, headers=headers)
+                assert joined.status == 200 and joined.headers["Cache-Control"] == "no-store"
+                assert "/employee-workspace.js?v=1" in await joined.text()
+            legacy_team = await client.get("/employer?view=team", headers=headers)
+            assert "team-person-dialog" in await legacy_team.text()
             account[0] = worker
             worker_view = await client.get("/api/portal/workspace",headers=headers)
             ordinary = await worker_view.json()

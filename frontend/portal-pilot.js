@@ -62,11 +62,11 @@ const liveForRole = {
   project_lead: new Set(["sales", "control", "orders"]),
 };
 const releasePilot = {
-  profile: false,
+  profile: true,
   personalSummary: false,
   team: false,
-  standards: false,
-  news: false,
+  standards: true,
+  news: true,
   events: false,
 };
 const soon = "Скоро здесь появятся данные";
@@ -220,6 +220,7 @@ async function loadWorkdeskStaff(version, role) {
     }
     if (!releasePilot.news) return;
     const list = node("news-links");
+    list.replaceChildren();
     for (const news of (Array.isArray(staff.news) ? staff.news : []).filter(n => n.status === "published").slice(0, 3)) {
       const row = document.createElement("li");
       row.textContent = news.title || "Новость Wokker";
@@ -278,7 +279,7 @@ async function loadWorkspace() {
       node("workdesk-name").textContent = user.name || "Мой профиль";
       profile.querySelector(".desk-icon").replaceChildren(...iconFor("Кабинет").childNodes);
       profile.hidden = false;
-      if (full || releasePilot.profile) profile.href = "/employer";
+      if (full || releasePilot.profile) profile.href = "/employer?view=profile";
       else {
         profile.setAttribute("aria-disabled", "true");
         node("workdesk-profile-caption").textContent = "Личный кабинет · Скоро";
@@ -294,15 +295,19 @@ async function loadWorkspace() {
         appendTile(resources, "Моя команда", full || releasePilot.team ? "/employer?view=team" : null,
           full || releasePilot.team ? "Сотрудники" : soon);
       }
-      appendTile(resources, "Библиотека стандартов", releasePilot.standards ? "/employer?view=standards" : null, soon);
+      appendTile(resources, "Библиотека стандартов", releasePilot.standards ? "/employer?view=standards" : null, releasePilot.standards ? "Инструкции для работы" : soon);
       if (full || ["employee", "other", "manager"].includes(role)) {
         appendTile(resources, "Рестораны", "/employer?view=directory", "Адреса и телефоны");
       }
       node("workdesk-resources").hidden = false;
     }
-    if (!releasePilot.news) {
+    if (!releasePilot.news || maybe.staff === "/employer") {
       const row = document.createElement("li");
-      row.textContent = "Скоро здесь появятся новости";
+      row.textContent = releasePilot.news ? "Открыть ленту опубликованных новостей" : "Скоро здесь появятся новости";
+      if (releasePilot.news) {
+        node("all-news").href = "/employer?view=news";
+        node("all-news").textContent = "Открыть новости";
+      }
       node("news-links").append(row);
       node("workdesk-news").hidden = false;
       node("workdesk-side").hidden = false;
@@ -329,7 +334,8 @@ async function loadWorkspace() {
     node("workdesk-side").hidden = false;
   }
   if (releasePilot.events && redesigned && ["territory_manager", "hr"].includes(role)) void loadWorkdeskEvents(version, user.connected_modules);
-  if ((releasePilot.news || releasePilot.personalSummary) && redesigned && user.connected_modules?.staff === "/employer") void loadWorkdeskStaff(version, role);
+  if (releasePilot.news && redesigned && user.connected_modules?.staff === "/employer") void loadWorkdeskStaff(version, role);
+
 }
 
 node("login").addEventListener("submit", async event => {

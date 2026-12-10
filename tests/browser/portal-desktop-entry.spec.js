@@ -184,16 +184,17 @@ for (const [role, title] of [
     await page.route('**/api/portal/workspace', route => route.fulfill({
       json:{name:'Тестовый сотрудник', position:title, workdesk_role:role, connected_modules:connected},
     }));
+    await page.route('**/api/portal/employee/workdesk', route => route.fulfill({
+      json:{profile:true,can_see_team:false,personal:null,news:[]},
+    }));
     const suspendedRequests = [];
     page.on('request', r => {if (/\/(employee\/workdesk|workdesk\/events)$/.test(new URL(r.url()).pathname)) suspendedRequests.push(r.url())});
     await page.goto('/');
     await expect(page.getByRole('heading', {name:'Рабочий стол'})).toBeVisible();
     await expect(page.locator('.bar .brand svg path')).toHaveAttribute('d', await page.locator('.entry-smile path').getAttribute('d'));
-    await expect(page.getByRole('link',{name:/Личный кабинет/})).toHaveCount(full?1:0);
-    const standards = page.getByRole('button',{name:/Библиотека стандартов/});
-    await expect(standards).toContainText('Скоро здесь появятся данные');
-    await standards.click();
-    await expect(page.locator('#workdesk-status')).toContainText('скоро здесь появятся данные');
+    await expect(page.getByRole('link',{name:/Личный кабинет/})).toHaveAttribute('href','/employer?view=profile');
+    await expect(page.getByRole('link',{name:/Библиотека стандартов/})).toHaveAttribute('href','/employer?view=standards');
+    await expect(page.getByRole('link',{name:'Открыть новости'})).toHaveAttribute('href','/employer?view=news');
     expect(new URL(page.url()).pathname).toBe('/');
     const allowed = full ? Object.keys(catalog) : readyModules[role];
     for (const [name,href] of allowed.map(k => catalog[k])) {
@@ -209,9 +210,9 @@ for (const [role, title] of [
     await expect(page.getByRole('link',{name:'Админ-панель'})).toHaveCount(connected.admin?1:0);
     await expect(page.getByRole('heading',{name:'На смене'})).toHaveCount(role==='manager'?1:0);
     await expect(page.getByRole('link',{name:/Рестораны/})).toHaveCount(full||['manager','employee','other'].includes(role)?1:0);
-    await expect(page.getByText('Скоро здесь появятся новости')).toBeVisible();
+    await expect(page.getByRole('heading',{name:'Новости Wokker'})).toBeVisible();
     await expect(page.getByRole('heading',{name:'Уведомления'})).toHaveCount(0);
-    expect(suspendedRequests).toEqual([]);
+    expect(suspendedRequests.every(path=>new URL(path).pathname==='/api/portal/employee/workdesk')).toBe(true);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   });
 }

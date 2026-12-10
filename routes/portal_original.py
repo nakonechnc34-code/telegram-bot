@@ -46,6 +46,8 @@ async def original_document(request, key):
         return None
     if request.path != canonical:
         return web.Response(status=303, headers={**_HEADERS, "Location": canonical})
+    if key == "staff" and request.query.get("view") not in {"team", "legacy"}:
+        filename = "employee-workspace.html"
     raw = (_DIRECTORY / filename).read_text(encoding="utf-8")
     mode = "timesheet" if key == "time" else key
     raw = raw.replace("<head>", f'<head><meta name="wokker-portal" content="{mode}">\n', 1)

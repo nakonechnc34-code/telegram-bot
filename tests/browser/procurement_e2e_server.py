@@ -8,6 +8,15 @@ if dsn.hostname not in ("127.0.0.1", "localhost") or dsn.path != "/procurement_b
     raise RuntimeError("Only a local disposable procurement_browser_test database is allowed")
 
 from aiohttp import web
+from routes import portal_session
+
+# Distinct loopback host lets the browser exercise the actual portal cookie flow
+# while keeping the legacy and supplier scenarios on 127.0.0.1.
+portal_session.PORTAL_HOST = "localhost:8769"
+portal_session.PORTAL_ORIGIN = "http://localhost:8769"
+os.environ.update(WOKKER_PORTAL_PRIMARY="1", WOKKER_PORTAL_PILOT="1",
+                  WOKKER_PORTAL_SESSION_SECRET="34" * 32)
+
 from app import app, run_migrations
 from db import get_conn, close_pool, init_async_pool, close_async_pool
 from utils.security import hash_password
@@ -23,6 +32,7 @@ async def run():
             ("ord02","Управляющий рестораном","order-a",False),
             ("ord03","Управляющий ресторана","order-b",False),
             ("ord04","Управляющий","order-c",False),
+            ("ord05","Управляющий сменой","order-a",False),
         ):
             cur.execute("""INSERT INTO users(login,password_hash,full_name,position,restaurant_key,is_super_admin)
                            VALUES (%s,%s,%s,%s,%s,%s) RETURNING user_id""",
@@ -31,6 +41,7 @@ async def run():
                 lead=cur.fetchone()[0]
         for key, name in (("order-a","Тест Сокол"),("order-b","Тест Арбат"),("order-c","Тест Выхино")):
             cur.execute("INSERT INTO restaurants(key,name,territory_manager_id) VALUES (%s,%s,%s)",(key,name,lead))
+        cur.execute("UPDATE users SET additional_restaurant_keys=ARRAY['order-b'] WHERE login='ord05'")
     await init_async_pool()
     runner=web.AppRunner(app, access_log=None)
     await runner.setup()

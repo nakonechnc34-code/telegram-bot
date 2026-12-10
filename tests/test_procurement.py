@@ -52,7 +52,7 @@ def test_real_http_postgres_workflow():
             async with asyncpg.create_pool(dsn,min_size=1,max_size=5,server_settings={"search_path":schema}) as pool:
                 root = Path(__file__).resolve().parents[1]
                 for _ in range(2):
-                    for name in ("000_create_core_tables.sql","054_supplier_orders.sql","055_procurement_item_blocks.sql","057_procurement_dispatch.sql","059_procurement_admin_workspace.sql","060_procurement_territory_matrix.sql"):
+                    for name in ("000_create_core_tables.sql","052_admin_office_employee.sql","054_supplier_orders.sql","055_procurement_item_blocks.sql","057_procurement_dispatch.sql","058_mobile_staff_assignment.sql","059_procurement_admin_workspace.sql","060_procurement_territory_matrix.sql"):
                         await pool.execute((root/"database"/name).read_text())
                 await pool.execute("""INSERT INTO users (user_id,full_name,position,restaurant_key,is_super_admin)
                     VALUES (1,'ТУ 1','Территориальный управляющий','a',true),

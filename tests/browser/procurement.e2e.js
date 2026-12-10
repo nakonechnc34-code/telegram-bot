@@ -8,6 +8,27 @@ async function login(page,login){
   await page.getByLabel('Пароль').fill('order-ci-only');
   await page.getByRole('button',{name:'Войти',exact:true}).click();
 }
+async function chooseOrder(page,supplier,{restaurant,date,capture=false}={}){
+  await page.getByRole('button',{name:'Создать заказ',exact:true}).click();
+  const picker=page.getByRole('dialog',{name:'Новый заказ'});
+  await expect(picker).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Позиции заказа'})).toHaveCount(0);
+  const restaurantField=picker.getByRole('combobox',{name:'Ресторан',exact:true});
+  if(restaurant){
+    await expect(restaurantField.locator('option')).toHaveCount(2);
+    await restaurantField.selectOption({label:restaurant});
+  }else await expect(restaurantField).toHaveCount(0);
+  if(date)await picker.getByLabel('Дата поставки').fill(date);
+  const supplierField=picker.getByRole('combobox',{name:'Поставщик',exact:true});
+  await expect(supplierField).toBeEnabled();
+  await expect(picker.getByRole('button',{name:'Создать',exact:true})).toBeDisabled();
+  await supplierField.selectOption({label:supplier});
+  if(preview&&capture)await page.screenshot({path:join(preview,'wokker-orders-shift-chooser.png'),fullPage:true});
+  await picker.getByRole('button',{name:'Создать',exact:true}).click();
+  await expect(picker).not.toBeVisible();
+  await expect(page.getByRole('heading',{name:'Позиции заказа'})).toBeVisible();
+}
+
 test('real desktop and mobile order workflow',async({browser,page})=>{
   page.on('dialog',d=>d.accept());
   await login(page,'ord01');
@@ -39,9 +60,10 @@ test('real desktop and mobile order workflow',async({browser,page})=>{
     await expect(phone.getByText('Пока нет заказов')).toBeVisible();
     await phone.getByRole('button',{name:'Остатки',exact:true}).click();
     await expect(phone.getByRole('heading',{name:'Остатки появятся позже'})).toBeVisible();
-    await phone.getByRole('button',{name:'Сделать заказ',exact:true}).click();
-    await expect(phone.getByRole('combobox',{name:'Ресторан',exact:true})).toContainText(restaurant);
-    await expect(phone.getByRole('combobox',{name:'Ресторан',exact:true}).locator('option')).toHaveCount(1);
+    await phone.getByRole('button',{name:'Мои заказы',exact:true}).click();
+    await chooseOrder(phone,'Пилот продукты');
+    await expect(phone.locator('.shift-context')).toContainText(restaurant);
+    await expect(phone.locator('.shift-item').getByText('кг',{exact:true})).toBeVisible();
     await phone.getByLabel('Рис жасмин, кг').fill(qty);
     expect(await phone.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     if(preview&&width===390)await phone.screenshot({path:join(preview,'wokker-orders-mobile.png'),fullPage:true});
@@ -176,9 +198,8 @@ test('owner imports and assigns a template, edits a product and receiving hours'
   await page.getByRole('button',{name:'Закрыть',exact:true}).click();
   await page.getByRole('button',{name:'Выйти',exact:true}).click();
   await login(page,'ord02');
-  await page.getByRole('button',{name:'Сделать заказ',exact:true}).click();
-  await page.getByRole('combobox',{name:'Поставщик',exact:true}).selectOption({label:'Импорт для теста'});
-  await expect(page.getByText('кг · 005 · 7,50 ₽')).toBeVisible();
+  await chooseOrder(page,'Импорт для теста');
+  await expect(page.getByText('005 · 7,50 ₽')).toBeVisible();
   await page.getByLabel('Новое имя товара, кг').fill('2');
   await page.getByLabel('Единица заказа: Новое имя товара').selectOption('к');
   await page.getByRole('button',{name:'Передать заказ',exact:true}).click();
@@ -189,8 +210,7 @@ test('owner can block an item while a manager has the form open',async({browser,
   const phone=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
   phone.on('dialog',d=>d.accept());
   await login(phone,'ord03');
-  await phone.getByRole('button',{name:'Сделать заказ',exact:true}).click();
-  await phone.getByRole('combobox',{name:'Поставщик',exact:true}).selectOption({label:'Импорт для теста'});
+  await chooseOrder(phone,'Импорт для теста');
   const amount=phone.getByLabel('Новое имя товара, кг');
   await amount.fill('2');
   // The initial territory summary can still be loading when the owner opens settings.
@@ -212,14 +232,18 @@ test('owner can block an item while a manager has the form open',async({browser,
   await expect(page.getByRole('status')).toContainText('Позиция заблокирована');
   await phone.getByRole('button',{name:'Передать заказ',exact:true}).click();
   await expect(phone.locator('#error')).toContainText('временно заблокирован');
-  await phone.getByRole('button',{name:'Открыть',exact:true}).click();
+  await phone.getByRole('button',{name:'Изменить выбор',exact:true}).click();
+  await phone.getByRole('dialog',{name:'Новый заказ'}).getByRole('combobox',{name:'Поставщик',exact:true}).selectOption({label:'Импорт для теста'});
+  await phone.getByRole('dialog',{name:'Новый заказ'}).getByRole('button',{name:'Создать',exact:true}).click();
   await expect(amount).toHaveAttribute('readonly','');
   await expect(phone.getByText('Временно заблокирован',{exact:true})).toBeVisible();
   await page.getByText('Карточки товаров · 1',{exact:true}).click();
   await page.getByText('Новое имя товара · заблокирован',{exact:true}).click();
   await page.getByRole('button',{name:'Разблокировать позицию'}).click();
   await expect(page.getByRole('status')).toHaveText('Позиция снова доступна.');
-  await phone.getByRole('button',{name:'Открыть',exact:true}).click();
+  await phone.getByRole('button',{name:'Изменить выбор',exact:true}).click();
+  await phone.getByRole('dialog',{name:'Новый заказ'}).getByRole('combobox',{name:'Поставщик',exact:true}).selectOption({label:'Импорт для теста'});
+  await phone.getByRole('dialog',{name:'Новый заказ'}).getByRole('button',{name:'Создать',exact:true}).click();
   await expect(amount).toBeEditable();
   await phone.close();
 });
@@ -241,10 +265,13 @@ test('shared template keeps the second supplier hidden until a restaurant is ass
   for(const [loginName,allowed,hidden] of [['ord04','Другая компания','Импорт для теста'],['ord02','Импорт для теста','Другая компания']]){
     const rest=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
     await login(rest,loginName);
-    await rest.getByRole('button',{name:'Сделать заказ',exact:true}).click();
-    await expect(rest.getByRole('heading',{name:'Позиции заказа'})).toBeVisible();
-    await expect(rest.getByRole('combobox',{name:'Поставщик',exact:true}).locator('option').filter({hasText:allowed})).toHaveCount(1);
-    await expect(rest.getByRole('combobox',{name:'Поставщик',exact:true}).locator('option').filter({hasText:hidden})).toHaveCount(0);
+    await rest.getByRole('button',{name:'Создать заказ',exact:true}).click();
+    const picker=rest.getByRole('dialog',{name:'Новый заказ'});
+    const today=await picker.getByLabel('Дата поставки').inputValue();
+    const tomorrow=new Date(Date.parse(today+'T12:00:00Z')+86400000).toISOString().slice(0,10);
+    await picker.getByLabel('Дата поставки').fill(tomorrow);
+    await expect(picker.getByRole('combobox',{name:'Поставщик',exact:true}).locator('option').filter({hasText:allowed})).toHaveCount(1);
+    await expect(picker.getByRole('combobox',{name:'Поставщик',exact:true}).locator('option').filter({hasText:hidden})).toHaveCount(0);
     await rest.close();
   }
   await page.getByRole('button',{name:'Поставщики',exact:true}).click();
@@ -292,4 +319,76 @@ test('shared template keeps the second supplier hidden until a restaurant is ass
   const routing=page.getByRole('combobox',{name:'Поставщик: Тест Выхино',exact:true});
   await expect(routing).toHaveValue('');
   await expect(routing.locator('option:checked')).toHaveText('Не назначен');
+});
+
+test('mobile shift manager orders for a selected restaurant without losing unsubmitted quantities',async({browser,page})=>{
+  const owner=await browser.newPage();
+  await login(owner,'ord01');
+  await owner.getByRole('button',{name:'Поставщики',exact:true}).click();
+  await owner.getByText('+ Добавить компанию',{exact:true}).click();
+  await owner.getByText('Создать поставщика вручную',{exact:true}).click();
+  const supplier='Продукты и упаковка · тест';
+  await owner.getByLabel('Название',{exact:true}).fill(supplier);
+  await owner.getByLabel('Бланк:').fill([
+    'BOWL | Салатник 750 мл | коробка','LID | Крышка для салатника | шт',
+    'RICE | Рис жасмин | кг','OIL | Масло растительное | л',
+    'SOY | Соус соевый | л','WRAP | Пакет бумажный | уп',
+    ...Array.from({length:12},(_,i)=>'TEST-'+i+' | Тестовый товар '+(i+1)+' | шт')
+  ].join('\n'));
+  await owner.getByRole('button',{name:'Создать поставщика'}).click();
+  await expect(owner.getByRole('status')).toHaveText('Поставщик и бланк созданы.');
+  await owner.close();
+  const dialogs=[];
+  page.on('dialog',async d=>{dialogs.push(d.message());if(dialogs.length===1)await d.dismiss();else await d.accept();});
+  await page.goto('http://localhost:8769/');
+  await page.locator('#username').fill('ord05');
+  await page.locator('#password').fill('order-ci-only');
+  await page.locator('#submit').click();
+  const orders=page.getByRole('link',{name:'Заказы',exact:true});
+  await expect(orders).toBeVisible();
+  await orders.click();
+  await expect(page).toHaveURL('http://localhost:8769/orders');
+  await expect(page.getByRole('heading',{name:'Мои заказы',exact:true})).toBeVisible();
+  const today=await page.locator('#date').inputValue();
+  const tomorrow=new Date(Date.parse(today+'T12:00:00Z')+86400000).toISOString().slice(0,10);
+  await chooseOrder(page,supplier,{restaurant:'Тест Арбат',date:tomorrow,capture:true});
+  await expect(page.locator('.shift-context')).toContainText('Тест Арбат');
+  await expect(page.locator('.shift-context')).toContainText(supplier);
+  const search=page.getByRole('searchbox',{name:'Поиск по названию или коду'});
+  await search.fill('BOWL');
+  const bowl=page.locator('.shift-item').filter({hasText:'Салатник 750 мл'});
+  const unit=bowl.getByText('коробка',{exact:true});
+  await expect(unit).toBeVisible();
+  expect((await unit.boundingBox()).x).toBeLessThan((await bowl.getByRole('textbox').boundingBox()).x);
+  await bowl.getByRole('textbox').fill('2');
+  await expect(page.getByLabel('Рис жасмин, кг')).not.toBeVisible();
+  await search.fill('');
+  await expect(page.locator('.shift-item').filter({hasText:'Крышка для салатника'}).getByText('штука',{exact:true})).toBeVisible();
+  await page.getByLabel('Рис жасмин, кг').fill('4,5');
+  await expect(page.locator('.shift-position-count')).toHaveText('2');
+  for(const width of [1440,768,390,320]){
+    await page.setViewportSize({width,height:844});
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    if(preview&&[1440,390].includes(width))await page.screenshot({path:join(preview,`wokker-orders-shift-form-${width}.png`)});
+    if(width<=390){
+      expect((await unit.boundingBox()).x).toBeLessThan((await bowl.getByRole('textbox').boundingBox()).x);
+      const action=await page.getByRole('button',{name:'Передать заказ',exact:true}).boundingBox();
+      expect(action.y+action.height).toBeLessThan(844);
+    }
+  }
+  await page.getByRole('button',{name:'← Мои заказы',exact:true}).click();
+  await expect(page.getByLabel('Рис жасмин, кг')).toHaveValue('4,5');
+  expect(dialogs[0]).toContain('не сохранены');
+  await page.getByRole('button',{name:'Передать заказ',exact:true}).click();
+  const row=page.getByRole('listitem').filter({hasText:'Тест Арбат'}).filter({hasText:'На согласовании'});
+  await expect(row).toContainText(supplier);
+  if(preview){
+    await page.setViewportSize({width:1440,height:900});
+    await page.screenshot({path:join(preview,'wokker-orders-shift-history.png'),fullPage:true});
+  }
+  await row.getByRole('button',{name:/Открыть заказ/}).click();
+  const quantity=page.getByLabel('Рис жасмин, кг');
+  await expect(quantity).toHaveAttribute('readonly','');
+  await expect(quantity).toHaveValue('4.5');
+  await expect(page.getByRole('button',{name:'Передать заказ',exact:true})).toHaveCount(0);
 });

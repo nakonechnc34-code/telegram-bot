@@ -144,7 +144,7 @@ def iso(value):
 async def access(conn, actor_id, *, lock=False, from_portal=False):
     # Re-read live permissions inside the same transaction. No generic admin or HR access.
     user = await conn.fetchrow(
-        "SELECT position, restaurant_key, is_super_admin, is_fired FROM users WHERE user_id=$1"
+        "SELECT position, restaurant_key, additional_restaurant_keys, is_super_admin, is_fired FROM users WHERE user_id=$1"
         + (" FOR SHARE" if lock else ""), actor_id)
     if not user or user["is_fired"]:
         raise denied()
@@ -162,11 +162,20 @@ async def access(conn, actor_id, *, lock=False, from_portal=False):
         territory = await conn.fetch(f"""SELECT r.key,r.name FROM restaurants r
             WHERE {ACTIVE} AND r.territory_manager_id=$1 ORDER BY r.sort,r.name,r.key"""
             + (" FOR SHARE" if lock else ""), actor_id)
-    manager = position == "управляющий сменой" if from_portal else position in MANAGERS
+    shift_manager = position == "управляющий сменой"
+    manager = shift_manager if from_portal else position in MANAGERS
     if manager and user["restaurant_key"]:
         own = await conn.fetch(f"""SELECT r.key,r.name,r.territory_manager_id FROM restaurants r
             WHERE {ACTIVE} AND r.key=$1 AND r.territory_manager_id IS NOT NULL"""
             + (" FOR SHARE" if lock else ""), user["restaurant_key"])
+        # Mobile assignments grant Orders scope only to shift managers, within the
+        # active primary restaurant's territory. Recheck even after admin edits.
+        if shift_manager and own and user["additional_restaurant_keys"]:
+            extras = await conn.fetch(f"""SELECT r.key,r.name,r.territory_manager_id FROM restaurants r
+                WHERE {ACTIVE} AND r.territory_manager_id=$1 AND r.key=ANY($2::text[]) AND r.key<>$3
+                ORDER BY r.sort,r.name,r.key""" + (" FOR SHARE" if lock else ""),
+                own[0]["territory_manager_id"], user["additional_restaurant_keys"], user["restaurant_key"])
+            own = [*own, *extras]
     return user["is_super_admin"], territory, own
 
 

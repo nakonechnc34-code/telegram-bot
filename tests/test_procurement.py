@@ -52,7 +52,7 @@ def test_real_http_postgres_workflow():
             async with asyncpg.create_pool(dsn,min_size=1,max_size=5,server_settings={"search_path":schema}) as pool:
                 root = Path(__file__).resolve().parents[1]
                 for _ in range(2):
-                    for name in ("000_create_core_tables.sql","052_admin_office_employee.sql","054_supplier_orders.sql","055_procurement_item_blocks.sql","057_procurement_dispatch.sql","058_mobile_staff_assignment.sql","059_procurement_admin_workspace.sql","060_procurement_territory_matrix.sql", "061_procurement_order_cancellation.sql"):
+                    for name in ("000_create_core_tables.sql","052_admin_office_employee.sql","054_supplier_orders.sql","055_procurement_item_blocks.sql","057_procurement_dispatch.sql","058_mobile_staff_assignment.sql","059_procurement_admin_workspace.sql","060_procurement_territory_matrix.sql", "061_procurement_order_cancellation.sql", "062_procurement_replacement_orders.sql"):
                         await pool.execute((root/"database"/name).read_text())
                 await pool.execute("""INSERT INTO users (user_id,full_name,position,restaurant_key,is_super_admin)
                     VALUES (1,'ТУ 1','Территориальный управляющий','a',true),
@@ -359,9 +359,18 @@ def test_real_http_postgres_workflow():
                         archived=await send(1,"summary",future)
                         assert archived["totals"]=={"same1":"2 к"}
                         assert next(o for o in archived["orders"] if o["key"]=="b")["original"]=={"same1":"2 к"}
-                        assert (await send(4,"form",{**future,"restaurant":"b"}))["cancelled"]
-                        assert any(o["status"]=="cancelled" and o["supplier"]==first and o["date"]==future["date"]
-                                   for o in (await send(4,"history",{}))["orders"])
+                        cancelled_order=next(o for o in (await send(4,"history",{}))["orders"]
+                            if o["status"]=="cancelled" and o["supplier"]==first and o["date"]==future["date"])
+                        assert (await send(4,"form",{**future,"restaurant":"b","batch":cancelled_order["batch"]}))["cancelled"]
+                        fresh_supplier={**future,"supplier":other,"restaurant":"b"}
+                        choice=await send(4,"supplier_choices",{"restaurant":"b","date":future["date"],"detail":True})
+                        assert not choice["locked"] and any(o["id"]==other for o in choice["available"])
+                        repeat=await send(4,"form",fresh_supplier)
+                        assert not repeat["locked"] and repeat["quantities"]=={}
+                        await send(4,"submit",{**fresh_supplier,"version":repeat["version"],"quantities":{"same1":"3 к"}},409)
+                        await send(4,"submit",{**fresh_supplier,"version":repeat["version"],"replacement_of":repeat["replacement_of"],
+                            "quantities":{"same1":"3 к"}})
+                        assert (await send(4,"form",fresh_supplier))["quantities"]=={"same1":"3 к"}
 
                         assert (await send(3,"form",{**future,"restaurant":"a"}))["locked"]
                         assert (await send(8,"history",{}))["orders"][0]["supplier"]==other
@@ -474,6 +483,28 @@ def test_real_http_postgres_workflow():
                         assert (await send(token,"supplier",moved))[0]==sent[0]
                         published=load_workbook(BytesIO(await send(1,"export",moved,file=True)))
                         assert published["Сводная"]["D3"].value==7
+                        hist=await send(4,"history",{})
+                        previous=next(o for o in hist["orders"] if o["supplier"]==sid and o["status"]=="cancelled")
+                        again={**moved,"restaurant":"b"}
+                        fresh=await send(4,"form",again)
+                        assert not fresh["locked"] and fresh["replacement_of"]==previous["batch"]
+                        data={**again,"version":fresh["version"],"replacement_of":fresh["replacement_of"],"quantities":{"RICE":"4"}}
+                        await asyncio.gather(*(send(4,"submit",data,(200,409)) for _ in range(2)))
+                        new_orders=(await send(1,"territory_queue",{"supplier":sid,"date":day4,"status":"review"}))["orders"]
+                        assert len(new_orders)==1 and new_orders[0]["replacement"]
+                        repeat_batch={**moved,"batch":new_orders[0]["batch"]}
+                        repeat_review=await send(1,"summary",repeat_batch)
+                        assert repeat_review["totals"]=={"RICE":"4"} and repeat_review["missing"]==[]
+                        assert not repeat_review["sent"] and not repeat_review["movable"]
+                        await send(2,"summary",repeat_batch,404)
+                        await send(4,"form",{**again,"batch":previous["batch"]})
+                        await send(3,"form",{**moved,"restaurant":"a","batch":new_orders[0]["batch"]},404)
+                        await send(1,"finalize",{**repeat_batch,"revision":repeat_review["revision"],"matrix":True})
+                        await send(1,"matrix_send",repeat_batch)
+                        supplier_views=await send(token,"supplier",moved)
+                        assert supplier_views[0]==sent[0]
+                        assert supplier_views[1]["replacement"] and supplier_views[1]["totals"]=={"RICE":"4"}
+
 
 
                         # Product placement is supplier-specific. Existing batches keep

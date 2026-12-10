@@ -105,7 +105,7 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
                               "041_sales_hall_plans.sql", "043_schedule.sql", "044_sales_rating_goals.sql",
                               "045_sales_rating_products.sql", "046_sales_rating_facts.sql",
                               "049_sales_plan_hall_methods.sql", "051_sales_rating_attempt.sql",
-                              "052_admin_office_employee.sql", "054_supplier_orders.sql", "055_procurement_item_blocks.sql","057_procurement_dispatch.sql", "058_mobile_staff_assignment.sql", "059_procurement_admin_workspace.sql", "060_procurement_territory_matrix.sql", "061_procurement_order_cancellation.sql"):
+                              "052_admin_office_employee.sql", "054_supplier_orders.sql", "055_procurement_item_blocks.sql","057_procurement_dispatch.sql", "058_mobile_staff_assignment.sql", "059_procurement_admin_workspace.sql", "060_procurement_territory_matrix.sql", "061_procurement_order_cancellation.sql", "062_procurement_replacement_orders.sql"):
                 cur.execute((source / "database" / migration).read_text())
             cur.execute("ALTER TABLE news ADD COLUMN publish_at TIMESTAMPTZ")
             cur.execute("CREATE TABLE control_guest_identity_history (user_id BIGINT NOT NULL)")

@@ -142,6 +142,38 @@ test('real desktop and mobile order workflow',async({browser,page})=>{
   await supplier.getByRole('button',{name:'Открыть',exact:true}).click();
   await expect(supplier.getByText('6,5 кг')).toBeVisible();
   await expect(supplier.getByText('Причина правки')).toHaveCount(0);
+  await page.getByRole('button',{name:'Отменить заказ',exact:true}).click();
+  const cancel=page.getByRole('dialog',{name:'Отменить заказ ресторана'});
+  await cancel.getByLabel('Ресторан',{exact:true}).selectOption({label:'Тест Арбат'});
+  await cancel.getByRole('button',{name:'Отменить только в WOKKER'}).click();
+  await expect(page.getByRole('columnheader',{name:/Тест Арбат Отменён ТУ/})).toBeVisible();
+  const again=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
+  again.on('dialog',d=>d.accept());
+  await again.goto('http://localhost:8769/');
+  await again.locator('#username').fill('ord05');
+  await again.locator('#password').fill('order-ci-only');
+  await again.locator('#submit').click();
+  await again.getByRole('link',{name:'Заказы',exact:true}).click();
+  const historical=again.getByRole('listitem').filter({hasText:'Отменён ТУ'});
+  await expect(historical).toBeVisible();
+  await historical.getByRole('button',{name:/Открыть заказ: Пилот продукты/}).click();
+  await expect(again.getByLabel('Рис жасмин, кг')).toHaveValue('4');
+  await again.getByRole('button',{name:'← Мои заказы',exact:true}).click();
+  await chooseOrder(again,'Пилот продукты',{restaurant:'Тест Арбат'});
+  await expect(again.getByLabel('Рис жасмин, кг')).toHaveValue('');
+  await again.getByLabel('Рис жасмин, кг').fill('7');
+  await again.getByRole('button',{name:'Передать заказ',exact:true}).click();
+  await expect(again.getByText('На согласовании',{exact:true})).toBeVisible();
+  await expect(historical).toBeVisible();
+  await page.getByRole('button',{name:'← К заказам',exact:true}).click();
+  await page.getByRole('button',{name:/Открыть бланк: Пилот продукты, .*повторный заказ/}).click();
+  await expect(page.locator('.tu-qty-total').last()).toHaveText('7');
+  await expect(page.getByRole('columnheader',{name:/Тест Сокол/})).toHaveCount(0);
+  await supplier.getByRole('button',{name:'Открыть',exact:true}).click();
+  await expect(supplier.getByText('6,5 кг')).toBeVisible();
+  await expect(supplier.getByText('7 кг',{exact:true})).toHaveCount(0);
+  await again.close();
+
   await supplier.close();
 });
 
@@ -453,7 +485,7 @@ test('mobile shift manager orders for a selected restaurant without losing unsub
   await expect(page.getByLabel('Рис жасмин, кг')).toHaveValue('4,5');
   expect(dialogs[0]).toContain('не сохранены');
   await page.getByRole('button',{name:'Передать заказ',exact:true}).click();
-  const row=page.getByRole('listitem').filter({hasText:'Тест Арбат'}).filter({hasText:'На согласовании'});
+  const row=page.getByRole('listitem').filter({hasText:supplier}).filter({hasText:'Тест Арбат'}).filter({hasText:'На согласовании'});
   await expect(row).toContainText(supplier);
   if(preview){
     await page.setViewportSize({width:1440,height:900});

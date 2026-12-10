@@ -169,7 +169,10 @@ function statusCard(s){const c=el("div",undefined,"card");c.append(el("p",s,"mut
 function empty(s){panel.append(statusCard(s))}
 function current(){
   const d={supplier:Number($("supplier").value),date:$("date").value};
-  if(mode==="manager")d.restaurant=$("restaurant").value;
+  if(mode==="manager"){
+    d.restaurant=$("restaurant").value;
+    if(historySelection?.batch)d.batch=historySelection.batch;
+  }
   return d;
 }
 $("filters").onsubmit=e=>{e.preventDefault();if(!pending)load()};
@@ -232,7 +235,7 @@ function newOrder(){
     try{
       const data=await api("supplier_choices",{restaurant:restaurant.value,date:date.value,detail:true});
       if(!dialog.open||!form.isConnected||seq!==requestID)return;
-      const eligible=model.suppliers.filter(x=>!x.archived&&data.ids.includes(x.id)
+      const eligible=data.available??model.suppliers.filter(x=>!x.archived&&data.ids.includes(x.id)
         &&!data.locked.some(row=>row.supplier===x.id));
       supplier.append(...eligible.map(x=>option(x.id,x.name)));supplier.disabled=!eligible.length;
       note.textContent=eligible.length?"":data.locked.length?"На эту дату нет новых бланков. Переданные заказы есть в «Моих заказах».":"Нет доступных поставщиков на эту дату.";
@@ -244,6 +247,9 @@ function newOrder(){
     e.preventDefault();
     if(create.disabled||supplier.disabled||!form.reportValidity()||!supplier.value||!allowDraftLeave())return;
     historySelection=null;shiftDraft=false;
+    const id=Number(supplier.value), fresh={id,name:supplier.selectedOptions[0].textContent,archived:false};
+    const known=model.suppliers.find(x=>x.id===id);
+    if(known)Object.assign(known,fresh);else model.suppliers.push(fresh);
     suppliers();$("supplier").value=supplier.value;$("restaurant").value=restaurant.value;$("date").value=date.value;
     dialog.close();switchMode("manager");
   };
@@ -396,10 +402,10 @@ async function queuePanel(seq,datesView=false){
     for(const row of list){
       const pick=button("",()=>{
         if(pending)return;
-        matrixSelection={supplier:row.supplier,date:row.date,name:row.name,template:row.template_name};load();
+        matrixSelection={batch:row.batch,supplier:row.supplier,date:row.date,name:row.name,template:row.template_name};load();
       },"ops-row ops-queue-row tu-row");
-      pick.setAttribute("aria-label","Открыть бланк: "+row.name+", "+row.date);
-      const n=el("div");n.append(el("strong",row.name),el("small",row.template_name||row.name,"sub"));
+      pick.setAttribute("aria-label","Открыть бланк: "+row.name+", "+row.date+(row.replacement?", повторный заказ":""));
+      const n=el("div");n.append(el("strong",row.name),el("small",row.replacement?"Повторный заказ":row.template_name||row.name,"sub"));
       const time=el("time",quickDate(row.date),"ops-date");time.dateTime=row.date;
       if(row.date.slice(0,4)!==model.today.slice(0,4))time.textContent=numberDate.format(new Date(row.date+"T00:00:00Z"));
       pick.append(n,time,el("span",row.archived?row.received:row.received+" из "+row.expected_count,"ops-answered"),tuBadge(row),icon("open"));
@@ -429,13 +435,13 @@ async function queuePanel(seq,datesView=false){
   await page(0);
 }
 async function openTerritoryMatrix(seq){
-  const pick=matrixSelection, args={supplier:pick.supplier,date:pick.date};
+  const pick=matrixSelection, args={supplier:pick.supplier,date:pick.date,batch:pick.batch};
   panel.append(statusCard("Загружаем общий бланк…"));
   try{
     const s=await api("summary",args);if(seq!==loadSeq)return;
     panel.replaceChildren();
     $("heading").textContent=pick.name;
-    $("role").textContent="Общий бланк";
+    $("role").textContent=s.replacement?"Повторный заказ":"Общий бланк";
     $("lead").hidden=true;
     territoryMatrix(s,pick,args);
   }catch(e){if(seq===loadSeq){panel.replaceChildren();err(e);panel.append(button("К заказам",()=>{matrixSelection=null;load()}));}}
@@ -463,7 +469,7 @@ function territoryMatrix(s,pick,args){
   const onlyCancelled=s.orders.length>0&&s.orders.every(r=>r.cancelled);
   const state=s.sent||s.shared?"Передано":onlyCancelled?"Заказы отменены":s.finalized?"К отправке":s.missing.length?"Ждём рестораны":"К согласованию";
   const dateLabel="Поставка "+quickDate(pick.date);
-  const date=editable&&s.has_batch?button(dateLabel,()=>moveDialog(),"outline tu-date"):el("span",dateLabel);
+  const date=editable&&(s.movable??s.has_batch)?button(dateLabel,()=>moveDialog(),"outline tu-date"):el("span",dateLabel);
   if(date.tagName==="BUTTON")date.setAttribute("aria-label","Изменить дату поставки: "+quickDate(pick.date));
   info.append(el("span",pick.template||pick.name),date,
     el("span",s.orders.length+" из "+restaurants.length+" ресторанов"),statusChip(state,s.sent||s.shared?"sent":"waiting"));
@@ -761,6 +767,7 @@ function managerPanel(formData,selected){
   const info=formData.created_by_territory?"Заказ оформил территориальный управляющий":
     formData.adjusted_by_territory?"Заказ скорректировал территориальный управляющий":"";
   if(info)c.append(el("p",info,"muted shift-order-note"));
+  if(formData.replacement_of&&!formData.locked)c.append(el("p","Предыдущий заказ отменён. Этот заказ уйдёт на новое согласование.","muted shift-order-note"));
   const catalog=formData.submitted?formData.catalog.filter(i=>Object.hasOwn(formData.quantities,i.sku)):formData.catalog;
   const grid=items(catalog,formData.quantities,formData.locked);
   if(!catalog.length)c.append(el("p",formData.locked?"Нет заказанных позиций.":"Нет доступных позиций. Можно передать «Заказ не нужен».","muted shift-order-note"));
@@ -783,7 +790,7 @@ function managerPanel(formData,selected){
     };
     grid.holder.addEventListener("input",update);grid.holder.addEventListener("change",update);
     const send=async q=>{
-      await api("submit",{...selected,version:formData.version,quantities:q});
+      await api("submit",{...selected,version:formData.version,replacement_of:formData.replacement_of,quantities:q});
       shiftDraft=false;await switchMode("history",true);
     };
     const submit=button("Передать заказ",()=>{
@@ -816,7 +823,7 @@ async function exportFile(action,data){
 function supplierPanel(rows,selected){
   if(!rows.length){empty("На эту дату утверждённых заказов пока нет.");return}
   for(const row of rows){
-    const c=totalCard(row.catalog,row.totals,"Утверждённый заказ №"+row.id);
+    const c=totalCard(row.catalog,row.totals,(row.replacement?"Повторный заказ №":"Утверждённый заказ №")+row.id);
     c.append(el("p","Ресторанов в заявке: "+row.orders.length,"muted"));
     const b=button("Скачать Excel",()=>mutate(b,()=>exportFile("supplier_export",{...selected,batch:row.id}),"Excel подготовлен.",false),"primary");
     c.append(b);panel.append(c);

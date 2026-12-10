@@ -25,10 +25,15 @@ async function mockSales(page) {
       .filter(row => !body.restaurant_keys?.length || body.restaurant_keys.includes(row.key));
     if (view==='plans') return route.fulfill({json:{data:{days:1,hall_configured:true,restaurants:rows.map(row=>({...row,actual:row.turnover,plan:800,plan_days:1,actual_days:1}))}}});
     if (view==='rating') return route.fulfill({json:{configured:true,period_goal:8,rows:rows.map(row=>({...row,confirmed_quantity:4,partial:true}))}});
+    const comparisons=rows.map(row=>({...row,current:{sales:row.turnover,checks:row.turnover ? 10 : 0,delivery:row.turnover},
+      previous:{sales:row.turnover ? 900 : 0,checks:row.turnover ? 9 : 0,delivery:row.turnover ? 900 : 0}}));
+    if (body.mobile_refresh) return route.fulfill({json:{live_today:{date:'2026-12-10',closed_revision:'unchanged',turnover:1100,loaded_at:'15:08'}}});
     return route.fulfill({json:{turnover:950,has_data:true,cutoff_hour:15,restaurants:rows,
-      live_today:{turnover:1000,loaded_at:'15:07'},previous_turnover:900,
+      live_today:{date:'2026-12-10',closed_revision:'unchanged',turnover:1000,loaded_at:'15:07'},previous_turnover:900,
       metrics:{checks:10,avg_check:95,discount_share:.04},previous_metrics:{checks:9,avg_check:100,discount_share:.03},
-      channels:[{name:'Зал',turnover:950}]}});
+      channels:[{name:'Доставка',key:'delivery',turnover:950,previous:900}],comparisons,
+      discount_month:{start:'2026-12-01',end:'2026-12-09',previous_start:'2026-11-01',previous_end:'2026-11-09',
+        current:.052,previous:.04,restaurants:rows.map(row=>({...row,current:{discount_share:.05},previous:{discount_share:.04}}))}}});
   });
   return calls;
 }
@@ -54,10 +59,15 @@ test.describe('iPhone Sales',()=>{
     await expect(page).toHaveURL(/\/sales\/mobile$/);
     await expect(page.getByRole('heading',{name:'Товарооборот сейчас'})).toBeVisible();
     await expect(page.getByText('Обновлено в 15:07 МСК')).toBeVisible();
-    await expect(page.getByRole('button',{name:/Скидки.*4\s*%/})).toBeVisible();
+    await expect(page.getByRole('button',{name:/Скидки.*5,2\s*%/})).toBeVisible();
     await page.screenshot({path:testInfo.outputPath('w-sales-pwa-overview.png')});
     await page.getByRole('button',{name:'Все рестораны'}).click();
+    const search=page.getByRole('searchbox',{name:'Поиск ресторана'});
+    await search.fill('Беля');
+    await expect(page.getByLabel('ЦДМ',{exact:true})).toBeHidden();
     await page.getByLabel('Беляево',{exact:true}).uncheck();
+    await search.fill('ЦДМ');
+    await expect(page.getByLabel('ЦДМ',{exact:true})).toBeChecked();
     await page.getByRole('button',{name:'Применить'}).click();
     await expect.poll(()=>calls.at(-1)?.body.restaurant_keys).toEqual(['two']);
     await page.getByRole('button',{name:'Вчера'}).click();
@@ -77,6 +87,38 @@ test.describe('iPhone Sales',()=>{
     expect(calls.at(-1)?.body.restaurant_keys).toEqual(['two']);
     expect(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     expect(unexpected).toEqual([]);
+  });
+
+  test('comparison and channels show one company row and sortable restaurant amounts',async ({page})=>{
+    await mockSales(page);
+    await page.goto('/sales/mobile');
+    await page.getByRole('button',{name:'По ресторанам',exact:true}).click();
+    const dialog=page.getByRole('dialog');
+    await expect(dialog.getByRole('row').nth(1)).toContainText('По компании');
+    await expect(dialog.getByRole('row').nth(2)).toContainText('Беляево');
+    await dialog.getByRole('button',{name:/Сейчас/}).click();
+    await expect(dialog.getByRole('row').nth(2)).toContainText('ЦДМ');
+    await dialog.getByRole('button',{name:'Готово'}).click();
+    await page.getByRole('button',{name:/^Доставка/}).click();
+    await expect(dialog.getByRole('heading')).toHaveText('Доставка по ресторанам');
+    await expect(dialog.getByRole('row',{name:/Беляево/})).toContainText(/950/);
+    await dialog.getByRole('button',{name:'Готово'}).click();
+    await page.getByRole('button',{name:/Скидки.*5,2/}).click();
+    await expect(dialog.getByText(/1 декабря.*9 декабря.*1 ноября.*9 ноября/)).toBeVisible();
+    await expect(dialog.getByRole('row').nth(1)).toContainText(/1,2 п\. п\./);
+  });
+
+  test('today updates automatically without switching the filter or clearing the summary',async ({page})=>{
+    await page.clock.install();
+    const calls=await mockSales(page);
+    await page.goto('/sales/mobile');
+    await expect(page.getByText('Обновлено в 15:07 МСК')).toBeVisible();
+    await expect(page.getByRole('button',{name:'Обновить отчёт'})).toHaveCount(0);
+    await page.clock.fastForward(61000);
+    await expect(page.getByText('Обновлено в 15:08 МСК')).toBeVisible();
+    expect(calls.at(-1)?.body.mobile_refresh).toBe(true);
+    await expect(page.getByRole('button',{name:'Сегодня'})).toHaveAttribute('aria-pressed','true');
+    await expect(page.getByRole('button',{name:'По ресторанам',exact:true})).toBeVisible();
   });
 
   test('no Sales grant means no tile on iPhone',async ({page})=>{

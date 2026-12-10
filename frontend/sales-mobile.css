@@ -89,3 +89,9 @@ dialog button{border-radius:10px}
 .timeline th,.timeline td{padding:8px 3px;text-align:right;border-bottom:1px solid var(--line)}
 .timeline th:first-child{text-align:left;color:var(--muted)}
 summary{padding:11px 0;color:var(--brand);cursor:pointer}
+.top{grid-template-columns:1fr auto 1fr;min-height:calc(48px + env(safe-area-inset-top))}
+#restaurant-search{width:100%;margin:7px 0 2px;padding:8px 10px;min-height:44px;background:white;color:var(--ink);font:inherit;border:1px solid var(--line);border-radius:10px}
+.comparison-table th,.comparison-table td{overflow-wrap:anywhere}
+.comparison-table .company-row{background:var(--soft);font-weight:700}
+.table-sort{padding:4px 2px;font-size:inherit;color:var(--brand)}
+.tabs .frame{width:min(100%,520px);padding-inline:env(safe-area-inset-left) env(safe-area-inset-right)}

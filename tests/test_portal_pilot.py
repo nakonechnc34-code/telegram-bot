@@ -553,6 +553,11 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
                 assert manifest.content_type == "application/manifest+json"
                 assert (await manifest.json(content_type=None))["start_url"] == mobile_page
                 assert (await client.get(mobile_page, headers={"Host": "alias.invalid"})).status == 404
+            directory = "/api/portal/sales/restaurants"
+            assert (await client.get(directory, headers=headers)).status == 401
+            scoped = await client.get(directory, headers=signed_in)
+            assert scoped.headers["Cache-Control"] == "no-store"
+            assert {r["key"] for r in (await scoped.json())["restaurants"]} == {"my","zero"}
             summary = {**sales_filter,"mobile_summary":True,"restaurant_keys":["my"]}
             mobile = await client.post(sales_api, headers=signed_in, json=summary)
             assert mobile.status == 200, await mobile.text()
@@ -590,15 +595,22 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
                         VALUES (1000,'my','2026-12-01',950,'Наличные','{"opening_hour":"13","reported_discount":50}'),
                                (1000,'my','2026-11-01',960,'Наличные','{"opening_hour":"13","reported_discount":40}'),
                                (1000,'my','2026-12-10',500,'Наличные','{"opening_hour":"14","reported_discount":400}'),
-                               (1000,'other','2026-12-01',10000,'Наличные','{"opening_hour":"13","reported_discount":1000}')""")
+                               (1000,'other','2026-12-01',10000,'Наличные','{"opening_hour":"13","reported_discount":1000}'),
+                               (1000,'zero','2026-12-01',10000,'Наличные','{"opening_hour":"13","reported_discount":1000}')""")
                 dated = await client.post(sales_api, headers=signed_in, json=summary)
                 assert dated.status == 200, await dated.text()
                 discount = (await dated.json())["discount_month"]
                 assert (discount["start"], discount["end"], discount["previous_start"],
                         discount["previous_end"]) == ("2026-12-01","2026-12-09","2026-11-01","2026-11-09")
-                assert (discount["current"], discount["previous"]) == (0.05, 0.04)
+                assert (discount["current"], discount["previous"]) == pytest.approx((50/950, 40/960))
+                assert discount["matched"]==1 and discount["total"]==1
                 assert [row["key"] for row in discount["restaurants"]] == ["my"]
-                assert discount["restaurants"][0]["current"]["discount_share"] == 0.05
+                assert discount["restaurants"][0]["current"]["discount_share"] == pytest.approx(50/950)
+                full = await client.post(sales_api,headers=signed_in,json={**sales_filter,"mobile_summary":True})
+                paired = (await full.json())["discount_month"]
+                assert paired["matched"]==1 and paired["total"]==2
+                assert (paired["current"],paired["previous"]) == pytest.approx((50/950,40/960))
+                assert next(r for r in paired["restaurants"] if r["key"]=="zero")["previous"] is None
                 with connect() as db, db.cursor() as cur:
                     cur.execute("DELETE FROM sales_imports WHERE id=1000")
             cash = await client.post(sales_api, headers=signed_in, json={**sales_filter,"channel":"hall"})

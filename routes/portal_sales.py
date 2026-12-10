@@ -1,6 +1,8 @@
 """Read-only Sales overview using the common portal cookie, not a Sales bearer."""
 from aiohttp import web
 
+import db
+
 from routes.portal_access import role_for
 from routes.portal_session import get_portal_session_user, is_portal_host
 from routes.sales import (
@@ -105,6 +107,17 @@ def register_sales(app, frontend):
         name, mime = _MOBILE_ASSETS[request.path.removeprefix(MOBILE)]
         return web.Response(body=(frontend / name).read_bytes(), content_type=mime, headers=_HEADERS)
 
+    async def restaurants(request):
+        user = await get_portal_session_user(request)
+        if not user:
+            return response({"error": "Войди через рабочий портал."}, 401)
+        if not sales_allowed(user):
+            return response({"error": "Sales недоступен."}, 403)
+        async with db.get_pool(request.app).acquire() as conn:
+            keys = await _sales_restaurant_scope(request, conn, user=user, active_only=True)
+            rows = await conn.fetch("SELECT key,name FROM restaurants WHERE key=ANY($1::text[]) ORDER BY name,key", keys)
+        return response({"restaurants": [dict(row) for row in rows]}, 200)
+
     async def report(request):
         user = await get_portal_session_user(request)
         if not user:
@@ -138,4 +151,5 @@ def register_sales(app, frontend):
     app.router.add_get(MOBILE, mobile)
     for suffix in _MOBILE_ASSETS:
         app.router.add_get(MOBILE + suffix, mobile_asset)
+    app.router.add_get(API + "/restaurants", restaurants)
     app.router.add_post(API + "/{operation:overview|plans|rating}", report)

@@ -95,3 +95,39 @@ summary{padding:11px 0;color:var(--brand);cursor:pointer}
 .comparison-table .company-row{background:var(--soft);font-weight:700}
 .table-sort{padding:4px 2px;font-size:inherit;color:var(--brand)}
 .tabs .frame{width:min(100%,520px);padding-inline:env(safe-area-inset-left) env(safe-area-inset-right)}
+:root{--bg:#f4f7fb;--ink:#172338;--muted:#4f6077;--brand:#932435;--line:#dce5ef;--soft:#f8e9ed}
+body{padding-top:calc(8px + env(safe-area-inset-top));padding-bottom:calc(68px + env(safe-area-inset-bottom))}
+body[data-view=plans]{background:#fff}
+main.frame{padding-inline:max(12px,env(safe-area-inset-left)) max(12px,env(safe-area-inset-right))}
+.hero{background:#eff5fb;border-color:#d9e5f0}.hero h2,.hero .amount{color:var(--ink)}
+.period{background:#e8eef5;border-radius:12px}.period button{border-radius:9px}
+.period [aria-pressed=true]{background:white}
+.plan-segments{display:flex;gap:6px;margin-block:6px}
+.plan-segments button{background:#f4f4f6;border:1px solid #e8e8ed;border-radius:10px;font-size:.85rem;font-weight:650}
+.plan-segments [aria-pressed=true]{color:var(--brand);background:var(--soft);border-color:#e8cfd5}
+#category-wrap{margin:8px 0;background:#efebea}
+.filter-label:empty{margin:0}.controls{margin-bottom:7px}
+.tabs{background:white;border-color:#ece6e8}.tabs button{min-height:58px}.tabs [aria-current=page] span{background:#f8e9ed}
+.comparison-open,.section-button{width:100%;text-align:left;padding:0;position:relative}
+.comparison-title,.section-button{font-size:1rem;font-weight:750}
+.comparison-open>.comparison-title,.comparison-open>p{max-width:62%}
+.compare{grid-template-columns:repeat(2,minmax(0,1fr))}
+.compare-badge{position:absolute;top:0;right:0;max-width:38%;padding:5px 7px;border-radius:8px;background:#f1f3f6;text-align:right}
+.compare-badge small,.compare-badge strong{display:block;font-size:.7rem;overflow-wrap:anywhere}
+.plan-company{background:#eef4fa;border-color:#dae5f0}.company-amount{display:block;font-size:1.75rem;margin-bottom:8px}
+.picker-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px}
+#restaurant-list{max-height:min(39dvh,335px);overflow:auto}
+.week button.date-edge{background:#932435;color:white}
+.rating-goal{display:flex;align-items:center;justify-content:space-between;gap:10px;background:#f9f1ef;border-color:#eee3e1}.rating-goal strong{font-size:1.3rem}
+.rating-board .line{min-height:44px;align-items:center;border-bottom:1px solid #e8e4e2}
+.rating-board .line:last-child{border-bottom:0}
+dialog.detail-screen[open]{position:fixed;inset:0;display:grid;grid-template-rows:auto minmax(0,1fr);margin:0;width:100%;max-width:none;height:100dvh;max-height:none;border:0;border-radius:0;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+.detail-heading{display:flex;align-items:center;justify-content:space-between;padding:8px 14px;gap:8px;border-bottom:1px solid var(--line);background:#f4f7fb}
+.detail-heading h2{margin:0;font-size:1rem}
+.detail-heading button{color:var(--brand);font-weight:650}
+.detail-content{overflow:auto;padding:12px 14px}
+.restaurant-detail .detail-heading{flex-direction:row-reverse;justify-content:flex-end;background:white}
+.restaurant-detail .detail-heading button{font-size:1.7rem}
+.hourly-chart{height:auto;width:min(100%,520px);display:block;stroke:none}
+.hourly-chart text{font:10px sans-serif;fill:var(--muted)}
+@media(max-width:359px){#category-wrap{grid-template-columns:repeat(2,minmax(0,1fr))}}

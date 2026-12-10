@@ -182,7 +182,7 @@ async def batch(conn, territory_id, supplier, day, *, create=False, lock=False):
 
 async def effective(conn, batch_id):
     rows = await conn.fetch("""SELECT o.restaurant_key,o.restaurant_name,o.submitted_at,
-        o.original,COALESCE(a.quantities,o.original) AS quantities,
+        o.original,o.created_by_territory,COALESCE(a.quantities,o.original) AS quantities,
         a.note,a.saved_at FROM procurement_orders o
         LEFT JOIN LATERAL (
           SELECT quantities,note,saved_at FROM procurement_adjustments
@@ -192,7 +192,7 @@ async def effective(conn, batch_id):
     return [{"key":row["restaurant_key"],"name":row["restaurant_name"],
              "submitted_at":iso(row["submitted_at"]), "original":json.loads(row["original"]),
              "quantities":json.loads(row["quantities"]), "note":row["note"],
-             "adjusted_at":iso(row["saved_at"])} for row in rows]
+             "adjusted_at":iso(row["saved_at"]),"created_by_territory":row["created_by_territory"]} for row in rows]
 
 
 def external(orders):
@@ -624,7 +624,7 @@ async def restaurant_history(conn, own, body):
     offset = integer(body.get("offset", 0), 0, maximum=100000)
     rows = await conn.fetch("""SELECT o.restaurant_key,o.restaurant_name,o.delivery_date,
             o.supplier_id,s.name AS supplier,b.finalized_at,b.shared_at,b.sent_at,
-            o.original,COALESCE(a.quantities,o.original) AS quantities
+            o.original,o.created_by_territory,COALESCE(a.quantities,o.original) AS quantities
         FROM procurement_orders o
         JOIN procurement_batches b ON b.id=o.batch_id
         JOIN procurement_suppliers s ON s.id=o.supplier_id
@@ -644,7 +644,8 @@ async def restaurant_history(conn, own, body):
             "approved" if row["finalized_at"] else "submitted")
         orders.append({"restaurant":row["restaurant_key"],"restaurant_name":row["restaurant_name"],
                        "date":iso(row["delivery_date"]),"supplier":row["supplier_id"],
-                       "supplier_name":row["supplier"],"positions":count,"status":status})
+                       "supplier_name":row["supplier"],"positions":count,"status":status,
+                       "created_by_territory":row["created_by_territory"]})
     return {"orders":orders,"next_offset":offset+25 if len(rows)>25 else None}
 
 
@@ -653,6 +654,80 @@ async def missing_restaurants(conn, territory, supplier, template, day, answered
     assigned = (await assigned_suppliers(conn,template,[r["key"] for r in candidates],day)
                 if template and candidates else {})
     return [dict(r) for r in candidates if assigned.get(r["key"]) in (None,supplier)]
+
+
+async def save_territory_matrix(conn, actor, supplier, territory, record, day, body, catalog, orders, blocked):
+    changes=body["changes"]
+    if not isinstance(changes,dict) or not changes or len(changes)>150:
+        raise ValueError()
+    own={r["key"]:r for r in territory}
+    if not changes.keys() <= own.keys():
+        raise denied()
+    if supplier["archived_at"] or day<today() or record and (record["shared_at"] or record["sent_at"]):
+        raise conflict("Этот бланк доступен только для просмотра.")
+    revision=record["revision"] if record else 0
+    if integer(body["revision"],0)!=revision:
+        raise conflict("Бланк уже изменился. Обновите его перед сохранением.")
+    before={o["key"]:o for o in orders}
+    pending=[]
+    new_keys=[k for k in changes if k not in before]
+    routing=(await assigned_suppliers(conn,supplier["template_id"],new_keys,day)
+             if supplier["template_id"] and new_keys else {})
+    for key, raw in changes.items():
+        previous=before.get(key,{}).get("quantities",{})
+        vals=quantities(raw,catalog)
+        if vals==previous:
+            continue
+        if key not in before and routing.get(key) not in (None,supplier["id"]):
+            raise conflict("У ресторана «"+own[key]["name"]+"» на эту дату другой поставщик.")
+        enforce_item_blocks(vals,blocked,catalog,previous)
+        pending.append((key,vals))
+    if not pending:
+        return {"ok":True,"changed":False,"revision":revision}
+    if not record:
+        record=await batch(conn,actor,supplier,day,create=True,lock=True)
+    for key, values in sorted(pending):
+        revision+=1
+        if key not in before:
+            await conn.execute("""INSERT INTO procurement_orders
+                (batch_id,supplier_id,delivery_date,restaurant_key,restaurant_name,submitted_by,original,created_by_territory)
+                VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,true)""",record["id"],supplier["id"],day,key,own[key]["name"],actor,json.dumps(values))
+        else:
+            await conn.execute("""INSERT INTO procurement_adjustments
+                (batch_id,restaurant_key,revision,quantities,note,actor_id)
+                VALUES ($1,$2,$3,$4::jsonb,$5,$6)""",record["id"],key,revision,json.dumps(values),"Правка ТУ в общем бланке",actor)
+    await conn.execute("""UPDATE procurement_batches SET revision=$2,finalized_at=NULL,final_snapshot=NULL
+                          WHERE id=$1""",record["id"],revision)
+    return {"ok":True,"changed":True,"revision":revision}
+
+
+async def move_delivery(conn, actor, supplier, territory, record, day, body, orders):
+    new_day=order_date(body["new_date"])
+    if not record or integer(body["revision"],0)!=record["revision"]:
+        raise conflict("Бланк уже изменился. Обновите его перед переносом.")
+    if supplier["archived_at"] or day<today() or new_day<today() or record["shared_at"] or record["sent_at"]:
+        raise conflict("Прошлые и переданные поставки нельзя переносить.")
+    if new_day==day:
+        return {"ok":True,"date":day.isoformat(),"changed":False}
+    keys=[o["key"] for o in orders]
+    if not set(keys)<={r["key"] for r in territory}:
+        raise conflict("Не все рестораны бланка входят в вашу действующую территорию.")
+    if await batch(conn,actor,supplier,new_day):
+        raise conflict("У этого поставщика уже есть бланк на выбранную дату.")
+    if supplier["template_id"] and keys:
+        choices=await assigned_suppliers(conn,supplier["template_id"],keys,new_day)
+        if any(choices.get(k) not in (None,supplier["id"]) for k in keys):
+            raise conflict("На новую дату одному из ресторанов назначен другой поставщик.")
+    try:
+        # Keep originals, corrections and submitted-by attribution on the same batch.
+        async with conn.transaction():
+            await conn.execute("""UPDATE procurement_batches SET delivery_date=$2,revision=revision+1,
+                               finalized_at=NULL,final_snapshot=NULL WHERE id=$1""",record["id"],new_day)
+    except asyncpg.UniqueViolationError:
+        raise conflict("На выбранную дату уже существует заказ. Ничего не перенесено.")
+    await conn.execute("""INSERT INTO procurement_delivery_audit
+        (batch_id,old_delivery_date,new_delivery_date,actor_id) VALUES ($1,$2,$3,$4)""",record["id"],day,new_day,actor)
+    return {"ok":True,"date":new_day.isoformat(),"changed":True}
 
 
 async def territory_queue(conn, actor, body, territory):
@@ -665,13 +740,29 @@ async def territory_queue(conn, actor, body, territory):
     if not isinstance(search,str) or len(search)>100 or (search and not search.isprintable()):
         raise ValueError()
     day = order_date(raw_day) if raw_day!="" else None
+    supplier_id=integer(body["supplier"]) if body.get("supplier") not in (None,"") else None
+    template_id=integer(body["template"]) if body.get("template") not in (None,"") else None
+    restaurant=text(body["restaurant"],200) if body.get("restaurant") not in (None,"") else None
+    if restaurant and not any(r["key"]==restaurant for r in territory):
+        raise denied()
+    start=order_date(body["from_date"]) if body.get("from_date") else None
+    end=order_date(body["to_date"]) if body.get("to_date") else None
+    if start and end and start>end:
+        raise OrderError("Дата «по» раньше даты «с».")
     rows = await conn.fetch("""WITH filtered AS (
-        SELECT b.id,b.supplier_id,s.name AS supplier,s.template_id,b.delivery_date,s.archived_at,
+        SELECT b.id,b.supplier_id,s.name AS supplier,s.template_id,COALESCE(t.name,s.name) AS template_name,
+            b.delivery_date,s.archived_at,
             CASE WHEN b.sent_at IS NOT NULL THEN 'sent' WHEN b.shared_at IS NOT NULL THEN 'shared'
                  WHEN b.finalized_at IS NOT NULL THEN 'approved' ELSE 'submitted' END AS status
         FROM procurement_batches b JOIN procurement_suppliers s ON s.id=b.supplier_id
-        WHERE b.territory_id=$1 AND ($4='' OR strpos(lower(s.name),lower($4))>0)
+        LEFT JOIN procurement_templates t ON t.id=s.template_id
+        WHERE b.territory_id=$1 AND ($4='' OR strpos(lower(s.name),lower($4))>0
+                                          OR strpos(lower(COALESCE(t.name,'')),lower($4))>0)
           AND ($5::date IS NULL OR b.delivery_date=$5)
+          AND ($7::int IS NULL OR s.id=$7) AND ($8::int IS NULL OR s.template_id=$8)
+          AND ($10::date IS NULL OR b.delivery_date >= $10) AND ($11::date IS NULL OR b.delivery_date <= $11)
+          AND ($9::text IS NULL OR EXISTS (SELECT 1 FROM procurement_orders o
+              WHERE o.batch_id=b.id AND o.restaurant_key=$9))
           AND EXISTS (SELECT 1 FROM procurement_orders o WHERE o.batch_id=b.id)
     ), page AS (
         SELECT * FROM filtered WHERE $2='all'
@@ -705,10 +796,11 @@ async def territory_queue(conn, actor, body, territory):
     )
     SELECT p.*,c.received,c.missing_count,m.* FROM metrics m
     LEFT JOIN page p ON TRUE LEFT JOIN counts c ON c.id=p.id
-    ORDER BY p.delivery_date DESC,p.id DESC""",actor,state,offset,search.strip(),day,[r["key"] for r in territory])
+    ORDER BY p.delivery_date DESC,p.id DESC""",actor,state,offset,search.strip(),day,[r["key"] for r in territory],supplier_id,template_id,restaurant,start,end)
     metrics = {k:rows[0][k] for k in ("review_ready","review_waiting","approved")}
     orders = [{"supplier":r["supplier_id"],"name":r["supplier"],"date":iso(r["delivery_date"]),
                "status":r["status"],"received":r["received"],"missing_count":r["missing_count"],
+               "template_name":r["template_name"],"archived":bool(r["archived_at"]),
                "expected_count":r["received"]+r["missing_count"]}
               for r in rows[:25] if r["id"] is not None]
     return {"orders":orders,"metrics":metrics,"next_offset":offset+25 if len(rows)>25 else None}
@@ -720,13 +812,14 @@ async def operation(conn, actor, action, body, *, from_portal=False):
         # Taking share locks on all restaurants here would deadlock simultaneous writes.
         await conn.fetchval("SELECT user_id FROM users WHERE user_id=$1 FOR SHARE",actor)
     configure, territory, own = await access(
-        conn, actor, lock=action in {"submit","adjust","finalize","share","mark_sent","configure"},
+        conn, actor, lock=action in {"submit","adjust","finalize","share","mark_sent","configure","matrix_save","move_delivery","matrix_send"},
         from_portal=from_portal)
     if action == "setup":
         if not (configure or territory or own):
             raise denied()
-        rows = await conn.fetch("""SELECT id,name,template_id,archived_at IS NOT NULL AS archived FROM procurement_suppliers
-            ORDER BY (archived_at IS NOT NULL),name,id""")
+        rows = await conn.fetch("""SELECT s.id,s.name,s.template_id,t.name AS template_name,s.archived_at IS NOT NULL AS archived
+            FROM procurement_suppliers s LEFT JOIN procurement_templates t ON t.id=s.template_id
+            ORDER BY (s.archived_at IS NOT NULL),s.name,s.id""")
         counts = await configured_restaurant_counts(conn) if configure else {}
         return {"configure":configure,"can_route":bool(configure or territory),"territory":[dict(r) for r in territory],
                 "restaurants":[{"key": r["key"],"name":r["name"]} for r in own],
@@ -781,7 +874,8 @@ async def operation(conn, actor, action, body, *, from_portal=False):
     # A stop-list write locks this same supplier row exclusively. Requests already
     # committed remain original; a blocked SKU cannot slip through a stale form.
     supplier = await conn.fetchrow("SELECT * FROM procurement_suppliers WHERE id=$1"
-        + (" FOR SHARE" if action in ("submit","adjust") else ""), sid)
+        + (" FOR UPDATE" if action in ("matrix_save","move_delivery") else
+           " FOR SHARE" if action in ("submit","adjust","matrix_send") else ""), sid)
     if not supplier:
         raise OrderError("Поставщик не найден.", 404)
     if action in ("form","submit"):
@@ -791,17 +885,20 @@ async def operation(conn, actor, action, body, *, from_portal=False):
                 WHERE supplier_id=$1 AND delivery_date=$2 AND restaurant_key=$3)""",sid,day,key)
             if not old_order:
                 raise denied()
-    blocked = await active_blocks(conn,sid) if action in ("form","summary","submit","adjust") else set()
+    blocked = await active_blocks(conn,sid) if action in ("form","summary","submit","adjust","matrix_save") else set()
     record = await batch(conn, territory_id, supplier, day, create=action=="submit",
-                         lock=action in {"submit","adjust","finalize","share","mark_sent"})
+                         lock=action in {"submit","adjust","finalize","share","mark_sent","matrix_save","move_delivery","matrix_send"})
     catalog = json.loads(record["catalog"] if record else supplier["items"])
     raw_layout = record["layout"] if record else supplier["layout"]
     layout = json.loads(raw_layout) if raw_layout else None
     final = bool(record and record["finalized_at"])
     past = day < today()
     if action in ("form", "submit"):
-        order = await conn.fetchrow("""SELECT o.original,o.submitted_at,b.catalog,b.layout,b.finalized_at FROM procurement_orders o
+        order = await conn.fetchrow("""SELECT o.original,o.submitted_at,o.created_by_territory,b.catalog,b.layout,b.finalized_at,
+            a.quantities,a.saved_at FROM procurement_orders o
             JOIN procurement_batches b ON b.id=o.batch_id
+            LEFT JOIN LATERAL (SELECT quantities,saved_at FROM procurement_adjustments
+              WHERE batch_id=o.batch_id AND restaurant_key=o.restaurant_key ORDER BY revision DESC LIMIT 1) a ON TRUE
             WHERE o.supplier_id=$1 AND o.delivery_date=$2 AND o.restaurant_key=$3""", sid, day, key)
         if action == "form":
             visible_catalog = json.loads(order["catalog"]) if order else catalog
@@ -810,7 +907,9 @@ async def operation(conn, actor, action, body, *, from_portal=False):
                     "version":catalog_version(visible_catalog),
                     "locked":bool(order or final or past),
                     "submitted":bool(order), "finalized":bool(order["finalized_at"]) if order else final, "past":past,
-                    "quantities":json.loads(order["original"]) if order else {}}
+                    "created_by_territory":bool(order and order["created_by_territory"]),
+                    "adjusted_by_territory":bool(order and order["saved_at"]),
+                    "quantities":json.loads(order["quantities"] or order["original"]) if order else {}}
         if order or final or past:
             raise conflict("Заказ уже отправлен либо приём на эту дату завершён.")
         if layout and body.get("version") != catalog_version(catalog):
@@ -834,10 +933,25 @@ async def operation(conn, actor, action, body, *, from_portal=False):
                                             {o["key"] for o in orders})
     revision = record["revision"] if record else 0
     unmapped = [order["name"] for _,order,site in layouts.placements(orders,layout) if not site] if layout else []
+    if action == "matrix_save":
+        return await save_territory_matrix(conn,actor,supplier,territory,record,day,body,catalog,orders,blocked)
+    if action == "move_delivery":
+        return await move_delivery(conn,actor,supplier,territory,record,day,body,orders)
+    if action == "matrix_send":
+        if not final or not any(row["quantities"] for row in orders):
+            raise conflict("Сначала согласуйте бланк с позициями.")
+        if not await conn.fetchval("""SELECT EXISTS (SELECT 1 FROM procurement_supplier_access
+            WHERE supplier_id=$1 AND revoked_at IS NULL)""",sid):
+            raise conflict("У поставщика нет действующего доступа. Скачайте Excel и передайте его отдельно.")
+        await conn.execute("""UPDATE procurement_batches SET shared_at=COALESCE(shared_at,now()),
+                            sent_at=COALESCE(sent_at,now()),sent_by=COALESCE(sent_by,$2) WHERE id=$1""",record["id"],actor)
+        return {"ok":True}
     if action == "summary":
         return {"catalog":public_catalog(catalog,blocked,layout), "orders":orders, "totals":totals(orders),
                 "missing":missing,"unmapped":unmapped,"revision":revision,"finalized":final,
-                "shared":bool(record and record["shared_at"]), "sent":bool(record and record["sent_at"])}
+                "shared":bool(record and record["shared_at"]), "sent":bool(record and record["sent_at"]),
+                "editable":not (supplier["archived_at"] or past or record and (record["shared_at"] or record["sent_at"])),
+                "has_batch":bool(record)}
     if action == "export":
         if not final:
             raise conflict("Сначала утвердите сводную.")
@@ -874,8 +988,10 @@ async def operation(conn, actor, action, body, *, from_portal=False):
             record["id"], key, revision + 1, json.dumps(values), note, actor)
         await conn.execute("UPDATE procurement_batches SET revision=revision+1 WHERE id=$1", record["id"])
     elif action == "finalize":
-        if not orders:
-            raise OrderError("Нет отправленных заказов.")
+        if body.get("matrix") is True and (past or supplier["archived_at"]):
+            raise conflict("Этот бланк доступен только для просмотра.")
+        if not orders or body.get("matrix") is True and not any(o["quantities"] for o in orders):
+            raise OrderError("Нет заказанных позиций.")
         if missing and body.get("allow_incomplete") is not True:
             raise conflict("Не все рестораны отправили заказ. Подтвердите неполную сводную.")
         if unmapped and body.get("allow_unmapped") is not True:
@@ -899,7 +1015,8 @@ async def operation(conn, actor, action, body, *, from_portal=False):
 
 
 ACTIONS = {"setup","form","submit","summary","adjust","finalize","export",
-           "supplier","supplier_export","configure","share","history","mark_sent","supplier_routes","save_supplier_routes","supplier_choices","territory_queue"}
+           "supplier","supplier_export","configure","share","history","mark_sent","supplier_routes","save_supplier_routes","supplier_choices","territory_queue",
+           "matrix_save","move_delivery","matrix_send"}
 
 
 @routes.post("/api/orders/{action}")

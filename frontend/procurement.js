@@ -633,13 +633,14 @@ function items(catalog,values,locked){
     const [amount,suffix=""]=raw.split(" ");
     input.value=amount;input.readOnly=locked||!!item.blocked||noUnit;
     input.setAttribute("aria-label",item.name+(unit?", "+unit:""));
-    const controls=el("div",undefined,"shift-quantity");controls.append(input);
+    const controls=el("div",undefined,"shift-quantity");
     let select=null;
     if(alt.length&&!locked){
       select=el("select");select.setAttribute("aria-label","Единица заказа: "+item.name);
       select.append(option("",unit?unitName(unit):"Выбрать"),...alt.map(v=>option(v,unitName(v))));
       select.value=suffix;select.disabled=input.readOnly;controls.append(select);
     }else controls.append(el("span",unitName(suffix||unit),"shift-unit"));
+    controls.append(input);
     row.append(desc,controls);holder.append(row);inputs.set(item.sku,{input,select,item,row});
   }
   return {holder, values:()=>Object.fromEntries([...inputs].filter(([,n])=>!n.input.readOnly&&n.input.value.trim()).map(([sku,n])=>
@@ -706,7 +707,9 @@ function managerPanel(formData,selected){
   if(!catalog.length)c.append(el("p","Нет заказанных позиций.","muted shift-order-note"));
   else{
     if(!formData.locked&&catalog.length>1){const {search,empty}=searchableCatalog(grid);c.append(search,empty);}
-    const cols=el("div",undefined,"shift-col-head");cols.append(el("span","Товар"),el("span","Количество и единица"));c.append(cols,grid.holder);
+    const cols=el("div",undefined,"shift-col-head"), units=el("div",undefined,"shift-quantity");
+    units.append(el("span","Единица"),el("abbr","Кол-во","shift-amount-label"));units.lastChild.title="Количество";
+    cols.append(el("span","Товар"),units);c.append(cols,grid.holder);
   }
   const layout=el("div",undefined,"shift-form-layout");layout.append(c);panel.append(layout);
   if(!formData.locked){

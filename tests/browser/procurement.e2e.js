@@ -357,7 +357,9 @@ test('mobile shift manager orders for a selected restaurant without losing unsub
   const search=page.getByRole('searchbox',{name:'Поиск по названию или коду'});
   await search.fill('BOWL');
   const bowl=page.locator('.shift-item').filter({hasText:'Салатник 750 мл'});
-  await expect(bowl.getByText('коробка',{exact:true})).toBeVisible();
+  const unit=bowl.getByText('коробка',{exact:true});
+  await expect(unit).toBeVisible();
+  expect((await unit.boundingBox()).x).toBeLessThan((await bowl.getByRole('textbox').boundingBox()).x);
   await bowl.getByRole('textbox').fill('2');
   await expect(page.getByLabel('Рис жасмин, кг')).not.toBeVisible();
   await search.fill('');
@@ -369,6 +371,7 @@ test('mobile shift manager orders for a selected restaurant without losing unsub
     expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     if(preview&&[1440,390].includes(width))await page.screenshot({path:join(preview,`wokker-orders-shift-form-${width}.png`)});
     if(width<=390){
+      expect((await unit.boundingBox()).x).toBeLessThan((await bowl.getByRole('textbox').boundingBox()).x);
       const action=await page.getByRole('button',{name:'Передать заказ',exact:true}).boundingBox();
       expect(action.y+action.height).toBeLessThan(844);
     }

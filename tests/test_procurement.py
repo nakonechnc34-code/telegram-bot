@@ -62,7 +62,8 @@ def test_real_http_postgres_workflow():
                     (5,'УС Д','Управляющий ресторана','d',false),
                     (6,'Повседневное HR','HR','a',false),
                     (7,'УС закрыт','Управляющий','closed',false),
-                    (8,'УС В','Управляющий','c',false);
+                    (8,'УС В','Управляющий','c',false),
+                    (9,'Админ','Администратор','',true);
                     INSERT INTO restaurants (key,name,territory_manager_id,force_status)
                     VALUES ('a','А',1,null),('b','Б',1,null),('c','В',1,null),('d','Д',2,null),
                     ('office','Офис',1,null),('closed','Закрыт',1,'temporarily_closed');
@@ -90,6 +91,8 @@ def test_real_http_postgres_workflow():
                         a=(await send(1,"configure",{"action":"grant","supplier":sup,"label":"Контакт А"}))["token"]
                         b=(await send(1,"configure",{"action":"grant","supplier":sup2,"label":"Контакт Б"}))["token"]
                         assert (await send(a,"setup",{}))["supplier_access"] == [sup]
+                        assert not (await send(a,"setup",{}))["can_route"]
+                        await send(a,"territory_queue",{},403)
                         assert "token" not in (await send(1,"configure",{"action":"accounts","supplier":sup}))[0]
                         base={"supplier":sup,"date":p.today().isoformat()}
                         assert await send(a,"supplier",base) == []
@@ -110,7 +113,16 @@ def test_real_http_postgres_workflow():
                         assert summary["totals"] == {"RICE":"5.5"}
                         assert [i["key"] for i in summary["missing"]] == ["c"]
                         assert (await send(3,"form",{**base,"restaurant":"a"}))["locked"]
-                        queue=(await send(1,"territory_queue",{}))["orders"]
+                        result=await send(1,"territory_queue",{})
+                        queue=result["orders"]
+                        assert (queue[0]["expected_count"],queue[0]["missing_count"])==(3,1)
+                        assert result["metrics"]=={"review_waiting":1,"review_ready":0,"approved":0}
+                        assert (await send(1,"territory_queue",{"search":"ПоСтАвЩиК 1","date":base["date"]}))==result
+                        for filters in ({"search":"%"},{"date":"2000-01-01"}):
+                            assert (await send(1,"territory_queue",filters))["orders"]==[]
+                        assert (await send(1,"territory_queue",{"offset":100}))["metrics"]==result["metrics"]
+                        await send(9,"territory_queue",{},403)
+                        await send(9,"summary",base,403)
                         assert [(r["supplier"],r["received"],r["status"]) for r in queue]==[(sup,2,"submitted")]
                         assert (await send(2,"territory_queue",{}))["orders"][0]["received"]==1
                         await send(3,"territory_queue",{},403)
@@ -132,12 +144,15 @@ def test_real_http_postgres_workflow():
                         await send(8,"submit",{**base,"restaurant":"c","quantities":{}})
                         summary=await send(1,"summary",base)
                         assert not summary["missing"]
+                        assert (await send(1,"territory_queue",{}))["metrics"]["review_ready"]==1
                         assert summary["orders"][2]["quantities"] == {}
                         await send(1,"export",base,409)
                         await send(1,"finalize",{**base,"revision":summary["revision"]})
                         assert (await send(3,"history",{}))["orders"][0]["status"]=="approved"
                         assert (await send(1,"territory_queue",{}))["orders"]==[]
-                        assert (await send(1,"territory_queue",{"status":"approved"}))["orders"][0]["status"]=="approved"
+                        approved=await send(1,"territory_queue",{"status":"approved"})
+                        assert approved["orders"][0]["status"]=="approved"
+                        assert approved["metrics"]["approved"]==1
                         assert (await send(8,"history",{}))["orders"][0]["status"]=="not_needed"
                         await send(1,"export",base,file=True)
                         assert not (await send(1,"summary",base))["sent"]
@@ -247,9 +262,16 @@ def test_real_http_postgres_workflow():
                         other=(await send(1,"configure",{"action":"create_from_template","template_id":tid,"name":"Компания Б"}))["id"]
                         day2=(p.today()+p.timedelta(days=8)).isoformat()
                         tours=await send(1,"supplier_routes",{})
-                        assert {r["key"] for r in tours[0]["restaurants"]}=={"a","b","c"}
+                        assert {r["key"] for r in tours[0]["restaurants"]}=={"a","b","c","d"}
                         await send(3,"save_supplier_routes",{"template":tid,"restaurants":{"a":other}},403)
-                        await send(1,"save_supplier_routes",{"template":tid,"restaurants":{"d":other}},403)
+                        await send(2,"save_supplier_routes",{"template":tid,"restaurants":{"a":other}},403)
+                        assert (await send(9,"setup",{}))["can_route"]
+                        assert (await send(2,"setup",{}))["can_route"]
+                        assert {r["key"] for r in (await send(2,"supplier_routes",{}))[0]["restaurants"]}=={"d"}
+                        await send(9,"save_supplier_routes",{"template":tid,"restaurants":{"closed":other}},403)
+                        await send(9,"save_supplier_routes",{"template":tid,"restaurants":{"d":other}})
+                        assert other in await send(5,"supplier_choices",{"restaurant":"d","date":day2})
+                        assert all("restaurant_count" not in company for company in (await send(2,"setup",{}))["suppliers"])
                         await send(1,"save_supplier_routes",{"template":tid,"restaurants":{"c":sup}},409)
                         await send(1,"save_supplier_routes",{"template":tid,"restaurants":{"c":other}})
                         first=(await send(1,"supplier_routes",{}))[0]["restaurants"][0]["supplier"]
@@ -262,6 +284,10 @@ def test_real_http_postgres_workflow():
                         await send(8,"submit",{**order2,"version":f2["version"],"quantities":{"same1":"3 к"}})
                         chosen_summary=await send(1,"summary",{"supplier":other,"date":day2})
                         assert chosen_summary["totals"]=={"same1":"3 к"} and chosen_summary["missing"]==[]
+                        routed_queue=await send(1,"territory_queue",{"search":"Компания","date":day2})
+                        assert routed_queue["metrics"]=={"review_waiting":0,"review_ready":1,"approved":0}
+                        routed=routed_queue["orders"][0]
+                        assert (routed["received"],routed["expected_count"],routed["missing_count"])==(1,1,0)
                         other_summary=await send(1,"summary",{"supplier":first,"date":day2})
                         assert {r["key"] for r in other_summary["missing"]}=={"a","b"}
                         await send(1,"save_supplier_routes",{"template":tid,"restaurants":{"c":first}})
@@ -269,12 +295,26 @@ def test_real_http_postgres_workflow():
                         assert (await send(8,"form",order2))["locked"]
                         await send(8,"submit",{**order2,"supplier":first,"version":f2["version"],"quantities":{"same1":"3 к"}},403)
                         archive={"action":"archive_supplier","supplier":first,"replacement":other}
+                        preview={"action":"archive_preview","supplier":first}
+                        await send(2,"configure",preview,403)
+                        result=await send(9,"configure",preview)
+                        assert result["affected_count"]==3
+                        assert {"id":other,"name":"Компания Б"} in result["replacement_options"]
+                        assert await pool.fetchval("SELECT archived_at FROM procurement_suppliers WHERE id=$1",first) is None
+                        assert sup not in {r["id"] for r in result["replacement_options"]}
+                        companies={r["id"]:r["restaurant_count"] for r in (await send(9,"setup",{}))["suppliers"]}
+                        assert (companies[first],companies[other])==(3,1)
                         await send(2,"configure",archive,403)
                         await send(1,"configure",{**archive,"replacement":sup},409)
                         await send(1,"configure",archive)
                         assert (await send(1,"configure",{"action":"catalog","supplier":first}))["archived"]
                         new_choices=await send(3,"supplier_choices",{"restaurant":"a","date":day2})
                         assert first not in new_choices and other in new_choices
+                        routing=await send(3,"supplier_choices",{"restaurant":"a","date":future["date"],"detail":True})
+                        assert first in routing["ids"] and other not in routing["ids"]
+                        assert routing["locked"]==[{"supplier":first,"name":"Поставщик 2"}]
+                        await send(3,"submit",{**future,"restaurant":"a","quantities":{}},403)
+                        await send(3,"supplier_choices",{"restaurant":"b","date":future["date"],"detail":True},403)
                         await send(3,"submit",{"supplier":first,"restaurant":"a","date":day2,"quantities":{}},403)
                         assert (await send(1,"summary",future))["totals"]=={"same1":"4 к"}
                         assert (await send(3,"form",{**future,"restaurant":"a"}))["locked"]
@@ -289,6 +329,46 @@ def test_real_http_postgres_workflow():
                         await send(1,"configure",{"action":"import","package":just_template,"templates_only":True})
                         assert any(t["name"]=="Только бланк овощей" for t in await send(1,"configure",{"action":"templates"}))
                         assert all(s["name"]!="Только бланк овощей" for s in (await send(1,"setup",{}))["suppliers"])
+
+                        # Explicit archive without replacement leaves affected restaurants unassigned.
+                        async def remove(supplier):
+                            return await send(9,"configure",{"action":"archive_supplier","supplier":supplier,
+                                "replacement":None,"without_replacement":True})
+                        await send(9,"configure",{"action":"archive_supplier","supplier":other,"replacement":None},400)
+                        await remove(other)
+                        disabled=(await send(9,"supplier_routes",{}))[0]
+                        assert disabled["default"] is None
+                        assert all(r["supplier"] is None for r in disabled["restaurants"])
+                        assert not ({first,other} & set(await send(8,"supplier_choices",{"restaurant":"c","date":future["date"]})))
+                        await send(8,"form",{**order2,"supplier":first,"date":future["date"]},403)
+                        assert (await send(8,"form",order2))["locked"]
+                        assert (await send(1,"summary",order2))["missing"]==[]
+                        await send(9,"save_supplier_routes",{"template":tid,"restaurants":{"c":first}})
+                        await send(9,"configure",{"action":"restore_supplier","supplier":other})
+                        restored={r["key"]:r["supplier"] for r in (await send(9,"supplier_routes",{}))[0]["restaurants"]}
+                        assert restored["c"]==first and restored["a"]==other
+                        # Standalone companies can be removed without deleting sent orders or exports.
+                        assert await send(9,"configure",{"action":"archive_preview","supplier":sup})=={
+                            "replacement_options":[],"affected_count":4}
+                        await remove(sup)
+                        assert sup not in await send(3,"supplier_choices",{"restaurant":"a","date":day2})
+                        assert (await send(3,"form",{**base,"restaurant":"a"}))["locked"]
+                        assert await send(1,"export",base,file=True)
+                        # The only vendor of a template can be archived; a later vendor is opt-in.
+                        unique=(await send(1,"configure",{"action":"create_from_template","template_id":
+                            next(t["id"] for t in await send(1,"configure",{"action":"templates"}) if t["name"]=="Только бланк овощей"),"name":"Единственная компания"}))["id"]
+                        sole_tid=(await send(1,"configure",{"action":"catalog","supplier":unique}))["template_id"]
+                        assert await send(9,"configure",{"action":"archive_preview","supplier":unique})=={
+                            "replacement_options":[],"affected_count":4}
+                        await remove(unique)
+                        empty=next(g for g in await send(9,"supplier_routes",{}) if g["id"]==sole_tid)
+                        assert empty["companies"]==[] and all(r["supplier"] is None for r in empty["restaurants"])
+                        newcomer=(await send(9,"configure",{"action":"create_from_template","template_id":sole_tid,
+                            "name":"Новая единственная компания"}))["id"]
+                        assert newcomer not in await send(3,"supplier_choices",{"restaurant":"a","date":day2})
+                        await send(9,"save_supplier_routes",{"template":sole_tid,"restaurants":{"a":newcomer}})
+                        assert newcomer in await send(3,"supplier_choices",{"restaurant":"a","date":day2})
+                        assert newcomer not in await send(4,"supplier_choices",{"restaurant":"b","date":day2})
 
 
         finally:

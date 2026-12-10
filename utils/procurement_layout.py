@@ -4,6 +4,7 @@ from datetime import date
 from decimal import Decimal
 from io import BytesIO
 import re
+import textwrap
 import unicodedata
 
 from openpyxl import Workbook
@@ -175,13 +176,23 @@ def placements(orders, layout):
             in sorted(prepared,key=lambda t:(t[0],t[1]["name"],t[1]["key"]))]
 
 
-def matrix(name, day, catalog, orders, layout, order_day=None, routing=None):
+def matrix(name, day, catalog, orders, layout, order_day=None, routing=None, *, header_contacts=False):
     """Use supplier's column positions; never copy amounts, formulas or foreign orders."""
     wb=Workbook()
     ws=wb.active
     ws.title=layout["sheet"]
-    head=layout["header_row"]
-    fields=layout["fields"]
+    prepared=placements(orders,layout)
+    original_fields=layout["fields"]
+    original_head=layout["header_row"]
+    include_contacts=bool(header_contacts and prepared)
+    contact_names=(("address","Адрес"),("window","Время приёмки"),("phone","Телефон"))
+    pivot=original_fields["name"]
+    def rendered_row(row):
+        return row+len(contact_names) if include_contacts and row>pivot else row
+    head=rendered_row(original_head)
+    fields={field:rendered_row(row) for field,row in original_fields.items()}
+    if include_contacts:
+        fields.update({field:pivot+offset for offset,(field,_) in enumerate(contact_names,1)})
     # Keep supplier column order, but omit the retired remarks column at render time
     # so both old and newly imported layouts use the same presentation.
     def external_column(header):
@@ -191,7 +202,6 @@ def matrix(name, day, catalog, orders, layout, order_day=None, routing=None):
             or name in {"итого","итого ₽"})
     source_cols=[i for i,h in enumerate(layout["headers"]) if external_column(h)]
     first=len(source_cols)+1
-    prepared=placements(orders,layout)
     last=first+len(prepared)-1
     routing=routing or {}
     ws.sheet_view.showGridLines=False
@@ -236,15 +246,20 @@ def matrix(name, day, catalog, orders, layout, order_day=None, routing=None):
     metadata_rows=set()
     meta_labels={"address":"Адрес","legal":"Организация","window":"Приёмка",
                  "phone":"Телефон","phone2":"Доп. телефон"}
+    if include_contacts:
+        meta_labels.update(contact_names)
+    contact_keys={field for field,_ in contact_names} if include_contacts else set()
     for col,(_,order,_) in enumerate(prepared,first):
         info=routing.get(order["key"],{})
-        ws.column_dimensions[get_column_letter(col)].width=17
+        ws.column_dimensions[get_column_letter(col)].width=25 if include_contacts else 17
         for f,r in sorted(fields.items()):
             # A supplier's legacy telephone/address may have occupied the
             # quantity-header row. Keep that information on the contacts sheet.
             if r==head:
                 continue
             val=(info.get("name") or order["name"]) if f=="name" else info.get(f,"")
+            if f in contact_keys:
+                val=val or "—"
             cell=_write(ws,r,col,val)
             cell.alignment=Alignment(wrap_text=True,vertical="center",horizontal="center")
             if val:
@@ -255,13 +270,18 @@ def matrix(name, day, catalog, orders, layout, order_day=None, routing=None):
                     label.alignment=Alignment(vertical="center")
                 if f!="name":
                     cell.font=Font(name="Arial",size=9,color="62565D")
-                    ws.row_dimensions[r].height=max(ws.row_dimensions[r].height or 0,28 if len(val)>23 else 17)
+                    if f in contact_keys:
+                        lines=sum(max(1,len(textwrap.wrap(part,width=24))) for part in str(val).splitlines()) or 1
+                        height=min(408,max(19,lines*13+6))
+                    else:
+                        height=28 if len(val)>23 else 17
+                    ws.row_dimensions[r].height=max(ws.row_dimensions[r].height or 0,height)
         _write(ws,head,col,"Кол-во")
     for r in range(3,head):
         if r not in metadata_rows:
             ws.row_dimensions[r].hidden=True
     for item in catalog:
-        r=item["row"]
+        r=rendered_row(item["row"])
         ws.row_dimensions[r].hidden=bool(item.get("hidden"))
         ws.row_dimensions[r].height=31 if len(item["name"])>55 else 18
         fill=white if r%2==0 else zebra
@@ -302,7 +322,7 @@ def matrix(name, day, catalog, orders, layout, order_day=None, routing=None):
             label.font=Font(name="Arial",size=10,bold=True,color=red)
         ws.row_dimensions[r].height=30
     ws.freeze_panes=f"{get_column_letter(first)}{head+1}"
-    ws.print_area=f"A1:{get_column_letter(last)}{max(item['row'] for item in catalog)}"
+    ws.print_area=f"A1:{get_column_letter(last)}{rendered_row(max(item['row'] for item in catalog))}"
     contacts=wb.create_sheet("Данные ресторанов" if ws.title.casefold()!="данные ресторанов" else "Реквизиты ресторанов")
     for j,key in enumerate(("Ресторан","Адрес","Организация","Приёмка","Телефон"),1):
         cell=_write(contacts,1,j,key)

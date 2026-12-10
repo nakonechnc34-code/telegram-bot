@@ -220,9 +220,9 @@ def external(orders):
     return [{key: row[key] for key in ("key", "name", "quantities")} for row in orders]
 
 
-def workbook(name, day, catalog, orders, layout=None, order_day=None, routing=None):
+def workbook(name, day, catalog, orders, layout=None, order_day=None, routing=None, *, header_contacts=False):
     if layout:
-        return layouts.matrix(name,day,catalog,orders,layout,order_day,routing)
+        return layouts.matrix(name,day,catalog,orders,layout,order_day,routing,header_contacts=header_contacts)
     book = Workbook()
     summary = book.active
     summary.title = "Сводная"
@@ -624,7 +624,8 @@ async def supplier_operation(conn, token, action, body):
         if row["id"] == bid:
             snapshot = json.loads(row["final_snapshot"])
             return workbook(row["name"], day.isoformat(), snapshot["catalog"], snapshot["orders"],
-                                snapshot.get("layout"),snapshot.get("order_day"),snapshot.get("routing"))
+                                snapshot.get("layout"),snapshot.get("order_day"),snapshot.get("routing"),
+                                header_contacts=snapshot.get("header_contacts") is True)
     raise denied()
 
 
@@ -1130,7 +1131,10 @@ async def operation(conn, actor, action, body, *, from_portal=False):
             WHERE supplier_id=$1 AND revoked_at IS NULL)""",sid):
             raise conflict("У поставщика нет действующего доступа. Скачайте Excel и передайте его отдельно.")
         await conn.execute("""UPDATE procurement_batches SET shared_at=COALESCE(shared_at,now()),
-                            sent_at=COALESCE(sent_at,now()),sent_by=COALESCE(sent_by,$2) WHERE id=$1""",record["id"],actor)
+                            sent_at=COALESCE(sent_at,now()),sent_by=COALESCE(sent_by,$2),
+                            final_snapshot=CASE WHEN shared_at IS NULL AND sent_at IS NULL
+                                THEN final_snapshot || '{"header_contacts":true}'::jsonb
+                                ELSE final_snapshot END WHERE id=$1""",record["id"],actor)
         return {"ok":True}
     if action == "summary":
         editable=not (supplier["archived_at"] or past or record and (record["shared_at"] or record["sent_at"]))
@@ -1151,20 +1155,28 @@ async def operation(conn, actor, action, body, *, from_portal=False):
             raise conflict("Сначала утвердите сводную.")
         snapshot = json.loads(record["final_snapshot"])
         return workbook(supplier["name"], day.isoformat(), snapshot["catalog"], snapshot["orders"],
-                                snapshot.get("layout"),snapshot.get("order_day"),snapshot.get("routing"))
+                                snapshot.get("layout"),snapshot.get("order_day"),snapshot.get("routing"),
+                                header_contacts=snapshot.get("header_contacts") is True or
+                                not (record["shared_at"] or record["sent_at"]))
     if action == "mark_sent":
         if not final:
             raise conflict("Сначала утвердите сводную.")
         if not any(row["quantities"] for row in json.loads(record["final_snapshot"])["orders"]):
             raise conflict("В сводной нет позиций для отправки.")
-        await conn.execute("""UPDATE procurement_batches SET sent_at=now(),sent_by=$2
+        await conn.execute("""UPDATE procurement_batches SET sent_at=now(),sent_by=$2,
+                           final_snapshot=CASE WHEN shared_at IS NULL
+                               THEN final_snapshot || '{"header_contacts":true}'::jsonb
+                               ELSE final_snapshot END
                            WHERE id=$1 AND sent_at IS NULL""", record["id"], actor)
         return {"ok":True}
     if action == "share":
         if not final:
             raise conflict("Сначала утвердите сводную.")
-        await conn.execute("UPDATE procurement_batches SET shared_at=now() WHERE id=$1 AND shared_at IS NULL",
-                           record["id"])
+        await conn.execute("""UPDATE procurement_batches SET shared_at=now(),
+                           final_snapshot=CASE WHEN sent_at IS NULL
+                               THEN final_snapshot || '{"header_contacts":true}'::jsonb
+                               ELSE final_snapshot END
+                           WHERE id=$1 AND shared_at IS NULL""", record["id"])
         return {"ok":True}
     if not record or final or integer(body["revision"], 0) != revision:
         raise conflict()
@@ -1202,7 +1214,7 @@ async def operation(conn, actor, action, body, *, from_portal=False):
                     territory_id,issued)
             routing={r["key"]:{f:r[f] or "" for f in ("name","address","legal","phone","window")} for r in rows}
         snap = {"catalog":catalog,"orders":external(active_orders),"totals":totals(active_orders),
-                "layout":layout,"order_day":today().isoformat(),"routing":routing}
+                "layout":layout,"order_day":today().isoformat(),"routing":routing,"header_contacts":True}
         await conn.execute("""UPDATE procurement_batches SET revision=revision+1,
                      final_snapshot=$2::jsonb,finalized_at=now() WHERE id=$1""", record["id"], json.dumps(snap))
     else:

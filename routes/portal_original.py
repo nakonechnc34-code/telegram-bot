@@ -41,7 +41,7 @@ async def original_document(request, key):
     if user is None:
         return None
     canonical, filename, _ = DOCUMENTS[key]
-    _, connected = connected_for(user)
+    _, connected = connected_for(user, primary=True)
     if original_links(user, connected).get(key) != canonical:
         return None
     if request.path != canonical:

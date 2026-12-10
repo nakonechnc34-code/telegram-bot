@@ -134,7 +134,7 @@ for (const [role, title, allowed, team] of [
       json:{name:'Тестовый сотрудник', position:title, workdesk_role:role, connected_modules:connected},
     }));
     await page.route('**/api/portal/employee/workdesk', route => route.fulfill({
-      json:{profile:true,can_see_team:team,news:[{title:'Проверочная новость',status:'published'}]},
+      json:{profile:true,can_see_team:team,personal:role==='employee'?{shift:{date:'2026-12-10',start:720,end:1260,restaurant:'Беляево'},approved_minutes:3870}:null,news:[{title:'Проверочная новость',status:'published'}]},
     }));
     await page.goto('/');
     await expect(page.getByRole('heading', {name:'Рабочий стол'})).toBeVisible();
@@ -149,6 +149,10 @@ for (const [role, title, allowed, team] of [
     await expect(page.getByRole('heading',{name:'На смене'})).toHaveCount(role==='manager'?1:0);
     await expect(page.getByRole('link',{name:/Рестораны/})).toHaveCount(role==='manager'?0:1);
     await expect(page.getByText('Проверочная новость')).toBeVisible();
+    if (role === 'employee') {
+      await expect(page.getByText('12:00–21:00')).toBeVisible();
+      await expect(page.getByText('64 ч 30 мин')).toBeVisible();
+    }
     await expect(page.getByRole('heading',{name:'Уведомления'})).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   });

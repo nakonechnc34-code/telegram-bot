@@ -36,11 +36,26 @@ async function request(path, body) {
 const plainBrand = document.querySelector(".bar .brand")?.cloneNode(true);
 const icons = Object.fromEntries([...document.querySelectorAll(".entry-catalog li")]
   .map(el => [el.textContent.trim(), el.querySelector("svg")]));
+const resourceIconPaths = {
+  "Моя команда": "M16 20v-1a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v1M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm13 9v-1a4 4 0 0 0-3-4m-2-12a4 4 0 0 1 0 8",
+  "Библиотека стандартов": "M12 5c-3-2-6-2-9-1v15c3-1 6-1 9 1 3-2 6-2 9-1V4c-3-1-6-1-9 1v15",
+  "Рестораны": "M20 10c0 5-8 11-8 11s-8-6-8-11a8 8 0 1 1 16 0Zm-5 0a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z",
+  "Табель": "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Zm0-14v5l3 2",
+};
 let workspaceVersion = 0;
 const iconFor = (name, fallback = "Кабинет") => {
   const box = document.createElement("span");
   box.className = "desk-icon";
   box.setAttribute("aria-hidden", "true");
+  if (resourceIconPaths[name]) {
+    const ns = "http://www.w3.org/2000/svg";
+    const icon = document.createElementNS(ns, "svg"), path = document.createElementNS(ns, "path");
+    icon.setAttribute("viewBox", "0 0 24 24");
+    path.setAttribute("d", resourceIconPaths[name]);
+    icon.append(path);
+    box.append(icon);
+    return box;
+  }
   const source = icons[name] || icons[fallback];
   if (source) box.append(source.cloneNode(true));
   return box;
@@ -62,6 +77,7 @@ function brandFor(working) {
 function appendTile(list, name, path, subtitle, iconName = name) {
   const tile = document.createElement("li"), link = document.createElement("a");
   link.href = path;
+  if (name === "Библиотека стандартов") link.className = "standards-link";
   const text = document.createElement("span");
   text.textContent = name;
   if (subtitle) {
@@ -75,10 +91,10 @@ function appendTile(list, name, path, subtitle, iconName = name) {
 }
 function clearWorkdesk() {
   node("workdesk-actions").hidden = true;
-  for (const id of ["workdesk-admin", "workdesk-profile", "workdesk-resources", "workdesk-side", "workdesk-shift", "workdesk-news"]) {
+  for (const id of ["workdesk-admin", "workdesk-profile", "workdesk-personal", "workdesk-resources", "workdesk-side", "workdesk-shift", "workdesk-news"]) {
     node(id).hidden = true;
   }
-  for (const id of ["resources", "news-links"]) node(id).replaceChildren();
+  for (const id of ["resources", "news-links", "personal-cards"]) node(id).replaceChildren();
   for (const id of ["workdesk-admin", "workdesk-profile", "order-shortcut", "all-news"]) node(id).removeAttribute("href");
   node("workdesk-name").textContent = "";
   document.documentElement.classList.remove("workdesk");
@@ -101,13 +117,33 @@ async function loadWorkdeskStaff(version, role) {
     if (!response.ok || version !== workspaceVersion) return;
     const staff = await response.json();
     if (version !== workspaceVersion || !staff.profile) return;
+    if (staff.personal && ["employee", "other"].includes(role)) {
+      const {shift, approved_minutes} = staff.personal;
+      const clock = n => String(Math.floor(n / 60)).padStart(2, "0") + ":" + String(n % 60).padStart(2, "0");
+      const items = [
+        ["Следующая смена", shift ? clock(shift.start) + "–" + clock(shift.end) : "Нет назначенных смен",
+          shift ? shift.date.split("-").reverse().join(".") + " · " + shift.restaurant : ""],
+        ["Мои часы", Number.isInteger(approved_minutes)
+          ? Math.floor(approved_minutes / 60) + " ч " + (approved_minutes % 60) + " мин" : "Нет утверждённых часов",
+          "По утверждённому табелю за текущий месяц"],
+      ];
+      for (const [label, value, note] of items) {
+        const card = document.createElement("li"), strong = document.createElement("strong"), small = document.createElement("small");
+        card.textContent = label;
+        strong.textContent = value;
+        small.textContent = note;
+        card.append(strong, small);
+        node("personal-cards").append(card);
+      }
+      node("workdesk-personal").hidden = false;
+    }
     const shortcuts = node("resources");
     if (staff.can_see_team === true && ["manager", "territory_manager", "hr", "project_lead", "owner"].includes(role)) {
       appendTile(shortcuts, "Моя команда", "/employer?view=team",
-        role === "manager" ? "Сотрудники моего ресторана" : "Сотрудники", "Кабинет");
+        role === "manager" ? "Сотрудники моего ресторана" : "Сотрудники");
     }
-    appendTile(shortcuts, "Библиотека стандартов", "/employer?view=standards", "Регламенты и инструкции", "Академия");
-    if (role !== "manager") appendTile(shortcuts, "Рестораны", "/employer?view=restaurants", "Адреса и телефоны", "Заказы");
+    appendTile(shortcuts, "Библиотека стандартов", "/employer?view=standards", "Регламенты и инструкции");
+    if (role !== "manager") appendTile(shortcuts, "Рестораны", "/employer?view=restaurants", "Адреса и телефоны");
     node("workdesk-resources").hidden = false;
     const list = node("news-links");
     for (const news of (Array.isArray(staff.news) ? staff.news : []).filter(n => n.status === "published").slice(0, 3)) {
@@ -147,7 +183,10 @@ async function loadWorkspace() {
     brandFor(true);
     node("workdesk-actions").hidden = false;
   }
-  for (const [key, name, original, prior] of sections) {
+  const ordered = redesigned && role === "manager"
+    ? ["schedule", "orders", "academy", "staff", "admin"].map(key => sections.find(item => item[0] === key))
+    : sections;
+  for (const [key, name, original, prior] of ordered) {
     const target = atHome ? original : prior;
     if (!target || user.connected_modules?.[key] !== target) continue;
     if (redesigned && (key === "staff" || key === "admin")) {

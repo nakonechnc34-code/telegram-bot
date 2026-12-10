@@ -38,7 +38,7 @@ async function loadWeek(nextKey=key,nextWeek=weekStart,nextDay=selectedDay){
  const w=k?await api("week",{monday:nextWeek,restaurant_key:k}):null;
  overview=o;workspace=w;key=k;weekStart=nextWeek;selectedDay=w?.days.some(d=>d.date===nextDay)?nextDay:nextWeek;
  draft=copy(current()?.shifts||[]);dirty=false;settingsDirty=false;settings=null;
- $("login").hidden=true;$("workspace").hidden=false;$("nav-settings").hidden=!(o.can_configure??!o.can_edit);
+ $("login").hidden=true;$("workspace").hidden=false;$("nav-settings").hidden=!(o.can_configure??!o.can_edit);$("details").hidden=!!w?.shift_manager_view;
  $("period").value=weekStart;$("period-label").textContent=weekStart.slice(8,10)+"."+weekStart.slice(5,7)+" – "+addDays(weekStart,6).slice(8,10)+"."+addDays(weekStart,6).slice(5,7)+"."+addDays(weekStart,6).slice(2,4);$("period").title=dateFmt(weekStart)+" – "+dateFmt(addDays(weekStart,6),{day:"numeric",month:"long",year:"numeric"});
  renderAll();
 }
@@ -48,9 +48,11 @@ function renderDays(){const root=$("days");root.replaceChildren();const rest=ove
 function gaps(role,d){const minimum=role.minimum_present||0;if(!minimum||d.open==null)return[];const intervals=[];for(const s of draft.filter(s=>s.role_id===role.id)){let a=s.start;for(const [x,y] of s.breaks||[]){if(a<x)intervals.push([a,x]);a=y}if(a<s.end)intervals.push([a,s.end])}const edges=[...new Set([d.open,d.close,...intervals.flat().filter(x=>x>d.open&&x<d.close)])].sort((a,b)=>a-b);const result=[];for(let i=0;i<edges.length-1;i++){const a=edges[i],b=edges[i+1],n=minimum-intervals.filter(([x,y])=>x<=a&&a<y).length;if(n>0){const prev=result.at(-1);if(prev&&prev.end===a&&prev.n===n)prev.end=b;else result.push({start:a,end:b,n})}}return result}
 function renderGrid(){const root=$("grid"),d=current();root.replaceChildren();$("forecast").replaceChildren();$("forecast-scroll").hidden=true;if(!d){root.append(el("div","empty","Выберите ресторан"));return}if(d.open==null||d.close==null){const notice=el("div","empty","Без часов работы на этот день нельзя добавить смену.");if(overview?.can_configure===true){notice.append(el("br"));notice.append(button("Настроить часы работы",()=>{if(busy||!allowed())return;setView("settings");run(refreshView)},"quiet"))}else{notice.append(el("p","","Часы работы настраивает владелец."))}root.append(notice);return}const first=Math.floor(d.open/60)*60,last=Math.ceil(d.close/60)*60,hours=(last-first)/60;const grid=el("div","schedule-grid");grid.style.setProperty("--hours",hours);root.append(grid);
  const cell=(cls,value)=>{const n=el("div","cell "+cls,value);grid.append(n);return n};
+ if(!workspace.shift_manager_view){
  const prediction=el("div","schedule-grid");prediction.style.setProperty("--hours",hours);$("forecast").append(prediction);
  const forecast=el("div","cell forecast-label","Прогноз товарооборота (в час)");prediction.append(forecast);forecast.title="Среднее за три аналогичных прошедших дня из SALES. Доступно "+d.forecast.available.length+" из 3.";
  for(let h=first;h<last;h+=60){const c=el("div","cell hour-value");const v=d.forecast.hours[h/60];c.append(el("span","forecast-hour",time(h)),el("span","forecast-sum",v==null?"—":new Intl.NumberFormat("ru-RU",{maximumFractionDigits:0}).format(v)+" ₽"));c.title=time(h)+" — "+money(v);prediction.append(c)}prediction.append(el("div","cell forecast-tail"));$("forecast-scroll").hidden=false;$("forecast-scroll").scrollLeft=$("grid-scroll").scrollLeft;
+ }
  cell("header-label","Сотрудник");cell("header-label","Должность");for(let h=first;h<last;h+=60)cell("hour-label",time(h));cell("","");
  const scale=(node,start,end)=>{node.style.left=((Math.max(first,start)-first)/(last-first)*100)+"%";node.style.width=((Math.min(last,end)-Math.max(first,start))/(last-first)*100)+"%"};
  const timeline=()=>{const n=el("div","timeline");n.style.gridColumn="span "+hours;grid.append(n);return n};

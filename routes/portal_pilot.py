@@ -9,7 +9,7 @@ from routes.portal_academy import PREFIX as ACADEMY_PATH, register_academy
 from routes.portal_control import PREFIX as CONTROL_PATH, control_scope, register_control
 from routes.portal_orders import PREFIX as ORDERS_PATH, orders_role_allowed, register_orders
 from routes.portal_sales import PREFIX as SALES_PATH, register_sales, sales_allowed
-from routes.portal_schedule import PREFIX as SCHEDULE_PATH, register_schedule, schedule_allowed
+from routes.portal_schedule import PREFIX as SCHEDULE_PATH, register_schedule, schedule_allowed, primary_shift_manager
 from routes.portal_timesheet import PREFIX as TIMESHEET_PATH, register_timesheet
 from routes.timesheet import portal_timesheet_allowed
 from routes.portal_staff import PREFIX as STAFF_PATH, register_staff
@@ -74,7 +74,7 @@ def primary_portal_page(request):
                         content_type="text/html", charset="utf-8", headers=headers)
 
 
-def connected_for(user):
+def connected_for(user, *, primary=False):
     modules = [key for key in ENTRY_ACTION if module_allowed(user, key)
                and (key != "sales" or sales_allowed(user))
                and (key != "control" or control_scope(user) in {Scope.TERRITORY, Scope.NETWORK})]
@@ -87,7 +87,7 @@ def connected_for(user):
         connected["sales"] = SALES_PATH
     if "control" in modules:
         connected["control"] = CONTROL_PATH
-    if schedule_allowed(user):
+    if schedule_allowed(user) or (primary and primary_shift_manager(user)):
         connected["schedule"] = SCHEDULE_PATH
     if portal_timesheet_allowed(user):
         connected["time"] = TIMESHEET_PATH
@@ -113,7 +113,7 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
         user = await get_portal_session_user(request)
         if user is None:
             return web.json_response({"error": "unauthorized"}, status=401, headers=_HEADERS)
-        modules, connected = connected_for(user)
+        modules, connected = connected_for(user, primary=primary_enabled(request))
         if primary_enabled(request):
             from routes.portal_original import original_links
             connected = original_links(user, connected)

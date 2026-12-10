@@ -113,6 +113,53 @@ def _sync_bootstrap(user_id):
     return (user, news_rows, std_rows, faq_rows, rest_rows, doctors, tests, vaccines, team_rows, can_see_team)
 
 
+def _workdesk_personal_context(user_id):
+    """Only the account's own current assignment and approved monthly minutes."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    now = datetime.now(ZoneInfo("Europe/Moscow"))
+    with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("""SELECT restaurant_key, position, is_fired, is_admin, is_super_admin
+                       FROM users WHERE user_id=%s FOR SHARE""", (user_id,))
+        account = cur.fetchone()
+        if not account or account["is_fired"] or account["is_admin"] or account["is_super_admin"]:
+            return None
+        position = (account["position"] or "").strip().casefold()
+        if position == "тайный гость" or any(word in position for word in
+                ("управляющ", "руководител", "hr", "администратор")):
+            return None
+        rest = account["restaurant_key"]
+        current_minute = now.hour * 60 + now.minute
+        cur.execute("""SELECT d.work_date, s.shift->>'start' AS start, s.shift->>'end' AS stop,
+                              r.name AS restaurant
+                       FROM schedule_days d JOIN restaurants r ON r.key=d.restaurant_key
+                       CROSS JOIN LATERAL jsonb_array_elements(d.shifts) s(shift)
+                       WHERE d.restaurant_key=%s AND d.work_date BETWEEN %s AND %s + 31
+                         AND COALESCE(r.force_status,'open') <> 'closed'
+                         AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис'
+                         AND s.shift->>'employee_id'=%s
+                         AND CASE WHEN s.shift->>'start' ~ '^[0-9]{1,4}$'
+                                       AND s.shift->>'end' ~ '^[0-9]{1,4}$'
+                                  THEN (s.shift->>'start')::int BETWEEN 0 AND 1439
+                                   AND (s.shift->>'end')::int BETWEEN 1 AND 1440
+                                   AND (s.shift->>'start')::int < (s.shift->>'end')::int
+                                   AND (d.work_date > %s OR (s.shift->>'start')::int >= %s)
+                                  ELSE FALSE END
+                       ORDER BY d.work_date,(s.shift->>'start')::int LIMIT 1""",
+                    (rest, now.date(), now.date(), str(user_id), now.date(), current_minute))
+        shift = cur.fetchone()
+        cur.execute("""SELECT SUM(s.worked_minutes) AS minutes
+                       FROM timesheet_accrual_snapshots s
+                       JOIN timesheet_approvals a ON a.restaurant_key=s.restaurant_key
+                         AND a.month_start=s.month_start AND a.revision=s.revision
+                       WHERE s.user_id=%s AND s.month_start=%s AND a.status='approved'""",
+                    (user_id, now.date().replace(day=1)))
+        minutes = cur.fetchone()["minutes"]
+        return {"shift": {"date":shift["work_date"].isoformat(), "start":int(shift["start"]),
+                          "end":int(shift["stop"]), "restaurant":shift["restaurant"]} if shift else None,
+                "approved_minutes": int(minutes) if minutes is not None else None}
+
+
 @routes.post('/api/bootstrap')
 async def handle_bootstrap(request, *, portal_user=None, workdesk=False):
     user, err = (portal_user, None) if portal_user is not None else await get_auth_user(request)
@@ -134,6 +181,7 @@ async def handle_bootstrap(request, *, portal_user=None, workdesk=False):
         return web.json_response({
             "profile": True,
             "can_see_team": can_see_team,
+            "personal": await _run(_workdesk_personal_context, u["user_id"]),
             "news": [{"title": item["title"], "status": "published"} for item in news_rows
                      if not item.get("restaurant_key") or
                      (active_rest and item["restaurant_key"] == restaurant_key)][:3],

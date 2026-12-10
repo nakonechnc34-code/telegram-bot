@@ -6,6 +6,8 @@ const PORTAL_HOME=PORTAL_ORIGINAL?"/":"/portal-pilot";
 let token=PILOT?"":sessionStorage.getItem("wokker_orders_session")||"", model, mode, selection, pending=false, loginPending=false, loadSeq=0, historySelection=null, queueStatus="review", companiesArchive=false, companyFocus=null, routeTemplate=null;
 const panel=$("panel");
 const tuSettingsKey="wokker-orders-tu-display-v1";
+let shiftDraft=false;
+window.addEventListener("beforeunload",e=>{if(shiftDraft){e.preventDefault();e.returnValue="";}});
 let matrixSelection=null,matrixDirty=false,tuFilters={},tuDateFilters={},tuDefault="all",tuCompact=false;
 try{
   const prefs=JSON.parse(localStorage.getItem(tuSettingsKey)||"{}");
@@ -14,7 +16,7 @@ try{
 }catch{}
 function allowMatrixLeave(){return !matrixDirty||confirm("Несохранённые правки будут потеряны. Продолжить?");}
 const views=["history","manager","stocks"];
-const tabs={history:["Мои заказы",""],manager:["Новый заказ","Выбери поставщика и дату поставки."],
+const tabs={history:["Мои заказы",""],manager:["Новый заказ",""],
   stocks:["Остатки",""],
   queue:["Заказы поставщикам","Нажми на поставщика, чтобы открыть общий бланк поставки."],
   dates:["Сводная по датам","Выбери дату поставки и открой бланк."],
@@ -24,7 +26,7 @@ const tabs={history:["Мои заказы",""],manager:["Новый заказ",
   setup:["Поставщики","Компании, которым рестораны отправляют заказы."],
   templates:["Бланки","Шаблоны Excel отдельно от компаний, которые ими пользуются."]};
 function el(tag, words, className){const n=document.createElement(tag);if(words!==undefined)n.textContent=words;if(className)n.className=className;return n}
-const navLabels={history:"Мои заказы",manager:"Сделать заказ",stocks:"Остатки",
+const navLabels={history:"Мои заказы",manager:"Новый заказ",stocks:"Остатки",
   queue:"Заказы территории",territory:"Сводная территории",routing:"Поставщики по ресторанам",setup:"Поставщики",templates:"Бланки Excel"};
 const opsTitles={queue:"Заказы",dates:"Сводная по датам",tu_settings:"Настройки",routing:"По ресторанам",setup:"Поставщики",templates:"Бланки Excel"};
 const navIcons={history:"M5 5h14v14H5z M8 9h8 M8 12h8 M8 15h5",
@@ -69,7 +71,7 @@ async function api(action,data={},file=false){
   const r=await request((PILOT?"/api/portal/orders/":"/api/orders/")+action,data,{file});return file?r:r.data;
 }
 function reset(){
-  loadSeq++; token=""; model=null; mode=null; selection=null; historySelection=null;queueStatus=tuDefault;matrixSelection=null;matrixDirty=false;tuFilters={};tuDateFilters={};companiesArchive=false;companyFocus=null;routeTemplate=null;
+  loadSeq++;shiftDraft=false; token=""; model=null; mode=null; selection=null; historySelection=null;queueStatus=tuDefault;matrixSelection=null;matrixDirty=false;tuFilters={};tuDateFilters={};companiesArchive=false;companyFocus=null;routeTemplate=null;
   document.body.classList.remove("ops-shell");if($("orders-dialog").open)$("orders-dialog").close();
   sessionStorage.removeItem("wokker_orders_session");$("workspace").hidden=true;$("logout").hidden=true;$("login").hidden=false;
   $("role").textContent="";panel.replaceChildren();$("modes").replaceChildren();$("restaurant-nav").replaceChildren();
@@ -79,7 +81,7 @@ function loginTab(v){
   for(const [id,on] of [["staff-tab",!v],["vendor-tab",v]]){$(id).classList.toggle("selected",on);$(id).setAttribute("aria-pressed",on)}
 }
 $("staff-tab").onclick=()=>loginTab(false);$("vendor-tab").onclick=()=>loginTab(true);
-$("logout").onclick=async()=>{if(pending||loginPending)return;try{if(!token.startsWith("order_"))await request("/api/auth/logout",{})}catch{}reset()};
+$("logout").onclick=async()=>{if(pending||loginPending||!allowDraftLeave())return;try{if(!token.startsWith("order_"))await request("/api/auth/logout",{})}catch{}reset()};
 async function login(form,v){
   if(pending||loginPending)return;loginPending=true;$("login-error").textContent="";const b=form.querySelector("button");b.disabled=true;
   try{
@@ -136,13 +138,14 @@ function suppliers(){
 }
 async function switchMode(next,afterSave=false){
   if(pending&&mode&&!afterSave)return;
-  if(!allowMatrixLeave())return;
-  matrixSelection=null;matrixDirty=false;
+  if(!allowMatrixLeave()||!allowDraftLeave())return;
+  shiftDraft=false;matrixSelection=null;matrixDirty=false;
   if(next!=="manager"){historySelection=null;suppliers();}
   mode=next;
   const restaurantView=views.includes(next), operational=!restaurantView&&next!=="supplier";
   document.body.classList.toggle("ops-shell",operational);
   $("workspace").classList.toggle("ops-workspace",operational);
+  $("workspace").classList.toggle("shift-workspace",restaurantView);
   $("heading-action").replaceChildren();
   $("order-side").hidden=next==="supplier";
   $("restaurant-nav").hidden=!restaurantView && !model.restaurants.length;
@@ -153,8 +156,8 @@ async function switchMode(next,afterSave=false){
   $("heading").textContent=tabs[next][0];
   $("lead").textContent=next==="routing"&&model.configure?"Назначь поставщика для новых заказов выбранных ресторанов.":tabs[next][1];
   $("lead").hidden=!tabs[next][1];
-  $("filters").hidden=["setup","templates","queue","dates","tu_settings","routing","history","stocks"].includes(next);
-  $("restaurant-field").hidden=next!=="manager";
+  $("filters").hidden=next!=="supplier";
+  $("restaurant-field").hidden=true;
   for(const b of $("restaurant-nav").children){if(b.dataset.view===next)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current");}
   for(const b of $("modes").children){const on=b.dataset.mode===next&&(!b.dataset.queue||b.dataset.queue===queueStatus);if(on)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current");}
   await load();
@@ -170,7 +173,7 @@ $("filters").onsubmit=e=>{e.preventDefault();if(!pending)load()};
 for(const id of ["supplier","date","restaurant"])$(id).onchange=()=>{
   if(pending){for(const [id,key] of [["supplier","supplier"],["date","date"],["restaurant","restaurant"]])if(selection?.[key])$(id).value=selection[key];return;}
   if(id!=="supplier")historySelection=null;
-  if(mode==="manager"?$("date").reportValidity():$("filters").reportValidity())load();else{loadSeq++;panel.replaceChildren()}
+  if($("filters").reportValidity())load();else{loadSeq++;panel.replaceChildren()}
 };
 async function load(clear=true){
   const seq=++loadSeq;selection=current();const selected=selection;const view=mode;
@@ -192,18 +195,6 @@ async function load(clear=true){
   if(!selected.date)return;
   panel.append(statusCard("Загружаем…"));
   try{
-    if(view==="manager"){
-      const availability=await api("supplier_choices",{restaurant:selected.restaurant,date:selected.date,detail:true});
-      if(seq!==loadSeq)return;
-      const ids=Array.isArray(availability)?availability:[...availability.ids];
-      selected.assignedHistory=Array.isArray(availability)?[]:availability.locked;
-      if(historySelection&&!ids.includes(historySelection))ids.push(historySelection);
-      const known=model.suppliers.filter(x=>ids.includes(x.id));
-      for(const row of selected.assignedHistory)if(!known.some(x=>x.id===row.supplier))known.push({id:row.supplier,name:row.name,archived:true});
-      $("supplier").replaceChildren(...known.map(x=>option(x.id,x.name+(x.archived?" · ранее переданный заказ":""))));
-      if(ids.includes(selected.supplier))$("supplier").value=selected.supplier;
-      selected.supplier=Number($("supplier").value);
-    }
     if(!selected.supplier){panel.replaceChildren();empty("Пока нет доступных поставщиков.");return}
     const data=await api({manager:"form",supplier:"supplier"}[view],selected);
     if(seq!==loadSeq)return;panel.replaceChildren();
@@ -212,16 +203,55 @@ async function load(clear=true){
   }catch(e){if(seq!==loadSeq)return;panel.replaceChildren();err(e)}
 }
 const deliveryFormat=new Intl.DateTimeFormat("ru-RU",{day:"numeric",month:"long",year:"numeric",timeZone:"UTC"});
+function allowDraftLeave(){return !shiftDraft||confirm("Количества в этом бланке не сохранены. Выйти без сохранения?");}
 function newOrder(){
-  if(pending)return;
-  historySelection=null;
-  $("date").value=model.today;switchMode("manager");
+  if(pending||!model.restaurants.length)return;
+  const {dialog,body,footer}=dialogOpen("Новый заказ");
+  const restaurant=labeled("select","Ресторан"), supplier=labeled("select","Поставщик"), date=labeled("input","Дата поставки");
+  restaurant.append(...model.restaurants.map(x=>option(x.key,x.name)));
+  if(model.restaurants.some(x=>x.key===$("restaurant").value))restaurant.value=$("restaurant").value;
+  date.type="date";date.required=true;date.min=model.today;date.value=mode==="manager"&&selection?.date>=model.today?selection.date:model.today;
+  supplier.required=true;
+  const form=el("form",undefined,"shift-picker-fields"), note=el("p",undefined,"muted shift-picker-note");
+  note.setAttribute("role","status");
+  form.append(
+    model.restaurants.length>1?field("Ресторан",restaurant):el("p",model.restaurants[0].name,"shift-picker-place"),
+    field("Дата поставки",date),field("Поставщик",supplier),note);
+  body.append(form);
+  const create=button("Создать",()=>form.requestSubmit(),"primary");footer.append(create);
+  let requestID=0;
+  async function refresh(){
+    const seq=++requestID;
+    supplier.replaceChildren(option("","Выбрать поставщика"));supplier.disabled=true;create.disabled=true;note.textContent="";
+    if(!date.value||!date.validity.valid)return;
+    note.textContent="Загружаем поставщиков…";
+    try{
+      const data=await api("supplier_choices",{restaurant:restaurant.value,date:date.value,detail:true});
+      if(!dialog.open||!form.isConnected||seq!==requestID)return;
+      const eligible=model.suppliers.filter(x=>!x.archived&&data.ids.includes(x.id)
+        &&!data.locked.some(row=>row.supplier===x.id));
+      supplier.append(...eligible.map(x=>option(x.id,x.name)));supplier.disabled=!eligible.length;
+      note.textContent=eligible.length?"":data.locked.length?"На эту дату нет новых бланков. Переданные заказы есть в «Моих заказах».":"Нет доступных поставщиков на эту дату.";
+    }catch(e){if(dialog.open&&form.isConnected&&seq===requestID)note.textContent=e.message;}
+  }
+  restaurant.onchange=date.onchange=refresh;
+  supplier.onchange=()=>{create.disabled=!supplier.value;};
+  form.onsubmit=e=>{
+    e.preventDefault();
+    if(create.disabled||supplier.disabled||!form.reportValidity()||!supplier.value||!allowDraftLeave())return;
+    historySelection=null;shiftDraft=false;
+    suppliers();$("supplier").value=supplier.value;$("restaurant").value=restaurant.value;$("date").value=date.value;
+    dialog.close();switchMode("manager");
+  };
+  refresh();
 }
 async function historyPanel(seq){
-  const intro=el("div",undefined,"history-toolbar");
-  intro.append(el("p",model.restaurants.map(x=>x.name).join(", "),"history-place"),button("+ Сделать заказ",newOrder,"primary"));
+  const cta=button("Создать заказ",newOrder,"primary shift-create");
+  cta.prepend(icon("manager"));$("heading-action").replaceChildren(cta);
+  $("lead").textContent=model.restaurants.length===1?"Ресторан · "+model.restaurants[0].name:"Заказы закреплённых ресторанов";
+  $("lead").hidden=false;
   const body=el("div",undefined,"card history-card");
-  body.append(el("p","Загружаем заказы…","muted history-loading"));panel.append(intro,body);
+  body.append(el("p","Загружаем заказы…","muted history-loading"));panel.append(body);
   async function page(offset,more){
     if(more)more.disabled=true;
     try{
@@ -246,18 +276,19 @@ async function historyPanel(seq){
         const item=el("li",undefined,"history-row");
         const description=el("div",undefined,"history-description");
         const date=el("time",deliveryFormat.format(new Date(row.date+"T00:00:00Z")),"history-date");date.dateTime=row.date;
-        description.append(el("strong",row.supplier_name),el("span","Позиций: "+row.positions,"sub"));
+        description.append(el("strong",row.supplier_name),el("span",(model.restaurants.length>1?row.restaurant_name+" · ":"")+"Позиций: "+row.positions,"sub"));
         const [label,detail,tone]=historyStatus[row.status];
         const state=el("div",undefined,"history-state");
         state.append(el("span",label,"state-chip "+tone));if(row.created_by_territory)state.append(el("span","Заказ от ТУ","sub"));if(detail)state.append(el("span",detail,"sub"));
         const open=button("",()=>{
           if(pending)return;
+          if(!allowDraftLeave())return;
           if(!model.suppliers.some(x=>x.id===row.supplier)){err(Error("Поставщик недоступен."));return}
-          suppliers();historySelection=row.supplier;$("supplier").value=row.supplier;$("restaurant").value=row.restaurant;$("date").value=row.date;
+          shiftDraft=false;suppliers();historySelection=row;$("supplier").value=row.supplier;$("restaurant").value=row.restaurant;$("date").value=row.date;
           switchMode("manager");
         });
         open.classList.add("history-open");open.append(icon("open"));
-        open.setAttribute("aria-label","Открыть заказ: "+row.supplier_name+", "+row.date);
+        open.setAttribute("aria-label","Открыть заказ: "+row.supplier_name+", "+row.date+(model.restaurants.length>1?", "+row.restaurant_name:""));
         item.append(date,description,state,open);list.append(item);
       }
       if(data.next_offset!==null){
@@ -581,42 +612,60 @@ function territoryMatrix(s,pick,args){
   summaryText.textContent=s.finalized?"Excel по бланку поставщика, без сумм заказа.":"Excel станет доступен после согласования.";
   table.append(tb,foot);scroller.append(table);card.append(banner,scroller,saveBar);panel.append(top,card);updateTotals();
 }
-function items(catalog,values,locked,allowReduce=false){
-  const holder=el("div"), inputs=new Map();
+const unitLabels={
+  к:"коробка",п:"пачка",б:"б · из бланка",шт:"штука",уп:"упаковка",
+  "шт.":"штука","штуки":"штука","кг.":"кг","кор":"коробка","кор.":"коробка","короб":"коробка","каробка":"коробка",
+  "уп.":"упаковка","упак":"упаковка","упак.":"упаковка","пач":"пачка","пач.":"пачка","пак":"пакет","пак.":"пакет","л.":"литр","л":"литр"
+};
+function unitName(unit){return unitLabels[unit.trim().toLowerCase()]||unit||"Не указана";}
+function items(catalog,values,locked){
+  const holder=el("div",undefined,"shift-items"), inputs=new Map();
   for(const item of catalog){
-    const row=el("div",undefined,"li qty"), desc=el("span",item.name);
-    desc.append(el("small",[item.unit||"Единица не указана в бланке",
-      Object.hasOwn(item,"article")?item.article:item.sku,item.price?item.price.replace(".",",")+" ₽":""].filter(Boolean).join(" · ")));
-    if(item.blocked)desc.append(el("small","Временно заблокирован","blocked-label"));
+    const row=el("div",undefined,"shift-item"), desc=el("div",undefined,"shift-product");
+    const unit=item.unit||"", alt=item.suffixes||[];
+    desc.append(el("strong",item.name));
+    const meta=[item.article||item.sku,item.price?item.price.replace(".",",")+" ₽":""].filter(Boolean).join(" · ");
+    if(meta)desc.append(el("small",meta,"muted"));
+    const noUnit=!unit&&!alt.length;
+    if(!locked&&(item.blocked||noUnit))desc.append(el("small",item.blocked?"Временно заблокирован":"В бланке не указана единица","shift-blocked"));
     const input=el("input");input.inputMode="decimal";input.maxLength=10;input.pattern="[0-9]{1,6}([.,][0-9]{1,3})?";input.placeholder="0";
     const raw=Object.hasOwn(values,item.sku)?values[item.sku]:"";
     const [amount,suffix=""]=raw.split(" ");
-    input.value=amount;input.readOnly=locked||(item.blocked&&(!allowReduce||!amount));input.setAttribute("aria-label",item.name+", "+item.unit);
-    const controls=el("div",undefined,"qty-controls");controls.append(input);
+    input.value=amount;input.readOnly=locked||!!item.blocked||noUnit;
+    input.setAttribute("aria-label",item.name+(unit?", "+unit:""));
+    const controls=el("div",undefined,"shift-quantity");controls.append(input);
     let select=null;
-    if(item.suffixes?.length){
-      select=el("select");
-      select.setAttribute("aria-label","Единица заказа: "+item.name);
-      const labels={к:"к · коробка",п:"п · пачка",б:"б · из бланка",шт:"шт",уп:"уп"};
-      select.append(option("",item.unit||"Выбрать единицу"),...item.suffixes.map(v=>option(v,labels[v]||v)));
-      select.value=suffix;select.disabled=locked||!!item.blocked;controls.append(select);
-    }
-    row.append(desc,controls);holder.append(row);inputs.set(item.sku,{input,select,item});
+    if(alt.length&&!locked){
+      select=el("select");select.setAttribute("aria-label","Единица заказа: "+item.name);
+      select.append(option("",unit?unitName(unit):"Выбрать"),...alt.map(v=>option(v,unitName(v))));
+      select.value=suffix;select.disabled=input.readOnly;controls.append(select);
+    }else controls.append(el("span",unitName(suffix||unit),"shift-unit"));
+    row.append(desc,controls);holder.append(row);inputs.set(item.sku,{input,select,item,row});
   }
-  return {holder, values:()=>Object.fromEntries([...inputs].filter(([,n])=>n.input.value.trim()).map(([sku,n])=>
+  return {holder, values:()=>Object.fromEntries([...inputs].filter(([,n])=>!n.input.readOnly&&n.input.value.trim()).map(([sku,n])=>
        [sku,n.input.value.trim()+(n.select?.value?" "+n.select.value:"")])),
-          valid:()=>[...inputs.values()].every(({input,select,item})=>{
-            input.setCustomValidity(!item.unit&&Number(input.value.replace(",","."))>0&&!select?.value?
-              "Выбери единицу для этой позиции.":"");
-            return input.reportValidity();
-          })};
+          valid:()=>{
+            for(const {input,select,item,row} of inputs.values()){
+              if(input.readOnly)continue;
+              input.setCustomValidity(!item.unit&&Number(input.value.replace(",","."))>0&&!select?.value?
+                "Выбери единицу для этой позиции.":"");
+              if(!input.checkValidity()){row.hidden=false;input.reportValidity();return false;}
+            }
+            return true;
+          }};
 }
 function searchableCatalog(grid){
-  const search=el("input");search.type="search";search.placeholder="Название или артикул";
-  const update=()=>{const q=search.value.trim().toLocaleLowerCase("ru");for(const row of grid.holder.children)
-       row.hidden=!!q&&!row.firstChild.textContent.toLocaleLowerCase("ru").includes(q);};
-  search.addEventListener("input", update);
-  return search;
+  const search=labeled("input","Поиск по названию или коду");search.type="search";search.placeholder="Название или код товара";
+  const empty=el("p","Ничего не найдено","muted shift-no-results");empty.hidden=true;
+  search.addEventListener("input",()=>{
+    const q=search.value.trim().toLocaleLowerCase("ru");let found=false;
+    for(const row of grid.holder.children){
+      row.hidden=!!q&&!row.firstChild.textContent.toLocaleLowerCase("ru").includes(q);
+      found||=!row.hidden;
+    }
+    empty.hidden=found;
+  });
+  return {search,empty};
 }
 async function mutate(b,fn,s,refresh=true){
   if(pending)return;
@@ -628,26 +677,67 @@ async function mutate(b,fn,s,refresh=true){
   catch(e){if(localError)localError.textContent=e.message||String(e);else err(e)}
   finally{b.disabled=false;pending=false}
 }
-function managerPanel(model,selected){
-  const c=el("div",undefined,"card");c.append(el("h2","Позиции заказа"));
-  if(model.locked)c.append(el("p",model.submitted?(model.created_by_territory?"Заказ оформил территориальный управляющий":model.adjusted_by_territory?"Заказ скорректировал территориальный управляющий":"Передано · изменения недоступны"):model.past?"Приём за прошлую дату закрыт":"Территория уже утвердила сводную","badge lock"));
-  if(model.submitted&&selected.assignedHistory?.some(r=>r.supplier===selected.supplier)){
-    c.append(el("p","Этот заказ уже передан. Если поставщик был заменён, новое назначение действует только для новых заказов.","muted"));
+function managerPanel(formData,selected){
+  const restaurant=model.restaurants.find(r=>r.key===selected.restaurant)?.name||"Ресторан";
+  const supplier=model.suppliers.find(r=>r.id===selected.supplier)?.name||"Поставщик";
+  const date=deliveryFormat.format(new Date(selected.date+"T00:00:00Z"));
+  $("heading").textContent=formData.submitted?"Заказ": "Новый заказ";
+  $("heading-action").replaceChildren(button("← Мои заказы",()=>switchMode("history")));
+  const context=el("section",undefined,"card shift-context");
+  for(const [label,value] of [["Ресторан",restaurant],["Поставщик",supplier],["Дата поставки",date]]){
+    const node=el("div");node.append(el("span",label,"muted"),el("strong",value));context.append(node);
   }
-  const grid=items(model.catalog,model.quantities,model.locked);
-  if(model.catalog.length>12)c.append(field("Найти товар",searchableCatalog(grid)));
-  c.append(grid.holder);
-  if(!model.locked){
-    const actions=el("div",undefined,"actions");
-    const submit=button("Передать заказ",()=>{if(!grid.valid())return;const q=grid.values();
-      if(!Object.values(q).some(v=>Number(v.split(" ")[0].replace(",","."))>0)){err(Error("Введи количество или выбери «Заказ не нужен»."));return}
-      if(confirm("Передать заказ в территорию? После передачи изменить его нельзя."))mutate(submit,async()=>{await api("submit",{...selected,version:model.version,quantities:q});await switchMode("history",true)},"Заказ передан.",false);
+  if(!formData.locked)context.append(button("Изменить выбор",newOrder,"outline"));
+  panel.append(context);
+  const c=el("section",undefined,"card shift-catalog"),head=el("div",undefined,"shift-catalog-head");
+  head.append(el("h2","Позиции заказа"));
+  if(formData.locked){
+    const row=historySelection;
+    if(row){const [label,,tone]=historyStatus[row.status];head.append(statusChip(label,tone));}
+    else if(formData.submitted)head.append(statusChip("Передан","neutral"));
+    else head.append(statusChip(formData.past?"Приём закрыт":"Сводная утверждена","neutral"));
+  }
+  c.append(head);
+  const info=formData.created_by_territory?"Заказ оформил территориальный управляющий":
+    formData.adjusted_by_territory?"Заказ скорректировал территориальный управляющий":"";
+  if(info)c.append(el("p",info,"muted shift-order-note"));
+  const catalog=formData.submitted?formData.catalog.filter(i=>Object.hasOwn(formData.quantities,i.sku)):formData.catalog;
+  const grid=items(catalog,formData.quantities,formData.locked);
+  if(!catalog.length)c.append(el("p","Нет заказанных позиций.","muted shift-order-note"));
+  else{
+    if(!formData.locked&&catalog.length>1){const {search,empty}=searchableCatalog(grid);c.append(search,empty);}
+    const cols=el("div",undefined,"shift-col-head");cols.append(el("span","Товар"),el("span","Количество и единица"));c.append(cols,grid.holder);
+  }
+  const layout=el("div",undefined,"shift-form-layout");layout.append(c);panel.append(layout);
+  if(!formData.locked){
+    const actions=el("aside",undefined,"card shift-order-actions"),count=el("strong", "0","shift-position-count");
+    const tally=el("div",undefined,"shift-tally");tally.append(el("span","Позиций в заказе"),count);
+    const prompt=el("p","После передачи заказ уйдёт на согласование ТУ. Изменить его будет нельзя.","muted");
+    const hasQuantity=v=>Number(v.split(" ")[0].replace(",","."))>0;
+    const update=e=>{
+      if(!e.target.matches("input:not([type=search]),select"))return;
+      const q=Object.values(grid.values());shiftDraft=q.some(Boolean);
+      count.textContent=String(q.filter(hasQuantity).length);
+    };
+    grid.holder.addEventListener("input",update);grid.holder.addEventListener("change",update);
+    const send=async q=>{
+      await api("submit",{...selected,version:formData.version,quantities:q});
+      shiftDraft=false;await switchMode("history",true);
+    };
+    const submit=button("Передать заказ",()=>{
+      if(pending||!grid.valid())return;
+      const q=grid.values();
+      if(!Object.values(q).some(hasQuantity)){err(Error("Введи количество или выбери «Заказ не нужен»."));return;}
+      if(confirm("Передать заказ территориальному управляющему? После передачи изменить его нельзя."))
+        mutate(submit,()=>send(q),"Заказ передан на согласование.",false);
     },"primary");
-    const skip=button("Заказ не нужен",()=>{if(confirm("Передать, что ресторану ничего не нужно на эту дату?"))
-      mutate(skip,async()=>{await api("submit",{...selected,version:model.version,quantities:{}});await switchMode("history",true)},"Отметка передана.",false);});
-    actions.append(submit,skip);c.append(actions);
+    const skip=button("Заказ не нужен",()=>{
+      if(pending)return;
+      if(confirm(shiftDraft?"Убрать введённые количества и передать, что заказ не нужен?":"Передать, что ресторану ничего не нужно на эту дату?"))
+        mutate(skip,()=>send({}),"Отметка передана.",false);
+    });
+    actions.append(tally,submit,skip,prompt);layout.append(actions);
   }
-  panel.append(c);
 }
 function totalCard(catalog, values, heading){
   const c=el("div",undefined,"card");c.append(el("h2",heading));

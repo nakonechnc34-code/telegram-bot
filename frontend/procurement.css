@@ -286,3 +286,65 @@ summary{cursor:pointer;font-weight:680;min-height:2rem}.grid{display:grid;grid-t
   .tu-row .ops-date{grid-column:1;grid-row:2}
   .tu-row>svg{grid-column:3;grid-row:1/3}
 }
+
+/* Restaurant desktop and mobile order workflow. */
+.shift-workspace .intro{display:flex;align-items:flex-end;justify-content:space-between;gap:.8rem;margin-bottom:1.15rem}
+.shift-workspace .intro h1{font-size:clamp(1.7rem,4vw,2.1rem);letter-spacing:-.04em;margin-bottom:.3rem}
+.shift-workspace .intro .caps{font-size:.68rem;letter-spacing:.13em}
+.shift-workspace .intro .muted{margin:0;font-size:.88rem}
+.shift-workspace #heading-action{flex:none}
+.shift-create{display:flex;align-items:center;justify-content:center;gap:.4rem}
+.shift-create svg{width:1rem;height:1rem;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round}
+.shift-workspace .history-row{position:relative}
+.shift-workspace .history-row:hover,.shift-workspace .history-row:focus-within{background:#fcf8f9}
+.shift-workspace .history-open:after{content:"";position:absolute;inset:0}
+.shift-workspace .history-open:focus-visible{outline:2px solid var(--accent)}
+.shift-picker-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.9rem}
+.shift-picker-fields label:first-child:has(select){grid-column:1/-1}
+.shift-picker-place,.shift-picker-note{grid-column:1/-1;margin:0}
+.shift-picker-place{color:var(--muted);font-size:.88rem}
+.shift-picker-note:empty{display:none}
+.shift-context{display:flex;flex-wrap:wrap;gap:.65rem 1.25rem;align-items:center;padding:.85rem 1rem}
+.shift-context div{display:grid;gap:.12rem;min-width:0}
+.shift-context div span{font-size:.75rem}
+.shift-context strong{font-size:.92rem;overflow-wrap:anywhere}
+.shift-context button{margin-left:auto;white-space:nowrap;font-size:.82rem}
+.shift-form-layout{display:grid;grid-template-columns:minmax(0,1fr);gap:.8rem;align-items:start}
+.shift-form-layout:has(.shift-order-actions){grid-template-columns:minmax(0,1fr) minmax(12rem,14.2rem)}
+.shift-catalog{padding:0;min-width:0;overflow:hidden}
+.shift-catalog-head{display:flex;align-items:center;justify-content:space-between;gap:.5rem;padding:.92rem 1rem}
+.shift-catalog-head h2{margin:0;font-size:1.08rem;letter-spacing:-.02em}
+.shift-catalog input[type=search]{width:calc(100% - 2rem);margin:0 1rem .75rem;min-height:2.55rem;font-size:.91rem}
+.shift-order-note,.shift-no-results{margin:0 1rem .8rem;font-size:.87rem}
+.shift-col-head,.shift-item{display:grid;grid-template-columns:minmax(0,1fr) 9.3rem;gap:.7rem;align-items:center;padding:.6rem 1rem}
+.shift-col-head{font-size:.75rem;font-weight:700;color:var(--muted);background:#faf7f8;border-block:1px solid var(--line);padding-block:.43rem}
+.shift-item+.shift-item{border-top:1px solid var(--line)}
+.shift-product{min-width:0;overflow-wrap:anywhere;font-size:.92rem}
+.shift-product small{display:block;font-size:.75rem;margin-top:.16rem}
+.shift-blocked{color:var(--accent);font-weight:650}
+.shift-quantity{display:grid;grid-template-columns:3.85rem minmax(0,1fr);align-items:center;gap:.3rem}
+.shift-quantity input,.shift-quantity select{margin:0;padding:.3rem;min-height:2.55rem;font-size:.86rem}
+.shift-quantity input{text-align:center;font-variant-numeric:tabular-nums}
+.shift-quantity input[readonly]{background:#f8f7f8}
+.shift-unit{font-size:.76rem;overflow-wrap:anywhere;font-weight:700;color:var(--muted)}
+.shift-order-actions{position:sticky;top:.75rem;display:grid;gap:.55rem;padding:.85rem}
+.shift-tally{display:flex;align-items:center;justify-content:space-between;gap:.4rem;font-size:.84rem;margin-bottom:.3rem}
+.shift-position-count{font-size:1.2rem;font-variant-numeric:tabular-nums}
+.shift-order-actions button{width:100%;font-size:.85rem;padding-inline:.35rem}
+.shift-order-actions p{margin:0;font-size:.77rem}
+@media(max-width:62rem){.shift-form-layout:has(.shift-order-actions){grid-template-columns:minmax(0,1fr)}.shift-order-actions{position:static}.shift-catalog{margin-bottom:0}}
+@media(max-width:36rem){
+  .shift-workspace .intro{align-items:flex-start}
+  .shift-workspace #heading-action button{font-size:.76rem;padding-inline:.48rem}
+  .shift-picker-fields{grid-template-columns:1fr}
+  .shift-context{padding:.75rem;gap:.5rem 1rem}
+  .shift-context button{margin-left:0}
+  .shift-col-head,.shift-item{padding-inline:.65rem;grid-template-columns:minmax(0,1fr) 8.6rem;gap:.5rem}
+  .shift-quantity{grid-template-columns:3.35rem minmax(0,1fr)}
+  .shift-quantity input,.shift-quantity select{font-size:1rem}
+}
+@media(max-width:46rem){
+  .shift-order-actions{position:sticky;top:auto;bottom:.35rem;z-index:2;grid-template-columns:1fr 1fr;gap:.45rem;box-shadow:0 .25rem 1rem #211f2314;margin-bottom:0}
+  .shift-tally,.shift-order-actions p{grid-column:1/-1}
+  .shift-tally{margin:0}
+}

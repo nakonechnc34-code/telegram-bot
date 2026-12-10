@@ -212,9 +212,24 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
                     UPDATE users SET additional_restaurant_keys=ARRAY['other','foreign-location','inactive-location'] WHERE user_id=1""")
             personal = await client.post(staff + "/bootstrap", headers=signed_in, json={})
             assert (await personal.json())["profile"]["work_restaurants"] == ["Мой","Другой"]
+            mobile_orders = await client.post(orders + "/setup", headers=signed_in, json={})
+            assert mobile_orders.status == 200
+            mobile_data = (await mobile_orders.json())["data"]
+            assert [r["key"] for r in mobile_data["restaurants"]] == ["my","other"]
+            args = {"date":mobile_data["today"],"supplier":mobile_data["suppliers"][0]["id"]}
+            allowed = await client.post(orders + "/form", headers=signed_in, json={**args,"restaurant":"other"})
+            assert allowed.status == 200, await allowed.text()
+            for key in ("foreign-location","inactive-location"):
+                for action in ("supplier_choices","form","submit"):
+                    blocked = await client.post(orders + "/" + action, headers=signed_in,
+                                                json={**args,"restaurant":key,"quantities":{"RICE":"1"}})
+                    assert blocked.status == 403
             with connect() as db, db.cursor() as cur:
                 cur.execute("UPDATE users SET additional_restaurant_keys='{}' WHERE user_id=1")
                 cur.execute("DELETE FROM restaurants WHERE key IN ('foreign-location','inactive-location')")
+            revoked = await client.post(orders + "/submit", headers=signed_in,
+                                        json={**args,"restaurant":"other","quantities":{"RICE":"1"}})
+            assert revoked.status == 403
             assert (await client.post(staff + "/workdesk", headers=headers, json={})).status == 401
             desk = await client.post(staff + "/workdesk", headers=signed_in, json={})
             assert desk.status == 200 and desk.headers["Cache-Control"] == "no-store"

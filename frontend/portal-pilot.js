@@ -271,7 +271,8 @@ async function loadWorkspace() {
         if (ready && user.control_mobile === "/control/mobile") appendTile(node("sections"), name, "/control/mobile");
         continue;
       }
-      if (ready && hasAccess) appendTile(node("sections"), name, target);
+      if (ready && hasAccess) appendTile(node("sections"), name,
+        key === "sales" && touchControl.matches ? "/sales/mobile" : target);
       else if (["schedule", "time", "academy"].includes(key)) appendTile(node("sections"), name, null, soon);
     }
     const profile = node("workdesk-profile");

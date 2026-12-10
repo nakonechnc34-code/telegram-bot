@@ -12,6 +12,15 @@ from utils.portal_policy import Role, Scope, action_scope
 
 PREFIX = "/portal-pilot/sales"
 API = "/api/portal/sales"
+MOBILE = "/sales/mobile"
+_MOBILE_ASSETS = {
+    "/manifest.webmanifest": ("sales-mobile.webmanifest", "application/manifest+json"),
+    "/app.js": ("sales-mobile.js", "application/javascript"),
+    "/app.css": ("sales-mobile.css", "text/css"),
+    "/icon-192.png": ("sales-mobile-192.png", "image/png"),
+    "/icon-512.png": ("sales-mobile-512.png", "image/png"),
+}
+_MOBILE_CSP = "img-src 'self'; manifest-src 'self'"
 _HEADERS = {
     "Cache-Control": "no-store",
     "Referrer-Policy": "no-referrer",
@@ -42,7 +51,7 @@ def response(body, status):
     return web.json_response(body, status=status, headers=_HEADERS)
 
 def validate_overview(body):
-    if set(body) - {"period", "channel", "date_from", "date_to", "restaurant_key"}:
+    if set(body) - {"period", "channel", "date_from", "date_to", "restaurant_key", "mobile_summary", "restaurant_keys"}:
         raise ValueError()
     period, channel = body.get("period", "1d"), body.get("channel", "all")
     if period not in _PERIODS or channel not in _CHANNELS:
@@ -50,6 +59,16 @@ def validate_overview(body):
     dates = {"date_from", "date_to"} & body.keys()
     if dates != ({"date_from", "date_to"} if period == "custom" else set()):
         raise ValueError()
+    if "mobile_summary" in body and body["mobile_summary"] is not True:
+        raise ValueError()
+    if "restaurant_keys" in body:
+        keys = body["restaurant_keys"]
+        if (body.get("mobile_summary") is not True or "restaurant_key" in body or
+                not isinstance(keys, list) or not 1 <= len(keys) <= 100 or
+                any(not isinstance(key, str) or not 1 <= len(key) <= 150 or
+                    key != key.strip() or not key.isprintable() for key in keys) or
+                len(set(keys)) != len(keys)):
+            raise ValueError()
     if "restaurant_key" in body:
         key = body["restaurant_key"]
         if not isinstance(key, str) or not 1 <= len(key) <= 200 or "\x00" in key:
@@ -64,6 +83,24 @@ def register_sales(app, frontend):
             return web.Response(status=303, headers={**_HEADERS, "Location": "/portal-pilot"})
         return web.Response(body=(frontend / "portal-sales.html").read_bytes(),
                             content_type="text/html", charset="utf-8", headers=_HEADERS)
+
+    async def mobile(request):
+        from routes.portal_pilot import primary_enabled
+        if not primary_enabled(request):
+            return web.Response(status=404, headers=_HEADERS)
+        if not sales_allowed(await get_portal_session_user(request)):
+            return web.Response(status=303, headers={**_HEADERS, "Location": "/"})
+        headers = {**_HEADERS, "Content-Security-Policy":
+                   _HEADERS["Content-Security-Policy"] + "; " + _MOBILE_CSP}
+        return web.Response(body=(frontend / "sales-mobile.html").read_bytes(),
+                            content_type="text/html", charset="utf-8", headers=headers)
+
+    async def mobile_asset(request):
+        from routes.portal_pilot import primary_enabled
+        if not primary_enabled(request):
+            return web.Response(status=404, headers=_HEADERS)
+        name, mime = _MOBILE_ASSETS[request.path.removeprefix(MOBILE)]
+        return web.Response(body=(frontend / name).read_bytes(), content_type=mime, headers=_HEADERS)
 
     async def report(request):
         user = await get_portal_session_user(request)
@@ -83,7 +120,7 @@ def register_sales(app, frontend):
                 if not isinstance(body, dict):
                     raise ValueError()
                 if operation == "plans":
-                    if set(body) - {"channel", "date_from", "date_to", "restaurant_key"}:
+                    if set(body) - {"channel", "date_from", "date_to", "restaurant_key", "restaurant_keys"}:
                         raise ValueError()
                 else:
                     validate_overview(body)
@@ -95,4 +132,7 @@ def register_sales(app, frontend):
         return result
 
     app.router.add_get(PREFIX, page)
+    app.router.add_get(MOBILE, mobile)
+    for suffix in _MOBILE_ASSETS:
+        app.router.add_get(MOBILE + suffix, mobile_asset)
     app.router.add_post(API + "/{operation:overview|plans|rating}", report)

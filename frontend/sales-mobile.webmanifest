@@ -1,0 +1,15 @@
+{
+  "id": "/sales/mobile",
+  "name": "WOKKER Sales",
+  "short_name": "W|Sales",
+  "lang": "ru",
+  "start_url": "/sales/mobile",
+  "scope": "/sales/mobile",
+  "display": "standalone",
+  "background_color": "#f8f6f5",
+  "theme_color": "#f8f6f5",
+  "icons": [
+    {"src": "/sales/mobile/icon-192.png", "sizes": "192x192", "type": "image/png"},
+    {"src": "/sales/mobile/icon-512.png", "sizes": "512x512", "type": "image/png"}
+  ]
+}

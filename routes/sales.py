@@ -541,6 +541,102 @@ async def sales_iiko_emergency_sync(request: web.Request) -> web.Response:
         _iiko_resync_running = False
 
 
+@routes.post("/api/sales/iiko/snapshot-diagnostic")
+@sales_required
+async def sales_iiko_snapshot_diagnostic(request: web.Request) -> web.Response:
+    """Explain hourly Sales eligibility without calling iiko or changing sales."""
+    headers = {"Cache-Control": "no-store"}
+    if request["user"].get("is_super_admin") is not True:
+        return web.json_response({"error": "Проверка доступна только супер-администратору."}, status=403, headers=headers)
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise ValueError()
+        key, raw_day = body["restaurant_key"], body["day"]
+        if (not isinstance(key, str) or not 1 <= len(key) <= 150
+                or key.strip() != key or not key.isprintable()):
+            raise ValueError()
+        day = date.fromisoformat(raw_day)
+        now = datetime.now(ZoneInfo("Europe/Moscow"))
+        today = now.date()
+        if raw_day != day.isoformat() or not today - timedelta(days=31) <= day <= today:
+            raise ValueError()
+    except (ValueError, KeyError, TypeError):
+        return web.json_response({"error": "Выбери ресторан и дату за последние 31 день или сегодня."}, status=400, headers=headers)
+    pool = db.get_pool(request.app)
+    try:
+        async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
+            hall, hall_configured = await _plan_hall_methods(conn)
+            saved = await _sales_iiko_snapshot_summary(conn, key, day, hall or [])
+    except UndefinedTableError:
+        return web.json_response({"error": "Требуется миграция Sales."}, status=503, headers=headers)
+    if saved is None:
+        return web.json_response({"error": "Ресторан не найден."}, status=404, headers=headers)
+    now = datetime.now(ZoneInfo("Europe/Moscow"))
+    stamp = saved["stamp"].astimezone(now.tzinfo) if saved["stamp"] else None
+    channels = {}
+    for channel in ("all", "hall"):
+        missing = saved[channel + "_missing"]
+        future = saved[channel + "_future"] or []
+        if channel == "hall" and not (hall_configured and hall):
+            reason = "hall_not_configured"
+        elif not saved["has_snapshot"]:
+            reason = "no_snapshot"
+        elif saved["status"] != "completed":
+            reason = "import_not_completed"
+        elif not saved["rows_count"]:
+            reason = "no_rows"
+        elif stamp is None:
+            reason = "no_timestamp"
+        elif stamp.date() != day:
+            reason = "different_moscow_day"
+        elif stamp > now:
+            reason = "future_timestamp"
+        elif missing:
+            reason = "invalid_hour"
+        elif future:
+            reason = "nonzero_later_hour"
+        else:
+            reason = "accepted"
+        channels[channel] = {"reason": reason, "invalid_hours": missing, "later_hours": future}
+    return web.json_response({"success": True, "day": raw_day, "restaurant_name": saved["name"],
+                              "historical": day != now.date(),
+                              "snapshot_moscow": stamp.strftime("%d.%m.%Y %H:%M:%S") if stamp else None,
+                              "channels": channels}, headers=headers)
+
+
+async def _sales_iiko_snapshot_summary(conn, key, day, hall):
+    return await conn.fetchrow("""
+        WITH saved AS (
+            SELECT r.name, s.import_id, i.status,
+                   COALESCE(s.observed_at, i.processed_at) AS stamp
+            FROM restaurants r
+            LEFT JOIN sales_iiko_snapshots s ON s.restaurant_key=r.key AND s.sale_date=$2
+            LEFT JOIN sales_imports i ON i.id=s.import_id
+            WHERE r.key=$1
+        ), rows AS (
+            SELECT sr.id, sr.total_amount, sr.payment_method=ANY($3::text[]) AS in_hall,
+                   CASE WHEN (sr.extra_data->>'opening_hour') ~ '^(?:[0-9]|1[0-9]|2[0-3])$'
+                        THEN (sr.extra_data->>'opening_hour')::int END AS hour
+            FROM saved s
+            JOIN sales_records sr ON sr.restaurant_key=$1 AND sr.sale_date=$2 AND sr.import_id=s.import_id
+        ), checks AS (
+            SELECT r.*, r.total_amount IS DISTINCT FROM 0 AND
+                   r.hour > EXTRACT(HOUR FROM s.stamp AT TIME ZONE 'Europe/Moscow') AS later_with_revenue
+            FROM rows r CROSS JOIN saved s
+        )
+        SELECT s.name, s.import_id IS NOT NULL AS has_snapshot, s.status, s.stamp,
+               COUNT(c.id) AS rows_count,
+               COUNT(c.id) FILTER (WHERE c.hour IS NULL) AS all_missing,
+               COUNT(c.id) FILTER (WHERE c.hour IS NULL AND c.in_hall) AS hall_missing,
+               ARRAY_AGG(DISTINCT c.hour ORDER BY c.hour) FILTER (WHERE c.later_with_revenue) AS all_future,
+               ARRAY_AGG(DISTINCT c.hour ORDER BY c.hour) FILTER
+                   (WHERE c.later_with_revenue AND c.in_hall) AS hall_future
+        FROM saved s LEFT JOIN checks c ON TRUE
+        GROUP BY s.name, s.import_id, s.status, s.stamp
+    """, key, day, hall, timeout=5)
+
+
 @routes.post("/api/sales/iiko/source-preview")
 @sales_required
 async def sales_iiko_source_preview(request: web.Request) -> web.Response:

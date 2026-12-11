@@ -1989,11 +1989,11 @@
         let paymentCard=document.getElementById('sales-settings-payments');
         if(!paymentCard){
             const iikoSourcePreview=`<details id="sales-iiko-source"><summary>Проверить выручку одной точки</summary><form id="sales-iiko-source-preview">
-                <p class="section-note">Выбери ресторан с настройками iiko или введи название и код вручную. Продажи не изменятся.</p>
+                <p class="section-note">Выбери ресторан с настройками iiko или введи название и код вручную. Проверка сохранённого снимка не обращается к iiko; если дата не выбрана, проверяется сегодня. Продажи не изменятся.</p>
                 <label for="sales-iiko-card">Ресторан из карточки</label> <select id="sales-iiko-card" name="restaurant_key"><option value="">Ввести название и код вручную</option></select>
                 <p class="section-note" id="sales-iiko-card-status" role="status"></p>
                 <fieldset id="sales-iiko-manual"><label>Название <input type="text" name="name" maxlength="150" required></label> <label>Код <input type="text" name="code" maxlength="40" required></label></fieldset>
-                <label>Закрытый день <input type="date" name="day" required></label> <button class="btn" type="submit">Получить выручку iiko</button> <button class="btn" type="submit" value="breakdown">Показать по часам и оплатам</button> <button class="btn" type="submit" value="receipt-metrics">Проверить чеки и скидки</button> <button class="btn" type="submit" value="receipt-import" formnovalidate>Проверить автоимпорт чеков за сегодня</button>
+                <label>Закрытый день <input type="date" name="day" required></label> <button class="btn" type="submit">Получить выручку iiko</button> <button class="btn" type="submit" value="breakdown">Показать по часам и оплатам</button> <button class="btn" type="submit" value="receipt-metrics">Проверить чеки и скидки</button> <button class="btn" type="submit" value="receipt-import" formnovalidate>Проверить автоимпорт чеков за сегодня</button> <button class="btn" type="submit" value="snapshot-diagnostic" formnovalidate>Проверить снимок почасового плана</button>
                 <p class="section-note" id="sales-iiko-source-result" role="status"></p><div class="table-wrap" id="sales-iiko-source-breakdown" hidden></div></form></details>`;
             const iikoSavedOlap='<details><summary>Сохранённые OLAP-отчёты</summary><p class="section-note">Показывает названия шаблонов из iiko. Без загрузки продаж.</p><button class="btn" id="sales-iiko-saved-olap" type="button">Показать сохранённые отчёты</button><p class="section-note" id="sales-iiko-saved-olap-status" role="status"></p><ul id="sales-iiko-saved-olap-list" hidden></ul></details>';
             const iikoRatingCheck=`<details id="sales-iiko-rating-check"><summary>Сверить рейтинг с iiko</summary>
@@ -2188,10 +2188,35 @@
                     fields.receipt_import=true;
                     fields.day=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
                 }
+                const snapshot=event.submitter?.value==='snapshot-diagnostic';
+                if(snapshot){
+                    if(!fields.restaurant_key){result.textContent='Для проверки снимка выбери ресторан из карточек.';return;}
+                    if(!fields.day)fields.day=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+                }
                 iikoCard.disabled=true;
                 buttons.forEach(button=>button.disabled=true);
-                result.textContent=(fields.receipt_metrics||fields.receipt_import)?'Запрашиваю дневные итоги чеков и скидок в iiko…':'Запрашиваю выручку в iiko…';
+                result.textContent=snapshot?'Читаю сохранённый снимок…':(fields.receipt_metrics||fields.receipt_import)?'Запрашиваю дневные итоги чеков и скидок в iiko…':'Запрашиваю выручку в iiko…';
                 try {
+                    if(snapshot){
+                        const value=await apiFetch('/api/sales/iiko/snapshot-diagnostic',{method:'POST',body:JSON.stringify({restaurant_key:fields.restaurant_key,day:fields.day})});
+                        const reasons={accepted:'снимок проходит проверку',hall_not_configured:'не настроены способы оплаты для зала',
+                            no_snapshot:'нет связанного снимка iiko',import_not_completed:'импорт снимка не завершён',
+                            no_rows:'у снимка нет связанных строк',no_timestamp:'нет времени снимка',
+                            different_moscow_day:'снимок получен не в день отчёта по Москве',future_timestamp:'время снимка позже текущего',
+                            invalid_hour:'есть строки без корректного часа',nonzero_later_hour:'есть ненулевая выручка позже часа снимка'};
+                        const describe=channel=>{
+                            const item=value.channels[channel];
+                            return (reasons[item.reason]||'результат не определён')
+                                +(item.invalid_hours?' (строк без часа: '+item.invalid_hours+')':'')
+                                +(item.later_hours.length?' (часы: '+item.later_hours.map(hour=>String(hour).padStart(2,'0')+':00').join(', ')+')':'');
+                        };
+                        result.textContent=value.restaurant_name+' · '+formatDate(value.day)+
+                            (value.snapshot_moscow?' · время снимка: '+value.snapshot_moscow+' МСК':'')+
+                            '. Все каналы: '+describe('all')+'. Зал: '+describe('hall')+'. '+
+                            (value.historical?'Показан последний сохранённый снимок за выбранный день, а не его состояние в момент ошибки. ':'')+
+                            'Данные не менялись.';
+                        return;
+                    }
                     const value=await apiFetch('/api/sales/iiko/source-preview',{method:'POST',body:JSON.stringify(fields)});
                     if(fields.receipt_import){
                         const r=value.receipt_import, t=r.days?.[value.day];

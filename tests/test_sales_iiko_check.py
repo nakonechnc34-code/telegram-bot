@@ -410,3 +410,73 @@ def test_catalogue_check_uses_sales_session_and_allows_only_superadmin(monkeypat
             probe.assert_called_once_with(values)
 
     asyncio.run(run())
+
+
+def test_snapshot_diagnostic_is_superadmin_read_only_and_does_not_call_iiko(monkeypatch):
+    from contextlib import asynccontextmanager
+    from datetime import date, datetime
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 12, 15, tzinfo=tz)
+
+    class Request(dict):
+        app = None
+
+        async def json(self):
+            return self["body"]
+
+    @asynccontextmanager
+    async def nothing():
+        yield
+
+    conn = Mock(transaction=Mock(side_effect=lambda **kwargs: nothing()))
+    pool = Mock()
+
+    @asynccontextmanager
+    async def acquire():
+        yield conn
+
+    pool.acquire.side_effect = acquire
+    pg_pool = Mock(return_value=pool)
+    monkeypatch.setattr(sales.db, "get_pool", pg_pool)
+    monkeypatch.setattr(sales, "datetime", Clock)
+    role = AsyncMock(return_value={"is_super_admin": False})
+    monkeypatch.setattr(sales, "_sales_user", role)
+    read = AsyncMock(return_value={"name": "Метрополис", "has_snapshot": True, "status": "completed",
+                                   "stamp": Clock.now(sales.ZoneInfo("Europe/Moscow")),
+                                   "rows_count": 4, "all_missing": 0, "hall_missing": 0,
+                                   "all_future": [17], "hall_future": None})
+    monkeypatch.setattr(sales, "_plan_hall_methods", AsyncMock(return_value=(["cash"], True)))
+    monkeypatch.setattr(sales, "_sales_iiko_snapshot_summary", read)
+    provider = Mock(side_effect=AssertionError("must not call iiko"))
+    monkeypatch.setattr(sales.iiko_sales, "fetch_card_sales_range", provider)
+
+    def call(day):
+        return sales.sales_iiko_snapshot_diagnostic(Request(body={"day": day, "restaurant_key": "m"}))
+
+    async def run():
+        assert (await call("2026-12-12")).status == 403
+        role.return_value = {"is_super_admin": True}
+        assert (await call("2026-12-13")).status == 400
+        assert (await call("2026-10-12")).status == 400
+        pg_pool.assert_not_called()
+        response = await call("2026-12-12")
+        assert response.status == 200 and response.headers["Cache-Control"] == "no-store"
+        payload = json.loads(response.text)
+        assert not payload["historical"]
+        assert payload["channels"] == {
+            "all": {"reason": "nonzero_later_hour", "invalid_hours": 0, "later_hours": [17]},
+            "hall": {"reason": "accepted", "invalid_hours": 0, "later_hours": []},
+        }
+        read.assert_awaited_once_with(conn, "m", date(2026, 12, 12), ["cash"])
+        conn.transaction.assert_called_once_with(isolation="repeatable_read", readonly=True)
+        response = await call("2026-12-11")
+        payload = json.loads(response.text)
+        assert payload["historical"]
+        assert payload["channels"]["all"]["reason"] == "different_moscow_day"
+        conn.execute.assert_not_called()
+        provider.assert_not_called()
+
+    asyncio.run(run())

@@ -174,3 +174,35 @@ test('Emergency sync shows the recorded pause in Moscow time without querying ii
   expect(calls.filter(([name])=>name==='pause-status')).toEqual([['pause-status','GET'],['pause-status','GET']]);
   expect(calls.every(([name])=>name==='pause-status'||name==='configured-restaurants')).toBe(true);
 });
+
+
+test('Settings diagnose the saved hourly snapshot without starting iiko import', async ({ page }) => {
+  const calls = [];
+  await settingsPage(page, (path, request) => {
+    calls.push(path);
+    if (path === '/api/sales/iiko/configured-restaurants') return { json: { restaurants: [{ key: 'm', name: 'Метрополис' }] } };
+    if (path !== '/api/sales/iiko/snapshot-diagnostic') return;
+    expect(request.postDataJSON()).toEqual({ restaurant_key: 'm', day: '2026-12-11' });
+    return { json: { restaurant_name: 'Метрополис', day: '2026-12-11', snapshot_moscow: '11.12.2026 18:43:01', historical: true,
+      channels: { all: { reason: 'nonzero_later_hour', invalid_hours: 0, later_hours: [19] },
+        hall: { reason: 'accepted', invalid_hours: 0, later_hours: [] } } } };
+  });
+  const iiko = page.locator('#sales-settings-iiko');
+  await iiko.locator('summary').first().click();
+  const panel = iiko.locator('#sales-iiko-source');
+  await panel.locator('summary').click();
+  const button = panel.getByRole('button', { name: 'Проверить снимок почасового плана' });
+  await button.click();
+  const result = panel.locator('#sales-iiko-source-result');
+  await expect(result).toHaveText('Для проверки снимка выбери ресторан из карточек.');
+  await panel.getByLabel('Ресторан из карточки').selectOption('m');
+  await panel.locator('input[name=day]').fill('2026-12-11');
+  await button.click();
+  await expect(result).toContainText('Метрополис');
+  await expect(result).toContainText('Все каналы: есть ненулевая выручка позже часа снимка (часы: 19:00)');
+  await expect(result).toContainText('Зал: снимок проходит проверку');
+  await expect(result).toContainText('не его состояние в момент ошибки');
+  expect(calls.filter(path => path.includes('/api/sales/iiko/'))).toEqual([
+    '/api/sales/iiko/configured-restaurants', '/api/sales/iiko/snapshot-diagnostic',
+  ]);
+});

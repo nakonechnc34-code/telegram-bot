@@ -1217,7 +1217,7 @@ def test_today_pace_uses_the_same_minute_but_separate_basis_per_channel(monkeypa
             await save("a", refs[2], [bucket(13,"cash",10000)],
                        datetime.combine(refs[2], now.timetz()))
             live = [bucket(13,"cash",200000),bucket(14,"app",180000),
-                    bucket(13,"delivery",90000)]
+                    bucket(13,"delivery",90000), bucket(22,"cash",0), bucket(23,"delivery",0)]
             assert await save("a", day, live, observed) == "imported"
             await save("off", day, live, observed)
             await save("b", day, [bucket(14,"delivery",35000)], observed)
@@ -1259,6 +1259,19 @@ def test_today_pace_uses_the_same_minute_but_separate_basis_per_channel(monkeypa
             assert full["plan"] == 600000 and full["pace"]["as_of"] == "14:31"
             assert full["pace"]["actual"] == 470000 and full["pace"]["plan_to_now"] == 527500
             assert sum(full["pace"]["hourly_plan"]) == 600000
+            # Two real future payments must not pass merely because they net to zero.
+            assert await save("a", day, live + [bucket(22,"app",25), bucket(22,"refund",-25)], observed) == "imported"
+            _, data = await get(channel="all")
+            assert data["restaurants"][0]["pace"]["as_of"] is None
+            _, data = await get()
+            assert data["restaurants"][0]["pace"]["as_of"] is None
+
+            # Zero amounts are safe only with a known hour.
+            assert await save("a", day, live + [bucket(None,"cash",0)], observed) == "imported"
+            _, data = await get(channel="all")
+            assert data["restaurants"][0]["pace"]["as_of"] is None
+
+            assert await save("a", day, live, observed) == "imported"
             await conn.execute("UPDATE sales_order_type_settings SET hall_methods='[]'")
             _, data = await get()
             assert not data["pace_ready"] and data["restaurants"][0]["pace"] is None

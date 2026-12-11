@@ -1700,6 +1700,8 @@ async def _sales_hourly_pace(conn, rows, now, methods):
                COALESCE(c.observed_at,c.processed_at) AS observed_at, c.hour,
                COALESCE(SUM(c.total_amount) FILTER (WHERE $3::text[] IS NULL OR c.payment_method=ANY($3::text[])),0) AS amount,
                BOOL_OR($3::text[] IS NULL OR c.payment_method=ANY($3::text[])) AS in_scope,
+               BOOL_OR(($3::text[] IS NULL OR c.payment_method=ANY($3::text[]))
+                       AND c.total_amount IS DISTINCT FROM 0) AS has_nonzero_revenue,
                CASE WHEN c.is_snapshot THEN 'iiko' ELSE 'excel' END AS source
         FROM candidates c
         LEFT JOIN excel_days x ON x.restaurant_key=c.restaurant_key
@@ -1738,8 +1740,12 @@ async def _sales_hourly_pace(conn, rows, now, methods):
                 "hourly_plan": [v / 100 for v in goals] if goals is not None and plan is not None else None}
         live = snapshots.get((key, day), [])
         stamp = live[0]["observed_at"].astimezone(now.tzinfo) if live and live[0]["observed_at"] else None
+        # A future-hour placeholder with zero revenue cannot change the actual.
+        # Never accept missing hours or hide nonzero rows that happen to cancel out.
         if stamp and stamp.date() == day and stamp <= now and not any(
-            part["in_scope"] and (part["hour"] is None or part["hour"] > stamp.hour) for part in live
+            part["in_scope"] and (part["hour"] is None or (
+                part["hour"] > stamp.hour and part["has_nonzero_revenue"]
+            )) for part in live
         ):
             pace["as_of"] = stamp.strftime("%H:%M")
             pace["actual"] = float(sum(part["amount"] for part in live))

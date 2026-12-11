@@ -19,12 +19,15 @@ async function mockSales(page) {
   });
   const calls=[];
   await page.route('**/api/portal/sales/*',route => {
-    const body=route.request().postDataJSON(), view=route.request().url().split('/').pop();
+    const view=route.request().url().split('/').pop();
+    const directory=[{key:'one',name:'Беляево',turnover:950},{key:'two',name:'ЦДМ',turnover:0}];
+    if (view==='restaurants') return route.fulfill({json:{restaurants:directory}});
+    const body=route.request().postDataJSON();
     calls.push({body,view});
-    const rows=[{key:'one',name:'Беляево',turnover:950},{key:'two',name:'ЦДМ',turnover:0}]
+    const rows=directory
       .filter(row => !body.restaurant_keys?.length || body.restaurant_keys.includes(row.key));
     if (view==='plans') return route.fulfill({json:{data:{days:1,hall_configured:true,restaurants:rows.map(row=>({...row,actual:row.turnover,plan:800,plan_days:1,actual_days:1}))}}});
-    if (view==='rating') return route.fulfill({json:{configured:true,period_goal:8,rows:rows.map(row=>({...row,confirmed_quantity:4,partial:true}))}});
+    if (view==='rating') return route.fulfill({json:{configured:true,period_goal:8,rows:rows.map(row=>({...row,quantity:row.key==="one" ? 9 : 4}))}});
     const comparisons=rows.map(row=>({...row,current:{sales:row.turnover,checks:row.turnover ? 10 : 0,delivery:row.turnover},
       previous:{sales:row.turnover ? 900 : 0,checks:row.turnover ? 9 : 0,delivery:row.turnover ? 900 : 0}}));
     if (body.mobile_refresh) return route.fulfill({json:{live_today:{date:'2026-12-10',closed_revision:'unchanged',turnover:1100,loaded_at:'15:08'}}});
@@ -48,7 +51,7 @@ test('mouse desktop keeps the original Sales document, even in a narrow window',
 test.describe('iPhone Sales',()=>{
   const {defaultBrowserType, ...phone}=devices['iPhone 13'];
   test.use(phone);
-  test('portal opens PWA; filters, restaurants, calendar and ratings share one selection',async ({page},testInfo)=>{
+  test('portal opens PWA; only restaurants are shared while dates stay per tab',async ({page},testInfo)=>{
     const unexpected=[]; page.on('pageerror',e=>unexpected.push(e.message));
     await mockPortal(page);
     const calls=await mockSales(page);
@@ -58,7 +61,7 @@ test.describe('iPhone Sales',()=>{
     await link.click();
     await expect(page).toHaveURL(/\/sales\/mobile$/);
     await expect(page.getByRole('heading',{name:'Товарооборот сейчас'})).toBeVisible();
-    await expect(page.getByText('Обновлено в 15:07 МСК')).toBeVisible();
+    await expect(page.getByText('Последнее обновление: 15:07 МСК')).toBeVisible();
     await expect(page.getByRole('button',{name:/Скидки.*5,2\s*%/})).toBeVisible();
     await page.screenshot({path:testInfo.outputPath('w-sales-pwa-overview.png')});
     await page.getByRole('button',{name:'Все рестораны'}).click();
@@ -83,8 +86,9 @@ test.describe('iPhone Sales',()=>{
     await page.getByRole('button',{name:'Применить'}).click();
     await expect.poll(()=>calls.at(-1)?.body.date_from?.endsWith('-01')).toBe(true);
     await page.getByRole('button',{name:'Рейтинг',exact:true}).click();
-    await expect(page.getByText('Подтверждённая часть · неполные данные')).toBeVisible();
+    await expect(page.getByText('4 шт.',{exact:true})).toBeVisible();
     expect(calls.at(-1)?.body.restaurant_keys).toEqual(['two']);
+    await expect(page.getByRole('button',{name:'Сегодня',exact:true})).toHaveAttribute('aria-pressed','true');
     expect(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     expect(unexpected).toEqual([]);
   });
@@ -92,17 +96,19 @@ test.describe('iPhone Sales',()=>{
   test('comparison and channels show one company row and sortable restaurant amounts',async ({page})=>{
     await mockSales(page);
     await page.goto('/sales/mobile');
-    await page.getByRole('button',{name:'По ресторанам',exact:true}).click();
+    await page.getByRole('button',{name:/К прошлой неделе/}).click();
     const dialog=page.getByRole('dialog');
     await expect(dialog.getByRole('row').nth(1)).toContainText('По компании');
     await expect(dialog.getByRole('row').nth(2)).toContainText('Беляево');
     await dialog.getByRole('button',{name:/Сейчас/}).click();
     await expect(dialog.getByRole('row').nth(2)).toContainText('ЦДМ');
-    await dialog.getByRole('button',{name:'Готово'}).click();
-    await page.getByRole('button',{name:/^Доставка/}).click();
+    await dialog.getByRole('button',{name:'Закрыть'}).click();
+    await page.getByRole('button',{name:'Структура продаж',exact:true}).click();
+    await expect(page.locator('#channels-dialog').getByRole('button',{name:/^Киоск/})).toBeVisible();
+    await page.locator('#channels-dialog').getByRole('button',{name:/^Доставка/}).click();
     await expect(dialog.getByRole('heading')).toHaveText('Доставка по ресторанам');
     await expect(dialog.getByRole('row',{name:/Беляево/})).toContainText(/950/);
-    await dialog.getByRole('button',{name:'Готово'}).click();
+    await dialog.getByRole('button',{name:'Закрыть'}).click();
     await page.getByRole('button',{name:/Скидки.*5,2/}).click();
     await expect(dialog.getByText(/1 декабря.*9 декабря.*1 ноября.*9 ноября/)).toBeVisible();
     await expect(dialog.getByRole('row').nth(1)).toContainText(/1,2 п\. п\./);
@@ -112,13 +118,124 @@ test.describe('iPhone Sales',()=>{
     await page.clock.install();
     const calls=await mockSales(page);
     await page.goto('/sales/mobile');
-    await expect(page.getByText('Обновлено в 15:07 МСК')).toBeVisible();
+    await expect(page.getByText('Последнее обновление: 15:07 МСК')).toBeVisible();
     await expect(page.getByRole('button',{name:'Обновить отчёт'})).toHaveCount(0);
     await page.clock.fastForward(61000);
-    await expect(page.getByText('Обновлено в 15:08 МСК')).toBeVisible();
+    await expect(page.getByText('Последнее обновление: 15:08 МСК')).toBeVisible();
     expect(calls.at(-1)?.body.mobile_refresh).toBe(true);
     await expect(page.getByRole('button',{name:'Сегодня'})).toHaveAttribute('aria-pressed','true');
-    await expect(page.getByRole('button',{name:'По ресторанам',exact:true})).toBeVisible();
+    await expect(page.getByRole('button',{name:/К прошлой неделе/})).toBeVisible();
+  });
+
+  test('direct plan and rating controls, company not clickable, and sort in both directions',async ({page})=>{
+    const calls=await mockSales(page);await page.goto('/sales/mobile');
+    await page.locator('nav').getByRole('button',{name:'Рестораны',exact:true}).click();
+    await expect(page.getByRole('heading',{name:'По компании'})).toBeVisible();
+    await expect(page.locator('.plan-company button')).toHaveCount(0);
+    for(const [label,value] of [['Зал','hall'],['Все каналы','all']]) {
+      await page.getByRole('button',{name:label,exact:true}).click();
+      await expect.poll(()=>calls.at(-1)?.body.channel).toBe(value);
+    }
+    await page.locator('#report').getByRole('button',{name:/^Беляево/}).click();
+    await expect(page.locator('#details').getByRole('heading',{name:'Беляево'})).toBeVisible();
+    await expect(page.locator('#details').getByText('Каналы продаж',{exact:true})).toBeVisible();
+    await page.goBack();
+    await expect(page.locator('#details')).toBeHidden();
+    await expect(page.locator('nav').getByRole('button',{name:'Рестораны',exact:true})).toHaveAttribute('aria-current','page');
+    await page.locator('nav').getByRole('button',{name:'Рейтинг',exact:true}).click();
+    for(const [label,value] of [['Закуски','starters'],['Допы','extras'],['Лимонады','lemonades'],['Топпинг','topping']]) {
+      await page.getByRole('button',{name:label,exact:true}).click();
+      await expect.poll(()=>calls.at(-1)?.body.category).toBe(value);
+    }
+    const board=page.locator('.rating-board');
+    await expect(board.locator('.line').nth(1)).toContainText('Беляево');
+    await board.getByRole('button',{name:/Продано/}).click();
+    await expect(board.locator('.line').nth(1)).toContainText('ЦДМ');
+    await page.goBack();
+    await expect(page.locator('nav').getByRole('button',{name:'Сводка',exact:true})).toHaveAttribute('aria-current','page');
+  });
+
+  test('calendar and picker: preset, rating boundaries, reset count and browser Back',async ({page})=>{
+    await page.clock.setFixedTime(new Date('2026-12-10T12:15:00Z'));
+    const calls=await mockSales(page);await page.goto('/sales/mobile');
+    for(const [label,value] of [['Вчера','yesterday'],['7 дней','7d'],['30 дней','30d'],['Сегодня','1d']]) {
+      await page.getByRole('button',{name:label,exact:true}).click();
+      await expect.poll(()=>calls.at(-1)?.body.period).toBe(value);
+    }
+    await page.locator('#choose-restaurants').click();
+    const picker=page.locator('#restaurants');
+    await expect(picker.locator('#restaurant-count')).toHaveText('Все рестораны');
+    await picker.getByRole('button',{name:'Снять все'}).click();
+    await expect(picker.locator('#apply-restaurants')).toBeDisabled();
+    await expect(picker.locator('#restaurant-count')).toHaveText('0 из 2');
+    await picker.getByRole('button',{name:'Выбрать все'}).click();
+    await expect(picker.locator('#apply-restaurants')).toBeEnabled();
+    await page.goBack();await expect(picker).toBeHidden();await expect(page).toHaveURL(/sales\/mobile$/);
+    await page.locator('nav').getByRole('button',{name:'Рейтинг',exact:true}).click();
+    const cal=page.locator('#calendar-dialog');await page.locator('#choose-dates').click();
+    await expect(cal.locator('#apply-dates')).toBeEnabled();
+    await expect(cal.locator('#days [aria-pressed=true]')).toHaveCount(1);
+    await expect(cal.locator('#next-month')).toBeDisabled();
+    await cal.locator('#prev-month').click();
+    await expect(cal.locator('#prev-month')).toBeDisabled();
+    await expect(cal.locator('#days button').first()).toBeDisabled();
+    await cal.locator('#next-month').click();
+    const days=cal.locator('#days button');await days.nth(6).click();
+    await expect(cal.locator('#apply-dates')).toBeDisabled();await days.nth(2).click();
+    await expect(cal.locator('#days [aria-pressed=true]')).toHaveCount(5);
+    await cal.locator('#apply-dates').click();
+    await expect.poll(()=>calls.at(-1)?.body.date_from).toBe('2026-12-03');
+    await expect.poll(()=>calls.at(-1)?.body.date_to).toBe('2026-12-07');
+  });
+
+  test('a rejected point never silently widens the report, account exit asks first',async ({page})=>{
+    await mockPortal(page); const calls=await mockSales(page);
+    await page.route('**/api/portal/sales/overview',route=>route.request().postDataJSON().restaurant_keys ?
+      route.fulfill({status:403,json:{}}) : route.fallback());
+    await page.goto('/sales/mobile');
+    await page.locator('#choose-restaurants').click();
+    await page.getByLabel('Беляево',{exact:true}).uncheck();
+    await page.locator('#apply-restaurants').click();
+    await expect(page.locator('#status')).toContainText('больше недоступен');
+    expect(calls).toHaveLength(1);
+    await page.locator('nav').getByRole('button',{name:'Ещё',exact:true}).click();
+    await page.getByRole('button',{name:'Выйти из Sales',exact:true}).click();
+    await expect(page.getByRole('heading',{name:'Выйти из Sales?'})).toBeVisible();
+    await page.locator('#leave-dialog').getByRole('button',{name:'Отмена'}).click();
+    await expect(page.getByRole('heading',{name:'Аккаунт'})).toBeVisible();
+    await page.getByRole('button',{name:'Выйти из Sales',exact:true}).click();
+    await page.getByRole('link',{name:'Выйти',exact:true}).click();
+    await expect(page).toHaveURL(/\/$/);
+  });
+
+  test('each comparison action, channel with no data, close, and retry',async ({page})=>{
+    const calls=await mockSales(page);let fail=true;
+    await page.route('**/api/portal/sales/overview',route=>{
+      if(fail){fail=false;return route.fulfill({status:503,json:{error:'fixture'}});}
+      return route.fallback();
+    });
+    await page.goto('/sales/mobile');await expect(page.locator('#status')).toHaveText('Отчёт временно недоступен.');
+    await page.locator('#retry').click();
+    await expect(page.locator('#live-amount')).toBeVisible();
+    await expect(page.locator('#retry')).toBeHidden();
+    expect(calls).toHaveLength(1);
+    const dialog=page.locator('#details');
+    for (const [label,title] of [[/^Чеки/,'Чеки по ресторанам'],[/^Средний чек/,'Средний чек по ресторанам'],[/^Скидки/,'Скидки по ресторанам']]) {
+      await page.locator('#report').getByRole('button',{name:label}).click();
+      await expect(dialog.getByRole('heading')).toHaveText(title);
+      await dialog.getByRole('button',{name:/Разница/}).click();
+      await expect(dialog.locator('[aria-sort=ascending]')).toHaveText(/Разница/);
+      await dialog.getByRole('button',{name:/Разница/}).click();
+      await expect(dialog.locator('[aria-sort=descending]')).toHaveText(/Разница/);
+      await dialog.getByRole('button',{name:'Закрыть'}).click();await expect(dialog).toBeHidden();
+    }
+    const chooser=page.locator('#channels-dialog');
+    for (const title of ['Касса','Доставка','Приложение','Киоск','Не распределено']) {
+      await page.getByRole('button',{name:'Структура продаж',exact:true}).click();
+      await chooser.getByRole('button',{name:title,exact:false}).click();
+      await expect(dialog.getByRole('heading')).toHaveText(title+' по ресторанам');
+      await page.goBack();await expect(dialog).toBeHidden();
+    }
   });
 
   test('no Sales grant means no tile on iPhone',async ({page})=>{

@@ -2,8 +2,9 @@
 
 const $ = id => document.getElementById(id);
 const formatDay = new Intl.DateTimeFormat("ru", {day:"numeric", month:"long", year:"numeric", timeZone:"UTC"});
+const shortDate = new Intl.DateTimeFormat("ru", {day:"2-digit", month:"2-digit", year:"numeric", timeZone:"UTC"});
 const formatMonth = new Intl.DateTimeFormat("ru", {month:"long", year:"numeric", timeZone:"UTC"});
-const rub = new Intl.NumberFormat("ru", {style:"currency", currency:"RUB", minimumFractionDigits:0, maximumFractionDigits:2});
+const rub = new Intl.NumberFormat("ru", {style:"currency", currency:"RUB", minimumFractionDigits:0, maximumFractionDigits:0});
 const number = new Intl.NumberFormat("ru", {maximumFractionDigits:1});
 const percent = new Intl.NumberFormat("ru", {style:"percent", maximumFractionDigits:1});
 const money = v => v == null ? "—" : rub.format(v);
@@ -18,6 +19,49 @@ const periodText = (a,b) => formatDay.format(utc(a)) + (a === b ? "" : " — " +
 const labels = {overview:"Сводка", plans:"Рестораны", rating:"Рейтинг", more:"Ещё"};
 let mode = "overview", period = "1d", custom = null, selected = null, directory = new Map(), pending;
 let draftStart, draftEnd, month, choosingEnd, reportData, latestResultAt = 0;
+let planChannel = "all", category = "topping", ratingDescending = true, directoryRequest;
+const tabDates = {};
+const channelNames = {hall:"Касса", delivery:"Доставка", app:"Приложение", kiosk:"Киоск", other:"Не распределено"};
+const navState = (view = mode, modal = null) => ({salesView:view,salesModal:modal});
+history.replaceState(navState(), "");
+function openModal(id) {
+  const prior=document.querySelector("dialog[open]");
+  if (prior) {
+    prior.close();
+    history.replaceState(navState(mode,id),"");
+  } else history.pushState(navState(mode,id),"");
+  $(id).showModal();
+}
+function dismiss(id) {
+  if (history.state?.salesModal===id) history.back();
+  else if ($(id).open) $(id).close();
+}
+function setMode(view) {
+  if (view===mode) return;
+  tabDates[mode]={period,custom};
+  mode=view;
+  ({period,custom}=tabDates[mode] || {period:"1d",custom:null});
+  if (mode==="rating" && period==="custom" && (custom.date_from<earliestDay() || custom.date_to>moscowDay())) {
+    period="yesterday"; custom=null;
+  }
+  window.scrollTo(0,0);
+  void load();
+}
+window.addEventListener("popstate",event=>{
+  const target=event.state?.salesView || "overview";
+  for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
+  // Browser Forward must not reopen an old report dialog with stale data.
+  if (event.state?.salesModal) history.replaceState(navState(target),"");
+  setMode(target);
+});
+function navigate(view) {
+  if (view===mode) return;
+  if (view==="overview" && history.state?.salesView===mode) {history.back();return;}
+  if (mode==="overview") history.pushState(navState(view),"");
+  else history.replaceState(navState(view),"");
+  setMode(view);
+}
+
 
 function el(tag, text, cls) {
   const node = document.createElement(tag);
@@ -35,11 +79,13 @@ function line(parent, label, value, cls) {
   row.append(el("span", label), el("strong", value, cls));
   parent.append(row);
 }
-function details(title, build) {
+function details(title, build, restaurant = false) {
   $("detail-title").textContent = title;
   $("detail-content").replaceChildren();
   build($("detail-content"));
-  $("details").showModal();
+  $("details").classList.toggle("restaurant-detail",restaurant);
+  $("details").querySelector("[data-close]").textContent=restaurant ? "‹" : "Закрыть";
+  openModal("details");
 }
 function rowButton(title, value, note, action) {
   const button = el("button", null, "row-button"), label = el("span", null, "row-label");
@@ -61,6 +107,7 @@ function periodDates() {
   return {date_from:moveDays(today, {"7d":-6,"30d":-29}[period] || 0), date_to:today};
 }
 function sync() {
+  document.body.dataset.view=mode;
   $("heading").textContent = labels[mode];
   $("filters").hidden = mode === "more";
 
@@ -73,12 +120,14 @@ function sync() {
   for (const b of document.querySelectorAll("[data-period]")) b.setAttribute("aria-pressed", String(b.dataset.period === period));
   $("choose-dates").setAttribute("aria-pressed", String(period === "custom"));
   const d = periodDates();
-  $("date-label").textContent = periodText(d.date_from,d.date_to);
-  $("choose-restaurants").disabled = !directory.size;
+  $("date-label").textContent = period === "custom" ? shortDate.format(utc(d.date_from)) + (d.date_from===d.date_to ? "" : " — " + shortDate.format(utc(d.date_to))) : "";
+  for (const button of document.querySelectorAll("[data-plan]")) button.setAttribute("aria-pressed",String(button.dataset.plan===planChannel));
+  for (const button of document.querySelectorAll("[data-category]")) button.setAttribute("aria-pressed",String(button.dataset.category===category));
+  $("choose-restaurants").disabled = false;
   $("restaurant-label").textContent = !selected ? "Все рестораны" :
-    selected.length === 1 ? directory.get(selected[0]) || "1 ресторан" : "Рестораны: " + selected.length;
+    selected.length===1 ? (directory.get(selected[0]) || "1 ресторан") : "Выбрано: " + selected.length;
 }
-function comparisonDetails(title, metric, rows, current, previous, formatter, diffFormatter, subtitle, timeline) {
+function comparisonDetails(title, metric, rows, current, previous, formatter, diffFormatter, subtitle) {
   details(title, target => {
     if (subtitle) target.append(el("p",subtitle,"muted"));
     const table = el("table",null,"timeline comparison-table");
@@ -90,7 +139,7 @@ function comparisonDetails(title, metric, rows, current, previous, formatter, di
       if (!key) th.textContent=label;
       else {
         const button=el("button",label,"table-sort"); th.append(button); sortButtons[key]={th,button,label};
-        button.addEventListener("click",() => {descending=sort===key ? !descending : true; sort=key; draw();});
+        button.addEventListener("click",() => {descending=sort===key ? !descending : key==="current"; sort=key; draw();});
       }
     }
     function append(name, now, prior, featured) {
@@ -105,7 +154,7 @@ function comparisonDetails(title, metric, rows, current, previous, formatter, di
         th.setAttribute("aria-sort",key===sort ? (descending ? "descending" : "ascending") : "none");
         button.textContent=label + (key===sort ? (descending ? " ↓" : " ↑") : "");
       }
-      append(selected ? "По выбранным" : "По компании",current,previous,true);
+      append(selected ? "По выбранным ресторанам" : "По компании",current,previous,true);
       const value = row => sort==="current" ? row.current?.[metric] :
         row.current?.[metric] == null || row.previous?.[metric] == null ? null : row.current[metric]-row.previous[metric];
       for (const row of [...(rows || [])].sort((a,b) => {
@@ -114,26 +163,14 @@ function comparisonDetails(title, metric, rows, current, previous, formatter, di
       })) append(row.name,row.current?.[metric],row.previous?.[metric]);
     }
     draw(); target.append(table);
-    if (timeline?.length) {
-      const fold=el("details"), summary=el("summary",timeline[0].label.includes(":") ? "По часам" : "По дням");
-      const series=el("table",null,"timeline");
-      const headings=series.createTHead().insertRow();
-      for (const title of ["Период","Сейчас","Было"]) {const th=el("th",title); th.scope="col"; headings.append(th);}
-      const values=series.createTBody();
-      for (const {label,actual,previous} of timeline) {
-        const row=values.insertRow(), th=el("th",label.includes("-") ? label.slice(8)+"."+label.slice(5,7) : label);
-        th.scope="row"; row.append(th);
-        for (const value of [actual,previous]) row.insertCell().textContent=money(value);
-      }
-      fold.append(summary,series); target.append(fold);
-    }
+
   });
 }
 function liveText(data) {
   const d=periodDates(), live=period === "1d" ? data.live_today : null;
   const isLive=live?.turnover != null;
   return {amount:!isLive&&!data.has_data ? "—" : money(isLive ? live.turnover : data.turnover),
-    stamp:isLive && live.loaded_at ? "Обновлено в " + live.loaded_at + " МСК" :
+    stamp:isLive && live.loaded_at ? "Последнее обновление: " + live.loaded_at + " МСК" :
       data.cutoff_hour == null ? periodText(d.date_from,d.date_to) :
         "Завершённые часы до " + String(data.cutoff_hour).padStart(2,"0") + ":00 МСК"};
 }
@@ -148,18 +185,26 @@ function showOverview(data) {
   if (!data.has_data && !isLive) $("status").textContent = "За этот период данных нет.";
   const prior = data.previous_turnover;
   const delta = data.has_data && prior > 0 ? (data.turnover - prior) / prior : null;
-  const comparison = card(d.date_from === d.date_to ? "Сравнение с прошлой неделей" : "Сравнение с предыдущим периодом");
-  if (data.cutoff_hour != null) comparison.append(el("p","Оба дня до " + String(data.cutoff_hour).padStart(2,"0") + ":00 МСК", "muted"));
+  const comparison = card(null);
+  const title=d.date_from===d.date_to ? "К прошлой неделе" : "Сравнение периодов";
+  const open=el("button",null,"comparison-open");
+  open.append(el("strong",title,"comparison-title"));
+  open.append(el("p",data.cutoff_hour != null ? "Оба дня до " + String(data.cutoff_hour).padStart(2,"0") + ":00 МСК" : "За выбранный период","muted"));
   const grid = el("div",null,"compare");
-  for (const [label,value] of [["Сейчас", data.has_data ? money(data.turnover) : "—"],["Было", money(prior)],["Разница", delta == null ? "—" : signed(delta,percent.format)]]) {
-    const item = el("div"); item.append(el("small",label),el("strong",value,label === "Разница" && delta ? (delta > 0 ? "positive" : "negative") : "")); grid.append(item);
+  for (const [label,value] of [["Сейчас",data.has_data ? money(data.turnover) : "—"],["Было",money(prior)]]) {
+    const item=el("div"); item.append(el("small",label),el("strong",value)); grid.append(item);
   }
-  comparison.append(grid);
+  const difference=data.has_data && prior != null ? data.turnover-prior : null;
+  const badge=el("span",null,"compare-badge");
+  badge.append(el("small","Разница"),el("strong",difference == null ? "—" :
+    signed(difference,money) + (delta == null ? "" : " · " + signed(delta,percent.format)),
+    difference > 0 ? "positive" : difference < 0 ? "negative" : ""));
+  open.append(badge);
   const baseline = data.previous_date_from ?
     periodText(d.date_from,d.date_to) + " / " + periodText(data.previous_date_from,data.previous_date_to) : "";
-  const open = el("button","По ресторанам","link");
+  open.append(grid);
   open.addEventListener("click",() => comparisonDetails("Сравнение по ресторанам","sales",data.comparisons,
-    data.has_data ? data.turnover : null,prior,money,money,baseline,data.timeline));
+    data.has_data ? data.turnover : null,prior,money,money,baseline));
   comparison.append(open);
   report.append(comparison);
   const metrics = el("div",null,"metrics");
@@ -180,19 +225,33 @@ function showOverview(data) {
     button.addEventListener("click", () => comparisonDetails(label + " по ресторанам",key,
       isDiscount ? monthly?.restaurants : data.comparisons,value,previous,formatter,diffFormatter,
       isDiscount ? monthly ? periodText(monthly.start,monthly.end) + " / " +
-        periodText(monthly.previous_start,monthly.previous_end) : "Нет завершённых дней для сравнения" : baseline));
+        periodText(monthly.previous_start,monthly.previous_end) + " · Сравнение: " + (monthly.matched ?? 0) + " из " + (monthly.total ?? 0) + " ресторанов" : "Нет завершённых дней для сравнения" : baseline));
     metrics.append(button);
   }
   report.append(metrics);
-  if (data.channels?.length) {
-    const block = card("Структура продаж");
-    for (const item of data.channels) {
-      const note=data.cutoff_hour == null ? "" : "Завершённые часы";
-      block.append(rowButton(item.name,money(item.turnover),note,() => comparisonDetails(
-        item.name + " по ресторанам",item.key,data.comparisons,item.turnover,item.previous,money,money,baseline)));
-    }
-    report.append(block);
+  const block = card(null);
+  const heading=el("button","Структура продаж","section-button");
+  const amountRows=el("div"); amountRows.id="channel-amounts";
+  const channelDetail=key => {
+    const item=data.channels?.find(x=>x.key===key);
+    comparisonDetails(channelNames[key] + " по ресторанам",key,data.comparisons,item?.turnover,item?.previous,money,money,baseline);
+  };
+  heading.addEventListener("click",()=>{
+    $("channel-choices").replaceChildren(...Object.entries(channelNames).map(([key,name])=>rowButton(name,"",null,()=>channelDetail(key))));
+    openModal("channels-dialog");
+  });
+  block.append(heading,amountRows);
+  function paintChannels() {
+    const current=data.live_today?.channels;
+    const items=period==="1d" && Array.isArray(current) ? current.map(item=>({
+      key:item.type==="Зал" ? "hall" : Object.keys(channelNames).find(k=>channelNames[k]===item.type) || "other",
+      amount:item.sales,
+    })) : (data.channels || []).map(item=>({key:item.key,amount:item.turnover}));
+    amountRows.replaceChildren(...items.filter(item=>item.amount && channelNames[item.key]).map(item=>
+      rowButton(channelNames[item.key],money(item.amount),null,()=>channelDetail(item.key))));
   }
+  paintChannels(); data.repaintChannels=paintChannels;
+  report.append(block);
 
 }
 function planValues(row,data,configured) {
@@ -206,7 +265,8 @@ function planValues(row,data,configured) {
 }
 function planCard(title, value, note, action) {
   const node = card(null,"restaurant-card");
-  node.append(rowButton(title,money(value.shown),null,action));
+  if (action) node.append(rowButton(title,money(value.shown),null,action));
+  else { node.classList.add("plan-company");node.append(el("h2",title),el("strong",money(value.shown),"company-amount")); }
   if (value.ratio != null) {
     const progress = el("progress"); progress.max=1; progress.value=Math.max(0,Math.min(value.ratio,1));
     progress.setAttribute("aria-label", "Выполнение плана: " + asPercent(value.ratio));
@@ -218,52 +278,125 @@ function planCard(title, value, note, action) {
   $("report").append(node);
 }
 function showPlans(data) {
-  const isHall = $("plan-channel").value === "hall", configured = !isHall || data.hall_configured;
+  const isHall = planChannel === "hall", configured = !isHall || data.hall_configured;
   const items = data.restaurants.map(row => ({row,value:planValues(row,data,configured)}))
     .sort((a,b) => (b.value.ratio ?? -Infinity) - (a.value.ratio ?? -Infinity) || a.row.name.localeCompare(b.row.name,"ru"));
-  if (!configured) $("status").textContent = "Канал «Зал» не настроен в Sales.";
-  if (!items.length) { $("status").textContent = "Нет доступных ресторанов."; return; }
-  const note = configured ? "Недостаточно данных для сравнения" : "Канал «Зал» не настроен";
-  const sum = key => items.every(item => item.value[key] != null) ? items.reduce((a,item) => a + item.value[key],0) : null;
-  const plan = sum("plan"), fact = sum("fact");
-  const sameCutoff = !data.intraday || (items.every(x => x.row.pace?.as_of) && new Set(items.map(x => x.row.pace.as_of)).size === 1);
-  planCard(selected ? "По выбранным ресторанам" : "По компании", {shown:sum("shown"),plan,fact,
-    ratio:sameCutoff && plan > 0 && items.every(item => item.value.ratio != null) ? fact/plan : null},
-    note,() => details(selected ? "По выбранным ресторанам" : "По компании", box => {
-      line(box,"Факт",money(sum("shown"))); line(box,data.intraday ? "План к этому времени" : "План",money(plan));
-    }));
+  if (!configured) $("status").textContent = "Состав зала ещё не задан в Sales.";
+  if (!items.length) { $("status").textContent = "Нет данных по ресторанам за выбранный период."; return; }
+  const comparable=items.filter(({row,value})=>configured && value.plan!=null && value.plan>=0 && value.fact!=null &&
+    (data.intraday ? /^([01]\d|2[0-3]):[0-5]\d$/.test(row.pace?.as_of || "") && (row.plan===0 || row.pace?.history_days>=2) :
+      row.actual_days===data.days && row.plan_days===data.days));
+  const observed=items.filter(({value})=>value.shown!=null);
+  const sum=(rows,key)=>rows.reduce((total,row)=>total+row.value[key],0);
+  const plan=sum(comparable,"plan"), fact=sum(comparable,"fact"), hasPair=plan>0 && comparable.length>0;
+  planCard(selected ? "По выбранным ресторанам" : "По компании",
+    {shown:hasPair ? fact : observed.length ? sum(observed,"shown") : null,plan,fact,ratio:hasPair ? fact/plan : null},
+    hasPair && comparable.length<items.length ? "Сравнение: "+comparable.length+" из "+items.length+" ресторанов" : "Нет сопоставимого плана");
+  if (hasPair && comparable.length<items.length) {
+    document.querySelector(".plan-company").append(el("p","Сравнение: "+comparable.length+" из "+items.length+" ресторанов","muted"));
+  }
+  if (data.intraday) {
+    const heading=card("Темп дневного плана");
+    heading.append(el("p","Факт и план на одну и ту же минуту · МСК","muted")); $("report").append(heading);
+  }
   for (const {row,value} of items) {
-    planCard(row.name,value,row.plan == null ? "План не задан" : note,() => details(row.name, box => {
-      line(box,"Факт",money(value.shown)); line(box,"План на период",money(row.plan));
-      if (data.intraday && row.pace?.as_of) line(box,"План на " + row.pace.as_of + " МСК",money(value.plan));
+    const note=!configured ? "Канал «Зал» не настроен" : row.plan==null ? "План не задан" : row.plan===0 ? "План равен нулю" :
+      data.intraday && (row.pace?.history_days ?? 0)<2 ? "История: "+(row.pace?.history_days ?? 0)+" из 3 · нужно 2" :
+      data.intraday && !row.pace?.as_of ? "Нет снимка iiko на сегодня" : "Нет данных по выручке";
+    planCard(row.name,value,note,() => details(row.name, box => {
+      const d=periodDates(), pace=row.pace;
+      box.append(el("p",periodText(d.date_from,d.date_to) + " · " + (isHall ? "Зал" : "Все каналы"),"muted"));
+      if (data.intraday && pace?.as_of) box.append(el("h3","На "+pace.as_of+" МСК"));
+      line(box,"Факт",money(value.shown));
+      line(box,data.intraday ? "План к этому времени" : "План",money(value.plan));
       if (value.ratio != null) line(box,"Выполнение",asPercent(value.ratio));
-      if (row.pace?.hourly_plan?.some(amount => amount > 0)) {
-        const hours=el("details"), label=el("summary","План по часам");
-        hours.append(label);
-        row.pace.hourly_plan.forEach((amount,h) => {
-          if (amount > 0) line(hours,String(h).padStart(2,"0") + ":00",money(amount));
-        });
-        box.append(hours);
-      }
-    }));
+      else box.append(el("p",note,"muted"));
+      if (data.intraday) line(box,"План на день",money(row.plan));
+      if (data.intraday && pace?.hourly_plan?.some(amount=>amount>0)) hourlyPlan(box,pace);
+      const detail=el("section");
+      box.append(detail);
+      detail.append(el("p","Загружаем чеки и каналы…","muted"));
+      void restaurantBreakdown(detail,row.key,d,isHall);
+    },true));
+  }
+}
+function hourlyPlan(box,pace) {
+  const h=el("h3","План по часам"), graph=document.createElementNS("http://www.w3.org/2000/svg","svg");
+  const values=pace.hourly_plan, max=Math.max(...values), start=values.findIndex(v=>v>0);
+  const end=values.length-1-[...values].reverse().findIndex(v=>v>0), step=280/(end-start+1);
+  graph.setAttribute("viewBox","0 0 280 90"); graph.setAttribute("role","img");
+  graph.setAttribute("aria-label","Распределение плана по часам");
+  graph.classList.add("hourly-chart");
+  const active=parseInt(pace.as_of,10);
+  for (let i=start;i<=end;i++) {
+    const bar=document.createElementNS(graph.namespaceURI,"rect"), x=(i-start)*step, height=70*values[i]/max;
+    for (const [attr,val] of Object.entries({x:x+step*.18,y:72-height,width:step*.64,height,rx:3,
+      fill:i===active ? "#932435" : i<active ? "#dcaeb9" : "#e3eaf1"})) bar.setAttribute(attr,val);
+    graph.append(bar);
+    if (i===start || i===end || i===active && i>start+1 && i<end-1) {
+      const text=document.createElementNS(graph.namespaceURI,"text");
+      text.setAttribute("x",Math.max(14,Math.min(266,x+step/2)));text.setAttribute("y",87);
+      text.setAttribute("text-anchor","middle");text.textContent=String(i).padStart(2,"0")+":00";graph.append(text);
+    }
+  }
+  box.append(h,el("p","Тот же день недели · "+pace.history_days+" из 3 недель","muted"),graph);
+  if (Number.isInteger(active) && active>=0 && active<=23 && pace.plan_to_now!=null) {
+    const preceding=values.slice(0,active).reduce((a,b)=>a+b,0);
+    line(box,"До "+String(active).padStart(2,"0")+":00 · накопительно",money(preceding));
+    line(box,"Текущий час целиком",money(values[active]));
+    line(box,"Из них к "+pace.as_of,money(Math.max(0,pace.plan_to_now-preceding)));
+  }
+}
+async function restaurantBreakdown(target,key,d,isHall) {
+  try {
+    const isToday=d.date_from===moscowDay() && d.date_to===d.date_from;
+    const r=await fetch("/api/portal/sales/overview",{method:"POST",credentials:"same-origin",cache:"no-store",
+      headers:{"Content-Type":"application/json"},body:JSON.stringify({mobile_summary:true,channel:"all",restaurant_key:key,
+        ...(isToday ? {period:"1d"} : {period:"custom",...d})})});
+    if (!target.isConnected || !$("details").open) return;
+    if (r.status===401) {window.location.replace("/"); return;}
+    if (!r.ok) throw new Error();
+    const res=await r.json();
+    if (!target.isConnected || !$("details").open) return;
+    target.replaceChildren();
+    if (res.cutoff_hour!=null) target.append(el("p","Чеки и каналы до "+String(res.cutoff_hour).padStart(2,"0")+":00 МСК","muted"));
+    line(target,isHall ? "Чеки по всем каналам" : "Чеки",res.metrics?.checks==null ? "Нет данных" : number.format(res.metrics.checks));
+    target.append(el("h3",isHall ? "Каналы продаж · все" : "Каналы продаж"));
+    const stats=res.comparisons?.[0]?.current;
+    if (!stats) target.append(el("p","Разбивка пока недоступна","muted"));
+    else for (const [key,label] of Object.entries(channelNames)) {
+      if (key==="other" && !stats[key]) continue;
+      line(target,label,money(stats[key]));
+    }
+  } catch {
+    if (target.isConnected && $("details").open) target.replaceChildren(el("p","Не удалось загрузить чеки и каналы.","muted"));
   }
 }
 function showRating(data) {
-  const block = card("Рейтинг продаж");
-  block.append(el("p","Только касса" + (data.period_goal == null ? "" : " · план на ресторан: " + data.period_goal),"muted"));
-  for (const row of data.rows) {
-    const value = row.quantity ?? row.last_known_quantity ?? row.confirmed_quantity;
-    const note = row.last_known_quantity != null ? (row.partial ? "Неполные данные · не обновились" : "Последние данные, не обновились") :
-      row.confirmed_quantity != null ? "Подтверждённая часть · неполные данные" : value == null ? "Нет данных" : "";
-    const shown = value == null ? "—" : number.format(value) + " шт.";
-    block.append(rowButton(row.name,shown,note,() => details(row.name, box => {
-      line(box,"Количество",shown);
-      if (note) box.append(el("p",note,"muted"));
-      if (data.period_goal != null) line(box,"План",number.format(data.period_goal) + " шт.");
-    })));
+  const block=card("Цель на ресторан","rating-goal");
+  block.append(el("strong",data.period_goal == null ? "—" : number.format(data.period_goal) + " шт."));
+  const table=card(null,"rating-board"), header=el("div",null,"line");
+  const sort=el("button",null,"table-sort"), list=el("div");
+  sort.disabled=!data.rows.length;
+  header.append(el("span","Ресторан"),sort);
+  table.append(header,list);
+  function paint() {
+    sort.textContent=ratingDescending ? "Продано ↓" : "Продано ↑";
+    sort.setAttribute("aria-label",ratingDescending ? "Продано, от большего к меньшему" : "Продано, от меньшего к большему");
+    list.replaceChildren();
+    for (const row of [...data.rows].sort((a,b)=>
+      (a.quantity==null)-(b.quantity==null) || (a.quantity!=null && b.quantity!=null ?
+        (ratingDescending ? b.quantity-a.quantity : a.quantity-b.quantity) : 0) || a.name.localeCompare(b.name,"ru"))) {
+      line(list,row.name,row.quantity == null ? "Нет данных" : number.format(row.quantity)+" шт.",
+        row.quantity != null && data.period_goal != null ? (row.quantity >= data.period_goal ? "positive" : "negative") : "");
+    }
+    if (!data.rows.length) list.append(el("p",data.configured ? "Нет доступных ресторанов." : "Категория не настроена в Sales.","muted"));
   }
-  $("report").append(block);
-  if (!data.configured) $("status").textContent = "Категория не настроена в Sales.";
+  sort.addEventListener("click",()=>{ratingDescending=!ratingDescending;paint();});
+  paint();
+  $("report").append(block,table);
+  if (!data.configured) $("status").textContent = "Товары категории или кассовый канал ещё не настроены.";
+  else if (data.rows.some(row=>row.quantity == null)) $("status").textContent = "Данные за выбранный период ещё не полные.";
 }
 function clearReport() {
   $("report").replaceChildren();
@@ -283,9 +416,10 @@ async function load(quiet = false, liveOnly = false) {
   sync();
   if (mode === "more") {
     $("status").textContent = "";
-    const block = card("W|Sales");
-    const back = el("a","На рабочий стол WOKKER","action"); back.href = "/";
-    block.append(back, el("p","В Safari можно добавить W|Sales на экран «Домой» через меню «Поделиться».","muted"));
+    const block = card("Аккаунт");
+    const leave=el("button","Выйти из Sales","link");
+    leave.addEventListener("click",()=>openModal("leave-dialog"));
+    block.append(el("p","Права и рестораны назначает администратор WOKKER.","muted"),leave);
     $("report").append(block); return;
   }
   const controller = new AbortController();
@@ -293,15 +427,19 @@ async function load(quiet = false, liveOnly = false) {
   const view = mode, d = periodDates();
   const body = view === "overview" ? {period,mobile_summary:true,channel:"all",...(liveOnly ? {mobile_refresh:true} : {}),
     ...(period === "custom" ? d : {}), ...(selected ? {restaurant_keys:selected} : {})} :
-    view === "plans" ? {...d,channel:$("plan-channel").value,...(selected ? {restaurant_keys:selected} : {})} :
-    {...d,category:$("category").value,restaurant_keys:selected || []};
+    view === "plans" ? {...d,channel:planChannel,...(selected ? {restaurant_keys:selected} : {})} :
+    {...d,category,restaurant_keys:selected || []};
   if (!quiet) $("status").textContent = "Загружаем отчёт…";
   try {
     const r = await fetch("/api/portal/sales/" + view,{method:"POST",credentials:"same-origin",cache:"no-store",
       headers:{"Content-Type":"application/json"},body:JSON.stringify(body),signal:controller.signal});
     if (controller.signal.aborted) return;
     if (r.status === 401) {window.location.replace("/"); return;}
-    if (r.status === 403 && selected) {selected = null; directory.clear(); void load(); return;}
+    if (r.status === 403 && selected) {
+      clearReport(); reportData=null;
+      $("status").textContent="Один из выбранных ресторанов больше недоступен. Выбери рестораны заново.";
+      return;
+    }
     if (r.status === 403) {clearReport(); reportData=null; directory.clear(); sync(); $("status").textContent = "Нет доступа к Sales."; return;}
     const res = await r.json();
     if (controller.signal.aborted) return;
@@ -316,6 +454,7 @@ async function load(quiet = false, liveOnly = false) {
         pending=null; void load(true); return;
       }
       reportData.live_today=updated;
+      reportData.repaintChannels?.();
       const headline=liveText(reportData);
       $("live-amount").textContent=headline.amount;
       $("live-stamp").textContent=headline.stamp;
@@ -328,7 +467,7 @@ async function load(quiet = false, liveOnly = false) {
     reportData=res;
     latestResultAt=Date.now();
     const rows = view === "overview" ? res.restaurants : view === "plans" ? res.data.restaurants : res.rows;
-    if (!selected) directory = new Map(rows.map(row => [row.key,row.name]));
+    if (!selected && !directory.size) directory = new Map(rows.map(row => [row.key,row.name]));
     sync();
     $("status").textContent = "";
     if (view === "overview") showOverview(res);
@@ -347,15 +486,28 @@ function refreshIfVisible() {
 }
 setInterval(refreshIfVisible,60000);
 document.addEventListener("visibilitychange",refreshIfVisible);
-for (const b of document.querySelectorAll("[data-view]")) b.addEventListener("click",() => {
-  if (mode === b.dataset.view) return;
-  mode = b.dataset.view; window.scrollTo(0,0); void load();
+for (const b of document.querySelectorAll("[data-view]")) b.addEventListener("click",()=>navigate(b.dataset.view));
+for (const b of document.querySelectorAll("[data-period]")) b.addEventListener("click",() => {
+  if (period!==b.dataset.period) {period=b.dataset.period; void load();}
 });
-for (const b of document.querySelectorAll("[data-period]")) b.addEventListener("click",() => {period=b.dataset.period; void load();});
-for (const id of ["plan-channel","category"]) $(id).addEventListener("change",() => load());
-for (const b of document.querySelectorAll("[data-close]")) b.addEventListener("click",() => $(b.dataset.close).close());
-$("choose-restaurants").addEventListener("click",() => {
-  const list = $("restaurant-list"); list.replaceChildren();
+for (const b of document.querySelectorAll("[data-plan]")) b.addEventListener("click",()=>{
+  if (planChannel!==b.dataset.plan) {planChannel=b.dataset.plan;void load();}
+});
+for (const b of document.querySelectorAll("[data-category]")) b.addEventListener("click",()=>{
+  if (category!==b.dataset.category) {category=b.dataset.category;void load();}
+});
+for (const b of document.querySelectorAll("[data-close]")) b.addEventListener("click",()=>dismiss(b.dataset.close));
+for (const dialog of document.querySelectorAll("dialog")) dialog.addEventListener("cancel",e=>{e.preventDefault();dismiss(dialog.id);});
+function pickerCount() {
+  const inputs=[...$("restaurant-list").querySelectorAll("input")];
+  const count=inputs.filter(input=>input.checked).length;
+  $("restaurant-count").textContent=inputs.length ? (count===inputs.length ? "Все рестораны" : count + " из " + inputs.length) : "";
+  $("apply-restaurants").disabled=count===0;
+  $("select-all").disabled=!inputs.length;
+  $("clear-all").disabled=!inputs.length;
+}
+function renderPicker() {
+  const list=$("restaurant-list"); list.replaceChildren();
   for (const [key,name] of [...directory].sort((a,b) => a[1].localeCompare(b[1],"ru"))) {
     const label=el("label"), input=el("input");
     input.type="checkbox"; input.value=key; input.checked=!selected || selected.includes(key);
@@ -363,8 +515,33 @@ $("choose-restaurants").addEventListener("click",() => {
   }
   $("restaurant-search").value="";
   $("restaurant-no-match").hidden=true;
-  $("restaurants").showModal();
+  pickerCount();
+}
+$("choose-restaurants").addEventListener("click",async()=>{
+  directoryRequest?.abort();
+  const controller=new AbortController(); directoryRequest=controller;
+  $("restaurant-list").replaceChildren();
+  $("restaurant-count").textContent="Загружаем рестораны…";
+  $("restaurant-search").value="";$("restaurant-search").disabled=true;
+  $("apply-restaurants").disabled=$("select-all").disabled=$("clear-all").disabled=true;
+  $("restaurant-no-match").hidden=true;
+  openModal("restaurants");
+  try {
+    const r=await fetch("/api/portal/sales/restaurants",{credentials:"same-origin",cache:"no-store",signal:controller.signal});
+    if (controller.signal.aborted || !$("restaurants").open) return;
+    if (r.status===401) {window.location.replace("/");return;}
+    if (!r.ok) throw new Error();
+    const res=await r.json();
+    if (controller.signal.aborted || !$("restaurants").open) return;
+    directory=new Map(res.restaurants.map(row=>[row.key,row.name]));
+    renderPicker();
+    $("restaurant-search").disabled=!directory.size;
+    if (!directory.size) $("restaurant-count").textContent="Нет доступных ресторанов.";
+  } catch {
+    if (!controller.signal.aborted && $("restaurants").open) $("restaurant-count").textContent="Не удалось загрузить рестораны. Закрой список и попробуй снова.";
+  }
 });
+$("restaurants").addEventListener("close",()=>directoryRequest?.abort());
 $("restaurant-search").addEventListener("input",() => {
   const normalize = s => s.trim().toLocaleLowerCase("ru").replace(/ё/g,"е");
   const needle=normalize($("restaurant-search").value);
@@ -375,30 +552,35 @@ $("restaurant-search").addEventListener("input",() => {
   }
   $("restaurant-no-match").hidden=visible>0;
 });
-$("select-all").addEventListener("click",() => { for (const input of $("restaurant-list").querySelectorAll("input")) {input.checked=true; input.setCustomValidity("");} });
-$("restaurant-list").addEventListener("change",() => $("restaurant-list").querySelector("input")?.setCustomValidity(""));
+for (const id of ["select-all","clear-all"]) $(id).addEventListener("click",() => {
+  for (const input of $("restaurant-list").querySelectorAll("input")) input.checked=id==="select-all";
+  pickerCount();
+});
+$("restaurant-list").addEventListener("change",pickerCount);
 $("restaurant-form").addEventListener("submit",event => {
   event.preventDefault();
-  const list = [...$("restaurant-list").querySelectorAll("input")], next = list.filter(input => input.checked).map(input => input.value);
-  if (!next.length) {
-    $("restaurant-search").value="";
-    $("restaurant-search").dispatchEvent(new Event("input"));
-    list[0].setCustomValidity("Выбери хотя бы один ресторан."); list[0].reportValidity(); return;
-  }
-  selected = next.length === directory.size ? null : next;
-  $("restaurants").close(); void load();
+  const next=[...$("restaurant-list").querySelectorAll("input:checked")].map(input=>input.value);
+  if (!next.length || $("apply-restaurants").disabled) return;
+  selected=next.length===directory.size ? null : next;
+  dismiss("restaurants"); void load();
 });
+function earliestDay() {
+  return mode==="rating" ? moveDays(moscowDay(),-29) : "1900-01-01";
+}
 function renderMonth() {
   const first = utc(month), today = moscowDay(), grid = $("days");
   $("month-label").textContent = formatMonth.format(first);
-  $("next-month").disabled = month === today.slice(0,7) + "-01";
+  const min=earliestDay();
+  $("next-month").disabled = month >= today.slice(0,7) + "-01";
+  $("prev-month").disabled = month <= min.slice(0,7) + "-01";
   grid.replaceChildren();
   for (let i=0;i<(first.getUTCDay()+6)%7;i++) grid.append(el("span"));
   for (const d = new Date(first); d.getUTCMonth() === first.getUTCMonth(); d.setUTCDate(d.getUTCDate()+1)) {
     const day = iso(d), b = el("button",String(d.getUTCDate()));
-    b.type = "button"; b.disabled = day > today;
+    b.type = "button"; b.disabled = day > today || day < min;
     b.setAttribute("aria-label",formatDay.format(d));
     b.setAttribute("aria-pressed",String(Boolean(draftStart && day >= draftStart && day <= (draftEnd || draftStart))));
+    if (day===draftStart || day===draftEnd) b.classList.add("date-edge");
     b.addEventListener("click",() => {
       if (!choosingEnd) {draftStart=day; draftEnd=null; choosingEnd=true;}
       else {draftEnd=day; if (draftEnd<draftStart) [draftStart,draftEnd]=[draftEnd,draftStart]; choosingEnd=false;}
@@ -416,10 +598,13 @@ function jumpMonth(delta) {
   const date = utc(month); date.setUTCMonth(date.getUTCMonth()+delta); month=iso(date); renderMonth();
 }
 $("choose-dates").addEventListener("click",() => {
-  draftStart=period==="custom" ? custom.date_from : null;
-  draftEnd=period==="custom" ? custom.date_to : null;
-  choosingEnd=false; month=(draftStart || moscowDay()).slice(0,7) + "-01";
-  renderMonth(); $("calendar-dialog").showModal();
+  const d=periodDates(), min=earliestDay(), today=moscowDay();
+  draftStart=d.date_from<min ? min : d.date_from;
+  draftEnd=d.date_to>today ? today : d.date_to;
+  if (draftEnd<draftStart) draftStart=draftEnd=today;
+  choosingEnd=false; month=draftEnd.slice(0,7) + "-01";
+  renderMonth(); openModal("calendar-dialog");
+
 });
 $("prev-month").addEventListener("click",() => jumpMonth(-1));
 $("next-month").addEventListener("click",() => jumpMonth(1));
@@ -427,7 +612,7 @@ $("date-form").addEventListener("submit",event => {
   event.preventDefault();
   if ($("apply-dates").disabled) return;
   custom={date_from:draftStart,date_to:draftEnd}; period="custom";
-  $("calendar-dialog").close(); void load();
+  dismiss("calendar-dialog"); void load();
 });
 window.addEventListener("pagehide",() => {pending?.abort(); pending=null; reportData=null; clearReport(); directory.clear(); $("restaurant-list").replaceChildren(); for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();});
 window.addEventListener("pageshow",event => {if (event.persisted) void load();});

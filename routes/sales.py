@@ -2142,9 +2142,9 @@ async def sales_dashboard_data(request, body, *, portal_user=None):
                     def values(item):
                         if item is None:
                             return None
-                        share = item["discount_share"]
+                        share = item["discounts"] / item["sales"] if item["sales"] > 0 and item["discounts"] is not None else None
                         if discount_only:
-                            return {"discount_share": share / 100 if share is not None else None}
+                            return {"discount_share": share}
                         return {name: item[name] for name in ("sales", "checks", "avg_check", *_SALES_CHANNEL_KEYS.values(), "other")}
                     return [{"key": row["key"], "name": row["name"], "current": values(now.get(row["key"])),
                              "previous": values(before.get(row["key"]))} for row in by_rest]
@@ -2174,15 +2174,20 @@ async def sales_dashboard_data(request, body, *, portal_user=None):
                         return await summary_groups(where, args)
                     month_rows = await monthly(month_start, today_end)
                     prior_month_rows = await monthly(prior_month_start, prior_end)
-                    def share(groups):
-                        sales = float(sum(group["sales"] for group in groups))
-                        return exposed(_sales_period_metrics(groups, sales), sales)["discount_share"]
+                    month_rest, prior_month_rest = breakdown(month_rows), breakdown(prior_month_rows)
+                    def covered(item):
+                        return item is not None and item["sales"] >= 0 and item["discounts"] is not None
+                    paired = [key for key, item in month_rest.items()
+                              if covered(item) and covered(prior_month_rest.get(key))]
+                    def paired_share(items):
+                        sales = sum(items[key]["sales"] for key in paired)
+                        return sum(items[key]["discounts"] for key in paired) / sales if sales > 0 else None
                     discount_month = {"start": str(month_start), "end": str(today_end - timedelta(days=1)),
                                       "previous_start": str(prior_month_start),
                                       "previous_end": str(prior_end - timedelta(days=1)),
-                                      "current": share(month_rows), "previous": share(prior_month_rows),
-                                      "restaurants": comparison_rows(breakdown(month_rows), breakdown(prior_month_rows),
-                                                                     discount_only=True)}
+                                      "current": paired_share(month_rest), "previous": paired_share(prior_month_rest),
+                                      "matched": len(paired), "total": len(by_rest),
+                                      "restaurants": comparison_rows(month_rest, prior_month_rest, discount_only=True)}
                 mobile = {"metrics": exposed(current_metrics, ts),
                           "previous_metrics": exposed(previous_metrics, prev_total),
                           "previous_turnover": prev_total if previous else None,

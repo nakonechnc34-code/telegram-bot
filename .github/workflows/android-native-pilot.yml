@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   native-build-and-contract:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
@@ -21,7 +21,5 @@ jobs:
           java-version: '17'
       - name: JVM loopback contract tests
         run: bash android-native/test.sh
-      - name: Install Android SDK Platform 35 and Build Tools
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
       - name: Compile native unsigned APK (do not publish)
         run: bash android-native/build.sh

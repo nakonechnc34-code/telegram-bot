@@ -12,7 +12,7 @@ from urllib.parse import urlparse
 ROOT = '/api/wokker/native/v1'
 TOKEN = 'wn1.1780000000.' + 'A' * 43
 PORT = 39147
-PEERS = [{'name': 'Точка А', 'key': 'a'}, {'name': 'Точка Б', 'key': 'b'}]
+PEERS = [{'name': 'Точка А', 'key': 'a'}, {'name': 'Точка Б', 'key': 'b'}, {'name': 'QA Север', 'key': 'north'}]
 
 class Fixture(BaseHTTPRequestHandler):
     enabled = False
@@ -61,7 +61,11 @@ class Fixture(BaseHTTPRequestHandler):
         path = urlparse(self.path).path.removeprefix(ROOT + '/')
         raw = self.rfile.read(int(self.headers['Content-Length']))
         payload = json.loads(raw)
-        if path != 'login':
+        if path == 'sales/overview' and payload.get('period') == 'custom':
+            start, end = payload.get('date_from', ''), payload.get('date_to', '')
+            assert start.endswith('-01') and end.endswith('-02') and start[:7] == end[:7], payload
+            self.report(path)
+        elif path != 'login':
             self.report(path)
         elif payload == {'login': 'fixture12', 'password': 'testOnly42'}:
             type(self).enabled = True
@@ -130,6 +134,22 @@ def run_ui(adb):
         shell('input','swipe','150','560','150','250','350')
         tap('Показать чеки по каналам'); lookup('Касса'); tap('Касса'); lookup('Касса по ресторанам'); tap('Закрыть')
         tap('Ещё'); lookup('Аккаунт'); tap('Сводка')
+        tap('Свои даты'); tap('Предыдущий месяц'); tap('2')
+        assert lookup('Применить').get('enabled') == 'false'
+        tap('1')
+        assert lookup('Применить').get('enabled') == 'true'
+        tap('Применить')
+        lookup('Товарооборот')
+        assert any(re.match(r'01\.\d{2}\.\d{4} — 02\.\d{2}\.\d{4}', n.get('text','')) for n in nodes())
+        tap('Все рестораны'); tap('Снять все')
+        assert lookup('Применить').get('enabled') == 'false'
+        tap('Поиск ресторана'); shell('input','text','QA'); shell('input','keyevent','4')
+        lookup('QA Север'); assert all(n.get('text') != 'Точка А' for n in nodes())
+        tap('QA Север'); tap('Применить'); lookup('QA Север')
+        tap('QA Север'); lookup('1 из 3'); tap('Выбрать все'); tap('Отмена')
+        lookup('QA Север')
+        tap('Рейтинг'); lookup('QA Север'); tap('Сводка')
+        tap('QA Север'); tap('Выбрать все'); tap('Применить'); lookup('Все рестораны')
     tap('Рейтинг'); lookup('Цель на ресторан')
     if real:
         lookup('8 шт.')

@@ -36,6 +36,7 @@ public final class MainActivity extends Activity {
     private final NativeHttp api=new NativeHttp();
     private final PilotFilters.Selection[] periods={new PilotFilters.Selection(),new PilotFilters.Selection(),new PilotFilters.Selection()};
     private final Set<String> selected=new LinkedHashSet<>();
+    private final Map<String,String> restaurantNames=new LinkedHashMap<>();
     private String token, name="", status="", kitchen="all";
     private boolean grant, sales, busy, suspended, descending=true, mixChecks;
     private long expireAt;
@@ -101,17 +102,17 @@ public final class MainActivity extends Activity {
             name=label.trim().isEmpty()?"Сотрудник":label;
             grant=false;for(int i=0;i<modules.length();i++)if("sales".equals(modules.optString(i)))grant=true;
             busy=false;status="";
-            if(!grant){sales=false;selected.clear();}
+            if(!grant){sales=false;selected.clear();restaurantNames.clear();}
             if(sales)loadReport();else render();
         },e->{
             if(code(e)==401){clear("Сессия истекла. Войдите снова.");return;}
-            report=null;grant=false;name="";sales=false;busy=false;selected.clear();status=signInError(e);render();
+            report=null;grant=false;name="";sales=false;busy=false;selected.clear();restaurantNames.clear();status=signInError(e);render();
         });
     }
     private void clear(String message){
         ++revision;if(popup!=null)popup.dismiss();popup=null;
         main.removeCallbacks(expire);token=null;expireAt=0;name="";grant=false;sales=false;busy=false;report=null;
-        tab=0;category=2;kitchen="all";descending=true;mixChecks=false;selected.clear();
+        tab=0;category=2;kitchen="all";descending=true;mixChecks=false;selected.clear();restaurantNames.clear();
         for(PilotFilters.Selection p:periods){p.period=0;p.from=null;p.to=null;}
         status=message;render();
     }
@@ -123,7 +124,7 @@ public final class MainActivity extends Activity {
     }
     private void reportFailure(Exception e){
         if(code(e)==401){clear("Сессия истекла. Войдите снова.");return;}
-        if(code(e)==403){sales=false;grant=false;report=null;busy=false;selected.clear();status="Доступ к Sales больше не предоставлен.";render();return;}
+        if(code(e)==403){sales=false;grant=false;report=null;busy=false;selected.clear();restaurantNames.clear();status="Доступ к Sales больше не предоставлен.";render();return;}
         busy=false;status="Не удалось загрузить данные. Попробуйте ещё раз.";render();
     }
     private void loadReport(){
@@ -148,52 +149,30 @@ public final class MainActivity extends Activity {
             List<JSONObject> source=rows(body.getJSONArray("restaurants"));
             java.text.Collator order=java.text.Collator.getInstance(RU);
             source.sort((a,b)->order.compare(a.optString("name"),b.optString("name")));
-            ArrayList<String> names=new ArrayList<>(), keys=new ArrayList<>();
+            LinkedHashMap<String,String> directory=new LinkedHashMap<>();
             for(JSONObject row:source){
                 String id=row.optString("key"), label=row.optString("name");
-                if(!id.isEmpty()&&!label.isEmpty()&&!keys.contains(id)){keys.add(id);names.add(label);}
+                if(!id.isEmpty()&&!label.isEmpty())directory.putIfAbsent(id,label);
             }
+            restaurantNames.clear();restaurantNames.putAll(directory);
             busy=false;status="";render();
-            if(keys.isEmpty()){status="Нет доступных ресторанов.";render();return;}
-            boolean[] chosen=new boolean[keys.size()];
-            for(int i=0;i<chosen.length;i++)chosen[i]=selected.isEmpty()||selected.contains(keys.get(i));
-            AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Рестораны")
-                .setMultiChoiceItems(names.toArray(new String[0]),chosen,(d,i,on)->{chosen[i]=on;enable((AlertDialog)d,chosen);})
-                .setNegativeButton("Отмена",null).setNeutralButton("Все",null)
-                .setPositiveButton("Применить",(d,w)->{
-                    Set<String> next=new LinkedHashSet<>();for(int i=0;i<chosen.length;i++)if(chosen[i])next.add(keys.get(i));
-                    if(next.isEmpty())return;
-                    selected.clear();if(next.size()!=keys.size())selected.addAll(next);loadReport();
-                }).create();
-            popup=dialog;dialog.show();enable(dialog,chosen);
-            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v->{
-                Arrays.fill(chosen,true);for(int i=0;i<chosen.length;i++)dialog.getListView().setItemChecked(i,true);enable(dialog,chosen);
+            new SalesFiltersDialog(this).restaurants(directory,selected,keys->{
+                selected.clear();selected.addAll(keys);loadReport();
             });
         },this::reportFailure);
     }
-    private void enable(AlertDialog d,boolean[] checked){
-        int n=0;for(boolean b:checked)if(b)n++;
-        d.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(n>0&&(n<=100||n==checked.length));
-    }
-    private interface ChosenDate{void use(LocalDate value);}
-    private void calendar(String title,LocalDate initial,LocalDate min,LocalDate max,ChosenDate chosen){
-        if(initial.isBefore(min)||initial.isAfter(max))initial=max;
-        DatePickerDialog d=new DatePickerDialog(this,(view,y,m,day)->chosen.use(LocalDate.of(y,m+1,day)),
-            initial.getYear(),initial.getMonthValue()-1,initial.getDayOfMonth());
-        d.setTitle(title);ZoneId local=ZoneId.systemDefault();
-        d.getDatePicker().setMinDate(min.atStartOfDay(local).toInstant().toEpochMilli());
-        d.getDatePicker().setMaxDate(max.plusDays(1).atStartOfDay(local).toInstant().toEpochMilli()-1);
-        popup=d;d.show();
-    }
     private void dates(){
-        LocalDate now=LocalDate.now(PilotFilters.MSK), min=tab==2?now.minusDays(29):LocalDate.of(1900,1,1);
+        LocalDate now=LocalDate.now(PilotFilters.MSK);
+        LocalDate min=tab==2?now.minusDays(29):LocalDate.of(1900,1,1);
         PilotFilters.Selection p=periods[tab];int original=tab;
-        calendar("Начало периода",p.start(now),min,now,start->{
-            LocalDate limit=start.plusDays(366);if(limit.isAfter(now))limit=now;
-            LocalDate defaultEnd=p.end(now);
-            LocalDate end=defaultEnd.isBefore(start)||defaultEnd.isAfter(limit)?start:defaultEnd;
-            calendar("Конец периода",end,start,limit,finish->{if(tab==original){p.from=start;p.to=finish;p.period=4;loadReport();}});
+        new SalesFiltersDialog(this).calendar(now,min,p.start(now),p.end(now),(start,finish)->{
+            if(tab==original){p.from=start;p.to=finish;p.period=4;loadReport();}
         });
+    }
+    private String restaurantsLabel(){
+        if(selected.isEmpty())return "Все рестораны";
+        if(selected.size()==1){String name=restaurantNames.get(selected.iterator().next());if(name!=null)return name;}
+        return "Выбрано: "+selected.size();
     }
 
     private int dp(float n){return Math.round(n*getResources().getDisplayMetrics().density);}
@@ -302,9 +281,9 @@ public final class MainActivity extends Activity {
             add(item,btn("Вернуться на главную Wokker",false,this::home),7);add(body,item,14);return;}
         Button[] choices=new Button[4];for(int i=0;i<4;i++){final int pick=i;choices[i]=btn(PilotFilters.PERIOD_LABELS[i],periods[tab].period==i,()->{periods[tab].period=pick;loadReport();});}
         buttons(body,7,choices);
-        Button filter=btn(selected.isEmpty()?"Все рестораны":"Выбрано: "+selected.size(),false,this::directory);filter.setEnabled(!busy);
+        Button filter=btn(restaurantsLabel(),false,this::directory);filter.setEnabled(!busy);
         buttons(body,7,filter,btn("Свои даты",periods[tab].period==4,this::dates));
-        if(periods[tab].period==4)label(body,DATE.format(periods[tab].from)+" — "+DATE.format(periods[tab].to),12,5,false);
+        if(periods[tab].period==4)label(body,periods[tab].from.equals(periods[tab].to)?DATE.format(periods[tab].from):DATE.format(periods[tab].from)+" — "+DATE.format(periods[tab].to),12,5,false);
         if(tab==1)buttons(body,7,btn("Все каналы",kitchen.equals("all"),()->{kitchen="all";loadReport();}),
             btn("Зал",kitchen.equals("hall"),()->{kitchen="hall";loadReport();}));
         if(tab==2){

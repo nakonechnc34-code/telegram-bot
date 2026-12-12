@@ -35,7 +35,7 @@ PORTAL_ORIGIN = f"https://{PORTAL_HOST}"
 PORTAL_COOKIE_NAME = "__Host-wokker_portal"
 _COOKIE_MAX_AGE = SESSION_TTL_DAYS * 86400
 _SECRET_RE = re.compile(r"[0-9a-fA-F]{64}")
-_COOKIE_VALUE_RE = re.compile(r"[A-Za-z0-9_-]{43}")
+_COOKIE_VALUE_RE = re.compile(r"(?:m\.)?[A-Za-z0-9_-]{43}")
 _READ_METHODS = frozenset({"GET", "HEAD"})
 routes = web.RouteTableDef()
 
@@ -78,8 +78,14 @@ def _request_db_key(request):
     return _session_db_key(request.cookies.get(PORTAL_COOKIE_NAME), _portal_secret())
 
 
-def _sync_rotate_portal_session(user_id, password_hash, previous_key, secret):
-    cookie = secrets.token_urlsafe(32)
+def is_mobile_portal_session(request):
+    """The mobile marker is part of the authenticated session key, not a UA hint."""
+    cookie = request.cookies.get(PORTAL_COOKIE_NAME, "")
+    return is_portal_host(request) and cookie.startswith("m.") and bool(_COOKIE_VALUE_RE.fullmatch(cookie))
+
+
+def _sync_rotate_portal_session(user_id, password_hash, previous_key, secret, *, mobile=False):
+    cookie = ("m." if mobile else "") + secrets.token_urlsafe(32)
     key = _session_db_key(cookie, secret)
     with get_conn() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
@@ -131,8 +137,14 @@ def _set_cookie(response, value, max_age):
     return response
 
 
+@routes.post("/api/portal/mobile/login")
 @routes.post("/api/portal/login")
 async def handle_portal_login(request):
+    mobile = request.path == "/api/portal/mobile/login"
+    if mobile:
+        from routes.portal_pilot import primary_enabled
+        if not primary_enabled(request):
+            return _json({"error": "portal_unavailable"}, status=404)
     if not is_portal_same_origin(request):
         return _json({"error": "forbidden_origin"}, status=403)
     secret = _portal_secret()
@@ -157,9 +169,14 @@ async def handle_portal_login(request):
     if not _staff_account(user):
         return _json({"error": "forbidden"}, status=403)
     _reset_rate_limit(ip)
-    cookie = await _run(
-        _sync_rotate_portal_session, user["user_id"], stored_hash, _request_db_key(request), secret,
-    )
+    previous_key = _request_db_key(request)
+    if mobile or is_mobile_portal_session(request):
+        from functools import partial
+        # A re-login from the desktop endpoint must not upgrade a mobile cookie.
+        rotate = partial(_sync_rotate_portal_session, mobile=True)
+    else:
+        rotate = _sync_rotate_portal_session
+    cookie = await _run(rotate, user["user_id"], stored_hash, previous_key, secret)
     if cookie is None:
         return _json({"error": "invalid_credentials"}, status=401)
     return _set_cookie(_json({"ok": True}), cookie, _COOKIE_MAX_AGE)

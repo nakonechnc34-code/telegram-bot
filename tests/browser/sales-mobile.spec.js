@@ -91,6 +91,36 @@ test.describe('iPhone Sales',()=>{
     }
   });
 
+  test('date, channel and bottom capsules glide without delaying their action',async ({page})=>{
+    await page.emulateMedia({reducedMotion:'no-preference'});
+    const calls=await mockSales(page);
+    await page.goto('/sales/mobile');
+    const periods=page.locator('#filters .period'), nav=page.locator('nav.tabs .frame');
+    const marker=(el,pseudo)=>el.evaluate((node,pseudo)=>({duration:getComputedStyle(node,pseudo).transitionDuration,index:node.style.getPropertyValue('--pill-index'),transform:getComputedStyle(node,pseudo).transform}),pseudo);
+    const yesterday=periods.getByRole('button',{name:'Вчера',exact:true});
+    await yesterday.tap();
+    await expect(yesterday).toHaveAttribute('aria-pressed','true');
+    await expect.poll(()=>calls.some(c=>c.body.period==='yesterday')).toBe(true);
+    expect((await marker(periods,'::before')).duration).toContain('0.3s');
+    expect((await marker(periods,'::before')).index).toBe('1');
+    const group=page.getByRole('group',{name:'Показатель структуры продаж'});
+    const counts=group.getByRole('button',{name:'По чекам',exact:true});
+    await counts.tap();
+    await expect(counts).toHaveAttribute('aria-pressed','true');
+    expect((await marker(group,'::after')).index).toBe('1');
+    expect(await counts.evaluate(node=>node.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
+    const switchHeight=await group.evaluate(node=>getComputedStyle(node,'::before').top);
+    expect(switchHeight).toBe('6px');
+    for(const [index,name] of [[1,'План'],[2,'Рейтинг'],[3,'Ещё'],[0,'Сводка']]){
+      await nav.getByRole('button',{name,exact:true}).tap();
+      await expect(nav.getByRole('button',{name,exact:true})).toHaveAttribute('aria-current','page');
+      expect((await marker(nav,'::before')).index).toBe(String(index));
+    }
+    await page.emulateMedia({reducedMotion:'reduce'});
+    expect((await marker(nav,'::before')).duration).toBe('0s');
+    expect((await marker(periods,'::before')).duration).toBe('0s');
+  });
+
   test('shared Sales header stays aligned and Plan shows no duplicate title',async ({page})=>{
     await mockSales(page);
     await page.goto('/sales/mobile');

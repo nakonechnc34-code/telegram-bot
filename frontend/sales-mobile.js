@@ -32,6 +32,13 @@ document.addEventListener("pointerdown", event=>{
 document.addEventListener("keydown", event=>{
   if (event.key === "Tab" || event.key.startsWith("Arrow")) delete document.documentElement.dataset.salesTouch;
 }, true);
+const hasMotion=()=>!matchMedia("(prefers-reduced-motion: reduce)").matches;
+function reveal(node, transient=false){
+  if (!hasMotion()) return;
+  node.getAnimations().forEach(animation=>animation.cancel());
+  node.animate(transient ? [{opacity:.42},{opacity:1}] : [{opacity:.76,transform:"translateY(3px)"},{opacity:1,transform:"translateY(0)"}],
+    {duration:transient ? 195 : 230,easing:"cubic-bezier(.22,.71,.24,1)"});
+}
 function openModal(id) {
   const prior=document.querySelector("dialog[open]");
   if (prior) {
@@ -128,6 +135,11 @@ function sync() {
     else b.removeAttribute("aria-current");
   }
   for (const b of document.querySelectorAll("[data-period]")) b.setAttribute("aria-pressed", String(b.dataset.period === period));
+  document.querySelector("nav.tabs .frame").style.setProperty("--pill-index",Object.keys(labels).indexOf(mode));
+  const periodIndex=["1d","yesterday","7d","30d"].indexOf(period);
+  const presetBar=$("filters").querySelector(".period");
+  presetBar.dataset.hasPreset=String(periodIndex>=0);
+  if(periodIndex>=0) presetBar.style.setProperty("--pill-index",periodIndex);
   $("choose-dates").setAttribute("aria-pressed", String(period === "custom"));
   const d = periodDates();
   $("date-label").textContent = period === "custom" ? shortDate.format(utc(d.date_from)) + (d.date_from===d.date_to ? "" : " — " + shortDate.format(utc(d.date_to))) : "";
@@ -286,9 +298,10 @@ function basisSwitch(selected,change){
   const wrap=el("div",null,"mix-switch");
   wrap.setAttribute("role","group");wrap.setAttribute("aria-label","Показатель структуры продаж");
   for(const [key,label] of [["turnover","По ТО"],["checks","По чекам"]]){
-    const b=el("button",label);b.type="button";b.setAttribute("aria-pressed",String(key===selected));
+    const b=el("button",label);b.type="button";b.dataset.basis=key;b.setAttribute("aria-pressed",String(key===selected));
     b.addEventListener("click",()=>change(key));wrap.append(b);
   }
+  wrap.style.setProperty("--pill-index",selected==="checks"?1:0);
   return wrap;
 }
 
@@ -391,13 +404,18 @@ function showOverview(data) {
     $("channel-choices").replaceChildren(...Object.entries(channelNames).map(([key,name])=>rowButton(name,"",null,()=>channelDetail(key))));
     openModal("channels-dialog");
   });
+  const switcher=basisSwitch(salesMixBasis,key=>{
+    if (salesMixBasis===key) return;
+    salesMixBasis=key;
+    switcher.style.setProperty("--pill-index",key==="checks"?1:0);
+    for(const button of switcher.children) button.setAttribute("aria-pressed",String(button.dataset.basis===key));
+    paintChannels();
+    reveal(caption,true);
+    reveal(amountRows,true);
+  });
+  banner.append(heading,switcher);
   block.append(banner,caption,amountRows);
   function paintChannels() {
-    banner.replaceChildren(heading,basisSwitch(salesMixBasis,key=>{
-      salesMixBasis=key;
-      paintChannels();
-      banner.querySelector('[aria-pressed=true]')?.focus({preventScroll:true});
-    }));
     const counts=salesMixBasis==="checks", current=data.live_today?.channels;
     const useLive=!counts&&period==="1d"&&Array.isArray(current);
     const source=useLive ? current.map(item=>({
@@ -636,7 +654,7 @@ async function load(quiet = false, liveOnly = false) {
     const leave=el("button","Выйти из Sales","link");
     leave.addEventListener("click",()=>openModal("leave-dialog"));
     block.append(el("p","Права и рестораны назначает администратор WOKKER.","muted"),leave);
-    $("report").append(block); return;
+    $("report").append(block); if(!quiet) reveal($("report")); return;
   }
   const controller = new AbortController();
   pending = controller;
@@ -689,6 +707,7 @@ async function load(quiet = false, liveOnly = false) {
     if (view === "overview") showOverview(res);
     else if (view === "plans") showPlans(res.data);
     else showRating(res);
+    if(!quiet) reveal($("report"));
   } catch (e) {
     if (!controller.signal.aborted) {
       $("status").textContent = "Не удалось обновить отчёт.";

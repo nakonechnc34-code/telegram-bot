@@ -27,7 +27,7 @@ test('CONTROL worker isolates public shell from APIs and other products',async()
  let promise;handlers.install({waitUntil:p=>promise=p});await promise;expect(cached).toContain('/control/mobile');expect(cached.every(p=>!p.startsWith('/api/'))).toBe(true);
  handlers.activate({waitUntil:p=>promise=p});await promise;expect(deleted).toEqual(['wokker-control-shell-old']);
  function request(p,method='GET',auth=false){let intercepted=false,response;handlers.fetch({request:{url:'https://example.test'+p,method,headers:{has:()=>auth}},respondWith:p=>{intercepted=true;response=p}});return{intercepted,response}}
- for(const p of ['/api/control/checks','/sales','/timesheet','/admin','/control/mobile?token=x','/uploads/photo.jpg'])expect(request(p).intercepted).toBe(false);
+ for(const p of ['/api/control/checks','/sales','/timesheet','/admin','/control/mobile?token=x','/control/portal-mobile','/control/operational','/uploads/photo.jpg'])expect(request(p).intercepted).toBe(false);
  expect(request('/control/mobile','POST').intercepted).toBe(false);expect(request('/control/mobile','GET',true).intercepted).toBe(false);expect(await request('/control/mobile/').response).toBe('/control/mobile');
 });
 test('Root portal worker caches public assets only and retires old document caches',async()=>{
@@ -54,4 +54,46 @@ test('Root portal worker caches public assets only and retires old document cach
  expect(intercept('/portal-mobile.webmanifest','GET',true)).toBeUndefined();
  expect(intercept('/manifest.json','POST')).toBeUndefined();
  expect(await intercept('/manifest.json')).toBe(origin+'/manifest.json');
+});
+
+
+test('CONTROL portal mobile uses the common session and has a visible return link', async ({page}) => {
+ const source=fs.readFileSync(path.join(root,'control-mobile-v3.html'),'utf8');
+ const portal=source.replace('<head>', '<head><meta name="wokker-portal" content="control-mobile">')
+   .replace('<link rel="manifest" href="/control-mobile.webmanifest">','')
+   .replace('<script defer src="/control-mobile-pwa.js"></script>','')
+   .replace('<section id="login">','<section id="login" hidden>');
+ await page.route('**/control/portal-mobile',r=>r.fulfill({contentType:'text/html',body:portal}));
+ const requests=[];
+ await page.route(url=>url.pathname.startsWith('/api/control/'),r=> {
+   const req=r.request(), endpoint=new URL(req.url()).pathname;
+   requests.push([endpoint,req.headers()['x-wokker-portal'],req.headers().authorization]);
+   if(endpoint==='/api/control/me')return r.fulfill({json:{full_name:'Тестовый HR',position:'HR'}});
+   if(endpoint==='/api/control/checks')return r.fulfill({json:{checks:[]}});
+   return r.fulfill({status:403,json:{}});
+ });
+ await page.goto('/control/portal-mobile');
+ await expect(page.getByRole('heading',{name:'Результаты проверок'})).toBeVisible();
+ await expect(page.getByRole('link',{name:'Вернуться на портал'})).toHaveAttribute('href','/');
+ await expect(page.locator('#login')).toBeHidden();
+ expect(requests).toEqual([
+   ['/api/control/me','control-mobile',undefined],['/api/control/checks','control-mobile',undefined],
+ ]);
+});
+
+test('CONTROL emailed report keeps the full ID and falls back to no legacy login for a denied portal session', async ({page}) => {
+ const source=fs.readFileSync(path.join(root,'control-operational.html'),'utf8');
+ const portal=source.replace('<head>', '<head><meta name="wokker-portal" content="control-mobile">');
+ await page.route('**/control/operational',r=>r.fulfill({contentType:'text/html',body:portal}));
+ const requests=[];
+ await page.route(url=>url.pathname.startsWith('/api/control/'),r=> {
+   const req=r.request();
+   requests.push([new URL(req.url()).pathname,req.postData(),req.headers()['x-wokker-portal'],req.headers().authorization]);
+   return r.fulfill({status:403,json:{}});
+ });
+ await page.goto('/control/operational#id=9007199254740993');
+ await expect(page.getByRole('status')).toContainText('Доступ запрещён');
+ await expect(page.getByRole('link',{name:'Вернуться на портал'})).toHaveAttribute('href','/');
+ await expect(page.locator('#login')).toBeHidden();
+ expect(requests).toEqual([['/api/control/checks/operational','{"id":9007199254740993}','control-mobile',undefined]]);
 });

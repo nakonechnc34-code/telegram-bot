@@ -1,5 +1,7 @@
 (()=>{'use strict';
 const $=id=>document.getElementById(id);
+const portal=document.querySelector('meta[name="wokker-portal"]')?.content==='control-mobile';
+const portalHeaders=portal?{'X-Wokker-Portal':'control-mobile'}:undefined;
 const raw=/^#id=([1-9][0-9]{0,18})$/.exec(location.hash)?.[1];
 const validId=value=>typeof value==='string'&&/^[1-9][0-9]{0,18}$/.test(value)&&BigInt(value)<(1n<<63n);
 const id=raw||'';
@@ -17,8 +19,8 @@ const mobile=matchMedia('(max-width: 650px)').matches;
 let key=mobile?mobileKey:desktopKey;
 function stored(k){try{return sessionStorage.getItem(k)||''}catch{return ''}}
 function store(k,value){try{if(value)sessionStorage.setItem(k,value);else sessionStorage.removeItem(k)}catch{}}
-let token=stored(key);
-if(!token){const other=key===mobileKey?desktopKey:mobileKey;if(stored(other)){key=other;token=stored(other)}}
+let token=portal?'portal':stored(key);
+if(!portal&&!token){const other=key===mobileKey?desktopKey:mobileKey;if(stored(other)){key=other;token=stored(other)}}
 let generation=0,controller=new AbortController(),urls=[],preparedPDF=null;
 const labels={passed:'Соответствует',failed:'Нарушение',excluded:'Не применимо',evidence:'Доказательство',unanswered:'Нет ответа',unknown:'Требует проверки',new:'Новая',in_progress:'В работе',review:'На проверке',closed:'Закрыта'};
 const add=(parent,tag,text='',cls='')=>{const el=document.createElement(tag);el.textContent=String(text);if(cls)el.className=cls;parent.append(el);return el};
@@ -26,11 +28,11 @@ const score=x=>x==null?'Нет данных':Number(x).toLocaleString('ru-RU',{m
 const date=x=>x?new Date(x).toLocaleString('ru-RU',{timeZone:'Europe/Moscow'})+' МСК':'Не указан';
 function status(text='',error=false){$('status').textContent=text;$('status').classList.toggle('error',error)}
 function clear(){generation++;preparedPDF=null;$('share-pdf').hidden=true;$('share-pdf').textContent='Поделиться PDF';controller.abort();controller=new AbortController();for(const url of urls)URL.revokeObjectURL(url);urls=[];$('report').replaceChildren();$('workspace').hidden=true}
-function loginNeeded(message){clear();if(stored(key)===token)store(key,'');token='';$('login').hidden=!valid;status(message,true)}
+function loginNeeded(message){clear();if(!portal&&stored(key)===token)store(key,'');token=portal?'portal':'';$('login').hidden=portal||!valid;status(message,true)}
 async function request(path,body,kind='json',authenticate=true){
  const epoch=generation,session=token;
- const headers={'Content-Type':'application/json','X-Control-Session':key===mobileKey?'mobile':'desktop'};
- if(authenticate)headers.Authorization='Bearer '+session;
+ const headers={'Content-Type':'application/json',...(portalHeaders||{'X-Control-Session':key===mobileKey?'mobile':'desktop'})};
+ if(authenticate&&!portal)headers.Authorization='Bearer '+session;
  const r=await fetch('/api/control/'+path,{method:'POST',headers,body:encodeBody(body),cache:'no-store',credentials:'same-origin',signal:controller.signal});
  if(epoch!==generation||session!==token)throw Error('stale');
  if(!r.ok){const e=Error(r.status===404?'Отчёт недоступен.':r.status===409?'Материалы изменились. Обновите отчёт и проверьте их повторно.':r.status===413?'Превышен допустимый объём материалов.':r.status===401||r.status===403?'Доступ запрещён. Войдите повторно.':'Не удалось выполнить запрос.');e.status=r.status;throw e}
@@ -87,18 +89,18 @@ async function load(){clear();$('login').hidden=true;status('Проверка д
   if(epoch!==generation)return;
   if(!token){loginNeeded('Войдите для просмотра отчёта.');return}
  }
- const data=await request('checks/operational',{id});if(epoch!==generation)return;render(data.report);$('back-control').href=key===mobileKey?'/control/mobile':'/control';$('workspace').hidden=false;$('share-pdf').hidden=!mobile||typeof navigator.share!=='function'||typeof navigator.canShare!=='function';status('')}catch(e){if(epoch===generation)handle(e)}}
-$('login').onsubmit=async e=>{e.preventDefault();const form=e.currentTarget,button=form.querySelector('button'),epoch=generation;button.disabled=true;try{const data=await request(mobile?'mobile/login':'login',{login:form.elements.login.value,password:form.elements.password.value},'json',false);if(epoch!==generation)return;key=data.client_kind==='mobile'?mobileKey:desktopKey;token=data.token;store(key,token);form.reset();await load()}catch(e){if(epoch===generation)handle(e)}finally{form.elements.password.value='';button.disabled=false}};
+ const data=await request('checks/operational',{id});if(epoch!==generation)return;render(data.report);$('back-control').href=portal?(mobile?'/control/portal-mobile':'/control'):key===mobileKey?'/control/mobile':'/control';$('workspace').hidden=false;$('share-pdf').hidden=!mobile||typeof navigator.share!=='function'||typeof navigator.canShare!=='function';status('')}catch(e){if(epoch===generation)handle(e)}}
+$('login').onsubmit=async e=>{e.preventDefault();if(portal)return;const form=e.currentTarget,button=form.querySelector('button'),epoch=generation;button.disabled=true;try{const data=await request(mobile?'mobile/login':'login',{login:form.elements.login.value,password:form.elements.password.value},'json',false);if(epoch!==generation)return;key=data.client_kind==='mobile'?mobileKey:desktopKey;token=data.token;store(key,token);form.reset();await load()}catch(e){if(epoch===generation)handle(e)}finally{form.elements.password.value='';button.disabled=false}};
 $('refresh').onclick=load;
 $('download').onclick=async()=>{const epoch=generation,session=token,b=$('download');b.disabled=true;const current=()=>epoch===generation&&session===token&&!$('workspace').hidden;try{
- if(mobile){ControlReport.downloadNative(id,session,key===mobileKey?'mobile':'desktop',current);status('Запрошено скачивание PDF.')}
- else{const file=await ControlReport.pdfFile(id,session,current);if(file&&current())ControlReport.downloadFile(file)}
+ if(mobile&&!portal){ControlReport.downloadNative(id,session,key===mobileKey?'mobile':'desktop',current);status('Запрошено скачивание PDF.')}
+ else{const file=await ControlReport.pdfFile(id,portal?'':session,current,portalHeaders);if(file&&current())ControlReport.downloadFile(file)}
 }catch(e){if(current())handle(e)}finally{b.disabled=false}};
 $('share-pdf').onclick=async()=>{const epoch=generation,session=token,b=$('share-pdf');const current=()=>epoch===generation&&session===token&&!$('workspace').hidden;if(!current()||b.disabled)return;b.disabled=true;
  try{
   if(!preparedPDF){
    status('Подготовка PDF…');
-   const file=await ControlReport.pdfFile(id,session,current);if(!file||!current())return;
+   const file=await ControlReport.pdfFile(id,portal?'':session,current,portalHeaders);if(!file||!current())return;
    if(!ControlReport.fileShareSupported(file)){status('Отправка файлов не поддерживается. Скачайте PDF и отправьте его из «Файлов».',true);return}
    preparedPDF=file;b.textContent='Отправить PDF';status('PDF готов. Нажмите «Отправить PDF».');return;
   }
@@ -106,7 +108,7 @@ $('share-pdf').onclick=async()=>{const epoch=generation,session=token,b=$('share
   if(current()){preparedPDF=null;b.textContent='Поделиться PDF';status('')}
  }catch(e){if(current()&&e.name!=='AbortError')status(e.message||'Не удалось поделиться PDF.',true)}finally{b.disabled=false}
 };
-$('logout').onclick=async()=>{const epoch=generation;try{await request('logout',{});if(epoch===generation)loginNeeded('Вы вышли из отчёта.')}catch(e){if(epoch===generation)status('Не удалось подтвердить выход. Проверьте соединение и повторите.',true)}};
+$('logout').onclick=async()=>{const epoch=generation;try{if(portal){const response=await fetch('/api/portal/logout',{method:'POST',credentials:'same-origin',cache:'no-store'});if(!response.ok)throw Error('logout');if(epoch===generation){clear();location.replace('/')}return}await request('logout',{});if(epoch===generation)loginNeeded('Вы вышли из отчёта.')}catch(e){if(epoch===generation)status('Не удалось подтвердить выход. Проверьте соединение и повторите.',true)}};
 window.addEventListener('pagehide',clear);
 window.addEventListener('pageshow',e=>{if(e.persisted)load()});
 window.addEventListener('hashchange',()=>location.reload());

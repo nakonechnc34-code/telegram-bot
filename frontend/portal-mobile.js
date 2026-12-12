@@ -61,8 +61,10 @@ function draw(user) {
   node("position").textContent = user.position || "Рабочий стол";
   for (const key of ["sales", "orders", "control", "schedule", "time", "academy"]) {
     const [, path, mobile] = byKey[key];
-    const allowed = key === "control" ? user.control_mobile === mobile : grants[key] === path;
-    if (allowed) node("sections").append(link(key, mobile || path, "tile"));
+    const target = key === "control" ?
+      [mobile, "/control/portal-mobile"].includes(user.control_mobile) && user.control_mobile :
+      grants[key] === path && (mobile || path);
+    if (target) node("sections").append(link(key, target, "tile"));
   }
   node("empty").hidden = node("sections").childElementCount > 0;
   const staff = grants.staff === "/employer";

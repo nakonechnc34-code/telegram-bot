@@ -63,7 +63,7 @@ function reportActions(root,report,opts){
  button(controls,'Скачать PDF',async()=>{
   if(!current())return;
   try{
-   if(opts.mobile){
+   if(opts.mobile&&!opts.headers){
     downloadNative(report.id,opts.token,opts.kind||'mobile',current);
     notice.textContent='Запрошено скачивание PDF.';
    }else{

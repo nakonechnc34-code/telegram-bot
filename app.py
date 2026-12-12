@@ -315,7 +315,7 @@ async def security_headers_middleware(request, handler):
     )
     if request.path == "/":
         csp += " worker-src 'self';"
-    if request.path in ("/control/mobile", "/control/mobile/"):
+    if request.path in ("/control/mobile", "/control/mobile/", "/control/portal-mobile"):
         # Authenticated evidence is rendered from same-document object URLs.
         csp = csp.replace("img-src 'self' data:", "img-src 'self' data: blob:")
     if request.path in ("/control/operational", "/orders", "/orders/", "/portal-pilot/orders"):
@@ -793,7 +793,18 @@ app.router.add_get("/control-report-v3.js", handle_control_report_js)
 app.router.add_get("/control-report-v3.css", handle_control_report_css)
 
 async def handle_control_operational_page(request):
-    response = await _handle_html("control-operational.html", _STATIC_FILES_CACHE.setdefault("control-operational.html", {"data": None, "mtime": 0.0}))
+    from routes.control import portal_control_mobile_allowed, portal_control_mobile_enabled
+    from routes.portal_control import mobile_portal_document
+    from routes.portal_session import get_portal_session_user
+    cache = _STATIC_FILES_CACHE.setdefault("control-operational.html", {"data": None, "mtime": 0.0})
+    if portal_control_mobile_enabled(request) and portal_control_mobile_allowed(await get_portal_session_user(request)):
+        data, _ = _serve_file("control-operational.html", cache)
+        if not data:
+            return web.Response(status=404, headers={"Cache-Control": "no-store"})
+        response = web.Response(text=mobile_portal_document(data.decode("utf-8")), content_type="text/html",
+                                headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+    else:
+        response = await _handle_html("control-operational.html", cache)
     response.headers["X-Robots-Tag"] = "noindex, nofollow, noarchive"
     return response
 

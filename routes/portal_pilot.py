@@ -151,11 +151,14 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
         modules, connected = connected_for(user, primary=primary)
         mobile_link = {}
         if primary:
-            from routes.control import control_allowed, is_mystery_guest
+            from routes.control import (PORTAL_CONTROL_MOBILE, control_allowed, is_mystery_guest,
+                                        portal_control_mobile_allowed, portal_control_mobile_enabled)
             from routes.portal_original import original_links
             connected = original_links(user, connected)
             if "control" in modules and control_allowed(user) and not is_mystery_guest(user):
-                mobile_link = {"control_mobile": "/control/mobile"}
+                mobile_link = {"control_mobile": PORTAL_CONTROL_MOBILE if (
+                    portal_control_mobile_enabled(request) and portal_control_mobile_allowed(user))
+                    else "/control/mobile"}
         if mobile:
             connected.pop("admin", None)
         return web.json_response({

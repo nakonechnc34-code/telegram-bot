@@ -231,15 +231,16 @@ test.describe('iPhone Sales',()=>{
     expect(unexpected).toEqual([]);
   });
 
-  test('comparison and channels show one company row and sortable restaurant amounts',async ({page})=>{
+  test('comparison and channels show one company card and sortable restaurant amounts',async ({page})=>{
     await mockSales(page);
     await page.goto('/sales/mobile');
     await page.getByRole('button',{name:/К прошлой неделе/}).click();
     const dialog=page.getByRole('dialog');
-    await expect(dialog.getByRole('row').nth(1)).toContainText('По компании');
-    await expect(dialog.getByRole('row').nth(2)).toContainText('Беляево');
+    await expect(dialog.getByRole('heading',{name:'По компании'})).toHaveCount(1);
+    await expect(dialog.getByRole('table').getByText('По компании')).toHaveCount(0);
+    await expect(dialog.getByRole('row').nth(1)).toContainText('Беляево');
     await dialog.getByRole('button',{name:/Сейчас/}).click();
-    await expect(dialog.getByRole('row').nth(2)).toContainText('ЦДМ');
+    await expect(dialog.getByRole('row').nth(1)).toContainText('ЦДМ');
     await dialog.getByRole('button',{name:'Закрыть'}).click();
     await page.getByRole('button',{name:'Структура продаж',exact:true}).click();
     await expect(page.locator('#channels-dialog').getByRole('button',{name:/^Киоск/})).toBeVisible();
@@ -249,7 +250,7 @@ test.describe('iPhone Sales',()=>{
     await dialog.getByRole('button',{name:'Закрыть'}).click();
     await page.getByRole('button',{name:/Скидки.*5,2/}).click();
     await expect(dialog.getByText(/1 декабря.*9 декабря.*1 ноября.*9 ноября/)).toBeVisible();
-    await expect(dialog.getByRole('row').nth(1)).toContainText(/1,2 п\. п\./);
+    await expect(dialog.locator('.comparison-company')).toContainText(/1,2 п\. п\./);
   });
 
   test('today updates automatically without switching the filter or clearing the summary',async ({page})=>{
@@ -396,9 +397,18 @@ test.describe('iPhone Sales',()=>{
     await expect(page.locator('#retry')).toBeHidden();
     expect(calls).toHaveLength(1);
     const dialog=page.locator('#details');
+    await page.setViewportSize({width:320,height:680});
+    async function expectCompact(title){
+      const table=dialog.getByRole('table',{name:title});
+      await expect(table).toBeVisible();
+      await expect(dialog.locator('.comparison-company')).toHaveCount(1);
+      expect(await table.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
+      expect((await table.getByRole('button',{name:'Разница',exact:true}).boundingBox()).height).toBeGreaterThanOrEqual(44);
+      await expect(table.getByRole('button',{name:'Сейчас',exact:true})).toBeVisible();
+    }
     for (const [label,title] of [[/^Чеки/,'Чеки по ресторанам'],[/^Средний чек/,'Средний чек по ресторанам'],[/^Скидки/,'Скидки по ресторанам']]) {
       await page.locator('#report').getByRole('button',{name:label}).click();
-      await expect(dialog.getByRole('heading')).toHaveText(title);
+      await expectCompact(title);
       await dialog.getByRole('button',{name:/Разница/}).click();
       await expect(dialog.locator('[aria-sort=ascending]')).toHaveText(/Разница/);
       await dialog.getByRole('button',{name:/Разница/}).click();
@@ -409,7 +419,7 @@ test.describe('iPhone Sales',()=>{
     for (const title of ['Касса','Доставка','Приложение','Киоск','Не распределено']) {
       await page.getByRole('button',{name:'Структура продаж',exact:true}).click();
       await chooser.getByRole('button',{name:title,exact:false}).click();
-      await expect(dialog.getByRole('heading')).toHaveText(title+' по ресторанам');
+      await expectCompact(title+' по ресторанам');
       await page.goBack();await expect(dialog).toBeHidden();
     }
   });

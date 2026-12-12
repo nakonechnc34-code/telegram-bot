@@ -151,9 +151,32 @@ function sync() {
 }
 function comparisonDetails(title, metric, rows, current, previous, formatter, diffFormatter, subtitle, decorate) {
   details(title, target => {
-    if (subtitle) target.append(el("p",subtitle,"muted"));
+    if (subtitle) target.append(el("p",subtitle,"muted comparison-period"));
     if (decorate) decorate(target);
+    const valueText = value => value == null ? "—" : formatter(value);
+    function changeCells(change, now, prior) {
+      const delta=now == null || prior == null ? null : now-prior;
+      change.append(el("strong",delta == null ? "—" : signed(delta,diffFormatter)));
+      if (delta > 0) change.classList.add("positive");
+      if (delta < 0) change.classList.add("negative");
+      const relative=prior>0 && delta != null ? delta/prior : null;
+      if (metric!=="discount_share" && Number.isFinite(relative)) {
+        change.append(el("small",signed(relative,asPercent),"comparison-percent"));
+      }
+    }
+    const company=el("section",null,"comparison-company");
+    company.append(el("h3",selected ? "По выбранным ресторанам" : "По компании"));
+    const totals=el("div",null,"comparison-totals");
+    for (const [label,value] of [["Сейчас",current],["Было",previous],["Разница",null]]) {
+      const group=el("div"); group.append(el("small",label,"comparison-label"));
+      const item=el("div",null,"comparison-value");
+      if (label==="Разница") changeCells(item,current,previous);
+      else item.append(el("strong",valueText(value)));
+      group.append(item); totals.append(group);
+    }
+    company.append(totals);target.append(company);
     const table = el("table",null,"timeline comparison-table");
+    table.setAttribute("aria-label", title);
     const headers = table.createTHead().insertRow(), body = table.createTBody();
     let sort = "current", descending = true;
     const sortButtons = {};
@@ -165,23 +188,17 @@ function comparisonDetails(title, metric, rows, current, previous, formatter, di
         button.addEventListener("click",() => {descending=sort===key ? !descending : key==="current"; sort=key; draw();});
       }
     }
-    function append(name, now, prior, featured) {
+    function append(name, now, prior) {
       const row=body.insertRow(), label=el("th",name); label.scope="row"; row.append(label);
-      if (featured) row.className="company-row";
-      for (const value of [now,prior]) row.insertCell().textContent=value == null ? "—" : formatter(value);
-      const delta=now == null || prior == null ? null : now-prior;
-      const change=row.insertCell();
-      change.textContent=delta == null ? "—" : signed(delta,diffFormatter);
-      if (delta > 0) change.classList.add("positive");
-      if (delta < 0) change.classList.add("negative");
+      for (const value of [now,prior]) row.insertCell().textContent=valueText(value);
+      changeCells(row.insertCell(),now,prior);
     }
     function draw() {
       body.replaceChildren();
       for (const [key,{th,button,label}] of Object.entries(sortButtons)) {
         th.setAttribute("aria-sort",key===sort ? (descending ? "descending" : "ascending") : "none");
-        button.textContent=label + (key===sort ? (descending ? " ↓" : " ↑") : "");
+        button.textContent=label;
       }
-      append(selected ? "По выбранным ресторанам" : "По компании",current,previous,true);
       const value = row => sort==="current" ? row.current?.[metric] :
         row.current?.[metric] == null || row.previous?.[metric] == null ? null : row.current[metric]-row.previous[metric];
       for (const row of [...(rows || [])].sort((a,b) => {

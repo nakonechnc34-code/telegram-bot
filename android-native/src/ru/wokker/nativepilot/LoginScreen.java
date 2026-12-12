@@ -19,6 +19,7 @@ import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
@@ -48,7 +49,7 @@ final class LoginScreen {
         root.setFocusableInTouchMode(true);
 
         FrameLayout surface=new FrameLayout(context);
-        root.addView(surface);
+        root.addView(surface,new ScrollView.LayoutParams(-1,-2));
         LinearLayout form=new LinearLayout(context);
         form.setOrientation(LinearLayout.VERTICAL);
         final int width=context.getResources().getConfiguration().screenWidthDp;
@@ -56,37 +57,38 @@ final class LoginScreen {
         final int side=dp(compact?24:48);
         FrameLayout.LayoutParams placement=new FrameLayout.LayoutParams(
             Math.min(dp(360),Math.max(dp(160),dp(width)-2*side)), -2, Gravity.TOP|Gravity.CENTER_HORIZONTAL);
-        placement.topMargin=dp(compact?42:Math.min(90,Math.max(52,context.getResources().getConfiguration().screenHeightDp/8)));
+        placement.topMargin=dp(compact?23:Math.min(90,Math.max(52,context.getResources().getConfiguration().screenHeightDp/8)));
         placement.bottomMargin=dp(24);
         surface.addView(form,placement);
 
+        final int seal=compact?62:88;
         FrameLayout medallion=new FrameLayout(context);
         medallion.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-        medallion.setBackground(round(0xfff5e3e7,44,0xffeed2d9));
+        medallion.setBackground(round(0xfff5e3e7,seal/2,0xffeed2d9));
         medallion.setElevation(dp(2));
         View inset=new View(context);
-        inset.setBackground(round(0xfffaf0f2,40,Color.WHITE));
-        medallion.addView(inset,new FrameLayout.LayoutParams(dp(78),dp(78),Gravity.CENTER));
+        inset.setBackground(round(0xfffaf0f2,(seal-10)/2,Color.WHITE));
+        medallion.addView(inset,new FrameLayout.LayoutParams(dp(seal-10),dp(seal-10),Gravity.CENTER));
         ImageView mark=new ImageView(context);
         mark.setImageResource(R.drawable.wokker_login_mark);
-        medallion.addView(mark,new FrameLayout.LayoutParams(dp(57),dp(57),Gravity.CENTER));
-        LinearLayout.LayoutParams centered=new LinearLayout.LayoutParams(dp(88),dp(88));
+        medallion.addView(mark,new FrameLayout.LayoutParams(dp(compact?42:57),dp(compact?42:57),Gravity.CENTER));
+        LinearLayout.LayoutParams centered=new LinearLayout.LayoutParams(dp(seal),dp(seal));
         centered.gravity=Gravity.CENTER_HORIZONTAL;
         form.addView(medallion,centered);
 
         TextView wordmark=label("Wokker",34,INK,true);
         wordmark.setGravity(Gravity.CENTER_HORIZONTAL);
-        add(form,wordmark,21);
+        add(form,wordmark,compact?9:21);
         TextView subtitle=label("Корпоративная система сети ресторанов",12,MUTED,false);
         subtitle.setGravity(Gravity.CENTER_HORIZONTAL);
-        add(form,subtitle,7);
+        add(form,subtitle,compact?4:7);
 
         TextView heading=label("Вход для сотрудников",15,INK,true);
         heading.setAccessibilityHeading(true);
-        add(form,heading,compact?21:30);
+        add(form,heading,compact?13:30);
 
-        EditText login=field(form,"Логин","Рабочий логин",false,busy,19);
-        EditText password=field(form,"Пароль","Рабочий пароль",true,busy,13);
+        EditText login=field(form,"Логин","Рабочий логин",false,busy,compact?11:19);
+        EditText password=field(form,"Пароль","Рабочий пароль",true,busy,compact?10:13);
         login.setNextFocusForwardId(password.getId());
         login.setNextFocusDownId(password.getId());
 
@@ -113,12 +115,17 @@ final class LoginScreen {
             if(keyboard!=null)keyboard.hideSoftInputFromWindow(enter.getWindowToken(),0);
             submit.run(login.getText().toString(),secret);
         });
-        password.setOnEditorActionListener((v,action,event)->{
-            if(action!=EditorInfo.IME_ACTION_DONE)return false;
-            if(enter.isEnabled())enter.performClick();
+        login.setOnEditorActionListener((v,action,event)->{
+            if(action!=EditorInfo.IME_ACTION_NEXT&&!isEnter(event))return false;
+            if(event==null||event.getAction()==KeyEvent.ACTION_UP)password.requestFocus();
             return true;
         });
-        add(form,enter,20);
+        password.setOnEditorActionListener((v,action,event)->{
+            if(action!=EditorInfo.IME_ACTION_DONE&&!isEnter(event))return false;
+            if((event==null||event.getAction()==KeyEvent.ACTION_UP)&&enter.isEnabled())enter.performClick();
+            return true;
+        });
+        add(form,enter,compact?13:20);
 
         if(!status.isEmpty()){
             TextView message=label(status,13,busy?MUTED:ACCENT,false);
@@ -127,6 +134,11 @@ final class LoginScreen {
         }
         root.requestFocus();
         return root;
+    }
+
+    private static boolean isEnter(KeyEvent event) {
+        return event!=null&&(event.getKeyCode()==KeyEvent.KEYCODE_ENTER||
+            event.getKeyCode()==KeyEvent.KEYCODE_NUMPAD_ENTER);
     }
 
     private EditText field(LinearLayout form,String hint,String accessible,boolean secret,boolean busy,int margin) {

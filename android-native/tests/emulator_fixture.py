@@ -84,7 +84,7 @@ def run_ui(adb):
     def bounds(node):
         return tuple(map(int, re.findall(r'\d+', node.get('bounds', ''))))
 
-    def lookup(label):
+    def lookup(label, scroll_login=False):
         visible = []
         for _ in range(5):
             visible = nodes()
@@ -93,11 +93,17 @@ def run_ui(adb):
                     a, b, c, d = bounds(n)
                     assert 0 <= a < c <= 320 and b < d, (label, (a, b, c, d))
                     return n
+            if scroll_login:
+                scroller = next((n for n in visible if n.get('class') == 'android.widget.ScrollView'), None)
+                if scroller is not None:
+                    left, top, right, bottom = bounds(scroller)
+                    x = (left + right) // 2
+                    shell('input', 'swipe', str(x), str(bottom - 35), str(x), str(top + 50), '350')
             time.sleep(.5)
         raise AssertionError(('Visible control missing', label, [(n.get('text'), n.get('bounds')) for n in visible if n.get('text')]))
 
-    def tap(label):
-        a,b,c,d=bounds(lookup(label))
+    def tap(label, scroll_login=False):
+        a,b,c,d=bounds(lookup(label, scroll_login))
         shell('input','tap',str((a+c)//2),str((b+d)//2))
         time.sleep(.35)
 
@@ -108,7 +114,7 @@ def run_ui(adb):
         tap('Рабочий логин'); shell('input','text',login)
         tap('Рабочий пароль'); shell('input','text','testOnly42')
         shell('input','keyevent','4')
-        tap('Войти'); lookup('Разделы')
+        tap('Войти', scroll_login=True); lookup('Разделы')
 
     def sign_out():
         tap('Выйти из Wokker'); tap('Выйти'); lookup('Вход для сотрудников')
@@ -118,13 +124,15 @@ def run_ui(adb):
     assert lookup('Рабочий логин').get('class') == 'android.widget.EditText'
     assert lookup('Рабочий пароль').get('password') == 'true'
     lookup('Логин'); lookup('Пароль')
-    tap('Войти'); lookup('Укажите рабочий логин и пароль.')
+    tap('Войти', scroll_login=True); lookup('Укажите рабочий логин и пароль.', scroll_login=True)
 
-    # Wrong credentials reach the existing API; the same form allows retry.
+    # Hardware Enter invokes the same forward/submit handlers as IME Next/Done.
     tap('Рабочий логин'); shell('input','text','nobody01')
-    tap('Рабочий пароль'); shell('input','text','incorrect123')
-    shell('input','keyevent','4')
-    tap('Войти'); lookup('Проверьте рабочий логин и пароль.')
+    shell('input','keyevent','66')
+    assert lookup('Рабочий пароль', scroll_login=True).get('focused') == 'true'
+    shell('input','text','incorrect123')
+    shell('input','keyevent','66')
+    lookup('Проверьте рабочий логин и пароль.', scroll_login=True)
     lookup('Пароль')  # Password must be cleared upon failure.
     sign_in('dem01' if real else 'fixture12')
     assert all(n.get('text') not in ('Админ-панель','Личный кабинет','Заказы') for n in nodes())

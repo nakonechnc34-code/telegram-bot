@@ -247,16 +247,20 @@ function pairedTurnover(data){
   }
   return points.length>=2&&points.some((p,i)=>i>0&&p.index===points[i-1].index+1)&&matchKopecks(actual,data.turnover)&&matchKopecks(previous,data.previous_turnover)?points:[];
 }
-function turnoverPicture(points,index,small=false){
-  const w=small?142:330,h=small?55:172,left=small?4:57,right=w-9,top=9,bottom=h-(small?5:22);
+function turnoverPicture(points,index,overview=false){
+  const w=330,h=overview?110:172,left=overview?4:57,right=w-9,top=9,bottom=h-22;
   const a=points.flatMap(p=>[p.actual,p.previous]),max=Math.max(0,...a),min=Math.min(0,...a);
   const scale=Math.max(1,max-min),extent=points.at(-1).index-points[0].index||1;
   const x=p=>left+(right-left)*(p.index-points[0].index)/extent;
   const y=v=>bottom-(bottom-top)*(v-min)/scale;
   const s=makeSvg("svg",{viewBox:"0 0 "+w+" "+h,"aria-hidden":"true"});
   s.classList.add("turnover-picture");
-  if(small)s.classList.add("turnover-mini");
-  if(!small){
+  if(overview)s.classList.add("turnover-overview");
+  if(overview){
+    for(const v of new Set([max,min+(max-min)*.5,min])){
+      s.append(makeSvg("line",{x1:left,x2:right,y1:y(v),y2:y(v),class:"turnover-grid"}));
+    }
+  } else {
     const labels=[max,min+(max-min)*.5,min];
     if(max===min)labels.splice(1);
     const axis=new Intl.NumberFormat("ru",{notation:"compact",maximumFractionDigits:1});
@@ -266,16 +270,34 @@ function turnoverPicture(points,index,small=false){
     }
     const p=points[index];
     s.append(makeSvg("line",{x1:x(p),x2:x(p),y1:top,y2:bottom,class:"turnover-grid turnover-cursor"}));
-    for(const k of new Set([0,Math.floor(points.length/2),points.length-1])){
-      const a=points[k],text=makeSvg("text",{x:x(a),y:h-5,"text-anchor":k===0?"start":k===points.length-1?"end":"middle"});
-      text.textContent=a.label;s.append(text);
+  }
+  for(const k of new Set([0,Math.floor(points.length/2),points.length-1])){
+    const a=points[k],text=makeSvg("text",{x:x(a),y:h-5,"text-anchor":k===0?"start":k===points.length-1?"end":"middle"});
+    text.textContent=a.label;s.append(text);
+  }
+  if(overview){
+    const fill=makeSvg("linearGradient",{id:"turnover-overview-fill",x2:"0",y2:"1"});
+    fill.append(makeSvg("stop",{offset:"0","stop-color":"#9b3047","stop-opacity":".2"}),
+      makeSvg("stop",{offset:"1","stop-color":"#9b3047","stop-opacity":"0"}));
+    const defs=makeSvg("defs");defs.append(fill);s.append(defs);
+    const segments=[];
+    for(const [i,p] of points.entries()){
+      if(!i||p.index!==points[i-1].index+1)segments.push([]);
+      segments.at(-1).push(p);
+    }
+    for(const part of segments){
+      if(part.length<2)continue;
+      s.append(makeSvg("polygon",{points:[x(part[0])+","+bottom,
+        ...part.map(p=>x(p)+","+y(p.actual)),x(part.at(-1))+","+bottom].join(" "),
+        fill:"url(#turnover-overview-fill)",stroke:"none"}));
     }
   }
   for(const key of ["previous","actual"]){
     let d="";
     for(const [i,p] of points.entries())d+=(i&&p.index===points[i-1].index+1?" L":" M")+x(p)+" "+y(p[key]);
     s.append(makeSvg("path",{d:d.trim(),class:"turnover-"+key}));
-    const p=points[index];s.append(makeSvg("circle",{cx:x(p),cy:y(p[key]),r:small?2.5:4,class:"turnover-dot-"+key}));
+    const p=points[index];
+    if(!overview||key==="actual")s.append(makeSvg("circle",{cx:x(p),cy:y(p[key]),r:4,class:"turnover-dot-"+key}));
   }
   return s;
 }
@@ -324,7 +346,8 @@ function basisSwitch(selected,change){
 
 function showOverview(data) {
   const report = $("report"), d = periodDates(), live = period === "1d" ? data.live_today : null;
-  const hero = card(period === "1d" ? "Товарооборот сейчас" : "Товарооборот", "hero");
+  const hero = card(null, "hero");
+  hero.setAttribute("aria-label","Товарооборот");
   const isLive = live?.turnover != null, headline=liveText(data);
   const amount=el("strong",headline.amount,"amount"), stamp=el("p",headline.stamp,"muted");
   amount.id="live-amount"; stamp.id="live-stamp";
@@ -340,25 +363,21 @@ function showOverview(data) {
   report.append(hero);
   if (!data.has_data && !isLive) $("status").textContent = "За этот период данных нет.";
   const prior = data.previous_turnover;
-  const delta = data.has_data && prior > 0 ? (data.turnover - prior) / prior : null;
-  const comparison = card(null);
+  const comparison = card(null,"weekly-comparison");
   const title=d.date_from===d.date_to ? "К прошлой неделе" : "Сравнение периодов";
   const open=el("button",null,"comparison-open");
-  open.append(el("strong",title,"comparison-title"));
-  open.append(el("p",data.cutoff_hour != null ? "Оба дня до " + String(data.cutoff_hour).padStart(2,"0") + ":00 МСК" : "За выбранный период","muted"));
-  const grid = el("div",null,"compare");
-  for (const [label,value] of [["Сейчас",data.has_data ? money(data.turnover) : "—"],["Было",money(prior)]]) {
-    const item=el("div"); item.append(el("small",label),el("strong",value)); grid.append(item);
-  }
-  const difference=data.has_data && prior != null ? data.turnover-prior : null;
-  const badge=el("span",null,"compare-badge");
-  badge.append(el("small","Разница"),el("strong",difference == null ? "—" :
-    signed(difference,money) + (delta == null ? "" : " · " + signed(delta,percent.format)),
-    difference > 0 ? "positive" : difference < 0 ? "negative" : ""));
-  open.append(badge);
+  open.type="button";open.setAttribute("aria-haspopup","dialog");
+  const summary=el("span",null,"weekly-summary");
+  const cutoff=data.cutoff_hour == null ? "" : " · до " + String(data.cutoff_hour).padStart(2,"0") + ":00 МСК";
+  summary.append(el("strong",title,"comparison-title"),el("small",(finite(prior)?money(prior):"Нет базы сравнения")+cutoff,"muted"));
+  const difference=data.has_data && finite(data.turnover) && finite(prior) ? data.turnover-prior : null;
+  const delta=difference!=null && prior>0 ? difference/prior : null;
+  const change=el("strong",difference==null ? "—" : signed(difference,money) +
+    (delta==null ? "" : " · " + signed(delta,percent.format)),
+    "weekly-change"+(difference>0?" positive":difference<0?" negative":""));
+  open.append(summary,change);
   const baseline = data.previous_date_from ?
     periodText(d.date_from,d.date_to) + " / " + periodText(data.previous_date_from,data.previous_date_to) : "";
-  open.append(grid);
   open.addEventListener("click",() => comparisonDetails("Сравнение по ресторанам","sales",data.comparisons,
     data.has_data ? data.turnover : null,prior,money,money,baseline));
   comparison.append(open);
@@ -427,11 +446,11 @@ function showOverview(data) {
     switcher.style.setProperty("--pill-index",key==="checks"?1:0);
     for(const button of switcher.children) button.setAttribute("aria-pressed",String(button.dataset.basis===key));
     paintChannels();
-    reveal(caption,true);
     reveal(amountRows,true);
+    reveal(caption,true);
   });
   banner.append(heading,switcher);
-  block.append(banner,caption,amountRows);
+  block.append(banner,amountRows,caption);
   function paintChannels() {
     const counts=salesMixBasis==="checks", current=data.live_today?.channels;
     const useLive=!counts&&period==="1d"&&Array.isArray(current);
@@ -448,10 +467,12 @@ function showOverview(data) {
     const cut=counts&&data.cutoff_hour!=null?" · до "+String(data.cutoff_hour).padStart(2,"0")+":00 МСК":"";
     const totalKnown=counts?knownCheck(total):finite(total);
     caption.classList.toggle("mix-total",totalKnown);
+    caption.hidden=!totalKnown&&!counts;
+    const totalShare=el("small",null,"channel-share");
     if (totalKnown) {
-      const label=el("span",counts?"Всего чеков":"Оборот");
+      const label=el("span","Итого");
       if (cut) label.append(el("small",cut.slice(3),"mix-cutoff"));
-      caption.replaceChildren(label,el("strong",format(total)));
+      caption.replaceChildren(label,el("strong",format(total)),totalShare);
     } else caption.textContent=counts?"Общее число чеков не подтверждено"+cut:"";
     if(!visible.length){
       amountRows.append(el("p",counts?"Нет данных о чеках по каналам":"Нет продаж в каналах за период","muted"));
@@ -470,6 +491,7 @@ function showOverview(data) {
         segment.dataset.channel=item.key;bar.append(segment);edge=end;
       }
       amountRows.append(bar);
+      totalShare.textContent=asPercent(1);
     } else if(counts&&totalKnown){
       const known=visible.filter(item=>knownCheck(item.amount)).length;
       const explanation=known===0 ? "Нет данных о числе чеков по каналам."
@@ -477,10 +499,13 @@ function showOverview(data) {
         : "Доли скрыты: чеки по каналам не сходятся с общим итогом.";
       amountRows.append(el("p",explanation,"muted mix-caption"));
     }
+    const columnLabels=el("div",null,"mix-column-labels");
+    columnLabels.append(el("span","Канал"),el("span",counts?"Чеки":"Сумма"),el("span","Доля"));
+    amountRows.append(columnLabels);
     for(const item of visible){
-      const b=rowButton(channelNames[item.key],format(item.amount),null,()=>channelDetail(item.key));
+      const b=rowButton(channelNames[item.key],format(item.amount),null,()=>channelDetail(item.key),false);
       b.classList.add("channel-row");b.dataset.channel=item.key;
-      b.querySelector(".chevron")?.remove();
+      b.setAttribute("aria-haspopup","dialog");
       b.append(el("small",shares?asPercent(item.amount/sum):"","channel-share"));
       amountRows.append(b);
     }

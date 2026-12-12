@@ -51,6 +51,51 @@ test('mouse desktop keeps the original Sales document, even in a narrow window',
 test.describe('iPhone Sales',()=>{
   const {defaultBrowserType, ...phone}=devices['iPhone 13'];
   test.use(phone);
+  test('shared Sales header stays aligned and Plan shows no duplicate title',async ({page})=>{
+    await mockSales(page);
+    await page.goto('/sales/mobile');
+    const nav=page.getByRole('navigation',{name:'Разделы Sales'});
+    const shared=page.locator('.sales-brand, #filters > .period, #filters > .controls');
+    const positions=()=>shared.evaluateAll(nodes => nodes.map(n=>[n.offsetLeft,n.offsetTop,n.offsetWidth,n.offsetHeight]));
+    const original=await positions();
+    expect(original).toHaveLength(3);
+    for(const name of ['План','Рейтинг','Сводка']){
+      await nav.getByRole('button',{name,exact:true}).click();
+      await expect(nav.getByRole('button',{name,exact:true})).toHaveAttribute('aria-current','page');
+      await expect(page.getByRole('button',{name:'Свои даты'})).toBeVisible();
+      await expect(page.locator('.sales-brand')).toBeVisible();
+      await expect(page.getByText('План-факт по ресторанам',{exact:true})).toHaveCount(0);
+      expect(await positions()).toEqual(original);
+      expect(await nav.getByRole('button',{name,exact:true}).evaluate(el=>el.offsetHeight)).toBeGreaterThanOrEqual(44);
+    }
+    await expect(nav.locator('use[href="#dock-plan"]')).toHaveCount(1);
+    await nav.getByRole('button',{name:'Ещё',exact:true}).click();
+    await expect(page.locator('.sales-brand')).toBeVisible();
+    await expect(page.locator('#filters')).toBeHidden();
+  });
+
+  test('restaurant comparison colors gains and losses and leaves zero or unavailable neutral',async ({page})=>{
+    await mockSales(page);
+    await page.route('**/api/portal/sales/overview',route=>route.fulfill({json:{
+      turnover:1000,previous_turnover:1000,has_data:true,metrics:{},restaurants:[],channels:[],
+      comparisons:[
+        {key:'one',name:'ЦДМ',current:{sales:300},previous:{sales:100}},
+        {key:'two',name:'Беляево',current:{sales:100},previous:{sales:300}},
+        {key:'three',name:'Океания',current:{sales:150},previous:{sales:150}},
+        {key:'four',name:'Кузьминки',current:{sales:80},previous:null},
+      ],
+    }}));
+    await page.goto('/sales/mobile');
+    await page.getByRole('button',{name:'Вчера',exact:true}).click();
+    await page.getByRole('button',{name:/К прошлой неделе/}).click();
+    const dialog=page.getByRole('dialog');
+    await expect(dialog.getByRole('row',{name:/ЦДМ/}).getByRole('cell').last()).toHaveClass('positive');
+    await expect(dialog.getByRole('row',{name:/Беляево/}).getByRole('cell').last()).toHaveClass('negative');
+    for(const name of ['Океания','Кузьминки']){
+      await expect(dialog.getByRole('row',{name:new RegExp(name)}).getByRole('cell').last()).not.toHaveClass(/positive|negative/);
+    }
+  });
+
   test('today restaurants keep plan bars and point details without a duplicate plan heading',async ({page})=>{
     await mockSales(page);
     await page.route('**/api/portal/sales/plans',route=>route.fulfill({json:{data:{
@@ -61,7 +106,7 @@ test.describe('iPhone Sales',()=>{
       ],
     }}}));
     await page.goto('/sales/mobile');
-    await page.locator('nav').getByRole('button',{name:'Рестораны',exact:true}).click();
+    await page.locator('nav').getByRole('button',{name:'План',exact:true}).click();
     await expect(page.getByRole('heading',{name:'По компании'})).toBeVisible();
     await expect(page.getByRole('progressbar')).toHaveCount(3);
     await expect(page.getByText('Темп дневного плана',{exact:true})).toHaveCount(0);
@@ -95,7 +140,7 @@ test.describe('iPhone Sales',()=>{
     await expect.poll(()=>calls.at(-1)?.body.restaurant_keys).toEqual(['two']);
     await page.getByRole('button',{name:'Вчера'}).click();
     await expect(page.getByRole('heading',{name:'Товарооборот',exact:true})).toBeVisible();
-    await page.getByRole('button',{name:'Рестораны',exact:true}).click();
+    await page.getByRole('button',{name:'План',exact:true}).click();
     await expect(page.locator('#report').getByRole('button',{name:/^ЦДМ/})).toBeVisible();
     await expect.poll(()=>calls.at(-1)?.view).toBe('plans');
     await expect(page.getByText(/^0\s*% плана$/)).toHaveCount(2);
@@ -149,7 +194,7 @@ test.describe('iPhone Sales',()=>{
 
   test('direct plan and rating controls, company not clickable, and sort in both directions',async ({page})=>{
     const calls=await mockSales(page);await page.goto('/sales/mobile');
-    await page.locator('nav').getByRole('button',{name:'Рестораны',exact:true}).click();
+    await page.locator('nav').getByRole('button',{name:'План',exact:true}).click();
     await expect(page.getByRole('heading',{name:'По компании'})).toBeVisible();
     await expect(page.locator('.plan-company button')).toHaveCount(0);
     for(const [label,value] of [['Зал','hall'],['Все каналы','all']]) {
@@ -161,7 +206,7 @@ test.describe('iPhone Sales',()=>{
     await expect(page.locator('#details').getByText('Каналы продаж',{exact:true})).toBeVisible();
     await page.goBack();
     await expect(page.locator('#details')).toBeHidden();
-    await expect(page.locator('nav').getByRole('button',{name:'Рестораны',exact:true})).toHaveAttribute('aria-current','page');
+    await expect(page.locator('nav').getByRole('button',{name:'План',exact:true})).toHaveAttribute('aria-current','page');
     await page.locator('nav').getByRole('button',{name:'Рейтинг',exact:true}).click();
     for(const [label,value] of [['Закуски','starters'],['Допы','extras'],['Лимонады','lemonades'],['Топпинг','topping']]) {
       await page.getByRole('button',{name:label,exact:true}).click();

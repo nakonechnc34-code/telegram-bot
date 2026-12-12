@@ -39,11 +39,22 @@ public final class MainActivity extends Activity {
     private final Map<String,String> restaurantNames=new LinkedHashMap<>();
     private String token, name="", status="", kitchen="all";
     private boolean grant, sales, busy, suspended, descending=true, mixChecks;
-    private long expireAt;
+    private static final long REFRESH_INTERVAL_MS=60_000, REFRESH_MAX_AGE_MS=55_000;
+    private long expireAt, latestReportAt;
+    private int refreshRevision=-1;
+    private ScrollView salesScrollView;
     private int revision, tab, category=2;
     private JSONObject report;
     private AlertDialog popup;
     private final Runnable expire=()->{if(token!=null&&SystemClock.elapsedRealtime()>=expireAt)clear("Сессия истекла. Войдите снова.");};
+
+    private final Runnable refreshTick=new Runnable(){
+        @Override public void run(){
+            if(suspended||isFinishing()||isDestroyed())return;
+            refreshIfVisible();
+            main.postDelayed(this,REFRESH_INTERVAL_MS);
+        }
+    };
 
     @Override public void onCreate(Bundle state){
         super.onCreate(state);getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
@@ -51,9 +62,10 @@ public final class MainActivity extends Activity {
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         render();
     }
-    @Override protected void onPause(){super.onPause();suspended=true;}
-    @Override protected void onResume(){super.onResume();if(suspended&&token!=null)workspace();suspended=false;}
-    @Override protected void onDestroy(){++revision;token=null;report=null;main.removeCallbacks(expire);queue.shutdownNow();super.onDestroy();}
+    @Override protected void onPause(){super.onPause();suspended=true;main.removeCallbacks(refreshTick);}
+    @Override protected void onResume(){super.onResume();boolean fromBackground=suspended;suspended=false;if(fromBackground&&token!=null)workspace();
+        main.removeCallbacks(refreshTick);main.postDelayed(refreshTick,REFRESH_INTERVAL_MS);}
+    @Override protected void onDestroy(){++revision;token=null;report=null;main.removeCallbacks(expire);main.removeCallbacks(refreshTick);queue.shutdownNow();super.onDestroy();}
     private interface Load { JSONObject run() throws Exception; }
     private interface Reply { void use(JSONObject payload) throws Exception; }
     private interface Fail { void run(Exception e); }
@@ -139,8 +151,50 @@ public final class MainActivity extends Activity {
             if(body.has("success")&&!body.optBoolean("success"))throw new IllegalStateException();
             // The plans endpoint uses the same explicit envelope as web Sales.
             report=endpoint==NativeHttp.Route.PLANS ? body.getJSONObject("data") : body;
-            busy=false;status="";render();
+            latestReportAt=SystemClock.elapsedRealtime();busy=false;status="";render();
         },this::reportFailure);
+    }
+    private boolean unobstructedReport(){
+        return !suspended&&sales&&grant&&tab!=3&&!busy&&report!=null&&(popup==null||!popup.isShowing());
+    }
+    private void refreshIfVisible(){
+        if(unobstructedReport()&&SystemClock.elapsedRealtime()-latestReportAt>=REFRESH_MAX_AGE_MS){
+            quietRefresh(tab==0&&periods[0].period==0&&report.optJSONObject("live_today")!=null);
+        }
+    }
+    private void quietRefresh(boolean light){
+        if(!unobstructedReport()||refreshRevision==revision||!active())return;
+        NativeHttp.Route endpoint=tab==0?NativeHttp.Route.OVERVIEW:tab==1?NativeHttp.Route.PLANS:NativeHttp.Route.RATING;
+        JSONObject previous=report;String session=token;JSONObject input;
+        try{
+            input=new JSONObject(PilotFilters.payload(endpoint,periods[tab],LocalDate.now(PilotFilters.MSK),selected,kitchen,category));
+            if(light)input.put("mobile_refresh",true);
+        }catch(Exception e){return;}
+        refreshRevision=revision+1;
+        run(()->read(endpoint,session,input),result->{
+            refreshRevision=-1;
+            if(!unobstructedReport()||report!=previous)return;
+            if(result.has("success")&&!result.optBoolean("success"))throw new IllegalStateException();
+            if(light){
+                JSONObject before=previous.optJSONObject("live_today"), next=result.optJSONObject("live_today");
+                if(before==null||next==null||!before.has("date")||!before.has("closed_revision")
+                    ||!Objects.equals(before.opt("date"),next.opt("date"))
+                    ||!Objects.equals(before.opt("closed_revision"),next.opt("closed_revision"))){
+                    quietRefresh(false);return;
+                }
+                previous.put("live_today",next);
+            }else report=endpoint==NativeHttp.Route.PLANS?result.getJSONObject("data"):result;
+            latestReportAt=SystemClock.elapsedRealtime();status="";renderKeepingPosition();
+        },error->{
+            refreshRevision=-1;
+            if(code(error)==401||code(error)==403){if(popup!=null)popup.dismiss();reportFailure(error);}
+            else if(unobstructedReport()&&report==previous){status="Не удалось обновить отчёт. Показаны последние данные.";renderKeepingPosition();}
+        });
+    }
+    private void renderKeepingPosition(){
+        int offset=salesScrollView==null?0:salesScrollView.getScrollY();
+        render();ScrollView replacement=salesScrollView;
+        if(replacement!=null)replacement.post(()->{if(replacement==salesScrollView)replacement.scrollTo(0,offset);});
     }
     private void directory(){
         if(!active()||busy)return;
@@ -214,6 +268,7 @@ public final class MainActivity extends Activity {
         body.setFocusableInTouchMode(true);body.requestFocus();
         if(token==null)loginPage(body);else if(sales&&grant)salesPage(body);else homePage(body);
         if(!status.isEmpty())label(body,status,14,9,false);
+        salesScrollView=sales&&grant?root:null;
         if(sales&&grant){
             FrameLayout frame=new FrameLayout(this);
             frame.setBackgroundColor(PAPER);

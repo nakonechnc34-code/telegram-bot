@@ -9,6 +9,7 @@ import time
 import xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import urlparse
+from urllib.request import urlopen
 from zoneinfo import ZoneInfo
 
 ROOT = '/api/wokker/native/v1'
@@ -18,6 +19,7 @@ PEERS = [{'name': 'Точка А', 'key': 'a'}, {'name': 'Точка Б', 'key':
 
 class Fixture(BaseHTTPRequestHandler):
     enabled = False
+    refresh_calls = 0
 
     def send(self, code, payload):
         data = json.dumps(payload, ensure_ascii=False).encode()
@@ -36,8 +38,16 @@ class Fixture(BaseHTTPRequestHandler):
         elif command == 'sales/restaurants':
             self.send(200, {'restaurants': PEERS})
         elif command == 'sales/overview':
+            day = datetime.datetime.now(ZoneInfo('Europe/Moscow')).date().isoformat()
+            if (payload or {}).get('mobile_refresh') is True:
+                assert payload.get('period') == '1d' and payload.get('mobile_summary') is True, payload
+                type(self).refresh_calls += 1
+                self.send(200, {'live_today': {'turnover': 65000, 'loaded_at': '15:21', 'date': day,
+                    'closed_revision': 'ci-closed-v1', 'channels': [{'type': 'Зал', 'sales': 65000}]}})
+                return
             self.send(200, {'has_data': True, 'turnover': 62000, 'previous_turnover': 53000,
-                            'live_today': {'turnover': 63000, 'loaded_at': '15:20', 'channels': [{'type': 'Зал', 'sales': 63000}]},
+                            'live_today': {'turnover': 63000, 'loaded_at': '15:20', 'date': day,
+                                           'closed_revision': 'ci-closed-v1', 'channels': [{'type': 'Зал', 'sales': 63000}]},
                             'timeline': [{'label': '13:00', 'actual': 30000, 'previous': 25000},
                                          {'label': '14:00', 'actual': 32000, 'previous': 28000}],
                             'channels': [{'key': 'hall', 'turnover': 62000, 'checks': 20}],
@@ -62,6 +72,9 @@ class Fixture(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlparse(self.path).path
+        if path == '/__fixture_counter':
+            self.send(200, {'calls': type(self).refresh_calls})
+            return
         self.report(path.removeprefix(ROOT + '/'))
 
     def do_POST(self):
@@ -124,6 +137,7 @@ def run_ui(adb):
         shell('input','tap',str((a+c)//2),str((b+d)//2))
         time.sleep(.35)
 
+    shell('settings','put','system','screen_off_timeout','600000')
     real = os.getenv('NATIVE_CI_POSTGRES') == '1'
 
     def sign_in(login):
@@ -187,7 +201,26 @@ def run_ui(adb):
     tap('Точка А'); lookup('Каналы продаж'); tap('Закрыть')
     tap('Ещё'); tap('Выйти из Sales'); tap('Отмена'); lookup('Аккаунт')
     tap('Выйти из Sales'); tap('Выйти'); lookup('Разделы')
-    tap('Sales'); tap('Вернуться на портал'); sign_out()
+    tap('Sales'); lookup('W | Sales')
+    if not real:
+        tap('Сегодня'); lookup('Последнее обновление: 15:20 МСК')
+        tap('Свои даты'); lookup('Предыдущий месяц')
+        def count_refresh():
+            with urlopen(f'http://127.0.0.1:{PORT}/__fixture_counter', timeout=3) as response:
+                return json.load(response)['calls']
+        before = count_refresh()
+        time.sleep(65)
+        assert count_refresh() == before, 'Background refresh must not run while the calendar is open'
+        tap('Отмена')
+        for _ in range(75):
+            if count_refresh() > before:
+                break
+            time.sleep(1)
+        assert count_refresh() > before, 'Expected one mobile_refresh while the report is available'
+        lookup('Последнее обновление: 15:21 МСК')
+        assert any(re.sub(r'\s+', '', n.get('text','')) == '65000₽' for n in nodes())
+        lookup('Открыть график товарооборота')
+    tap('Вернуться на портал'); sign_out()
     if real:
         sign_in('dem02')
         lookup('Для этой учётной записи нет подключённых разделов.')

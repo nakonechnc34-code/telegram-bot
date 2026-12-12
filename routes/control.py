@@ -171,7 +171,7 @@ PORTAL_CONTROL_MOBILE = "/control/portal-mobile"
 
 def portal_control_mobile_enabled(request):
     from routes.portal_pilot import primary_enabled
-    return primary_enabled(request) and os.getenv("WOKKER_PORTAL_CONTROL_MOBILE") == "1"
+    return os.getenv("WOKKER_PORTAL_CONTROL_MOBILE") == "1" and primary_enabled(request)
 
 
 def portal_control_mobile_allowed(user):

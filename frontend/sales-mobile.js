@@ -16,7 +16,7 @@ const utc = day => new Date(day + "T00:00:00Z");
 const moveDays = (day, offset) => {const d = utc(day); d.setUTCDate(d.getUTCDate() + offset); return iso(d);};
 const moscowDay = () => new Intl.DateTimeFormat("sv-SE", {timeZone:"Europe/Moscow", year:"numeric", month:"2-digit", day:"2-digit"}).format(new Date());
 const periodText = (a,b) => formatDay.format(utc(a)) + (a === b ? "" : " — " + formatDay.format(utc(b)));
-const labels = {overview:"Сводка", plans:"Рестораны", rating:"Рейтинг", more:"Ещё"};
+const labels = {overview:"Сводка", plans:"План", rating:"Рейтинг", more:"Ещё"};
 let mode = "overview", period = "1d", custom = null, selected = null, directory = new Map(), pending;
 let draftStart, draftEnd, month, choosingEnd, reportData, latestResultAt = 0;
 let salesMixBasis = "turnover";
@@ -148,7 +148,11 @@ function comparisonDetails(title, metric, rows, current, previous, formatter, di
       const row=body.insertRow(), label=el("th",name); label.scope="row"; row.append(label);
       if (featured) row.className="company-row";
       for (const value of [now,prior]) row.insertCell().textContent=value == null ? "—" : formatter(value);
-      row.insertCell().textContent=now == null || prior == null ? "—" : signed(now-prior,diffFormatter);
+      const delta=now == null || prior == null ? null : now-prior;
+      const change=row.insertCell();
+      change.textContent=delta == null ? "—" : signed(delta,diffFormatter);
+      if (delta > 0) change.classList.add("positive");
+      if (delta < 0) change.classList.add("negative");
     }
     function draw() {
       body.replaceChildren();

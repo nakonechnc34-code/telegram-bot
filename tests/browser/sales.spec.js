@@ -961,6 +961,8 @@ test('Sales checks a saved restaurant card without re-entering the iiko name or 
     if(path==='/api/sales/iiko/configured-restaurants')return route.fulfill({json:{restaurants:[{key:'a',name:'Беляево'}]}});
     if(path==='/api/sales/iiko/source-preview'){
       received=route.request().postDataJSON();
+      if(received.receipt_channel_checks)return route.fulfill({json:{success:true,day:received.day,receipt_channel_checks:{
+        channel_checks:'matched',verified_checks:93,verified_payment_rows:21}}});
       if(received.receipt_import)return route.fulfill({json:{success:true,day:received.day,receipt_import:{
         enabled:true,result:'different',days:{'2026-12-04':{revenue_hours:10,metrics_hours:9,
           missing_hours:1,extra_hours:0,different_turnover_hours:2}}}}});
@@ -994,6 +996,10 @@ test('Sales checks a saved restaurant card without re-entering the iiko name or 
   await expect(form).toContainText('чеки 1');
   await expect(form.getByRole('table')).toHaveCount(0);
   expect(received).toEqual({restaurant_key:'a',day:'2026-12-02',receipt_metrics:true});
+  await form.getByRole('button',{name:'Сверить чеки по каналам',exact:true}).click();
+  await expect(form.locator('#sales-iiko-source-result')).toContainText('Сверка прошла: чеков 93. Импорт не запускался.');
+  await expect(form.getByRole('table')).toHaveCount(0);
+  expect(received).toEqual({restaurant_key:'a',day:'2026-12-02',receipt_channel_checks:true});
   await form.getByLabel('Закрытый день').fill('');
   await form.getByRole('button',{name:'Проверить автоимпорт чеков за сегодня'}).click();
   await expect(form.locator('#sales-iiko-source-result')).toContainText('с разной выручкой 2. Данные не записывались.');

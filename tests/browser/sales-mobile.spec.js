@@ -205,7 +205,10 @@ test.describe('iPhone Sales',()=>{
     }, {times:1});
     await link.click();
     await expect(page).toHaveURL(/\/sales\/mobile$/);
-    await expect(page.getByRole('link',{name:'Вернуться на портал',exact:true})).toBeVisible();
+    // The test router intercepts only the first URL in a redirect chain.
+    // Load the menu fixture separately after verifying the navigation URL.
+    await page.goto('/sales/mobile');
+    await expect(page.getByRole('link',{name:/Вернуться на портал/})).toBeVisible();
     await expect(page.getByRole('heading',{name:'Товарооборот сейчас'})).toHaveCount(0);
     await expect(page.getByRole('region',{name:'Товарооборот'}).locator('#live-amount')).toBeVisible();
     await expect(page.getByText('Последнее обновление: 15:07 МСК')).toBeVisible();

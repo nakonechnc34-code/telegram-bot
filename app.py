@@ -525,6 +525,10 @@ async def handle_portal_icon(request):
     return await _send_static_file(request.match_info["filename"], "image/png")
 
 
+async def handle_portal_mobile_manifest(request):
+    return await _send_static_file("portal-mobile.webmanifest", "application/manifest+json")
+
+
 async def handle_manifest(request):
     return await _send_static_file("manifest.json", "application/manifest+json")
 
@@ -812,6 +816,7 @@ app.router.add_get("/sales.js", handle_sales_js)
 app.router.add_get("/favicon.ico", handle_favicon)
 app.router.add_get("/api/health", handle_health)
 app.router.add_get("/manifest.json", handle_manifest)
+app.router.add_get("/portal-mobile.webmanifest", handle_portal_mobile_manifest)
 app.router.add_get("/static/{filename:portal-icon-(?:192|512|maskable-512)\\.png}", handle_portal_icon)
 app.router.add_get("/sw.js", handle_sw)
 app.router.add_get("/static/icon-192.svg", handle_icon192)

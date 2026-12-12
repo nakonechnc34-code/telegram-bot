@@ -1,8 +1,11 @@
-const CACHE_NAME = 'wokker-cache-v8';
+const CACHE_NAME = 'wokker-cache-v9';
 // HTML, API data and authenticated resources must always reach the server.
 // Keep only immutable, public installation metadata in the root worker.
 const ASSETS = [
     '/manifest.json',
+    '/static/icon-192.svg',
+    '/static/icon-512.svg',
+    '/portal-mobile.webmanifest',
     '/static/portal-icon-192.png',
     '/static/portal-icon-512.png',
     '/static/portal-icon-maskable-512.png'

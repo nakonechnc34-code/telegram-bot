@@ -471,10 +471,6 @@ function showPlans(data) {
   if (hasPair && comparable.length<items.length) {
     document.querySelector(".plan-company").append(el("p","Сравнение: "+comparable.length+" из "+items.length+" ресторанов","muted"));
   }
-  if (data.intraday) {
-    const heading=card("Темп дневного плана");
-    heading.append(el("p","Факт и план на одну и ту же минуту · МСК","muted")); $("report").append(heading);
-  }
   for (const {row,value} of items) {
     const note=!configured ? "Канал «Зал» не настроен" : row.plan==null ? "План не задан" : row.plan===0 ? "План равен нулю" :
       data.intraday && (row.pace?.history_days ?? 0)<2 ? "История: "+(row.pace?.history_days ?? 0)+" из 3 · нужно 2" :

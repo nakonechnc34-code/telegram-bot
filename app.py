@@ -65,9 +65,9 @@ from routes.content import routes as content_routes
 from routes.core import routes as core_routes
 from routes.academy import routes as academy_routes
 from routes.sales import _recalc_summary as sales_recalc_summary, _save_records as sales_save_records
-from routes.sales import routes as sales_routes
+from routes.sales import routes as sales_routes, IIKO_CHECK_HISTORY, close_iiko_check_history
 from routes.sales_rating_products import init_catalogue
-from utils import iiko_rating_worker, iiko_sales, iiko_sales_worker, sales_telegram_schedule, telegram_group_reminders
+from utils import iiko_rating_worker, iiko_sales, iiko_sales_check_history, iiko_sales_worker, sales_telegram_schedule, telegram_group_reminders
 from routes import telegram_group_reminders as telegram_reminder_routes
 from routes.control import routes as control_routes, schedule_worker
 from routes.control_email import routes as control_email_routes, email_worker
@@ -645,6 +645,8 @@ app.add_routes(content_routes)
 app.add_routes(core_routes)
 app.add_routes(academy_routes)
 init_catalogue(app)
+app[IIKO_CHECK_HISTORY] = iiko_sales_check_history.Job()
+app.on_cleanup.append(close_iiko_check_history)
 app.add_routes(sales_routes)
 app.add_routes(telegram_reminder_routes.routes)
 app.add_routes(control_routes)

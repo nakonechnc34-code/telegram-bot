@@ -1995,6 +1995,15 @@
                 <fieldset id="sales-iiko-manual"><label>Название <input type="text" name="name" maxlength="150" required></label> <label>Код <input type="text" name="code" maxlength="40" required></label></fieldset>
                 <label>Закрытый день <input type="date" name="day" required></label> <button class="btn" type="submit">Получить выручку iiko</button> <button class="btn" type="submit" value="breakdown">Показать по часам и оплатам</button> <button class="btn" type="submit" value="receipt-metrics">Проверить чеки и скидки</button> <button class="btn" type="submit" value="receipt-channel-checks">Сверить чеки по каналам</button> <button class="btn" type="submit" value="receipt-import" formnovalidate>Проверить автоимпорт чеков за сегодня</button> <button class="btn" type="submit" value="snapshot-diagnostic" formnovalidate>Проверить снимок почасового плана</button>
                 <p class="section-note" id="sales-iiko-source-result" role="status"></p><div class="table-wrap" id="sales-iiko-source-breakdown" hidden></div></form></details>`;
+            const iikoCheckHistory=`<details id="sales-iiko-check-history"><summary>Дозагрузить историю чеков по каналам</summary>
+                <form>
+                    <p class="section-note">Только закрытые дни с сохранённым снимком iiko. Без дат проверяется вся доступная история. Товарооборот, скидки и уже сохранённые итоги не меняются.</p>
+                    <label>С даты <input type="date" name="start_day"></label>
+                    <label>По дату <input type="date" name="end_day"></label>
+                    <button class="btn" type="submit">Дозагрузить чеки</button>
+                    <button class="btn" type="button" data-history-stop disabled>Остановить</button>
+                    <button class="btn" type="button" data-history-refresh>Обновить статус</button>
+                </form><p class="section-note" role="status"></p></details>`;
             const iikoSavedOlap='<details><summary>Сохранённые OLAP-отчёты</summary><p class="section-note">Показывает названия шаблонов из iiko. Без загрузки продаж.</p><button class="btn" id="sales-iiko-saved-olap" type="button">Показать сохранённые отчёты</button><p class="section-note" id="sales-iiko-saved-olap-status" role="status"></p><ul id="sales-iiko-saved-olap-list" hidden></ul></details>';
             const iikoRatingCheck=`<details id="sales-iiko-rating-check"><summary>Сверить рейтинг с iiko</summary>
                 <p class="section-note">Свежий расчёт для одного ресторана, одной категории и закрытого дня. Не меняет сохранённый рейтинг.</p>
@@ -2022,7 +2031,7 @@
                     <button class="btn btn-primary" type="button" data-resync-apply disabled>Подтвердить замену</button></div></details>`;
             const iikoPanel=state.canCheckIiko?salesSettingsCard('sales-settings-iiko','↻','Подключение iiko',
                 'Доступ к iiko, выручка по точкам и исправление прошлых дней.',
-                '<p class="section-note">Эти проверки не загружают продажи и не меняют данные.</p><button class="btn btn-primary" id="sales-iiko-check" type="button">Проверить доступ к iiko</button><p class="section-note" id="sales-iiko-check-status" role="status"></p><details><summary>Диагностика соединения</summary><p class="section-note">Без прокси показываем два замера: отдельный DNS/TCP/TLS и штатное подключение Sales. Проверка не отправляет ключи и не загружает продажи. HTTP-ответ не подтверждает доступ к API.</p><button class="btn" id="sales-iiko-transport" type="button">Сравнить соединения</button><p class="section-note" id="sales-iiko-transport-status" role="status"></p></details>'+iikoSavedOlap+iikoSourcePreview+iikoRatingCheck+iikoEmergency):'';
+                '<p class="section-note">Эти проверки не загружают продажи и не меняют данные.</p><button class="btn btn-primary" id="sales-iiko-check" type="button">Проверить доступ к iiko</button><p class="section-note" id="sales-iiko-check-status" role="status"></p><details><summary>Диагностика соединения</summary><p class="section-note">Без прокси показываем два замера: отдельный DNS/TCP/TLS и штатное подключение Sales. Проверка не отправляет ключи и не загружает продажи. HTTP-ответ не подтверждает доступ к API.</p><button class="btn" id="sales-iiko-transport" type="button">Сравнить соединения</button><p class="section-note" id="sales-iiko-transport-status" role="status"></p></details>'+iikoSavedOlap+iikoSourcePreview+iikoCheckHistory+iikoRatingCheck+iikoEmergency):'';
             const mailPanel=state.canCheckIiko?salesSettingsCard('sales-settings-daily-report','✉','Письмо с товарооборотом',
                 'Получатели отчёта за вчера. Плановое время: 10:00 МСК.',
                 '<form id="sales-daily-report-form" hidden><label for="sales-daily-report-recipients">Получатели</label>'+
@@ -2134,6 +2143,40 @@
                 } catch(e) {result.textContent=e.message==='unauthorized'?'Сессия завершена. Войди снова.':e.message;}
                 finally {iikoSavedButton.disabled=false;}
             });
+            const checkHistory=document.getElementById('sales-iiko-check-history');
+            if(checkHistory){
+                const form=checkHistory.querySelector('form'), status=checkHistory.querySelector('[role=status]');
+                const start=form.querySelector('button[type=submit]'), stop=form.querySelector('[data-history-stop]');
+                let pending=false, timer;
+                const sync=async(action)=>{
+                    if(pending)return;
+                    pending=true;
+                    start.disabled=true; stop.disabled=true;
+                    clearTimeout(timer);
+                    try {
+                        const options=action?{method:'POST',body:JSON.stringify(action==='start'?
+                            {action,...Object.fromEntries(new FormData(form))}:{action})}:{};
+                        const p=await apiFetch('/api/sales/iiko/checks-history',options);
+                        const states={idle:'Загрузка ещё не запускалась',running:'Сверка и дозагрузка идут',
+                            finished:'Проход завершён',stopped:'Загрузка остановлена',paused:'Пауза iiko',
+                            provider_stopped:'iiko не подтвердила следующий запрос; загрузка остановлена',
+                            failed:'Загрузка остановлена из-за ошибки'};
+                        status.textContent=(states[p.state]||'Статус неизвестен')+'.'+(p.candidates==null?'':' Снимков в очереди: '+p.candidates+
+                            '. Дозагружено: '+p.filled+'. Не подтвердилось: '+p.unconfirmed+
+                            '. Без сохранённого почасового итога: '+(p.no_hourly??0)+'. Изменились за время сверки: '+p.changed+'. Уже заполнены: '+p.already+'.')+
+                            (p.paused_until?' До '+new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',
+                                day:'numeric',month:'numeric',hour:'2-digit',minute:'2-digit'}).format(new Date(p.paused_until))+' МСК.':'');
+                        start.disabled=p.state==='running';
+                        stop.disabled=p.state!=='running';
+                        if(checkHistory.open&&p.state==='running')timer=setTimeout(()=>checkHistory.isConnected&&sync(),5000);
+                    }catch(error){status.textContent=error.message;start.disabled=false;stop.disabled=false;}
+                    finally{pending=false;}
+                };
+                checkHistory.addEventListener('toggle',()=>checkHistory.open?sync():clearTimeout(timer));
+                form.addEventListener('submit',event=>{event.preventDefault();void sync('start');});
+                stop.addEventListener('click',()=>sync('stop'));
+                form.querySelector('[data-history-refresh]').addEventListener('click',()=>sync());
+            }
             const iikoSourceForm=document.getElementById('sales-iiko-source-preview');
             const iikoCard=document.getElementById('sales-iiko-card');
             const iikoManual=document.getElementById('sales-iiko-manual');

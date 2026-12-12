@@ -1,0 +1,114 @@
+"""Synthetic fixtures only. No production host, credentials or signed release artifact."""
+import json
+import re
+import subprocess as sp
+import sys
+import time
+import xml.etree.ElementTree as ET
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import urlparse
+
+ROOT = '/api/wokker/native/v1'
+TOKEN = 'wn1.1780000000.' + 'A' * 43
+PORT = 39147
+PEERS = [{'name': 'Точка А', 'key': 'a'}, {'name': 'Точка Б', 'key': 'b'}]
+
+class Fixture(BaseHTTPRequestHandler):
+    enabled = False
+
+    def send(self, code, payload):
+        data = json.dumps(payload, ensure_ascii=False).encode()
+        self.send_response(code)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def report(self, command):
+        if not type(self).enabled or self.headers.get('Authorization') != 'Bearer ' + TOKEN:
+            self.send(401, {'error': 'unauthorized'})
+            return
+        if command == 'workspace':
+            self.send(200, {'name': 'Демо', 'role': 'hr', 'modules': ['sales']})
+        elif command == 'sales/restaurants':
+            self.send(200, {'restaurants': PEERS})
+        elif command == 'sales/overview':
+            self.send(200, {'has_data': True, 'turnover': 62000, 'previous_turnover': 53000,
+                            'live_today': {'turnover': 63000, 'loaded_at': '15:20'},
+                            'metrics': {'checks': 20, 'avg_check': 3100}})
+        elif command == 'sales/plans':
+            self.send(200, {'intraday': False, 'days': 1, 'hall_configured': True,
+                            'restaurants': [{'name': 'Точка А', 'actual': 200, 'plan': 400,
+                                             'actual_days': 1, 'plan_days': 1}]})
+        elif command == 'sales/rating':
+            self.send(200, {'configured': True, 'period_goal': 8,
+                            'rows': [{'name': 'Точка А', 'quantity': 7}, {'name': 'Точка Б', 'quantity': None}]})
+        elif command == 'logout':
+            type(self).enabled = False
+            self.send(200, {'ok': True})
+        else:
+            self.send(404, {})
+
+    def do_GET(self):
+        path = urlparse(self.path).path
+        self.report(path.removeprefix(ROOT + '/'))
+
+    def do_POST(self):
+        path = urlparse(self.path).path.removeprefix(ROOT + '/')
+        raw = self.rfile.read(int(self.headers['Content-Length']))
+        payload = json.loads(raw)
+        if path != 'login':
+            self.report(path)
+        elif payload == {'login': 'fixture12', 'password': 'testOnly42'}:
+            type(self).enabled = True
+            self.send(200, {'access_token': TOKEN, 'token_type': 'Bearer', 'expires_in': 43200})
+        else:
+            self.send(401, {'error': 'invalid_credentials'})
+
+def run_ui(adb):
+    def shell(*args):
+        return sp.check_output([adb, 'shell', *args], timeout=30)
+
+    def nodes():
+        shell('uiautomator', 'dump', '/sdcard/wokker.xml')
+        return list(ET.fromstring(shell('cat', '/sdcard/wokker.xml')).iter('node'))
+
+    def bounds(node):
+        return tuple(map(int, re.findall(r'\d+', node.get('bounds', ''))))
+
+    def lookup(label):
+        visible = []
+        for _ in range(5):
+            visible = nodes()
+            for n in visible:
+                if label.casefold() in (n.get('text', '').casefold(), n.get('content-desc', '').casefold()):
+                    a, b, c, d = bounds(n)
+                    assert 0 <= a < c <= 320 and b < d, (label, (a, b, c, d))
+                    return n
+            time.sleep(.5)
+        raise AssertionError(('Visible control missing', label, [(n.get('text'), n.get('bounds')) for n in visible if n.get('text')]))
+
+    def tap(label):
+        a,b,c,d=bounds(lookup(label))
+        shell('input','tap',str((a+c)//2),str((b+d)//2))
+        time.sleep(.35)
+
+    lookup('Вход для сотрудников')
+    tap('Рабочий логин'); shell('input','text','fixture12')
+    tap('Рабочий пароль'); shell('input','text','testOnly42')
+    shell('input','keyevent','4')
+    tap('Войти'); lookup('Разделы')
+    assert all(n.get('text') not in ('Админ-панель','Личный кабинет','Заказы') for n in nodes())
+    tap('Sales'); lookup('Товарооборот сейчас')
+    tap('Рейтинг'); lookup('Цель на ресторан')
+    tap('Допы'); lookup('Цель на ресторан')
+    tap('Сводка'); tap('Все рестораны'); lookup('Точка А'); tap('Отмена')
+    tap('Рестораны'); lookup('Точка А')
+    tap('‹ К разделам'); tap('Выйти из Wokker'); tap('Выйти'); lookup('Вход для сотрудников')
+    print('PASS: Android 35, 320dp / 150% font scale: synthetic native login, Home gate, Sales tabs, picker, logout')
+
+if __name__ == '__main__':
+    if sys.argv[1] == 'server':
+        HTTPServer(('127.0.0.1', PORT), Fixture).serve_forever()
+    else:
+        run_ui(sys.argv[2])

@@ -68,7 +68,16 @@ class Fixture(BaseHTTPRequestHandler):
         path = urlparse(self.path).path.removeprefix(ROOT + '/')
         raw = self.rfile.read(int(self.headers['Content-Length']))
         payload = json.loads(raw)
-        if path == 'sales/overview' and payload.get('period') == 'custom':
+        if path == 'sales/overview' and 'restaurant_key' in payload:
+            assert payload['restaurant_key'] == 'a' and payload['mobile_summary'] is True and payload['channel'] == 'all', payload
+            assert 'restaurant_keys' not in payload, payload
+            if payload['period'] == 'custom':
+                yesterday = (datetime.datetime.now(ZoneInfo('Europe/Moscow')).date() - datetime.timedelta(days=1)).isoformat()
+                assert payload['date_from'] == payload['date_to'] == yesterday, payload
+            else:
+                assert payload['period'] == '1d' and 'date_from' not in payload and 'date_to' not in payload, payload
+            self.report(path, payload)
+        elif path == 'sales/overview' and payload.get('period') == 'custom':
             start, end = payload.get('date_from', ''), payload.get('date_to', '')
             assert start.endswith('-01') and end.endswith('-02') and start[:7] == end[:7], payload
             self.report(path, payload)

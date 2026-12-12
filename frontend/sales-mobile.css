@@ -138,7 +138,7 @@ dialog.detail-screen[open]{position:fixed;inset:0;display:grid;grid-template-row
 .sales-brand{font-size:1.16rem;font-weight:840;letter-spacing:-.035em;margin:6px 2px 12px}
 .sales-brand span{color:var(--brand)}
 body[data-view=overview] .hero{position:relative}
-.turnover-trigger{position:absolute;right:11px;top:17px;width:129px;padding:0;min-height:51px;border-radius:8px}
+.turnover-trigger{display:block;width:100%;margin-top:7px;padding:0;min-height:51px;border-radius:8px}
 .turnover-picture{width:100%;height:auto;stroke-width:1;display:block}
 .turnover-picture text{font:600 10px sans-serif;fill:var(--muted);stroke:none}
 .turnover-picture .turnover-actual,.turnover-picture .turnover-previous{fill:none;stroke-width:2.5}
@@ -159,8 +159,8 @@ body[data-view=overview] .metric{text-align:center;min-height:75px}
 .mix-switch [aria-pressed=true]{color:var(--brand);background:#fff;box-shadow:0 1px 3px #1c344b1a}
 .mix-caption{font-size:.75rem}
 .channel-mix{display:block;width:100%;height:7px;margin:6px 0 3px;border-radius:8px;overflow:hidden;stroke:none}
-[data-channel=hall]{--channel:#2d6ae5}[data-channel=delivery]{--channel:#00846a}
-[data-channel=app]{--channel:#8549e7}[data-channel=kiosk]{--channel:#d48005}[data-channel=other]{--channel:#60749b}
+[data-channel=hall]{--channel:#e54461}[data-channel=delivery]{--channel:#237cfa}
+[data-channel=app]{--channel:#169a73}[data-channel=kiosk]{--channel:#9a57dc}[data-channel=other]{--channel:#60749b}
 .channel-mix rect{fill:var(--channel)}
 .channel-row{grid-template-columns:minmax(0,1fr) max-content 50px;min-height:44px;font-size:.82rem}
 .channel-row .row-label{display:flex;align-items:center;gap:7px}
@@ -170,12 +170,10 @@ body[data-view=overview] .metric{text-align:center;min-height:75px}
 .channel-metric{display:grid;justify-items:start;gap:3px;padding:8px;border:1px solid var(--line);border-radius:11px}
 .channel-metric>strong{font-size:clamp(1rem,5vw,1.3rem)}.channel-metric>small{font-size:.72rem}
 .channel-headline+.mix-switch{margin:0 0 6px}
-@media(max-width:350px){.turnover-trigger{width:100px;right:8px}.sales-mix-heading .section-button{font-size:.88rem}.mix-switch button{padding-inline:6px}}
+@media(max-width:350px){.sales-mix-heading .section-button{font-size:.88rem}.mix-switch button{padding-inline:6px}}
 .turnover-hours{display:flex;gap:3px;overflow-x:auto;margin:8px 0 0;padding:2px}
 .turnover-hours button{flex:1 0 42px;min-height:44px;background:#eff3f8;border-radius:7px;padding:0 3px;color:var(--muted);font-size:.7rem;font-weight:700}
 .turnover-hours [aria-pressed=true]{background:var(--soft);color:var(--brand)}
-.hero:has(.turnover-trigger) .amount{display:block;max-width:calc(100% - 128px);font-size:clamp(1.42rem,7.6vw,2.1rem)}
-@media(max-width:350px){.hero:has(.turnover-trigger) .amount{max-width:calc(100% - 98px)}}
 
 /* Mobile Sales: the shared header sits above each report's own controls. */
 body{padding-bottom:calc(72px + var(--sales-safe-bottom))}
@@ -195,7 +193,7 @@ button,a{-webkit-tap-highlight-color:transparent;touch-action:manipulation}
 :root[data-sales-touch] :is(button,a,select,input):focus:not(:focus-visible){outline:none}
 :root[data-sales-touch] :is(button,a,select,input):focus-visible{outline:none}
 .card,.metric{box-shadow:0 1px 2px #1723380a,0 6px 16px -11px #17233830}
-.hero{background:linear-gradient(145deg,#f9fcff,#eaf2fa);box-shadow:0 2px 6px #1723380a,0 12px 24px -16px #28496a55}
+.hero{background:linear-gradient(145deg,#fff 28%,#fdf6f6);border-color:#eadde1;box-shadow:0 2px 6px #1723380a,0 10px 24px -18px #7f294555}
 .plan-company{background:linear-gradient(145deg,#f9fcff,#edf4fa);box-shadow:0 2px 6px #1723380a,0 12px 24px -16px #28496a55}
 .restaurant-card .row-button{grid-template-columns:minmax(0,1fr) auto;min-height:44px}
 .plan-company .row-button>strong{font-size:clamp(1.05rem,5.5vw,1.65rem);letter-spacing:-.03em}
@@ -260,3 +258,20 @@ body[data-view=overview] .metrics .metric{display:block;min-height:53px;padding:
 .comparison-table tbody td strong{font-weight:650}
 .comparison-table .table-sort{min-height:44px;padding-inline:0;color:inherit;text-decoration:none}
 .comparison-table th[aria-sort]:not([aria-sort=none]) button{color:var(--brand);text-decoration:underline;text-underline-offset:3px}
+
+/* Mobile summary: full-width chart, one-line comparison and aligned sales mix. */
+.hero .amount{display:block}
+.turnover-overview .turnover-grid{stroke:#e6dce2}
+.turnover-overview .turnover-actual{stroke:#9b3047;stroke-width:3}
+.turnover-overview .turnover-dot-actual{fill:#9b3047}
+.turnover-overview text{font-weight:500}
+.weekly-comparison{padding:0 12px}
+.weekly-comparison .comparison-open{display:grid;grid-template-columns:minmax(0,1fr) max-content;align-items:center;gap:8px;min-height:44px;padding:6px 0}
+.weekly-summary{display:grid;gap:2px;min-width:0}
+.weekly-summary .comparison-title{color:var(--brand);font-size:.875rem;line-height:1.15}
+.weekly-summary small{font-size:.69rem}
+.weekly-change{font-size:clamp(.65rem,3.1vw,.85rem);text-align:right;font-variant-numeric:tabular-nums}
+@media (max-width:350px){.weekly-comparison{padding-inline:9px}.weekly-comparison .comparison-open{gap:5px}}
+.sales-mix .channel-row>strong,.sales-mix .channel-share{text-align:right;font-variant-numeric:tabular-nums}
+.sales-mix .mix-total{border-top:1px solid #e6eaf0;margin-top:3px;padding-top:8px}
+.sales-mix .mix-total>span{font-weight:700;color:var(--ink)}

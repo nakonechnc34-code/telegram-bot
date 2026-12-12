@@ -198,7 +198,8 @@ test.describe('iPhone Sales',()=>{
     await expect(link).toHaveAttribute('href','/sales/mobile');
     await link.click();
     await expect(page).toHaveURL(/\/sales\/mobile$/);
-    await expect(page.getByRole('heading',{name:'Товарооборот сейчас'})).toBeVisible();
+    await expect(page.getByRole('heading',{name:'Товарооборот сейчас'})).toHaveCount(0);
+    await expect(page.getByRole('region',{name:'Товарооборот'}).locator('#live-amount')).toBeVisible();
     await expect(page.getByText('Последнее обновление: 15:07 МСК')).toBeVisible();
     await expect(page.getByRole('button',{name:/Скидки.*5,2\s*%/})).toBeVisible();
     await page.screenshot({path:testInfo.outputPath('w-sales-pwa-overview.png')});
@@ -472,6 +473,19 @@ test.describe('iPhone Sales',()=>{
     const chart=page.getByRole('button',{name:'Открыть график товарооборота'});
     await expect(chart.locator('path')).toHaveCount(2);
     await expect(chart).not.toContainText('Неделю назад');
+    await expect(chart.locator('.turnover-overview')).toBeVisible();
+    const hero=page.getByRole('region',{name:'Товарооборот'});
+    expect((await chart.boundingBox()).width).toBeGreaterThan((await hero.boundingBox()).width*.86);
+    expect((await chart.boundingBox()).y).toBeGreaterThan((await hero.locator('#live-stamp').boundingBox()).y);
+    const weekly=page.getByRole('button',{name:/К прошлой неделе/});
+    await expect(weekly).toContainText(/900\s*₽ · до 15:00 МСК/);
+    await expect(weekly).toContainText(/\+100\s*₽ · \+11,1/);
+    await expect(weekly).not.toContainText(/1\s*000\s*₽|Сейчас|Было/);
+    await expect(weekly).toHaveAttribute('aria-haspopup','dialog');
+    await weekly.click();
+    await expect(page.getByRole('dialog',{name:'Сравнение по ресторанам'}).getByRole('table')).toBeVisible();
+    await page.goBack();
+    await expect(page.getByRole('dialog',{name:'Сравнение по ресторанам'})).toBeHidden();
     await chart.click();
     const modal=page.getByRole('dialog');
     await expect(modal.getByRole('heading',{name:'Товарооборот',exact:true})).toBeVisible();
@@ -487,6 +501,7 @@ test.describe('iPhone Sales',()=>{
     await expect(mix.locator('.mix-total')).toContainText('Всего чеков');
     await expect(mix.locator('.mix-total')).toContainText('до 15:00 МСК');
     await expect(mix.locator('.mix-total strong')).toHaveText('10 шт.');
+    await expect(mix.locator('#channel-amounts + .mix-total')).toHaveCount(1);
     await expect(mix.getByRole('button',{name:/Доставка.*3 шт.*30/})).toBeVisible();
     await page.screenshot({path:testInfo.outputPath('w-sales-pwa-approved-overview.png')});
     await mix.getByRole('button',{name:/Доставка/}).click();
@@ -502,6 +517,36 @@ test.describe('iPhone Sales',()=>{
     await expect(mix.locator('.channel-mix')).toHaveCount(0);
     await expect(mix.getByText(/Доли скрыты/)).toBeVisible();
     await expect(mix.getByRole('button',{name:/Доставка.*—/})).toBeVisible();
+  });
+
+  test('summary keeps the fifth channel and does not normalize incomplete turnover',async ({page})=>{
+    await page.setViewportSize({width:320,height:680});
+    await mockSales(page);
+    let aligned=true;
+    await page.route('**/api/portal/sales/overview',route=>route.fulfill({json:{
+      turnover:1000,previous_turnover:1100,has_data:true,cutoff_hour:15,restaurants:[],
+      live_today:{date:'2026-12-10',turnover:1000,loaded_at:'15:07',channels:[
+        {type:'Зал',sales:400},{type:'Доставка',sales:260},{type:'Приложение',sales:180},
+        {type:'Киоск',sales:140},{type:'Не распределено',sales:aligned?20:19},
+      ]},comparisons:[],metrics:{checks:15},
+    }}));
+    await page.goto('/sales/mobile');
+    const mix=page.locator('.sales-mix'), bar=mix.locator('.channel-mix');
+    await expect(bar.locator('rect')).toHaveCount(5);
+    const expected=['rgb(229, 68, 97)','rgb(35, 124, 250)','rgb(22, 154, 115)','rgb(154, 87, 220)','rgb(96, 116, 155)'];
+    expect(await bar.locator('rect').evaluateAll(nodes=>nodes.map(node=>getComputedStyle(node).fill))).toEqual(expected);
+    const rest=mix.getByRole('button',{name:/Не распределено/});
+    await expect(rest).toContainText(/20\s*₽/);
+    await expect(rest.locator('.channel-share')).toContainText(/2\s*%/);
+    expect(await page.locator('body').evaluate(el=>el.scrollWidth)).toBeLessThanOrEqual(320);
+    const weekly=page.getByRole('button',{name:/К прошлой неделе/});
+    await expect(weekly.locator('.weekly-change.negative')).toContainText(/−100\s*₽ · −9,1/);
+    aligned=false;
+    await page.reload();
+    await expect(mix.getByRole('button',{name:/Не распределено/})).toContainText(/19\s*₽/);
+    await expect(bar).toHaveCount(0);
+    await expect(rest.locator('.channel-share')).toHaveText('');
+    await expect(mix.locator('.mix-total')).toContainText(/1\s*000\s*₽/);
   });
 
   test('no Sales grant means no tile on iPhone',async ({page})=>{

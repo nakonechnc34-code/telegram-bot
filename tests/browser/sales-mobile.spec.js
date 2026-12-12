@@ -75,9 +75,9 @@ test.describe('iPhone Sales',()=>{
     const details=page.getByRole('dialog',{name:'Сравнение по ресторанам'});
     await expect(details).toBeVisible();
     const detailTop=()=>details.locator('.detail-heading').evaluate(el=>el.getBoundingClientRect().top);
-    expect(await detailTop()).toBeCloseTo(0,0);
+    await expect.poll(detailTop).toBeCloseTo(0,0);
     await details.evaluate(el=>el.style.setProperty('--sales-safe-top','47px'));
-    expect(await detailTop()).toBeCloseTo(47,0);
+    await expect.poll(detailTop).toBeCloseTo(47,0);
     await details.getByRole('button',{name:'Закрыть',exact:true}).click();
     await expect(details).toBeHidden();
     const native=await geometry();

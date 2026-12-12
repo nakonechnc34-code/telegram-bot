@@ -51,6 +51,46 @@ test('mouse desktop keeps the original Sales document, even in a narrow window',
 test.describe('iPhone Sales',()=>{
   const {defaultBrowserType, ...phone}=devices['iPhone 13'];
   test.use(phone);
+  test('floating tabs hug the safe edge without covering the last report',async ({page})=>{
+    await mockSales(page);
+    await page.goto('/sales/mobile');
+    const nav=page.getByRole('navigation',{name:'Разделы Sales'});
+    const geometry=()=>nav.evaluate(el=>{
+      const box=el.getBoundingClientRect();
+      return { bottom:window.innerHeight-box.bottom, height:box.height,
+        padding:parseFloat(getComputedStyle(document.body).paddingBottom) };
+    });
+    const check=async inset=>{
+      await nav.evaluate((el,size)=>el.style.setProperty('--sales-safe-bottom',size+'px'),inset);
+      const measured=await geometry();
+      expect(measured.bottom).toBeCloseTo(inset+2,0);
+      expect(measured.height).toBeGreaterThanOrEqual(44);
+      await nav.evaluate(el=>el.style.removeProperty('--sales-safe-bottom'));
+    };
+    await check(0);
+    await check(34);
+    await page.locator('html').evaluate(el=>el.setAttribute('data-sales-native',''));
+    await expect.poll(()=>page.locator('body').evaluate(el=>getComputedStyle(el).paddingTop)).toBe('0px');
+    await page.getByText('К прошлой неделе',{exact:true}).click();
+    const details=page.getByRole('dialog',{name:'Сравнение по ресторанам'});
+    await expect(details).toBeVisible();
+    const detailTop=()=>details.locator('.detail-heading').evaluate(el=>el.getBoundingClientRect().top);
+    expect(await detailTop()).toBeCloseTo(0,0);
+    await details.evaluate(el=>el.style.setProperty('--sales-safe-top','47px'));
+    expect(await detailTop()).toBeCloseTo(47,0);
+    await details.getByRole('button',{name:'Закрыть',exact:true}).click();
+    await expect(details).toBeHidden();
+    const native=await geometry();
+    expect(native.bottom).toBeCloseTo(2,0);
+    expect(native.padding).toBeGreaterThan(native.height+native.bottom);
+    for(const name of ['План','Рейтинг','Ещё','Сводка']){
+      const button=nav.getByRole('button',{name,exact:true});
+      await button.click();
+      await expect(button).toHaveAttribute('aria-current','page');
+      expect((await geometry()).bottom).toBeCloseTo(2,0);
+    }
+  });
+
   test('shared Sales header stays aligned and Plan shows no duplicate title',async ({page})=>{
     await mockSales(page);
     await page.goto('/sales/mobile');

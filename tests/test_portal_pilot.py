@@ -772,7 +772,7 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
             monkeypatch.setenv("WOKKER_NATIVE_ANDROID_ENABLED", "1")
             monkeypatch.setenv("WOKKER_NATIVE_ANDROID_SESSION_SECRET", "91" * 32)
             with connect() as db, db.cursor() as cur:
-                cur.execute("""UPDATE users SET is_admin=FALSE, position='Территориальный управляющий',
+                cur.execute("""UPDATE users SET is_admin=TRUE, position='Территориальный управляющий',
                                 permissions='{"sales_access": true}' WHERE user_id=1;
                                UPDATE restaurants SET territory_manager_id=1 WHERE key='my'""")
             sign_in = await client.post(native + "/login", headers=native_host, json=form)

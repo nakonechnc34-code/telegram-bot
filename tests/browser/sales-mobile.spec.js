@@ -196,8 +196,16 @@ test.describe('iPhone Sales',()=>{
     await page.goto('/');
     const link=page.getByRole('link',{name:'Sales',exact:true});
     await expect(link).toHaveAttribute('href','/sales/mobile');
+    // This static Sales fixture has no portal server. Assert the real form
+    // contract before simulating only the browser-navigation response.
+    await page.route('**/api/portal/launch', async route => {
+      expect(route.request().method()).toBe('POST');
+      expect([...new URLSearchParams(route.request().postData() || '')]).toEqual([['destination','/sales/mobile']]);
+      await route.fulfill({status:303,headers:{location:'/sales/mobile'}});
+    }, {times:1});
     await link.click();
     await expect(page).toHaveURL(/\/sales\/mobile$/);
+    await expect(page.getByRole('link',{name:'Вернуться на портал',exact:true})).toBeVisible();
     await expect(page.getByRole('heading',{name:'Товарооборот сейчас'})).toHaveCount(0);
     await expect(page.getByRole('region',{name:'Товарооборот'}).locator('#live-amount')).toBeVisible();
     await expect(page.getByText('Последнее обновление: 15:07 МСК')).toBeVisible();

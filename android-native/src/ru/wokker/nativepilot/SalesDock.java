@@ -45,7 +45,7 @@ final class SalesDock extends FrameLayout {
             button.setAccessibilityDelegate(new AccessibilityDelegate(){
                 @Override public void onInitializeAccessibilityNodeInfo(View host,AccessibilityNodeInfo info){
                     super.onInitializeAccessibilityNodeInfo(host,info);
-                    info.setClassName("android.widget.Button");info.setSelected(index==active);
+                    info.setClassName("android.widget.Button");info.setSelected(host.isSelected());
                 }
             });
             ImageView image=new ImageView(context);image.setImageResource(ICONS[i]);image.setColorFilter(color);

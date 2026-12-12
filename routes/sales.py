@@ -2232,6 +2232,7 @@ async def sales_dashboard_data(request, body, *, portal_user=None):
                                 for h in keys]
                 else:
                     timeline = [{"label": str(date_from + timedelta(days=i)),
+                                 "previous_label": str(prev_start + timedelta(days=i)),
                                  "actual": now_buckets.get(str(date_from + timedelta(days=i))),
                                  "previous": prev_buckets.get(str(prev_start + timedelta(days=i)))}
                                 for i in range(days)
@@ -2247,19 +2248,31 @@ async def sales_dashboard_data(request, body, *, portal_user=None):
                         share = item["discounts"] / item["sales"] if item["sales"] > 0 and item["discounts"] is not None else None
                         if discount_only:
                             return {"discount_share": share}
-                        return {name: item[name] for name in ("sales", "checks", "avg_check", *_SALES_CHANNEL_KEYS.values(), "other")}
+                        keys = (*_SALES_CHANNEL_TYPES, "other")
+                        return {name: item[name] for name in ("sales", "checks", "avg_check", *keys,
+                                                              *(key + "_checks" for key in keys))}
                     return [{"key": row["key"], "name": row["name"], "current": values(now.get(row["key"])),
                              "previous": values(before.get(row["key"]))} for row in by_rest]
 
                 now_rest, prev_rest = breakdown(current), breakdown(previous)
-                totals = {}
-                past_channels = {}
-                for groups, target in ((current, totals), (previous, past_channels)):
+                def channel_totals(groups):
+                    amounts, counts = {}, {}
                     for group in groups:
                         name = order_mapping.get(group["payment_method"] or "", "Не распределено")
                         if name not in _SALES_ORDER_TYPES:
                             name = "Не распределено"
-                        target[name] = target.get(name, 0) + float(group["sales"])
+                        amounts[name] = amounts.get(name, 0) + float(group["sales"])
+                        # Hour totals used to complete coverage aren't attributable to a channel.
+                        checks = group["payment_checks"]
+                        prior = counts.get(name, 0)
+                        if (prior is None or group["payment_check_rows"] != group["row_count"] or
+                                checks is None or not Decimal(checks).is_finite() or checks < 0 or checks != int(checks)):
+                            counts[name] = None
+                        else:
+                            counts[name] = prior + int(checks)
+                    return amounts, counts
+                totals, channel_checks_now = channel_totals(current)
+                past_channels, channel_checks_before = channel_totals(previous)
                 # W|Sales compares the same completed days in each month, independently
                 # of the other widgets' date filter. No current partial day is included.
                 month_start = now_moscow.date().replace(day=1)
@@ -2297,8 +2310,10 @@ async def sales_dashboard_data(request, body, *, portal_user=None):
                           "previous_date_to": str(prev_end - timedelta(days=1)),
                           "channels": [{"key": _SALES_CHANNEL_KEYS.get(name, "other"),
                                         "name": "Касса" if name == "Зал" else name,
-                                        "turnover": totals.get(name), "previous": past_channels.get(name)}
-                                       for name in _SALES_ORDER_TYPES if totals.get(name) or past_channels.get(name)],
+                                        "turnover": totals.get(name), "previous": past_channels.get(name),
+                                        "checks": channel_checks_now.get(name), "previous_checks": channel_checks_before.get(name)}
+                                       for name in _SALES_ORDER_TYPES
+                                       if name in totals or name in past_channels],
                           "live_today": live_today, "timeline": timeline,
                           "comparisons": comparison_rows(now_rest, prev_rest), "discount_month": discount_month}
             return web.json_response({

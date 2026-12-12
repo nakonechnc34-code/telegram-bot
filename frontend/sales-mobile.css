@@ -131,3 +131,47 @@ dialog.detail-screen[open]{position:fixed;inset:0;display:grid;grid-template-row
 .hourly-chart{height:auto;width:min(100%,520px);display:block;stroke:none}
 .hourly-chart text{font:10px sans-serif;fill:var(--muted)}
 @media(max-width:359px){#category-wrap{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* Approved mobile Sales overview; the Restaurants, Rating and account screens stay outside this change. */
+.summary-brand{display:none}
+body[data-view=overview] .summary-brand{display:block;font-size:1.16rem;font-weight:840;letter-spacing:-.035em;margin:6px 2px 12px}
+.summary-brand span{color:var(--brand)}
+body[data-view=overview] .hero{position:relative}
+.turnover-trigger{position:absolute;right:11px;top:17px;width:129px;padding:0;min-height:51px;border-radius:8px}
+.turnover-picture{width:100%;height:auto;stroke-width:1;display:block}
+.turnover-picture text{font:600 10px sans-serif;fill:var(--muted);stroke:none}
+.turnover-picture .turnover-actual,.turnover-picture .turnover-previous{fill:none;stroke-width:2.5}
+.turnover-picture .turnover-actual{stroke:#3069ae}
+.turnover-picture .turnover-previous{stroke:#667890;stroke-dasharray:3 4}
+.turnover-picture .turnover-dot-actual{fill:#3069ae;stroke:white}
+.turnover-picture .turnover-dot-previous{fill:white;stroke:#667890;stroke-width:1.4}
+.turnover-grid{stroke:#dbe4ef}.turnover-grid.turnover-cursor{stroke:#9db1c9;stroke-dasharray:3 3}
+.turnover-panel{margin-top:8px}.turnover-picker{display:flex;justify-content:space-between;align-items:center;color:var(--muted);font-size:.8rem;margin-top:8px}
+.turnover-picker select{min-height:44px;background:white;border:1px solid var(--line);border-radius:8px;padding-inline:8px}
+body[data-view=overview] .metric{text-align:center;min-height:75px}
+.metric-change{display:inline-block;margin-top:5px;border-radius:6px;padding:3px 6px;background:#e9eef5;color:#425571;font-weight:750}
+.metric-change.positive{background:#e5f4eb}.metric-change.negative{background:#fae9ee}
+.sales-mix-heading{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.sales-mix-heading .section-button{flex:1;min-width:0}
+.mix-switch{display:flex;width:max-content;max-width:100%;gap:2px;background:#e8edf4;border-radius:10px;padding:2px}
+.mix-switch button{min-height:40px;padding-inline:7px;white-space:nowrap;color:var(--muted);border-radius:8px;font-size:.73rem;font-weight:700}
+.mix-switch [aria-pressed=true]{color:var(--brand);background:#fff;box-shadow:0 1px 3px #1c344b1a}
+.mix-caption{font-size:.75rem}
+.channel-mix{display:block;width:100%;height:7px;margin:6px 0 3px;border-radius:8px;overflow:hidden;stroke:none}
+[data-channel=hall]{--channel:#2d6ae5}[data-channel=delivery]{--channel:#00846a}
+[data-channel=app]{--channel:#8549e7}[data-channel=kiosk]{--channel:#d48005}[data-channel=other]{--channel:#60749b}
+.channel-mix rect{fill:var(--channel)}
+.channel-row{grid-template-columns:minmax(0,1fr) max-content 50px;min-height:44px;font-size:.82rem}
+.channel-row .row-label{display:flex;align-items:center;gap:7px}
+.channel-row .row-label::before{content:"";width:8px;height:8px;flex:none;border-radius:50%;background:var(--channel)}
+.channel-share{text-align:right;font-size:.73rem;color:var(--muted)}
+.channel-headline{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;margin:8px 0}
+.channel-metric{display:grid;justify-items:start;gap:3px;padding:8px;border:1px solid var(--line);border-radius:11px}
+.channel-metric>strong{font-size:clamp(1rem,5vw,1.3rem)}.channel-metric>small{font-size:.72rem}
+.channel-headline+.mix-switch{margin:0 0 6px}
+@media(max-width:350px){.turnover-trigger{width:100px;right:8px}.sales-mix-heading .section-button{font-size:.88rem}.mix-switch button{padding-inline:6px}}
+.turnover-hours{display:flex;gap:3px;overflow-x:auto;margin:8px 0 0;padding:2px}
+.turnover-hours button{flex:1 0 42px;min-height:44px;background:#eff3f8;border-radius:7px;padding:0 3px;color:var(--muted);font-size:.7rem;font-weight:700}
+.turnover-hours [aria-pressed=true]{background:var(--soft);color:var(--brand)}
+.hero:has(.turnover-trigger) .amount{display:block;max-width:calc(100% - 128px);font-size:clamp(1.42rem,7.6vw,2.1rem)}
+@media(max-width:350px){.hero:has(.turnover-trigger) .amount{max-width:calc(100% - 98px)}}

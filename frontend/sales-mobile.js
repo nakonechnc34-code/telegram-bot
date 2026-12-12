@@ -19,6 +19,7 @@ const periodText = (a,b) => formatDay.format(utc(a)) + (a === b ? "" : " — " +
 const labels = {overview:"Сводка", plans:"Рестораны", rating:"Рейтинг", more:"Ещё"};
 let mode = "overview", period = "1d", custom = null, selected = null, directory = new Map(), pending;
 let draftStart, draftEnd, month, choosingEnd, reportData, latestResultAt = 0;
+let salesMixBasis = "turnover";
 let planChannel = "all", category = "topping", ratingDescending = true, directoryRequest;
 const tabDates = {};
 const channelNames = {hall:"Касса", delivery:"Доставка", app:"Приложение", kiosk:"Киоск", other:"Не распределено"};
@@ -85,7 +86,7 @@ function details(title, build, restaurant = false) {
   build($("detail-content"));
   $("details").classList.toggle("restaurant-detail",restaurant);
   $("details").querySelector("[data-close]").textContent=restaurant ? "‹" : "Закрыть";
-  openModal("details");
+  if (!$("details").open) openModal("details");
 }
 function rowButton(title, value, note, action) {
   const button = el("button", null, "row-button"), label = el("span", null, "row-label");
@@ -127,9 +128,10 @@ function sync() {
   $("restaurant-label").textContent = !selected ? "Все рестораны" :
     selected.length===1 ? (directory.get(selected[0]) || "1 ресторан") : "Выбрано: " + selected.length;
 }
-function comparisonDetails(title, metric, rows, current, previous, formatter, diffFormatter, subtitle) {
+function comparisonDetails(title, metric, rows, current, previous, formatter, diffFormatter, subtitle, decorate) {
   details(title, target => {
     if (subtitle) target.append(el("p",subtitle,"muted"));
+    if (decorate) decorate(target);
     const table = el("table",null,"timeline comparison-table");
     const headers = table.createTHead().insertRow(), body = table.createTBody();
     let sort = "current", descending = true;
@@ -174,6 +176,109 @@ function liveText(data) {
       data.cutoff_hour == null ? periodText(d.date_from,d.date_to) :
         "Завершённые часы до " + String(data.cutoff_hour).padStart(2,"0") + ":00 МСК"};
 }
+const svgNS="http://www.w3.org/2000/svg";
+const finite=v=>typeof v==="number"&&Number.isFinite(v);
+const knownCheck=v=>Number.isSafeInteger(v)&&v>=0;
+const checksText=v=>knownCheck(v)?number.format(v)+" шт.":"—";
+const matchKopecks=(a,b)=>finite(a)&&finite(b)&&Math.abs(a-b)<=.05;
+function makeSvg(tag,attrs={}){
+  const n=document.createElementNS(svgNS,tag);
+  for(const [key,value] of Object.entries(attrs)) n.setAttribute(key,String(value));
+  return n;
+}
+function pairedTurnover(data){
+  if (!Array.isArray(data.timeline)||!data.has_data||!finite(data.previous_turnover)) return [];
+  let actual=0, previous=0;
+  const points=[];
+  for(const [index,row] of data.timeline.slice(0,367).entries()){
+    if(!row||row.actual!=null&&!finite(row.actual)||row.previous!=null&&!finite(row.previous)) return [];
+    actual+=row.actual??0; previous+=row.previous??0;
+    // Do not turn a missing bucket into an observed point. Totals must also reconcile.
+    if(!finite(row.actual)||!finite(row.previous))continue;
+    const hour=/^(\d{2}):00$/.exec(row.label);
+    const label=hour&&Number(hour[1])<=23 ? String(Number(hour[1])+1).padStart(2,"0")+":00" :
+      /^\d{4}-\d{2}-\d{2}$/.test(row.label) ? row.label.slice(8)+"."+row.label.slice(5,7) : "";
+    const priorLabel=/^\d{4}-\d{2}-\d{2}$/.test(row.previous_label||"") ? row.previous_label.slice(8)+"."+row.previous_label.slice(5,7) : null;
+    if(!label) return [];
+    const slot=hour?Number(hour[1]):Math.round((utc(row.label)-utc(data.date_from))/86400000);
+    points.push({label,priorLabel,actual,previous,index:Number.isInteger(slot)?slot:index});
+  }
+  return points.length>=2&&points.some((p,i)=>i>0&&p.index===points[i-1].index+1)&&matchKopecks(actual,data.turnover)&&matchKopecks(previous,data.previous_turnover)?points:[];
+}
+function turnoverPicture(points,index,small=false){
+  const w=small?142:330,h=small?55:172,left=small?4:57,right=w-9,top=9,bottom=h-(small?5:22);
+  const a=points.flatMap(p=>[p.actual,p.previous]),max=Math.max(0,...a),min=Math.min(0,...a);
+  const scale=Math.max(1,max-min),extent=points.at(-1).index-points[0].index||1;
+  const x=p=>left+(right-left)*(p.index-points[0].index)/extent;
+  const y=v=>bottom-(bottom-top)*(v-min)/scale;
+  const s=makeSvg("svg",{viewBox:"0 0 "+w+" "+h,"aria-hidden":"true"});
+  s.classList.add("turnover-picture");
+  if(small)s.classList.add("turnover-mini");
+  if(!small){
+    const labels=[max,min+(max-min)*.5,min];
+    if(max===min)labels.splice(1);
+    const axis=new Intl.NumberFormat("ru",{notation:"compact",maximumFractionDigits:1});
+    for(const v of new Set(labels)){
+      const line=makeSvg("line",{x1:left,x2:right,y1:y(v),y2:y(v),class:"turnover-grid"}),t=makeSvg("text",{x:left-6,y:y(v)+3,"text-anchor":"end"});
+      t.textContent=axis.format(v);s.append(line,t);
+    }
+    const p=points[index];
+    s.append(makeSvg("line",{x1:x(p),x2:x(p),y1:top,y2:bottom,class:"turnover-grid turnover-cursor"}));
+    for(const k of new Set([0,Math.floor(points.length/2),points.length-1])){
+      const a=points[k],text=makeSvg("text",{x:x(a),y:h-5,"text-anchor":k===0?"start":k===points.length-1?"end":"middle"});
+      text.textContent=a.label;s.append(text);
+    }
+  }
+  for(const key of ["previous","actual"]){
+    let d="";
+    for(const [i,p] of points.entries())d+=(i&&p.index===points[i-1].index+1?" L":" M")+x(p)+" "+y(p[key]);
+    s.append(makeSvg("path",{d:d.trim(),class:"turnover-"+key}));
+    const p=points[index];s.append(makeSvg("circle",{cx:x(p),cy:y(p[key]),r:small?2.5:4,class:"turnover-dot-"+key}));
+  }
+  return s;
+}
+function showTurnoverDialog(data,points,d){
+  details("Товарооборот", box=>{
+    const prior=data.previous_date_from?periodText(data.previous_date_from,data.previous_date_to):null;
+    box.append(el("p",periodText(d.date_from,d.date_to)+(prior?" / "+prior:"")+
+      (data.cutoff_hour==null?"":" · до "+String(data.cutoff_hour).padStart(2,"0")+":00 МСК"),"muted"));
+    const panel=card("Оборот нарастающим итогом","turnover-panel");
+    const picture=el("div"),picker=el("select"),label=el("label","Время или дата","turnover-picker"),values=el("div");
+    const hourButtons=el("div",null,"turnover-hours");
+    hourButtons.setAttribute("role","group");hourButtons.setAttribute("aria-label","Выбрать час");
+    const useButtons=points.length<=24&&points.every(p=>p.label.includes(":"));
+    for(const [i,p] of points.entries()){
+      const opt=el("option",p.label);opt.value=String(i);picker.append(opt);
+      if(useButtons){
+        const button=el("button",p.label);button.type="button";
+        button.addEventListener("click",()=>{picker.value=String(i);draw()});
+        hourButtons.append(button);
+      }
+    }
+    label.append(picker);panel.append(picture,useButtons?hourButtons:label);box.append(panel,values);
+    const draw=()=>{
+      const i=Number(picker.value),p=points[i];
+      picture.replaceChildren(turnoverPicture(points,i));
+      [...hourButtons.children].forEach((b,j)=>b.setAttribute("aria-pressed",String(j===i)));
+      const block=card("К "+p.label+(p.label.includes(":")?" МСК":p.priorLabel?" / "+p.priorLabel:""),"turnover-panel");
+      line(block,"Сейчас",money(p.actual));line(block,"Было",money(p.previous));
+      const delta=p.actual-p.previous;
+      line(block,"Разница",signed(delta,money)+(p.previous>0?" · "+signed(delta/p.previous,asPercent):""),delta<0?"negative":delta>0?"positive":"");
+      values.replaceChildren(block);
+    };
+    picker.value=String(points.length-1);picker.addEventListener("change",draw);draw();
+  });
+}
+function basisSwitch(selected,change){
+  const wrap=el("div",null,"mix-switch");
+  wrap.setAttribute("role","group");wrap.setAttribute("aria-label","Показатель структуры продаж");
+  for(const [key,label] of [["turnover","По ТО"],["checks","По чекам"]]){
+    const b=el("button",label);b.type="button";b.setAttribute("aria-pressed",String(key===selected));
+    b.addEventListener("click",()=>change(key));wrap.append(b);
+  }
+  return wrap;
+}
+
 function showOverview(data) {
   const report = $("report"), d = periodDates(), live = period === "1d" ? data.live_today : null;
   const hero = card(period === "1d" ? "Товарооборот сейчас" : "Товарооборот", "hero");
@@ -181,6 +286,14 @@ function showOverview(data) {
   const amount=el("strong",headline.amount,"amount"), stamp=el("p",headline.stamp,"muted");
   amount.id="live-amount"; stamp.id="live-stamp";
   hero.append(amount,stamp);
+  const points=pairedTurnover(data);
+  if(points.length){
+    const graph=el("button",null,"turnover-trigger");
+    graph.type="button";graph.setAttribute("aria-label","Открыть график товарооборота");
+    graph.setAttribute("aria-description","Сплошная линия показывает выбранный период, пунктир – период сравнения");
+    graph.append(turnoverPicture(points,points.length-1,true));
+    graph.addEventListener("click",()=>showTurnoverDialog(data,points,d));hero.append(graph);
+  }
   report.append(hero);
   if (!data.has_data && !isLive) $("status").textContent = "За этот период данных нет.";
   const prior = data.previous_turnover;
@@ -221,7 +334,7 @@ function showOverview(data) {
     const caption = change == null ? "Нет сравнения" : change === 0 ? "Без изменений" : signed(change,diffFormatter);
     const button = el("button",null,"metric");
     const tone=isDiscount ? "" : change > 0 ? "positive" : change < 0 ? "negative" : "";
-    button.append(el("span",label),el("strong",shown),el("small",caption,tone));
+    button.append(el("span",label),el("strong",shown),el("small",caption,"metric-change "+tone));
     button.addEventListener("click", () => comparisonDetails(label + " по ресторанам",key,
       isDiscount ? monthly?.restaurants : data.comparisons,value,previous,formatter,diffFormatter,
       isDiscount ? monthly ? periodText(monthly.start,monthly.end) + " / " +
@@ -229,26 +342,89 @@ function showOverview(data) {
     metrics.append(button);
   }
   report.append(metrics);
-  const block = card(null);
-  const heading=el("button","Структура продаж","section-button");
-  const amountRows=el("div"); amountRows.id="channel-amounts";
-  const channelDetail=key => {
-    const item=data.channels?.find(x=>x.key===key);
-    comparisonDetails(channelNames[key] + " по ресторанам",key,data.comparisons,item?.turnover,item?.previous,money,money,baseline);
-  };
+  const block=card(null,"sales-mix");
+  const heading=el("button","Структура продаж","section-button"), banner=el("div",null,"sales-mix-heading");
+  const amountRows=el("div");amountRows.id="channel-amounts";
+  const caption=el("p",null,"muted mix-caption");
+  function channelDetail(key,basis=salesMixBasis){
+    const item=data.channels?.find(x=>x.key===key), counts=basis==="checks";
+    const metric=key+(counts?"_checks":"");
+    const headline=top=>{
+      const cards=el("div",null,"channel-headline");
+      for(const [title,now,before,format] of [
+        ["Товарооборот",item?.turnover,item?.previous,money],["Чеки",item?.checks,item?.previous_checks,checksText],
+      ]){
+        const panel=el("div",null,"channel-metric");
+        panel.append(el("small",title),el("strong",format(now)));
+        if(finite(now)&&finite(before)){
+          const delta=now-before;
+          panel.append(el("small",signed(delta,format)+(before>0?" · "+signed(delta/before,asPercent):""),
+            "metric-change "+(delta<0?"negative":delta>0?"positive":"")));
+        }
+        cards.append(panel);
+      }
+      top.append(cards,basisSwitch(basis,next=>{if(next!==basis){
+        channelDetail(key,next);
+        $("detail-content").querySelector('.mix-switch [aria-pressed=true]')?.focus({preventScroll:true});
+      }}));
+    };
+    comparisonDetails(channelNames[key]+" по ресторанам",metric,data.comparisons,
+      counts?item?.checks:item?.turnover,counts?item?.previous_checks:item?.previous,
+      counts?checksText:money,counts?checksText:money,
+      (data.cutoff_hour==null?"":"Оба дня до "+String(data.cutoff_hour).padStart(2,"0")+":00 МСК · ")+baseline,
+      headline);
+  }
   heading.addEventListener("click",()=>{
     $("channel-choices").replaceChildren(...Object.entries(channelNames).map(([key,name])=>rowButton(name,"",null,()=>channelDetail(key))));
     openModal("channels-dialog");
   });
-  block.append(heading,amountRows);
+  block.append(banner,caption,amountRows);
   function paintChannels() {
-    const current=data.live_today?.channels;
-    const items=period==="1d" && Array.isArray(current) ? current.map(item=>({
-      key:item.type==="Зал" ? "hall" : Object.keys(channelNames).find(k=>channelNames[k]===item.type) || "other",
+    banner.replaceChildren(heading,basisSwitch(salesMixBasis,key=>{
+      salesMixBasis=key;
+      paintChannels();
+      banner.querySelector('[aria-pressed=true]')?.focus({preventScroll:true});
+    }));
+    const counts=salesMixBasis==="checks", current=data.live_today?.channels;
+    const useLive=!counts&&period==="1d"&&Array.isArray(current);
+    const source=useLive ? current.map(item=>({
+      key:item.type==="Зал"?"hall":Object.keys(channelNames).find(k=>channelNames[k]===item.type)||"other",
       amount:item.sales,
-    })) : (data.channels || []).map(item=>({key:item.key,amount:item.turnover}));
-    amountRows.replaceChildren(...items.filter(item=>item.amount && channelNames[item.key]).map(item=>
-      rowButton(channelNames[item.key],money(item.amount),null,()=>channelDetail(item.key))));
+    })) : (data.channels||[]).map(item=>({key:item.key,amount:counts?item.checks:item.turnover}));
+    const total=counts?data.metrics?.checks:useLive?data.live_today.turnover:data.turnover, format=counts?checksText:money;
+    const visible=source.filter(item=>Object.hasOwn(channelNames,item.key)&&(finite(item.amount)&&item.amount!==0||counts&&item.amount==null));
+    amountRows.replaceChildren();
+    const cut=counts&&data.cutoff_hour!=null?" · до "+String(data.cutoff_hour).padStart(2,"0")+":00 МСК":"";
+    const totalKnown=counts?knownCheck(total):finite(total);
+    caption.textContent=totalKnown?(counts?"Всего "+checksText(total):"Оборот "+money(total))+cut:
+      counts?"Общее число чеков не подтверждено"+cut:"";
+    if(!visible.length){
+      amountRows.append(el("p",counts?"Нет данных о чеках по каналам":"Нет продаж в каналах за период","muted"));
+      return;
+    }
+    const sum=visible.reduce((acc,item)=>acc+(item.amount??0),0);
+    const shares=totalKnown&&sum>0&&(counts?sum===total:matchKopecks(sum,total))&&
+      visible.every(item=>counts?knownCheck(item.amount):finite(item.amount)&&item.amount>=0);
+    if(shares){
+      const bar=makeSvg("svg",{viewBox:"0 0 1000 7",preserveAspectRatio:"none","aria-hidden":"true"});
+      bar.classList.add("channel-mix");
+      let edge=0;
+      for(const [i,item] of visible.entries()){
+        const end=i===visible.length-1?1000:edge+1000*item.amount/sum;
+        const segment=makeSvg("rect",{x:edge,width:end-edge,height:7});
+        segment.dataset.channel=item.key;bar.append(segment);edge=end;
+      }
+      amountRows.append(bar);
+    } else if(counts&&totalKnown){
+      amountRows.append(el("p","Доли скрыты: чеки по каналам не сходятся с общим итогом.","muted mix-caption"));
+    }
+    for(const item of visible){
+      const b=rowButton(channelNames[item.key],format(item.amount),null,()=>channelDetail(item.key));
+      b.classList.add("channel-row");b.dataset.channel=item.key;
+      b.querySelector(".chevron")?.remove();
+      b.append(el("small",shares?asPercent(item.amount/sum):"","channel-share"));
+      amountRows.append(b);
+    }
   }
   paintChannels(); data.repaintChannels=paintChannels;
   report.append(block);

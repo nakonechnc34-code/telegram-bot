@@ -1,0 +1,55 @@
+name: Sales iOS simulator
+on:
+  pull_request:
+    paths:
+      - 'ios-sales/**'
+      - '.github/workflows/sales-ios.yml'
+  push:
+    branches: [feat/sales-ios-pilot]
+    paths:
+      - 'ios-sales/**'
+      - '.github/workflows/sales-ios.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 18
+    defaults:
+      run:
+        working-directory: ios-sales
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen
+      - run: xcodegen generate
+      - run: >-
+          xcodebuild -project WokkerSales.xcodeproj -scheme WokkerSales
+          -sdk iphonesimulator -destination 'generic/platform=iOS Simulator'
+          -derivedDataPath .build CODE_SIGNING_ALLOWED=NO build
+      - name: Build unsigned iPhone app
+        run: >-
+          xcodebuild -project WokkerSales.xcodeproj -scheme WokkerSales
+          -configuration Release -sdk iphoneos -destination 'generic/platform=iOS'
+          -derivedDataPath .build-device CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
+          ARCHS=arm64 build
+      - name: Validate and package unsigned IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          app=".build-device/Build/Products/Release-iphoneos/WokkerSales.app"
+          test -d "$app"
+          test "$(xcrun lipo -archs "$app/WokkerSales")" = arm64
+          xcrun vtool -show-build "$app/WokkerSales" | grep -Eq 'platform[[:space:]]+IOS$'
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist")" = ru.wokker.sales
+          mkdir -p dist staging/Payload
+          ditto "$app" staging/Payload/WokkerSales.app
+          (cd staging && zip -qr ../dist/WSales-iPhone-0.1.0-unsigned.ipa Payload)
+          unzip -tq dist/WSales-iPhone-0.1.0-unsigned.ipa
+          (cd dist && shasum -a 256 WSales-iPhone-0.1.0-unsigned.ipa > SHA256SUMS)
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: WSales-iPhone-0.1.0-unsigned
+          path: ios-sales/dist/*
+          if-no-files-found: error
+          retention-days: 14

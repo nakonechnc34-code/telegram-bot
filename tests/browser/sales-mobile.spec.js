@@ -213,7 +213,7 @@ test.describe('iPhone Sales',()=>{
     await page.getByRole('button',{name:'Применить'}).click();
     await expect.poll(()=>calls.at(-1)?.body.restaurant_keys).toEqual(['two']);
     await page.getByRole('button',{name:'Вчера'}).click();
-    await expect(page.getByRole('heading',{name:'Товарооборот',exact:true})).toBeVisible();
+    await expect(page.getByRole('region',{name:'Товарооборот'}).locator('#live-amount')).toBeVisible();
     await page.getByRole('button',{name:'План',exact:true}).click();
     await expect(page.locator('#report').getByRole('button',{name:/^ЦДМ/})).toBeVisible();
     await expect.poll(()=>calls.at(-1)?.view).toBe('plans');

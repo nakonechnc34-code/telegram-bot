@@ -70,14 +70,17 @@ test('CONTROL portal mobile uses the common session and has a visible return lin
    requests.push([endpoint,req.headers()['x-wokker-portal'],req.headers().authorization]);
    if(endpoint==='/api/control/me')return r.fulfill({json:{full_name:'Тестовый HR',position:'HR'}});
    if(endpoint==='/api/control/checks')return r.fulfill({json:{checks:[]}});
+   if(endpoint==='/api/control/tasks')return r.fulfill({json:{tasks:[],user_id:1}});
    return r.fulfill({status:403,json:{}});
  });
  await page.goto('/control/portal-mobile');
  await expect(page.getByRole('heading',{name:'Результаты проверок'})).toBeVisible();
  await expect(page.getByRole('link',{name:'Вернуться на портал'})).toHaveAttribute('href','/');
  await expect(page.locator('#login')).toBeHidden();
+ await expect(page.getByRole('button',{name:'Открыть задачи'})).toBeVisible();
  expect(requests).toEqual([
    ['/api/control/me','control-mobile',undefined],['/api/control/checks','control-mobile',undefined],
+   ['/api/control/tasks','control-mobile',undefined],
  ]);
 });
 

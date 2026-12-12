@@ -245,7 +245,7 @@ test.describe('iPhone Sales',()=>{
     await page.getByRole('button',{name:'Структура продаж',exact:true}).click();
     await expect(page.locator('#channels-dialog').getByRole('button',{name:/^Киоск/})).toBeVisible();
     await page.locator('#channels-dialog').getByRole('button',{name:/^Доставка/}).click();
-    await expect(dialog.getByRole('heading')).toHaveText('Доставка по ресторанам');
+    await expect(dialog.getByRole('heading',{level:2})).toHaveText('Доставка по ресторанам');
     await expect(dialog.getByRole('row',{name:/Беляево/})).toContainText(/950/);
     await dialog.getByRole('button',{name:'Закрыть'}).click();
     await page.getByRole('button',{name:/Скидки.*5,2/}).click();

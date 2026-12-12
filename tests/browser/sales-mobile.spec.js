@@ -147,7 +147,7 @@ test.describe('iPhone Sales',()=>{
     }}}));
     await page.goto('/sales/mobile');
     await page.locator('nav').getByRole('button',{name:'План',exact:true}).click();
-    await expect(page.getByRole('heading',{name:'По компании'})).toBeVisible();
+    await expect(page.getByRole('button',{name:/^По компании/})).toBeVisible();
     await expect(page.getByRole('progressbar')).toHaveCount(3);
     await expect(page.getByText('Темп дневного плана',{exact:true})).toHaveCount(0);
     await expect(page.getByText('Факт и план на одну и ту же минуту · МСК',{exact:true})).toHaveCount(0);
@@ -232,11 +232,49 @@ test.describe('iPhone Sales',()=>{
     await expect(page.getByRole('button',{name:/К прошлой неделе/})).toBeVisible();
   });
 
-  test('direct plan and rating controls, company not clickable, and sort in both directions',async ({page})=>{
+  test('plan bands use exact boundaries and touch does not leave a focus outline',async ({page})=>{
+    await mockSales(page);
+    const amounts=[['Ниже',9799],['Граница 98',9800],['Почти',9999],['Граница 100',10000],['Сверх',10300],['Нет плана',0]];
+    await page.route('**/api/portal/sales/plans',route=>route.fulfill({json:{data:{
+      days:1,hall_configured:true,restaurants:amounts.map(([name,actual],i)=>({
+        key:String(i),name,actual,plan:i===5 ? null : 10000,actual_days:1,plan_days:i===5 ? 0 : 1
+      }))
+    }}}));
+    await page.goto('/sales/mobile');
+    const tab=page.locator('nav').getByRole('button',{name:'План',exact:true});
+    await tab.tap();
+    await expect(page.locator('html')).toHaveAttribute('data-sales-touch','');
+    expect(await tab.evaluate(el=>getComputedStyle(el).webkitTapHighlightColor)).toBe('rgba(0, 0, 0, 0)');
+    const card=name=>page.locator('.restaurant-card').filter({has:page.getByRole('button',{name:new RegExp('^'+name+' ')})});
+    for(const [name,band] of [['Ниже','red'],['Граница 98','amber'],['Почти','amber'],['Граница 100','green'],['Сверх','green']]){
+      await expect(card(name).locator('progress')).toHaveClass('plan-'+band);
+      await expect(card(name).locator('.chevron')).toHaveCount(0);
+    }
+    await expect(card('Почти')).toContainText('99,9');
+    await expect(card('Нет плана').locator('progress')).toHaveCount(0);
+    await page.locator('.plan-company button').tap();
+    const modal=page.getByRole('dialog',{name:'По компании'});
+    await expect(modal.getByText('Сравнение: 5 из 6 ресторанов')).toBeVisible();
+    const close=modal.getByRole('button',{name:'Закрыть',exact:true});
+    expect(await close.evaluate(el=>getComputedStyle(el).outlineStyle)).toBe('none');
+    await page.keyboard.press('Tab');
+    await expect(page.locator('html')).not.toHaveAttribute('data-sales-touch','');
+    await close.focus();
+    expect(await close.evaluate(el=>getComputedStyle(el).outlineStyle)).toBe('solid');
+    await close.tap();
+    await expect(modal).toBeHidden();
+  });
+
+  test('direct plan and rating controls, company breakdown, and sort in both directions',async ({page})=>{
     const calls=await mockSales(page);await page.goto('/sales/mobile');
     await page.locator('nav').getByRole('button',{name:'План',exact:true}).click();
-    await expect(page.getByRole('heading',{name:'По компании'})).toBeVisible();
-    await expect(page.locator('.plan-company button')).toHaveCount(0);
+    await expect(page.getByRole('button',{name:/^По компании/})).toBeVisible();
+    await page.locator('.plan-company button').click();
+    const company=page.getByRole('dialog',{name:'По компании'});
+    await expect(company).toBeVisible();
+    await expect(company.getByText('Сравнение: 2 из 2 ресторанов')).toBeVisible();
+    await company.getByRole('button',{name:'Закрыть',exact:true}).click();
+    await expect(company).toBeHidden();
     for(const [label,value] of [['Зал','hall'],['Все каналы','all']]) {
       await page.getByRole('button',{name:label,exact:true}).click();
       await expect.poll(()=>calls.at(-1)?.body.channel).toBe(value);

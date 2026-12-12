@@ -25,6 +25,13 @@ const tabDates = {};
 const channelNames = {hall:"Касса", delivery:"Доставка", app:"Приложение", kiosk:"Киоск", other:"Не распределено"};
 const navState = (view = mode, modal = null) => ({salesView:view,salesModal:modal});
 history.replaceState(navState(), "");
+document.addEventListener("pointerdown", event=>{
+  if (event.pointerType === "touch") document.documentElement.dataset.salesTouch = "";
+  else delete document.documentElement.dataset.salesTouch;
+}, {capture:true, passive:true});
+document.addEventListener("keydown", event=>{
+  if (event.key === "Tab" || event.key.startsWith("Arrow")) delete document.documentElement.dataset.salesTouch;
+}, true);
 function openModal(id) {
   const prior=document.querySelector("dialog[open]");
   if (prior) {
@@ -88,13 +95,15 @@ function details(title, build, restaurant = false) {
   $("details").querySelector("[data-close]").textContent=restaurant ? "‹" : "Закрыть";
   if (!$("details").open) openModal("details");
 }
-function rowButton(title, value, note, action) {
+function rowButton(title, value, note, action, showChevron = true) {
   const button = el("button", null, "row-button"), label = el("span", null, "row-label");
   button.type = "button";
   label.append(el("strong", title));
   if (note) label.append(el("small", note));
-  button.append(label, el("strong", value), el("span", "›", "chevron"));
-  button.querySelector(".chevron").setAttribute("aria-hidden", "true");
+  button.append(label, el("strong", value));
+  if (showChevron) {
+    const chevron=el("span","›","chevron"); chevron.setAttribute("aria-hidden","true"); button.append(chevron);
+  }
   button.addEventListener("click", action);
   return button;
 }
@@ -448,17 +457,29 @@ function planValues(row,data,configured) {
   return {plan,fact,ratio:configured && complete && plan > 0 ? fact/plan : null,
     shown:configured ? (data.intraday && pace.actual != null ? pace.actual : row.actual) : null};
 }
-function planCard(title, value, note, action) {
-  const node = card(null,"restaurant-card");
-  if (action) node.append(rowButton(title,money(value.shown),null,action));
-  else { node.classList.add("plan-company");node.append(el("h2",title),el("strong",money(value.shown),"company-amount")); }
+function planTone(ratio) {
+  return ratio>=1 ? "plan-green" : ratio>=.98 ? "plan-amber" : "plan-red";
+}
+function planPercent(ratio) {
+  // Avoid displaying 98% or 100% in the lower band due to decimal rounding.
+  if (ratio<1 && ratio>=.9995) return asPercent(.999);
+  if (ratio<.98 && ratio>=.9795) return asPercent(.979);
+  return asPercent(ratio);
+}
+function planCard(title, value, note, action, company = false) {
+  const node=card(null,company ? "restaurant-card plan-company" : "restaurant-card");
+  const button=rowButton(title,money(value.shown),company ? "Подробнее" : null,action,false);
+  button.setAttribute("aria-haspopup","dialog");
+  node.append(button);
   if (value.ratio != null) {
     const progress = el("progress"); progress.max=1; progress.value=Math.max(0,Math.min(value.ratio,1));
-    progress.setAttribute("aria-label", "Выполнение плана: " + asPercent(value.ratio));
-    const cls = value.ratio >= 1 ? "positive" : "negative";
+    const pct=planPercent(value.ratio), cls=planTone(value.ratio);
+    progress.setAttribute("aria-label","Выполнение плана: "+pct);
     progress.className=cls;
     node.append(progress);
-    line(node,asPercent(value.ratio) + " плана",signed(value.fact - value.plan,money),cls);
+    const summary=el("div",null,"line plan-summary");
+    summary.append(el("strong",pct+" плана",cls),el("strong",signed(value.fact-value.plan,money),cls));
+    node.append(summary);
   } else node.append(el("p",note,"muted"));
   $("report").append(node);
 }
@@ -474,12 +495,26 @@ function showPlans(data) {
   const observed=items.filter(({value})=>value.shown!=null);
   const sum=(rows,key)=>rows.reduce((total,row)=>total+row.value[key],0);
   const plan=sum(comparable,"plan"), fact=sum(comparable,"fact"), hasPair=plan>0 && comparable.length>0;
-  planCard(selected ? "По выбранным ресторанам" : "По компании",
-    {shown:hasPair ? fact : observed.length ? sum(observed,"shown") : null,plan,fact,ratio:hasPair ? fact/plan : null},
-    hasPair && comparable.length<items.length ? "Сравнение: "+comparable.length+" из "+items.length+" ресторанов" : "Нет сопоставимого плана");
-  if (hasPair && comparable.length<items.length) {
-    document.querySelector(".plan-company").append(el("p","Сравнение: "+comparable.length+" из "+items.length+" ресторанов","muted"));
-  }
+  const title=selected ? "По выбранным ресторанам" : "По компании";
+  const ratio=hasPair ? fact/plan : null, shown=hasPair ? fact : observed.length ? sum(observed,"shown") : null;
+  const coverage="Сравнение: "+comparable.length+" из "+items.length+" ресторанов";
+  const noPlan=configured ? "Нет сопоставимого плана" : "Канал «Зал» не настроен";
+  planCard(title,{shown,plan,fact,ratio},noPlan,()=>details(title,box=>{
+    const d=periodDates();
+    box.append(el("p",periodText(d.date_from,d.date_to)+" · "+(isHall?"Зал":"Все каналы"),"muted"));
+    line(box,"Факт",money(shown));
+    line(box,data.intraday ? "План к этому времени" : "План",money(hasPair ? plan : null));
+    if (hasPair) {
+      line(box,"Выполнение",planPercent(ratio),planTone(ratio));
+      line(box,"Разница",signed(fact-plan,money),planTone(ratio));
+    } else box.append(el("p",noPlan,"muted"));
+    box.append(el("p",coverage,"muted"));
+    const list=el("section",null,"plan-company-points");
+    list.append(el("h3","Рестораны"));
+    for (const {row,value} of items) line(list,row.name,planPercent(value.ratio),value.ratio==null ? "muted" : planTone(value.ratio));
+    box.append(list);
+  }),true);
+  if (hasPair && comparable.length<items.length) document.querySelector(".plan-company").append(el("p",coverage,"muted"));
   for (const {row,value} of items) {
     const note=!configured ? "Канал «Зал» не настроен" : row.plan==null ? "План не задан" : row.plan===0 ? "План равен нулю" :
       data.intraday && (row.pace?.history_days ?? 0)<2 ? "История: "+(row.pace?.history_days ?? 0)+" из 3 · нужно 2" :
@@ -490,7 +525,7 @@ function showPlans(data) {
       if (data.intraday && pace?.as_of) box.append(el("h3","На "+pace.as_of+" МСК"));
       line(box,"Факт",money(value.shown));
       line(box,data.intraday ? "План к этому времени" : "План",money(value.plan));
-      if (value.ratio != null) line(box,"Выполнение",asPercent(value.ratio));
+      if (value.ratio != null) line(box,"Выполнение",planPercent(value.ratio),planTone(value.ratio));
       else box.append(el("p",note,"muted"));
       if (data.intraday) line(box,"План на день",money(row.plan));
       if (data.intraday && pace?.hourly_plan?.some(amount=>amount>0)) hourlyPlan(box,pace);
@@ -498,7 +533,7 @@ function showPlans(data) {
       box.append(detail);
       detail.append(el("p","Загружаем чеки и каналы…","muted"));
       void restaurantBreakdown(detail,row.key,d,isHall);
-    },true));
+    }));
   }
 }
 function hourlyPlan(box,pace) {

@@ -105,7 +105,8 @@ class Fixture(BaseHTTPRequestHandler):
         else:
             self.send(401, {'error': 'invalid_credentials'})
 
-def run_ui(adb):
+def run_ui(adb, normal_dock=False):
+    viewport = 390 if normal_dock else 320
     def shell(*args):
         return sp.check_output([adb, 'shell', *args], timeout=30)
 
@@ -130,7 +131,7 @@ def run_ui(adb):
             for n in visible:
                 if label.casefold() in (n.get('text', '').casefold(), n.get('content-desc', '').casefold()):
                     a, b, c, d = bounds(n)
-                    assert 0 <= a < c <= 320 and b < d, (label, (a, b, c, d))
+                    assert 0 <= a < c <= viewport and b < d, (label, (a, b, c, d))
                     return n
             if scroll_login:
                 scroller = next((n for n in visible if n.get('class') == 'android.widget.ScrollView'), None)
@@ -159,6 +160,31 @@ def run_ui(adb):
     def sign_out():
         tap('Выйти из Wokker'); tap('Выйти'); lookup('Вход для сотрудников')
 
+    def dock(active):
+        controls = ('Сводка','План','Рейтинг','Ещё')
+        state = {n.get('content-desc'): n for n in nodes() if n.get('content-desc') in controls}
+        assert set(state)==set(controls), list(state)
+        slots=[bounds(state[label]) for label in controls]
+        widths=[right-left for left,_,right,_ in slots]
+        assert max(widths)-min(widths)<=1, slots
+        assert all(bottom-top>=51 for _,top,_,bottom in slots), slots
+        assert slots[0][0]==17 and slots[-1][2]==viewport-17, slots
+        assert all(slots[i+1][0]-slots[i][2]==2 for i in range(3)), slots
+        assert all(state[label].get('selected') == str(label==active).lower() for label in controls), {label: state[label].get('selected') for label in controls}
+        assert all(state[label].get('class') == 'android.widget.Button' and state[label].get('clickable') == 'true' for label in controls)
+
+    if normal_dock:
+        sign_in('fixture12'); tap('Sales'); lookup('W | Sales'); dock('Сводка')
+        tap('План'); dock('План')
+        tap('Рейтинг'); dock('Рейтинг')
+        tap('Ещё'); lookup('Аккаунт'); dock('Ещё')
+        assert all(n.get('text') != 'Выйти из Sales' for n in nodes())
+        tap('Вернуться на портал'); lookup('Разделы')
+        tap('Sales'); dock('Сводка')
+        shell('input','keyevent','4'); lookup('Разделы'); sign_out()
+        print('PASS: 390 dp / 100% font dock geometry, tab states, accessibility and navigation')
+        return
+
     # First launch at 320 dp/150%: hint text, accessible native fields and visible CTA.
     lookup('Вход для сотрудников')
     assert lookup('Рабочий логин').get('class') == 'android.widget.EditText'
@@ -176,7 +202,7 @@ def run_ui(adb):
     lookup('Пароль')  # Password must be cleared upon failure.
     sign_in('dem01' if real else 'fixture12')
     assert all(n.get('text') not in ('Админ-панель','Личный кабинет','Заказы') for n in nodes())
-    tap('Sales')
+    tap('Sales'); dock('Сводка')
     if real:
         tap('Вчера')
         lookup('Товарооборот')
@@ -207,7 +233,7 @@ def run_ui(adb):
         lookup('QA Север')
         tap('Рейтинг'); lookup('QA Север'); tap('Сводка')
         tap('QA Север'); tap('Выбрать все'); tap('Применить'); lookup('Все рестораны')
-    tap('Рейтинг'); lookup('Цель на ресторан')
+    tap('Рейтинг'); lookup('Цель на ресторан'); dock('Рейтинг')
     if real:
         lookup('8 шт.')
     else:
@@ -236,8 +262,16 @@ def run_ui(adb):
         tap('Точка А'); lookup('Распределение плана по часам'); tap('Закрыть')
         tap('Вчера')
     tap('Точка А'); lookup('Каналы продаж'); tap('Закрыть')
-    tap('Ещё'); tap('Выйти из Sales'); tap('Отмена'); lookup('Аккаунт')
-    tap('Выйти из Sales'); tap('Выйти'); lookup('Разделы')
+    assert all(n.get('text') != 'Вернуться на портал' for n in nodes())
+    tap('Ещё'); lookup('Аккаунт'); dock('Ещё')
+    assert all(n.get('text') != 'Выйти из Sales' for n in nodes())
+    tap('Вернуться на портал'); lookup('Разделы')
+    lookup('Выйти из Wokker')
+    tap('Sales'); lookup('W | Sales')
+    tap('Свои даты'); lookup('Предыдущий месяц')
+    shell('input','keyevent','4'); lookup('W | Sales')
+    assert all(n.get('content-desc') != 'Предыдущий месяц' for n in nodes())
+    shell('input','keyevent','4'); lookup('Разделы')
     tap('Sales'); lookup('W | Sales')
     if not real:
         tap('Сегодня'); lookup('Последнее обновление: 15:20 МСК')
@@ -257,7 +291,7 @@ def run_ui(adb):
         lookup('Последнее обновление: 15:21 МСК')
         assert any(re.sub(r'\s+', '', n.get('text','')) == '65000₽' for n in nodes())
         lookup('Открыть график товарооборота')
-    tap('Вернуться на портал'); sign_out()
+    tap('Ещё'); tap('Вернуться на портал'); sign_out()
     if real:
         sign_in('dem02')
         lookup('Для этой учётной записи нет подключённых разделов.')
@@ -269,4 +303,4 @@ if __name__ == '__main__':
     if sys.argv[1] == 'server':
         HTTPServer(('127.0.0.1', PORT), Fixture).serve_forever()
     else:
-        run_ui(sys.argv[2])
+        run_ui(sys.argv[2], sys.argv[1] == 'dock')

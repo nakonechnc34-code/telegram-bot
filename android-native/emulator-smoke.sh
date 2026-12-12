@@ -63,4 +63,10 @@ python3 "$source_dir/tests/emulator_fixture.py" ui "$adb"
 
 if [[ "${NATIVE_CI_POSTGRES:-0}" == 1 ]]; then
   python3 -c 'import os, psycopg2; conn=psycopg2.connect(os.environ["DATABASE_URL"]); cur=conn.cursor(); cur.execute("SELECT COUNT(*) FROM web_sessions"); assert cur.fetchone()==(0,), "Native logout did not remove the sessions"'
+else
+  "$adb" shell am force-stop ru.wokker.nativepilot
+  "$adb" shell wm size 390x844
+  "$adb" shell settings put system font_scale 1.0
+  "$adb" shell am start -n ru.wokker.nativepilot/.MainActivity
+  python3 "$source_dir/tests/emulator_fixture.py" dock "$adb"
 fi

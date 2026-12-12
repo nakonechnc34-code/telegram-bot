@@ -278,7 +278,9 @@ public final class MainActivity extends Activity {
         heading.addView(back,new LinearLayout.LayoutParams(-2,-2));add(body,heading,0);
         if(tab==3){LinearLayout item=card(WHITE);label(item,"Аккаунт",15,0,true);
             label(item,"Права и рестораны назначает администратор WOKKER.",13,7,false);
-            add(item,btn("Вернуться на главную Wokker",false,this::home),7);add(body,item,14);return;}
+            add(item,btn("Выйти из Sales",false,()->showSalesDialog(new AlertDialog.Builder(this)
+                .setTitle("Выйти из Sales?").setNegativeButton("Отмена",null)
+                .setPositiveButton("Выйти",(d,w)->home()).create())),7);add(body,item,14);return;}
         Button[] choices=new Button[4];for(int i=0;i<4;i++){final int pick=i;choices[i]=btn(PilotFilters.PERIOD_LABELS[i],periods[tab].period==i,()->{periods[tab].period=pick;loadReport();});}
         buttons(body,7,choices);
         Button filter=btn(restaurantsLabel(),false,this::directory);filter.setEnabled(!busy);
@@ -301,26 +303,23 @@ public final class MainActivity extends Activity {
         if(value==null)return "—";NumberFormat f=NumberFormat.getNumberInstance(RU);f.setMaximumFractionDigits(1);return f.format(value);
     }
     private String money(Double value){return value==null?"—":number(value)+" ₽";}
-    private Double percent(JSONObject row,boolean today){
-        JSONObject pace=PilotData.obj(row,"pace");
-        if(!today){int days=report.optInt("days",-1);
-            if(days<1||row.optInt("plan_days")!=days||row.optInt("actual_days")!=days)return null;}
-        else if(!pace.optString("as_of").matches("([01][0-9]|2[0-3]):[0-5][0-9]")||pace.optInt("history_days")<2)return null;
-        Double plan=today?PilotData.value(pace,"plan_to_now"):PilotData.value(row,"plan");
-        Double fact=today?PilotData.value(pace,"actual"):PilotData.value(row,"actual");
-        return plan!=null&&plan>0&&fact!=null?fact/plan*100:null;
-    }
     private void plans(LinearLayout body){
-        boolean today=report.optBoolean("intraday");List<JSONObject> listing=rows(PilotData.array(report,"restaurants"));
-        if(kitchen.equals("hall")&&!report.optBoolean("hall_configured")){label(body,"Канал «Зал» не настроен.",14,9,false);return;}
-        listing.sort((a,b)->Comparator.nullsLast(Comparator.<Double>reverseOrder()).compare(percent(a,today),percent(b,today)));
-        for(JSONObject row:listing){
-            Double ratio=percent(row,today), live=PilotData.value(PilotData.obj(row,"pace"),"actual");LinearLayout card=card(WHITE);
-            label(card,row.optString("name","Ресторан"),15,0,true);
-            label(card,money(today&&live!=null?live:PilotData.value(row,"actual")),20,3,true);
-            label(card,ratio==null?"Нет сопоставимого плана":number(ratio)+"% плана",13,3,false);add(body,card,8);
-        }
-        if(listing.isEmpty())label(body,"Нет данных по ресторанам за выбранный период.",14,9,false);
+        new SalesPlans(this,report,periods[1],!selected.isEmpty(),"hall".equals(kitchen)).draw(body);
+    }
+    void loadPlanBreakdown(AlertDialog owner,String key,LocalDate from,LocalDate to,
+                           java.util.function.Consumer<JSONObject> ready,Runnable unavailable){
+        if(!active()||!grant||key.isEmpty()){unavailable.run();return;}
+        boolean isToday=from.equals(to)&&from.equals(LocalDate.now(PilotFilters.MSK));
+        String access=token;
+        run(()->{
+            JSONObject input=new JSONObject().put("mobile_summary",true).put("channel","all")
+                .put("restaurant_key",key).put("period",isToday?"1d":"custom");
+            if(!isToday)input.put("date_from",from.toString()).put("date_to",to.toString());
+            return read(NativeHttp.Route.OVERVIEW,access,input);
+        },body->{if(popup==owner&&owner.isShowing())ready.accept(body);},error->{
+            if(code(error)==401||code(error)==403){owner.dismiss();reportFailure(error);}
+            else if(popup==owner&&owner.isShowing())unavailable.run();
+        });
     }
     private void rating(LinearLayout body){
         if(!report.optBoolean("configured")){label(body,"Категория не настроена в Sales.",14,9,false);return;}

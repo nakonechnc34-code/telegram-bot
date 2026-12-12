@@ -1,4 +1,5 @@
 """Synthetic fixtures only. No production host, credentials or signed release artifact."""
+import datetime
 import json
 import os
 import re
@@ -8,6 +9,7 @@ import time
 import xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import urlparse
+from zoneinfo import ZoneInfo
 
 ROOT = '/api/wokker/native/v1'
 TOKEN = 'wn1.1780000000.' + 'A' * 43
@@ -25,7 +27,7 @@ class Fixture(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def report(self, command):
+    def report(self, command, payload=None):
         if not type(self).enabled or self.headers.get('Authorization') != 'Bearer ' + TOKEN:
             self.send(401, {'error': 'unauthorized'})
             return
@@ -39,11 +41,16 @@ class Fixture(BaseHTTPRequestHandler):
                             'timeline': [{'label': '13:00', 'actual': 30000, 'previous': 25000},
                                          {'label': '14:00', 'actual': 32000, 'previous': 28000}],
                             'channels': [{'key': 'hall', 'turnover': 62000, 'checks': 20}],
+                            'comparisons': [{'name': 'Точка А', 'current': {'hall': 62000, 'checks': 20}}],
                             'metrics': {'checks': 20, 'avg_check': 3100}})
         elif command == 'sales/plans':
-            self.send(200, {'success': True, 'data': {'intraday': False, 'days': 1, 'hall_configured': True,
-                            'restaurants': [{'name': 'Точка А', 'actual': 200, 'plan': 400,
-                                             'actual_days': 1, 'plan_days': 1}]}})
+            day = datetime.datetime.now(ZoneInfo('Europe/Moscow')).date().isoformat()
+            today = (payload or {}).get('date_from') == day
+            self.send(200, {'success': True, 'data': {'intraday': today, 'days': 1, 'hall_configured': True,
+                            'restaurants': [{'key': 'a', 'name': 'Точка А', 'actual': 200, 'plan': 400,
+                                             'actual_days': 1, 'plan_days': 1,
+                                             'pace': {'as_of': '13:20', 'history_days': 3, 'actual': 200, 'plan_to_now': 400,
+                                                      'hourly_plan': [0]*12 + [200, 200] + [0]*10}}]}})
         elif command == 'sales/rating':
             self.send(200, {'configured': True, 'period_goal': 8,
                             'rows': [{'name': 'Точка А', 'quantity': 7}, {'name': 'Точка Б', 'quantity': None}]})
@@ -64,9 +71,9 @@ class Fixture(BaseHTTPRequestHandler):
         if path == 'sales/overview' and payload.get('period') == 'custom':
             start, end = payload.get('date_from', ''), payload.get('date_to', '')
             assert start.endswith('-01') and end.endswith('-02') and start[:7] == end[:7], payload
-            self.report(path)
+            self.report(path, payload)
         elif path != 'login':
-            self.report(path)
+            self.report(path, payload)
         elif payload == {'login': 'fixture12', 'password': 'testOnly42'}:
             type(self).enabled = True
             self.send(200, {'access_token': TOKEN, 'token_type': 'Bearer', 'expires_in': 43200})
@@ -164,8 +171,14 @@ def run_ui(adb):
     if real:
         tap('Вчера')
         lookup('77,5% плана')
-    lookup('Точка А')
-    tap('Вернуться на портал'); sign_out()
+    tap('По компании'); lookup('Сравнение: 1 из 1 ресторанов'); tap('Закрыть')
+    if not real:
+        tap('Точка А'); lookup('Распределение плана по часам'); tap('Закрыть')
+        tap('Вчера')
+    tap('Точка А'); lookup('Каналы продаж'); tap('Закрыть')
+    tap('Ещё'); tap('Выйти из Sales'); tap('Отмена'); lookup('Аккаунт')
+    tap('Выйти из Sales'); tap('Выйти'); lookup('Разделы')
+    tap('Sales'); tap('Вернуться на портал'); sign_out()
     if real:
         sign_in('dem02')
         lookup('Для этой учётной записи нет подключённых разделов.')

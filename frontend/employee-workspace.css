@@ -31,3 +31,8 @@ dt{font-size:12px;color:var(--muted)}dd{margin:1px 0 0;font-weight:640}dd a,.rea
 .profile-card details summary{min-height:44px;padding:9px 0;cursor:pointer;font-weight:680}.profile-card details li{margin:6px 0}.profile-card details ul{padding-left:20px}
 .table-scroll{max-width:100%;overflow:auto}.table-scroll table{border-collapse:collapse;min-width:100%}.table-scroll th,.table-scroll td{padding:7px 9px;border:1px solid var(--line);text-align:left;overflow-wrap:anywhere}
 @media(min-width:650px){main{padding-top:15px}.feature{padding-right:135px}.feature .art{width:96px;height:100px;right:20px}.reading,.profile-card,.contact{padding:18px}.actions{grid-template-columns:1.5fr 1fr}}
+
+.profile-account{display:grid;gap:8px}
+.profile-account button{font:inherit;cursor:pointer;color:var(--red,#932435);justify-self:start;min-height:44px}
+.profile-account button:disabled{opacity:.65;cursor:default}
+.profile-account .meta:empty{display:none}

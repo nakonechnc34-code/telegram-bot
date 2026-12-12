@@ -201,13 +201,13 @@ test.describe('iPhone Sales',()=>{
     await page.route('**/api/portal/launch', async route => {
       expect(route.request().method()).toBe('POST');
       expect([...new URLSearchParams(route.request().postData() || '')]).toEqual([['destination','/sales/mobile']]);
-      await route.fulfill({status:303,headers:{location:'/sales/mobile'}});
+      // WebKit's test router cannot fulfill an intercepted request with a 303.
+      // Real HTTP 303 behavior is covered in the portal integration tests.
+      await route.fulfill({contentType:'text/html',
+        body:'<!doctype html><meta http-equiv="refresh" content="0;url=/sales/mobile">'});
     }, {times:1});
     await link.click();
     await expect(page).toHaveURL(/\/sales\/mobile$/);
-    // The test router intercepts only the first URL in a redirect chain.
-    // Load the menu fixture separately after verifying the navigation URL.
-    await page.goto('/sales/mobile');
     await expect(page.getByRole('link',{name:/Вернуться на портал/})).toBeVisible();
     await expect(page.getByRole('heading',{name:'Товарооборот сейчас'})).toHaveCount(0);
     await expect(page.getByRole('region',{name:'Товарооборот'}).locator('#live-amount')).toBeVisible();

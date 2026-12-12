@@ -75,6 +75,7 @@ from routes.schedule import routes as schedule_routes
 from routes.procurement import routes as procurement_routes
 from routes.portal_pilot import primary_portal_page, register_portal_pilot
 from routes.portal_original import employee_document, original_document, retire_pilot_documents
+from routes.portal_launch import browser_portal_gate, launch_module
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
@@ -639,6 +640,7 @@ app = web.Application(
         api_rate_middleware,
         gzip_middleware,
         security_headers_middleware,
+        browser_portal_gate,
         retire_pilot_documents,
     ],
     client_max_size=20 * 1024 * 1024,
@@ -663,6 +665,7 @@ app.add_routes(schedule_routes)
 app.add_routes(procurement_routes)
 
 register_portal_pilot(app)
+app.router.add_post('/api/portal/launch', launch_module)
 
 app.router.add_get("/", handle_index)
 app.router.add_get("/employer", employee_document)

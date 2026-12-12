@@ -29,6 +29,9 @@ _MOBILE_ASSETS = {
 _ASSETS = {
     "/portal-pilot": ("portal-pilot.html", "text/html"),
     "/portal-pilot.css": ("portal-pilot.css", "text/css"),
+    "/portal-module-launch.js": ("portal-module-launch.js", "application/javascript"),
+    "/portal-module.css": ("portal-module.css", "text/css"),
+    "/portal-module.js": ("portal-module.js", "application/javascript"),
     "/portal-pilot.js": ("portal-pilot.js", "application/javascript"),
     "/employee-workspace.css": ("employee-workspace.css", "text/css"),
     "/employee-workspace.js": ("employee-workspace.js", "application/javascript"),

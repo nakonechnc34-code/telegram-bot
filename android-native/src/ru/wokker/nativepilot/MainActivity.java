@@ -10,7 +10,6 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
-import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
@@ -228,10 +227,18 @@ public final class MainActivity extends Activity {
         }
     }
     private void render(){
+        getWindow().setStatusBarColor(token==null?LoginScreen.PAPER:PAPER);
+        getWindow().setNavigationBarColor(token==null?LoginScreen.BASE:PAPER);
+        getWindow().setSoftInputMode(token==null?WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE:
+            WindowManager.LayoutParams.SOFT_INPUT_ADJUST_UNSPECIFIED);
+        if(token==null){
+            setContentView(new LoginScreen(this).create(busy,status,this::signIn));
+            return;
+        }
         ScrollView root=new ScrollView(this);root.setBackgroundColor(PAPER);root.setFillViewport(true);
         LinearLayout body=col();body.setPadding(dp(16),dp(10),dp(16),dp(22));root.addView(body);
         body.setFocusableInTouchMode(true);body.requestFocus();
-        if(token==null)loginPage(body);else if(sales&&grant)salesPage(body);else homePage(body);
+        if(sales&&grant)salesPage(body);else homePage(body);
         if(!status.isEmpty())label(body,status,14,9,false);
         setContentView(root);
     }
@@ -242,18 +249,6 @@ public final class MainActivity extends Activity {
         LinearLayout caption=col();caption.setPadding(dp(9),0,0,0);
         label(caption,"Wokker",23,0,true);label(caption,"Корпоративная система сети ресторанов",11,2,false);
         row.addView(caption,new LinearLayout.LayoutParams(0,-2,1));add(body,row,0);
-    }
-    private void loginPage(LinearLayout body){
-        brand(body);label(body,"Вход для сотрудников",24,15,true);
-        EditText login=new EditText(this), pass=new EditText(this);
-        login.setSingleLine(true);login.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
-        login.setHint("Рабочий логин");login.setContentDescription("Рабочий логин");
-        pass.setSingleLine(true);pass.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        pass.setHint("Рабочий пароль");pass.setContentDescription("Рабочий пароль");
-        for(EditText field:new EditText[]{login,pass}){field.setSaveEnabled(false);field.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);field.setEnabled(!busy);add(body,field,7);}
-        Button enter=btn("Войти",true,()->{
-            String value=pass.getText().toString();pass.getText().clear();signIn(login.getText().toString(),value);
-        });enter.setEnabled(!busy);add(body,enter,10);
     }
     private void homePage(LinearLayout body){
         brand(body);label(body,"Разделы",24,15,true);

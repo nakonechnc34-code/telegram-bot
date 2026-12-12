@@ -113,6 +113,19 @@ def run_ui(adb):
     def sign_out():
         tap('Выйти из Wokker'); tap('Выйти'); lookup('Вход для сотрудников')
 
+    # First launch at 320 dp/150%: hint text, accessible native fields and visible CTA.
+    lookup('Вход для сотрудников')
+    assert lookup('Рабочий логин').get('class') == 'android.widget.EditText'
+    assert lookup('Рабочий пароль').get('password') == 'true'
+    lookup('Логин'); lookup('Пароль')
+    tap('Войти'); lookup('Укажите рабочий логин и пароль.')
+
+    # Wrong credentials reach the existing API; the same form allows retry.
+    tap('Рабочий логин'); shell('input','text','nobody01')
+    tap('Рабочий пароль'); shell('input','text','incorrect123')
+    shell('input','keyevent','4')
+    tap('Войти'); lookup('Проверьте рабочий логин и пароль.')
+    lookup('Пароль')  # Password must be cleared upon failure.
     sign_in('dem01' if real else 'fixture12')
     assert all(n.get('text') not in ('Админ-панель','Личный кабинет','Заказы') for n in nodes())
     tap('Sales')

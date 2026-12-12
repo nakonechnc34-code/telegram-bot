@@ -303,6 +303,36 @@ test.describe('iPhone Sales',()=>{
     }
   });
 
+  test('check shares ignore prior-only channels and distinguish missing coverage from a mismatch',async ({page})=>{
+    await mockSales(page);
+    let response='complete';
+    await page.route('**/api/portal/sales/overview',route=>route.fulfill({json:{
+      turnover:1000,previous_turnover:900,has_data:true,restaurants:[],metrics:{checks:10},
+      channels:[
+        {key:'hall',turnover:700,checks:response==='missing'?null:7},
+        {key:'delivery',turnover:300,checks:response==='complete'?3:response==='mismatch'?2:null},
+        {key:'kiosk',turnover:null,checks:null,previous:20,previous_checks:1},
+      ],
+    }}));
+    await page.goto('/sales/mobile');
+    const checks=page.getByRole('button',{name:'По чекам',exact:true});
+    await checks.click();
+    const mix=page.locator('.sales-mix');
+    await expect(mix.locator('.channel-mix')).toHaveCount(1);
+    await expect(mix.getByText('Киоск',{exact:true})).toHaveCount(0);
+    for(const [kind,hint] of [
+      ['partial','Доли скрыты: не по всем каналам есть число чеков.'],
+      ['missing','Нет данных о числе чеков по каналам.'],
+      ['mismatch','Доли скрыты: чеки по каналам не сходятся с общим итогом.'],
+    ]){
+      response=kind;
+      await page.reload();
+      await checks.click();
+      await expect(mix.getByText(hint,{exact:true})).toBeVisible();
+      await expect(mix.locator('.channel-mix')).toHaveCount(0);
+    }
+  });
+
   test('approved summary: paired turnover chart and channel counts stay in the same scope',async ({page},testInfo)=>{
     await mockSales(page);
     let aligned=true;

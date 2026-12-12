@@ -158,3 +158,78 @@ test("mobile logout is on the real profile and ends the common session",async ({
  await expect(page).toHaveURL(/\/$/);
  expect(logout).toBe(true);
 });
+
+test('CONTROL portal mobile uses the common session and has a visible return link', async ({page}) => {
+ const source=fs.readFileSync(path.join(root,'control-mobile-v3.html'),'utf8');
+ const portal=source.replace('<head>', '<head><meta name="wokker-portal" content="control-mobile">')
+   .replace('<link rel="manifest" href="/control-mobile.webmanifest">','')
+   .replace('<script defer src="/control-mobile-pwa.js"></script>','')
+   .replace('<section id="login">','<section id="login" hidden>');
+ await page.route('**/control/portal-mobile',r=>r.fulfill({contentType:'text/html',body:portal}));
+ const requests=[];
+ await page.route(url=>url.pathname.startsWith('/api/control/'),r=> {
+   const req=r.request(), endpoint=new URL(req.url()).pathname;
+   requests.push([endpoint,req.headers()['x-wokker-portal'],req.headers().authorization]);
+   if(endpoint==='/api/control/me')return r.fulfill({json:{full_name:'Тестовый HR',position:'HR'}});
+   if(endpoint==='/api/control/checks')return r.fulfill({json:{checks:[]}});
+   if(endpoint==='/api/control/tasks')return r.fulfill({json:{tasks:[],user_id:1}});
+   return r.fulfill({status:403,json:{}});
+ });
+ await page.goto('/control/portal-mobile');
+ await expect(page.getByRole('heading',{name:'Результаты проверок'})).toBeVisible();
+ await expect(page.getByRole('link',{name:'Вернуться на портал'})).toHaveAttribute('href','/');
+ await expect(page.locator('#login')).toBeHidden();
+ await expect(page.getByRole('button',{name:'Открыть задачи'})).toBeVisible();
+ expect(requests).toEqual([
+   ['/api/control/me','control-mobile',undefined],['/api/control/checks','control-mobile',undefined],
+   ['/api/control/tasks','control-mobile',undefined],
+ ]);
+});
+
+test('CONTROL emailed report keeps the full ID and falls back to no legacy login for a denied portal session', async ({page}) => {
+ const source=fs.readFileSync(path.join(root,'control-operational.html'),'utf8');
+ const portal=source.replace('<head>', '<head><meta name="wokker-portal" content="control-mobile">');
+ await page.route('**/control/operational',r=>r.fulfill({contentType:'text/html',body:portal}));
+ const requests=[];
+ await page.route(url=>url.pathname.startsWith('/api/control/'),r=> {
+   const req=r.request();
+   requests.push([new URL(req.url()).pathname,req.postData(),req.headers()['x-wokker-portal'],req.headers().authorization]);
+   return r.fulfill({status:403,json:{}});
+ });
+ await page.goto('/control/operational#id=9007199254740993');
+ await expect(page.getByRole('status')).toContainText('Доступ запрещён');
+ await expect(page.getByRole('link',{name:'Вернуться на портал'})).toHaveAttribute('href','/');
+ await expect(page.locator('#login')).toBeHidden();
+ expect(requests).toEqual([['/api/control/checks/operational','{"id":9007199254740993}','control-mobile',undefined]]);
+});
+
+
+test("Wokker guest home and dock never use the staff profile or workdesk",async ({page})=>{
+ await page.setViewportSize({width:390,height:710});
+ const targets=[];
+ await page.route(url=>url.pathname==="/mobile",r=>r.fulfill({contentType:"text/html",body:mobileHome}));
+ await page.route("**/api/portal/**",r=>{
+   const path=new URL(r.request().url()).pathname;
+   targets.push(path);
+   if(path==="/api/portal/mobile/workspace")return r.fulfill({json:{control_guest:true,control_mobile:"/control/portal-mobile"}});
+   if(path==="/api/portal/guest/control/profile")return r.fulfill({json:{full_name:"Гостевое Полное Имя",position:"Тайный гость"}});
+   if(path==="/api/portal/guest/control/restaurants")return r.fulfill({json:{restaurants:[{
+     name:"Ресторан гостевой проверки",address:"Москва, улица Примерная",phone:"+74950000000",org:"1234",
+   }]}});
+   return r.fulfill({status:403,json:{}});
+ });
+ await page.goto("/mobile");
+ await expect(page.locator("#sections").getByRole("link")).toHaveText(["Проверки"]);
+ await expect(page.getByRole("link",{name:"Проверки",exact:true})).toHaveAttribute("href","/control/portal-mobile");
+ await expect(page.getByRole("link",{name:"Рестораны",exact:true})).toHaveAttribute("href","/mobile?guest=restaurants");
+ await page.getByRole("link",{name:"Рестораны",exact:true}).click();
+ await expect(page.getByText("Ресторан гостевой проверки",{exact:true})).toBeVisible();
+ await page.getByText("Ресторан гостевой проверки",{exact:true}).click();
+ await expect(page.getByRole("link",{name:"Открыть в Яндекс Картах",exact:true})).toHaveAttribute("href","https://yandex.ru/maps/org/1234");
+ await expect(page.getByRole("link",{name:"+74950000000",exact:true})).toHaveAttribute("href","tel:+74950000000");
+ await page.getByRole("link",{name:"Профиль",exact:true}).click();
+ await expect(page.getByText("Гостевое Полное Имя",{exact:true})).toBeVisible();
+ await expect(page.getByText("Тайный гость",{exact:true})).toBeVisible();
+ await expect(page.getByRole("button",{name:"Выйти из Wokker",exact:true})).toBeVisible();
+ expect(targets.every(x=>x.startsWith("/api/portal/mobile/")||x.startsWith("/api/portal/guest/control/"))).toBe(true);
+});

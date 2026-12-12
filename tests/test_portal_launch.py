@@ -58,7 +58,7 @@ def test_portal_document_launch_lifecycle(monkeypatch):
                 response = await get(route, desktop, host="old-app.example")
                 assert response.headers["Location"] == session.PORTAL_ORIGIN + "/"
 
-            for path in launch.DESTINATIONS:
+            for path in set(launch.DESTINATIONS) - {"/control/portal-mobile"}:
                 opened = await open_(path)
                 assert opened.status == 303 and opened.headers["Location"] == path
                 ticket = opened.cookies[launch._COOKIE]

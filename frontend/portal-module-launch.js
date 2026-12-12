@@ -1,6 +1,6 @@
 "use strict";
 // The rendered URL is safe to copy. Only a form submitted here grants a module opening.
-const launchDestinations = new Set(["/sales", "/sales/mobile", "/admin", "/schedule", "/timesheet"]);
+const launchDestinations = new Set(["/sales", "/sales/mobile", "/admin", "/schedule", "/timesheet", "/control/portal-mobile"]);
 document.addEventListener("click", event => {
   const link = event.target.closest("a[href]");
   if (!link || event.defaultPrevented || event.button !== 0 || event.altKey || event.shiftKey) return;

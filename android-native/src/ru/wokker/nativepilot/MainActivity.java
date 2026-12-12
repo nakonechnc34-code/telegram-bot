@@ -1,6 +1,7 @@
 package ru.wokker.nativepilot;
 
 import android.app.Activity;
+import android.content.res.ColorStateList;
 import android.app.AlertDialog;
 import android.app.DatePickerDialog;
 import android.graphics.Color;
@@ -36,7 +37,7 @@ public final class MainActivity extends Activity {
     private final PilotFilters.Selection[] periods={new PilotFilters.Selection(),new PilotFilters.Selection(),new PilotFilters.Selection()};
     private final Set<String> selected=new LinkedHashSet<>();
     private String token, name="", status="", kitchen="all";
-    private boolean grant, sales, busy, suspended, descending=true;
+    private boolean grant, sales, busy, suspended, descending=true, mixChecks;
     private long expireAt;
     private int revision, tab, category=2;
     private JSONObject report;
@@ -110,7 +111,7 @@ public final class MainActivity extends Activity {
     private void clear(String message){
         ++revision;if(popup!=null)popup.dismiss();popup=null;
         main.removeCallbacks(expire);token=null;expireAt=0;name="";grant=false;sales=false;busy=false;report=null;
-        tab=0;category=2;kitchen="all";descending=true;selected.clear();
+        tab=0;category=2;kitchen="all";descending=true;mixChecks=false;selected.clear();
         for(PilotFilters.Selection p:periods){p.period=0;p.from=null;p.to=null;}
         status=message;render();
     }
@@ -127,6 +128,7 @@ public final class MainActivity extends Activity {
     }
     private void loadReport(){
         if(!active()||!grant)return;
+        if(tab==3){++revision;report=null;busy=false;status="";render();return;}
         NativeHttp.Route endpoint=tab==0?NativeHttp.Route.OVERVIEW:tab==1?NativeHttp.Route.PLANS:NativeHttp.Route.RATING;
         JSONObject input;String key=token;
         try{input=new JSONObject(PilotFilters.payload(endpoint,periods[tab],LocalDate.now(PilotFilters.MSK),selected,kitchen,category));}
@@ -233,7 +235,28 @@ public final class MainActivity extends Activity {
         body.setFocusableInTouchMode(true);body.requestFocus();
         if(token==null)loginPage(body);else if(sales&&grant)salesPage(body);else homePage(body);
         if(!status.isEmpty())label(body,status,14,9,false);
-        setContentView(root);
+        if(sales&&grant){
+            FrameLayout frame=new FrameLayout(this);
+            frame.setBackgroundColor(PAPER);
+            frame.addView(root,new FrameLayout.LayoutParams(-1,-1));
+            LinearLayout dock=card(WHITE);dock.setPadding(dp(4),dp(3),dp(4),dp(3));
+            LinearLayout row=new LinearLayout(this);
+            String[] labels={"Сводка","План","Рейтинг","Ещё"};
+            int[] icons={R.drawable.sales_dock_overview,R.drawable.sales_dock_plans,R.drawable.sales_dock_rating,R.drawable.sales_dock_more};
+            for(int i=0;i<labels.length;i++){
+                final int index=i;
+                Button button=btn(labels[i],i==tab,()->{if(tab!=index){tab=index;loadReport();}});
+                button.setCompoundDrawablesWithIntrinsicBounds(0,icons[i],0,0);
+                button.setCompoundDrawableTintList(ColorStateList.valueOf(i==tab?RED:MUTED));
+                button.setContentDescription(labels[i]);button.setTextSize(11);button.setSelected(i==tab);
+                row.addView(button,new LinearLayout.LayoutParams(0,-2,1));
+            }
+            dock.addView(row,new LinearLayout.LayoutParams(-1,-2));dock.setElevation(dp(6));
+            FrameLayout.LayoutParams bottom=new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM);
+            bottom.setMargins(dp(9),0,dp(9),dp(4));frame.addView(dock,bottom);
+            body.setPadding(dp(14),dp(10),dp(14),dp(96));
+            setContentView(frame);
+        }else setContentView(root);
     }
     private void brand(LinearLayout body){
         LinearLayout row=new LinearLayout(this);row.setGravity(Gravity.CENTER_VERTICAL);
@@ -270,9 +293,13 @@ public final class MainActivity extends Activity {
         }),12);
     }
     private void salesPage(LinearLayout body){
-        add(body,btn("‹ К разделам",false,this::home),0);
-        String[] labels={"Сводка","Рестораны","Рейтинг"};Button[] modes=new Button[labels.length];
-        for(int i=0;i<labels.length;i++){final int index=i;modes[i]=btn(labels[i],i==tab,()->{if(tab!=index){tab=index;loadReport();}});}buttons(body,7,modes);
+        LinearLayout heading=new LinearLayout(this);heading.setGravity(Gravity.CENTER_VERTICAL);
+        heading.addView(text("W | Sales",21,INK,true),new LinearLayout.LayoutParams(0,-2,1));
+        Button back=btn("Вернуться на портал",false,this::home);back.setTextSize(12);
+        heading.addView(back,new LinearLayout.LayoutParams(-2,-2));add(body,heading,0);
+        if(tab==3){LinearLayout item=card(WHITE);label(item,"Аккаунт",15,0,true);
+            label(item,"Права и рестораны назначает администратор WOKKER.",13,7,false);
+            add(item,btn("Вернуться на главную Wokker",false,this::home),7);add(body,item,14);return;}
         Button[] choices=new Button[4];for(int i=0;i<4;i++){final int pick=i;choices[i]=btn(PilotFilters.PERIOD_LABELS[i],periods[tab].period==i,()->{periods[tab].period=pick;loadReport();});}
         buttons(body,7,choices);
         Button filter=btn(selected.isEmpty()?"Все рестораны":"Выбрано: "+selected.size(),false,this::directory);filter.setEnabled(!busy);
@@ -286,7 +313,7 @@ public final class MainActivity extends Activity {
         }
         if(busy){add(body,new ProgressBar(this),9);return;}
         if(report==null){add(body,btn("Повторить загрузку",false,this::loadReport),8);return;}
-        if(tab==0)overview(body);else if(tab==1)plans(body);else rating(body);
+        if(tab==0)new SalesOverview(this,report,periods[0],!selected.isEmpty(),mixChecks).draw(body);else if(tab==1)plans(body);else rating(body);
     }
     private static List<JSONObject> rows(JSONArray a){
         List<JSONObject> result=new ArrayList<>();for(int i=0;i<a.length();i++){JSONObject row=a.optJSONObject(i);if(row!=null)result.add(row);}return result;
@@ -295,24 +322,6 @@ public final class MainActivity extends Activity {
         if(value==null)return "—";NumberFormat f=NumberFormat.getNumberInstance(RU);f.setMaximumFractionDigits(1);return f.format(value);
     }
     private String money(Double value){return value==null?"—":number(value)+" ₽";}
-    private void overview(LinearLayout body){
-        JSONObject live=PilotData.obj(report,"live_today");
-        Double latest=periods[0].period==0?PilotData.value(live,"turnover"):null;
-        Double actual=report.optBoolean("has_data")?PilotData.value(report,"turnover"):null;
-        LinearLayout hero=card(0xffeff5fb);label(hero,latest!=null?"Товарооборот сейчас":"Товарооборот",15,0,true);
-        label(hero,money(latest!=null?latest:actual),30,2,true);
-        String time=live.optString("loaded_at","");
-        if(latest!=null)label(hero,time.matches("([01][0-9]|2[0-3]):[0-5][0-9]")?"Последнее обновление: "+time+" МСК":"Нет отметки о загрузке",12,3,false);
-        if(latest==null&&actual==null)label(hero,"За этот период данных нет.",13,3,false);
-        add(body,hero,10);
-        Double previous=PilotData.value(report,"previous_turnover");LinearLayout comparison=card(WHITE);
-        label(comparison,"Сравнение периодов",15,0,true);
-        label(comparison,"Было: "+money(previous)+"  ·  Разница: "+money(previous==null||actual==null?null:actual-previous),13,4,false);
-        add(body,comparison,8);
-        JSONObject metrics=PilotData.obj(report,"metrics");LinearLayout summary=card(WHITE);
-        label(summary,"Чеки: "+number(PilotData.value(metrics,"checks")),14,0,true);
-        label(summary,"Средний чек: "+money(PilotData.value(metrics,"avg_check")),14,3,true);add(body,summary,8);
-    }
     private Double percent(JSONObject row,boolean today){
         JSONObject pace=PilotData.obj(row,"pace");
         if(!today){int days=report.optInt("days",-1);
@@ -347,6 +356,8 @@ public final class MainActivity extends Activity {
         }
         if(listing.isEmpty())label(body,"Нет доступных ресторанов.",14,9,false);
     }
+    void showSalesDialog(AlertDialog dialog){if(popup!=null)popup.dismiss();popup=dialog;dialog.show();}
+    void salesMixChanged(boolean checks){mixChecks=checks;}
     private void home(){if(sales){sales=false;workspace();}}
     @Override public void onBackPressed(){if(sales)home();else super.onBackPressed();}
 }

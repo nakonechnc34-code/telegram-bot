@@ -35,7 +35,10 @@ class Fixture(BaseHTTPRequestHandler):
             self.send(200, {'restaurants': PEERS})
         elif command == 'sales/overview':
             self.send(200, {'has_data': True, 'turnover': 62000, 'previous_turnover': 53000,
-                            'live_today': {'turnover': 63000, 'loaded_at': '15:20'},
+                            'live_today': {'turnover': 63000, 'loaded_at': '15:20', 'channels': [{'type': 'Зал', 'sales': 63000}]},
+                            'timeline': [{'label': '13:00', 'actual': 30000, 'previous': 25000},
+                                         {'label': '14:00', 'actual': 32000, 'previous': 28000}],
+                            'channels': [{'key': 'hall', 'turnover': 62000, 'checks': 20}],
                             'metrics': {'checks': 20, 'avg_check': 3100}})
         elif command == 'sales/plans':
             self.send(200, {'success': True, 'data': {'intraday': False, 'days': 1, 'hall_configured': True,
@@ -122,6 +125,11 @@ def run_ui(adb):
         assert any(re.sub(r'\s+', '', n.get('text', '')) == '62000₽' for n in nodes())
     else:
         lookup('Товарооборот сейчас')
+        tap('Открыть график товарооборота'); lookup('График товарооборота'); tap('Закрыть')
+        tap('К прошлой неделе'); lookup('Сравнение по ресторанам'); tap('Закрыть')
+        shell('input','swipe','150','560','150','250','350')
+        tap('Показать чеки по каналам'); lookup('Касса'); tap('Касса'); lookup('Касса по ресторанам'); tap('Закрыть')
+        tap('Ещё'); lookup('Аккаунт'); tap('Сводка')
     tap('Рейтинг'); lookup('Цель на ресторан')
     if real:
         lookup('8 шт.')
@@ -132,12 +140,12 @@ def run_ui(adb):
     if real:
         assert all(n.get('text') != 'Точка Б' for n in nodes())
     tap('Отмена')
-    tap('Рестораны')
+    tap('План')
     if real:
         tap('Вчера')
         lookup('77,5% плана')
     lookup('Точка А')
-    tap('‹ К разделам'); sign_out()
+    tap('Вернуться на портал'); sign_out()
     if real:
         sign_in('dem02')
         lookup('Для этой учётной записи нет подключённых разделов.')

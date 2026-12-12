@@ -131,3 +131,34 @@ dialog.detail-screen[open]{position:fixed;inset:0;display:grid;grid-template-row
 .hourly-chart{height:auto;width:min(100%,520px);display:block;stroke:none}
 .hourly-chart text{font:10px sans-serif;fill:var(--muted)}
 @media(max-width:359px){#category-wrap{grid-template-columns:repeat(2,minmax(0,1fr))}}
+/* Android channel legend and proportional mix. Presentation only: the API still owns totals. */
+.channel-mix{display:block;width:100%;height:7px;margin:6px 0 4px;border-radius:7px;overflow:hidden;stroke:none}
+[data-channel=hall]{--channel:#42648e}
+[data-channel=delivery]{--channel:#547c73}
+[data-channel=app]{--channel:#736b99}
+[data-channel=kiosk]{--channel:#8a7047}
+[data-channel=other]{--channel:#6e7c91}
+.channel-mix rect{fill:var(--channel)}
+.channel-row{min-height:48px}
+.channel-row .row-label{display:flex;align-items:center;gap:7px}
+.channel-row .row-label::before{content:"";width:7px;height:7px;flex:none;border-radius:50%;background:var(--channel)}
+.channel-values{text-align:right;font-variant-numeric:tabular-nums}
+.channel-values small{display:block;color:var(--muted)}
+.restaurant-tile{display:block;width:100%;text-align:left;padding:0;min-height:54px}
+.restaurant-tile-heading,.restaurant-tile-summary{display:flex;align-items:baseline;justify-content:space-between;gap:5px 9px;flex-wrap:wrap}
+.restaurant-tile-heading{margin-bottom:5px}
+.restaurant-tile-heading strong:last-child{font-variant-numeric:tabular-nums}
+.restaurant-tile-summary{margin-top:5px;font-size:.81rem}
+.restaurant-tile-note{display:block;margin-top:3px}
+.warning{color:#9d4f26}
+@media (max-width:22.49em){
+  .comparison-table,.comparison-table thead,.comparison-table tbody{display:block}
+  .comparison-table thead tr{display:flex;justify-content:space-between;gap:5px}
+  .comparison-table thead th{padding:0 2px}
+  .comparison-table thead th:nth-child(3){position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .comparison-table tbody tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 8px;border:1px solid var(--line);border-radius:11px;padding:8px 10px;margin-top:6px}
+  .comparison-table tbody th,.comparison-table tbody td{border:0;padding:0;text-align:left;color:var(--ink)}
+  .comparison-table tbody th,.comparison-table tbody td:last-child{grid-column:1/-1}
+  .comparison-table tbody td::before{content:attr(data-label) ": ";color:var(--muted)}
+  .restaurant-tile-summary small{flex-basis:100%}
+}

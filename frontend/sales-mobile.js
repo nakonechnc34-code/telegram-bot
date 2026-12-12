@@ -22,6 +22,8 @@ let draftStart, draftEnd, month, choosingEnd, reportData, latestResultAt = 0;
 let planChannel = "all", category = "topping", ratingDescending = true, directoryRequest;
 const tabDates = {};
 const channelNames = {hall:"Касса", delivery:"Доставка", app:"Приложение", kiosk:"Киоск", other:"Не распределено"};
+const svgNamespace = "http://www.w3.org/2000/svg";
+const paceTime = value => /^([01]\d|2[0-3]):[0-5]\d$/.test(value || "");
 const navState = (view = mode, modal = null) => ({salesView:view,salesModal:modal});
 history.replaceState(navState(), "");
 function openModal(id) {
@@ -131,11 +133,14 @@ function comparisonDetails(title, metric, rows, current, previous, formatter, di
   details(title, target => {
     if (subtitle) target.append(el("p",subtitle,"muted"));
     const table = el("table",null,"timeline comparison-table");
+    table.setAttribute("role","table");
     const headers = table.createTHead().insertRow(), body = table.createTBody();
+    for (const group of [table.tHead,body]) group.setAttribute("role","rowgroup");
+    headers.setAttribute("role","row");
     let sort = "current", descending = true;
     const sortButtons = {};
     for (const [label,key] of [["Ресторан",null],["Сейчас","current"],["Было",null],["Разница","delta"]]) {
-      const th=el("th"); th.scope="col"; headers.append(th);
+      const th=el("th"); th.scope="col"; th.setAttribute("role","columnheader"); headers.append(th);
       if (!key) th.textContent=label;
       else {
         const button=el("button",label,"table-sort"); th.append(button); sortButtons[key]={th,button,label};
@@ -143,10 +148,15 @@ function comparisonDetails(title, metric, rows, current, previous, formatter, di
       }
     }
     function append(name, now, prior, featured) {
-      const row=body.insertRow(), label=el("th",name); label.scope="row"; row.append(label);
+      const row=body.insertRow(), label=el("th",name); label.scope="row";
+      row.setAttribute("role","row"); label.setAttribute("role","rowheader"); row.append(label);
       if (featured) row.className="company-row";
-      for (const value of [now,prior]) row.insertCell().textContent=value == null ? "—" : formatter(value);
-      row.insertCell().textContent=now == null || prior == null ? "—" : signed(now-prior,diffFormatter);
+      for (const [heading,value] of [
+        ["Сейчас",now == null ? "—" : formatter(now)],["Было",prior == null ? "—" : formatter(prior)],
+        ["Разница",now == null || prior == null ? "—" : signed(now-prior,diffFormatter)],
+      ]) {
+        const cell=row.insertCell(); cell.setAttribute("role","cell"); cell.dataset.label=heading; cell.textContent=value;
+      }
     }
     function draw() {
       body.replaceChildren();
@@ -159,27 +169,31 @@ function comparisonDetails(title, metric, rows, current, previous, formatter, di
         row.current?.[metric] == null || row.previous?.[metric] == null ? null : row.current[metric]-row.previous[metric];
       for (const row of [...(rows || [])].sort((a,b) => {
         const x=value(a),y=value(b);
-        return (x==null)-(y==null) || (x!=null && y!=null ? (descending ? y-x : x-y) : 0) || a.name.localeCompare(b.name,"ru");
+        const aNow=a.current?.[metric], bNow=b.current?.[metric];
+        return (x==null)-(y==null) || (x!=null && y!=null ? (descending ? y-x : x-y) : 0) ||
+          (aNow==null)-(bNow==null) || (bNow??0)-(aNow??0) || a.name.localeCompare(b.name,"ru");
       })) append(row.name,row.current?.[metric],row.previous?.[metric]);
     }
     draw(); target.append(table);
-
+    if (!rows?.length) target.append(el("p","Нет данных по ресторанам за выбранный период","muted"));
+    else if (rows.some(row=>row.current?.[metric]==null || row.previous?.[metric]==null)) {
+      target.append(el("p","— Нет данных для сравнения","muted"));
+    }
   });
 }
 function liveText(data) {
   const d=periodDates(), live=period === "1d" ? data.live_today : null;
   const isLive=live?.turnover != null;
   return {amount:!isLive&&!data.has_data ? "—" : money(isLive ? live.turnover : data.turnover),
-    stamp:isLive && live.loaded_at ? "Последнее обновление: " + live.loaded_at + " МСК" :
-      data.cutoff_hour == null ? periodText(d.date_from,d.date_to) :
-        "Завершённые часы до " + String(data.cutoff_hour).padStart(2,"0") + ":00 МСК"};
+    stamp:live?.date ? (live.loaded_at ? "Последнее обновление: " + live.loaded_at + " МСК" :
+      "Нет отметки о загрузке") : periodText(d.date_from,d.date_to)};
 }
 function showOverview(data) {
   const report = $("report"), d = periodDates(), live = period === "1d" ? data.live_today : null;
-  const hero = card(period === "1d" ? "Товарооборот сейчас" : "Товарооборот", "hero");
+  const hero = card(live?.date ? "Товарооборот сейчас" : "Товарооборот", "hero");
   const isLive = live?.turnover != null, headline=liveText(data);
   const amount=el("strong",headline.amount,"amount"), stamp=el("p",headline.stamp,"muted");
-  amount.id="live-amount"; stamp.id="live-stamp";
+  amount.id="live-amount"; stamp.id="live-stamp"; hero.querySelector("h2").id="live-title";
   hero.append(amount,stamp);
   report.append(hero);
   if (!data.has_data && !isLive) $("status").textContent = "За этот период данных нет.";
@@ -247,8 +261,40 @@ function showOverview(data) {
       key:item.type==="Зал" ? "hall" : Object.keys(channelNames).find(k=>channelNames[k]===item.type) || "other",
       amount:item.sales,
     })) : (data.channels || []).map(item=>({key:item.key,amount:item.turnover}));
-    amountRows.replaceChildren(...items.filter(item=>item.amount && channelNames[item.key]).map(item=>
-      rowButton(channelNames[item.key],money(item.amount),null,()=>channelDetail(item.key))));
+    const visible=items.filter(item=>Number.isFinite(item.amount) && item.amount!==0 && Object.hasOwn(channelNames,item.key));
+    amountRows.replaceChildren();
+    if (!visible.length) {
+      amountRows.append(el("p","Нет продаж в каналах за период","muted"));
+      return;
+    }
+    const total=period==="1d" && Array.isArray(current) ? data.live_today.turnover : data.turnover;
+    const sum=visible.reduce((acc,item)=>acc+item.amount,0);
+    const shares=Number.isFinite(total) && sum>0 && Math.abs(sum-total)<=.05 && visible.every(item=>item.amount>=0);
+    if (shares) {
+      const bar=document.createElementNS(svgNamespace,"svg");
+      bar.setAttribute("viewBox","0 0 1000 7");
+      bar.setAttribute("preserveAspectRatio","none");
+      bar.setAttribute("aria-hidden","true");
+      bar.classList.add("channel-mix");
+      let edge=0;
+      for (const [i,item] of visible.entries()) {
+        const segment=document.createElementNS(svgNamespace,"rect");
+        const end=i===visible.length-1 ? 1000 : edge+1000*item.amount/sum;
+        segment.setAttribute("x",String(edge)); segment.setAttribute("width",String(end-edge));
+        segment.setAttribute("height","7"); segment.dataset.channel=item.key;
+        bar.append(segment); edge=end;
+      }
+      amountRows.append(bar);
+    }
+    for (const item of visible) {
+      const name=channelNames[item.key], button=rowButton(name,money(item.amount),null,()=>channelDetail(item.key));
+      button.classList.add("channel-row"); button.dataset.channel=item.key;
+      if (shares) {
+        const value=button.children[1], values=el("span",null,"channel-values");
+        value.replaceWith(values); values.append(value,el("small",asPercent(item.amount/sum)));
+      }
+      amountRows.append(button);
+    }
   }
   paintChannels(); data.repaintChannels=paintChannels;
   report.append(block);
@@ -258,23 +304,37 @@ function planValues(row,data,configured) {
   const pace = row.pace || {};
   const plan = data.intraday ? pace.plan_to_now : row.plan;
   const fact = data.intraday ? pace.actual : row.actual;
-  const complete = data.intraday ? plan != null && fact != null :
+  const complete = data.intraday ? paceTime(pace.as_of) && pace.history_days>=2 && plan != null && fact != null :
     row.plan_days === data.days && row.actual_days === data.days && fact != null;
   return {plan,fact,ratio:configured && complete && plan > 0 ? fact/plan : null,
     shown:configured ? (data.intraday && pace.actual != null ? pace.actual : row.actual) : null};
 }
-function planCard(title, value, note, action) {
-  const node = card(null,"restaurant-card");
-  if (action) node.append(rowButton(title,money(value.shown),null,action));
-  else { node.classList.add("plan-company");node.append(el("h2",title),el("strong",money(value.shown),"company-amount")); }
+function planCard(title, value, note, action, intraday = false, stamp = null) {
+  const node=card(null,"restaurant-card");
+  let content=node;
+  if (action) {
+    content=el("button",null,"restaurant-tile");
+    content.type="button"; content.addEventListener("click",action);
+    const header=el("span",null,"restaurant-tile-heading");
+    header.append(el("strong",title),el("strong",money(value.shown)));
+    content.append(header); node.append(content);
+  } else {
+    node.classList.add("plan-company");
+    node.append(el("h2",title),el("strong",money(value.shown),"company-amount"));
+  }
   if (value.ratio != null) {
-    const progress = el("progress"); progress.max=1; progress.value=Math.max(0,Math.min(value.ratio,1));
-    progress.setAttribute("aria-label", "Выполнение плана: " + asPercent(value.ratio));
-    const cls = value.ratio >= 1 ? "positive" : "negative";
-    progress.className=cls;
-    node.append(progress);
-    line(node,asPercent(value.ratio) + " плана",signed(value.fact - value.plan,money),cls);
-  } else node.append(el("p",note,"muted"));
+    const progress=el("progress"); progress.max=1; progress.value=Math.max(0,Math.min(value.ratio,1));
+    progress.setAttribute("aria-label","Выполнение плана: " + asPercent(value.ratio));
+    const delta=value.fact-value.plan, tone=value.ratio>=1 ? "positive" : intraday ? "warning" : "negative";
+    progress.className=tone; content.append(progress);
+    const summary=el("span",null,"restaurant-tile-summary");
+    if (intraday) summary.append(el("strong",asPercent(value.ratio) + " · " + signed(delta,money),tone));
+    else summary.append(el("span",asPercent(value.ratio) + " плана"),el("strong",signed(delta,money),tone));
+    if (intraday && stamp) {
+      summary.append(el("small","План " + money(value.plan) + " · " + stamp + " МСК","muted"));
+    }
+    content.append(summary);
+  } else if (note) content.append(el("span",note,"restaurant-tile-note muted"));
   $("report").append(node);
 }
 function showPlans(data) {
@@ -284,7 +344,7 @@ function showPlans(data) {
   if (!configured) $("status").textContent = "Состав зала ещё не задан в Sales.";
   if (!items.length) { $("status").textContent = "Нет данных по ресторанам за выбранный период."; return; }
   const comparable=items.filter(({row,value})=>configured && value.plan!=null && value.plan>=0 && value.fact!=null &&
-    (data.intraday ? /^([01]\d|2[0-3]):[0-5]\d$/.test(row.pace?.as_of || "") && (row.plan===0 || row.pace?.history_days>=2) :
+    (data.intraday ? paceTime(row.pace?.as_of) && (row.plan===0 || row.pace?.history_days>=2) :
       row.actual_days===data.days && row.plan_days===data.days));
   const observed=items.filter(({value})=>value.shown!=null);
   const sum=(rows,key)=>rows.reduce((total,row)=>total+row.value[key],0);
@@ -302,7 +362,8 @@ function showPlans(data) {
   for (const {row,value} of items) {
     const note=!configured ? "Канал «Зал» не настроен" : row.plan==null ? "План не задан" : row.plan===0 ? "План равен нулю" :
       data.intraday && (row.pace?.history_days ?? 0)<2 ? "История: "+(row.pace?.history_days ?? 0)+" из 3 · нужно 2" :
-      data.intraday && !row.pace?.as_of ? "Нет снимка iiko на сегодня" : "Нет данных по выручке";
+      data.intraday && !paceTime(row.pace?.as_of) ? "Нет снимка iiko на сегодня" :
+      data.intraday && row.pace?.plan_to_now===0 ? "План к этому времени равен нулю" : "Нет данных по выручке";
     planCard(row.name,value,note,() => details(row.name, box => {
       const d=periodDates(), pace=row.pace;
       box.append(el("p",periodText(d.date_from,d.date_to) + " · " + (isHall ? "Зал" : "Все каналы"),"muted"));
@@ -317,7 +378,7 @@ function showPlans(data) {
       box.append(detail);
       detail.append(el("p","Загружаем чеки и каналы…","muted"));
       void restaurantBreakdown(detail,row.key,d,isHall);
-    },true));
+    },true),data.intraday,row.pace?.as_of);
   }
 }
 function hourlyPlan(box,pace) {
@@ -456,6 +517,7 @@ async function load(quiet = false, liveOnly = false) {
       reportData.live_today=updated;
       reportData.repaintChannels?.();
       const headline=liveText(reportData);
+      $("live-title").textContent=updated.date ? "Товарооборот сейчас" : "Товарооборот";
       $("live-amount").textContent=headline.amount;
       $("live-stamp").textContent=headline.stamp;
       $("status").textContent=updated.turnover == null && !reportData.has_data ? "За этот период данных нет." : "";

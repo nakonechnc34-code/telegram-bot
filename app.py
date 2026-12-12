@@ -74,6 +74,7 @@ from routes.control_email import routes as control_email_routes, email_worker
 from routes.schedule import routes as schedule_routes
 from routes.procurement import routes as procurement_routes
 from routes.portal_pilot import primary_portal_page, register_portal_pilot
+from routes.wokker_native import register_wokker_native
 from routes.portal_original import employee_document, original_document, retire_pilot_documents
 from routes.portal_launch import browser_portal_gate, launch_module
 
@@ -665,6 +666,7 @@ app.add_routes(schedule_routes)
 app.add_routes(procurement_routes)
 
 register_portal_pilot(app)
+register_wokker_native(app)
 app.router.add_post('/api/portal/launch', launch_module)
 
 app.router.add_get("/", handle_index)

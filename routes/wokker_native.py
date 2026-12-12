@@ -1,0 +1,151 @@
+"""Initial, disabled-by-default native Android Wokker contract.
+
+A native access token is bound to this API and never promoted to an existing
+browser, module, desktop-admin or standalone Sales session.
+"""
+import os
+import re
+import time
+
+from aiohttp import web
+from psycopg2.extras import RealDictCursor
+
+from db import _run, get_conn
+from middleware.rate_limit import get_client_ip
+from routes.auth import _sync_get_user_by_login
+from routes.portal_access import role_for
+from routes.portal_sales import _mobile_report, _mobile_restaurants, sales_allowed
+from routes.portal_session import _staff_account, is_portal_host
+from utils.auth_helpers import _sync_delete_session, _sync_get_session_user, _sync_get_user
+from utils.security import _check_rate_limit, _reset_rate_limit, validate_login_data, verify_password
+from utils.wokker_native_token import TTL_SECONDS, from_authorization, issue, session_key
+
+PREFIX = "/api/wokker/native/v1"
+_SECRET = re.compile(r"[0-9a-fA-F]{64}")
+_HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
+
+
+def _secret(request):
+    if not is_portal_host(request) or os.getenv("WOKKER_NATIVE_ANDROID_ENABLED") != "1":
+        return None
+    configured = os.getenv("WOKKER_NATIVE_ANDROID_SESSION_SECRET", "")
+    return bytes.fromhex(configured) if _SECRET.fullmatch(configured) else None
+
+
+def _json(payload, status=200):
+    return web.json_response(payload, status=status, headers=_HEADERS)
+
+
+def _sync_issue_native(user_id, expected_hash, secret, previous_key):
+    now = int(time.time())
+    token = issue(now)
+    key = session_key(token, secret, now)
+    with get_conn() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            # Populating the same revocable store keeps password-reset and HR
+            # deactivation behavior the same without sharing credential syntax.
+            cur.execute("SELECT password_hash, is_fired, position FROM users WHERE user_id = %s FOR UPDATE",
+                        (user_id,))
+            account = cur.fetchone()
+            if not _staff_account(account) or account["password_hash"] != expected_hash:
+                return None
+            cur.execute("INSERT INTO web_sessions (token, user_id, last_used_at) VALUES (%s, %s, NOW())",
+                        (key, user_id))
+            if previous_key is not None:
+                cur.execute("DELETE FROM web_sessions WHERE token = %s AND user_id = %s",
+                            (previous_key, user_id))
+    return token
+
+
+def _request_key(request, secret):
+    return from_authorization(request.headers.getall("Authorization", []), secret, int(time.time()))
+
+
+async def _native_user(request, secret):
+    key = _request_key(request, secret)
+    if not key:
+        return None
+    uid = await _run(_sync_get_session_user, key)
+    if uid is None:
+        return None
+    account = await _run(_sync_get_user, uid)
+    return account if _staff_account(account) else None
+
+
+async def login(request):
+    secret = _secret(request)
+    if secret is None:
+        return _json({"error": "native_unavailable"}, 404)
+    if request.content_type != "application/json" or not 0 < (request.content_length or 0) <= 4096:
+        return _json({"error": "invalid_json"}, 400)
+    try:
+        body = await request.json()
+    except (ValueError, UnicodeError, RecursionError):
+        return _json({"error": "invalid_json"}, 400)
+    if not isinstance(body, dict):
+        return _json({"error": "invalid_json"}, 400)
+    validated, error = validate_login_data(body)
+    if error:
+        return _json({"error": error}, 400)
+    ip = get_client_ip(request)
+    if not _check_rate_limit(ip):
+        return _json({"error": "too_many_attempts"}, 429)
+    account = await _run(_sync_get_user_by_login, validated["login"])
+    stored_hash = (account or {}).get("password_hash") or ""
+    if not account or not await _run(verify_password, validated["password"], stored_hash):
+        return _json({"error": "invalid_credentials"}, 401)
+    if not _staff_account(account):
+        return _json({"error": "forbidden"}, 403)
+    token = await _run(_sync_issue_native, account["user_id"], stored_hash, secret, _request_key(request, secret))
+    if token is None:
+        return _json({"error": "invalid_credentials"}, 401)
+    _reset_rate_limit(ip)
+    return _json({"access_token": token, "token_type": "Bearer", "expires_in": TTL_SECONDS})
+
+
+async def logout(request):
+    secret = _secret(request)
+    if secret is None:
+        return _json({"error": "native_unavailable"}, 404)
+    key = _request_key(request, secret)
+    if key:
+        await _run(_sync_delete_session, key)
+    return _json({"ok": True})
+
+
+async def workspace(request):
+    secret = _secret(request)
+    if secret is None:
+        return _json({"error": "native_unavailable"}, 404)
+    account = await _native_user(request, secret)
+    if not account:
+        return _json({"error": "unauthorized"}, 401)
+    # List only modules with a working native adapter; not direct browser URLs.
+    modules = ["sales"] if sales_allowed(account) else []
+    return _json({"name": account.get("full_name") or "Сотрудник",
+                  "role": role_for(account.get("position"), account.get("is_super_admin") is True).value,
+                  "modules": modules})
+
+
+def _sales(reader):
+    async def endpoint(request):
+        secret = _secret(request)
+        if secret is None:
+            return _json({"error": "native_unavailable"}, 404)
+        account = await _native_user(request, secret)
+        if not account:
+            return _json({"error": "unauthorized"}, 401)
+        if not sales_allowed(account):
+            return _json({"error": "forbidden"}, 403)
+        response = await reader(request, account)
+        response.headers.update(_HEADERS)
+        return response
+    return endpoint
+
+
+def register_wokker_native(app):
+    app.router.add_post(PREFIX+"/login", login)
+    app.router.add_post(PREFIX+"/logout", logout)
+    app.router.add_get(PREFIX+"/workspace", workspace, allow_head=False)
+    app.router.add_get(PREFIX+"/sales/restaurants", _sales(_mobile_restaurants), allow_head=False)
+    app.router.add_post(PREFIX+"/sales/{operation:overview|plans|rating}", _sales(_mobile_report))

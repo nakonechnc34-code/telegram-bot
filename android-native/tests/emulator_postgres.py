@@ -1,0 +1,85 @@
+"""Loopback-only Android test server using the real native routes and synthetic PostgreSQL."""
+import os
+import secrets
+from datetime import datetime, timedelta
+from pathlib import Path
+from unittest.mock import patch
+from zoneinfo import ZoneInfo
+
+from aiohttp import web
+
+# No configurable database or host: this helper must never touch a deployed Wokker.
+EXPECTED_DSN = "postgresql://native_ci:ci-only@127.0.0.1:5432/wokker_native_test"
+if os.getenv("DATABASE_URL") != EXPECTED_DSN or os.getenv("ENV") != "test":
+    raise SystemExit("Expected the disposable Android CI database")
+os.environ["WOKKER_NATIVE_ANDROID_ENABLED"] = "1"
+os.environ["WOKKER_NATIVE_ANDROID_SESSION_SECRET"] = secrets.token_hex(32)
+
+import db
+from routes.wokker_native import PREFIX, register_wokker_native
+from utils.security import hash_password
+
+MIGRATIONS = (
+    "000_create_core_tables.sql", "002_create_sales_tables.sql",
+    "004_sales_order_type_settings.sql", "023_sales_daily_plans.sql",
+    "036_sales_iiko_pilot.sql", "037_restaurant_integrations.sql",
+    "041_sales_hall_plans.sql", "044_sales_rating_goals.sql",
+    "045_sales_rating_products.sql", "046_sales_rating_facts.sql",
+    "049_sales_plan_hall_methods.sql", "051_sales_rating_attempt.sql",
+)
+PASSWORD = "testOnly42"
+PORT = 39147
+
+
+async def open_database(app):
+    source = Path(__file__).resolve().parents[2] / "database"
+    today = datetime.now(ZoneInfo("Europe/Moscow")).date()
+    yesterday = today - timedelta(days=1)
+    pw = hash_password(PASSWORD)
+    with db.get_conn() as conn, conn.cursor() as cur:
+        for name in MIGRATIONS:
+            cur.execute((source / name).read_text(encoding="utf-8"))
+        cur.execute("""INSERT INTO users(user_id,full_name,login,password_hash,position,is_admin,permissions) VALUES
+           (1,'Демо','dem01',%s,'Территориальный управляющий',TRUE,'{"sales_access":true}'),
+           (2,'Без доступа','dem02',%s,'Сотрудник',FALSE,'{}')""", (pw, pw))
+        cur.execute("""INSERT INTO restaurants(key,name,territory_manager_id) VALUES
+           ('a','Точка А',1),('b','Точка Б',2);
+           INSERT INTO sales_imports(id,restaurant_key,filename,file_path)
+           VALUES (1,'a','fixture.xlsx','no-file');
+           INSERT INTO sales_records(import_id,restaurant_key,sale_date,total_amount,payment_method)
+           VALUES (1,'a',%s,62000,'Наличные'),(1,'b',%s,9000,'Наличные');
+           INSERT INTO sales_daily_plans(restaurant_key,plan_date,amount,updated_by)
+           VALUES ('a',%s,80000,1);
+           INSERT INTO sales_order_type_settings(id,mapping,hall_methods)
+           VALUES (1,'{"Наличные":"Зал"}','["Наличные"]')
+           ON CONFLICT(id) DO UPDATE SET mapping=EXCLUDED.mapping,hall_methods=EXCLUDED.hall_methods;
+           INSERT INTO sales_rating_product_settings(category,product_ids,updated_by) VALUES
+           ('starters',ARRAY['11111111-1111-1111-1111-111111111111'::uuid],1),
+           ('extras',ARRAY['22222222-2222-2222-2222-222222222222'::uuid],1)""",
+                    (yesterday, yesterday, yesterday))
+    await db.init_async_pool()
+    yield
+    await db.close_async_pool()
+    db.close_pool()
+
+
+@web.middleware
+async def isolated_ingress(request, handler):
+    if request.remote != "127.0.0.1" or not request.path.startswith(PREFIX + "/"):
+        raise web.HTTPNotFound()
+    return await handler(request)
+
+
+def main():
+    app = web.Application(middlewares=[isolated_ingress])
+    app.cleanup_ctx.append(open_database)
+    register_wokker_native(app)
+    # The canonical production Host guard is covered in the web integration tests.
+    # Here only the deliberately isolated emulator loopback ingress is accepted.
+    with patch("routes.wokker_native.is_portal_host",
+               lambda request: request.host == f"127.0.0.1:{PORT}"):
+        web.run_app(app, host="127.0.0.1", port=PORT, access_log=None, print=None)
+
+
+if __name__ == "__main__":
+    main()

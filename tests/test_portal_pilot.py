@@ -16,7 +16,7 @@ from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from openpyxl import load_workbook
 
 from routes import academy, auth, portal_academy, portal_pilot as pilot, portal_session as session, procurement, portal_staff, core, timesheet, sales
-from routes import portal_workdesk_events
+from routes import portal_workdesk_events, wokker_native
 from utils import auth_helpers, iiko_rating_worker, schedule_repository
 from utils.security import hash_password
 
@@ -157,7 +157,7 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
         (tmp_path / "hidden.txt").write_text("черновик")
         monkeypatch.setenv("WOKKER_PORTAL_PILOT", "1")
         monkeypatch.setenv("WOKKER_PORTAL_SESSION_SECRET", "8f" * 32)
-        for module in (auth, auth_helpers, session, portal_academy, academy, portal_staff, portal_workdesk_events, core, schedule_repository, timesheet):
+        for module in (auth, auth_helpers, session, portal_academy, academy, portal_staff, portal_workdesk_events, core, schedule_repository, timesheet, wokker_native):
             monkeypatch.setattr(module, "get_conn", connect)
 
         monkeypatch.setattr(core, "_read_medbook_refs", lambda _cursor: ([], [], []))
@@ -171,6 +171,7 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
         app.router.add_get("/orders", original)
         app.add_routes(sales.routes)
         assert pilot.register_portal_pilot(app, upload_dir=tmp_path)
+        wokker_native.register_wokker_native(app)
         headers = {"Host": session.PORTAL_HOST, "Origin": session.PORTAL_ORIGIN}
         async with asyncpg.create_pool(dsn, min_size=1, max_size=2, server_settings={"search_path": schema}) as pool, \
                 TestClient(TestServer(app)) as client:
@@ -764,6 +765,32 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
             assert (await client.post(schedule + "/overview", headers=signed_in, json=week)).status == 401
             assert (await client.post(time_api + "/matrix", headers=signed_in, json=time_form)).status == 401
             assert (await client.post(sales_api, headers=signed_in, json=sales_filter)).status == 401
+
+            # Native Wokker with the real PostgreSQL-backed credential store.
+            native = wokker_native.PREFIX
+            native_host = {"Host": session.PORTAL_HOST}
+            monkeypatch.setenv("WOKKER_NATIVE_ANDROID_ENABLED", "1")
+            monkeypatch.setenv("WOKKER_NATIVE_ANDROID_SESSION_SECRET", "91" * 32)
+            with connect() as db, db.cursor() as cur:
+                cur.execute("""UPDATE users SET is_admin=FALSE, position='Территориальный управляющий',
+                                permissions='{"sales_access": true}' WHERE user_id=1;
+                               UPDATE restaurants SET territory_manager_id=1 WHERE key='my'""")
+            sign_in = await client.post(native + "/login", headers=native_host, json=form)
+            assert sign_in.status == 200 and not sign_in.cookies
+            raw_native = (await sign_in.json())["access_token"]
+            native_auth = {**native_host, "Authorization": "Bearer " + raw_native}
+            assert (await client.get("/api/portal/session", headers=native_auth)).status == 401
+            native_home = await client.get(native + "/workspace", headers=native_auth)
+            assert native_home.status == 200 and (await native_home.json())["modules"] == ["sales"]
+            rows = await client.get(native + "/sales/restaurants", headers=native_auth)
+            assert rows.status == 200 and [x["key"] for x in (await rows.json())["restaurants"]] == ["my"]
+            overview = await client.post(native + "/sales/overview", headers=native_auth, json=sales_filter)
+            assert overview.status == 200 and (await overview.json())["turnover"] == 150.75
+            with connect() as db, db.cursor() as cur:
+                cur.execute("UPDATE users SET permissions='{}' WHERE user_id=1")
+            assert (await client.get(native + "/sales/restaurants", headers=native_auth)).status == 403
+            assert (await client.post(native + "/logout", headers=native_auth)).status == 200
+            assert (await client.get(native + "/workspace", headers=native_auth)).status == 401
 
     try:
         asyncio.run(scenario())

@@ -858,6 +858,24 @@ def _attach_channel_checks(snapshots, report, scope, department, check_departmen
     return matched
 
 
+def preview_channel_checks(name: str, code: str, day: date, *, opener=None) -> dict:
+    """Read one closed day without requiring the import feature flag or writing a snapshot."""
+    if opener is None:
+        with access.manual_session() as session:
+            return preview_channel_checks(name, code, day, opener=session)
+    diagnostics = {}
+    _, snapshots = _fetch_revenue(
+        opener, name, code, day, day, breakdown=True, with_metrics=True,
+        with_channel_checks=True, diagnostics=diagnostics, stop_on_throttle=True,
+    )
+    rows = snapshots[day]
+    verified = [row for row in rows if "iiko_verified_payment_checks" in row]
+    diagnostics["channel_checks"] = diagnostics.get("channel_checks", "no_verified_hourly_total")
+    diagnostics["verified_payment_rows"] = len(verified)
+    diagnostics["verified_checks"] = sum(row["iiko_verified_payment_checks"] for row in verified) if verified else None
+    return diagnostics
+
+
 def preview_receipt_import(name: str, code: str, day: date, *, opener=None) -> dict:
     """Read-only check of the same two reports and acceptance gates as the card importer."""
     if opener is None:

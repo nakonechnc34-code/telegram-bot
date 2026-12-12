@@ -162,3 +162,16 @@ def test_writer_ignores_unverified_counts_and_retains_only_safe_fallback():
         assert [row["iiko_hour_checks_contribution"] for row in conn.rows] == [3, 0]
 
     asyncio.run(scenario())
+
+def test_closed_day_diagnostic_requires_no_import_flag_and_returns_verified_total(monkeypatch):
+    monkeypatch.delenv(iiko.CARD_METRICS_ENV, raising=False)
+    monkeypatch.delenv(iiko.CARD_CHANNEL_CHECKS_ENV, raising=False)
+    calls = _provider(monkeypatch, "valid", elapsed=47)
+    result = iiko.preview_channel_checks(CARD.name, CARD.code, DAY, opener=object())
+    assert len(calls) == 3
+    assert result["result"] == "matched"
+    assert result["channel_checks"] == "matched"
+    assert result["verified_checks"] == 3
+    assert result["verified_payment_rows"] == 2
+    assert all(call[0]["filters"][0]["from"] == DAY.isoformat()
+               and call[0]["filters"][0]["to"] == "2026-12-12" for call in calls)

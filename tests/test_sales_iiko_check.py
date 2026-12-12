@@ -380,6 +380,70 @@ def test_receipt_import_diagnostic_reads_today_without_writes(monkeypatch):
     asyncio.run(run())
 
 
+def test_channel_checks_diagnostic_is_superadmin_only_and_reads_one_closed_day(monkeypatch):
+    from contextlib import asynccontextmanager
+    from datetime import date, datetime
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 12, 10, tzinfo=tz)
+
+    class Request(dict):
+        app = None
+
+        async def json(self):
+            return self["body"]
+
+    conn = Mock(fetchrow=AsyncMock(return_value={
+        "name": "Беляево", "iiko_name": "Беляево", "iiko_code": "БЛ",
+    }))
+
+    @asynccontextmanager
+    async def acquire():
+        yield conn
+
+    pg_pool = Mock(return_value=Mock(acquire=acquire))
+    monkeypatch.setattr(sales.db, "get_pool", pg_pool)
+    monkeypatch.setattr(sales, "datetime", Clock)
+    identity = AsyncMock(return_value={"is_super_admin": False})
+    monkeypatch.setattr(sales, "_sales_user", identity)
+    monkeypatch.setattr(sales, "_iiko_next_check", 0)
+    monkeypatch.setattr(sales, "_iiko_check_running", False)
+    diagnose = Mock(return_value={"channel_checks": "matched", "verified_checks": 3})
+    monkeypatch.setattr(sales.iiko_sales, "preview_channel_checks", diagnose)
+
+    def call(**fields):
+        request = Request(body={
+            "day": "2026-12-11", "receipt_channel_checks": True, "restaurant_key": "a",
+        } | fields)
+        return sales.sales_iiko_source_preview(request)
+
+    async def run():
+        assert (await call()).status == 403
+        identity.return_value = {"is_super_admin": True}
+        for fields in ({"day": "2026-12-12"}, {"day": "2026-11-10"},
+                       {"restaurant_key": None}, {"restaurant_key": ["a", "b"]},
+                       {"breakdown": True}, {"receipt_channel_checks": 1}):
+            assert (await call(**fields)).status == 400
+        pg_pool.assert_not_called()
+        diagnose.assert_not_called()
+        result = await call()
+        assert result.status == 200 and result.headers["Cache-Control"] == "no-store"
+        assert json.loads(result.text) == {
+            "restaurant_name": "Беляево", "success": True, "day": "2026-12-11",
+            "receipt_channel_checks": {"channel_checks": "matched", "verified_checks": 3},
+        }
+        diagnose.assert_called_once_with("Беляево", "БЛ", date(2026, 12, 11))
+        conn.fetchrow.assert_awaited_once()
+        conn.execute.assert_not_called()
+        conn.fetch.assert_not_called()
+        assert (await call()).status == 429
+        diagnose.assert_called_once()
+
+    asyncio.run(run())
+
+
 def test_catalogue_check_uses_sales_session_and_allows_only_superadmin(monkeypatch):
     from aiohttp import web
     from aiohttp.test_utils import TestClient, TestServer

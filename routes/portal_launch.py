@@ -1,0 +1,113 @@
+"""Portal-only browser document entry; existing module APIs keep their own rules."""
+import hashlib
+import hmac
+import os
+import re
+import secrets
+import time
+
+from aiohttp import web
+
+from routes.portal_session import (
+    PORTAL_ORIGIN, _portal_secret, _request_db_key, get_portal_session_user,
+    is_mobile_portal_session, is_portal_host, is_portal_same_origin,
+)
+
+DESTINATIONS = {"/sales": "sales", "/sales/mobile": "sales", "/admin": "admin",
+                "/schedule": "schedule", "/timesheet": "time"}
+_ALIASES = frozenset({"/portal-pilot/sales", "/portal-pilot/schedule", "/portal-pilot/timesheet"})
+_COOKIE = "__Host-wokker_open"
+_TICKET_TTL = 20
+_TICKET = re.compile(r"[0-9]{1,12}\.[A-Za-z0-9_-]{22}\.[0-9a-f]{64}")
+_HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
+
+
+def _redirect(location="/"):
+    return web.Response(status=303, headers={**_HEADERS, "Location": location})
+
+
+def _set_ticket(response, ticket, *, age):
+    response.set_cookie(_COOKIE, ticket, max_age=age, httponly=True, secure=True,
+                        samesite="Strict", path="/")
+    return response
+
+
+def _mac(secret, session_key, destination, signed):
+    payload = "\x00".join(("wokker-module-entry-v1", session_key, destination, signed)).encode("ascii")
+    return hmac.new(secret, payload, hashlib.sha256).hexdigest()
+
+
+def _issue_ticket(secret, session_key, destination):
+    signed = f"{int(time.time()) + _TICKET_TTL}.{secrets.token_urlsafe(16)}"
+    return f"{signed}.{_mac(secret, session_key, destination, signed)}"
+
+
+def _valid_ticket(request):
+    secret, session_key = _portal_secret(), _request_db_key(request)
+    ticket = request.cookies.get(_COOKIE, "")
+    if not (secret and session_key and _TICKET.fullmatch(ticket)):
+        return False
+    deadline, _, digest = ticket.split(".")
+    return (0 < int(deadline) - int(time.time()) <= _TICKET_TTL and
+            hmac.compare_digest(digest, _mac(secret, session_key, request.path, ticket.rsplit(".", 1)[0])))
+
+
+def _entry_active():
+    from routes.portal_pilot import pilot_enabled
+    return pilot_enabled() and os.getenv("WOKKER_PORTAL_PRIMARY") == "1"
+
+
+async def _module_allowed(request, destination):
+    if is_mobile_portal_session(request) and destination in {"/admin", "/sales"}:
+        return False
+    user = await get_portal_session_user(request)
+    if user is None:
+        return False
+    from routes.portal_original import original_links
+    from routes.portal_pilot import connected_for
+    key = DESTINATIONS[destination]
+    _, connected = connected_for(user, primary=True)
+    return original_links(user, connected).get(key) == ("/sales" if destination == "/sales/mobile" else destination)
+
+
+async def launch_module(request):
+    if not _entry_active() or not is_portal_host(request):
+        return web.Response(status=404, headers=_HEADERS)
+    if (not is_portal_same_origin(request) or
+            request.headers.getall("Sec-Fetch-Mode", []) not in ([], ["navigate"])):
+        return web.Response(status=403, headers=_HEADERS)
+    if request.content_type != "application/x-www-form-urlencoded" or not 0 < (request.content_length or 0) <= 128:
+        return _redirect()
+    data = await request.post()
+    destinations = data.getall("destination", [])
+    if set(data) != {"destination"} or len(destinations) != 1 or destinations[0] not in DESTINATIONS:
+        return _redirect()
+    destination = destinations[0]
+    if not await _module_allowed(request, destination):
+        return _redirect()
+    secret, session_key = _portal_secret(), _request_db_key(request)
+    if not secret or not session_key:
+        return _redirect()
+    return _set_ticket(_redirect(destination), _issue_ticket(secret, session_key, destination), age=_TICKET_TTL)
+
+
+@web.middleware
+async def browser_portal_gate(request, handler):
+    if request.method not in {"GET", "HEAD"} or not _entry_active():
+        return await handler(request)
+    path = request.path.rstrip("/")
+    if path not in DESTINATIONS and path not in _ALIASES:
+        return await handler(request)
+    if not is_portal_host(request):
+        return _redirect(PORTAL_ORIGIN + "/")
+    if path == "/admin" and is_mobile_portal_session(request):
+        return await handler(request)
+    if (request.method == "GET" and request.path in DESTINATIONS and not request.query_string
+            and _valid_ticket(request) and await _module_allowed(request, request.path)):
+        request["portal_module_launch"] = True
+        response = await handler(request)
+    else:
+        response = _redirect()
+    if request.cookies.get(_COOKIE):
+        return _set_ticket(response, "", age=0)
+    return response

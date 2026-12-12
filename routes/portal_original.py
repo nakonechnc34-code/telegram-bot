@@ -39,11 +39,11 @@ async def original_document(request, key):
         return None
     user = await get_portal_session_user(request)
     if user is None:
-        return None
+        return web.Response(status=303, headers={**_HEADERS, "Location": "/"}) if request.get("portal_module_launch") else None
     canonical, filename, _ = DOCUMENTS[key]
     _, connected = connected_for(user, primary=True)
     if original_links(user, connected).get(key) != canonical:
-        return None
+        return web.Response(status=303, headers={**_HEADERS, "Location": "/"}) if request.get("portal_module_launch") else None
     if request.path != canonical:
         return web.Response(status=303, headers={**_HEADERS, "Location": canonical})
     if key == "staff" and request.query.get("view") not in {"team", "legacy"}:
@@ -51,6 +51,8 @@ async def original_document(request, key):
     raw = (_DIRECTORY / filename).read_text(encoding="utf-8")
     mode = "timesheet" if key == "time" else key
     raw = raw.replace("<head>", f'<head><meta name="wokker-portal" content="{mode}">\n', 1)
+    if request.get("portal_module_launch"):
+        raw = raw.replace("</head>", '<link rel="stylesheet" href="/portal-module.css"><script defer src="/portal-module.js"></script></head>', 1)
     if key == "control":
         raw = raw.replace('<section id="login" class="login">', '<section id="login" class="login" hidden>', 1)
     if key == "orders":

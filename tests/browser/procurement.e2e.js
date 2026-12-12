@@ -194,10 +194,17 @@ test('real desktop and mobile order workflow',async({browser,page})=>{
 
 test('owner imports and assigns a template, edits a product and receiving hours',async({page})=>{
   page.on('dialog',d=>d.accept());
+  // The legacy hostname and a copied address must return to the portal.
   await page.goto('/admin');
-  await page.locator('#login-login').fill('ord01');
-  await page.locator('#login-password').fill('order-ci-only');
-  await page.locator('#login-btn').click();
+  await expect(page).toHaveURL('http://localhost:8769/');
+  await page.locator('#username').fill('ord01');
+  await page.locator('#password').fill('order-ci-only');
+  await page.locator('#submit').click();
+  await expect(page.locator('#workdesk-admin')).toBeVisible();
+  await page.goto('http://localhost:8769/admin');
+  await expect(page).toHaveURL('http://localhost:8769/');
+  await page.locator('#workdesk-admin').click();
+  await expect(page).toHaveURL('http://localhost:8769/admin');
   await expect(page.locator('#app')).toBeVisible();
   await page.locator('.nav-item[data-page="restaurants"]').click();
   await page.getByRole('button',{name:'Тест Сокол',exact:true}).click();

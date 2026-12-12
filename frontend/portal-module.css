@@ -1,0 +1,11 @@
+.portal-return:not([hidden]) {
+  display:inline-flex; align-items:center; justify-content:center; gap:.45rem;
+  flex:0 0 auto; max-width:100%; min-height:44px; padding:.45rem .7rem;
+  color:#892537; background:#fff; border:1px solid #e8cfd5; border-radius:.65rem;
+  font:600 .82rem/1.2 system-ui,sans-serif; text-decoration:none; white-space:normal;
+}
+.portal-return::before { content:"←"; font-size:1.04rem; }
+.portal-return:hover { background:#fbf0f3; color:#721b2c; }
+.portal-return:focus-visible { outline:2px solid #892537; outline-offset:2px; }
+.portal-return-row { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:.5rem; }
+.portal-history-hidden body { visibility:hidden; }

@@ -327,15 +327,10 @@ public final class MainActivity extends Activity {
         }),12);
     }
     private void salesPage(LinearLayout body){
-        LinearLayout heading=new LinearLayout(this);heading.setGravity(Gravity.CENTER_VERTICAL);
-        heading.addView(text("W | Sales",21,INK,true),new LinearLayout.LayoutParams(0,-2,1));
-        Button back=btn("Вернуться на портал",false,this::home);back.setTextSize(12);
-        heading.addView(back,new LinearLayout.LayoutParams(-2,-2));add(body,heading,0);
+        label(body,"W | Sales",21,0,true);
         if(tab==3){LinearLayout item=card(WHITE);label(item,"Аккаунт",15,0,true);
             label(item,"Права и рестораны назначает администратор WOKKER.",13,7,false);
-            add(item,btn("Выйти из Sales",false,()->showSalesDialog(new AlertDialog.Builder(this)
-                .setTitle("Выйти из Sales?").setNegativeButton("Отмена",null)
-                .setPositiveButton("Выйти",(d,w)->home()).create())),7);add(body,item,14);return;}
+            add(item,btn("Вернуться на портал",false,this::home),7);add(body,item,14);return;}
         Button[] choices=new Button[4];for(int i=0;i<4;i++){final int pick=i;choices[i]=btn(PilotFilters.PERIOD_LABELS[i],periods[tab].period==i,()->{periods[tab].period=pick;loadReport();});}
         buttons(body,7,choices);
         Button filter=btn(restaurantsLabel(),false,this::directory);filter.setEnabled(!busy);

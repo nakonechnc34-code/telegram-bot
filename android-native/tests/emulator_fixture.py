@@ -1,4 +1,5 @@
 """Synthetic fixtures only. No production host, credentials or signed release artifact."""
+import datetime
 import json
 import os
 import re
@@ -8,14 +9,17 @@ import time
 import xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import urlparse
+from urllib.request import urlopen
+from zoneinfo import ZoneInfo
 
 ROOT = '/api/wokker/native/v1'
 TOKEN = 'wn1.1780000000.' + 'A' * 43
 PORT = 39147
-PEERS = [{'name': 'Точка А', 'key': 'a'}, {'name': 'Точка Б', 'key': 'b'}]
+PEERS = [{'name': 'Точка А', 'key': 'a'}, {'name': 'Точка Б', 'key': 'b'}, {'name': 'QA Север', 'key': 'north'}]
 
 class Fixture(BaseHTTPRequestHandler):
     enabled = False
+    refresh_calls = 0
 
     def send(self, code, payload):
         data = json.dumps(payload, ensure_ascii=False).encode()
@@ -25,7 +29,7 @@ class Fixture(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def report(self, command):
+    def report(self, command, payload=None):
         if not type(self).enabled or self.headers.get('Authorization') != 'Bearer ' + TOKEN:
             self.send(401, {'error': 'unauthorized'})
             return
@@ -34,13 +38,30 @@ class Fixture(BaseHTTPRequestHandler):
         elif command == 'sales/restaurants':
             self.send(200, {'restaurants': PEERS})
         elif command == 'sales/overview':
+            day = datetime.datetime.now(ZoneInfo('Europe/Moscow')).date().isoformat()
+            if (payload or {}).get('mobile_refresh') is True:
+                assert payload.get('period') == '1d' and payload.get('mobile_summary') is True, payload
+                type(self).refresh_calls += 1
+                self.send(200, {'live_today': {'turnover': 65000, 'loaded_at': '15:21', 'date': day,
+                    'closed_revision': 'ci-closed-v1', 'channels': [{'type': 'Зал', 'sales': 65000}]}})
+                return
             self.send(200, {'has_data': True, 'turnover': 62000, 'previous_turnover': 53000,
-                            'live_today': {'turnover': 63000, 'loaded_at': '15:20'},
+                            'live_today': {'turnover': 63000, 'loaded_at': '15:20', 'date': day,
+                                           'closed_revision': 'ci-closed-v1', 'channels': [{'type': 'Зал', 'sales': 63000}]},
+                            'timeline': [{'label': '13:00', 'actual': 30000, 'previous': 25000},
+                                         {'label': '14:00', 'actual': 32000, 'previous': 28000}],
+                            'channels': [{'key': 'hall', 'turnover': 62000, 'previous': 53000, 'checks': 20, 'previous_checks': 19}],
+                            'comparisons': [{'name': 'Точка А', 'current': {'hall': 62000, 'checks': 20, 'hall_checks': 20},
+                                             'previous': {'hall': 53000, 'checks': 19, 'hall_checks': 19}}],
                             'metrics': {'checks': 20, 'avg_check': 3100}})
         elif command == 'sales/plans':
-            self.send(200, {'success': True, 'data': {'intraday': False, 'days': 1, 'hall_configured': True,
-                            'restaurants': [{'name': 'Точка А', 'actual': 200, 'plan': 400,
-                                             'actual_days': 1, 'plan_days': 1}]}})
+            day = datetime.datetime.now(ZoneInfo('Europe/Moscow')).date().isoformat()
+            today = (payload or {}).get('date_from') == day
+            self.send(200, {'success': True, 'data': {'intraday': today, 'days': 1, 'hall_configured': True,
+                            'restaurants': [{'key': 'a', 'name': 'Точка А', 'actual': 200, 'plan': 400,
+                                             'actual_days': 1, 'plan_days': 1,
+                                             'pace': {'as_of': '13:20', 'history_days': 3, 'actual': 200, 'plan_to_now': 400,
+                                                      'hourly_plan': [0]*12 + [200, 200] + [0]*10}}]}})
         elif command == 'sales/rating':
             self.send(200, {'configured': True, 'period_goal': 8,
                             'rows': [{'name': 'Точка А', 'quantity': 7}, {'name': 'Точка Б', 'quantity': None}]})
@@ -52,14 +73,30 @@ class Fixture(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlparse(self.path).path
+        if path == '/__fixture_counter':
+            self.send(200, {'calls': type(self).refresh_calls})
+            return
         self.report(path.removeprefix(ROOT + '/'))
 
     def do_POST(self):
         path = urlparse(self.path).path.removeprefix(ROOT + '/')
         raw = self.rfile.read(int(self.headers['Content-Length']))
         payload = json.loads(raw)
-        if path != 'login':
-            self.report(path)
+        if path == 'sales/overview' and 'restaurant_key' in payload:
+            assert payload['restaurant_key'] == 'a' and payload['mobile_summary'] is True and payload['channel'] == 'all', payload
+            assert 'restaurant_keys' not in payload, payload
+            if payload['period'] == 'custom':
+                yesterday = (datetime.datetime.now(ZoneInfo('Europe/Moscow')).date() - datetime.timedelta(days=1)).isoformat()
+                assert payload['date_from'] == payload['date_to'] == yesterday, payload
+            else:
+                assert payload['period'] == '1d' and 'date_from' not in payload and 'date_to' not in payload, payload
+            self.report(path, payload)
+        elif path == 'sales/overview' and payload.get('period') == 'custom':
+            start, end = payload.get('date_from', ''), payload.get('date_to', '')
+            assert start.endswith('-01') and end.endswith('-02') and start[:7] == end[:7], payload
+            self.report(path, payload)
+        elif path != 'login':
+            self.report(path, payload)
         elif payload == {'login': 'fixture12', 'password': 'testOnly42'}:
             type(self).enabled = True
             self.send(200, {'access_token': TOKEN, 'token_type': 'Bearer', 'expires_in': 43200})
@@ -107,6 +144,7 @@ def run_ui(adb):
         shell('input','tap',str((a+c)//2),str((b+d)//2))
         time.sleep(.35)
 
+    shell('settings','put','system','screen_off_timeout','600000')
     real = os.getenv('NATIVE_CI_POSTGRES') == '1'
 
     def sign_in(login):
@@ -143,6 +181,30 @@ def run_ui(adb):
         assert any(re.sub(r'\s+', '', n.get('text', '')) == '62000₽' for n in nodes())
     else:
         lookup('Товарооборот сейчас')
+        tap('Открыть график товарооборота'); lookup('Оборот нарастающим итогом')
+        lookup('К 15:00 МСК'); tap('14:00'); lookup('К 14:00 МСК'); tap('Закрыть')
+        tap('К прошлой неделе'); lookup('Сравнение по ресторанам'); tap('Закрыть')
+        shell('input','swipe','150','560','150','250','350')
+        tap('Показать чеки по каналам'); lookup('Касса'); tap('Касса'); lookup('Касса по ресторанам')
+        tap('Сравнить товарооборот канала'); lookup('Касса по ресторанам')
+        tap('Сравнить чеки канала'); lookup('Касса по ресторанам'); tap('Закрыть')
+        tap('Ещё'); lookup('Аккаунт'); tap('Сводка')
+        tap('Свои даты'); tap('Предыдущий месяц'); tap('2')
+        assert lookup('Применить').get('enabled') == 'false'
+        tap('1')
+        assert lookup('Применить').get('enabled') == 'true'
+        tap('Применить')
+        lookup('Товарооборот')
+        assert any(re.match(r'01\.\d{2}\.\d{4} — 02\.\d{2}\.\d{4}', n.get('text','')) for n in nodes())
+        tap('Все рестораны'); tap('Снять все')
+        assert lookup('Применить').get('enabled') == 'false'
+        tap('Поиск ресторана'); shell('input','text','QA'); shell('input','keyevent','4')
+        lookup('QA Север'); assert all(n.get('text') != 'Точка А' for n in nodes())
+        tap('QA Север'); tap('Применить'); lookup('QA Север')
+        tap('QA Север'); lookup('1 из 3'); tap('Выбрать все'); tap('Отмена')
+        lookup('QA Север')
+        tap('Рейтинг'); lookup('QA Север'); tap('Сводка')
+        tap('QA Север'); tap('Выбрать все'); tap('Применить'); lookup('Все рестораны')
     tap('Рейтинг'); lookup('Цель на ресторан')
     if real:
         lookup('8 шт.')
@@ -153,12 +215,37 @@ def run_ui(adb):
     if real:
         assert all(n.get('text') != 'Точка Б' for n in nodes())
     tap('Отмена')
-    tap('Рестораны')
+    tap('План')
     if real:
         tap('Вчера')
         lookup('77,5% плана')
-    lookup('Точка А')
-    tap('‹ К разделам'); sign_out()
+    tap('По компании'); lookup('Сравнение: 1 из 1 ресторанов'); tap('Закрыть')
+    if not real:
+        tap('Точка А'); lookup('Распределение плана по часам'); tap('Закрыть')
+        tap('Вчера')
+    tap('Точка А'); lookup('Каналы продаж'); tap('Закрыть')
+    tap('Ещё'); tap('Выйти из Sales'); tap('Отмена'); lookup('Аккаунт')
+    tap('Выйти из Sales'); tap('Выйти'); lookup('Разделы')
+    tap('Sales'); lookup('W | Sales')
+    if not real:
+        tap('Сегодня'); lookup('Последнее обновление: 15:20 МСК')
+        tap('Свои даты'); lookup('Предыдущий месяц')
+        def count_refresh():
+            with urlopen(f'http://127.0.0.1:{PORT}/__fixture_counter', timeout=3) as response:
+                return json.load(response)['calls']
+        before = count_refresh()
+        time.sleep(65)
+        assert count_refresh() == before, 'Background refresh must not run while the calendar is open'
+        tap('Отмена')
+        for _ in range(75):
+            if count_refresh() > before:
+                break
+            time.sleep(1)
+        assert count_refresh() > before, 'Expected one mobile_refresh while the report is available'
+        lookup('Последнее обновление: 15:21 МСК')
+        assert any(re.sub(r'\s+', '', n.get('text','')) == '65000₽' for n in nodes())
+        lookup('Открыть график товарооборота')
+    tap('Вернуться на портал'); sign_out()
     if real:
         sign_in('dem02')
         lookup('Для этой учётной записи нет подключённых разделов.')

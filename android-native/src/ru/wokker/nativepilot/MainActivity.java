@@ -1,6 +1,7 @@
 package ru.wokker.nativepilot;
 
 import android.app.Activity;
+import android.content.res.ColorStateList;
 import android.app.AlertDialog;
 import android.app.DatePickerDialog;
 import android.graphics.Color;
@@ -34,13 +35,25 @@ public final class MainActivity extends Activity {
     private final NativeHttp api=new NativeHttp();
     private final PilotFilters.Selection[] periods={new PilotFilters.Selection(),new PilotFilters.Selection(),new PilotFilters.Selection()};
     private final Set<String> selected=new LinkedHashSet<>();
+    private final Map<String,String> restaurantNames=new LinkedHashMap<>();
     private String token, name="", status="", kitchen="all";
-    private boolean grant, sales, busy, suspended, descending=true;
-    private long expireAt;
+    private boolean grant, sales, busy, suspended, descending=true, mixChecks;
+    private static final long REFRESH_INTERVAL_MS=60_000, REFRESH_MAX_AGE_MS=55_000;
+    private long expireAt, latestReportAt;
+    private int refreshRevision=-1;
+    private ScrollView salesScrollView;
     private int revision, tab, category=2;
     private JSONObject report;
     private AlertDialog popup;
     private final Runnable expire=()->{if(token!=null&&SystemClock.elapsedRealtime()>=expireAt)clear("Сессия истекла. Войдите снова.");};
+
+    private final Runnable refreshTick=new Runnable(){
+        @Override public void run(){
+            if(suspended||isFinishing()||isDestroyed())return;
+            refreshIfVisible();
+            main.postDelayed(this,REFRESH_INTERVAL_MS);
+        }
+    };
 
     @Override public void onCreate(Bundle state){
         super.onCreate(state);getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
@@ -48,9 +61,10 @@ public final class MainActivity extends Activity {
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         render();
     }
-    @Override protected void onPause(){super.onPause();suspended=true;}
-    @Override protected void onResume(){super.onResume();if(suspended&&token!=null)workspace();suspended=false;}
-    @Override protected void onDestroy(){++revision;token=null;report=null;main.removeCallbacks(expire);queue.shutdownNow();super.onDestroy();}
+    @Override protected void onPause(){super.onPause();suspended=true;main.removeCallbacks(refreshTick);}
+    @Override protected void onResume(){super.onResume();boolean fromBackground=suspended;suspended=false;if(fromBackground&&token!=null)workspace();
+        main.removeCallbacks(refreshTick);main.postDelayed(refreshTick,REFRESH_INTERVAL_MS);}
+    @Override protected void onDestroy(){++revision;token=null;report=null;main.removeCallbacks(expire);main.removeCallbacks(refreshTick);queue.shutdownNow();super.onDestroy();}
     private interface Load { JSONObject run() throws Exception; }
     private interface Reply { void use(JSONObject payload) throws Exception; }
     private interface Fail { void run(Exception e); }
@@ -99,17 +113,17 @@ public final class MainActivity extends Activity {
             name=label.trim().isEmpty()?"Сотрудник":label;
             grant=false;for(int i=0;i<modules.length();i++)if("sales".equals(modules.optString(i)))grant=true;
             busy=false;status="";
-            if(!grant){sales=false;selected.clear();}
+            if(!grant){sales=false;selected.clear();restaurantNames.clear();}
             if(sales)loadReport();else render();
         },e->{
             if(code(e)==401){clear("Сессия истекла. Войдите снова.");return;}
-            report=null;grant=false;name="";sales=false;busy=false;selected.clear();status=signInError(e);render();
+            report=null;grant=false;name="";sales=false;busy=false;selected.clear();restaurantNames.clear();status=signInError(e);render();
         });
     }
     private void clear(String message){
         ++revision;if(popup!=null)popup.dismiss();popup=null;
         main.removeCallbacks(expire);token=null;expireAt=0;name="";grant=false;sales=false;busy=false;report=null;
-        tab=0;category=2;kitchen="all";descending=true;selected.clear();
+        tab=0;category=2;kitchen="all";descending=true;mixChecks=false;selected.clear();restaurantNames.clear();
         for(PilotFilters.Selection p:periods){p.period=0;p.from=null;p.to=null;}
         status=message;render();
     }
@@ -121,11 +135,12 @@ public final class MainActivity extends Activity {
     }
     private void reportFailure(Exception e){
         if(code(e)==401){clear("Сессия истекла. Войдите снова.");return;}
-        if(code(e)==403){sales=false;grant=false;report=null;busy=false;selected.clear();status="Доступ к Sales больше не предоставлен.";render();return;}
+        if(code(e)==403){sales=false;grant=false;report=null;busy=false;selected.clear();restaurantNames.clear();status="Доступ к Sales больше не предоставлен.";render();return;}
         busy=false;status="Не удалось загрузить данные. Попробуйте ещё раз.";render();
     }
     private void loadReport(){
         if(!active()||!grant)return;
+        if(tab==3){++revision;report=null;busy=false;status="";render();return;}
         NativeHttp.Route endpoint=tab==0?NativeHttp.Route.OVERVIEW:tab==1?NativeHttp.Route.PLANS:NativeHttp.Route.RATING;
         JSONObject input;String key=token;
         try{input=new JSONObject(PilotFilters.payload(endpoint,periods[tab],LocalDate.now(PilotFilters.MSK),selected,kitchen,category));}
@@ -135,8 +150,50 @@ public final class MainActivity extends Activity {
             if(body.has("success")&&!body.optBoolean("success"))throw new IllegalStateException();
             // The plans endpoint uses the same explicit envelope as web Sales.
             report=endpoint==NativeHttp.Route.PLANS ? body.getJSONObject("data") : body;
-            busy=false;status="";render();
+            latestReportAt=SystemClock.elapsedRealtime();busy=false;status="";render();
         },this::reportFailure);
+    }
+    private boolean unobstructedReport(){
+        return !suspended&&sales&&grant&&tab!=3&&!busy&&report!=null&&(popup==null||!popup.isShowing());
+    }
+    private void refreshIfVisible(){
+        if(unobstructedReport()&&SystemClock.elapsedRealtime()-latestReportAt>=REFRESH_MAX_AGE_MS){
+            quietRefresh(tab==0&&periods[0].period==0&&report.optJSONObject("live_today")!=null);
+        }
+    }
+    private void quietRefresh(boolean light){
+        if(!unobstructedReport()||refreshRevision==revision||!active())return;
+        NativeHttp.Route endpoint=tab==0?NativeHttp.Route.OVERVIEW:tab==1?NativeHttp.Route.PLANS:NativeHttp.Route.RATING;
+        JSONObject previous=report;String session=token;JSONObject input;
+        try{
+            input=new JSONObject(PilotFilters.payload(endpoint,periods[tab],LocalDate.now(PilotFilters.MSK),selected,kitchen,category));
+            if(light)input.put("mobile_refresh",true);
+        }catch(Exception e){return;}
+        refreshRevision=revision+1;
+        run(()->read(endpoint,session,input),result->{
+            refreshRevision=-1;
+            if(!unobstructedReport()||report!=previous)return;
+            if(result.has("success")&&!result.optBoolean("success"))throw new IllegalStateException();
+            if(light){
+                JSONObject before=previous.optJSONObject("live_today"), next=result.optJSONObject("live_today");
+                if(before==null||next==null||!before.has("date")||!before.has("closed_revision")
+                    ||!Objects.equals(before.opt("date"),next.opt("date"))
+                    ||!Objects.equals(before.opt("closed_revision"),next.opt("closed_revision"))){
+                    quietRefresh(false);return;
+                }
+                previous.put("live_today",next);
+            }else report=endpoint==NativeHttp.Route.PLANS?result.getJSONObject("data"):result;
+            latestReportAt=SystemClock.elapsedRealtime();status="";renderKeepingPosition();
+        },error->{
+            refreshRevision=-1;
+            if(code(error)==401||code(error)==403){if(popup!=null)popup.dismiss();reportFailure(error);}
+            else if(unobstructedReport()&&report==previous){status="Не удалось обновить отчёт. Показаны последние данные.";renderKeepingPosition();}
+        });
+    }
+    private void renderKeepingPosition(){
+        int offset=salesScrollView==null?0:salesScrollView.getScrollY();
+        render();ScrollView replacement=salesScrollView;
+        if(replacement!=null)replacement.post(()->{if(replacement==salesScrollView)replacement.scrollTo(0,offset);});
     }
     private void directory(){
         if(!active()||busy)return;
@@ -145,52 +202,30 @@ public final class MainActivity extends Activity {
             List<JSONObject> source=rows(body.getJSONArray("restaurants"));
             java.text.Collator order=java.text.Collator.getInstance(RU);
             source.sort((a,b)->order.compare(a.optString("name"),b.optString("name")));
-            ArrayList<String> names=new ArrayList<>(), keys=new ArrayList<>();
+            LinkedHashMap<String,String> directory=new LinkedHashMap<>();
             for(JSONObject row:source){
                 String id=row.optString("key"), label=row.optString("name");
-                if(!id.isEmpty()&&!label.isEmpty()&&!keys.contains(id)){keys.add(id);names.add(label);}
+                if(!id.isEmpty()&&!label.isEmpty())directory.putIfAbsent(id,label);
             }
+            restaurantNames.clear();restaurantNames.putAll(directory);
             busy=false;status="";render();
-            if(keys.isEmpty()){status="Нет доступных ресторанов.";render();return;}
-            boolean[] chosen=new boolean[keys.size()];
-            for(int i=0;i<chosen.length;i++)chosen[i]=selected.isEmpty()||selected.contains(keys.get(i));
-            AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Рестораны")
-                .setMultiChoiceItems(names.toArray(new String[0]),chosen,(d,i,on)->{chosen[i]=on;enable((AlertDialog)d,chosen);})
-                .setNegativeButton("Отмена",null).setNeutralButton("Все",null)
-                .setPositiveButton("Применить",(d,w)->{
-                    Set<String> next=new LinkedHashSet<>();for(int i=0;i<chosen.length;i++)if(chosen[i])next.add(keys.get(i));
-                    if(next.isEmpty())return;
-                    selected.clear();if(next.size()!=keys.size())selected.addAll(next);loadReport();
-                }).create();
-            popup=dialog;dialog.show();enable(dialog,chosen);
-            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v->{
-                Arrays.fill(chosen,true);for(int i=0;i<chosen.length;i++)dialog.getListView().setItemChecked(i,true);enable(dialog,chosen);
+            new SalesFiltersDialog(this).restaurants(directory,selected,keys->{
+                selected.clear();selected.addAll(keys);loadReport();
             });
         },this::reportFailure);
     }
-    private void enable(AlertDialog d,boolean[] checked){
-        int n=0;for(boolean b:checked)if(b)n++;
-        d.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(n>0&&(n<=100||n==checked.length));
-    }
-    private interface ChosenDate{void use(LocalDate value);}
-    private void calendar(String title,LocalDate initial,LocalDate min,LocalDate max,ChosenDate chosen){
-        if(initial.isBefore(min)||initial.isAfter(max))initial=max;
-        DatePickerDialog d=new DatePickerDialog(this,(view,y,m,day)->chosen.use(LocalDate.of(y,m+1,day)),
-            initial.getYear(),initial.getMonthValue()-1,initial.getDayOfMonth());
-        d.setTitle(title);ZoneId local=ZoneId.systemDefault();
-        d.getDatePicker().setMinDate(min.atStartOfDay(local).toInstant().toEpochMilli());
-        d.getDatePicker().setMaxDate(max.plusDays(1).atStartOfDay(local).toInstant().toEpochMilli()-1);
-        popup=d;d.show();
-    }
     private void dates(){
-        LocalDate now=LocalDate.now(PilotFilters.MSK), min=tab==2?now.minusDays(29):LocalDate.of(1900,1,1);
+        LocalDate now=LocalDate.now(PilotFilters.MSK);
+        LocalDate min=tab==2?now.minusDays(29):LocalDate.of(1900,1,1);
         PilotFilters.Selection p=periods[tab];int original=tab;
-        calendar("Начало периода",p.start(now),min,now,start->{
-            LocalDate limit=start.plusDays(366);if(limit.isAfter(now))limit=now;
-            LocalDate defaultEnd=p.end(now);
-            LocalDate end=defaultEnd.isBefore(start)||defaultEnd.isAfter(limit)?start:defaultEnd;
-            calendar("Конец периода",end,start,limit,finish->{if(tab==original){p.from=start;p.to=finish;p.period=4;loadReport();}});
+        new SalesFiltersDialog(this).calendar(now,min,p.start(now),p.end(now),(start,finish)->{
+            if(tab==original){p.from=start;p.to=finish;p.period=4;loadReport();}
         });
+    }
+    private String restaurantsLabel(){
+        if(selected.isEmpty())return "Все рестораны";
+        if(selected.size()==1){String name=restaurantNames.get(selected.iterator().next());if(name!=null)return name;}
+        return "Выбрано: "+selected.size();
     }
 
     private int dp(float n){return Math.round(n*getResources().getDisplayMetrics().density);}
@@ -240,7 +275,29 @@ public final class MainActivity extends Activity {
         body.setFocusableInTouchMode(true);body.requestFocus();
         if(sales&&grant)salesPage(body);else homePage(body);
         if(!status.isEmpty())label(body,status,14,9,false);
-        setContentView(root);
+        salesScrollView=sales&&grant?root:null;
+        if(sales&&grant){
+            FrameLayout frame=new FrameLayout(this);
+            frame.setBackgroundColor(PAPER);
+            frame.addView(root,new FrameLayout.LayoutParams(-1,-1));
+            LinearLayout dock=card(WHITE);dock.setPadding(dp(4),dp(3),dp(4),dp(3));
+            LinearLayout row=new LinearLayout(this);
+            String[] labels={"Сводка","План","Рейтинг","Ещё"};
+            int[] icons={R.drawable.sales_dock_overview,R.drawable.sales_dock_plans,R.drawable.sales_dock_rating,R.drawable.sales_dock_more};
+            for(int i=0;i<labels.length;i++){
+                final int index=i;
+                Button button=btn(labels[i],i==tab,()->{if(tab!=index){tab=index;loadReport();}});
+                button.setCompoundDrawablesWithIntrinsicBounds(0,icons[i],0,0);
+                button.setCompoundDrawableTintList(ColorStateList.valueOf(i==tab?RED:MUTED));
+                button.setContentDescription(labels[i]);button.setTextSize(11);button.setSelected(i==tab);
+                row.addView(button,new LinearLayout.LayoutParams(0,-2,1));
+            }
+            dock.addView(row,new LinearLayout.LayoutParams(-1,-2));dock.setElevation(dp(6));
+            FrameLayout.LayoutParams bottom=new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM);
+            bottom.setMargins(dp(9),0,dp(9),dp(4));frame.addView(dock,bottom);
+            body.setPadding(dp(14),dp(10),dp(14),dp(96));
+            setContentView(frame);
+        }else setContentView(root);
     }
     private void brand(LinearLayout body){
         LinearLayout row=new LinearLayout(this);row.setGravity(Gravity.CENTER_VERTICAL);
@@ -265,14 +322,20 @@ public final class MainActivity extends Activity {
         }),12);
     }
     private void salesPage(LinearLayout body){
-        add(body,btn("‹ К разделам",false,this::home),0);
-        String[] labels={"Сводка","Рестораны","Рейтинг"};Button[] modes=new Button[labels.length];
-        for(int i=0;i<labels.length;i++){final int index=i;modes[i]=btn(labels[i],i==tab,()->{if(tab!=index){tab=index;loadReport();}});}buttons(body,7,modes);
+        LinearLayout heading=new LinearLayout(this);heading.setGravity(Gravity.CENTER_VERTICAL);
+        heading.addView(text("W | Sales",21,INK,true),new LinearLayout.LayoutParams(0,-2,1));
+        Button back=btn("Вернуться на портал",false,this::home);back.setTextSize(12);
+        heading.addView(back,new LinearLayout.LayoutParams(-2,-2));add(body,heading,0);
+        if(tab==3){LinearLayout item=card(WHITE);label(item,"Аккаунт",15,0,true);
+            label(item,"Права и рестораны назначает администратор WOKKER.",13,7,false);
+            add(item,btn("Выйти из Sales",false,()->showSalesDialog(new AlertDialog.Builder(this)
+                .setTitle("Выйти из Sales?").setNegativeButton("Отмена",null)
+                .setPositiveButton("Выйти",(d,w)->home()).create())),7);add(body,item,14);return;}
         Button[] choices=new Button[4];for(int i=0;i<4;i++){final int pick=i;choices[i]=btn(PilotFilters.PERIOD_LABELS[i],periods[tab].period==i,()->{periods[tab].period=pick;loadReport();});}
         buttons(body,7,choices);
-        Button filter=btn(selected.isEmpty()?"Все рестораны":"Выбрано: "+selected.size(),false,this::directory);filter.setEnabled(!busy);
+        Button filter=btn(restaurantsLabel(),false,this::directory);filter.setEnabled(!busy);
         buttons(body,7,filter,btn("Свои даты",periods[tab].period==4,this::dates));
-        if(periods[tab].period==4)label(body,DATE.format(periods[tab].from)+" — "+DATE.format(periods[tab].to),12,5,false);
+        if(periods[tab].period==4)label(body,periods[tab].from.equals(periods[tab].to)?DATE.format(periods[tab].from):DATE.format(periods[tab].from)+" — "+DATE.format(periods[tab].to),12,5,false);
         if(tab==1)buttons(body,7,btn("Все каналы",kitchen.equals("all"),()->{kitchen="all";loadReport();}),
             btn("Зал",kitchen.equals("hall"),()->{kitchen="hall";loadReport();}));
         if(tab==2){
@@ -281,7 +344,7 @@ public final class MainActivity extends Activity {
         }
         if(busy){add(body,new ProgressBar(this),9);return;}
         if(report==null){add(body,btn("Повторить загрузку",false,this::loadReport),8);return;}
-        if(tab==0)overview(body);else if(tab==1)plans(body);else rating(body);
+        if(tab==0)new SalesOverview(this,report,periods[0],!selected.isEmpty(),mixChecks).draw(body);else if(tab==1)plans(body);else rating(body);
     }
     private static List<JSONObject> rows(JSONArray a){
         List<JSONObject> result=new ArrayList<>();for(int i=0;i<a.length();i++){JSONObject row=a.optJSONObject(i);if(row!=null)result.add(row);}return result;
@@ -290,44 +353,23 @@ public final class MainActivity extends Activity {
         if(value==null)return "—";NumberFormat f=NumberFormat.getNumberInstance(RU);f.setMaximumFractionDigits(1);return f.format(value);
     }
     private String money(Double value){return value==null?"—":number(value)+" ₽";}
-    private void overview(LinearLayout body){
-        JSONObject live=PilotData.obj(report,"live_today");
-        Double latest=periods[0].period==0?PilotData.value(live,"turnover"):null;
-        Double actual=report.optBoolean("has_data")?PilotData.value(report,"turnover"):null;
-        LinearLayout hero=card(0xffeff5fb);label(hero,latest!=null?"Товарооборот сейчас":"Товарооборот",15,0,true);
-        label(hero,money(latest!=null?latest:actual),30,2,true);
-        String time=live.optString("loaded_at","");
-        if(latest!=null)label(hero,time.matches("([01][0-9]|2[0-3]):[0-5][0-9]")?"Последнее обновление: "+time+" МСК":"Нет отметки о загрузке",12,3,false);
-        if(latest==null&&actual==null)label(hero,"За этот период данных нет.",13,3,false);
-        add(body,hero,10);
-        Double previous=PilotData.value(report,"previous_turnover");LinearLayout comparison=card(WHITE);
-        label(comparison,"Сравнение периодов",15,0,true);
-        label(comparison,"Было: "+money(previous)+"  ·  Разница: "+money(previous==null||actual==null?null:actual-previous),13,4,false);
-        add(body,comparison,8);
-        JSONObject metrics=PilotData.obj(report,"metrics");LinearLayout summary=card(WHITE);
-        label(summary,"Чеки: "+number(PilotData.value(metrics,"checks")),14,0,true);
-        label(summary,"Средний чек: "+money(PilotData.value(metrics,"avg_check")),14,3,true);add(body,summary,8);
-    }
-    private Double percent(JSONObject row,boolean today){
-        JSONObject pace=PilotData.obj(row,"pace");
-        if(!today){int days=report.optInt("days",-1);
-            if(days<1||row.optInt("plan_days")!=days||row.optInt("actual_days")!=days)return null;}
-        else if(!pace.optString("as_of").matches("([01][0-9]|2[0-3]):[0-5][0-9]")||pace.optInt("history_days")<2)return null;
-        Double plan=today?PilotData.value(pace,"plan_to_now"):PilotData.value(row,"plan");
-        Double fact=today?PilotData.value(pace,"actual"):PilotData.value(row,"actual");
-        return plan!=null&&plan>0&&fact!=null?fact/plan*100:null;
-    }
     private void plans(LinearLayout body){
-        boolean today=report.optBoolean("intraday");List<JSONObject> listing=rows(PilotData.array(report,"restaurants"));
-        if(kitchen.equals("hall")&&!report.optBoolean("hall_configured")){label(body,"Канал «Зал» не настроен.",14,9,false);return;}
-        listing.sort((a,b)->Comparator.nullsLast(Comparator.<Double>reverseOrder()).compare(percent(a,today),percent(b,today)));
-        for(JSONObject row:listing){
-            Double ratio=percent(row,today), live=PilotData.value(PilotData.obj(row,"pace"),"actual");LinearLayout card=card(WHITE);
-            label(card,row.optString("name","Ресторан"),15,0,true);
-            label(card,money(today&&live!=null?live:PilotData.value(row,"actual")),20,3,true);
-            label(card,ratio==null?"Нет сопоставимого плана":number(ratio)+"% плана",13,3,false);add(body,card,8);
-        }
-        if(listing.isEmpty())label(body,"Нет данных по ресторанам за выбранный период.",14,9,false);
+        new SalesPlans(this,report,periods[1],!selected.isEmpty(),"hall".equals(kitchen)).draw(body);
+    }
+    void loadPlanBreakdown(AlertDialog owner,String key,LocalDate from,LocalDate to,
+                           java.util.function.Consumer<JSONObject> ready,Runnable unavailable){
+        if(!active()||!grant||key.isEmpty()){unavailable.run();return;}
+        boolean isToday=from.equals(to)&&from.equals(LocalDate.now(PilotFilters.MSK));
+        String access=token;
+        run(()->{
+            JSONObject input=new JSONObject().put("mobile_summary",true).put("channel","all")
+                .put("restaurant_key",key).put("period",isToday?"1d":"custom");
+            if(!isToday)input.put("date_from",from.toString()).put("date_to",to.toString());
+            return read(NativeHttp.Route.OVERVIEW,access,input);
+        },body->{if(popup==owner&&owner.isShowing())ready.accept(body);},error->{
+            if(code(error)==401||code(error)==403){owner.dismiss();reportFailure(error);}
+            else if(popup==owner&&owner.isShowing())unavailable.run();
+        });
     }
     private void rating(LinearLayout body){
         if(!report.optBoolean("configured")){label(body,"Категория не настроена в Sales.",14,9,false);return;}
@@ -342,6 +384,8 @@ public final class MainActivity extends Activity {
         }
         if(listing.isEmpty())label(body,"Нет доступных ресторанов.",14,9,false);
     }
+    void showSalesDialog(AlertDialog dialog){if(popup!=null)popup.dismiss();popup=dialog;dialog.show();}
+    void salesMixChanged(boolean checks){mixChecks=checks;}
     private void home(){if(sales){sales=false;workspace();}}
     @Override public void onBackPressed(){if(sales)home();else super.onBackPressed();}
 }

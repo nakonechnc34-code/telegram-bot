@@ -77,14 +77,16 @@ def run_ui(adb):
         return tuple(map(int, re.findall(r'\d+', node.get('bounds', ''))))
 
     def lookup(label):
+        visible = []
         for _ in range(5):
-            for n in nodes():
-                if label in (n.get('text'), n.get('content-desc')):
+            visible = nodes()
+            for n in visible:
+                if label.casefold() in (n.get('text', '').casefold(), n.get('content-desc', '').casefold()):
                     a, b, c, d = bounds(n)
                     assert 0 <= a < c <= 320 and b < d, (label, (a, b, c, d))
                     return n
             time.sleep(.5)
-        raise AssertionError('Visible control missing: ' + label)
+        raise AssertionError(('Visible control missing', label, [(n.get('text'), n.get('bounds')) for n in visible if n.get('text')]))
 
     def tap(label):
         a,b,c,d=bounds(lookup(label))

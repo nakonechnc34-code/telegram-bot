@@ -36,6 +36,7 @@ def test_native_session_and_live_scope(monkeypatch):
     monkeypatch.setattr(native, "_mobile_restaurants", sales_reader)
     monkeypatch.setenv("WOKKER_NATIVE_ANDROID_SESSION_SECRET","ab"*32)
     monkeypatch.delenv("WOKKER_NATIVE_ANDROID_ENABLED",raising=False)
+    monkeypatch.delenv("WOKKER_NATIVE_ANDROID_ALL_STAFF",raising=False)
     on_host={"Host":"wokkeruser.ru"}
     path=native.PREFIX
     async def check():
@@ -47,6 +48,13 @@ def test_native_session_and_live_scope(monkeypatch):
             monkeypatch.setenv("WOKKER_NATIVE_ANDROID_ENABLED","1")
             monkeypatch.delenv("WOKKER_NATIVE_ANDROID_PILOT_LOGINS", raising=False)
             assert (await client.get(path+"/workspace", headers=on_host)).status==404
+            monkeypatch.setenv("WOKKER_NATIVE_ANDROID_ALL_STAFF","1")
+            r=await client.post(path+"/login",headers=on_host,json={"login":"dem01","password":"TestPwd123"})
+            assert r.status==200
+            broad_bearer={**on_host,"Authorization":"Bearer "+(await r.json())["access_token"]}
+            assert (await client.get(path+"/sales/restaurants",headers=broad_bearer)).status==403
+            assert (await client.post(path+"/logout",headers=broad_bearer)).status==200
+            monkeypatch.delenv("WOKKER_NATIVE_ANDROID_ALL_STAFF")
             monkeypatch.setenv("WOKKER_NATIVE_ANDROID_PILOT_LOGINS","dem01,*")
             assert (await client.get(path+"/workspace", headers=on_host)).status==404
             monkeypatch.setenv("WOKKER_NATIVE_ANDROID_PILOT_LOGINS","dem02")

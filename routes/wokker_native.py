@@ -34,8 +34,19 @@ def _pilots():
     return frozenset(logins)
 
 
+def _all_staff_enabled():
+    return os.getenv("WOKKER_NATIVE_ANDROID_ALL_STAFF") == "1"
+
+
+def _pilot_login_allowed(login):
+    return bool(isinstance(login, str) and _CORPORATE_LOGIN.fullmatch(login)
+                and (_all_staff_enabled() or login in _pilots()))
+
+
 def _secret(request):
-    if not is_portal_host(request) or os.getenv("WOKKER_NATIVE_ANDROID_ENABLED") != "1" or not _pilots():
+    if not is_portal_host(request) or os.getenv("WOKKER_NATIVE_ANDROID_ENABLED") != "1":
+        return None
+    if not (_all_staff_enabled() or _pilots()):
         return None
     configured = os.getenv("WOKKER_NATIVE_ANDROID_SESSION_SECRET", "")
     return bytes.fromhex(configured) if _SECRET.fullmatch(configured) else None
@@ -57,7 +68,7 @@ def _sync_issue_native(user_id, expected_login, expected_hash, secret, previous_
                         (user_id,))
             account = cur.fetchone()
             if (not _staff_account(account) or account["password_hash"] != expected_hash
-                    or account["login"] != expected_login or expected_login not in _pilots()):
+                    or account["login"] != expected_login or not _pilot_login_allowed(expected_login)):
                 return None
             cur.execute("INSERT INTO web_sessions (token, user_id, last_used_at) VALUES (%s, %s, NOW())",
                         (key, user_id))
@@ -79,7 +90,7 @@ async def _native_user(request, secret):
     if uid is None:
         return None
     account = await _run(_sync_get_user, uid)
-    return account if _staff_account(account) and account.get("login") in _pilots() else None
+    return account if _staff_account(account) and _pilot_login_allowed(account.get("login")) else None
 
 
 async def login(request):
@@ -103,7 +114,7 @@ async def login(request):
     account = await _run(_sync_get_user_by_login, validated["login"])
     stored_hash = (account or {}).get("password_hash") or ""
     if (not account or not await _run(verify_password, validated["password"], stored_hash)
-            or validated["login"] not in _pilots()):
+            or not _pilot_login_allowed(validated["login"])):
         return _json({"error": "invalid_credentials"}, 401)
     if not _staff_account(account):
         return _json({"error": "forbidden"}, 403)

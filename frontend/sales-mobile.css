@@ -205,3 +205,41 @@ button,a{-webkit-tap-highlight-color:transparent;touch-action:manipulation}
 .plan-summary strong{font-variant-numeric:tabular-nums}
 .plan-red{color:#a62339}.plan-amber{color:#795300}.plan-green{color:#14663f}
 progress.plan-amber{color:#bd8800}
+
+/* Motion shared by WebKit and Android WebView; no action waits for animation. */
+:root{--sales-ease:cubic-bezier(.22,.71,.24,1)}
+button:not(:disabled),a.link{transition:color 140ms ease, transform 125ms var(--sales-ease)}
+@media (pointer:coarse){button:not(:disabled,.period button,.tabs button,.mix-switch button):active,a.link:active{transform:scale(.97)}}
+nav.tabs .frame,#filters .period,.mix-switch{position:relative;isolation:isolate;--pill-n:4;--pill-pad:3px;--pill-gap:2px;--pill-radius:9px;--pill-color:#fff;--pill-shadow:0 1px 5px #3b262624}
+nav.tabs .frame{--pill-pad:5px;--pill-radius:17px;--pill-color:#f8eaed;--pill-shadow:none}
+nav.tabs .frame::before,#filters .period::before,.mix-switch::before,.mix-switch::after{content:"";position:absolute;pointer-events:none;z-index:-1}
+nav.tabs .frame::before,#filters .period::before,.mix-switch::after{
+  inset:var(--pill-pad) auto var(--pill-pad) var(--pill-pad);
+  width:calc((100% - 2*var(--pill-pad) - (var(--pill-n) - 1)*var(--pill-gap))/var(--pill-n));
+  transform:translateX(calc(var(--pill-index,0)*(100% + var(--pill-gap))));
+  background:var(--pill-color);border-radius:var(--pill-radius);box-shadow:var(--pill-shadow);
+  transition:transform 300ms var(--sales-ease),opacity 150ms ease
+}
+#filters .period[data-has-preset=false]::before{opacity:0}
+nav.tabs [aria-current=page],#filters .period [aria-pressed=true],.mix-switch [aria-pressed=true]{background:none;box-shadow:none}
+.mix-switch{display:grid;grid-template-columns:repeat(2,minmax(68px,1fr));gap:0;flex:none;padding:0;background:none;--pill-n:2;--pill-gap:0px;--pill-pad:2px;--pill-radius:18px;--pill-shadow:0 1px 4px #17233824}
+.mix-switch::before{inset:6px 0;border-radius:20px;background:#eef0f4}
+.mix-switch::after{top:8px;bottom:8px}
+.mix-switch button{min-height:44px;font-size:.875rem;padding-inline:5px}
+.sales-mix-heading .section-button{text-wrap:balance}
+dialog[open]{animation:sales-dialog-in 215ms var(--sales-ease)}
+dialog[open]::backdrop{animation:sales-backdrop-in 165ms ease-out}
+@keyframes sales-dialog-in{from{opacity:.68;transform:translateY(5px)}to{opacity:1;transform:translateY(0)}}
+@keyframes sales-backdrop-in{from{opacity:0}to{opacity:1}}
+@media (prefers-reduced-motion:reduce){nav.tabs .frame::before,#filters .period::before,.mix-switch::after,button,a.link{transition:none!important}dialog[open],dialog[open]::backdrop{animation:none!important}button:not(:disabled,.period button,.tabs button,.mix-switch button):active,a.link:active{transform:none}}
+
+/* Approved summary cells: one surface and quiet dividers, unchanged button actions. */
+.metrics{gap:0;border:1px solid var(--line);border-radius:16px;background:var(--paper);box-shadow:0 3px 5px #17233808;padding:10px 1px}
+body[data-view=overview] .metrics .metric{display:block;min-height:53px;padding:0 3px;border:0;border-radius:0;background:transparent;box-shadow:none}
+.metrics .metric+.metric{border-inline-start:1px solid var(--line)!important}
+.metrics .metric span,.metrics .metric small{display:block;font-size:.73rem}
+.metrics .metric strong{margin-top:3px;font-size:clamp(.94rem,4.6vw,1.26rem)}
+.metrics .metric .metric-change{background:none;color:var(--muted);padding:0;margin-top:3px;font-weight:650}
+.mix-total{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:26px}
+.mix-total strong{font-size:.84rem;color:var(--ink);font-variant-numeric:tabular-nums;white-space:nowrap}
+.mix-cutoff{padding-inline-start:4px;font-size:.68rem}

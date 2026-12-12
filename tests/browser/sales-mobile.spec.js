@@ -75,9 +75,9 @@ test.describe('iPhone Sales',()=>{
     const details=page.getByRole('dialog',{name:'Сравнение по ресторанам'});
     await expect(details).toBeVisible();
     const detailTop=()=>details.locator('.detail-heading').evaluate(el=>el.getBoundingClientRect().top);
-    expect(await detailTop()).toBeCloseTo(0,0);
+    await expect.poll(detailTop).toBeCloseTo(0,0);
     await details.evaluate(el=>el.style.setProperty('--sales-safe-top','47px'));
-    expect(await detailTop()).toBeCloseTo(47,0);
+    await expect.poll(detailTop).toBeCloseTo(47,0);
     await details.getByRole('button',{name:'Закрыть',exact:true}).click();
     await expect(details).toBeHidden();
     const native=await geometry();
@@ -89,6 +89,39 @@ test.describe('iPhone Sales',()=>{
       await expect(button).toHaveAttribute('aria-current','page');
       expect((await geometry()).bottom).toBeCloseTo(2,0);
     }
+  });
+
+  test('date, channel and bottom capsules glide without delaying their action',async ({page})=>{
+    await page.emulateMedia({reducedMotion:'no-preference'});
+    const calls=await mockSales(page);
+    await page.goto('/sales/mobile');
+    const periods=page.locator('#filters .period'), nav=page.locator('nav.tabs .frame');
+    const marker=(el,pseudo)=>el.evaluate((node,pseudo)=>({duration:getComputedStyle(node,pseudo).transitionDuration,index:node.style.getPropertyValue('--pill-index'),transform:getComputedStyle(node,pseudo).transform}),pseudo);
+    const yesterday=periods.getByRole('button',{name:'Вчера',exact:true});
+    await yesterday.tap();
+    await expect(yesterday).toHaveAttribute('aria-pressed','true');
+    await expect.poll(()=>calls.some(c=>c.body.period==='yesterday')).toBe(true);
+    expect((await marker(periods,'::before')).duration).toContain('0.3s');
+    expect((await marker(periods,'::before')).index).toBe('1');
+    const group=page.getByRole('group',{name:'Показатель структуры продаж'});
+    const counts=group.getByRole('button',{name:'По чекам',exact:true});
+    const metricGroup=page.locator('.metrics');
+    await expect(metricGroup.getByRole('button')).toHaveCount(3);
+    expect(await metricGroup.locator('.metric').nth(1).evaluate(node=>getComputedStyle(node).borderInlineStartWidth)).toBe('1px');
+    await counts.tap();
+    await expect(counts).toHaveAttribute('aria-pressed','true');
+    expect((await marker(group,'::after')).index).toBe('1');
+    expect(await counts.evaluate(node=>node.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
+    const switchHeight=await group.evaluate(node=>getComputedStyle(node,'::before').top);
+    expect(switchHeight).toBe('6px');
+    for(const [index,name] of [[1,'План'],[2,'Рейтинг'],[3,'Ещё'],[0,'Сводка']]){
+      await nav.getByRole('button',{name,exact:true}).tap();
+      await expect(nav.getByRole('button',{name,exact:true})).toHaveAttribute('aria-current','page');
+      expect((await marker(nav,'::before')).index).toBe(String(index));
+    }
+    await page.emulateMedia({reducedMotion:'reduce'});
+    expect((await marker(nav,'::before')).duration).toBe('0s');
+    expect((await marker(periods,'::before')).duration).toBe('0s');
   });
 
   test('shared Sales header stays aligned and Plan shows no duplicate title',async ({page})=>{
@@ -441,7 +474,9 @@ test.describe('iPhone Sales',()=>{
     await expect(mix.locator('.channel-mix rect')).toHaveCount(2);
     await expect(mix.locator('.channel .chevron,.channel-row .chevron')).toHaveCount(0);
     await mix.getByRole('button',{name:'По чекам',exact:true}).click();
-    await expect(mix.getByText(/Всего 10 шт.*до 15:00 МСК/)).toBeVisible();
+    await expect(mix.locator('.mix-total')).toContainText('Всего чеков');
+    await expect(mix.locator('.mix-total')).toContainText('до 15:00 МСК');
+    await expect(mix.locator('.mix-total strong')).toHaveText('10 шт.');
     await expect(mix.getByRole('button',{name:/Доставка.*3 шт.*30/})).toBeVisible();
     await page.screenshot({path:testInfo.outputPath('w-sales-pwa-approved-overview.png')});
     await mix.getByRole('button',{name:/Доставка/}).click();

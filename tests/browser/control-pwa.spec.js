@@ -55,3 +55,106 @@ test('Root portal worker caches public assets only and retires old document cach
  expect(intercept('/manifest.json','POST')).toBeUndefined();
  expect(await intercept('/manifest.json')).toBe(origin+'/manifest.json');
 });
+
+
+const mobileHome = fs.readFileSync(path.join(root,"portal-mobile.html"),"utf8");
+const profileDoc = fs.readFileSync(path.join(root,"employee-workspace.html"),"utf8");
+const ownerHome = {
+ name:"Администратор",position:"Администратор",workdesk_role:"owner",
+ connected_modules:{sales:"/sales",orders:"/orders",schedule:"/schedule",time:"/timesheet",academy:"/academy",staff:"/employer"},
+ control_mobile:"/control/mobile",
+};
+async function mockHome(page, user, workdesk) {
+ await page.route(url=>url.pathname==="/mobile", r=>r.fulfill({contentType:"text/html",body:mobileHome}));
+ await page.route("**/api/portal/mobile/workspace", r=>r.fulfill({json:user}));
+ await page.route("**/api/portal/employee/workdesk", r=>r.fulfill({json:workdesk}));
+}
+
+for (const width of [320,390]) {
+ test("Wokker home: approved groups, real news and low dock at "+width+"px",async ({page})=>{
+   await page.setViewportSize({width,height:590});
+   await mockHome(page,ownerHome,{profile:true,can_see_team:true,
+     news:[{status:"draft",title:"Черновик"},{status:"published",title:"Обновили инструкцию по заказам"}]});
+   await page.goto("/mobile");
+   await expect(page.getByRole("heading",{name:"Разделы",exact:true})).toBeVisible();
+   expect(await page.locator(".module-group h2").allTextContents()).toEqual(["Работа ресторана","Команда","Обучение"]);
+   await expect(page.locator(".module-group .grid")).toHaveCount(3);
+   await expect(page.locator(".module-group .grid").nth(0).locator("a")).toHaveText(["Sales","Заказы","Wokker Control"]);
+   await expect(page.locator(".module-group .grid").nth(1).locator("a")).toHaveText(["Расписание","Табель","Моя команда"]);
+   await expect(page.locator(".module-group .grid").nth(2).locator("a")).toHaveText(["Академия","Библиотека стандартов"]);
+   await expect(page.getByText("Администратор",{exact:true})).toHaveCount(0);
+   await expect(page.getByText("Под рукой",{exact:true})).toHaveCount(0);
+   await expect(page.getByRole("button",{name:"Выйти",exact:true})).toHaveCount(0);
+   await expect(page.getByRole("link",{name:/Обновили инструкцию/})).toHaveAttribute("href","/employer?view=news");
+   await expect(page.getByText("Черновик",{exact:true})).toHaveCount(0);
+   await expect(page.getByRole("link",{name:"Рестораны",exact:true})).toHaveCount(1);
+   await expect(page.getByRole("link",{name:"Профиль",exact:true})).toHaveAttribute("href","/employer?view=profile");
+   for(const [name,target] of [["Sales","/sales/mobile"],["Wokker Control","/control/mobile"],["Моя команда","/employer?view=team"]]){
+     await expect(page.getByRole("link",{name,exact:true})).toHaveAttribute("href",target);
+   }
+   const responsive=await page.locator("body").evaluate(el=>({width:el.scrollWidth,viewport:innerWidth}));
+   expect(responsive.width).toBeLessThanOrEqual(responsive.viewport);
+   const tile=page.getByRole("link",{name:"Библиотека стандартов",exact:true});
+   const tileSize=await tile.boundingBox();expect(tileSize.width).toBeGreaterThanOrEqual(44);expect(tileSize.height).toBeGreaterThanOrEqual(44);
+   await tile.focus();
+   await expect(tile).toBeFocused();
+   await expect(tile).not.toHaveAttribute("title", /.+/);
+   await page.emulateMedia({reducedMotion:"reduce"});
+   expect(await tile.evaluate(el=>getComputedStyle(el).transitionDuration)).toBe("0s");
+   const geometry=()=>page.locator("#dock").evaluate(el=>({gap:innerHeight-el.getBoundingClientRect().bottom,top:el.getBoundingClientRect().top}));
+   expect((await geometry()).gap).toBeCloseTo(3,0);
+   await page.addStyleTag({content:":root:not([data-portal-native]){--safe-bottom:34px;--safe-top:30px}"});
+   expect((await geometry()).gap).toBeCloseTo(37,0);
+   await page.evaluate(()=>scrollTo(0,document.documentElement.scrollHeight));
+   const last=await page.locator("#news").boundingBox();
+   expect(last.y+last.height).toBeLessThan((await geometry()).top);
+ });
+}
+
+test("Wokker home hides missing grants, groups and unavailable published news",async ({page})=>{
+ await mockHome(page,{...ownerHome,workdesk_role:"employee",
+   connected_modules:{staff:"/employer",sales:"https://other.invalid/sales"},control_mobile:"/admin"},
+   {profile:true,can_see_team:true,news:[{status:"draft",title:"Неопубликованное"}]});
+ await page.goto("/mobile");
+ await expect(page.locator(".module-group:visible h2")).toHaveText(["Обучение"]);
+ await expect(page.getByRole("link",{name:"Библиотека стандартов"})).toHaveCount(1);
+ await expect(page.getByRole("link",{name:"Моя команда"})).toHaveCount(0);
+ await expect(page.getByRole("link",{name:"Sales"})).toHaveCount(0);
+ await expect(page.getByRole("link",{name:"Wokker Control"})).toHaveCount(0);
+ await expect(page.locator("#news")).toBeHidden();
+});
+
+test.describe("Wokker Android wrapper geometry",()=>{
+ test.use({userAgent:"Mozilla/5.0 (Linux; Android 15; Pixel 7 Build/AP3A; wv) AppleWebKit/537.36 Version/4.0 Chrome/131.0.0.0 Mobile Safari/537.36"});
+ test("native system inset and web env are not added together",async ({page})=>{
+   await page.setViewportSize({width:390,height:702});
+   await mockHome(page,ownerHome,{profile:true,can_see_team:true});
+   await page.goto("/mobile");
+   await expect(page.locator("html")).toHaveAttribute("data-portal-native","");
+   await page.addStyleTag({content:":root:not([data-portal-native]){--safe-bottom:34px;--safe-top:30px}"});
+   await expect(page.getByRole("heading",{name:"Разделы"})).toBeVisible();
+   expect(await page.locator("#dock").evaluate(el=>innerHeight-el.getBoundingClientRect().bottom)).toBeCloseTo(3,0);
+   expect(await page.locator(".wrap").evaluate(el=>parseFloat(getComputedStyle(el).paddingTop))).toBeCloseTo(10,0);
+ });
+});
+
+test("mobile logout is on the real profile and ends the common session",async ({page})=>{
+ await page.setViewportSize({width:390,height:710});
+ await mockHome(page,ownerHome,{profile:true,can_see_team:true,news:[]});
+ await page.route(url=>url.pathname==="/employer",r=>r.fulfill({contentType:"text/html",body:profileDoc}));
+ await page.route(url=>url.pathname==="/",r=>r.fulfill({contentType:"text/html",body:mobileHome}));
+ await page.route("**/api/portal/employee/bootstrap",r=>r.fulfill({json:{profile:{full_name:"Тестовый пользователь",position:"HR"},restaurants:[]}}));
+ let logout=false;
+ await page.route("**/api/portal/logout",r=>{
+   expect(r.request().method()).toBe("POST");
+   logout=true;
+   return r.fulfill({json:{ok:true}});
+ });
+ await page.goto("/mobile");
+ await page.getByRole("link",{name:"Профиль",exact:true}).click();
+ await expect(page).toHaveURL(/\/employer\?view=profile$/);
+ await expect(page.getByRole("heading",{name:"Личный кабинет",exact:true})).toBeVisible();
+ await page.getByRole("button",{name:"Выйти",exact:true}).click();
+ await expect(page).toHaveURL(/\/$/);
+ expect(logout).toBe(true);
+});

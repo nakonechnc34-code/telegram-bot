@@ -275,6 +275,28 @@ function workSummary(container) {
     [stamp(shift.date),clock(shift.start)+"–"+clock(shift.end),text(shift.restaurant)].filter(Boolean).join(" · "):"Нет назначенных смен";
   fields(card,[["Утверждённые часы за месяц",hrs],["Следующая смена",when]],"fields");
 }
+function profileLogout(container) {
+  const box=create(container,"section","profile-card profile-account");
+  const button=create(box,"button","action","Выйти");
+  button.type="button";
+  const status=create(box,"p","meta");
+  status.setAttribute("role","status");
+  button.addEventListener("click",async()=>{
+    button.disabled=true;
+    status.textContent="";
+    try {
+      await request("/api/portal/logout");
+      ++renderEpoch;
+      data=null; personal=null;
+      id("view").replaceChildren();
+      location.replace("/");
+    } catch (error) {
+      if(error.message==="session"){location.replace("/");return;}
+      status.textContent="Не удалось выйти. Попробуйте ещё раз.";
+      button.disabled=false;
+    }
+  });
+}
 function profile(container,epoch) {
   const p=data.profile, card=create(container,"section","profile-card");
   const person=create(card,"div","person");
@@ -298,9 +320,11 @@ function profile(container,epoch) {
       for(const x of items)create(ul,"li",null,text(x.name)+" · "+reasons[x.status]);
     }else create(details,"p","meta","Нет пунктов, требующих внимания.");
   }
-  if(personal!==undefined){workSummary(container);return;}
+  const summary=create(container,"div");
+  if (matchMedia("(max-width: 740px), (pointer: coarse) and (hover: none)").matches) profileLogout(container);
+  if(personal!==undefined){workSummary(summary);return;}
   profileRequest ??= request("/api/portal/employee/workdesk").then(x=>x.personal||null).catch(()=>null);
-  void profileRequest.then(value=>{personal=value;if(renderEpoch===epoch)workSummary(container);});
+  void profileRequest.then(value=>{personal=value;if(renderEpoch===epoch)workSummary(summary);});
 }
 function render({moveFocus=false, restore=null}={}) {
   const epoch=++renderEpoch;

@@ -51,6 +51,26 @@ test('mouse desktop keeps the original Sales document, even in a narrow window',
 test.describe('iPhone Sales',()=>{
   const {defaultBrowserType, ...phone}=devices['iPhone 13'];
   test.use(phone);
+  test('today restaurants keep plan bars and point details without a duplicate plan heading',async ({page})=>{
+    await mockSales(page);
+    await page.route('**/api/portal/sales/plans',route=>route.fulfill({json:{data:{
+      days:1,intraday:true,hall_configured:true,
+      restaurants:[
+        {key:'one',name:'Беляево',actual:950,plan:1500,pace:{actual:950,plan_to_now:800,as_of:'15:07',history_days:3}},
+        {key:'two',name:'ЦДМ',actual:600,plan:1100,pace:{actual:600,plan_to_now:800,as_of:'15:07',history_days:3}},
+      ],
+    }}}));
+    await page.goto('/sales/mobile');
+    await page.locator('nav').getByRole('button',{name:'Рестораны',exact:true}).click();
+    await expect(page.getByRole('heading',{name:'По компании'})).toBeVisible();
+    await expect(page.getByRole('progressbar')).toHaveCount(3);
+    await expect(page.getByText('Темп дневного плана',{exact:true})).toHaveCount(0);
+    await expect(page.getByText('Факт и план на одну и ту же минуту · МСК',{exact:true})).toHaveCount(0);
+    await page.getByRole('button',{name:/Беляево/}).click();
+    await expect(page.getByRole('dialog').getByText('На 15:07 МСК',{exact:true})).toBeVisible();
+    await expect(page.getByRole('dialog').getByText('План к этому времени',{exact:true})).toBeVisible();
+  });
+
   test('portal opens PWA; only restaurants are shared while dates stay per tab',async ({page},testInfo)=>{
     const unexpected=[]; page.on('pageerror',e=>unexpected.push(e.message));
     await mockPortal(page);

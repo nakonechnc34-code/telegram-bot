@@ -377,17 +377,40 @@ public final class MainActivity extends Activity {
         });
     }
     private void rating(LinearLayout body){
-        if(!report.optBoolean("configured")){label(body,"Категория не настроена в Sales.",14,9,false);return;}
+        boolean configured=report.optBoolean("configured");
         LinearLayout goal=card(WHITE);label(goal,"Цель на ресторан",15,0,true);
         Double target=PilotData.value(report,"period_goal");label(goal,target==null?"—":number(target)+" шт.",18,2,true);add(body,goal,8);
-        add(body,btn(descending?"Продано ↓":"Продано ↑",false,()->{descending=!descending;render();}),7);
-        List<JSONObject> listing=rows(PilotData.array(report,"rows"));Comparator<Double> order=descending?Comparator.reverseOrder():Comparator.naturalOrder();
-        listing.sort((a,b)->Comparator.nullsLast(order).compare(PilotData.value(a,"quantity"),PilotData.value(b,"quantity")));
-        for(JSONObject row:listing){
-            Double q=PilotData.value(row,"quantity");LinearLayout card=card(WHITE);label(card,row.optString("name","Ресторан"),15,0,true);
-            label(card,q==null?"Нет данных":number(q)+" шт.",13,2,false);add(body,card,5);
+        List<JSONObject> listing=rows(PilotData.array(report,"rows"));
+        if(!configured)label(body,"Товары категории или кассовый канал ещё не настроены.",13,7,false);
+        else if(listing.stream().anyMatch(row->PilotData.value(row,"quantity")==null)){
+            label(body,"Данные за выбранный период ещё не полные.",13,7,false);
         }
-        if(listing.isEmpty())label(body,"Нет доступных ресторанов.",14,9,false);
+        LinearLayout table=card(WHITE), headings=new LinearLayout(this);
+        headings.setGravity(Gravity.CENTER_VERTICAL);
+        headings.addView(text("Ресторан",12,MUTED,true),new LinearLayout.LayoutParams(0,-2,1));
+        Button orderButton=btn(descending?"Продано ↓":"Продано ↑",false,()->{descending=!descending;renderKeepingPosition();});
+        orderButton.setContentDescription(descending?"Продано, от большего к меньшему":"Продано, от меньшего к большему");
+        orderButton.setEnabled(!listing.isEmpty());
+        headings.addView(orderButton,new LinearLayout.LayoutParams(-2,-2));
+        add(table,headings,0);
+        Comparator<Double> order=descending?Comparator.reverseOrder():Comparator.naturalOrder();
+        java.text.Collator alphabet=java.text.Collator.getInstance(RU);
+        listing.sort((a,b)->{
+            int compared=Comparator.nullsLast(order).compare(PilotData.value(a,"quantity"),PilotData.value(b,"quantity"));
+            return compared!=0?compared:alphabet.compare(a.optString("name"),b.optString("name"));
+        });
+        for(JSONObject row:listing){
+            Double q=PilotData.value(row,"quantity");View divider=new View(this);divider.setBackgroundColor(LINE);
+            table.addView(divider,new LinearLayout.LayoutParams(-1,dp(1)));
+            LinearLayout item=new LinearLayout(this);item.setGravity(Gravity.CENTER_VERTICAL);item.setMinimumHeight(dp(44));
+            item.setPadding(0,dp(5),0,dp(5));
+            item.addView(text(row.optString("name","Ресторан"),14,INK,true),new LinearLayout.LayoutParams(0,-2,1.35f));
+            int tone=q==null?MUTED:target==null?INK:q>=target?0xff16704b:RED;
+            TextView value=text(q==null?"Нет данных":number(q)+" шт.",13,tone,true);value.setGravity(Gravity.END);
+            item.addView(value,new LinearLayout.LayoutParams(0,-2,1));add(table,item,1);
+        }
+        if(listing.isEmpty())label(table,configured?"Нет доступных ресторанов.":"Категория не настроена в Sales.",13,6,false);
+        add(body,table,8);
     }
     void showSalesDialog(AlertDialog dialog){if(popup!=null)popup.dismiss();popup=dialog;dialog.show();}
     void salesMixChanged(boolean checks){mixChecks=checks;}

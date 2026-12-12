@@ -63,8 +63,10 @@ class Fixture(BaseHTTPRequestHandler):
                                              'pace': {'as_of': '13:20', 'history_days': 3, 'actual': 200, 'plan_to_now': 400,
                                                       'hourly_plan': [0]*12 + [200, 200] + [0]*10}}]}})
         elif command == 'sales/rating':
-            self.send(200, {'configured': True, 'period_goal': 8,
-                            'rows': [{'name': 'Точка А', 'quantity': 7}, {'name': 'Точка Б', 'quantity': None}]})
+            enabled = (payload or {}).get('category') != 'lemonades'
+            self.send(200, {'configured': enabled, 'period_goal': 8 if enabled else None,
+                            'rows': [{'name': 'Точка А', 'quantity': 7}, {'name': 'Точка Б', 'quantity': None},
+                                     {'name': 'QA Север', 'quantity': 9}] if enabled else []})
         elif command == 'logout':
             type(self).enabled = False
             self.send(200, {'ok': True})
@@ -187,6 +189,16 @@ def run_ui(adb):
     tap('Рейтинг'); lookup('Цель на ресторан')
     if real:
         lookup('8 шт.')
+    else:
+        lookup('Данные за выбранный период ещё не полные.')
+        lookup('Нет данных')
+        def top(label):
+            return bounds(lookup(label))[1]
+        assert top('QA Север') < top('Точка А') < top('Точка Б')
+        tap('Продано, от большего к меньшему')
+        assert top('Точка А') < top('QA Север') < top('Точка Б')
+        tap('Лимонады'); lookup('Категория не настроена в Sales.')
+        assert lookup('Продано, от меньшего к большему').get('enabled') == 'false'
     tap('Допы'); lookup('Цель на ресторан')
     if real:
         lookup('6 шт.')

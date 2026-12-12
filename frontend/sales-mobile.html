@@ -8,8 +8,8 @@
   <title>W|Sales</title>
   <link rel="manifest" href="/sales/mobile/manifest.webmanifest">
   <link rel="apple-touch-icon" href="/sales/mobile/icon-192.png">
-  <link rel="stylesheet" href="/sales/mobile/app.css?v=5">
-  <script defer src="/sales/mobile/app.js?v=6"></script>
+  <link rel="stylesheet" href="/sales/mobile/app.css?v=7">
+  <script defer src="/sales/mobile/app.js?v=8"></script>
 </head>
 <body>
   <svg class="definitions" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -20,10 +20,14 @@
     <symbol id="menu" viewBox="0 0 24 24"><path d="M5 12h.1m6.9 0h.1m6.9 0h.1" stroke-width="3"/></symbol>
     <symbol id="calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M8 3v4m8-4v4M3 10h18"/></symbol>
     <symbol id="refresh" viewBox="0 0 24 24"><path d="M20 5v6h-6m6 0a8 8 0 1 0-2 7"/></symbol>
+    <symbol id="dock-chart" viewBox="0 0 24 24"><path d="M4 19h16M6.5 15v-4m5.5 4V5m5.5 10V8"/></symbol>
+    <symbol id="dock-plan" viewBox="0 0 24 24"><rect x="3" y="9" width="18" height="6" rx="3"/><path d="M6.5 12h5m4-6v12"/></symbol>
+    <symbol id="dock-rank" viewBox="0 0 24 24"><path d="M4 19v-6h5v6m0 0V6h6v13m0 0v-9h5v9M4 19h16"/></symbol>
+    <symbol id="dock-more" viewBox="0 0 24 24"><path d="M6 12h.01M12 12h.01M18 12h.01" stroke-width="2.8"/></symbol>
   </svg>
   <main class="frame">
     <h1 class="sr" id="heading">Сводка</h1>
-    <div class="summary-brand" aria-hidden="true">W<span> | </span>Sales</div>
+    <div class="sales-brand" aria-hidden="true">W<span> | </span>Sales</div>
     <section id="filters" aria-label="Фильтры отчёта">
       <div class="period" aria-label="Период">
         <button data-period="1d" aria-pressed="true">Сегодня</button><button data-period="yesterday" aria-pressed="false">Вчера</button><button data-period="7d" aria-pressed="false">7 дней</button><button data-period="30d" aria-pressed="false">30 дней</button>
@@ -33,22 +37,22 @@
         <button id="choose-dates" aria-pressed="false"><svg><use href="#calendar"/></svg><span>Свои даты</span></button>
       </div>
       <p class="filter-label" id="date-label"></p>
-      <div id="plan-wrap" class="plan-segments" role="group" aria-label="Канал плана" hidden>
-        <button data-plan="all" aria-pressed="true">Все каналы</button><button data-plan="hall" aria-pressed="false">Зал</button>
-      </div>
-      <div id="category-wrap" class="period" role="group" aria-label="Категория" hidden>
-        <button data-category="starters" aria-pressed="false">Закуски</button><button data-category="extras" aria-pressed="false">Допы</button><button data-category="topping" aria-pressed="true">Топпинг</button><button data-category="lemonades" aria-pressed="false">Лимонады</button>
-      </div>
     </section>
+    <div id="plan-wrap" class="plan-segments" role="group" aria-label="Канал плана" hidden>
+      <button data-plan="all" aria-pressed="true">Все каналы</button><button data-plan="hall" aria-pressed="false">Зал</button>
+    </div>
+    <div id="category-wrap" class="period" role="group" aria-label="Категория" hidden>
+      <button data-category="starters" aria-pressed="false">Закуски</button><button data-category="extras" aria-pressed="false">Допы</button><button data-category="topping" aria-pressed="true">Топпинг</button><button data-category="lemonades" aria-pressed="false">Лимонады</button>
+    </div>
     <p id="status" role="status">Загружаем отчёт…</p>
     <button id="retry" class="link" hidden>Повторить загрузку</button>
     <div id="report"></div>
   </main>
   <nav aria-label="Разделы Sales" class="tabs"><div class="frame">
-    <button data-view="overview" aria-current="page"><span><svg><use href="#chart"/></svg></span>Сводка</button>
-    <button data-view="plans"><span><svg><use href="#bowl"/></svg></span>Рестораны</button>
-    <button data-view="rating"><span><svg><use href="#cup"/></svg></span>Рейтинг</button>
-    <button data-view="more"><span><svg><use href="#menu"/></svg></span>Ещё</button>
+    <button data-view="overview" aria-current="page"><span><svg aria-hidden="true"><use href="#dock-chart"/></svg></span>Сводка</button>
+    <button data-view="plans"><span><svg aria-hidden="true"><use href="#dock-plan"/></svg></span>План</button>
+    <button data-view="rating"><span><svg aria-hidden="true"><use href="#dock-rank"/></svg></span>Рейтинг</button>
+    <button data-view="more"><span><svg aria-hidden="true"><use href="#dock-more"/></svg></span>Ещё</button>
   </div></nav>
   <dialog id="restaurants"><form id="restaurant-form">
     <h2 tabindex="-1" autofocus>Рестораны</h2><label class="sr" for="restaurant-search">Поиск ресторана</label><input id="restaurant-search" type="search" placeholder="Найти ресторан" autocomplete="off"><div class="picker-actions"><button class="link" id="select-all" type="button">Выбрать все</button><button class="link" id="clear-all" type="button">Снять все</button></div><p id="restaurant-count" class="muted" aria-live="polite"></p><p id="restaurant-no-match" class="muted" hidden>Ничего не найдено</p><div id="restaurant-list"></div>

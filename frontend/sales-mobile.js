@@ -16,7 +16,7 @@ const utc = day => new Date(day + "T00:00:00Z");
 const moveDays = (day, offset) => {const d = utc(day); d.setUTCDate(d.getUTCDate() + offset); return iso(d);};
 const moscowDay = () => new Intl.DateTimeFormat("sv-SE", {timeZone:"Europe/Moscow", year:"numeric", month:"2-digit", day:"2-digit"}).format(new Date());
 const periodText = (a,b) => formatDay.format(utc(a)) + (a === b ? "" : " — " + formatDay.format(utc(b)));
-const labels = {overview:"Сводка", plans:"Рестораны", rating:"Рейтинг", more:"Ещё"};
+const labels = {overview:"Сводка", plans:"План", rating:"Рейтинг", more:"Ещё"};
 let mode = "overview", period = "1d", custom = null, selected = null, directory = new Map(), pending;
 let draftStart, draftEnd, month, choosingEnd, reportData, latestResultAt = 0;
 let salesMixBasis = "turnover";
@@ -148,7 +148,11 @@ function comparisonDetails(title, metric, rows, current, previous, formatter, di
       const row=body.insertRow(), label=el("th",name); label.scope="row"; row.append(label);
       if (featured) row.className="company-row";
       for (const value of [now,prior]) row.insertCell().textContent=value == null ? "—" : formatter(value);
-      row.insertCell().textContent=now == null || prior == null ? "—" : signed(now-prior,diffFormatter);
+      const delta=now == null || prior == null ? null : now-prior;
+      const change=row.insertCell();
+      change.textContent=delta == null ? "—" : signed(delta,diffFormatter);
+      if (delta > 0) change.classList.add("positive");
+      if (delta < 0) change.classList.add("negative");
     }
     function draw() {
       body.replaceChildren();
@@ -390,7 +394,8 @@ function showOverview(data) {
     const source=useLive ? current.map(item=>({
       key:item.type==="Зал"?"hall":Object.keys(channelNames).find(k=>channelNames[k]===item.type)||"other",
       amount:item.sales,
-    })) : (data.channels||[]).map(item=>({key:item.key,amount:counts?item.checks:item.turnover}));
+    })) : (data.channels||[]).filter(item=>!counts||item.turnover!=null||item.checks!=null)
+      .map(item=>({key:item.key,amount:counts?item.checks:item.turnover}));
     const total=counts?data.metrics?.checks:useLive?data.live_today.turnover:data.turnover, format=counts?checksText:money;
     const visible=source.filter(item=>Object.hasOwn(channelNames,item.key)&&(finite(item.amount)&&item.amount!==0||counts&&item.amount==null));
     amountRows.replaceChildren();
@@ -416,7 +421,11 @@ function showOverview(data) {
       }
       amountRows.append(bar);
     } else if(counts&&totalKnown){
-      amountRows.append(el("p","Доли скрыты: чеки по каналам не сходятся с общим итогом.","muted mix-caption"));
+      const known=visible.filter(item=>knownCheck(item.amount)).length;
+      const explanation=known===0 ? "Нет данных о числе чеков по каналам."
+        : known<visible.length ? "Доли скрыты: не по всем каналам есть число чеков."
+        : "Доли скрыты: чеки по каналам не сходятся с общим итогом.";
+      amountRows.append(el("p",explanation,"muted mix-caption"));
     }
     for(const item of visible){
       const b=rowButton(channelNames[item.key],format(item.amount),null,()=>channelDetail(item.key));

@@ -133,9 +133,8 @@ dialog.detail-screen[open]{position:fixed;inset:0;display:grid;grid-template-row
 @media(max-width:359px){#category-wrap{grid-template-columns:repeat(2,minmax(0,1fr))}}
 
 /* Approved mobile Sales overview; the Restaurants, Rating and account screens stay outside this change. */
-.summary-brand{display:none}
-body[data-view=overview] .summary-brand{display:block;font-size:1.16rem;font-weight:840;letter-spacing:-.035em;margin:6px 2px 12px}
-.summary-brand span{color:var(--brand)}
+.sales-brand{font-size:1.16rem;font-weight:840;letter-spacing:-.035em;margin:6px 2px 12px}
+.sales-brand span{color:var(--brand)}
 body[data-view=overview] .hero{position:relative}
 .turnover-trigger{position:absolute;right:11px;top:17px;width:129px;padding:0;min-height:51px;border-radius:8px}
 .turnover-picture{width:100%;height:auto;stroke-width:1;display:block}
@@ -175,3 +174,15 @@ body[data-view=overview] .metric{text-align:center;min-height:75px}
 .turnover-hours [aria-pressed=true]{background:var(--soft);color:var(--brand)}
 .hero:has(.turnover-trigger) .amount{display:block;max-width:calc(100% - 128px);font-size:clamp(1.42rem,7.6vw,2.1rem)}
 @media(max-width:350px){.hero:has(.turnover-trigger) .amount{max-width:calc(100% - 98px)}}
+
+/* Mobile Sales: the shared header sits above each report's own controls. */
+body{padding-bottom:calc(83px + env(safe-area-inset-bottom))}
+nav.tabs{z-index:5;isolation:isolate;inset:auto max(12px,env(safe-area-inset-right)) calc(8px + env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left));padding:0;border:1px solid #e3e7ed;border-radius:23px;background:#fff;box-shadow:0 6px 20px #17233812;max-width:496px;margin-inline:auto}
+.tabs .frame{padding:5px;gap:2px}
+.tabs button{position:relative;min-width:0;min-height:51px;gap:3px;padding:4px 1px;color:#516074;font-size:.73rem;font-weight:650;line-height:1.15;letter-spacing:0;border-radius:17px}
+.tabs button span{width:24px;min-width:0;min-height:20px;padding:0;border-radius:0}
+.tabs button svg{width:21px;height:21px;stroke-width:1.65}
+.tabs [aria-current=page]{color:#932435;font-weight:750;background:#f8eaed}
+.tabs [aria-current=page] span{background:none}
+.tabs button:focus-visible{outline:2px solid #932435;outline-offset:-3px}
+.comparison-table td.positive,.comparison-table td.negative{font-weight:750}

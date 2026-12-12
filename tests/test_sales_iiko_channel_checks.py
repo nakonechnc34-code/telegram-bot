@@ -36,14 +36,20 @@ def _provider(monkeypatch, scenario, elapsed=0):
         assert idx == 3 and payload["filters"][-1]["values"] == [RMS]
         calls.append((payload, options["timeout"]))
         if len(calls) == 1:
-            return {"data": [{**BASE, "Payment": label, iiko.NET_FIELD: amount}
-                             for label, amount in PAYMENTS]}
+            rows = [{**BASE, "Payment": label, iiko.NET_FIELD: amount} for label, amount in PAYMENTS]
+            if scenario in {"zero_unpaid", "nonzero_unpaid"}:
+                rows.append({**BASE, "OpenHour": 11, "Payment": "Без оплаты", iiko.NET_FIELD: 0})
+            return {"data": rows}
         if len(calls) == 2:
             assert "Payment" not in payload["groupByRowFields"]
             if scenario == "hourly_unavailable":
                 raise access.ProbeError("hourly report failed")
-            return {"data": [{**BASE, iiko.NET_FIELD: Decimal("20.40"), "Test.Receipts": 3,
-                              "Test.Discounts": Decimal("3.50")}]}
+            rows = [{**BASE, iiko.NET_FIELD: Decimal("20.40"), "Test.Receipts": 3,
+                     "Test.Discounts": Decimal("3.50")}]
+            if scenario in {"zero_unpaid", "nonzero_unpaid"}:
+                rows.append({**BASE, "OpenHour": 11, iiko.NET_FIELD: 0, "Test.Receipts": 0,
+                             "Test.Discounts": 0})
+            return {"data": rows}
         assert len(calls) == 3 and options["timeout"] == 7
         assert payload["groupByRowFields"] == calls[0][0]["groupByRowFields"]
         assert payload["aggregateFields"] == [iiko.NET_FIELD, "Test.Receipts"]
@@ -68,7 +74,7 @@ def _provider(monkeypatch, scenario, elapsed=0):
         if scenario == "wrong_date":
             rows[1][iiko.DAY_FIELD] = "2026-12-09"
         if scenario in {"zero_unpaid", "nonzero_unpaid"}:
-            rows.append({**BASE, "Payment": "Без оплаты", iiko.NET_FIELD: 0,
+            rows.append({**BASE, "OpenHour": 11, "Payment": "Без оплаты", iiko.NET_FIELD: 0,
                          "Test.Receipts": 0 if scenario == "zero_unpaid" else 1})
         return {"data": rows}
 
@@ -104,6 +110,7 @@ def test_channel_count_request_requires_opt_in_and_verified_totals(
     monkeypatch.setenv(iiko.CARD_CHANNEL_CHECKS_ENV, "true" if enabled else "false")
     rows = iiko.fetch_card_sales(CARD, DAY, opener=object())[DAY]
     assert len(calls) == request_count
+    assert [row["payment_method"] for row in rows] == [label for label, _amount in PAYMENTS]
     assert [row.get("iiko_verified_payment_checks") for row in rows] == expected
     assert sum(row["total_amount"] for row in rows) == Decimal("20.40")
     assert [row.get("iiko_hour_checks_contribution") for row in rows] == (

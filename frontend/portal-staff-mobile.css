@@ -1,0 +1,44 @@
+.staff-top{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+.staff-back{color:var(--red);font-size:13px;font-weight:690;display:inline-flex;align-items:center;gap:5px;min-height:44px}
+#staff-title{font-size:25px;line-height:1.15;letter-spacing:-.04em;margin:0 0 10px;overflow-wrap:anywhere}
+#staff-status{margin:0 0 9px}#staff-status:empty{display:none}
+.staff-search,.staff-place{display:block;margin-bottom:12px}
+.staff-search input,.staff-place select{width:100%;min-height:44px;padding:8px 11px;border:1px solid var(--line);border-radius:11px;background:#fff;color:#172338;font:inherit}
+.staff-place select{width:auto;max-width:100%;font-weight:650}
+.staff-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+#staff-content{display:grid;gap:11px;min-width:0}
+.staff-group h2{color:var(--muted);font-size:13px;font-weight:720;margin:0 1px 7px;overflow-wrap:anywhere}
+.staff-rows,.staff-reading{background:#fff;border:1px solid var(--line);border-radius:14px;box-shadow:0 3px 8px #263e5910}
+.staff-rows{display:grid;overflow:hidden}
+.staff-row{display:flex;align-items:center;gap:12px;border:0;border-bottom:1px solid var(--line);background:#fff;text-align:start;padding:9px 12px;width:100%;min-height:54px}
+.staff-row:last-child{border-bottom:0}.staff-row:hover{background:#fffafa}.staff-row:focus-visible{outline-offset:-3px}
+.staff-row-copy{min-width:0}
+.staff-row strong,.staff-row small{display:block;overflow-wrap:anywhere}
+.staff-row strong{font-size:14px;line-height:1.25}.staff-row small{margin-top:3px;color:var(--muted);font-size:12px}
+.staff-initials{flex:none;display:grid;place-items:center;min-width:36px;height:36px;border-radius:11px;background:#f8e9ed;color:var(--red);font-size:12px;font-weight:750}
+.staff-reading{padding:13px;overflow-wrap:anywhere;line-height:1.55}.staff-reading h2{font-size:17px;margin:0 0 6px}
+.staff-reading p{margin:0 0 8px;white-space:pre-line}
+.staff-reading img{display:block;width:100%;max-height:380px;object-fit:contain;margin:0 0 12px;border-radius:8px}
+.staff-table-scroll{max-width:100%;overflow:auto}
+.staff-reading table{border-collapse:collapse;min-width:100%;font-size:13px}
+.staff-reading th,.staff-reading td{border:1px solid var(--line);padding:7px;text-align:start}
+.staff-action{display:inline-flex;align-items:center;justify-content:center;min-height:44px;background:white;color:var(--red);border:1px solid #e4cbd2;border-radius:10px;padding:7px 10px;font-size:13px;font-weight:690;overflow-wrap:anywhere}
+.staff-more{margin-top:10px;width:100%}
+#staff-dialog{position:fixed;inset:0;margin:auto;width:min(420px,calc(100% - 24px));max-height:calc(100dvh - 28px);overflow:auto;border:1px solid var(--line);border-radius:17px;padding:15px;color:#172338;background:#fff;box-shadow:0 15px 48px #17233840}
+#staff-dialog::backdrop{background:#17233866}
+#staff-dialog header{display:flex;align-items:center;justify-content:space-between;gap:8px}
+#staff-dialog h2{font-size:16px;overflow-wrap:anywhere}
+#staff-dialog h3{margin:8px 0 4px;overflow-wrap:anywhere}
+.staff-fields{display:grid;gap:7px;margin:8px 0 10px}
+.staff-fields div{border-top:1px solid var(--line);padding-top:6px}
+.staff-fields dt{color:var(--muted);font-size:12px}
+.staff-fields dd{margin:2px 0 0;overflow-wrap:anywhere}
+.staff-fields a{text-decoration:underline;color:var(--red)}
+#staff-dialog summary,.staff-reading summary{padding:7px 0;cursor:pointer;font-weight:650}
+.staff-profile-hero{display:flex;align-items:center;gap:12px}
+.staff-profile-hero .staff-initials{width:42px;height:42px;font-size:16px}.staff-profile-hero p{margin:0}
+.staff-profile-medbook{display:flex;align-items:center;justify-content:space-between;gap:7px;min-height:44px}
+.staff-good{color:#176341;font-weight:700}
+.staff-contacts{display:flex;flex-wrap:wrap;gap:7px;margin-top:12px}.staff-contacts a{flex:1}
+#staff-dialog[data-view="directory"]{inset:auto 0 0;margin:0 auto;width:min(460px,100%);max-width:100%;border-radius:22px 22px 0 0;padding-bottom:max(16px,var(--safe-bottom))}
+#staff-dialog[data-view="directory"]::before{content:"";display:block;width:45px;height:4px;background:var(--line);border-radius:3px;margin:0 auto 8px}

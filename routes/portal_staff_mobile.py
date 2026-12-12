@@ -1,0 +1,157 @@
+"""Mobile staff views reuse the established staff ACL and scoped media routes."""
+from aiohttp import web
+from psycopg2.extras import RealDictCursor
+from db import _run, get_conn
+from routes.core import _auto_publish_scheduled, _portal_team_members, handle_bootstrap
+from routes.medbooks import _entry_date, _medbook_dict, _read_medbook_refs, _test_required, compute_medbook_status, entry_status
+from routes.portal_session import get_portal_session_user, is_mobile_portal_session
+
+_HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
+_CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
+        "connect-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'")
+_TABLES = {
+    "news": ("news", "id, title, created_at, level", "id, title, created_at, level, body, image_url"),
+    "standards": ("standards", "id, title, number, group_name",
+        "id, title, number, group_name, body, content_type, content_data, image_url, file_name, file_url"),
+}
+_SCOPE = """(NULLIF(c.restaurant_key,'') IS NULL OR (c.restaurant_key=%s
+             AND r.key IS NOT NULL AND COALESCE(r.force_status,'open') <> 'closed'
+             AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис'))"""
+_PAGE = 30
+
+
+def _json(data, status=200):
+    return web.json_response(data, status=status, headers=_HEADERS)
+
+
+def _team_data(user, ident=None):
+    with get_conn() as db, db.cursor(cursor_factory=RealDictCursor) as cur:
+        rows, allowed = _portal_team_members(cur, user)
+        if not allowed:
+            return 403, {"error": "forbidden"}
+        public = ("user_id", "full_name", "position", "restaurant_key", "restaurant_name")
+        if ident is None:
+            return 200, {"items": [{key: row.get(key) for key in public} for row in rows]}
+        found = next((row for row in rows if row["user_id"] == ident), None)
+        if found is None:
+            return 404, {"error": "not_found"}
+        fields = (*public, "phone", "hire_date", "birth_date")
+        person = {key: found.get(key) for key in fields}
+        for key in ("hire_date", "birth_date"):
+            if hasattr(person[key], "isoformat"):
+                person[key] = person[key].isoformat()
+        doctors, tests, vaccines = _read_medbook_refs(cur)
+        medbook, citizenship = _medbook_dict(found.get("medbook")), found.get("citizenship_id")
+        person["medbook_status"] = compute_medbook_status(medbook, doctors, tests, vaccines, citizenship)
+        issues = []
+        for section, refs in (("doctors", doctors), ("tests", tests), ("vaccines", vaccines)):
+            for ref in refs:
+                if section == "tests" and not _test_required(ref, citizenship):
+                    continue
+                status = entry_status(_entry_date(medbook, section, ref["id"]), ref["validity_months"])
+                if status in {"missing", "invalid_date", "expired", "expiring"}:
+                    issues.append({"name": ref["name"], "status": status})
+        person["medbook_issues"] = issues
+        return 200, {"item": person}
+
+
+def _read_content(user, view, ident=None, offset=0, preview=False):
+    table, listing, detail = _TABLES[view]
+    # Table/column names come only from the fixed map. The scope matches staff media.
+    fields = ", ".join("c." + field for field in (detail if ident else listing).split(", "))
+    args = [user.get("restaurant_key")]
+    with get_conn() as db, db.cursor(cursor_factory=RealDictCursor) as cur:
+        if view == "news":
+            _auto_publish_scheduled(cur)
+        sql = f"""SELECT {fields} FROM {table} c LEFT JOIN restaurants r ON r.key=c.restaurant_key
+                  WHERE c.status='published' AND {_SCOPE}"""
+        if ident:
+            sql += " AND c.id=%s"
+            args.append(ident)
+        else:
+            sql += " ORDER BY c.created_at DESC NULLS LAST, c.id DESC"
+            if view == "news":
+                sql += " LIMIT %s OFFSET %s"
+                args.extend((1 if preview else _PAGE + 1, offset))
+        cur.execute(sql, args)
+        rows = [dict(row) for row in cur.fetchall()]
+    if ident and not rows:
+        return 404, {"error": "not_found"}
+    for row in rows:
+        if hasattr(row.get("created_at"), "isoformat"):
+            row["created_at"] = row["created_at"].isoformat()
+        for field in ("image_url", "file_url"):
+            if field in row:
+                kind = ("news-" if view == "news" else "standard-") + ("image" if field == "image_url" else "file")
+                row[field] = f"/api/portal/employee/media/{kind}/{row['id']}" if row[field] else None
+    if ident:
+        return 200, {"item": rows[0]}
+    if view == "news":
+        return 200, {"items": rows[:_PAGE], "next_offset": offset + _PAGE if len(rows) > _PAGE else None}
+    return 200, {"items": rows}
+
+
+def register_mobile_content(app, frontend, can_open):
+    async def allowed_user(request):
+        from routes.portal_pilot import primary_enabled
+        if not primary_enabled(request) or not is_mobile_portal_session(request):
+            return None
+        user = await get_portal_session_user(request)
+        return user if user and can_open(user, "staff") else None
+
+    async def document(request):
+        from routes.portal_pilot import primary_enabled
+        if not primary_enabled(request):
+            return web.Response(status=404, headers=_HEADERS)
+        if not await allowed_user(request):
+            return web.Response(status=303, headers={**_HEADERS, "Location": "/mobile"})
+        headers = {**_HEADERS, "Content-Security-Policy": _CSP}
+        return web.Response(body=(frontend / "portal-staff-mobile.html").read_bytes(),
+                            content_type="text/html", charset="utf-8", headers=headers)
+
+    async def asset(request):
+        from routes.portal_pilot import primary_enabled
+        if not primary_enabled(request):
+            return web.Response(status=404, headers=_HEADERS)
+        ext = request.match_info["ext"]
+        mime = "text/css" if ext == "css" else "application/javascript"
+        return web.Response(body=(frontend / f"portal-staff-mobile.{ext}").read_bytes(),
+                            content_type=mime, charset="utf-8", headers=_HEADERS)
+
+    async def data(request):
+        user = await allowed_user(request)
+        if not user:
+            return _json({"error": "unauthorized"}, 401)
+        view = request.match_info["view"]
+        if request.content_type != "application/json" or not 0 < (request.content_length or 0) <= 128:
+            return _json({"error": "invalid_request"}, 400)
+        try:
+            body = await request.json()
+        except (ValueError, UnicodeError, RecursionError):
+            return _json({"error": "invalid_request"}, 400)
+        if not isinstance(body, dict):
+            return _json({"error": "invalid_request"}, 400)
+        if view in {"directory", "profile"}:
+            if body:
+                return _json({"error": "invalid_request"}, 400)
+            response = await handle_bootstrap(request, portal_user=user, mobile_view=view)
+            response.headers.update(_HEADERS)
+            return response
+        ident, offset, preview = body.get("id"), body.get("offset", 0), body.get("preview", False)
+        max_id = 9007199254740991 if view == "team" else 2147483647
+        if ("id" in body and (type(ident) is not int or not 0 < ident <= max_id)
+                or type(offset) is not int or not 0 <= offset <= 100000
+                or set(body) - ({"id", "offset", "preview"} if view == "news" else {"id"})
+                or type(preview) is not bool
+                or ("preview" in body and len(body) != 1)
+                or ("id" in body and "offset" in body)):
+            return _json({"error": "invalid_request"}, 400)
+        if view == "team":
+            status, payload = await _run(_team_data, user, ident)
+        else:
+            status, payload = await _run(_read_content, user, view, ident, offset, preview)
+        return _json(payload, status)
+
+    app.router.add_get("/mobile/{view:team|news|standards|directory|profile}", document)
+    app.router.add_get("/portal-staff-mobile.{ext:css|js}", asset)
+    app.router.add_post("/api/portal/employee/mobile/{view:team|news|standards|directory|profile}", data)

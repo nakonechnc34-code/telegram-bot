@@ -49,6 +49,42 @@ def _auto_publish_scheduled(cur):
     cur.execute("UPDATE news SET status = 'published' WHERE status = 'scheduled' AND publish_at IS NOT NULL AND publish_at <= NOW()")
 
 
+def _portal_team_members(cur, user):
+    user_id = user['user_id']
+    pos_lower = (user.get("position") or "").lower()
+    is_hr = _is_hr_or_super(user)
+    is_tu = "территориальный" in pos_lower
+    is_us = "управляющий сменой" in pos_lower
+    can_see_team = operations_admin(user) or is_tu or is_us
+
+    team_rows = []
+    if can_see_team:
+        cur.execute("""
+            SELECT u.user_id, u.full_name, u.position, u.phone, u.restaurant_key, r.name AS restaurant_name,
+                   COALESCE(u.is_certified, FALSE) AS is_certified, u.medbook, CASE WHEN %s OR lower(btrim(COALESCE(mgr.position, ''))) <> 'тайный гость' THEN mgr.full_name ELSE NULL END AS manager_name,
+                   c.name AS citizenship_name, u.citizenship_id, u.hire_date, u.birth_date
+            FROM users u
+            LEFT JOIN restaurants r ON u.restaurant_key = r.key
+            LEFT JOIN users mgr ON r.territory_manager_id = mgr.user_id
+            LEFT JOIN citizenships c ON u.citizenship_id = c.id
+            WHERE (r.key IS NULL OR (COALESCE(r.force_status, 'open') <> 'closed' AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис')) AND u.user_id != %s AND COALESCE(u.is_fired, FALSE) = FALSE AND COALESCE(u.is_admin, FALSE) = FALSE AND u.login IS NOT NULL
+            AND (%s OR lower(btrim(COALESCE(u.position, ''))) <> 'тайный гость')
+            ORDER BY u.full_name
+        """, (is_hr, user_id, is_hr))
+        all_staff = [dict(r) for r in cur.fetchall()]
+
+        if is_us:
+            my_rest = user.get("restaurant_key")
+            team_rows = [s for s in all_staff if my_rest and s.get("restaurant_key") == my_rest]
+        elif is_tu:
+            cur.execute("SELECT key FROM restaurants WHERE territory_manager_id = %s", (user_id,))
+            my_rests = {r["key"] for r in cur.fetchall()}
+            team_rows = [s for s in all_staff if s.get("restaurant_key") in my_rests]
+        else:
+            team_rows = all_staff
+    return team_rows, can_see_team
+
+
 def _sync_bootstrap(user_id):
     with get_conn() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
@@ -77,37 +113,7 @@ def _sync_bootstrap(user_id):
 
             doctors, tests, vaccines = _read_medbook_refs(cur)
 
-            pos_lower = (user.get("position") or "").lower()
-            is_hr = _is_hr_or_super(user)
-            is_tu = "территориальный" in pos_lower
-            is_us = "управляющий сменой" in pos_lower
-            can_see_team = operations_admin(user) or is_tu or is_us
-
-            team_rows = []
-            if can_see_team:
-                cur.execute("""
-                    SELECT u.user_id, u.full_name, u.position, u.phone, u.restaurant_key, r.name AS restaurant_name,
-                           COALESCE(u.is_certified, FALSE) AS is_certified, u.medbook, CASE WHEN %s OR lower(btrim(COALESCE(mgr.position, ''))) <> 'тайный гость' THEN mgr.full_name ELSE NULL END AS manager_name,
-                           c.name AS citizenship_name, u.citizenship_id, u.hire_date, u.birth_date
-                    FROM users u
-                    LEFT JOIN restaurants r ON u.restaurant_key = r.key
-                    LEFT JOIN users mgr ON r.territory_manager_id = mgr.user_id
-                    LEFT JOIN citizenships c ON u.citizenship_id = c.id
-                    WHERE (r.key IS NULL OR (COALESCE(r.force_status, 'open') <> 'closed' AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис')) AND u.user_id != %s AND COALESCE(u.is_fired, FALSE) = FALSE AND COALESCE(u.is_admin, FALSE) = FALSE AND u.login IS NOT NULL
-                    AND (%s OR lower(btrim(COALESCE(u.position, ''))) <> 'тайный гость')
-                    ORDER BY u.full_name
-                """, (is_hr, user_id, is_hr))
-                all_staff = [dict(r) for r in cur.fetchall()]
-
-                if is_us:
-                    my_rest = user.get("restaurant_key")
-                    team_rows = [s for s in all_staff if my_rest and s.get("restaurant_key") == my_rest]
-                elif is_tu:
-                    cur.execute("SELECT key FROM restaurants WHERE territory_manager_id = %s", (user_id,))
-                    my_rests = {r["key"] for r in cur.fetchall()}
-                    team_rows = [s for s in all_staff if s.get("restaurant_key") in my_rests]
-                else:
-                    team_rows = all_staff
+            team_rows, can_see_team = _portal_team_members(cur, user)
 
     user.pop("password_hash", None)
     return (user, news_rows, std_rows, faq_rows, rest_rows, doctors, tests, vaccines, team_rows, can_see_team)
@@ -161,7 +167,7 @@ def _workdesk_personal_context(user_id):
 
 
 @routes.post('/api/bootstrap')
-async def handle_bootstrap(request, *, portal_user=None, workdesk=False):
+async def handle_bootstrap(request, *, portal_user=None, workdesk=False, mobile_view=None):
     user, err = (portal_user, None) if portal_user is not None else await get_auth_user(request)
     if err:
         return denied(err)
@@ -246,6 +252,19 @@ async def handle_bootstrap(request, *, portal_user=None, workdesk=False):
         "tests": build_section(tests, "tests"),
         "vaccines": build_section(vaccines, "vaccines"),
     }
+
+    if mobile_view in {"directory", "profile"}:
+        if (portal_user is None or u.get("is_fired")
+                or (u.get("position") or "").strip().casefold() == "тайный гость"
+                or u.get("restaurant_key") != portal_user.get("restaurant_key")):
+            return denied(403)
+        if mobile_view == "directory":
+            public = ("key", "name", "address", "hours", "phone", "org", "force_status")
+            return web.json_response({"items": [{key: row.get(key) for key in public} for row in rest_rows],
+                                      "own_restaurant": restaurant_key})
+        public = ("full_name", "position", "phone", "birth_date", "restaurant", "work_restaurants", "hire_date")
+        return web.json_response({"profile": {key: profile[key] for key in public if key in profile},
+                                  "medbook": None if profile["is_admin"] else medbook_payload})
 
     team_list = []
     for t in team_rows:

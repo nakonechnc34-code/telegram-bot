@@ -9,9 +9,9 @@ const byKey = {
   sales: ["Sales", "/sales", "/sales/mobile"], orders: ["Заказы", "/orders"],
   control: ["Wokker Control", "/control", "/control/mobile"], schedule: ["Расписание", "/schedule"],
   time: ["Табель", "/timesheet"], academy: ["Академия", "/academy"],
-  team: ["Моя команда", "/employer?view=team"], standards: ["Библиотека стандартов", "/employer?view=standards"],
-  restaurants: ["Рестораны", "/employer?view=directory"], profile: ["Личный кабинет", "/employer?view=profile"],
-  news: ["Открыть новости", "/employer?view=news"], home: ["Главная", "/mobile"],
+  team: ["Моя команда", "/mobile/team"], standards: ["Библиотека стандартов", "/mobile/standards"],
+  restaurants: ["Рестораны", "/mobile/directory"], profile: ["Личный кабинет", "/mobile/profile"],
+  news: ["Открыть новости", "/mobile/news"], home: ["Главная", "/mobile"],
 };
 const groups = [
   ["Работа ресторана", ["sales", "orders", "control"]],
@@ -87,10 +87,13 @@ async function loadStaffCards(current, showTeam, teamGroup, teamCards) {
       teamCards.append(link("team", byKey.team[1], "tile"));
       updateGroup(teamGroup, teamCards);
     }
-    const news = Array.isArray(staff.news) && staff.news.find(item =>
-      item?.status === "published" && typeof item.title === "string" && item.title.trim());
-    if (!news) return;
-    const preview = link("news", byKey.news[1], "news-link", news.title.trim());
+    const responseNews = await request("/api/portal/employee/mobile/news", {preview:true});
+    const result = responseNews.ok ? await responseNews.json() : null;
+    if (current !== revision) return;
+    const news = Array.isArray(result?.items) ? result.items[0] : null;
+    if (typeof news?.title !== "string" || !news.title.trim()) return;
+    const target = byKey.news[1] + (Number.isSafeInteger(news.id) && news.id > 0 ? "#record-"+news.id : "");
+    const preview = link("news", target, "news-link", news.title.trim());
     const caption = document.createElement("small");
     caption.textContent = "Новости Wokker";
     const title = preview.querySelector("b"), copy = document.createElement("div");

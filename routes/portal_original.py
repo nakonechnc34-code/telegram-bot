@@ -61,7 +61,19 @@ async def original_document(request, key):
     return web.Response(text=raw, content_type="text/html", headers=_HEADERS)
 
 
+def _mobile_staff_redirect(request):
+    view = request.query.get("view")
+    if view == "restaurants":
+        view = "directory"
+    if view not in {"team", "news", "standards", "directory", "profile"}:
+        view = "profile"
+    return web.Response(status=303, headers={**_HEADERS, "Location": f"/mobile/{view}"})
+
+
 async def employee_document(request):
+    from routes.portal_pilot import _phone_entry, primary_enabled
+    if primary_enabled(request) and (is_mobile_portal_session(request) or _phone_entry(request)):
+        return _mobile_staff_redirect(request)
     response = await original_document(request, "staff")
     if response is not None:
         return response
@@ -70,9 +82,13 @@ async def employee_document(request):
 
 @web.middleware
 async def retire_pilot_documents(request, handler):
-    from routes.portal_pilot import primary_enabled
+    from routes.portal_pilot import _phone_entry, primary_enabled
     path = request.path.rstrip("/")
-    if is_mobile_portal_session(request):
+    mobile = is_mobile_portal_session(request)
+    if (request.method in {"GET", "HEAD"} and path == "/portal-pilot/employee"
+            and primary_enabled(request) and (mobile or _phone_entry(request))):
+        return _mobile_staff_redirect(request)
+    if mobile:
         if request.method in {"GET", "HEAD"} and request.path == "/" and primary_enabled(request):
             return web.Response(status=303, headers={**_HEADERS, "Location": "/mobile"})
         if path == "/admin":

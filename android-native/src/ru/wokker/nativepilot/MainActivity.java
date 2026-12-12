@@ -134,7 +134,9 @@ public final class MainActivity extends Activity {
         report=null;busy=true;status="Загружаем данные…";render();
         run(()->read(endpoint,key,input),body->{
             if(body.has("success")&&!body.optBoolean("success"))throw new IllegalStateException();
-            report=body;busy=false;status="";render();
+            // The plans endpoint uses the same explicit envelope as web Sales.
+            report=endpoint==NativeHttp.Route.PLANS ? body.getJSONObject("data") : body;
+            busy=false;status="";render();
         },this::reportFailure);
     }
     private void directory(){

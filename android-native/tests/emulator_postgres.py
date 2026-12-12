@@ -55,8 +55,10 @@ async def open_database(app):
            ON CONFLICT(id) DO UPDATE SET mapping=EXCLUDED.mapping,hall_methods=EXCLUDED.hall_methods;
            INSERT INTO sales_rating_product_settings(category,product_ids,updated_by) VALUES
            ('starters',ARRAY['11111111-1111-1111-1111-111111111111'::uuid],1),
-           ('extras',ARRAY['22222222-2222-2222-2222-222222222222'::uuid],1)""",
-                    (yesterday, yesterday, yesterday))
+           ('extras',ARRAY['22222222-2222-2222-2222-222222222222'::uuid],1),
+           ('topping',ARRAY['33333333-3333-3333-3333-333333333333'::uuid],1);
+           INSERT INTO sales_rating_goal_versions(effective_from,extras,topping,updated_by)
+           VALUES (%s,6,8,1)""", (yesterday, yesterday, yesterday, yesterday))
     await db.init_async_pool()
     yield
     await db.close_async_pool()

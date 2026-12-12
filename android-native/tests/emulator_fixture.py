@@ -38,9 +38,9 @@ class Fixture(BaseHTTPRequestHandler):
                             'live_today': {'turnover': 63000, 'loaded_at': '15:20'},
                             'metrics': {'checks': 20, 'avg_check': 3100}})
         elif command == 'sales/plans':
-            self.send(200, {'intraday': False, 'days': 1, 'hall_configured': True,
+            self.send(200, {'success': True, 'data': {'intraday': False, 'days': 1, 'hall_configured': True,
                             'restaurants': [{'name': 'Точка А', 'actual': 200, 'plan': 400,
-                                             'actual_days': 1, 'plan_days': 1}]})
+                                             'actual_days': 1, 'plan_days': 1}]}})
         elif command == 'sales/rating':
             self.send(200, {'configured': True, 'period_goal': 8,
                             'rows': [{'name': 'Точка А', 'quantity': 7}, {'name': 'Точка Б', 'quantity': None}]})
@@ -116,15 +116,24 @@ def run_ui(adb):
     else:
         lookup('Товарооборот сейчас')
     tap('Рейтинг'); lookup('Цель на ресторан')
+    if real:
+        lookup('8 шт.')
     tap('Допы'); lookup('Цель на ресторан')
+    if real:
+        lookup('6 шт.')
     tap('Сводка'); tap('Все рестораны'); lookup('Точка А')
     if real:
         assert all(n.get('text') != 'Точка Б' for n in nodes())
     tap('Отмена')
-    tap('Рестораны'); lookup('Точка А')
+    tap('Рестораны')
+    if real:
+        tap('Вчера')
+        lookup('77,5% плана')
+    lookup('Точка А')
     tap('‹ К разделам'); sign_out()
     if real:
         sign_in('dem02')
+        lookup('Для этой учётной записи нет подключённых разделов.')
         assert all(n.get('text') not in ('Sales','Админ-панель') for n in nodes())
         sign_out()
     print('PASS: Android 35, 320dp / 150% font scale:', 'real API + PostgreSQL' if real else 'mock API')

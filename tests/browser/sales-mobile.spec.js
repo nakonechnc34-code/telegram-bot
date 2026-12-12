@@ -498,7 +498,9 @@ test.describe('iPhone Sales',()=>{
     await expect(mix.locator('.channel-mix rect')).toHaveCount(2);
     await expect(mix.locator('.channel .chevron,.channel-row .chevron')).toHaveCount(0);
     await mix.getByRole('button',{name:'По чекам',exact:true}).click();
-    await expect(mix.locator('.mix-total')).toContainText('Всего чеков');
+    await expect(mix.locator('.mix-total')).toContainText('Итого');
+    await expect(mix.locator('.mix-column-labels > span')).toHaveText(['Канал','Чеки','Доля']);
+    await expect(mix.locator('.mix-total .channel-share')).toContainText(/100\s*%/);
     await expect(mix.locator('.mix-total')).toContainText('до 15:00 МСК');
     await expect(mix.locator('.mix-total strong')).toHaveText('10 шт.');
     await expect(mix.locator('#channel-amounts + .mix-total')).toHaveCount(1);
@@ -533,6 +535,8 @@ test.describe('iPhone Sales',()=>{
     await page.goto('/sales/mobile');
     const mix=page.locator('.sales-mix'), bar=mix.locator('.channel-mix');
     await expect(bar.locator('rect')).toHaveCount(5);
+    await expect(mix.locator('.mix-column-labels > span')).toHaveText(['Канал','Сумма','Доля']);
+    await expect(mix.locator('.mix-total .channel-share')).toContainText(/100\s*%/);
     const expected=['rgb(229, 68, 97)','rgb(35, 124, 250)','rgb(22, 154, 115)','rgb(154, 87, 220)','rgb(96, 116, 155)'];
     expect(await bar.locator('rect').evaluateAll(nodes=>nodes.map(node=>getComputedStyle(node).fill))).toEqual(expected);
     const rest=mix.getByRole('button',{name:/Не распределено/});
@@ -546,6 +550,7 @@ test.describe('iPhone Sales',()=>{
     await expect(mix.getByRole('button',{name:/Не распределено/})).toContainText(/19\s*₽/);
     await expect(bar).toHaveCount(0);
     await expect(rest.locator('.channel-share')).toHaveText('');
+    await expect(mix.locator('.mix-total .channel-share')).toHaveText('');
     await expect(mix.locator('.mix-total')).toContainText(/1\s*000\s*₽/);
   });
 

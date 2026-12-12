@@ -272,6 +272,9 @@ body[data-view=overview] .metrics .metric{display:block;min-height:53px;padding:
 .weekly-summary small{font-size:.69rem}
 .weekly-change{font-size:clamp(.65rem,3.1vw,.85rem);text-align:right;font-variant-numeric:tabular-nums}
 @media (max-width:350px){.weekly-comparison{padding-inline:9px}.weekly-comparison .comparison-open{gap:5px}}
-.sales-mix .channel-row>strong,.sales-mix .channel-share{text-align:right;font-variant-numeric:tabular-nums}
+.sales-mix .channel-row,.mix-column-labels,.sales-mix .mix-total{display:grid;grid-template-columns:minmax(0,1fr) max-content 50px;column-gap:6px;align-items:center}
+.mix-column-labels{padding:5px 0;color:var(--muted);font-size:.68rem}
+.mix-column-labels>span:not(:first-child),.sales-mix .channel-row>strong,.sales-mix .channel-share{text-align:right;font-variant-numeric:tabular-nums}
 .sales-mix .mix-total{border-top:1px solid #e6eaf0;margin-top:3px;padding-top:8px}
 .sales-mix .mix-total>span{font-weight:700;color:var(--ink)}
+.sales-mix .mix-total .channel-share{color:var(--ink);font-weight:700}

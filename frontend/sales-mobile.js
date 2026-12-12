@@ -468,10 +468,11 @@ function showOverview(data) {
     const totalKnown=counts?knownCheck(total):finite(total);
     caption.classList.toggle("mix-total",totalKnown);
     caption.hidden=!totalKnown&&!counts;
+    const totalShare=el("small",null,"channel-share");
     if (totalKnown) {
-      const label=el("span",counts?"Всего чеков":"Итого");
+      const label=el("span","Итого");
       if (cut) label.append(el("small",cut.slice(3),"mix-cutoff"));
-      caption.replaceChildren(label,el("strong",format(total)));
+      caption.replaceChildren(label,el("strong",format(total)),totalShare);
     } else caption.textContent=counts?"Общее число чеков не подтверждено"+cut:"";
     if(!visible.length){
       amountRows.append(el("p",counts?"Нет данных о чеках по каналам":"Нет продаж в каналах за период","muted"));
@@ -490,6 +491,7 @@ function showOverview(data) {
         segment.dataset.channel=item.key;bar.append(segment);edge=end;
       }
       amountRows.append(bar);
+      totalShare.textContent=asPercent(1);
     } else if(counts&&totalKnown){
       const known=visible.filter(item=>knownCheck(item.amount)).length;
       const explanation=known===0 ? "Нет данных о числе чеков по каналам."
@@ -497,6 +499,9 @@ function showOverview(data) {
         : "Доли скрыты: чеки по каналам не сходятся с общим итогом.";
       amountRows.append(el("p",explanation,"muted mix-caption"));
     }
+    const columnLabels=el("div",null,"mix-column-labels");
+    columnLabels.append(el("span","Канал"),el("span",counts?"Чеки":"Сумма"),el("span","Доля"));
+    amountRows.append(columnLabels);
     for(const item of visible){
       const b=rowButton(channelNames[item.key],format(item.amount),null,()=>channelDetail(item.key),false);
       b.classList.add("channel-row");b.dataset.channel=item.key;

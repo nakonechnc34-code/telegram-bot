@@ -6,9 +6,9 @@ const ASSETS = [
     '/static/icon-192.svg',
     '/static/icon-512.svg',
     '/portal-mobile.webmanifest',
-    '/static/portal-icon-192.png',
-    '/static/portal-icon-512.png',
-    '/static/portal-icon-maskable-512.png'
+    '/portal-icon-192.png',
+    '/portal-icon-512.png',
+    '/portal-icon-maskable-512.png'
 ];
 
 self.addEventListener('install', (event) => {

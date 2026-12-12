@@ -52,6 +52,27 @@ def test_primary_home_is_opt_in_and_host_bound(monkeypatch):
     assert pilot.primary_portal_page(canonical) is None
 
 
+def test_primary_home_routes_iphone_and_android_to_same_mobile_login(monkeypatch):
+    monkeypatch.setenv("WOKKER_PORTAL_PRIMARY", "1")
+    monkeypatch.setenv("WOKKER_PORTAL_PILOT", "1")
+    monkeypatch.setenv("WOKKER_PORTAL_SESSION_SECRET", "8f" * 32)
+    for agent in (
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1",
+        "Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36",
+    ):
+        request = make_mocked_request("GET", "/?next=https://untrusted.invalid",
+                                      headers={"Host": session.PORTAL_HOST, "User-Agent": agent})
+        response = pilot.primary_portal_page(request)
+        assert response.status == 303 and response.headers["Location"] == "/mobile"
+        assert response.headers["Cache-Control"] == "no-store"
+    request = make_mocked_request("GET", "/", headers={"Host": session.PORTAL_HOST,
+                         "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X) Safari/605.1.15"})
+    assert pilot.primary_portal_page(request).status == 200
+    invalid_host = make_mocked_request("GET", "/", headers={"Host": "alias.invalid",
+                              "User-Agent": "iPhone"})
+    assert pilot.primary_portal_page(invalid_host) is None
+
+
 def test_primary_legacy_pilot_home_returns_to_canonical_entry(monkeypatch):
     monkeypatch.setenv("WOKKER_PORTAL_PILOT", "1")
     monkeypatch.setenv("WOKKER_PORTAL_PRIMARY", "1")

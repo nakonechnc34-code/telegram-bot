@@ -73,10 +73,25 @@ def primary_enabled(request):
 _DIRECTORY = Path(__file__).resolve().parents[1] / "frontend"
 
 
+def _phone_entry(request):
+    """Choose the default UI only. Browser hints are never an authorization rule."""
+    if request.headers.get("Sec-CH-UA-Mobile") == "?1":
+        return True
+    user_agent = request.headers.get("User-Agent", "")
+    return "iPhone" in user_agent or "iPod" in user_agent or (
+        "Android" in user_agent and "Mobile" in user_agent
+    )
+
+
 def primary_portal_page(request):
     if not primary_enabled(request):
         return None
-    headers = {**_HEADERS, "Content-Security-Policy": _HEADERS["Content-Security-Policy"] + "; worker-src 'self'; manifest-src 'self'"}
+    if _phone_entry(request):
+        return web.Response(status=303, headers={
+            **_HEADERS, "Location": "/mobile", "Vary": "User-Agent, Sec-CH-UA-Mobile",
+        })
+    headers = {**_HEADERS, "Vary": "User-Agent, Sec-CH-UA-Mobile",
+               "Content-Security-Policy": _HEADERS["Content-Security-Policy"] + "; worker-src 'self'; manifest-src 'self'"}
     return web.Response(body=(_DIRECTORY / "portal-pilot.html").read_bytes(),
                         content_type="text/html", charset="utf-8", headers=headers)
 

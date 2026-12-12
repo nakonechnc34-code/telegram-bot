@@ -1,4 +1,18 @@
 const {test,expect}=require('@playwright/test');
+
+test('Unified mobile manifest preserves legacy identity and uses available public PNG icons', async ({ request }) => {
+ const old = await (await request.get('/manifest.json')).json();
+ const mobile = await (await request.get('/portal-mobile.webmanifest')).json();
+ expect([old.id, old.start_url]).toEqual(['/','/']);
+ expect([mobile.id, mobile.start_url, mobile.display]).toEqual(['/mobile','/mobile','standalone']);
+ for (const icon of mobile.icons) {
+  const response = await request.get(icon.src);
+  expect(response.ok()).toBe(true);
+  const image = await response.body(), size = Number(icon.sizes.split('x')[0]);
+  expect(image.subarray(0,8).toString('hex')).toBe('89504e470d0a1a0a');
+  expect([image.readUInt32BE(16), image.readUInt32BE(20)]).toEqual([size,size]);
+ }
+});
 const fs=require('node:fs');const path=require('node:path');const vm=require('node:vm');
 const root=path.resolve(__dirname,'../../frontend');
 test('CONTROL manifest has independent identity and PNG icons',()=>{
@@ -21,20 +35,23 @@ test('Root portal worker caches public assets only and retires old document cach
  const cache={addAll:async paths=>assets.push(...paths),match:async request=>request.url};
  vm.runInNewContext(fs.readFileSync(path.join(root,'sw.js'),'utf8'),{URL,
    self:{location:{origin},addEventListener:(n,f)=>handlers[n]=f,clients:{claim:async()=>{}},skipWaiting:async()=>{}},
-   caches:{open:async()=>cache,keys:async()=>['wokker-cache-v4','wokker-cache-v5','wokker-cache-v6','wokker-cache-v7','wokker-control-shell-v1','other'],delete:async k=>deleted.push(k)}});
+   caches:{open:async()=>cache,keys:async()=>['wokker-cache-v4','wokker-cache-v5','wokker-cache-v6','wokker-cache-v7','wokker-cache-v9','wokker-control-shell-v1','other'],delete:async k=>deleted.push(k)}});
  let promise;handlers.install({waitUntil:p=>promise=p});await promise;
- expect(assets).toEqual(['/manifest.json','/static/icon-192.svg','/static/icon-512.svg']);
+ expect(assets).toEqual(['/manifest.json','/static/icon-192.svg','/static/icon-512.svg',
+   '/portal-mobile.webmanifest','/portal-icon-192.png','/portal-icon-512.png','/portal-icon-maskable-512.png']);
  handlers.activate({waitUntil:p=>promise=p});await promise;
- expect(deleted).toEqual(['wokker-cache-v4','wokker-cache-v5','wokker-cache-v6']);
+ expect(deleted).toEqual(['wokker-cache-v4','wokker-cache-v5','wokker-cache-v6','wokker-cache-v7']);
  function intercept(path,method='GET',auth=false){
    let result;handlers.fetch({request:{url:new URL(path,origin).href,method,headers:{has:()=>auth}},
      respondWith:p=>result=p});return result;
  }
  for(const path of ['/','/admin','/academy','/timesheet','/portal-pilot','/portal-pilot/employee','/control/mobile',
+     '/mobile','/sales/mobile','/api/portal/mobile/workspace','/api/portal/mobile/login',
      '/api/portal/workspace','/manifest.json?token=something','https://other.invalid/manifest.json']){
    expect(intercept(path)).toBeUndefined();
  }
  expect(intercept('/manifest.json','GET',true)).toBeUndefined();
+ expect(intercept('/portal-mobile.webmanifest','GET',true)).toBeUndefined();
  expect(intercept('/manifest.json','POST')).toBeUndefined();
  expect(await intercept('/manifest.json')).toBe(origin+'/manifest.json');
 });

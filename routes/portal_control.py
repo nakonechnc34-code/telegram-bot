@@ -5,7 +5,8 @@ from aiohttp import web
 
 import db
 from routes.control import (
-    control_allowed, control_network_view, control_permission, is_mystery_guest, report_sections,
+    PORTAL_CONTROL_MOBILE, control_allowed, control_network_view, control_permission, is_mystery_guest,
+    portal_control_mobile_allowed, portal_control_mobile_enabled, report_sections,
 )
 from routes.portal_access import role_for
 from routes.portal_session import get_portal_session_user, is_portal_host
@@ -109,7 +110,26 @@ async def report(conn, user, scope, body):
     ]})
 
 
+def mobile_portal_document(raw):
+    return raw.replace("<head>", '<head><meta name="wokker-portal" content="control-mobile">', 1)
+
+
 def register_control(app, frontend):
+    async def mobile(request):
+        headers = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
+        if not portal_control_mobile_enabled(request):
+            return web.Response(status=404, headers=headers)
+        if not portal_control_mobile_allowed(await get_portal_session_user(request)):
+            return web.Response(status=303, headers={**headers, "Location": "/"})
+        # The portal route must not be in the old service worker's scope or
+        # register a manifest that would relaunch the separate login.
+        raw = (frontend / "control-mobile-v3.html").read_text(encoding="utf-8")
+        html = mobile_portal_document(raw).replace(
+            '<link rel="manifest" href="/control-mobile.webmanifest">', "").replace(
+            '<script defer src="/control-mobile-pwa.js"></script>', "").replace(
+            '<section id="login">', '<section id="login" hidden>', 1)
+        return web.Response(text=html, content_type="text/html", headers=headers)
+
     async def page(request):
         if not is_portal_host(request):
             return web.Response(status=404, headers=_HEADERS)
@@ -138,4 +158,5 @@ def register_control(app, frontend):
             return _response({"error": "Проверь данные запроса."}, 400)
 
     app.router.add_get(PREFIX, page)
+    app.router.add_get(PORTAL_CONTROL_MOBILE, mobile)
     app.router.add_post(API + "/{operation:registry|report}", action)

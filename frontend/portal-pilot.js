@@ -268,7 +268,9 @@ async function loadWorkspace() {
       const hasAccess = maybe[key] === target;
       const ready = full || liveForRole[role]?.has(key);
       if (key === "control" && touchControl.matches) {
-        if (ready && user.control_mobile === "/control/mobile") appendTile(node("sections"), name, "/control/mobile");
+        if (ready && ["/control/mobile", "/control/portal-mobile"].includes(user.control_mobile)) {
+          appendTile(node("sections"), name, user.control_mobile);
+        }
         continue;
       }
       if (ready && hasAccess) appendTile(node("sections"), name,

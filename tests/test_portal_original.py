@@ -4,7 +4,7 @@ import asyncio
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from routes import portal_original, portal_pilot, portal_session
+from routes import control, portal_control, portal_original, portal_pilot, portal_session
 
 
 def test_primary_original_routes_and_distinct_legacy_supplier(monkeypatch):
@@ -82,4 +82,81 @@ def test_primary_original_routes_and_distinct_legacy_supplier(monkeypatch):
             account[0] = owner
             fallback = await client.get("/sales",headers=headers)
             assert await fallback.text() == "legacy sales"
+    asyncio.run(scenario())
+
+
+def test_control_mobile_portal_opt_in_and_strict_staff_scope(monkeypatch):
+    monkeypatch.setenv("WOKKER_PORTAL_PILOT", "1")
+    monkeypatch.setenv("WOKKER_PORTAL_PRIMARY", "1")
+    monkeypatch.setenv("WOKKER_PORTAL_SESSION_SECRET", "8f" * 32)
+    monkeypatch.delenv("WOKKER_PORTAL_CONTROL_MOBILE", raising=False)
+    owner = {"user_id": 1, "position": "Администратор", "is_admin": True, "is_super_admin": True}
+    guest = {"user_id": 2, "position": "Тайный гость", "permissions": {"control_access": True}}
+    territory = {"user_id": 3, "position": "Территориальный управляющий",
+                 "permissions": {"control_access": True}}
+    account = [owner]
+
+    async def current(request):
+        if request.method == "POST" and not portal_session.is_portal_same_origin(request):
+            return None
+        return account[0] if portal_session.is_portal_host(request) else None
+
+    monkeypatch.setattr(portal_pilot, "get_portal_session_user", current)
+    monkeypatch.setattr(portal_control, "get_portal_session_user", current)
+    monkeypatch.setattr(portal_session, "get_portal_session_user", current)
+
+    async def scenario():
+        app = web.Application()
+        assert portal_pilot.register_portal_pilot(app)
+
+        async def principal(request):
+            user = await control.control_user(request)
+            if user is None:
+                return web.Response(status=403)
+            return web.json_response({"id": user["user_id"], "kind": user["control_client_kind"]})
+
+        app.router.add_post("/api/control/checks/draft/save", principal)
+        app.router.add_post("/api/control/checks/operational", principal)
+        app.router.add_post("/api/control/templates", principal)
+        canonical = {"Host": portal_session.PORTAL_HOST}
+        marked = {**canonical, "Origin": portal_session.PORTAL_ORIGIN, "X-Wokker-Portal": "control-mobile"}
+
+        async with TestClient(TestServer(app)) as client:
+            response = await client.get(control.PORTAL_CONTROL_MOBILE, headers=canonical)
+            assert response.status == 404
+            workspace = await (await client.get("/api/portal/workspace", headers=canonical)).json()
+            assert workspace["control_mobile"] == "/control/mobile"
+            assert (await client.post("/api/control/checks/draft/save", headers=marked)).status == 403
+
+            monkeypatch.setenv("WOKKER_PORTAL_CONTROL_MOBILE", "1")
+            response = await client.get(control.PORTAL_CONTROL_MOBILE, headers=canonical)
+            assert response.status == 200 and response.headers["Cache-Control"] == "no-store"
+            document = await response.text()
+            assert 'content="control-mobile"' in document and '<section id="login" hidden>' in document
+            assert 'Вернуться на портал' in document
+            assert "control-mobile.webmanifest" not in document and "control-mobile-pwa.js" not in document
+            workspace = await (await client.get("/api/portal/workspace", headers=canonical)).json()
+            assert workspace["control_mobile"] == control.PORTAL_CONTROL_MOBILE
+
+            response = await client.post("/api/control/checks/draft/save", headers=marked)
+            assert await response.json() == {"id": 1, "kind": "mobile"}
+            assert (await client.post("/api/control/checks/operational", headers=marked)).status == 200
+            assert (await client.post("/api/control/templates", headers=marked)).status == 403
+            assert (await client.post("/api/control/checks/draft/save", headers={
+                **marked, "X-Wokker-Portal": "control"})).status == 403
+            assert (await client.post("/api/control/checks/draft/save", headers={
+                **marked, "Origin": "https://not-wokker.invalid"})).status == 403
+            assert (await client.get(control.PORTAL_CONTROL_MOBILE, headers={"Host": "not-wokker.invalid"})).status == 404
+
+            for denied in (guest, territory, {**owner, "is_fired": True}, None):
+                account[0] = denied
+                response = await client.get(control.PORTAL_CONTROL_MOBILE + "?next=https://not-wokker.invalid",
+                                            headers=canonical, allow_redirects=False)
+                assert response.status == 303 and response.headers["Location"] == "/"
+                response = await client.post("/api/control/checks/draft/save", headers=marked)
+                assert response.status == 403
+            account[0] = territory
+            workspace = await (await client.get("/api/portal/workspace", headers=canonical)).json()
+            assert workspace["control_mobile"] == "/control/mobile"
+
     asyncio.run(scenario())

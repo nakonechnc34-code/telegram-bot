@@ -166,11 +166,30 @@ def portal_control_desktop_allowed(user):
             and _is_hr_or_super(user) and control_permission(user, "control_access"))
 
 
+PORTAL_CONTROL_MOBILE = "/control/portal-mobile"
+
+
+def portal_control_mobile_enabled(request):
+    from routes.portal_pilot import primary_enabled
+    return os.getenv("WOKKER_PORTAL_CONTROL_MOBILE") == "1" and primary_enabled(request)
+
+
+def portal_control_mobile_allowed(user):
+    # Start with current network-qualified staff only. The existing TU mobile
+    # workflow has a different restaurant scope; do not extend it via SSO.
+    return portal_control_desktop_allowed(user)
+
+
 async def portal_control_user(request):
     from routes.portal_pilot import primary_enabled
     from routes.portal_session import get_portal_session_user
-    if (request.headers.getall("X-Wokker-Portal", []) != ["control"]
-            or not request.path.startswith("/api/control/")
+    marker = request.headers.getall("X-Wokker-Portal", [])
+    if marker == ["control-mobile"]:
+        if request.path not in MOBILE_PATHS or not portal_control_mobile_enabled(request):
+            return None
+        user = await get_portal_session_user(request)
+        return {**user, "control_client_kind": "mobile"} if portal_control_mobile_allowed(user) else None
+    if (marker != ["control"] or not request.path.startswith("/api/control/")
             or request.path in EXECUTION_PATHS
             or not primary_enabled(request)):
         return None

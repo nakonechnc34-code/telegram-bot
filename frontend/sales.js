@@ -1993,7 +1993,7 @@
                 <label for="sales-iiko-card">Ресторан из карточки</label> <select id="sales-iiko-card" name="restaurant_key"><option value="">Ввести название и код вручную</option></select>
                 <p class="section-note" id="sales-iiko-card-status" role="status"></p>
                 <fieldset id="sales-iiko-manual"><label>Название <input type="text" name="name" maxlength="150" required></label> <label>Код <input type="text" name="code" maxlength="40" required></label></fieldset>
-                <label>Закрытый день <input type="date" name="day" required></label> <button class="btn" type="submit">Получить выручку iiko</button> <button class="btn" type="submit" value="breakdown">Показать по часам и оплатам</button> <button class="btn" type="submit" value="receipt-metrics">Проверить чеки и скидки</button> <button class="btn" type="submit" value="receipt-import" formnovalidate>Проверить автоимпорт чеков за сегодня</button> <button class="btn" type="submit" value="snapshot-diagnostic" formnovalidate>Проверить снимок почасового плана</button>
+                <label>Закрытый день <input type="date" name="day" required></label> <button class="btn" type="submit">Получить выручку iiko</button> <button class="btn" type="submit" value="breakdown">Показать по часам и оплатам</button> <button class="btn" type="submit" value="receipt-metrics">Проверить чеки и скидки</button> <button class="btn" type="submit" value="receipt-channel-checks">Сверить чеки по каналам</button> <button class="btn" type="submit" value="receipt-import" formnovalidate>Проверить автоимпорт чеков за сегодня</button> <button class="btn" type="submit" value="snapshot-diagnostic" formnovalidate>Проверить снимок почасового плана</button>
                 <p class="section-note" id="sales-iiko-source-result" role="status"></p><div class="table-wrap" id="sales-iiko-source-breakdown" hidden></div></form></details>`;
             const iikoSavedOlap='<details><summary>Сохранённые OLAP-отчёты</summary><p class="section-note">Показывает названия шаблонов из iiko. Без загрузки продаж.</p><button class="btn" id="sales-iiko-saved-olap" type="button">Показать сохранённые отчёты</button><p class="section-note" id="sales-iiko-saved-olap-status" role="status"></p><ul id="sales-iiko-saved-olap-list" hidden></ul></details>';
             const iikoRatingCheck=`<details id="sales-iiko-rating-check"><summary>Сверить рейтинг с iiko</summary>
@@ -2183,6 +2183,10 @@
                     if(!fields.restaurant_key){result.textContent='Для сверки чеков и скидок выбери ресторан из карточек.';return;}
                     fields.receipt_metrics=true;
                 }
+                if(event.submitter?.value==='receipt-channel-checks'){
+                    if(!fields.restaurant_key){result.textContent='Для сверки чеков по каналам выбери ресторан из карточек.';return;}
+                    fields.receipt_channel_checks=true;
+                }
                 if(event.submitter?.value==='receipt-import'){
                     if(!fields.restaurant_key){result.textContent='Для диагностики выбери ресторан из карточек.';return;}
                     fields.receipt_import=true;
@@ -2195,7 +2199,7 @@
                 }
                 iikoCard.disabled=true;
                 buttons.forEach(button=>button.disabled=true);
-                result.textContent=snapshot?'Читаю сохранённый снимок…':(fields.receipt_metrics||fields.receipt_import)?'Запрашиваю дневные итоги чеков и скидок в iiko…':'Запрашиваю выручку в iiko…';
+                result.textContent=snapshot?'Читаю сохранённый снимок…':fields.receipt_channel_checks?'Сверяю чеки по каналам с почасовым итогом iiko…':(fields.receipt_metrics||fields.receipt_import)?'Запрашиваю дневные итоги чеков и скидок в iiko…':'Запрашиваю выручку в iiko…';
                 try {
                     if(snapshot){
                         const value=await apiFetch('/api/sales/iiko/snapshot-diagnostic',{method:'POST',body:JSON.stringify({restaurant_key:fields.restaurant_key,day:fields.day})});
@@ -2218,6 +2222,18 @@
                         return;
                     }
                     const value=await apiFetch('/api/sales/iiko/source-preview',{method:'POST',body:JSON.stringify(fields)});
+                    if(fields.receipt_channel_checks){
+                        const r=value.receipt_channel_checks || {};
+                        const reason={different:'Чеки по оплатам не сошлись с независимым итогом iiko',
+                            no_verified_hourly_total:'Нет подтверждённого почасового итога iiko',
+                            provider_error:'iiko не вернула разбивку по оплатам',time_budget:'iiko не успела вернуть разбивку',
+                            invalid_rows:'В разбивке iiko есть неподходящие строки'};
+                        const matched=r.channel_checks==='matched' && Number.isSafeInteger(r.verified_checks) && r.verified_checks>=0;
+                        result.textContent=(value.restaurant_name || iikoCard.selectedOptions[0]?.textContent || 'Ресторан')+
+                            ' · '+formatDate(value.day)+'. '+(matched ? 'Сверка прошла: чеков '+formatNumber(r.verified_checks) :
+                                (reason[r.channel_checks] || 'Разбивка не подтверждена'))+'. Импорт не запускался.';
+                        return;
+                    }
                     if(fields.receipt_import){
                         const r=value.receipt_import, t=r.days?.[value.day];
                         const meaning={matched:'Отчёты совпали',different:'Отчёты не сошлись по часам',

@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+source_dir="$PWD"
+sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+test -n "$sdk"
+tools="${ANDROID_BUILD_TOOLS:-$sdk/build-tools/35.0.0}"
+adb="$sdk/platform-tools/adb"
+export PATH="${JAVA_HOME:+$JAVA_HOME/bin:}$PATH"
+w="$(mktemp -d)"
+export ANDROID_AVD_HOME="$w/avd" ANDROID_USER_HOME="$w/android" ANDROID_SERIAL=emulator-5554
+mkdir -p "$ANDROID_AVD_HOME" "$ANDROID_USER_HOME"
+finish(){
+  if [[ -n "${emulator_pid:-}" ]]; then kill "$emulator_pid" 2>/dev/null || true; fi
+  if [[ -n "${fixture_pid:-}" ]]; then kill "$fixture_pid" 2>/dev/null || true; fi
+  if [[ -f "$w/emulator.log" ]]; then tail -35 "$w/emulator.log"; fi
+  rm -rf "$w"
+}
+trap finish EXIT
+avd="$(find "$sdk/cmdline-tools" -type f -name avdmanager -print -quit)"
+echo no | "$avd" create avd --name WokkerCI --package "system-images;android-35;default;x86_64" --force
+"$adb" start-server
+"$sdk/emulator/emulator" -avd WokkerCI -no-audio -no-window -no-snapshot -no-boot-anim -no-metrics -accel on -gpu swiftshader_indirect >"$w/emulator.log" 2>&1 &
+emulator_pid=$!
+"$sdk/emulator/emulator" -accel-check
+python3 "$source_dir/tests/emulator_fixture.py" server &
+fixture_pid=$!
+# Rebuild a disposable isolated copy with loopback transport. It is not a distributable artifact.
+mkdir "$w/fixture-app"
+cp -a AndroidManifest.xml build.sh res src "$w/fixture-app/"
+sed -i 's/android:usesCleartextTraffic="false"/android:usesCleartextTraffic="true"/' "$w/fixture-app/AndroidManifest.xml"
+sed -i 's@new NativeHttp();@new NativeHttp(java.net.URI.create("http://127.0.0.1:39147"));@' "$w/fixture-app/src/ru/wokker/nativepilot/MainActivity.java"
+bash "$w/fixture-app/build.sh"
+keytool -genkeypair -keystore "$w/test-only.jks" -alias local-test -storepass testonly -keypass testonly -dname "CN=Isolated CI" -keyalg RSA -validity 1
+"$tools/apksigner" sign --ks "$w/test-only.jks" --ks-pass pass:testonly --out "$w/signed-fixture.apk" "$w/fixture-app/build/Wokker-Native-Internal-UNSIGNED.apk"
+booted=
+for ((i=0;i<80;i++)); do
+  kill -0 "$emulator_pid"
+  if [[ "$(timeout 5 "$adb" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" = 1 ]]; then booted=yes; break; fi
+  sleep 3
+done
+test -n "$booted"
+"$adb" reverse tcp:39147 tcp:39147
+"$adb" shell wm size 320x720
+"$adb" shell wm density 160
+"$adb" shell settings put system font_scale 1.5
+"$adb" shell settings put secure show_ime_with_hard_keyboard 1
+"$adb" shell wm size
+"$adb" shell wm density
+"$adb" shell settings get system font_scale
+"$adb" shell input keyevent 82
+"$adb" install -r "$w/signed-fixture.apk"
+"$adb" shell am start -n ru.wokker.nativepilot/.MainActivity
+python3 "$source_dir/tests/emulator_fixture.py" ui "$adb"

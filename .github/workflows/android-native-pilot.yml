@@ -23,3 +23,22 @@ jobs:
         run: bash android-native/test.sh
       - name: Compile native unsigned APK (do not publish)
         run: bash android-native/build.sh
+
+  android-320dp:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Android emulator and SDK image
+        run: |
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print -quit)"
+          test -x "$sdkmanager"
+          "$sdkmanager" "emulator" "system-images;android-35;default;x86_64"
+      - name: Run native app at 320 dp with isolated fixture credentials
+        run: bash android-native/emulator-smoke.sh

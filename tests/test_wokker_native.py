@@ -23,7 +23,7 @@ def test_native_session_and_live_scope(monkeypatch):
     async def sales_reader(request, user):
         return web.json_response({"scope": "fixture-for-" + str(user["user_id"])})
     monkeypatch.setattr(native, "_run", immediate)
-    monkeypatch.setattr(native, "_sync_get_user_by_login", lambda login: state if login=="demo1" else None)
+    monkeypatch.setattr(native, "_sync_get_user_by_login", lambda login: state if login=="dem01" else None)
     monkeypatch.setattr(native, "_sync_get_user", lambda uid: state if uid==41 else None)
     monkeypatch.setattr(native, "_sync_get_session_user", sessions.get)
     monkeypatch.setattr(native, "_sync_delete_session", lambda key:sessions.pop(key,None))
@@ -46,8 +46,8 @@ def test_native_session_and_live_scope(monkeypatch):
             monkeypatch.setenv("WOKKER_NATIVE_ANDROID_ENABLED","1")
             assert (await client.get(path+"/workspace")).status==404
             assert (await client.get(path+"/workspace",headers={**on_host,"Cookie":"__Host-wokker_portal=m."+"a"*43})).status==401
-            assert (await client.post(path+"/login",headers=on_host,json={"login":"demo1","password":"WrongPwd"})).status==401
-            r=await client.post(path+"/login",headers=on_host,json={"login":"demo1","password":"TestPwd123"})
+            assert (await client.post(path+"/login",headers=on_host,json={"login":"dem01","password":"WrongPwd"})).status==401
+            r=await client.post(path+"/login",headers=on_host,json={"login":"dem01","password":"TestPwd123"})
             assert r.status==200 and "Set-Cookie" not in r.headers and r.headers["Cache-Control"]=="no-store"
             token=(await r.json())["access_token"]
             bearer={**on_host,"Authorization":"Bearer "+token}

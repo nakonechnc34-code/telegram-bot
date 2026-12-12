@@ -6,7 +6,7 @@ import db
 from routes.portal_access import role_for
 from routes.portal_session import get_portal_session_user, is_portal_host
 from routes.sales import (
-    _is_tu, _sales_allowed, _sales_restaurant_scope, sales_dashboard_data, sales_plans_data,
+    _is_tu, _sales_allowed, _sales_user, _sales_restaurant_scope, sales_dashboard_data, sales_plans_data,
 )
 from routes.sales_rating_board import board
 from utils.auth_helpers import _explicit_permission
@@ -14,6 +14,7 @@ from utils.portal_policy import Role, Scope, action_scope
 
 PREFIX = "/portal-pilot/sales"
 API = "/api/portal/sales"
+ANDROID_API = "/api/sales/android-mobile"
 MOBILE = "/sales/mobile"
 _MOBILE_ASSETS = {
     "/manifest.webmanifest": ("sales-mobile.webmanifest", "application/manifest+json"),
@@ -80,6 +81,38 @@ def validate_overview(body):
             raise ValueError()
 
 
+async def _mobile_restaurants(request, user):
+    async with db.get_pool(request.app).acquire() as conn:
+        keys = await _sales_restaurant_scope(request, conn, user=user, active_only=True)
+        rows = await conn.fetch("SELECT key,name FROM restaurants WHERE key=ANY($1::text[]) ORDER BY name,key", keys)
+    return response({"restaurants": [dict(row) for row in rows]}, 200)
+
+
+async def _mobile_report(request, user):
+    operation = request.match_info["operation"]
+    if operation == "rating":
+        allowed = await _sales_restaurant_scope(request, user=user, active_only=True)
+        result = await board(request, allowed)
+    else:
+        if request.content_type != "application/json" or not 0 < (request.content_length or 0) <= 8192:
+            return response({"error": "Некорректный запрос."}, 400)
+        try:
+            body = await request.json()
+            if not isinstance(body, dict):
+                raise ValueError()
+            if operation == "plans":
+                if set(body) - {"channel", "date_from", "date_to", "restaurant_key", "restaurant_keys"}:
+                    raise ValueError()
+            else:
+                validate_overview(body)
+        except (ValueError, TypeError, RecursionError):
+            return response({"error": "Проверь фильтры Sales."}, 400)
+        reader = sales_plans_data if operation == "plans" else sales_dashboard_data
+        result = await reader(request, body, portal_user=user)
+    result.headers.update(_HEADERS)
+    return result
+
+
 def register_sales(app, frontend):
     async def page(request):
         if not is_portal_host(request):
@@ -107,45 +140,33 @@ def register_sales(app, frontend):
         name, mime = _MOBILE_ASSETS[request.path.removeprefix(MOBILE)]
         return web.Response(body=(frontend / name).read_bytes(), content_type=mime, headers=_HEADERS)
 
-    async def restaurants(request):
+    async def portal_user(request, reader):
         user = await get_portal_session_user(request)
         if not user:
             return response({"error": "Войди через рабочий портал."}, 401)
         if not sales_allowed(user):
             return response({"error": "Sales недоступен."}, 403)
-        async with db.get_pool(request.app).acquire() as conn:
-            keys = await _sales_restaurant_scope(request, conn, user=user, active_only=True)
-            rows = await conn.fetch("SELECT key,name FROM restaurants WHERE key=ANY($1::text[]) ORDER BY name,key", keys)
-        return response({"restaurants": [dict(row) for row in rows]}, 200)
+        return await reader(request, user)
+
+    async def android_user(request, reader):
+        # Android keeps its existing Sales login and bearer permissions. No portal
+        # cookies or implicit session exchange are accepted on these endpoints.
+        user = await _sales_user(request)
+        if not user:
+            return response({"error": "Войди в Sales."}, 401)
+        return await reader(request, user)
+
+    async def restaurants(request):
+        return await portal_user(request, _mobile_restaurants)
 
     async def report(request):
-        user = await get_portal_session_user(request)
-        if not user:
-            return response({"error": "Войди через рабочий портал."}, 401)
-        if not sales_allowed(user):
-            return response({"error": "Sales недоступен."}, 403)
-        operation = request.match_info["operation"]
-        if operation == "rating":
-            allowed = await _sales_restaurant_scope(request, user=user, active_only=True)
-            result = await board(request, allowed)
-        else:
-            if request.content_type != "application/json" or not 0 < (request.content_length or 0) <= 8192:
-                return response({"error": "Некорректный запрос."}, 400)
-            try:
-                body = await request.json()
-                if not isinstance(body, dict):
-                    raise ValueError()
-                if operation == "plans":
-                    if set(body) - {"channel", "date_from", "date_to", "restaurant_key", "restaurant_keys"}:
-                        raise ValueError()
-                else:
-                    validate_overview(body)
-            except (ValueError, TypeError, RecursionError):
-                return response({"error": "Проверь фильтры Sales."}, 400)
-            reader = sales_plans_data if operation == "plans" else sales_dashboard_data
-            result = await reader(request, body, portal_user=user)
-        result.headers.update(_HEADERS)
-        return result
+        return await portal_user(request, _mobile_report)
+
+    async def android_restaurants(request):
+        return await android_user(request, _mobile_restaurants)
+
+    async def android_report(request):
+        return await android_user(request, _mobile_report)
 
     app.router.add_get(PREFIX, page)
     app.router.add_get(MOBILE, mobile)
@@ -153,3 +174,5 @@ def register_sales(app, frontend):
         app.router.add_get(MOBILE + suffix, mobile_asset)
     app.router.add_get(API + "/restaurants", restaurants)
     app.router.add_post(API + "/{operation:overview|plans|rating}", report)
+    app.router.add_get(ANDROID_API + "/restaurants", android_restaurants)
+    app.router.add_post(ANDROID_API + "/{operation:overview|plans|rating}", android_report)

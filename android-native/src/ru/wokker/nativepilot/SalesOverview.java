@@ -146,7 +146,12 @@ final class SalesOverview {
         ui.showSalesDialog(d);
     }
     private void compare(String title,String key,List<JSONObject> all,Double now,Double prior,String kind,String subtitle){
+        compare(title,key,all,now,prior,kind,subtitle,null);
+    }
+    private void compare(String title,String key,List<JSONObject> all,Double now,Double prior,String kind,String subtitle,
+                         java.util.function.Consumer<LinearLayout> decorate){
         LinearLayout content=col();if(!subtitle.isEmpty())add(content,text(subtitle,12,MUTED,false),0);
+        if(decorate!=null)decorate.accept(content);
         LinearLayout summary=card(PAPER);
         add(summary,text(selected?"По выбранным ресторанам":"По компании",14,INK,true),0);
         add(summary,text("Сейчас "+format(now,kind)+"  ·  Было "+format(prior,kind),13,INK,false),3);
@@ -180,7 +185,7 @@ final class SalesOverview {
     private void paintMix(LinearLayout host){
         host.removeAllViews();LinearLayout bar=row();
         side(bar,btn("Структура продаж",false,this::chooseChannel),0);
-        Button turnover=btn("ТО",!checks,()->switchBasis(host,false)), count=btn("Чеки",checks,()->switchBasis(host,true));
+        Button turnover=btn("По ТО",!checks,()->switchBasis(host,false)), count=btn("По чекам",checks,()->switchBasis(host,true));
         turnover.setContentDescription("Показать товарооборот по каналам");count.setContentDescription("Показать чеки по каналам");
         side(bar,turnover,4);side(bar,count,4);add(host,bar,0);
         Double[] values=new Double[KEYS.length];boolean[] present=new boolean[KEYS.length];
@@ -248,15 +253,32 @@ final class SalesOverview {
         AlertDialog picker=new AlertDialog.Builder(ui).setTitle("Структура продаж")
             .setItems(NAMES,(dialog,which)->channel(which)).setNegativeButton("Отмена",null).create();ui.showSalesDialog(picker);
     }
-    private void channel(int i){
-        JSONObject item=new JSONObject();
-        for(JSONObject record:rows(report,"channels"))if(KEYS[i].equals(record.optString("key"))){item=record;break;}
-        compare(NAMES[i]+" по ресторанам",KEYS[i]+(checks?"_checks":""),rows(report,"comparisons"),
-            val(item,checks?"checks":"turnover"),val(item,checks?"previous_checks":"previous"),checks?" шт.":" ₽",cutoff());
+    private void channel(int i){channel(i,checks);}
+    private void channel(int i,boolean basis){
+        JSONObject available=new JSONObject();
+        for(JSONObject record:rows(report,"channels"))if(KEYS[i].equals(record.optString("key"))){available=record;break;}
+        JSONObject item=available;
+        compare(NAMES[i]+" по ресторанам",KEYS[i]+(basis?"_checks":""),rows(report,"comparisons"),
+            val(item,basis?"checks":"turnover"),val(item,basis?"previous_checks":"previous"),basis?" шт.":" ₽",cutoff(),body->{
+                LinearLayout headlines=row();
+                channelHeadline(headlines,"Товарооборот",val(item,"turnover"),val(item,"previous")," ₽");
+                channelHeadline(headlines,"Чеки",val(item,"checks"),val(item,"previous_checks")," шт.");
+                add(body,headlines,8);
+                LinearLayout controls=row();
+                Button to=btn("По ТО",!basis,()->{if(basis)channel(i,false);});to.setContentDescription("Сравнить товарооборот канала");
+                Button count=btn("По чекам",basis,()->{if(!basis)channel(i,true);});count.setContentDescription("Сравнить чеки канала");
+                side(controls,to,0);side(controls,count,5);add(body,controls,8);
+            });
+    }
+    private void channelHeadline(LinearLayout row,String title,Double now,Double before,String kind){
+        LinearLayout item=card(PAPER);
+        add(item,text(title,12,MUTED,true),0);add(item,text(format(now,kind),15,INK,true),3);
+        if(now!=null&&before!=null)add(item,text(relative(now,before,kind),11,now<before?RED:GREEN,true),4);
+        side(row,item,row.getChildCount()==0?0:4);
     }
     private static final class Point{
-        final String text;final long slot;final double current,past;
-        Point(String text,long slot,double current,double past){this.text=text;this.slot=slot;this.current=current;this.past=past;}
+        final String text,priorText;final long slot;final double current,past;
+        Point(String text,String pastLabel,long slot,double current,double past){this.text=text;priorText=pastLabel;this.slot=slot;this.current=current;this.past=past;}
     }
     private List<Point> points(Double actual,Double previous){
         ArrayList<Point> out=new ArrayList<>();
@@ -275,26 +297,91 @@ final class SalesOverview {
             }else try{LocalDate date=LocalDate.parse(name);slot=ChronoUnit.DAYS.between(LocalDate.parse(report.optString("date_from")),date);name=name.substring(8)+"."+name.substring(5,7);}
             catch(RuntimeException e){return Collections.emptyList();}
             if(!out.isEmpty()&&slot==out.get(out.size()-1).slot+1)joined=true;
-            out.add(new Point(name,slot,a,p));
+            String priorName=item.optString("previous_label");
+            if(priorName.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}"))priorName=priorName.substring(8)+"."+priorName.substring(5,7);
+            else priorName="";
+            out.add(new Point(name,priorName,slot,a,p));
         }
         return joined&&Math.abs(now-actual)<=.05&&Math.abs(old-previous)<=.05?out:Collections.emptyList();
     }
     private void graphDialog(List<Point> points){
-        LinearLayout body=col();TurnoverGraph chart=new TurnoverGraph(points);
-        body.addView(chart,new LinearLayout.LayoutParams(-1,dp(150)));
-        add(body,text("Выбранный период / прошлый период",12,MUTED,true),5);
-        for(Point p:points)add(body,triple(p.text,format(p.current," ₽"),format(p.past," ₽"),INK),1);
-        contentDialog("График товарооборота",body);
+        LinearLayout body=col(), summary=card(PAPER);
+        String current=periodText(report.optString("date_from"),report.optString("date_to"));
+        String prior=periodText(report.optString("previous_date_from"),report.optString("previous_date_to"));
+        String dateTitle=current+(prior.isEmpty()?"":" / "+prior)+(cutoff().isEmpty()?"":" · "+cutoff());
+        if(!dateTitle.trim().isEmpty())add(body,text(dateTitle,12,MUTED,false),0);
+        add(body,text("Оборот нарастающим итогом",15,INK,true),8);
+        TurnoverGraph chart=new TurnoverGraph(points,true);
+        body.addView(chart,new LinearLayout.LayoutParams(-1,dp(160)));
+        add(body,text("Сплошная: сейчас · пунктир: прошлый период",11,MUTED,false),0);
+        List<Button> actions=new ArrayList<>();
+        java.util.function.IntConsumer render=which->{
+            Point value=points.get(which);chart.select(which);
+            for(int i=0;i<actions.size();i++){actions.get(i).setSelected(i==which);actions.get(i).setBackground(shape(i==which?TINT:WHITE,10));}
+            summary.removeAllViews();
+            add(summary,text("К "+value.text+(value.text.contains(":")?" МСК":value.priorText.isEmpty()?"":" / "+value.priorText),15,INK,true),0);
+            metricLine(summary,"Сейчас",format(value.current," ₽"),INK);
+            metricLine(summary,"Было",format(value.past," ₽"),INK);
+            metricLine(summary,"Разница",relative(value.current,value.past," ₽"),value.current<value.past?RED:GREEN);
+        };
+        boolean hours=points.size()<=24&&points.stream().allMatch(p->p.text.contains(":"));
+        if(hours){
+            HorizontalScrollView strip=new HorizontalScrollView(ui);LinearLayout choices=row();
+            for(int i=0;i<points.size();i++){
+                final int choice=i;Button b=btn(points.get(i).text,false,()->render.accept(choice));
+                actions.add(b);choices.addView(b,new LinearLayout.LayoutParams(dp(69),-2));
+            }
+            strip.addView(choices);add(body,strip,6);strip.post(()->strip.fullScroll(View.FOCUS_RIGHT));
+        }else{
+            Spinner options=new Spinner(ui);options.setContentDescription("Время или дата");
+            ArrayList<String> labels=new ArrayList<>();for(Point p:points)labels.add(p.text);
+            ArrayAdapter<String> adapter=new ArrayAdapter<>(ui,android.R.layout.simple_spinner_dropdown_item,labels);
+            options.setAdapter(adapter);options.setSelection(points.size()-1);
+            options.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
+                public void onItemSelected(AdapterView<?> list,View view,int index,long id){render.accept(index);}
+                public void onNothingSelected(AdapterView<?> list){}
+            });
+            add(body,options,6);
+        }
+        add(body,summary,8);render.accept(points.size()-1);contentDialog("Товарооборот",body);
+    }
+    private void metricLine(LinearLayout view,String caption,String value,int color){
+        LinearLayout row=row();side(row,text(caption,13,MUTED,false),0);
+        TextView amount=text(value,13,color,true);amount.setGravity(Gravity.END);side(row,amount,5);add(view,row,4);
+    }
+    private String periodText(String from,String to){
+        try {
+            java.time.format.DateTimeFormatter f=java.time.format.DateTimeFormatter.ofPattern("dd.MM.yyyy");
+            LocalDate a=LocalDate.parse(from),b=LocalDate.parse(to);
+            return a.format(f)+(a.equals(b)?"":" — "+b.format(f));
+        }catch(RuntimeException invalid){return "";}
     }
     private final class TurnoverGraph extends View{
         private final List<Point> rows;private final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
-        TurnoverGraph(List<Point> points){super(ui);rows=points;}
+        private final boolean detail;
+        private int selectedPoint;
+        TurnoverGraph(List<Point> points){this(points,false);}
+        TurnoverGraph(List<Point> points,boolean detail){super(ui);rows=points;this.detail=detail;selectedPoint=rows.size()-1;}
+        void select(int point){selectedPoint=point;invalidate();}
+        private String compact(double value){
+            if(Math.abs(value)>=1_000_000)return number(value/1_000_000)+" млн";
+            if(Math.abs(value)>=1_000)return number(value/1_000)+" тыс";
+            return number(value);
+        }
         @Override protected void onDraw(Canvas c){
-            float left=dp(4), right=getWidth()-dp(4), top=dp(4), bottom=getHeight()-dp(21);
+            float left=dp(detail?45:4), right=getWidth()-dp(4), top=dp(8), bottom=getHeight()-dp(21);
             double low=0,high=0;for(Point a:rows){low=Math.min(low,Math.min(a.current,a.past));high=Math.max(high,Math.max(a.current,a.past));}
             double spread=Math.max(1,high-low), span=Math.max(1,rows.get(rows.size()-1).slot-rows.get(0).slot);
             p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(dp(1));p.setColor(LINE);
             for(int i=0;i<3;i++){float y=top+(bottom-top)*i/2;c.drawLine(left,y,right,y,p);}
+            Point point=rows.get(selectedPoint);
+            float focus=left+(float)((point.slot-rows.get(0).slot)/span)*(right-left);
+            if(detail){
+                p.setStyle(Paint.Style.FILL);p.setTextSize(dp(10));p.setColor(MUTED);
+                c.drawText(compact(high),dp(1),top+dp(3),p);
+                if(high!=low){c.drawText(compact((high+low)/2),dp(1),(top+bottom)/2+dp(3),p);c.drawText(compact(low),dp(1),bottom,p);}
+                p.setStyle(Paint.Style.STROKE);p.setColor(0xffa4afbf);c.drawLine(focus,top,focus,bottom,p);
+            }
             for(int series=0;series<2;series++){
                 p.setColor(series==0?RED:0xff7c91ad);p.setStrokeWidth(dp(2));
                 p.setPathEffect(series==0?null:new DashPathEffect(new float[]{dp(4),dp(3)},0));
@@ -304,6 +391,11 @@ final class SalesOverview {
                     float y=bottom-(float)(((series==0?row.current:row.past)-low)/spread)*(bottom-top);
                     if(row.slot==previous+1)path.lineTo(x,y);else path.moveTo(x,y);previous=row.slot;
                 }c.drawPath(path,p);
+                if(detail||series==0){
+                    p.setPathEffect(null);p.setStyle(Paint.Style.FILL);
+                    float dot=bottom-(float)(((series==0?point.current:point.past)-low)/spread)*(bottom-top);
+                    c.drawCircle(focus,dot,dp(3),p);p.setStyle(Paint.Style.STROKE);
+                }
             }
             p.setPathEffect(null);p.setStyle(Paint.Style.FILL);p.setColor(MUTED);p.setTextSize(dp(10));
             Point first=rows.get(0),last=rows.get(rows.size()-1);c.drawText(first.text,left,getHeight()-dp(3),p);

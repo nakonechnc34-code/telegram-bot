@@ -50,8 +50,9 @@ class Fixture(BaseHTTPRequestHandler):
                                            'closed_revision': 'ci-closed-v1', 'channels': [{'type': 'Зал', 'sales': 63000}]},
                             'timeline': [{'label': '13:00', 'actual': 30000, 'previous': 25000},
                                          {'label': '14:00', 'actual': 32000, 'previous': 28000}],
-                            'channels': [{'key': 'hall', 'turnover': 62000, 'checks': 20}],
-                            'comparisons': [{'name': 'Точка А', 'current': {'hall': 62000, 'checks': 20}}],
+                            'channels': [{'key': 'hall', 'turnover': 62000, 'previous': 53000, 'checks': 20, 'previous_checks': 19}],
+                            'comparisons': [{'name': 'Точка А', 'current': {'hall': 62000, 'checks': 20, 'hall_checks': 20},
+                                             'previous': {'hall': 53000, 'checks': 19, 'hall_checks': 19}}],
                             'metrics': {'checks': 20, 'avg_check': 3100}})
         elif command == 'sales/plans':
             day = datetime.datetime.now(ZoneInfo('Europe/Moscow')).date().isoformat()
@@ -159,10 +160,13 @@ def run_ui(adb):
         assert any(re.sub(r'\s+', '', n.get('text', '')) == '62000₽' for n in nodes())
     else:
         lookup('Товарооборот сейчас')
-        tap('Открыть график товарооборота'); lookup('График товарооборота'); tap('Закрыть')
+        tap('Открыть график товарооборота'); lookup('Оборот нарастающим итогом')
+        lookup('К 15:00 МСК'); tap('14:00'); lookup('К 14:00 МСК'); tap('Закрыть')
         tap('К прошлой неделе'); lookup('Сравнение по ресторанам'); tap('Закрыть')
         shell('input','swipe','150','560','150','250','350')
-        tap('Показать чеки по каналам'); lookup('Касса'); tap('Касса'); lookup('Касса по ресторанам'); tap('Закрыть')
+        tap('Показать чеки по каналам'); lookup('Касса'); tap('Касса'); lookup('Касса по ресторанам')
+        tap('Сравнить товарооборот канала'); lookup('Касса по ресторанам')
+        tap('Сравнить чеки канала'); lookup('Касса по ресторанам'); tap('Закрыть')
         tap('Ещё'); lookup('Аккаунт'); tap('Сводка')
         tap('Свои даты'); tap('Предыдущий месяц'); tap('2')
         assert lookup('Применить').get('enabled') == 'false'

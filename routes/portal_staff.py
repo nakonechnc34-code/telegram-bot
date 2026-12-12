@@ -101,6 +101,8 @@ def register_staff(app, frontend, can_open, upload_dir=None):
             headers["Content-Disposition"] = "attachment; filename*=UTF-8''" + quote(filename, safe="")
         return web.FileResponse(path, headers=headers)
 
+    from routes.portal_staff_mobile import register_mobile_content
+    register_mobile_content(app, frontend, can_open)
     app.router.add_get(PREFIX, page)
     app.router.add_post(API + "/{action:bootstrap|pay|workdesk}", action)
     app.router.add_get(API + r"/media/{kind:news-image|standard-image|standard-file}/{id:[0-9]+}", media)

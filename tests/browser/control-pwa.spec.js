@@ -58,7 +58,7 @@ test('Root portal worker caches public assets only and retires old document cach
 
 
 const mobileHome = fs.readFileSync(path.join(root,"portal-mobile.html"),"utf8");
-const profileDoc = fs.readFileSync(path.join(root,"employee-workspace.html"),"utf8");
+const profileDoc = fs.readFileSync(path.join(root,"portal-staff-mobile.html"),"utf8");
 const ownerHome = {
  name:"Администратор",position:"Администратор",workdesk_role:"owner",
  connected_modules:{sales:"/sales",orders:"/orders",schedule:"/schedule",time:"/timesheet",academy:"/academy",staff:"/employer"},
@@ -68,6 +68,8 @@ async function mockHome(page, user, workdesk) {
  await page.route(url=>url.pathname==="/mobile", r=>r.fulfill({contentType:"text/html",body:mobileHome}));
  await page.route("**/api/portal/mobile/workspace", r=>r.fulfill({json:user}));
  await page.route("**/api/portal/employee/workdesk", r=>r.fulfill({json:workdesk}));
+ await page.route("**/api/portal/employee/mobile/news", r=>r.fulfill({json:{items:
+   (workdesk.news||[]).filter(row=>row.status==="published").slice(0,1).map(row=>({...row,id:1}))}}));
 }
 
 for (const width of [320,390]) {
@@ -85,11 +87,11 @@ for (const width of [320,390]) {
    await expect(page.getByText("Администратор",{exact:true})).toHaveCount(0);
    await expect(page.getByText("Под рукой",{exact:true})).toHaveCount(0);
    await expect(page.getByRole("button",{name:"Выйти",exact:true})).toHaveCount(0);
-   await expect(page.getByRole("link",{name:/Обновили инструкцию/})).toHaveAttribute("href","/employer?view=news");
+   await expect(page.getByRole("link",{name:/Обновили инструкцию/})).toHaveAttribute("href","/mobile/news#record-1");
    await expect(page.getByText("Черновик",{exact:true})).toHaveCount(0);
    await expect(page.getByRole("link",{name:"Рестораны",exact:true})).toHaveCount(1);
-   await expect(page.getByRole("link",{name:"Профиль",exact:true})).toHaveAttribute("href","/employer?view=profile");
-   for(const [name,target] of [["Sales","/sales/mobile"],["Wokker Control","/control/mobile"],["Моя команда","/employer?view=team"]]){
+   await expect(page.getByRole("link",{name:"Профиль",exact:true})).toHaveAttribute("href","/mobile/profile");
+   for(const [name,target] of [["Sales","/sales/mobile"],["Wokker Control","/control/mobile"],["Моя команда","/mobile/team"]]){
      await expect(page.getByRole("link",{name,exact:true})).toHaveAttribute("href",target);
    }
    const responsive=await page.locator("body").evaluate(el=>({width:el.scrollWidth,viewport:innerWidth}));
@@ -141,10 +143,10 @@ test.describe("Wokker Android wrapper geometry",()=>{
 test("mobile logout is on the real profile and ends the common session",async ({page})=>{
  await page.setViewportSize({width:390,height:710});
  await mockHome(page,ownerHome,{profile:true,can_see_team:true,news:[]});
- await page.route(url=>url.pathname==="/employer",r=>r.fulfill({contentType:"text/html",body:profileDoc}));
- await page.route(url=>url.pathname==="/",r=>r.fulfill({contentType:"text/html",body:mobileHome}));
- await page.route("**/api/portal/employee/bootstrap",r=>r.fulfill({json:{profile:{full_name:"Тестовый пользователь",position:"HR"},restaurants:[]}}));
+ await page.route(url=>url.pathname==="/mobile/profile",r=>r.fulfill({contentType:"text/html",body:profileDoc}));
+ await page.route("**/api/portal/employee/mobile/profile",r=>r.fulfill({json:{profile:{full_name:"Тестовый пользователь",position:"HR"}}}));
  let logout=false;
+ await page.route("**/api/portal/mobile/workspace",r=>logout?r.fulfill({status:401,json:{error:"unauthorized"}}):r.fulfill({json:ownerHome}));
  await page.route("**/api/portal/logout",r=>{
    expect(r.request().method()).toBe("POST");
    logout=true;
@@ -152,9 +154,10 @@ test("mobile logout is on the real profile and ends the common session",async ({
  });
  await page.goto("/mobile");
  await page.getByRole("link",{name:"Профиль",exact:true}).click();
- await expect(page).toHaveURL(/\/employer\?view=profile$/);
+ await expect(page).toHaveURL(/\/mobile\/profile$/);
  await expect(page.getByRole("heading",{name:"Личный кабинет",exact:true})).toBeVisible();
- await page.getByRole("button",{name:"Выйти",exact:true}).click();
- await expect(page).toHaveURL(/\/$/);
+ await page.getByRole("button",{name:"Выйти из Wokker",exact:true}).click();
+ await expect(page).toHaveURL(/\/mobile$/);
+ await expect(page.getByRole("heading",{name:"Вход для сотрудников"})).toBeVisible();
  expect(logout).toBe(true);
 });

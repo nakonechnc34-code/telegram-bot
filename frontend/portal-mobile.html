@@ -7,8 +7,8 @@
   <title>Wokker</title>
   <link rel="manifest" href="/portal-mobile.webmanifest">
   <link rel="apple-touch-icon" href="/portal-icon-192.png">
-  <link rel="stylesheet" href="/portal-mobile.css?v=1">
-  <script defer src="/portal-mobile.js?v=1"></script>
+  <link rel="stylesheet" href="/portal-mobile.css?v=2">
+  <script defer src="/portal-mobile.js?v=2"></script>
 </head>
 <body>
   <main class="wrap">
@@ -25,13 +25,11 @@
     <section class="panel" id="workspace" hidden>
       <header class="top">
         <div class="brand"><img src="/portal-icon-192.png" alt=""><div><strong>Wokker</strong><small>Корпоративная система сети ресторанов</small></div></div>
-        <button class="back" id="leave" type="button">Выйти</button>
       </header>
-      <h1 id="welcome">Рабочий стол</h1><p class="muted" id="position"></p>
-      <h2>Разделы</h2><div class="grid" id="sections"></div>
+      <h1 id="sections-heading">Разделы</h1>
+      <div id="sections" class="groups" aria-labelledby="sections-heading"></div>
       <p class="notice" id="empty" hidden>Для этой учётной записи нет подключённых разделов.</p>
-      <section id="resources" hidden><h2>Под рукой</h2><div class="card rows" id="links"></div></section>
-      <section id="news" hidden><h2>Новости Wokker</h2><div class="card rows" id="news-link"></div></section>
+      <section id="news" class="news" hidden aria-label="Новости Wokker"></section>
       <nav class="dock" id="dock" aria-label="Навигация"></nav>
     </section>
   </main>

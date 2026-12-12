@@ -328,7 +328,7 @@ async def security_headers_middleware(request, handler):
         csp = ("default-src 'none'; script-src 'self' https://telegram.org; "
                "style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; "
                "form-action 'none'; frame-ancestors https://web.telegram.org;")
-    if request.path not in {"/", "/portal-pilot", "/portal-pilot/sales", "/portal-pilot/control", "/sales/mobile"} or "Content-Security-Policy" not in response.headers:
+    if request.path not in {"/", "/mobile", "/portal-pilot", "/portal-pilot/sales", "/portal-pilot/control", "/sales/mobile"} or "Content-Security-Policy" not in response.headers:
         response.headers["Content-Security-Policy"] = csp
     if response.content_type == "text/html":
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
@@ -519,6 +519,14 @@ async def handle_sales_v47_css(request):
 
 async def handle_timesheet_js(request):
     return await _send_static_file("timesheet.js", "application/javascript")
+
+
+async def handle_portal_icon(request):
+    return await _send_static_file(request.match_info["filename"], "image/png")
+
+
+async def handle_portal_mobile_manifest(request):
+    return await _send_static_file("portal-mobile.webmanifest", "application/manifest+json")
 
 
 async def handle_manifest(request):
@@ -808,6 +816,8 @@ app.router.add_get("/sales.js", handle_sales_js)
 app.router.add_get("/favicon.ico", handle_favicon)
 app.router.add_get("/api/health", handle_health)
 app.router.add_get("/manifest.json", handle_manifest)
+app.router.add_get("/portal-mobile.webmanifest", handle_portal_mobile_manifest)
+app.router.add_get("/{filename:portal-icon-(?:192|512|maskable-512)\\.png}", handle_portal_icon)
 app.router.add_get("/sw.js", handle_sw)
 app.router.add_get("/static/icon-192.svg", handle_icon192)
 app.router.add_get("/static/icon-512.svg", handle_icon512)

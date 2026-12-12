@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#F4F6FA">
+  <title>Wokker</title>
+  <link rel="manifest" href="/portal-mobile.webmanifest">
+  <link rel="apple-touch-icon" href="/portal-icon-192.png">
+  <link rel="stylesheet" href="/portal-mobile.css?v=1">
+  <script defer src="/portal-mobile.js?v=1"></script>
+</head>
+<body>
+  <main class="wrap">
+    <section class="login panel" id="entry" hidden>
+      <div class="brand"><img src="/portal-icon-192.png" alt=""><div><strong>Wokker</strong><small>Корпоративная система сети ресторанов</small></div></div>
+      <form class="card" id="login" method="post" action="/api/portal/mobile/login">
+        <h1>Вход для сотрудников</h1>
+        <label for="username">Рабочий логин</label><input id="username" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+        <label for="password">Рабочий пароль</label><input id="password" type="password" autocomplete="current-password" required>
+        <button class="primary" type="submit">Войти</button>
+      </form>
+    </section>
+    <p class="status notice" role="status" id="status">Проверяем вход…</p>
+    <section class="panel" id="workspace" hidden>
+      <header class="top">
+        <div class="brand"><img src="/portal-icon-192.png" alt=""><div><strong>Wokker</strong><small>Корпоративная система сети ресторанов</small></div></div>
+        <button class="back" id="leave" type="button">Выйти</button>
+      </header>
+      <h1 id="welcome">Рабочий стол</h1><p class="muted" id="position"></p>
+      <h2>Разделы</h2><div class="grid" id="sections"></div>
+      <p class="notice" id="empty" hidden>Для этой учётной записи нет подключённых разделов.</p>
+      <section id="resources" hidden><h2>Под рукой</h2><div class="card rows" id="links"></div></section>
+      <section id="news" hidden><h2>Новости Wokker</h2><div class="card rows" id="news-link"></div></section>
+      <nav class="dock" id="dock" aria-label="Навигация"></nav>
+    </section>
+  </main>
+</body>
+</html>

@@ -15,12 +15,17 @@ from routes.timesheet import portal_timesheet_allowed
 from routes.portal_staff import PREFIX as STAFF_PATH, register_staff
 from utils.auth_helpers import academy_allowed
 from routes.portal_session import (
-    _portal_secret, get_portal_session_user, is_portal_host,
+    _portal_secret, get_portal_session_user, is_portal_host, is_mobile_portal_session,
     register_portal_session_routes,
 )
 from utils.portal_policy import ENTRY_ACTION, Role, Scope, action_scope
 
 
+_MOBILE_ASSETS = {
+    "/mobile": ("portal-mobile.html", "text/html"),
+    "/portal-mobile.css": ("portal-mobile.css", "text/css"),
+    "/portal-mobile.js": ("portal-mobile.js", "application/javascript"),
+}
 _ASSETS = {
     "/portal-pilot": ("portal-pilot.html", "text/html"),
     "/portal-pilot.css": ("portal-pilot.css", "text/css"),
@@ -68,10 +73,25 @@ def primary_enabled(request):
 _DIRECTORY = Path(__file__).resolve().parents[1] / "frontend"
 
 
+def _phone_entry(request):
+    """Choose the default UI only. Browser hints are never an authorization rule."""
+    if request.headers.get("Sec-CH-UA-Mobile") == "?1":
+        return True
+    user_agent = request.headers.get("User-Agent", "")
+    return "iPhone" in user_agent or "iPod" in user_agent or (
+        "Android" in user_agent and "Mobile" in user_agent
+    )
+
+
 def primary_portal_page(request):
     if not primary_enabled(request):
         return None
-    headers = {**_HEADERS, "Content-Security-Policy": _HEADERS["Content-Security-Policy"] + "; worker-src 'self'"}
+    if _phone_entry(request):
+        return web.Response(status=303, headers={
+            **_HEADERS, "Location": "/mobile", "Vary": "User-Agent, Sec-CH-UA-Mobile",
+        })
+    headers = {**_HEADERS, "Vary": "User-Agent, Sec-CH-UA-Mobile",
+               "Content-Security-Policy": _HEADERS["Content-Security-Policy"] + "; worker-src 'self'; manifest-src 'self'"}
     return web.Response(body=(_DIRECTORY / "portal-pilot.html").read_bytes(),
                         content_type="text/html", charset="utf-8", headers=headers)
 
@@ -111,7 +131,19 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
         return web.Response(body=(directory / name).read_bytes(), content_type=mime,
                             charset="utf-8", headers=_HEADERS)
 
+    async def mobile_asset(request):
+        if not primary_enabled(request):
+            return web.Response(status=404, headers=_HEADERS)
+        name, mime = _MOBILE_ASSETS[request.path]
+        csp = _HEADERS["Content-Security-Policy"] + "; img-src 'self'; manifest-src 'self'; worker-src 'self'"
+        return web.Response(body=(directory / name).read_bytes(), content_type=mime,
+                            charset="utf-8", headers={**_HEADERS, "Content-Security-Policy": csp})
+
     async def workspace(request):
+        mobile = is_mobile_portal_session(request)
+        if request.path == "/api/portal/mobile/workspace" and (
+                not primary_enabled(request) or not mobile):
+            return web.json_response({"error": "unauthorized"}, status=401, headers=_HEADERS)
         user = await get_portal_session_user(request)
         if user is None:
             return web.json_response({"error": "unauthorized"}, status=401, headers=_HEADERS)
@@ -124,6 +156,8 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
             connected = original_links(user, connected)
             if "control" in modules and control_allowed(user) and not is_mystery_guest(user):
                 mobile_link = {"control_mobile": "/control/mobile"}
+        if mobile:
+            connected.pop("admin", None)
         return web.json_response({
             "name": user.get("full_name") or "",
             "position": user.get("position") or "",
@@ -153,7 +187,10 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
 
     for path in _ASSETS:
         app.router.add_get(path, asset)
+    for path in _MOBILE_ASSETS:
+        app.router.add_get(path, mobile_asset)
     app.router.add_get("/api/portal/workspace", workspace, allow_head=False)
+    app.router.add_get("/api/portal/mobile/workspace", workspace, allow_head=False)
     app.router.add_get("/api/portal/workdesk/events", workdesk_events, allow_head=False)
     register_portal_session_routes(app)
     register_academy(app, directory, module_allowed, upload_dir)

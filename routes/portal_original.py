@@ -4,7 +4,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-from routes.portal_session import get_portal_session_user
+from routes.portal_session import get_portal_session_user, is_mobile_portal_session
 
 
 DOCUMENTS = {
@@ -69,6 +69,14 @@ async def employee_document(request):
 @web.middleware
 async def retire_pilot_documents(request, handler):
     from routes.portal_pilot import primary_enabled
+    path = request.path.rstrip("/")
+    if is_mobile_portal_session(request):
+        if request.method in {"GET", "HEAD"} and request.path == "/" and primary_enabled(request):
+            return web.Response(status=303, headers={**_HEADERS, "Location": "/mobile"})
+        if path == "/admin":
+            return web.Response(status=403, text="Админ-панель доступна на компьютере.", headers=_HEADERS)
+        if path == "/api/admin" or path.startswith("/api/admin/"):
+            return web.json_response({"error": "desktop_session_required"}, status=403, headers=_HEADERS)
     if request.method in {"GET", "HEAD"} and primary_enabled(request):
         destination = next((path for path, _, prior in DOCUMENTS.values()
                             if prior is not None and request.path.removesuffix("/") == prior), None)

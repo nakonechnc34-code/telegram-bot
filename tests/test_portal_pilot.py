@@ -52,6 +52,27 @@ def test_primary_home_is_opt_in_and_host_bound(monkeypatch):
     assert pilot.primary_portal_page(canonical) is None
 
 
+def test_primary_home_routes_iphone_and_android_to_same_mobile_login(monkeypatch):
+    monkeypatch.setenv("WOKKER_PORTAL_PRIMARY", "1")
+    monkeypatch.setenv("WOKKER_PORTAL_PILOT", "1")
+    monkeypatch.setenv("WOKKER_PORTAL_SESSION_SECRET", "8f" * 32)
+    for agent in (
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1",
+        "Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36",
+    ):
+        request = make_mocked_request("GET", "/?next=https://untrusted.invalid",
+                                      headers={"Host": session.PORTAL_HOST, "User-Agent": agent})
+        response = pilot.primary_portal_page(request)
+        assert response.status == 303 and response.headers["Location"] == "/mobile"
+        assert response.headers["Cache-Control"] == "no-store"
+    request = make_mocked_request("GET", "/", headers={"Host": session.PORTAL_HOST,
+                         "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X) Safari/605.1.15"})
+    assert pilot.primary_portal_page(request).status == 200
+    invalid_host = make_mocked_request("GET", "/", headers={"Host": "alias.invalid",
+                              "User-Agent": "iPhone"})
+    assert pilot.primary_portal_page(invalid_host) is None
+
+
 def test_primary_legacy_pilot_home_returns_to_canonical_entry(monkeypatch):
     monkeypatch.setenv("WOKKER_PORTAL_PILOT", "1")
     monkeypatch.setenv("WOKKER_PORTAL_PRIMARY", "1")
@@ -553,6 +574,29 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
                 assert manifest.content_type == "application/manifest+json"
                 assert (await manifest.json(content_type=None))["start_url"] == mobile_page
                 assert (await client.get(mobile_page, headers={"Host": "alias.invalid"})).status == 404
+
+                # Issue a true restricted session in PostgreSQL, leaving the independent
+                # desktop test session untouched for the remaining regression checks.
+                app_mobile = await client.post("/api/portal/mobile/login", headers=headers,
+                                               json={"login": "emp01", "password": "test password"})
+                assert app_mobile.status == 200
+                marker = app_mobile.cookies[session.PORTAL_COOKIE_NAME].value
+                assert marker.startswith("m.")
+                app_headers = {**headers, "Cookie": f"{session.PORTAL_COOKIE_NAME}={marker}"}
+                app_workspace = await client.get("/api/portal/mobile/workspace", headers=app_headers)
+                assert app_workspace.status == 200
+                assert (await app_workspace.json())["connected_modules"]["sales"] == "/sales"
+                assert (await client.get(mobile_page, headers=app_headers)).status == 200
+                with connect() as db, db.cursor() as cur:
+                    cur.execute("UPDATE users SET permissions='{}' WHERE user_id=1")
+                denied = await client.get(mobile_page, headers=app_headers, allow_redirects=False)
+                assert denied.status == 303 and denied.headers["Location"] == "/"
+                assert (await client.post(sales_api, headers=app_headers, json=sales_filter)).status == 403
+                with connect() as db, db.cursor() as cur:
+                    cur.execute("""UPDATE users SET permissions='{"sales_access": true}' WHERE user_id=1""")
+                assert (await client.post("/api/portal/logout", headers=app_headers)).status == 200
+                assert (await client.get("/api/portal/mobile/workspace", headers=app_headers)).status == 401
+
             directory = "/api/portal/sales/restaurants"
             assert (await client.get(directory, headers=headers)).status == 401
             scoped = await client.get(directory, headers=signed_in)

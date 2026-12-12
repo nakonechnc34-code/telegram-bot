@@ -25,6 +25,7 @@ MAPPINGS_ENV = "IIKO_SALES_MAPPINGS"
 CARD_SYNC_ENV = "IIKO_SALES_ENABLE_CARD_SYNC"
 CARD_IMPORT_ENV = "IIKO_SALES_ENABLE_CARD_IMPORT"
 CARD_METRICS_ENV = "IIKO_SALES_ENABLE_CARD_METRICS"
+CARD_CHANNEL_CHECKS_ENV = "IIKO_SALES_ENABLE_CHANNEL_CHECKS"
 NET_FIELD = "DishDiscountSumInt"
 logger = logging.getLogger(__name__)
 _SCOPE_NAME_FIELDS = {"Department", "Organization"}
@@ -527,19 +528,25 @@ def _preview_daily_revenue(opener, name: str, code: str, day: date, *, breakdown
 def fetch_card_sales(card: RestaurantCard, day: date, *, opener=None, stop_on_throttle=False) -> dict[date, list[dict]]:
     """Fetch today and the previous business day to pick up late iikoChain replication."""
     options = {"stop_on_throttle": True} if stop_on_throttle else {}
+    with_metrics = os.getenv(CARD_METRICS_ENV, "").lower() == "true"
+    if with_metrics and os.getenv(CARD_CHANNEL_CHECKS_ENV, "").lower() == "true":
+        options["with_channel_checks"] = True
     return fetch_card_sales_range(card, day - timedelta(days=1), day, opener=opener,
-                                  with_metrics=os.getenv(CARD_METRICS_ENV, "").lower() == "true", **options)
+                                  with_metrics=with_metrics, **options)
 
 
-def fetch_card_sales_range(card: RestaurantCard, first_day: date, last_day: date, *, opener=None, with_metrics=False, stop_on_throttle=False) -> dict[date, list[dict]]:
+def fetch_card_sales_range(card: RestaurantCard, first_day: date, last_day: date, *, opener=None, with_metrics=False, with_channel_checks=False,
+                           stop_on_throttle=False) -> dict[date, list[dict]]:
     """Use the verified card report over a small, contiguous set of business days."""
     if not 0 <= (last_day - first_day).days <= 6:
         raise SyncError("Запрос истории ограничен семью днями за один раз.")
     if opener is None:
         with access.manual_session() as session:
             return fetch_card_sales_range(card, first_day, last_day, opener=session, with_metrics=with_metrics,
-                                          stop_on_throttle=stop_on_throttle)
+                                          with_channel_checks=with_channel_checks, stop_on_throttle=stop_on_throttle)
     options = {"with_metrics": True} if with_metrics else {}
+    if with_metrics and with_channel_checks:
+        options["with_channel_checks"] = True
     if stop_on_throttle:
         options["stop_on_throttle"] = True
     _, snapshots = _fetch_revenue(opener, *card.identity, first_day, last_day, breakdown=True, **options)
@@ -578,7 +585,8 @@ def excel_receipt_reference(records) -> dict | None:
         return None
 
 
-def _fetch_revenue(opener, name, code, first_day, last_day, *, breakdown, receipt_metrics=False, with_metrics=False, diagnostics=None, stop_on_throttle=False):
+def _fetch_revenue(opener, name, code, first_day, last_day, *, breakdown, receipt_metrics=False, with_metrics=False,
+                   with_channel_checks=False, diagnostics=None, stop_on_throttle=False):
     started = time.monotonic()
     values = access.credentials(interactive=False)
     auth = access.iiko_request(opener, 0, values, timeout=_PREVIEW_AUTH_TIMEOUT)
@@ -704,6 +712,36 @@ def _fetch_revenue(opener, name, code, first_day, last_day, *, breakdown, receip
         if diagnostics is not None:
             diagnostics["result"] = state
             diagnostics["field_count"] = len(fields)
+        if with_channel_checks and any(
+                paid and all("iiko_hour_checks_contribution" in row for row in paid)
+                for paid in ([row for row in rows
+                              if row["total_amount"] or not _without_payment(row["payment_method"])]
+                             for rows in snapshots.values())):
+            channel_state = "time_budget"
+            if time.monotonic() - started < 48:
+                try:
+                    channel_report = access.iiko_request(opener, 3, _sales_query(
+                        first_day, last_day, scope, groups, [NET_FIELD, fields["checks"]],
+                    ), token, timeout=7)
+                except (access.ProbeError, TimeoutError) as error:
+                    if stop_on_throttle and isinstance(error, access.ProbeHTTPError) and (
+                            error.status == 429 or error.retry_after):
+                        raise
+                    channel_state = "provider_error"
+                else:
+                    try:
+                        matched_days = _attach_channel_checks(
+                            snapshots, channel_report, scope, checked_uid, use_rms_id or include_echoed_id,
+                            hour_field, payment_field, fields["checks"],
+                        )
+                    except (TypeError, ValueError, KeyError, AttributeError, ArithmeticError):
+                        channel_state = "invalid_rows"
+                    else:
+                        channel_state = "matched" if matched_days else "different"
+                        if diagnostics is not None:
+                            diagnostics["channel_checks_matched_days"] = matched_days
+            if diagnostics is not None:
+                diagnostics["channel_checks"] = channel_state
     return checked_uid, snapshots
 
 
@@ -769,6 +807,57 @@ def _attach_hour_metrics(snapshots, report, scope, department, check_department,
                 row["iiko_hour_discount_contribution"] = str(discount if idx == 0 else Decimal(0))
 
 
+def _attach_channel_checks(snapshots, report, scope, department, check_department,
+                           hour_field, payment_field, checks_field):
+    """Attach counts only when each payment bucket and each ungrouped hour reconcile."""
+    data = report["data"]
+    if not isinstance(data, list) or len(data) > 500 * len(snapshots):
+        raise ValueError
+    dates = {day.isoformat(): day for day in snapshots}
+    actual = {day: {} for day in snapshots}
+    for row in data:
+        if any(field != DEPARTMENT_ID and row.get(field) != value for field, value in scope.items()):
+            raise ValueError
+        if check_department and _nonzero_uuid(row.get(DEPARTMENT_ID)) != department:
+            raise ValueError
+        day = dates[row[DAY_FIELD]]
+        hour, payment, checks = row[hour_field], row[payment_field], row[checks_field]
+        if isinstance(hour, str) and re.fullmatch(r"[0-9]{1,2}", hour):
+            hour = int(hour)
+        if (type(hour) is not int or not 0 <= hour <= 23 or not isinstance(payment, str)
+                or not 1 <= len(payment) <= 150 or payment.strip() != payment or not payment.isprintable()
+                or type(checks) is not int or not 0 <= checks <= 2147483647
+                or (hour, payment) in actual[day]):
+            raise ValueError
+        actual[day][hour, payment] = _amount(row[NET_FIELD]), checks
+    matched = 0
+    for day, rows in snapshots.items():
+        expected = {(row["opening_hour"], row["payment_method"]): row for row in rows
+                    if row["total_amount"] or not _without_payment(row["payment_method"])}
+        if not expected or any("iiko_hour_checks_contribution" not in row for row in expected.values()):
+            continue
+        observed = {key: value for key, value in actual[day].items()
+                    if key in expected or value != (0, 0) or not _without_payment(key[1])}
+        if observed.keys() != expected.keys() or any(
+                observed[key][0] != row["total_amount"] for key, row in expected.items()):
+            for row in expected.values():
+                row["iiko_payment_checks_rejected"] = True
+            continue
+        hourly = {}
+        for key, row in expected.items():
+            independently_verified, subdivided = hourly.get(key[0], (0, 0))
+            hourly[key[0]] = (independently_verified + row["iiko_hour_checks_contribution"],
+                              subdivided + observed[key][1])
+        if any(total != per_payment for total, per_payment in hourly.values()):
+            for row in expected.values():
+                row["iiko_payment_checks_rejected"] = True
+            continue
+        for key, row in expected.items():
+            row["iiko_verified_payment_checks"] = observed[key][1]
+        matched += 1
+    return matched
+
+
 def preview_receipt_import(name: str, code: str, day: date, *, opener=None) -> dict:
     """Read-only check of the same two reports and acceptance gates as the card importer."""
     if opener is None:
@@ -776,5 +865,6 @@ def preview_receipt_import(name: str, code: str, day: date, *, opener=None) -> d
             return preview_receipt_import(name, code, day, opener=session)
     diagnostics = {"enabled": os.getenv(CARD_METRICS_ENV, "").lower() == "true"}
     _fetch_revenue(opener, name, code, day - timedelta(days=1), day, breakdown=True,
-                   with_metrics=True, diagnostics=diagnostics)
+                   with_metrics=True, diagnostics=diagnostics,
+                   with_channel_checks=os.getenv(CARD_CHANNEL_CHECKS_ENV, "").lower() == "true")
     return diagnostics

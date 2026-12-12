@@ -113,6 +113,8 @@ async def resync(pool, keys, day, *, actor_id, version=None, save_records, recal
 
     async def read(card):
         options = {"stop_on_throttle": True} if live else {}
+        if with_metrics and os.getenv(iiko.CARD_CHANNEL_CHECKS_ENV, "").lower() == "true":
+            options["with_channel_checks"] = True
         return await asyncio.to_thread(fetch, card, day, day, with_metrics=with_metrics, **options)
 
     responses = await asyncio.wait_for(asyncio.gather(*(read(card) for card, _ in cards)), timeout=58)

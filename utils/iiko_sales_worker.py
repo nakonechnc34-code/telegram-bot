@@ -200,10 +200,25 @@ async def _store_snapshot(conn, key, day, rows, save_records, *, observed_at=Non
         for output, original in zip(rows, raw_rows):
             output.update({check_key: original[check_key], discount_key: original[discount_key]})
     fingerprint = revenue_fingerprint + ":" + _fingerprint(rows) if has_metrics else revenue_fingerprint
+    # A fully reconciled day may additionally carry genuine payment-row counts.
+    # Fingerprint hourly-only and enriched snapshots separately so an unchanged
+    # fallback poll cannot blank a previously verified breakdown.
+    check_count_key = "iiko_verified_payment_checks"
+    has_channel_checks = has_metrics and not empty and all(
+        type(row.get(check_count_key)) is int and 0 <= row[check_count_key] <= 2147483647
+        for row in raw_rows
+    )
+    if has_channel_checks:
+        for output, original in zip(rows, raw_rows):
+            output["check_count"] = original[check_count_key]
+        fingerprint += ":" + _fingerprint(rows)
     if empty:
         fingerprint = "confirmed-empty:" + fingerprint
         rows[0].update(iiko_confirmed_empty=True, check_count=0)
-    retain_metrics = not has_metrics and stored_fingerprint.startswith(revenue_fingerprint + ":")
+    retain_metrics = (not has_metrics and stored_fingerprint.startswith(revenue_fingerprint + ":")
+                      or has_metrics and not has_channel_checks
+                      and not any(row.get("iiko_payment_checks_rejected") for row in raw_rows)
+                      and stored_fingerprint.startswith(fingerprint + ":"))
     if source and (stored_fingerprint == fingerprint or retain_metrics) and await conn.fetchval("""
         SELECT EXISTS (SELECT 1 FROM sales_records WHERE restaurant_key=$1 AND sale_date=$2 AND import_id=$3)
         """, key, day, previous):

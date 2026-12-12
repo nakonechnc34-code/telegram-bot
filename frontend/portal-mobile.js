@@ -67,7 +67,7 @@ function showLogin(message = "") {
 }
 function targetFor(key, user, grants) {
   const [, path, mobile] = byKey[key];
-  if (key === "control") return user.control_mobile === mobile ? mobile : null;
+  if (key === "control") return [mobile, "/control/portal-mobile"].includes(user.control_mobile) ? user.control_mobile : null;
   if (key === "standards") return grants.staff === "/employer" ? path : null;
   if (key === "team") return null;
   return grants[key] === path ? mobile || path : null;
@@ -102,7 +102,89 @@ async function loadStaffCards(current, showTeam, teamGroup, teamCards) {
     // The existing authorized modules remain usable when preview data is unavailable.
   }
 }
+function guestText(parent, tag, value) {
+  const element = document.createElement(tag);
+  element.textContent = value; parent.append(element); return element;
+}
+function guestDock(view) {
+  const dock = node("dock");
+  for (const [key, label, href] of [
+    ["home", "Главная", "/mobile"], ["restaurants", "Рестораны", "/mobile?guest=restaurants"],
+    ["profile", "Профиль", "/mobile?guest=profile"],
+  ]) {
+    const item = link(key, href, key === view ? "sel" : "", label);
+    if (key === view) item.setAttribute("aria-current", "page");
+    dock.append(item);
+  }
+}
+async function guestContent(view, current, container) {
+  try {
+    const response = await request("/api/portal/guest/control/" + view);
+    if (current !== revision) return;
+    if (response.status === 401 || response.status === 403) { showLogin("Войдите снова."); return; }
+    if (!response.ok) throw new Error();
+    const data = await response.json();
+    if (current !== revision) return;
+    container.replaceChildren();
+    if (view === "profile") {
+      const account = guestText(container, "div", "");
+      account.className = "card";
+      guestText(account, "strong", String(data.full_name || ""));
+      guestText(account, "p", "Тайный гость").className = "notice";
+      const leave = guestText(account, "button", "Выйти из Wokker");
+      leave.className = "primary"; leave.type = "button";
+      const logoutStatus = guestText(account, "p", "");
+      logoutStatus.setAttribute("role", "status");
+      leave.onclick = async () => {
+        leave.disabled = true;
+        try {
+          if (!(await request("/api/portal/logout", {})).ok) throw new Error();
+          ++revision; history.replaceState(null, "", "/mobile"); showLogin();
+          node("username").focus();
+        } catch { logoutStatus.textContent = "Не удалось выйти. Попробуйте ещё раз."; leave.disabled = false; }
+      };
+    } else {
+      const list = Array.isArray(data.restaurants) ? data.restaurants : [];
+      if (!list.length) guestText(container, "p", "Нет доступных ресторанов.");
+      for (const restaurant of list) {
+        const card = guestText(container, "details", "");
+        card.className = "card";
+        guestText(card, "summary", String(restaurant.name || ""));
+        const address = String(restaurant.address || "");
+        if (address) guestText(card, "p", address);
+        const phone = String(restaurant.phone || ""), digits = phone.replace(/[^+0-9]/g, "");
+        if (/^\+?\d{6,16}$/.test(digits)) guestText(card, "a", phone).href = "tel:" + digits;
+        const org = String(restaurant.org || "").replace(/^\/+|\/+$/g, "");
+        const map = /^(?:[\w-]+\/)?\d{3,}$/.test(org) ? "https://yandex.ru/maps/org/" + org :
+          address ? "https://yandex.ru/maps/?text=" + encodeURIComponent(address) : "";
+        if (map) {
+          const anchor = guestText(card, "a", "Открыть в Яндекс Картах");
+          anchor.href = map; anchor.target = "_blank"; anchor.rel = "noopener noreferrer";
+        }
+      }
+    }
+  } catch {
+    if (current === revision) container.textContent = "Не удалось загрузить. Попробуйте обновить страницу.";
+  }
+}
+function drawGuest(user, current) {
+  clearWorkspace();
+  const raw = new URLSearchParams(location.search).get("guest");
+  const view = ["restaurants", "profile"].includes(raw) ? raw : "home";
+  node("sections-heading").textContent = {home: "Разделы", restaurants: "Рестораны", profile: "Профиль"}[view];
+  node("empty").hidden = true;
+  if (view === "home" && user.control_mobile === "/control/portal-mobile") {
+    node("sections").append(link("control", user.control_mobile, "tile", "Проверки"));
+  } else if (view !== "home") {
+    const box = guestText(node("sections"), "div", "Загружаем…");
+    box.className = "guest-content";
+    void guestContent(view, current, box);
+  }
+  guestDock(view); entry.hidden = true; status.textContent = ""; workspace.hidden = false;
+}
 function draw(user, current) {
+  if (user.control_guest === true) { drawGuest(user, current); return; }
+  node("sections-heading").textContent = "Разделы";
   const grants = user.connected_modules || {}, staff = grants.staff === "/employer";
   clearWorkspace();
   let teamGroup, teamCards;

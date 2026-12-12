@@ -14,7 +14,7 @@ from routes.portal_session import (
 )
 
 DESTINATIONS = {"/sales": "sales", "/sales/mobile": "sales", "/admin": "admin",
-                "/schedule": "schedule", "/timesheet": "time"}
+                "/schedule": "schedule", "/timesheet": "time", "/control/portal-mobile": "control"}
 _ALIASES = frozenset({"/portal-pilot/sales", "/portal-pilot/schedule", "/portal-pilot/timesheet"})
 _COOKIE = "__Host-wokker_open"
 _TICKET_TTL = 20
@@ -58,6 +58,9 @@ def _entry_active():
 
 
 async def _module_allowed(request, destination):
+    if destination == "/control/portal-mobile":
+        from routes.control import portal_control_mobile_principal
+        return (await portal_control_mobile_principal(request)) is not None
     if is_mobile_portal_session(request) and destination in {"/admin", "/sales"}:
         return False
     user = await get_portal_session_user(request)

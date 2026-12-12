@@ -35,7 +35,7 @@ PORTAL_ORIGIN = f"https://{PORTAL_HOST}"
 PORTAL_COOKIE_NAME = "__Host-wokker_portal"
 _COOKIE_MAX_AGE = SESSION_TTL_DAYS * 86400
 _SECRET_RE = re.compile(r"[0-9a-fA-F]{64}")
-_COOKIE_VALUE_RE = re.compile(r"(?:m\.)?[A-Za-z0-9_-]{43}")
+_COOKIE_VALUE_RE = re.compile(r"(?:[mg]\.)?[A-Za-z0-9_-]{43}")
 _READ_METHODS = frozenset({"GET", "HEAD"})
 routes = web.RouteTableDef()
 
@@ -84,18 +84,25 @@ def is_mobile_portal_session(request):
     return is_portal_host(request) and cookie.startswith("m.") and bool(_COOKIE_VALUE_RE.fullmatch(cookie))
 
 
-def _sync_rotate_portal_session(user_id, password_hash, previous_key, secret, *, mobile=False):
-    cookie = ("m." if mobile else "") + secrets.token_urlsafe(32)
+def _guest_account(user):
+    from routes.control import control_allowed, is_mystery_guest
+    return bool(user and is_mystery_guest(user) and control_allowed(user))
+
+
+def _sync_rotate_portal_session(user_id, password_hash, previous_key, secret, *, mobile=False, control_guest=False):
+    cookie = ("g." if control_guest else "m." if mobile else "") + secrets.token_urlsafe(32)
     key = _session_db_key(cookie, secret)
     with get_conn() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             # Serialize session issuance with password changes/revocation.
             cur.execute(
-                "SELECT password_hash, is_fired, position FROM users WHERE user_id = %s FOR UPDATE",
+                "SELECT password_hash, is_fired, position, permissions, is_admin, is_super_admin "
+                "FROM users WHERE user_id = %s FOR UPDATE",
                 (user_id,),
             )
             account = cur.fetchone()
-            if not _staff_account(account) or account["password_hash"] != password_hash:
+            eligible = _guest_account(account) if control_guest else _staff_account(account)
+            if not eligible or account["password_hash"] != password_hash:
                 return None
             cur.execute(
                 "INSERT INTO web_sessions (token, user_id, last_used_at) "
@@ -113,6 +120,21 @@ async def get_portal_session_user(request):
     Cookie authentication on writes is deliberately unavailable without an
     exact same-origin browser request, including when called by another route.
     """
+    if request.cookies.get(PORTAL_COOKIE_NAME, "").startswith("g."):
+        return None
+    current_user = await _portal_cookie_user(request)
+    return current_user if _staff_account(current_user) else None
+
+
+async def get_control_guest_session_user(request):
+    from routes.control import portal_control_mobile_enabled
+    if not request.cookies.get(PORTAL_COOKIE_NAME, "").startswith("g.") or not portal_control_mobile_enabled(request):
+        return None
+    current_user = await _portal_cookie_user(request)
+    return current_user if _guest_account(current_user) else None
+
+
+async def _portal_cookie_user(request):
     if request.method not in _READ_METHODS and not is_portal_same_origin(request):
         return None
     key = _request_db_key(request)
@@ -121,8 +143,7 @@ async def get_portal_session_user(request):
     user_id = await _run(_sync_get_session_user, key)
     if user_id is None:
         return None
-    current_user = await _run(_sync_get_user, user_id)
-    return current_user if _staff_account(current_user) else None
+    return await _run(_sync_get_user, user_id)
 
 
 def _json(body, *, status=200):
@@ -166,11 +187,16 @@ async def handle_portal_login(request):
     stored_hash = (user or {}).get("password_hash") or ""
     if not user or not await _run(verify_password, data["password"], stored_hash):
         return _json({"error": "invalid_credentials"}, status=401)
-    if not _staff_account(user):
+    from routes.control import portal_control_mobile_enabled
+    control_guest = portal_control_mobile_enabled(request) and _guest_account(user)
+    if not (_staff_account(user) or control_guest):
         return _json({"error": "forbidden"}, status=403)
     _reset_rate_limit(ip)
     previous_key = _request_db_key(request)
-    if mobile or is_mobile_portal_session(request):
+    if control_guest:
+        from functools import partial
+        rotate = partial(_sync_rotate_portal_session, control_guest=True)
+    elif mobile or is_mobile_portal_session(request):
         from functools import partial
         # A re-login from the desktop endpoint must not upgrade a mobile cookie.
         rotate = partial(_sync_rotate_portal_session, mobile=True)
@@ -179,7 +205,7 @@ async def handle_portal_login(request):
     cookie = await _run(rotate, user["user_id"], stored_hash, previous_key, secret)
     if cookie is None:
         return _json({"error": "invalid_credentials"}, status=401)
-    return _set_cookie(_json({"ok": True}), cookie, _COOKIE_MAX_AGE)
+    return _set_cookie(_json({"ok": True}), cookie, 12 * 60 * 60 if control_guest else _COOKIE_MAX_AGE)
 
 
 @routes.get("/api/portal/session", allow_head=False)

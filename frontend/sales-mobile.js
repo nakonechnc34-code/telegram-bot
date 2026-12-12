@@ -424,12 +424,18 @@ function showOverview(data) {
     })) : (data.channels||[]).filter(item=>!counts||item.turnover!=null||item.checks!=null)
       .map(item=>({key:item.key,amount:counts?item.checks:item.turnover}));
     const total=counts?data.metrics?.checks:useLive?data.live_today.turnover:data.turnover, format=counts?checksText:money;
-    const visible=source.filter(item=>Object.hasOwn(channelNames,item.key)&&(finite(item.amount)&&item.amount!==0||counts&&item.amount==null));
+    const channelOrder=Object.keys(channelNames);
+    const visible=source.filter(item=>Object.hasOwn(channelNames,item.key)&&(finite(item.amount)&&item.amount!==0||counts&&item.amount==null))
+      .sort((a,b)=>channelOrder.indexOf(a.key)-channelOrder.indexOf(b.key));
     amountRows.replaceChildren();
     const cut=counts&&data.cutoff_hour!=null?" · до "+String(data.cutoff_hour).padStart(2,"0")+":00 МСК":"";
     const totalKnown=counts?knownCheck(total):finite(total);
-    caption.textContent=totalKnown?(counts?"Всего "+checksText(total):"Оборот "+money(total))+cut:
-      counts?"Общее число чеков не подтверждено"+cut:"";
+    caption.classList.toggle("mix-total",totalKnown);
+    if (totalKnown) {
+      const label=el("span",counts?"Всего чеков":"Оборот");
+      if (cut) label.append(el("small",cut.slice(3),"mix-cutoff"));
+      caption.replaceChildren(label,el("strong",format(total)));
+    } else caption.textContent=counts?"Общее число чеков не подтверждено"+cut:"";
     if(!visible.length){
       amountRows.append(el("p",counts?"Нет данных о чеках по каналам":"Нет продаж в каналах за период","muted"));
       return;

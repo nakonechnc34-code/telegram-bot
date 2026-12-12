@@ -105,6 +105,9 @@ test.describe('iPhone Sales',()=>{
     expect((await marker(periods,'::before')).index).toBe('1');
     const group=page.getByRole('group',{name:'Показатель структуры продаж'});
     const counts=group.getByRole('button',{name:'По чекам',exact:true});
+    const metricGroup=page.locator('.metrics');
+    await expect(metricGroup.getByRole('button')).toHaveCount(3);
+    expect(await metricGroup.locator('.metric').nth(1).evaluate(node=>getComputedStyle(node).borderInlineStartWidth)).toBe('1px');
     await counts.tap();
     await expect(counts).toHaveAttribute('aria-pressed','true');
     expect((await marker(group,'::after')).index).toBe('1');
@@ -471,7 +474,9 @@ test.describe('iPhone Sales',()=>{
     await expect(mix.locator('.channel-mix rect')).toHaveCount(2);
     await expect(mix.locator('.channel .chevron,.channel-row .chevron')).toHaveCount(0);
     await mix.getByRole('button',{name:'По чекам',exact:true}).click();
-    await expect(mix.getByText(/Всего 10 шт.*до 15:00 МСК/)).toBeVisible();
+    await expect(mix.locator('.mix-total')).toContainText('Всего чеков');
+    await expect(mix.locator('.mix-total')).toContainText('до 15:00 МСК');
+    await expect(mix.locator('.mix-total strong')).toHaveText('10 шт.');
     await expect(mix.getByRole('button',{name:/Доставка.*3 шт.*30/})).toBeVisible();
     await page.screenshot({path:testInfo.outputPath('w-sales-pwa-approved-overview.png')});
     await mix.getByRole('button',{name:/Доставка/}).click();

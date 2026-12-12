@@ -232,3 +232,14 @@ dialog[open]::backdrop{animation:sales-backdrop-in 165ms ease-out}
 @keyframes sales-dialog-in{from{opacity:.68;transform:translateY(5px)}to{opacity:1;transform:translateY(0)}}
 @keyframes sales-backdrop-in{from{opacity:0}to{opacity:1}}
 @media (prefers-reduced-motion:reduce){nav.tabs .frame::before,#filters .period::before,.mix-switch::after,button,a.link{transition:none!important}dialog[open],dialog[open]::backdrop{animation:none!important}button:not(:disabled,.period button,.tabs button,.mix-switch button):active,a.link:active{transform:none}}
+
+/* Approved summary cells: one surface and quiet dividers, unchanged button actions. */
+.metrics{gap:0;border:1px solid var(--line);border-radius:16px;background:var(--paper);box-shadow:0 3px 5px #17233808;padding:10px 1px}
+body[data-view=overview] .metrics .metric{display:block;min-height:53px;padding:0 3px;border:0;border-radius:0;background:transparent;box-shadow:none}
+.metrics .metric+.metric{border-inline-start:1px solid var(--line)!important}
+.metrics .metric span,.metrics .metric small{display:block;font-size:.73rem}
+.metrics .metric strong{margin-top:3px;font-size:clamp(.94rem,4.6vw,1.26rem)}
+.metrics .metric .metric-change{background:none;color:var(--muted);padding:0;margin-top:3px;font-weight:650}
+.mix-total{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:26px}
+.mix-total strong{font-size:.84rem;color:var(--ink);font-variant-numeric:tabular-nums;white-space:nowrap}
+.mix-cutoff{padding-inline-start:4px;font-size:.68rem}

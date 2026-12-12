@@ -43,6 +43,8 @@ public final class MainActivity extends Activity {
     private long expireAt, latestReportAt;
     private int refreshRevision=-1;
     private ScrollView salesScrollView;
+    private FrameLayout salesFrame;
+    private SalesDock salesDock;
     private int revision, tab, category=2;
     private JSONObject report;
     private AlertDialog popup;
@@ -270,27 +272,25 @@ public final class MainActivity extends Activity {
         if(!status.isEmpty())label(body,status,14,9,false);
         salesScrollView=sales&&grant?root:null;
         if(sales&&grant){
-            FrameLayout frame=new FrameLayout(this);
-            frame.setBackgroundColor(PAPER);
-            frame.addView(root,new FrameLayout.LayoutParams(-1,-1));
-            LinearLayout dock=card(WHITE);dock.setPadding(dp(4),dp(3),dp(4),dp(3));
-            LinearLayout row=new LinearLayout(this);
-            String[] labels={"Сводка","План","Рейтинг","Ещё"};
-            int[] icons={R.drawable.sales_dock_overview,R.drawable.sales_dock_plans,R.drawable.sales_dock_rating,R.drawable.sales_dock_more};
-            for(int i=0;i<labels.length;i++){
-                final int index=i;
-                Button button=btn(labels[i],i==tab,()->{if(tab!=index){tab=index;loadReport();}});
-                button.setCompoundDrawablesWithIntrinsicBounds(0,icons[i],0,0);
-                button.setCompoundDrawableTintList(ColorStateList.valueOf(i==tab?RED:MUTED));
-                button.setContentDescription(labels[i]);button.setTextSize(11);button.setSelected(i==tab);
-                row.addView(button,new LinearLayout.LayoutParams(0,-2,1));
+            if(salesFrame==null){
+                salesFrame=new FrameLayout(this);salesFrame.setBackgroundColor(PAPER);
+                salesFrame.addView(root,new FrameLayout.LayoutParams(-1,-1));
+                salesDock=new SalesDock(this,tab,index->{if(tab!=index){tab=index;loadReport();}});
+                FrameLayout.LayoutParams bottom=new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL);
+                bottom.setMargins(dp(12),0,dp(12),dp(2));salesFrame.addView(salesDock,bottom);
+                salesDock.addOnLayoutChangeListener((view,l,t,r,b,ol,ot,or,ob)->{
+                    if(salesScrollView!=null)padForDock((LinearLayout)salesScrollView.getChildAt(0));
+                });
+                padForDock(body);setContentView(salesFrame);
+            }else{
+                salesFrame.removeViewAt(0);salesFrame.addView(root,0,new FrameLayout.LayoutParams(-1,-1));
+                salesDock.setActive(tab);padForDock(body);
             }
-            dock.addView(row,new LinearLayout.LayoutParams(-1,-2));dock.setElevation(dp(6));
-            FrameLayout.LayoutParams bottom=new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM);
-            bottom.setMargins(dp(9),0,dp(9),dp(4));frame.addView(dock,bottom);
-            body.setPadding(dp(14),dp(10),dp(14),dp(96));
-            setContentView(frame);
-        }else setContentView(root);
+        }else{salesFrame=null;salesDock=null;setContentView(root);}
+    }
+    private void padForDock(LinearLayout body){
+        int bottom=salesDock!=null&&salesDock.getHeight()>0?salesDock.getHeight()+dp(10):dp(71);
+        if(body.getPaddingBottom()!=bottom||body.getPaddingLeft()!=dp(14))body.setPadding(dp(14),dp(10),dp(14),bottom);
     }
     private void brand(LinearLayout body){
         LinearLayout row=new LinearLayout(this);row.setGravity(Gravity.CENTER_VERTICAL);

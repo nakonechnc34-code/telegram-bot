@@ -71,8 +71,15 @@ def run_ui(adb):
         return sp.check_output([adb, 'shell', *args], timeout=30)
 
     def nodes():
-        shell('uiautomator', 'dump', '/sdcard/wokker.xml')
-        return list(ET.fromstring(shell('cat', '/sdcard/wokker.xml')).iter('node'))
+        dump = '/sdcard/wokker.xml'
+        for _ in range(4):
+            shell('rm', '-f', dump)  # Never read an older successful snapshot.
+            try:
+                shell('uiautomator', 'dump', dump)
+                return list(ET.fromstring(shell('cat', dump)).iter('node'))
+            except (sp.CalledProcessError, ET.ParseError):
+                time.sleep(.5)  # Android can have no UI root mid-transition.
+        raise AssertionError('No fresh UI hierarchy after four attempts')
 
     def bounds(node):
         return tuple(map(int, re.findall(r'\d+', node.get('bounds', ''))))

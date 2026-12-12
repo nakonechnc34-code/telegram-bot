@@ -209,7 +209,7 @@ progress.plan-amber{color:#bd8800}
 /* Motion shared by WebKit and Android WebView; no action waits for animation. */
 :root{--sales-ease:cubic-bezier(.22,.71,.24,1)}
 button:not(:disabled),a.link{transition:color 140ms ease, transform 125ms var(--sales-ease)}
-@media (pointer:coarse){button:not(:disabled):active,a.link:active{transform:scale(.97)}}
+@media (pointer:coarse){button:not(:disabled,.period button,.tabs button,.mix-switch button):active,a.link:active{transform:scale(.97)}}
 nav.tabs .frame,#filters .period,.mix-switch{position:relative;isolation:isolate;--pill-n:4;--pill-pad:3px;--pill-gap:2px;--pill-radius:9px;--pill-color:#fff;--pill-shadow:0 1px 5px #3b262624}
 nav.tabs .frame{--pill-pad:5px;--pill-radius:17px;--pill-color:#f8eaed;--pill-shadow:none}
 nav.tabs .frame::before,#filters .period::before,.mix-switch::before,.mix-switch::after{content:"";position:absolute;pointer-events:none;z-index:-1}
@@ -231,4 +231,4 @@ dialog[open]{animation:sales-dialog-in 215ms var(--sales-ease)}
 dialog[open]::backdrop{animation:sales-backdrop-in 165ms ease-out}
 @keyframes sales-dialog-in{from{opacity:.68;transform:translateY(5px)}to{opacity:1;transform:translateY(0)}}
 @keyframes sales-backdrop-in{from{opacity:0}to{opacity:1}}
-@media (prefers-reduced-motion:reduce){nav.tabs .frame::before,#filters .period::before,.mix-switch::after,button,a.link{transition:none!important}dialog[open],dialog[open]::backdrop{animation:none!important}button:not(:disabled):active,a.link:active{transform:none}}
+@media (prefers-reduced-motion:reduce){nav.tabs .frame::before,#filters .period::before,.mix-switch::after,button,a.link{transition:none!important}dialog[open],dialog[open]::backdrop{animation:none!important}button:not(:disabled,.period button,.tabs button,.mix-switch button):active,a.link:active{transform:none}}

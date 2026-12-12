@@ -73,6 +73,44 @@ test('Only the Sales superadmin sees the manual iiko diagnostic', async ({page})
   expect(called).toBe(1);
 });
 
+test('Sales history check starts explicitly and supports stopping without starting imports', async ({page})=>{
+  await page.addInitScript(()=>sessionStorage.setItem('wokker_sales_token','test-only-token'));
+  let superadmin=false, state='idle', posts=[];
+  await page.route('**/api/sales/**', async route=>{
+    const url=new URL(route.request().url()), request=route.request();
+    if(url.pathname==='/api/sales/me')return route.fulfill({json:{full_name:'Тест',can_check_iiko:superadmin}});
+    if(url.pathname==='/api/sales/iiko/checks-history'){
+      if(request.method()==='POST'){
+        const data=request.postDataJSON();posts.push(data);
+        state=data.action==='start'?'running':'stopped';
+      }
+      return route.fulfill({json:{state,candidates:32,filled:2,already:0,changed:1,unconfirmed:4}});
+    }
+    const data=url.pathname==='/api/sales/dashboard'?{overview:{},imports:[]}:url.pathname==='/api/sales/order-type-settings'?{}:[];
+    return route.fulfill({json:{success:true,data}});
+  });
+  const settings=page.locator('#sales-sidebar [data-view="settings"]');
+  const history=page.locator('#sales-iiko-check-history');
+  await page.goto('/sales.html');
+  await settings.click();
+  await expect(page.locator('#sales-settings-payments')).toBeVisible();
+  await expect(history).toHaveCount(0);
+  superadmin=true;
+  await page.reload();
+  await settings.click();
+  await page.locator('#sales-settings-iiko > summary').click();
+  await history.locator('summary').click();
+  await expect(history.getByRole('status')).toContainText('Загрузка ещё не запускалась');
+  expect(posts).toEqual([]);
+  await history.getByRole('button',{name:'Дозагрузить чеки',exact:true}).click();
+  await expect(history.getByRole('status')).toContainText('Сверка и дозагрузка идут');
+  await expect(history.getByRole('status')).toContainText('Дозагружено: 2');
+  expect(posts).toEqual([{action:'start',start_day:'',end_day:''}]);
+  await history.getByRole('button',{name:'Остановить',exact:true}).click();
+  await expect(history.getByRole('status')).toContainText('Загрузка остановлена');
+  expect(posts[1]).toEqual({action:'stop'});
+});
+
 test('Source preview accepts the exact iikoChain code without importing Sales', async ({page})=>{
   await page.addInitScript(()=>sessionStorage.setItem('wokker_sales_token','test-only-token'));
   let called=0;

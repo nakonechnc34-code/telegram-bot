@@ -35,7 +35,7 @@ from utils.auth_helpers import _is_tu, _sync_get_tu_rests
 from utils.auth_helpers import can_enter_sales_turnover
 
 from scripts import check_iiko_sales_access as iiko_probe, check_iiko_sales_rating as iiko_rating_probe
-from utils import iiko_rating_cash_check, iiko_rating_preview, iiko_sales, iiko_sales_resync
+from utils import iiko_rating_cash_check, iiko_rating_preview, iiko_sales, iiko_sales_check_history, iiko_sales_resync
 from utils.sales_monthly_plan import allocate_month
 from utils.auth_helpers import operations_admin
 from utils.sales_restaurant_status import active_sql
@@ -484,6 +484,50 @@ async def sales_iiko_pause_status(request: web.Request) -> web.Response:
 
 
 _iiko_resync_running = False
+IIKO_CHECK_HISTORY = web.AppKey("iiko_check_history", iiko_sales_check_history.Job)
+
+
+async def close_iiko_check_history(app):
+    await app[IIKO_CHECK_HISTORY].stop()
+
+
+@routes.get("/api/sales/iiko/checks-history")
+@routes.post("/api/sales/iiko/checks-history")
+@sales_required
+async def sales_iiko_check_history(request: web.Request) -> web.Response:
+    """Start/stop the explicitly requested, count-only backfill."""
+    headers = {"Cache-Control": "no-store"}
+    user = request["user"]
+    if user.get("is_super_admin") is not True:
+        return web.json_response({"error": "Доступ только для супер-администратора."}, status=403, headers=headers)
+    job = request.app[IIKO_CHECK_HISTORY]
+    if request.method == "POST":
+        today = datetime.now(ZoneInfo("Europe/Moscow")).date()
+        try:
+            body = await request.json()
+            action = body["action"]
+            if action not in ("start", "stop") or (action == "stop" and set(body) != {"action"}):
+                raise ValueError
+            def limit(name):
+                raw = body.get(name)
+                if raw in (None, ""):
+                    return None
+                value = date.fromisoformat(raw)
+                if raw != value.isoformat() or value >= today:
+                    raise ValueError
+                return value
+            first, last = limit("start_day"), limit("end_day")
+            if first and last and first > last:
+                raise ValueError
+        except (ValueError, KeyError, TypeError):
+            return web.json_response({"error": "Можно выбрать только закрытые даты в правильном порядке."},
+                                     status=400, headers=headers)
+        if action == "stop":
+            await job.stop()
+        elif not job.start(db.get_pool(request.app), first, last, user["user_id"]):
+            return web.json_response({"error": "Сейчас уже идёт загрузка или действует пауза iiko."},
+                                     status=409, headers=headers)
+    return web.json_response(job.progress.copy(), headers=headers)
 
 
 @routes.post("/api/sales/iiko/emergency-sync")

@@ -9,12 +9,13 @@ from utils.wokker_native_token import issue, session_key
 def test_native_session_and_live_scope(monkeypatch):
     state = {"user_id": 41, "full_name": "Тестовый сотрудник", "position": "Повар",
              "is_super_admin": False, "is_fired": False, "password_hash": "fixture",
-             "sales_grant": False}
+             "sales_grant": False, "login": "dem01"}
     sessions = {}
     async def immediate(f,*args):
         return f(*args)
-    def create(uid,expected_hash,secret,old):
+    def create(uid,expected_login,expected_hash,secret,old):
         assert uid == state["user_id"] and expected_hash == state["password_hash"]
+        assert expected_login == state["login"]
         token = issue(int(time.time()))
         if old is not None:
             sessions.pop(old, None)
@@ -44,6 +45,13 @@ def test_native_session_and_live_scope(monkeypatch):
             response=await client.get(path+"/workspace", headers=on_host)
             assert response.status==404
             monkeypatch.setenv("WOKKER_NATIVE_ANDROID_ENABLED","1")
+            monkeypatch.delenv("WOKKER_NATIVE_ANDROID_PILOT_LOGINS", raising=False)
+            assert (await client.get(path+"/workspace", headers=on_host)).status==404
+            monkeypatch.setenv("WOKKER_NATIVE_ANDROID_PILOT_LOGINS","dem01,*")
+            assert (await client.get(path+"/workspace", headers=on_host)).status==404
+            monkeypatch.setenv("WOKKER_NATIVE_ANDROID_PILOT_LOGINS","dem02")
+            assert (await client.post(path+"/login",headers=on_host,json={"login":"dem01","password":"TestPwd123"})).status==401
+            monkeypatch.setenv("WOKKER_NATIVE_ANDROID_PILOT_LOGINS","dem01")
             assert (await client.get(path+"/workspace")).status==404
             assert (await client.get(path+"/workspace",headers={**on_host,"Cookie":"__Host-wokker_portal=m."+"a"*43})).status==401
             assert (await client.post(path+"/login",headers=on_host,json={"login":"dem01","password":"WrongPwd"})).status==401
@@ -58,6 +66,9 @@ def test_native_session_and_live_scope(monkeypatch):
             r=await client.get(path+"/sales/restaurants",headers=bearer)
             assert r.status==200 and await r.json()=={"scope":"fixture-for-41"}
             assert (await client.get(path+"/admin",headers=bearer)).status==404
+            monkeypatch.setenv("WOKKER_NATIVE_ANDROID_PILOT_LOGINS","dem02")
+            assert (await client.get(path+"/workspace",headers=bearer)).status==401
+            monkeypatch.setenv("WOKKER_NATIVE_ANDROID_PILOT_LOGINS","dem01")
             state["is_fired"]=True
             assert (await client.get(path+"/workspace",headers=bearer)).status==401
             state["is_fired"]=False

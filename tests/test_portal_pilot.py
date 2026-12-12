@@ -770,6 +770,7 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
             native = wokker_native.PREFIX
             native_host = {"Host": session.PORTAL_HOST}
             monkeypatch.setenv("WOKKER_NATIVE_ANDROID_ENABLED", "1")
+            monkeypatch.setenv("WOKKER_NATIVE_ANDROID_PILOT_LOGINS", "emp01")
             monkeypatch.setenv("WOKKER_NATIVE_ANDROID_SESSION_SECRET", "91" * 32)
             with connect() as db, db.cursor() as cur:
                 cur.execute("""UPDATE users SET is_admin=TRUE, position='Территориальный управляющий',

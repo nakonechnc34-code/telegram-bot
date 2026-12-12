@@ -22,11 +22,20 @@ from utils.wokker_native_token import TTL_SECONDS, from_authorization, issue, se
 
 PREFIX = "/api/wokker/native/v1"
 _SECRET = re.compile(r"[0-9a-fA-F]{64}")
+_CORPORATE_LOGIN = re.compile(r"[a-z]{3}[0-9]{2}")
 _HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 
 
+def _pilots():
+    raw = os.getenv("WOKKER_NATIVE_ANDROID_PILOT_LOGINS", "")
+    logins = tuple(login.strip() for login in raw.split(","))
+    if len(logins) > 25 or not all(_CORPORATE_LOGIN.fullmatch(login) for login in logins):
+        return frozenset()
+    return frozenset(logins)
+
+
 def _secret(request):
-    if not is_portal_host(request) or os.getenv("WOKKER_NATIVE_ANDROID_ENABLED") != "1":
+    if not is_portal_host(request) or os.getenv("WOKKER_NATIVE_ANDROID_ENABLED") != "1" or not _pilots():
         return None
     configured = os.getenv("WOKKER_NATIVE_ANDROID_SESSION_SECRET", "")
     return bytes.fromhex(configured) if _SECRET.fullmatch(configured) else None
@@ -36,7 +45,7 @@ def _json(payload, status=200):
     return web.json_response(payload, status=status, headers=_HEADERS)
 
 
-def _sync_issue_native(user_id, expected_hash, secret, previous_key):
+def _sync_issue_native(user_id, expected_login, expected_hash, secret, previous_key):
     now = int(time.time())
     token = issue(now)
     key = session_key(token, secret, now)
@@ -44,10 +53,11 @@ def _sync_issue_native(user_id, expected_hash, secret, previous_key):
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             # Populating the same revocable store keeps password-reset and HR
             # deactivation behavior the same without sharing credential syntax.
-            cur.execute("SELECT password_hash, is_fired, position FROM users WHERE user_id = %s FOR UPDATE",
+            cur.execute("SELECT login, password_hash, is_fired, position FROM users WHERE user_id = %s FOR UPDATE",
                         (user_id,))
             account = cur.fetchone()
-            if not _staff_account(account) or account["password_hash"] != expected_hash:
+            if (not _staff_account(account) or account["password_hash"] != expected_hash
+                    or account["login"] != expected_login or expected_login not in _pilots()):
                 return None
             cur.execute("INSERT INTO web_sessions (token, user_id, last_used_at) VALUES (%s, %s, NOW())",
                         (key, user_id))
@@ -69,7 +79,7 @@ async def _native_user(request, secret):
     if uid is None:
         return None
     account = await _run(_sync_get_user, uid)
-    return account if _staff_account(account) else None
+    return account if _staff_account(account) and account.get("login") in _pilots() else None
 
 
 async def login(request):
@@ -92,11 +102,13 @@ async def login(request):
         return _json({"error": "too_many_attempts"}, 429)
     account = await _run(_sync_get_user_by_login, validated["login"])
     stored_hash = (account or {}).get("password_hash") or ""
-    if not account or not await _run(verify_password, validated["password"], stored_hash):
+    if (not account or not await _run(verify_password, validated["password"], stored_hash)
+            or validated["login"] not in _pilots()):
         return _json({"error": "invalid_credentials"}, 401)
     if not _staff_account(account):
         return _json({"error": "forbidden"}, 403)
-    token = await _run(_sync_issue_native, account["user_id"], stored_hash, secret, _request_key(request, secret))
+    token = await _run(_sync_issue_native, account["user_id"], validated["login"],
+                       stored_hash, secret, _request_key(request, secret))
     if token is None:
         return _json({"error": "invalid_credentials"}, 401)
     _reset_rate_limit(ip)

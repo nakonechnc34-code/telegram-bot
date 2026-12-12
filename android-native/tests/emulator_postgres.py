@@ -13,6 +13,7 @@ EXPECTED_DSN = "postgresql://native_ci:ci-only@127.0.0.1:5432/wokker_native_test
 if os.getenv("DATABASE_URL") != EXPECTED_DSN or os.getenv("ENV") != "test":
     raise SystemExit("Expected the disposable Android CI database")
 os.environ["WOKKER_NATIVE_ANDROID_ENABLED"] = "1"
+os.environ["WOKKER_NATIVE_ANDROID_PILOT_LOGINS"] = "dem01,dem02"
 os.environ["WOKKER_NATIVE_ANDROID_SESSION_SECRET"] = secrets.token_hex(32)
 
 import db

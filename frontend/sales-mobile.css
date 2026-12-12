@@ -189,3 +189,19 @@ nav.tabs{z-index:5;isolation:isolate;inset:auto max(12px,var(--sales-safe-right)
 .tabs [aria-current=page] span{background:none}
 .tabs button:focus-visible{outline:2px solid #932435;outline-offset:-3px}
 .comparison-table td.positive,.comparison-table td.negative{font-weight:750}
+
+/* Touch feedback is provided by selected state, not by a WebView flash. */
+:root{-webkit-tap-highlight-color:transparent}
+button,a{-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+:root[data-sales-touch] :is(button,a,select,input):focus:not(:focus-visible){outline:none}
+:root[data-sales-touch] :is(button,a,select,input):focus-visible{outline:none}
+.card,.metric{box-shadow:0 1px 2px #1723380a,0 6px 16px -11px #17233830}
+.hero{background:linear-gradient(145deg,#f9fcff,#eaf2fa);box-shadow:0 2px 6px #1723380a,0 12px 24px -16px #28496a55}
+.plan-company{background:linear-gradient(145deg,#f9fcff,#edf4fa);box-shadow:0 2px 6px #1723380a,0 12px 24px -16px #28496a55}
+.restaurant-card .row-button{grid-template-columns:minmax(0,1fr) auto;min-height:44px}
+.plan-company .row-button>strong{font-size:clamp(1.05rem,5.5vw,1.65rem);letter-spacing:-.03em}
+.plan-company .row-label small{color:#5d7087;font-weight:650}
+.plan-company-points .line{padding-block:8px;border-top:1px solid var(--line)}
+.plan-summary strong{font-variant-numeric:tabular-nums}
+.plan-red{color:#a62339}.plan-amber{color:#795300}.plan-green{color:#14663f}
+progress.plan-amber{color:#bd8800}

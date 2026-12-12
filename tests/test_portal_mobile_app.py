@@ -112,7 +112,9 @@ def test_control_guest_cookie_is_isolated_and_retains_existing_mobile_permission
     rows = {}
     monkeypatch.setattr(portal, "_check_rate_limit", lambda _: True)
     monkeypatch.setattr(portal, "_reset_rate_limit", lambda _: None)
-    monkeypatch.setattr(portal, "_sync_get_user_by_login", lambda login: {**users[login], "password_hash": password})
+    login_codes = {f"usr{user['user_id']}": user for user in users.values()}
+    monkeypatch.setattr(portal, "_sync_get_user_by_login",
+                        lambda login: {**login_codes[login], "password_hash": password})
     monkeypatch.setattr(portal, "_sync_get_user",
                         lambda uid: next((u for u in users.values() if u["user_id"] == uid), None))
     monkeypatch.setattr(portal, "_sync_get_session_user", rows.get)
@@ -169,7 +171,7 @@ def test_control_guest_cookie_is_isolated_and_retains_existing_mobile_permission
         async with TestClient(TestServer(app)) as client:
             async def login(name, previous=""):
                 return await client.post("/api/portal/mobile/login", headers=headers(previous),
-                                         json={"login": name, "password": "test password"})
+                                         json={"login": f"usr{users[name]['user_id']}", "password": "test password"})
 
             async def open_(destination, cookie):
                 return await client.post("/api/portal/launch", headers=headers(cookie),

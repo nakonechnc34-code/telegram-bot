@@ -580,7 +580,9 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
                                       json={**live_form,"period":"yesterday"})).status == 400
             assert report["comparisons"] == [{"key":"my","name":"Мой","current":
                 {"sales":150.75,"checks":None,"avg_check":None,"hall":120.5,"delivery":30.25,
-                 "app":0,"kiosk":0,"other":0},"previous":None}]
+                 "app":0,"kiosk":0,"other":0,"hall_checks":None,"delivery_checks":None,
+                 "app_checks":0,"kiosk_checks":0,"other_checks":0},"previous":None}]
+            assert {row["key"]: row["checks"] for row in report["channels"]} == {"hall":None,"delivery":None}
             actual_now = datetime.now(ZoneInfo("Europe/Moscow"))
             with monkeypatch.context() as frozen:
                 class FixedDatetime(datetime):
@@ -594,22 +596,33 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
                         INSERT INTO sales_records(import_id,restaurant_key,sale_date,total_amount,payment_method,extra_data)
                         VALUES (1000,'my','2026-12-01',950,'Наличные','{"opening_hour":"13","reported_discount":50}'),
                                (1000,'my','2026-11-01',960,'Наличные','{"opening_hour":"13","reported_discount":40}'),
-                               (1000,'my','2026-12-10',500,'Наличные','{"opening_hour":"14","reported_discount":400}'),
+                               (1000,'my','2026-12-10',500,'Наличные','{"opening_hour":"14","reported_discount":400,"check_count":7}'),
+                               (1000,'my','2026-12-03',450,'Наличные','{"opening_hour":"14","check_count":8,"reported_discount":0}'),
                                (1000,'other','2026-12-01',10000,'Наличные','{"opening_hour":"13","reported_discount":1000}'),
                                (1000,'zero','2026-12-01',10000,'Наличные','{"opening_hour":"13","reported_discount":1000}')""")
+                current = await client.post(sales_api,headers=signed_in,
+                    json={"period":"1d","mobile_summary":True,"restaurant_keys":["my"]})
+                assert current.status==200, await current.text()
+                current_data=await current.json()
+                hall=next(r for r in current_data["channels"] if r["key"]=="hall")
+                assert hall["turnover"]==500 and hall["previous"]==450
+                assert hall["checks"]==7 and hall["previous_checks"]==8
+                assert current_data["comparisons"][0]["current"]["hall_checks"]==7
+                assert current_data["cutoff_hour"]==15
+                assert current_data["timeline"]==[{"label":"14:00","actual":500,"previous":450}]
                 dated = await client.post(sales_api, headers=signed_in, json=summary)
                 assert dated.status == 200, await dated.text()
                 discount = (await dated.json())["discount_month"]
                 assert (discount["start"], discount["end"], discount["previous_start"],
                         discount["previous_end"]) == ("2026-12-01","2026-12-09","2026-11-01","2026-11-09")
-                assert (discount["current"], discount["previous"]) == pytest.approx((50/950, 40/960))
+                assert (discount["current"], discount["previous"]) == pytest.approx((50/1400, 40/960))
                 assert discount["matched"]==1 and discount["total"]==1
                 assert [row["key"] for row in discount["restaurants"]] == ["my"]
-                assert discount["restaurants"][0]["current"]["discount_share"] == pytest.approx(50/950)
+                assert discount["restaurants"][0]["current"]["discount_share"] == pytest.approx(50/1400)
                 full = await client.post(sales_api,headers=signed_in,json={**sales_filter,"mobile_summary":True})
                 paired = (await full.json())["discount_month"]
                 assert paired["matched"]==1 and paired["total"]==2
-                assert (paired["current"],paired["previous"]) == pytest.approx((50/950,40/960))
+                assert (paired["current"],paired["previous"]) == pytest.approx((50/1400,40/960))
                 assert next(r for r in paired["restaurants"] if r["key"]=="zero")["previous"] is None
                 with connect() as db, db.cursor() as cur:
                     cur.execute("DELETE FROM sales_imports WHERE id=1000")

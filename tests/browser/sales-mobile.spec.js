@@ -238,6 +238,54 @@ test.describe('iPhone Sales',()=>{
     }
   });
 
+  test('approved summary: paired turnover chart and channel counts stay in the same scope',async ({page},testInfo)=>{
+    await mockSales(page);
+    let aligned=true;
+    await page.route('**/api/portal/sales/overview',route=>route.fulfill({json:{
+      date_from:'2026-12-10',date_to:'2026-12-10',previous_date_from:'2026-12-03',previous_date_to:'2026-12-03',
+      turnover:1000,previous_turnover:900,has_data:true,cutoff_hour:15,
+      live_today:{date:'2026-12-10',loaded_at:'15:07',turnover:1100,
+        channels:[{type:'Зал',sales:650},{type:'Доставка',sales:450}]},
+      metrics:{checks:10},previous_metrics:{checks:9},restaurants:[],
+      timeline:[{label:'13:00',actual:400,previous:450},{label:'14:00',actual:aligned?600:599,previous:450}],
+      channels:[{key:'hall',turnover:600,previous:550,checks:7,previous_checks:5},
+        {key:'delivery',turnover:400,previous:350,checks:aligned?3:null,previous_checks:4}],
+      comparisons:[{name:'ЦДМ',current:{delivery:400,delivery_checks:3},previous:{delivery:350,delivery_checks:4}}],
+    }}));
+    await page.goto('/sales/mobile');
+    const chart=page.getByRole('button',{name:'Открыть график товарооборота'});
+    await expect(chart.locator('path')).toHaveCount(2);
+    await expect(chart).not.toContainText('Неделю назад');
+    await chart.click();
+    const modal=page.getByRole('dialog');
+    await expect(modal.getByRole('heading',{name:'Товарооборот',exact:true})).toBeVisible();
+    await modal.getByRole('button',{name:'14:00',exact:true}).click();
+    await expect(modal.getByRole('heading',{name:'К 14:00 МСК'})).toBeVisible();
+    await expect(modal.getByText('400 ₽',{exact:true})).toBeVisible();
+    await expect(modal.getByText(/−50\s*₽/)).toBeVisible();
+    await page.goBack();await expect(modal).toBeHidden();
+    const mix=page.locator('.sales-mix');
+    await expect(mix.locator('.channel-mix rect')).toHaveCount(2);
+    await expect(mix.locator('.channel .chevron,.channel-row .chevron')).toHaveCount(0);
+    await mix.getByRole('button',{name:'По чекам',exact:true}).click();
+    await expect(mix.getByText(/Всего 10 шт.*до 15:00 МСК/)).toBeVisible();
+    await expect(mix.getByRole('button',{name:/Доставка.*3 шт.*30/})).toBeVisible();
+    await page.screenshot({path:testInfo.outputPath('w-sales-pwa-approved-overview.png')});
+    await mix.getByRole('button',{name:/Доставка/}).click();
+    await expect(modal.locator('.channel-headline')).toContainText(/\+50\s*₽/);
+    await expect(modal.locator('.channel-headline')).toContainText('−1 шт.');
+    await expect(modal.getByRole('row',{name:/ЦДМ/})).toContainText('3 шт.');
+    await modal.getByRole('button',{name:'По ТО',exact:true}).click();
+    await expect(modal.getByRole('row',{name:/ЦДМ/})).toContainText('400 ₽');
+    await page.goBack();await expect(modal).toBeHidden();
+    aligned=false;await page.reload();
+    await expect(chart).toHaveCount(0);
+    await mix.getByRole('button',{name:'По чекам',exact:true}).click();
+    await expect(mix.locator('.channel-mix')).toHaveCount(0);
+    await expect(mix.getByText(/Доли скрыты/)).toBeVisible();
+    await expect(mix.getByRole('button',{name:/Доставка.*—/})).toBeVisible();
+  });
+
   test('no Sales grant means no tile on iPhone',async ({page})=>{
     await mockPortal(page,{...supported,connected_modules:{}});
     await page.goto('/');

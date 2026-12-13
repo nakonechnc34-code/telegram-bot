@@ -129,6 +129,8 @@ public final class MainActivity extends Activity {
         Runnable pending=pendingReply;
         pendingReply=null;
         if(token!=null&&SystemClock.elapsedRealtime()>=expireAt)active();
+        // Orders may have been submitted, but a stale callback is not authorization.
+        else if(fromBackground&&ordersScreen!=null&&token!=null)workspace();
         else if(pending!=null)pending.run();
         else if(fromBackground&&token!=null&&!busy)workspace();
         main.removeCallbacks(refreshTick);

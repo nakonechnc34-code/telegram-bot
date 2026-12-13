@@ -34,6 +34,10 @@ def test_native_session_and_live_scope(monkeypatch):
     monkeypatch.setattr(native, "_reset_rate_limit", lambda _: None)
     monkeypatch.setattr(native, "sales_allowed", lambda user: user["sales_grant"])
     monkeypatch.setattr(native, "_mobile_restaurants", sales_reader)
+    async def order_reader(request, user):
+        assert request.match_info["action"] == "history" and user["user_id"] == 41
+        return native._json({"data":{"orders":[]}})
+    monkeypatch.setattr(native, "serve_order", order_reader)
     monkeypatch.setattr(native, "read_directory", lambda user: {"items": [{"name": "Проверка каталога"}]})
     monkeypatch.setattr(native, "read_news", lambda user: {"item": None})
     monkeypatch.setenv("WOKKER_NATIVE_ANDROID_SESSION_SECRET","ab"*32)
@@ -80,9 +84,16 @@ def test_native_session_and_live_scope(monkeypatch):
             assert await result.json()=={"items":[{"name":"Проверка каталога"}]}
             assert (await client.get(path+"/home/news",headers=bearer)).status==200
             state["position"]="Управляющий сменой"
-            manager=(await (await client.get(path+"/workspace",headers=bearer)).json())["home"]
-            assert "orders" in manager["tiles"] and "team" in manager["tiles"] and "admin" not in manager["tiles"]
+            manager=await (await client.get(path+"/workspace",headers=bearer)).json()
+            assert manager["modules"]==["orders"]
+            assert "orders" in manager["home"]["tiles"] and "team" in manager["home"]["tiles"] and "admin" not in manager["home"]["tiles"]
+            raw=await client.post(path+"/orders/history",headers=bearer,json={})
+            assert raw.status==200 and await raw.json()=={"data":{"orders":[]}}
+            assert "Set-Cookie" not in raw.headers
+            assert (await client.post(path+"/orders/mark_sent",headers=bearer,json={})).status==404
+            assert (await client.post(path+"/orders/history",headers=on_host,json={})).status==401
             state["position"]="Аудитор"
+            assert (await client.post(path+"/orders/history",headers=bearer,json={})).status==403
             auditor=(await (await client.get(path+"/workspace",headers=bearer)).json())["home"]
             assert auditor=={"tiles":[],"directory":False,"news":False}
             assert (await client.get(path+"/home/restaurants",headers=bearer)).status==403

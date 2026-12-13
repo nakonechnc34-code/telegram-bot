@@ -505,7 +505,15 @@ def test_audit_correction_lifecycle():
                 assert {"lifecycle-a","lifecycle-b"} <= keys
                 assert not keys & {"lifecycle-closed","lifecycle-office"}
                 assert legacy_template["id"] in {r["id"] for r in catalog["templates"]}
-                assert all(r["category"]!="mystery_guest" for r in catalog["templates"])
+                mystery_template = next(r for r in catalog["templates"] if r["id"]==gt["id"])
+                assert mystery_template["category"]=="mystery_guest"
+                staff_mystery = await call(control.self_start_check,self_path,specialist_token,
+                    {"restaurant_key":"lifecycle-b","template_id":gt["id"],"version":mystery_template["version"]},201)
+                staff_mystery_id = staff_mystery["check"]["id"]
+                assert await conn.fetchval("SELECT guest_id IS NULL AND self_started_by=981009 FROM control_checks WHERE id=$1",staff_mystery_id)
+                await call(control.check_draft,"checks/draft",tokens["guest"],{"id":staff_mystery_id},404)
+                guest_after_staff = await call(control.list_checks,"checks",tokens["guest"],{})
+                assert staff_mystery_id not in {r["id"] for r in guest_after_staff["checks"]}
                 body = {"restaurant_key":"lifecycle-b","template_id":legacy_template["id"],"version":legacy_template["version"]}
                 result = await call(control.self_start_check,self_path,specialist_token,body,201)
                 own_id = result["check"]["id"]
@@ -930,7 +938,7 @@ def test_private_auditor_receipts():
             @asynccontextmanager
             async def acquire(self):
                 yield conn
-        tokens={name:char*64 for name,char in [("admin","a"),("auditor","b"),("viewer","c"),("foreign","d"),("mobile","e")]}
+        tokens={name:char*64 for name,char in [("admin","a"),("auditor","b"),("viewer","c"),("foreign","d"),("mobile","e"),("standards","f")]}
         async def call(handler,path,actor,body,status=200,*,binary=False):
             headers={"Authorization":"Bearer "+tokens[actor]}
             if binary:
@@ -955,8 +963,10 @@ def test_private_auditor_receipts():
                 VALUES (983001,'CI admin','receipt-ci-admin','Администратор','receipt-a',true,'{}'),
                 (983002,'CI auditor','receipt-ci-auditor','Аудитор','receipt-a',false,'{"control_access":true}'),
                 (983003,'CI viewer','receipt-ci-viewer','УС','receipt-a',false,'{"control_access":true,"control_receipts_view":true}'),
-                (983004,'CI foreign','receipt-ci-foreign','УС','receipt-b',false,'{"control_access":true,"control_receipts_view":true}')""")
-            for name,uid,kind in [("admin",983001,"desktop"),("auditor",983002,"mobile"),("viewer",983003,"desktop"),("foreign",983004,"desktop"),("mobile",983003,"mobile")]:
+                (983004,'CI foreign','receipt-ci-foreign','УС','receipt-b',false,'{"control_access":true,"control_receipts_view":true}'),
+                (983005,'CI standards','receipt-ci-standards','Специалист по стандартам','receipt-b',false,'{"control_access":true}')""")
+            await conn.execute("UPDATE users SET is_admin=TRUE WHERE user_id=983005")
+            for name,uid,kind in [("admin",983001,"desktop"),("auditor",983002,"mobile"),("viewer",983003,"desktop"),("foreign",983004,"desktop"),("standards",983005,"mobile"),("mobile",983003,"mobile")]:
                 await conn.execute("INSERT INTO control_sessions(token_hash,user_id,client_kind) VALUES($1,$2,$3)",
                     hashlib.sha256(tokens[name].encode()).hexdigest(),uid,kind)
             image=io.BytesIO()
@@ -1070,9 +1080,21 @@ def test_private_auditor_receipts():
                 items=(await call(control.list_receipts,"receipts","viewer",{}))["receipts"]
                 assert len(items)==1 and items[0]["id"]==str(cid) and items[0]["restaurant_name"]=="CI receipt A"
                 assert items[0]["title"]=="CI чек аудита" and "content" not in items[0]
-                assert items[0]["auditor_name"]=="CI auditor"
+                assert items[0]["auditor_name"] is None
+                completed = (await call(control.check_report,"checks/report","admin",{"id":cid}))["report"]
+                assert completed["auditor_name"]=="CI auditor" and "completed_by" not in completed
+                viewed = (await call(control.check_report,"checks/report","viewer",{"id":cid}))["report"]
+                assert "auditor_name" not in viewed and "completed_by" not in viewed
+                await call(control.check_report,"checks/report","foreign",{"id":cid},404)
+                network = (await call(control.check_report,"checks/report","standards",{"id":cid}))["report"]
+                assert network["restaurant_name"]=="CI receipt A"
+                assert "auditor_name" not in network and "completed_by" not in network
+                visible = (await call(control.list_checks,"checks","standards",{}))["checks"]
+                assert any(check["id"]==cid for check in visible)
                 await conn.execute("INSERT INTO control_guest_identity_history(user_id,full_name,login) VALUES($1,$2,$3) ON CONFLICT DO NOTHING",983002,"CI auditor","receipt-ci-auditor")
                 assert (await call(control.list_receipts,"receipts","viewer",{}))["receipts"][0]["auditor_name"]=="Тайный гость"
+                protected = (await call(control.check_report,"checks/report","admin",{"id":cid}))["report"]
+                assert "auditor_name" not in protected and "completed_by" not in protected
                 assert (await call(control.list_receipts,"receipts","admin",{}))["receipts"][0]["auditor_name"]=="CI auditor"
                 await conn.execute("DELETE FROM control_guest_identity_history WHERE user_id=$1",983002)
                 assert (await call(control.receipt_file,"receipts/file","viewer",{"id":str(cid)})).content_type=="image/png"

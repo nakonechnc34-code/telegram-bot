@@ -366,3 +366,25 @@ def test_only_control_mobile_page_allows_blob_images():
             assert "no-store" in response.headers["Cache-Control"]
 
     asyncio.run(run())
+
+
+def test_network_audit_read_role_does_not_change_management_or_guest_visibility(monkeypatch):
+    from routes import control
+    monkeypatch.setattr(control, "executable_template", lambda definition: definition.get("valid", True))
+    allowed = {"control_access": True, "control_view_all": True}
+    for position in ("специалист  по стандартам", "Территориальный управляющий",
+                     "HR‑специалист", "Руководитель проекта"):
+        user = {"position": position, "permissions": allowed, "restaurant_key": "test"}
+        assert control.control_audit_staff(user)
+        for category in ("audit", "checklist", "mystery_guest"):
+            assert control.self_template_allowed(user, {"category": category})
+        assert not control.self_template_allowed(user, {"category": "audit", "valid": False})
+        assert not control.control_audit_staff(dict(user, permissions={}))
+    for position in ("Аудитор", "Сотрудник", "Управляющий сменой"):
+        user = {"position": position, "permissions": allowed}
+        assert not control.control_audit_staff(user)
+        assert not control.self_template_allowed(user, {"category": "mystery_guest"})
+    guest = {"position": "Тайный гость", "permissions": allowed}
+    assert not control.control_audit_staff(guest)
+    assert control.self_template_allowed(guest, {"category": "mystery_guest"})
+    assert not control.self_template_allowed(guest, {"category": "audit"})

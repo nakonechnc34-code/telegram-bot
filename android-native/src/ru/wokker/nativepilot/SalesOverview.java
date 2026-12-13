@@ -93,7 +93,6 @@ final class SalesOverview {
         Double actual=report.optBoolean("has_data")?val(report,"turnover"):null;
         Double prior=val(report,"previous_turnover");
         LinearLayout hero=card(PAPER);
-        add(hero,text(latest!=null?"Товарооборот сейчас":"Товарооборот",13,MUTED,true),0);
         add(hero,text(format(latest!=null?latest:actual," ₽"),32,INK,true),0);
         String time=live.optString("loaded_at","");
         if(latest!=null&&time.matches("([01][0-9]|2[0-3]):[0-5][0-9]"))

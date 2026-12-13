@@ -7,7 +7,7 @@ import subprocess as sp
 import sys
 import time
 import xml.etree.ElementTree as ET
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 from urllib.request import urlopen
 from zoneinfo import ZoneInfo
@@ -20,6 +20,11 @@ PEERS = [{'name': 'Точка А', 'key': 'a'}, {'name': 'Точка Б', 'key':
 class Fixture(BaseHTTPRequestHandler):
     enabled = False
     refresh_calls = 0
+    overview_calls = 0
+    perf = False
+    directories = 0
+    plans = 0
+    slow_directory = False
 
     def send(self, code, payload):
         data = json.dumps(payload, ensure_ascii=False).encode()
@@ -36,6 +41,12 @@ class Fixture(BaseHTTPRequestHandler):
         if command == 'workspace':
             self.send(200, {'name': 'Демо', 'role': 'hr', 'modules': ['sales']})
         elif command == 'sales/restaurants':
+            if type(self).perf:
+                type(self).directories += 1
+                time.sleep(6)
+            if type(self).slow_directory:
+                type(self).slow_directory = False
+                time.sleep(8)
             self.send(200, {'restaurants': PEERS})
         elif command == 'sales/overview':
             day = datetime.datetime.now(ZoneInfo('Europe/Moscow')).date().isoformat()
@@ -45,20 +56,29 @@ class Fixture(BaseHTTPRequestHandler):
                 self.send(200, {'live_today': {'turnover': 65000, 'loaded_at': '15:21', 'date': day,
                     'closed_revision': 'ci-closed-v1', 'channels': [{'type': 'Зал', 'sales': 65000}]}})
                 return
+            type(self).overview_calls += 1
+            by_channel_checks = None if (payload or {}).get('period') == 'yesterday' else 20
             self.send(200, {'has_data': True, 'turnover': 62000, 'previous_turnover': 53000,
                             'live_today': {'turnover': 63000, 'loaded_at': '15:20', 'date': day,
                                            'closed_revision': 'ci-closed-v1', 'channels': [{'type': 'Зал', 'sales': 63000}]},
                             'timeline': [{'label': '13:00', 'actual': 30000, 'previous': 25000},
                                          {'label': '14:00', 'actual': 32000, 'previous': 28000}],
-                            'channels': [{'key': 'hall', 'turnover': 62000, 'previous': 53000, 'checks': 20, 'previous_checks': 19}],
+                            'channels': [{'key': 'hall', 'turnover': 62000, 'previous': 53000, 'checks': by_channel_checks, 'previous_checks': 19}],
                             'comparisons': [{'name': 'Точка А', 'current': {'hall': 62000, 'checks': 20, 'hall_checks': 20},
                                              'previous': {'hall': 53000, 'checks': 19, 'hall_checks': 19}}],
                             'metrics': {'checks': 20, 'avg_check': 3100}})
         elif command == 'sales/plans':
+            restaurant = PEERS[0]
+            if type(self).perf:
+                type(self).plans += 1
+                time.sleep(6)
+                keys = (payload or {}).get('restaurant_keys', [])
+                if keys:
+                    restaurant = next(row for row in PEERS if row['key'] == keys[0])
             day = datetime.datetime.now(ZoneInfo('Europe/Moscow')).date().isoformat()
             today = (payload or {}).get('date_from') == day
             self.send(200, {'success': True, 'data': {'intraday': today, 'days': 1, 'hall_configured': True,
-                            'restaurants': [{'key': 'a', 'name': 'Точка А', 'actual': 200, 'plan': 400,
+                            'restaurants': [{**restaurant, 'actual': 200, 'plan': 400,
                                              'actual_days': 1, 'plan_days': 1,
                                              'pace': {'as_of': '13:20', 'history_days': 3, 'actual': 200, 'plan_to_now': 400,
                                                       'hourly_plan': [0]*12 + [200, 200] + [0]*10}}]}})
@@ -75,8 +95,21 @@ class Fixture(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlparse(self.path).path
+        if path == '/__fixture_perf_on':
+            type(self).perf = True
+            type(self).directories = type(self).plans = 0
+            self.send(200, {'ok': True})
+            return
+        if path == '/__fixture_perf_off':
+            type(self).perf = False
+            self.send(200, {'directories': type(self).directories, 'plans': type(self).plans})
+            return
+        if path == '/__delay_next_directory':
+            type(self).slow_directory = True
+            self.send(200, {'ready': True})
+            return
         if path == '/__fixture_counter':
-            self.send(200, {'calls': type(self).refresh_calls})
+            self.send(200, {'calls': type(self).refresh_calls, 'overview_calls': type(self).overview_calls})
             return
         self.report(path.removeprefix(ROOT + '/'))
 
@@ -160,6 +193,32 @@ def run_ui(adb, normal_dock=False):
     def sign_out():
         tap('Выйти из Wokker'); tap('Выйти'); lookup('Вход для сотрудников')
 
+    def snapshot(name):
+        folder = os.getenv('NATIVE_CI_VISUAL_DIR')
+        if not folder:
+            return
+        assert not real, 'Only synthetic data can be captured'
+        data = sp.check_output([adb, 'exec-out', 'screencap', '-p'], timeout=20)
+        assert data.startswith(b'\x89PNG'), name
+        with open(os.path.join(folder, name + '.png'), 'wb') as image:
+            image.write(data)
+
+    def sales_filters(active):
+        labels = ('Сегодня','Вчера','7 дней','30 дней')
+        segments = [lookup(label) for label in labels]
+        measured = [bounds(view) for view in segments]
+        assert len({rect[1] for rect in measured}) == 1, measured
+        assert all(rect[3]-rect[1] >= 44 for rect in measured), measured
+        assert all(measured[i+1][0]-measured[i][2] == 2 for i in range(3)), measured
+        assert all(view.get('selected') == str(label==active).lower() for view,label in zip(segments,labels))
+        restaurants, dates = [bounds(lookup(item)) for item in ('Все рестораны', 'Свои даты')]
+        assert restaurants[1] == dates[1] and dates[0]-restaurants[2] == 8
+        assert 1.27 <= (restaurants[2]-restaurants[0])/(dates[2]-dates[0]) <= 1.33
+
+    def check_reads():
+        with urlopen(f'http://127.0.0.1:{PORT}/__fixture_counter', timeout=3) as response:
+            return json.load(response)['overview_calls']
+
     def dock(active):
         controls = ('Сводка','План','Рейтинг','Ещё')
         state = {n.get('content-desc'): n for n in nodes() if n.get('content-desc') in controls}
@@ -174,14 +233,66 @@ def run_ui(adb, normal_dock=False):
         assert all(state[label].get('class') == 'android.widget.Button' and state[label].get('clickable') == 'true' for label in controls)
 
     if normal_dock:
-        sign_in('fixture12'); tap('Sales'); lookup('W | Sales'); dock('Сводка')
-        tap('План'); dock('План')
-        tap('Рейтинг'); dock('Рейтинг')
-        tap('Ещё'); lookup('Аккаунт'); dock('Ещё')
+        sign_in('fixture12'); tap('Sales'); lookup('Товарооборот сейчас'); dock('Сводка'); sales_filters('Сегодня'); snapshot('android-390-overview')
+
+        def fixture(path):
+            with urlopen(f'http://127.0.0.1:{PORT}/__fixture_perf_{path}', timeout=2) as response:
+                return json.load(response)
+
+        def until_after_tap(control, visible):
+            left, top, right, bottom = bounds(lookup(control))
+            start = time.monotonic()
+            shell('input', 'tap', str((left + right) // 2), str((top + bottom) // 2))
+            lookup(visible)
+            return time.monotonic() - start
+
+        assert fixture('on') == {'ok': True}
+        cold_directory = until_after_tap('Все рестораны', 'Снять все')
+        tap('Отмена')
+        repeat_directory = until_after_tap('Все рестораны', 'Снять все')
+        tap('Снять все'); tap('QA Север'); tap('Применить'); lookup('QA Север')
+        cold_plan = until_after_tap('План', 'По выбранным ресторанам')
+        tap('Сводка')
+        repeat_plan = until_after_tap('План', 'По выбранным ресторанам')
+        counts = fixture('off')
+        assert counts['directories'] == 1, counts
+        assert counts['plans'] >= 2, counts
+        assert cold_directory >= 5.8 and repeat_directory < 5.8, (cold_directory, repeat_directory)
+        assert cold_plan >= 5.8 and repeat_plan < 5.8, (cold_plan, repeat_plan)
+        print(f'PASS: 6s delayed fixture cold/repeat directory={cold_directory:.2f}/{repeat_directory:.2f}s '
+              f'plan={cold_plan:.2f}/{repeat_plan:.2f}s (cache hit paints before revalidation)')
+        dock('План')
+        tap('Рейтинг'); lookup('Цель на ресторан'); dock('Рейтинг'); snapshot('android-390-rating')
+        tap('Ещё'); lookup('Аккаунт'); dock('Ещё'); snapshot(f'android-{viewport}-more')
         assert all(n.get('text') != 'Выйти из Sales' for n in nodes())
         tap('Вернуться на портал'); lookup('Разделы')
         tap('Sales'); dock('Сводка')
         shell('input','keyevent','4'); lookup('Разделы'); sign_out()
+        # Activity is interrupted by launcher Home, not signed out by a network callback.
+        sign_in('fixture12'); tap('Sales'); dock('Сводка')
+        tap('Открыть график товарооборота'); lookup('Оборот нарастающим итогом')
+        shell('input','keyevent','4'); dock('Сводка')
+        shell('input','keyevent','3'); shell('am','start','-n','ru.wokker.nativepilot/.MainActivity')
+        lookup('W | Sales'); dock('Сводка')
+
+        # CLEAR_TASK destroys the old Activity even when the launcher only backgrounds it.
+        # Do this before the delayed network response returns, then verify the new task.
+        sp.check_call([adb,'logcat','-c'], timeout=15)
+        with urlopen(f'http://127.0.0.1:{PORT}/__delay_next_directory', timeout=3) as response:
+            assert json.load(response)['ready']
+        tap('Все рестораны')
+        shell('input','keyevent','3')
+        shell('am','start','-f','0x10008000','-n','ru.wokker.nativepilot/.MainActivity')
+        lookup('Вход для сотрудников')
+        time.sleep(9)
+        lookup('Вход для сотрудников')
+        shell('input','keyevent','4')
+        shell('am','start','-n','ru.wokker.nativepilot/.MainActivity')
+        lookup('Вход для сотрудников')
+        logs = sp.check_output([adb,'logcat','-d','-b','main','-b','crash','AndroidRuntime:E','*:S'], timeout=20).decode(errors='replace')
+        assert 'FATAL EXCEPTION' not in logs and 'WindowLeaked' not in logs, logs
+        sign_in('fixture12'); sign_out()
+        print('PASS: Back from graph/Sales/Wokker, Home, Activity destruction during delayed response and relaunch')
         print('PASS: 390 dp / 100% font dock geometry, tab states, accessibility and navigation')
         return
 
@@ -202,20 +313,35 @@ def run_ui(adb, normal_dock=False):
     lookup('Пароль')  # Password must be cleared upon failure.
     sign_in('dem01' if real else 'fixture12')
     assert all(n.get('text') not in ('Админ-панель','Личный кабинет','Заказы') for n in nodes())
-    tap('Sales'); dock('Сводка')
+    tap('Sales'); dock('Сводка'); sales_filters('Сегодня')
     if real:
         tap('Вчера')
         lookup('Товарооборот')
         assert any(re.sub(r'\s+', '', n.get('text', '')) == '62000₽' for n in nodes())
     else:
-        lookup('Товарооборот сейчас')
+        lookup('Товарооборот сейчас'); snapshot('android-320-overview')
         tap('Открыть график товарооборота'); lookup('Оборот нарастающим итогом')
         lookup('К 15:00 МСК'); tap('14:00'); lookup('К 14:00 МСК'); tap('Закрыть')
         tap('К прошлой неделе'); lookup('Сравнение по ресторанам'); tap('Закрыть')
         shell('input','swipe','150','560','150','250','350')
-        tap('Показать чеки по каналам'); lookup('Касса'); tap('Касса'); lookup('Касса по ресторанам')
+        title=lookup('Структура продаж')
+        assert title.get('clickable') == 'false', title.attrib
+        before_checks = check_reads()
+        tap('Показать чеки по каналам'); lookup('Касса'); lookup('20 шт.'); lookup('100%')
+        assert check_reads() == before_checks, 'Switching to known counts caused a full report request'
+        tap('Касса'); lookup('Касса по ресторанам')
         tap('Сравнить товарооборот канала'); lookup('Касса по ресторанам')
         tap('Сравнить чеки канала'); lookup('Касса по ресторанам'); tap('Закрыть')
+        tap('Ещё'); lookup('Аккаунт'); tap('Сводка'); tap('Вчера'); lookup('Товарооборот')
+        shell('input','swipe','150','560','150','250','350')
+        before_checks = check_reads()
+        tap('Показать товарооборот по каналам')
+        tap('Показать чеки по каналам')
+        lookup('Нет данных о числе чеков по каналам.', scroll_login=True)
+        lookup('20 шт.', scroll_login=True)
+        assert not any(n.get('text') == '0 шт.' for n in nodes()), 'Missing channel counts became zero'
+        assert check_reads() == before_checks, 'Switching missing counts caused a full report request'
+        print('PASS: channel toggle uses current snapshot; missing breakdown retains known total without zero')
         tap('Ещё'); lookup('Аккаунт'); tap('Сводка')
         tap('Свои даты'); tap('Предыдущий месяц'); tap('2')
         assert lookup('Применить').get('enabled') == 'false'
@@ -301,6 +427,6 @@ def run_ui(adb, normal_dock=False):
 
 if __name__ == '__main__':
     if sys.argv[1] == 'server':
-        HTTPServer(('127.0.0.1', PORT), Fixture).serve_forever()
+        ThreadingHTTPServer(('127.0.0.1', PORT), Fixture).serve_forever()
     else:
         run_ui(sys.argv[2], sys.argv[1] == 'dock')

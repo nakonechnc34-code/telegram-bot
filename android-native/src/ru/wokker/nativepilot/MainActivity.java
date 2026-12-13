@@ -22,6 +22,9 @@ import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -31,6 +34,15 @@ public final class MainActivity extends Activity {
     private static final Locale RU=new Locale("ru");
     private static final DateTimeFormatter DATE=DateTimeFormatter.ofPattern("dd.MM.yyyy",RU);
     private final ExecutorService queue=Executors.newSingleThreadExecutor();
+    // Discard only queued obsolete read-only reports, never login/access/logout.
+    private final ThreadPoolExecutor reportReads=new ThreadPoolExecutor(
+        2,2,15,TimeUnit.SECONDS,new ArrayBlockingQueue<>(1),new ThreadPoolExecutor.DiscardOldestPolicy());
+    private final ExecutorService directoryReads=Executors.newSingleThreadExecutor();
+    private final SalesReadCache<JSONObject> reports=new SalesReadCache<>(6,30_000);
+    private final SalesReadCache<Map<String,String>> directories=new SalesReadCache<>(1,30_000);
+    private long readsScope;
+    private boolean directoryLoading;
+    private String currentReportKey;
     private final Handler main=new Handler(Looper.getMainLooper());
     private final NativeHttp api=new NativeHttp();
     private final PilotFilters.Selection[] periods={new PilotFilters.Selection(),new PilotFilters.Selection(),new PilotFilters.Selection()};
@@ -47,7 +59,9 @@ public final class MainActivity extends Activity {
     private int revision, tab, category=2;
     private JSONObject report;
     private AlertDialog popup;
-    private final Runnable expire=()->{if(token!=null&&SystemClock.elapsedRealtime()>=expireAt)clear("Сессия истекла. Войдите снова.");};
+    private Runnable pendingReply;
+    private volatile boolean disposed;
+    private final Runnable expire=()->{if(!suspended&&token!=null&&SystemClock.elapsedRealtime()>=expireAt)clear("Сессия истекла. Войдите снова.");};
 
     private final Runnable refreshTick=new Runnable(){
         @Override public void run(){
@@ -63,21 +77,88 @@ public final class MainActivity extends Activity {
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         render();
     }
-    @Override protected void onPause(){super.onPause();suspended=true;main.removeCallbacks(refreshTick);}
-    @Override protected void onResume(){super.onResume();boolean fromBackground=suspended;suspended=false;if(fromBackground&&token!=null)workspace();
-        main.removeCallbacks(refreshTick);main.postDelayed(refreshTick,REFRESH_INTERVAL_MS);}
-    @Override protected void onDestroy(){++revision;token=null;report=null;main.removeCallbacks(expire);main.removeCallbacks(refreshTick);queue.shutdownNow();super.onDestroy();}
+    @Override protected void onPause(){
+        suspended=true;
+        main.removeCallbacks(refreshTick);
+        super.onPause();
+    }
+    @Override protected void onResume(){
+        super.onResume();
+        boolean fromBackground=suspended;
+        suspended=false;
+        Runnable pending=pendingReply;
+        pendingReply=null;
+        if(token!=null&&SystemClock.elapsedRealtime()>=expireAt)active();
+        else if(pending!=null)pending.run();
+        else if(fromBackground&&token!=null&&!busy)workspace();
+        main.removeCallbacks(refreshTick);
+        main.postDelayed(refreshTick,REFRESH_INTERVAL_MS);
+    }
+    @Override protected void onDestroy(){
+        disposed=true;
+        ++revision;
+        pendingReply=null;
+        token=null;
+        report=null;
+        dismissPopup();
+        main.removeCallbacksAndMessages(null);
+        resetReadScope();
+        queue.shutdownNow();
+        reportReads.shutdownNow();
+        directoryReads.shutdownNow();
+        super.onDestroy();
+    }
+    private void dismissPopup(){
+        AlertDialog current=popup;
+        popup=null;
+        if(current!=null)current.dismiss();
+    }
     private interface Load { JSONObject run() throws Exception; }
     private interface Reply { void use(JSONObject payload) throws Exception; }
     private interface Fail { void run(Exception e); }
-    private void run(Load work,Reply onOk,Fail onErr){
+    private boolean alive(){return !disposed&&!isFinishing()&&!isDestroyed();}
+    private void deliver(int id,Runnable action){
+        if(disposed)return;
+        main.post(()->{
+            if(!alive()||id!=revision)return;
+            if(suspended)pendingReply=()->{if(alive()&&id==revision)action.run();};
+            else action.run();
+        });
+    }
+    private void run(Load work,Reply onOk,Fail onErr){ dispatch(queue,work,onOk,onErr); }
+    private void runReport(Load work,Reply onOk,Fail onErr){ dispatch(reportReads,work,onOk,onErr); }
+    private void dispatch(ExecutorService executor,Load work,Reply onOk,Fail onErr){
+        if(!alive())return;
         int id=++revision;
-        queue.execute(()->{
+        long scope=readsScope;
+        pendingReply=null;
+        executor.execute(()->{
             try{
                 JSONObject response=work.run();
-                main.post(()->{if(id!=revision||isFinishing()||isDestroyed())return;try{onOk.use(response);}catch(Exception e){onErr.run(e);}});
-            }catch(Exception e){main.post(()->{if(id==revision&&!isFinishing()&&!isDestroyed())onErr.run(e);});}
+                deliver(id,()->{if(scope==readsScope)try{onOk.use(response);}catch(Exception e){onErr.run(e);}});
+            }catch(Exception e){
+                if(executor!=reportReads||(code(e)!=401&&code(e)!=403)){
+                    deliver(id,()->{if(scope==readsScope)onErr.run(e);});
+                }else if(!disposed) main.post(()->{if(alive()&&scope==readsScope)denySalesRead(e);});
+            }
         });
+    }
+    private void denySalesRead(Exception error){
+        if(!suspended){reportFailure(error);return;}
+        // Revocation beats any successful sales reply still queued for this paused Activity.
+        int denied=++revision;
+        resetReadScope();
+        report=null;
+        pendingReply=()->{if(alive()&&denied==revision)reportFailure(error);};
+    }
+    private void resetReadScope(){
+        ++readsScope;reports.clear();directories.clear();reportReads.getQueue().clear();currentReportKey=null;directoryLoading=false;
+    }
+    private String reportCacheKey(NativeHttp.Route route, LocalDate today,JSONObject input){
+        return SalesReadCache.key(route.name(),today.toString(),input.toString());
+    }
+    private void storeReport(String key,JSONObject value,long stamp){
+        if(key!=null&&value.toString().length()<=512*1024)reports.put(key,value,stamp);
     }
     private JSONObject read(NativeHttp.Route route,String key,JSONObject input)throws Exception{
         return new JSONObject(api.request(route,key,input==null?null:input.toString()));
@@ -108,8 +189,8 @@ public final class MainActivity extends Activity {
     }
     private void workspace(){
         if(!active())return;
-        if(popup!=null)popup.dismiss();
-        String key=token;busy=true;report=null;status="Проверяем доступ…";render();
+        dismissPopup();
+        resetReadScope();String key=token;busy=true;report=null;status="Проверяем доступ…";render();
         run(()->read(NativeHttp.Route.WORKSPACE,key,null),response->{
             String label=response.getString("name");JSONArray modules=response.getJSONArray("modules");
             name=label.trim().isEmpty()?"Сотрудник":label;
@@ -123,7 +204,7 @@ public final class MainActivity extends Activity {
         });
     }
     private void clear(String message){
-        ++revision;if(popup!=null)popup.dismiss();popup=null;
+        ++revision;pendingReply=null;resetReadScope();dismissPopup();
         main.removeCallbacks(expire);token=null;expireAt=0;name="";grant=false;sales=false;busy=false;report=null;
         tab=0;category=2;kitchen="all";descending=true;mixChecks=false;selected.clear();restaurantNames.clear();
         for(PilotFilters.Selection p:periods){p.period=0;p.from=null;p.to=null;}
@@ -137,23 +218,35 @@ public final class MainActivity extends Activity {
     }
     private void reportFailure(Exception e){
         if(code(e)==401){clear("Сессия истекла. Войдите снова.");return;}
-        if(code(e)==403){sales=false;grant=false;report=null;busy=false;selected.clear();restaurantNames.clear();status="Доступ к Sales больше не предоставлен.";render();return;}
+        if(code(e)==403){++revision;resetReadScope();if(popup!=null)popup.dismiss();sales=false;grant=false;report=null;busy=false;selected.clear();restaurantNames.clear();status="Доступ к Sales больше не предоставлен.";render();return;}
         busy=false;status="Не удалось загрузить данные. Попробуйте ещё раз.";render();
     }
     private void loadReport(){
         if(!active()||!grant)return;
-        if(tab==3){++revision;report=null;busy=false;status="";render();return;}
+        if(tab==3){++revision;currentReportKey=null;report=null;busy=false;status="";render();return;}
         NativeHttp.Route endpoint=tab==0?NativeHttp.Route.OVERVIEW:tab==1?NativeHttp.Route.PLANS:NativeHttp.Route.RATING;
-        JSONObject input;String key=token;
-        try{input=new JSONObject(PilotFilters.payload(endpoint,periods[tab],LocalDate.now(PilotFilters.MSK),selected,kitchen,category));}
-        catch(IllegalArgumentException e){reportFailure(e);return;}
-        report=null;busy=true;status="Загружаем данные…";render();
-        run(()->read(endpoint,key,input),body->{
+        JSONObject input;String key=token;LocalDate today=LocalDate.now(PilotFilters.MSK);
+        try{input=new JSONObject(PilotFilters.payload(endpoint,periods[tab],today,new TreeSet<>(selected),kitchen,category));}
+        catch(IllegalArgumentException e){report=null;currentReportKey=null;reportFailure(e);return;}
+        String signature=reportCacheKey(endpoint,today,input);
+        SalesReadCache.Entry<JSONObject> cached=reports.get(signature,SystemClock.elapsedRealtime());
+        currentReportKey=signature;
+        report=cached==null?null:cached.value;
+        latestReportAt=cached==null?0:cached.at;
+        busy=cached==null;status=cached==null?"Загружаем данные…":"Обновляем отчёт…";render();
+        runReport(()->read(endpoint,key,input),body->{
             if(body.has("success")&&!body.optBoolean("success"))throw new IllegalStateException();
-            // The plans endpoint uses the same explicit envelope as web Sales.
+            // A full result replaces only this exact report; lightweight refresh never enters this path.
+            if(!today.equals(LocalDate.now(PilotFilters.MSK))){loadReport();return;}
             report=endpoint==NativeHttp.Route.PLANS ? body.getJSONObject("data") : body;
-            latestReportAt=SystemClock.elapsedRealtime();busy=false;status="";render();
-        },this::reportFailure);
+            latestReportAt=SystemClock.elapsedRealtime();storeReport(signature,report,latestReportAt);
+            busy=false;status="";
+            if(cached==null)render();else renderKeepingPosition();
+        },error->{
+            if(cached==null||code(error)==401||code(error)==403){reportFailure(error);return;}
+            if(reports.get(signature,SystemClock.elapsedRealtime())==null){report=null;reportFailure(error);return;}
+            busy=false;status="Не удалось обновить отчёт. Показаны последние данные.";renderKeepingPosition();
+        });
     }
     private boolean unobstructedReport(){
         return !suspended&&sales&&grant&&tab!=3&&!busy&&report!=null&&(popup==null||!popup.isShowing());
@@ -167,14 +260,17 @@ public final class MainActivity extends Activity {
         if(!unobstructedReport()||refreshRevision==revision||!active())return;
         NativeHttp.Route endpoint=tab==0?NativeHttp.Route.OVERVIEW:tab==1?NativeHttp.Route.PLANS:NativeHttp.Route.RATING;
         JSONObject previous=report;String session=token;JSONObject input;
+        LocalDate today=LocalDate.now(PilotFilters.MSK);String previousKey=currentReportKey;
         try{
-            input=new JSONObject(PilotFilters.payload(endpoint,periods[tab],LocalDate.now(PilotFilters.MSK),selected,kitchen,category));
+            input=new JSONObject(PilotFilters.payload(endpoint,periods[tab],today,new TreeSet<>(selected),kitchen,category));
+            if(!Objects.equals(previousKey,reportCacheKey(endpoint,today,input))){loadReport();return;}
             if(light)input.put("mobile_refresh",true);
         }catch(Exception e){return;}
         refreshRevision=revision+1;
-        run(()->read(endpoint,session,input),result->{
+        runReport(()->read(endpoint,session,input),result->{
             refreshRevision=-1;
-            if(!unobstructedReport()||report!=previous)return;
+            if(!unobstructedReport()||report!=previous||!Objects.equals(previousKey,currentReportKey))return;
+            if(!today.equals(LocalDate.now(PilotFilters.MSK))){loadReport();return;}
             if(result.has("success")&&!result.optBoolean("success"))throw new IllegalStateException();
             if(light){
                 JSONObject before=previous.optJSONObject("live_today"), next=result.optJSONObject("live_today");
@@ -183,12 +279,15 @@ public final class MainActivity extends Activity {
                     ||!Objects.equals(before.opt("closed_revision"),next.opt("closed_revision"))){
                     quietRefresh(false);return;
                 }
-                previous.put("live_today",next);
+                // Keep the accepted closed snapshot immutable in the full-report cache.
+                report=new JSONObject(previous.toString()).put("live_today",next);
             }else report=endpoint==NativeHttp.Route.PLANS?result.getJSONObject("data"):result;
-            latestReportAt=SystemClock.elapsedRealtime();status="";renderKeepingPosition();
+            latestReportAt=SystemClock.elapsedRealtime();
+            if(!light)storeReport(previousKey,report,latestReportAt);
+            status="";renderKeepingPosition();
         },error->{
             refreshRevision=-1;
-            if(code(error)==401||code(error)==403){if(popup!=null)popup.dismiss();reportFailure(error);}
+            if(code(error)==401||code(error)==403){dismissPopup();reportFailure(error);}
             else if(unobstructedReport()&&report==previous){status="Не удалось обновить отчёт. Показаны последние данные.";renderKeepingPosition();}
         });
     }
@@ -198,23 +297,47 @@ public final class MainActivity extends Activity {
         if(replacement!=null)replacement.post(()->{if(replacement==salesScrollView)replacement.scrollTo(0,offset);});
     }
     private void directory(){
-        if(!active()||busy)return;
-        String key=token;busy=true;status="Загружаем рестораны…";render();
-        run(()->read(NativeHttp.Route.RESTAURANTS,key,null),body->{
-            List<JSONObject> source=rows(body.getJSONArray("restaurants"));
-            java.text.Collator order=java.text.Collator.getInstance(RU);
-            source.sort((a,b)->order.compare(a.optString("name"),b.optString("name")));
-            LinkedHashMap<String,String> directory=new LinkedHashMap<>();
-            for(JSONObject row:source){
-                String id=row.optString("key"), label=row.optString("name");
-                if(!id.isEmpty()&&!label.isEmpty())directory.putIfAbsent(id,label);
-            }
-            restaurantNames.clear();restaurantNames.putAll(directory);
-            busy=false;status="";render();
-            new SalesFiltersDialog(this).restaurants(directory,selected,keys->{
-                selected.clear();selected.addAll(keys);loadReport();
-            });
-        },this::reportFailure);
+        if(!active()||!sales||!grant||tab==3||directoryLoading)return;
+        long scope=readsScope;int original=tab;String access=token;
+        SalesReadCache.Entry<Map<String,String>> cached=directories.get("restaurants",SystemClock.elapsedRealtime());
+        if(cached!=null){showDirectory(cached.value,scope);return;}
+        directoryLoading=true;renderKeepingPosition();
+        directoryReads.execute(()->{
+            try{
+                JSONObject body=read(NativeHttp.Route.RESTAURANTS,access,null);
+                if(body.has("success")&&!body.optBoolean("success"))throw new IllegalStateException();
+                List<JSONObject> source=rows(body.getJSONArray("restaurants"));
+                java.text.Collator order=java.text.Collator.getInstance(RU);
+                source.sort((a,b)->order.compare(a.optString("name"),b.optString("name")));
+                Map<String,String> directory=new LinkedHashMap<>();
+                for(JSONObject row:source){
+                    String id=row.optString("key"), label=row.optString("name");
+                    if(!id.isEmpty()&&!label.isEmpty())directory.putIfAbsent(id,label);
+                }
+                main.post(()->{
+                    if(scope!=readsScope||!alive())return;
+                    directoryLoading=false;
+                    if(directory.size()<=500)directories.put("restaurants",directory,SystemClock.elapsedRealtime());
+                    if(suspended||!sales||!grant)return;
+                    restaurantNames.clear();restaurantNames.putAll(directory);
+                    renderKeepingPosition();
+                    if(!suspended&&tab==original&&(popup==null||!popup.isShowing())&&active())showDirectory(directory,scope);
+                });
+            }catch(Exception e){main.post(()->{
+                if(scope!=readsScope||!alive())return;
+                directoryLoading=false;
+                if(code(e)==401||code(e)==403){denySalesRead(e);return;}
+                if(!suspended&&sales&&grant&&tab==original){
+                    status="Не удалось загрузить список ресторанов. Попробуйте ещё раз.";renderKeepingPosition();
+                }
+            });}
+        });
+    }
+    private void showDirectory(Map<String,String> directory,long scope){
+        new SalesFiltersDialog(this).restaurants(directory,selected,keys->{
+            if(scope!=readsScope||!active()||!sales||!grant)return;
+            selected.clear();selected.addAll(keys);loadReport();
+        });
     }
     private void dates(){
         LocalDate now=LocalDate.now(PilotFilters.MSK);
@@ -297,7 +420,7 @@ public final class MainActivity extends Activity {
     }
     private void padForDock(LinearLayout body){
         int bottom=salesDock!=null&&salesDock.getHeight()>0?salesDock.getHeight()+dp(10):dp(71);
-        if(body.getPaddingBottom()!=bottom||body.getPaddingLeft()!=dp(14))body.setPadding(dp(14),dp(10),dp(14),bottom);
+        if(body.getPaddingBottom()!=bottom||body.getPaddingLeft()!=dp(12))body.setPadding(dp(12),dp(10),dp(12),bottom);
     }
     private void brand(LinearLayout body){
         LinearLayout row=new LinearLayout(this);row.setGravity(Gravity.CENTER_VERTICAL);
@@ -317,8 +440,8 @@ public final class MainActivity extends Activity {
         else add(body,btn("Проверить доступ",false,this::workspace),8);
         if(!name.isEmpty())label(body,name,14,9,false);
         add(body,btn("Выйти из Wokker",false,()->{
-            popup=new AlertDialog.Builder(this).setTitle("Выйти из Wokker?").setNegativeButton("Отмена",null)
-                .setPositiveButton("Выйти",(d,w)->logout()).show();
+            showSalesDialog(new AlertDialog.Builder(this).setTitle("Выйти из Wokker?").setNegativeButton("Отмена",null)
+                .setPositiveButton("Выйти",(d,w)->logout()).create());
         }),12);
     }
     private void salesPage(LinearLayout body){
@@ -326,17 +449,18 @@ public final class MainActivity extends Activity {
         if(tab==3){LinearLayout item=card(WHITE);label(item,"Аккаунт",15,0,true);
             label(item,"Права и рестораны назначает администратор WOKKER.",13,7,false);
             add(item,btn("Вернуться на портал",false,this::home),7);add(body,item,14);return;}
-        Button[] choices=new Button[4];for(int i=0;i<4;i++){final int pick=i;choices[i]=btn(PilotFilters.PERIOD_LABELS[i],periods[tab].period==i,()->{periods[tab].period=pick;loadReport();});}
-        buttons(body,7,choices);
-        Button filter=btn(restaurantsLabel(),false,this::directory);filter.setEnabled(!busy);
-        buttons(body,7,filter,btn("Свои даты",periods[tab].period==4,this::dates));
+        SalesControls polished=new SalesControls(this);
+        add(body,polished.segments(PilotFilters.PERIOD_LABELS,periods[tab].period,false,index->{
+            if(periods[tab].period!=index){periods[tab].period=index;loadReport();}
+        }),7);
+        add(body,polished.filters(directoryLoading?"Загружаем рестораны…":restaurantsLabel(),directoryLoading,periods[tab].period==4,this::directory,this::dates),8);
         if(periods[tab].period==4)label(body,periods[tab].from.equals(periods[tab].to)?DATE.format(periods[tab].from):DATE.format(periods[tab].from)+" — "+DATE.format(periods[tab].to),12,5,false);
-        if(tab==1)buttons(body,7,btn("Все каналы",kitchen.equals("all"),()->{kitchen="all";loadReport();}),
-            btn("Зал",kitchen.equals("hall"),()->{kitchen="hall";loadReport();}));
-        if(tab==2){
-            Button[] categories=new Button[4];for(int i=0;i<4;i++){final int pick=i;categories[i]=btn(PilotFilters.CATEGORIES[i],i==category,()->{category=pick;loadReport();});}
-            buttons(body,7,categories);
-        }
+        if(tab==1)add(body,polished.plan("hall".equals(kitchen),index->{
+            String next=index==1?"hall":"all";if(!next.equals(kitchen)){kitchen=next;loadReport();}
+        }),6);
+        if(tab==2)add(body,polished.segments(PilotFilters.CATEGORIES,category,false,index->{
+            if(index!=category){category=index;loadReport();}
+        }),7);
         if(busy){add(body,new ProgressBar(this),9);return;}
         if(report==null){add(body,btn("Повторить загрузку",false,this::loadReport),8);return;}
         if(tab==0)new SalesOverview(this,report,periods[0],!selected.isEmpty(),mixChecks).draw(body);else if(tab==1)plans(body);else rating(body);
@@ -402,7 +526,13 @@ public final class MainActivity extends Activity {
         if(listing.isEmpty())label(table,configured?"Нет доступных ресторанов.":"Категория не настроена в Sales.",13,6,false);
         add(body,table,8);
     }
-    void showSalesDialog(AlertDialog dialog){if(popup!=null)popup.dismiss();popup=dialog;dialog.show();}
+    void showSalesDialog(AlertDialog dialog){
+        if(!alive()||suspended)return;
+        dismissPopup();
+        popup=dialog;
+        dialog.setOnDismissListener(ignored->{if(popup==dialog)popup=null;});
+        dialog.show();
+    }
     void salesMixChanged(boolean checks){mixChecks=checks;}
     private void home(){if(sales){sales=false;workspace();}}
     @Override public void onBackPressed(){if(sales)home();else super.onBackPressed();}

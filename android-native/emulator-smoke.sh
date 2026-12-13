@@ -34,6 +34,12 @@ mkdir "$w/fixture-app"
 cp -a AndroidManifest.xml build.sh res src "$w/fixture-app/"
 sed -i 's/android:usesCleartextTraffic="false"/android:usesCleartextTraffic="true"/' "$w/fixture-app/AndroidManifest.xml"
 sed -i 's@new NativeHttp();@new NativeHttp(java.net.URI.create("http://127.0.0.1:39147"));@' "$w/fixture-app/src/ru/wokker/nativepilot/MainActivity.java"
+# Optional screenshots: only the disposable loopback/mock build, never the real-backend CI build or deliverable APK.
+if [[ -n "${NATIVE_CI_VISUAL_DIR:-}" ]]; then
+  test "${NATIVE_CI_POSTGRES:-0}" != 1
+  mkdir -p "$NATIVE_CI_VISUAL_DIR"
+  sed -i 's/getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);//' "$w/fixture-app/src/ru/wokker/nativepilot/MainActivity.java"
+fi
 bash "$w/fixture-app/build.sh"
 keytool -genkeypair -keystore "$w/test-only.jks" -alias local-test -storepass testonly -keypass testonly -dname "CN=Isolated CI" -keyalg RSA -validity 1
 "$tools/apksigner" sign --ks "$w/test-only.jks" --ks-pass pass:testonly --out "$w/signed-fixture.apk" "$w/fixture-app/build/Wokker-Native-Internal-UNSIGNED.apk"

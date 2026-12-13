@@ -234,8 +234,9 @@ nav.tabs [aria-current=page],#filters .period [aria-pressed=true],.mix-switch [a
 .sales-mix-heading .section-button{text-wrap:balance}
 dialog[open]{animation:sales-dialog-in 230ms var(--sales-ease) both}
 dialog[open]::backdrop{animation:sales-backdrop-fade 210ms ease-out both}
-dialog[open][data-closing]{pointer-events:none;animation:sales-dialog-out 155ms ease-in both}
-dialog[open][data-closing]::backdrop{animation:sales-backdrop-out 150ms ease-in both}
+dialog[open][data-closing]{pointer-events:none}
+dialog[open][data-exiting]{animation:sales-dialog-out 155ms ease-in both}
+dialog[open][data-exiting]::backdrop{animation:sales-backdrop-out 150ms ease-in both}
 @keyframes sales-dialog-in{from{opacity:0;transform:translateY(13px)}to{opacity:1;transform:none}}
 @keyframes sales-dialog-out{from{opacity:1;transform:none}to{opacity:0;transform:translateY(8px)}}
 @keyframes sales-backdrop-fade{from{opacity:0}to{opacity:1}}

@@ -50,8 +50,10 @@ function closeModal(dialog, animate=false) {
   const finish=()=>{
     if (dialogFinishes.get(dialog)!==finish) return;
     clearTimeout(watchdog);
+    cancelAnimationFrame(frame);
     dialogFinishes.delete(dialog);
     delete dialog.dataset.closing;
+    delete dialog.dataset.exiting;
     if (dialog.open) dialog.close();
   };
   // WebKit can postpone the first paint after same-document Back. Let the
@@ -59,10 +61,14 @@ function closeModal(dialog, animate=false) {
   const watchdog=setTimeout(finish,650);
   dialogFinishes.set(dialog,finish);
   dialog.dataset.closing="";
-  const exit=dialog.getAnimations().find(animation=>
-    animation.animationName==="sales-dialog-out" && animation.effect?.target===dialog);
-  if (!exit) {finish();return;}
-  exit.finished.then(finish,finish);
+  const frame=requestAnimationFrame(()=>{
+    if (!hasMotion() || document.visibilityState!=="visible") {finish();return;}
+    dialog.dataset.exiting="";
+    const exit=dialog.getAnimations().find(animation=>
+      animation.animationName==="sales-dialog-out" && animation.effect?.target===dialog);
+    if (!exit) {finish();return;}
+    exit.finished.then(finish,finish);
+  });
 }
 function openModal(id) {
   const prior=document.querySelector("dialog[open]");

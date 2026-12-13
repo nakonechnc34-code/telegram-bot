@@ -246,6 +246,7 @@ async function loadWorkspace() {
   if (!response.ok) throw new Error("workspace");
   const user = await response.json();
   if (version !== workspaceVersion) return;
+  if (user.control_guest === true) { location.replace("/mobile"); return; }
   const role = user.workdesk_role;
   const redesigned = atHome && typeof role === "string" && role !== "secret_guest";
   clearWorkdesk();
@@ -268,7 +269,9 @@ async function loadWorkspace() {
       const hasAccess = maybe[key] === target;
       const ready = full || liveForRole[role]?.has(key);
       if (key === "control" && touchControl.matches) {
-        if (ready && user.control_mobile === "/control/mobile") appendTile(node("sections"), name, "/control/mobile");
+        if (ready && ["/control/mobile", "/control/portal-mobile"].includes(user.control_mobile)) {
+          appendTile(node("sections"), name, user.control_mobile);
+        }
         continue;
       }
       if (ready && hasAccess) appendTile(node("sections"), name,

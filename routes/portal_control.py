@@ -5,10 +5,12 @@ from aiohttp import web
 
 import db
 from routes.control import (
-    control_allowed, control_network_view, control_permission, is_mystery_guest, report_sections,
+    PORTAL_CONTROL_MOBILE, SELF_START_RESTAURANT_ACTIVE, control_allowed, control_network_view,
+    control_permission, is_mystery_guest,
+    portal_control_mobile_enabled, portal_control_mobile_principal, report_sections,
 )
 from routes.portal_access import role_for
-from routes.portal_session import get_portal_session_user, is_portal_host
+from routes.portal_session import get_control_guest_session_user, get_portal_session_user, is_portal_host
 from utils.portal_policy import Role, Scope, action_scope
 from utils.sales_restaurant_status import active_sql
 
@@ -109,7 +111,43 @@ async def report(conn, user, scope, body):
     ]})
 
 
+def mobile_portal_document(raw, mode):
+    if mode not in {"control-mobile", "control-guest"}:
+        raise ValueError("invalid Control portal mode")
+    return raw.replace("<head>", f'<head><meta name="wokker-portal" content="{mode}">', 1)
+
+
 def register_control(app, frontend):
+    async def mobile(request):
+        headers = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
+        if not portal_control_mobile_enabled(request):
+            return web.Response(status=404, headers=headers)
+        context = await portal_control_mobile_principal(request)
+        if not context or not request.get("portal_module_launch"):
+            return web.Response(status=303, headers={**headers, "Location": "/"})
+        # The portal route must not be in the old service worker's scope or
+        # register a manifest that would relaunch the separate login.
+        raw = (frontend / "control-mobile-v3.html").read_text(encoding="utf-8")
+        html = mobile_portal_document(raw, context[0]).replace(
+            '<link rel="manifest" href="/control-mobile.webmanifest">', "").replace(
+            '<script defer src="/control-mobile-pwa.js"></script>', "").replace(
+            '<section id="login">', '<section id="login" hidden>', 1)
+        return web.Response(text=html, content_type="text/html", headers=headers)
+
+    async def guest_section(request):
+        guest = await get_control_guest_session_user(request)
+        if not guest:
+            return _response({"error": "Доступно только тайному гостю."}, 403)
+        if request.match_info["section"] == "profile":
+            return _response({"full_name": guest.get("full_name") or "", "position": "Тайный гость"})
+        # The guest's existing self-start directory is network-wide among
+        # active allowed locations. This projection intentionally omits staff,
+        # restaurant keys and any private operational data.
+        async with db.get_pool(request.app).acquire() as conn:
+            rows = await conn.fetch(f"""SELECT name,address,phone,org FROM restaurants
+                WHERE {SELF_START_RESTAURANT_ACTIVE} ORDER BY name,key""")
+        return _response({"restaurants": [dict(row) for row in rows]})
+
     async def page(request):
         if not is_portal_host(request):
             return web.Response(status=404, headers=_HEADERS)
@@ -138,4 +176,6 @@ def register_control(app, frontend):
             return _response({"error": "Проверь данные запроса."}, 400)
 
     app.router.add_get(PREFIX, page)
+    app.router.add_get(PORTAL_CONTROL_MOBILE, mobile)
+    app.router.add_get("/api/portal/guest/control/{section:restaurants|profile}", guest_section, allow_head=False)
     app.router.add_post(API + "/{operation:registry|report}", action)

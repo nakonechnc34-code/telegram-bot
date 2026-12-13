@@ -15,7 +15,7 @@ from routes.timesheet import portal_timesheet_allowed
 from routes.portal_staff import PREFIX as STAFF_PATH, register_staff
 from utils.auth_helpers import academy_allowed
 from routes.portal_session import (
-    _portal_secret, get_portal_session_user, is_portal_host, is_mobile_portal_session,
+    _portal_secret, get_control_guest_session_user, get_portal_session_user, is_portal_host, is_mobile_portal_session,
     register_portal_session_routes,
 )
 from utils.portal_policy import ENTRY_ACTION, Role, Scope, action_scope
@@ -143,6 +143,11 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
                             charset="utf-8", headers={**_HEADERS, "Content-Security-Policy": csp})
 
     async def workspace(request):
+        guest = await get_control_guest_session_user(request)
+        if guest:
+            from routes.control import PORTAL_CONTROL_MOBILE
+            return web.json_response({"control_guest": True, "control_mobile": PORTAL_CONTROL_MOBILE},
+                                     headers=_HEADERS)
         mobile = is_mobile_portal_session(request)
         if request.path == "/api/portal/mobile/workspace" and (
                 not primary_enabled(request) or not mobile):
@@ -154,10 +159,13 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
         modules, connected = connected_for(user, primary=primary)
         mobile_link = {}
         if primary:
-            from routes.control import control_allowed, is_mystery_guest
+            from routes.control import (PORTAL_CONTROL_MOBILE, control_allowed, is_mystery_guest,
+                                        portal_control_mobile_allowed, portal_control_mobile_enabled)
             from routes.portal_original import original_links
             connected = original_links(user, connected)
-            if "control" in modules and control_allowed(user) and not is_mystery_guest(user):
+            if portal_control_mobile_enabled(request) and portal_control_mobile_allowed(user):
+                mobile_link = {"control_mobile": PORTAL_CONTROL_MOBILE}
+            elif "control" in modules and control_allowed(user) and not is_mystery_guest(user):
                 mobile_link = {"control_mobile": "/control/mobile"}
         if mobile:
             connected.pop("admin", None)

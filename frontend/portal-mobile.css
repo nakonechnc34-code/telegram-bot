@@ -56,3 +56,9 @@ button,.tile,.news-link,.dock a{transition:background .16s,box-shadow .16s}
 @keyframes appear{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
 @media(max-width:350px){.wrap{padding-inline:max(12px,var(--safe-left)) max(12px,var(--safe-right))}.module-group{padding-inline:8px}.grid{gap:6px}}
 @media(prefers-reduced-motion:reduce){*,*::after,*::before{animation:none!important;transition:none!important}}
+
+.guest-content{display:grid;gap:8px}
+.guest-content details>summary{cursor:pointer;font-weight:700}
+.guest-content details>p,.guest-content details>a{display:block;margin-top:8px;overflow-wrap:anywhere}
+.guest-content details>a{color:var(--red);font-weight:650;min-height:44px;align-content:center}
+.guest-content .primary{margin-top:12px}

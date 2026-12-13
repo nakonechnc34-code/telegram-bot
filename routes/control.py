@@ -166,11 +166,49 @@ def portal_control_desktop_allowed(user):
             and _is_hr_or_super(user) and control_permission(user, "control_access"))
 
 
+PORTAL_CONTROL_MOBILE = "/control/portal-mobile"
+GUEST_MOBILE_PATHS = frozenset({
+    "/api/control/me", "/api/control/checks", "/api/control/checks/complete", "/api/control/checks/photo",
+    "/api/control/checks/self-catalog", "/api/control/checks/self-start",
+    "/api/control/checks/report", "/api/control/checks/report/photo", "/api/control/checks/operational",
+    "/api/control/checks/operational/pdf", "/api/control/checks/operational/download",
+    "/api/control/checks/draft", "/api/control/checks/draft/save", "/api/control/checks/draft/photo",
+    "/api/control/checks/draft/photo/delete", "/api/control/checks/draft/receipt",
+})
+
+
+def portal_control_mobile_enabled(request):
+    from routes.portal_pilot import primary_enabled
+    return os.getenv("WOKKER_PORTAL_CONTROL_MOBILE") == "1" and primary_enabled(request)
+
+
+def portal_control_mobile_allowed(user):
+    return control_allowed(user) and not (is_mystery_guest(user) or is_auditor(user))
+
+
+async def portal_control_mobile_principal(request):
+    from routes.portal_session import get_control_guest_session_user, get_portal_session_user
+    if not portal_control_mobile_enabled(request):
+        return None
+    guest = await get_control_guest_session_user(request)
+    if guest:
+        return "control-guest", guest
+    staff = await get_portal_session_user(request)
+    return ("control-mobile", staff) if portal_control_mobile_allowed(staff) else None
+
+
 async def portal_control_user(request):
     from routes.portal_pilot import primary_enabled
     from routes.portal_session import get_portal_session_user
-    if (request.headers.getall("X-Wokker-Portal", []) != ["control"]
-            or not request.path.startswith("/api/control/")
+    marker = request.headers.getall("X-Wokker-Portal", [])
+    if marker in (["control-mobile"], ["control-guest"]):
+        if request.path not in MOBILE_PATHS or marker == ["control-guest"] and request.path not in GUEST_MOBILE_PATHS:
+            return None
+        context = await portal_control_mobile_principal(request)
+        if not context or context[0] != marker[0]:
+            return None
+        return {**context[1], "control_client_kind": "mobile"}
+    if (marker != ["control"] or not request.path.startswith("/api/control/")
             or request.path in EXECUTION_PATHS
             or not primary_enabled(request)):
         return None
@@ -199,11 +237,7 @@ async def control_user(request, *, session_digest=None):
         return None
     if desktop_session(user) and request.path in EXECUTION_PATHS:
         return None
-    if is_mystery_guest(user) and request.path not in (
-        "/api/control/me","/api/control/checks","/api/control/checks/complete","/api/control/checks/photo",
-        "/api/control/checks/self-catalog","/api/control/checks/self-start",
-        "/api/control/checks/report", "/api/control/checks/report/photo", "/api/control/checks/operational", "/api/control/checks/operational/pdf", "/api/control/checks/operational/download", "/api/control/checks/draft", "/api/control/checks/draft/save", "/api/control/checks/draft/photo", "/api/control/checks/draft/photo/delete", "/api/control/checks/draft/receipt"
-    ):
+    if is_mystery_guest(user) and request.path not in GUEST_MOBILE_PATHS:
         return None
     return user
 
@@ -3148,6 +3182,10 @@ def self_template_allowed(user, definition):
     return guest_template == is_mystery_guest(user) and executable_template(definition)
 
 
+SELF_START_RESTAURANT_ACTIVE = """COALESCE(force_status, 'open') <> 'closed'
+    AND lower(btrim(key)) <> 'office' AND lower(btrim(name)) <> 'офис'"""
+
+
 @routes.post("/api/control/checks/self-catalog")
 async def self_start_catalog(request):
     user = await control_user(request)
@@ -3155,8 +3193,8 @@ async def self_start_catalog(request):
         return report_error("forbidden",403)
     async with db.get_pool(request.app).acquire() as conn:
         scope=await self_start_scope(user)
-        restaurants=await conn.fetch("""SELECT key,name FROM restaurants
-            WHERE COALESCE(force_status, 'open') <> 'closed' AND lower(btrim(key)) <> 'office' AND lower(btrim(name)) <> 'офис' AND ($1::text[] IS NULL OR key=ANY($1)) ORDER BY name,key""",scope)
+        restaurants=await conn.fetch(f"""SELECT key,name FROM restaurants
+            WHERE {SELF_START_RESTAURANT_ACTIVE} AND ($1::text[] IS NULL OR key=ANY($1)) ORDER BY name,key""",scope)
         rows=await conn.fetch("""SELECT t.id,t.title,v.version,v.definition
             FROM control_templates t JOIN LATERAL
             (SELECT version,definition FROM control_template_versions
@@ -3193,7 +3231,8 @@ async def self_start_check(request):
             if not actor:
                 return report_error("forbidden",403)
             user=dict(actor,control_client_kind=user["control_client_kind"])
-            if not can_self_start(user):
+            if (not can_self_start(user) or
+                    getattr(request, "headers", {}).get("X-Wokker-Portal") == "control-guest" and not is_mystery_guest(user)):
                 return report_error("forbidden",403)
             scope=await self_start_scope(user)
             if scope is not None and key not in scope:

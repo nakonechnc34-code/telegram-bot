@@ -102,7 +102,16 @@ public final class MainActivity extends Activity {
         super.onCreate(state);getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         getWindow().setStatusBarColor(PAPER);getWindow().setNavigationBarColor(PAPER);
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
-        launchMark=new LaunchMarkMotion(PROCESS_LAUNCH.claim(state!=null));
+        launchMark=new LaunchMarkMotion(PROCESS_LAUNCH.claim());
+        if(android.os.Build.VERSION.SDK_INT>=31&&launchMark.active()){
+            launchMark.waitForSystemSplash();
+            getSplashScreen().setOnExitAnimationListener(splash->{
+                splash.remove(); // Never retain or animate the system surface.
+                launchMark.systemSplashReleased();
+            });
+            // A device may omit a starting splash; this bounds only decorative handoff.
+            main.postDelayed(launchMark::systemSplashReleased,900);
+        }
         try{sessionVault=new NativeSessionVault(this);}catch(RuntimeException unavailable){sessionVault=null;}
         if(sessionVault!=null)restoreSession();else render();
     }

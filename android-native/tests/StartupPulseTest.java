@@ -11,9 +11,9 @@ public final class StartupPulseTest {
         check(StartupPulse.scale(.50f)>StartupPulse.scale(.43f),"Second rise");
         check(StartupPulse.scale(.85f)<StartupPulse.scale(.65f),"Final settle");
         check(StartupPulse.DURATION_MS>=750 && StartupPulse.DURATION_MS<=900,"Expected short approved trace");
-        StartupPulse.Once cold=new StartupPulse.Once(), restored=new StartupPulse.Once();
-        check(cold.claim(false)&&!cold.claim(false)&&!cold.claim(true),"A process may animate only once");
-        check(!restored.claim(true)&&!restored.claim(false),"Recreating an existing task consumes the launch without animation");
+        StartupPulse.Once cold=new StartupPulse.Once(), newProcess=new StartupPulse.Once();
+        check(cold.claim()&&!cold.claim()&&!cold.claim(),"A process may animate only once including configuration changes");
+        check(newProcess.claim(),"A genuinely restarted process may animate once even when Android restores its task");
         System.out.println("PASS: Wokker brand two-beat timeline and process-once guard");
     }
 }

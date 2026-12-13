@@ -490,7 +490,7 @@ def run_ui(adb, normal_dock=False):
                   '-f','0x10200000','-n',component)
         def record(name):
             shell('rm','-f',remote)
-            rec=sp.Popen([adb,'shell','screenrecord','--time-limit','3',remote],stdout=sp.DEVNULL,stderr=sp.PIPE)
+            rec=sp.Popen([adb,'shell','screenrecord','--time-limit','4',remote],stdout=sp.DEVNULL,stderr=sp.PIPE)
             try:
                 time.sleep(.65); launch_app()
                 _,errors=rec.communicate(timeout=10)

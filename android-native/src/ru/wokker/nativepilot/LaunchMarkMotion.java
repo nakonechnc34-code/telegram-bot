@@ -14,32 +14,41 @@ final class LaunchMarkMotion {
     private ViewTreeObserver.OnPreDrawListener preDraw;
     private ValueAnimator animator;
     private float progress;
+    private boolean painted,splashReleased=true;
 
-    LaunchMarkMotion(boolean eligible){armed=eligible&&ValueAnimator.areAnimatorsEnabled();}
+    LaunchMarkMotion(boolean eligible){armed=eligible;}
     boolean active(){return armed;}
+    void waitForSystemSplash(){splashReleased=false;}
+    void systemSplashReleased(){
+        splashReleased=true;
+        startIfVisible();
+    }
 
     void bind(View next){
         if(!armed)return;
-        if(!ValueAnimator.areAnimatorsEnabled()){stop();return;}
         clearPreDraw();
-        target=next;
-        apply();
-        if(animator!=null)return; // A ready login takes over the same timeline; no second pulse.
+        target=next;painted=false;
+        if(animator!=null){apply();return;} // Ready Login reuses the same timeline, never a new pulse.
         preDraw=()->{
             clearPreDraw();
-            if(!armed||next!=target)return true;
-            if(!ValueAnimator.areAnimatorsEnabled()){stop();return true;}
-            animator=ValueAnimator.ofFloat(0f,1f);
-            animator.setInterpolator(new LinearInterpolator());
-            animator.setDuration(StartupPulse.DURATION_MS);
-            animator.addUpdateListener(tick->{progress=tick.getAnimatedFraction();apply();});
-            animator.addListener(new AnimatorListenerAdapter(){
-                @Override public void onAnimationEnd(Animator ended){animator=null;stop();}
-            });
-            animator.start();
+            if(armed&&next==target){painted=true;startIfVisible();}
             return true;
         };
         next.getViewTreeObserver().addOnPreDrawListener(preDraw);
+    }
+
+    private void startIfVisible(){
+        if(!armed||!painted||!splashReleased||animator!=null)return;
+        if(!ValueAnimator.areAnimatorsEnabled()){stop();return;}
+        animator=ValueAnimator.ofFloat(0f,1f);
+        animator.setInterpolator(new LinearInterpolator());
+        animator.setDuration(StartupPulse.DURATION_MS);
+        animator.addUpdateListener(tick->{progress=tick.getAnimatedFraction();apply();});
+        animator.addListener(new AnimatorListenerAdapter(){
+            @Override public void onAnimationEnd(Animator ended){animator=null;stop();}
+        });
+        apply();
+        animator.start();
     }
 
     void stop(){

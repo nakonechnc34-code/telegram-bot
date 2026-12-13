@@ -22,10 +22,10 @@ final class StartupPulse {
     /** One cold-entry claim per process, not per Activity or authentication retry. */
     static final class Once {
         private boolean claimed;
-        boolean claim(boolean recreating){
+        boolean claim(){
             if(claimed)return false;
             claimed=true;
-            return !recreating;
+            return true;
         }
     }
 }

@@ -52,6 +52,21 @@ function link(key, url, kind, name = byKey[key][0]) {
   a.append(glyph, title);
   return a;
 }
+function preview(key, kind = "tile", name = byKey[key][0]) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.disabled = true;
+  button.className = kind + " unavailable";
+  button.dataset.module = key;
+  button.setAttribute("aria-label", name + ", скоро");
+  const glyph = document.createElement("span");
+  glyph.className = "glyph";
+  glyph.append(icon(key));
+  const title = document.createElement("b");
+  title.textContent = name;
+  button.append(glyph, title);
+  return button;
+}
 function clearWorkspace() {
   workspace.hidden = true;
   for (const id of ["sections", "news-preview", "dock"]) node(id).replaceChildren();
@@ -66,8 +81,7 @@ function showLogin(message = "") {
 function targetFor(key, user, grants) {
   const [, path, mobile] = byKey[key];
   if (key === "control") return user.control_mobile === mobile ? mobile : null;
-  if (key === "standards") return grants.staff === "/employer" ? path : null;
-  if (key === "team") return null;
+  if (key !== "sales" && key !== "orders") return null;
   return grants[key] === path ? mobile || path : null;
 }
 function updateEmpty() {
@@ -89,9 +103,8 @@ async function loadStaffCards(current, showTeam) {
     if (current !== revision) return;
     const news = Array.isArray(result?.items) ? result.items[0] : null;
     if (typeof news?.title !== "string" || !news.title.trim()) return;
-    const target = byKey.news[1] + (Number.isSafeInteger(news.id) && news.id > 0 ? "#record-"+news.id : "");
-    const preview = link("news", target, "news-link", news.title.trim());
-    const title = preview.querySelector("b"), copy = document.createElement("div");
+    const teaser = preview("news", "news-link", news.title.trim());
+    const title = teaser.querySelector("b"), copy = document.createElement("div");
     copy.append(title);
     if (typeof news.created_at === "string") {
       const date = new Date(news.created_at);
@@ -101,8 +114,8 @@ async function loadStaffCards(current, showTeam) {
         copy.append(caption);
       }
     }
-    preview.append(copy);
-    node("news-preview").replaceChildren(preview);
+    teaser.append(copy);
+    node("news-preview").replaceChildren(teaser);
     node("news").hidden = false;
   } catch {
     // The existing authorized modules remain usable when preview data is unavailable.
@@ -111,9 +124,23 @@ async function loadStaffCards(current, showTeam) {
 function draw(user, current) {
   const grants = user.connected_modules || {}, staff = grants.staff === "/employer";
   clearWorkspace();
+  const closed = new Set();
+  if (staff && user.workdesk_role !== "secret_guest") {
+    closed.add("standards");
+    for (const key of ["schedule", "time", "academy"]) {
+      if (grants[key] === byKey[key][1]) closed.add(key);
+    }
+    const position = String(user.position || "").trim().toLowerCase().replace(/\s+/g," ");
+    if (position === "повар холодного цеха" || position === "повар горячего цеха") closed.add("schedule");
+    if (user.workdesk_role === "manager") {
+      closed.add("sales");
+      closed.add("time");
+    }
+  }
   for (const key of displayOrder) {
     const target = targetFor(key, user, grants);
-    if (target) node("sections").append(link(key, target, "tile"));
+    if (closed.has(key)) node("sections").append(preview(key));
+    else if (target) node("sections").append(link(key, target, "tile"));
   }
   updateEmpty();
   const dock = node("dock");

@@ -60,7 +60,7 @@ class Fixture(BaseHTTPRequestHandler):
                 return
             self.send(200, {'name': 'Демо', 'role': 'manager' if server.orders_enabled else 'hr',
                 'modules': ['sales','orders'] if server.orders_enabled else ['sales'], 'home': {
-                'tiles': ['orders','control','schedule','standards','team','admin'],
+                'tiles': ['orders','control','schedule','standards','team','admin'], 'preview_tiles':['time','academy'],
                 'directory': True, 'news': True, 'position': 'HR'}})
         elif command.startswith('orders/') and server.orders_enabled:
             day = datetime.datetime.now(ZoneInfo('Europe/Moscow')).date().isoformat()
@@ -564,8 +564,11 @@ def run_ui(adb, normal_dock=False):
         lookup('Синтетическая новость')
         lookup('Корпоративная система сети ресторанов')
         assert all(n.get('text') not in ('Демо','HR','Админ-панель','Выйти из Wokker') for n in nodes())
-        for tile in ('Заказы','Wokker Control','Расписание','Библиотека стандартов','Моя команда'):
+        for tile in ('Заказы','Wokker Control','Расписание','Библиотека стандартов','Моя команда','Табель','Академия'):
             assert lookup(tile).get('clickable')=='false'
+        tap('Wokker Control'); lookup('Разделы')
+        tap('Моя команда'); lookup('Разделы')
+        tap('Библиотека стандартов'); lookup('Разделы')
         snapshot('android-390-wokker-home')
         tap('Рестораны'); lookup('Демо, 1'); lookup('10:00–21:00'); snapshot('android-390-wokker-directory')
         tap('Профиль'); lookup('Демо'); lookup('HR'); lookup('Выйти из Wokker')

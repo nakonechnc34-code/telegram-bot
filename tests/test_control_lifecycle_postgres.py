@@ -938,7 +938,7 @@ def test_private_auditor_receipts():
             @asynccontextmanager
             async def acquire(self):
                 yield conn
-        tokens={name:char*64 for name,char in [("admin","a"),("auditor","b"),("viewer","c"),("foreign","d"),("mobile","e")]}
+        tokens={name:char*64 for name,char in [("admin","a"),("auditor","b"),("viewer","c"),("foreign","d"),("mobile","e"),("standards","f")]}
         async def call(handler,path,actor,body,status=200,*,binary=False):
             headers={"Authorization":"Bearer "+tokens[actor]}
             if binary:
@@ -963,8 +963,10 @@ def test_private_auditor_receipts():
                 VALUES (983001,'CI admin','receipt-ci-admin','Администратор','receipt-a',true,'{}'),
                 (983002,'CI auditor','receipt-ci-auditor','Аудитор','receipt-a',false,'{"control_access":true}'),
                 (983003,'CI viewer','receipt-ci-viewer','УС','receipt-a',false,'{"control_access":true,"control_receipts_view":true}'),
-                (983004,'CI foreign','receipt-ci-foreign','УС','receipt-b',false,'{"control_access":true,"control_receipts_view":true}')""")
-            for name,uid,kind in [("admin",983001,"desktop"),("auditor",983002,"mobile"),("viewer",983003,"desktop"),("foreign",983004,"desktop"),("mobile",983003,"mobile")]:
+                (983004,'CI foreign','receipt-ci-foreign','УС','receipt-b',false,'{"control_access":true,"control_receipts_view":true}'),
+                (983005,'CI standards','receipt-ci-standards','Специалист по стандартам','receipt-b',false,'{"control_access":true}')""")
+            await conn.execute("UPDATE users SET is_admin=TRUE WHERE user_id=983005")
+            for name,uid,kind in [("admin",983001,"desktop"),("auditor",983002,"mobile"),("viewer",983003,"desktop"),("foreign",983004,"desktop"),("standards",983005,"mobile"),("mobile",983003,"mobile")]:
                 await conn.execute("INSERT INTO control_sessions(token_hash,user_id,client_kind) VALUES($1,$2,$3)",
                     hashlib.sha256(tokens[name].encode()).hexdigest(),uid,kind)
             image=io.BytesIO()
@@ -1084,15 +1086,11 @@ def test_private_auditor_receipts():
                 viewed = (await call(control.check_report,"checks/report","viewer",{"id":cid}))["report"]
                 assert "auditor_name" not in viewed and "completed_by" not in viewed
                 await call(control.check_report,"checks/report","foreign",{"id":cid},404)
-                await conn.execute("UPDATE users SET position='Территориальный управляющий' WHERE user_id=983004")
-                try:
-                    network = (await call(control.check_report,"checks/report","foreign",{"id":cid}))["report"]
-                    assert network["restaurant_name"]=="CI receipt A"
-                    assert "auditor_name" not in network and "completed_by" not in network
-                    visible = (await call(control.list_checks,"checks","foreign",{}))["checks"]
-                    assert any(check["id"]==cid for check in visible)
-                finally:
-                    await conn.execute("UPDATE users SET position='УС' WHERE user_id=983004")
+                network = (await call(control.check_report,"checks/report","standards",{"id":cid}))["report"]
+                assert network["restaurant_name"]=="CI receipt A"
+                assert "auditor_name" not in network and "completed_by" not in network
+                visible = (await call(control.list_checks,"checks","standards",{}))["checks"]
+                assert any(check["id"]==cid for check in visible)
                 await conn.execute("INSERT INTO control_guest_identity_history(user_id,full_name,login) VALUES($1,$2,$3) ON CONFLICT DO NOTHING",983002,"CI auditor","receipt-ci-auditor")
                 assert (await call(control.list_receipts,"receipts","viewer",{}))["receipts"][0]["auditor_name"]=="Тайный гость"
                 protected = (await call(control.check_report,"checks/report","admin",{"id":cid}))["report"]

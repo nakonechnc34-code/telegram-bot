@@ -18,12 +18,10 @@ final class WokkerHome {
     static final int PAPER=0xfff8f6f8, WHITE=Color.WHITE, INK=0xff211e26, MUTED=0xff5d5666;
     private static final int LINE=0xffe9e1ea, RED=0xff8c2943, PINK=0xfff3e5eb;
     private final Context ui;
-    private final boolean compact;
     private final SalesControls controls;
 
     WokkerHome(Context ui){
         this.ui=ui;
-        compact=ui.getResources().getConfiguration().screenWidthDp<360||ui.getResources().getConfiguration().fontScale>1.2f;
         controls=new SalesControls(ui);
     }
 
@@ -113,11 +111,17 @@ final class WokkerHome {
     private View tile(Tile item,Runnable opening){
         LinearLayout box=group();
         box.setPadding(dp(11),dp(10),dp(11),dp(11));
-        box.setMinimumHeight(dp(compact?116:99));
+        TextView title=text(item.label,14,INK,730);
+        title.setIncludeFontPadding(false);title.setMaxLines(2);title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        TextView notice=text("Скоро в приложении",10,MUTED,560);
+        notice.setIncludeFontPadding(false);notice.setHeight(notice.getLineHeight());
+        SalesControls.fitSingleLine(notice,10);
+        // All rows reserve two title lines at the current system font scale.
+        box.setMinimumHeight(dp(60)+2*title.getLineHeight()+notice.getLineHeight());
         box.setBackground(shape(WHITE,0xfffcfbfd,LINE,16));box.setElevation(dp(2));
         box.addView(glyph(item.icon,item.ink,item.iconFill,32));
-        add(box,text(item.label,14,INK,730),6);
-        if(opening==null)add(box,text("Скоро в приложении",10,MUTED,560),1);
+        add(box,title,6);
+        if(opening==null)add(box,notice,1);
         if(opening!=null)click(box,item.label,opening);
         return box;
     }

@@ -47,6 +47,14 @@ final class SalesControls {
             }
         });
     }
+    static void fitSingleLine(TextView text,float max){
+        text.setMaxLines(1);
+        text.setHorizontallyScrolling(false);
+        android.util.DisplayMetrics metrics=text.getResources().getDisplayMetrics();
+        int high=Math.max(2,Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP,max,metrics)));
+        int low=Math.min(high-1,Math.max(1,Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP,9,metrics))));
+        text.setAutoSizeTextTypeUniformWithConfiguration(low,high,1,TypedValue.COMPLEX_UNIT_PX);
+    }
     private TextView text(String title,float size,int ink,int value){
         TextView t=new TextView(context);t.setText(title);t.setGravity(Gravity.CENTER);t.setTextSize(size);t.setTextColor(ink);
         t.setTypeface(weight(value));t.setIncludeFontPadding(false);return t;
@@ -64,7 +72,7 @@ final class SalesControls {
             int index=i;
             boolean active=i==selected;
             TextView t=text(titles[i],size,active?BRAND:mix?MUTED:0xff554b54,mix?700:650);
-            t.setPadding(dp(mix?5:1),dp(4),dp(mix?5:1),dp(4));t.setMinHeight(dp(mix?40:44));t.setMaxLines(2);
+            t.setPadding(dp(mix?5:1),dp(4),dp(mix?5:1),dp(4));t.setMinHeight(dp(mix?40:44));if(mix)t.setMaxLines(2);else fitSingleLine(t,size);
             state(t,active?PAPER:Color.TRANSPARENT,0,mix?18:9,mix?6:0);if(active)t.setElevation(dp(1));
             button(t,active,()->change.accept(index));
             LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,-1,1);
@@ -86,7 +94,13 @@ final class SalesControls {
         ImageView image=new ImageView(context);image.setImageResource(icon);image.setColorFilter(selected?BRAND:MUTED);
         image.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         view.addView(image,new LinearLayout.LayoutParams(dp(18),dp(18)));
-        TextView t=text(label,14,selected?BRAND:INK,650);t.setSingleLine(true);t.setEllipsize(TextUtils.TruncateAt.END);
+        TextView t=text(label,14,selected?BRAND:INK,650);
+        android.content.res.Configuration config=context.getResources().getConfiguration();
+        boolean wrap=config.screenWidthDp<=350&&config.fontScale>1.2f;
+        if(wrap){view.setMinimumHeight(dp(48));t.setMaxLines(2);t.setBreakStrategy(android.text.Layout.BREAK_STRATEGY_SIMPLE);
+            t.setHyphenationFrequency(android.text.Layout.HYPHENATION_FREQUENCY_NONE);}
+        else t.setSingleLine(true);
+        t.setEllipsize(TextUtils.TruncateAt.END);
         t.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-2,-2);p.leftMargin=dp(6);view.addView(t,p);return view;
     }

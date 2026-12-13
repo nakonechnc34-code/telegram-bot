@@ -193,6 +193,15 @@ def run_ui(adb, normal_dock=False):
     def sign_out():
         tap('Выйти из Wokker'); tap('Выйти'); lookup('Вход для сотрудников')
 
+    def amount(value):
+        wanted = str(value) + '₽'
+        for _ in range(5):
+            if any(re.sub(r'\s+', '', n.get('text','')) == wanted for n in nodes()):
+                assert all(n.get('text') != 'Товарооборот сейчас' for n in nodes())
+                return
+            time.sleep(.5)
+        raise AssertionError(('Missing sales amount', wanted))
+
     def snapshot(name):
         folder = os.getenv('NATIVE_CI_VISUAL_DIR')
         if not folder:
@@ -212,6 +221,8 @@ def run_ui(adb, normal_dock=False):
         assert all(measured[i+1][0]-measured[i][2] == 2 for i in range(3)), measured
         assert all(view.get('selected') == str(label==active).lower() for view,label in zip(segments,labels))
         restaurants, dates = [bounds(lookup(item)) for item in ('Все рестораны', 'Свои даты')]
+        if not normal_dock:
+            assert all(rect[3]-rect[1]>=48 for rect in (restaurants, dates))
         assert restaurants[1] == dates[1] and dates[0]-restaurants[2] == 8
         assert 1.27 <= (restaurants[2]-restaurants[0])/(dates[2]-dates[0]) <= 1.33
 
@@ -233,7 +244,7 @@ def run_ui(adb, normal_dock=False):
         assert all(state[label].get('class') == 'android.widget.Button' and state[label].get('clickable') == 'true' for label in controls)
 
     if normal_dock:
-        sign_in('fixture12'); tap('Sales'); lookup('Товарооборот сейчас'); dock('Сводка'); sales_filters('Сегодня'); snapshot('android-390-overview')
+        sign_in('fixture12'); tap('Sales'); amount(63000); dock('Сводка'); sales_filters('Сегодня'); snapshot('android-390-overview')
 
         def fixture(path):
             with urlopen(f'http://127.0.0.1:{PORT}/__fixture_perf_{path}', timeout=2) as response:
@@ -316,10 +327,9 @@ def run_ui(adb, normal_dock=False):
     tap('Sales'); dock('Сводка'); sales_filters('Сегодня')
     if real:
         tap('Вчера')
-        lookup('Товарооборот')
-        assert any(re.sub(r'\s+', '', n.get('text', '')) == '62000₽' for n in nodes())
+        amount(62000)
     else:
-        lookup('Товарооборот сейчас'); snapshot('android-320-overview')
+        amount(63000); snapshot('android-320-overview')
         tap('Открыть график товарооборота'); lookup('Оборот нарастающим итогом')
         lookup('К 15:00 МСК'); tap('14:00'); lookup('К 14:00 МСК'); tap('Закрыть')
         tap('К прошлой неделе'); lookup('Сравнение по ресторанам'); tap('Закрыть')
@@ -332,7 +342,7 @@ def run_ui(adb, normal_dock=False):
         tap('Касса'); lookup('Касса по ресторанам')
         tap('Сравнить товарооборот канала'); lookup('Касса по ресторанам')
         tap('Сравнить чеки канала'); lookup('Касса по ресторанам'); tap('Закрыть')
-        tap('Ещё'); lookup('Аккаунт'); tap('Сводка'); tap('Вчера'); lookup('Товарооборот')
+        tap('Ещё'); lookup('Аккаунт'); tap('Сводка'); tap('Вчера'); amount(62000)
         shell('input','swipe','150','560','150','250','350')
         before_checks = check_reads()
         tap('Показать товарооборот по каналам')
@@ -348,7 +358,7 @@ def run_ui(adb, normal_dock=False):
         tap('1')
         assert lookup('Применить').get('enabled') == 'true'
         tap('Применить')
-        lookup('Товарооборот')
+        amount(62000)
         assert any(re.match(r'01\.\d{2}\.\d{4} — 02\.\d{2}\.\d{4}', n.get('text','')) for n in nodes())
         tap('Все рестораны'); tap('Снять все')
         assert lookup('Применить').get('enabled') == 'false'

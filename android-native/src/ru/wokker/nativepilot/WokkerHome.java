@@ -126,12 +126,12 @@ final class WokkerHome {
         return box;
     }
 
-    private void grid(LinearLayout host,List<Tile> items,Runnable sales){
+    private void grid(LinearLayout host,List<Tile> items,Runnable sales,Runnable orders){
         for(int i=0;i<items.size();i+=2){
             LinearLayout lane=row();lane.setBaselineAligned(false);
             for(int j=0;j<2;j++){
                 final int k=i+j;
-                View cell=k<items.size()?tile(items.get(k),"sales".equals(items.get(k).key)?sales:null):new Space(ui);
+                View cell=k<items.size()?tile(items.get(k),"sales".equals(items.get(k).key)?sales:"orders".equals(items.get(k).key)?orders:null):new Space(ui);
                 LinearLayout.LayoutParams width=new LinearLayout.LayoutParams(0,-1,1);
                 if(j>0)width.leftMargin=dp(10);
                 lane.addView(cell,width);
@@ -140,13 +140,13 @@ final class WokkerHome {
         }
     }
 
-    void main(LinearLayout body,JSONObject permit,boolean sales,JSONObject news,Runnable openSales){
+    void main(LinearLayout body,JSONObject permit,boolean sales,JSONObject news,Runnable openSales,Runnable openOrders){
         header(body,true);
         add(body,heading("Разделы",13),13);
         ArrayList<Tile> visible=new ArrayList<>();
         for(Tile item:TILES)if("sales".equals(item.key)?sales:entitled(permit,item.key))visible.add(item);
         if(visible.isEmpty())add(body,text("Для этой учётной записи нет подключённых разделов.",13,MUTED,530),8);
-        else grid(body,visible,openSales);
+        else grid(body,visible,openSales,openOrders);
         String title=value(news,"title");
         if(has(permit,"news")&&!title.isEmpty()){
             add(body,heading("Новости Wokker",13),15);

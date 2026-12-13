@@ -94,13 +94,24 @@ final class SalesOverview {
         int hour=report.optInt("cutoff_hour",-1);
         return hour>=0&&hour<=24?String.format(Locale.ROOT,"до %02d:00 МСК",hour):"";
     }
-    void draw(LinearLayout body){
+    void draw(LinearLayout body,LocalDate today){
         JSONObject live=obj(report,"live_today");
         Double latest=range.period==0?val(live,"turnover"):null;
         Double actual=report.optBoolean("has_data")?val(report,"turnover"):null;
         Double prior=val(report,"previous_turnover");
+        // Today's closed snapshot, live header and KPI must describe the same Moscow date.
+        boolean daily=range.period==0;
+        if(daily){
+            String day=today.toString();
+            boolean sameDate=day.equals(report.optString("date_from"))&&day.equals(report.optString("date_to"))
+                    &&(live.length()==0||day.equals(live.optString("date")));
+            if(!sameDate||(actual==null&&(latest==null||latest==0))){
+                add(body,text("Нет данных",18,MUTED,true),18);
+                return;
+            }
+        }
         LinearLayout hero=card(PAPER);
-        add(hero,text(format(latest!=null?latest:actual," ₽"),32,INK,true),0);
+        add(hero,text(daily&&live.optBoolean("confirmed_empty")&&latest!=null&&latest==0?"0,00 ₽":format(latest!=null?latest:actual," ₽"),32,INK,true),0);
         String time=live.optString("loaded_at","");
         if(latest!=null&&time.matches("([01][0-9]|2[0-3]):[0-5][0-9]"))
             add(hero,text("Последнее обновление: "+time+" МСК",12,MUTED,false),1);
@@ -129,10 +140,15 @@ final class SalesOverview {
         LinearLayout kpis=row();kpis.setBaselineAligned(false);kpis.setPadding(dp(1),dp(10),dp(1),dp(10));kpis.setBackground(shape(WHITE,16));
         kpi(kpis,"Чеки","checks",val(metrics,"checks"),val(old,"checks"),"",rows(report,"comparisons"),comparisonPeriod());
         kpi(kpis,"Средний чек","avg_check",val(metrics,"avg_check"),val(old,"avg_check")," ₽",rows(report,"comparisons"),comparisonPeriod());
-        String coverage=monthly.length()==0?"Нет завершённых дней для сравнения":
+        if(daily){
+            // The monthly report is historical; missing daily values must never fall back to it.
+            kpi(kpis,"Скидки","discount_share",val(metrics,"discount_share"),val(old,"discount_share"),"%",rows(report,"comparisons"),comparisonPeriod());
+        }else{
+            String coverage=monthly.length()==0?"Нет завершённых дней для сравнения":
             periodText(monthly.optString("start"),monthly.optString("end"))+" / "+
             periodText(monthly.optString("previous_start"),monthly.optString("previous_end"))+" · Сравнение: "+monthly.optInt("matched")+" из "+monthly.optInt("total")+" ресторанов";
         kpi(kpis,"Скидки","discount_share",val(monthly,"current"),val(monthly,"previous"),"%",rows(monthly,"restaurants"),coverage);
+        }
         add(body,kpis,8);
         LinearLayout mix=card(WHITE);add(body,mix,8);paintMix(mix);
     }
@@ -141,12 +157,13 @@ final class SalesOverview {
         card.setPadding(dp(3),0,dp(3),0);card.setMinimumHeight(dp(53));
         new SalesControls(ui).actionStyle(card,Color.TRANSPARENT,0,6);
         TextView title=kpiLine(label,12,MUTED,false);
-        TextView value=kpiLine(format(now,kind),Math.max(15,Math.min(20,Math.round(ui.getResources().getConfiguration().screenWidthDp*.046f))),INK,true);
+        String displayed=range.period==0&&now==null&&!"avg_check".equals(key)?"Нет данных":format(now,kind);
+        TextView value=kpiLine(displayed,Math.max(15,Math.min(20,Math.round(ui.getResources().getConfiguration().screenWidthDp*.046f))),INK,true);
         add(card,title,0);add(card,value,3);
         String caption=now==null||before==null?"Нет сравнения":now.doubleValue()==before.doubleValue()?"Без изменений":delta(now,before,kind);
         int color=now==null||before==null||kind.equals("%")?MUTED:now>before?GREEN:now<before?RED:MUTED;
         add(card,kpiLine(caption,12,color,true),3);
-        if(android.os.Build.VERSION.SDK_INT>=30)card.setStateDescription(format(now,kind)+", "+caption);
+        if(android.os.Build.VERSION.SDK_INT>=30)card.setStateDescription(displayed+", "+caption);
         touch(card,label,()->compare(label+" по ресторанам",key,all,now,before,kind,subtitle,key.equals("checks")?card:null));
         if(host.getChildCount()>0){View divider=new View(ui);divider.setBackgroundColor(LINE);
             host.addView(divider,new LinearLayout.LayoutParams(dp(1),-1));}

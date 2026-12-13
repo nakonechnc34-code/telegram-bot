@@ -15,8 +15,8 @@ import org.json.JSONObject;
 
 /** Native portal presentation. A placeholder tile is never a route or an authorization decision. */
 final class WokkerHome {
-    static final int PAPER=0xfff8f6f8, WHITE=Color.WHITE, INK=0xff211e26, MUTED=0xff5d5666;
-    private static final int LINE=0xffe9e1ea, RED=0xff8c2943, PINK=0xfff3e5eb;
+    static final int PAPER=0xfff3f4f7, WHITE=Color.WHITE, INK=0xff191b28, MUTED=0xff505869;
+    private static final int LINE=0xffe3e6ee, RED=0xffb30f31, PINK=0xffffe8ed;
     private final Context ui;
     private final SalesControls controls;
 
@@ -88,8 +88,6 @@ final class WokkerHome {
         if(corporateCaption)add(name,text("Корпоративная система сети ресторанов",12,MUTED,510),0);
         top.addView(name,new LinearLayout.LayoutParams(0,-2,1));
         add(host,top,0);
-        View divider=new View(ui);divider.setBackgroundColor(LINE);
-        LinearLayout.LayoutParams rule=new LinearLayout.LayoutParams(-1,dp(1));rule.topMargin=dp(12);host.addView(divider,rule);
     }
 
     private static final class Tile {
@@ -100,63 +98,75 @@ final class WokkerHome {
     }
 
     private static final Tile[] TILES={
-        new Tile("sales","Sales",R.drawable.sales_dock_overview,RED,0xfff2dbe5),
-        new Tile("orders","Заказы",R.drawable.home_orders,0xff405980,0xffe4e9f6),
+        new Tile("sales","Sales",R.drawable.sales_dock_overview,RED,0xffffe8ed),
+        new Tile("orders","Заказы",R.drawable.home_orders,0xff1a52b8,0xffe9f0ff),
         new Tile("control","Wokker Control",R.drawable.home_control,0xff654b77,0xffefe7f3),
         new Tile("schedule","Расписание",R.drawable.sales_dock_plans,0xff425885,0xffe8edf8),
-        new Tile("standards","Библиотека стандартов",R.drawable.home_standards,0xff765427,0xfff6eee1),
         new Tile("team","Моя команда",R.drawable.home_team,0xff335b4a,0xffe8f0ec),
         new Tile("time","Табель",R.drawable.sales_dock_plans,0xff526282,0xffeef1f7),
         new Tile("academy","Академия",R.drawable.home_standards,0xff526282,0xffeef1f7),
+        new Tile("standards","Библиотека стандартов",R.drawable.home_standards,0xff765427,0xfff6eee1),
     };
 
-    private View tile(Tile item,Runnable opening){
+    private void active(LinearLayout host,Tile item,Runnable action){
         LinearLayout box=group();
-        box.setPadding(dp(11),dp(10),dp(11),dp(11));
-        boolean available=opening!=null;
-        TextView title=text(item.label,14,available?INK:0xff595562,730);
-        title.setIncludeFontPadding(false);title.setMaxLines(2);title.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        TextView notice=text("Скоро в приложении",10,MUTED,560);
-        notice.setIncludeFontPadding(false);notice.setHeight(notice.getLineHeight());
-        SalesControls.fitSingleLine(notice,10);
-        // All rows reserve two title lines at the current system font scale.
-        box.setMinimumHeight(dp(60)+2*title.getLineHeight()+notice.getLineHeight());
-        box.setBackground(available?shape(WHITE,0xfffcfbfd,LINE,16):shape(0xfff0eef2,0xfff0eef2,0xffdedbe1,16));
-        box.setElevation(available?dp(2):0);
-        box.addView(glyph(item.icon,available?item.ink:0xff625d6b,available?item.iconFill:0xffe2dfe6,32));
-        add(box,title,6);
-        if(opening==null)add(box,notice,1);
-        if(opening!=null)click(box,item.label,opening);
-        return box;
+        box.setPadding(dp(15),dp(13),dp(15),dp(14));
+        box.setBackground(shape(WHITE,0xfffefeff,0,20));box.setElevation(dp(2));
+        LinearLayout head=row();head.addView(glyph(item.icon,item.ink,item.iconFill,34));
+        TextView title=text(item.label,18,INK,760);title.setPadding(dp(9),0,0,0);
+        head.addView(title,new LinearLayout.LayoutParams(0,-2,1));add(box,head,0);
+        // No made-up amounts, counts, staff or charts. Only the module can request its report.
+        String hint="sales".equals(item.key)?"Сводка · План · Рейтинг":"Мои заказы и новая заявка";
+        add(box,text(hint,14,item.ink,620),9);
+        click(box,item.label,action);add(host,box,10);
     }
 
-    private void grid(LinearLayout host,List<Tile> items,Runnable sales,Runnable orders){
-        for(int i=0;i<items.size();i+=2){
+    private View preview(Tile item){
+        LinearLayout cell=row();cell.setPadding(dp(11),dp(10),dp(9),dp(10));
+        cell.setBackground(shape(0xffe7e9ef,0xffe7e9ef,0,13));cell.setMinimumHeight(dp(48));
+        cell.addView(mark(item.icon,MUTED),new LinearLayout.LayoutParams(dp(19),dp(19)));
+        TextView name=text(item.label,13,MUTED,630);name.setPadding(dp(7),0,0,0);
+        cell.addView(name,new LinearLayout.LayoutParams(0,-2,1));
+        cell.setEnabled(false);cell.setFocusable(false);cell.setClickable(false);
+        return cell;
+    }
+
+    private void previews(LinearLayout host,List<Tile> items){
+        if(items.isEmpty())return;
+        add(host,heading("Скоро",14),15);
+        boolean single=ui.getResources().getConfiguration().screenWidthDp<350
+                ||ui.getResources().getConfiguration().fontScale>1.18f;
+        for(int i=0;i<items.size();){
             LinearLayout lane=row();lane.setBaselineAligned(false);
-            for(int j=0;j<2;j++){
-                final int k=i+j;
-                View cell=k<items.size()?tile(items.get(k),"sales".equals(items.get(k).key)?sales:"orders".equals(items.get(k).key)?orders:null):new Space(ui);
+            lane.addView(preview(items.get(i++)),new LinearLayout.LayoutParams(0,-1,1));
+            if(!single&&i<items.size()&&!"standards".equals(items.get(i).key)){
                 LinearLayout.LayoutParams width=new LinearLayout.LayoutParams(0,-1,1);
-                if(j>0)width.leftMargin=dp(10);
-                lane.addView(cell,width);
+                width.leftMargin=dp(9);lane.addView(preview(items.get(i++)),width);
             }
-            add(host,lane,i==0?8:9);
+            add(host,lane,8);
         }
     }
 
     void main(LinearLayout body,JSONObject permit,boolean sales,JSONObject news,Runnable openSales,Runnable openOrders){
         header(body,true);
-        add(body,heading("Разделы",13),13);
-        ArrayList<Tile> visible=new ArrayList<>();
-        for(Tile item:TILES)if(("sales".equals(item.key)?sales:includes(permit,"tiles",item.key))
-                ||includes(permit,"preview_tiles",item.key))visible.add(item);
-        if(visible.isEmpty())add(body,text("Для этой учётной записи нет подключённых разделов.",13,MUTED,530),8);
-        else grid(body,visible,sales?openSales:null,openOrders);
+        add(body,heading("Разделы",14),14);
+        if(permit==null)add(body,text("Сервер пока не передал полный список разделов.",13,MUTED,540),6);
+        ArrayList<Tile> pending=new ArrayList<>();
+        boolean opened=false;
+        for(Tile item:TILES){
+            boolean granted="sales".equals(item.key)?sales:includes(permit,"tiles",item.key);
+            if(!granted&&!includes(permit,"preview_tiles",item.key))continue;
+            Runnable action=!granted?null:"sales".equals(item.key)?openSales:"orders".equals(item.key)?openOrders:null;
+            if(action!=null){active(body,item,action);opened=true;}
+            else pending.add(item);
+        }
+        if(!opened&&pending.isEmpty())add(body,text("Для этой учётной записи нет подключённых разделов.",13,MUTED,530),8);
+        previews(body,pending);
         String title=value(news,"title");
         if(has(permit,"news")&&!title.isEmpty()){
             add(body,heading("Новости Wokker",13),15);
             LinearLayout tile=row();tile.setPadding(dp(10),dp(9),dp(10),dp(9));
-            tile.setBackground(shape(0xfff0eef2,0xfff0eef2,0xffdedbe1,15));
+            tile.setBackground(shape(WHITE,WHITE,0,16));
             tile.addView(glyph(R.drawable.home_news,0xff625d6b,0xffe2dfe6,33));
             LinearLayout story=group();story.setPadding(dp(10),0,0,0);
             add(story,text(title,13,0xff595562,690),0);
@@ -171,7 +181,7 @@ final class WokkerHome {
 
     void locked(LinearLayout body){
         header(body,false);add(body,heading("Разделы",22),14);
-        ProgressBar loading=new ProgressBar(ui);loading.setContentDescription("Проверяем доступ");
+        TextView loading=text("Проверяем доступ",14,MUTED,560);
         add(body,loading,10);
     }
 

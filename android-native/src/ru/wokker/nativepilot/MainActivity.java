@@ -69,7 +69,7 @@ public final class MainActivity extends Activity {
     private int homeTab,homeContentTab=-1;
     private FrameLayout homeFrame;
     private ScrollView homeContent;
-    private SalesDock homeDock;
+    private PortalDock homeDock;
     private final Handler main=new Handler(Looper.getMainLooper());
     private final NativeHttp api=new NativeHttp();
     private final PilotFilters.Selection[] periods={new PilotFilters.Selection(),new PilotFilters.Selection(),new PilotFilters.Selection()};
@@ -701,7 +701,7 @@ public final class MainActivity extends Activity {
             String[] labels=directory?new String[]{"Главная","Рестораны","Профиль"}:new String[]{"Главная","Профиль"};
             int[] icons=directory?new int[]{R.drawable.home_home,R.drawable.home_pin,R.drawable.home_profile}:
                 new int[]{R.drawable.home_home,R.drawable.home_profile};
-            homeDock=new SalesDock(this,index,labels,icons,next->selectHomeTab(!directory&&next==1?2:next));
+            homeDock=new PortalDock(this,index,labels,icons,next->selectHomeTab(!directory&&next==1?2:next));
             FrameLayout.LayoutParams place=new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL);
             place.setMargins(dp(12),0,dp(12),dp(3));
             homeFrame.addView(homeDock,place);
@@ -724,6 +724,11 @@ public final class MainActivity extends Activity {
         if(selectedTab==1&&!WokkerHome.has(homePermit,"directory"))return;
         homeTab=selectedTab;render();
         if(homeTab==1&&homeRestaurants==null&&!homeDirectoryLoading)loadHomeDirectory();
+        if(homeContent!=null&&SalesControls.motionEnabled()){
+            homeContent.setAlpha(.84f);homeContent.setTranslationY(dp(5));
+            homeContent.animate().alpha(1f).translationY(0).setDuration(155)
+                    .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+        }
     }
     private void loadHomeDirectory(){
         if(homeDirectoryLoading||!WokkerHome.has(homePermit,"directory")||!active())return;
@@ -822,7 +827,7 @@ public final class MainActivity extends Activity {
         LinearLayout panel=col();add(body,panel,0);
         if(busy){add(panel,new SalesLoading(this,tab,"Загружаем данные…"),9);animateSalesContent(panel,false);return;}
         if(report==null){add(panel,btn("Повторить загрузку",false,this::loadReport),8);animateSalesContent(panel,true);return;}
-        if(tab==0)new SalesOverview(this,report,periods[0],!selected.isEmpty(),mixChecks).draw(panel);else if(tab==1)plans(panel);else rating(panel);
+        if(tab==0)new SalesOverview(this,report,periods[0],!selected.isEmpty(),mixChecks).draw(panel,LocalDate.now(PilotFilters.MSK));else if(tab==1)plans(panel);else rating(panel);
         animateSalesContent(panel,true);
     }
     private static List<JSONObject> rows(JSONArray a){

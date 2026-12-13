@@ -48,6 +48,8 @@ public final class MainActivity extends Activity {
     private String warmingRatingKey;
     private int ratingWaitRevision=-1;
     private long lastRatingWarmAt=-60_000;
+    private final ThreadPoolExecutor ratingWarmReads=new ThreadPoolExecutor(
+        1,1,15,TimeUnit.SECONDS,new ArrayBlockingQueue<>(1),new ThreadPoolExecutor.DiscardOldestPolicy());
     private volatile long readsScope;
     private boolean directoryLoading;
     private int directoryRequestedTab=-1;
@@ -125,7 +127,7 @@ public final class MainActivity extends Activity {
         resetReadScope();
         queue.shutdownNow();
         reportReads.shutdownNow();
-        directoryReads.shutdownNow();
+        directoryReads.shutdownNow();ratingWarmReads.shutdownNow();
         super.onDestroy();
     }
     private void dismissPopup(){
@@ -172,7 +174,7 @@ public final class MainActivity extends Activity {
         pendingReply=()->{if(alive()&&denied==revision)reportFailure(error);};
     }
     private void resetReadScope(){
-        ++readsScope;reports.clear();directories.clear();reportReads.getQueue().clear();directoryReads.getQueue().clear();
+        ++readsScope;reports.clear();directories.clear();reportReads.getQueue().clear();directoryReads.getQueue().clear();ratingWarmReads.getQueue().clear();
         currentReportKey=null;warmingRatingKey=null;ratingWaitRevision=-1;directoryLoading=false;directoryRequestedTab=-1;restaurantNames.clear();
     }
     private String reportCacheKey(NativeHttp.Route route, LocalDate today,JSONObject input){
@@ -306,7 +308,7 @@ public final class MainActivity extends Activity {
         busy=false;status="Не удалось загрузить данные. Попробуйте ещё раз.";render();
     }
     private void warmRating(){
-        if(!alive()||suspended||!grant||token==null||warmingRatingKey!=null)return;
+        if(!alive()||suspended||!grant||token==null||warmingRatingKey!=null||ratingWarmReads.getActiveCount()!=0)return;
         long now=SystemClock.elapsedRealtime();
         if(now>=expireAt||now-lastRatingWarmAt<60_000)return;
         LocalDate today=LocalDate.now(PilotFilters.MSK);
@@ -319,7 +321,7 @@ public final class MainActivity extends Activity {
         if(reports.get(signature,now)!=null)return;
         String session=token;long scope=readsScope;
         warmingRatingKey=signature;lastRatingWarmAt=now;
-        directoryReads.execute(()->{
+        ratingWarmReads.execute(()->{
             if(disposed||scope!=readsScope)return;
             try{
                 JSONObject result=read(NativeHttp.Route.RATING,session,input);

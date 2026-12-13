@@ -620,7 +620,9 @@ public final class MainActivity extends Activity {
             renderPortal();return;
         }
         homeFrame=null;homeDock=null;homeContent=null;homeContentTab=-1;
-        ScrollView root=new ScrollView(this);root.setBackgroundColor(PAPER);root.setFillViewport(true);
+        // A short overview must keep its intrinsic height. A second, full-height
+        // measure stretches the equal-height KPI children into the unused space.
+        ScrollView root=new ScrollView(this);root.setBackgroundColor(PAPER);root.setFillViewport(tab!=0);
         LinearLayout body=col();body.setPadding(dp(16),dp(10),dp(16),dp(22));root.addView(body);
         body.setFocusableInTouchMode(true);body.requestFocus();
         salesPage(body);

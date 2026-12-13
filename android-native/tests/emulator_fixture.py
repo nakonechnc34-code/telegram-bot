@@ -564,6 +564,23 @@ def run_ui(adb, normal_dock=False):
         assert all(state[label].get('selected') == str(label==active).lower() for label in controls), {label: state[label].get('selected') for label in controls}
         assert all(state[label].get('class') == 'android.widget.Button' and state[label].get('clickable') == 'true' for label in controls)
 
+    def daily(case):
+        assert not real
+        with urlopen(f'http://127.0.0.1:{PORT}/__fixture_daily_{case}', timeout=2) as response:
+            assert json.load(response)['case'] == case
+
+    def compact_summary(case):
+        # mdpi fixtures: compare actual clickable card bounds, not glyph heights.
+        tree=nodes()
+        boxes={n.get('content-desc'):bounds(n) for n in tree if n.get('clickable')=='true'}
+        kpis=[boxes[label] for label in ('Чеки','Средний чек','Скидки')]
+        mix=next(bounds(n) for n in tree if n.get('text')=='Структура продаж')
+        cap=135 if viewport==320 else 110
+        assert all(48<=d-b<=cap and c-a>=48 for a,b,c,d in kpis), (case,kpis)
+        assert all(kpis[i][2]<=kpis[i+1][0] for i in range(2)), (case,kpis)
+        assert 0<=mix[1]-max(box[3] for box in kpis)<=65, (case,mix,kpis)
+        print('PASS: compact overview',viewport,case,kpis,'next block',mix)
+
     if normal_dock:
         def fixture(path):
             with urlopen(f'http://127.0.0.1:{PORT}/__fixture_perf_{path}', timeout=2) as response:
@@ -607,9 +624,6 @@ def run_ui(adb, normal_dock=False):
         snapshot('android-390-wokker-profile'); tap('Главная'); lookup('Разделы')
         print('PASS: native Home entitlement tiles, no name until Profile, scoped Restaurants, one News preview and exit in Profile')
         sign_out()
-        def daily(case):
-            with urlopen(f'http://127.0.0.1:{PORT}/__fixture_daily_{case}', timeout=2) as response:
-                assert json.load(response)['case'] == case
         daily('legacy'); sign_in('fixture12'); lookup('Sales')
         lookup('Сервер пока не передал полный список разделов.')
         assert not any(n.get(key) in ('Рестораны','Заказы','Моя команда','Админ-панель')
@@ -628,6 +642,8 @@ def run_ui(adb, normal_dock=False):
             assert not {'4,8%', '99800₽'} & visible, (case, visible)
             if case in ('unknown','stale'):
                 assert not {'0,00₽', '0%', '0₽'} & visible, (case, visible)
+            if case in ('empty','discount'):
+                compact_summary(case)
             snapshot('android-390-today-' + case)
             if case == 'empty':
                 tap('Вчера'); amount(62000); lookup('4,3%')
@@ -702,6 +718,7 @@ def run_ui(adb, normal_dock=False):
         table_amounts = {re.sub(r'\s+', '', n.get('text','')) for n in nodes()}
         assert {'62000₽','53000₽','+9000₽'} <= table_amounts, table_amounts
         snapshot('android-390-comparison'); tap('Закрыть')
+        compact_summary('normal')
         record_dialog_motion()
         for metric in ('Чеки','Средний чек','Скидки'):
             tap(metric); lookup(metric+' по ресторанам'); lookup('Ресторан')
@@ -930,6 +947,8 @@ def run_ui(adb, normal_dock=False):
         lookup('Точка 15'); lookup('—'); tap('Закрыть')
         shell('input','swipe','150','560','150','250','350')
         title=lookup('Структура продаж')
+        compact_summary('normal')
+        snapshot('android-320-today-kpis')
         assert title.get('clickable') == 'false', title.attrib
         before_checks = check_reads()
         tap('Показать чеки по каналам'); lookup('Касса'); lookup('20 шт.'); lookup('100%')
@@ -1026,6 +1045,13 @@ def run_ui(adb, normal_dock=False):
         assert any(re.sub(r'\s+', '', n.get('text','')) == '65000₽' for n in nodes())
         lookup('Открыть график товарооборота')
     tap('Ещё'); tap('Вернуться на портал'); sign_out()
+    if not real:
+        daily('empty')
+        sign_in('fixture12'); tap('Sales'); lookup('0,00 ₽'); lookup('0'); lookup('0%')
+        compact_summary('empty')
+        snapshot('android-320-today-empty')
+        shell('input','keyevent','4'); lookup('Разделы'); sign_out()
+        daily('normal')
     if real:
         sign_in('dem02')
         lookup('Библиотека стандартов')

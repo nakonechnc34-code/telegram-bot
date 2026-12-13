@@ -55,6 +55,9 @@ public final class MainActivity extends Activity {
     private final Set<String> selected=new LinkedHashSet<>();
     private final Map<String,String> restaurantNames=new LinkedHashMap<>();
     private String token, name="", status="", kitchen="all";
+    private NativeSessionVault sessionVault;
+    private NativeSessionTicket unverifiedTicket;
+    private boolean restoreMode;
     private boolean grant, sales, busy, suspended, descending=true, mixChecks;
     private static final long REFRESH_INTERVAL_MS=60_000, REFRESH_MAX_AGE_MS=55_000;
     private long expireAt, latestReportAt;
@@ -87,7 +90,8 @@ public final class MainActivity extends Activity {
         super.onCreate(state);getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         getWindow().setStatusBarColor(PAPER);getWindow().setNavigationBarColor(PAPER);
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
-        render();
+        try{sessionVault=new NativeSessionVault(this);}catch(RuntimeException unavailable){sessionVault=null;}
+        if(sessionVault!=null)restoreSession();else render();
     }
     @Override protected void onPause(){
         suspended=true;
@@ -110,7 +114,7 @@ public final class MainActivity extends Activity {
         disposed=true;
         ++revision;
         pendingReply=null;
-        token=null;
+        token=null;unverifiedTicket=null;
         report=null;
         dismissPopup();
         main.removeCallbacksAndMessages(null);
@@ -189,12 +193,69 @@ public final class MainActivity extends Activity {
     private void signIn(String login,String password){
         if(busy)return;
         if(login.trim().isEmpty()||password.isEmpty()){status="Укажите рабочий логин и пароль.";render();return;}
+        if(restoreMode)return;
+        if(sessionVault!=null)sessionVault.clear();
+        long epoch=NativeSessionVault.generation();
         busy=true;status="Входим…";render();
-        run(()->read(NativeHttp.Route.LOGIN,null,new JSONObject().put("login",login.trim()).put("password",password)),body->{
-            String got=body.getString("access_token");int ttl=body.getInt("expires_in");
-            if(!NativeHttp.validToken(got)||!"Bearer".equals(body.getString("token_type"))||ttl<=0||ttl>43200)throw new IllegalStateException();
-            token=got;expireAt=SystemClock.elapsedRealtime()+ttl*1000L;main.removeCallbacks(expire);main.postDelayed(expire,ttl*1000L);workspace();
+        run(()->{
+            JSONObject response=read(NativeHttp.Route.LOGIN,null,new JSONObject().put("login",login.trim()).put("password",password));
+            NativeSessionTicket ticket=loginTicket(response);
+            if(ticket.remainingMillis(System.currentTimeMillis())<=0)throw new IllegalStateException();
+            if(sessionVault!=null)sessionVault.save(ticket,epoch);
+            return response;
+        },body->{
+            if(epoch!=NativeSessionVault.generation()){busy=false;status="";render();return;}
+            if(!acceptTicket(loginTicket(body))){clear("Сессия истекла. Войдите снова.");return;}
+            workspace();
         },e->{busy=false;status=signInError(e);render();});
+    }
+    private NativeSessionTicket loginTicket(JSONObject response)throws Exception{
+        if(!"Bearer".equals(response.getString("token_type")))throw new IllegalStateException();
+        return new NativeSessionTicket(response.getString("access_token"),response.getInt("expires_in"));
+    }
+    private boolean acceptTicket(NativeSessionTicket ticket){
+        long left=ticket.remainingMillis(System.currentTimeMillis());
+        if(left<=0)return false;
+        token=ticket.token;expireAt=SystemClock.elapsedRealtime()+left;
+        main.removeCallbacks(expire);main.postDelayed(expire,left);
+        return true;
+    }
+    private void restoreSession(){
+        if(sessionVault==null||token!=null)return;
+        long epoch=NativeSessionVault.generation();
+        NativeSessionTicket[] attempted=new NativeSessionTicket[1];
+        restoreMode=true;busy=true;status="Проверяем сохранённый вход…";render();
+        run(()->{
+            NativeSessionTicket saved=sessionVault.load(epoch);
+            if(saved==null)return new JSONObject();
+            if(saved.remainingMillis(System.currentTimeMillis())<=0){sessionVault.clearIf(epoch);return new JSONObject();}
+            attempted[0]=saved;
+            return read(NativeHttp.Route.WORKSPACE,saved.token,null);
+        },response->{
+            if(attempted[0]==null||epoch!=NativeSessionVault.generation()){
+                unverifiedTicket=null;restoreMode=false;busy=false;status="";render();return;
+            }
+            // Validate the fresh workdesk response before installing or displaying the bearer.
+            response.getString("name");response.getJSONArray("modules");
+            if(!acceptTicket(attempted[0])){clear("Сессия истекла. Войдите снова.");return;}
+            unverifiedTicket=null;restoreMode=false;
+            acceptWorkspace(response);
+        },error->{
+            token=null;expireAt=0;main.removeCallbacks(expire);grant=false;sales=false;report=null;resetReadScope();
+            if(epoch!=NativeSessionVault.generation()){
+                unverifiedTicket=null;restoreMode=false;busy=false;status="";render();return;
+            }
+            NativeSessionTicket attemptedTicket=attempted[0];
+            if(code(error)==401||code(error)==403){
+                clear("Сохранённый вход больше недоступен. Войдите снова.");return;
+            }
+            if(attemptedTicket==null||attemptedTicket.remainingMillis(System.currentTimeMillis())<=0){
+                clear(attemptedTicket!=null?"Сессия истекла. Войдите снова.":"Не удалось восстановить вход.");return;
+            }
+            restoreMode=true;unverifiedTicket=attemptedTicket;busy=false;
+            status="Не удалось проверить сохранённый вход. Проверьте подключение и повторите.";
+            render();
+        });
     }
     private boolean active(){
         if(token==null || SystemClock.elapsedRealtime()>=expireAt){clear("Сессия истекла. Войдите снова.");return false;}
@@ -204,20 +265,23 @@ public final class MainActivity extends Activity {
         if(!active())return;
         dismissPopup();
         resetReadScope();String key=token;busy=true;report=null;status="Проверяем доступ…";render();
-        run(()->read(NativeHttp.Route.WORKSPACE,key,null),response->{
-            String label=response.getString("name");JSONArray modules=response.getJSONArray("modules");
-            name=label.trim().isEmpty()?"Сотрудник":label;
-            grant=false;for(int i=0;i<modules.length();i++)if("sales".equals(modules.optString(i)))grant=true;
-            busy=false;status="";
-            if(!grant){sales=false;selected.clear();restaurantNames.clear();}
-            else warmDirectory();
-            if(sales)loadReport();else render();
-        },e->{
-            if(code(e)==401){clear("Сессия истекла. Войдите снова.");return;}
+        run(()->read(NativeHttp.Route.WORKSPACE,key,null),this::acceptWorkspace,e->{
+            if(code(e)==401||code(e)==403){clear("Сохранённый вход больше недоступен. Войдите снова.");return;}
             report=null;grant=false;name="";sales=false;busy=false;selected.clear();restaurantNames.clear();status=signInError(e);render();
         });
     }
+    private void acceptWorkspace(JSONObject response)throws Exception{
+        String label=response.getString("name");JSONArray modules=response.getJSONArray("modules");
+        name=label.trim().isEmpty()?"Сотрудник":label;
+        grant=false;for(int i=0;i<modules.length();i++)if("sales".equals(modules.optString(i)))grant=true;
+        busy=false;status="";
+        if(!grant){sales=false;selected.clear();restaurantNames.clear();}
+        else warmDirectory();
+        if(sales)loadReport();else render();
+    }
     private void clear(String message){
+        if(sessionVault!=null)sessionVault.clear();
+        restoreMode=false;unverifiedTicket=null;
         ++revision;pendingReply=null;resetReadScope();lastDirectoryWarmAt=-DIRECTORY_WARM_GAP_MS;dismissPopup();
         main.removeCallbacks(expire);token=null;expireAt=0;name="";grant=false;sales=false;busy=false;report=null;
         tab=0;category=2;kitchen="all";descending=true;mixChecks=false;selected.clear();restaurantNames.clear();
@@ -225,8 +289,10 @@ public final class MainActivity extends Activity {
         status=message;render();
     }
     private void logout(){
-        String key=token;
-        clear("Выходим…");busy=true;render();
+        String key=token!=null?token:unverifiedTicket==null?null:unverifiedTicket.token;
+        clear("Выходим…");
+        if(key==null){status="Вы вышли из Wokker.";render();return;}
+        busy=true;render();
         run(()->read(NativeHttp.Route.LOGOUT,key,null),response->clear("Вы вышли из Wokker."),
             e->clear("Вы вышли на устройстве. Сервер не подтвердил завершение сессии."));
     }
@@ -445,6 +511,7 @@ public final class MainActivity extends Activity {
         getWindow().setSoftInputMode(token==null?WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE:
             WindowManager.LayoutParams.SOFT_INPUT_ADJUST_UNSPECIFIED);
         if(token==null){
+            if(restoreMode){renderLockedRestore();return;}
             setContentView(new LoginScreen(this).create(busy,status,this::signIn));
             return;
         }
@@ -473,6 +540,20 @@ public final class MainActivity extends Activity {
                 salesDock.setActive(tab);padForDock(body);
             }
         }else{salesFrame=null;salesDock=null;setContentView(root);}
+    }
+    private void renderLockedRestore(){
+        ScrollView root=new ScrollView(this);root.setBackgroundColor(PAPER);root.setFillViewport(true);
+        LinearLayout box=col();box.setGravity(Gravity.CENTER_VERTICAL);box.setPadding(dp(20),dp(16),dp(20),dp(16));
+        brand(box);
+        TextView note=text(status,14,MUTED,false);
+        note.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        add(box,note,16);
+        if(busy)add(box,new ProgressBar(this),10);
+        else{
+            add(box,btn("Повторить проверку",true,this::restoreSession),10);
+            add(box,btn("Войти заново",false,this::logout),8);
+        }
+        root.addView(box);setContentView(root);
     }
     private void padForDock(LinearLayout body){
         int bottom=salesDock!=null&&salesDock.getHeight()>0?salesDock.getHeight()+dp(10):dp(71);

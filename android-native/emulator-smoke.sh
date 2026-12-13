@@ -32,6 +32,10 @@ fixture_pid=$!
 # Rebuild a disposable isolated copy with loopback transport. It is not a distributable artifact.
 mkdir "$w/fixture-app"
 cp -a AndroidManifest.xml build.sh res src "$w/fixture-app/"
+# Only the disposable mock fixture may inspect its encrypted app-private file.
+if [[ "${NATIVE_CI_POSTGRES:-0}" != 1 ]]; then
+  sed -i 's/android:allowBackup="false"/android:allowBackup="false" android:debuggable="true"/' "$w/fixture-app/AndroidManifest.xml"
+fi
 sed -i 's/android:usesCleartextTraffic="false"/android:usesCleartextTraffic="true"/' "$w/fixture-app/AndroidManifest.xml"
 sed -i 's@new NativeHttp();@new NativeHttp(java.net.URI.create("http://127.0.0.1:39147"));@' "$w/fixture-app/src/ru/wokker/nativepilot/MainActivity.java"
 # Optional screenshots: only the disposable loopback/mock build, never the real-backend CI build or deliverable APK.

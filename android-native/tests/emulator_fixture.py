@@ -489,11 +489,15 @@ def run_ui(adb, normal_dock=False):
             shell('am','start','-a','android.intent.action.MAIN','-c','android.intent.category.LAUNCHER',
                   '-f','0x10200000','-n',component)
         def record(name):
+            # Leave the app snapshot before recording: force-stop can return while the launcher
+            # animation is still displaying the previous Activity's image.
+            shell('input','keyevent','3')
+            time.sleep(.9)
             shell('rm','-f',remote)
-            rec=sp.Popen([adb,'shell','screenrecord','--time-limit','4',remote],stdout=sp.DEVNULL,stderr=sp.PIPE)
+            rec=sp.Popen([adb,'shell','screenrecord','--time-limit','10',remote],stdout=sp.DEVNULL,stderr=sp.PIPE)
             try:
                 time.sleep(.65); launch_app()
-                _,errors=rec.communicate(timeout=10)
+                _,errors=rec.communicate(timeout=17)
                 assert rec.returncode==0,errors
                 path=os.path.join(folder, 'android-390-startup-'+name+'.mp4')
                 movie=sp.check_output([adb,'exec-out','cat',remote],timeout=10)
@@ -507,9 +511,9 @@ def run_ui(adb, normal_dock=False):
         def mark_widths(path):
             # Login medallion, not the Android system splash mark in the center
             # or the login button lower down. Brand ink is the only saturated red here.
-            w,h=96,100
+            w,h=96,195
             raw=sp.check_output(['ffmpeg','-v','error','-i',path,'-vf',
-                f'fps=30,format=rgb24,crop={w}:{h}:147:110','-pix_fmt','rgb24','-f','rawvideo','-'],timeout=20)
+                f'fps=30,format=rgb24,crop={w}:{h}:147:53','-pix_fmt','rgb24','-f','rawvideo','-'],timeout=20)
             stride=w*h*3
             widths=[]
             for off in range(0,len(raw)-stride+1,stride):
@@ -534,7 +538,7 @@ def run_ui(adb, normal_dock=False):
             valley=next((i for i,w in enumerate(cold) if i>first and w<=settled+1),-1)
             second=next((i for i,w in enumerate(cold) if i>valley and w>=settled+2),-1)
             assert 0<=first<valley<second and max(cold)-min(cold)>=5, ('Expected two visible Wokker launch beats',settled,cold)
-            shell('input','keyevent','3');record('warm-return')
+            record('warm-return')
 
             shell('settings','put','global','animator_duration_scale','0')
             shell('am','force-stop',package)

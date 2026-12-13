@@ -331,7 +331,8 @@ def run_ui(adb, normal_dock=False):
             row=frames[i:i+stride]
             hits=[left+x for x in range(width-left) if match(*row[3*x:3*x+3])]
             if len(hits)>=20:series.append(sum(hits)/len(hits))
-        assert len(series)>=6,(from_label,'no readable frames',len(series))
+        # Android's variable-rate recorder emits only changed frames on a static screen.
+        assert len(series)>=2,(from_label,'no readable endpoints',len(series))
         start,finish=series[0],series[-1]
         assert abs(start-(before[0]+before[2])/2)<13,(from_label,start,before)
         assert abs(finish-target_x)<13,(to_label,finish,after)

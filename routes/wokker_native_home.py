@@ -30,7 +30,17 @@ def home_access(account):
             operations_admin(account) or "территориальный" in position or "управляющий сменой" in position
         ):
             enabled.add("team")
-    return {"tiles": [key for key in _HOME_ORDER if key in enabled],
+    # Presentation only: an explicit future tile grants no navigation or API.
+    previews = []
+    if staff:
+        previews = [key for key in ("time", "academy") if key in enabled]
+        if role == Role.MANAGER:
+            previews.append("sales")
+            if "time" not in previews:
+                previews.append("time")
+        if " ".join(position.split()) in {"повар холодного цеха", "повар горячего цеха"}:
+            previews.append("schedule")
+    return {"tiles": [key for key in _HOME_ORDER if key in enabled], "preview_tiles": previews,
             "directory": staff, "news": staff, "position": account.get("position") or ""}
 
 

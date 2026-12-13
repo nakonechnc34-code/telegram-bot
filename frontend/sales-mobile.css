@@ -237,11 +237,31 @@ dialog[open]::backdrop{animation:sales-backdrop-fade 210ms ease-out both}
 dialog[open][data-closing]{pointer-events:none}
 dialog[open][data-exiting]{animation:sales-dialog-out 155ms ease-in both}
 dialog[open][data-exiting]::backdrop{animation:sales-backdrop-out 150ms ease-in both}
-@keyframes sales-dialog-in{from{opacity:0;transform:translateY(13px)}to{opacity:1;transform:none}}
-@keyframes sales-dialog-out{from{opacity:1;transform:none}to{opacity:0;transform:translateY(8px)}}
+/* Shared origin is scoped to the opted-in KPI; existing dialogs keep their motion. */
+dialog[open][data-anchor=measure]{animation:none}
+dialog[open][data-anchor=active]{
+  --closed-pose:none;
+  --open-clip:inset(0% round 24px);
+  --closed-clip:var(--detail-clip);
+  animation-duration:340ms;
+}
+dialog[open][data-anchor=active][data-exiting]{
+  animation-duration:var(--exit-duration,260ms);
+  animation-timing-function:cubic-bezier(.45,0,.65,.88);
+  --from-clip:var(--exit-from,var(--open-clip));
+  --from-alpha:var(--exit-alpha,1)
+}
+@keyframes sales-dialog-in{
+  from{opacity:0;transform:var(--closed-pose,translateY(13px));clip-path:var(--closed-clip,none)}
+  to{opacity:1;transform:none;clip-path:var(--open-clip,none)}
+}
+@keyframes sales-dialog-out{
+  from{opacity:var(--from-alpha,1);transform:none;clip-path:var(--from-clip,none)}
+  to{opacity:0;transform:var(--closed-pose,translateY(8px));clip-path:var(--closed-clip,none)}
+}
 @keyframes sales-backdrop-fade{from{opacity:0}to{opacity:1}}
 @keyframes sales-backdrop-out{from{opacity:1}to{opacity:0}}
-@media (prefers-reduced-motion:reduce){nav.tabs .frame::before,#filters .period::before,.mix-switch::after,button,a.link{transition:none!important}dialog[open],dialog[open]::backdrop{animation:none!important}button:not(:disabled,.period button,.tabs button,.mix-switch button):active,a.link:active{transform:none}}
+@media (prefers-reduced-motion:reduce){nav.tabs .frame::before,#filters .period::before,.mix-switch::after,button,a.link{transition:none!important}dialog[open],dialog[open]::backdrop{animation:none!important;opacity:1!important;transform:none!important;clip-path:none!important}button:not(:disabled,.period button,.tabs button,.mix-switch button):active,a.link:active{transform:none}}
 
 /* Approved summary cells: one surface and quiet dividers, unchanged button actions. */
 .metrics{gap:0;border:1px solid var(--line);border-radius:16px;background:var(--paper);box-shadow:0 3px 5px #17233808;padding:10px 1px}

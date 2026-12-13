@@ -60,7 +60,7 @@ class Fixture(BaseHTTPRequestHandler):
                 return
             self.send(200, {'name': 'Демо', 'role': 'manager' if server.orders_enabled else 'hr',
                 'modules': ['sales','orders'] if server.orders_enabled else ['sales'], 'home': {
-                'tiles': ['orders','control','schedule','standards','team','admin'],
+                'tiles': ['orders','control','schedule','standards','team','admin'], 'preview_tiles':['time','academy'],
                 'directory': True, 'news': True, 'position': 'HR'}})
         elif command.startswith('orders/') and server.orders_enabled:
             day = datetime.datetime.now(ZoneInfo('Europe/Moscow')).date().isoformat()
@@ -445,6 +445,19 @@ def run_ui(adb, normal_dock=False):
             assert phases[-1]<.14 and enter and leave, ('Checks dialog motion', enter, leave, phases[-1])
             dock('Сводка')
             print(f'PASS: Checks opens and fades on system Back; intermediate frames (open={enter}, close={leave})')
+            # Interrupt a deliberately slowed entrance and verify the next Back
+            # is not needed to release the dialog or recover the summary.
+            shell('settings','put','global','animator_duration_scale','3')
+            time.sleep(.35)
+            shell('input','tap',str((a+c)//2),str((b+d)//2))
+            time.sleep(.18)
+            shell('input','keyevent','4')
+            lookup('Чеки'); dock('Сводка')
+            shell('settings','put','global','animator_duration_scale','0')
+            time.sleep(.35)
+            tap('Чеки'); lookup('Чеки по ресторанам'); tap('Закрыть')
+            dock('Сводка')
+            print('PASS: Checks Back interruption and reduced-motion reopen keep the original summary')
         finally:
             if rec is not None and rec.poll() is None:rec.kill()
             shell('rm','-f',remote)
@@ -551,8 +564,11 @@ def run_ui(adb, normal_dock=False):
         lookup('Синтетическая новость')
         lookup('Корпоративная система сети ресторанов')
         assert all(n.get('text') not in ('Демо','HR','Админ-панель','Выйти из Wokker') for n in nodes())
-        for tile in ('Заказы','Wokker Control','Расписание','Библиотека стандартов','Моя команда'):
+        for tile in ('Заказы','Wokker Control','Расписание','Библиотека стандартов','Моя команда','Табель','Академия'):
             assert lookup(tile).get('clickable')=='false'
+        tap('Wokker Control'); lookup('Разделы')
+        tap('Моя команда'); lookup('Разделы')
+        tap('Библиотека стандартов'); lookup('Разделы')
         snapshot('android-390-wokker-home')
         tap('Рестораны'); lookup('Демо, 1'); lookup('10:00–21:00'); snapshot('android-390-wokker-directory')
         tap('Профиль'); lookup('Демо'); lookup('HR'); lookup('Выйти из Wokker')

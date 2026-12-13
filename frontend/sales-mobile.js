@@ -32,14 +32,44 @@ document.addEventListener("pointerdown", event=>{
 document.addEventListener("keydown", event=>{
   if (event.key === "Tab" || event.key.startsWith("Arrow")) delete document.documentElement.dataset.salesTouch;
 }, true);
-const hasMotion=()=>!matchMedia("(prefers-reduced-motion: reduce)").matches;
+const reducedMotion=matchMedia("(prefers-reduced-motion: reduce)");
+const hasMotion=()=>!reducedMotion.matches;
 function reveal(node, transient=false){
   if (!hasMotion()) return;
   node.getAnimations().forEach(animation=>animation.cancel());
   node.animate(transient ? [{opacity:.42},{opacity:1}] : [{opacity:.76,transform:"translateY(3px)"},{opacity:1,transform:"translateY(0)"}],
     {duration:transient ? 195 : 230,easing:"cubic-bezier(.22,.71,.24,1)"});
 }
+// Source-relative reveal. Measure the settled box before the first paint,
+// never snapshot report data. Keep the transform inside the modal bounds.
+function showFrom(dialog,source) {
+  delete dialog.dataset.anchor;
+  if (!source?.isConnected || !hasMotion()) {dialog.showModal();return;}
+  const card=source.getBoundingClientRect();
+  if (!card.width || !card.height) {dialog.showModal();return;}
+  dialog.dataset.anchor="measure";
+  dialog.showModal();
+  const box=dialog.getBoundingClientRect();
+  if (!box.width || !box.height) {delete dialog.dataset.anchor;return;}
+  // Clip instead of scaling: text and 44px sorting controls keep their size.
+  const inset=(start,end,size)=>[Math.max(0,Math.min(size-1,start))/size*100,
+    Math.max(0,Math.min(size-1,size-end))/size*100];
+  const [left,right]=inset(card.left-box.left,card.right-box.left,box.width);
+  const [top,bottom]=inset(card.top-box.top,card.bottom-box.top,box.height);
+  dialog.style.setProperty("--detail-clip","inset("+[top,right,bottom,left].map(n=>n+"%").join(" ")+" round 24px)");
+  dialog.dataset.anchor="active";
+}
+function reverseFromCurrent(dialog) {
+  // A fast Back must not jump to the fully opened frame before reversing.
+  const pose=getComputedStyle(dialog), opacity=Number(pose.opacity), clip=pose.clipPath;
+  dialog.style.setProperty("--exit-from",clip);
+  dialog.style.setProperty("--exit-alpha",String(opacity));
+  dialog.style.setProperty("--exit-duration",Math.max(1,Math.round(260*opacity))+"ms");
+}
 const dialogFinishes=new WeakMap();
+reducedMotion.addEventListener("change",()=>{
+  if (!hasMotion()) for(const dialog of document.querySelectorAll("dialog[data-closing]"))dialogFinishes.get(dialog)?.();
+});
 function closeModal(dialog, animate=false) {
   const priorFinish=dialogFinishes.get(dialog);
   if (priorFinish) {
@@ -50,7 +80,6 @@ function closeModal(dialog, animate=false) {
   const finish=()=>{
     if (dialogFinishes.get(dialog)!==finish) return;
     clearTimeout(watchdog);
-    cancelAnimationFrame(frame);
     dialog.removeEventListener("animationend",onAnimation);
     dialogFinishes.delete(dialog);
     delete dialog.dataset.closing;
@@ -60,24 +89,23 @@ function closeModal(dialog, animate=false) {
   const onAnimation=event=>{
     if (event.target===dialog && event.animationName==="sales-dialog-out") finish();
   };
-  // WebKit can postpone the first paint after same-document Back. Let the
-  // actual exit animation finish; the watchdog only covers a stalled engine.
-  const watchdog=setTimeout(finish,650);
+  // WebKit can defer the first animation frame after history traversal.
+  // Begin the CSS transition in this task, never behind a frame callback.
+  // animationend closes normally; the timeout only releases a stalled engine.
+  const watchdog=setTimeout(finish,1500);
   dialogFinishes.set(dialog,finish);
   dialog.addEventListener("animationend",onAnimation);
   dialog.dataset.closing="";
-  const frame=requestAnimationFrame(()=>{
-    if (!hasMotion() || document.visibilityState!=="visible") {finish();return;}
-    dialog.dataset.exiting="";
-  });
+  if (dialog.dataset.anchor==="active") reverseFromCurrent(dialog);
+  dialog.dataset.exiting="";
 }
-function openModal(id) {
+function openModal(id,source) {
   const prior=document.querySelector("dialog[open]");
   if (prior) {
     closeModal(prior);
     history.replaceState(navState(mode,id),"");
   } else history.pushState(navState(mode,id),"");
-  $(id).showModal();
+  showFrom($(id),source);
 }
 function dismiss(id) {
   const dialog=$(id);
@@ -131,11 +159,11 @@ function line(parent, label, value, cls) {
   row.append(el("span", label), el("strong", value, cls));
   parent.append(row);
 }
-function details(title, build) {
+function details(title, build, source) {
   $("detail-title").textContent = title;
   $("detail-content").replaceChildren();
   build($("detail-content"));
-  if (!$("details").open) openModal("details");
+  if (!$("details").open) openModal("details",source);
 }
 function rowButton(title, value, note, action, showChevron = true) {
   const button = el("button", null, "row-button"), label = el("span", null, "row-label");
@@ -184,7 +212,7 @@ function sync() {
   $("restaurant-label").textContent = !selected ? "Все рестораны" :
     selected.length===1 ? (directory.get(selected[0]) || "1 ресторан") : "Выбрано: " + selected.length;
 }
-function comparisonDetails(title, metric, rows, current, previous, formatter, diffFormatter, subtitle, decorate) {
+function comparisonDetails(title, metric, rows, current, previous, formatter, diffFormatter, subtitle, decorate, source) {
   details(title, target => {
     if (subtitle) target.append(el("p",subtitle,"muted comparison-period"));
     if (decorate) decorate(target);
@@ -242,8 +270,7 @@ function comparisonDetails(title, metric, rows, current, previous, formatter, di
       })) append(row.name,row.current?.[metric],row.previous?.[metric]);
     }
     draw(); target.append(table);
-
-  });
+  }, source);
 }
 function liveText(data) {
   const d=periodDates(), live=period === "1d" ? data.live_today : null;
@@ -435,7 +462,7 @@ function showOverview(data) {
     button.addEventListener("click", () => comparisonDetails(label + " по ресторанам",key,
       isDiscount ? monthly?.restaurants : data.comparisons,value,previous,formatter,diffFormatter,
       isDiscount ? monthly ? periodText(monthly.start,monthly.end) + " / " +
-        periodText(monthly.previous_start,monthly.previous_end) + " · Сравнение: " + (monthly.matched ?? 0) + " из " + (monthly.total ?? 0) + " ресторанов" : "Нет завершённых дней для сравнения" : baseline));
+        periodText(monthly.previous_start,monthly.previous_end) + " · Сравнение: " + (monthly.matched ?? 0) + " из " + (monthly.total ?? 0) + " ресторанов" : "Нет завершённых дней для сравнения" : baseline, undefined, key==="checks"?button:null));
     metrics.append(button);
   }
   report.append(metrics);
@@ -719,7 +746,7 @@ function clearReport() {
   $("report").replaceChildren();
   $("detail-content").replaceChildren();
   $("detail-title").textContent = "";
-  if ($("details").open) $("details").close();
+  if ($("details").open) closeModal($("details"));
 }
 async function load(quiet = false, liveOnly = false) {
   if (quiet && (pending || mode === "more" || document.visibilityState !== "visible" || document.querySelector("dialog[open]"))) return;

@@ -89,11 +89,11 @@ for (const width of [320,390]) {
    expect(Math.max(...tileHeights)-Math.min(...tileHeights)).toBeLessThan(1);
    await expect(page.getByText(/Продажи и план|Заказы ресторанов/)).toHaveCount(0);
    await expect(page.locator("#workspace .top a")).toHaveCount(0);
-   await expect(page.getByRole("link",{name:"Все новости",exact:true})).toHaveAttribute("href","/mobile/news");
+   await expect(page.locator("#news a")).toHaveCount(0);
    await expect(page.getByText("Администратор",{exact:true})).toHaveCount(0);
    await expect(page.getByText("Под рукой",{exact:true})).toHaveCount(0);
    await expect(page.getByRole("button",{name:"Выйти",exact:true})).toHaveCount(0);
-   await expect(page.getByRole("link",{name:/Обновили инструкцию/})).toHaveAttribute("href","/mobile/news#record-1");
+   await expect(page.getByRole("button",{name:/Обновили инструкцию/})).toBeDisabled();
    await expect(page.getByText("Черновик",{exact:true})).toHaveCount(0);
    await expect(page.getByRole("link",{name:"Рестораны",exact:true})).toHaveCount(1);
    await expect(page.getByRole("link",{name:"Профиль",exact:true})).toHaveAttribute("href","/mobile/profile");
@@ -102,10 +102,16 @@ for (const width of [320,390]) {
    }
    const responsive=await page.locator("body").evaluate(el=>({width:el.scrollWidth,viewport:innerWidth}));
    expect(responsive.width).toBeLessThanOrEqual(responsive.viewport);
-   const tile=page.getByRole("link",{name:"Библиотека стандартов",exact:true});
+   const tile=page.getByRole("button",{name:/Библиотека стандартов/});
    const tileSize=await tile.boundingBox();expect(tileSize.width).toBeGreaterThanOrEqual(44);expect(tileSize.height).toBeGreaterThanOrEqual(44);
-   await tile.focus();
-   await expect(tile).toBeFocused();
+   await expect(tile).toBeDisabled();
+   await expect(tile).not.toHaveAttribute("href");
+   await tile.evaluate(el=>el.click());
+   await expect(page).toHaveURL(/\/mobile$/);
+   await expect(tile).toHaveCSS("background-color","rgb(240, 238, 242)");
+   const active=page.getByRole("link",{name:"Sales",exact:true});
+   await active.focus();
+   await expect(active).toBeFocused();
    await expect(tile).not.toHaveAttribute("title", /.+/);
    await page.emulateMedia({reducedMotion:"reduce"});
    expect(await tile.evaluate(el=>getComputedStyle(el).transitionDuration)).toBe("0s");
@@ -125,7 +131,7 @@ test("Wokker home hides missing grants and unavailable published news",async ({p
    {profile:true,can_see_team:true,news:[{status:"draft",title:"Неопубликованное"}]});
  await page.goto("/mobile");
  await expect(page.locator("#sections .tile")).toHaveCount(1);
- await expect(page.getByRole("link",{name:"Библиотека стандартов"})).toHaveCount(1);
+ await expect(page.getByRole("button",{name:/Библиотека стандартов/})).toBeDisabled();
  await expect(page.getByRole("link",{name:"Моя команда"})).toHaveCount(0);
  await expect(page.getByRole("link",{name:"Sales"})).toHaveCount(0);
  await expect(page.getByRole("link",{name:"Wokker Control"})).toHaveCount(0);
@@ -138,7 +144,7 @@ test.describe("Wokker iPhone role scoping and mobile-only titles",()=>{
  const roleCases=[
    ["hr",{staff:"/employer",sales:"/sales",orders:"/orders",time:"/timesheet",admin:"/admin"},true,["Sales","Заказы","Wokker Control","Библиотека стандартов","Моя команда","Табель"]],
    ["territory_manager",{staff:"/employer",sales:"/sales",orders:"/orders",schedule:"/schedule"},true,["Sales","Заказы","Wokker Control","Расписание","Библиотека стандартов","Моя команда"]],
-   ["manager",{staff:"/employer",orders:"/orders",schedule:"/schedule",academy:"/academy"},false,["Заказы","Расписание","Библиотека стандартов","Моя команда","Академия"]],
+   ["manager",{staff:"/employer",orders:"/orders",schedule:"/schedule",academy:"/academy"},false,["Sales","Заказы","Расписание","Библиотека стандартов","Моя команда","Табель","Академия"]],
    ["employee",{staff:"/employer"},false,["Библиотека стандартов"]],
    ["other",{},true,["Wokker Control"]],
    ["secret_guest",{},false,[]],
@@ -153,7 +159,23 @@ test.describe("Wokker iPhone role scoping and mobile-only titles",()=>{
      await expect(page.locator("a[href='/admin'],a[href='/employer']")).toHaveCount(0);
      await expect(page.locator("#dock a")).toHaveCount(grants.staff?3:1);
      await expect(page.locator("#workspace .top a")).toHaveCount(0);
+     if (role==="manager"){
+       await expect(page.getByRole("button",{name:/^Sales/})).toBeDisabled();
+       await expect(page.getByRole("button",{name:/^Табель/})).toBeDisabled();
+       await expect(page.getByRole("link",{name:"Заказы",exact:true})).toHaveAttribute("href","/orders");
+     }
      if (role==="secret_guest") await expect(page.locator("#empty")).toBeVisible();
+   });
+ }
+ for (const position of ["Повар холодного цеха","Повар горячего цеха"]){
+   test("future personal schedule stays disabled for "+position,async ({page})=>{
+     await mockHome(page,{position,workdesk_role:"other",connected_modules:{staff:"/employer",academy:"/academy"}},
+       {profile:true,can_see_team:false});
+     await page.goto("/mobile");
+     await expect(page.getByRole("button",{name:/^Расписание/})).toBeDisabled();
+     await expect(page.getByRole("button",{name:/^Академия/})).toBeDisabled();
+     await expect(page.locator("#sections a")).toHaveCount(0);
+     await expect(page.getByRole("link",{name:"Рестораны",exact:true})).toHaveAttribute("href","/mobile/directory");
    });
  }
  test("mobile Orders uses compact title only on the canonical portal document",async ({page})=>{

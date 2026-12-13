@@ -20,6 +20,7 @@ PEERS = [{'name': 'Точка А', 'key': 'a'}, {'name': 'Точка Б', 'key':
 class Fixture(BaseHTTPRequestHandler):
     enabled = False
     refresh_calls = 0
+    overview_calls = 0
     perf = False
     directories = 0
     plans = 0
@@ -51,12 +52,14 @@ class Fixture(BaseHTTPRequestHandler):
                 self.send(200, {'live_today': {'turnover': 65000, 'loaded_at': '15:21', 'date': day,
                     'closed_revision': 'ci-closed-v1', 'channels': [{'type': 'Зал', 'sales': 65000}]}})
                 return
+            type(self).overview_calls += 1
+            by_channel_checks = None if (payload or {}).get('period') == 'yesterday' else 20
             self.send(200, {'has_data': True, 'turnover': 62000, 'previous_turnover': 53000,
                             'live_today': {'turnover': 63000, 'loaded_at': '15:20', 'date': day,
                                            'closed_revision': 'ci-closed-v1', 'channels': [{'type': 'Зал', 'sales': 63000}]},
                             'timeline': [{'label': '13:00', 'actual': 30000, 'previous': 25000},
                                          {'label': '14:00', 'actual': 32000, 'previous': 28000}],
-                            'channels': [{'key': 'hall', 'turnover': 62000, 'previous': 53000, 'checks': 20, 'previous_checks': 19}],
+                            'channels': [{'key': 'hall', 'turnover': 62000, 'previous': 53000, 'checks': by_channel_checks, 'previous_checks': 19}],
                             'comparisons': [{'name': 'Точка А', 'current': {'hall': 62000, 'checks': 20, 'hall_checks': 20},
                                              'previous': {'hall': 53000, 'checks': 19, 'hall_checks': 19}}],
                             'metrics': {'checks': 20, 'avg_check': 3100}})
@@ -98,7 +101,7 @@ class Fixture(BaseHTTPRequestHandler):
             self.send(200, {'directories': type(self).directories, 'plans': type(self).plans})
             return
         if path == '/__fixture_counter':
-            self.send(200, {'calls': type(self).refresh_calls})
+            self.send(200, {'calls': type(self).refresh_calls, 'overview_calls': type(self).overview_calls})
             return
         self.report(path.removeprefix(ROOT + '/'))
 
@@ -182,6 +185,10 @@ def run_ui(adb, normal_dock=False):
     def sign_out():
         tap('Выйти из Wokker'); tap('Выйти'); lookup('Вход для сотрудников')
 
+    def check_reads():
+        with urlopen(f'http://127.0.0.1:{PORT}/__fixture_counter', timeout=3) as response:
+            return json.load(response)['overview_calls']
+
     def dock(active):
         controls = ('Сводка','План','Рейтинг','Ещё')
         state = {n.get('content-desc'): n for n in nodes() if n.get('content-desc') in controls}
@@ -262,9 +269,22 @@ def run_ui(adb, normal_dock=False):
         lookup('К 15:00 МСК'); tap('14:00'); lookup('К 14:00 МСК'); tap('Закрыть')
         tap('К прошлой неделе'); lookup('Сравнение по ресторанам'); tap('Закрыть')
         shell('input','swipe','150','560','150','250','350')
-        tap('Показать чеки по каналам'); lookup('Касса'); tap('Касса'); lookup('Касса по ресторанам')
+        before_checks = check_reads()
+        tap('Показать чеки по каналам'); lookup('Касса'); lookup('20 шт.'); lookup('100%')
+        assert check_reads() == before_checks, 'Switching to known counts caused a full report request'
+        tap('Касса'); lookup('Касса по ресторанам')
         tap('Сравнить товарооборот канала'); lookup('Касса по ресторанам')
         tap('Сравнить чеки канала'); lookup('Касса по ресторанам'); tap('Закрыть')
+        tap('Ещё'); lookup('Аккаунт'); tap('Сводка'); tap('Вчера'); lookup('Товарооборот')
+        shell('input','swipe','150','560','150','250','350')
+        before_checks = check_reads()
+        tap('Показать товарооборот по каналам')
+        tap('Показать чеки по каналам')
+        lookup('Нет данных о числе чеков по каналам.', scroll_login=True)
+        lookup('20 шт.', scroll_login=True)
+        assert not any(n.get('text') == '0 шт.' for n in nodes()), 'Missing channel counts became zero'
+        assert check_reads() == before_checks, 'Switching missing counts caused a full report request'
+        print('PASS: channel toggle uses current snapshot; missing breakdown retains known total without zero')
         tap('Ещё'); lookup('Аккаунт'); tap('Сводка')
         tap('Свои даты'); tap('Предыдущий месяц'); tap('2')
         assert lookup('Применить').get('enabled') == 'false'

@@ -88,10 +88,12 @@ jobs:
         env:
           NATIVE_CI_VISUAL_DIR: ${{ runner.temp }}/native-sales-ui
         run: bash android-native/emulator-smoke.sh
-      - name: Save synthetic screenshots (no APK)
+      - name: Save synthetic screenshots and dialog motion (no APK)
         uses: actions/upload-artifact@v4
         with:
           name: android-sales-synthetic-screens
-          path: ${{ runner.temp }}/native-sales-ui/*.png
+          path: |
+            ${{ runner.temp }}/native-sales-ui/*.png
+            ${{ runner.temp }}/native-sales-ui/*.mp4
           retention-days: 7
           if-no-files-found: error

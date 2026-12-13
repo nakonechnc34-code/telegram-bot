@@ -148,7 +148,7 @@ final class SalesPlans {
         }
     }
     private AlertDialog detailDialog(String name,LinearLayout content){
-        ScrollView scroll=new ScrollView(ui);scroll.setFillViewport(false);scroll.addView(content);
+        ScrollView scroll=SalesDialog.scrollBody(ui);scroll.setFillViewport(false);scroll.addView(content);
         content.setPadding(dp(14),dp(6),dp(14),dp(14));
         AlertDialog dialog=new AlertDialog.Builder(ui).setTitle(name).setView(scroll).setPositiveButton("Закрыть",null).create();
         ui.showSalesDialog(dialog);return dialog;

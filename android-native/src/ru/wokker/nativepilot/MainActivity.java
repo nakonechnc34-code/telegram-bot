@@ -3,7 +3,6 @@ package ru.wokker.nativepilot;
 import android.app.Activity;
 import android.content.res.ColorStateList;
 import android.app.AlertDialog;
-import android.app.DatePickerDialog;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -13,6 +12,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.View;
+import android.view.Window;
 import android.view.WindowManager;
 import android.widget.*;
 import java.text.NumberFormat;
@@ -136,7 +136,14 @@ public final class MainActivity extends Activity {
     private void dismissPopup(){
         AlertDialog current=popup;
         popup=null;
-        if(current!=null)current.dismiss();
+        if(current!=null){
+            // Session/revocation/lifecycle exits must not fade out confidential content.
+            if(current.getWindow()!=null){
+                current.getWindow().setWindowAnimations(0);
+                current.getWindow().getDecorView().setVisibility(View.INVISIBLE);
+            }
+            current.dismiss();
+        }
     }
     private interface Load { JSONObject run() throws Exception; }
     private interface Reply { void use(JSONObject payload) throws Exception; }
@@ -307,7 +314,7 @@ public final class MainActivity extends Activity {
     }
     private void reportFailure(Exception e){
         if(code(e)==401){clear("Сессия истекла. Войдите снова.");return;}
-        if(code(e)==403){++revision;resetReadScope();if(popup!=null)popup.dismiss();sales=false;grant=false;report=null;busy=false;selected.clear();restaurantNames.clear();status="Доступ к Sales больше не предоставлен.";render();return;}
+        if(code(e)==403){++revision;resetReadScope();dismissPopup();sales=false;grant=false;report=null;busy=false;selected.clear();restaurantNames.clear();status="Доступ к Sales больше не предоставлен.";render();return;}
         busy=false;status="Не удалось загрузить данные. Попробуйте ещё раз.";render();
     }
     private void warmRating(){
@@ -773,6 +780,8 @@ public final class MainActivity extends Activity {
         dismissPopup();
         popup=dialog;
         dialog.setOnDismissListener(ignored->{if(popup==dialog)popup=null;});
+        Window window=dialog.getWindow();
+        if(window!=null)SalesDialog.prepare(this,window);
         dialog.show();
     }
     SalesControls.SwitchMotion salesMixMotion(){return mixMotion;}

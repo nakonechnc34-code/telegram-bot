@@ -44,7 +44,7 @@ final class SalesFiltersDialog {
         GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(7));return d;
     }
     private ScrollView scroll(LinearLayout child){
-        ScrollView scroll=new ScrollView(ui);scroll.setFillViewport(false);scroll.addView(child);return scroll;
+        ScrollView scroll=SalesDialog.scrollBody(ui);scroll.setFillViewport(false);scroll.addView(child);return scroll;
     }
     private static String normalize(String s){return s.trim().toLowerCase(RU).replace('ё','е');}
     void restaurants(Map<String,String> directory,Set<String> selected,RestaurantApply onApply){
@@ -128,11 +128,6 @@ final class SalesFiltersDialog {
         content.setFocusableInTouchMode(true);content.requestFocus();
         dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN|WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         ui.showSalesDialog(dialog);
-        if(dialog.getWindow()!=null){
-            GradientDrawable panel=fill(Color.WHITE);panel.setCornerRadius(dp(22));panel.setStroke(dp(1),SalesControls.LINE);
-            dialog.getWindow().setBackgroundDrawable(panel);
-            dialog.getWindow().setLayout(Math.min(dp(420),Math.round(ui.getResources().getDisplayMetrics().widthPixels*.94f)),-2);
-        }
         count.run();
         search.addTextChangedListener(new TextWatcher(){
             public void beforeTextChanged(CharSequence s,int start,int count,int after){}

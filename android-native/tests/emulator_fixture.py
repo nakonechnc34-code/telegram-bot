@@ -371,15 +371,38 @@ def run_ui(adb, normal_dock=False):
             time.sleep(.65)
             shell('input','tap',str((a+c)//2),str((b+d)//2))
             time.sleep(.8)
+            open_png=sp.check_output([adb,'exec-out','screencap','-p'],timeout=5)
             shell('input','keyevent','4')
             _,errors=rec.communicate(timeout=10)
             assert rec.returncode==0,errors
             movie=sp.check_output([adb,'exec-out','cat',remote],timeout=10)
             assert b'ftyp' in movie[:20] and len(movie)>1000
-            with open(os.path.join(folder, 'android-390-checks-dialog-motion.mp4'), 'wb') as output:
+            evidence=os.path.join(folder, 'android-390-checks-dialog-motion.mp4')
+            with open(evidence, 'wb') as output:
                 output.write(movie)
+            # Measure rendered transitions between the settled closed/open poses, not just
+            # accessibility flags or codec frame count. Exclude OS bars and dock.
+            frame_filter='crop=300:620:45:112,scale=90:186,format=gray'
+            command=['ffmpeg','-v','error']
+            output_args=['-pix_fmt','gray','-f','rawvideo','-']
+            opened=sp.check_output(command+['-i','pipe:0','-vf',frame_filter]+output_args,
+                                   input=open_png,timeout=10)
+            raw=sp.check_output(command+['-i',evidence,'-vf',frame_filter+',fps=30']+output_args,timeout=20)
+            stride=90*186
+            frames=[raw[i:i+stride] for i in range(0,len(raw)-stride+1,stride)]
+            assert len(frames)>=8 and len(opened)==stride, 'No readable Checks dialog video'
+            closed=frames[0]
+            changed=[(i,opened[i]-closed[i]) for i in range(stride) if abs(opened[i]-closed[i])>=32]
+            assert len(changed)>=500, 'No visible open Checks dialog'
+            span=sum(diff**2 for _,diff in changed)
+            phases=[sum((frame[i]-closed[i])*diff for i,diff in changed)/span for frame in frames]
+            settled=[i for i,value in enumerate(phases) if value>=.90]
+            assert len(settled)>=3, ('Checks dialog did not settle',max(phases))
+            enter=sum(.12<v<.88 for v in phases[:settled[0]])
+            leave=sum(.12<v<.88 for v in phases[settled[-1]+1:])
+            assert phases[-1]<.14 and enter and leave, ('Checks dialog motion', enter, leave, phases[-1])
             dock('Сводка')
-            print('PASS: recorded Checks opening and system Back on the synthetic Android screen')
+            print(f'PASS: Checks opens and fades on system Back; intermediate frames (open={enter}, close={leave})')
         finally:
             if rec is not None and rec.poll() is None:rec.kill()
             shell('rm','-f',remote)
@@ -496,13 +519,18 @@ def run_ui(adb, normal_dock=False):
         fixture('release')
         lookup('Снять все')
         joined_directory = time.monotonic() - start
+        # Reopen immediately: running unrelated UI checks first can exceed the intentional
+        # 30-second directory cache lifetime on a slower emulator.
+        tap('Отмена')
+        repeat_directory = until_after_tap('Все рестораны', 'Снять все')
+        assert fixture('state')['directories'] == 1, 'Reopening a fresh directory made a duplicate read'
+        compact_directory(); snapshot('android-390-restaurants')
         tap('Отмена'); dock('Сводка'); sales_filters('Сегодня'); snapshot('android-390-overview')
         warm_rating = until_after_tap('Рейтинг', 'Цель на ресторан')
         assert fixture('state')['ratings'] == 1, 'Default Rating did not join the authorized read'
         tap('Сводка'); lookup('К прошлой неделе')
-        repeat_directory = until_after_tap('Все рестораны', 'Снять все')
-        compact_directory(); snapshot('android-390-restaurants')
-        tap('Снять все'); tap('QA Север'); tap('Применить'); lookup('QA Север')
+        # This functional selection may legitimately refresh after cache expiry.
+        tap('Все рестораны'); tap('Снять все'); tap('QA Север'); tap('Применить'); lookup('QA Север')
         amount(63000)
         before_overview = overview_reads()
         cold_plan = until_after_tap('План', 'По выбранным ресторанам', placeholder=True)
@@ -513,7 +541,6 @@ def run_ui(adb, normal_dock=False):
         cold_rating = until_after_tap('Рейтинг', 'Цель на ресторан')
         dock('Рейтинг'); snapshot('android-390-rating')
         counts = fixture('off')
-        assert counts['directories'] == 1, counts
         assert counts['plans'] == 1 and counts['ratings'] == 2, counts
         assert joined_directory < 5.8 and repeat_directory < 5.8, (joined_directory, repeat_directory)
         assert cold_plan >= 5.8 and repeat_plan < 5.8 and repeat_overview < 5.8 and cold_rating >= 5.8 and warm_rating < 5.8, (cold_plan, repeat_plan, repeat_overview, cold_rating, warm_rating)

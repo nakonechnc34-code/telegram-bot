@@ -28,8 +28,10 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import java.util.function.Consumer;
 
 /** Native login presentation only. Account validation and network calls stay in MainActivity. */
 final class LoginScreen {
@@ -41,7 +43,7 @@ final class LoginScreen {
 
     LoginScreen(Context context) {this.context=context;}
 
-    View create(boolean busy,String status,Submit submit) {
+    View create(boolean busy,String status,Submit submit,Consumer<View> launchMark) {
         ScrollView root=new ScrollView(context);
         root.setFillViewport(true);
         root.setClipToPadding(false);
@@ -62,16 +64,8 @@ final class LoginScreen {
         surface.addView(form,placement);
 
         final int seal=compact?62:88;
-        FrameLayout medallion=new FrameLayout(context);
-        medallion.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-        medallion.setBackground(round(0xfff5e3e7,seal/2,0xffeed2d9));
-        medallion.setElevation(dp(2));
-        View inset=new View(context);
-        inset.setBackground(round(0xfffaf0f2,(seal-10)/2,Color.WHITE));
-        medallion.addView(inset,new FrameLayout.LayoutParams(dp(seal-10),dp(seal-10),Gravity.CENTER));
-        ImageView mark=new ImageView(context);
-        mark.setImageResource(R.drawable.wokker_login_mark);
-        medallion.addView(mark,new FrameLayout.LayoutParams(dp(compact?42:57),dp(compact?42:57),Gravity.CENTER));
+        FrameLayout medallion=medallion(seal);
+        launchMark.accept(medallion);
         LinearLayout.LayoutParams centered=new LinearLayout.LayoutParams(dp(seal),dp(seal));
         centered.gravity=Gravity.CENTER_HORIZONTAL;
         form.addView(medallion,centered);
@@ -134,6 +128,49 @@ final class LoginScreen {
         }
         root.requestFocus();
         return root;
+    }
+
+    /** Cold entry while an encrypted session is checked. No credentials or private content here. */
+    View checkingSession(String status,Consumer<View> launchMark){
+        FrameLayout root=new FrameLayout(context);
+        root.setBackground(new Grid());
+        LinearLayout stack=new LinearLayout(context);
+        stack.setOrientation(LinearLayout.VERTICAL);
+        stack.setGravity(Gravity.CENTER_HORIZONTAL);
+        FrameLayout.LayoutParams placement=new FrameLayout.LayoutParams(-1,-2,Gravity.CENTER);
+        placement.leftMargin=dp(24);placement.rightMargin=dp(24);
+        root.addView(stack,placement);
+        FrameLayout mark=medallion(88);
+        stack.addView(mark,new LinearLayout.LayoutParams(dp(88),dp(88)));
+        launchMark.accept(mark);
+        TextView wordmark=label("Wokker",32,INK,true);
+        wordmark.setGravity(Gravity.CENTER_HORIZONTAL);
+        add(stack,wordmark,10);
+        TextView note=label(status,13,MUTED,false);
+        note.setGravity(Gravity.CENTER_HORIZONTAL);
+        note.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        add(stack,note,7);
+        ProgressBar progress=new ProgressBar(context,null,android.R.attr.progressBarStyleSmall);
+        progress.setIndeterminateTintList(ColorStateList.valueOf(ACCENT));
+        progress.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams loader=new LinearLayout.LayoutParams(dp(20),dp(20));
+        loader.topMargin=dp(12);stack.addView(progress,loader);
+        return root;
+    }
+
+    private FrameLayout medallion(int size){
+        FrameLayout seal=new FrameLayout(context);
+        seal.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        seal.setBackground(round(0xfff5e3e7,size/2,0xffeed2d9));
+        seal.setElevation(dp(2));
+        View inset=new View(context);
+        inset.setBackground(round(0xfffaf0f2,(size-10)/2,Color.WHITE));
+        seal.addView(inset,new FrameLayout.LayoutParams(dp(size-10),dp(size-10),Gravity.CENTER));
+        ImageView mark=new ImageView(context);
+        mark.setImageResource(R.drawable.wokker_login_mark);
+        int image=dp(size==62?42:57);
+        seal.addView(mark,new FrameLayout.LayoutParams(image,image,Gravity.CENTER));
+        return seal;
     }
 
     private static boolean isEnter(KeyEvent event) {

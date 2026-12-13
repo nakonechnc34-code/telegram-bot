@@ -67,7 +67,10 @@ class Fixture(BaseHTTPRequestHandler):
                 assert payload.get('period') == '1d' and payload.get('mobile_summary') is True, payload
                 type(self).refresh_calls += 1
                 self.send(200, {'live_today': {'turnover': 65000, 'loaded_at': '15:21', 'date': day,
-                    'closed_revision': 'ci-closed-v1', 'channels': [{'type': 'Зал', 'sales': 65000}]}})
+                    # Update the live figure without making fixture channels disappear mid-navigation.
+                    'closed_revision': 'ci-closed-v1', 'channels': [
+                        {'type': 'Зал', 'sales': 52000}, {'type': 'Доставка', 'sales': 6000},
+                        {'type': 'Приложение', 'sales': 5000}, {'type': 'Киоск', 'sales': 2000}]}})
                 return
             type(self).overview_calls += 1
             prior = (datetime.date.fromisoformat(day) - datetime.timedelta(days=7)).isoformat()

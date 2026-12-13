@@ -7,7 +7,7 @@ import subprocess as sp
 import sys
 import time
 import xml.etree.ElementTree as ET
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 from urllib.request import urlopen
 from zoneinfo import ZoneInfo
@@ -20,6 +20,9 @@ PEERS = [{'name': 'Точка А', 'key': 'a'}, {'name': 'Точка Б', 'key':
 class Fixture(BaseHTTPRequestHandler):
     enabled = False
     refresh_calls = 0
+    perf = False
+    directories = 0
+    plans = 0
 
     def send(self, code, payload):
         data = json.dumps(payload, ensure_ascii=False).encode()
@@ -36,6 +39,9 @@ class Fixture(BaseHTTPRequestHandler):
         if command == 'workspace':
             self.send(200, {'name': 'Демо', 'role': 'hr', 'modules': ['sales']})
         elif command == 'sales/restaurants':
+            if type(self).perf:
+                type(self).directories += 1
+                time.sleep(6)
             self.send(200, {'restaurants': PEERS})
         elif command == 'sales/overview':
             day = datetime.datetime.now(ZoneInfo('Europe/Moscow')).date().isoformat()
@@ -55,10 +61,17 @@ class Fixture(BaseHTTPRequestHandler):
                                              'previous': {'hall': 53000, 'checks': 19, 'hall_checks': 19}}],
                             'metrics': {'checks': 20, 'avg_check': 3100}})
         elif command == 'sales/plans':
+            restaurant = PEERS[0]
+            if type(self).perf:
+                type(self).plans += 1
+                time.sleep(6)
+                keys = (payload or {}).get('restaurant_keys', [])
+                if keys:
+                    restaurant = next(row for row in PEERS if row['key'] == keys[0])
             day = datetime.datetime.now(ZoneInfo('Europe/Moscow')).date().isoformat()
             today = (payload or {}).get('date_from') == day
             self.send(200, {'success': True, 'data': {'intraday': today, 'days': 1, 'hall_configured': True,
-                            'restaurants': [{'key': 'a', 'name': 'Точка А', 'actual': 200, 'plan': 400,
+                            'restaurants': [{**restaurant, 'actual': 200, 'plan': 400,
                                              'actual_days': 1, 'plan_days': 1,
                                              'pace': {'as_of': '13:20', 'history_days': 3, 'actual': 200, 'plan_to_now': 400,
                                                       'hourly_plan': [0]*12 + [200, 200] + [0]*10}}]}})
@@ -75,6 +88,15 @@ class Fixture(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlparse(self.path).path
+        if path == '/__fixture_perf_on':
+            type(self).perf = True
+            type(self).directories = type(self).plans = 0
+            self.send(200, {'ok': True})
+            return
+        if path == '/__fixture_perf_off':
+            type(self).perf = False
+            self.send(200, {'directories': type(self).directories, 'plans': type(self).plans})
+            return
         if path == '/__fixture_counter':
             self.send(200, {'calls': type(self).refresh_calls})
             return
@@ -175,7 +197,34 @@ def run_ui(adb, normal_dock=False):
 
     if normal_dock:
         sign_in('fixture12'); tap('Sales'); lookup('W | Sales'); dock('Сводка')
-        tap('План'); dock('План')
+
+        def fixture(path):
+            with urlopen(f'http://127.0.0.1:{PORT}/__fixture_perf_{path}', timeout=2) as response:
+                return json.load(response)
+
+        def until_after_tap(control, visible):
+            left, top, right, bottom = bounds(lookup(control))
+            start = time.monotonic()
+            shell('input', 'tap', str((left + right) // 2), str((top + bottom) // 2))
+            lookup(visible)
+            return time.monotonic() - start
+
+        assert fixture('on') == {'ok': True}
+        cold_directory = until_after_tap('Все рестораны', 'Снять все')
+        tap('Отмена')
+        repeat_directory = until_after_tap('Все рестораны', 'Снять все')
+        tap('Снять все'); tap('QA Север'); tap('Применить'); lookup('QA Север')
+        cold_plan = until_after_tap('План', 'По выбранным ресторанам')
+        tap('Сводка')
+        repeat_plan = until_after_tap('План', 'По выбранным ресторанам')
+        counts = fixture('off')
+        assert counts['directories'] == 1, counts
+        assert counts['plans'] >= 2, counts
+        assert cold_directory >= 5.8 and repeat_directory < 5.8, (cold_directory, repeat_directory)
+        assert cold_plan >= 5.8 and repeat_plan < 5.8, (cold_plan, repeat_plan)
+        print(f'PASS: 6s delayed fixture cold/repeat directory={cold_directory:.2f}/{repeat_directory:.2f}s '
+              f'plan={cold_plan:.2f}/{repeat_plan:.2f}s (cache hit paints before revalidation)')
+        dock('План')
         tap('Рейтинг'); dock('Рейтинг')
         tap('Ещё'); lookup('Аккаунт'); dock('Ещё')
         assert all(n.get('text') != 'Выйти из Sales' for n in nodes())
@@ -301,6 +350,6 @@ def run_ui(adb, normal_dock=False):
 
 if __name__ == '__main__':
     if sys.argv[1] == 'server':
-        HTTPServer(('127.0.0.1', PORT), Fixture).serve_forever()
+        ThreadingHTTPServer(('127.0.0.1', PORT), Fixture).serve_forever()
     else:
         run_ui(sys.argv[2], sys.argv[1] == 'dock')

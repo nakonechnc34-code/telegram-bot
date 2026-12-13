@@ -1,0 +1,164 @@
+const {test, expect, devices}=require('@playwright/test');
+const fs=require('node:fs');
+const path=require('node:path');
+const frontend=path.resolve(__dirname,'../../frontend');
+const today='2026-12-15',tomorrow='2026-12-16';
+const points=[{key:'tsdm',name:'ЦДМ'},{key:'ocean',name:'Океания'},{key:'kuzi',name:'Кузьминки'}];
+const vendors=[{id:1,name:'Лима'},{id:2,name:'Лидер'},{id:3,name:'Трисфуд'},{id:4,name:'Не назначен ресторану'}];
+const mockHistory={date:today,supplier:1,supplier_name:'Лима',restaurant:'tsdm',restaurant_name:'ЦДМ',status:'sent',positions:1,batch:'active'};
+const catalog=[{sku:'A-104',name:'Томаты',unit:'кг'},{sku:'A-203',name:'Салат айсберг',unit:'шт.'}];
+
+async function app(page, {restaurants=points.slice(0,1),territory=[],holdChoices,history=[mockHistory]}={}){
+ const html=fs.readFileSync(path.join(frontend,'procurement.html'),'utf8').replace('<head>','<head><meta name="wokker-portal" content="orders">')
+   .replace('<section id="login" class="card entry">','<section id="login" class="card entry" hidden>');
+ await page.route(url=>url.pathname==='/orders',r=>r.fulfill({contentType:'text/html; charset=utf-8',body:html}));
+ for(const [suffix,filename,type] of [['css','procurement.css','text/css'],['js','procurement.js','application/javascript']]){
+   await page.route(url=>url.pathname==='/orders.'+suffix,r=>r.fulfill({path:path.join(frontend,filename),contentType:type}));
+ }
+ const calls=[],submitted=[];
+ await page.route('**/api/**',async r=>{
+   const pathname=new URL(r.request().url()).pathname;
+   if(!pathname.startsWith('/api/portal/orders/'))return r.fulfill({status:404,json:{error:'Unexpected route'}});
+   const action=pathname.split('/').pop(),body=r.request().postDataJSON();calls.push({action,body});
+   let data;
+   if(action==='setup')data={restaurants,territory,suppliers:vendors,supplier_access:[],configure:false,today};
+   if(action==='history')data={orders:history,next_offset:null};
+   if(action==='territory_queue')data={orders:[],next_offset:null,metrics:{}};
+   if(action==='supplier_choices'){
+     expect(restaurants.some(r=>r.key===body.restaurant)).toBe(true);
+     if(holdChoices)await holdChoices(body);
+     const id=body.restaurant==='tsdm'?1:body.restaurant==='ocean'&&body.date===today?2:3;
+     data={available:vendors.filter(v=>v.id===id),locked:[],ids:[id]};
+   }
+   if(action==='form'){
+     expect(restaurants.some(r=>r.key===body.restaurant)).toBe(true);
+     data={catalog,quantities:body.batch?{'A-104':'7'}:{},version:1,locked:!!body.batch,submitted:!!body.batch};
+   }
+   if(action==='submit'){
+     submitted.push(body);
+     const p=points.find(p=>p.key===body.restaurant),vendor=vendors.find(v=>v.id===body.supplier);
+     history=[{date:body.date,supplier:vendor.id,supplier_name:vendor.name,restaurant:p.key,restaurant_name:p.name,
+       status:'submitted',positions:Object.keys(body.quantities).length,batch:'saved'},...history];
+     data={ok:true};
+   }
+   if(data===undefined)return r.fulfill({status:404,json:{error:'Unexpected action'}});
+   return r.fulfill({json:{data}});
+ });
+ await page.goto('/orders');
+ return {calls,submitted};
+}
+
+const {defaultBrowserType, ...phone}=devices['iPhone 13'];
+test.describe('iPhone portal Orders',()=>{
+ test.use(phone);
+ test('single restaurant skips the chooser; history details stay read-only',async ({page})=>{
+   const {calls,submitted}=await app(page,{history:[mockHistory,{...mockHistory,date:'2025-12-15',supplier:3,supplier_name:'Трисфуд',status:'cancelled'}]});
+   await expect(page.getByRole('listitem').filter({hasText:'Трисфуд'})).toContainText('15 декабря 2025');
+   await expect(page.getByRole('heading',{name:'Мои заказы',exact:true})).toBeVisible();
+   const row=page.getByRole('listitem').filter({hasText:'Лима'});
+   await expect(row).toContainText('15 декабря · ЦДМ');
+   await expect(row).toContainText('Отправлен');
+   await row.getByRole('button',{name:/Открыть заказ/}).click();
+   await expect(page.getByLabel('Томаты, кг')).toHaveValue('7');
+   await expect(page.getByLabel('Томаты, кг')).toHaveAttribute('readonly','');
+   await expect(page.getByRole('button',{name:'Передать заказ',exact:true})).toHaveCount(0);
+   await page.getByRole('button',{name:'← Мои заказы',exact:true}).click();
+   await page.getByRole('button',{name:'Создать заказ',exact:true}).click();
+   const modal=page.getByRole('dialog',{name:'Новый заказ'});
+   await expect(modal.getByText('ЦДМ',{exact:true})).toBeVisible();
+   await expect(modal.getByRole('button',{name:'Изменить',exact:true})).toHaveCount(0);
+   await expect(modal.getByRole('combobox',{name:'Поставщик'}).locator('option')).toHaveText(['Выбрать поставщика','Лима']);
+   await modal.getByRole('combobox',{name:'Поставщик'}).selectOption('1');
+   await modal.getByRole('button',{name:'Создать',exact:true}).click();
+   await expect(page.getByRole('heading',{name:'Новый заказ',exact:true})).toBeVisible();
+   await expect(page.getByLabel('Томаты, кг')).toHaveValue('');
+   expect(calls.filter(x=>x.action==='form').at(-1).body).toEqual({restaurant:'tsdm',date:today,supplier:1});
+   expect(submitted).toEqual([]);
+ });
+
+ test('assigned points only; racing suppliers and date changes cannot reuse a stale selection or quantities',async ({page})=>{
+   let resolveOld;
+   const oldChoices=new Promise(r=>{resolveOld=r});
+   let first=true;
+   const {calls,submitted}=await app(page,{restaurants:points,holdChoices:async b=>{
+     if(b.restaurant==='tsdm'&&first){first=false;await oldChoices;}
+   }});
+   await page.getByRole('button',{name:'Создать заказ',exact:true}).click();
+   const pick=page.getByRole('dialog',{name:'Выбрать ресторан'});
+   await expect(pick.locator('.mobile-shift-restaurant-list button')).toHaveText(points.map(p=>p.name));
+   await expect(pick.getByRole('combobox',{name:'Поставщик'})).toHaveCount(0);
+   expect(calls.some(x=>x.action==='supplier_choices')).toBe(false);
+   await pick.getByRole('button',{name:'ЦДМ',exact:true}).click();
+   const form=page.getByRole('dialog',{name:'Новый заказ'});
+   await expect(form.getByRole('combobox',{name:'Поставщик'})).toBeDisabled();
+   await expect.poll(()=>calls.some(c=>c.action==='supplier_choices'&&c.body.restaurant==='tsdm')).toBe(true);
+   await form.getByRole('button',{name:'Изменить',exact:true}).click();
+   await pick.getByRole('button',{name:'Океания',exact:true}).click();
+   const supplier=form.getByRole('combobox',{name:'Поставщик'});
+   await expect(form.locator('.mobile-shift-place').getByText('Океания',{exact:true})).toBeVisible();
+   await expect(supplier.locator('option')).toHaveText(['Выбрать поставщика','Лидер']);
+   resolveOld();
+   await expect(supplier.locator('option')).toHaveText(['Выбрать поставщика','Лидер']);
+   await supplier.selectOption('2');
+   await expect(form.getByRole('button',{name:'Создать',exact:true})).toBeEnabled();
+   await form.getByLabel('Дата поставки').fill(tomorrow);
+   await expect(supplier.locator('option')).toHaveText(['Выбрать поставщика','Трисфуд']);
+   await expect(supplier).toHaveValue('');
+   await expect(form.getByRole('button',{name:'Создать',exact:true})).toBeDisabled();
+   await supplier.selectOption('3');
+   await form.getByRole('button',{name:'Создать',exact:true}).click();
+   await expect(page.locator('.shift-context')).toContainText('Океания · поставка 16 декабря');
+   const search=page.getByRole('searchbox',{name:'Поиск по названию или коду'});
+   await search.fill('A-104');
+   await expect(page.getByLabel('Томаты, кг')).toBeVisible();
+   await expect(page.getByLabel('Салат айсберг, шт.')).toBeHidden();
+   await search.fill('');
+   await page.getByLabel('Томаты, кг').fill('2,5');
+   await expect(page.locator('.shift-position-count')).toHaveText('1');
+   for(const width of [390,320]){
+     await page.setViewportSize({width,height:720});
+     const item=page.locator('.shift-item').filter({hasText:'Томаты'});
+     const unit=await item.getByText('кг',{exact:true}).boundingBox();
+     const qty=await page.getByLabel('Томаты, кг').boundingBox();
+     expect(unit.x+unit.width).toBeLessThan(qty.x);
+     expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+     expect((await page.getByRole('button',{name:'Передать заказ'}).boundingBox()).height).toBeGreaterThanOrEqual(44);
+   }
+   await page.getByRole('button',{name:'Изменить',exact:true}).click();
+   await form.getByRole('button',{name:'Изменить',exact:true}).click();
+   await pick.getByRole('button',{name:'Кузьминки',exact:true}).click();
+   await expect(supplier).toHaveValue('');
+   await expect(supplier.locator('option')).toHaveText(['Выбрать поставщика','Трисфуд']);
+   await supplier.selectOption('3');
+   page.once('dialog',async d=>{expect(d.message()).toContain('не сохранены');await d.accept();});
+   await form.getByRole('button',{name:'Создать',exact:true}).click();
+   await expect(page.getByLabel('Томаты, кг')).toHaveValue('');
+   expect(submitted).toEqual([]);
+   await page.getByLabel('Томаты, кг').fill('1');
+   page.once('dialog',async d=>{expect(d.message()).toContain('территориальному управляющему');await d.accept();});
+   await page.getByRole('button',{name:'Передать заказ',exact:true}).click();
+   await expect(page.getByRole('heading',{name:'Мои заказы'})).toBeVisible();
+   expect(submitted).toHaveLength(1);
+   expect(submitted[0]).toMatchObject({restaurant:'kuzi',date:tomorrow,supplier:3,quantities:{'A-104':'1'}});
+   await expect(page.getByRole('listitem').filter({hasText:'Кузьминки'})).toContainText('На согласовании');
+ });
+
+ test('territory-only setup receives the unchanged operations view',async ({page})=>{
+   const {calls}=await app(page,{restaurants:[],territory:[{key:'tsdm',name:'ЦДМ'}],history:[]});
+   await expect(page.getByRole('heading',{name:'Заказы поставщикам',exact:true})).toBeVisible();
+   await expect(page.getByRole('form',{name:'Фильтры заказов'})).toBeVisible();
+   await expect(page.getByRole('button',{name:'Создать заказ',exact:true})).toHaveCount(0);
+   expect(calls.map(c=>c.action)).toEqual(['setup','territory_queue']);
+ });
+});
+
+test('narrow desktop keeps the original one-step restaurant select and history columns',async ({page})=>{
+ await page.setViewportSize({width:480,height:800});
+ await app(page,{restaurants:points});
+ await expect(page.locator('.history-columns')).toHaveCount(1);
+ await page.getByRole('button',{name:'Создать заказ',exact:true}).click();
+ const form=page.getByRole('dialog',{name:'Новый заказ'});
+ await expect(form.getByRole('combobox',{name:'Ресторан',exact:true})).toBeVisible();
+ await expect(form.getByRole('combobox',{name:'Поставщик'}).locator('option')).toHaveText(['Выбрать поставщика','Лима']);
+ await expect(page.getByRole('dialog',{name:'Выбрать ресторан'})).toHaveCount(0);
+});

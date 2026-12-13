@@ -9,7 +9,6 @@ import android.graphics.drawable.StateListDrawable;
 import android.view.Gravity;
 import android.view.View;
 import android.view.accessibility.AccessibilityNodeInfo;
-import android.view.animation.PathInterpolator;
 import android.widget.*;
 import java.util.function.IntConsumer;
 
@@ -38,7 +37,7 @@ final class SalesDock extends FrameLayout {
             button.setGravity(Gravity.CENTER);button.setMinimumHeight(dp(51));button.setPadding(dp(1),dp(4),dp(1),dp(4));
             button.setContentDescription(LABELS[i]);button.setSelected(active==i);button.setFocusable(true);
             button.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
-            button.setOnClickListener(v->select.accept(index));
+            button.setOnClickListener(v->{setActive(index);select.accept(index);});
             StateListDrawable focus=new StateListDrawable();
             focus.addState(new int[]{android.R.attr.state_focused},shape(0x23516074,17,false));
             focus.addState(new int[]{},shape(Color.TRANSPARENT,17,false));button.setBackground(focus);
@@ -91,7 +90,7 @@ final class SalesDock extends FrameLayout {
         if(!isLaidOut()||!ValueAnimator.areAnimatorsEnabled()){indicator.setTranslationX(0f);return;}
         float from=start-indicator.getLeft();indicator.setTranslationX(from);
         slide=ValueAnimator.ofFloat(from,0f);
-        slide.setDuration(300);slide.setInterpolator(new PathInterpolator(.25f,.8f,.25f,1f));
+        slide.setDuration(SalesControls.MOTION_MS);slide.setInterpolator(SalesControls.motionCurve());
         slide.addUpdateListener(animation->indicator.setTranslationX((float)animation.getAnimatedValue()));slide.start();
     }
     @Override protected void onDetachedFromWindow(){

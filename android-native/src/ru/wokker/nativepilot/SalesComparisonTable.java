@@ -92,7 +92,8 @@ final class SalesComparisonTable {
         }
         add(card,summary,7);add(content,card,6);
         LinearLayout head=bar();
-        cell(head,txt("Ресторан",12,MUTED,650,Gravity.START),0);
+        TextView restaurant=txt("Ресторан",12,MUTED,650,Gravity.START);
+        SalesControls.fitSingleLine(restaurant,12);cell(head,restaurant,0);
         sortCurrent=sortControl("Сейчас",false);cell(head,sortCurrent,1);
         cell(head,txt("Было",12,MUTED,650,Gravity.END),2);
         sortDifference=sortControl("Разница",true);cell(head,sortDifference,3);

@@ -1,5 +1,7 @@
 """Synthetic fixtures only. No production host, credentials or signed release artifact."""
+import base64
 import datetime
+import secrets
 import json
 import os
 import re
@@ -14,12 +16,15 @@ from urllib.request import urlopen
 from zoneinfo import ZoneInfo
 
 ROOT = '/api/wokker/native/v1'
-TOKEN = 'wn1.1780000000.' + 'A' * 43
 PORT = 39147
 PEERS = [{'name': 'Точка А', 'key': 'a'}, {'name': 'Точка Б', 'key': 'b'}, {'name': 'QA Север', 'key': 'north'}]
 
 class Fixture(BaseHTTPRequestHandler):
     enabled = False
+    token = None
+    session_ttl = 43200
+    workspace_mode = 200
+    workspace_calls = 0
     refresh_calls = 0
     many_restaurants = False
     overview_calls = 0
@@ -41,10 +46,15 @@ class Fixture(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def report(self, command, payload=None):
-        if not type(self).enabled or self.headers.get('Authorization') != 'Bearer ' + TOKEN:
+        server = type(self)
+        if not server.enabled or not server.token or self.headers.get('Authorization') != 'Bearer ' + server.token:
             self.send(401, {'error': 'unauthorized'})
             return
         if command == 'workspace':
+            server.workspace_calls += 1
+            if server.workspace_mode in (401,403):
+                self.send(server.workspace_mode, {'error': 'fixture_access_denied'})
+                return
             self.send(200, {'name': 'Демо', 'role': 'hr', 'modules': ['sales']})
         elif command == 'sales/restaurants':
             if type(self).perf:
@@ -135,6 +145,21 @@ class Fixture(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlparse(self.path).path
+        if path.startswith('/__fixture_workspace_'):
+            mode = int(path.removeprefix('/__fixture_workspace_'))
+            assert mode in (200,401,403)
+            type(self).workspace_mode = mode
+            self.send(200, {'status': mode})
+            return
+        if path.startswith('/__fixture_session_ttl_'):
+            ttl = int(path.removeprefix('/__fixture_session_ttl_'))
+            assert ttl in (30,43200)
+            type(self).session_ttl = ttl
+            self.send(200, {'ttl': ttl})
+            return
+        if path == '/__fixture_session_state':
+            self.send(200, {'workspace_calls': type(self).workspace_calls, 'enabled': type(self).enabled})
+            return
         if path.startswith('/__fixture_perf_on_'):
             server = type(self)
             server.perf = True
@@ -188,8 +213,10 @@ class Fixture(BaseHTTPRequestHandler):
         elif path != 'login':
             self.report(path, payload)
         elif payload == {'login': 'fixture12', 'password': 'testOnly42'}:
-            type(self).enabled = True
-            self.send(200, {'access_token': TOKEN, 'token_type': 'Bearer', 'expires_in': 43200})
+            server = type(self)
+            server.enabled = True
+            server.token = f'wn1.{int(time.time())}.{secrets.token_urlsafe(32)}'
+            self.send(200, {'access_token': server.token, 'token_type': 'Bearer', 'expires_in': server.session_ttl})
         else:
             self.send(401, {'error': 'invalid_credentials'})
 
@@ -420,24 +447,94 @@ def run_ui(adb, normal_dock=False):
         shell('input','keyevent','3'); shell('am','start','-n','ru.wokker.nativepilot/.MainActivity')
         lookup('W | Sales'); dock('Сводка')
 
-        # CLEAR_TASK destroys the old Activity even when the launcher only backgrounds it.
-        # Do this before the delayed network response returns, then verify the new task.
+        # No privileged view may be shown until a fresh workspace reply after process death.
+        package = 'ru.wokker.nativepilot'
+        component = package + '/.MainActivity'
+
+        def session_fixture(path):
+            with urlopen(f'http://127.0.0.1:{PORT}/__fixture_{path}', timeout=3) as response:
+                return json.load(response)
+
+        def stop():
+            shell('am','force-stop',package)
+
+        def launch():
+            shell('am','start','-a','android.intent.action.MAIN','-c','android.intent.category.LAUNCHER',
+                  '-f','0x10200000','-n',component)
+
+        vault_path = 'no_backup/native-session-v1.bin'
+        def vault_bytes():
+            return sp.check_output([adb,'exec-out','run-as',package,'cat',vault_path],timeout=15)
+
+        def vault_empty():
+            result = sp.run([adb,'shell','run-as',package,'sh','-c',f"'test ! -e {vault_path}'"],timeout=15)
+            assert result.returncode == 0, 'Encrypted token file should be absent'
+
+        blob = vault_bytes()
+        assert len(blob)==91 and blob[:1]==b'\x01' and b'wn1.' not in blob and b'testOnly42' not in blob
+        old_calls = session_fixture('session_state')['workspace_calls']
         sp.check_call([adb,'logcat','-c'], timeout=15)
-        # Refresh the session scope only after the authorized directory TTL has elapsed.
+        # Directory is still delayed when the previous task is replaced.
         time.sleep(31)
         with urlopen(f'http://127.0.0.1:{PORT}/__delay_next_directory', timeout=3) as response:
             assert json.load(response)['ready']
         tap('Все рестораны')
         shell('input','keyevent','3')
-        shell('am','start','-f','0x10008000','-n','ru.wokker.nativepilot/.MainActivity')
-        lookup('Вход для сотрудников')
+        shell('am','start','-f','0x10008000','-n',component)
+        lookup('Разделы'); lookup('Sales')
+        assert session_fixture('session_state')['workspace_calls'] > old_calls
         time.sleep(9)
-        lookup('Вход для сотрудников')
-        shell('input','keyevent','4')
-        shell('am','start','-n','ru.wokker.nativepilot/.MainActivity')
-        lookup('Вход для сотрудников')
+        lookup('Разделы'); assert all(n.get('text') != 'Снять все' for n in nodes())
+
+        # Force-stop is a true process restart and must still revalidate before portal access.
+        old_calls = session_fixture('session_state')['workspace_calls']
+        stop(); launch(); lookup('Разделы'); lookup('Sales')
+        assert session_fixture('session_state')['workspace_calls'] > old_calls
+
+        # No connection: the locked recovery screen only offers retry or forget.
+        stop()
+        sp.check_call([adb,'reverse','--remove',f'tcp:{PORT}'],timeout=15)
+        try:
+            launch(); lookup('Повторить проверку')
+            assert all(n.get('text') not in ('Sales','Товарооборот','Вход для сотрудников') for n in nodes())
+        finally:
+            sp.check_call([adb,'reverse',f'tcp:{PORT}',f'tcp:{PORT}'],timeout=15)
+        tap('Повторить проверку'); lookup('Разделы'); lookup('Sales')
+        print('PASS: encrypted restart, fresh workspace and locked offline retry')
+
+        for denied in (401,403):
+            assert session_fixture(f'workspace_{denied}')['status'] == denied
+            stop(); launch(); lookup('Вход для сотрудников')
+            vault_empty()
+            session_fixture('workspace_200')
+            sign_in('fixture12'); lookup('Sales')
+        print('PASS: restore denial 401/403 wipes saved access')
+
+        # GCM authentication fails on a size-preserving edited record before the server sees it.
+        old_calls = session_fixture('session_state')['workspace_calls']
+        blob = vault_bytes()
+        changed = base64.b64encode(blob[:-1]+bytes([blob[-1]^1])).decode('ascii')
+        stop()
+        shell('run-as',package,'sh','-c',f"'printf %s {changed} | base64 -d > {vault_path}'")
+        launch(); lookup('Вход для сотрудников')
+        vault_empty()
+        assert session_fixture('session_state')['workspace_calls'] == old_calls
+
+        session_fixture('session_ttl_30')
+        sign_in('fixture12'); lookup('Sales'); stop()
+        old_calls = session_fixture('session_state')['workspace_calls']
+        time.sleep(31)
+        launch(); lookup('Вход для сотрудников'); vault_empty()
+        assert session_fixture('session_state')['workspace_calls'] == old_calls
+        session_fixture('session_ttl_43200')
+        sign_in('fixture12'); lookup('Sales')
+        sign_out(); vault_empty()
+        assert session_fixture('session_state')['enabled'] is False
+        stop(); launch(); lookup('Вход для сотрудников')
         logs = sp.check_output([adb,'logcat','-d','-b','main','-b','crash','AndroidRuntime:E','*:S'], timeout=20).decode(errors='replace')
         assert 'FATAL EXCEPTION' not in logs and 'WindowLeaked' not in logs, logs
+        print('PASS: authenticated encryption, expiry without contacting server and logout revocation')
+
         with urlopen(f'http://127.0.0.1:{PORT}/__fixture_many_restaurants', timeout=3) as response:
             assert json.load(response)['ready']
         sign_in('fixture12'); tap('Sales'); tap('План'); lookup('По компании')

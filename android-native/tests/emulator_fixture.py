@@ -39,7 +39,7 @@ class Fixture(BaseHTTPRequestHandler):
         elif command == 'sales/restaurants':
             if type(self).slow_directory:
                 type(self).slow_directory = False
-                time.sleep(5)
+                time.sleep(8)
             self.send(200, {'restaurants': PEERS})
         elif command == 'sales/overview':
             day = datetime.datetime.now(ZoneInfo('Europe/Moscow')).date().isoformat()
@@ -197,24 +197,21 @@ def run_ui(adb, normal_dock=False):
         shell('input','keyevent','3'); shell('am','start','-n','ru.wokker.nativepilot/.MainActivity')
         lookup('W | Sales'); dock('Сводка')
 
-        # Android developer setting destroys a stopped Activity without killing the process.
-        # A late network reply must neither attach a dialog nor render the destroyed Activity.
+        # CLEAR_TASK destroys the old Activity even when the launcher only backgrounds it.
+        # Do this before the delayed network response returns, then verify the new task.
         sp.check_call([adb,'logcat','-c'], timeout=15)
         with urlopen(f'http://127.0.0.1:{PORT}/__delay_next_directory', timeout=3) as response:
             assert json.load(response)['ready']
-        try:
-            shell('settings','put','global','always_finish_activities','1')
-            tap('Все рестораны')
-            shell('input','keyevent','3')
-            time.sleep(6)
-        finally:
-            shell('settings','put','global','always_finish_activities','0')
-        shell('am','start','-n','ru.wokker.nativepilot/.MainActivity')
+        tap('Все рестораны')
+        shell('input','keyevent','3')
+        shell('am','start','--activity-new-task','--activity-clear-task','-n','ru.wokker.nativepilot/.MainActivity')
+        lookup('Вход для сотрудников')
+        time.sleep(9)
         lookup('Вход для сотрудников')
         shell('input','keyevent','4')
         shell('am','start','-n','ru.wokker.nativepilot/.MainActivity')
         lookup('Вход для сотрудников')
-        logs = sp.check_output([adb,'logcat','-d','-b','crash'], timeout=20).decode(errors='replace')
+        logs = sp.check_output([adb,'logcat','-d','-b','main','-b','crash','AndroidRuntime:E','*:S'], timeout=20).decode(errors='replace')
         assert 'FATAL EXCEPTION' not in logs and 'WindowLeaked' not in logs, logs
         sign_in('fixture12'); sign_out()
         print('PASS: Back from graph/Sales/Wokker, Home, Activity destruction during delayed response and relaunch')

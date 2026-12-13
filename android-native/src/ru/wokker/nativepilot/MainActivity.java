@@ -40,7 +40,9 @@ public final class MainActivity extends Activity {
     private final ThreadPoolExecutor directoryReads=new ThreadPoolExecutor(
         2,2,15,TimeUnit.SECONDS,new ArrayBlockingQueue<>(1),new ThreadPoolExecutor.DiscardOldestPolicy());
     private static final long DIRECTORY_WARM_GAP_MS=30_000;
-    private final SalesReadCache<JSONObject> reports=new SalesReadCache<>(6,30_000);
+    // Only exact reports from the verified session can be shown, never another filter.
+    private static final long REPORT_DISPLAY_MAX_AGE_MS=300_000;
+    private final SalesReadCache<JSONObject> reports=new SalesReadCache<>(8,REPORT_DISPLAY_MAX_AGE_MS);
     private final SalesReadCache<Map<String,String>> directories=new SalesReadCache<>(1,30_000);
     private volatile long readsScope;
     private boolean directoryLoading;
@@ -61,6 +63,9 @@ public final class MainActivity extends Activity {
     private FrameLayout salesFrame;
     private SalesDock salesDock;
     private int revision, tab, category=2;
+    private long salesPeriodStarted;
+    private int salesPeriodTab=-1;
+    private float salesPeriodStart=-1;
     private JSONObject report;
     private AlertDialog popup;
     private Runnable pendingReply;
@@ -227,7 +232,9 @@ public final class MainActivity extends Activity {
         if(code(e)==403){++revision;resetReadScope();if(popup!=null)popup.dismiss();sales=false;grant=false;report=null;busy=false;selected.clear();restaurantNames.clear();status="Доступ к Sales больше не предоставлен.";render();return;}
         busy=false;status="Не удалось загрузить данные. Попробуйте ещё раз.";render();
     }
-    private void loadReport(){
+    private void loadReport(){loadReport(false);}
+    private void loadReport(boolean keepPosition){
+        final int offset=keepPosition&&salesScrollView!=null?salesScrollView.getScrollY():0;
         if(!active()||!grant)return;
         if(tab==3){++revision;currentReportKey=null;report=null;busy=false;status="";render();return;}
         NativeHttp.Route endpoint=tab==0?NativeHttp.Route.OVERVIEW:tab==1?NativeHttp.Route.PLANS:NativeHttp.Route.RATING;
@@ -235,20 +242,31 @@ public final class MainActivity extends Activity {
         try{input=new JSONObject(PilotFilters.payload(endpoint,periods[tab],today,new TreeSet<>(selected),kitchen,category));}
         catch(IllegalArgumentException e){report=null;currentReportKey=null;reportFailure(e);return;}
         String signature=reportCacheKey(endpoint,today,input);
-        SalesReadCache.Entry<JSONObject> cached=reports.get(signature,SystemClock.elapsedRealtime());
+        long now=SystemClock.elapsedRealtime();
+        SalesReadCache.Entry<JSONObject> cached=reports.get(signature,now);
         currentReportKey=signature;
         report=cached==null?null:cached.value;
         latestReportAt=cached==null?0:cached.at;
-        busy=cached==null;status=cached==null?"Загружаем данные…":"Обновляем отчёт…";render();
+        busy=cached==null;status="";
+        if(keepPosition)renderKeepingPosition();else render();
+        if(cached!=null&&now-cached.at<REFRESH_MAX_AGE_MS){
+            // A previous tab's delayed reply must not replace this exact cached report.
+            ++revision;pendingReply=null;
+            return;
+        }
+        // While showing cached numbers, the timed refresh must not launch a second read.
+        refreshRevision=revision+1;
         runReport(()->read(endpoint,key,input),body->{
+            refreshRevision=-1;
             if(body.has("success")&&!body.optBoolean("success"))throw new IllegalStateException();
             // A full result replaces only this exact report; lightweight refresh never enters this path.
             if(!today.equals(LocalDate.now(PilotFilters.MSK))){loadReport();return;}
             report=endpoint==NativeHttp.Route.PLANS ? body.getJSONObject("data") : body;
             latestReportAt=SystemClock.elapsedRealtime();storeReport(signature,report,latestReportAt);
             busy=false;status="";
-            if(cached==null)render();else renderKeepingPosition();
+            if(cached==null){render();if(keepPosition)restoreSalesPosition(offset);}else renderKeepingPosition();
         },error->{
+            refreshRevision=-1;
             if(cached==null||code(error)==401||code(error)==403){reportFailure(error);return;}
             if(reports.get(signature,SystemClock.elapsedRealtime())==null){report=null;reportFailure(error);return;}
             busy=false;status="Не удалось обновить отчёт. Показаны последние данные.";renderKeepingPosition();
@@ -289,7 +307,7 @@ public final class MainActivity extends Activity {
                 report=new JSONObject(previous.toString()).put("live_today",next);
             }else report=endpoint==NativeHttp.Route.PLANS?result.getJSONObject("data"):result;
             latestReportAt=SystemClock.elapsedRealtime();
-            if(!light)storeReport(previousKey,report,latestReportAt);
+            storeReport(previousKey,report,latestReportAt);
             status="";renderKeepingPosition();
         },error->{
             refreshRevision=-1;
@@ -299,7 +317,10 @@ public final class MainActivity extends Activity {
     }
     private void renderKeepingPosition(){
         int offset=salesScrollView==null?0:salesScrollView.getScrollY();
-        render();ScrollView replacement=salesScrollView;
+        render();restoreSalesPosition(offset);
+    }
+    private void restoreSalesPosition(int offset){
+        ScrollView replacement=salesScrollView;
         if(replacement!=null)replacement.post(()->{if(replacement==salesScrollView)replacement.scrollTo(0,offset);});
     }
     private void warmDirectory(){
@@ -401,7 +422,7 @@ public final class MainActivity extends Activity {
     private Button btn(String label,boolean on,Runnable action){
         Button b=new Button(this);b.setAllCaps(false);b.setMinHeight(dp(44));b.setMinimumHeight(dp(44));
         b.setMinWidth(0);b.setMinimumWidth(0);b.setTextSize(13);b.setText(label);b.setTextColor(on?RED:INK);
-        b.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x16932435),shape(on?TINT:WHITE,11),null));
+        b.setStateListAnimator(null);new SalesControls(this).actionStyle(b,on?TINT:WHITE,LINE,11);
         b.setPadding(dp(4),dp(5),dp(4),dp(5));b.setOnClickListener(v->action.run());return b;
     }
     private void buttons(LinearLayout parent,int top,Button... all){
@@ -479,8 +500,16 @@ public final class MainActivity extends Activity {
             label(item,"Права и рестораны назначает администратор WOKKER.",13,7,false);
             add(item,btn("Вернуться на портал",false,this::home),7);add(body,item,14);return;}
         SalesControls polished=new SalesControls(this);
-        add(body,polished.segments(PilotFilters.PERIOD_LABELS,periods[tab].period,false,index->{
-            if(periods[tab].period!=index){periods[tab].period=index;loadReport();}
+        add(body,polished.periods(PilotFilters.PERIOD_LABELS,periods[tab].period,salesPeriodTab==tab?salesPeriodStart:-1,salesPeriodStarted,index->{
+            if(periods[tab].period!=index){
+                long now=SystemClock.uptimeMillis();
+                int from=periods[tab].period;
+                if(salesPeriodTab==tab&&salesPeriodStart>=0&&from<4&&now-salesPeriodStarted<SalesControls.periodDuration()&&android.animation.ValueAnimator.areAnimatorsEnabled()){
+                    float elapsed=(now-salesPeriodStarted)/(float)SalesControls.periodDuration();
+                    salesPeriodStart+=(from-salesPeriodStart)*new android.view.animation.PathInterpolator(.22f,.71f,.24f,1f).getInterpolation(elapsed);
+                }else salesPeriodStart=from<4?from:-1;
+                salesPeriodTab=tab;salesPeriodStarted=now;periods[tab].period=index;loadReport(true);
+            }
         }),7);
         add(body,polished.filters((directoryRequestedTab==tab)?"Загружаем рестораны…":restaurantsLabel(),(directoryRequestedTab==tab),periods[tab].period==4,this::directory,this::dates),8);
         if(periods[tab].period==4)label(body,periods[tab].from.equals(periods[tab].to)?DATE.format(periods[tab].from):DATE.format(periods[tab].from)+" — "+DATE.format(periods[tab].to),12,5,false);
@@ -490,7 +519,7 @@ public final class MainActivity extends Activity {
         if(tab==2)add(body,polished.categories(PilotFilters.CATEGORIES,category,index->{
             if(index!=category){category=index;loadReport();}
         }),7);
-        if(busy){add(body,new ProgressBar(this),9);return;}
+        if(busy){add(body,new SalesLoading(this,tab,"Загружаем данные…"),9);return;}
         if(report==null){add(body,btn("Повторить загрузку",false,this::loadReport),8);return;}
         if(tab==0)new SalesOverview(this,report,periods[0],!selected.isEmpty(),mixChecks).draw(body);else if(tab==1)plans(body);else rating(body);
     }
@@ -547,8 +576,7 @@ public final class MainActivity extends Activity {
         orderButton.setMinimumHeight(dp(44));orderButton.setMinHeight(dp(44));
         orderButton.setPadding(dp(7),0,0,0);
         orderButton.setStateListAnimator(null);
-        orderButton.setBackground(new android.graphics.drawable.RippleDrawable(
-            ColorStateList.valueOf(0x16932435),null,shape(WHITE,5)));
+        new SalesControls(this).actionStyle(orderButton,WHITE,0,5);
         orderButton.setContentDescription(descending?"Продано, от большего к меньшему":"Продано, от меньшего к большему");
         orderButton.setEnabled(!listing.isEmpty());
         orderButton.setOnClickListener(v->{descending=!descending;renderKeepingPosition();});

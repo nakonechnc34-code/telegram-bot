@@ -160,9 +160,14 @@ final class SalesOverview {
         String displayed=range.period==0&&now==null&&!"avg_check".equals(key)?"Нет данных":format(now,kind);
         TextView value=kpiLine(displayed,Math.max(15,Math.min(20,Math.round(ui.getResources().getConfiguration().screenWidthDp*.046f))),INK,true);
         add(card,title,0);add(card,value,3);
-        String caption=now==null||before==null?"Нет сравнения":now.doubleValue()==before.doubleValue()?"Без изменений":delta(now,before,kind);
+        boolean comparable=now!=null&&before!=null;
+        boolean unchanged=comparable&&now.doubleValue()==before.doubleValue();
+        String caption=!comparable?"Нет сравнения":unchanged?"Без изменений":delta(now,before,kind);
         int color=now==null||before==null||kind.equals("%")?MUTED:now>before?GREEN:now<before?RED:MUTED;
-        add(card,kpiLine(caption,12,color,true),3);
+        TextView note=kpiLine(caption,12,color,true);
+        // Keep values and numeric deltas on one line; let a verbal status wrap at large font scales.
+        if(!comparable||unchanged)note.setMaxLines(2);
+        add(card,note,3);
         if(android.os.Build.VERSION.SDK_INT>=30)card.setStateDescription(displayed+", "+caption);
         touch(card,label,()->compare(label+" по ресторанам",key,all,now,before,kind,subtitle,key.equals("checks")?card:null));
         if(host.getChildCount()>0){View divider=new View(ui);divider.setBackgroundColor(LINE);

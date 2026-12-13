@@ -487,7 +487,7 @@ public final class MainActivity extends Activity {
         if(tab==1)add(body,polished.plan("hall".equals(kitchen),index->{
             String next=index==1?"hall":"all";if(!next.equals(kitchen)){kitchen=next;loadReport();}
         }),6);
-        if(tab==2)add(body,polished.segments(PilotFilters.CATEGORIES,category,false,index->{
+        if(tab==2)add(body,polished.categories(PilotFilters.CATEGORIES,category,index->{
             if(index!=category){category=index;loadReport();}
         }),7);
         if(busy){add(body,new ProgressBar(this),9);return;}

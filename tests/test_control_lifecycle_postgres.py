@@ -505,7 +505,15 @@ def test_audit_correction_lifecycle():
                 assert {"lifecycle-a","lifecycle-b"} <= keys
                 assert not keys & {"lifecycle-closed","lifecycle-office"}
                 assert legacy_template["id"] in {r["id"] for r in catalog["templates"]}
-                assert all(r["category"]!="mystery_guest" for r in catalog["templates"])
+                mystery_template = next(r for r in catalog["templates"] if r["id"]==gt["id"])
+                assert mystery_template["category"]=="mystery_guest"
+                staff_mystery = await call(control.self_start_check,self_path,specialist_token,
+                    {"restaurant_key":"lifecycle-b","template_id":gt["id"],"version":mystery_template["version"]},201)
+                staff_mystery_id = staff_mystery["check"]["id"]
+                assert await conn.fetchval("SELECT guest_id IS NULL AND self_started_by=981009 FROM control_checks WHERE id=$1",staff_mystery_id)
+                await call(control.check_draft,"checks/draft",tokens["guest"],{"id":staff_mystery_id},404)
+                guest_after_staff = await call(control.list_checks,"checks",tokens["guest"],{})
+                assert staff_mystery_id not in {r["id"] for r in guest_after_staff["checks"]}
                 body = {"restaurant_key":"lifecycle-b","template_id":legacy_template["id"],"version":legacy_template["version"]}
                 result = await call(control.self_start_check,self_path,specialist_token,body,201)
                 own_id = result["check"]["id"]

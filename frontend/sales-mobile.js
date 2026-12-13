@@ -48,20 +48,21 @@ function closeModal(dialog, animate=false) {
   }
   if (!animate || !hasMotion() || document.visibilityState!=="visible") {dialog.close();return;}
   const finish=()=>{
-    clearTimeout(timer);
-    dialog.removeEventListener("animationend",onAnimation);
+    if (dialogFinishes.get(dialog)!==finish) return;
+    clearTimeout(watchdog);
     dialogFinishes.delete(dialog);
     delete dialog.dataset.closing;
     if (dialog.open) dialog.close();
   };
-  const onAnimation=event=>{
-    if (event.target===dialog && event.animationName==="sales-dialog-out") finish();
-  };
-  // Native dialog remains modal during the short exit; never depend on an animation event.
-  const timer=setTimeout(finish,230);
+  // WebKit can postpone the first paint after same-document Back. Let the
+  // actual exit animation finish; the watchdog only covers a stalled engine.
+  const watchdog=setTimeout(finish,650);
   dialogFinishes.set(dialog,finish);
-  dialog.addEventListener("animationend",onAnimation);
   dialog.dataset.closing="";
+  const exit=dialog.getAnimations().find(animation=>
+    animation.animationName==="sales-dialog-out" && animation.effect?.target===dialog);
+  if (!exit) {finish();return;}
+  exit.finished.then(finish,finish);
 }
 function openModal(id) {
   const prior=document.querySelector("dialog[open]");

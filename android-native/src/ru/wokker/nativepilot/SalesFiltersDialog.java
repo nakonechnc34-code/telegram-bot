@@ -159,8 +159,12 @@ final class SalesFiltersDialog {
     private void flat(Button key,int color,android.graphics.drawable.Drawable background){
         key.setStateListAnimator(null);
         key.setTextColor(color);
-        key.setBackground(new android.graphics.drawable.RippleDrawable(
-            ColorStateList.valueOf(0x21932435),background,fill(Color.WHITE)));
+        android.graphics.drawable.StateListDrawable states=new android.graphics.drawable.StateListDrawable();
+        GradientDrawable focus=fill(Color.TRANSPARENT);focus.setStroke(dp(1),RED);
+        states.addState(new int[]{android.R.attr.state_focused},background==null?focus:
+            new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[]{background.getConstantState().newDrawable(),focus}));
+        states.addState(new int[]{},background==null?fill(Color.TRANSPARENT):background);
+        key.setBackground(states);SalesControls.press(key);
     }
     void calendar(LocalDate now,LocalDate min,LocalDate start,LocalDate end,RangeApply onApply){
         Dates d=new Dates(now,min,start,end);
@@ -230,7 +234,8 @@ final class SalesFiltersDialog {
         ui.showSalesDialog(popup);
         for(int button:new int[]{AlertDialog.BUTTON_NEGATIVE,AlertDialog.BUTTON_POSITIVE}){
             Button action=popup.getButton(button);
-            action.setAllCaps(false);
+            action.setAllCaps(false);action.setStateListAnimator(null);
+            new SalesControls(ui).actionStyle(action,Color.TRANSPARENT,0,10);
             action.setTextColor(new ColorStateList(new int[][]{new int[]{-android.R.attr.state_enabled},new int[]{}},
                 new int[]{MUTED,button==AlertDialog.BUTTON_POSITIVE?RED:INK}));
         }

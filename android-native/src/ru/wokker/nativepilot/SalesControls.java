@@ -48,6 +48,10 @@ final class SalesControls {
         });
     }
     // Touch feedback is a short scale, not the platform's red surface flash.
+    static long periodDuration(){
+        float scale=Build.VERSION.SDK_INT>=33?android.animation.ValueAnimator.getDurationScale():1f;
+        return Math.max(1,Math.round(300*scale));
+    }
     static void press(View view){
         view.setOnTouchListener((v,event)->{
             int action=event.getActionMasked();
@@ -132,7 +136,7 @@ final class SalesControls {
             super.onDraw(canvas);
             if(target<0||target>=count)return;
             float fraction=started>0&&initial>=0&&android.animation.ValueAnimator.areAnimatorsEnabled()
-                ?Math.min(1,(android.os.SystemClock.uptimeMillis()-started)/300f):1f;
+                ?Math.min(1,(android.os.SystemClock.uptimeMillis()-started)/(float)periodDuration()):1f;
             float position=initial>=0?initial+(target-initial)*easing.getInterpolation(fraction):target;
             float inset=dp(3),gap=dp(2),width=(getWidth()-2*inset-(count-1)*gap)/count;
             float x=inset+position*(width+gap);

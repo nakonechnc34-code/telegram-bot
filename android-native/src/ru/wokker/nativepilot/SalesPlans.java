@@ -120,7 +120,7 @@ final class SalesPlans {
         add(card,progress,4);line(card,percent(ratio)+" плана",difference==null?"":signed(difference),tone(ratio));
     }
     private void tappable(LinearLayout panel,String label,Runnable open){
-        panel.setContentDescription(label);panel.setFocusable(true);panel.setOnClickListener(v->open.run());
+        panel.setContentDescription(label);panel.setFocusable(true);SalesControls.press(panel);panel.setOnClickListener(v->open.run());
     }
     void draw(LinearLayout body){
         if(points.isEmpty()){add(body,text("Нет данных по ресторанам за выбранный период.",14,MUTED,false),9);return;}

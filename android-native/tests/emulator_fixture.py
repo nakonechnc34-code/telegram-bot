@@ -469,6 +469,8 @@ def run_ui(adb, normal_dock=False):
         amount(62000)
     else:
         amount(63000); snapshot('android-320-overview')
+        for period in ('Вчера', '7 дней', '30 дней', 'Сегодня'):
+            tap(period); sales_filters(period); amount(63000 if period == 'Сегодня' else 62000)
         tap('Открыть график товарооборота'); lookup('Оборот нарастающим итогом')
         lookup('К 15:00 МСК'); tap('14:00'); lookup('К 14:00 МСК')
         assert lookup('14:00').get('selected') == 'true'

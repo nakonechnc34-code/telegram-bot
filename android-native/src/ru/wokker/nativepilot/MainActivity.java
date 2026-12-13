@@ -422,7 +422,7 @@ public final class MainActivity extends Activity {
     private Button btn(String label,boolean on,Runnable action){
         Button b=new Button(this);b.setAllCaps(false);b.setMinHeight(dp(44));b.setMinimumHeight(dp(44));
         b.setMinWidth(0);b.setMinimumWidth(0);b.setTextSize(13);b.setText(label);b.setTextColor(on?RED:INK);
-        b.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x16932435),shape(on?TINT:WHITE,11),null));
+        b.setStateListAnimator(null);new SalesControls(this).actionStyle(b,on?TINT:WHITE,LINE,11);
         b.setPadding(dp(4),dp(5),dp(4),dp(5));b.setOnClickListener(v->action.run());return b;
     }
     private void buttons(LinearLayout parent,int top,Button... all){
@@ -504,8 +504,8 @@ public final class MainActivity extends Activity {
             if(periods[tab].period!=index){
                 long now=SystemClock.uptimeMillis();
                 int from=periods[tab].period;
-                if(salesPeriodTab==tab&&salesPeriodStart>=0&&from<4&&now-salesPeriodStarted<300&&android.animation.ValueAnimator.areAnimatorsEnabled()){
-                    float elapsed=(now-salesPeriodStarted)/300f;
+                if(salesPeriodTab==tab&&salesPeriodStart>=0&&from<4&&now-salesPeriodStarted<SalesControls.periodDuration()&&android.animation.ValueAnimator.areAnimatorsEnabled()){
+                    float elapsed=(now-salesPeriodStarted)/(float)SalesControls.periodDuration();
                     salesPeriodStart+=(from-salesPeriodStart)*new android.view.animation.PathInterpolator(.22f,.71f,.24f,1f).getInterpolation(elapsed);
                 }else salesPeriodStart=from<4?from:-1;
                 salesPeriodTab=tab;salesPeriodStarted=now;periods[tab].period=index;loadReport(true);
@@ -576,8 +576,7 @@ public final class MainActivity extends Activity {
         orderButton.setMinimumHeight(dp(44));orderButton.setMinHeight(dp(44));
         orderButton.setPadding(dp(7),0,0,0);
         orderButton.setStateListAnimator(null);
-        orderButton.setBackground(new android.graphics.drawable.RippleDrawable(
-            ColorStateList.valueOf(0x16932435),null,shape(WHITE,5)));
+        new SalesControls(this).actionStyle(orderButton,WHITE,0,5);
         orderButton.setContentDescription(descending?"Продано, от большего к меньшему":"Продано, от меньшего к большему");
         orderButton.setEnabled(!listing.isEmpty());
         orderButton.setOnClickListener(v->{descending=!descending;renderKeepingPosition();});

@@ -577,6 +577,51 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch, tmp_path):
             assert await conn.fetchval(
                 "SELECT SUM(total_amount) FROM sales_records WHERE restaurant_key='a' AND sale_date='2026-11-28'") == 1399
 
+            # At 00:13 MSK the first hour has not closed. A prior day's
+            # 1399 ₽ must not be used, and one empty marker cannot prove zero
+            # for a two-restaurant selection.
+            class MidnightClock(datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    value = datetime(2026, 11, 29, 0, 13, tzinfo=ZoneInfo("Europe/Moscow"))
+                    return value.astimezone(tz) if tz else value.replace(tzinfo=None)
+
+            monkeypatch.setattr(sales, "datetime", MidnightClock)
+            async def mobile(**options):
+                response = await sales.sales_dashboard_data(Request(), {
+                    "period":"1d", "mobile_summary":True, "restaurant_keys":["a","empty"], **options,
+                }, portal_user=manager)
+                assert response.status == 200, response.text
+                return json.loads(response.text)
+
+            before = await mobile()
+            assert before["date_from"] == before["date_to"] == "2026-11-29"
+            assert before["cutoff_hour"] == 0 and not before["has_data"]
+            assert before["live_today"]["turnover"] is None
+            assert before["metrics"] == {"checks":None,"avg_check":None,"discount_share":None}
+            assert (await mobile(period="yesterday"))["turnover"] == 1399
+            assert (await mobile(period="custom", date_from="2026-11-28", date_to="2026-11-28"))["turnover"] == 1399
+
+            await conn.execute((ROOT / "database/040_sales_iiko_unknown_metrics.sql").read_text(encoding="utf-8"))
+            async def empty_marker(key):
+                await conn.execute("""
+                    INSERT INTO sales_records (import_id,restaurant_key,sale_date,quantity,total_amount,extra_data)
+                    VALUES (1,$1,'2026-11-29',NULL,0,'{"opening_hour":0,"iiko_confirmed_empty":true,"check_count":0}')
+                """, key)
+            await empty_marker("a")
+            partial = await mobile()
+            assert not partial["has_data"] and partial["live_today"]["turnover"] is None
+            assert partial["metrics"] == before["metrics"]
+            assert (await mobile(restaurant_keys=["a"]))["live_today"]["confirmed_empty"] is True
+            await empty_marker("empty")
+            known = await mobile()
+            assert known["has_data"] and known["turnover"] == 0
+            assert known["metrics"] == {"checks":0,"avg_check":None,"discount_share":0}
+            assert known["live_today"]["turnover"] == 0 and known["live_today"]["confirmed_empty"] is True
+            assert known["live_today"]["closed_revision"] != partial["live_today"]["closed_revision"]
+            assert (await mobile(mobile_refresh=True))["live_today"] == known["live_today"]
+            assert all(row["current"]["discount_share"] == 0 for row in known["comparisons"])
+
         finally:
             await conn.execute("RESET search_path")
             await conn.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')

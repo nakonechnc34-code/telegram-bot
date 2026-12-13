@@ -579,6 +579,20 @@ def run_ui(adb, normal_dock=False):
         assert all(48<=d-b<=cap and c-a>=48 for a,b,c,d in kpis), (case,kpis)
         assert all(kpis[i][2]<=kpis[i+1][0] for i in range(2)), (case,kpis)
         assert 0<=mix[1]-max(box[3] for box in kpis)<=65, (case,mix,kpis)
+        if case=='empty' and os.getenv('NATIVE_CI_VISUAL_DIR'):
+            # Accessibility returns the entire caption even when only “Нет” was painted.
+            # On these two mdpi fixtures the bottom word spans > 50 px; “Нет” spans only 24.
+            assert not real
+            png=sp.check_output([adb,'exec-out','screencap','-p'],timeout=20)
+            gray=sp.check_output(['ffmpeg','-v','error','-i','pipe:0','-pix_fmt','gray','-f','rawvideo','-'],
+                                 input=png,timeout=10)
+            assert sum(n.get('text')=='Нет сравнения' for n in tree)==3
+            widths=[]
+            for a,b,c,d in kpis:
+                ink=[x for x in range(a+2,c-2) if any(gray[y*viewport+x]<180 for y in range(d-24,d))]
+                widths.append(max(ink)-min(ink)+1 if ink else 0)
+            assert min(widths)>50, (viewport,'clipped comparison caption',widths)
+            print('PASS: rendered comparison captions',viewport,widths)
         print('PASS: compact overview',viewport,case,kpis,'next block',mix)
 
     if normal_dock:

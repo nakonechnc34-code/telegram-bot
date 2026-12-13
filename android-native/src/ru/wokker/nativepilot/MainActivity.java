@@ -44,6 +44,12 @@ public final class MainActivity extends Activity {
     private static final long REPORT_DISPLAY_MAX_AGE_MS=300_000;
     private final SalesReadCache<JSONObject> reports=new SalesReadCache<>(8,REPORT_DISPLAY_MAX_AGE_MS);
     private final SalesReadCache<Map<String,String>> directories=new SalesReadCache<>(1,30_000);
+    // One speculative Rating read after server authorization. No durable Sales state.
+    private String warmingRatingKey;
+    private int ratingWaitRevision=-1;
+    private long lastRatingWarmAt=-60_000;
+    private final ThreadPoolExecutor ratingWarmReads=new ThreadPoolExecutor(
+        1,1,15,TimeUnit.SECONDS,new ArrayBlockingQueue<>(1),new ThreadPoolExecutor.DiscardOldestPolicy());
     private volatile long readsScope;
     private boolean directoryLoading;
     private int directoryRequestedTab=-1;
@@ -121,7 +127,7 @@ public final class MainActivity extends Activity {
         resetReadScope();
         queue.shutdownNow();
         reportReads.shutdownNow();
-        directoryReads.shutdownNow();
+        directoryReads.shutdownNow();ratingWarmReads.shutdownNow();
         super.onDestroy();
     }
     private void dismissPopup(){
@@ -168,8 +174,8 @@ public final class MainActivity extends Activity {
         pendingReply=()->{if(alive()&&denied==revision)reportFailure(error);};
     }
     private void resetReadScope(){
-        ++readsScope;reports.clear();directories.clear();reportReads.getQueue().clear();directoryReads.getQueue().clear();
-        currentReportKey=null;directoryLoading=false;directoryRequestedTab=-1;restaurantNames.clear();
+        ++readsScope;reports.clear();directories.clear();reportReads.getQueue().clear();directoryReads.getQueue().clear();ratingWarmReads.getQueue().clear();
+        currentReportKey=null;warmingRatingKey=null;ratingWaitRevision=-1;directoryLoading=false;directoryRequestedTab=-1;restaurantNames.clear();
     }
     private String reportCacheKey(NativeHttp.Route route, LocalDate today,JSONObject input){
         return SalesReadCache.key(route.name(),today.toString(),input.toString());
@@ -276,13 +282,13 @@ public final class MainActivity extends Activity {
         grant=false;for(int i=0;i<modules.length();i++)if("sales".equals(modules.optString(i)))grant=true;
         busy=false;status="";
         if(!grant){sales=false;selected.clear();restaurantNames.clear();}
-        else warmDirectory();
+        else {warmDirectory();if(!sales)warmRating();}
         if(sales)loadReport();else render();
     }
     private void clear(String message){
         if(sessionVault!=null)sessionVault.clear();
         restoreMode=false;unverifiedTicket=null;
-        ++revision;pendingReply=null;resetReadScope();lastDirectoryWarmAt=-DIRECTORY_WARM_GAP_MS;dismissPopup();
+        ++revision;pendingReply=null;resetReadScope();lastDirectoryWarmAt=-DIRECTORY_WARM_GAP_MS;lastRatingWarmAt=-60_000;dismissPopup();
         main.removeCallbacks(expire);token=null;expireAt=0;name="";grant=false;sales=false;busy=false;report=null;
         tab=0;category=2;kitchen="all";descending=true;mixChecks=false;selected.clear();restaurantNames.clear();
         for(PilotFilters.Selection p:periods){p.period=0;p.from=null;p.to=null;}
@@ -300,6 +306,49 @@ public final class MainActivity extends Activity {
         if(code(e)==401){clear("Сессия истекла. Войдите снова.");return;}
         if(code(e)==403){++revision;resetReadScope();if(popup!=null)popup.dismiss();sales=false;grant=false;report=null;busy=false;selected.clear();restaurantNames.clear();status="Доступ к Sales больше не предоставлен.";render();return;}
         busy=false;status="Не удалось загрузить данные. Попробуйте ещё раз.";render();
+    }
+    private void warmRating(){
+        if(!alive()||suspended||!grant||token==null||warmingRatingKey!=null||ratingWarmReads.getActiveCount()!=0)return;
+        long now=SystemClock.elapsedRealtime();
+        if(now>=expireAt||now-lastRatingWarmAt<60_000)return;
+        LocalDate today=LocalDate.now(PilotFilters.MSK);
+        JSONObject input;
+        try{
+            input=new JSONObject(PilotFilters.payload(NativeHttp.Route.RATING,periods[2],today,
+                new TreeSet<>(selected),kitchen,category));
+        }catch(Exception invalid){return;}
+        String signature=reportCacheKey(NativeHttp.Route.RATING,today,input);
+        if(reports.get(signature,now)!=null)return;
+        String session=token;long scope=readsScope;
+        warmingRatingKey=signature;lastRatingWarmAt=now;
+        ratingWarmReads.execute(()->{
+            if(disposed||scope!=readsScope)return;
+            try{
+                JSONObject result=read(NativeHttp.Route.RATING,session,input);
+                if(!result.optBoolean("success",result.has("rows"))||
+                    result.optJSONArray("rows")==null)throw new IllegalStateException();
+                main.post(()->completeRatingWarm(scope,session,today,signature,result,null));
+            }catch(Exception error){
+                main.post(()->completeRatingWarm(scope,session,today,signature,null,error));
+            }
+        });
+    }
+    private void completeRatingWarm(long scope,String session,LocalDate day,String signature,JSONObject result,Exception error){
+        if(!alive()||scope!=readsScope||!grant||!Objects.equals(session,token)||!signature.equals(warmingRatingKey))return;
+        int waiting=ratingWaitRevision;
+        warmingRatingKey=null;ratingWaitRevision=-1;
+        long now=SystemClock.elapsedRealtime();
+        if(now>=expireAt){if(!suspended)active();return;}
+        if(error!=null&&(code(error)==401||code(error)==403)){denySalesRead(error);return;}
+        boolean current=day.equals(LocalDate.now(PilotFilters.MSK));
+        if(result!=null&&current)storeReport(signature,result,now);
+        if(waiting!=revision||!signature.equals(currentReportKey)||!sales||tab!=2)return;
+        deliver(waiting,()->{
+            if(scope!=readsScope||!active()||!signature.equals(currentReportKey))return;
+            if(!day.equals(LocalDate.now(PilotFilters.MSK))){loadReport();return;}
+            if(result==null){reportFailure(error);return;}
+            report=result;latestReportAt=now;busy=false;status="";renderKeepingPosition();
+        });
     }
     private void loadReport(){loadReport(false);}
     private void loadReport(boolean keepPosition){
@@ -321,6 +370,11 @@ public final class MainActivity extends Activity {
         if(cached!=null&&now-cached.at<REFRESH_MAX_AGE_MS){
             // A previous tab's delayed reply must not replace this exact cached report.
             ++revision;pendingReply=null;
+            return;
+        }
+        if(cached==null&&endpoint==NativeHttp.Route.RATING&&signature.equals(warmingRatingKey)){
+            // The same scope/filters are already in flight; this revision may consume the reply.
+            pendingReply=null;ratingWaitRevision=++revision;
             return;
         }
         // While showing cached numbers, the timed refresh must not launch a second read.

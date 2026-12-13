@@ -102,6 +102,15 @@ final class SalesPlans {
         TextView amount=text(value,14,color,true);amount.setGravity(Gravity.END);
         line.addView(amount,new LinearLayout.LayoutParams(0,-2,1));add(box,line,1);
     }
+    private void summaryRow(LinearLayout card,String name,Double amount,boolean company){
+        LinearLayout row=new LinearLayout(ui);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.addView(text(name,company?14:13,INK,true),new LinearLayout.LayoutParams(0,-2,1.15f));
+        TextView metric=text(money(amount),company?23:16,INK,true);
+        metric.setGravity(Gravity.END);metric.setPadding(dp(6),0,0,0);
+        row.addView(metric,new LinearLayout.LayoutParams(0,-2,1));
+        add(card,row,0);
+    }
     private void progress(LinearLayout card,Double ratio,String note,Double difference){
         if(ratio==null){add(card,text(note,13,MUTED,false),4);return;}
         ProgressBar progress=new ProgressBar(ui,null,android.R.attr.progressBarStyleHorizontal);
@@ -128,13 +137,12 @@ final class SalesPlans {
         String noPlan=configured?"Нет сопоставимого плана":"Канал «Зал» не настроен";
         String company=selected?"По выбранным ресторанам":"По компании";
         LinearLayout totalCard=card(PAPER);
-        add(totalCard,text(company,14,INK,true),0);add(totalCard,text(money(total),25,INK,true),2);
+        summaryRow(totalCard,company,total,true);
         progress(totalCard,ratio,noPlan,change);
         if(pair&&matched<points.size())add(totalCard,text(coverage,12,MUTED,false),4);
         tappable(totalCard,company,()->company(company,total,target,ratio,change,noPlan,coverage));add(body,totalCard,8);
         for(PlanRow item:points){
-            LinearLayout box=card(WHITE);add(box,text(item.name,15,INK,true),0);
-            add(box,text(money(item.shown),20,INK,true),2);
+            LinearLayout box=card(WHITE);summaryRow(box,item.name,item.shown,false);
             progress(box,item.ratio,item.note(),item.ratio==null?null:item.fact-item.plan);
             tappable(box,item.name,()->restaurant(item));add(body,box,8);
         }

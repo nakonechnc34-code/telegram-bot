@@ -114,6 +114,18 @@ final class SalesFiltersDialog {
         }
         boolean valid(){return last!=null&&ChronoUnit.DAYS.between(first,last)<=366;}
     }
+    private GradientDrawable dayFill(int color,int left,int right){
+        GradientDrawable bg=new GradientDrawable();
+        bg.setColor(color);
+        bg.setCornerRadii(new float[]{dp(left),dp(left),dp(right),dp(right),dp(right),dp(right),dp(left),dp(left)});
+        return bg;
+    }
+    private void flat(Button key,int color,android.graphics.drawable.Drawable background){
+        key.setStateListAnimator(null);
+        key.setTextColor(color);
+        key.setBackground(new android.graphics.drawable.RippleDrawable(
+            ColorStateList.valueOf(0x21932435),background,fill(Color.WHITE)));
+    }
     void calendar(LocalDate now,LocalDate min,LocalDate start,LocalDate end,RangeApply onApply){
         Dates d=new Dates(now,min,start,end);
         DateTimeFormatter monthName=DateTimeFormatter.ofPattern("LLLL yyyy",RU);
@@ -128,16 +140,18 @@ final class SalesFiltersDialog {
             .setNegativeButton("Отмена",null).setPositiveButton("Применить",null).create();
         Button[] arrows=new Button[2];
         Runnable redraw=()->{
-            month.setText(d.month.format(monthName));
+            String label=d.month.format(monthName);
+            month.setText(label.substring(0,1).toUpperCase(RU)+label.substring(1));
             arrows[0].setEnabled(d.month.isAfter(YearMonth.from(min)));
             arrows[1].setEnabled(d.month.isBefore(YearMonth.from(now)));
+            for(Button arrow:arrows)arrow.setTextColor(arrow.isEnabled()?RED:MUTED);
             grid.removeAllViews();int offset=d.month.atDay(1).getDayOfWeek().getValue()-1;
             int slots=offset+d.month.lengthOfMonth();
             for(int index=0;index<slots;){
                 LinearLayout line=row();
                 for(int weekday=0;weekday<7;weekday++,index++){
                     int number=index-offset+1;
-                    if(number<1||number>d.month.lengthOfMonth()){side(line,new Space(ui),39);continue;}
+                    if(number<1||number>d.month.lengthOfMonth()){side(line,new Space(ui),44);continue;}
                     LocalDate day=d.month.atDay(number);
                     Button cell=btn(String.valueOf(number),12,()->{
                         d.choose(day);((Runnable)grid.getTag()).run();
@@ -146,14 +160,20 @@ final class SalesFiltersDialog {
                     cell.setTag(day);
                     cell.setContentDescription(day.format(full));
                     boolean available=!day.isBefore(min)&&!day.isAfter(now);
-                    boolean edge=day.equals(d.first)||day.equals(d.last);
+                    boolean first=day.equals(d.first), last=day.equals(d.last);
+                    boolean edge=first||last;
                     boolean inside=!day.isBefore(d.first)&&(d.last==null?edge:!day.isAfter(d.last));
                     cell.setEnabled(available);cell.setSelected(inside);
-                    cell.setTextColor(!available?0xff8795a7:edge?Color.WHITE:inside?RED:INK);
-                    cell.setBackground(fill(edge?RED:inside?TINT:PALE));
-                    side(line,cell,39);
+                    FrameLayout slot=new FrameLayout(ui);
+                    if(inside)slot.setBackground(dayFill(TINT,first?14:0,(last||d.last==null)?14:0));
+                    flat(cell,!available?0xff768399:edge?Color.WHITE:inside?RED:INK,
+                        edge?new android.graphics.drawable.InsetDrawable(dayFill(RED,14,14),dp(1),dp(2),dp(1),dp(2)):null);
+                    if(edge)cell.setTypeface(android.graphics.Typeface.DEFAULT,android.graphics.Typeface.BOLD);
+                    FrameLayout.LayoutParams cellSize=new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER);
+                    slot.addView(cell,cellSize);
+                    side(line,slot,44);
                 }
-                add(grid,line,1);
+                add(grid,line,0);
             }
             preview.setText(d.last==null?"Выбери начало и конец периода (для одного дня нажми его дважды).":
                 !d.valid()?"Выбери период не длиннее 367 дней.":
@@ -164,13 +184,21 @@ final class SalesFiltersDialog {
         arrows[0]=btn("‹",23,()->{d.month=d.month.minusMonths(1);redraw.run();});
         arrows[1]=btn("›",23,()->{d.month=d.month.plusMonths(1);redraw.run();});
         arrows[0].setContentDescription("Предыдущий месяц");arrows[1].setContentDescription("Следующий месяц");
+        flat(arrows[0],RED,null);flat(arrows[1],RED,null);
         navigation.addView(arrows[0],new LinearLayout.LayoutParams(dp(42),dp(44)));
         side(navigation,month,-2);navigation.addView(arrows[1],new LinearLayout.LayoutParams(dp(42),dp(44)));
         for(String day:new String[]{"Пн","Вт","Ср","Чт","Пт","Сб","Вс"}){
             TextView label=text(day,10,MUTED);label.setGravity(Gravity.CENTER);side(week,label,22);
         }
         add(content,navigation,0);add(content,week,2);add(content,grid,0);add(content,preview,5);
-        ui.showSalesDialog(popup);redraw.run();
+        ui.showSalesDialog(popup);
+        for(int button:new int[]{AlertDialog.BUTTON_NEGATIVE,AlertDialog.BUTTON_POSITIVE}){
+            Button action=popup.getButton(button);
+            action.setAllCaps(false);
+            action.setTextColor(new ColorStateList(new int[][]{new int[]{-android.R.attr.state_enabled},new int[]{}},
+                new int[]{MUTED,button==AlertDialog.BUTTON_POSITIVE?RED:INK}));
+        }
+        redraw.run();
         popup.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{if(d.valid()){popup.dismiss();onApply.accept(d.first,d.last);}});
     }
 }

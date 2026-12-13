@@ -140,7 +140,8 @@ final class SalesFiltersDialog {
             .setNegativeButton("Отмена",null).setPositiveButton("Применить",null).create();
         Button[] arrows=new Button[2];
         Runnable redraw=()->{
-            month.setText(d.month.format(monthName));
+            String label=d.month.format(monthName);
+            month.setText(label.substring(0,1).toUpperCase(RU)+label.substring(1));
             arrows[0].setEnabled(d.month.isAfter(YearMonth.from(min)));
             arrows[1].setEnabled(d.month.isBefore(YearMonth.from(now)));
             for(Button arrow:arrows)arrow.setTextColor(arrow.isEnabled()?RED:MUTED);
@@ -190,7 +191,14 @@ final class SalesFiltersDialog {
             TextView label=text(day,10,MUTED);label.setGravity(Gravity.CENTER);side(week,label,22);
         }
         add(content,navigation,0);add(content,week,2);add(content,grid,0);add(content,preview,5);
-        ui.showSalesDialog(popup);redraw.run();
+        ui.showSalesDialog(popup);
+        for(int button:new int[]{AlertDialog.BUTTON_NEGATIVE,AlertDialog.BUTTON_POSITIVE}){
+            Button action=popup.getButton(button);
+            action.setAllCaps(false);
+            action.setTextColor(new ColorStateList(new int[][]{new int[]{-android.R.attr.state_enabled},new int[]{}},
+                new int[]{MUTED,button==AlertDialog.BUTTON_POSITIVE?RED:INK}));
+        }
+        redraw.run();
         popup.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{if(d.valid()){popup.dismiss();onApply.accept(d.first,d.last);}});
     }
 }

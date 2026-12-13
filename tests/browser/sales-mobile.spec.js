@@ -420,7 +420,15 @@ test.describe('iPhone Sales',()=>{
       });
       expect(surface).toEqual(['rgb(255, 255, 255)','24px',true,true]);
       if(closeName) await dialog.getByRole('button',{name:closeName,exact:true}).tap();
-      else await page.goBack();
+      else {
+        // Reproduce a delayed first render after native WebKit history traversal.
+        // Old timeout-based closing could remove the dialog before a frame.
+        await page.evaluate(()=>window.addEventListener('popstate',()=>{
+          const until=performance.now()+280;
+          while(performance.now()<until) {}
+        },{once:true}));
+        await page.goBack();
+      }
       await expect(dialog).toBeHidden();
       await expect.poll(()=>page.evaluate(id=>window.dialogMotion.some(([target,motion,open])=>target===id && motion==='sales-dialog-out' && open),id)).toBe(true);
       await page.evaluate(()=>window.dialogMotion=[]);

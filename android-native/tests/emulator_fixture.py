@@ -352,6 +352,66 @@ def run_ui(adb, normal_dock=False):
         print(f'MOTION {pill}: {from_label} → {to_label}, {len(series)} readable frames, intermediate x={sorted(middle)}')
         return middle
 
+    def record_dialog_motion():
+        folder = os.getenv('NATIVE_CI_VISUAL_DIR')
+        if not folder:
+            return
+        assert not real, 'Only synthetic data can be captured'
+        a,b,c,d=bounds(lookup('Чеки'))
+        remote='/data/local/tmp/wokker-modal-fixture.mp4'
+        shell('rm','-f',remote)
+        window_scale=shell('settings','get','global','window_animation_scale').decode().strip()
+        animator_scale=shell('settings','get','global','animator_duration_scale').decode().strip()
+        rec=None
+        try:
+            shell('settings','put','global','window_animation_scale','1')
+            shell('settings','put','global','animator_duration_scale','1')
+            time.sleep(.35)
+            rec=sp.Popen([adb,'shell','screenrecord','--time-limit','3',remote],stdout=sp.DEVNULL,stderr=sp.PIPE)
+            time.sleep(.65)
+            shell('input','tap',str((a+c)//2),str((b+d)//2))
+            time.sleep(.8)
+            open_png=sp.check_output([adb,'exec-out','screencap','-p'],timeout=5)
+            shell('input','keyevent','4')
+            _,errors=rec.communicate(timeout=10)
+            assert rec.returncode==0,errors
+            movie=sp.check_output([adb,'exec-out','cat',remote],timeout=10)
+            assert b'ftyp' in movie[:20] and len(movie)>1000
+            evidence=os.path.join(folder, 'android-390-checks-dialog-motion.mp4')
+            with open(evidence, 'wb') as output:
+                output.write(movie)
+            # Measure rendered transitions between the settled closed/open poses, not just
+            # accessibility flags or codec frame count. Exclude OS bars and dock.
+            frame_filter='crop=300:620:45:112,scale=90:186,format=gray'
+            command=['ffmpeg','-v','error']
+            output_args=['-pix_fmt','gray','-f','rawvideo','-']
+            opened=sp.check_output(command+['-i','pipe:0','-vf',frame_filter]+output_args,
+                                   input=open_png,timeout=10)
+            raw=sp.check_output(command+['-i',evidence,'-vf',frame_filter+',fps=30']+output_args,timeout=20)
+            stride=90*186
+            frames=[raw[i:i+stride] for i in range(0,len(raw)-stride+1,stride)]
+            assert len(frames)>=8 and len(opened)==stride, 'No readable Checks dialog video'
+            closed=frames[0]
+            changed=[(i,opened[i]-closed[i]) for i in range(stride) if abs(opened[i]-closed[i])>=32]
+            assert len(changed)>=500, 'No visible open Checks dialog'
+            span=sum(diff**2 for _,diff in changed)
+            phases=[sum((frame[i]-closed[i])*diff for i,diff in changed)/span for frame in frames]
+            settled=[i for i,value in enumerate(phases) if value>=.90]
+            assert len(settled)>=3, ('Checks dialog did not settle',max(phases))
+            enter=sum(.12<v<.88 for v in phases[:settled[0]])
+            leave=sum(.12<v<.88 for v in phases[settled[-1]+1:])
+            assert phases[-1]<.14 and enter and leave, ('Checks dialog motion', enter, leave, phases[-1])
+            dock('Сводка')
+            print(f'PASS: Checks opens and fades on system Back; intermediate frames (open={enter}, close={leave})')
+        finally:
+            if rec is not None and rec.poll() is None:rec.kill()
+            shell('rm','-f',remote)
+            for name,value in [('window_animation_scale',window_scale),('animator_duration_scale',animator_scale)]:
+                if value == 'null':
+                    shell('settings','delete','global',name)
+                else:
+                    shell('settings','put','global',name,value)
+
     def motion_fixture():
         shell('settings','put','global','animator_duration_scale','1')
         try:
@@ -459,13 +519,18 @@ def run_ui(adb, normal_dock=False):
         fixture('release')
         lookup('Снять все')
         joined_directory = time.monotonic() - start
+        # Reopen immediately: running unrelated UI checks first can exceed the intentional
+        # 30-second directory cache lifetime on a slower emulator.
+        tap('Отмена')
+        repeat_directory = until_after_tap('Все рестораны', 'Снять все')
+        assert fixture('state')['directories'] == 1, 'Reopening a fresh directory made a duplicate read'
+        compact_directory(); snapshot('android-390-restaurants')
         tap('Отмена'); dock('Сводка'); sales_filters('Сегодня'); snapshot('android-390-overview')
         warm_rating = until_after_tap('Рейтинг', 'Цель на ресторан')
         assert fixture('state')['ratings'] == 1, 'Default Rating did not join the authorized read'
         tap('Сводка'); lookup('К прошлой неделе')
-        repeat_directory = until_after_tap('Все рестораны', 'Снять все')
-        compact_directory(); snapshot('android-390-restaurants')
-        tap('Снять все'); tap('QA Север'); tap('Применить'); lookup('QA Север')
+        # This functional selection may legitimately refresh after cache expiry.
+        tap('Все рестораны'); tap('Снять все'); tap('QA Север'); tap('Применить'); lookup('QA Север')
         amount(63000)
         before_overview = overview_reads()
         cold_plan = until_after_tap('План', 'По выбранным ресторанам', placeholder=True)
@@ -476,7 +541,6 @@ def run_ui(adb, normal_dock=False):
         cold_rating = until_after_tap('Рейтинг', 'Цель на ресторан')
         dock('Рейтинг'); snapshot('android-390-rating')
         counts = fixture('off')
-        assert counts['directories'] == 1, counts
         assert counts['plans'] == 1 and counts['ratings'] == 2, counts
         assert joined_directory < 5.8 and repeat_directory < 5.8, (joined_directory, repeat_directory)
         assert cold_plan >= 5.8 and repeat_plan < 5.8 and repeat_overview < 5.8 and cold_rating >= 5.8 and warm_rating < 5.8, (cold_plan, repeat_plan, repeat_overview, cold_rating, warm_rating)
@@ -508,8 +572,13 @@ def run_ui(adb, normal_dock=False):
         table_amounts = {re.sub(r'\s+', '', n.get('text','')) for n in nodes()}
         assert {'62000₽','53000₽','+9000₽'} <= table_amounts, table_amounts
         snapshot('android-390-comparison'); tap('Закрыть')
+        record_dialog_motion()
         for metric in ('Чеки','Средний чек','Скидки'):
             tap(metric); lookup(metric+' по ресторанам'); lookup('Ресторан')
+            if metric == 'Чеки':
+                snapshot('android-390-checks')
+            if metric == 'Средний чек':
+                snapshot('android-390-average-check')
             if metric == 'Скидки':
                 assert any('п. п.' in n.get('text','') for n in nodes())
                 snapshot('android-390-discounts')

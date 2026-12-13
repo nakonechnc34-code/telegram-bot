@@ -303,12 +303,20 @@ def run_ui(adb, normal_dock=False):
             with urlopen(f'http://127.0.0.1:{PORT}/__fixture_perf_{path}', timeout=2) as response:
                 return json.load(response)
 
-        def until_after_tap(control, visible):
+        def until_after_tap(control, visible, placeholder=False):
             left, top, right, bottom = bounds(lookup(control))
             start = time.monotonic()
             shell('input', 'tap', str((left + right) // 2), str((top + bottom) // 2))
+            if placeholder:
+                lookup('Загружаем данные…')
+                assert not any(n.get('class') == 'android.widget.ProgressBar' for n in nodes())
+                snapshot('android-390-plan-placeholder')
             lookup(visible)
             return time.monotonic() - start
+
+        def overview_reads():
+            with urlopen(f'http://127.0.0.1:{PORT}/__fixture_counter', timeout=2) as response:
+                return json.load(response)['overview_calls']
 
         def wait_fixture(name, expected):
             deadline = time.monotonic() + 5
@@ -334,20 +342,23 @@ def run_ui(adb, normal_dock=False):
         tap('Отмена'); dock('Сводка'); sales_filters('Сегодня'); snapshot('android-390-overview')
         repeat_directory = until_after_tap('Все рестораны', 'Снять все')
         tap('Снять все'); tap('QA Север'); tap('Применить'); lookup('QA Север')
-        cold_plan = until_after_tap('План', 'По выбранным ресторанам')
-        tap('Сводка')
+        amount(63000)
+        before_overview = overview_reads()
+        cold_plan = until_after_tap('План', 'По выбранным ресторанам', placeholder=True)
+        repeat_overview = until_after_tap('Сводка', 'К прошлой неделе')
+        assert overview_reads() == before_overview, 'Fresh Overview was fetched again on tab return'
         repeat_plan = until_after_tap('План', 'По выбранным ресторанам')
         dock('План')
         cold_rating = until_after_tap('Рейтинг', 'Цель на ресторан')
         dock('Рейтинг'); snapshot('android-390-rating')
         counts = fixture('off')
         assert counts['directories'] == 1, counts
-        assert counts['plans'] >= 2 and counts['ratings'] == 1, counts
+        assert counts['plans'] == 1 and counts['ratings'] == 1, counts
         assert joined_directory < 5.8 and repeat_directory < 5.8, (joined_directory, repeat_directory)
-        assert cold_plan >= 5.8 and repeat_plan < 5.8 and cold_rating >= 5.8, (cold_plan, repeat_plan, cold_rating)
+        assert cold_plan >= 5.8 and repeat_plan < 5.8 and repeat_overview < 5.8 and cold_rating >= 5.8, (cold_plan, repeat_plan, repeat_overview, cold_rating)
         print(f'PASS: one in-flight prefetched directory; render after release={joined_directory:.2f}s, '
               f'repeat={repeat_directory:.2f}s; 6s delayed plan cold/repeat={cold_plan:.2f}/{repeat_plan:.2f}s; '
-              f'rating cold={cold_rating:.2f}s; no speculative reports')
+              f'overview return={repeat_overview:.2f}s; rating cold={cold_rating:.2f}s; no duplicate or speculative reports')
         tap('План'); lookup('По выбранным ресторанам')
         dock('План'); snapshot('android-390-plan')
         tap('Свои даты'); tap('Предыдущий месяц'); tap('1')

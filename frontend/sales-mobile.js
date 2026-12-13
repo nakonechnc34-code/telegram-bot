@@ -39,17 +39,43 @@ function reveal(node, transient=false){
   node.animate(transient ? [{opacity:.42},{opacity:1}] : [{opacity:.76,transform:"translateY(3px)"},{opacity:1,transform:"translateY(0)"}],
     {duration:transient ? 195 : 230,easing:"cubic-bezier(.22,.71,.24,1)"});
 }
+const dialogFinishes=new WeakMap();
+function closeModal(dialog, animate=false) {
+  const priorFinish=dialogFinishes.get(dialog);
+  if (priorFinish) {
+    if (!animate) priorFinish();
+    return;
+  }
+  if (!animate || !hasMotion() || document.visibilityState!=="visible") {dialog.close();return;}
+  const finish=()=>{
+    clearTimeout(timer);
+    dialog.removeEventListener("animationend",onAnimation);
+    dialogFinishes.delete(dialog);
+    delete dialog.dataset.closing;
+    if (dialog.open) dialog.close();
+  };
+  const onAnimation=event=>{
+    if (event.target===dialog && event.animationName==="sales-dialog-out") finish();
+  };
+  // Native dialog remains modal during the short exit; never depend on an animation event.
+  const timer=setTimeout(finish,230);
+  dialogFinishes.set(dialog,finish);
+  dialog.addEventListener("animationend",onAnimation);
+  dialog.dataset.closing="";
+}
 function openModal(id) {
   const prior=document.querySelector("dialog[open]");
   if (prior) {
-    prior.close();
+    closeModal(prior);
     history.replaceState(navState(mode,id),"");
   } else history.pushState(navState(mode,id),"");
   $(id).showModal();
 }
 function dismiss(id) {
-  if (history.state?.salesModal===id) history.back();
-  else if ($(id).open) $(id).close();
+  const dialog=$(id);
+  if (!dialog.open || dialogFinishes.has(dialog) || dialog.dataset.dismissRequested!==undefined) return;
+  if (history.state?.salesModal===id) {dialog.dataset.dismissRequested="";history.back();}
+  else closeModal(dialog,true);
 }
 function setMode(view) {
   if (view===mode) return;
@@ -64,7 +90,10 @@ function setMode(view) {
 }
 window.addEventListener("popstate",event=>{
   const target=event.state?.salesView || "overview";
-  for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
+  for (const dialog of document.querySelectorAll("dialog[open]")) {
+    delete dialog.dataset.dismissRequested;
+    closeModal(dialog,target===mode && !event.state?.salesModal);
+  }
   // Browser Forward must not reopen an old report dialog with stale data.
   if (event.state?.salesModal) history.replaceState(navState(target),"");
   setMode(target);
@@ -94,12 +123,10 @@ function line(parent, label, value, cls) {
   row.append(el("span", label), el("strong", value, cls));
   parent.append(row);
 }
-function details(title, build, restaurant = false) {
+function details(title, build) {
   $("detail-title").textContent = title;
   $("detail-content").replaceChildren();
   build($("detail-content"));
-  $("details").classList.toggle("restaurant-detail",restaurant);
-  $("details").querySelector("[data-close]").textContent=restaurant ? "‹" : "Закрыть";
   if (!$("details").open) openModal("details");
 }
 function rowButton(title, value, note, action, showChevron = true) {
@@ -897,6 +924,6 @@ $("date-form").addEventListener("submit",event => {
   custom={date_from:draftStart,date_to:draftEnd}; period="custom";
   dismiss("calendar-dialog"); void load();
 });
-window.addEventListener("pagehide",() => {pending?.abort(); pending=null; reportData=null; clearReport(); directory.clear(); $("restaurant-list").replaceChildren(); for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();});
+window.addEventListener("pagehide",() => {pending?.abort(); pending=null; reportData=null; clearReport(); directory.clear(); $("restaurant-list").replaceChildren(); for (const dialog of document.querySelectorAll("dialog[open]")) {delete dialog.dataset.dismissRequested;closeModal(dialog);}});
 window.addEventListener("pageshow",event => {if (event.persisted) void load();});
 void load();

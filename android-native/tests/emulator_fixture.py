@@ -57,15 +57,32 @@ class Fixture(BaseHTTPRequestHandler):
                     'closed_revision': 'ci-closed-v1', 'channels': [{'type': 'Зал', 'sales': 65000}]}})
                 return
             type(self).overview_calls += 1
+            prior = (datetime.date.fromisoformat(day) - datetime.timedelta(days=7)).isoformat()
             by_channel_checks = None if (payload or {}).get('period') == 'yesterday' else 20
+            channels = ['hall', 'delivery', 'app', 'kiosk']
+            points = []
+            for n in range(1, 16):
+                current = {'sales': 2000 + 300*n, 'checks': n, 'avg_check': 300+n, 'discount_share': n/100}
+                previous = {'sales': 1900 + 290*n, 'checks': n-1, 'avg_check': 298+n, 'discount_share': max(0,n-2)/100}
+                for key in channels:
+                    current[key], previous[key] = 100*n, 99*n
+                    current[key+'_checks'], previous[key+'_checks'] = n,n-1
+                points.append({'name': f'Точка {n:02d}', 'current': current if n != 15 else {},
+                               'previous': previous if n != 15 else {}})
             self.send(200, {'has_data': True, 'turnover': 62000, 'previous_turnover': 53000,
                             'live_today': {'turnover': 63000, 'loaded_at': '15:20', 'date': day,
-                                           'closed_revision': 'ci-closed-v1', 'channels': [{'type': 'Зал', 'sales': 63000}]},
+                                           'closed_revision': 'ci-closed-v1', 'channels': [{'type': 'Зал', 'sales': 50000},
+                                           {'type': 'Доставка', 'sales': 6000}, {'type': 'Приложение', 'sales': 5000}, {'type': 'Киоск', 'sales': 2000}]},
                             'timeline': [{'label': '13:00', 'actual': 30000, 'previous': 25000},
                                          {'label': '14:00', 'actual': 32000, 'previous': 28000}],
-                            'channels': [{'key': 'hall', 'turnover': 62000, 'previous': 53000, 'checks': by_channel_checks, 'previous_checks': 19}],
-                            'comparisons': [{'name': 'Точка А', 'current': {'hall': 62000, 'checks': 20, 'hall_checks': 20},
-                                             'previous': {'hall': 53000, 'checks': 19, 'hall_checks': 19}}],
+                            'channels': [{'key': 'hall', 'turnover': 49000, 'previous': 49000, 'checks': by_channel_checks, 'previous_checks': 19}]
+                                        + [{'key': key, 'turnover': sales, 'previous': 1000, 'checks': 0, 'previous_checks': 1}
+                                           for key,sales in zip(channels[1:], [6000,5000,2000])],
+                            'comparisons': points, 'date_from': day, 'date_to': day,
+                            'previous_date_from': prior, 'previous_date_to': prior,
+                            'discount_month': {'current': .043, 'previous': .021, 'matched': 14, 'total': 15, 'restaurants': points,
+                                'start': day, 'end': day, 'previous_start': prior, 'previous_end': prior},
+                            'previous_metrics': {'checks': 19, 'avg_check': 2789},
                             'metrics': {'checks': 20, 'avg_check': 3100}})
         elif command == 'sales/plans':
             restaurant = PEERS[0]
@@ -273,6 +290,19 @@ def run_ui(adb, normal_dock=False):
         print(f'PASS: 6s delayed fixture cold/repeat directory={cold_directory:.2f}/{repeat_directory:.2f}s '
               f'plan={cold_plan:.2f}/{repeat_plan:.2f}s (cache hit paints before revalidation)')
         dock('План')
+        tap('Сводка'); amount(63000)
+        tap('QA Север'); tap('Выбрать все'); tap('Применить'); lookup('Все рестораны')
+        tap('К прошлой неделе'); lookup('Сравнение по ресторанам')
+        snapshot('android-390-comparison'); tap('Закрыть')
+        for metric in ('Чеки','Средний чек','Скидки'):
+            tap(metric); lookup(metric+' по ресторанам'); lookup('Ресторан')
+            if metric == 'Скидки':
+                assert any('п. п.' in n.get('text','') for n in nodes())
+                snapshot('android-390-discounts')
+            tap('Закрыть')
+        shell('input','swipe','190','690','190','330','350')
+        for channel in ('Касса','Доставка','Приложение','Киоск'):
+            tap(channel); lookup(channel+' по ресторанам'); lookup('Ресторан'); tap('Закрыть')
         tap('Рейтинг'); lookup('Цель на ресторан'); dock('Рейтинг'); snapshot('android-390-rating')
         tap('Ещё'); lookup('Аккаунт'); dock('Ещё'); snapshot(f'android-{viewport}-more')
         assert all(n.get('text') != 'Выйти из Sales' for n in nodes())
@@ -331,8 +361,17 @@ def run_ui(adb, normal_dock=False):
     else:
         amount(63000); snapshot('android-320-overview')
         tap('Открыть график товарооборота'); lookup('Оборот нарастающим итогом')
-        lookup('К 15:00 МСК'); tap('14:00'); lookup('К 14:00 МСК'); tap('Закрыть')
-        tap('К прошлой неделе'); lookup('Сравнение по ресторанам'); tap('Закрыть')
+        lookup('К 15:00 МСК'); tap('14:00'); lookup('К 14:00 МСК'); snapshot('android-320-turnover'); tap('Закрыть')
+        tap('К прошлой неделе'); lookup('Сравнение по ресторанам'); lookup('Ресторан')
+        lookup('Точка 14'); snapshot('android-320-comparison')
+        tap('Сейчас, по убыванию'); lookup('Сейчас, по возрастанию')
+        assert bounds(lookup('Точка 01'))[1] < bounds(lookup('Точка 02'))[1]
+        tap('Разница, сортировать'); lookup('Разница, по возрастанию')
+        tap('Разница, по возрастанию'); lookup('Разница, по убыванию')
+        assert bounds(lookup('Точка 14'))[1] < bounds(lookup('Точка 13'))[1]
+        for _ in range(4):
+            shell('input','swipe','155','599','155','225','300')
+        lookup('Точка 15'); lookup('—'); tap('Закрыть')
         shell('input','swipe','150','560','150','250','350')
         title=lookup('Структура продаж')
         assert title.get('clickable') == 'false', title.attrib
@@ -341,7 +380,7 @@ def run_ui(adb, normal_dock=False):
         assert check_reads() == before_checks, 'Switching to known counts caused a full report request'
         tap('Касса'); lookup('Касса по ресторанам')
         tap('Сравнить товарооборот канала'); lookup('Касса по ресторанам')
-        tap('Сравнить чеки канала'); lookup('Касса по ресторанам'); tap('Закрыть')
+        tap('Сравнить чеки канала'); lookup('Касса по ресторанам'); lookup('Ресторан'); snapshot('android-320-channel'); tap('Закрыть')
         tap('Ещё'); lookup('Аккаунт'); tap('Сводка'); tap('Вчера'); amount(62000)
         shell('input','swipe','150','560','150','250','350')
         before_checks = check_reads()

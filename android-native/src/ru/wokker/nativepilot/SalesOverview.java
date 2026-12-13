@@ -3,6 +3,7 @@ package ru.wokker.nativepilot;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.DashPathEffect;
 import android.graphics.Paint;
 import android.graphics.Path;
@@ -114,14 +115,15 @@ final class SalesOverview {
         TextView change=text(relative(actual,prior," ₽"),13,actual!=null&&prior!=null?(actual<prior?RED:GREEN):MUTED,true);
         change.setGravity(Gravity.END);side(header,change,4);add(previous,header,0);
         add(previous,text((prior==null?"Нет базы сравнения":format(prior," ₽"))+(cutoff().isEmpty()?"":" · "+cutoff()),12,MUTED,false),1);
-        touch(previous,title,()->compare("Сравнение по ресторанам","sales",rows(report,"comparisons"),actual,prior," ₽",""));
+        touch(previous,title,()->compare("Сравнение по ресторанам","sales",rows(report,"comparisons"),actual,prior," ₽",comparisonPeriod()));
         add(body,previous,8);
         JSONObject monthly=obj(report,"discount_month"), metrics=obj(report,"metrics"), old=obj(report,"previous_metrics");
         LinearLayout kpis=row();
-        kpi(kpis,"Чеки","checks",val(metrics,"checks"),val(old,"checks"),"",rows(report,"comparisons"),"");
-        kpi(kpis,"Средний чек","avg_check",val(metrics,"avg_check"),val(old,"avg_check")," ₽",rows(report,"comparisons"),"");
+        kpi(kpis,"Чеки","checks",val(metrics,"checks"),val(old,"checks"),"",rows(report,"comparisons"),comparisonPeriod());
+        kpi(kpis,"Средний чек","avg_check",val(metrics,"avg_check"),val(old,"avg_check")," ₽",rows(report,"comparisons"),comparisonPeriod());
         String coverage=monthly.length()==0?"Нет завершённых дней для сравнения":
-            "Сравнение: "+monthly.optInt("matched")+" из "+monthly.optInt("total")+" ресторанов";
+            periodText(monthly.optString("start"),monthly.optString("end"))+" / "+
+            periodText(monthly.optString("previous_start"),monthly.optString("previous_end"))+" · Сравнение: "+monthly.optInt("matched")+" из "+monthly.optInt("total")+" ресторанов";
         kpi(kpis,"Скидки","discount_share",val(monthly,"current"),val(monthly,"previous"),"%",rows(monthly,"restaurants"),coverage);
         add(body,kpis,8);
         LinearLayout mix=card(WHITE);add(body,mix,8);paintMix(mix);
@@ -139,10 +141,28 @@ final class SalesOverview {
         return delta(now,old,kind)+(old>0&&!kind.equals("%")?" · "+(now>=old?"+":"")+number((now-old)*100/old)+"%":"");
     }
     private void contentDialog(String name,LinearLayout content){
+        LinearLayout frame=col();frame.setBackgroundColor(WHITE);
+        LinearLayout header=row();header.setPadding(dp(12),dp(4),dp(12),dp(4));
+        TextView heading=text(name,17,INK,true);
+        if(android.os.Build.VERSION.SDK_INT>=28)heading.setAccessibilityHeading(true);
+        header.addView(heading,new LinearLayout.LayoutParams(0,-2,1));
+        AlertDialog d=new AlertDialog.Builder(ui).create();
+        Button close=btn("Закрыть",false,d::dismiss);
+        close.setTextColor(RED);close.setBackgroundColor(Color.TRANSPARENT);header.addView(close,new LinearLayout.LayoutParams(-2,-2));
+        add(frame,header,0);
+        View rule=new View(ui);rule.setBackgroundColor(LINE);frame.addView(rule,new LinearLayout.LayoutParams(-1,dp(1)));
         ScrollView scroll=new ScrollView(ui);scroll.setFillViewport(false);scroll.addView(content);
-        content.setPadding(dp(14),dp(8),dp(14),dp(14));
-        AlertDialog d=new AlertDialog.Builder(ui).setTitle(name).setView(scroll).setPositiveButton("Закрыть",null).create();
+        content.setPadding(dp(12),dp(8),dp(12),dp(14));
+        frame.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        d.setView(frame,0,0,0,0);
+        android.view.Window window=d.getWindow();
+        if(window!=null&&(ui.getWindow().getAttributes().flags&android.view.WindowManager.LayoutParams.FLAG_SECURE)!=0)
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
         ui.showSalesDialog(d);
+        if(window!=null){
+            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            window.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(WHITE));window.setLayout(-1,-1);
+        }
     }
     private void compare(String title,String key,List<JSONObject> all,Double now,Double prior,String kind,String subtitle){
         compare(title,key,all,now,prior,kind,subtitle,null);
@@ -151,35 +171,15 @@ final class SalesOverview {
                          java.util.function.Consumer<LinearLayout> decorate){
         LinearLayout content=col();if(!subtitle.isEmpty())add(content,text(subtitle,12,MUTED,false),0);
         if(decorate!=null)decorate.accept(content);
-        LinearLayout summary=card(PAPER);
-        add(summary,text(selected?"По выбранным ресторанам":"По компании",14,INK,true),0);
-        add(summary,text("Сейчас "+format(now,kind)+"  ·  Было "+format(prior,kind),13,INK,false),3);
-        add(summary,text("Разница: "+relative(now,prior,kind),13,INK,true),3);add(content,summary,7);
-        LinearLayout controls=row(), listing=col();
-        boolean[] sort={false,true};
-        Runnable paint=()->{
-            ArrayList<JSONObject> entries=new ArrayList<>(all);
-            Comparator<Double> order=sort[1]?Comparator.reverseOrder():Comparator.naturalOrder();
-            entries.sort((a,b)->{
-                int c=Comparator.nullsLast(order).compare(sortValue(a,key,sort[0]),sortValue(b,key,sort[0]));
-                return c!=0?c:a.optString("name").compareToIgnoreCase(b.optString("name"));
-            });
-            listing.removeAllViews();
-            for(JSONObject restaurant:entries){
-                Double current=val(obj(restaurant,"current"),key), old=val(obj(restaurant,"previous"),key);LinearLayout item=card(WHITE);
-                add(item,text(restaurant.optString("name","Ресторан"),14,INK,true),0);
-                add(item,text("Сейчас "+format(current,kind)+"  ·  Было "+format(old,kind),12,MUTED,false),2);
-                add(item,text(relative(current,old,kind),12,INK,true),2);add(listing,item,5);
-            }
-            if(entries.isEmpty())add(listing,text("Нет данных по ресторанам.",13,MUTED,false),5);
-        };
-        side(controls,btn("Сейчас",false,()->{sort[1]=sort[0]||!sort[1];sort[0]=false;paint.run();}),0);
-        side(controls,btn("Разница",false,()->{sort[1]=sort[0]&&!sort[1];sort[0]=true;paint.run();}),5);
-        add(content,controls,7);add(content,listing,5);paint.run();contentDialog(title,content);
+        SalesComparisonTable table=new SalesComparisonTable(ui,key,all,
+            value->format(value,kind),value->kind.equals("%")?number(value*100)+" п. п.":format(value,key.equals("checks")?" шт.":kind),kind.equals("%"));
+        table.addTo(content,selected?"По выбранным ресторанам":"По компании",now,prior);
+        contentDialog(title,content);
     }
-    private Double sortValue(JSONObject row,String key,boolean difference){
-        Double now=val(obj(row,"current"),key), old=val(obj(row,"previous"),key);
-        if(!difference)return now;return now==null||old==null?null:now-old;
+    private String comparisonPeriod(){
+        String active=periodText(report.optString("date_from"),report.optString("date_to"));
+        String before=periodText(report.optString("previous_date_from"),report.optString("previous_date_to"));
+        return active+(before.isEmpty()?"":" / "+before);
     }
     private void paintMix(LinearLayout host){
         host.removeAllViews();LinearLayout bar=row();
@@ -258,7 +258,7 @@ final class SalesOverview {
         for(JSONObject record:rows(report,"channels"))if(KEYS[i].equals(record.optString("key"))){available=record;break;}
         JSONObject item=available;
         compare(NAMES[i]+" по ресторанам",KEYS[i]+(basis?"_checks":""),rows(report,"comparisons"),
-            val(item,basis?"checks":"turnover"),val(item,basis?"previous_checks":"previous"),basis?" шт.":" ₽",cutoff(),body->{
+            val(item,basis?"checks":"turnover"),val(item,basis?"previous_checks":"previous"),basis?" шт.":" ₽",(cutoff().isEmpty()?"":"Оба дня "+cutoff()+" · ")+comparisonPeriod(),body->{
                 LinearLayout headlines=row();
                 channelHeadline(headlines,"Товарооборот",val(item,"turnover"),val(item,"previous")," ₽");
                 channelHeadline(headlines,"Чеки",val(item,"checks"),val(item,"previous_checks")," шт.");

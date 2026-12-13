@@ -70,6 +70,7 @@ class Fixture(BaseHTTPRequestHandler):
                     'closed_revision': 'ci-closed-v1', 'channels': [{'type': 'Зал', 'sales': 65000}]}})
                 return
             type(self).overview_calls += 1
+            prior = (datetime.date.fromisoformat(day) - datetime.timedelta(days=7)).isoformat()
             by_channel_checks = None if (payload or {}).get('period') == 'yesterday' else 20
             channels = ['hall', 'delivery', 'app', 'kiosk']
             points = []
@@ -91,9 +92,9 @@ class Fixture(BaseHTTPRequestHandler):
                                         + [{'key': key, 'turnover': sales, 'previous': 1000, 'checks': 0, 'previous_checks': 1}
                                            for key,sales in zip(channels[1:], [6000,5000,2000])],
                             'comparisons': points, 'date_from': day, 'date_to': day,
-                            'previous_date_from': day, 'previous_date_to': day,
+                            'previous_date_from': prior, 'previous_date_to': prior,
                             'discount_month': {'current': .043, 'previous': .021, 'matched': 14, 'total': 15, 'restaurants': points,
-                                'start': day, 'end': day, 'previous_start': day, 'previous_end': day},
+                                'start': day, 'end': day, 'previous_start': prior, 'previous_end': prior},
                             'previous_metrics': {'checks': 19, 'avg_check': 2789},
                             'metrics': {'checks': 20, 'avg_check': 3100}})
         elif command == 'sales/plans':

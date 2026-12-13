@@ -159,7 +159,10 @@ final class SalesOverview {
         if(window!=null&&(ui.getWindow().getAttributes().flags&android.view.WindowManager.LayoutParams.FLAG_SECURE)!=0)
             window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
         ui.showSalesDialog(d);
-        if(window!=null){window.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(WHITE));window.setLayout(-1,-1);}
+        if(window!=null){
+            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            window.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(WHITE));window.setLayout(-1,-1);
+        }
     }
     private void compare(String title,String key,List<JSONObject> all,Double now,Double prior,String kind,String subtitle){
         compare(title,key,all,now,prior,kind,subtitle,null);

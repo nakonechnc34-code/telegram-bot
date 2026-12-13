@@ -37,6 +37,8 @@ class Fixture(BaseHTTPRequestHandler):
     directory_gate = Event()
     directory_mode = 'full'
     slow_directory = False
+    orders_enabled = False
+    orders_submitted = False
 
     def send(self, code, payload):
         data = json.dumps(payload, ensure_ascii=False).encode()
@@ -56,9 +58,39 @@ class Fixture(BaseHTTPRequestHandler):
             if server.workspace_mode in (401,403):
                 self.send(server.workspace_mode, {'error': 'fixture_access_denied'})
                 return
-            self.send(200, {'name': 'Демо', 'role': 'hr', 'modules': ['sales'], 'home': {
+            self.send(200, {'name': 'Демо', 'role': 'manager' if server.orders_enabled else 'hr',
+                'modules': ['sales','orders'] if server.orders_enabled else ['sales'], 'home': {
                 'tiles': ['orders','control','schedule','standards','team','admin'],
                 'directory': True, 'news': True, 'position': 'HR'}})
+        elif command.startswith('orders/') and server.orders_enabled:
+            day = datetime.datetime.now(ZoneInfo('Europe/Moscow')).date().isoformat()
+            action=command.split('/')[-1]
+            if action=='setup':
+                assert payload=={}, payload
+                result={'today':day,'restaurants':PEERS[:2]}
+            elif action=='history':
+                result={'orders':[{'batch':'1','restaurant':'b','restaurant_name':'Точка Б',
+                        'supplier':7,'supplier_name':'Демо поставщик','date':day,'status':'submitted'}]
+                        if server.orders_submitted else [], 'next_offset':None}
+            else:
+                assert payload.get('restaurant')=='b' and payload.get('date')==day, payload
+                if action=='supplier_choices':
+                    assert set(payload)=={'date','restaurant'}, payload
+                    result={'available':[{'id':7,'name':'Демо поставщик'}],'locked':[]}
+                elif action=='form':
+                    assert payload.get('supplier')==7, payload
+                    result={'catalog':[{'sku':'RICE','name':'Рис','unit':'кг'}],
+                            'version':'fixture','replacement_of':None,'quantities':{},'locked':False}
+                elif action=='submit':
+                    assert payload=={'restaurant':'b','supplier':7,'date':day,'version':'fixture',
+                                     'replacement_of':None,'quantities':{'RICE':'2'}}, payload
+                    assert not server.orders_submitted, 'Duplicate client submission'
+                    server.orders_submitted=True
+                    result={'submitted':True}
+                else:
+                    self.send(404,{'error':'fixture_missing'})
+                    return
+            self.send(200,{'data':result})
         elif command == 'home/restaurants':
             self.send(200, {'items':[{'name':'Точка А','key':'a','address':'Демо, 1','hours':'10:00–21:00','phone':'+7 000 000-00-00'}]})
         elif command == 'home/news':
@@ -204,6 +236,10 @@ class Fixture(BaseHTTPRequestHandler):
         if path == '/__fixture_many_restaurants':
             type(self).many_restaurants = True
             self.send(200, {'ready': True})
+            return
+        if path == '/__fixture_orders':
+            type(self).orders_enabled=True
+            self.send(200,{'ready':True})
             return
         if path == '/__fixture_counter':
             self.send(200, {'calls': type(self).refresh_calls, 'overview_calls': type(self).overview_calls})
@@ -754,6 +790,20 @@ def run_ui(adb, normal_dock=False):
         tap('Продано, от большего к меньшему'); lookup('Точка 15')
         tap('Ещё'); tap('Вернуться на портал'); sign_out()
         print('PASS: 15 synthetic restaurants, plan coverage and rating sort')
+        with urlopen(f'http://127.0.0.1:{PORT}/__fixture_orders',timeout=3) as response:
+            assert json.load(response)['ready']
+        sign_in('fixture12');tap('Заказы');lookup('Мои заказы');tap('Создать заказ')
+        lookup('Выбрать ресторан');lookup('Точка А');tap('Точка Б')
+        lookup('Новый заказ');assert lookup('Создать').get('enabled')=='false'
+        tap('Изменить дату поставки');tap('Выбрать дату')
+        tap('Выбрать поставщика');tap('Демо поставщик');tap('Создать')
+        lookup('Новый заказ');lookup('кг')
+        tap('Количество: Рис');shell('input','text','2');shell('input','keyevent','4')
+        tap('Передать заказ');lookup('Передать заказ?');tap('Передать заказ')
+        lookup('Заказ передан на согласование');lookup('Демо поставщик');lookup('На согласовании')
+        tap('На портал');lookup('Разделы');sign_out()
+        print('PASS: fixed native Orders route, choose second assigned site, unit before quantity, confirmed submit and history')
+
         print('PASS: Back from graph/Sales/Wokker, Home, Activity destruction during delayed response and relaunch')
         print('PASS: 390 dp / 100% font dock geometry, tab states, accessibility and navigation')
         return

@@ -17,7 +17,10 @@ final class NativeHttp {
         LOGIN("POST","/login"), WORKSPACE("GET","/workspace"), LOGOUT("POST","/logout"),
         HOME_NEWS("GET","/home/news"), HOME_DIRECTORY("GET","/home/restaurants"),
         RESTAURANTS("GET","/sales/restaurants"), OVERVIEW("POST","/sales/overview"),
-        PLANS("POST","/sales/plans"), RATING("POST","/sales/rating");
+        PLANS("POST","/sales/plans"), RATING("POST","/sales/rating"),
+        ORDERS_SETUP("POST","/orders/setup"), ORDERS_HISTORY("POST","/orders/history"),
+        ORDERS_SUPPLIERS("POST","/orders/supplier_choices"), ORDERS_FORM("POST","/orders/form"),
+        ORDERS_SUBMIT("POST","/orders/submit");
         final String method, path;
         Route(String method,String path){this.method=method;this.path=path;}
     }

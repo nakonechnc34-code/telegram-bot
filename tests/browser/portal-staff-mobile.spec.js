@@ -43,13 +43,16 @@ test('five workspaces use the mobile shell, not the legacy employee app',async (
   expect(Math.abs(box.y+box.height/2-(await page.evaluate(()=>innerHeight))/2)).toBeLessThan(9);
   await dialog.getByRole('button',{name:'Закрыть'}).click();
   await dock().getByRole('link',{name:'Главная'}).click();
-  await page.getByRole('link',{name:/Новости теста/}).click();
+  await expect(page.getByRole('button',{name:/Новости теста/})).toBeDisabled();
+  // Existing workspaces still preserve their own ACLs when reached separately.
+  await page.goto('/mobile/news#record-1');
   await expect(page.getByText('Тестовая публикация',{exact:true})).toBeVisible();
   expect(await page.evaluate(()=>window.__bad)).toBeUndefined();
   await page.getByRole('link',{name:/К новостям/}).click();
   await expect(page.getByRole('heading',{name:/10 декабря 2026/})).toBeVisible();
   await dock().getByRole('link',{name:'Главная'}).click();
-  await page.getByRole('link',{name:/Библиотека стандартов/}).click();
+  await expect(page.getByRole('button',{name:/Библиотека стандартов/})).toBeDisabled();
+  await page.goto('/mobile/standards');
   await page.getByRole('searchbox').fill('S-1');
   await page.getByRole('button',{name:/Рабочая инструкция/}).click();
   await expect(page.getByRole('table').getByText('Проверить')).toBeVisible();

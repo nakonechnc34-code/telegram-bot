@@ -27,8 +27,8 @@ final class WokkerHome {
 
     static boolean has(JSONObject permit,String capability){return permit!=null&&Boolean.TRUE.equals(permit.opt(capability));}
 
-    private static boolean entitled(JSONObject permit,String key){
-        JSONArray keys=permit==null?null:permit.optJSONArray("tiles");
+    private static boolean includes(JSONObject permit,String field,String key){
+        JSONArray keys=permit==null?null:permit.optJSONArray(field);
         if(keys!=null)for(int i=0;i<keys.length();i++)if(key.equals(keys.opt(i)))return true;
         return false;
     }
@@ -106,20 +106,24 @@ final class WokkerHome {
         new Tile("schedule","Расписание",R.drawable.sales_dock_plans,0xff425885,0xffe8edf8),
         new Tile("standards","Библиотека стандартов",R.drawable.home_standards,0xff765427,0xfff6eee1),
         new Tile("team","Моя команда",R.drawable.home_team,0xff335b4a,0xffe8f0ec),
+        new Tile("time","Табель",R.drawable.sales_dock_plans,0xff526282,0xffeef1f7),
+        new Tile("academy","Академия",R.drawable.home_standards,0xff526282,0xffeef1f7),
     };
 
     private View tile(Tile item,Runnable opening){
         LinearLayout box=group();
         box.setPadding(dp(11),dp(10),dp(11),dp(11));
-        TextView title=text(item.label,14,INK,730);
+        boolean available=opening!=null;
+        TextView title=text(item.label,14,available?INK:0xff595562,730);
         title.setIncludeFontPadding(false);title.setMaxLines(2);title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         TextView notice=text("Скоро в приложении",10,MUTED,560);
         notice.setIncludeFontPadding(false);notice.setHeight(notice.getLineHeight());
         SalesControls.fitSingleLine(notice,10);
         // All rows reserve two title lines at the current system font scale.
         box.setMinimumHeight(dp(60)+2*title.getLineHeight()+notice.getLineHeight());
-        box.setBackground(shape(WHITE,0xfffcfbfd,LINE,16));box.setElevation(dp(2));
-        box.addView(glyph(item.icon,item.ink,item.iconFill,32));
+        box.setBackground(available?shape(WHITE,0xfffcfbfd,LINE,16):shape(0xfff0eef2,0xfff0eef2,0xffdedbe1,16));
+        box.setElevation(available?dp(2):0);
+        box.addView(glyph(item.icon,available?item.ink:0xff625d6b,available?item.iconFill:0xffe2dfe6,32));
         add(box,title,6);
         if(opening==null)add(box,notice,1);
         if(opening!=null)click(box,item.label,opening);
@@ -144,17 +148,18 @@ final class WokkerHome {
         header(body,true);
         add(body,heading("Разделы",13),13);
         ArrayList<Tile> visible=new ArrayList<>();
-        for(Tile item:TILES)if("sales".equals(item.key)?sales:entitled(permit,item.key))visible.add(item);
+        for(Tile item:TILES)if(("sales".equals(item.key)?sales:includes(permit,"tiles",item.key))
+                ||includes(permit,"preview_tiles",item.key))visible.add(item);
         if(visible.isEmpty())add(body,text("Для этой учётной записи нет подключённых разделов.",13,MUTED,530),8);
-        else grid(body,visible,openSales,openOrders);
+        else grid(body,visible,sales?openSales:null,openOrders);
         String title=value(news,"title");
         if(has(permit,"news")&&!title.isEmpty()){
             add(body,heading("Новости Wokker",13),15);
             LinearLayout tile=row();tile.setPadding(dp(10),dp(9),dp(10),dp(9));
-            tile.setBackground(shape(WHITE,WHITE,LINE,15));
-            tile.addView(glyph(R.drawable.home_news,RED,PINK,33));
+            tile.setBackground(shape(0xfff0eef2,0xfff0eef2,0xffdedbe1,15));
+            tile.addView(glyph(R.drawable.home_news,0xff625d6b,0xffe2dfe6,33));
             LinearLayout story=group();story.setPadding(dp(10),0,0,0);
-            add(story,text(title,13,INK,690),0);
+            add(story,text(title,13,0xff595562,690),0);
             try{
                 String date=java.time.OffsetDateTime.parse(value(news,"published_at"))
                     .atZoneSameInstant(PilotFilters.MSK).format(java.time.format.DateTimeFormatter.ofPattern("d MMMM",new Locale("ru")));

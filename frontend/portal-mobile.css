@@ -21,20 +21,17 @@ button:focus-visible,input:focus-visible,a:focus-visible{outline:2px solid var(-
 h1,h2,p{margin:0}
 .home-eyebrow{color:var(--muted);font-size:.875rem;line-height:1.25;font-weight:740;letter-spacing:.005em}
 #sections-heading{margin-bottom:10px}
-.home-grid{display:grid;gap:9px;grid-template-columns:repeat(2,minmax(0,1fr))}
+.home-grid{display:grid;gap:10px;grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:minmax(86px,1fr)}
 .home-grid:has(>.tile:only-child){grid-template-columns:minmax(0,1fr)}
-.tile{display:grid;align-content:start;justify-items:start;gap:7px;min-width:0;min-height:85px;text-align:left;padding:10px 11px;background:linear-gradient(180deg,#fff,#fbf9fc);border:1px solid var(--line);border-radius:16px;box-shadow:0 6px 16px -11px #26232e47}
+.tile{display:grid;align-content:space-between;justify-items:start;gap:7px;min-width:0;min-height:86px;text-align:left;padding:10px 11px;background:linear-gradient(180deg,#fff,#fbf9fc);border:1px solid var(--line);border-radius:16px;box-shadow:0 6px 16px -11px #26232e47}
 .tile b{display:block;font-size:.95rem;line-height:1.17;font-weight:730;overflow-wrap:anywhere}
 .glyph{display:grid;place-items:center;color:var(--red);flex:none}
 .glyph svg,.dock svg,.profile-shortcut svg{display:block;width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .tile .glyph,.news-link .glyph{width:32px;height:32px;border-radius:10px;background:#f4e8ee}
-.tile-featured{min-height:112px;gap:5px}
-.tile-featured b{font-size:clamp(18px,5.4vw,23px)}
-.tile-featured .glyph{width:38px;height:38px;margin-bottom:2px;border-radius:12px}
-.tile-featured small,.news-link small{display:block;color:var(--muted);font-size:.78rem;line-height:1.25;overflow-wrap:anywhere}
-.tile[data-module=sales]{background:linear-gradient(170deg,#fffdfd,#faecf1);border-color:#ebd5de}
+.news-link small{display:block;color:var(--muted);font-size:.78rem;line-height:1.25;overflow-wrap:anywhere}
+.tile[data-module=sales]{border-color:#ebd5de}
+.tile[data-module=orders]{border-color:#dbe2f1}
 .tile[data-module=sales] .glyph{background:#f1dbe5}
-.tile[data-module=orders]{background:linear-gradient(170deg,#fdfdff,#edf1fa);border-color:#dbe2f1}
 .tile[data-module=orders] .glyph,.tile[data-module=schedule] .glyph{background:#e7ebf7;color:#405683}
 .tile[data-module=control] .glyph{background:#eee7f5;color:#664778}
 .tile[data-module=standards] .glyph{background:#f8eddf;color:#714d27}

@@ -83,13 +83,11 @@ for (const width of [320,390]) {
    await expect(page.getByText("Корпоративная система сети ресторанов",{exact:true})).toBeVisible();
    await expect(page.getByText(/Ирина|Тестова/)).toHaveCount(0);
    await expect(page.locator("#sections .tile")).toHaveCount(8);
-   expect(await page.locator("#sections .tile").evaluateAll(tiles=>tiles.map(tile=>tile.getAttribute("aria-label")))).toEqual([
+   expect(await page.locator("#sections .tile").evaluateAll(tiles=>tiles.map(tile=>tile.textContent))).toEqual([
      "Sales","Заказы","Wokker Control","Расписание","Библиотека стандартов","Моя команда","Табель","Академия"]);
-   const [featured, regular]=await page.locator("#sections").evaluate(grid=>{
-     const items=[...grid.querySelectorAll(".tile")];
-     return [items[0].getBoundingClientRect().height,items[2].getBoundingClientRect().height];
-   });
-   expect(featured).toBeGreaterThan(regular);
+   const tileHeights=await page.locator("#sections .tile").evaluateAll(tiles=>tiles.map(tile=>tile.getBoundingClientRect().height));
+   expect(Math.max(...tileHeights)-Math.min(...tileHeights)).toBeLessThan(1);
+   await expect(page.getByText(/Продажи и план|Заказы ресторанов/)).toHaveCount(0);
    await expect(page.getByRole("link",{name:"Открыть профиль",exact:true})).toHaveAttribute("href","/mobile/profile");
    await expect(page.getByRole("link",{name:"Все новости",exact:true})).toHaveAttribute("href","/mobile/news");
    await expect(page.getByText("Администратор",{exact:true})).toHaveCount(0);
@@ -151,7 +149,7 @@ test.describe("Wokker iPhone role scoping and mobile-only titles",()=>{
        control_mobile:allowControl?"/control/mobile":undefined},{profile:true,can_see_team:true});
      await page.goto("/mobile");
      await expect(page.locator("#sections .tile")).toHaveCount(tiles.length);
-     expect(await page.locator("#sections .tile").evaluateAll(cards=>cards.map(card=>card.getAttribute("aria-label")))).toEqual(tiles);
+     expect(await page.locator("#sections .tile").evaluateAll(cards=>cards.map(card=>card.textContent))).toEqual(tiles);
      await expect(page.locator("a[href='/admin'],a[href='/employer']")).toHaveCount(0);
      await expect(page.locator("#dock a")).toHaveCount(grants.staff?3:1);
      if (!grants.staff) await expect(page.getByRole("link",{name:"Открыть профиль",exact:true})).toHaveCount(0);

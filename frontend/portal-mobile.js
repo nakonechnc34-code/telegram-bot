@@ -14,7 +14,6 @@ const byKey = {
   news: ["Открыть новости", "/mobile/news"], home: ["Главная", "/mobile"],
 };
 const displayOrder = ["sales", "orders", "control", "schedule", "standards", "team", "time", "academy"];
-const leadCopy = {sales:"Продажи и план",orders:"Заказы ресторанов"};
 const shortDate = new Intl.DateTimeFormat("ru", {timeZone:"Europe/Moscow",day:"numeric",month:"long"});
 const teamRoles = new Set(["manager", "territory_manager", "hr", "project_lead", "owner"]);
 const timeOut = 12000;
@@ -51,13 +50,6 @@ function link(key, url, kind, name = byKey[key][0]) {
   const title = document.createElement("b");
   title.textContent = name;
   a.append(glyph, title);
-  if (kind === "tile") {
-    a.setAttribute("aria-label", name);
-    if (leadCopy[key]) {
-      const caption = document.createElement("small");
-      caption.textContent = leadCopy[key]; a.classList.add("tile-featured"); a.append(caption);
-    }
-  }
   return a;
 }
 function clearWorkspace() {

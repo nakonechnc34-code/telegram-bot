@@ -160,6 +160,16 @@ def run_ui(adb, normal_dock=False):
     def sign_out():
         tap('Выйти из Wokker'); tap('Выйти'); lookup('Вход для сотрудников')
 
+    def snapshot(name):
+        folder = os.getenv('NATIVE_CI_VISUAL_DIR')
+        if not folder:
+            return
+        assert not real, 'Only synthetic data can be captured'
+        data = sp.check_output([adb, 'exec-out', 'screencap', '-p'], timeout=20)
+        assert data.startswith(b'\x89PNG'), name
+        with open(os.path.join(folder, name + '.png'), 'wb') as image:
+            image.write(data)
+
     def sales_filters(active):
         labels = ('Сегодня','Вчера','7 дней','30 дней')
         segments = [lookup(label) for label in labels]
@@ -186,10 +196,10 @@ def run_ui(adb, normal_dock=False):
         assert all(state[label].get('class') == 'android.widget.Button' and state[label].get('clickable') == 'true' for label in controls)
 
     if normal_dock:
-        sign_in('fixture12'); tap('Sales'); lookup('W | Sales'); dock('Сводка'); sales_filters('Сегодня')
+        sign_in('fixture12'); tap('Sales'); lookup('Товарооборот сейчас'); dock('Сводка'); sales_filters('Сегодня'); snapshot('android-390-overview')
         tap('План'); dock('План')
-        tap('Рейтинг'); dock('Рейтинг')
-        tap('Ещё'); lookup('Аккаунт'); dock('Ещё')
+        tap('Рейтинг'); lookup('Цель на ресторан'); dock('Рейтинг'); snapshot('android-390-rating')
+        tap('Ещё'); lookup('Аккаунт'); dock('Ещё'); snapshot(f'android-{viewport}-more')
         assert all(n.get('text') != 'Выйти из Sales' for n in nodes())
         tap('Вернуться на портал'); lookup('Разделы')
         tap('Sales'); dock('Сводка')
@@ -220,7 +230,7 @@ def run_ui(adb, normal_dock=False):
         lookup('Товарооборот')
         assert any(re.sub(r'\s+', '', n.get('text', '')) == '62000₽' for n in nodes())
     else:
-        lookup('Товарооборот сейчас')
+        lookup('Товарооборот сейчас'); snapshot('android-320-overview')
         tap('Открыть график товарооборота'); lookup('Оборот нарастающим итогом')
         lookup('К 15:00 МСК'); tap('14:00'); lookup('К 14:00 МСК'); tap('Закрыть')
         tap('К прошлой неделе'); lookup('Сравнение по ресторанам'); tap('Закрыть')

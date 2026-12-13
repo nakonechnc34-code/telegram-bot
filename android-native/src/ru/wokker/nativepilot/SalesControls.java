@@ -5,6 +5,8 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
+import android.graphics.drawable.InsetDrawable;
+import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.text.TextUtils;
 import android.util.TypedValue;
@@ -28,10 +30,14 @@ final class SalesControls {
     private GradientDrawable fill(int color,int edge,int radius){
         GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(radius));if(edge!=0)d.setStroke(dp(1),edge);return d;
     }
-    private void state(View v,int background,int border,int radius){
+    private void state(View v,int background,int border,int radius){state(v,background,border,radius,0);}
+    private Drawable inset(Drawable content,int vertical){
+        return vertical==0?content:new InsetDrawable(content,0,dp(vertical),0,dp(vertical));
+    }
+    private void state(View v,int background,int border,int radius,int vertical){
         StateListDrawable list=new StateListDrawable();
-        list.addState(new int[]{android.R.attr.state_focused},fill(background,BRAND,radius));
-        list.addState(new int[]{},fill(background,border,radius));v.setBackground(list);
+        list.addState(new int[]{android.R.attr.state_focused},inset(fill(background,BRAND,radius),vertical));
+        list.addState(new int[]{},inset(fill(background,border,radius),vertical));v.setBackground(list);
     }
     private void button(View view,boolean selected,Runnable callback){
         view.setSelected(selected);view.setFocusable(true);view.setOnClickListener(v->callback.run());
@@ -50,8 +56,8 @@ final class SalesControls {
     }
     LinearLayout segments(String[] titles,int selected,boolean mix,IntConsumer change){
         LinearLayout group=new LinearLayout(context);group.setGravity(Gravity.CENTER_VERTICAL);group.setBaselineAligned(false);
+        group.setBackground(inset(fill(mix?0xffeef0f4:0xffe8eef5,0,mix?20:12),mix?6:0));
         group.setPadding(dp(mix?2:3),dp(mix?2:3),dp(mix?2:3),dp(mix?2:3));
-        group.setBackground(fill(mix?0xffeef0f4:0xffe8eef5,0,mix?20:12));
         float width=context.getResources().getConfiguration().screenWidthDp;
         float size=mix?14f:Math.max(12f,Math.min(15f,width*.038f));
         for(int i=0;i<titles.length;i++){
@@ -59,7 +65,7 @@ final class SalesControls {
             boolean active=i==selected;
             TextView t=text(titles[i],size,active?BRAND:mix?MUTED:0xff554b54,mix?700:650);
             t.setPadding(dp(mix?5:1),dp(4),dp(mix?5:1),dp(4));t.setMinHeight(dp(mix?40:44));t.setMaxLines(2);
-            state(t,active?PAPER:Color.TRANSPARENT,0,mix?18:9);if(active)t.setElevation(dp(1));
+            state(t,active?PAPER:Color.TRANSPARENT,0,mix?18:9,mix?6:0);if(active)t.setElevation(dp(1));
             button(t,active,()->change.accept(index));
             LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,-1,1);
             if(i>0)p.leftMargin=dp(mix?0:2);group.addView(t,p);

@@ -13,11 +13,9 @@ const byKey = {
   restaurants: ["Рестораны", "/mobile/directory"], profile: ["Личный кабинет", "/mobile/profile"],
   news: ["Открыть новости", "/mobile/news"], home: ["Главная", "/mobile"],
 };
-const groups = [
-  ["Работа ресторана", ["sales", "orders", "control"]],
-  ["Команда", ["schedule", "time", "team"]],
-  ["Обучение", ["academy", "standards"]],
-];
+const displayOrder = ["sales", "orders", "control", "schedule", "standards", "team", "time", "academy"];
+const leadCopy = {sales:"Продажи и план",orders:"Заказы ресторанов"};
+const shortDate = new Intl.DateTimeFormat("ru", {timeZone:"Europe/Moscow",day:"numeric",month:"long"});
 const teamRoles = new Set(["manager", "territory_manager", "hr", "project_lead", "owner"]);
 const timeOut = 12000;
 let revision = 0;
@@ -46,18 +44,27 @@ function link(key, url, kind, name = byKey[key][0]) {
   const a = document.createElement("a");
   a.href = url;
   a.className = kind;
+  a.dataset.module = key;
   const glyph = document.createElement("span");
   if (kind) glyph.className = "glyph";
   glyph.append(icon(key));
   const title = document.createElement("b");
   title.textContent = name;
   a.append(glyph, title);
+  if (kind === "tile") {
+    a.setAttribute("aria-label", name);
+    if (leadCopy[key]) {
+      const caption = document.createElement("small");
+      caption.textContent = leadCopy[key]; a.classList.add("tile-featured"); a.append(caption);
+    }
+  }
   return a;
 }
 function clearWorkspace() {
   workspace.hidden = true;
-  for (const id of ["sections", "news", "dock"]) node(id).replaceChildren();
+  for (const id of ["sections", "news-preview", "dock"]) node(id).replaceChildren();
   node("news").hidden = true;
+  node("profile-shortcut").hidden = true;
 }
 function showLogin(message = "") {
   clearWorkspace();
@@ -72,20 +79,19 @@ function targetFor(key, user, grants) {
   if (key === "team") return null;
   return grants[key] === path ? mobile || path : null;
 }
-function updateGroup(group, cards) {
-  cards.dataset.count = String(cards.childElementCount);
-  group.hidden = !cards.childElementCount;
-  node("empty").hidden = Boolean(node("sections").querySelector(".module-group:not([hidden])"));
+function updateEmpty() {
+  node("empty").hidden = Boolean(node("sections").childElementCount);
 }
-async function loadStaffCards(current, showTeam, teamGroup, teamCards) {
+async function loadStaffCards(current, showTeam) {
   try {
     const response = await request("/api/portal/employee/workdesk", {});
     if (!response.ok || current !== revision) return;
     const staff = await response.json();
     if (current !== revision || staff.profile !== true) return;
     if (showTeam && staff.can_see_team === true) {
-      teamCards.append(link("team", byKey.team[1], "tile"));
-      updateGroup(teamGroup, teamCards);
+      const cards = node("sections");
+      cards.insertBefore(link("team", byKey.team[1], "tile"), cards.querySelector('[data-module="time"],[data-module="academy"]'));
+      updateEmpty();
     }
     const responseNews = await request("/api/portal/employee/mobile/news", {preview:true});
     const result = responseNews.ok ? await responseNews.json() : null;
@@ -94,12 +100,18 @@ async function loadStaffCards(current, showTeam, teamGroup, teamCards) {
     if (typeof news?.title !== "string" || !news.title.trim()) return;
     const target = byKey.news[1] + (Number.isSafeInteger(news.id) && news.id > 0 ? "#record-"+news.id : "");
     const preview = link("news", target, "news-link", news.title.trim());
-    const caption = document.createElement("small");
-    caption.textContent = "Новости Wokker";
     const title = preview.querySelector("b"), copy = document.createElement("div");
-    copy.append(caption, title);
+    copy.append(title);
+    if (typeof news.created_at === "string") {
+      const date = new Date(news.created_at);
+      if (Number.isFinite(date.getTime())) {
+        const caption = document.createElement("small");
+        caption.textContent = shortDate.format(date);
+        copy.append(caption);
+      }
+    }
     preview.append(copy);
-    node("news").append(preview);
+    node("news-preview").replaceChildren(preview);
     node("news").hidden = false;
   } catch {
     // The existing authorized modules remain usable when preview data is unavailable.
@@ -108,31 +120,22 @@ async function loadStaffCards(current, showTeam, teamGroup, teamCards) {
 function draw(user, current) {
   const grants = user.connected_modules || {}, staff = grants.staff === "/employer";
   clearWorkspace();
-  let teamGroup, teamCards;
-  for (const [label, keys] of groups) {
-    const group = document.createElement("section"), heading = document.createElement("h2");
-    const cards = document.createElement("div");
-    group.className = "module-group"; heading.textContent = label;
-    cards.className = "grid";
-    for (const key of keys) {
-      const target = targetFor(key, user, grants);
-      if (target) cards.append(link(key, target, "tile"));
-    }
-    if (keys.includes("team")) { teamGroup = group; teamCards = cards; }
-    group.append(heading, cards);
-    node("sections").append(group);
-    updateGroup(group, cards);
+  for (const key of displayOrder) {
+    const target = targetFor(key, user, grants);
+    if (target) node("sections").append(link(key, target, "tile"));
   }
+  updateEmpty();
   const dock = node("dock");
   const home = link("home", byKey.home[1], "sel");
   home.querySelector("span").classList.remove("glyph");
   home.setAttribute("aria-current", "page");
   dock.append(home);
   if (staff) {
+    node("profile-shortcut").hidden = false;
     for (const [key, name] of [["restaurants", "Рестораны"], ["profile", "Профиль"]]) {
       dock.append(link(key, byKey[key][1], "", name));
     }
-    void loadStaffCards(current, teamRoles.has(user.workdesk_role), teamGroup, teamCards);
+    void loadStaffCards(current, teamRoles.has(user.workdesk_role));
   }
   entry.hidden = true;
   status.textContent = "";

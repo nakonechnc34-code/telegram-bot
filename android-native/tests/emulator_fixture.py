@@ -79,7 +79,8 @@ class Fixture(BaseHTTPRequestHandler):
                                            for key,sales in zip(channels[1:], [6000,5000,2000])],
                             'comparisons': points, 'date_from': day, 'date_to': day,
                             'previous_date_from': day, 'previous_date_to': day,
-                            'discount_month': {'current': .043, 'previous': .021, 'matched': 14, 'total': 15, 'restaurants': points},
+                            'discount_month': {'current': .043, 'previous': .021, 'matched': 14, 'total': 15, 'restaurants': points,
+                                'start': day, 'end': day, 'previous_start': day, 'previous_end': day},
                             'previous_metrics': {'checks': 19, 'avg_check': 2789},
                             'metrics': {'checks': 20, 'avg_check': 3100}})
         elif command == 'sales/plans':
@@ -288,6 +289,8 @@ def run_ui(adb, normal_dock=False):
         print(f'PASS: 6s delayed fixture cold/repeat directory={cold_directory:.2f}/{repeat_directory:.2f}s '
               f'plan={cold_plan:.2f}/{repeat_plan:.2f}s (cache hit paints before revalidation)')
         dock('План')
+        tap('Сводка'); amount(63000)
+        tap('QA Север'); tap('Выбрать все'); tap('Применить'); lookup('Все рестораны')
         tap('К прошлой неделе'); lookup('Сравнение по ресторанам')
         snapshot('android-390-comparison'); tap('Закрыть')
         for metric in ('Чеки','Средний чек','Скидки'):

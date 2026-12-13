@@ -99,7 +99,7 @@ final class SalesComparisonTable {
         add(content,head,0);rows=col();add(content,rows,0);paint();
     }
     private TextView sortControl(String label,boolean difference){
-        TextView v=txt(label,12,MUTED,650,Gravity.END|Gravity.CENTER_VERTICAL);v.setMinimumHeight(dp(44));v.setFocusable(true);
+        TextView v=txt(label,12,MUTED,650,Gravity.END|Gravity.CENTER_VERTICAL);v.setMinimumHeight(dp(44));SalesControls.fitSingleLine(v,12);v.setFocusable(true);
         v.setOnClickListener(clicked->{
             if(byDifference==difference)descending=!descending;
             else{byDifference=difference;descending=!difference;}

@@ -53,6 +53,12 @@ async def original_document(request, key):
     raw = raw.replace("<head>", f'<head><meta name="wokker-portal" content="{mode}">\n', 1)
     if request.get("portal_module_launch"):
         raw = raw.replace("</head>", '<link rel="stylesheet" href="/portal-module.css"><script defer src="/portal-module.js"></script></head>', 1)
+    if key == "sales":
+        from routes.sales_network_turnover import network_turnover_allowed
+        if network_turnover_allowed(user):
+            raw = raw.replace("</head>", '<script defer src="/portal-module-launch.js"></script></head>', 1)
+            raw = raw.replace('<a class="nav-link portal-return"', '<a class="nav-link" '
+                              'href="/sales/network-turnover">ТО сети</a><a class="nav-link portal-return"', 1)
     if key == "control":
         raw = raw.replace('<section id="login" class="login">', '<section id="login" class="login" hidden>', 1)
     if key == "orders":

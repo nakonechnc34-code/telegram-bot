@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Товарооборот сети · Wokker Sales</title>
+  <link rel="stylesheet" href="/sales/network-turnover.css">
+  <script defer src="/portal-module.js"></script>
+  <script defer src="/sales/network-turnover.js"></script>
+</head>
+<body>
+  <main>
+    <header><span class="brand" aria-label="Wokker Sales"><b>W |</b> Sales</span><a id="portal" href="/">Вернуться на портал</a></header>
+    <h1>Товарооборот сети</h1>
+    <form id="filters">
+      <label>С <input id="start" type="date" required></label>
+      <label>По <input id="end" type="date" required></label>
+      <button>Показать</button>
+    </form>
+    <p id="status" role="status"></p>
+    <section id="report" hidden aria-label="Товарооборот по ресторанам">
+      <p class="total">Всего <strong id="total"></strong></p>
+      <table><thead><tr><th scope="col">Ресторан</th><th scope="col">Товарооборот</th></tr></thead><tbody id="restaurants"></tbody></table>
+    </section>
+  </main>
+</body>
+</html>

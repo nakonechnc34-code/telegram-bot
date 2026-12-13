@@ -65,6 +65,7 @@ function showLogin(message = "") {
 }
 function targetFor(key, user, grants) {
   const [, path, mobile] = byKey[key];
+  if (key === "sales" && grants.sales !== path && user.sales_network_turnover === "/sales/network-turnover") return user.sales_network_turnover;
   if (key === "control") return user.control_mobile === mobile ? mobile : null;
   if (key === "standards") return grants.staff === "/employer" ? path : null;
   if (key === "team") return null;

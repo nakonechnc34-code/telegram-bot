@@ -926,13 +926,13 @@ def _is_sales_office(name, key=None):
             or str(name or "").strip().casefold() == "офис")
 
 
-async def _sales_restaurant_scope(request, conn=None, *, active_only=False, period=None, user=None):
+async def _sales_restaurant_scope(request, conn=None, *, active_only=False, period=None, user=None, network_turnover=False):
     """Use the Sales directory, not the presence of revenue, to choose points.
 
     For a past-only report preserve closed points with actual historical activity.
     Current reports never reintroduce a closed point due to stored transactions.
     """
-    allowed = await _allowed_rests(request["admin"] if user is None else user)
+    allowed = None if network_turnover else await _allowed_rests(request["admin"] if user is None else user)
     clause, params = "", []
     if active_only:
         clause = " WHERE " + active_sql("r.force_status")

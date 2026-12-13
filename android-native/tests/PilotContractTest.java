@@ -14,6 +14,7 @@ import java.util.concurrent.atomic.*;
 public final class PilotContractTest {
     private static final String TOKEN="wn1.1780000000."+"A".repeat(43);
     private static final String AUTH="Bearer "+TOKEN;
+    private static final LocalDate TURNOVER_DATE=LocalDate.of(2025,12,31);
     private static final String ROOT=NativeHttp.PREFIX;
     private static final AtomicInteger calls=new AtomicInteger();
     private static final AtomicReference<Throwable> handlerFailure=new AtomicReference<>();
@@ -32,7 +33,8 @@ public final class PilotContractTest {
         String input=new String(e.getRequestBody().readAllBytes(),StandardCharsets.UTF_8);
         check(e.getRequestHeaders().getFirst("Cookie")==null,"Never send browser cookies");
         check(e.getRequestHeaders().getFirst("Origin")==null,"Never emulate browser");
-        check(e.getRequestURI().getRawQuery()==null,"Never put credentials into query");
+        if(!route.equals("/sales/network-turnover"))
+            check(e.getRequestURI().getRawQuery()==null,"Never put credentials into query");
         switch(route){
         case "/login":
             check(e.getRequestMethod().equals("POST"),"login is POST");
@@ -50,6 +52,12 @@ public final class PilotContractTest {
             check(e.getRequestMethod().equals("GET")&&input.isEmpty(),"home routes read without a request body");
             if(!active.get()||!AUTH.equals(auth)){response(e,401,"{}");return;}
             response(e,200,"{\"synthetic_home\":true}");return;
+        case "/sales/network-turnover":
+            check(e.getRequestMethod().equals("GET")&&input.isEmpty(),"network turnover is read-only");
+            check(("date_from="+TURNOVER_DATE+"&date_to="+TURNOVER_DATE).equals(e.getRequestURI().getRawQuery()),
+                "Only dates in turnover query");
+            if(!active.get()||!AUTH.equals(auth)){response(e,401,"{}");return;}
+            response(e,200,"{\"total\":100}");return;
         case "/sales/restaurants":
             check(e.getRequestMethod().equals("GET")&&input.isEmpty(),"restaurants GET with no body");
             if(!active.get()||!AUTH.equals(auth)){response(e,401,"{}");return;}
@@ -95,6 +103,9 @@ public final class PilotContractTest {
                 check(transport.request(r,TOKEN,null).contains("synthetic_home"),r.name());
             }
             status(403,()->transport.request(NativeHttp.Route.RESTAURANTS,TOKEN,null));
+            check(transport.networkTurnover(TOKEN,TURNOVER_DATE,TURNOVER_DATE).contains("100"),"independent turnover read");
+            try{transport.networkTurnover(TOKEN,TURNOVER_DATE,TURNOVER_DATE.minusDays(1));throw new AssertionError("invalid range accepted");}
+            catch(IllegalArgumentException expected){}
             grant.set(true);
             check(transport.request(NativeHttp.Route.WORKSPACE,TOKEN,null).contains("\"sales\""),"server grant appears");
             check(transport.request(NativeHttp.Route.RESTAURANTS,TOKEN,null).contains("Тест"),"UTF-8 restaurant directory");

@@ -9,6 +9,7 @@ from routes.sales import (
     _is_tu, _sales_allowed, _sales_user, _sales_restaurant_scope, sales_dashboard_data, sales_plans_data,
 )
 from routes.sales_rating_board import board
+from routes.sales_network_turnover import network_turnover, network_turnover_allowed
 from utils.auth_helpers import _explicit_permission
 from utils.portal_policy import Role, Scope, action_scope
 
@@ -126,12 +127,17 @@ def register_sales(app, frontend):
         from routes.portal_pilot import primary_enabled
         if not primary_enabled(request):
             return web.Response(status=404, headers=_HEADERS)
-        if not sales_allowed(await get_portal_session_user(request)):
+        user = await get_portal_session_user(request)
+        if not sales_allowed(user):
             return web.Response(status=303, headers={**_HEADERS, "Location": "/"})
         headers = {**_HEADERS, "Content-Security-Policy":
                    _HEADERS["Content-Security-Policy"] + "; " + _MOBILE_CSP}
-        return web.Response(body=(frontend / "sales-mobile.html").read_bytes(),
-                            content_type="text/html", charset="utf-8", headers=headers)
+        raw = (frontend / "sales-mobile.html").read_text(encoding="utf-8")
+        if network_turnover_allowed(user):
+            raw = raw.replace("</head>", '<script defer src="/portal-module-launch.js"></script></head>', 1)
+            raw = raw.replace('</div><a class="portal-return"', '</div><a class="portal-return network-turnover-link" '
+                              'href="/sales/network-turnover">ТО сети</a><a class="portal-return"', 1)
+        return web.Response(text=raw, content_type="text/html", charset="utf-8", headers=headers)
 
     async def mobile_asset(request):
         from routes.portal_pilot import primary_enabled
@@ -162,6 +168,33 @@ def register_sales(app, frontend):
     async def report(request):
         return await portal_user(request, _mobile_report)
 
+    async def network_page(request):
+        from routes.portal_pilot import primary_enabled
+        if not primary_enabled(request) or not request.get("portal_module_launch"):
+            return web.Response(status=303, headers={**_HEADERS, "Location": "/"})
+        if not network_turnover_allowed(await get_portal_session_user(request)):
+            return web.Response(status=303, headers={**_HEADERS, "Location": "/"})
+        return web.Response(body=(frontend / "sales-network-turnover.html").read_bytes(),
+                            content_type="text/html", charset="utf-8", headers=_HEADERS)
+
+    async def network_asset(request):
+        from routes.portal_pilot import primary_enabled
+        if not primary_enabled(request):
+            return web.Response(status=404, headers=_HEADERS)
+        suffix = request.path.rsplit(".", 1)[-1]
+        mime = {"js": "application/javascript", "css": "text/css"}[suffix]
+        return web.Response(body=(frontend / ("sales-network-turnover." + suffix)).read_bytes(),
+                            content_type=mime, charset="utf-8", headers=_HEADERS)
+
+    async def portal_network_turnover(request):
+        from routes.portal_pilot import primary_enabled
+        if not primary_enabled(request):
+            return response({"error": "not_available"}, 404)
+        user = await get_portal_session_user(request)
+        if not user:
+            return response({"error": "unauthorized"}, 401)
+        return await network_turnover(request, user)
+
     async def android_restaurants(request):
         return await android_user(request, _mobile_restaurants)
 
@@ -170,8 +203,12 @@ def register_sales(app, frontend):
 
     app.router.add_get(PREFIX, page)
     app.router.add_get(MOBILE, mobile)
+    app.router.add_get("/sales/network-turnover", network_page, allow_head=False)
+    for suffix in ("js", "css"):
+        app.router.add_get("/sales/network-turnover." + suffix, network_asset)
     for suffix in _MOBILE_ASSETS:
         app.router.add_get(MOBILE + suffix, mobile_asset)
+    app.router.add_get(API + "/network-turnover", portal_network_turnover, allow_head=False)
     app.router.add_get(API + "/restaurants", restaurants)
     app.router.add_post(API + "/{operation:overview|plans|rating}", report)
     app.router.add_get(ANDROID_API + "/restaurants", android_restaurants)

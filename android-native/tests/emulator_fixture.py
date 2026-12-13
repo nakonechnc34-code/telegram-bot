@@ -32,6 +32,7 @@ class Fixture(BaseHTTPRequestHandler):
     directories = 0
     plans = 0
     ratings = 0
+    rating_status = 200
     directory_answers = 0
     directory_gate = Event()
     directory_mode = 'full'
@@ -129,6 +130,9 @@ class Fixture(BaseHTTPRequestHandler):
                                              'pace': {'as_of': '13:20', 'history_days': 3, 'actual': 200, 'plan_to_now': 400,
                                                       'hourly_plan': [0]*12 + [200, 200] + [0]*10}} for point in points]}})
         elif command == 'sales/rating':
+            if type(self).rating_status != 200:
+                self.send(type(self).rating_status, {'error': 'rating_denied'})
+                return
             if type(self).perf:
                 type(self).ratings += 1
                 time.sleep(6)
@@ -146,6 +150,12 @@ class Fixture(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlparse(self.path).path
+        if path.startswith('/__fixture_rating_status_'):
+            mode = int(path.removeprefix('/__fixture_rating_status_'))
+            assert mode in (200,401,403)
+            type(self).rating_status = mode
+            self.send(200, {'status': mode})
+            return
         if path.startswith('/__fixture_workspace_'):
             mode = int(path.removeprefix('/__fixture_workspace_'))
             assert mode in (200,401,403)
@@ -266,12 +276,12 @@ def run_ui(adb, normal_dock=False):
     shell('settings','put','system','screen_off_timeout','600000')
     real = os.getenv('NATIVE_CI_POSTGRES') == '1'
 
-    def sign_in(login):
+    def sign_in(login, expected='Разделы'):
         lookup('Вход для сотрудников')
         tap('Рабочий логин'); shell('input','text',login)
         tap('Рабочий пароль'); shell('input','text','testOnly42')
         shell('input','keyevent','4')
-        tap('Войти', scroll_login=True); lookup('Разделы')
+        tap('Войти', scroll_login=True); lookup(expected)
 
     def sign_out():
         tap('Выйти из Wokker'); tap('Выйти'); lookup('Вход для сотрудников')
@@ -304,7 +314,7 @@ def run_ui(adb, normal_dock=False):
         # Record the rendered native surface (synthetic build only), not Accessibility's already final selected flag.
         before, after = [bounds(lookup(item)) for item in (from_label,to_label)]
         target_x, target_y = (after[0]+after[2])//2,(after[1]+after[3])//2
-        y = before[1]+7
+        y = before[1]+(10 if pill=='mix' else 7)
         remote='/data/local/tmp/wokker-animation-fixture.mp4'
         shell('rm','-f',remote)
         rec=sp.Popen([adb,'shell','screenrecord','--time-limit','2',remote],stdout=sp.DEVNULL,stderr=sp.PIPE)
@@ -326,7 +336,7 @@ def run_ui(adb, normal_dock=False):
                 '-pix_fmt','rgb24','-f','rawvideo','-'],timeout=20)
         stride=(width-left)*3
         def match(r,g,b):
-            return min(r,g,b)>248 if pill=='period' else 240<=r<=255 and 221<=g<=244 and 226<=b<=248 and r-g>=6
+            return min(r,g,b)>248 if pill in ('period','mix','rating') else 240<=r<=255 and 221<=g<=244 and 226<=b<=248 and r-g>=6
         series=[]
         for i in range(0,len(frames)-stride+1,stride):
             row=frames[i:i+stride]
@@ -352,6 +362,26 @@ def run_ui(adb, normal_dock=False):
             assert not record_selection('План','Сводка','dock'), 'Dock moved under reduced motion'
             assert not record_selection('Вчера','Сегодня','period'), 'Preset moved under reduced motion'
             amount(63000)
+            shell('settings','put','global','animator_duration_scale','1')
+            time.sleep(.4)
+            assert len(record_selection('Показать товарооборот по каналам','Показать чеки по каналам','mix'))>=2
+            tap('Касса'); lookup('Касса по ресторанам')
+            assert len(record_selection('Сравнить чеки канала','Сравнить товарооборот канала','mix'))>=2
+            shell('settings','put','global','animator_duration_scale','0')
+            time.sleep(.4)
+            assert not record_selection('Сравнить товарооборот канала','Сравнить чеки канала','mix')
+            tap('Закрыть')
+            assert not record_selection('Показать чеки по каналам','Показать товарооборот по каналам','mix')
+            tap('Рейтинг'); lookup('Цель на ресторан')
+            tap('Закуски')
+            shell('settings','put','global','animator_duration_scale','1')
+            time.sleep(.4)
+            assert len(record_selection('Закуски','Допы','rating'))>=2
+            assert len(record_selection('Допы','Топпинг','rating'))>=2
+            shell('settings','put','global','animator_duration_scale','0')
+            time.sleep(.4)
+            assert not record_selection('Топпинг','Допы','rating')
+            tap('Сводка'); amount(63000)
         finally:
             shell('settings','put','global','animator_duration_scale','0')
         print('PASS: intermediate rendered movement in period and dock; zero intermediate frames with reduced motion')
@@ -417,8 +447,9 @@ def run_ui(adb, normal_dock=False):
 
         assert fixture('on_full') == {'ok': True}
         sign_in('fixture12')
-        # Prefetch really started on the portal, with no report requested.
+        # Only the one default Rating and restaurant-directory read start on the authorized portal.
         wait_fixture('directories', 1)
+        wait_fixture('ratings', 1)
         assert fixture('state')['directory_answers'] == 0
         tap('Sales'); amount(63000)
         tap('Все рестораны')
@@ -429,6 +460,9 @@ def run_ui(adb, normal_dock=False):
         lookup('Снять все')
         joined_directory = time.monotonic() - start
         tap('Отмена'); dock('Сводка'); sales_filters('Сегодня'); snapshot('android-390-overview')
+        warm_rating = until_after_tap('Рейтинг', 'Цель на ресторан')
+        assert fixture('state')['ratings'] == 1, 'Default Rating did not join the authorized read'
+        tap('Сводка'); lookup('К прошлой неделе')
         repeat_directory = until_after_tap('Все рестораны', 'Снять все')
         compact_directory(); snapshot('android-390-restaurants')
         tap('Снять все'); tap('QA Север'); tap('Применить'); lookup('QA Север')
@@ -443,12 +477,12 @@ def run_ui(adb, normal_dock=False):
         dock('Рейтинг'); snapshot('android-390-rating')
         counts = fixture('off')
         assert counts['directories'] == 1, counts
-        assert counts['plans'] == 1 and counts['ratings'] == 1, counts
+        assert counts['plans'] == 1 and counts['ratings'] == 2, counts
         assert joined_directory < 5.8 and repeat_directory < 5.8, (joined_directory, repeat_directory)
-        assert cold_plan >= 5.8 and repeat_plan < 5.8 and repeat_overview < 5.8 and cold_rating >= 5.8, (cold_plan, repeat_plan, repeat_overview, cold_rating)
+        assert cold_plan >= 5.8 and repeat_plan < 5.8 and repeat_overview < 5.8 and cold_rating >= 5.8 and warm_rating < 5.8, (cold_plan, repeat_plan, repeat_overview, cold_rating, warm_rating)
         print(f'PASS: one in-flight prefetched directory; render after release={joined_directory:.2f}s, '
               f'repeat={repeat_directory:.2f}s; 6s delayed plan cold/repeat={cold_plan:.2f}/{repeat_plan:.2f}s; '
-              f'overview return={repeat_overview:.2f}s; rating cold={cold_rating:.2f}s; no duplicate or speculative reports')
+              f'overview return={repeat_overview:.2f}s; rating default/other scope={warm_rating:.2f}/{cold_rating:.2f}s; no duplicate default read')
         tap('План'); lookup('По выбранным ресторанам')
         dock('План'); snapshot('android-390-plan')
         tap('Свои даты'); tap('Предыдущий месяц'); tap('1')
@@ -509,6 +543,20 @@ def run_ui(adb, normal_dock=False):
         fixture('release'); wait_fixture('directory_answers', 1)
         lookup('Вход для сотрудников'); fixture('off')
         print('PASS: warming applies 401/403; logout discards a late directory response')
+
+        def rating_status(status):
+            with urlopen(f'http://127.0.0.1:{PORT}/__fixture_rating_status_{status}', timeout=2) as response:
+                assert json.load(response)['status'] == status
+
+        rating_status(403); sign_in('fixture12', 'Доступ к Sales больше не предоставлен.')
+        lookup('Доступ к Sales больше не предоставлен.')
+        assert all(n.get('text') not in ('Sales','Цель на ресторан') for n in nodes())
+        rating_status(200); sign_out()
+        rating_status(401); sign_in('fixture12', 'Сессия истекла. Войдите снова.')
+        lookup('Сессия истекла. Войдите снова.')
+        assert all(n.get('text') != 'Цель на ресторан' for n in nodes())
+        rating_status(200)
+        print('PASS: prefetch revocation clears access on Rating 401 and 403')
         # Activity is interrupted by launcher Home, not signed out by a network callback.
         sign_in('fixture12'); tap('Sales'); dock('Сводка')
         motion_fixture()
@@ -556,10 +604,15 @@ def run_ui(adb, normal_dock=False):
         time.sleep(9)
         lookup('Разделы'); assert all(n.get('text') != 'Снять все' for n in nodes())
 
-        # Force-stop is a true process restart and must still revalidate before portal access.
+        # Force-stop revalidates the workspace before rewarming the default Rating.
         old_calls = session_fixture('session_state')['workspace_calls']
+        fixture('on_full'); fixture('release')
         stop(); launch(); lookup('Разделы'); lookup('Sales')
         assert session_fixture('session_state')['workspace_calls'] > old_calls
+        wait_fixture('ratings', 1)
+        tap('Sales'); tap('Рейтинг'); lookup('Цель на ресторан')
+        assert fixture('off')['ratings'] == 1, 'Rating upon process restart started a duplicate read'
+        shell('input','keyevent','4'); lookup('Разделы')
 
         # No connection: the locked recovery screen only offers retry or forget.
         stop()

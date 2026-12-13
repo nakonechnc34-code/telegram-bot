@@ -154,6 +154,9 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
         modules, connected = connected_for(user, primary=primary)
         mobile_link = {}
         if primary:
+            from routes.sales_network_turnover import network_turnover_allowed
+            if network_turnover_allowed(user):
+                mobile_link["sales_network_turnover"] = "/sales/network-turnover"
             from routes.control import control_allowed, is_mystery_guest
             from routes.portal_original import original_links
             connected = original_links(user, connected)

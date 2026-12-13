@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 import asyncpg
 import pytest
 
-from routes import sales
+from routes import sales, sales_network_turnover
 
 ROOT = Path(__file__).resolve().parents[1]
 DSN = os.getenv("SALES_TEST_DSN")
@@ -84,6 +84,36 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch, tmp_path):
                 response = await handler.__wrapped__(Request(body=body, admin=user))
                 assert response.status == status, response.text
                 return json.loads(response.text).get("data")
+
+            await conn.execute("""
+                INSERT INTO restaurants (key,name,force_status) VALUES ('closed-network','Closed','closed');
+                INSERT INTO sales_records (import_id,restaurant_key,sale_date,quantity,total_amount,payment_method)
+                VALUES (1,'closed-network','2026-11-28',2,901,'Security-test-only');
+            """)
+            class NetworkRequest:
+                app = None
+                query = {}
+            monkeypatch.setattr(sales_network_turnover, "datetime", FixedClock)
+            tu = {"user_id": 2, "position": "Территориальный управляющий"}
+            for position in ("Территориальный управляющий", "HR", "Руководитель проекта", "Специалист по стандартам"):
+                current = await sales_network_turnover.network_turnover(NetworkRequest(), {**tu, "position": position})
+                assert current.status == 200, current.text
+                payload = json.loads(current.text)
+                assert [row["key"] for row in payload["restaurants"]] == ["a","b","empty"]
+                assert all(set(row) == {"name","key","turnover","has_data"} for row in payload["restaurants"])
+                assert payload["total"] == 11398
+            await conn.execute("DELETE FROM sales_records WHERE restaurant_key='closed-network'")
+            historical = NetworkRequest()
+            historical.query = {"date_from":"2026-11-27", "date_to":"2026-11-27"}
+            await conn.execute("""
+                INSERT INTO sales_records (import_id,restaurant_key,sale_date,quantity,total_amount,payment_method)
+                VALUES (1,'closed-network','2026-11-27',2,211,'Security-test-only');
+            """)
+            result = json.loads((await sales_network_turnover.network_turnover(historical, tu)).text)
+            assert result["total"] == 988
+            assert "closed-network" in {row["key"] for row in result["restaurants"]}
+            await conn.execute("DELETE FROM sales_records WHERE restaurant_key='closed-network'")
+            await conn.execute("DELETE FROM restaurants WHERE key='closed-network'")
 
             # Compare actual report queries to the same fixed-clock fixture as the dashboard.
             days = {"current":"2026-11-28","previous":"2026-11-21"}

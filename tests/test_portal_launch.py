@@ -14,12 +14,14 @@ def test_portal_document_launch_lifecycle(monkeypatch):
     monkeypatch.setenv("WOKKER_PORTAL_SESSION_SECRET", "8f" * 32)
     clock = [1000]
     monkeypatch.setattr(launch, "time", type("Clock", (), {"time": lambda: clock[0]}))
-    desktop, mobile, stranger = "a" * 43, "m." + "b" * 43, "c" * 43
+    desktop, mobile, stranger, specialist = "a" * 43, "m." + "b" * 43, "c" * 43, "m."+"d"*43
     user = {"user_id": 41, "position": "Администратор", "is_super_admin": True}
     no_sales = {"user_id": 43, "position": "Повар", "is_super_admin": False}
 
+    limited = {"user_id": 44, "position": "Специалист по стандартам", "is_super_admin": False}
+
     async def current_user(request):
-        return {desktop: user, mobile: user, stranger: no_sales}.get(request.cookies.get(session.PORTAL_COOKIE_NAME))
+        return {desktop: user, mobile: user, stranger: no_sales, specialist: limited}.get(request.cookies.get(session.PORTAL_COOKIE_NAME))
 
     monkeypatch.setattr(launch, "get_portal_session_user", current_user)
 
@@ -79,6 +81,16 @@ def test_portal_document_launch_lifecycle(monkeypatch):
             assert (await get("/sales", desktop, t)).headers["Location"] == "/"
             assert (await open_("/sales", stranger)).headers["Location"] == "/"
             assert (await open_("/sales", None)).headers["Location"] == "/"
+            turnover = "/sales/network-turnover"
+            assert (await open_(turnover, stranger)).headers["Location"] == "/"
+            assert (await open_("/sales/mobile", specialist)).headers["Location"] == "/"
+            opened = await open_(turnover, specialist)
+            assert opened.headers["Location"] == turnover
+            limited["position"] = "Аудитор"
+            assert (await get(turnover, specialist, opened.cookies[launch._COOKIE].value)).headers["Location"] == "/"
+            limited["position"] = "Специалист по стандартам"
+            opened = await open_(turnover, specialist)
+            assert (await get(turnover, specialist, opened.cookies[launch._COOKIE].value)).status == 200
             assert (await open_("/admin", mobile)).headers["Location"] == "/"
             assert (await open_("/sales/mobile", mobile)).headers["Location"] == "/sales/mobile"
             assert (await get("/admin", mobile)).status == 403

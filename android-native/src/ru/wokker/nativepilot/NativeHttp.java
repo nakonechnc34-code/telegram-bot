@@ -7,6 +7,7 @@ import java.net.HttpURLConnection;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
+import java.time.LocalDate;
 
 final class NativeHttp {
     static final String PREFIX = "/api/wokker/native/v1";
@@ -17,6 +18,7 @@ final class NativeHttp {
         LOGIN("POST","/login"), WORKSPACE("GET","/workspace"), LOGOUT("POST","/logout"),
         HOME_NEWS("GET","/home/news"), HOME_DIRECTORY("GET","/home/restaurants"),
         RESTAURANTS("GET","/sales/restaurants"), OVERVIEW("POST","/sales/overview"),
+        NETWORK_TURNOVER("GET","/sales/network-turnover"),
         PLANS("POST","/sales/plans"), RATING("POST","/sales/rating"),
         ORDERS_SETUP("POST","/orders/setup"), ORDERS_HISTORY("POST","/orders/history"),
         ORDERS_SUPPLIERS("POST","/orders/supplier_choices"), ORDERS_FORM("POST","/orders/form"),
@@ -39,10 +41,19 @@ final class NativeHttp {
         }
         origin=localTestOrigin;
     }
+    String networkTurnover(String bearer, LocalDate first, LocalDate last) throws IOException {
+        if(first.isBefore(LocalDate.of(2000,1,1))||last.isAfter(LocalDate.now(PilotFilters.MSK))
+            ||last.isBefore(first)||first.plusDays(366).isBefore(last))
+            throw new IllegalArgumentException("Invalid turnover dates");
+        return request(Route.NETWORK_TURNOVER,bearer,null,"?date_from="+first+"&date_to="+last);
+    }
     String request(Route route,String bearer,String json) throws IOException {
+        return request(route,bearer,json,"");
+    }
+    private String request(Route route,String bearer,String json,String query) throws IOException {
         if(route!=Route.LOGIN && !validToken(bearer))throw new Status(401);
         if(route==Route.LOGIN && bearer!=null)throw new IllegalArgumentException("Login cannot carry an old credential");
-        HttpURLConnection conn=(HttpURLConnection)origin.resolve(PREFIX+route.path).toURL().openConnection();
+        HttpURLConnection conn=(HttpURLConnection)origin.resolve(PREFIX+route.path+query).toURL().openConnection();
         try{
             conn.setInstanceFollowRedirects(false);conn.setUseCaches(false);
             conn.setConnectTimeout(10000);conn.setReadTimeout(18000);

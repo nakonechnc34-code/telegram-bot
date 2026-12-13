@@ -586,13 +586,20 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
                 app_headers = {**headers, "Cookie": f"{session.PORTAL_COOKIE_NAME}={marker}"}
                 app_workspace = await client.get("/api/portal/mobile/workspace", headers=app_headers)
                 assert app_workspace.status == 200
-                assert (await app_workspace.json())["connected_modules"]["sales"] == "/sales"
+                app_modules = await app_workspace.json()
+                assert app_modules["connected_modules"]["sales"] == "/sales"
+                assert app_modules["sales_network_turnover"] == "/sales/network-turnover"
+                network_api = "/api/portal/sales/network-turnover?date_from=2020-05-01&date_to=2020-05-01"
+                network = await client.get(network_api, headers=app_headers)
+                assert network.status == 200 and network.headers["Cache-Control"] == "no-store"
+                assert (await network.json())["total"] == 1090.75
                 assert (await client.get(mobile_page, headers=app_headers)).status == 200
                 with connect() as db, db.cursor() as cur:
                     cur.execute("UPDATE users SET permissions='{}' WHERE user_id=1")
                 denied = await client.get(mobile_page, headers=app_headers, allow_redirects=False)
                 assert denied.status == 303 and denied.headers["Location"] == "/"
                 assert (await client.post(sales_api, headers=app_headers, json=sales_filter)).status == 403
+                assert (await client.get(network_api, headers=app_headers)).status == 200
                 with connect() as db, db.cursor() as cur:
                     cur.execute("""UPDATE users SET permissions='{"sales_access": true}' WHERE user_id=1""")
                 assert (await client.post("/api/portal/logout", headers=app_headers)).status == 200
@@ -782,7 +789,16 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
             native_auth = {**native_host, "Authorization": "Bearer " + raw_native}
             assert (await client.get("/api/portal/session", headers=native_auth)).status == 401
             native_home = await client.get(native + "/workspace", headers=native_auth)
-            assert native_home.status == 200 and (await native_home.json())["modules"] == ["sales"]
+            assert native_home.status == 200 and (await native_home.json())["modules"] == ["sales", "sales_network_turnover"]
+            network_api = native + "/sales/network-turnover?date_from=2020-05-01&date_to=2020-05-01"
+            network = await client.get(network_api, headers=native_auth)
+            assert network.status == 200 and network.headers["Cache-Control"] == "no-store"
+            network_report = await network.json()
+            assert network_report["total"] == 1090.75
+            network_points = {r["key"]: r for r in network_report["restaurants"]}
+            assert set(network_points) == {"my", "other", "zero", "closed", "paused"}
+            assert network_points["other"] == {"key":"other", "name":"Другой", "turnover":800, "has_data":True}
+            assert all(set(r) == {"key", "name", "turnover", "has_data"} for r in network_points.values())
             rows = await client.get(native + "/sales/restaurants", headers=native_auth)
             assert rows.status == 200 and [x["key"] for x in (await rows.json())["restaurants"]] == ["my"]
             overview = await client.post(native + "/sales/overview", headers=native_auth, json=sales_filter)
@@ -790,8 +806,19 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
             with connect() as db, db.cursor() as cur:
                 cur.execute("UPDATE users SET permissions='{}' WHERE user_id=1")
             assert (await client.get(native + "/sales/restaurants", headers=native_auth)).status == 403
+            assert (await client.get(network_api, headers=native_auth)).status == 200
+            with connect() as db, db.cursor() as cur:
+                cur.execute("UPDATE users SET position='Специалист по стандартам', is_admin=FALSE WHERE user_id=1")
+            limited = await client.get(native + "/workspace", headers=native_auth)
+            assert limited.status == 200 and (await limited.json())["modules"] == ["sales_network_turnover"]
+            assert (await client.get(network_api, headers=native_auth)).status == 200
+            assert (await client.post(native + "/sales/overview", headers=native_auth, json=sales_filter)).status == 403
+            with connect() as db, db.cursor() as cur:
+                cur.execute("UPDATE users SET position='Аудитор' WHERE user_id=1")
+            assert (await client.get(network_api, headers=native_auth)).status == 403
             assert (await client.post(native + "/logout", headers=native_auth)).status == 200
             assert (await client.get(native + "/workspace", headers=native_auth)).status == 401
+            assert (await client.get(network_api, headers=native_auth)).status == 401
 
     try:
         asyncio.run(scenario())

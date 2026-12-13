@@ -16,6 +16,7 @@ from routes.auth import _sync_get_user_by_login
 from routes.portal_access import role_for
 from routes.portal_sales import _mobile_report, _mobile_restaurants, sales_allowed
 from routes.portal_session import _staff_account, is_portal_host
+from routes.sales_network_turnover import network_turnover_allowed, network_turnover
 from routes.wokker_native_home import home_access, read_directory, read_news
 from routes.wokker_native_orders import manager_position, serve_order
 from utils.auth_helpers import _sync_delete_session, _sync_get_session_user, _sync_get_user
@@ -148,6 +149,8 @@ async def workspace(request):
     # List only modules with a working native adapter; not direct browser URLs.
     modules = ["sales"] if sales_allowed(account) else []
     home = home_access(account)
+    if network_turnover_allowed(account):
+        modules.append("sales_network_turnover")
     if _can_order(account, home):
         modules.append("orders")
     return _json({"name": account.get("full_name") or "Сотрудник",
@@ -201,12 +204,23 @@ def _sales(reader):
     return endpoint
 
 
+async def sales_network_turnover(request):
+    secret = _secret(request)
+    if secret is None:
+        return _json({"error": "native_unavailable"}, 404)
+    account = await _native_user(request, secret)
+    if not account:
+        return _json({"error": "unauthorized"}, 401)
+    return await network_turnover(request, account)
+
+
 def register_wokker_native(app):
     app.router.add_post(PREFIX+"/login", login)
     app.router.add_post(PREFIX+"/logout", logout)
     app.router.add_get(PREFIX+"/workspace", workspace, allow_head=False)
     app.router.add_get(PREFIX+"/home/restaurants", _home_read("directory", read_directory), allow_head=False)
     app.router.add_get(PREFIX+"/home/news", _home_read("news", read_news), allow_head=False)
+    app.router.add_get(PREFIX+"/sales/network-turnover", sales_network_turnover, allow_head=False)
     app.router.add_get(PREFIX+"/sales/restaurants", _sales(_mobile_restaurants), allow_head=False)
     app.router.add_post(PREFIX+"/sales/{operation:overview|plans|rating}", _sales(_mobile_report))
     app.router.add_post(PREFIX+"/orders/{action:setup|history|supplier_choices|form|submit}", orders)

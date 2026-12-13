@@ -13,7 +13,7 @@ from routes.portal_session import (
     is_mobile_portal_session, is_portal_host, is_portal_same_origin,
 )
 
-DESTINATIONS = {"/sales": "sales", "/sales/mobile": "sales", "/admin": "admin",
+DESTINATIONS = {"/sales/network-turnover": "sales_network_turnover", "/sales": "sales", "/sales/mobile": "sales", "/admin": "admin",
                 "/schedule": "schedule", "/timesheet": "time"}
 _ALIASES = frozenset({"/portal-pilot/sales", "/portal-pilot/schedule", "/portal-pilot/timesheet"})
 _COOKIE = "__Host-wokker_open"
@@ -66,6 +66,9 @@ async def _module_allowed(request, destination):
     from routes.portal_original import original_links
     from routes.portal_pilot import connected_for
     key = DESTINATIONS[destination]
+    if key == "sales_network_turnover":
+        from routes.sales_network_turnover import network_turnover_allowed
+        return network_turnover_allowed(user)
     _, connected = connected_for(user, primary=True)
     return original_links(user, connected).get(key) == ("/sales" if destination == "/sales/mobile" else destination)
 

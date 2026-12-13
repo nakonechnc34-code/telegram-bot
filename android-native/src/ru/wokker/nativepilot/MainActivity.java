@@ -44,6 +44,8 @@ public final class MainActivity extends Activity {
         2,2,15,TimeUnit.SECONDS,new ArrayBlockingQueue<>(1),new ThreadPoolExecutor.DiscardOldestPolicy());
     private final ThreadPoolExecutor homeReads=new ThreadPoolExecutor(
         2,2,15,TimeUnit.SECONDS,new ArrayBlockingQueue<>(1),new ThreadPoolExecutor.DiscardOldestPolicy());
+    private final ThreadPoolExecutor turnoverReads=new ThreadPoolExecutor(
+        2,2,15,TimeUnit.SECONDS,new ArrayBlockingQueue<>(1),new ThreadPoolExecutor.DiscardOldestPolicy());
     private static final long DIRECTORY_WARM_GAP_MS=30_000;
     // Only exact reports from the verified session can be shown, never another filter.
     private static final long REPORT_DISPLAY_MAX_AGE_MS=300_000;
@@ -64,6 +66,11 @@ public final class MainActivity extends Activity {
     private JSONObject homePermit,latestNews;
     private OrdersScreen ordersScreen;
     private boolean ordersPermit;
+    private boolean turnoverPermit,turnoverOpen,turnoverLoading;
+    private JSONObject turnoverReport;
+    private String turnoverStatus="";
+    private int turnoverRevision;
+    private final PilotFilters.Selection turnoverPeriod=new PilotFilters.Selection();
     private JSONArray homeRestaurants;
     private boolean homeDirectoryLoading,homeDirectoryFailed;
     private int homeTab,homeContentTab=-1;
@@ -130,7 +137,7 @@ public final class MainActivity extends Activity {
         pendingReply=null;
         if(token!=null&&SystemClock.elapsedRealtime()>=expireAt)active();
         // Orders may have been submitted, but a stale callback is not authorization.
-        else if(fromBackground&&ordersScreen!=null&&token!=null)workspace();
+        else if(fromBackground&&(ordersScreen!=null||turnoverOpen)&&token!=null)workspace();
         else if(pending!=null)pending.run();
         else if(fromBackground&&token!=null&&!busy)workspace();
         main.removeCallbacks(refreshTick);
@@ -147,7 +154,7 @@ public final class MainActivity extends Activity {
         resetReadScope();
         queue.shutdownNow();
         reportReads.shutdownNow();
-        directoryReads.shutdownNow();ratingWarmReads.shutdownNow();homeReads.shutdownNow();
+        directoryReads.shutdownNow();ratingWarmReads.shutdownNow();homeReads.shutdownNow();turnoverReads.shutdownNow();
         super.onDestroy();
     }
     private void dismissPopup(){
@@ -297,10 +304,11 @@ public final class MainActivity extends Activity {
     private void workspace(){
         if(!active())return;
         dismissPopup();
-        resetReadScope();clearHomeData();String key=token;busy=true;report=null;status="Проверяем доступ…";render();
+        resetReadScope();clearHomeData();String key=token;busy=true;report=null;status="Проверяем доступ…";
+        turnoverReport=null;turnoverPermit=false;++turnoverRevision;render();
         run(()->read(NativeHttp.Route.WORKSPACE,key,null),this::acceptWorkspace,e->{
             if(code(e)==401||code(e)==403){clear("Сохранённый вход больше недоступен. Войдите снова.");return;}
-            report=null;grant=false;name="";sales=false;busy=false;selected.clear();restaurantNames.clear();status=signInError(e);render();
+            report=null;grant=false;name="";sales=false;turnoverOpen=false;busy=false;selected.clear();restaurantNames.clear();status=signInError(e);render();
         });
     }
     private void acceptWorkspace(JSONObject response)throws Exception{
@@ -308,14 +316,17 @@ public final class MainActivity extends Activity {
         name=label.trim().isEmpty()?"Сотрудник":label;
         homePermit=response.optJSONObject("home");
         if(homeTab==1&&!WokkerHome.has(homePermit,"directory"))homeTab=0;
-        grant=false;ordersPermit=false;
+        grant=false;ordersPermit=false;turnoverPermit=false;
         for(int i=0;i<modules.length();i++){
             if("sales".equals(modules.optString(i)))grant=true;
             if("orders".equals(modules.optString(i)))ordersPermit=true;
+            if("sales_network_turnover".equals(modules.optString(i)))turnoverPermit=true;
         }
         busy=false;status="";
         if(!grant){sales=false;selected.clear();restaurantNames.clear();}
         else {warmDirectory();if(!sales)warmRating();}
+        if(turnoverOpen&&turnoverPermit){loadTurnover();return;}
+        turnoverOpen=false;
         if(sales)loadReport();else{
             render();
             if(WokkerHome.has(homePermit,"news"))loadHomeRead(NativeHttp.Route.HOME_NEWS);
@@ -331,6 +342,9 @@ public final class MainActivity extends Activity {
         if(sessionVault!=null)sessionVault.clear();
         restoreMode=false;unverifiedTicket=null;
         clearHomeData();homeTab=0;name="";
+        turnoverPermit=false;turnoverOpen=false;turnoverReport=null;turnoverStatus="";
+        turnoverLoading=false;++turnoverRevision;
+        turnoverPeriod.period=0;turnoverPeriod.from=null;turnoverPeriod.to=null;
         ++revision;pendingReply=null;resetReadScope();lastDirectoryWarmAt=-DIRECTORY_WARM_GAP_MS;lastRatingWarmAt=-60_000;dismissPopup();
         main.removeCallbacks(expire);token=null;expireAt=0;name="";grant=false;sales=false;busy=false;report=null;
         tab=0;category=2;kitchen="all";descending=true;mixChecks=false;selected.clear();restaurantNames.clear();
@@ -613,6 +627,7 @@ public final class MainActivity extends Activity {
             return;
         }
         if(ordersScreen!=null&&ordersPermit)return;
+        if(turnoverOpen&&turnoverPermit){renderTurnover();return;}
         if(!sales||!grant){
             salesFrame=null;salesDock=null;salesScrollView=null;
             salesTransitionPending=false;salesContentStarted=0;
@@ -683,8 +698,9 @@ public final class MainActivity extends Activity {
                 homeDirectoryFailed,this::loadHomeDirectory);break;
             case 2:design.profile(body,name,homePermit,()->showSalesDialog(new AlertDialog.Builder(this).setTitle("Выйти из Wokker?")
                 .setNegativeButton("Отмена",null).setPositiveButton("Выйти",(d,w)->logout()).create()));break;
-            default:design.main(body,homePermit,grant,latestNews,()->{
-                if(!grant||!active())return;
+            default:design.main(body,homePermit,grant||turnoverPermit,latestNews,()->{
+                if(!active())return;
+                if(!grant){if(turnoverPermit)openTurnover();return;}
                 sales=true;tab=0;loadReport();
             },ordersPermit?this::openOrders:null);
         }
@@ -796,6 +812,7 @@ public final class MainActivity extends Activity {
         salesTitle.setText(signature);
         if(android.os.Build.VERSION.SDK_INT>=28)salesTitle.setAccessibilityHeading(true);
         add(body,salesTitle,0);
+        if(tab==0&&turnoverPermit)add(body,btn("ТО сети",false,this::openTurnover),5);
         if(tab==3){LinearLayout item=card(WHITE);label(item,"Аккаунт",15,0,true);
             label(item,"Права и рестораны назначает администратор WOKKER.",13,7,false);
             add(item,btn("Вернуться на портал",false,this::home),7);add(body,item,14);animateSalesContent(item,true);return;}
@@ -941,9 +958,66 @@ public final class MainActivity extends Activity {
             onError.accept(Math.max(0,http));
         });
     }
+    private void openTurnover(){
+        if(!active()||!turnoverPermit)return;
+        turnoverOpen=true;loadTurnover();
+    }
+    private void returnFromTurnover(){
+        turnoverOpen=false;turnoverReport=null;turnoverStatus="";++turnoverRevision;
+        if(sales&&grant)loadReport();else render();
+    }
+    private void loadTurnover(){
+        if(!active()||!turnoverPermit||!turnoverOpen)return;
+        int read=++turnoverRevision;String key=token;LocalDate now=LocalDate.now(PilotFilters.MSK);
+        LocalDate first=turnoverPeriod.start(now),last=turnoverPeriod.end(now);
+        turnoverReport=null;turnoverLoading=true;turnoverStatus="";render();
+        dispatch(turnoverReads,()->new JSONObject(api.networkTurnover(key,first,last)),response->{
+            if(read!=turnoverRevision||!turnoverOpen||!turnoverPermit||!active())return;
+            turnoverLoading=false;turnoverReport=response;render();
+        },error->{
+            if(read!=turnoverRevision||!turnoverOpen||!turnoverPermit||!active())return;
+            if(code(error)==401){clear("Сессия истекла. Войдите снова.");return;}
+            if(code(error)==403){turnoverOpen=false;turnoverPermit=false;workspace();return;}
+            turnoverLoading=false;turnoverStatus="Не удалось загрузить. Попробуй ещё раз.";render();
+        });
+    }
+    private void renderTurnover(){
+        ScrollView root=new ScrollView(this);root.setBackgroundColor(PAPER);root.setFillViewport(true);
+        LinearLayout body=col();body.setPadding(dp(16),dp(10),dp(16),dp(22));root.addView(body);
+        add(body,btn(sales?"Назад в Sales":"Вернуться на портал",false,this::returnFromTurnover),0);
+        label(body,"Товарооборот сети",24,12,true);
+        SalesControls polished=new SalesControls(this);
+        add(body,polished.periods(PilotFilters.PERIOD_LABELS,turnoverPeriod.period,-1,0,index->{
+            if(turnoverPeriod.period!=index){turnoverPeriod.period=index;loadTurnover();}
+        }),10);
+        add(body,btn("Свои даты",turnoverPeriod.period==4,()->{
+            LocalDate now=LocalDate.now(PilotFilters.MSK);
+            new SalesFiltersDialog(this).calendar(now,LocalDate.of(2000,1,1),turnoverPeriod.start(now),turnoverPeriod.end(now),
+                (first,last)->{if(turnoverOpen&&turnoverPermit){turnoverPeriod.from=first;turnoverPeriod.to=last;turnoverPeriod.period=4;loadTurnover();}});
+        }),7);
+        if(turnoverPeriod.period==4)label(body,DATE.format(turnoverPeriod.from)+" — "+DATE.format(turnoverPeriod.to),13,5,false);
+        if(turnoverLoading)label(body,"Загружаем товарооборот…",14,12,false);
+        else if(!turnoverStatus.isEmpty()){
+            label(body,turnoverStatus,14,12,false);add(body,btn("Повторить",true,this::loadTurnover),8);
+        }else if(turnoverReport!=null){
+            java.text.NumberFormat rubles=java.text.NumberFormat.getCurrencyInstance(RU);
+            rubles.setCurrency(java.util.Currency.getInstance("RUB"));
+            if(!turnoverReport.optBoolean("has_data"))label(body,"За этот период данных нет.",14,12,false);
+            label(body,"Всего   "+(turnoverReport.optBoolean("has_data")?rubles.format(turnoverReport.optDouble("total")):"—"),19,11,true);
+            JSONArray rows=turnoverReport.optJSONArray("restaurants");
+            LinearLayout sheet=card(WHITE);
+            if(rows!=null)for(int j=0;j<rows.length();j++){
+                JSONObject row=rows.optJSONObject(j);if(row==null)continue;
+                label(sheet,row.optString("name")+"   "+(row.optBoolean("has_data")?rubles.format(row.optDouble("turnover")):"—"),14,j==0?0:8,false);
+            }
+            add(body,sheet,9);
+        }
+        setContentView(root);
+    }
     private void home(){if(sales){sales=false;homeTab=0;workspace();}}
     @Override public void onBackPressed(){
         if(ordersScreen!=null){ordersScreen.back();return;}
+        if(turnoverOpen){returnFromTurnover();return;}
         if(sales)home();else if(token!=null&&!busy&&homeTab!=0)selectHomeTab(0);else super.onBackPressed();
     }
 }

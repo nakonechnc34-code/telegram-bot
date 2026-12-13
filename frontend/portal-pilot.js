@@ -275,6 +275,8 @@ async function loadWorkspace() {
         key === "sales" && touchControl.matches ? "/sales/mobile" : target);
       else if (["schedule", "time", "academy"].includes(key)) appendTile(node("sections"), name, null, soon);
     }
+    if (user.sales_network_turnover === "/sales/network-turnover" && maybe.sales !== "/sales")
+      appendTile(node("sections"), "Sales", user.sales_network_turnover, "Товарооборот сети");
     const profile = node("workdesk-profile");
     if (maybe.staff === "/employer") {
       node("workdesk-name").textContent = user.name || "Мой профиль";

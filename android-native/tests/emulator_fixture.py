@@ -272,7 +272,11 @@ def run_ui(adb, normal_dock=False):
         assert cold_plan >= 5.8 and repeat_plan < 5.8, (cold_plan, repeat_plan)
         print(f'PASS: 6s delayed fixture cold/repeat directory={cold_directory:.2f}/{repeat_directory:.2f}s '
               f'plan={cold_plan:.2f}/{repeat_plan:.2f}s (cache hit paints before revalidation)')
-        dock('План')
+        dock('План'); snapshot('android-390-plan')
+        tap('Свои даты'); tap('Предыдущий месяц'); tap('1')
+        assert lookup('Применить').get('enabled') == 'false'
+        tap('3'); assert lookup('Применить').get('enabled') == 'true'
+        snapshot('android-390-calendar'); tap('Отмена')
         tap('Рейтинг'); lookup('Цель на ресторан'); dock('Рейтинг'); snapshot('android-390-rating')
         tap('Ещё'); lookup('Аккаунт'); dock('Ещё'); snapshot(f'android-{viewport}-more')
         assert all(n.get('text') != 'Выйти из Sales' for n in nodes())
@@ -373,6 +377,7 @@ def run_ui(adb, normal_dock=False):
     if real:
         lookup('8 шт.')
     else:
+        snapshot('android-320-rating')
         lookup('Данные за выбранный период ещё не полные.')
         lookup('Нет данных')
         def top(label):
@@ -394,6 +399,7 @@ def run_ui(adb, normal_dock=False):
         tap('Вчера')
         lookup('77,5% плана')
     tap('По компании'); lookup('Сравнение: 1 из 1 ресторанов'); tap('Закрыть')
+    if not real: snapshot('android-320-plan')
     if not real:
         tap('Точка А'); lookup('Распределение плана по часам'); tap('Закрыть')
         tap('Вчера')
@@ -405,6 +411,7 @@ def run_ui(adb, normal_dock=False):
     lookup('Выйти из Wokker')
     tap('Sales'); lookup('W | Sales')
     tap('Свои даты'); lookup('Предыдущий месяц')
+    if not real: snapshot('android-320-calendar')
     shell('input','keyevent','4'); lookup('W | Sales')
     assert all(n.get('content-desc') != 'Предыдущий месяц' for n in nodes())
     shell('input','keyevent','4'); lookup('Разделы')

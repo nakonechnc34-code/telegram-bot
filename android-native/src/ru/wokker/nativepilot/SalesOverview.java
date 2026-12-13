@@ -110,8 +110,10 @@ final class SalesOverview {
         if(!chart.isEmpty()){
             TurnoverGraph picture=new TurnoverGraph(chart);
             picture.setContentDescription("Открыть график товарооборота");
-            picture.setOnClickListener(v->graphDialog(chart));picture.setFocusable(true);SalesControls.press(picture);
+            picture.setOnClickListener(v->graphDialog(chart,actual,prior));picture.setFocusable(true);SalesControls.press(picture);
             LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,dp(100));p.topMargin=dp(8);hero.addView(picture,p);
+            if(latest!=null&&!cutoff().isEmpty())
+                add(hero,text("График по завершённым часам "+cutoff(),11,MUTED,false),2);
         }
         add(body,hero,9);
         LinearLayout previous=card(WHITE);
@@ -207,7 +209,7 @@ final class SalesOverview {
         TextView heading=text("Структура продаж",ui.getResources().getConfiguration().screenWidthDp<351?14:16,INK,true);
         heading.setTypeface(SalesControls.weight(750));if(android.os.Build.VERSION.SDK_INT>=28)heading.setAccessibilityHeading(true);
         bar.addView(heading,new LinearLayout.LayoutParams(0,-2,1));
-        LinearLayout toggle=new SalesControls(ui).segments(new String[]{"По ТО","По чекам"},checks?1:0,true,i->switchBasis(host,i==1));
+        LinearLayout toggle=new SalesControls(ui).switching(new String[]{"По ТО","По чекам"},checks?1:0,true,ui.salesMixMotion(),i->switchBasis(host,i==1));
         toggle.getChildAt(0).setContentDescription("Показать товарооборот по каналам");
         toggle.getChildAt(1).setContentDescription("Показать чеки по каналам");
         LinearLayout.LayoutParams mode=new LinearLayout.LayoutParams(dp(140),-2);mode.leftMargin=dp(6);
@@ -278,18 +280,31 @@ final class SalesOverview {
         JSONObject available=new JSONObject();
         for(JSONObject record:rows(report,"channels"))if(KEYS[i].equals(record.optString("key"))){available=record;break;}
         JSONObject item=available;
-        compare(NAMES[i]+" по ресторанам",KEYS[i]+(basis?"_checks":""),rows(report,"comparisons"),
-            val(item,basis?"checks":"turnover"),val(item,basis?"previous_checks":"previous"),basis?" шт.":" ₽",(cutoff().isEmpty()?"":"Оба дня "+cutoff()+" · ")+comparisonPeriod(),body->{
-                LinearLayout headlines=row();
-                channelHeadline(headlines,"Товарооборот",val(item,"turnover"),val(item,"previous")," ₽");
-                channelHeadline(headlines,"Чеки",val(item,"checks"),val(item,"previous_checks")," шт.");
-                add(body,headlines,8);
-                LinearLayout controls=new SalesControls(ui).segments(new String[]{"По ТО","По чекам"},basis?1:0,true,
-                    value->{if(basis!=(value==1))channel(i,value==1);});
-                controls.getChildAt(0).setContentDescription("Сравнить товарооборот канала");
-                controls.getChildAt(1).setContentDescription("Сравнить чеки канала");
-                LinearLayout.LayoutParams measures=new LinearLayout.LayoutParams(dp(140),-2);measures.topMargin=dp(8);body.addView(controls,measures);
+        LinearLayout content=col(), detail=col();
+        String subtitle=(cutoff().isEmpty()?"":"Оба дня "+cutoff()+" · ")+comparisonPeriod();
+        if(!subtitle.isEmpty())add(content,text(subtitle,12,MUTED,false),0);
+        LinearLayout headlines=row();
+        channelHeadline(headlines,"Товарооборот",val(item,"turnover"),val(item,"previous")," ₽");
+        channelHeadline(headlines,"Чеки",val(item,"checks"),val(item,"previous_checks")," шт.");
+        add(content,headlines,8);
+        SalesControls.SwitchMotion motion=new SalesControls.SwitchMotion();
+        Runnable[] repaint=new Runnable[1];boolean[] state={basis};
+        repaint[0]=()->{
+            boolean count=state[0];detail.removeAllViews();
+            LinearLayout controls=new SalesControls(ui).switching(new String[]{"По ТО","По чекам"},count?1:0,true,motion,value->{
+                if(state[0]!=(value==1)){state[0]=value==1;repaint[0].run();}
             });
+            controls.getChildAt(0).setContentDescription("Сравнить товарооборот канала");
+            controls.getChildAt(1).setContentDescription("Сравнить чеки канала");
+            LinearLayout.LayoutParams measures=new LinearLayout.LayoutParams(dp(140),-2);
+            measures.topMargin=dp(8);detail.addView(controls,measures);
+            String kind=count?" шт.":" ₽";
+            SalesComparisonTable table=new SalesComparisonTable(ui,KEYS[i]+(count?"_checks":""),rows(report,"comparisons"),
+                value->format(value,kind),value->format(value,kind),false);
+            table.addTo(detail,selected?"По выбранным ресторанам":"По компании",
+                val(item,count?"checks":"turnover"),val(item,count?"previous_checks":"previous"));
+        };
+        add(content,detail,0);repaint[0].run();contentDialog(NAMES[i]+" по ресторанам",content);
     }
     private void channelHeadline(LinearLayout row,String title,Double now,Double before,String kind){
         LinearLayout item=card(PAPER);
@@ -321,11 +336,13 @@ final class SalesOverview {
             String priorName=item.optString("previous_label");
             if(priorName.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}"))priorName=priorName.substring(8)+"."+priorName.substring(5,7);
             else priorName="";
-            out.add(new Point(name,priorName,slot,a,p));
+            // The API sends per-hour/day buckets; the curve and its dialog show running totals.
+            // A missing side has no dot, but its counterpart still contributes to later totals.
+            out.add(new Point(name,priorName,slot,now,old));
         }
         return joined&&Math.abs(now-actual)<=.05&&Math.abs(old-previous)<=.05?out:Collections.emptyList();
     }
-    private void graphDialog(List<Point> points){
+    private void graphDialog(List<Point> points,Double actual,Double previous){
         LinearLayout body=col(), summary=card(PAPER);
         String current=periodText(report.optString("date_from"),report.optString("date_to"));
         String prior=periodText(report.optString("previous_date_from"),report.optString("previous_date_to"));
@@ -335,10 +352,13 @@ final class SalesOverview {
         TurnoverGraph chart=new TurnoverGraph(points,true);
         body.addView(chart,new LinearLayout.LayoutParams(-1,dp(160)));
         add(body,text("Сплошная: сейчас · пунктир: прошлый период",11,MUTED,false),0);
+        Point last=points.get(points.size()-1);
+        if(Math.abs(last.current-actual)>.05||Math.abs(last.past-previous)>.05)
+            add(body,text("Последняя общая точка: "+last.text+". В карточке сравнения учитывается весь период.",11,MUTED,false),5);
         SalesControls polished=new SalesControls(ui);List<TextView> actions=new ArrayList<>();
         java.util.function.IntConsumer render=which->{
             Point value=points.get(which);chart.select(which);
-            for(int i=0;i<actions.size();i++)polished.hourSelection(actions.get(i),i==which);
+            for(int i=0;i<actions.size();i++)polished.hourSelection(actions.get(i),i==which,chart.isLaidOut());
             summary.removeAllViews();
             add(summary,text("К "+value.text+(value.text.contains(":")?" МСК":value.priorText.isEmpty()?"":" / "+value.priorText),15,INK,true),0);
             metricLine(summary,"Сейчас",format(value.current," ₽"),INK);

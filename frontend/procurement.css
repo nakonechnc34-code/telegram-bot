@@ -402,3 +402,11 @@ summary{cursor:pointer;font-weight:680;min-height:2rem}.grid{display:grid;grid-t
 
 /* Mutation feedback must not move the catalogue below the viewport. */
 .products-mode #notice:not(:empty),.products-mode #error:not(:empty){position:fixed;z-index:3;inset:auto max(1rem,env(safe-area-inset-right)) max(1rem,env(safe-area-inset-bottom)) auto;max-width:min(26rem,calc(100% - 2rem));margin:0;padding:.6rem .8rem;background:#fff;border:1px solid var(--line);border-radius:.58rem;box-shadow:0 .25rem 1rem #211f2314;pointer-events:none}
+
+/* Only the authenticated mobile portal document uses the compact Orders title. */
+.brand-initial{display:none}
+@media(max-width:46rem) and (pointer:coarse){
+ html:has(meta[name="wokker-portal"][content="orders"]) .top :is(.brand-word,.orders-smile){display:none}
+ html:has(meta[name="wokker-portal"][content="orders"]) .top .brand-initial{display:block;color:#932435;font-size:1.32rem;font-weight:840;line-height:1;border-inline-end:1px solid currentColor;padding-inline-end:.32rem}
+ html:has(meta[name="wokker-portal"][content="orders"]) .top .brand-module{padding:0;border:0;color:var(--text);font-size:1.3rem;font-weight:780;letter-spacing:-.035em}
+}

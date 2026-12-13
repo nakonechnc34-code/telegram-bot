@@ -127,6 +127,9 @@ test.describe('iPhone Sales',()=>{
   test('shared Sales header stays aligned and Plan shows no duplicate title',async ({page})=>{
     await mockSales(page);
     await page.goto('/sales/mobile');
+    await expect(page.locator('.sales-brand')).toHaveText(/W.*Sales/);
+    await expect(page.locator('.sales-brand span').first()).toHaveCSS('color','rgb(147, 36, 53)');
+
     const nav=page.getByRole('navigation',{name:'Разделы Sales'});
     const shared=page.locator('.sales-brand, #filters > .period, #filters > .controls');
     const positions=()=>shared.evaluateAll(nodes => nodes.map(n=>[n.offsetLeft,n.offsetTop,n.offsetWidth,n.offsetHeight]));

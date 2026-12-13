@@ -143,7 +143,7 @@ dialog.detail-screen[open]{display:flex;flex-direction:column;padding:0;overflow
 @media(max-width:359px){#category-wrap{grid-template-columns:repeat(2,minmax(0,1fr))}}
 
 /* Approved mobile Sales overview; the Restaurants, Rating and account screens stay outside this change. */
-.sales-brand{font-size:1.16rem;font-weight:840;letter-spacing:-.035em;margin:6px 2px 12px}
+.sales-brand{font-size:1.26rem;font-weight:840;letter-spacing:-.035em;margin:6px 2px 12px}
 .sales-brand span{color:var(--brand)}
 body[data-view=overview] .hero{position:relative}
 .turnover-trigger{display:block;width:100%;margin-top:7px;padding:0;min-height:51px;border-radius:8px}

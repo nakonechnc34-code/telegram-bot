@@ -11,10 +11,21 @@ async function login(page,login){
 async function chooseOrder(page,supplier,{restaurant,date,capture=false}={}){
   await page.getByRole('button',{name:'Создать заказ',exact:true}).click();
   const picker=page.getByRole('dialog',{name:'Новый заказ'});
+  const usesTouchPortal=await page.locator('body').evaluate(body=>body.classList.contains('mobile-shift-shell'));
+  if(restaurant&&usesTouchPortal){
+    const select=page.getByRole('dialog',{name:'Выбрать ресторан'});
+    await expect(select).toBeVisible();
+    const entries=select.locator('.mobile-shift-restaurant-list button');
+    await expect(entries).toHaveCount(2);
+    expect((await entries.allTextContents()).sort()).toEqual(['Тест Арбат','Тест Сокол']);
+    await expect(select.getByRole('combobox',{name:'Поставщик'})).toHaveCount(0);
+    await select.getByRole('button',{name:restaurant,exact:true}).click();
+    await expect(picker.locator('.mobile-shift-place')).toContainText(restaurant);
+  }
   await expect(picker).toBeVisible();
   await expect(page.getByRole('heading',{name:'Позиции заказа'})).toHaveCount(0);
   const restaurantField=picker.getByRole('combobox',{name:'Ресторан',exact:true});
-  if(restaurant){
+  if(restaurant&&!usesTouchPortal){
     await expect(restaurantField.locator('option')).toHaveCount(2);
     await restaurantField.selectOption({label:restaurant});
   }else await expect(restaurantField).toHaveCount(0);
@@ -170,6 +181,7 @@ test('real desktop and mobile order workflow',async({browser,page})=>{
   await again.locator('#password').fill('order-ci-only');
   await again.locator('#submit').click();
   await again.getByRole('link',{name:'Заказы',exact:true}).click();
+  await expect(again.locator('body')).toHaveClass(/mobile-shift-shell/);
   const historical=again.getByRole('listitem').filter({hasText:'Отменён ТУ'});
   await expect(historical).toBeVisible();
   await historical.getByRole('button',{name:/Открыть заказ: Пилот продукты/}).click();

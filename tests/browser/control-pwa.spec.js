@@ -85,6 +85,12 @@ for (const width of [320,390]) {
    await expect(page.locator("#sections .tile")).toHaveCount(8);
    expect(await page.locator("#sections .tile").evaluateAll(tiles=>tiles.map(tile=>tile.querySelector('b').textContent))).toEqual([
      "Sales","Заказы","Wokker Control","Расписание","Библиотека стандартов","Моя команда","Табель","Академия"]);
+   // A translated ancestor can quantize fractional DOMRect coordinates independently.
+   // Wait only in the test. The actual controls remain immediately interactive.
+   await page.locator("#sections").evaluate(async el=>{
+     const entrance=el.closest("section").getAnimations().filter(a=>a.animationName==="portal-in");
+     await Promise.all(entrance.map(a=>a.finished));
+   });
    const bounds=await page.locator("#sections .tile").evaluateAll(tiles=>tiles.map(tile=>{
      const {x,y,width,height}=tile.getBoundingClientRect();
      return {x,y,width,height,disabled:tile.disabled===true,role:tile.dataset.module};
@@ -221,6 +227,22 @@ for (const width of [320,390]) {
     await page.evaluate(()=>scrollTo(0,document.documentElement.scrollHeight));
     const last=await page.locator("#news").boundingBox(),dock=await page.locator(".dock").boundingBox();
     expect(last.y+last.height).toBeLessThan(dock.y);
+    // Rotate the same session, preserving both the selected tab and touch targets.
+    const landscapeWidth=width===320?720:844;
+    await page.setViewportSize({width:landscapeWidth,height:width});
+    await page.locator("#sections").evaluate(async el=>{
+      await Promise.all(el.closest("section").getAnimations().map(a=>a.finished));
+    });
+    const rotated=await page.locator("#sections .tile,.dock a").evaluateAll(items=>items.map(el=>{
+      const b=el.getBoundingClientRect();
+      return {width:b.width,height:b.height,left:b.left,right:b.right};
+    }));
+    expect(rotated).toHaveLength(11);
+    for(const box of rotated){
+      expect(box.width).toBeGreaterThanOrEqual(48);expect(box.height).toBeGreaterThanOrEqual(48);
+      expect(box.left).toBeGreaterThanOrEqual(0);expect(box.right).toBeLessThanOrEqual(landscapeWidth);
+    }
+    await expect(page.locator('.dock .sel')).toHaveAttribute('aria-current','page');
   });
 }
  test("mobile Orders uses compact title only on the canonical portal document",async ({page})=>{

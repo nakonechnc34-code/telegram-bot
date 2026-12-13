@@ -477,7 +477,76 @@ def run_ui(adb, normal_dock=False):
         assert all(state[label].get('selected') == str(label==active).lower() for label in controls), {label: state[label].get('selected') for label in controls}
         assert all(state[label].get('class') == 'android.widget.Button' and state[label].get('clickable') == 'true' for label in controls)
 
+    def record_startup():
+        folder = os.getenv('NATIVE_CI_VISUAL_DIR')
+        if not folder:
+            return
+        assert not real, 'Only synthetic startup media can be captured'
+        package='ru.wokker.nativepilot'
+        component=package+'/.MainActivity'
+        remote='/data/local/tmp/wokker-startup-fixture.mp4'
+        def launch_app():
+            shell('am','start','-a','android.intent.action.MAIN','-c','android.intent.category.LAUNCHER',
+                  '-f','0x10200000','-n',component)
+        def record(name):
+            shell('rm','-f',remote)
+            rec=sp.Popen([adb,'shell','screenrecord','--time-limit','3',remote],stdout=sp.DEVNULL,stderr=sp.PIPE)
+            try:
+                time.sleep(.65); launch_app()
+                _,errors=rec.communicate(timeout=10)
+                assert rec.returncode==0,errors
+                path=os.path.join(folder, 'android-390-startup-'+name+'.mp4')
+                movie=sp.check_output([adb,'exec-out','cat',remote],timeout=10)
+                with open(path,'wb') as output:output.write(movie)
+                assert lookup('Войти').get('enabled')=='true', 'The launch animation must not control form readiness'
+                return path
+            finally:
+                if rec.poll() is None:rec.kill()
+                shell('rm','-f',remote)
+
+        def mark_widths(path):
+            # Login medallion, not the Android system splash mark in the center
+            # or the login button lower down. Brand ink is the only saturated red here.
+            w,h=96,100
+            raw=sp.check_output(['ffmpeg','-v','error','-i',path,'-vf',
+                f'fps=30,format=rgb24,crop={w}:{h}:147:110','-pix_fmt','rgb24','-f','rawvideo','-'],timeout=20)
+            stride=w*h*3
+            widths=[]
+            for off in range(0,len(raw)-stride+1,stride):
+                frame=raw[off:off+stride]
+                columns={}
+                for j in range(0,stride,3):
+                    r,g,b=frame[j:j+3]
+                    if r>=135 and r-g>=55 and r-b>=27 and g<=110:
+                        x=(j//3)%w;columns[x]=columns.get(x,0)+1
+                relevant=[x for x,c in columns.items() if c>=2]
+                if len(relevant)>=20:widths.append(max(relevant)-min(relevant)+1)
+            assert len(widths)>=3, ('No readable login medallion',path,widths)
+            return widths
+
+        prior=shell('settings','get','global','animator_duration_scale').decode().strip()
+        try:
+            shell('settings','put','global','animator_duration_scale','1')
+            shell('am','force-stop',package)
+            cold=mark_widths(record('cold'))
+            settled=sorted(cold[-3:])[1]
+            first=next((i for i,w in enumerate(cold) if w>=settled+3),-1)
+            valley=next((i for i,w in enumerate(cold) if i>first and w<=settled+1),-1)
+            second=next((i for i,w in enumerate(cold) if i>valley and w>=settled+2),-1)
+            assert 0<=first<valley<second and max(cold)-min(cold)>=5, ('Expected two visible Wokker launch beats',settled,cold)
+            shell('input','keyevent','3');record('warm-return')
+
+            shell('settings','put','global','animator_duration_scale','0')
+            shell('am','force-stop',package)
+            reduced=mark_widths(record('reduced-motion'))
+            assert max(reduced)-min(reduced)<=4, ('Wokker mark pulsed with reduced motion',reduced)
+            print(f'PASS: Android startup two beats (mark widths={cold}); reduced motion stays still')
+        finally:
+            if prior=='null':shell('settings','delete','global','animator_duration_scale')
+            else:shell('settings','put','global','animator_duration_scale',prior)
+
     if normal_dock:
+        record_startup()
         def fixture(path):
             with urlopen(f'http://127.0.0.1:{PORT}/__fixture_perf_{path}', timeout=2) as response:
                 return json.load(response)

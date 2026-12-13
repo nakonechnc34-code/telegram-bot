@@ -451,7 +451,11 @@ def run_ui(adb, normal_dock=False):
             output_args=['-pix_fmt','gray','-f','rawvideo','-']
             opened=sp.check_output(command+['-i','pipe:0','-vf',frame_filter]+output_args,
                                    input=open_png,timeout=10)
-            raw=sp.check_output(command+['-i',evidence,'-vf',frame_filter+',fps=30']+output_args,timeout=20)
+            # screenrecord is variable-rate. Sampling at 30 Hz can remove BOTH real
+            # 60 Hz entrance frames or duplicate a single settled frame. Keep each
+            # recorded frame exactly once; retain all pixel and motion thresholds.
+            raw=sp.check_output(command+['-i',evidence,'-vf',frame_filter,'-fps_mode','passthrough',
+                                         '-enc_time_base','1:1000000']+output_args,timeout=20)
             stride=90*186
             frames=[raw[i:i+stride] for i in range(0,len(raw)-stride+1,stride)]
             assert len(frames)>=8 and len(opened)==stride, 'No readable Checks dialog video'
@@ -460,6 +464,12 @@ def run_ui(adb, normal_dock=False):
             assert len(changed)>=500, 'No visible open Checks dialog'
             span=sum(diff**2 for _,diff in changed)
             phases=[sum((frame[i]-closed[i])*diff for i,diff in changed)/span for frame in frames]
+            # Aggregate only: never print or attach device contents on failure.
+            pts=sp.check_output(['ffprobe','-v','error','-select_streams','v:0',
+                                 '-show_entries','frame=best_effort_timestamp_time','-of','json',evidence],timeout=10)
+            stamps=[round(float(f['best_effort_timestamp_time'])*1000) for f in json.loads(pts)['frames']]
+            assert len(stamps)==len(phases), ('Checks frame count mismatch',len(stamps),len(phases))
+            print('Checks sampled (ms, projection):',[(t,round(p,3)) for t,p in zip(stamps,phases)])
             settled=[i for i,value in enumerate(phases) if value>=.90]
             assert len(settled)>=3, ('Checks dialog did not settle',max(phases))
             enter=sum(.12<v<.88 for v in phases[:settled[0]])

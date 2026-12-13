@@ -352,6 +352,43 @@ def run_ui(adb, normal_dock=False):
         print(f'MOTION {pill}: {from_label} → {to_label}, {len(series)} readable frames, intermediate x={sorted(middle)}')
         return middle
 
+    def record_dialog_motion():
+        folder = os.getenv('NATIVE_CI_VISUAL_DIR')
+        if not folder:
+            return
+        assert not real, 'Only synthetic data can be captured'
+        a,b,c,d=bounds(lookup('Чеки'))
+        remote='/data/local/tmp/wokker-modal-fixture.mp4'
+        shell('rm','-f',remote)
+        window_scale=shell('settings','get','global','window_animation_scale').decode().strip()
+        animator_scale=shell('settings','get','global','animator_duration_scale').decode().strip()
+        rec=None
+        try:
+            shell('settings','put','global','window_animation_scale','1')
+            shell('settings','put','global','animator_duration_scale','1')
+            time.sleep(.35)
+            rec=sp.Popen([adb,'shell','screenrecord','--time-limit','3',remote],stdout=sp.DEVNULL,stderr=sp.PIPE)
+            time.sleep(.65)
+            shell('input','tap',str((a+c)//2),str((b+d)//2))
+            time.sleep(.8)
+            shell('input','keyevent','4')
+            _,errors=rec.communicate(timeout=10)
+            assert rec.returncode==0,errors
+            movie=sp.check_output([adb,'exec-out','cat',remote],timeout=10)
+            assert b'ftyp' in movie[:20] and len(movie)>1000
+            with open(os.path.join(folder, 'android-390-checks-dialog-motion.mp4'), 'wb') as output:
+                output.write(movie)
+            dock('Сводка')
+            print('PASS: recorded Checks opening and system Back on the synthetic Android screen')
+        finally:
+            if rec is not None and rec.poll() is None:rec.kill()
+            shell('rm','-f',remote)
+            for name,value in [('window_animation_scale',window_scale),('animator_duration_scale',animator_scale)]:
+                if value == 'null':
+                    shell('settings','delete','global',name)
+                else:
+                    shell('settings','put','global',name,value)
+
     def motion_fixture():
         shell('settings','put','global','animator_duration_scale','1')
         try:
@@ -508,8 +545,13 @@ def run_ui(adb, normal_dock=False):
         table_amounts = {re.sub(r'\s+', '', n.get('text','')) for n in nodes()}
         assert {'62000₽','53000₽','+9000₽'} <= table_amounts, table_amounts
         snapshot('android-390-comparison'); tap('Закрыть')
+        record_dialog_motion()
         for metric in ('Чеки','Средний чек','Скидки'):
             tap(metric); lookup(metric+' по ресторанам'); lookup('Ресторан')
+            if metric == 'Чеки':
+                snapshot('android-390-checks')
+            if metric == 'Средний чек':
+                snapshot('android-390-average-check')
             if metric == 'Скидки':
                 assert any('п. п.' in n.get('text','') for n in nodes())
                 snapshot('android-390-discounts')

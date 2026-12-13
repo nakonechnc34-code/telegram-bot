@@ -164,28 +164,23 @@ final class SalesOverview {
         return delta(now,old,kind)+(old>0&&!kind.equals("%")?" · "+(now>=old?"+":"")+number((now-old)*100/old)+"%":"");
     }
     private void contentDialog(String name,LinearLayout content){
-        LinearLayout frame=col();frame.setBackgroundColor(WHITE);
-        LinearLayout header=row();header.setPadding(dp(12),dp(4),dp(12),dp(4));
+        LinearLayout frame=col();
+        LinearLayout header=row();header.setPadding(dp(14),dp(9),dp(12),dp(5));
         TextView heading=text(name,17,INK,true);
         if(android.os.Build.VERSION.SDK_INT>=28)heading.setAccessibilityHeading(true);
         header.addView(heading,new LinearLayout.LayoutParams(0,-2,1));
         AlertDialog d=new AlertDialog.Builder(ui).create();
         Button close=btn("Закрыть",false,d::dismiss);
-        close.setTextColor(RED);close.setBackgroundColor(Color.TRANSPARENT);header.addView(close,new LinearLayout.LayoutParams(-2,-2));
+        close.setTextColor(RED);
+        new SalesControls(ui).actionStyle(close,Color.TRANSPARENT,0,10);
+        header.addView(close,new LinearLayout.LayoutParams(-2,-2));
         add(frame,header,0);
         View rule=new View(ui);rule.setBackgroundColor(LINE);frame.addView(rule,new LinearLayout.LayoutParams(-1,dp(1)));
-        ScrollView scroll=new ScrollView(ui);scroll.setFillViewport(false);scroll.addView(content);
+        ScrollView scroll=SalesDialog.scrollBody(ui);scroll.setFillViewport(false);scroll.addView(content);
         content.setPadding(dp(12),dp(8),dp(12),dp(14));
-        frame.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        frame.addView(scroll,new LinearLayout.LayoutParams(-1,-2));
         d.setView(frame,0,0,0,0);
-        android.view.Window window=d.getWindow();
-        if(window!=null&&(ui.getWindow().getAttributes().flags&android.view.WindowManager.LayoutParams.FLAG_SECURE)!=0)
-            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
         ui.showSalesDialog(d);
-        if(window!=null){
-            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND);
-            window.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(WHITE));window.setLayout(-1,-1);
-        }
     }
     private void compare(String title,String key,List<JSONObject> all,Double now,Double prior,String kind,String subtitle){
         compare(title,key,all,now,prior,kind,subtitle,null);

@@ -509,6 +509,11 @@ test.describe('iPhone Sales',()=>{
       const animation=dlg.getAnimations().find(a=>a.animationName==='sales-dialog-in');
       animation.pause();animation.currentTime=70;
       const opacity=Number(getComputedStyle(dlg).opacity);
+      // Read the state at traversal, before WebKit delivers its first frame.
+      // It can postpone that frame past a short wall-clock timeout.
+      window.addEventListener('popstate',()=>{
+        window.checksExitStarted=dlg.hasAttribute('data-exiting') && dlg.open;
+      },{once:true});
       const close=dlg.querySelector('[data-close]');
       close.click();close.click();
       return opacity;
@@ -517,6 +522,7 @@ test.describe('iPhone Sales',()=>{
     expect(partial).toBeLessThan(1);
     await expect(dialog).toBeHidden();
     const exit=await dialog.evaluate(d=>[Number(d.style.getPropertyValue('--exit-alpha')),parseFloat(d.style.getPropertyValue('--exit-duration'))]);
+    expect(await page.evaluate(()=>window.checksExitStarted)).toBe(true);
     expect(exit[0]).toBeCloseTo(partial,2);
     expect(exit[1]).toBe(Math.round(260*partial));
     await expect(page.locator('nav [aria-current=page]')).toHaveText('Сводка');
@@ -525,6 +531,8 @@ test.describe('iPhone Sales',()=>{
     await expect(dialog).toBeVisible();
     await expect(dialog).toHaveCSS('animation-name','none');
     await expect(dialog).toHaveCSS('transform','none');
+    await expect(dialog).toHaveCSS('opacity','1');
+    await expect(dialog).toHaveCSS('clip-path','none');
     await page.keyboard.press('Escape');
     await expect(dialog).toBeHidden();
     expect(calls).toHaveLength(1);

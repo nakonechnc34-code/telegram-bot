@@ -261,7 +261,7 @@ dialog[open][data-anchor=active][data-exiting]{
 }
 @keyframes sales-backdrop-fade{from{opacity:0}to{opacity:1}}
 @keyframes sales-backdrop-out{from{opacity:1}to{opacity:0}}
-@media (prefers-reduced-motion:reduce){nav.tabs .frame::before,#filters .period::before,.mix-switch::after,button,a.link{transition:none!important}dialog[open],dialog[open]::backdrop{animation:none!important}button:not(:disabled,.period button,.tabs button,.mix-switch button):active,a.link:active{transform:none}}
+@media (prefers-reduced-motion:reduce){nav.tabs .frame::before,#filters .period::before,.mix-switch::after,button,a.link{transition:none!important}dialog[open],dialog[open]::backdrop{animation:none!important;opacity:1!important;transform:none!important;clip-path:none!important}button:not(:disabled,.period button,.tabs button,.mix-switch button):active,a.link:active{transform:none}}
 
 /* Approved summary cells: one surface and quiet dividers, unchanged button actions. */
 .metrics{gap:0;border:1px solid var(--line);border-radius:16px;background:var(--paper);box-shadow:0 3px 5px #17233808;padding:10px 1px}

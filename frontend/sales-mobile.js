@@ -80,7 +80,6 @@ function closeModal(dialog, animate=false) {
   const finish=()=>{
     if (dialogFinishes.get(dialog)!==finish) return;
     clearTimeout(watchdog);
-    cancelAnimationFrame(frame);
     dialog.removeEventListener("animationend",onAnimation);
     dialogFinishes.delete(dialog);
     delete dialog.dataset.closing;
@@ -90,17 +89,15 @@ function closeModal(dialog, animate=false) {
   const onAnimation=event=>{
     if (event.target===dialog && event.animationName==="sales-dialog-out") finish();
   };
-  // WebKit can postpone the first paint after same-document Back. Let the
-  // actual exit animation finish; the watchdog only covers a stalled engine.
-  const watchdog=setTimeout(finish,650);
+  // WebKit can defer the first animation frame after history traversal.
+  // Begin the CSS transition in this task, never behind a frame callback.
+  // animationend closes normally; the timeout only releases a stalled engine.
+  const watchdog=setTimeout(finish,1500);
   dialogFinishes.set(dialog,finish);
   dialog.addEventListener("animationend",onAnimation);
   dialog.dataset.closing="";
-  const frame=requestAnimationFrame(()=>{
-    if (!hasMotion() || document.visibilityState!=="visible") {finish();return;}
-    if (dialog.dataset.anchor==="active") reverseFromCurrent(dialog);
-    dialog.dataset.exiting="";
-  });
+  if (dialog.dataset.anchor==="active") reverseFromCurrent(dialog);
+  dialog.dataset.exiting="";
 }
 function openModal(id,source) {
   const prior=document.querySelector("dialog[open]");

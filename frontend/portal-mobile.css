@@ -17,7 +17,6 @@ button:focus-visible,input:focus-visible,a:focus-visible{outline:2px solid var(-
 .wordmark h1{font-size:clamp(22px,6.6vw,27px);font-weight:780;line-height:1.04;letter-spacing:-.04em}
 .wordmark p{margin-top:4px;color:var(--muted);font-size:.77rem;line-height:1.25}
 .home-mark{display:block;width:37px;height:37px;color:#ac2846;flex:none}
-.profile-shortcut{display:grid;place-items:center;flex:none;width:44px;height:44px;border-radius:50%;border:1px solid #ead8e1;background:#f4e8ee;color:var(--red);font-weight:750}
 h1,h2,p{margin:0}
 .home-eyebrow{color:var(--muted);font-size:.875rem;line-height:1.25;font-weight:740;letter-spacing:.005em}
 #sections-heading{margin-bottom:10px}
@@ -26,11 +25,9 @@ h1,h2,p{margin:0}
 .tile{display:grid;align-content:space-between;justify-items:start;gap:7px;min-width:0;min-height:86px;text-align:left;padding:10px 11px;background:linear-gradient(180deg,#fff,#fbf9fc);border:1px solid var(--line);border-radius:16px;box-shadow:0 6px 16px -11px #26232e47}
 .tile b{display:block;font-size:.95rem;line-height:1.17;font-weight:730;overflow-wrap:anywhere}
 .glyph{display:grid;place-items:center;color:var(--red);flex:none}
-.glyph svg,.dock svg,.profile-shortcut svg{display:block;width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.glyph svg,.dock svg{display:block;width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .tile .glyph,.news-link .glyph{width:32px;height:32px;border-radius:10px;background:#f4e8ee}
 .news-link small{display:block;color:var(--muted);font-size:.78rem;line-height:1.25;overflow-wrap:anywhere}
-.tile[data-module=sales]{border-color:#ebd5de}
-.tile[data-module=orders]{border-color:#dbe2f1}
 .tile[data-module=sales] .glyph{background:#f1dbe5}
 .tile[data-module=orders] .glyph,.tile[data-module=schedule] .glyph{background:#e7ebf7;color:#405683}
 .tile[data-module=control] .glyph{background:#eee7f5;color:#664778}
@@ -64,8 +61,8 @@ h1,h2,p{margin:0}
 .login label{font-size:12px;font-weight:670}
 .primary{background:var(--red);color:white;min-height:46px;border:0;border-radius:12px;font-weight:720;padding:0 14px;width:100%}
 button:disabled{opacity:.65}
-button,.tile,.news-link,.dock a,.profile-shortcut{transition:background .16s,box-shadow .16s,transform .15s cubic-bezier(.22,.71,.24,1)}
-.tile:active,.news-link:active,.profile-shortcut:active{transform:translateY(2px);box-shadow:0 1px 3px #263e5922}
+button,.tile,.news-link,.dock a{transition:background .16s,box-shadow .16s,transform .15s cubic-bezier(.22,.71,.24,1)}
+.tile:active,.news-link:active{transform:translateY(2px);box-shadow:0 1px 3px #263e5922}
 @keyframes appear{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
 @media(max-width:350px){.wrap{padding-inline:max(12px,var(--safe-left)) max(12px,var(--safe-right))}.home-grid{gap:7px}.tile{padding-inline:8px}}
 @media(prefers-reduced-motion:reduce){*,*::after,*::before{animation:none!important;transition:none!important}}

@@ -52,7 +52,7 @@ final class SalesDock extends FrameLayout {
             image.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
             button.addView(image,new LinearLayout.LayoutParams(dp(21),dp(21)));
             TextView label=new TextView(context);label.setText(LABELS[i]);label.setTextSize(12);label.setTextColor(color);
-            label.setGravity(Gravity.CENTER);label.setIncludeFontPadding(false);label.setMaxLines(2);
+            label.setGravity(Gravity.CENTER);label.setIncludeFontPadding(false);SalesControls.fitSingleLine(label,12);
             label.setTypeface(SalesControls.weight(i==active?750:650));
             label.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
             LinearLayout.LayoutParams caption=new LinearLayout.LayoutParams(-1,-2);caption.topMargin=dp(3);button.addView(label,caption);

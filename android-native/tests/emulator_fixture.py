@@ -477,7 +477,93 @@ def run_ui(adb, normal_dock=False):
         assert all(state[label].get('selected') == str(label==active).lower() for label in controls), {label: state[label].get('selected') for label in controls}
         assert all(state[label].get('class') == 'android.widget.Button' and state[label].get('clickable') == 'true' for label in controls)
 
+    def record_startup():
+        folder = os.getenv('NATIVE_CI_VISUAL_DIR')
+        if not folder:
+            return
+        assert not real, 'Only synthetic startup media can be captured'
+        package='ru.wokker.nativepilot'
+        component=package+'/.MainActivity'
+        remote='/data/local/tmp/wokker-startup-fixture.mp4'
+        def launch_app():
+            shell('am','start','-a','android.intent.action.MAIN','-c','android.intent.category.LAUNCHER',
+                  '-f','0x10200000','-n',component)
+        def record(name):
+            # Leave the app snapshot before recording: force-stop can return while the launcher
+            # animation is still displaying the previous Activity's image.
+            shell('input','keyevent','3')
+            time.sleep(.9)
+            shell('rm','-f',remote)
+            rec=sp.Popen([adb,'shell','screenrecord','--time-limit','10',remote],stdout=sp.DEVNULL,stderr=sp.PIPE)
+            try:
+                time.sleep(.65); launch_app()
+                _,errors=rec.communicate(timeout=17)
+                assert rec.returncode==0,errors
+                path=os.path.join(folder, 'android-390-startup-'+name+'.mp4')
+                movie=sp.check_output([adb,'exec-out','cat',remote],timeout=10)
+                with open(path,'wb') as output:output.write(movie)
+                assert lookup('Войти').get('enabled')=='true', 'The launch animation must not control form readiness'
+                return path
+            finally:
+                if rec.poll() is None:rec.kill()
+                shell('rm','-f',remote)
+
+        def mark_widths(path):
+            # Login medallion, not the Android system splash mark in the center
+            # or the login button lower down. Brand ink is the only saturated red here.
+            w,h=96,195
+            raw=sp.check_output(['ffmpeg','-v','error','-i',path,'-vf',
+                f'fps=30,format=rgb24,crop={w}:{h}:147:53','-pix_fmt','rgb24','-f','rawvideo','-'],timeout=20)
+            stride=w*h*3
+            widths=[]
+            for off in range(0,len(raw)-stride+1,stride):
+                frame=raw[off:off+stride]
+                columns={}
+                for j in range(0,stride,3):
+                    r,g,b=frame[j:j+3]
+                    if r>=135 and r-g>=55 and r-b>=27 and g<=110:
+                        x=(j//3)%w;columns[x]=columns.get(x,0)+1
+                relevant=[x for x,c in columns.items() if c>=2]
+                if len(relevant)>=20:widths.append(max(relevant)-min(relevant)+1)
+            assert len(widths)>=3, ('No readable login medallion',path,widths)
+            return widths
+
+        def assert_no_app_pulse(widths, state):
+            settled=sorted(widths[-5:])[len(widths[-5:])//2]
+            # The Android launcher may monotonically expand the whole app on return.
+            # Wokker's own pulse exceeds the settled mark, then dips and overshoots again.
+            first_steady=next(i for i,w in enumerate(widths) if abs(w-settled)<=2)
+            assert max(widths)<=settled+2 and all(abs(w-settled)<=2 for w in widths[first_steady:]), (
+                'Unexpected brand pulse',state,settled,widths[:25])
+            return settled
+
+        setting_names=('animator_duration_scale','window_animation_scale','transition_animation_scale')
+        prior={name:shell('settings','get','global',name).decode().strip() for name in setting_names}
+        try:
+            # Measure the app pulse, without a separate whole-window launcher transform.
+            for name in setting_names[1:]:shell('settings','put','global',name,'0')
+            shell('settings','put','global','animator_duration_scale','1')
+            shell('am','force-stop',package)
+            cold=mark_widths(record('cold'))
+            settled=sorted(cold[-3:])[1]
+            first=next((i for i,w in enumerate(cold) if w>=settled+3),-1)
+            valley=next((i for i,w in enumerate(cold) if i>first and w<=settled+1),-1)
+            second=next((i for i,w in enumerate(cold) if i>valley and w>=settled+2),-1)
+            assert 0<=first<valley<second and max(cold)-min(cold)>=5, ('Expected two visible Wokker launch beats',settled,cold)
+            warm=assert_no_app_pulse(mark_widths(record('warm-return')), 'warm')
+
+            shell('settings','put','global','animator_duration_scale','0')
+            shell('am','force-stop',package)
+            reduced=assert_no_app_pulse(mark_widths(record('reduced-motion')), 'reduced-motion')
+            print(f'PASS: Android startup two beats (mark widths={cold[:23]}); '
+                  f'no brand pulse on warm return ({warm}px) or under reduced motion ({reduced}px)')
+        finally:
+            for name,value in prior.items():
+                if value=='null':shell('settings','delete','global',name)
+                else:shell('settings','put','global',name,value)
+
     if normal_dock:
+        record_startup()
         def fixture(path):
             with urlopen(f'http://127.0.0.1:{PORT}/__fixture_perf_{path}', timeout=2) as response:
                 return json.load(response)
@@ -631,7 +717,11 @@ def run_ui(adb, normal_dock=False):
         motion_fixture()
         tap('Открыть график товарооборота'); lookup('Оборот нарастающим итогом')
         shell('input','keyevent','4'); dock('Сводка')
-        shell('input','keyevent','3'); shell('am','start','-n','ru.wokker.nativepilot/.MainActivity')
+        shell('input','keyevent','3')
+        # Re-select the real launcher task with the same intent that opened it.
+        # A plain explicit start can replace MAIN/LAUNCHER with a different Activity.
+        shell('am','start','-a','android.intent.action.MAIN','-c','android.intent.category.LAUNCHER',
+              '-f','0x10200000','-n','ru.wokker.nativepilot/.MainActivity')
         lookup('W | Sales'); dock('Сводка')
 
         # No privileged view may be shown until a fresh workspace reply after process death.

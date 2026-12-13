@@ -62,6 +62,9 @@ public final class MainActivity extends Activity {
     private final Map<String,String> restaurantNames=new LinkedHashMap<>();
     private String token, name="", status="", kitchen="all";
     private NativeSessionVault sessionVault;
+    private static final StartupPulse.Once PROCESS_LAUNCH=new StartupPulse.Once();
+    private LaunchMarkMotion launchMark;
+    private void stopLaunchMark(){if(launchMark!=null)launchMark.stop();}
     private NativeSessionTicket unverifiedTicket;
     private boolean restoreMode;
     private boolean grant, sales, busy, suspended, descending=true, mixChecks;
@@ -99,10 +102,21 @@ public final class MainActivity extends Activity {
         super.onCreate(state);getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         getWindow().setStatusBarColor(PAPER);getWindow().setNavigationBarColor(PAPER);
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        launchMark=new LaunchMarkMotion(PROCESS_LAUNCH.claim());
+        if(android.os.Build.VERSION.SDK_INT>=31&&launchMark.active()){
+            launchMark.waitForSystemSplash();
+            getSplashScreen().setOnExitAnimationListener(splash->{
+                splash.remove(); // Never retain or animate the system surface.
+                launchMark.systemSplashReleased();
+            });
+            // A device may omit a starting splash; this bounds only decorative handoff.
+            main.postDelayed(launchMark::systemSplashReleased,900);
+        }
         try{sessionVault=new NativeSessionVault(this);}catch(RuntimeException unavailable){sessionVault=null;}
         if(sessionVault!=null)restoreSession();else render();
     }
     @Override protected void onPause(){
+        stopLaunchMark();
         suspended=true;
         main.removeCallbacks(refreshTick);
         super.onPause();
@@ -120,6 +134,7 @@ public final class MainActivity extends Activity {
         main.postDelayed(refreshTick,REFRESH_INTERVAL_MS);
     }
     @Override protected void onDestroy(){
+        stopLaunchMark();
         disposed=true;
         ++revision;
         pendingReply=null;
@@ -208,6 +223,7 @@ public final class MainActivity extends Activity {
     }
     private void signIn(String login,String password){
         if(busy)return;
+        stopLaunchMark();
         if(login.trim().isEmpty()||password.isEmpty()){status="Укажите рабочий логин и пароль.";render();return;}
         if(restoreMode)return;
         if(sessionVault!=null)sessionVault.clear();
@@ -296,6 +312,7 @@ public final class MainActivity extends Activity {
         if(sales)loadReport();else render();
     }
     private void clear(String message){
+        stopLaunchMark();
         if(sessionVault!=null)sessionVault.clear();
         restoreMode=false;unverifiedTicket=null;
         ++revision;pendingReply=null;resetReadScope();lastDirectoryWarmAt=-DIRECTORY_WARM_GAP_MS;lastRatingWarmAt=-60_000;dismissPopup();
@@ -575,10 +592,15 @@ public final class MainActivity extends Activity {
         getWindow().setSoftInputMode(token==null?WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE:
             WindowManager.LayoutParams.SOFT_INPUT_ADJUST_UNSPECIFIED);
         if(token==null){
-            if(restoreMode){renderLockedRestore();return;}
-            setContentView(new LoginScreen(this).create(busy,status,this::signIn));
+            LoginScreen login=new LoginScreen(this);
+            if(restoreMode){
+                if(busy&&launchMark.active()){setContentView(login.checkingSession(status,launchMark::bind));return;}
+                stopLaunchMark();renderLockedRestore();return;
+            }
+            setContentView(login.create(busy,status,this::signIn,launchMark::bind));
             return;
         }
+        stopLaunchMark();
         ScrollView root=new ScrollView(this);root.setBackgroundColor(PAPER);root.setFillViewport(true);
         LinearLayout body=col();body.setPadding(dp(16),dp(10),dp(16),dp(22));root.addView(body);
         body.setFocusableInTouchMode(true);body.requestFocus();

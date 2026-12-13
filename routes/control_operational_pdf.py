@@ -215,6 +215,8 @@ class Layout:
         title_h=self.para(M,89,r["title"],CW,23,"OpB")
         yy=89+title_h+8
         yy+=self.para(M,yy,r["restaurant_name"]+" · "+date(r["completed_at"]),CW,12,color=MUTED)+15
+        if r.get("auditor_name"):
+            yy+=self.para(M,yy,"Проверку провёл(а): "+r["auditor_name"],CW,10,color=MUTED)+12
         self.y=yy
         self.ensure(215)
         yy=self.y

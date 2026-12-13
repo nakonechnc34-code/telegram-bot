@@ -1070,7 +1070,11 @@ def test_private_auditor_receipts():
                 items=(await call(control.list_receipts,"receipts","viewer",{}))["receipts"]
                 assert len(items)==1 and items[0]["id"]==str(cid) and items[0]["restaurant_name"]=="CI receipt A"
                 assert items[0]["title"]=="CI чек аудита" and "content" not in items[0]
-                assert items[0]["auditor_name"]=="CI auditor"
+                assert items[0]["auditor_name"] is None
+                completed = (await call(control.check_report,"checks/report","admin",{"id":cid}))["report"]
+                assert completed["auditor_name"]=="CI auditor" and "completed_by" not in completed
+                viewed = (await call(control.check_report,"checks/report","viewer",{"id":cid}))["report"]
+                assert "auditor_name" not in viewed and "completed_by" not in viewed
                 await conn.execute("INSERT INTO control_guest_identity_history(user_id,full_name,login) VALUES($1,$2,$3) ON CONFLICT DO NOTHING",983002,"CI auditor","receipt-ci-auditor")
                 assert (await call(control.list_receipts,"receipts","viewer",{}))["receipts"][0]["auditor_name"]=="Тайный гость"
                 assert (await call(control.list_receipts,"receipts","admin",{}))["receipts"][0]["auditor_name"]=="CI auditor"

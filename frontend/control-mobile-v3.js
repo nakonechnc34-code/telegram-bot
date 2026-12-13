@@ -82,9 +82,13 @@ async function selfStartCatalog(g){
   if(!catalog.restaurants.length){note(list,'Нет доступных ресторанов. Попросите администратора проверить назначение ресторана.');return}
   if(!catalog.templates.length){note(list,'Нет готовых чек-листов. Попросите администратора опубликовать чек-лист.');return}
   const restaurant=select(list,'01 · Ресторан',[...(catalog.restaurants.length>1?[['','Выберите ресторан']]:[]),...catalog.restaurants.map(r=>[r.key,r.name])]);restaurant.setAttribute('aria-label','Ресторан для аудита');note(list,'Доступно ресторанов: '+catalog.restaurants.length);add(list,'h3','02 · Выберите аудит','self-start-step');
+  const labels={checklist:'Чек-лист',audit:'Аудит',mystery_guest:'Тайный гость'};
+  const categories=[...new Set(catalog.templates.map(t=>t.category))].filter(k=>Object.hasOwn(labels,k));
+  const category=categories.length>1?select(list,'Выбор проверок',[['','Все виды'],...categories.map(k=>[k,labels[k]])]):null;
   const templates=add(list,'div','','self-start-templates');let starting=false;
+  if(category)category.addEventListener('change',()=>{for(const button of templates.children){button.hidden=!!category.value&&button.dataset.category!==category.value;button.style.display=button.hidden?'none':''}});
   for(const t of catalog.templates){
-   const b=add(templates,'button','','self-start-template');b.type='button';
+   const b=add(templates,'button','','self-start-template');b.type='button';b.dataset.category=t.category||'checklist';
    const copy=add(b,'span','','self-start-copy');add(copy,'strong',t.title);add(copy,'span',t.question_count+' пунктов','muted');add(b,'span','Начать →','self-start-arrow');
    b.setAttribute('aria-label','Начать аудит: '+t.title);
    b.onclick=()=>busy(b,async()=>{

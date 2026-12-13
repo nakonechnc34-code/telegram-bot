@@ -44,7 +44,7 @@ function action(parent,label,fn){const b=add(parent,'button',label);b.type='butt
 function photo(parent,label,path,body,onLoaded){if(!body.photo_id)return;const box=add(parent,'div');action(box,label,async()=>{const epoch=generation;const blob=await request(path,body,'photo');if(epoch!==generation||!box.isConnected)return;const src=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(Error('Не удалось открыть фото.'));reader.readAsDataURL(blob)});if(epoch!==generation||!box.isConnected)return;const img=add(box,'img','','photo');img.src=src;img.alt=label;if(onLoaded){try{await img.decode()}catch(e){img.remove();throw Error('Не удалось открыть фото.')}if(epoch!==generation||!box.isConnected)return;onLoaded()}box.querySelector('button').remove()})}
 function render(r){
  const root=$('report');root.replaceChildren();
- const cover=add(root,'section');add(cover,'h2',r.title);add(cover,'p',r.restaurant_name+' · '+date(r.completed_at),'muted');
+ const cover=add(root,'section');add(cover,'h2',r.title);add(cover,'p',r.restaurant_name+' · '+date(r.completed_at),'muted');if(r.auditor_name)add(cover,'p','Проверку провёл(а): '+r.auditor_name,'muted');
  const metrics=add(cover,'div','','metrics');
  for(const [label,value] of [['Итог',score(r.score)],['Нарушения',r.violations.length],['Критические',r.critical_count],['Фото',r.photo_count]]){const box=add(metrics,'div','','metric');add(box,'span',label);add(box,'strong',value)}
  add(cover,'h3','Управленческое резюме');add(cover,'p',r.management_summary);

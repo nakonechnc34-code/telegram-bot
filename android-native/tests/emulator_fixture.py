@@ -26,6 +26,7 @@ class Fixture(BaseHTTPRequestHandler):
     workspace_mode = 200
     workspace_calls = 0
     refresh_calls = 0
+    fixed_day = None
     many_restaurants = False
     overview_calls = 0
     perf = False
@@ -111,7 +112,8 @@ class Fixture(BaseHTTPRequestHandler):
                 time.sleep(8)
             self.send(200, {'restaurants': PEERS})
         elif command == 'sales/overview':
-            day = datetime.datetime.now(ZoneInfo('Europe/Moscow')).date().isoformat()
+            day = type(self).fixed_day or datetime.datetime.now(ZoneInfo('Europe/Moscow')).date().isoformat()
+            rollover = day == '2025-11-25' and type(self).fixed_day is not None
             if (payload or {}).get('mobile_refresh') is True:
                 assert payload.get('period') == '1d' and payload.get('mobile_summary') is True, payload
                 type(self).refresh_calls += 1
@@ -136,8 +138,9 @@ class Fixture(BaseHTTPRequestHandler):
                                'previous': previous if n != 15 else {}})
             self.send(200, {'has_data': True, 'turnover': 62000, 'previous_turnover': 53000,
                             'cutoff_hour': 15 if (payload or {}).get('period') == '1d' else None,
-                            'live_today': {'turnover': 63000, 'loaded_at': '15:20', 'date': day,
-                                           'closed_revision': 'ci-closed-v1', 'channels': [{'type': 'Зал', 'sales': 50000},
+                            'live_today': {'turnover': 67000 if rollover else 63000,
+                               'loaded_at': '00:00' if rollover else '15:20', 'date': day,
+                                           'closed_revision': 'ci-closed-v1', 'channels': [{'type': 'Зал', 'sales': 54000 if rollover else 50000},
                                            {'type': 'Доставка', 'sales': 6000}, {'type': 'Приложение', 'sales': 5000}, {'type': 'Киоск', 'sales': 2000}]},
                             'timeline': [{'label': f'{hour}:00', 'actual': actual, 'previous': past}
                                          for hour,actual,past in [(10,8000,6000),(11,10000,8000),(12,12000,11000),(13,16000,14000),(14,16000,14000)]],
@@ -240,6 +243,11 @@ class Fixture(BaseHTTPRequestHandler):
         if path == '/__fixture_orders':
             type(self).orders_enabled=True
             self.send(200,{'ready':True})
+            return
+        if path in ('/__fixture_day/before', '/__fixture_day/after', '/__fixture_day/reset'):
+            type(self).fixed_day = {'before': '2025-11-24', 'after': '2025-11-25',
+                                    'reset': None}[path.rsplit('/', 1)[1]]
+            self.send(200, {'day': type(self).fixed_day})
             return
         if path == '/__fixture_counter':
             self.send(200, {'calls': type(self).refresh_calls, 'overview_calls': type(self).overview_calls})
@@ -945,26 +953,59 @@ def run_ui(adb, normal_dock=False):
     shell('input','keyevent','4'); lookup('W | Sales')
     assert all(n.get('content-desc') != 'Предыдущий месяц' for n in nodes())
     shell('input','keyevent','4'); lookup('Разделы')
+    if not real:
+        package = 'ru.wokker.nativepilot'
+
+        def set_day(stage):
+            with urlopen(f'http://127.0.0.1:{PORT}/__fixture_day/{stage}', timeout=3) as response:
+                return json.load(response)['day']
+
+        def counters():
+            with urlopen(f'http://127.0.0.1:{PORT}/__fixture_counter', timeout=3) as response:
+                data = json.load(response)
+                return data['calls'], data['overview_calls']
+
+        def expect_one(previous, delta):
+            for _ in range(75):
+                if counters() != previous:
+                    break
+                time.sleep(1)
+            expected = tuple(v + d for v, d in zip(previous, delta))
+            actual = counters()
+            assert actual == expected, ('Expected exact (light, full) counts', expected, actual)
+            return expected
+
+        shell('run-as', package, 'mkdir', '-p', 'files')
+        shell('run-as', package, 'touch', 'files/fixture-msk-active')
+        assert set_day('before') == '2025-11-24'
     tap('Sales'); lookup('W | Sales')
     if not real:
         tap('Сегодня'); lookup('Последнее обновление: 15:20 МСК')
         tap('Свои даты'); lookup('Предыдущий месяц')
-        def count_refresh():
-            with urlopen(f'http://127.0.0.1:{PORT}/__fixture_counter', timeout=3) as response:
-                return json.load(response)['calls']
-        before = count_refresh()
+        before = counters()
         time.sleep(65)
-        assert count_refresh() == before, 'Background refresh must not run while the calendar is open'
+        assert counters() == before, 'Neither light nor full refresh may run under the calendar'
         tap('Отмена')
-        for _ in range(75):
-            if count_refresh() > before:
-                break
-            time.sleep(1)
-        assert count_refresh() > before, 'Expected one mobile_refresh while the report is available'
+        current = expect_one(before, (1, 0))
         lookup('Последнее обновление: 15:21 МСК')
-        assert any(re.sub(r'\s+', '', n.get('text','')) == '65000₽' for n in nodes())
+        amount(65000)
         lookup('Открыть график товарооборота')
+        assert counters() == current
+        print('PASS: calendar pauses requests; exactly one same-day mobile_refresh, no full reload')
+
+        # One second in wall time crosses the Moscow business date. The actual 60s timer is untouched.
+        assert set_day('after') == '2025-11-25'
+        shell('run-as', package, 'touch', 'files/fixture-msk-after')
+        rolled = expect_one(current, (0, 1))
+        lookup('Последнее обновление: 00:00 МСК')
+        amount(67000)
+        lookup('Открыть график товарооборота')
+        assert counters() == rolled
+        print('PASS: Moscow midnight fetches one full report with new-day data, no mobile_refresh')
     tap('Ещё'); tap('Вернуться на портал'); sign_out()
+    if not real:
+        shell('run-as', package, 'rm', '-f', 'files/fixture-msk-active', 'files/fixture-msk-after')
+        assert set_day('reset') is None
     if real:
         sign_in('dem02')
         lookup('Библиотека стандартов')

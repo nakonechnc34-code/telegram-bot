@@ -35,6 +35,11 @@ cp -a AndroidManifest.xml build.sh res src "$w/fixture-app/"
 # Only the disposable mock fixture may inspect its encrypted app-private file.
 if [[ "${NATIVE_CI_POSTGRES:-0}" != 1 ]]; then
   sed -i 's/android:allowBackup="false"/android:allowBackup="false" android:debuggable="true"/' "$w/fixture-app/AndroidManifest.xml"
+  # Only the disposable sales mock can freeze its report date. No OS, token or tick clock change.
+  mock_dir="$w/fixture-app/src/ru/wokker/nativepilot"
+  cp tests/mock/FixtureSalesDay.java "$mock_dir/"
+  grep -Fq 'LocalDate.now(PilotFilters.MSK)' "$mock_dir/MainActivity.java"
+  sed -i 's/LocalDate\.now(PilotFilters\.MSK)/FixtureSalesDay.today(MainActivity.this)/g' "$mock_dir/MainActivity.java"
 fi
 sed -i 's/android:usesCleartextTraffic="false"/android:usesCleartextTraffic="true"/' "$w/fixture-app/AndroidManifest.xml"
 sed -i 's@new NativeHttp();@new NativeHttp(java.net.URI.create("http://127.0.0.1:39147"));@' "$w/fixture-app/src/ru/wokker/nativepilot/MainActivity.java"

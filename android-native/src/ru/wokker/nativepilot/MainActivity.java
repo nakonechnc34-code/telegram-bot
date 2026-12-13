@@ -63,6 +63,9 @@ public final class MainActivity extends Activity {
     private FrameLayout salesFrame;
     private SalesDock salesDock;
     private int revision, tab, category=2;
+    private long salesPeriodStarted;
+    private int salesPeriodTab=-1;
+    private float salesPeriodStart=-1;
     private JSONObject report;
     private AlertDialog popup;
     private Runnable pendingReply;
@@ -229,7 +232,9 @@ public final class MainActivity extends Activity {
         if(code(e)==403){++revision;resetReadScope();if(popup!=null)popup.dismiss();sales=false;grant=false;report=null;busy=false;selected.clear();restaurantNames.clear();status="Доступ к Sales больше не предоставлен.";render();return;}
         busy=false;status="Не удалось загрузить данные. Попробуйте ещё раз.";render();
     }
-    private void loadReport(){
+    private void loadReport(){loadReport(false);}
+    private void loadReport(boolean keepPosition){
+        final int offset=keepPosition&&salesScrollView!=null?salesScrollView.getScrollY():0;
         if(!active()||!grant)return;
         if(tab==3){++revision;currentReportKey=null;report=null;busy=false;status="";render();return;}
         NativeHttp.Route endpoint=tab==0?NativeHttp.Route.OVERVIEW:tab==1?NativeHttp.Route.PLANS:NativeHttp.Route.RATING;
@@ -242,21 +247,26 @@ public final class MainActivity extends Activity {
         currentReportKey=signature;
         report=cached==null?null:cached.value;
         latestReportAt=cached==null?0:cached.at;
-        busy=cached==null;status="";render();
+        busy=cached==null;status="";
+        if(keepPosition)renderKeepingPosition();else render();
         if(cached!=null&&now-cached.at<REFRESH_MAX_AGE_MS){
             // A previous tab's delayed reply must not replace this exact cached report.
             ++revision;pendingReply=null;
             return;
         }
+        // While showing cached numbers, the timed refresh must not launch a second read.
+        refreshRevision=revision+1;
         runReport(()->read(endpoint,key,input),body->{
+            refreshRevision=-1;
             if(body.has("success")&&!body.optBoolean("success"))throw new IllegalStateException();
             // A full result replaces only this exact report; lightweight refresh never enters this path.
             if(!today.equals(LocalDate.now(PilotFilters.MSK))){loadReport();return;}
             report=endpoint==NativeHttp.Route.PLANS ? body.getJSONObject("data") : body;
             latestReportAt=SystemClock.elapsedRealtime();storeReport(signature,report,latestReportAt);
             busy=false;status="";
-            if(cached==null)render();else renderKeepingPosition();
+            if(cached==null){render();if(keepPosition)restoreSalesPosition(offset);}else renderKeepingPosition();
         },error->{
+            refreshRevision=-1;
             if(cached==null||code(error)==401||code(error)==403){reportFailure(error);return;}
             if(reports.get(signature,SystemClock.elapsedRealtime())==null){report=null;reportFailure(error);return;}
             busy=false;status="Не удалось обновить отчёт. Показаны последние данные.";renderKeepingPosition();
@@ -307,7 +317,10 @@ public final class MainActivity extends Activity {
     }
     private void renderKeepingPosition(){
         int offset=salesScrollView==null?0:salesScrollView.getScrollY();
-        render();ScrollView replacement=salesScrollView;
+        render();restoreSalesPosition(offset);
+    }
+    private void restoreSalesPosition(int offset){
+        ScrollView replacement=salesScrollView;
         if(replacement!=null)replacement.post(()->{if(replacement==salesScrollView)replacement.scrollTo(0,offset);});
     }
     private void warmDirectory(){
@@ -487,8 +500,16 @@ public final class MainActivity extends Activity {
             label(item,"Права и рестораны назначает администратор WOKKER.",13,7,false);
             add(item,btn("Вернуться на портал",false,this::home),7);add(body,item,14);return;}
         SalesControls polished=new SalesControls(this);
-        add(body,polished.segments(PilotFilters.PERIOD_LABELS,periods[tab].period,false,index->{
-            if(periods[tab].period!=index){periods[tab].period=index;loadReport();}
+        add(body,polished.periods(PilotFilters.PERIOD_LABELS,periods[tab].period,salesPeriodTab==tab?salesPeriodStart:-1,salesPeriodStarted,index->{
+            if(periods[tab].period!=index){
+                long now=SystemClock.uptimeMillis();
+                int from=periods[tab].period;
+                if(salesPeriodTab==tab&&salesPeriodStart>=0&&from<4&&now-salesPeriodStarted<300&&android.animation.ValueAnimator.areAnimatorsEnabled()){
+                    float elapsed=(now-salesPeriodStarted)/300f;
+                    salesPeriodStart+=(from-salesPeriodStart)*new android.view.animation.PathInterpolator(.22f,.71f,.24f,1f).getInterpolation(elapsed);
+                }else salesPeriodStart=from<4?from:-1;
+                salesPeriodTab=tab;salesPeriodStarted=now;periods[tab].period=index;loadReport(true);
+            }
         }),7);
         add(body,polished.filters((directoryRequestedTab==tab)?"Загружаем рестораны…":restaurantsLabel(),(directoryRequestedTab==tab),periods[tab].period==4,this::directory,this::dates),8);
         if(periods[tab].period==4)label(body,periods[tab].from.equals(periods[tab].to)?DATE.format(periods[tab].from):DATE.format(periods[tab].from)+" — "+DATE.format(periods[tab].to),12,5,false);

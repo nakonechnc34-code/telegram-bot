@@ -75,11 +75,17 @@ final class SalesOverview {
     private Button btn(String copy,boolean active,Runnable onClick){
         Button b=new Button(ui);b.setText(copy);b.setAllCaps(false);b.setTextSize(13);b.setTextColor(active?RED:INK);
         b.setMinWidth(0);b.setMinimumWidth(0);b.setMinHeight(dp(44));b.setMinimumHeight(dp(44));
-        b.setPadding(dp(6),dp(4),dp(6),dp(4));b.setBackground(shape(active?TINT:WHITE,10));b.setOnClickListener(v->onClick.run());return b;
+        b.setPadding(dp(6),dp(4),dp(6),dp(4));b.setStateListAnimator(null);
+        new SalesControls(ui).actionStyle(b,active?TINT:WHITE,0,10);b.setOnClickListener(v->onClick.run());return b;
     }
     private void touch(LinearLayout view,String caption,Runnable action){
         view.setMinimumHeight(dp(44));view.setClickable(true);view.setFocusable(true);
-        view.setContentDescription(caption);view.setOnClickListener(v->action.run());
+        view.setContentDescription(caption);view.setOnClickListener(v->action.run());SalesControls.press(view);
+        view.setAccessibilityDelegate(new View.AccessibilityDelegate(){
+            @Override public void onInitializeAccessibilityNodeInfo(View host,android.view.accessibility.AccessibilityNodeInfo info){
+                super.onInitializeAccessibilityNodeInfo(host,info);info.setClassName("android.widget.Button");
+            }
+        });
     }
     private boolean sameDay(){
         LocalDate now=LocalDate.now(PilotFilters.MSK);return range.start(now).equals(range.end(now));
@@ -118,7 +124,7 @@ final class SalesOverview {
         touch(previous,title,()->compare("Сравнение по ресторанам","sales",rows(report,"comparisons"),actual,prior," ₽",comparisonPeriod()));
         add(body,previous,8);
         JSONObject monthly=obj(report,"discount_month"), metrics=obj(report,"metrics"), old=obj(report,"previous_metrics");
-        LinearLayout kpis=row();
+        LinearLayout kpis=row();kpis.setBaselineAligned(false);kpis.setPadding(dp(1),dp(10),dp(1),dp(10));kpis.setBackground(shape(WHITE,16));
         kpi(kpis,"Чеки","checks",val(metrics,"checks"),val(old,"checks"),"",rows(report,"comparisons"),comparisonPeriod());
         kpi(kpis,"Средний чек","avg_check",val(metrics,"avg_check"),val(old,"avg_check")," ₽",rows(report,"comparisons"),comparisonPeriod());
         String coverage=monthly.length()==0?"Нет завершённых дней для сравнения":
@@ -129,12 +135,26 @@ final class SalesOverview {
         LinearLayout mix=card(WHITE);add(body,mix,8);paintMix(mix);
     }
     private void kpi(LinearLayout host,String label,String key,Double now,Double before,String kind,List<JSONObject> all,String subtitle){
-        LinearLayout card=card(WHITE);card.setPadding(dp(7),dp(7),dp(7),dp(8));
-        add(card,text(label,12,MUTED,true),0);add(card,text(format(now,kind),15,INK,true),2);
+        LinearLayout card=col();card.setGravity(Gravity.TOP|Gravity.CENTER_HORIZONTAL);
+        card.setPadding(dp(3),0,dp(3),0);card.setMinimumHeight(dp(53));
+        new SalesControls(ui).actionStyle(card,Color.TRANSPARENT,0,6);
+        TextView title=kpiLine(label,12,MUTED,false);
+        TextView value=kpiLine(format(now,kind),Math.max(15,Math.min(20,Math.round(ui.getResources().getConfiguration().screenWidthDp*.046f))),INK,true);
+        add(card,title,0);add(card,value,3);
         String caption=now==null||before==null?"Нет сравнения":now.doubleValue()==before.doubleValue()?"Без изменений":delta(now,before,kind);
         int color=now==null||before==null||kind.equals("%")?MUTED:now>before?GREEN:now<before?RED:MUTED;
-        add(card,text(caption,10,color,false),3);
-        touch(card,label,()->compare(label+" по ресторанам",key,all,now,before,kind,subtitle));side(host,card,host.getChildCount()==0?0:5);
+        add(card,kpiLine(caption,12,color,true),3);
+        touch(card,label,()->compare(label+" по ресторанам",key,all,now,before,kind,subtitle));
+        if(host.getChildCount()>0){View divider=new View(ui);divider.setBackgroundColor(LINE);
+            host.addView(divider,new LinearLayout.LayoutParams(dp(1),-1));}
+        host.addView(card,new LinearLayout.LayoutParams(0,-1,1));
+    }
+    private TextView kpiLine(String label,int size,int color,boolean bold){
+        TextView line=text(label,size,color,bold);line.setGravity(Gravity.CENTER);
+        if(bold)line.setTypeface(SalesControls.weight(750));
+        android.graphics.Paint.FontMetricsInt fm=line.getPaint().getFontMetricsInt();
+        line.setMinHeight(fm.bottom-fm.top+dp(2));
+        SalesControls.fitSingleLine(line,size);return line;
     }
     private String relative(Double now,Double old,String kind){
         if(now==null||old==null)return "—";
@@ -314,10 +334,10 @@ final class SalesOverview {
         TurnoverGraph chart=new TurnoverGraph(points,true);
         body.addView(chart,new LinearLayout.LayoutParams(-1,dp(160)));
         add(body,text("Сплошная: сейчас · пунктир: прошлый период",11,MUTED,false),0);
-        List<Button> actions=new ArrayList<>();
+        SalesControls polished=new SalesControls(ui);List<TextView> actions=new ArrayList<>();
         java.util.function.IntConsumer render=which->{
             Point value=points.get(which);chart.select(which);
-            for(int i=0;i<actions.size();i++){actions.get(i).setSelected(i==which);actions.get(i).setBackground(shape(i==which?TINT:WHITE,10));}
+            for(int i=0;i<actions.size();i++)polished.hourSelection(actions.get(i),i==which);
             summary.removeAllViews();
             add(summary,text("К "+value.text+(value.text.contains(":")?" МСК":value.priorText.isEmpty()?"":" / "+value.priorText),15,INK,true),0);
             metricLine(summary,"Сейчас",format(value.current," ₽"),INK);
@@ -326,12 +346,16 @@ final class SalesOverview {
         };
         boolean hours=points.size()<=24&&points.stream().allMatch(p->p.text.contains(":"));
         if(hours){
-            HorizontalScrollView strip=new HorizontalScrollView(ui);LinearLayout choices=row();
+            HorizontalScrollView strip=new HorizontalScrollView(ui);
+            strip.setFillViewport(true);strip.setHorizontalScrollBarEnabled(false);
+            LinearLayout choices=row();choices.setPadding(dp(2),dp(2),dp(2),dp(2));
             for(int i=0;i<points.size();i++){
-                final int choice=i;Button b=btn(points.get(i).text,false,()->render.accept(choice));
-                actions.add(b);choices.addView(b,new LinearLayout.LayoutParams(dp(69),-2));
+                final int choice=i;TextView b=polished.hour(points.get(i).text,()->render.accept(choice));
+                actions.add(b);
+                LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(dp(42),-2,1);
+                if(i>0)p.leftMargin=dp(3);choices.addView(b,p);
             }
-            strip.addView(choices);add(body,strip,6);strip.post(()->strip.fullScroll(View.FOCUS_RIGHT));
+            strip.addView(choices);add(body,strip,8);strip.post(()->strip.scrollTo(Math.max(0,choices.getWidth()-strip.getWidth()),0));
         }else{
             Spinner options=new Spinner(ui);options.setContentDescription("Время или дата");
             ArrayList<String> labels=new ArrayList<>();for(Point p:points)labels.add(p.text);

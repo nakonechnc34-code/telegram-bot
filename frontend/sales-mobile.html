@@ -8,8 +8,8 @@
   <title>W|Sales</title>
   <link rel="manifest" href="/sales/mobile/manifest.webmanifest">
   <link rel="apple-touch-icon" href="/sales/mobile/icon-192.png">
-  <link rel="stylesheet" href="/sales/mobile/app.css?v=12">
-  <script defer src="/sales/mobile/app.js?v=12"></script>
+  <link rel="stylesheet" href="/sales/mobile/app.css?v=13">
+  <script defer src="/sales/mobile/app.js?v=13"></script>
 <link rel="stylesheet" href="/portal-module.css"><script defer src="/portal-module.js"></script>
 </head>
 <body>
@@ -34,8 +34,8 @@
         <button data-period="1d" aria-pressed="true">Сегодня</button><button data-period="yesterday" aria-pressed="false">Вчера</button><button data-period="7d" aria-pressed="false">7 дней</button><button data-period="30d" aria-pressed="false">30 дней</button>
       </div>
       <div class="controls">
-        <button id="choose-restaurants" disabled><svg><use href="#shop"/></svg><span id="restaurant-label">Все рестораны</span></button>
-        <button id="choose-dates" aria-pressed="false"><svg><use href="#calendar"/></svg><span>Свои даты</span></button>
+        <button id="choose-restaurants" aria-haspopup="dialog" disabled><svg><use href="#shop"/></svg><span id="restaurant-label">Все рестораны</span></button>
+        <button id="choose-dates" aria-haspopup="dialog" aria-pressed="false"><svg><use href="#calendar"/></svg><span>Свои даты</span></button>
       </div>
       <p class="filter-label" id="date-label"></p>
     </section>
@@ -55,27 +55,27 @@
     <button data-view="rating"><span><svg aria-hidden="true"><use href="#dock-rank"/></svg></span>Рейтинг</button>
     <button data-view="more"><span><svg aria-hidden="true"><use href="#dock-more"/></svg></span>Ещё</button>
   </div></nav>
-  <dialog id="restaurants"><form id="restaurant-form">
-    <h2 tabindex="-1" autofocus>Рестораны</h2><label class="sr" for="restaurant-search">Поиск ресторана</label><input id="restaurant-search" type="search" placeholder="Найти ресторан" autocomplete="off"><div class="picker-actions"><button class="link" id="select-all" type="button">Выбрать все</button><button class="link" id="clear-all" type="button">Снять все</button></div><p id="restaurant-count" class="muted" aria-live="polite"></p><p id="restaurant-no-match" class="muted" hidden>Ничего не найдено</p><div id="restaurant-list"></div>
+  <dialog id="restaurants" aria-labelledby="restaurants-title"><form id="restaurant-form">
+    <h2 id="restaurants-title" tabindex="-1" autofocus>Рестораны</h2><label class="sr" for="restaurant-search">Поиск ресторана</label><input id="restaurant-search" type="search" placeholder="Найти ресторан" autocomplete="off"><div class="picker-actions"><button class="link" id="select-all" type="button">Выбрать все</button><button class="link" id="clear-all" type="button">Снять все</button></div><p id="restaurant-count" class="muted" aria-live="polite"></p><p id="restaurant-no-match" class="muted" hidden>Ничего не найдено</p><div id="restaurant-list"></div>
     <div class="dialog-actions"><button type="button" data-close="restaurants">Отмена</button><button class="primary" id="apply-restaurants" type="submit" disabled>Применить</button></div>
   </form></dialog>
-  <dialog id="calendar-dialog"><form id="date-form">
-    <h2>Свои даты</h2><div class="month"><button type="button" id="prev-month" aria-label="Предыдущий месяц">‹</button><strong id="month-label" aria-live="polite"></strong><button type="button" id="next-month" aria-label="Следующий месяц">›</button></div>
+  <dialog id="calendar-dialog" aria-labelledby="calendar-title"><form id="date-form">
+    <h2 id="calendar-title" tabindex="-1" autofocus>Свои даты</h2><div class="month"><button type="button" id="prev-month" aria-label="Предыдущий месяц">‹</button><strong id="month-label" aria-live="polite"></strong><button type="button" id="next-month" aria-label="Следующий месяц">›</button></div>
     <div class="week" aria-hidden="true"><span>Пн</span><span>Вт</span><span>Ср</span><span>Чт</span><span>Пт</span><span>Сб</span><span>Вс</span></div>
     <div id="days" class="week"></div><p id="date-preview" aria-live="polite"></p>
     <div class="dialog-actions"><button type="button" data-close="calendar-dialog">Отмена</button><button class="primary" id="apply-dates">Применить</button></div>
   </form></dialog>
   <dialog id="channels-dialog" aria-labelledby="channels-title"><div class="detail-body">
-    <h2 id="channels-title">Структура продаж</h2><div id="channel-choices"></div>
+    <h2 id="channels-title" tabindex="-1" autofocus>Структура продаж</h2><div id="channel-choices"></div>
     <button type="button" data-close="channels-dialog">Закрыть</button>
   </div></dialog>
   <dialog id="leave-dialog" aria-labelledby="leave-title"><div class="detail-body">
-    <h2 id="leave-title">Выйти из Sales?</h2>
+    <h2 id="leave-title" tabindex="-1" autofocus>Выйти из Sales?</h2>
     <p class="muted">Ты вернёшься на рабочий стол WOKKER. Вход в портал сохранится.</p>
     <div class="dialog-actions"><button type="button" data-close="leave-dialog">Отмена</button><a class="action" href="/">Выйти</a></div>
   </div></dialog>
   <dialog id="details" class="detail-screen" aria-labelledby="detail-title">
-    <div class="detail-heading"><h2 id="detail-title"></h2><button type="button" data-close="details" aria-label="Закрыть">Закрыть</button></div>
+    <div class="detail-heading"><h2 id="detail-title" tabindex="-1" autofocus></h2><button type="button" data-close="details" aria-label="Закрыть">Закрыть</button></div>
     <div id="detail-content" class="detail-content"></div>
   </dialog>
 </body>

@@ -68,8 +68,18 @@ progress::-moz-progress-bar{background:currentColor}
 .tabs button span{min-width:42px;padding:5px;border-radius:20px;display:grid;place-items:center}
 .tabs [aria-current=page]{color:var(--brand)}
 .tabs [aria-current=page] span{background:#f5e1e4}
-dialog{background:var(--paper);color:inherit;border:1px solid var(--line);border-radius:22px;width:min(94vw,420px);max-height:85dvh;padding:15px;overflow:auto}
-dialog::backdrop{background:#25171d78}
+/* The restaurant picker is the reference surface for all Sales dialogs. */
+dialog{
+  --dialog-top:max(12px,var(--sales-safe-top));--dialog-bottom:max(12px,var(--sales-safe-bottom));
+  --dialog-left:max(10px,var(--sales-safe-left));--dialog-right:max(10px,var(--sales-safe-right));
+  position:fixed;inset:var(--dialog-top) var(--dialog-right) var(--dialog-bottom) var(--dialog-left);margin:auto;
+  width:min(420px,calc(100% - var(--dialog-left) - var(--dialog-right)));
+  max-width:none;max-height:calc(100dvh - var(--dialog-top) - var(--dialog-bottom));
+  background:var(--paper);color:inherit;border:1px solid var(--line);border-radius:24px;
+  padding:15px;overflow:auto;overscroll-behavior:contain;
+  box-shadow:0 12px 40px #17233829,0 3px 12px #17233812
+}
+dialog::backdrop{background:#17233866}
 dialog h2{font-size:1.12rem;margin:0 0 6px}
 dialog button{border-radius:10px}
 #restaurant-list label{display:flex;align-items:center;min-height:44px;gap:9px;border-top:1px solid var(--line)}
@@ -123,13 +133,11 @@ main.frame{padding-inline:max(12px,var(--sales-safe-left)) max(12px,var(--sales-
 .rating-goal{display:flex;align-items:center;justify-content:space-between;gap:10px;background:#f9f1ef;border-color:#eee3e1}.rating-goal strong{font-size:1.3rem}
 .rating-board .line{min-height:44px;align-items:center;border-bottom:1px solid #e8e4e2}
 .rating-board .line:last-child{border-bottom:0}
-dialog.detail-screen[open]{position:fixed;inset:0;display:grid;grid-template-rows:auto minmax(0,1fr);margin:0;width:100%;max-width:none;height:100dvh;max-height:none;border:0;border-radius:0;padding:var(--sales-safe-top) var(--sales-safe-right) var(--sales-safe-bottom) var(--sales-safe-left)}
-.detail-heading{display:flex;align-items:center;justify-content:space-between;padding:2px 14px;gap:8px;border-bottom:1px solid var(--line);background:#f4f7fb}
-.detail-heading h2{margin:0;font-size:1rem}
-.detail-heading button{min-height:44px;color:var(--brand);font-weight:650}
-.detail-content{overflow:auto;padding:12px 14px}
-.restaurant-detail .detail-heading{flex-direction:row-reverse;justify-content:flex-end;background:white}
-.restaurant-detail .detail-heading button{font-size:1.7rem}
+dialog.detail-screen[open]{display:flex;flex-direction:column;padding:0;overflow:hidden}
+.detail-heading{display:flex;align-items:center;justify-content:space-between;flex:none;padding:6px 12px 6px 15px;gap:8px;border-bottom:1px solid var(--line);background:var(--paper)}
+.detail-heading h2{min-width:0;margin:0;font-size:1.04rem;overflow-wrap:anywhere}
+.detail-heading button{min-height:44px;flex-shrink:0;color:var(--brand);font-weight:650}
+.detail-content{min-height:0;overflow:auto;overscroll-behavior:contain;padding:12px 15px 16px}
 .hourly-chart{height:auto;width:min(100%,520px);display:block;stroke:none}
 .hourly-chart text{font:10px sans-serif;fill:var(--muted)}
 @media(max-width:359px){#category-wrap{grid-template-columns:repeat(2,minmax(0,1fr))}}
@@ -224,10 +232,15 @@ nav.tabs [aria-current=page],#filters .period [aria-pressed=true],.mix-switch [a
 .mix-switch::after{top:8px;bottom:8px}
 .mix-switch button{min-height:44px;font-size:.875rem;padding-inline:5px}
 .sales-mix-heading .section-button{text-wrap:balance}
-dialog[open]{animation:sales-dialog-in 215ms var(--sales-ease)}
-dialog[open]::backdrop{animation:sales-backdrop-in 165ms ease-out}
-@keyframes sales-dialog-in{from{opacity:.68;transform:translateY(5px)}to{opacity:1;transform:translateY(0)}}
-@keyframes sales-backdrop-in{from{opacity:0}to{opacity:1}}
+dialog[open]{animation:sales-dialog-in 230ms var(--sales-ease) both}
+dialog[open]::backdrop{animation:sales-backdrop-fade 210ms ease-out both}
+dialog[open][data-closing]{pointer-events:none}
+dialog[open][data-exiting]{animation:sales-dialog-out 155ms ease-in both}
+dialog[open][data-exiting]::backdrop{animation:sales-backdrop-out 150ms ease-in both}
+@keyframes sales-dialog-in{from{opacity:0;transform:translateY(13px)}to{opacity:1;transform:none}}
+@keyframes sales-dialog-out{from{opacity:1;transform:none}to{opacity:0;transform:translateY(8px)}}
+@keyframes sales-backdrop-fade{from{opacity:0}to{opacity:1}}
+@keyframes sales-backdrop-out{from{opacity:1}to{opacity:0}}
 @media (prefers-reduced-motion:reduce){nav.tabs .frame::before,#filters .period::before,.mix-switch::after,button,a.link{transition:none!important}dialog[open],dialog[open]::backdrop{animation:none!important}button:not(:disabled,.period button,.tabs button,.mix-switch button):active,a.link:active{transform:none}}
 
 /* Approved summary cells: one surface and quiet dividers, unchanged button actions. */

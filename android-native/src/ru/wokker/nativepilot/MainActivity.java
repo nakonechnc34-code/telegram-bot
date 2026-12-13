@@ -40,7 +40,9 @@ public final class MainActivity extends Activity {
     private final ThreadPoolExecutor directoryReads=new ThreadPoolExecutor(
         2,2,15,TimeUnit.SECONDS,new ArrayBlockingQueue<>(1),new ThreadPoolExecutor.DiscardOldestPolicy());
     private static final long DIRECTORY_WARM_GAP_MS=30_000;
-    private final SalesReadCache<JSONObject> reports=new SalesReadCache<>(6,30_000);
+    // Only exact reports from the verified session can be shown, never another filter.
+    private static final long REPORT_DISPLAY_MAX_AGE_MS=300_000;
+    private final SalesReadCache<JSONObject> reports=new SalesReadCache<>(8,REPORT_DISPLAY_MAX_AGE_MS);
     private final SalesReadCache<Map<String,String>> directories=new SalesReadCache<>(1,30_000);
     private volatile long readsScope;
     private boolean directoryLoading;
@@ -235,11 +237,17 @@ public final class MainActivity extends Activity {
         try{input=new JSONObject(PilotFilters.payload(endpoint,periods[tab],today,new TreeSet<>(selected),kitchen,category));}
         catch(IllegalArgumentException e){report=null;currentReportKey=null;reportFailure(e);return;}
         String signature=reportCacheKey(endpoint,today,input);
-        SalesReadCache.Entry<JSONObject> cached=reports.get(signature,SystemClock.elapsedRealtime());
+        long now=SystemClock.elapsedRealtime();
+        SalesReadCache.Entry<JSONObject> cached=reports.get(signature,now);
         currentReportKey=signature;
         report=cached==null?null:cached.value;
         latestReportAt=cached==null?0:cached.at;
-        busy=cached==null;status=cached==null?"Загружаем данные…":"Обновляем отчёт…";render();
+        busy=cached==null;status="";render();
+        if(cached!=null&&now-cached.at<REFRESH_MAX_AGE_MS){
+            // A previous tab's delayed reply must not replace this exact cached report.
+            ++revision;pendingReply=null;
+            return;
+        }
         runReport(()->read(endpoint,key,input),body->{
             if(body.has("success")&&!body.optBoolean("success"))throw new IllegalStateException();
             // A full result replaces only this exact report; lightweight refresh never enters this path.
@@ -289,7 +297,7 @@ public final class MainActivity extends Activity {
                 report=new JSONObject(previous.toString()).put("live_today",next);
             }else report=endpoint==NativeHttp.Route.PLANS?result.getJSONObject("data"):result;
             latestReportAt=SystemClock.elapsedRealtime();
-            if(!light)storeReport(previousKey,report,latestReportAt);
+            storeReport(previousKey,report,latestReportAt);
             status="";renderKeepingPosition();
         },error->{
             refreshRevision=-1;
@@ -490,7 +498,7 @@ public final class MainActivity extends Activity {
         if(tab==2)add(body,polished.categories(PilotFilters.CATEGORIES,category,index->{
             if(index!=category){category=index;loadReport();}
         }),7);
-        if(busy){add(body,new ProgressBar(this),9);return;}
+        if(busy){add(body,new SalesLoading(this,tab,"Загружаем данные…"),9);return;}
         if(report==null){add(body,btn("Повторить загрузку",false,this::loadReport),8);return;}
         if(tab==0)new SalesOverview(this,report,periods[0],!selected.isEmpty(),mixChecks).draw(body);else if(tab==1)plans(body);else rating(body);
     }

@@ -62,6 +62,8 @@ public final class MainActivity extends Activity {
     private String currentReportKey;
     // Lifetime is one freshly authorized workspace, never disk or another employee.
     private JSONObject homePermit,latestNews;
+    private OrdersScreen ordersScreen;
+    private boolean ordersPermit;
     private JSONArray homeRestaurants;
     private boolean homeDirectoryLoading,homeDirectoryFailed;
     private int homeTab,homeContentTab=-1;
@@ -127,6 +129,8 @@ public final class MainActivity extends Activity {
         Runnable pending=pendingReply;
         pendingReply=null;
         if(token!=null&&SystemClock.elapsedRealtime()>=expireAt)active();
+        // Orders may have been submitted, but a stale callback is not authorization.
+        else if(fromBackground&&ordersScreen!=null&&token!=null)workspace();
         else if(pending!=null)pending.run();
         else if(fromBackground&&token!=null&&!busy)workspace();
         main.removeCallbacks(refreshTick);
@@ -304,7 +308,11 @@ public final class MainActivity extends Activity {
         name=label.trim().isEmpty()?"Сотрудник":label;
         homePermit=response.optJSONObject("home");
         if(homeTab==1&&!WokkerHome.has(homePermit,"directory"))homeTab=0;
-        grant=false;for(int i=0;i<modules.length();i++)if("sales".equals(modules.optString(i)))grant=true;
+        grant=false;ordersPermit=false;
+        for(int i=0;i<modules.length();i++){
+            if("sales".equals(modules.optString(i)))grant=true;
+            if("orders".equals(modules.optString(i)))ordersPermit=true;
+        }
         busy=false;status="";
         if(!grant){sales=false;selected.clear();restaurantNames.clear();}
         else {warmDirectory();if(!sales)warmRating();}
@@ -315,6 +323,7 @@ public final class MainActivity extends Activity {
         }
     }
     private void clearHomeData(){
+        ordersScreen=null;ordersPermit=false;
         homePermit=null;latestNews=null;homeRestaurants=null;homeDirectoryLoading=false;homeDirectoryFailed=false;
         homeReads.getQueue().clear();
     }
@@ -603,6 +612,7 @@ public final class MainActivity extends Activity {
             setContentView(new LoginScreen(this).create(busy,status,this::signIn));
             return;
         }
+        if(ordersScreen!=null&&ordersPermit)return;
         if(!sales||!grant){
             salesFrame=null;salesDock=null;salesScrollView=null;
             salesTransitionPending=false;salesContentStarted=0;
@@ -676,7 +686,7 @@ public final class MainActivity extends Activity {
             default:design.main(body,homePermit,grant,latestNews,()->{
                 if(!grant||!active())return;
                 sales=true;tab=0;loadReport();
-            });
+            },ordersPermit?this::openOrders:null);
         }
         if(!status.isEmpty()){
             label(body,status,13,9,false);
@@ -904,6 +914,36 @@ public final class MainActivity extends Activity {
     }
     SalesControls.SwitchMotion salesMixMotion(){return mixMotion;}
     void salesMixChanged(boolean checks){mixChecks=checks;}
+    private void openOrders(){
+        if(!ordersPermit||!active()||busy||sales||ordersScreen!=null)return;
+        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        ordersScreen=new OrdersScreen(this,this::callOrders,()->{
+            ordersScreen=null;homeTab=0;workspace();
+        });
+        ordersScreen.start();
+    }
+    private void callOrders(NativeHttp.Route route,JSONObject args,OrdersScreen.Result ok,
+                            java.util.function.IntConsumer onError){
+        if(!ordersPermit||ordersScreen==null||!active())return;
+        OrdersScreen expected=ordersScreen;
+        String key=token;
+        run(()->read(route,key,args),response->{
+            if(ordersScreen!=expected||!ordersPermit||!active())return;
+            ok.accept(response.getJSONObject("data"));
+        },error->{
+            if(ordersScreen!=expected)return;
+            int http=code(error);
+            if(http==401){clear("Сессия истекла. Войдите снова.");return;}
+            if(http==403||http==404&&route==NativeHttp.Route.ORDERS_SETUP){
+                dismissPopup();ordersScreen=null;ordersPermit=false;
+                status="Заказы недоступны на устройстве.";render();return;
+            }
+            onError.accept(Math.max(0,http));
+        });
+    }
     private void home(){if(sales){sales=false;homeTab=0;workspace();}}
-    @Override public void onBackPressed(){if(sales)home();else if(token!=null&&!busy&&homeTab!=0)selectHomeTab(0);else super.onBackPressed();}
+    @Override public void onBackPressed(){
+        if(ordersScreen!=null){ordersScreen.back();return;}
+        if(sales)home();else if(token!=null&&!busy&&homeTab!=0)selectHomeTab(0);else super.onBackPressed();
+    }
 }

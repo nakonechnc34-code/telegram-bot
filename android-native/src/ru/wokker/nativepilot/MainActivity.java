@@ -157,7 +157,7 @@ public final class MainActivity extends Activity {
     }
     private void resetReadScope(){
         ++readsScope;reports.clear();directories.clear();reportReads.getQueue().clear();directoryReads.getQueue().clear();
-        currentReportKey=null;directoryLoading=false;directoryRequestedTab=-1;
+        currentReportKey=null;directoryLoading=false;directoryRequestedTab=-1;restaurantNames.clear();
     }
     private String reportCacheKey(NativeHttp.Route route, LocalDate today,JSONObject input){
         return SalesReadCache.key(route.name(),today.toString(),input.toString());
@@ -344,10 +344,11 @@ public final class MainActivity extends Activity {
                     }
                     if(directory.size()<=500)directories.put("restaurants",directory,SystemClock.elapsedRealtime());
                     if(!grant)return;
+                    String previousLabel=restaurantsLabel();
                     restaurantNames.clear();restaurantNames.putAll(directory);
-                    if(suspended||!sales||!requested)return;
-                    renderKeepingPosition();
-                    if((popup==null||!popup.isShowing())&&active())showDirectory(directory,scope);
+                    if(suspended||!sales)return;
+                    if(requested||!previousLabel.equals(restaurantsLabel()))renderKeepingPosition();
+                    if(requested&&(popup==null||!popup.isShowing())&&active())showDirectory(directory,scope);
                 });
             }catch(Exception e){main.post(()->{
                 if(scope!=readsScope||!alive())return;

@@ -267,6 +267,11 @@ def run_ui(adb, normal_dock=False):
         with open(os.path.join(folder, name + '.png'), 'wb') as image:
             image.write(data)
 
+    def compact_directory():
+        actions = [bounds(lookup(item)) for item in ('Выбрать все','Снять все')]
+        assert actions[0][1] == actions[1][1] and actions[0][3] == actions[1][3], actions
+        assert bounds(lookup('Применить'))[1] - bounds(lookup('QA Север'))[3] < 30, 'Unused space under restaurant list'
+
     def sales_filters(active):
         labels = ('Сегодня','Вчера','7 дней','30 дней')
         segments = [lookup(label) for label in labels]
@@ -333,7 +338,7 @@ def run_ui(adb, normal_dock=False):
         joined_directory = time.monotonic() - start
         tap('Отмена'); dock('Сводка'); sales_filters('Сегодня'); snapshot('android-390-overview')
         repeat_directory = until_after_tap('Все рестораны', 'Снять все')
-        snapshot('android-390-restaurants')
+        compact_directory(); snapshot('android-390-restaurants')
         tap('Снять все'); tap('QA Север'); tap('Применить'); lookup('QA Север')
         cold_plan = until_after_tap('План', 'По выбранным ресторанам')
         tap('Сводка')
@@ -501,7 +506,7 @@ def run_ui(adb, normal_dock=False):
         tap('Применить')
         amount(62000)
         assert any(re.match(r'01\.\d{2}\.\d{4} — 02\.\d{2}\.\d{4}', n.get('text','')) for n in nodes())
-        tap('Все рестораны'); lookup('Рестораны'); snapshot('android-320-restaurants'); tap('Снять все')
+        tap('Все рестораны'); lookup('Рестораны'); compact_directory(); snapshot('android-320-restaurants'); tap('Снять все')
         assert lookup('Применить').get('enabled') == 'false'
         tap('Поиск ресторана'); shell('input','text','QA'); shell('input','keyevent','4')
         lookup('QA Север'); assert all(n.get('text') != 'Точка А' for n in nodes())

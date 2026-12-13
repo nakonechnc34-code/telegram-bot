@@ -63,10 +63,16 @@ final class SalesFiltersDialog {
         search.setBackground(field);add(content,search,7);
         LinearLayout commands=row();commands.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
         TextView status=text("",13,MUTED);LinearLayout list=col();
-        ScrollView directoryScroll=scroll(list);directoryScroll.setVerticalScrollBarEnabled(false);
         int height=Math.max(112,Math.min(335,Math.round(ui.getResources().getConfiguration().screenHeightDp*.39f)));
-        add(content,commands,2);add(content,status,2);
-        add(content,directoryScroll,6);directoryScroll.getLayoutParams().height=dp(height);
+        ScrollView directoryScroll=new ScrollView(ui){
+            @Override protected void onMeasure(int widthSpec,int heightSpec){
+                int max=dp(height), mode=View.MeasureSpec.getMode(heightSpec);
+                if(mode!=View.MeasureSpec.UNSPECIFIED)max=Math.min(max,View.MeasureSpec.getSize(heightSpec));
+                super.onMeasure(widthSpec,View.MeasureSpec.makeMeasureSpec(max,View.MeasureSpec.AT_MOST));
+            }
+        };
+        directoryScroll.setVerticalScrollBarEnabled(false);directoryScroll.addView(list);
+        add(content,commands,2);add(content,status,2);add(content,directoryScroll,6);
         LinearLayout footer=row();footer.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);add(content,footer,10);
         AlertDialog dialog=new AlertDialog.Builder(ui).setView(content).create();
         TextView apply=design.action("Применить",14,Color.WHITE,RED,0,10,()->{
@@ -114,7 +120,7 @@ final class SalesFiltersDialog {
         });
         for(TextView control:new TextView[]{all,clear}){
             control.setEnabled(!directory.isEmpty());if(directory.isEmpty())control.setAlpha(.55f);
-            side(commands,control,-2);
+            SalesControls.fitSingleLine(control,13);side(commands,control,-2);
         }
         search.setEnabled(!directory.isEmpty());
         TextView cancel=design.action("Отмена",14,INK,Color.TRANSPARENT,0,10,dialog::dismiss);

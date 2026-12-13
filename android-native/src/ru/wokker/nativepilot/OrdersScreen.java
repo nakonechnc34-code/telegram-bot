@@ -264,7 +264,7 @@ final class OrdersScreen {
         for(int i=0;i<history.length();i++){
             JSONObject row=history.optJSONObject(i);if(row==null)continue;
             LinearLayout panel=box();panel.setPadding(dp(12),dp(10),dp(12),dp(10));
-            panel.setBackground(rounded(WHITE,BORDER,14));panel.setMinHeight(dp(60));
+            panel.setBackground(rounded(WHITE,BORDER,14));panel.setMinimumHeight(dp(60));
             LinearLayout first=horizontal();
             first.addView(text(value(row,"supplier_name"),15,INK,true),new LinearLayout.LayoutParams(0,-2,1));
             String key=value(row,"status");

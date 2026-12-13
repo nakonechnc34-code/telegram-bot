@@ -110,8 +110,10 @@ final class SalesOverview {
         if(!chart.isEmpty()){
             TurnoverGraph picture=new TurnoverGraph(chart);
             picture.setContentDescription("Открыть график товарооборота");
-            picture.setOnClickListener(v->graphDialog(chart));picture.setFocusable(true);SalesControls.press(picture);
+            picture.setOnClickListener(v->graphDialog(chart,actual,prior));picture.setFocusable(true);SalesControls.press(picture);
             LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,dp(100));p.topMargin=dp(8);hero.addView(picture,p);
+            if(latest!=null&&!cutoff().isEmpty())
+                add(hero,text("График по завершённым часам "+cutoff(),11,MUTED,false),2);
         }
         add(body,hero,9);
         LinearLayout previous=card(WHITE);
@@ -321,11 +323,13 @@ final class SalesOverview {
             String priorName=item.optString("previous_label");
             if(priorName.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}"))priorName=priorName.substring(8)+"."+priorName.substring(5,7);
             else priorName="";
-            out.add(new Point(name,priorName,slot,a,p));
+            // The API sends per-hour/day buckets; the curve and its dialog show running totals.
+            // A missing side has no dot, but its counterpart still contributes to later totals.
+            out.add(new Point(name,priorName,slot,now,old));
         }
         return joined&&Math.abs(now-actual)<=.05&&Math.abs(old-previous)<=.05?out:Collections.emptyList();
     }
-    private void graphDialog(List<Point> points){
+    private void graphDialog(List<Point> points,Double actual,Double previous){
         LinearLayout body=col(), summary=card(PAPER);
         String current=periodText(report.optString("date_from"),report.optString("date_to"));
         String prior=periodText(report.optString("previous_date_from"),report.optString("previous_date_to"));
@@ -335,6 +339,9 @@ final class SalesOverview {
         TurnoverGraph chart=new TurnoverGraph(points,true);
         body.addView(chart,new LinearLayout.LayoutParams(-1,dp(160)));
         add(body,text("Сплошная: сейчас · пунктир: прошлый период",11,MUTED,false),0);
+        Point last=points.get(points.size()-1);
+        if(Math.abs(last.current-actual)>.05||Math.abs(last.past-previous)>.05)
+            add(body,text("Последняя общая точка: "+last.text+". В карточке сравнения учитывается весь период.",11,MUTED,false),5);
         SalesControls polished=new SalesControls(ui);List<TextView> actions=new ArrayList<>();
         java.util.function.IntConsumer render=which->{
             Point value=points.get(which);chart.select(which);

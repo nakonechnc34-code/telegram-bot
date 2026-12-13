@@ -96,12 +96,14 @@ test.describe('iPhone portal Orders',()=>{
    await pick.getByRole('button',{name:'Океания',exact:true}).click();
    const supplier=form.getByRole('combobox',{name:'Поставщик'});
    await expect(form.locator('.mobile-shift-place').getByText('Океания',{exact:true})).toBeVisible();
+   await expect(form.locator('.mobile-shift-date-face')).toHaveText('15 декабря');
    await expect(supplier.locator('option')).toHaveText(['Выбрать поставщика','Лидер']);
    resolveOld();
    await expect(supplier.locator('option')).toHaveText(['Выбрать поставщика','Лидер']);
    await supplier.selectOption('2');
    await expect(form.getByRole('button',{name:'Создать',exact:true})).toBeEnabled();
    await form.getByLabel('Дата поставки').fill(tomorrow);
+   await expect(form.locator('.mobile-shift-date-face')).toHaveText('16 декабря');
    await expect(supplier.locator('option')).toHaveText(['Выбрать поставщика','Трисфуд']);
    await expect(supplier).toHaveValue('');
    await expect(form.getByRole('button',{name:'Создать',exact:true})).toBeDisabled();

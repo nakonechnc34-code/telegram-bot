@@ -250,7 +250,14 @@ function newOrder(){
   }else{
     form.append(multi?field("Ресторан",restaurant):el("p",model.restaurants[0].name,"shift-picker-place"));
   }
-  form.append(field("Дата поставки",date),field("Поставщик",supplier),note);
+  let dateControl=date, dateFace=null;
+  if(mobile){
+    date.lang="ru";
+    dateControl=el("span",undefined,"mobile-shift-date-control");
+    dateFace=el("span",undefined,"mobile-shift-date-face");dateFace.setAttribute("aria-hidden","true");
+    dateControl.append(date,dateFace);
+  }
+  form.append(field("Дата поставки",dateControl),field("Поставщик",supplier),note);
   body.append(form);
   const create=button("Создать",()=>form.requestSubmit(),"primary");footer.append(create);
   let requestID=0, eligibleIds=new Set(), allowedPair=null;
@@ -262,8 +269,7 @@ function newOrder(){
     resetSupplier();
     heading.textContent="Выбрать ресторан";
     form.hidden=true;footer.hidden=true;picker.hidden=false;
-    const first=picker.querySelector("button");
-    first?.focus({preventScroll:true});
+    heading.tabIndex=-1;heading.focus({preventScroll:true});
   }
   function showFields(key){
     const entry=model.restaurants.find(r=>r.key===key);
@@ -277,6 +283,7 @@ function newOrder(){
   async function refresh(){
     resetSupplier();
     const seq=requestID, pair={restaurant:restaurant.value,date:date.value};
+    if(dateFace)dateFace.textContent=pair.date?(pair.date.slice(0,4)===model.today.slice(0,4)?compactDate:deliveryFormat).format(new Date(pair.date+"T00:00:00Z")):"Выбрать дату";
     if(form.hidden||!pair.restaurant||!pair.date||!date.validity.valid)return;
     note.textContent="Загружаем поставщиков…";
     try{

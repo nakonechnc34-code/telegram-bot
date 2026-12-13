@@ -423,7 +423,9 @@ summary{cursor:pointer;font-weight:680;min-height:2rem}.grid{display:grid;grid-t
 .mobile-shift-shell .intro .muted{color:#536074}
 .mobile-shift-shell .shift-create,.mobile-shift-shell .shift-order-actions .primary,
 dialog[data-ui=shift] .ops-dialog-footer .primary{background:#ad2745;border-color:#ad2745;border-radius:13px;font-size:.95rem;font-weight:750;min-height:48px}
-.mobile-shift-shell .shift-create{width:100%}
+.mobile-shift-shell #heading-action .shift-create{width:100%;font-size:.95rem}
+.mobile-shift-shell #portal-home{color:#932435;text-decoration:none;display:inline-flex;align-items:center;min-height:44px;font-weight:650}
+.mobile-shift-shell #heading:focus,dialog[data-ui=shift] h2:focus{outline:none}
 .mobile-shift-shell .history-card{background:transparent;border:0;box-shadow:none;padding:0;overflow:visible}
 .mobile-shift-shell .history-header{padding:5px 0 9px}
 .mobile-shift-shell .history-header h2{font-size:1.12rem}
@@ -449,6 +451,7 @@ dialog[data-ui=shift] .ops-dialog-footer .primary{background:#ad2745;border-colo
 .mobile-shift-form .mobile-shift-context-copy span{font-size:.77rem}
 .mobile-shift-form .shift-context button{color:#932435;min-height:44px;font-weight:700}
 .mobile-shift-form .mobile-shift-search{min-height:44px;background:white;border-color:#e0e5ef;border-radius:12px;margin:0 0 .75rem;padding-inline:.7rem;font-size:1rem}
+.mobile-shift-form .mobile-shift-search::placeholder{color:#5c687a}
 .mobile-shift-form .shift-catalog{border-color:#e0e5ef;border-radius:16px}
 .mobile-shift-form .shift-catalog-head:not(:has(.state-chip)){position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);padding:0}
 .mobile-shift-form .shift-col-head{border-top:0;background:#fff}
@@ -474,6 +477,13 @@ dialog[data-ui=shift] .ops-dialog-footer .primary{width:100%}
 dialog[data-ui=shift] .shift-picker-fields{grid-template-columns:minmax(0,1fr);gap:10px}
 dialog[data-ui=shift] .shift-picker-fields label{font-size:.83rem;color:#536074;font-weight:650}
 dialog[data-ui=shift] .shift-picker-fields input,dialog[data-ui=shift] .shift-picker-fields select{min-height:46px;background:#f7f8fa;border-color:#e0e5ef;border-radius:11px;font-size:1rem}
+.mobile-shift-date-control{position:relative;display:block}
+.mobile-shift-date-control input:not(:focus){color:transparent}
+.mobile-shift-date-control input:not(:focus)::-webkit-datetime-edit{opacity:0}
+.mobile-shift-date-control input:not(:focus)::-webkit-calendar-picker-indicator{opacity:0}
+.mobile-shift-date-face{position:absolute;inset:1px 9px;display:flex;align-items:center;justify-content:space-between;pointer-events:none;color:#222b3b;font-size:1rem;font-weight:650}
+.mobile-shift-date-face::after{content:"";width:7px;height:7px;border:solid #596478;border-width:0 1.5px 1.5px 0;transform:rotate(45deg);margin-right:5px}
+.mobile-shift-date-control input:focus+.mobile-shift-date-face{visibility:hidden}
 .mobile-shift-place{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:50px;padding:6px 9px;border:1px solid #eddae0;border-radius:11px;background:#fdf8fa}
 .mobile-shift-place-copy{min-width:0;overflow-wrap:anywhere}
 .mobile-shift-place-copy span,.mobile-shift-place-copy strong{display:block}

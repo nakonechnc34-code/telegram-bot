@@ -151,7 +151,7 @@ final class SalesPlans {
         ScrollView scroll=new ScrollView(ui);scroll.setFillViewport(false);scroll.addView(content);
         content.setPadding(dp(14),dp(6),dp(14),dp(14));
         AlertDialog dialog=new AlertDialog.Builder(ui).setTitle(name).setView(scroll).setPositiveButton("Закрыть",null).create();
-        ui.showSalesDialog(dialog);return dialog;
+        return ui.showSalesDialog(dialog)?dialog:null;
     }
     private String date(LocalDate from,LocalDate to){return from.format(DATE)+(from.equals(to)?"":" — "+to.format(DATE))+" · "+(hall?"Зал":"Все каналы");}
     private String planLabel(){return today?"План к этому времени":"План";}
@@ -176,6 +176,7 @@ final class SalesPlans {
         if(today){line(details,"План на день",money(item.daily),INK);hourly(details,item);}
         add(breakdown,text("Загружаем чеки и каналы…",13,MUTED,false),0);add(details,breakdown,8);
         AlertDialog dialog=detailDialog(item.name,details);
+        if(dialog==null)return;
         if(!configured){
             breakdown.removeAllViews();add(breakdown,text(item.note(),13,MUTED,false),0);return;
         }

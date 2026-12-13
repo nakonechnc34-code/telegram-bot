@@ -31,6 +31,9 @@ class Fixture(BaseHTTPRequestHandler):
     directory_gate = Event()
     directory_mode = 'full'
     slow_directory = False
+    hold_overview = False
+    hold_overview_started = False
+    overview_gate = Event()
 
     def send(self, code, payload):
         data = json.dumps(payload, ensure_ascii=False).encode()
@@ -73,6 +76,10 @@ class Fixture(BaseHTTPRequestHandler):
                         {'type': 'Приложение', 'sales': 5000}, {'type': 'Киоск', 'sales': 2000}]}})
                 return
             type(self).overview_calls += 1
+            if type(self).hold_overview:
+                type(self).hold_overview = False
+                type(self).hold_overview_started = True
+                type(self).overview_gate.wait(12)
             prior = (datetime.date.fromisoformat(day) - datetime.timedelta(days=7)).isoformat()
             by_channel_checks = None if (payload or {}).get('period') == 'yesterday' else 20
             channels = ['hall', 'delivery', 'app', 'kiosk']
@@ -154,6 +161,20 @@ class Fixture(BaseHTTPRequestHandler):
                 server.directory_gate.set()
             self.send(200, {'directories': server.directories, 'plans': server.plans, 'ratings': server.ratings,
                             'directory_answers': server.directory_answers})
+            return
+        if path == '/__fixture_relaunch_hold':
+            server = type(self)
+            server.hold_overview = True
+            server.hold_overview_started = False
+            server.overview_gate.clear()
+            self.send(200, {'ready': True})
+            return
+        if path == '/__fixture_relaunch_state':
+            self.send(200, {'started': type(self).hold_overview_started})
+            return
+        if path == '/__fixture_relaunch_release':
+            type(self).overview_gate.set()
+            self.send(200, {'released': True})
             return
         if path == '/__delay_next_directory':
             type(self).slow_directory = True
@@ -438,6 +459,65 @@ def run_ui(adb, normal_dock=False):
         lookup('Вход для сотрудников')
         logs = sp.check_output([adb,'logcat','-d','-b','main','-b','crash','AndroidRuntime:E','*:S'], timeout=20).decode(errors='replace')
         assert 'FATAL EXCEPTION' not in logs and 'WindowLeaked' not in logs, logs
+        def relaunch_fixture(mode):
+            with urlopen(f'http://127.0.0.1:{PORT}/__fixture_relaunch_{mode}', timeout=3) as response:
+                return json.load(response)
+
+        package = 'ru.wokker.nativepilot'
+        component = package + '/.MainActivity'
+
+        def launcher():
+            shell('am', 'start', '-a', 'android.intent.action.MAIN', '-c', 'android.intent.category.LAUNCHER',
+                  '-f', '0x10200000', '-n', component)
+
+        def pending_yesterday():
+            assert relaunch_fixture('hold')['ready']
+            tap('Вчера')
+            until = time.monotonic() + 3
+            while time.monotonic() < until:
+                if relaunch_fixture('state')['started']:
+                    return
+                time.sleep(.15)
+            raise AssertionError('The delayed full Sales request never started')
+
+        sp.check_call([adb,'logcat','-c'], timeout=15)
+        sign_in('fixture12'); tap('Sales'); amount(63000)
+        pid = shell('pidof', package).strip()
+        assert pid
+        pending_yesterday()
+        shell('input','keyevent','3'); relaunch_fixture('release'); launcher()
+        amount(62000); sales_filters('Вчера')
+        assert shell('pidof', package).strip() == pid
+        print('PASS: Home then launcher with pending Sales resumes the same process, account and filter')
+
+        # Use the actual Recents UI when provided by the emulator launcher.
+        recent_before = shell('dumpsys','activity','recents').decode(errors='replace')
+        task = re.search(r'#(\d+)[^\n]*' + re.escape(package), recent_before)
+        shell('input','keyevent','187')
+        time.sleep(1)
+        shell('input','swipe','195','500','195','70','450')
+        time.sleep(.8)
+        recent_after = shell('dumpsys','activity','recents').decode(errors='replace')
+        if task is not None and not re.search(r'#'+task.group(1)+r'\b[^\n]*'+re.escape(package), recent_after):
+            launcher(); lookup('Вход для сотрудников')
+            print('PASS: removing the task from Recents then launcher shows login, not a crash')
+            sign_in('fixture12'); tap('Sales'); amount(63000)
+        else:
+            print('SKIP: emulator launcher did not expose a verifiable Recents swipe; CLEAR_TASK already covered')
+            launcher()
+            if any(n.get('text') == 'Вход для сотрудников' for n in nodes()):
+                sign_in('fixture12'); tap('Sales'); amount(63000)
+            else:
+                lookup('W | Sales'); tap('Сегодня'); amount(63000)
+
+        pending_yesterday()
+        shell('am','force-stop',package); relaunch_fixture('release'); launcher()
+        lookup('Вход для сотрудников')
+        assert all(n.get('text') not in ('W | Sales','Товарооборот','Товарооборот сейчас') for n in nodes())
+        logs = sp.check_output([adb,'logcat','-d','-b','main','-b','crash','AndroidRuntime:E','*:S'], timeout=20).decode(errors='replace')
+        assert 'FATAL EXCEPTION' not in logs and 'WindowLeaked' not in logs, logs
+        print('PASS: force-stop with pending Sales then launcher shows login; no AndroidRuntime crash')
+
         with urlopen(f'http://127.0.0.1:{PORT}/__fixture_many_restaurants', timeout=3) as response:
             assert json.load(response)['ready']
         sign_in('fixture12'); tap('Sales'); tap('План'); lookup('По компании')

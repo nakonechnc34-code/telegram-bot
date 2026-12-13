@@ -179,7 +179,7 @@ final class SalesOverview {
         android.view.Window window=d.getWindow();
         if(window!=null&&(ui.getWindow().getAttributes().flags&android.view.WindowManager.LayoutParams.FLAG_SECURE)!=0)
             window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
-        ui.showSalesDialog(d);
+        if(!ui.showSalesDialog(d))return;
         if(window!=null){
             window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND);
             window.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(WHITE));window.setLayout(-1,-1);

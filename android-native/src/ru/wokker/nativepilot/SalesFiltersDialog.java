@@ -127,7 +127,7 @@ final class SalesFiltersDialog {
         side(footer,cancel,-2);side(footer,apply,-2);
         content.setFocusableInTouchMode(true);content.requestFocus();
         dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN|WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-        ui.showSalesDialog(dialog);
+        if(!ui.showSalesDialog(dialog))return;
         if(dialog.getWindow()!=null){
             GradientDrawable panel=fill(Color.WHITE);panel.setCornerRadius(dp(22));panel.setStroke(dp(1),SalesControls.LINE);
             dialog.getWindow().setBackgroundDrawable(panel);
@@ -224,7 +224,8 @@ final class SalesFiltersDialog {
             preview.setText(d.last==null?"Выбери начало и конец периода (для одного дня нажми его дважды).":
                 !d.valid()?"Выбери период не длиннее 367 дней.":
                 d.first.equals(d.last)?d.first.format(shortDate):d.first.format(shortDate)+" — "+d.last.format(shortDate));
-            popup.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(d.valid());
+            Button apply=popup.getButton(AlertDialog.BUTTON_POSITIVE);
+            if(popup.isShowing()&&apply!=null)apply.setEnabled(d.valid());
         };
         grid.setTag(redraw);
         arrows[0]=btn("‹",23,()->{d.month=d.month.minusMonths(1);redraw.run();});
@@ -237,15 +238,17 @@ final class SalesFiltersDialog {
             TextView label=text(day,10,MUTED);label.setGravity(Gravity.CENTER);side(week,label,22);
         }
         add(content,navigation,0);add(content,week,2);add(content,grid,0);add(content,preview,5);
-        ui.showSalesDialog(popup);
+        if(!ui.showSalesDialog(popup))return;
         for(int button:new int[]{AlertDialog.BUTTON_NEGATIVE,AlertDialog.BUTTON_POSITIVE}){
             Button action=popup.getButton(button);
+            if(action==null)continue;
             action.setAllCaps(false);action.setStateListAnimator(null);
             new SalesControls(ui).actionStyle(action,Color.TRANSPARENT,0,10);
             action.setTextColor(new ColorStateList(new int[][]{new int[]{-android.R.attr.state_enabled},new int[]{}},
                 new int[]{MUTED,button==AlertDialog.BUTTON_POSITIVE?RED:INK}));
         }
         redraw.run();
-        popup.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{if(d.valid()){popup.dismiss();onApply.accept(d.first,d.last);}});
+        Button apply=popup.getButton(AlertDialog.BUTTON_POSITIVE);
+        if(apply!=null)apply.setOnClickListener(v->{if(popup.isShowing()&&d.valid()){popup.dismiss();onApply.accept(d.first,d.last);}});
     }
 }

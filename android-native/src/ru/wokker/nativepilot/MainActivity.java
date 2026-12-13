@@ -55,6 +55,9 @@ public final class MainActivity extends Activity {
     private final Set<String> selected=new LinkedHashSet<>();
     private final Map<String,String> restaurantNames=new LinkedHashMap<>();
     private String token, name="", status="", kitchen="all";
+    private NativeSessionVault sessionVault;
+    private NativeSessionTicket unverifiedTicket;
+    private boolean restoreMode;
     private boolean grant, sales, busy, suspended, descending=true, mixChecks;
     private static final long REFRESH_INTERVAL_MS=60_000, REFRESH_MAX_AGE_MS=55_000;
     private long expireAt, latestReportAt;
@@ -66,6 +69,9 @@ public final class MainActivity extends Activity {
     private long salesPeriodStarted;
     private int salesPeriodTab=-1;
     private float salesPeriodStart=-1;
+    private boolean salesTransitionPending;
+    private long salesContentStarted;
+    private boolean salesContentHasReport;
     private JSONObject report;
     private AlertDialog popup;
     private Runnable pendingReply;
@@ -84,7 +90,8 @@ public final class MainActivity extends Activity {
         super.onCreate(state);getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         getWindow().setStatusBarColor(PAPER);getWindow().setNavigationBarColor(PAPER);
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
-        render();
+        try{sessionVault=new NativeSessionVault(this);}catch(RuntimeException unavailable){sessionVault=null;}
+        if(sessionVault!=null)restoreSession();else render();
     }
     @Override protected void onPause(){
         suspended=true;
@@ -107,7 +114,7 @@ public final class MainActivity extends Activity {
         disposed=true;
         ++revision;
         pendingReply=null;
-        token=null;
+        token=null;unverifiedTicket=null;
         report=null;
         dismissPopup();
         main.removeCallbacksAndMessages(null);
@@ -186,12 +193,69 @@ public final class MainActivity extends Activity {
     private void signIn(String login,String password){
         if(busy)return;
         if(login.trim().isEmpty()||password.isEmpty()){status="Укажите рабочий логин и пароль.";render();return;}
+        if(restoreMode)return;
+        if(sessionVault!=null)sessionVault.clear();
+        long epoch=NativeSessionVault.generation();
         busy=true;status="Входим…";render();
-        run(()->read(NativeHttp.Route.LOGIN,null,new JSONObject().put("login",login.trim()).put("password",password)),body->{
-            String got=body.getString("access_token");int ttl=body.getInt("expires_in");
-            if(!NativeHttp.validToken(got)||!"Bearer".equals(body.getString("token_type"))||ttl<=0||ttl>43200)throw new IllegalStateException();
-            token=got;expireAt=SystemClock.elapsedRealtime()+ttl*1000L;main.removeCallbacks(expire);main.postDelayed(expire,ttl*1000L);workspace();
+        run(()->{
+            JSONObject response=read(NativeHttp.Route.LOGIN,null,new JSONObject().put("login",login.trim()).put("password",password));
+            NativeSessionTicket ticket=loginTicket(response);
+            if(ticket.remainingMillis(System.currentTimeMillis())<=0)throw new IllegalStateException();
+            if(sessionVault!=null)sessionVault.save(ticket,epoch);
+            return response;
+        },body->{
+            if(epoch!=NativeSessionVault.generation()){busy=false;status="";render();return;}
+            if(!acceptTicket(loginTicket(body))){clear("Сессия истекла. Войдите снова.");return;}
+            workspace();
         },e->{busy=false;status=signInError(e);render();});
+    }
+    private NativeSessionTicket loginTicket(JSONObject response)throws Exception{
+        if(!"Bearer".equals(response.getString("token_type")))throw new IllegalStateException();
+        return new NativeSessionTicket(response.getString("access_token"),response.getInt("expires_in"));
+    }
+    private boolean acceptTicket(NativeSessionTicket ticket){
+        long left=ticket.remainingMillis(System.currentTimeMillis());
+        if(left<=0)return false;
+        token=ticket.token;expireAt=SystemClock.elapsedRealtime()+left;
+        main.removeCallbacks(expire);main.postDelayed(expire,left);
+        return true;
+    }
+    private void restoreSession(){
+        if(sessionVault==null||token!=null)return;
+        long epoch=NativeSessionVault.generation();
+        NativeSessionTicket[] attempted=new NativeSessionTicket[1];
+        restoreMode=true;busy=true;status="Проверяем сохранённый вход…";render();
+        run(()->{
+            NativeSessionTicket saved=sessionVault.load(epoch);
+            if(saved==null)return new JSONObject();
+            if(saved.remainingMillis(System.currentTimeMillis())<=0){sessionVault.clearIf(epoch);return new JSONObject();}
+            attempted[0]=saved;
+            return read(NativeHttp.Route.WORKSPACE,saved.token,null);
+        },response->{
+            if(attempted[0]==null||epoch!=NativeSessionVault.generation()){
+                unverifiedTicket=null;restoreMode=false;busy=false;status="";render();return;
+            }
+            // Validate the fresh workdesk response before installing or displaying the bearer.
+            response.getString("name");response.getJSONArray("modules");
+            if(!acceptTicket(attempted[0])){clear("Сессия истекла. Войдите снова.");return;}
+            unverifiedTicket=null;restoreMode=false;
+            acceptWorkspace(response);
+        },error->{
+            token=null;expireAt=0;main.removeCallbacks(expire);grant=false;sales=false;report=null;resetReadScope();
+            if(epoch!=NativeSessionVault.generation()){
+                unverifiedTicket=null;restoreMode=false;busy=false;status="";render();return;
+            }
+            NativeSessionTicket attemptedTicket=attempted[0];
+            if(code(error)==401||code(error)==403){
+                clear("Сохранённый вход больше недоступен. Войдите снова.");return;
+            }
+            if(attemptedTicket==null||attemptedTicket.remainingMillis(System.currentTimeMillis())<=0){
+                clear(attemptedTicket!=null?"Сессия истекла. Войдите снова.":"Не удалось восстановить вход.");return;
+            }
+            restoreMode=true;unverifiedTicket=attemptedTicket;busy=false;
+            status="Не удалось проверить сохранённый вход. Проверьте подключение и повторите.";
+            render();
+        });
     }
     private boolean active(){
         if(token==null || SystemClock.elapsedRealtime()>=expireAt){clear("Сессия истекла. Войдите снова.");return false;}
@@ -201,20 +265,23 @@ public final class MainActivity extends Activity {
         if(!active())return;
         dismissPopup();
         resetReadScope();String key=token;busy=true;report=null;status="Проверяем доступ…";render();
-        run(()->read(NativeHttp.Route.WORKSPACE,key,null),response->{
-            String label=response.getString("name");JSONArray modules=response.getJSONArray("modules");
-            name=label.trim().isEmpty()?"Сотрудник":label;
-            grant=false;for(int i=0;i<modules.length();i++)if("sales".equals(modules.optString(i)))grant=true;
-            busy=false;status="";
-            if(!grant){sales=false;selected.clear();restaurantNames.clear();}
-            else warmDirectory();
-            if(sales)loadReport();else render();
-        },e->{
-            if(code(e)==401){clear("Сессия истекла. Войдите снова.");return;}
+        run(()->read(NativeHttp.Route.WORKSPACE,key,null),this::acceptWorkspace,e->{
+            if(code(e)==401||code(e)==403){clear("Сохранённый вход больше недоступен. Войдите снова.");return;}
             report=null;grant=false;name="";sales=false;busy=false;selected.clear();restaurantNames.clear();status=signInError(e);render();
         });
     }
+    private void acceptWorkspace(JSONObject response)throws Exception{
+        String label=response.getString("name");JSONArray modules=response.getJSONArray("modules");
+        name=label.trim().isEmpty()?"Сотрудник":label;
+        grant=false;for(int i=0;i<modules.length();i++)if("sales".equals(modules.optString(i)))grant=true;
+        busy=false;status="";
+        if(!grant){sales=false;selected.clear();restaurantNames.clear();}
+        else warmDirectory();
+        if(sales)loadReport();else render();
+    }
     private void clear(String message){
+        if(sessionVault!=null)sessionVault.clear();
+        restoreMode=false;unverifiedTicket=null;
         ++revision;pendingReply=null;resetReadScope();lastDirectoryWarmAt=-DIRECTORY_WARM_GAP_MS;dismissPopup();
         main.removeCallbacks(expire);token=null;expireAt=0;name="";grant=false;sales=false;busy=false;report=null;
         tab=0;category=2;kitchen="all";descending=true;mixChecks=false;selected.clear();restaurantNames.clear();
@@ -222,8 +289,10 @@ public final class MainActivity extends Activity {
         status=message;render();
     }
     private void logout(){
-        String key=token;
-        clear("Выходим…");busy=true;render();
+        String key=token!=null?token:unverifiedTicket==null?null:unverifiedTicket.token;
+        clear("Выходим…");
+        if(key==null){status="Вы вышли из Wokker.";render();return;}
+        busy=true;render();
         run(()->read(NativeHttp.Route.LOGOUT,key,null),response->clear("Вы вышли из Wokker."),
             e->clear("Вы вышли на устройстве. Сервер не подтвердил завершение сессии."));
     }
@@ -442,20 +511,24 @@ public final class MainActivity extends Activity {
         getWindow().setSoftInputMode(token==null?WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE:
             WindowManager.LayoutParams.SOFT_INPUT_ADJUST_UNSPECIFIED);
         if(token==null){
+            if(restoreMode){renderLockedRestore();return;}
             setContentView(new LoginScreen(this).create(busy,status,this::signIn));
             return;
         }
         ScrollView root=new ScrollView(this);root.setBackgroundColor(PAPER);root.setFillViewport(true);
         LinearLayout body=col();body.setPadding(dp(16),dp(10),dp(16),dp(22));root.addView(body);
         body.setFocusableInTouchMode(true);body.requestFocus();
-        if(sales&&grant)salesPage(body);else homePage(body);
+        if(sales&&grant)salesPage(body);else{
+            salesTransitionPending=false;salesContentStarted=0;
+            homePage(body);
+        }
         if(!status.isEmpty())label(body,status,14,9,false);
         salesScrollView=sales&&grant?root:null;
         if(sales&&grant){
             if(salesFrame==null){
                 salesFrame=new FrameLayout(this);salesFrame.setBackgroundColor(PAPER);
                 salesFrame.addView(root,new FrameLayout.LayoutParams(-1,-1));
-                salesDock=new SalesDock(this,tab,index->{if(tab!=index){directoryRequestedTab=-1;tab=index;loadReport();}});
+                salesDock=new SalesDock(this,tab,index->{if(tab!=index){directoryRequestedTab=-1;tab=index;requestSalesTransition();loadReport();}});
                 FrameLayout.LayoutParams bottom=new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL);
                 bottom.setMargins(dp(12),0,dp(12),dp(2));salesFrame.addView(salesDock,bottom);
                 salesDock.addOnLayoutChangeListener((view,l,t,r,b,ol,ot,or,ob)->{
@@ -467,6 +540,20 @@ public final class MainActivity extends Activity {
                 salesDock.setActive(tab);padForDock(body);
             }
         }else{salesFrame=null;salesDock=null;setContentView(root);}
+    }
+    private void renderLockedRestore(){
+        ScrollView root=new ScrollView(this);root.setBackgroundColor(PAPER);root.setFillViewport(true);
+        LinearLayout box=col();box.setGravity(Gravity.CENTER_VERTICAL);box.setPadding(dp(20),dp(16),dp(20),dp(16));
+        brand(box);
+        TextView note=text(status,14,MUTED,false);
+        note.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        add(box,note,16);
+        if(busy)add(box,new ProgressBar(this),10);
+        else{
+            add(box,btn("Повторить проверку",true,this::restoreSession),10);
+            add(box,btn("Войти заново",false,this::logout),8);
+        }
+        root.addView(box);setContentView(root);
     }
     private void padForDock(LinearLayout body){
         int bottom=salesDock!=null&&salesDock.getHeight()>0?salesDock.getHeight()+dp(10):dp(71);
@@ -494,11 +581,31 @@ public final class MainActivity extends Activity {
                 .setPositiveButton("Выйти",(d,w)->logout()).create());
         }),12);
     }
+    // Only explicit controls request motion. Refreshes and fast replies continue the existing
+    // timeline rather than restarting it when render() replaces the report views.
+    private void requestSalesTransition(){
+        salesTransitionPending=true;salesContentStarted=0;salesContentHasReport=false;
+    }
+    private void animateSalesContent(LinearLayout panel,boolean hasReport){
+        if(!SalesControls.motionEnabled()){salesTransitionPending=false;salesContentStarted=0;return;}
+        long now=SystemClock.uptimeMillis(), duration=SalesControls.periodDuration();
+        if(salesTransitionPending&&(salesContentStarted==0||(!salesContentHasReport&&hasReport&&now-salesContentStarted>=duration))){
+            salesContentStarted=now;salesContentHasReport=hasReport;
+            if(hasReport)salesTransitionPending=false;
+        }else if(hasReport){salesContentHasReport=true;salesTransitionPending=false;}
+        if(salesContentStarted==0||now-salesContentStarted>=duration)return;
+        long remaining=duration-(now-salesContentStarted);
+        float fraction=SalesControls.motionCurve().getInterpolation(1f-remaining/(float)duration);
+        panel.setAlpha(.38f+.62f*fraction);panel.setTranslationY(dp(12)*(1f-fraction));
+        float durationScale=android.os.Build.VERSION.SDK_INT>=33?android.animation.ValueAnimator.getDurationScale():1f;
+        panel.animate().alpha(1).translationY(0).setDuration(Math.max(1,Math.round(remaining/Math.max(.01f,durationScale))))
+            .setInterpolator(SalesControls.motionCurve()).start();
+    }
     private void salesPage(LinearLayout body){
         label(body,"W | Sales",21,0,true);
         if(tab==3){LinearLayout item=card(WHITE);label(item,"Аккаунт",15,0,true);
             label(item,"Права и рестораны назначает администратор WOKKER.",13,7,false);
-            add(item,btn("Вернуться на портал",false,this::home),7);add(body,item,14);return;}
+            add(item,btn("Вернуться на портал",false,this::home),7);add(body,item,14);animateSalesContent(item,true);return;}
         SalesControls polished=new SalesControls(this);
         add(body,polished.periods(PilotFilters.PERIOD_LABELS,periods[tab].period,salesPeriodTab==tab?salesPeriodStart:-1,salesPeriodStarted,index->{
             if(periods[tab].period!=index){
@@ -506,9 +613,9 @@ public final class MainActivity extends Activity {
                 int from=periods[tab].period;
                 if(salesPeriodTab==tab&&salesPeriodStart>=0&&from<4&&now-salesPeriodStarted<SalesControls.periodDuration()&&android.animation.ValueAnimator.areAnimatorsEnabled()){
                     float elapsed=(now-salesPeriodStarted)/(float)SalesControls.periodDuration();
-                    salesPeriodStart+=(from-salesPeriodStart)*new android.view.animation.PathInterpolator(.22f,.71f,.24f,1f).getInterpolation(elapsed);
+                    salesPeriodStart+=(from-salesPeriodStart)*SalesControls.motionCurve().getInterpolation(elapsed);
                 }else salesPeriodStart=from<4?from:-1;
-                salesPeriodTab=tab;salesPeriodStarted=now;periods[tab].period=index;loadReport(true);
+                salesPeriodTab=tab;salesPeriodStarted=now;periods[tab].period=index;requestSalesTransition();loadReport(true);
             }
         }),7);
         add(body,polished.filters((directoryRequestedTab==tab)?"Загружаем рестораны…":restaurantsLabel(),(directoryRequestedTab==tab),periods[tab].period==4,this::directory,this::dates),8);
@@ -519,9 +626,11 @@ public final class MainActivity extends Activity {
         if(tab==2)add(body,polished.categories(PilotFilters.CATEGORIES,category,index->{
             if(index!=category){category=index;loadReport();}
         }),7);
-        if(busy){add(body,new SalesLoading(this,tab,"Загружаем данные…"),9);return;}
-        if(report==null){add(body,btn("Повторить загрузку",false,this::loadReport),8);return;}
-        if(tab==0)new SalesOverview(this,report,periods[0],!selected.isEmpty(),mixChecks).draw(body);else if(tab==1)plans(body);else rating(body);
+        LinearLayout panel=col();add(body,panel,0);
+        if(busy){add(panel,new SalesLoading(this,tab,"Загружаем данные…"),9);animateSalesContent(panel,false);return;}
+        if(report==null){add(panel,btn("Повторить загрузку",false,this::loadReport),8);animateSalesContent(panel,true);return;}
+        if(tab==0)new SalesOverview(this,report,periods[0],!selected.isEmpty(),mixChecks).draw(panel);else if(tab==1)plans(panel);else rating(panel);
+        animateSalesContent(panel,true);
     }
     private static List<JSONObject> rows(JSONArray a){
         List<JSONObject> result=new ArrayList<>();for(int i=0;i<a.length();i++){JSONObject row=a.optJSONObject(i);if(row!=null)result.add(row);}return result;

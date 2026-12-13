@@ -48,9 +48,12 @@ final class SalesControls {
         });
     }
     // Touch feedback is a short scale, not the platform's red surface flash.
+    static boolean motionEnabled(){return android.animation.ValueAnimator.areAnimatorsEnabled();}
+    static android.view.animation.PathInterpolator motionCurve(){return new android.view.animation.PathInterpolator(.22f,.61f,.36f,1f);}
+    static final int MOTION_MS=360;
     static long periodDuration(){
         float scale=Build.VERSION.SDK_INT>=33?android.animation.ValueAnimator.getDurationScale():1f;
-        return Math.max(1,Math.round(300*scale));
+        return Math.max(1,Math.round(MOTION_MS*scale));
     }
     static void press(View view){
         view.setOnTouchListener((v,event)->{
@@ -128,14 +131,14 @@ final class SalesControls {
         private final float initial;
         private final long started;
         private final android.graphics.Paint painter=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
-        private final android.view.animation.PathInterpolator easing=new android.view.animation.PathInterpolator(.22f,.71f,.24f,1f);
+        private final android.view.animation.PathInterpolator easing=motionCurve();
         PeriodTrack(int count,int target,float initial,long started){
             super(context);this.count=count;this.target=target;this.initial=initial;this.started=started;setWillNotDraw(false);
         }
         @Override protected void onDraw(android.graphics.Canvas canvas){
             super.onDraw(canvas);
             if(target<0||target>=count)return;
-            float fraction=started>0&&initial>=0&&android.animation.ValueAnimator.areAnimatorsEnabled()
+            float fraction=started>0&&initial>=0&&motionEnabled()
                 ?Math.min(1,(android.os.SystemClock.uptimeMillis()-started)/(float)periodDuration()):1f;
             float position=initial>=0?initial+(target-initial)*easing.getInterpolation(fraction):target;
             float inset=dp(3),gap=dp(2),width=(getWidth()-2*inset-(count-1)*gap)/count;

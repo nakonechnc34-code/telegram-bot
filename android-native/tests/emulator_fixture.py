@@ -96,6 +96,7 @@ class Fixture(BaseHTTPRequestHandler):
                 points.append({'name': f'Точка {n:02d}', 'current': current if n != 15 else {},
                                'previous': previous if n != 15 else {}})
             self.send(200, {'has_data': True, 'turnover': 62000, 'previous_turnover': 53000,
+                            'cutoff_hour': 15 if (payload or {}).get('period') == '1d' else None,
                             'live_today': {'turnover': 63000, 'loaded_at': '15:20', 'date': day,
                                            'closed_revision': 'ci-closed-v1', 'channels': [{'type': 'Зал', 'sales': 50000},
                                            {'type': 'Доставка', 'sales': 6000}, {'type': 'Приложение', 'sales': 5000}, {'type': 'Киоск', 'sales': 2000}]},
@@ -456,10 +457,22 @@ def run_ui(adb, normal_dock=False):
         snapshot('android-390-calendar'); tap('Отмена')
         tap('Сводка'); amount(63000)
         tap('QA Север'); tap('Выбрать все'); tap('Применить'); lookup('Все рестораны')
+        lookup('График по завершённым часам до 15:00 МСК')
         tap('Открыть график товарооборота'); lookup('К 15:00 МСК')
+        graph_amounts = {re.sub(r'\s+', '', n.get('text','')) for n in nodes()}
+        assert {'62000₽','53000₽'} <= graph_amounts and '63000₽' not in graph_amounts, graph_amounts
+        assert any(t.startswith('+9000₽') for t in graph_amounts), graph_amounts
+        tap('14:00'); lookup('К 14:00 МСК')
+        earlier = {re.sub(r'\s+', '', n.get('text','')) for n in nodes()}
+        assert {'46000₽','39000₽'} <= earlier, earlier
         tap('11:00'); lookup('К 11:00 МСК'); assert lookup('11:00').get('selected') == 'true'
+        start = {re.sub(r'\s+', '', n.get('text','')) for n in nodes()}
+        assert {'8000₽','6000₽'} <= start, start
+        print('PASS: closed-hour chart accumulates the same amounts as weekly comparison, separately from live hero')
         snapshot('android-390-turnover'); tap('Закрыть')
         tap('К прошлой неделе'); lookup('Сравнение по ресторанам')
+        table_amounts = {re.sub(r'\s+', '', n.get('text','')) for n in nodes()}
+        assert {'62000₽','53000₽','+9000₽'} <= table_amounts, table_amounts
         snapshot('android-390-comparison'); tap('Закрыть')
         for metric in ('Чеки','Средний чек','Скидки'):
             tap(metric); lookup(metric+' по ресторанам'); lookup('Ресторан')

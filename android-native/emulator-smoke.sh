@@ -68,6 +68,17 @@ fi
 "$adb" shell settings get system font_scale
 "$adb" shell input keyevent 82
 "$adb" install -r "$w/signed-fixture.apk"
+if [[ "${NATIVE_CI_POSTGRES:-0}" == 1 ]]; then
+  first_install="$("$adb" shell dumpsys package ru.wokker.nativepilot | awk '/firstInstallTime=/{print; exit}')"
+  test -n "$first_install"
+  WOKKER_ANDROID_VERSION_CODE=2 WOKKER_ANDROID_VERSION_NAME=0.1.1-ci bash "$w/fixture-app/build.sh"
+  "$tools/apksigner" sign --ks "$w/test-only.jks" --ks-pass pass:testonly --out "$w/signed-upgrade.apk" "$w/fixture-app/build/Wokker-Native-Internal-UNSIGNED.apk"
+  bash "$source_dir/verify-update.sh" "$w/signed-fixture.apk" "$w/signed-upgrade.apk"
+  "$adb" install -r "$w/signed-upgrade.apk"
+  installed="$("$adb" shell dumpsys package ru.wokker.nativepilot)"
+  grep -Fq 'versionCode=2 ' <<< "$installed"
+  grep -Fq "$first_install" <<< "$installed"
+fi
 "$adb" shell am start -n ru.wokker.nativepilot/.MainActivity
 python3 "$source_dir/tests/emulator_fixture.py" ui "$adb"
 

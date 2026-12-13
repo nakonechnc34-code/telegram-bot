@@ -303,7 +303,7 @@ def run_ui(adb, normal_dock=False):
         # Record the rendered native surface (synthetic build only), not Accessibility's already final selected flag.
         before, after = [bounds(lookup(item)) for item in (from_label,to_label)]
         target_x, target_y = (after[0]+after[2])//2,(after[1]+after[3])//2
-        y = before[1]+7
+        y = before[1]+(10 if pill=='mix' else 7)
         remote='/data/local/tmp/wokker-animation-fixture.mp4'
         shell('rm','-f',remote)
         rec=sp.Popen([adb,'shell','screenrecord','--time-limit','2',remote],stdout=sp.DEVNULL,stderr=sp.PIPE)
@@ -325,7 +325,7 @@ def run_ui(adb, normal_dock=False):
                 '-pix_fmt','rgb24','-f','rawvideo','-'],timeout=20)
         stride=(width-left)*3
         def match(r,g,b):
-            return min(r,g,b)>248 if pill=='period' else 240<=r<=255 and 221<=g<=244 and 226<=b<=248 and r-g>=6
+            return min(r,g,b)>248 if pill in ('period','mix','rating') else 240<=r<=255 and 221<=g<=244 and 226<=b<=248 and r-g>=6
         series=[]
         for i in range(0,len(frames)-stride+1,stride):
             row=frames[i:i+stride]
@@ -351,6 +351,26 @@ def run_ui(adb, normal_dock=False):
             assert not record_selection('План','Сводка','dock'), 'Dock moved under reduced motion'
             assert not record_selection('Вчера','Сегодня','period'), 'Preset moved under reduced motion'
             amount(63000)
+            shell('settings','put','global','animator_duration_scale','1')
+            time.sleep(.4)
+            assert len(record_selection('Показать товарооборот по каналам','Показать чеки по каналам','mix'))>=2
+            tap('Касса'); lookup('Касса по ресторанам')
+            assert len(record_selection('Сравнить чеки канала','Сравнить товарооборот канала','mix'))>=2
+            shell('settings','put','global','animator_duration_scale','0')
+            time.sleep(.4)
+            assert not record_selection('Сравнить товарооборот канала','Сравнить чеки канала','mix')
+            tap('Закрыть')
+            assert not record_selection('Показать чеки по каналам','Показать товарооборот по каналам','mix')
+            tap('Рейтинг'); lookup('Цель на ресторан')
+            tap('Закуски')
+            shell('settings','put','global','animator_duration_scale','1')
+            time.sleep(.4)
+            assert len(record_selection('Закуски','Допы','rating'))>=2
+            assert len(record_selection('Допы','Топпинг','rating'))>=2
+            shell('settings','put','global','animator_duration_scale','0')
+            time.sleep(.4)
+            assert not record_selection('Топпинг','Допы','rating')
+            tap('Сводка'); amount(63000)
         finally:
             shell('settings','put','global','animator_duration_scale','0')
         print('PASS: intermediate rendered movement in period and dock; zero intermediate frames with reduced motion')

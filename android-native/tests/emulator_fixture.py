@@ -528,8 +528,20 @@ def run_ui(adb, normal_dock=False):
             assert len(widths)>=3, ('No readable login medallion',path,widths)
             return widths
 
-        prior=shell('settings','get','global','animator_duration_scale').decode().strip()
+        def assert_no_app_pulse(widths, state):
+            settled=sorted(widths[-5:])[len(widths[-5:])//2]
+            # The Android launcher may monotonically expand the whole app on return.
+            # Wokker's own pulse exceeds the settled mark, then dips and overshoots again.
+            first_steady=next(i for i,w in enumerate(widths) if abs(w-settled)<=2)
+            assert max(widths)<=settled+2 and all(abs(w-settled)<=2 for w in widths[first_steady:]), (
+                'Unexpected brand pulse',state,settled,widths[:25])
+            return settled
+
+        setting_names=('animator_duration_scale','window_animation_scale','transition_animation_scale')
+        prior={name:shell('settings','get','global',name).decode().strip() for name in setting_names}
         try:
+            # Measure the app pulse, without a separate whole-window launcher transform.
+            for name in setting_names[1:]:shell('settings','put','global',name,'0')
             shell('settings','put','global','animator_duration_scale','1')
             shell('am','force-stop',package)
             cold=mark_widths(record('cold'))
@@ -538,18 +550,17 @@ def run_ui(adb, normal_dock=False):
             valley=next((i for i,w in enumerate(cold) if i>first and w<=settled+1),-1)
             second=next((i for i,w in enumerate(cold) if i>valley and w>=settled+2),-1)
             assert 0<=first<valley<second and max(cold)-min(cold)>=5, ('Expected two visible Wokker launch beats',settled,cold)
-            warm=mark_widths(record('warm-return'))
-            assert max(warm)-min(warm)<=4, ('Wokker startup replayed when returning through Launcher',warm)
+            warm=assert_no_app_pulse(mark_widths(record('warm-return')), 'warm')
 
             shell('settings','put','global','animator_duration_scale','0')
             shell('am','force-stop',package)
-            reduced=mark_widths(record('reduced-motion'))
-            assert max(reduced)-min(reduced)<=4, ('Wokker mark pulsed with reduced motion',reduced)
+            reduced=assert_no_app_pulse(mark_widths(record('reduced-motion')), 'reduced-motion')
             print(f'PASS: Android startup two beats (mark widths={cold[:23]}); '
-                  f'warm range={min(warm)}–{max(warm)}, reduced range={min(reduced)}–{max(reduced)}')
+                  f'no brand pulse on warm return ({warm}px) or under reduced motion ({reduced}px)')
         finally:
-            if prior=='null':shell('settings','delete','global','animator_duration_scale')
-            else:shell('settings','put','global','animator_duration_scale',prior)
+            for name,value in prior.items():
+                if value=='null':shell('settings','delete','global',name)
+                else:shell('settings','put','global',name,value)
 
     if normal_dock:
         record_startup()

@@ -2144,15 +2144,20 @@ async def sales_dashboard_data(request, body, *, portal_user=None):
             params.append(channel_methods)
         w, _ = _where(conditions, params)
         live_today = None
+        confirmed_empty = False
         if live_turnover is not None:
             current_hour = _sales_completed_hour_condition(now_moscow.hour + 1)
             live_where, _ = _where(
                 [current_hour if condition == cutoff_condition else condition for condition in conditions], params)
+            mobile_empty_column = ("""BOOL_AND(COALESCE(sr.extra_data::jsonb->>'iiko_confirmed_empty' = 'true',
+                                           FALSE)) AS only_empty_markers,"""
+                                   if mobile_summary and channel == "all" else "")
             live_rows = await conn.fetch(f"""
                 SELECT sr.payment_method AS method, SUM(sr.total_amount) AS turnover,
                     MAX(si.processed_at) AS loaded_at,
                     COUNT(*) FILTER (WHERE {cutoff_condition}) AS closed_count,
                     MAX(sr.id) FILTER (WHERE {cutoff_condition}) AS closed_latest_id,
+                    {mobile_empty_column}
                     BOOL_OR(sr.total_amount <> 0 OR COALESCE(
                         (sr.extra_data::jsonb->>'check_count')::numeric,
                         CASE WHEN sr.extra_data::jsonb ? 'source_restaurant' THEN sr.quantity END, 0) > 0
@@ -2161,6 +2166,21 @@ async def sales_dashboard_data(request, body, *, portal_user=None):
                 {live_where}
                 GROUP BY sr.payment_method
             """, *params)
+            marker_only = (mobile_summary and channel == "all" and bool(live_rows)
+                           and all(r["only_empty_markers"] for r in live_rows))
+            if marker_only and scoped_keys:
+                # A zero placeholder is evidence for its own point only. Confirm
+                # every selected point and reject mixed/nonempty rows for the day.
+                confirmed_count = await conn.fetchval("""
+                    SELECT COUNT(*) FROM (
+                        SELECT sr.restaurant_key FROM sales_records sr
+                        WHERE sr.sale_date >= $1 AND sr.sale_date < $2 AND sr.restaurant_key = ANY($3)
+                        GROUP BY sr.restaurant_key
+                        HAVING BOOL_AND(COALESCE(sr.extra_data::jsonb->>'iiko_confirmed_empty' = 'true', FALSE)
+                                        AND sr.total_amount=0)
+                    ) confirmations
+                """, *summary_params)
+                confirmed_empty = confirmed_count == len(scoped_keys)
             loaded = max((r["loaded_at"] for r in live_rows if r["loaded_at"]), default=None)
             live_channels = {}
             for r in live_rows:
@@ -2178,14 +2198,17 @@ async def sales_dashboard_data(request, body, *, portal_user=None):
                 date_to.isoformat(), cutoff, order_mapping, sorted(scoped_keys or []),
                 sorted((r["method"] or "", r["closed_count"], r["closed_latest_id"])
                        for r in live_rows if r["closed_count"]),
-            ], sort_keys=True).encode()).hexdigest()
+            ] + (["confirmed-empty"] if confirmed_empty else []), sort_keys=True).encode()).hexdigest()
             live_today = {"date": date_to.isoformat(), "closed_revision": closed_revision,
-                          "turnover": float(sum(r["turnover"] for r in live_rows)) if live_rows else None,
+                          "turnover": (float(sum(r["turnover"] for r in live_rows))
+                                       if live_rows and (not marker_only or confirmed_empty) else None),
                           "loaded_at": loaded.astimezone(ZoneInfo("Europe/Moscow")).strftime("%H:%M") if loaded else None,
                           "channels": [{"type": category, "sales": float(item["sales"]),
                                         "has_activity": item["has_activity"]}
                                        for category, item in sorted(live_channels.items())
                                        if item["has_activity"]]}
+            if confirmed_empty:
+                live_today["confirmed_empty"] = True
             if live_turnover == "only" and mobile_summary:
                 return web.json_response({"live_today": live_today}, headers={"Cache-Control": "no-store"})
             if live_turnover == "only":
@@ -2264,12 +2287,20 @@ async def sales_dashboard_data(request, body, *, portal_user=None):
                 previous = await summary_groups(prev_where, [prev_start, prev_end, *params[2:]])
                 prev_total = float(sum(group["sales"] for group in previous))
                 current_metrics = _sales_period_metrics(current, ts)
+                if confirmed_empty:
+                    current_metrics.update(checks=0, discounts=0)
+                elif mobile_summary and period == "1d" and channel == "all" and marker_only:
+                    current_metrics.update(checks=None, discounts=None)
+                    overview["has_data"] = False
                 previous_metrics = _sales_period_metrics(previous, prev_total)
                 def exposed(metrics, sales):
                     discounts = metrics["discounts"]
                     gross = sales + discounts if discounts is not None else None
+                    share = discounts / gross if gross and gross > 0 else None
+                    if metrics is current_metrics and confirmed_empty:
+                        share = 0.0
                     return {"checks": metrics["checks"], "avg_check": metrics["avg_check"],
-                            "discount_share": discounts / gross if gross and gross > 0 else None}
+                            "discount_share": share}
                 def buckets(groups):
                     amounts = {}
                     for group in groups:
@@ -2294,16 +2325,24 @@ async def sales_dashboard_data(request, body, *, portal_user=None):
                     return _executive_restaurant_metrics(groups, order_mapping)
 
                 def comparison_rows(now, before, *, discount_only=False):
-                    def values(item):
+                    def values(item, confirmed=False):
+                        if confirmed:
+                            return {"sales": 0.0, "checks": 0, "avg_check": None, "discount_share": 0.0}
                         if item is None:
                             return None
                         share = item["discounts"] / item["sales"] if item["sales"] > 0 and item["discounts"] is not None else None
                         if discount_only:
                             return {"discount_share": share}
                         keys = (*_SALES_CHANNEL_TYPES, "other")
-                        return {name: item[name] for name in ("sales", "checks", "avg_check", *keys,
-                                                              *(key + "_checks" for key in keys))}
-                    return [{"key": row["key"], "name": row["name"], "current": values(now.get(row["key"])),
+                        metrics = {name: item[name] for name in ("sales", "checks", "avg_check", *keys,
+                                                                 *(key + "_checks" for key in keys))}
+                        if period == "1d":
+                            gross = item["sales"] + item["discounts"] if item["discounts"] is not None else None
+                            metrics["discount_share"] = item["discounts"] / gross if gross and gross > 0 else None
+                        return metrics
+                    return [{"key": row["key"], "name": row["name"],
+                             "current": values(now.get(row["key"]), confirmed_empty and not discount_only)
+                                        if overview["has_data"] or confirmed_empty or discount_only else None,
                              "previous": values(before.get(row["key"]))} for row in by_rest]
 
                 now_rest, prev_rest = breakdown(current), breakdown(previous)
@@ -2371,7 +2410,7 @@ async def sales_dashboard_data(request, body, *, portal_user=None):
             return web.json_response({
                 **mobile,
                 "date_from": date_from.isoformat(), "date_to": date_to.isoformat(),
-                "turnover": ts, "has_data": overview["has_data"], "cutoff_hour": cutoff,
+                "turnover": ts, "has_data": overview["has_data"] or confirmed_empty, "cutoff_hour": cutoff,
                 "restaurants": [{"key": row["key"], "name": row["name"],
                                  "turnover": float(row["total"] or 0)} for row in by_rest],
             })

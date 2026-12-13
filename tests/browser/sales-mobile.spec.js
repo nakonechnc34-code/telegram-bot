@@ -215,7 +215,7 @@ test.describe('iPhone Sales',()=>{
     await expect(page.getByRole('heading',{name:'Товарооборот сейчас'})).toHaveCount(0);
     await expect(page.getByRole('region',{name:'Товарооборот'}).locator('#live-amount')).toBeVisible();
     await expect(page.getByText('Последнее обновление: 15:07 МСК')).toBeVisible();
-    await expect(page.getByRole('button',{name:/Скидки.*5,2\s*%/})).toBeVisible();
+    await expect(page.getByRole('button',{name:/Скидки.*4\s*%/})).toBeVisible();
     await page.screenshot({path:testInfo.outputPath('w-sales-pwa-overview.png')});
     await page.getByRole('button',{name:'Все рестораны'}).click();
     const search=page.getByRole('searchbox',{name:'Поиск ресторана'});
@@ -263,7 +263,8 @@ test.describe('iPhone Sales',()=>{
     await expect(dialog.getByRole('heading',{level:2})).toHaveText('Доставка по ресторанам');
     await expect(dialog.getByRole('row',{name:/Беляево/})).toContainText(/950/);
     await dialog.getByRole('button',{name:'Закрыть'}).click();
-    await page.getByRole('button',{name:/Скидки.*5,2/}).click();
+    await page.getByRole('button',{name:/Скидки.*4/}).click();
+    await dialog.getByRole("button",{name:"Скидки за месяц"}).click();
     await expect(dialog.getByText(/1 декабря.*9 декабря.*1 ноября.*9 ноября/)).toBeVisible();
     await expect(dialog.locator('.comparison-company')).toContainText(/1,2 п\. п\./);
   });
@@ -279,6 +280,49 @@ test.describe('iPhone Sales',()=>{
     expect(calls.at(-1)?.body.mobile_refresh).toBe(true);
     await expect(page.getByRole('button',{name:'Сегодня'})).toHaveAttribute('aria-pressed','true');
     await expect(page.getByRole('button',{name:/К прошлой неделе/})).toBeVisible();
+  });
+
+  test('Moscow day rollover hides old data; Today distinguishes unknown, confirmed zero and monthly discounts',async ({page})=>{
+    await page.clock.install({time:new Date("2026-12-13T20:59:40Z")});
+    await mockSales(page);
+    let responseKind="before";
+    await page.route('**/api/portal/sales/overview',route=>{
+      const before=responseKind==="before", confirmed=responseKind==="empty";
+      const chosen=route.request().postDataJSON().period;
+      const day=before?"2026-12-13":"2026-12-14";
+      const value=before?1234:confirmed?0:null;
+      const discount=before ? .02 : confirmed ? 0 : null;
+      const old=chosen==="yesterday";
+      const live_today={date:day,closed_revision:responseKind,turnover:value, ...(confirmed?{confirmed_empty:true}:{})};
+      const response={date_from:day,date_to:day,turnover:value??0,has_data:value!=null,cutoff_hour:before?23:0,
+        live_today,metrics:{checks:before?12:confirmed?0:null,discount_share:discount},
+        restaurants:[],comparisons:[],channels:[],
+        discount_month:{current:.048,previous:.04,start:"2026-12-01",end:"2026-12-12",
+          previous_start:"2026-11-01",previous_end:"2026-11-12",restaurants:[]}};
+      if (old) response.date_from=response.date_to="2026-12-13";
+      return route.fulfill({json:route.request().postDataJSON().mobile_refresh?{live_today}:response});
+    });
+    const hero=page.locator("#live-amount"), discount=page.getByRole("button",{name:/^Скидки/});
+    await page.goto('/sales/mobile');
+    await expect(hero).toHaveText(/1\s*234/);
+    await expect(discount).toContainText(/2\s*%/);
+    responseKind="unknown";
+    await page.clock.fastForward(61000);
+    await expect(hero).toHaveText("—");
+    await expect(discount).toContainText("—");
+    await expect(discount).not.toContainText("4,8");
+    await expect(page.getByText("За этот период данных нет.")).toBeVisible();
+    responseKind="empty";
+    await page.clock.fastForward(61000);
+    await expect(hero).toHaveText(/0,00\s*₽/);
+    await expect(discount).toContainText(/0\s*%/);
+    await expect(page.getByRole("button",{name:/^Чеки/}).locator("strong")).toHaveText("0");
+    await discount.click();
+    await page.getByRole("button",{name:"Скидки за месяц"}).click();
+    await expect(page.locator(".comparison-company")).toContainText(/4,8\s*%/);
+    await page.getByRole("button",{name:"Закрыть"}).click();
+    await page.getByRole("button",{name:"Вчера",exact:true}).click();
+    await expect(discount).toContainText(/4,8\s*%/);
   });
 
   test('plan bands use exact boundaries and touch does not leave a focus outline',async ({page})=>{
@@ -608,6 +652,7 @@ test.describe('iPhone Sales',()=>{
   });
 
   test('approved summary: paired turnover chart and channel counts stay in the same scope',async ({page},testInfo)=>{
+    await page.clock.install({time:new Date("2026-12-10T12:00:00Z")});
     await mockSales(page);
     let aligned=true;
     await page.route('**/api/portal/sales/overview',route=>route.fulfill({json:{

@@ -8,6 +8,7 @@ const rub = new Intl.NumberFormat("ru", {style:"currency", currency:"RUB", minim
 const number = new Intl.NumberFormat("ru", {maximumFractionDigits:1});
 const percent = new Intl.NumberFormat("ru", {style:"percent", maximumFractionDigits:1});
 const money = v => v == null ? "—" : rub.format(v);
+const confirmedZeroMoney = new Intl.NumberFormat("ru", {style:"currency",currency:"RUB",minimumFractionDigits:2});
 const asPercent = v => v == null ? "—" : percent.format(v);
 const sign = v => v > 0 ? "+" : v < 0 ? "−" : "";
 const signed = (v, formatter) => sign(v) + formatter(Math.abs(v));
@@ -18,7 +19,7 @@ const moscowDay = () => new Intl.DateTimeFormat("sv-SE", {timeZone:"Europe/Mosco
 const periodText = (a,b) => formatDay.format(utc(a)) + (a === b ? "" : " — " + formatDay.format(utc(b)));
 const labels = {overview:"Сводка", plans:"План", rating:"Рейтинг", more:"Ещё"};
 let mode = "overview", period = "1d", custom = null, selected = null, directory = new Map(), pending;
-let draftStart, draftEnd, month, choosingEnd, reportData, latestResultAt = 0;
+let draftStart, draftEnd, month, choosingEnd, reportData, reportMoscowDay, latestResultAt = 0;
 let salesMixBasis = "turnover";
 let planChannel = "all", category = "topping", ratingDescending = true, directoryRequest;
 const tabDates = {};
@@ -275,9 +276,11 @@ function comparisonDetails(title, metric, rows, current, previous, formatter, di
 function liveText(data) {
   const d=periodDates(), live=period === "1d" ? data.live_today : null;
   const isLive=live?.turnover != null;
-  return {amount:!isLive&&!data.has_data ? "—" : money(isLive ? live.turnover : data.turnover),
+  return {amount:!isLive&&!data.has_data ? "—" : live?.confirmed_empty === true
+      ? confirmedZeroMoney.format(0) : money(isLive ? live.turnover : data.turnover),
     stamp:isLive && live.loaded_at ? "Последнее обновление: " + live.loaded_at + " МСК" :
-      data.cutoff_hour == null ? periodText(d.date_from,d.date_to) :
+      !isLive && !data.has_data ? "Нет данных за выбранный период." :
+        data.cutoff_hour == null ? periodText(d.date_from,d.date_to) :
         "Завершённые часы до " + String(data.cutoff_hour).padStart(2,"0") + ":00 МСК"};
 }
 const svgNS="http://www.w3.org/2000/svg";
@@ -451,18 +454,28 @@ function showOverview(data) {
     ["discount_share","Скидки",asPercent,v => number.format(v*100) + " п. п."],
   ]) {
     const isDiscount = key === "discount_share", monthly = data.discount_month;
-    const value = isDiscount ? monthly?.current : data.metrics?.[key];
-    const previous = isDiscount ? monthly?.previous : data.previous_metrics?.[key];
+    const monthlyTile = isDiscount && period !== "1d";
+    const value = monthlyTile ? monthly?.current : data.metrics?.[key];
+    const previous = monthlyTile ? monthly?.previous : data.previous_metrics?.[key];
     const change = value == null || previous == null ? null : value-previous;
     const shown = value == null ? "—" : formatter(value);
     const caption = change == null ? "Нет сравнения" : change === 0 ? "Без изменений" : signed(change,diffFormatter);
     const button = el("button",null,"metric");
     const tone=isDiscount ? "" : change > 0 ? "positive" : change < 0 ? "negative" : "";
     button.append(el("span",label),el("strong",shown),el("small",caption,"metric-change "+tone));
+    const monthSubtitle = monthly ? periodText(monthly.start,monthly.end) + " / " +
+      periodText(monthly.previous_start,monthly.previous_end) + " · Сравнение: " +
+      (monthly.matched ?? 0) + " из " + (monthly.total ?? 0) + " ресторанов" : "Нет завершённых дней для сравнения";
+    const monthLink = isDiscount && !monthlyTile && monthly ? target => {
+      const openMonth = el("button","Скидки за месяц","link");
+      openMonth.type = "button";
+      openMonth.addEventListener("click", () => comparisonDetails("Скидки за месяц",key,monthly.restaurants,
+        monthly.current,monthly.previous,formatter,diffFormatter,monthSubtitle,undefined,button));
+      target.append(openMonth);
+    } : undefined;
     button.addEventListener("click", () => comparisonDetails(label + " по ресторанам",key,
-      isDiscount ? monthly?.restaurants : data.comparisons,value,previous,formatter,diffFormatter,
-      isDiscount ? monthly ? periodText(monthly.start,monthly.end) + " / " +
-        periodText(monthly.previous_start,monthly.previous_end) + " · Сравнение: " + (monthly.matched ?? 0) + " из " + (monthly.total ?? 0) + " ресторанов" : "Нет завершённых дней для сравнения" : baseline, undefined, key==="checks"?button:null));
+      monthlyTile ? monthly?.restaurants : data.comparisons,value,previous,formatter,diffFormatter,
+      monthlyTile ? monthSubtitle : baseline,monthLink,key==="checks"||isDiscount?button:null));
     metrics.append(button);
   }
   report.append(metrics);
@@ -755,6 +768,7 @@ async function load(quiet = false, liveOnly = false) {
   if (!quiet) {
     clearReport();
     reportData = null;
+    reportMoscowDay = null;
   }
   $("retry").hidden = true;
   sync();
@@ -768,7 +782,7 @@ async function load(quiet = false, liveOnly = false) {
   }
   const controller = new AbortController();
   pending = controller;
-  const view = mode, d = periodDates();
+  const view = mode, d = periodDates(), requestedDay = moscowDay();
   const body = view === "overview" ? {period,mobile_summary:true,channel:"all",...(liveOnly ? {mobile_refresh:true} : {}),
     ...(period === "custom" ? d : {}), ...(selected ? {restaurant_keys:selected} : {})} :
     view === "plans" ? {...d,channel:planChannel,...(selected ? {restaurant_keys:selected} : {})} :
@@ -787,9 +801,19 @@ async function load(quiet = false, liveOnly = false) {
     if (r.status === 403) {clearReport(); reportData=null; directory.clear(); sync(); $("status").textContent = "Нет доступа к Sales."; return;}
     const res = await r.json();
     if (controller.signal.aborted) return;
+    if (period !== "custom" && requestedDay !== moscowDay()) {
+      pending=null; void load(); return;
+    }
     if (!r.ok) {
       $("status").textContent = r.status === 400 && res.error ? res.error : "Отчёт временно недоступен.";
       $("retry").hidden = r.status === 400;
+      return;
+    }
+    if (view === "overview" && period === "1d" && !liveOnly &&
+        ((res.date_from && res.date_from !== requestedDay) || (res.date_to && res.date_to !== requestedDay))) {
+      clearReport(); reportData=null; reportMoscowDay=null;
+      $("status").textContent="Нет данных за сегодня.";
+      $("retry").hidden=false;
       return;
     }
     if (liveOnly) {
@@ -809,6 +833,7 @@ async function load(quiet = false, liveOnly = false) {
     if (quiet && document.querySelector("dialog[open]")) return;
     clearReport();
     reportData=res;
+    reportMoscowDay=requestedDay;
     latestResultAt=Date.now();
     const rows = view === "overview" ? res.restaurants : view === "plans" ? res.data.restaurants : res.rows;
     if (!selected && !directory.size) directory = new Map(rows.map(row => [row.key,row.name]));
@@ -827,6 +852,12 @@ async function load(quiet = false, liveOnly = false) {
 }
 $("retry").addEventListener("click",() => load());
 function refreshIfVisible() {
+  if (document.visibilityState !== "visible") return;
+  if (mode === "overview" && period === "1d" && reportMoscowDay && reportMoscowDay !== moscowDay()) {
+    for (const dialog of document.querySelectorAll("dialog[open]")) closeModal(dialog);
+    void load();
+    return;
+  }
   if (Date.now()-latestResultAt >= 55000) void load(true, mode==="overview" && period==="1d" && Boolean(reportData?.live_today));
 }
 setInterval(refreshIfVisible,60000);

@@ -458,7 +458,7 @@ public final class MainActivity extends Activity {
         if(tab==1)add(body,polished.plan("hall".equals(kitchen),index->{
             String next=index==1?"hall":"all";if(!next.equals(kitchen)){kitchen=next;loadReport();}
         }),6);
-        if(tab==2)add(body,polished.segments(PilotFilters.CATEGORIES,category,false,index->{
+        if(tab==2)add(body,polished.categories(PilotFilters.CATEGORIES,category,index->{
             if(index!=category){category=index;loadReport();}
         }),7);
         if(busy){add(body,new ProgressBar(this),9);return;}
@@ -492,8 +492,14 @@ public final class MainActivity extends Activity {
     }
     private void rating(LinearLayout body){
         boolean configured=report.optBoolean("configured");
-        LinearLayout goal=card(WHITE);label(goal,"Цель на ресторан",15,0,true);
-        Double target=PilotData.value(report,"period_goal");label(goal,target==null?"—":number(target)+" шт.",18,2,true);add(body,goal,8);
+        LinearLayout goal=card(0xfff9f1ef), goalRow=new LinearLayout(this);
+        goalRow.setGravity(Gravity.CENTER_VERTICAL);
+        Double target=PilotData.value(report,"period_goal");
+        goalRow.addView(text("Цель на ресторан",14,INK,true),new LinearLayout.LayoutParams(0,-2,1));
+        TextView goalValue=text(target==null?"—":number(target)+" шт.",18,INK,true);
+        goalValue.setGravity(Gravity.END);
+        goalRow.addView(goalValue,new LinearLayout.LayoutParams(-2,-2));
+        add(goal,goalRow,0);add(body,goal,8);
         List<JSONObject> listing=rows(PilotData.array(report,"rows"));
         if(!configured)label(body,"Товары категории или кассовый канал ещё не настроены.",13,7,false);
         else if(listing.stream().anyMatch(row->PilotData.value(row,"quantity")==null)){
@@ -502,9 +508,21 @@ public final class MainActivity extends Activity {
         LinearLayout table=card(WHITE), headings=new LinearLayout(this);
         headings.setGravity(Gravity.CENTER_VERTICAL);
         headings.addView(text("Ресторан",12,MUTED,true),new LinearLayout.LayoutParams(0,-2,1));
-        Button orderButton=btn(descending?"Продано ↓":"Продано ↑",false,()->{descending=!descending;renderKeepingPosition();});
+        Button orderButton=new Button(this);
+        orderButton.setText("Продано");
+        orderButton.setAllCaps(false);
+        orderButton.setTextSize(12);
+        orderButton.setTextColor(listing.isEmpty()?MUTED:RED);
+        orderButton.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
+        orderButton.setMinimumWidth(dp(48));orderButton.setMinWidth(dp(48));
+        orderButton.setMinimumHeight(dp(44));orderButton.setMinHeight(dp(44));
+        orderButton.setPadding(dp(7),0,0,0);
+        orderButton.setStateListAnimator(null);
+        orderButton.setBackground(new android.graphics.drawable.RippleDrawable(
+            ColorStateList.valueOf(0x16932435),null,shape(WHITE,5)));
         orderButton.setContentDescription(descending?"Продано, от большего к меньшему":"Продано, от меньшего к большему");
         orderButton.setEnabled(!listing.isEmpty());
+        orderButton.setOnClickListener(v->{descending=!descending;renderKeepingPosition();});
         headings.addView(orderButton,new LinearLayout.LayoutParams(-2,-2));
         add(table,headings,0);
         Comparator<Double> order=descending?Comparator.reverseOrder():Comparator.naturalOrder();

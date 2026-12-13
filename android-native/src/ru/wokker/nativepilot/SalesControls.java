@@ -80,6 +80,19 @@ final class SalesControls {
         }
         return group;
     }
+    LinearLayout categories(String[] titles,int selected,IntConsumer change){
+        if(context.getResources().getConfiguration().screenWidthDp>=360&&
+                context.getResources().getConfiguration().fontScale<=1.2f)
+            return segments(titles,selected,false,change);
+        LinearLayout items=new LinearLayout(context);
+        items.setOrientation(LinearLayout.VERTICAL);
+        for(int start=0;start<titles.length;start+=2){
+            final int offset=start;
+            String[] pair=java.util.Arrays.copyOfRange(titles,start,Math.min(start+2,titles.length));
+            stack(items,segments(pair,selected-start,false,i->change.accept(offset+i)),start==0?0:dp(2));
+        }
+        return items;
+    }
     LinearLayout filters(String restaurants,boolean busy,boolean custom,Runnable onRestaurants,Runnable onDates){
         LinearLayout row=new LinearLayout(context);row.setGravity(Gravity.CENTER_VERTICAL);row.setBaselineAligned(false);
         LinearLayout left=filter(restaurants,R.drawable.sales_filter_shop,false,onRestaurants);

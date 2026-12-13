@@ -20,6 +20,7 @@ PEERS = [{'name': 'Точка А', 'key': 'a'}, {'name': 'Точка Б', 'key':
 class Fixture(BaseHTTPRequestHandler):
     enabled = False
     refresh_calls = 0
+    many_restaurants = False
     overview_calls = 0
     perf = False
     directories = 0
@@ -77,16 +78,20 @@ class Fixture(BaseHTTPRequestHandler):
                     restaurant = next(row for row in PEERS if row['key'] == keys[0])
             day = datetime.datetime.now(ZoneInfo('Europe/Moscow')).date().isoformat()
             today = (payload or {}).get('date_from') == day
+            points = ([{'name': f'Точка {i:02}', 'key': f'demo{i}'} for i in range(1, 16)]
+                      if self.many_restaurants else [restaurant])
             self.send(200, {'success': True, 'data': {'intraday': today, 'days': 1, 'hall_configured': True,
-                            'restaurants': [{**restaurant, 'actual': 200, 'plan': 400,
+                            'restaurants': [{**point, 'actual': 200, 'plan': 400,
                                              'actual_days': 1, 'plan_days': 1,
                                              'pace': {'as_of': '13:20', 'history_days': 3, 'actual': 200, 'plan_to_now': 400,
-                                                      'hourly_plan': [0]*12 + [200, 200] + [0]*10}}]}})
+                                                      'hourly_plan': [0]*12 + [200, 200] + [0]*10}} for point in points]}})
         elif command == 'sales/rating':
             enabled = (payload or {}).get('category') != 'lemonades'
+            points = ([{'name': f'Точка {i:02}', 'quantity': 20-i} for i in range(1, 16)]
+                      if self.many_restaurants else [{'name': 'Точка А', 'quantity': 7},
+                           {'name': 'Точка Б', 'quantity': None}, {'name': 'QA Север', 'quantity': 9}])
             self.send(200, {'configured': enabled, 'period_goal': 8 if enabled else None,
-                            'rows': [{'name': 'Точка А', 'quantity': 7}, {'name': 'Точка Б', 'quantity': None},
-                                     {'name': 'QA Север', 'quantity': 9}] if enabled else []})
+                            'rows': points if enabled else []})
         elif command == 'logout':
             type(self).enabled = False
             self.send(200, {'ok': True})
@@ -106,6 +111,10 @@ class Fixture(BaseHTTPRequestHandler):
             return
         if path == '/__delay_next_directory':
             type(self).slow_directory = True
+            self.send(200, {'ready': True})
+            return
+        if path == '/__fixture_many_restaurants':
+            type(self).many_restaurants = True
             self.send(200, {'ready': True})
             return
         if path == '/__fixture_counter':
@@ -272,7 +281,11 @@ def run_ui(adb, normal_dock=False):
         assert cold_plan >= 5.8 and repeat_plan < 5.8, (cold_plan, repeat_plan)
         print(f'PASS: 6s delayed fixture cold/repeat directory={cold_directory:.2f}/{repeat_directory:.2f}s '
               f'plan={cold_plan:.2f}/{repeat_plan:.2f}s (cache hit paints before revalidation)')
-        dock('План')
+        dock('План'); snapshot('android-390-plan')
+        tap('Свои даты'); tap('Предыдущий месяц'); tap('1')
+        assert lookup('Применить').get('enabled') == 'false'
+        tap('3'); assert lookup('Применить').get('enabled') == 'true'
+        snapshot('android-390-calendar'); tap('Отмена')
         tap('Рейтинг'); lookup('Цель на ресторан'); dock('Рейтинг'); snapshot('android-390-rating')
         tap('Ещё'); lookup('Аккаунт'); dock('Ещё'); snapshot(f'android-{viewport}-more')
         assert all(n.get('text') != 'Выйти из Sales' for n in nodes())
@@ -302,7 +315,15 @@ def run_ui(adb, normal_dock=False):
         lookup('Вход для сотрудников')
         logs = sp.check_output([adb,'logcat','-d','-b','main','-b','crash','AndroidRuntime:E','*:S'], timeout=20).decode(errors='replace')
         assert 'FATAL EXCEPTION' not in logs and 'WindowLeaked' not in logs, logs
-        sign_in('fixture12'); sign_out()
+        with urlopen(f'http://127.0.0.1:{PORT}/__fixture_many_restaurants', timeout=3) as response:
+            assert json.load(response)['ready']
+        sign_in('fixture12'); tap('Sales'); tap('План'); lookup('По компании')
+        lookup('Точка 01'); snapshot('android-390-plan-15')
+        tap('По компании'); lookup('Сравнение: 15 из 15 ресторанов'); tap('Закрыть')
+        tap('Рейтинг'); lookup('Точка 01'); snapshot('android-390-rating-15')
+        tap('Продано, от большего к меньшему'); lookup('Точка 15')
+        tap('Ещё'); tap('Вернуться на портал'); sign_out()
+        print('PASS: 15 synthetic restaurants, plan coverage and rating sort')
         print('PASS: Back from graph/Sales/Wokker, Home, Activity destruction during delayed response and relaunch')
         print('PASS: 390 dp / 100% font dock geometry, tab states, accessibility and navigation')
         return
@@ -373,6 +394,7 @@ def run_ui(adb, normal_dock=False):
     if real:
         lookup('8 шт.')
     else:
+        snapshot('android-320-rating')
         lookup('Данные за выбранный период ещё не полные.')
         lookup('Нет данных')
         def top(label):
@@ -394,6 +416,7 @@ def run_ui(adb, normal_dock=False):
         tap('Вчера')
         lookup('77,5% плана')
     tap('По компании'); lookup('Сравнение: 1 из 1 ресторанов'); tap('Закрыть')
+    if not real: snapshot('android-320-plan')
     if not real:
         tap('Точка А'); lookup('Распределение плана по часам'); tap('Закрыть')
         tap('Вчера')
@@ -405,6 +428,7 @@ def run_ui(adb, normal_dock=False):
     lookup('Выйти из Wokker')
     tap('Sales'); lookup('W | Sales')
     tap('Свои даты'); lookup('Предыдущий месяц')
+    if not real: snapshot('android-320-calendar')
     shell('input','keyevent','4'); lookup('W | Sales')
     assert all(n.get('content-desc') != 'Предыдущий месяц' for n in nodes())
     shell('input','keyevent','4'); lookup('Разделы')

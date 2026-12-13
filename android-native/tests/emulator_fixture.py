@@ -56,7 +56,13 @@ class Fixture(BaseHTTPRequestHandler):
             if server.workspace_mode in (401,403):
                 self.send(server.workspace_mode, {'error': 'fixture_access_denied'})
                 return
-            self.send(200, {'name': 'Демо', 'role': 'hr', 'modules': ['sales']})
+            self.send(200, {'name': 'Демо', 'role': 'hr', 'modules': ['sales'], 'home': {
+                'tiles': ['orders','control','schedule','standards','team','admin'],
+                'directory': True, 'news': True, 'position': 'HR'}})
+        elif command == 'home/restaurants':
+            self.send(200, {'items':[{'name':'Точка А','key':'a','address':'Демо, 1','hours':'10:00–21:00','phone':'+7 000 000-00-00'}]})
+        elif command == 'home/news':
+            self.send(200, {'item':{'title':'Синтетическая новость', 'published_at': '2026-12-13T10:00:00+00:00'}})
         elif command == 'sales/restaurants':
             if type(self).perf:
                 mode = type(self).directory_mode
@@ -284,7 +290,7 @@ def run_ui(adb, normal_dock=False):
         tap('Войти', scroll_login=True); lookup(expected)
 
     def sign_out():
-        tap('Выйти из Wokker'); tap('Выйти'); lookup('Вход для сотрудников')
+        tap('Профиль'); tap('Выйти из Wokker'); tap('Выйти'); lookup('Вход для сотрудников')
 
     def amount(value):
         wanted = str(value) + '₽'
@@ -505,6 +511,18 @@ def run_ui(adb, normal_dock=False):
                 time.sleep(.15)
             raise AssertionError((name, expected, fixture('state')))
 
+        sign_in('fixture12')
+        lookup('Синтетическая новость')
+        lookup('Корпоративная система сети ресторанов')
+        assert all(n.get('text') not in ('Демо','HR','Админ-панель','Выйти из Wokker') for n in nodes())
+        for tile in ('Заказы','Wokker Control','Расписание','Библиотека стандартов','Моя команда'):
+            assert lookup(tile).get('clickable')=='false'
+        snapshot('android-390-wokker-home')
+        tap('Рестораны'); lookup('Демо, 1'); lookup('10:00–21:00'); snapshot('android-390-wokker-directory')
+        tap('Профиль'); lookup('Демо'); lookup('HR'); lookup('Выйти из Wokker')
+        snapshot('android-390-wokker-profile'); tap('Главная'); lookup('Разделы')
+        print('PASS: native Home entitlement tiles, no name until Profile, scoped Restaurants, one News preview and exit in Profile')
+        sign_out()
         assert fixture('on_full') == {'ok': True}
         sign_in('fixture12')
         # Only the one default Rating and restaurant-directory read start on the authorized portal.
@@ -756,7 +774,11 @@ def run_ui(adb, normal_dock=False):
     lookup('Проверьте рабочий логин и пароль.', scroll_login=True)
     lookup('Пароль')  # Password must be cleared upon failure.
     sign_in('dem01' if real else 'fixture12')
-    assert all(n.get('text') not in ('Админ-панель','Личный кабинет','Заказы') for n in nodes())
+    assert all(n.get('text') not in ('Админ-панель','Личный кабинет','Выйти из Wokker') for n in nodes())
+    if real:
+        tap('Рестораны'); lookup('Точка А')
+        assert all(n.get('text') not in ('Точка Б','Точка закрыта','Офис') for n in nodes())
+        tap('Главная'); lookup('Новости Wokker'); lookup('Только для точки А')
     tap('Sales'); dock('Сводка'); sales_filters('Сегодня')
     if real:
         tap('Вчера')
@@ -850,7 +872,7 @@ def run_ui(adb, normal_dock=False):
     tap('Ещё'); lookup('Аккаунт'); dock('Ещё')
     assert all(n.get('text') != 'Выйти из Sales' for n in nodes())
     tap('Вернуться на портал'); lookup('Разделы')
-    lookup('Выйти из Wokker')
+    tap('Профиль'); lookup('Выйти из Wokker'); tap('Главная')
     tap('Sales'); lookup('W | Sales')
     tap('Свои даты'); lookup('Предыдущий месяц')
     if not real: snapshot('android-320-calendar')
@@ -879,8 +901,9 @@ def run_ui(adb, normal_dock=False):
     tap('Ещё'); tap('Вернуться на портал'); sign_out()
     if real:
         sign_in('dem02')
-        lookup('Для этой учётной записи нет подключённых разделов.')
-        assert all(n.get('text') not in ('Sales','Админ-панель') for n in nodes())
+        lookup('Библиотека стандартов')
+        assert all(n.get('text') not in ('Sales','Админ-панель','Моя команда','Заказы','Только для точки А') for n in nodes())
+        lookup('Общая опубликованная новость')
         sign_out()
     print('PASS: Android 35, 320dp / 150% font scale:', 'real API + PostgreSQL' if real else 'mock API')
 

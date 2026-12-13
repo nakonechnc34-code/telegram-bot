@@ -10,6 +10,9 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
 import android.view.Gravity;
 import android.view.View;
 import android.view.Window;
@@ -39,6 +42,8 @@ public final class MainActivity extends Activity {
         2,2,15,TimeUnit.SECONDS,new ArrayBlockingQueue<>(1),new ThreadPoolExecutor.DiscardOldestPolicy());
     private final ThreadPoolExecutor directoryReads=new ThreadPoolExecutor(
         2,2,15,TimeUnit.SECONDS,new ArrayBlockingQueue<>(1),new ThreadPoolExecutor.DiscardOldestPolicy());
+    private final ThreadPoolExecutor homeReads=new ThreadPoolExecutor(
+        2,2,15,TimeUnit.SECONDS,new ArrayBlockingQueue<>(1),new ThreadPoolExecutor.DiscardOldestPolicy());
     private static final long DIRECTORY_WARM_GAP_MS=30_000;
     // Only exact reports from the verified session can be shown, never another filter.
     private static final long REPORT_DISPLAY_MAX_AGE_MS=300_000;
@@ -55,6 +60,14 @@ public final class MainActivity extends Activity {
     private int directoryRequestedTab=-1;
     private long lastDirectoryWarmAt=-DIRECTORY_WARM_GAP_MS;
     private String currentReportKey;
+    // Lifetime is one freshly authorized workspace, never disk or another employee.
+    private JSONObject homePermit,latestNews;
+    private JSONArray homeRestaurants;
+    private boolean homeDirectoryLoading,homeDirectoryFailed;
+    private int homeTab,homeContentTab=-1;
+    private FrameLayout homeFrame;
+    private ScrollView homeContent;
+    private SalesDock homeDock;
     private final Handler main=new Handler(Looper.getMainLooper());
     private final NativeHttp api=new NativeHttp();
     private final PilotFilters.Selection[] periods={new PilotFilters.Selection(),new PilotFilters.Selection(),new PilotFilters.Selection()};
@@ -130,7 +143,7 @@ public final class MainActivity extends Activity {
         resetReadScope();
         queue.shutdownNow();
         reportReads.shutdownNow();
-        directoryReads.shutdownNow();ratingWarmReads.shutdownNow();
+        directoryReads.shutdownNow();ratingWarmReads.shutdownNow();homeReads.shutdownNow();
         super.onDestroy();
     }
     private void dismissPopup(){
@@ -257,7 +270,7 @@ public final class MainActivity extends Activity {
             unverifiedTicket=null;restoreMode=false;
             acceptWorkspace(response);
         },error->{
-            token=null;expireAt=0;main.removeCallbacks(expire);grant=false;sales=false;report=null;resetReadScope();
+            token=null;expireAt=0;main.removeCallbacks(expire);grant=false;sales=false;report=null;resetReadScope();clearHomeData();
             if(epoch!=NativeSessionVault.generation()){
                 unverifiedTicket=null;restoreMode=false;busy=false;status="";render();return;
             }
@@ -280,7 +293,7 @@ public final class MainActivity extends Activity {
     private void workspace(){
         if(!active())return;
         dismissPopup();
-        resetReadScope();String key=token;busy=true;report=null;status="Проверяем доступ…";render();
+        resetReadScope();clearHomeData();String key=token;busy=true;report=null;status="Проверяем доступ…";render();
         run(()->read(NativeHttp.Route.WORKSPACE,key,null),this::acceptWorkspace,e->{
             if(code(e)==401||code(e)==403){clear("Сохранённый вход больше недоступен. Войдите снова.");return;}
             report=null;grant=false;name="";sales=false;busy=false;selected.clear();restaurantNames.clear();status=signInError(e);render();
@@ -289,15 +302,26 @@ public final class MainActivity extends Activity {
     private void acceptWorkspace(JSONObject response)throws Exception{
         String label=response.getString("name");JSONArray modules=response.getJSONArray("modules");
         name=label.trim().isEmpty()?"Сотрудник":label;
+        homePermit=response.optJSONObject("home");
+        if(homeTab==1&&!WokkerHome.has(homePermit,"directory"))homeTab=0;
         grant=false;for(int i=0;i<modules.length();i++)if("sales".equals(modules.optString(i)))grant=true;
         busy=false;status="";
         if(!grant){sales=false;selected.clear();restaurantNames.clear();}
         else {warmDirectory();if(!sales)warmRating();}
-        if(sales)loadReport();else render();
+        if(sales)loadReport();else{
+            render();
+            if(WokkerHome.has(homePermit,"news"))loadHomeRead(NativeHttp.Route.HOME_NEWS);
+            if(homeTab==1)loadHomeDirectory();
+        }
+    }
+    private void clearHomeData(){
+        homePermit=null;latestNews=null;homeRestaurants=null;homeDirectoryLoading=false;homeDirectoryFailed=false;
+        homeReads.getQueue().clear();
     }
     private void clear(String message){
         if(sessionVault!=null)sessionVault.clear();
         restoreMode=false;unverifiedTicket=null;
+        clearHomeData();homeTab=0;name="";
         ++revision;pendingReply=null;resetReadScope();lastDirectoryWarmAt=-DIRECTORY_WARM_GAP_MS;lastRatingWarmAt=-60_000;dismissPopup();
         main.removeCallbacks(expire);token=null;expireAt=0;name="";grant=false;sales=false;busy=false;report=null;
         tab=0;category=2;kitchen="all";descending=true;mixChecks=false;selected.clear();restaurantNames.clear();
@@ -579,18 +603,20 @@ public final class MainActivity extends Activity {
             setContentView(new LoginScreen(this).create(busy,status,this::signIn));
             return;
         }
+        if(!sales||!grant){
+            salesFrame=null;salesDock=null;salesScrollView=null;
+            salesTransitionPending=false;salesContentStarted=0;
+            mixMotion.reset();planMotion.reset();ratingMotion.reset();
+            renderPortal();return;
+        }
+        homeFrame=null;homeDock=null;homeContent=null;homeContentTab=-1;
         ScrollView root=new ScrollView(this);root.setBackgroundColor(PAPER);root.setFillViewport(true);
         LinearLayout body=col();body.setPadding(dp(16),dp(10),dp(16),dp(22));root.addView(body);
         body.setFocusableInTouchMode(true);body.requestFocus();
-        if(sales&&grant)salesPage(body);else{
-            salesTransitionPending=false;salesContentStarted=0;
-            mixMotion.reset();planMotion.reset();ratingMotion.reset();
-            homePage(body);
-        }
+        salesPage(body);
         if(!status.isEmpty())label(body,status,14,9,false);
-        salesScrollView=sales&&grant?root:null;
-        if(sales&&grant){
-            if(salesFrame==null){
+        salesScrollView=root;
+        if(salesFrame==null){
                 salesFrame=new FrameLayout(this);salesFrame.setBackgroundColor(PAPER);
                 salesFrame.addView(root,new FrameLayout.LayoutParams(-1,-1));
                 salesDock=new SalesDock(this,tab,index->{if(tab!=index){directoryRequestedTab=-1;tab=index;requestSalesTransition();loadReport();}});
@@ -600,11 +626,10 @@ public final class MainActivity extends Activity {
                     if(salesScrollView!=null)padForDock((LinearLayout)salesScrollView.getChildAt(0));
                 });
                 padForDock(body);setContentView(salesFrame);
-            }else{
-                salesFrame.removeViewAt(0);salesFrame.addView(root,0,new FrameLayout.LayoutParams(-1,-1));
-                salesDock.setActive(tab);padForDock(body);
-            }
-        }else{salesFrame=null;salesDock=null;setContentView(root);}
+        }else{
+            salesFrame.removeViewAt(0);salesFrame.addView(root,0,new FrameLayout.LayoutParams(-1,-1));
+            salesDock.setActive(tab);padForDock(body);
+        }
     }
     private void renderLockedRestore(){
         ScrollView root=new ScrollView(this);root.setBackgroundColor(PAPER);root.setFillViewport(true);
@@ -632,19 +657,107 @@ public final class MainActivity extends Activity {
         label(caption,"Wokker",23,0,true);label(caption,"Корпоративная система сети ресторанов",11,2,false);
         row.addView(caption,new LinearLayout.LayoutParams(0,-2,1));add(body,row,0);
     }
-    private void homePage(LinearLayout body){
-        brand(body);label(body,"Разделы",24,15,true);
-        if(busy){add(body,new ProgressBar(this),10);return;}
-        if(grant){
-            LinearLayout group=card(GROUP);label(group,"Работа ресторана",13,0,false);
-            add(group,btn("Sales",false,()->{sales=true;tab=0;loadReport();}),7);add(body,group,9);
-        }else if(!name.isEmpty())label(body,"Для этой учётной записи нет подключённых разделов.",14,10,false);
-        else add(body,btn("Проверить доступ",false,this::workspace),8);
-        if(!name.isEmpty())label(body,name,14,9,false);
-        add(body,btn("Выйти из Wokker",false,()->{
-            showSalesDialog(new AlertDialog.Builder(this).setTitle("Выйти из Wokker?").setNegativeButton("Отмена",null)
-                .setPositiveButton("Выйти",(d,w)->logout()).create());
-        }),12);
+    private void renderPortal(){
+        WokkerHome design=new WokkerHome(this);
+        ScrollView scroll=new ScrollView(this);scroll.setBackgroundColor(WokkerHome.PAPER);scroll.setFillViewport(true);
+        LinearLayout body=col();body.setPadding(dp(16),dp(12),dp(16),dp(80));scroll.addView(body);
+        body.setFocusableInTouchMode(true);body.requestFocus();
+        if(busy){
+            homeFrame=null;homeDock=null;homeContent=null;homeContentTab=-1;
+            design.locked(body);setContentView(scroll);return;
+        }
+        boolean directory=WokkerHome.has(homePermit,"directory");
+        if(!directory&&homeTab==1)homeTab=0;
+        switch(homeTab){
+            case 1:design.directory(body,homeRestaurants,homeDirectoryLoading||homeRestaurants==null&&!homeDirectoryFailed,
+                homeDirectoryFailed,this::loadHomeDirectory);break;
+            case 2:design.profile(body,name,homePermit,()->showSalesDialog(new AlertDialog.Builder(this).setTitle("Выйти из Wokker?")
+                .setNegativeButton("Отмена",null).setPositiveButton("Выйти",(d,w)->logout()).create()));break;
+            default:design.main(body,homePermit,grant,latestNews,()->{
+                if(!grant||!active())return;
+                sales=true;tab=0;loadReport();
+            });
+        }
+        if(!status.isEmpty()){
+            label(body,status,13,9,false);
+            if(homeTab==0)add(body,btn("Проверить доступ",false,this::workspace),8);
+        }
+        int index=homeTab==2?(directory?2:1):homeTab;
+        int savedScroll=homeContentTab==homeTab&&homeContent!=null?homeContent.getScrollY():0;
+        homeContent=scroll;homeContentTab=homeTab;
+        if(homeFrame==null){
+            homeFrame=new FrameLayout(this);homeFrame.setBackgroundColor(WokkerHome.PAPER);
+            homeFrame.addView(scroll,new FrameLayout.LayoutParams(-1,-1));
+            String[] labels=directory?new String[]{"Главная","Рестораны","Профиль"}:new String[]{"Главная","Профиль"};
+            int[] icons=directory?new int[]{R.drawable.home_home,R.drawable.home_pin,R.drawable.home_profile}:
+                new int[]{R.drawable.home_home,R.drawable.home_profile};
+            homeDock=new SalesDock(this,index,labels,icons,next->selectHomeTab(!directory&&next==1?2:next));
+            FrameLayout.LayoutParams place=new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL);
+            place.setMargins(dp(12),0,dp(12),dp(3));
+            homeFrame.addView(homeDock,place);
+            homeDock.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->padHome());
+            padHome();setContentView(homeFrame);
+        }else{
+            homeFrame.removeViewAt(0);homeFrame.addView(scroll,0,new FrameLayout.LayoutParams(-1,-1));
+            homeDock.setActive(index);padHome();
+        }
+        if(savedScroll>0)scroll.post(()->{if(homeContent==scroll)scroll.scrollTo(0,savedScroll);});
+    }
+    private void padHome(){
+        if(homeContent==null||homeDock==null||homeDock.getHeight()==0)return;
+        LinearLayout body=(LinearLayout)homeContent.getChildAt(0);
+        int safe=homeDock.getHeight()+dp(12);
+        if(body.getPaddingBottom()!=safe)body.setPadding(dp(16),dp(12),dp(16),safe);
+    }
+    private void selectHomeTab(int selectedTab){
+        if(!active()||homeTab==selectedTab||busy)return;
+        if(selectedTab==1&&!WokkerHome.has(homePermit,"directory"))return;
+        homeTab=selectedTab;render();
+        if(homeTab==1&&homeRestaurants==null&&!homeDirectoryLoading)loadHomeDirectory();
+    }
+    private void loadHomeDirectory(){
+        if(homeDirectoryLoading||!WokkerHome.has(homePermit,"directory")||!active())return;
+        homeDirectoryLoading=true;homeDirectoryFailed=false;
+        if(!sales&&homeTab==1)render();
+        loadHomeRead(NativeHttp.Route.HOME_DIRECTORY);
+    }
+    private void loadHomeRead(NativeHttp.Route route){
+        final String key=token;
+        final long scope=readsScope;
+        homeReads.execute(()->{
+            try{
+                JSONObject result=read(route,key,null);
+                main.post(()->{
+                    if(!alive()||suspended||scope!=readsScope||!Objects.equals(key,token)||!active())return;
+                    if(route==NativeHttp.Route.HOME_DIRECTORY){
+                        homeDirectoryLoading=false;homeRestaurants=result.optJSONArray("items");
+                        homeDirectoryFailed=homeRestaurants==null;
+                    }else latestNews=result.optJSONObject("item");
+                    if(!sales&&!busy&&(route==NativeHttp.Route.HOME_DIRECTORY?homeTab==1:homeTab==0))render();
+                });
+            }catch(Exception error){main.post(()->{
+                if(!alive()||scope!=readsScope||!Objects.equals(key,token))return;
+                int statusCode=code(error);
+                if(statusCode==401){
+                    if(!suspended)clear("Сессия истекла. Войдите снова.");
+                    // Foreground return always revalidates the workspace before opening home data.
+                    return;
+                }
+                if(statusCode==403){
+                    if(homePermit!=null)homePermit.remove(route==NativeHttp.Route.HOME_DIRECTORY?"directory":"news");
+                    if(route==NativeHttp.Route.HOME_DIRECTORY){
+                        homeRestaurants=null;homeDirectoryLoading=false;homeDirectoryFailed=false;
+                        if(homeTab==1)homeTab=0;
+                        homeFrame=null;homeDock=null;homeContent=null;homeContentTab=-1;
+                    }else latestNews=null;
+                    if(!suspended&&!sales&&!busy)render();
+                    return;
+                }
+                if(suspended||route!=NativeHttp.Route.HOME_DIRECTORY)return;
+                homeDirectoryLoading=false;homeDirectoryFailed=true;
+                if(!sales&&homeTab==1&&!busy)render();
+            });}
+        });
     }
     // Only explicit controls request motion. Refreshes and fast replies continue the existing
     // timeline rather than restarting it when render() replaces the report views.
@@ -667,7 +780,12 @@ public final class MainActivity extends Activity {
             .setInterpolator(SalesControls.motionCurve()).start();
     }
     private void salesPage(LinearLayout body){
-        label(body,"W | Sales",21,0,true);
+        TextView salesTitle=text("",21,INK,true);
+        SpannableString signature=new SpannableString("W | Sales");
+        signature.setSpan(new ForegroundColorSpan(RED),0,3,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        salesTitle.setText(signature);
+        if(android.os.Build.VERSION.SDK_INT>=28)salesTitle.setAccessibilityHeading(true);
+        add(body,salesTitle,0);
         if(tab==3){LinearLayout item=card(WHITE);label(item,"Аккаунт",15,0,true);
             label(item,"Права и рестораны назначает администратор WOKKER.",13,7,false);
             add(item,btn("Вернуться на портал",false,this::home),7);add(body,item,14);animateSalesContent(item,true);return;}
@@ -786,6 +904,6 @@ public final class MainActivity extends Activity {
     }
     SalesControls.SwitchMotion salesMixMotion(){return mixMotion;}
     void salesMixChanged(boolean checks){mixChecks=checks;}
-    private void home(){if(sales){sales=false;workspace();}}
-    @Override public void onBackPressed(){if(sales)home();else super.onBackPressed();}
+    private void home(){if(sales){sales=false;homeTab=0;workspace();}}
+    @Override public void onBackPressed(){if(sales)home();else if(token!=null&&!busy&&homeTab!=0)selectHomeTab(0);else super.onBackPressed();}
 }

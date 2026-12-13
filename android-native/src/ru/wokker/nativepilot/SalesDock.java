@@ -20,22 +20,27 @@ final class SalesDock extends FrameLayout {
     private final LinearLayout row;
     private final View indicator;
     private int active;
-    private final ImageView[] marks=new ImageView[LABELS.length];
-    private final TextView[] captions=new TextView[LABELS.length];
+    private final ImageView[] marks;
+    private final TextView[] captions;
     private ValueAnimator slide;
 
     SalesDock(Context context,int active,IntConsumer select){
+        this(context,active,LABELS,ICONS,select);
+    }
+
+    SalesDock(Context context,int active,String[] labels,int[] icons,IntConsumer select){
         super(context);
         this.active=active;
+        marks=new ImageView[labels.length];captions=new TextView[labels.length];
         setBackground(shape(PAPER,23,true));setPadding(dp(5),dp(5),dp(5),dp(5));setElevation(dp(6));
         indicator=new View(context);indicator.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         indicator.setBackground(shape(ACTIVE,17,false));addView(indicator,new FrameLayout.LayoutParams(0,0));
         row=new LinearLayout(context);row.setGravity(Gravity.CENTER_VERTICAL);row.setBaselineAligned(false);
-        for(int i=0;i<LABELS.length;i++){
+        for(int i=0;i<marks.length;i++){
             int index=i,color=active==i?RED:MUTED;
             LinearLayout button=new LinearLayout(context);button.setOrientation(LinearLayout.VERTICAL);
             button.setGravity(Gravity.CENTER);button.setMinimumHeight(dp(51));button.setPadding(dp(1),dp(4),dp(1),dp(4));
-            button.setContentDescription(LABELS[i]);button.setSelected(active==i);button.setFocusable(true);
+            button.setContentDescription(labels[i]);button.setSelected(active==i);button.setFocusable(true);
             button.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
             button.setOnClickListener(v->{setActive(index);select.accept(index);});
             StateListDrawable focus=new StateListDrawable();
@@ -47,10 +52,10 @@ final class SalesDock extends FrameLayout {
                     info.setClassName("android.widget.Button");info.setSelected(host.isSelected());
                 }
             });
-            ImageView image=new ImageView(context);image.setImageResource(ICONS[i]);image.setColorFilter(color);
+            ImageView image=new ImageView(context);image.setImageResource(icons[i]);image.setColorFilter(color);
             image.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
             button.addView(image,new LinearLayout.LayoutParams(dp(21),dp(21)));
-            TextView label=new TextView(context);label.setText(LABELS[i]);label.setTextSize(12);label.setTextColor(color);
+            TextView label=new TextView(context);label.setText(labels[i]);label.setTextSize(12);label.setTextColor(color);
             label.setGravity(Gravity.CENTER);label.setIncludeFontPadding(false);SalesControls.fitSingleLine(label,12);
             label.setTypeface(SalesControls.weight(i==active?750:650));
             label.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -82,7 +87,7 @@ final class SalesDock extends FrameLayout {
         float start=indicator.getLeft()+indicator.getTranslationX();
         if(slide!=null)slide.cancel();
         active=next;
-        for(int i=0;i<LABELS.length;i++){
+        for(int i=0;i<marks.length;i++){
             boolean selected=i==active;int color=selected?RED:MUTED;
             row.getChildAt(i).setSelected(selected);marks[i].setColorFilter(color);captions[i].setTextColor(color);captions[i].setTypeface(SalesControls.weight(selected?750:650));
         }

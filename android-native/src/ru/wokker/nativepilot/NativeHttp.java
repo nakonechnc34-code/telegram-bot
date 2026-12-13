@@ -15,6 +15,7 @@ final class NativeHttp {
 
     enum Route {
         LOGIN("POST","/login"), WORKSPACE("GET","/workspace"), LOGOUT("POST","/logout"),
+        HOME_NEWS("GET","/home/news"), HOME_DIRECTORY("GET","/home/restaurants"),
         RESTAURANTS("GET","/sales/restaurants"), OVERVIEW("POST","/sales/overview"),
         PLANS("POST","/sales/plans"), RATING("POST","/sales/rating");
         final String method, path;

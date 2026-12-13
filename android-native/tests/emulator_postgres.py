@@ -40,11 +40,18 @@ async def open_database(app):
     with db.get_conn() as conn, conn.cursor() as cur:
         for name in MIGRATIONS:
             cur.execute((source / name).read_text(encoding="utf-8"))
-        cur.execute("""INSERT INTO users(user_id,full_name,login,password_hash,position,is_admin,permissions) VALUES
-           (1,'Демо','dem01',%s,'Территориальный управляющий',TRUE,'{"sales_access":true}'),
-           (2,'Без доступа','dem02',%s,'Сотрудник',FALSE,'{}')""", (pw, pw))
+        cur.execute("""INSERT INTO users(user_id,full_name,login,password_hash,position,is_admin,permissions,restaurant_key) VALUES
+           (1,'Демо','dem01',%s,'Территориальный управляющий',TRUE,'{"sales_access":true}','a'),
+           (2,'Без доступа','dem02',%s,'Сотрудник',FALSE,'{}','b')""", (pw, pw))
         cur.execute("""INSERT INTO restaurants(key,name,territory_manager_id) VALUES
            ('a','Точка А',1),('b','Точка Б',2);
+           INSERT INTO restaurants(key,name,territory_manager_id,force_status) VALUES
+           ('closed-home','Точка закрыта',1,'closed'),('office','Офис',1,'open');
+           INSERT INTO news(title,restaurant_key,status,created_at) VALUES
+           ('Общая опубликованная новость',NULL,'published',now()-interval '2 hours'),
+           ('Только для точки А','a','published',now()-interval '1 hour'),
+           ('Неопубликованная новость','a','pending',now()),
+           ('Закрытая точка','closed-home','published',now());
            INSERT INTO sales_imports(id,restaurant_key,filename,file_path)
            VALUES (1,'a','fixture.xlsx','no-file');
            INSERT INTO sales_records(import_id,restaurant_key,sale_date,total_amount,payment_method)

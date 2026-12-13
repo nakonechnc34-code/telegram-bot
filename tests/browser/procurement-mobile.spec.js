@@ -54,6 +54,7 @@ test.describe('iPhone portal Orders',()=>{
  test('single restaurant skips the chooser; history details stay read-only',async ({page})=>{
    const {calls,submitted}=await app(page,{history:[mockHistory,{...mockHistory,date:'2025-12-15',supplier:3,supplier_name:'Трисфуд',status:'cancelled'}]});
    await expect(page.getByRole('listitem').filter({hasText:'Трисфуд'})).toContainText('15 декабря 2025');
+   await expect(page.getByRole('listitem').filter({hasText:'Трисфуд'})).toContainText('Отменён ТУ');
    await expect(page.getByRole('heading',{name:'Мои заказы',exact:true})).toBeVisible();
    const row=page.getByRole('listitem').filter({hasText:'Лима'});
    await expect(row).toContainText('15 декабря · ЦДМ');

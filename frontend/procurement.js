@@ -355,7 +355,7 @@ async function historyPanel(seq){
         }else description.append(el("span",(model.restaurants.length>1?row.restaurant_name+" · ":"")+"Позиций: "+row.positions,"sub"));
         const [label,detail,tone]=historyStatus[row.status];
         const state=el("div",undefined,"history-state");
-        const compactLabel=({sent:"Отправлен",cancelled:"Отменён"})[row.status]||label;
+        const compactLabel=({sent:"Отправлен"})[row.status]||label;
         state.append(el("span",MOBILE_PORTAL?compactLabel:label,"state-chip "+tone));if(row.created_by_territory)state.append(el("span","Заказ от ТУ","sub"));if(detail&&!MOBILE_PORTAL)state.append(el("span",detail,"sub"));
         const open=button("",()=>{
           if(pending)return;

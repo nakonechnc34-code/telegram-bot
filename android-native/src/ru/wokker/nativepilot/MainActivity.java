@@ -37,11 +37,15 @@ public final class MainActivity extends Activity {
     // Discard only queued obsolete read-only reports, never login/access/logout.
     private final ThreadPoolExecutor reportReads=new ThreadPoolExecutor(
         2,2,15,TimeUnit.SECONDS,new ArrayBlockingQueue<>(1),new ThreadPoolExecutor.DiscardOldestPolicy());
-    private final ExecutorService directoryReads=Executors.newSingleThreadExecutor();
+    private final ThreadPoolExecutor directoryReads=new ThreadPoolExecutor(
+        2,2,15,TimeUnit.SECONDS,new ArrayBlockingQueue<>(1),new ThreadPoolExecutor.DiscardOldestPolicy());
+    private static final long DIRECTORY_WARM_GAP_MS=30_000;
     private final SalesReadCache<JSONObject> reports=new SalesReadCache<>(6,30_000);
     private final SalesReadCache<Map<String,String>> directories=new SalesReadCache<>(1,30_000);
-    private long readsScope;
+    private volatile long readsScope;
     private boolean directoryLoading;
+    private int directoryRequestedTab=-1;
+    private long lastDirectoryWarmAt=-DIRECTORY_WARM_GAP_MS;
     private String currentReportKey;
     private final Handler main=new Handler(Looper.getMainLooper());
     private final NativeHttp api=new NativeHttp();
@@ -152,7 +156,8 @@ public final class MainActivity extends Activity {
         pendingReply=()->{if(alive()&&denied==revision)reportFailure(error);};
     }
     private void resetReadScope(){
-        ++readsScope;reports.clear();directories.clear();reportReads.getQueue().clear();currentReportKey=null;directoryLoading=false;
+        ++readsScope;reports.clear();directories.clear();reportReads.getQueue().clear();directoryReads.getQueue().clear();
+        currentReportKey=null;directoryLoading=false;directoryRequestedTab=-1;restaurantNames.clear();
     }
     private String reportCacheKey(NativeHttp.Route route, LocalDate today,JSONObject input){
         return SalesReadCache.key(route.name(),today.toString(),input.toString());
@@ -197,6 +202,7 @@ public final class MainActivity extends Activity {
             grant=false;for(int i=0;i<modules.length();i++)if("sales".equals(modules.optString(i)))grant=true;
             busy=false;status="";
             if(!grant){sales=false;selected.clear();restaurantNames.clear();}
+            else warmDirectory();
             if(sales)loadReport();else render();
         },e->{
             if(code(e)==401){clear("Сессия истекла. Войдите снова.");return;}
@@ -204,7 +210,7 @@ public final class MainActivity extends Activity {
         });
     }
     private void clear(String message){
-        ++revision;pendingReply=null;resetReadScope();dismissPopup();
+        ++revision;pendingReply=null;resetReadScope();lastDirectoryWarmAt=-DIRECTORY_WARM_GAP_MS;dismissPopup();
         main.removeCallbacks(expire);token=null;expireAt=0;name="";grant=false;sales=false;busy=false;report=null;
         tab=0;category=2;kitchen="all";descending=true;mixChecks=false;selected.clear();restaurantNames.clear();
         for(PilotFilters.Selection p:periods){p.period=0;p.from=null;p.to=null;}
@@ -296,13 +302,26 @@ public final class MainActivity extends Activity {
         render();ScrollView replacement=salesScrollView;
         if(replacement!=null)replacement.post(()->{if(replacement==salesScrollView)replacement.scrollTo(0,offset);});
     }
+    private void warmDirectory(){
+        long now=SystemClock.elapsedRealtime();
+        if(directoryLoading||now-lastDirectoryWarmAt<DIRECTORY_WARM_GAP_MS)return;
+        lastDirectoryWarmAt=now;
+        requestDirectory();
+    }
     private void directory(){
-        if(!active()||!sales||!grant||tab==3||directoryLoading)return;
-        long scope=readsScope;int original=tab;String access=token;
+        if(!active()||!sales||!grant||tab==3||directoryRequestedTab==tab)return;
         SalesReadCache.Entry<Map<String,String>> cached=directories.get("restaurants",SystemClock.elapsedRealtime());
-        if(cached!=null){showDirectory(cached.value,scope);return;}
-        directoryLoading=true;renderKeepingPosition();
+        if(cached!=null){showDirectory(cached.value,readsScope);return;}
+        directoryRequestedTab=tab;renderKeepingPosition();
+        // Join the authorized prefetch, if it is still running.
+        requestDirectory();
+    }
+    private void requestDirectory(){
+        if(directoryLoading||!alive()||!grant||token==null)return;
+        long scope=readsScope;String access=token;
+        directoryLoading=true;
         directoryReads.execute(()->{
+            if(disposed||scope!=readsScope)return;
             try{
                 JSONObject body=read(NativeHttp.Route.RESTAURANTS,access,null);
                 if(body.has("success")&&!body.optBoolean("success"))throw new IllegalStateException();
@@ -317,17 +336,27 @@ public final class MainActivity extends Activity {
                 main.post(()->{
                     if(scope!=readsScope||!alive())return;
                     directoryLoading=false;
+                    boolean requested=directoryRequestedTab==tab;
+                    directoryRequestedTab=-1;
+                    if(SystemClock.elapsedRealtime()>=expireAt){
+                        if(!suspended)active();
+                        return;
+                    }
                     if(directory.size()<=500)directories.put("restaurants",directory,SystemClock.elapsedRealtime());
-                    if(suspended||!sales||!grant)return;
+                    if(!grant)return;
+                    String previousLabel=restaurantsLabel();
                     restaurantNames.clear();restaurantNames.putAll(directory);
-                    renderKeepingPosition();
-                    if(!suspended&&tab==original&&(popup==null||!popup.isShowing())&&active())showDirectory(directory,scope);
+                    if(suspended||!sales)return;
+                    if(requested||!previousLabel.equals(restaurantsLabel()))renderKeepingPosition();
+                    if(requested&&(popup==null||!popup.isShowing())&&active())showDirectory(directory,scope);
                 });
             }catch(Exception e){main.post(()->{
                 if(scope!=readsScope||!alive())return;
                 directoryLoading=false;
+                boolean requested=directoryRequestedTab==tab;
+                directoryRequestedTab=-1;
                 if(code(e)==401||code(e)==403){denySalesRead(e);return;}
-                if(!suspended&&sales&&grant&&tab==original){
+                if(!suspended&&sales&&grant&&requested){
                     status="Не удалось загрузить список ресторанов. Попробуйте ещё раз.";renderKeepingPosition();
                 }
             });}
@@ -405,7 +434,7 @@ public final class MainActivity extends Activity {
             if(salesFrame==null){
                 salesFrame=new FrameLayout(this);salesFrame.setBackgroundColor(PAPER);
                 salesFrame.addView(root,new FrameLayout.LayoutParams(-1,-1));
-                salesDock=new SalesDock(this,tab,index->{if(tab!=index){tab=index;loadReport();}});
+                salesDock=new SalesDock(this,tab,index->{if(tab!=index){directoryRequestedTab=-1;tab=index;loadReport();}});
                 FrameLayout.LayoutParams bottom=new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL);
                 bottom.setMargins(dp(12),0,dp(12),dp(2));salesFrame.addView(salesDock,bottom);
                 salesDock.addOnLayoutChangeListener((view,l,t,r,b,ol,ot,or,ob)->{
@@ -453,7 +482,7 @@ public final class MainActivity extends Activity {
         add(body,polished.segments(PilotFilters.PERIOD_LABELS,periods[tab].period,false,index->{
             if(periods[tab].period!=index){periods[tab].period=index;loadReport();}
         }),7);
-        add(body,polished.filters(directoryLoading?"Загружаем рестораны…":restaurantsLabel(),directoryLoading,periods[tab].period==4,this::directory,this::dates),8);
+        add(body,polished.filters((directoryRequestedTab==tab)?"Загружаем рестораны…":restaurantsLabel(),(directoryRequestedTab==tab),periods[tab].period==4,this::directory,this::dates),8);
         if(periods[tab].period==4)label(body,periods[tab].from.equals(periods[tab].to)?DATE.format(periods[tab].from):DATE.format(periods[tab].from)+" — "+DATE.format(periods[tab].to),12,5,false);
         if(tab==1)add(body,polished.plan("hall".equals(kitchen),index->{
             String next=index==1?"hall":"all";if(!next.equals(kitchen)){kitchen=next;loadReport();}

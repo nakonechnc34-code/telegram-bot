@@ -47,6 +47,45 @@ final class SalesControls {
             }
         });
     }
+    // Touch feedback is a short scale, not the platform's red surface flash.
+    static long periodDuration(){
+        float scale=Build.VERSION.SDK_INT>=33?android.animation.ValueAnimator.getDurationScale():1f;
+        return Math.max(1,Math.round(300*scale));
+    }
+    static void press(View view){
+        view.setOnTouchListener((v,event)->{
+            int action=event.getActionMasked();
+            if(action==android.view.MotionEvent.ACTION_DOWN){
+                v.animate().cancel();
+                if(android.animation.ValueAnimator.areAnimatorsEnabled())v.animate().scaleX(.97f).scaleY(.97f).setDuration(80).start();
+            }else if(action==android.view.MotionEvent.ACTION_UP||action==android.view.MotionEvent.ACTION_CANCEL){
+                v.animate().cancel();
+                if(android.animation.ValueAnimator.areAnimatorsEnabled())v.animate().scaleX(1f).scaleY(1f).setDuration(110).start();
+                else{v.setScaleX(1);v.setScaleY(1);}
+            }
+            return false;
+        });
+    }
+    void actionStyle(View view,int background,int border,int radius){state(view,background,border,radius);press(view);}
+    TextView action(String label,float size,int ink,int background,int border,int radius,Runnable onClick){
+        TextView view=text(label,size,ink,650);
+        view.setMinHeight(dp(44));view.setPadding(dp(8),dp(4),dp(8),dp(4));
+        actionStyle(view,background,border,radius);button(view,false,onClick);
+        view.setAlpha(1f);
+        return view;
+    }
+    void hourSelection(TextView view,boolean selected){
+        view.setSelected(selected);view.setTextColor(selected?BRAND:MUTED);
+        state(view,selected?SOFT:0xffeff3f8,0,7);
+    }
+    TextView hour(String label,Runnable onClick){
+        TextView view=action(label,11,MUTED,0xffeff3f8,0,7,onClick);
+        view.setPadding(dp(2),dp(4),dp(2),dp(4));fitSingleLine(view,11);
+        return view;
+    }
+    LinearLayout periods(String[] titles,int selected,float initial,long started,IntConsumer change){
+        return segments(titles,selected,false,change,true,initial,started);
+    }
     static void fitSingleLine(TextView text,float max){
         text.setMaxLines(1);
         text.setHorizontallyScrolling(false);
@@ -63,7 +102,11 @@ final class SalesControls {
         LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.topMargin=top;group.addView(v,p);
     }
     LinearLayout segments(String[] titles,int selected,boolean mix,IntConsumer change){
-        LinearLayout group=new LinearLayout(context);group.setGravity(Gravity.CENTER_VERTICAL);group.setBaselineAligned(false);
+        return segments(titles,selected,mix,change,false,-1,0);
+    }
+    private LinearLayout segments(String[] titles,int selected,boolean mix,IntConsumer change,boolean slider,float initial,long started){
+        LinearLayout group=slider?new PeriodTrack(titles.length,selected,initial,started):new LinearLayout(context);
+        group.setGravity(Gravity.CENTER_VERTICAL);group.setBaselineAligned(false);
         group.setBackground(inset(fill(mix?0xffeef0f4:0xffe8eef5,0,mix?20:12),mix?6:0));
         group.setPadding(dp(mix?2:3),dp(mix?2:3),dp(mix?2:3),dp(mix?2:3));
         float width=context.getResources().getConfiguration().screenWidthDp;
@@ -73,12 +116,34 @@ final class SalesControls {
             boolean active=i==selected;
             TextView t=text(titles[i],size,active?BRAND:mix?MUTED:0xff554b54,mix?700:650);
             t.setPadding(dp(mix?5:1),dp(4),dp(mix?5:1),dp(4));t.setMinHeight(dp(mix?40:44));if(mix)t.setMaxLines(2);else fitSingleLine(t,size);
-            state(t,active?PAPER:Color.TRANSPARENT,0,mix?18:9,mix?6:0);if(active)t.setElevation(dp(1));
+            state(t,active&&!slider?PAPER:Color.TRANSPARENT,0,mix?18:9,mix?6:0);if(active&&!slider)t.setElevation(dp(1));
             button(t,active,()->change.accept(index));
             LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,-1,1);
             if(i>0)p.leftMargin=dp(mix?0:2);group.addView(t,p);
         }
         return group;
+    }
+    private final class PeriodTrack extends LinearLayout {
+        private final int count,target;
+        private final float initial;
+        private final long started;
+        private final android.graphics.Paint painter=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private final android.view.animation.PathInterpolator easing=new android.view.animation.PathInterpolator(.22f,.71f,.24f,1f);
+        PeriodTrack(int count,int target,float initial,long started){
+            super(context);this.count=count;this.target=target;this.initial=initial;this.started=started;setWillNotDraw(false);
+        }
+        @Override protected void onDraw(android.graphics.Canvas canvas){
+            super.onDraw(canvas);
+            if(target<0||target>=count)return;
+            float fraction=started>0&&initial>=0&&android.animation.ValueAnimator.areAnimatorsEnabled()
+                ?Math.min(1,(android.os.SystemClock.uptimeMillis()-started)/(float)periodDuration()):1f;
+            float position=initial>=0?initial+(target-initial)*easing.getInterpolation(fraction):target;
+            float inset=dp(3),gap=dp(2),width=(getWidth()-2*inset-(count-1)*gap)/count;
+            float x=inset+position*(width+gap);
+            painter.setColor(0x193b2626);canvas.drawRoundRect(x,inset+dp(1),x+width,getHeight()-inset+dp(1),dp(9),dp(9),painter);
+            painter.setColor(PAPER);canvas.drawRoundRect(x,inset,x+width,getHeight()-inset,dp(9),dp(9),painter);
+            if(fraction<1)postInvalidateOnAnimation();
+        }
     }
     LinearLayout categories(String[] titles,int selected,IntConsumer change){
         if(context.getResources().getConfiguration().screenWidthDp>=360&&
@@ -103,7 +168,7 @@ final class SalesControls {
     }
     private LinearLayout filter(String label,int icon,boolean selected,Runnable callback){
         LinearLayout view=new LinearLayout(context);view.setGravity(Gravity.CENTER);view.setMinimumHeight(dp(44));view.setPadding(dp(6),dp(6),dp(6),dp(6));
-        state(view,selected?SOFT:PAPER,selected?0xffe4c4ca:LINE,13);button(view,selected,callback);view.setContentDescription(label);
+        state(view,selected?SOFT:PAPER,selected?0xffe4c4ca:LINE,13);button(view,selected,callback);press(view);view.setContentDescription(label);
         ImageView image=new ImageView(context);image.setImageResource(icon);image.setColorFilter(selected?BRAND:MUTED);
         image.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         view.addView(image,new LinearLayout.LayoutParams(dp(18),dp(18)));
@@ -124,7 +189,7 @@ final class SalesControls {
             TextView t=text(titles[i],13.6f,selected?BRAND:INK,650);
             t.setPadding(dp(10),dp(8),dp(10),dp(8));t.setMinHeight(dp(44));
             state(t,selected?SOFT:0xfff4f4f6,selected?0xffe8cfd5:0xffe8e8ed,10);
-            button(t,selected,()->onSelect.accept(index));LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-2,-2);
+            button(t,selected,()->onSelect.accept(index));press(t);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-2,-2);
             if(i>0)p.leftMargin=dp(6);row.addView(t,p);
         }return row;
     }

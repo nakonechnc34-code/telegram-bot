@@ -89,8 +89,8 @@ class Fixture(BaseHTTPRequestHandler):
                             'live_today': {'turnover': 63000, 'loaded_at': '15:20', 'date': day,
                                            'closed_revision': 'ci-closed-v1', 'channels': [{'type': 'Зал', 'sales': 50000},
                                            {'type': 'Доставка', 'sales': 6000}, {'type': 'Приложение', 'sales': 5000}, {'type': 'Киоск', 'sales': 2000}]},
-                            'timeline': [{'label': '13:00', 'actual': 30000, 'previous': 25000},
-                                         {'label': '14:00', 'actual': 32000, 'previous': 28000}],
+                            'timeline': [{'label': f'{hour}:00', 'actual': actual, 'previous': past}
+                                         for hour,actual,past in [(10,8000,6000),(11,10000,8000),(12,12000,11000),(13,16000,14000),(14,16000,14000)]],
                             'channels': [{'key': 'hall', 'turnover': 49000, 'previous': 49000, 'checks': by_channel_checks, 'previous_checks': 19}]
                                         + [{'key': key, 'turnover': sales, 'previous': 1000, 'checks': 0, 'previous_checks': 1}
                                            for key,sales in zip(channels[1:], [6000,5000,2000])],
@@ -267,6 +267,11 @@ def run_ui(adb, normal_dock=False):
         with open(os.path.join(folder, name + '.png'), 'wb') as image:
             image.write(data)
 
+    def compact_directory():
+        actions = [bounds(lookup(item)) for item in ('Выбрать все','Снять все')]
+        assert actions[0][1] == actions[1][1] and actions[0][3] == actions[1][3], actions
+        assert bounds(lookup('Применить'))[1] - bounds(lookup('QA Север'))[3] < 30, 'Unused space under restaurant list'
+
     def sales_filters(active):
         labels = ('Сегодня','Вчера','7 дней','30 дней')
         segments = [lookup(label) for label in labels]
@@ -333,6 +338,7 @@ def run_ui(adb, normal_dock=False):
         joined_directory = time.monotonic() - start
         tap('Отмена'); dock('Сводка'); sales_filters('Сегодня'); snapshot('android-390-overview')
         repeat_directory = until_after_tap('Все рестораны', 'Снять все')
+        compact_directory(); snapshot('android-390-restaurants')
         tap('Снять все'); tap('QA Север'); tap('Применить'); lookup('QA Север')
         cold_plan = until_after_tap('План', 'По выбранным ресторанам')
         tap('Сводка')
@@ -356,6 +362,9 @@ def run_ui(adb, normal_dock=False):
         snapshot('android-390-calendar'); tap('Отмена')
         tap('Сводка'); amount(63000)
         tap('QA Север'); tap('Выбрать все'); tap('Применить'); lookup('Все рестораны')
+        tap('Открыть график товарооборота'); lookup('К 15:00 МСК')
+        tap('11:00'); lookup('К 11:00 МСК'); assert lookup('11:00').get('selected') == 'true'
+        snapshot('android-390-turnover'); tap('Закрыть')
         tap('К прошлой неделе'); lookup('Сравнение по ресторанам')
         snapshot('android-390-comparison'); tap('Закрыть')
         for metric in ('Чеки','Средний чек','Скидки'):
@@ -454,8 +463,12 @@ def run_ui(adb, normal_dock=False):
         amount(62000)
     else:
         amount(63000); snapshot('android-320-overview')
+        for period in ('Вчера', '7 дней', '30 дней', 'Сегодня'):
+            tap(period); sales_filters(period); amount(63000 if period == 'Сегодня' else 62000)
         tap('Открыть график товарооборота'); lookup('Оборот нарастающим итогом')
-        lookup('К 15:00 МСК'); tap('14:00'); lookup('К 14:00 МСК'); snapshot('android-320-turnover'); tap('Закрыть')
+        lookup('К 15:00 МСК'); tap('14:00'); lookup('К 14:00 МСК')
+        assert lookup('14:00').get('selected') == 'true'
+        snapshot('android-320-turnover'); tap('Закрыть')
         tap('К прошлой неделе'); lookup('Сравнение по ресторанам'); lookup('Ресторан')
         lookup('Точка 14'); snapshot('android-320-comparison')
         tap('Сейчас, по убыванию'); lookup('Сейчас, по возрастанию')
@@ -493,7 +506,7 @@ def run_ui(adb, normal_dock=False):
         tap('Применить')
         amount(62000)
         assert any(re.match(r'01\.\d{2}\.\d{4} — 02\.\d{2}\.\d{4}', n.get('text','')) for n in nodes())
-        tap('Все рестораны'); tap('Снять все')
+        tap('Все рестораны'); lookup('Рестораны'); compact_directory(); snapshot('android-320-restaurants'); tap('Снять все')
         assert lookup('Применить').get('enabled') == 'false'
         tap('Поиск ресторана'); shell('input','text','QA'); shell('input','keyevent','4')
         lookup('QA Север'); assert all(n.get('text') != 'Точка А' for n in nodes())

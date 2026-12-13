@@ -204,7 +204,7 @@ def run_ui(adb, normal_dock=False):
             assert json.load(response)['ready']
         tap('Все рестораны')
         shell('input','keyevent','3')
-        shell('am','start','--activity-new-task','--activity-clear-task','-n','ru.wokker.nativepilot/.MainActivity')
+        shell('am','start','-f','0x10008000','-n','ru.wokker.nativepilot/.MainActivity')
         lookup('Вход для сотрудников')
         time.sleep(9)
         lookup('Вход для сотрудников')

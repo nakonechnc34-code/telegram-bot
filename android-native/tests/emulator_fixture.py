@@ -793,8 +793,11 @@ def run_ui(adb, normal_dock=False):
         with urlopen(f'http://127.0.0.1:{PORT}/__fixture_orders',timeout=3) as response:
             assert json.load(response)['ready']
         sign_in('fixture12');tap('Заказы');lookup('Мои заказы');tap('Создать заказ')
-        lookup('Выбрать ресторан');lookup('Точка А');tap('Точка Б');tap('Выбрать дату')
-        tap('Демо поставщик');lookup('Новый заказ');lookup('кг')
+        lookup('Выбрать ресторан');lookup('Точка А');tap('Точка Б')
+        lookup('Новый заказ');assert lookup('Создать').get('enabled')=='false'
+        tap('Изменить дату поставки');tap('Выбрать дату')
+        tap('Выбрать поставщика');tap('Демо поставщик');tap('Создать')
+        lookup('Новый заказ');lookup('кг')
         tap('Количество: Рис');shell('input','text','2');shell('input','keyevent','4')
         tap('Передать заказ');lookup('Передать заказ?');tap('Передать заказ')
         lookup('Заказ передан на согласование');lookup('Демо поставщик');lookup('На согласовании')

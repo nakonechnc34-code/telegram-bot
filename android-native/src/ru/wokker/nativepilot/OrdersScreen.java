@@ -125,9 +125,39 @@ final class OrdersScreen {
         ui.showSalesDialog(view);
     }
     private void chooseRestaurant(JSONObject row){
-        restaurant=value(row,"key");
-        if(restaurant.isEmpty())return;
-        picker(today);
+        String picked=value(row,"key");
+        if(picked.isEmpty())return;
+        if(!picked.equals(restaurant)||date==null){restaurant=picked;date=today;supply="";supplierId=0;}
+        showSetup();
+    }
+    private void showSetup(){
+        if(date==null||restaurant.isEmpty())return;
+        LinearLayout content=box();
+        content.setPadding(dp(18),dp(11),dp(18),dp(8));
+        add(content,text("Ресторан",12,MUTED,true),0);
+        if(restaurants.length()>1){
+            Button restaurantButton=button(restaurantName(restaurant)+"  ·  Изменить",this::chooseRestaurantDialog,false);
+            restaurantButton.setContentDescription("Изменить ресторан");
+            add(content,restaurantButton,4);
+        }else add(content,text(restaurantName(restaurant),16,INK,true),5);
+        add(content,text("Дата поставки",12,MUTED,true),12);
+        Button dateButton=button(date.format(RU_DATE),()->picker(date),false);
+        dateButton.setContentDescription("Изменить дату поставки");
+        add(content,dateButton,4);
+        add(content,text("Поставщик",12,MUTED,true),12);
+        Button supplierButton=button(supply.isEmpty()?"Выбрать поставщика":supply,this::supplierChoices,false);
+        supplierButton.setContentDescription(supply.isEmpty()?"Выбрать поставщика":"Изменить поставщика");
+        add(content,supplierButton,4);
+        ScrollView scroll=SalesDialog.scrollBody(ui);scroll.addView(content);
+        // Keep the location and date visible before opening the draft.
+        AlertDialog view=new AlertDialog.Builder(ui).setTitle("Новый заказ").setView(scroll)
+            .setNegativeButton("Отмена",null).setPositiveButton("Создать",(d,w)->{
+                if(supplierId>0)loadForm(null);
+            }).create();
+        supplierButton.setOnClickListener(v->{view.dismiss();supplierChoices();});
+        ui.showSalesDialog(view);
+        Button create=view.getButton(AlertDialog.BUTTON_POSITIVE);
+        if(create!=null)create.setEnabled(supplierId>0);
     }
     private void picker(LocalDate seed){
         if(seed==null||restaurant.isEmpty())return;
@@ -136,10 +166,11 @@ final class OrdersScreen {
             DatePicker p=choose.getDatePicker();
             LocalDate picked=LocalDate.of(p.getYear(),p.getMonth()+1,p.getDayOfMonth());
             if(picked.isBefore(today))return;
-            date=picked;supply="";supplierId=0;
-            supplierChoices();
+            if(!picked.equals(date)){date=picked;supply="";supplierId=0;}
+            showSetup();
         });
-        choose.setButton(AlertDialog.BUTTON_NEGATIVE,"Отмена",(window,which)->{});
+        choose.setButton(AlertDialog.BUTTON_NEGATIVE,"Отмена",(window,which)->showSetup());
+        choose.setOnCancelListener(window->showSetup());
         Calendar cal=Calendar.getInstance();
         cal.clear();cal.set(today.getYear(),today.getMonthValue()-1,today.getDayOfMonth(),0,0);
         choose.getDatePicker().setMinDate(cal.getTimeInMillis());
@@ -163,9 +194,10 @@ final class OrdersScreen {
             }
             AlertDialog view=new AlertDialog.Builder(ui).setTitle("Поставщик · "+restaurantName(restaurant))
                 .setItems(names.toArray(new String[0]),(d,n)->{
-                    JSONObject row=choices.get(n);supplierId=row.optLong("id");supply=value(row,"name");loadForm(null);
+                    JSONObject row=choices.get(n);supplierId=row.optLong("id");supply=value(row,"name");showSetup();
                 })
-                .setNeutralButton("Изменить дату",(d,w)->picker(date)).setNegativeButton("Отмена",null).create();
+                .setNeutralButton("Изменить дату",(d,w)->picker(date)).setNegativeButton("Отмена",(d,w)->showSetup()).create();
+            view.setOnCancelListener(window->showSetup());
             ui.showSalesDialog(view);
         });
     }

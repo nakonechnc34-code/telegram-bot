@@ -66,3 +66,12 @@ button,.tile,.news-link,.dock a{transition:background .16s,box-shadow .16s,trans
 @keyframes appear{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
 @media(max-width:350px){.wrap{padding-inline:max(12px,var(--safe-left)) max(12px,var(--safe-right))}.home-grid{gap:7px}.tile{padding-inline:8px}}
 @media(prefers-reduced-motion:reduce){*,*::after,*::before{animation:none!important;transition:none!important}}
+
+/* Disabled previews never behave as links or animate like working tiles. */
+.tile.unavailable,.news-link.unavailable,.unavailable:hover,.unavailable:active{
+  background:#f0eef2;color:#595562;border-color:#dedbe1;box-shadow:none;
+  transform:none;cursor:default;transition:none;opacity:1;font-family:inherit;
+}
+.tile.unavailable .glyph,.news-link.unavailable .glyph{background:#e2dfe6;color:#625d6b}
+.news-unavailable{font-size:.77rem;color:#625d6b}
+.news-link.unavailable{width:100%;text-align:left}

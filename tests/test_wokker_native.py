@@ -83,9 +83,15 @@ def test_native_session_and_live_scope(monkeypatch):
             assert result.status==200 and result.headers["Cache-Control"]=="no-store"
             assert await result.json()=={"items":[{"name":"Проверка каталога"}]}
             assert (await client.get(path+"/home/news",headers=bearer)).status==200
+            state["position"]="Повар холодного цеха"
+            cook=await (await client.get(path+"/workspace",headers=bearer)).json()
+            assert cook["modules"]==[] and "schedule" in cook["home"]["preview_tiles"]
+            assert "schedule" not in cook["home"]["tiles"]
             state["position"]="Управляющий сменой"
             manager=await (await client.get(path+"/workspace",headers=bearer)).json()
             assert manager["modules"]==["orders"]
+            assert {"sales","time"} <= set(manager["home"]["preview_tiles"])
+            assert "sales" not in manager["home"]["tiles"] and "time" not in manager["home"]["tiles"]
             assert "orders" in manager["home"]["tiles"] and "team" in manager["home"]["tiles"] and "admin" not in manager["home"]["tiles"]
             raw=await client.post(path+"/orders/history",headers=bearer,json={})
             assert raw.status==200 and await raw.json()=={"data":{"orders":[]}}

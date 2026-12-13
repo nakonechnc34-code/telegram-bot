@@ -20,6 +20,7 @@ PEERS = [{'name': 'Точка А', 'key': 'a'}, {'name': 'Точка Б', 'key':
 class Fixture(BaseHTTPRequestHandler):
     enabled = False
     refresh_calls = 0
+    slow_directory = False
 
     def send(self, code, payload):
         data = json.dumps(payload, ensure_ascii=False).encode()
@@ -36,6 +37,9 @@ class Fixture(BaseHTTPRequestHandler):
         if command == 'workspace':
             self.send(200, {'name': 'Демо', 'role': 'hr', 'modules': ['sales']})
         elif command == 'sales/restaurants':
+            if type(self).slow_directory:
+                type(self).slow_directory = False
+                time.sleep(5)
             self.send(200, {'restaurants': PEERS})
         elif command == 'sales/overview':
             day = datetime.datetime.now(ZoneInfo('Europe/Moscow')).date().isoformat()
@@ -75,6 +79,10 @@ class Fixture(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlparse(self.path).path
+        if path == '/__delay_next_directory':
+            type(self).slow_directory = True
+            self.send(200, {'ready': True})
+            return
         if path == '/__fixture_counter':
             self.send(200, {'calls': type(self).refresh_calls})
             return
@@ -182,6 +190,34 @@ def run_ui(adb, normal_dock=False):
         tap('Вернуться на портал'); lookup('Разделы')
         tap('Sales'); dock('Сводка')
         shell('input','keyevent','4'); lookup('Разделы'); sign_out()
+        # Activity is interrupted by launcher Home, not signed out by a network callback.
+        sign_in('fixture12'); tap('Sales'); dock('Сводка')
+        tap('Открыть график товарооборота'); lookup('Оборот нарастающим итогом')
+        shell('input','keyevent','4'); dock('Сводка')
+        shell('input','keyevent','3'); shell('am','start','-n','ru.wokker.nativepilot/.MainActivity')
+        lookup('W | Sales'); dock('Сводка')
+
+        # Android developer setting destroys a stopped Activity without killing the process.
+        # A late network reply must neither attach a dialog nor render the destroyed Activity.
+        sp.check_call([adb,'logcat','-c'], timeout=15)
+        with urlopen(f'http://127.0.0.1:{PORT}/__delay_next_directory', timeout=3) as response:
+            assert json.load(response)['ready']
+        try:
+            shell('settings','put','global','always_finish_activities','1')
+            tap('Все рестораны')
+            shell('input','keyevent','3')
+            time.sleep(6)
+        finally:
+            shell('settings','put','global','always_finish_activities','0')
+        shell('am','start','-n','ru.wokker.nativepilot/.MainActivity')
+        lookup('Вход для сотрудников')
+        shell('input','keyevent','4')
+        shell('am','start','-n','ru.wokker.nativepilot/.MainActivity')
+        lookup('Вход для сотрудников')
+        logs = sp.check_output([adb,'logcat','-d','-b','crash'], timeout=20).decode(errors='replace')
+        assert 'FATAL EXCEPTION' not in logs and 'WindowLeaked' not in logs, logs
+        sign_in('fixture12'); sign_out()
+        print('PASS: Back from graph/Sales/Wokker, Home, Activity destruction during delayed response and relaunch')
         print('PASS: 390 dp / 100% font dock geometry, tab states, accessibility and navigation')
         return
 

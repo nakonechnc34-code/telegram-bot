@@ -47,7 +47,9 @@ public final class MainActivity extends Activity {
     private int revision, tab, category=2;
     private JSONObject report;
     private AlertDialog popup;
-    private final Runnable expire=()->{if(token!=null&&SystemClock.elapsedRealtime()>=expireAt)clear("Сессия истекла. Войдите снова.");};
+    private Runnable pendingReply;
+    private volatile boolean disposed;
+    private final Runnable expire=()->{if(!suspended&&token!=null&&SystemClock.elapsedRealtime()>=expireAt)clear("Сессия истекла. Войдите снова.");};
 
     private final Runnable refreshTick=new Runnable(){
         @Override public void run(){
@@ -63,20 +65,60 @@ public final class MainActivity extends Activity {
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         render();
     }
-    @Override protected void onPause(){super.onPause();suspended=true;main.removeCallbacks(refreshTick);}
-    @Override protected void onResume(){super.onResume();boolean fromBackground=suspended;suspended=false;if(fromBackground&&token!=null)workspace();
-        main.removeCallbacks(refreshTick);main.postDelayed(refreshTick,REFRESH_INTERVAL_MS);}
-    @Override protected void onDestroy(){++revision;token=null;report=null;main.removeCallbacks(expire);main.removeCallbacks(refreshTick);queue.shutdownNow();super.onDestroy();}
+    @Override protected void onPause(){
+        suspended=true;
+        main.removeCallbacks(refreshTick);
+        super.onPause();
+    }
+    @Override protected void onResume(){
+        super.onResume();
+        boolean fromBackground=suspended;
+        suspended=false;
+        Runnable pending=pendingReply;
+        pendingReply=null;
+        if(token!=null&&SystemClock.elapsedRealtime()>=expireAt)active();
+        else if(pending!=null)pending.run();
+        else if(fromBackground&&token!=null&&!busy)workspace();
+        main.removeCallbacks(refreshTick);
+        main.postDelayed(refreshTick,REFRESH_INTERVAL_MS);
+    }
+    @Override protected void onDestroy(){
+        disposed=true;
+        ++revision;
+        pendingReply=null;
+        token=null;
+        report=null;
+        dismissPopup();
+        main.removeCallbacksAndMessages(null);
+        queue.shutdownNow();
+        super.onDestroy();
+    }
+    private void dismissPopup(){
+        AlertDialog current=popup;
+        popup=null;
+        if(current!=null)current.dismiss();
+    }
     private interface Load { JSONObject run() throws Exception; }
     private interface Reply { void use(JSONObject payload) throws Exception; }
     private interface Fail { void run(Exception e); }
+    private boolean alive(){return !disposed&&!isFinishing()&&!isDestroyed();}
+    private void deliver(int id,Runnable action){
+        if(disposed)return;
+        main.post(()->{
+            if(!alive()||id!=revision)return;
+            if(suspended)pendingReply=()->{if(alive()&&id==revision)action.run();};
+            else action.run();
+        });
+    }
     private void run(Load work,Reply onOk,Fail onErr){
+        if(!alive())return;
         int id=++revision;
+        pendingReply=null;
         queue.execute(()->{
             try{
                 JSONObject response=work.run();
-                main.post(()->{if(id!=revision||isFinishing()||isDestroyed())return;try{onOk.use(response);}catch(Exception e){onErr.run(e);}});
-            }catch(Exception e){main.post(()->{if(id==revision&&!isFinishing()&&!isDestroyed())onErr.run(e);});}
+                deliver(id,()->{try{onOk.use(response);}catch(Exception e){onErr.run(e);}});
+            }catch(Exception e){deliver(id,()->onErr.run(e));}
         });
     }
     private JSONObject read(NativeHttp.Route route,String key,JSONObject input)throws Exception{
@@ -108,7 +150,7 @@ public final class MainActivity extends Activity {
     }
     private void workspace(){
         if(!active())return;
-        if(popup!=null)popup.dismiss();
+        dismissPopup();
         String key=token;busy=true;report=null;status="Проверяем доступ…";render();
         run(()->read(NativeHttp.Route.WORKSPACE,key,null),response->{
             String label=response.getString("name");JSONArray modules=response.getJSONArray("modules");
@@ -123,7 +165,7 @@ public final class MainActivity extends Activity {
         });
     }
     private void clear(String message){
-        ++revision;if(popup!=null)popup.dismiss();popup=null;
+        ++revision;pendingReply=null;dismissPopup();
         main.removeCallbacks(expire);token=null;expireAt=0;name="";grant=false;sales=false;busy=false;report=null;
         tab=0;category=2;kitchen="all";descending=true;mixChecks=false;selected.clear();restaurantNames.clear();
         for(PilotFilters.Selection p:periods){p.period=0;p.from=null;p.to=null;}
@@ -188,7 +230,7 @@ public final class MainActivity extends Activity {
             latestReportAt=SystemClock.elapsedRealtime();status="";renderKeepingPosition();
         },error->{
             refreshRevision=-1;
-            if(code(error)==401||code(error)==403){if(popup!=null)popup.dismiss();reportFailure(error);}
+            if(code(error)==401||code(error)==403){dismissPopup();reportFailure(error);}
             else if(unobstructedReport()&&report==previous){status="Не удалось обновить отчёт. Показаны последние данные.";renderKeepingPosition();}
         });
     }
@@ -317,8 +359,8 @@ public final class MainActivity extends Activity {
         else add(body,btn("Проверить доступ",false,this::workspace),8);
         if(!name.isEmpty())label(body,name,14,9,false);
         add(body,btn("Выйти из Wokker",false,()->{
-            popup=new AlertDialog.Builder(this).setTitle("Выйти из Wokker?").setNegativeButton("Отмена",null)
-                .setPositiveButton("Выйти",(d,w)->logout()).show();
+            showSalesDialog(new AlertDialog.Builder(this).setTitle("Выйти из Wokker?").setNegativeButton("Отмена",null)
+                .setPositiveButton("Выйти",(d,w)->logout()).create());
         }),12);
     }
     private void salesPage(LinearLayout body){
@@ -402,7 +444,13 @@ public final class MainActivity extends Activity {
         if(listing.isEmpty())label(table,configured?"Нет доступных ресторанов.":"Категория не настроена в Sales.",13,6,false);
         add(body,table,8);
     }
-    void showSalesDialog(AlertDialog dialog){if(popup!=null)popup.dismiss();popup=dialog;dialog.show();}
+    void showSalesDialog(AlertDialog dialog){
+        if(!alive()||suspended)return;
+        dismissPopup();
+        popup=dialog;
+        dialog.setOnDismissListener(ignored->{if(popup==dialog)popup=null;});
+        dialog.show();
+    }
     void salesMixChanged(boolean checks){mixChecks=checks;}
     private void home(){if(sales){sales=false;workspace();}}
     @Override public void onBackPressed(){if(sales)home();else super.onBackPressed();}

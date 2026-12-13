@@ -74,10 +74,10 @@ test.describe('iPhone Sales',()=>{
     await page.getByText('К прошлой неделе',{exact:true}).click();
     const details=page.getByRole('dialog',{name:'Сравнение по ресторанам'});
     await expect(details).toBeVisible();
-    const detailTop=()=>details.locator('.detail-heading').evaluate(el=>el.getBoundingClientRect().top);
-    await expect.poll(detailTop).toBeCloseTo(0,0);
+    const detailTop=()=>details.evaluate(el=>el.getBoundingClientRect().top);
+    await expect.poll(detailTop).toBeGreaterThanOrEqual(12);
     await details.evaluate(el=>el.style.setProperty('--sales-safe-top','47px'));
-    await expect.poll(detailTop).toBeCloseTo(47,0);
+    await expect.poll(detailTop).toBeGreaterThanOrEqual(47);
     await details.getByRole('button',{name:'Закрыть',exact:true}).click();
     await expect(details).toBeHidden();
     const native=await geometry();
@@ -395,6 +395,50 @@ test.describe('iPhone Sales',()=>{
     await page.getByRole('button',{name:'Выйти из Sales',exact:true}).click();
     await page.getByRole('link',{name:'Выйти',exact:true}).click();
     await expect(page).toHaveURL(/\/$/);
+  });
+
+  test('Sales dialogs share the restaurant picker surface and animate both directions',async ({page})=>{
+    await page.emulateMedia({reducedMotion:'no-preference'});
+    await mockSales(page);
+    await page.goto('/sales/mobile');
+    await page.evaluate(()=>{
+      window.dialogMotion=[];
+      document.addEventListener('animationstart',event=>{
+        if(event.target instanceof HTMLDialogElement && !event.pseudoElement) {
+          window.dialogMotion.push([event.target.id,event.animationName,event.target.open]);
+        }
+      });
+    });
+    const check=async(trigger,id,name,closeName)=>{
+      await trigger.tap();
+      const dialog=page.getByRole('dialog',{name,exact:true});
+      await expect(dialog).toBeVisible();
+      await expect.poll(()=>page.evaluate(id=>window.dialogMotion.some(([target,motion,open])=>target===id && motion==='sales-dialog-in' && open),id)).toBe(true);
+      const surface=await dialog.evaluate(el=>{
+        const css=getComputedStyle(el), box=el.getBoundingClientRect();
+        return [css.backgroundColor,css.borderTopLeftRadius,box.width<window.innerWidth,box.height<window.innerHeight];
+      });
+      expect(surface).toEqual(['rgb(255, 255, 255)','24px',true,true]);
+      if(closeName) await dialog.getByRole('button',{name:closeName,exact:true}).tap();
+      else await page.goBack();
+      await expect(dialog).toBeHidden();
+      await expect.poll(()=>page.evaluate(id=>window.dialogMotion.some(([target,motion,open])=>target===id && motion==='sales-dialog-out' && open),id)).toBe(true);
+      await page.evaluate(()=>window.dialogMotion=[]);
+    };
+    await check(page.locator('#choose-restaurants'),'restaurants','Рестораны','Отмена');
+    await check(page.locator('#choose-dates'),'calendar-dialog','Свои даты',null);
+    await check(page.locator('#report').getByRole('button',{name:/^Чеки/}),'details','Чеки по ресторанам','Закрыть');
+    await check(page.locator('#report').getByRole('button',{name:/^Средний чек/}),'details','Средний чек по ресторанам','Закрыть');
+    await check(page.locator('#report').getByRole('button',{name:/^Скидки/}),'details','Скидки по ресторанам','Закрыть');
+    await check(page.getByRole('button',{name:'Структура продаж',exact:true}),'channels-dialog','Структура продаж','Закрыть');
+    await page.emulateMedia({reducedMotion:'reduce'});
+    await page.locator('#choose-dates').tap();
+    const calendar=page.getByRole('dialog',{name:'Свои даты',exact:true});
+    await expect(calendar).toBeVisible();
+    expect(await calendar.evaluate(el=>getComputedStyle(el).animationName)).toBe('none');
+    await page.keyboard.press('Escape');
+    await expect(calendar).toBeHidden();
+    expect(await page.evaluate(()=>window.dialogMotion)).toEqual([]);
   });
 
   test('each comparison action, channel with no data, close, and retry',async ({page})=>{

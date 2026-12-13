@@ -560,7 +560,7 @@ async def visible_audit_author(conn, user, row):
         WHERE c.id=$1 AND c.completed_at IS NOT NULL AND c.guest_id IS NULL
           AND lower(btrim(COALESCE(u.position,''))) <> 'тайный гость'
           AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=c.completed_by)""", row["id"])
-    return name[:160] if name else None
+    return name[:160] if isinstance(name, str) and name else None
 
 
 def completed_report_task_view(user):

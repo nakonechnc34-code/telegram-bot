@@ -1075,8 +1075,20 @@ def test_private_auditor_receipts():
                 assert completed["auditor_name"]=="CI auditor" and "completed_by" not in completed
                 viewed = (await call(control.check_report,"checks/report","viewer",{"id":cid}))["report"]
                 assert "auditor_name" not in viewed and "completed_by" not in viewed
+                await call(control.check_report,"checks/report","foreign",{"id":cid},404)
+                await conn.execute("UPDATE users SET position='Территориальный управляющий' WHERE user_id=983004")
+                try:
+                    network = (await call(control.check_report,"checks/report","foreign",{"id":cid}))["report"]
+                    assert network["restaurant_name"]=="CI receipt A"
+                    assert "auditor_name" not in network and "completed_by" not in network
+                    visible = (await call(control.list_checks,"checks","foreign",{}))["checks"]
+                    assert any(check["id"]==cid for check in visible)
+                finally:
+                    await conn.execute("UPDATE users SET position='УС' WHERE user_id=983004")
                 await conn.execute("INSERT INTO control_guest_identity_history(user_id,full_name,login) VALUES($1,$2,$3) ON CONFLICT DO NOTHING",983002,"CI auditor","receipt-ci-auditor")
                 assert (await call(control.list_receipts,"receipts","viewer",{}))["receipts"][0]["auditor_name"]=="Тайный гость"
+                protected = (await call(control.check_report,"checks/report","admin",{"id":cid}))["report"]
+                assert "auditor_name" not in protected and "completed_by" not in protected
                 assert (await call(control.list_receipts,"receipts","admin",{}))["receipts"][0]["auditor_name"]=="CI auditor"
                 await conn.execute("DELETE FROM control_guest_identity_history WHERE user_id=$1",983002)
                 assert (await call(control.receipt_file,"receipts/file","viewer",{"id":str(cid)})).content_type=="image/png"

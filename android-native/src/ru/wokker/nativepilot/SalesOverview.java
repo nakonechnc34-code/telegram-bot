@@ -110,7 +110,7 @@ final class SalesOverview {
         if(!chart.isEmpty()){
             TurnoverGraph picture=new TurnoverGraph(chart);
             picture.setContentDescription("Открыть график товарооборота");
-            picture.setOnClickListener(v->graphDialog(chart));picture.setFocusable(true);
+            picture.setOnClickListener(v->graphDialog(chart));picture.setFocusable(true);SalesControls.press(picture);
             LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,dp(100));p.topMargin=dp(8);hero.addView(picture,p);
         }
         add(body,hero,9);
@@ -144,6 +144,7 @@ final class SalesOverview {
         String caption=now==null||before==null?"Нет сравнения":now.doubleValue()==before.doubleValue()?"Без изменений":delta(now,before,kind);
         int color=now==null||before==null||kind.equals("%")?MUTED:now>before?GREEN:now<before?RED:MUTED;
         add(card,kpiLine(caption,12,color,true),3);
+        if(android.os.Build.VERSION.SDK_INT>=30)card.setStateDescription(format(now,kind)+", "+caption);
         touch(card,label,()->compare(label+" по ресторанам",key,all,now,before,kind,subtitle));
         if(host.getChildCount()>0){View divider=new View(ui);divider.setBackgroundColor(LINE);
             host.addView(divider,new LinearLayout.LayoutParams(dp(1),-1));}

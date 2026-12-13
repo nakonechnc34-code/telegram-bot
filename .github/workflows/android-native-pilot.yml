@@ -82,6 +82,8 @@ jobs:
           sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print -quit)"
           test -x "$sdkmanager"
           "$sdkmanager" "emulator" "system-images;android-35;default;x86_64"
+      - name: Install motion-video decoder
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends ffmpeg
       - name: Android Sales UI with chart and channel fixtures
         env:
           NATIVE_CI_VISUAL_DIR: ${{ runner.temp }}/native-sales-ui

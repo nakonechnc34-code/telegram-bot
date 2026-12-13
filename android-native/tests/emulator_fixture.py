@@ -538,13 +538,15 @@ def run_ui(adb, normal_dock=False):
             valley=next((i for i,w in enumerate(cold) if i>first and w<=settled+1),-1)
             second=next((i for i,w in enumerate(cold) if i>valley and w>=settled+2),-1)
             assert 0<=first<valley<second and max(cold)-min(cold)>=5, ('Expected two visible Wokker launch beats',settled,cold)
-            record('warm-return')
+            warm=mark_widths(record('warm-return'))
+            assert max(warm)-min(warm)<=4, ('Wokker startup replayed when returning through Launcher',warm)
 
             shell('settings','put','global','animator_duration_scale','0')
             shell('am','force-stop',package)
             reduced=mark_widths(record('reduced-motion'))
             assert max(reduced)-min(reduced)<=4, ('Wokker mark pulsed with reduced motion',reduced)
-            print(f'PASS: Android startup two beats (mark widths={cold}); reduced motion stays still')
+            print(f'PASS: Android startup two beats (mark widths={cold[:23]}); '
+                  f'warm range={min(warm)}–{max(warm)}, reduced range={min(reduced)}–{max(reduced)}')
         finally:
             if prior=='null':shell('settings','delete','global','animator_duration_scale')
             else:shell('settings','put','global','animator_duration_scale',prior)
@@ -704,7 +706,11 @@ def run_ui(adb, normal_dock=False):
         motion_fixture()
         tap('Открыть график товарооборота'); lookup('Оборот нарастающим итогом')
         shell('input','keyevent','4'); dock('Сводка')
-        shell('input','keyevent','3'); shell('am','start','-n','ru.wokker.nativepilot/.MainActivity')
+        shell('input','keyevent','3')
+        # Re-select the real launcher task with the same intent that opened it.
+        # A plain explicit start can replace MAIN/LAUNCHER with a different Activity.
+        shell('am','start','-a','android.intent.action.MAIN','-c','android.intent.category.LAUNCHER',
+              '-f','0x10200000','-n','ru.wokker.nativepilot/.MainActivity')
         lookup('W | Sales'); dock('Сводка')
 
         # No privileged view may be shown until a fresh workspace reply after process death.

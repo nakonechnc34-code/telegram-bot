@@ -601,12 +601,19 @@ public final class MainActivity extends Activity {
         if(listing.isEmpty())label(table,configured?"Нет доступных ресторанов.":"Категория не настроена в Sales.",13,6,false);
         add(body,table,8);
     }
-    void showSalesDialog(AlertDialog dialog){
-        if(!alive()||suspended)return;
+    boolean showSalesDialog(AlertDialog dialog){
+        if(!alive()||suspended)return false;
         dismissPopup();
         popup=dialog;
         dialog.setOnDismissListener(ignored->{if(popup==dialog)popup=null;});
-        dialog.show();
+        try{
+            dialog.show();
+            return true;
+        }catch(WindowManager.BadTokenException closingWindow){
+            // A finishing or replaced task may revoke the window token before its last tap is delivered.
+            if(popup==dialog)popup=null;
+            return false;
+        }
     }
     void salesMixChanged(boolean checks){mixChecks=checks;}
     private void home(){if(sales){sales=false;workspace();}}

@@ -184,10 +184,14 @@ final class SalesOverview {
     }
     private void paintMix(LinearLayout host){
         host.removeAllViews();LinearLayout bar=row();
-        side(bar,btn("Структура продаж",false,this::chooseChannel),0);
-        Button turnover=btn("По ТО",!checks,()->switchBasis(host,false)), count=btn("По чекам",checks,()->switchBasis(host,true));
-        turnover.setContentDescription("Показать товарооборот по каналам");count.setContentDescription("Показать чеки по каналам");
-        side(bar,turnover,4);side(bar,count,4);add(host,bar,0);
+        TextView heading=text("Структура продаж",ui.getResources().getConfiguration().screenWidthDp<351?14:16,INK,true);
+        heading.setTypeface(SalesControls.weight(750));if(android.os.Build.VERSION.SDK_INT>=28)heading.setAccessibilityHeading(true);
+        bar.addView(heading,new LinearLayout.LayoutParams(0,-2,1));
+        LinearLayout toggle=new SalesControls(ui).segments(new String[]{"По ТО","По чекам"},checks?1:0,true,i->switchBasis(host,i==1));
+        toggle.getChildAt(0).setContentDescription("Показать товарооборот по каналам");
+        toggle.getChildAt(1).setContentDescription("Показать чеки по каналам");
+        LinearLayout.LayoutParams mode=new LinearLayout.LayoutParams(dp(140),-2);mode.leftMargin=dp(6);
+        bar.addView(toggle,mode);add(host,bar,0);
         Double[] values=new Double[KEYS.length];boolean[] present=new boolean[KEYS.length];
         JSONObject live=obj(report,"live_today");
         boolean useLive=!checks&&range.period==0&&live.optJSONArray("channels")!=null;
@@ -249,10 +253,6 @@ final class SalesOverview {
         row.addView(share,new LinearLayout.LayoutParams(0,-2,.55f));return row;
     }
     private void switchBasis(LinearLayout host,boolean value){if(checks!=value){checks=value;ui.salesMixChanged(value);paintMix(host);}}
-    private void chooseChannel(){
-        AlertDialog picker=new AlertDialog.Builder(ui).setTitle("Структура продаж")
-            .setItems(NAMES,(dialog,which)->channel(which)).setNegativeButton("Отмена",null).create();ui.showSalesDialog(picker);
-    }
     private void channel(int i){channel(i,checks);}
     private void channel(int i,boolean basis){
         JSONObject available=new JSONObject();
@@ -264,10 +264,11 @@ final class SalesOverview {
                 channelHeadline(headlines,"Товарооборот",val(item,"turnover"),val(item,"previous")," ₽");
                 channelHeadline(headlines,"Чеки",val(item,"checks"),val(item,"previous_checks")," шт.");
                 add(body,headlines,8);
-                LinearLayout controls=row();
-                Button to=btn("По ТО",!basis,()->{if(basis)channel(i,false);});to.setContentDescription("Сравнить товарооборот канала");
-                Button count=btn("По чекам",basis,()->{if(!basis)channel(i,true);});count.setContentDescription("Сравнить чеки канала");
-                side(controls,to,0);side(controls,count,5);add(body,controls,8);
+                LinearLayout controls=new SalesControls(ui).segments(new String[]{"По ТО","По чекам"},basis?1:0,true,
+                    value->{if(basis!=(value==1))channel(i,value==1);});
+                controls.getChildAt(0).setContentDescription("Сравнить товарооборот канала");
+                controls.getChildAt(1).setContentDescription("Сравнить чеки канала");
+                LinearLayout.LayoutParams measures=new LinearLayout.LayoutParams(dp(140),-2);measures.topMargin=dp(8);body.addView(controls,measures);
             });
     }
     private void channelHeadline(LinearLayout row,String title,Double now,Double before,String kind){

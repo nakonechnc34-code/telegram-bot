@@ -297,7 +297,7 @@ public final class MainActivity extends Activity {
     }
     private void padForDock(LinearLayout body){
         int bottom=salesDock!=null&&salesDock.getHeight()>0?salesDock.getHeight()+dp(10):dp(71);
-        if(body.getPaddingBottom()!=bottom||body.getPaddingLeft()!=dp(14))body.setPadding(dp(14),dp(10),dp(14),bottom);
+        if(body.getPaddingBottom()!=bottom||body.getPaddingLeft()!=dp(12))body.setPadding(dp(12),dp(10),dp(12),bottom);
     }
     private void brand(LinearLayout body){
         LinearLayout row=new LinearLayout(this);row.setGravity(Gravity.CENTER_VERTICAL);
@@ -326,17 +326,18 @@ public final class MainActivity extends Activity {
         if(tab==3){LinearLayout item=card(WHITE);label(item,"Аккаунт",15,0,true);
             label(item,"Права и рестораны назначает администратор WOKKER.",13,7,false);
             add(item,btn("Вернуться на портал",false,this::home),7);add(body,item,14);return;}
-        Button[] choices=new Button[4];for(int i=0;i<4;i++){final int pick=i;choices[i]=btn(PilotFilters.PERIOD_LABELS[i],periods[tab].period==i,()->{periods[tab].period=pick;loadReport();});}
-        buttons(body,7,choices);
-        Button filter=btn(restaurantsLabel(),false,this::directory);filter.setEnabled(!busy);
-        buttons(body,7,filter,btn("Свои даты",periods[tab].period==4,this::dates));
+        SalesControls polished=new SalesControls(this);
+        add(body,polished.segments(PilotFilters.PERIOD_LABELS,periods[tab].period,false,index->{
+            if(periods[tab].period!=index){periods[tab].period=index;loadReport();}
+        }),7);
+        add(body,polished.filters(restaurantsLabel(),busy,periods[tab].period==4,this::directory,this::dates),8);
         if(periods[tab].period==4)label(body,periods[tab].from.equals(periods[tab].to)?DATE.format(periods[tab].from):DATE.format(periods[tab].from)+" — "+DATE.format(periods[tab].to),12,5,false);
-        if(tab==1)buttons(body,7,btn("Все каналы",kitchen.equals("all"),()->{kitchen="all";loadReport();}),
-            btn("Зал",kitchen.equals("hall"),()->{kitchen="hall";loadReport();}));
-        if(tab==2){
-            Button[] categories=new Button[4];for(int i=0;i<4;i++){final int pick=i;categories[i]=btn(PilotFilters.CATEGORIES[i],i==category,()->{category=pick;loadReport();});}
-            buttons(body,7,categories);
-        }
+        if(tab==1)add(body,polished.plan("hall".equals(kitchen),index->{
+            String next=index==1?"hall":"all";if(!next.equals(kitchen)){kitchen=next;loadReport();}
+        }),6);
+        if(tab==2)add(body,polished.segments(PilotFilters.CATEGORIES,category,false,index->{
+            if(index!=category){category=index;loadReport();}
+        }),7);
         if(busy){add(body,new ProgressBar(this),9);return;}
         if(report==null){add(body,btn("Повторить загрузку",false,this::loadReport),8);return;}
         if(tab==0)new SalesOverview(this,report,periods[0],!selected.isEmpty(),mixChecks).draw(body);else if(tab==1)plans(body);else rating(body);

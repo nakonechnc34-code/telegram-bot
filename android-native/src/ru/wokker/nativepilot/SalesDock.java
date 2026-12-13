@@ -35,7 +35,7 @@ final class SalesDock extends FrameLayout {
         for(int i=0;i<LABELS.length;i++){
             int index=i,color=active==i?RED:MUTED;
             LinearLayout button=new LinearLayout(context);button.setOrientation(LinearLayout.VERTICAL);
-            button.setGravity(Gravity.CENTER);button.setMinimumHeight(dp(51));button.setPadding(0,dp(2),0,dp(2));
+            button.setGravity(Gravity.CENTER);button.setMinimumHeight(dp(51));button.setPadding(dp(1),dp(4),dp(1),dp(4));
             button.setContentDescription(LABELS[i]);button.setSelected(active==i);button.setFocusable(true);
             button.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
             button.setOnClickListener(v->select.accept(index));
@@ -53,7 +53,7 @@ final class SalesDock extends FrameLayout {
             button.addView(image,new LinearLayout.LayoutParams(dp(21),dp(21)));
             TextView label=new TextView(context);label.setText(LABELS[i]);label.setTextSize(12);label.setTextColor(color);
             label.setGravity(Gravity.CENTER);label.setIncludeFontPadding(false);label.setMaxLines(2);
-            label.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+            label.setTypeface(SalesControls.weight(i==active?750:650));
             label.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
             LinearLayout.LayoutParams caption=new LinearLayout.LayoutParams(-1,-2);caption.topMargin=dp(3);button.addView(label,caption);
             LinearLayout.LayoutParams place=new LinearLayout.LayoutParams(0,-2,1);if(i>0)place.leftMargin=dp(2);row.addView(button,place);marks[i]=image;captions[i]=label;
@@ -85,13 +85,13 @@ final class SalesDock extends FrameLayout {
         active=next;
         for(int i=0;i<LABELS.length;i++){
             boolean selected=i==active;int color=selected?RED:MUTED;
-            row.getChildAt(i).setSelected(selected);marks[i].setColorFilter(color);captions[i].setTextColor(color);
+            row.getChildAt(i).setSelected(selected);marks[i].setColorFilter(color);captions[i].setTextColor(color);captions[i].setTypeface(SalesControls.weight(selected?750:650));
         }
         placeIndicator();
         if(!isLaidOut()||!ValueAnimator.areAnimatorsEnabled()){indicator.setTranslationX(0f);return;}
         float from=start-indicator.getLeft();indicator.setTranslationX(from);
         slide=ValueAnimator.ofFloat(from,0f);
-        slide.setDuration(240);slide.setInterpolator(new PathInterpolator(.25f,.8f,.25f,1f));
+        slide.setDuration(300);slide.setInterpolator(new PathInterpolator(.25f,.8f,.25f,1f));
         slide.addUpdateListener(animation->indicator.setTranslationX((float)animation.getAnimatedValue()));slide.start();
     }
     @Override protected void onDetachedFromWindow(){

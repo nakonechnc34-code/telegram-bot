@@ -1,0 +1,98 @@
+package ru.wokker.nativepilot;
+
+import android.content.Context;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
+import android.os.Build;
+import android.text.TextUtils;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.widget.*;
+import java.util.function.IntConsumer;
+
+/** Native equivalents of the iPhone Sales controls, without the Android Button theme/insets. */
+final class SalesControls {
+    static final int PAPER=Color.WHITE, INK=0xff172338, MUTED=0xff4f6077, BRAND=0xff932435,
+        LINE=0xffdce5ef, SOFT=0xfff8e9ed;
+    private final Context context;
+    SalesControls(Context context){this.context=context;}
+    int dp(float d){return Math.round(d*context.getResources().getDisplayMetrics().density);}
+    static Typeface weight(int value){
+        return Build.VERSION.SDK_INT>=28?Typeface.create(Typeface.create("sans-serif",0),value,false):
+            Typeface.create(value>=700?"sans-serif-medium":"sans-serif",0);
+    }
+    private GradientDrawable fill(int color,int edge,int radius){
+        GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(radius));if(edge!=0)d.setStroke(dp(1),edge);return d;
+    }
+    private void state(View v,int background,int border,int radius){
+        StateListDrawable list=new StateListDrawable();
+        list.addState(new int[]{android.R.attr.state_focused},fill(background,BRAND,radius));
+        list.addState(new int[]{},fill(background,border,radius));v.setBackground(list);
+    }
+    private void button(View view,boolean selected,Runnable callback){
+        view.setSelected(selected);view.setFocusable(true);view.setOnClickListener(v->callback.run());
+        view.setAccessibilityDelegate(new View.AccessibilityDelegate(){
+            @Override public void onInitializeAccessibilityNodeInfo(View host,AccessibilityNodeInfo info){
+                super.onInitializeAccessibilityNodeInfo(host,info);info.setClassName("android.widget.Button");info.setSelected(host.isSelected());
+            }
+        });
+    }
+    private TextView text(String title,float size,int ink,int value){
+        TextView t=new TextView(context);t.setText(title);t.setGravity(Gravity.CENTER);t.setTextSize(size);t.setTextColor(ink);
+        t.setTypeface(weight(value));t.setIncludeFontPadding(false);return t;
+    }
+    static void stack(LinearLayout group,View v,int top){
+        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.topMargin=top;group.addView(v,p);
+    }
+    LinearLayout segments(String[] titles,int selected,boolean mix,IntConsumer change){
+        LinearLayout group=new LinearLayout(context);group.setGravity(Gravity.CENTER_VERTICAL);group.setBaselineAligned(false);
+        group.setPadding(dp(mix?2:3),dp(mix?2:3),dp(mix?2:3),dp(mix?2:3));
+        group.setBackground(fill(mix?0xffeef0f4:0xffe8eef5,0,mix?20:12));
+        float width=context.getResources().getConfiguration().screenWidthDp;
+        float size=mix?14f:Math.max(12f,Math.min(15f,width*.038f));
+        for(int i=0;i<titles.length;i++){
+            int index=i;
+            boolean active=i==selected;
+            TextView t=text(titles[i],size,active?BRAND:mix?MUTED:0xff554b54,mix?700:650);
+            t.setPadding(dp(mix?5:1),dp(4),dp(mix?5:1),dp(4));t.setMinHeight(dp(mix?40:44));t.setMaxLines(2);
+            state(t,active?PAPER:Color.TRANSPARENT,0,mix?18:9);if(active)t.setElevation(dp(1));
+            button(t,active,()->change.accept(index));
+            LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,-1,1);
+            if(i>0)p.leftMargin=dp(mix?0:2);group.addView(t,p);
+        }
+        return group;
+    }
+    LinearLayout filters(String restaurants,boolean busy,boolean custom,Runnable onRestaurants,Runnable onDates){
+        LinearLayout row=new LinearLayout(context);row.setGravity(Gravity.CENTER_VERTICAL);row.setBaselineAligned(false);
+        LinearLayout left=filter(restaurants,R.drawable.sales_filter_shop,false,onRestaurants);
+        left.setEnabled(!busy);if(busy)left.setAlpha(.55f);
+        LinearLayout right=filter("Свои даты",R.drawable.sales_filter_calendar,custom,onDates);
+        row.addView(left,new LinearLayout.LayoutParams(0,-1,1.3f));
+        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,-1,1);p.leftMargin=dp(8);row.addView(right,p);return row;
+    }
+    private LinearLayout filter(String label,int icon,boolean selected,Runnable callback){
+        LinearLayout view=new LinearLayout(context);view.setGravity(Gravity.CENTER);view.setMinimumHeight(dp(44));view.setPadding(dp(6),dp(6),dp(6),dp(6));
+        state(view,selected?SOFT:PAPER,selected?0xffe4c4ca:LINE,13);button(view,selected,callback);view.setContentDescription(label);
+        ImageView image=new ImageView(context);image.setImageResource(icon);image.setColorFilter(selected?BRAND:MUTED);
+        image.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        view.addView(image,new LinearLayout.LayoutParams(dp(18),dp(18)));
+        TextView t=text(label,14,selected?BRAND:INK,650);t.setSingleLine(true);t.setEllipsize(TextUtils.TruncateAt.END);
+        t.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-2,-2);p.leftMargin=dp(6);view.addView(t,p);return view;
+    }
+    LinearLayout plan(boolean hall,IntConsumer onSelect){
+        LinearLayout row=new LinearLayout(context);String[] titles={"Все каналы","Зал"};
+        for(int i=0;i<2;i++){
+            int index=i;boolean selected=hall==(i==1);
+            TextView t=text(titles[i],13.6f,selected?BRAND:INK,650);
+            t.setPadding(dp(10),dp(8),dp(10),dp(8));t.setMinHeight(dp(44));
+            state(t,selected?SOFT:0xfff4f4f6,selected?0xffe8cfd5:0xffe8e8ed,10);
+            button(t,selected,()->onSelect.accept(index));LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-2,-2);
+            if(i>0)p.leftMargin=dp(6);row.addView(t,p);
+        }return row;
+    }
+}

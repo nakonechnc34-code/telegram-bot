@@ -160,6 +160,18 @@ def run_ui(adb, normal_dock=False):
     def sign_out():
         tap('Выйти из Wokker'); tap('Выйти'); lookup('Вход для сотрудников')
 
+    def sales_filters(active):
+        labels = ('Сегодня','Вчера','7 дней','30 дней')
+        segments = [lookup(label) for label in labels]
+        measured = [bounds(view) for view in segments]
+        assert len({rect[1] for rect in measured}) == 1, measured
+        assert all(rect[3]-rect[1] >= 44 for rect in measured), measured
+        assert all(measured[i+1][0]-measured[i][2] == 2 for i in range(3)), measured
+        assert all(view.get('selected') == str(label==active).lower() for view,label in zip(segments,labels))
+        restaurants, dates = [bounds(lookup(item)) for item in ('Все рестораны', 'Свои даты')]
+        assert restaurants[1] == dates[1] and dates[0]-restaurants[2] == 8
+        assert 1.27 <= (restaurants[2]-restaurants[0])/(dates[2]-dates[0]) <= 1.33
+
     def dock(active):
         controls = ('Сводка','План','Рейтинг','Ещё')
         state = {n.get('content-desc'): n for n in nodes() if n.get('content-desc') in controls}
@@ -174,7 +186,7 @@ def run_ui(adb, normal_dock=False):
         assert all(state[label].get('class') == 'android.widget.Button' and state[label].get('clickable') == 'true' for label in controls)
 
     if normal_dock:
-        sign_in('fixture12'); tap('Sales'); lookup('W | Sales'); dock('Сводка')
+        sign_in('fixture12'); tap('Sales'); lookup('W | Sales'); dock('Сводка'); sales_filters('Сегодня')
         tap('План'); dock('План')
         tap('Рейтинг'); dock('Рейтинг')
         tap('Ещё'); lookup('Аккаунт'); dock('Ещё')
@@ -202,7 +214,7 @@ def run_ui(adb, normal_dock=False):
     lookup('Пароль')  # Password must be cleared upon failure.
     sign_in('dem01' if real else 'fixture12')
     assert all(n.get('text') not in ('Админ-панель','Личный кабинет','Заказы') for n in nodes())
-    tap('Sales'); dock('Сводка')
+    tap('Sales'); dock('Сводка'); sales_filters('Сегодня')
     if real:
         tap('Вчера')
         lookup('Товарооборот')
@@ -213,6 +225,8 @@ def run_ui(adb, normal_dock=False):
         lookup('К 15:00 МСК'); tap('14:00'); lookup('К 14:00 МСК'); tap('Закрыть')
         tap('К прошлой неделе'); lookup('Сравнение по ресторанам'); tap('Закрыть')
         shell('input','swipe','150','560','150','250','350')
+        title=lookup('Структура продаж')
+        assert title.get('clickable') == 'false', title.attrib
         tap('Показать чеки по каналам'); lookup('Касса'); tap('Касса'); lookup('Касса по ресторанам')
         tap('Сравнить товарооборот канала'); lookup('Касса по ресторанам')
         tap('Сравнить чеки канала'); lookup('Касса по ресторанам'); tap('Закрыть')

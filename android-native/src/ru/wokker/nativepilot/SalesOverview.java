@@ -147,7 +147,7 @@ final class SalesOverview {
         int color=now==null||before==null||kind.equals("%")?MUTED:now>before?GREEN:now<before?RED:MUTED;
         add(card,kpiLine(caption,12,color,true),3);
         if(android.os.Build.VERSION.SDK_INT>=30)card.setStateDescription(format(now,kind)+", "+caption);
-        touch(card,label,()->compare(label+" по ресторанам",key,all,now,before,kind,subtitle));
+        touch(card,label,()->compare(label+" по ресторанам",key,all,now,before,kind,subtitle,key.equals("checks")?card:null));
         if(host.getChildCount()>0){View divider=new View(ui);divider.setBackgroundColor(LINE);
             host.addView(divider,new LinearLayout.LayoutParams(dp(1),-1));}
         host.addView(card,new LinearLayout.LayoutParams(0,-1,1));
@@ -163,14 +163,15 @@ final class SalesOverview {
         if(now==null||old==null)return "—";
         return delta(now,old,kind)+(old>0&&!kind.equals("%")?" · "+(now>=old?"+":"")+number((now-old)*100/old)+"%":"");
     }
-    private void contentDialog(String name,LinearLayout content){
+    private void contentDialog(String name,LinearLayout content){contentDialog(name,content,null);}
+    private void contentDialog(String name,LinearLayout content,View source){
         LinearLayout frame=col();
         LinearLayout header=row();header.setPadding(dp(14),dp(9),dp(12),dp(5));
         TextView heading=text(name,17,INK,true);
         if(android.os.Build.VERSION.SDK_INT>=28)heading.setAccessibilityHeading(true);
         header.addView(heading,new LinearLayout.LayoutParams(0,-2,1));
-        AlertDialog d=new AlertDialog.Builder(ui).create();
-        Button close=btn("Закрыть",false,d::dismiss);
+        AlertDialog d=source==null?new AlertDialog.Builder(ui).create():new SalesDetailDialog(ui,source);
+        Button close=btn("Закрыть",false,source==null?d::dismiss:d::cancel);
         close.setTextColor(RED);
         new SalesControls(ui).actionStyle(close,Color.TRANSPARENT,0,10);
         header.addView(close,new LinearLayout.LayoutParams(-2,-2));
@@ -186,13 +187,12 @@ final class SalesOverview {
         compare(title,key,all,now,prior,kind,subtitle,null);
     }
     private void compare(String title,String key,List<JSONObject> all,Double now,Double prior,String kind,String subtitle,
-                         java.util.function.Consumer<LinearLayout> decorate){
+                         View source){
         LinearLayout content=col();if(!subtitle.isEmpty())add(content,text(subtitle,12,MUTED,false),0);
-        if(decorate!=null)decorate.accept(content);
         SalesComparisonTable table=new SalesComparisonTable(ui,key,all,
             value->format(value,kind),value->kind.equals("%")?number(value*100)+" п. п.":format(value,key.equals("checks")?" шт.":kind),kind.equals("%"));
         table.addTo(content,selected?"По выбранным ресторанам":"По компании",now,prior);
-        contentDialog(title,content);
+        contentDialog(title,content,source);
     }
     private String comparisonPeriod(){
         String active=periodText(report.optString("date_from"),report.optString("date_to"));

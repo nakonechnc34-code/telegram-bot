@@ -445,6 +445,19 @@ def run_ui(adb, normal_dock=False):
             assert phases[-1]<.14 and enter and leave, ('Checks dialog motion', enter, leave, phases[-1])
             dock('Сводка')
             print(f'PASS: Checks opens and fades on system Back; intermediate frames (open={enter}, close={leave})')
+            # Interrupt a deliberately slowed entrance and verify the next Back
+            # is not needed to release the dialog or recover the summary.
+            shell('settings','put','global','animator_duration_scale','3')
+            time.sleep(.35)
+            shell('input','tap',str((a+c)//2),str((b+d)//2))
+            time.sleep(.18)
+            shell('input','keyevent','4')
+            lookup('Чеки'); dock('Сводка')
+            shell('settings','put','global','animator_duration_scale','0')
+            time.sleep(.35)
+            tap('Чеки'); lookup('Чеки по ресторанам'); tap('Закрыть')
+            dock('Сводка')
+            print('PASS: Checks Back interruption and reduced-motion reopen keep the original summary')
         finally:
             if rec is not None and rec.poll() is None:rec.kill()
             shell('rm','-f',remote)

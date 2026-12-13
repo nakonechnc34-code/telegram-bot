@@ -452,6 +452,84 @@ test.describe('iPhone Sales',()=>{
     expect(await page.evaluate(()=>window.dialogMotion)).toEqual([]);
   });
 
+  test('Checks grows from the actual card, returns on Back, and never replays for another metric',async ({page})=>{
+    const calls=await mockSales(page);
+    await page.emulateMedia({reducedMotion:'no-preference'});
+    await page.goto('/sales/mobile');
+    const card=page.locator('.metrics').getByRole('button',{name:/^Чеки/});
+    const dialog=page.locator('#details');
+    await card.focus();
+    const before=await page.evaluate(()=>window.scrollY);
+    // Inspect the actual CSS animation deterministically, without sleeping or
+    // assuming CI can sample a particular display frame on a busy machine.
+    const pose=await card.evaluate(button=>{
+      const source=button.getBoundingClientRect();
+      button.click();
+      const dlg=document.getElementById('details');
+      const animation=dlg.getAnimations().find(a=>a.animationName==='sales-dialog-in');
+      animation.pause();
+      const sample=ms=>{
+        animation.currentTime=ms;
+        const b=dlg.getBoundingClientRect();
+        const css=getComputedStyle(dlg).clipPath;
+        const inset=(css.split(' round')[0].match(/[.0-9]+%/g)||[]).map(x=>parseFloat(x)/100);
+        const right=inset[1]??inset[0], left=inset[3]??right;
+        return [b.x+b.width*(1+left-right)/2,dlg.querySelector('.table-sort').getBoundingClientRect().height,b.width*(1-left-right)];
+      };
+      const start=sample(0), mid=sample(120), end=sample(340);
+      animation.finish();
+      return {duration:animation.effect.getTiming().duration,source:[source.x+source.width/2,source.width],start,mid,end};
+    });
+    expect(pose.duration).toBe(340);
+    for(const frame of [pose.start,pose.mid,pose.end])expect(frame[1]).toBeGreaterThanOrEqual(44);
+    expect(Math.abs(pose.start[0]-pose.source[0])).toBeLessThan(3);
+    expect(Math.abs(pose.start[2]-pose.source[1])).toBeLessThan(3);
+    expect(pose.mid[2]).toBeGreaterThan(pose.start[2]);
+    expect(pose.mid[2]).toBeLessThan(pose.end[2]);
+    await expect(dialog.getByRole('row',{name:/Беляево/})).toContainText('10');
+    await page.goBack();
+    await expect(dialog).toBeHidden();
+    expect(await page.evaluate(()=>window.scrollY)).toBe(before);
+    await page.locator('.metrics').getByRole('button',{name:/^Средний чек/}).tap();
+    await expect(dialog).not.toHaveAttribute('data-anchor','active');
+    await expect(dialog.getByRole('heading',{level:2})).toHaveText('Средний чек по ресторанам');
+    await page.goBack();await expect(dialog).toBeHidden();
+    expect(calls).toHaveLength(1);
+  });
+
+  test('Checks reverses a partial reveal, tolerates repeated close and respects reduced motion',async ({page})=>{
+    const calls=await mockSales(page);
+    await page.emulateMedia({reducedMotion:'no-preference'});
+    await page.goto('/sales/mobile');
+    const card=page.locator('.metrics').getByRole('button',{name:/^Чеки/});
+    const dialog=page.locator('#details');
+    const partial=await card.evaluate(button=>{
+      button.click();
+      const dlg=document.getElementById('details');
+      const animation=dlg.getAnimations().find(a=>a.animationName==='sales-dialog-in');
+      animation.pause();animation.currentTime=70;
+      const opacity=Number(getComputedStyle(dlg).opacity);
+      const close=dlg.querySelector('[data-close]');
+      close.click();close.click();
+      return opacity;
+    });
+    expect(partial).toBeGreaterThan(0);
+    expect(partial).toBeLessThan(1);
+    await expect(dialog).toBeHidden();
+    const exit=await dialog.evaluate(d=>[Number(d.style.getPropertyValue('--exit-alpha')),parseFloat(d.style.getPropertyValue('--exit-duration'))]);
+    expect(exit[0]).toBeCloseTo(partial,2);
+    expect(exit[1]).toBe(Math.round(260*partial));
+    await expect(page.locator('nav [aria-current=page]')).toHaveText('Сводка');
+    await page.emulateMedia({reducedMotion:'reduce'});
+    await card.tap();
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toHaveCSS('animation-name','none');
+    await expect(dialog).toHaveCSS('transform','none');
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    expect(calls).toHaveLength(1);
+  });
+
   test('each comparison action, channel with no data, close, and retry',async ({page})=>{
     const calls=await mockSales(page);let fail=true;
     await page.route('**/api/portal/sales/overview',route=>{

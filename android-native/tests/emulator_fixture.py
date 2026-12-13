@@ -24,6 +24,7 @@ class Fixture(BaseHTTPRequestHandler):
     token = None
     session_ttl = 43200
     workspace_mode = 200
+    daily_case = 'normal'
     workspace_calls = 0
     refresh_calls = 0
     many_restaurants = False
@@ -57,6 +58,9 @@ class Fixture(BaseHTTPRequestHandler):
             server.workspace_calls += 1
             if server.workspace_mode in (401,403):
                 self.send(server.workspace_mode, {'error': 'fixture_access_denied'})
+                return
+            if server.daily_case == 'legacy':
+                self.send(200, {'name': 'Демо', 'role': 'owner', 'modules': ['sales']})
                 return
             self.send(200, {'name': 'Демо', 'role': 'manager' if server.orders_enabled else 'hr',
                 'modules': ['sales','orders'] if server.orders_enabled else ['sales'], 'home': {
@@ -112,6 +116,18 @@ class Fixture(BaseHTTPRequestHandler):
             self.send(200, {'restaurants': PEERS})
         elif command == 'sales/overview':
             day = datetime.datetime.now(ZoneInfo('Europe/Moscow')).date().isoformat()
+            case = server.daily_case
+            if case in ('empty', 'unknown', 'stale', 'discount') and payload.get('period') == '1d':
+                stamp = (datetime.date.fromisoformat(day) - datetime.timedelta(days=1)).isoformat() if case == 'stale' else day
+                value = None if case == 'unknown' else 99800 if case == 'stale' else 0
+                live = {'date': stamp, 'loaded_at': '00:13', 'turnover': value, 'closed_revision': case}
+                if case == 'empty':
+                    live['confirmed_empty'] = True
+                self.send(200, {'has_data': value is not None, 'date_from': stamp, 'date_to': stamp,
+                    'turnover': value, 'cutoff_hour': 0, 'live_today': live, 'discount_month': {'current': .048},
+                    'metrics': {'checks': None if value is None else 1 if case == 'discount' else 0,
+                        'discount_share': None if value is None else .037 if case == 'discount' else 0}})
+                return
             if (payload or {}).get('mobile_refresh') is True:
                 assert payload.get('period') == '1d' and payload.get('mobile_summary') is True, payload
                 type(self).refresh_calls += 1
@@ -148,8 +164,8 @@ class Fixture(BaseHTTPRequestHandler):
                             'previous_date_from': prior, 'previous_date_to': prior,
                             'discount_month': {'current': .043, 'previous': .021, 'matched': 14, 'total': 15, 'restaurants': points,
                                 'start': day, 'end': day, 'previous_start': prior, 'previous_end': prior},
-                            'previous_metrics': {'checks': 19, 'avg_check': 2789},
-                            'metrics': {'checks': 20, 'avg_check': 3100}})
+                            'previous_metrics': {'checks': 19, 'avg_check': 2789, 'discount_share': .012},
+                            'metrics': {'checks': 20, 'avg_check': 3100, 'discount_share': .034}})
         elif command == 'sales/plans':
             restaurant = PEERS[0]
             if type(self).perf:
@@ -188,6 +204,12 @@ class Fixture(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlparse(self.path).path
+        if path.startswith('/__fixture_daily_'):
+            case = path.removeprefix('/__fixture_daily_')
+            assert case in ('normal','legacy','empty','unknown','discount','stale')
+            type(self).daily_case = case
+            self.send(200, {'case': case})
+            return
         if path.startswith('/__fixture_rating_status_'):
             mode = int(path.removeprefix('/__fixture_rating_status_'))
             assert mode in (200,401,403)
@@ -575,6 +597,34 @@ def run_ui(adb, normal_dock=False):
         snapshot('android-390-wokker-profile'); tap('Главная'); lookup('Разделы')
         print('PASS: native Home entitlement tiles, no name until Profile, scoped Restaurants, one News preview and exit in Profile')
         sign_out()
+        def daily(case):
+            with urlopen(f'http://127.0.0.1:{PORT}/__fixture_daily_{case}', timeout=2) as response:
+                assert json.load(response)['case'] == case
+        daily('legacy'); sign_in('fixture12'); lookup('Sales')
+        lookup('Сервер пока не передал полный список разделов.')
+        assert not any(n.get(key) in ('Рестораны','Заказы','Моя команда','Админ-панель')
+                       for n in nodes() for key in ('text','content-desc'))
+        snapshot('android-390-legacy-owner'); sign_out()
+        print('PASS: legacy owner with Sales only has no invented directory or Admin route')
+        for case in ('empty','unknown','stale','discount'):
+            daily(case); sign_in('fixture12'); tap('Sales'); lookup('Сегодня')
+            if case == 'empty':
+                lookup('0,00 ₽'); lookup('0'); lookup('0%')
+            elif case == 'discount':
+                lookup('3,7%')
+            else:
+                lookup('Нет данных')
+            visible = {re.sub(r'\s+', '', n.get('text','')) for n in nodes()}
+            assert not {'4,8%', '99800₽'} & visible, (case, visible)
+            if case in ('unknown','stale'):
+                assert not {'0,00₽', '0%', '0₽'} & visible, (case, visible)
+            snapshot('android-390-today-' + case)
+            if case == 'empty':
+                tap('Вчера'); amount(62000); lookup('4,3%')
+                tap('Сегодня'); lookup('0,00 ₽')
+            shell('input','keyevent','4'); lookup('Разделы'); sign_out()
+            print('PASS: native Today KPI', case)
+        daily('normal')
         assert fixture('on_full') == {'ok': True}
         sign_in('fixture12')
         # Only the one default Rating and restaurant-directory read start on the authorized portal.
@@ -844,7 +894,8 @@ def run_ui(adb, normal_dock=False):
     if real:
         tap('Рестораны'); lookup('Точка А')
         assert all(n.get('text') not in ('Точка Б','Точка закрыта','Офис') for n in nodes())
-        tap('Главная'); lookup('Новости Wokker'); lookup('Только для точки А')
+        tap('Главная'); lookup('Новости Wokker',scroll_login=True); lookup('Только для точки А',scroll_login=True)
+        tap('Профиль'); tap('Главная')
     tap('Sales'); dock('Сводка'); sales_filters('Сегодня')
     if real:
         tap('Вчера')
@@ -969,8 +1020,28 @@ def run_ui(adb, normal_dock=False):
         sign_in('dem02')
         lookup('Библиотека стандартов')
         assert all(n.get('text') not in ('Sales','Админ-панель','Моя команда','Заказы','Только для точки А') for n in nodes())
-        lookup('Общая опубликованная новость')
+        lookup('Общая опубликованная новость',scroll_login=True)
         sign_out()
+        sign_in('dem03'); lookup('Sales'); lookup('Рестораны')
+        assert not any(n.get(key) in ('Админ-панель','Администрирование') for n in nodes()
+                       for key in ('text','content-desc'))
+        assert lookup('Заказы').get('clickable') == 'false'
+        tap('Рестораны'); lookup('Точка А'); lookup('Точка Б')
+        assert not any(n.get('text') in ('Офис','Точка закрыта') for n in nodes())
+        tap('Главная'); lookup('Sales'); sign_out()
+        print('PASS: owner login with real workspace, scoped directory and no Android Admin route')
+        sign_in('dem04'); tap('Заказы'); lookup('Пока нет заказов'); tap('Создать заказ')
+        lookup('Выбрать ресторан'); lookup('Ресторан Икс'); lookup('Ресторан Игрек')
+        assert not any(n.get('text') in ('Точка Б','Точка закрыта','Офис') for n in nodes())
+        tap('Ресторан Игрек'); tap('Изменить дату поставки'); tap('Выбрать дату')
+        tap('Выбрать поставщика'); tap('Демо поставщик'); tap('Создать')
+        lookup('кг',scroll_login=True); tap('Количество: Рис',scroll_login=True)
+        shell('input','text','2'); shell('input','keyevent','4')
+        tap('Передать заказ'); lookup('Передать заказ?'); tap('Передать заказ')
+        lookup('Заказ передан на согласование'); lookup('Демо поставщик',scroll_login=True)
+        lookup('На согласовании',scroll_login=True)
+        tap('На портал'); lookup('Разделы'); sign_out()
+        print('PASS: native manager, two assigned sites, real PostgreSQL catalog, date, kg, submit and history')
     print('PASS: Android 35, 320dp / 150% font scale:', 'real API + PostgreSQL' if real else 'mock API')
 
 if __name__ == '__main__':

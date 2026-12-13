@@ -8,7 +8,17 @@ tools="${ANDROID_BUILD_TOOLS:-$sdk/build-tools/35.0.0}"
 export PATH="${JAVA_HOME:+$JAVA_HOME/bin:}$PATH"
 mkdir -p build/classes build/dex
 "$tools/aapt2" compile --dir res -o build/res.zip
-"$tools/aapt2" link -I "$platform" --manifest AndroidManifest.xml --java build -o build/base.apk build/res.zip
+version=()
+if [[ -n "${WOKKER_ANDROID_VERSION_CODE:-}" || -n "${WOKKER_ANDROID_VERSION_NAME:-}" ]]; then
+  [[ "${WOKKER_ANDROID_VERSION_CODE:-}" =~ ^[1-9][0-9]{0,9}$ ]] &&
+    (( WOKKER_ANDROID_VERSION_CODE <= 2100000000 )) &&
+    [[ "${WOKKER_ANDROID_VERSION_NAME:-}" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][A-Za-z0-9.-]+)?$ ]] || {
+    echo 'Укажите корректные WOKKER_ANDROID_VERSION_CODE и WOKKER_ANDROID_VERSION_NAME вместе.' >&2
+    exit 1
+  }
+  version=(--replace-version --version-code "$WOKKER_ANDROID_VERSION_CODE" --version-name "$WOKKER_ANDROID_VERSION_NAME")
+fi
+"$tools/aapt2" link "${version[@]}" -I "$platform" --manifest AndroidManifest.xml --java build -o build/base.apk build/res.zip
 javac --release 8 -encoding UTF-8 -classpath "$platform" -d build/classes $(find src build/ru -name '*.java')
 jar cf build/classes.jar -C build/classes .
 "$tools/d8" --min-api 26 --lib "$platform" --output build/dex build/classes.jar

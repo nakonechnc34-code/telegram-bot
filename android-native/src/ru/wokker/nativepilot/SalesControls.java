@@ -2,6 +2,7 @@ package ru.wokker.nativepilot;
 
 import android.content.Context;
 import android.graphics.Color;
+import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
@@ -77,9 +78,20 @@ final class SalesControls {
         view.setAlpha(1f);
         return view;
     }
-    void hourSelection(TextView view,boolean selected){
+    void hourSelection(TextView view,boolean selected,boolean animate){
+        boolean last=view.isSelected();
         view.setSelected(selected);view.setTextColor(selected?BRAND:MUTED);
-        state(view,selected?SOFT:0xffeff3f8,0,7);
+        if(!animate||last==selected||!motionEnabled()){
+            state(view,selected?SOFT:0xffeff3f8,0,7);return;
+        }
+        int start=last?SOFT:0xffeff3f8,end=selected?SOFT:0xffeff3f8;
+        android.animation.ValueAnimator color=android.animation.ValueAnimator.ofArgb(start,end);
+        color.setDuration(190);
+        color.addUpdateListener(t->{
+            if(view.isSelected()==selected)state(view,(int)t.getAnimatedValue(),0,7);
+            else t.cancel();
+        });
+        color.start();
     }
     TextView hour(String label,Runnable onClick){
         TextView view=action(label,11,MUTED,0xffeff3f8,0,7,onClick);
@@ -148,18 +160,93 @@ final class SalesControls {
             if(fraction<1)postInvalidateOnAnimation();
         }
     }
-    LinearLayout categories(String[] titles,int selected,IntConsumer change){
-        if(context.getResources().getConfiguration().screenWidthDp>=360&&
-                context.getResources().getConfiguration().fontScale<=1.2f)
-            return segments(titles,selected,false,change);
-        LinearLayout items=new LinearLayout(context);
-        items.setOrientation(LinearLayout.VERTICAL);
-        for(int start=0;start<titles.length;start+=2){
-            final int offset=start;
-            String[] pair=java.util.Arrays.copyOfRange(titles,start,Math.min(start+2,titles.length));
-            stack(items,segments(pair,selected-start,false,i->change.accept(offset+i)),start==0?0:dp(2));
+    /** State is owned by the screen, not an ephemeral view replaced after an API reply. */
+    static final class SwitchMotion {
+        private RectF from, visible;
+        private long started;
+        private int target=-1;
+        void select(int previous,int next){
+            if(previous==next)return;
+            from=visible==null||target!=previous?null:new RectF(visible);
+            target=next;started=android.os.SystemClock.uptimeMillis();
         }
-        return items;
+        void reset(){from=null;visible=null;started=0;target=-1;}
+        RectF frame(int selected,RectF end,boolean[] animate){
+            if(selected!=target){target=selected;from=null;}
+            float progress=from!=null&&motionEnabled()
+                ?Math.min(1,(android.os.SystemClock.uptimeMillis()-started)/(float)periodDuration()):1;
+            animate[0]=progress<1;
+            if(animate[0]){
+                float t=motionCurve().getInterpolation(progress);
+                visible=new RectF(from.left+(end.left-from.left)*t,from.top+(end.top-from.top)*t,
+                    from.right+(end.right-from.right)*t,from.bottom+(end.bottom-from.bottom)*t);
+            }else visible=new RectF(end);
+            return visible;
+        }
+    }
+    private final class SwitchTrack extends LinearLayout {
+        final boolean mix,plan;
+        final java.util.List<TextView> cells=new java.util.ArrayList<>();
+        final SwitchMotion motion;
+        final int selected;
+        final android.graphics.Paint painter=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        final android.graphics.Rect bounds=new android.graphics.Rect();
+        final boolean[] animate={false};
+        SwitchTrack(int selected,SwitchMotion motion,boolean mix,boolean plan){
+            super(context);this.selected=selected;this.motion=motion;this.mix=mix;this.plan=plan;
+            setClipChildren(false);
+        }
+        @Override protected void dispatchDraw(android.graphics.Canvas canvas){
+            if(selected>=0&&selected<cells.size()&&getWidth()>0){
+                TextView active=cells.get(selected);
+                bounds.set(0,0,active.getWidth(),active.getHeight());offsetDescendantRectToMyCoords(active,bounds);
+                if(mix)bounds.inset(0,dp(6));
+                RectF rect=motion.frame(selected,new RectF(bounds),animate);
+                float corner=dp(mix?18:plan?10:9);
+                if(!plan){
+                    painter.setColor(0x193b2626);canvas.save();canvas.translate(0,dp(1));
+                    canvas.drawRoundRect(rect,corner,corner,painter);canvas.restore();
+                }
+                painter.setColor(plan?SOFT:PAPER);canvas.drawRoundRect(rect,corner,corner,painter);
+                if(animate[0])postInvalidateOnAnimation();
+            }
+            super.dispatchDraw(canvas);
+        }
+    }
+    LinearLayout switching(String[] titles,int selected,boolean mix,SwitchMotion motion,IntConsumer change){
+        return switching(titles,selected,mix,false,false,motion,change);
+    }
+    LinearLayout categories(String[] titles,int selected,SwitchMotion motion,IntConsumer change){
+        boolean grid=context.getResources().getConfiguration().screenWidthDp<360||
+            context.getResources().getConfiguration().fontScale>1.2f;
+        return switching(titles,selected,false,false,grid,motion,change);
+    }
+    private LinearLayout switching(String[] titles,int selected,boolean mix,boolean plan,boolean grid,SwitchMotion motion,IntConsumer change){
+        SwitchTrack group=new SwitchTrack(selected,motion,mix,plan);
+        group.setGravity(Gravity.CENTER_VERTICAL);group.setBaselineAligned(false);
+        if(!plan)group.setBackground(inset(fill(mix?0xffeef0f4:0xffe8eef5,0,mix?20:12),mix?6:0));
+        group.setPadding(dp(mix?2:plan?0:3),dp(mix?2:plan?0:3),dp(mix?2:plan?0:3),dp(mix?2:plan?0:3));
+        if(grid)group.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout row=group;float width=context.getResources().getConfiguration().screenWidthDp;
+        for(int i=0;i<titles.length;i++){
+            if(grid&&i%2==0){
+                row=new LinearLayout(context);row.setGravity(Gravity.CENTER_VERTICAL);row.setBaselineAligned(false);
+                stack(group,row,i==0?0:dp(2));
+            }
+            int index=i;
+            boolean active=i==selected;
+            float size=mix?14f:plan?13.6f:Math.max(12f,Math.min(15f,width*.038f));
+            TextView t=text(titles[i],size,active?BRAND:mix?MUTED:INK,mix?700:650);
+            t.setPadding(dp(mix?5:plan?10:1),dp(plan?8:4),dp(mix?5:plan?10:1),dp(plan?8:4));
+            t.setMinHeight(dp(mix?40:44));
+            if(mix)t.setMaxLines(2);else if(!plan)fitSingleLine(t,size);
+            state(t,Color.TRANSPARENT,plan?0xffe8e8ed:0,mix?18:plan?10:9,mix?6:0);
+            button(t,active,()->{motion.select(selected,index);change.accept(index);});
+            LinearLayout.LayoutParams p=plan?new LinearLayout.LayoutParams(-2,-2):new LinearLayout.LayoutParams(0,-1,1);
+            if(row.getChildCount()>0)p.leftMargin=dp(mix?0:plan?6:2);
+            row.addView(t,p);group.cells.add(t);
+        }
+        return group;
     }
     LinearLayout filters(String restaurants,boolean busy,boolean custom,Runnable onRestaurants,Runnable onDates){
         LinearLayout row=new LinearLayout(context);row.setGravity(Gravity.CENTER_VERTICAL);row.setBaselineAligned(false);
@@ -185,15 +272,7 @@ final class SalesControls {
         t.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-2,-2);p.leftMargin=dp(6);view.addView(t,p);return view;
     }
-    LinearLayout plan(boolean hall,IntConsumer onSelect){
-        LinearLayout row=new LinearLayout(context);String[] titles={"Все каналы","Зал"};
-        for(int i=0;i<2;i++){
-            int index=i;boolean selected=hall==(i==1);
-            TextView t=text(titles[i],13.6f,selected?BRAND:INK,650);
-            t.setPadding(dp(10),dp(8),dp(10),dp(8));t.setMinHeight(dp(44));
-            state(t,selected?SOFT:0xfff4f4f6,selected?0xffe8cfd5:0xffe8e8ed,10);
-            button(t,selected,()->onSelect.accept(index));press(t);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-2,-2);
-            if(i>0)p.leftMargin=dp(6);row.addView(t,p);
-        }return row;
+    LinearLayout plan(boolean hall,SwitchMotion motion,IntConsumer select){
+        return switching(new String[]{"Все каналы","Зал"},hall?1:0,false,true,false,motion,select);
     }
 }

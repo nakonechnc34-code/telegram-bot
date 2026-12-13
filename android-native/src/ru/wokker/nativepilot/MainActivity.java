@@ -66,6 +66,9 @@ public final class MainActivity extends Activity {
     private FrameLayout salesFrame;
     private SalesDock salesDock;
     private int revision, tab, category=2;
+    private final SalesControls.SwitchMotion mixMotion=new SalesControls.SwitchMotion();
+    private final SalesControls.SwitchMotion planMotion=new SalesControls.SwitchMotion();
+    private final SalesControls.SwitchMotion ratingMotion=new SalesControls.SwitchMotion();
     private long salesPeriodStarted;
     private int salesPeriodTab=-1;
     private float salesPeriodStart=-1;
@@ -520,6 +523,7 @@ public final class MainActivity extends Activity {
         body.setFocusableInTouchMode(true);body.requestFocus();
         if(sales&&grant)salesPage(body);else{
             salesTransitionPending=false;salesContentStarted=0;
+            mixMotion.reset();planMotion.reset();ratingMotion.reset();
             homePage(body);
         }
         if(!status.isEmpty())label(body,status,14,9,false);
@@ -620,11 +624,11 @@ public final class MainActivity extends Activity {
         }),7);
         add(body,polished.filters((directoryRequestedTab==tab)?"Загружаем рестораны…":restaurantsLabel(),(directoryRequestedTab==tab),periods[tab].period==4,this::directory,this::dates),8);
         if(periods[tab].period==4)label(body,periods[tab].from.equals(periods[tab].to)?DATE.format(periods[tab].from):DATE.format(periods[tab].from)+" — "+DATE.format(periods[tab].to),12,5,false);
-        if(tab==1)add(body,polished.plan("hall".equals(kitchen),index->{
-            String next=index==1?"hall":"all";if(!next.equals(kitchen)){kitchen=next;loadReport();}
+        if(tab==1)add(body,polished.plan("hall".equals(kitchen),planMotion,index->{
+            String next=index==1?"hall":"all";if(!next.equals(kitchen)){kitchen=next;requestSalesTransition();loadReport(true);}
         }),6);
-        if(tab==2)add(body,polished.categories(PilotFilters.CATEGORIES,category,index->{
-            if(index!=category){category=index;loadReport();}
+        if(tab==2)add(body,polished.categories(PilotFilters.CATEGORIES,category,ratingMotion,index->{
+            if(index!=category){category=index;requestSalesTransition();loadReport(true);}
         }),7);
         LinearLayout panel=col();add(body,panel,0);
         if(busy){add(panel,new SalesLoading(this,tab,"Загружаем данные…"),9);animateSalesContent(panel,false);return;}
@@ -717,6 +721,7 @@ public final class MainActivity extends Activity {
         dialog.setOnDismissListener(ignored->{if(popup==dialog)popup=null;});
         dialog.show();
     }
+    SalesControls.SwitchMotion salesMixMotion(){return mixMotion;}
     void salesMixChanged(boolean checks){mixChecks=checks;}
     private void home(){if(sales){sales=false;workspace();}}
     @Override public void onBackPressed(){if(sales)home();else super.onBackPressed();}

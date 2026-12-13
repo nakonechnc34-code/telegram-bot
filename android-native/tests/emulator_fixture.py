@@ -272,6 +272,61 @@ def run_ui(adb, normal_dock=False):
         assert actions[0][1] == actions[1][1] and actions[0][3] == actions[1][3], actions
         assert bounds(lookup('Применить'))[1] - bounds(lookup('QA Север'))[3] < 30, 'Unused space under restaurant list'
 
+    def record_selection(from_label,to_label,pill):
+        # Record the rendered native surface (synthetic build only), not Accessibility's already final selected flag.
+        before, after = [bounds(lookup(item)) for item in (from_label,to_label)]
+        target_x, target_y = (after[0]+after[2])//2,(after[1]+after[3])//2
+        y = before[1]+7
+        remote='/data/local/tmp/wokker-animation-fixture.mp4'
+        shell('rm','-f',remote)
+        rec=sp.Popen([adb,'shell','screenrecord','--time-limit','2',remote],stdout=sp.DEVNULL,stderr=sp.PIPE)
+        try:
+            time.sleep(.65)
+            shell('input','tap',str(target_x),str(target_y))
+            _, errors=rec.communicate(timeout=10)
+            assert rec.returncode==0,errors
+            movie=sp.check_output([adb,'exec-out','cat',remote],timeout=10)
+        finally:
+            if rec.poll() is None: rec.kill()
+            shell('rm','-f',remote)
+        width=max(before[2],after[2]); left=min(before[0],after[0])
+        # Screenrecord rotation/resizing and codec color ranges are observed rather than assumed.
+        import tempfile
+        with tempfile.NamedTemporaryFile(suffix='.mp4') as file:
+            file.write(movie);file.flush()
+            frames=sp.check_output(['ffmpeg','-v','error','-i',file.name,'-vf',f'format=rgb24,crop={width-left}:1:{left}:{y}',
+                '-pix_fmt','rgb24','-f','rawvideo','-'],timeout=20)
+        stride=(width-left)*3
+        def match(r,g,b):
+            return min(r,g,b)>248 if pill=='period' else 240<=r<=255 and 221<=g<=244 and 226<=b<=248 and r-g>=6
+        series=[]
+        for i in range(0,len(frames)-stride+1,stride):
+            row=frames[i:i+stride]
+            hits=[left+x for x in range(width-left) if match(*row[3*x:3*x+3])]
+            if len(hits)>=20:series.append(sum(hits)/len(hits))
+        assert len(series)>=6,(from_label,'no readable frames',len(series))
+        start,finish=series[0],series[-1]
+        assert abs(start-(before[0]+before[2])/2)<13,(from_label,start,before)
+        assert abs(finish-target_x)<13,(to_label,finish,after)
+        low,high=sorted([start,finish])
+        middle={round(x) for x in series if low+10<x<high-10}
+        print(f'MOTION {pill}: {from_label} → {to_label}, {len(series)} readable frames, intermediate x={sorted(middle)}')
+        return middle
+
+    def motion_fixture():
+        shell('settings','put','global','animator_duration_scale','1')
+        try:
+            assert len(record_selection('Сегодня','Вчера','period'))>=2, 'No intermediate preset frames'
+            assert len(record_selection('Сводка','План','dock'))>=2, 'No intermediate dock frames'
+            shell('settings','put','global','animator_duration_scale','0')
+            time.sleep(.4)
+            assert not record_selection('План','Сводка','dock'), 'Dock moved under reduced motion'
+            assert not record_selection('Вчера','Сегодня','period'), 'Preset moved under reduced motion'
+            amount(63000)
+        finally:
+            shell('settings','put','global','animator_duration_scale','0')
+        print('PASS: intermediate rendered movement in period and dock; zero intermediate frames with reduced motion')
+
     def sales_filters(active):
         labels = ('Сегодня','Вчера','7 дней','30 дней')
         segments = [lookup(label) for label in labels]
@@ -415,6 +470,7 @@ def run_ui(adb, normal_dock=False):
         print('PASS: warming applies 401/403; logout discards a late directory response')
         # Activity is interrupted by launcher Home, not signed out by a network callback.
         sign_in('fixture12'); tap('Sales'); dock('Сводка')
+        motion_fixture()
         tap('Открыть график товарооборота'); lookup('Оборот нарастающим итогом')
         shell('input','keyevent','4'); dock('Сводка')
         shell('input','keyevent','3'); shell('am','start','-n','ru.wokker.nativepilot/.MainActivity')

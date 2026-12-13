@@ -66,6 +66,9 @@ public final class MainActivity extends Activity {
     private long salesPeriodStarted;
     private int salesPeriodTab=-1;
     private float salesPeriodStart=-1;
+    private boolean salesTransitionPending;
+    private long salesContentStarted;
+    private boolean salesContentHasReport;
     private JSONObject report;
     private AlertDialog popup;
     private Runnable pendingReply;
@@ -448,14 +451,17 @@ public final class MainActivity extends Activity {
         ScrollView root=new ScrollView(this);root.setBackgroundColor(PAPER);root.setFillViewport(true);
         LinearLayout body=col();body.setPadding(dp(16),dp(10),dp(16),dp(22));root.addView(body);
         body.setFocusableInTouchMode(true);body.requestFocus();
-        if(sales&&grant)salesPage(body);else homePage(body);
+        if(sales&&grant)salesPage(body);else{
+            salesTransitionPending=false;salesContentStarted=0;
+            homePage(body);
+        }
         if(!status.isEmpty())label(body,status,14,9,false);
         salesScrollView=sales&&grant?root:null;
         if(sales&&grant){
             if(salesFrame==null){
                 salesFrame=new FrameLayout(this);salesFrame.setBackgroundColor(PAPER);
                 salesFrame.addView(root,new FrameLayout.LayoutParams(-1,-1));
-                salesDock=new SalesDock(this,tab,index->{if(tab!=index){directoryRequestedTab=-1;tab=index;loadReport();}});
+                salesDock=new SalesDock(this,tab,index->{if(tab!=index){directoryRequestedTab=-1;tab=index;requestSalesTransition();loadReport();}});
                 FrameLayout.LayoutParams bottom=new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL);
                 bottom.setMargins(dp(12),0,dp(12),dp(2));salesFrame.addView(salesDock,bottom);
                 salesDock.addOnLayoutChangeListener((view,l,t,r,b,ol,ot,or,ob)->{
@@ -494,11 +500,31 @@ public final class MainActivity extends Activity {
                 .setPositiveButton("Выйти",(d,w)->logout()).create());
         }),12);
     }
+    // Only explicit controls request motion. Refreshes and fast replies continue the existing
+    // timeline rather than restarting it when render() replaces the report views.
+    private void requestSalesTransition(){
+        salesTransitionPending=true;salesContentStarted=0;salesContentHasReport=false;
+    }
+    private void animateSalesContent(LinearLayout panel,boolean hasReport){
+        if(!SalesControls.motionEnabled()){salesTransitionPending=false;salesContentStarted=0;return;}
+        long now=SystemClock.uptimeMillis(), duration=SalesControls.periodDuration();
+        if(salesTransitionPending&&(salesContentStarted==0||(!salesContentHasReport&&hasReport&&now-salesContentStarted>=duration))){
+            salesContentStarted=now;salesContentHasReport=hasReport;
+            if(hasReport)salesTransitionPending=false;
+        }else if(hasReport){salesContentHasReport=true;salesTransitionPending=false;}
+        if(salesContentStarted==0||now-salesContentStarted>=duration)return;
+        long remaining=duration-(now-salesContentStarted);
+        float fraction=SalesControls.motionCurve().getInterpolation(1f-remaining/(float)duration);
+        panel.setAlpha(.38f+.62f*fraction);panel.setTranslationY(dp(12)*(1f-fraction));
+        float durationScale=android.os.Build.VERSION.SDK_INT>=33?android.animation.ValueAnimator.getDurationScale():1f;
+        panel.animate().alpha(1).translationY(0).setDuration(Math.max(1,Math.round(remaining/Math.max(.01f,durationScale))))
+            .setInterpolator(SalesControls.motionCurve()).start();
+    }
     private void salesPage(LinearLayout body){
         label(body,"W | Sales",21,0,true);
         if(tab==3){LinearLayout item=card(WHITE);label(item,"Аккаунт",15,0,true);
             label(item,"Права и рестораны назначает администратор WOKKER.",13,7,false);
-            add(item,btn("Вернуться на портал",false,this::home),7);add(body,item,14);return;}
+            add(item,btn("Вернуться на портал",false,this::home),7);add(body,item,14);animateSalesContent(item,true);return;}
         SalesControls polished=new SalesControls(this);
         add(body,polished.periods(PilotFilters.PERIOD_LABELS,periods[tab].period,salesPeriodTab==tab?salesPeriodStart:-1,salesPeriodStarted,index->{
             if(periods[tab].period!=index){
@@ -506,9 +532,9 @@ public final class MainActivity extends Activity {
                 int from=periods[tab].period;
                 if(salesPeriodTab==tab&&salesPeriodStart>=0&&from<4&&now-salesPeriodStarted<SalesControls.periodDuration()&&android.animation.ValueAnimator.areAnimatorsEnabled()){
                     float elapsed=(now-salesPeriodStarted)/(float)SalesControls.periodDuration();
-                    salesPeriodStart+=(from-salesPeriodStart)*new android.view.animation.PathInterpolator(.22f,.71f,.24f,1f).getInterpolation(elapsed);
+                    salesPeriodStart+=(from-salesPeriodStart)*SalesControls.motionCurve().getInterpolation(elapsed);
                 }else salesPeriodStart=from<4?from:-1;
-                salesPeriodTab=tab;salesPeriodStarted=now;periods[tab].period=index;loadReport(true);
+                salesPeriodTab=tab;salesPeriodStarted=now;periods[tab].period=index;requestSalesTransition();loadReport(true);
             }
         }),7);
         add(body,polished.filters((directoryRequestedTab==tab)?"Загружаем рестораны…":restaurantsLabel(),(directoryRequestedTab==tab),periods[tab].period==4,this::directory,this::dates),8);
@@ -519,9 +545,11 @@ public final class MainActivity extends Activity {
         if(tab==2)add(body,polished.categories(PilotFilters.CATEGORIES,category,index->{
             if(index!=category){category=index;loadReport();}
         }),7);
-        if(busy){add(body,new SalesLoading(this,tab,"Загружаем данные…"),9);return;}
-        if(report==null){add(body,btn("Повторить загрузку",false,this::loadReport),8);return;}
-        if(tab==0)new SalesOverview(this,report,periods[0],!selected.isEmpty(),mixChecks).draw(body);else if(tab==1)plans(body);else rating(body);
+        LinearLayout panel=col();add(body,panel,0);
+        if(busy){add(panel,new SalesLoading(this,tab,"Загружаем данные…"),9);animateSalesContent(panel,false);return;}
+        if(report==null){add(panel,btn("Повторить загрузку",false,this::loadReport),8);animateSalesContent(panel,true);return;}
+        if(tab==0)new SalesOverview(this,report,periods[0],!selected.isEmpty(),mixChecks).draw(panel);else if(tab==1)plans(panel);else rating(panel);
+        animateSalesContent(panel,true);
     }
     private static List<JSONObject> rows(JSONArray a){
         List<JSONObject> result=new ArrayList<>();for(int i=0;i<a.length();i++){JSONObject row=a.optJSONObject(i);if(row!=null)result.add(row);}return result;

@@ -72,7 +72,27 @@ def _apply(actor, target, save=False, enabled=False, revision=None):
         return 200, {"enabled":row["grant"] is True, "revision":str(row["revision"])}
 
 
-@routes.post("/api/admin/mobile-medbook-grant/{operation:read|save}")
+def _aggregate(actor):
+    # All rows contribute to the preflight, including out-of-scope legacy keys.
+    # Return only two counts. Verify owner again in the same statement.
+    with get_conn() as db, db.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("SET TRANSACTION READ ONLY")
+        cur.execute("""SELECT counts.keys, counts.enabled
+                       FROM users actor
+                       CROSS JOIN LATERAL (
+                           SELECT count(*) FILTER (WHERE jsonb_typeof(permissions)='object' AND permissions ? %s) AS keys,
+                                  count(*) FILTER (WHERE permissions->%s='true'::jsonb) AS enabled
+                           FROM users
+                       ) counts
+                       WHERE actor.user_id=%s AND actor.is_super_admin IS TRUE
+                         AND NOT coalesce(actor.is_fired,false) AND length(actor.login)>0
+                         AND lower(btrim(regexp_replace(coalesce(actor.position,''), '\\s+', ' ', 'g'))) <> 'тайный гость'""",
+                    (_PERMISSION,_PERMISSION,actor))
+        row=cur.fetchone()
+    return (200,dict(row)) if row is not None else (403,{"error":"forbidden"})
+
+
+@routes.post("/api/admin/mobile-medbook-grant/{operation:read|save|diagnostics}")
 async def handle(request):
     if not management_enabled():
         return response({"error":"unavailable"},404)
@@ -82,13 +102,19 @@ async def handle(request):
     owner, error = await get_admin_user(request)
     if error or not owner or owner.get("is_super_admin") is not True:
         return response({"error":"forbidden"},403)
-    save = request.match_info["operation"] == "save"
+    operation = request.match_info["operation"]
+    save = operation == "save"
     if request.content_type != "application/json" or not 0 < (request.content_length or 0) <= 256:
         return response({"error":"invalid_request"},400)
     try:
         body = await request.json()
     except (ValueError, UnicodeError, RecursionError):
         return response({"error":"invalid_request"},400)
+    if operation == "diagnostics":
+        if body != {}:
+            return response({"error":"invalid_request"},400)
+        status, payload = await _run(_aggregate,owner["user_id"])
+        return response(payload,status)
     if (not isinstance(body,dict) or set(body) != ({"user_id","enabled","revision"} if save else {"user_id"})
             or type(body.get("user_id")) is not int or not 0 < body["user_id"] <= _MAX_SAFE_ID):
         return response({"error":"invalid_request"},400)

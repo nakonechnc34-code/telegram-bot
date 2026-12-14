@@ -160,3 +160,31 @@ def test_concurrent_same_revision_one_commit_then_conflict(grant_db):
     with grant_db() as db, db.cursor() as cur:
         cur.execute("SELECT count(*) FROM mobile_medbook_grant_audit")
         assert cur.fetchone()[0]==1
+
+
+def test_diagnostics_gate_and_no_identifiers(monkeypatch):
+    action = {"operation":"diagnostics"}
+    monkeypatch.delenv("WOKKER_MOBILE_MEDBOOK_GRANTS_ENABLED", raising=False)
+    assert call_http(monkeypatch, HEADERS, {}, user=OWNER, **action)[0].status == 404
+    monkeypatch.setenv("WOKKER_MOBILE_MEDBOOK_GRANTS_ENABLED","1")
+    monkeypatch.setenv("WOKKER_MOBILE_MEDBOOKS_ENABLED","0")
+    for headers, actor in ((HEADERS,{"user_id":2,"is_super_admin":False}),
+                           (HEADERS | {"Cookie":"__Host-wokker_portal=m."+"a"*43},OWNER),
+                           (HEADERS | {"Origin":"https://evil.invalid"},OWNER)):
+        result, run = call_http(monkeypatch,headers,{},user=actor,**action)
+        assert result.status == 403 and not run.called
+    result, run = call_http(monkeypatch,HEADERS,{"user_id":1},user=OWNER,**action)
+    assert result.status == 400 and not run.called
+    result, run = call_http(monkeypatch,HEADERS,{},user=OWNER,**action)
+    assert result.status == 200 and run.await_args.args == (grants._aggregate,1)
+
+
+def test_diagnostics_counts_strict_legacy_values_and_does_not_mutate(grant_db):
+    with grant_db() as db, db.cursor() as cur:
+        cur.execute("""UPDATE users SET permissions='{"mobile_medbooks_network":true}' WHERE user_id=4;
+                       UPDATE users SET permissions='{"mobile_medbooks_network":"true"}' WHERE user_id=7;""")
+    assert grants._aggregate(1) == (200,{"keys":2,"enabled":1})
+    assert grants._aggregate(2) == (403,{"error":"forbidden"})
+    with grant_db() as db, db.cursor() as cur:
+        cur.execute("SELECT count(*) FROM mobile_medbook_grant_audit")
+        assert cur.fetchone()[0] == 0

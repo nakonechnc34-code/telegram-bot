@@ -353,16 +353,17 @@ body[data-portal-control-context] .self-start-entry{
   box-shadow:0 6px 12px -9px #8302217d;color:white
 }
 body[data-portal-control-context] .self-start-entry .primary{
-  display:flex;flex-direction:row-reverse;justify-content:flex-end;align-items:flex-start;gap:9px;
-  min-height:69px;margin:0;padding:13px 15px 26px;border:0;border-radius:16px;
-  font-size:1.04rem;line-height:1.16;font-weight:770;
+  display:flex;justify-content:flex-start;align-items:center;gap:9px;
+  min-height:67px;margin:0;padding:11px 15px;border:0;border-radius:16px;
+  font-size:1.04rem;line-height:1.19;font-weight:770;
 }
 body[data-portal-control-context] .self-start-entry .control-start-mark{
   pointer-events:none;align-self:center;display:grid;place-items:center;min-width:23px;margin-top:3px;
   font-size:1.45rem;font-weight:430;line-height:1.15
 }
+body[data-portal-control-context] .self-start-entry .control-entry-copy{display:grid;gap:3px;min-width:0;overflow-wrap:normal}
 body[data-portal-control-context] .self-start-entry .control-entry-caption{
-  position:absolute;pointer-events:none;left:47px;bottom:9px;color:#ffe9ef;font-size:.73rem;font-weight:630;line-height:1.2
+  color:#ffe9ef;font-size:.73rem;font-weight:630;line-height:1.2
 }
 body[data-portal-control-context] .self-start-entry .primary:focus-visible{outline-offset:-4px;outline-color:white}
 body[data-portal-control-context] .self-start-entry .primary:active{transform:none;background:#9c0d2b}
@@ -460,6 +461,7 @@ body[data-portal-control-context] .control-task-ledger .check-card-top{gap:4px 8
 body[data-portal-control-context] .control-task-ledger .check-card-top .tag{
   font-size:.7rem;line-height:1.16;padding:4px 7px
 }
+body[data-portal-control-context] .control-task-ledger .task-overdue{border-left:0;background:transparent}
 body[data-portal-control-context] .control-task-ledger .task-overdue>p:first-of-type{color:#a01333;font-weight:650}
 body[data-portal-control-context] .control-task-evidence summary{
   display:flex;align-items:center;min-height:44px;list-style:none;cursor:pointer;
@@ -543,4 +545,20 @@ body[data-portal-control-context] .control-review-report .report-question{paddin
 @media (prefers-reduced-motion:no-preference){
  body[data-portal-control-context] .control-task-ledger,
  body[data-portal-control-context] .audit-history-view .audit-history{animation:control-portal-in .145s var(--control-pop) both}
+}
+
+body[data-portal-control-context] .control-task-submit{
+ margin:1px 0 0;padding:0 8px;border-radius:9px;background:#f3f5f8
+}
+body[data-portal-control-context] .control-task-submit>summary{
+ min-height:44px;display:flex;align-items:center;color:#283348;font-weight:735;font-size:.80rem;cursor:pointer;list-style:none;
+}
+body[data-portal-control-context] .control-task-submit>summary::before{content:'+';display:inline-grid;place-items:center;min-width:15px;margin-right:5px}
+body[data-portal-control-context] .control-task-submit[open]>summary::before{content:'−'}
+body[data-portal-control-context] .control-task-submit[open]{padding-bottom:8px}
+@media (max-width:350px){
+ body[data-portal-control-context] .self-start-entry .primary{font-size:.94rem;padding-inline:12px}
+ body[data-portal-control-context] .control-results-title h2{font-size:1rem;overflow-wrap:normal;white-space:nowrap}
+ body[data-portal-control-context] .control-results-filter>summary{padding-left:0}
+ body[data-portal-control-context] .control-task-modes button{padding-inline:6px}
 }

@@ -198,6 +198,7 @@ for(const width of [390,320])test('Wokker iPhone portal Control: pick, conduct, 
    await expect(reviewed.getByText(/Отправлено ·/)).toBeVisible();
    await page.getByRole('button',{name:'Взять в работу',exact:true}).click();
    const startedTask=page.locator('article').filter({has:page.getByRole('heading',{name:'Обновить маркировку заготовок'})});
+   await startedTask.getByText('Подтвердить исправление',{exact:true}).click();
    await expect(startedTask.getByRole('button',{name:'Отправить на проверку',exact:true})).toBeVisible();
  }
  await dock.getByRole('button',{name:'Аудиты'}).click();

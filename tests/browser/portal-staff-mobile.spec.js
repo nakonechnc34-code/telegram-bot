@@ -85,7 +85,7 @@ async function liveHome(page, role='territory_manager'){
   const date=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Moscow'});
   const day=date.format(new Date()),prior=date.format(new Date(Date.now()-7*86400000));
   await page.route(url=>url.pathname==='/mobile',r=>r.fulfill({path:path.join(frontend,'portal-mobile.html')}));
-  await page.route('**/api/portal/**',r=>{
+  await page.route('**/api/portal/**',async r=>{
     const route=new URL(r.request().url()).pathname.split('/api/portal/')[1];
     paths.push(route);
     const send=json=>r.fulfill({json});
@@ -112,8 +112,9 @@ async function liveHome(page, role='territory_manager'){
       territory:role==='territory_manager'?[{key:'test',name:'Тестовая точка'}]:[],
       supplier_access:[],suppliers:[],configure:role==='owner',can_route:true}});
     if(route==='orders/history')return send({data:{orders:[{status:'submitted'}],next_offset:25}});
-    if(route==='sales/overview'){
-      expect(body).toEqual({period:'1d',channel:'all',mobile_summary:true});
+    if(route==='sales/home-preview'){
+      expect(body).toEqual({});
+      if(mode==='slow')await new Promise(resolve=>setTimeout(resolve,2000));
       if(mode==='offline')return r.fulfill({status:503,json:{}});
       if(mode==='empty'||mode==='unknown'){
         const known=mode==='empty';
@@ -186,7 +187,7 @@ for(const width of [320,390])test('live portal amount, closed comparison and per
     expect(positions.chart.width).toBeGreaterThan(240);
     expect(b.y).toBeGreaterThan(a.y);
   }
-  expect(fixture.paths.filter(p=>p==='sales/overview')).toHaveLength(1);
+  expect(fixture.paths.filter(p=>p==='sales/home-preview')).toHaveLength(1);
   const opening=page.waitForRequest(r=>r.url().endsWith('/api/portal/launch'));
   await sales.click();
   const request=await opening;
@@ -210,7 +211,7 @@ test('no home request for disabled manager Sales or guest team and ordinary chec
   await page.goto('/mobile');
   await expect(page.locator('button[data-module=sales]')).toBeDisabled();
   await expect(page.getByText('1+ на согласовании')).toBeVisible();
-  expect(staff.paths.includes('sales/overview')).toBe(false);
+  expect(staff.paths.some(p=>p.startsWith('sales/'))).toBe(false);
   await page.unrouteAll({behavior:'wait'});
   const guest=await liveHome(page,'secret_guest');
   await page.goto('/mobile');
@@ -251,4 +252,16 @@ test('HR mobile home never shows an Orders link or requests Orders without the s
   await expect(page.locator('a[data-module=sales]')).toBeVisible();
   await expect(page.locator('[data-module=orders]')).toHaveCount(0);
   expect(fixture.paths.some(p=>p.startsWith('orders/'))).toBe(false);
+});
+
+test('a slow Sales preview does not delay portal navigation',async({page})=>{
+  const fixture=await liveHome(page,'hr');
+  fixture.setMode('slow');
+  await page.goto('/mobile');
+  await expect(page.getByRole('link',{name:'Рестораны',exact:true})).toBeVisible();
+  await expect(page.getByRole('link',{name:'Wokker Control',exact:true})).toBeVisible();
+  await expect(page.locator('#home-today')).toHaveAttribute('aria-busy','true');
+  await expect(page.locator('#home-today')).toContainText('63 000 ₽');
+  expect(fixture.paths.filter(p=>p==='sales/home-preview')).toHaveLength(1);
+  expect(fixture.paths.includes('sales/overview')).toBe(false);
 });

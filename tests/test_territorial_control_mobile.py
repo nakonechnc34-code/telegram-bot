@@ -1,0 +1,98 @@
+"""Mobile territorial Control opens once through portal and stays read-only."""
+import asyncio
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+
+from routes import portal_control, portal_control_mobile, portal_launch, portal_session
+from routes.control import control_user
+from routes.portal_pilot import register_portal_pilot
+
+
+def test_territorial_mobile_control_no_legacy_grant_and_no_author(monkeypatch):
+    for key, value in {"WOKKER_PORTAL_PILOT": "1", "WOKKER_PORTAL_PRIMARY": "1",
+                       "WOKKER_PORTAL_SESSION_SECRET": "8f" * 32}.items():
+        monkeypatch.setenv(key, value)
+    from routes import portal_pilot
+    roles = {"a": "Территориальный управляющий", "b": "Управляющий сменой",
+             "c": "Сотрудник", "d": "Тайный гость"}
+    accounts = {letter: {"user_id": 41+i, "position": position, "permissions": {},
+                         "is_super_admin": False, "is_admin": False}
+                for i, (letter, position) in enumerate(roles.items())}
+
+    async def current(request):
+        token = request.cookies.get(portal_session.PORTAL_COOKIE_NAME, "")
+        return accounts.get(token[-1:])
+
+    for owner in (portal_control, portal_control_mobile, portal_launch, portal_pilot):
+        monkeypatch.setattr(owner, "get_portal_session_user", current)
+
+    class Conn:
+        async def fetch(self, query, *args):
+            assert args[0] is None, "Network read must not constrain territory_manager_id"
+            assert "guest_id IS NULL" in query
+            return [{"id": 17, "report_state": "active", "restaurant_name": "Другая территория",
+                     "title": "Проверка", "category": "audit", "score": 99,
+                     "completed_at": None, "due_at": None, "created_by": "DO NOT EXPOSE"}]
+
+    @asynccontextmanager
+    async def connection():
+        yield Conn()
+
+    monkeypatch.setattr(portal_control.db, "get_pool",
+                        lambda _: type("Pool", (), {"acquire": staticmethod(connection)})())
+
+    def headers(letter="a", *, mobile=True, ticket=None):
+        token = ("m." if mobile else "") + letter * 43
+        cookie = f"{portal_session.PORTAL_COOKIE_NAME}={token}"
+        if ticket:
+            cookie += f"; {portal_launch._COOKIE}={ticket}"
+        return {"Host": portal_session.PORTAL_HOST, "Origin": portal_session.PORTAL_ORIGIN,
+                "Sec-Fetch-Site": "same-origin", "Cookie": cookie,
+                "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)" if mobile else "Mozilla/5.0"}
+
+    async def scenario():
+        app = web.Application(middlewares=[portal_launch.browser_portal_gate])
+        app.router.add_post("/api/portal/launch", portal_launch.launch_module)
+        assert register_portal_pilot(app, Path("frontend").resolve())
+
+        async def raw(request):
+            return web.Response(status=200 if await control_user(request) else 403)
+
+        app.router.add_post("/api/control/checks/self-start", raw)
+        async with TestClient(TestServer(app)) as client:
+            work = await client.get("/api/portal/mobile/workspace", headers=headers())
+            assert work.status == 200
+            data = await work.json()
+            assert data["control_mobile"] == data["connected_modules"]["control"] == "/mobile/control"
+            assert "admin" not in data["connected_modules"]
+            boot = await client.get("/mobile", headers=headers())
+            assert boot.status == 200 and "/mobile/control" in await boot.text()
+
+            accepted = await client.post("/api/portal/launch", data={"destination": "/mobile/control"},
+                                         headers=headers(), allow_redirects=False)
+            assert accepted.headers["Location"] == "/mobile/control"
+            ticket = accepted.cookies[portal_launch._COOKIE].value
+            opened = await client.get("/mobile/control", headers=headers(ticket=ticket), allow_redirects=False)
+            body = await opened.text()
+            assert opened.status == 200 and 'href="/mobile"' in body
+            assert 'id="login"' not in body and portal_control_mobile.COOKIE not in opened.cookies
+
+            items = await client.post("/api/portal/control/registry", headers=headers(), json={"mode": "completed"})
+            assert items.status == 200 and "Другая территория" == (await items.json())["checks"][0]["restaurant"]
+            assert "DO NOT EXPOSE" not in await items.text() and "created_by" not in await items.text()
+            denied = await client.post("/api/portal/control/registry", headers=headers(mobile=False), json={})
+            assert denied.status == 403
+            attempt = {**headers(), "X-Wokker-Portal": "control-mobile", "X-Wokker-Control-Context": "1"*32}
+            no_write = await client.post("/api/control/checks/self-start", headers=attempt, json={})
+            assert no_write.status == 403
+            for role in ("b", "c", "d"):
+                rejected = await client.post("/api/portal/launch", data={"destination": "/mobile/control"},
+                                            headers=headers(role), allow_redirects=False)
+                assert rejected.headers["Location"] != "/mobile/control"
+                deny_read = await client.post("/api/portal/control/registry", headers=headers(role), json={})
+                assert deny_read.status == 403
+
+    asyncio.run(scenario())

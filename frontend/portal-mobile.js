@@ -86,7 +86,10 @@ function showLogin(message = "") {
 }
 function targetFor(key, user, grants) {
   const [, path, mobile] = byKey[key];
-  if (key === "control") return user.control_mobile === mobile ? mobile : null;
+  if (key === "control") {
+    if (user.control_mobile === "/mobile/control") return "/mobile/control";
+    return user.control_mobile === mobile ? mobile : null;
+  }
   if (key !== "sales" && key !== "orders") return null;
   return grants[key] === path ? mobile || path : null;
 }
@@ -146,7 +149,18 @@ function draw(user, current) {
   for (const key of displayOrder) {
     const target = targetFor(key, user, grants);
     if (closed.has(key)) node("sections").append(preview(key));
-    else if (target) node("sections").append(link(key, target, "tile"));
+    else if (target) {
+      const tile = link(key, target, "tile");
+      if (target === "/mobile/control") {
+        const description = document.createElement("small");
+        description.id = "control-mode";
+        description.textContent = "Проверки и отчёты · Просмотр";
+        tile.setAttribute("aria-label", byKey.control[0]);
+        tile.setAttribute("aria-describedby", description.id);
+        tile.append(description);
+      }
+      node("sections").append(tile);
+    }
   }
   const firstPreview = node("sections").querySelector("button.unavailable");
   if (firstPreview) {

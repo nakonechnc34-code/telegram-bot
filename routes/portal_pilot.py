@@ -6,7 +6,10 @@ from aiohttp import web
 
 from routes.portal_access import role_for
 from routes.portal_academy import PREFIX as ACADEMY_PATH, register_academy
-from routes.portal_control import PREFIX as CONTROL_PATH, control_scope, register_control
+from routes.portal_control import (
+    PREFIX as CONTROL_PATH, MOBILE_REPORTS_PATH, control_scope,
+    mobile_reports_preview_enabled, register_control,
+)
 from routes.portal_orders import PREFIX as ORDERS_PATH, orders_role_allowed, register_orders
 from routes.portal_sales import PREFIX as SALES_PATH, register_sales, sales_allowed
 from routes.portal_schedule import PREFIX as SCHEDULE_PATH, register_schedule, schedule_allowed, primary_shift_manager
@@ -158,7 +161,9 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
             from routes.portal_original import original_links
             connected = original_links(user, connected)
             if "control" in modules and control_allowed(user) and not is_mystery_guest(user):
-                mobile_link = {"control_mobile": "/control/mobile"}
+                mobile_link = {"control_mobile": (
+                    MOBILE_REPORTS_PATH if mobile and mobile_reports_preview_enabled() else "/control/mobile"
+                )}
         if mobile:
             connected.pop("admin", None)
         return web.json_response({

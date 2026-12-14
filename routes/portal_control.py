@@ -1,5 +1,6 @@
 """Registry and completed ordinary audits in the opt-in corporate portal."""
 import json
+import os
 
 from aiohttp import web
 
@@ -8,12 +9,19 @@ from routes.control import (
     control_allowed, control_network_view, control_permission, is_mystery_guest, report_sections,
 )
 from routes.portal_access import role_for
-from routes.portal_session import get_portal_session_user, is_portal_host
+from routes.portal_session import get_portal_session_user, is_mobile_portal_session, is_portal_host
 from utils.portal_policy import Role, Scope, action_scope
 from utils.sales_restaurant_status import active_sql
 
 PREFIX = "/portal-pilot/control"
 API = "/api/portal/control"
+MOBILE_REPORTS_PATH = "/mobile/control"
+
+
+def mobile_reports_preview_enabled():
+    # Standalone test candidate; do not replace the live full Control module.
+    return os.getenv("WOKKER_MOBILE_CONTROL_REPORTS_PREVIEW") == "1"
+
 _HEADERS = {
     "Cache-Control": "no-store",
     "Referrer-Policy": "no-referrer",
@@ -118,6 +126,28 @@ def register_control(app, frontend):
         return web.Response(body=(frontend / "portal-control.html").read_bytes(),
                             content_type="text/html", charset="utf-8", headers=_HEADERS)
 
+    async def mobile_reports(request):
+        if not mobile_reports_preview_enabled() or not is_portal_host(request):
+            return web.Response(status=404, headers=_HEADERS)
+        if not is_mobile_portal_session(request) or not request.get("portal_module_launch"):
+            return web.Response(status=303, headers={**_HEADERS, "Location": "/mobile"})
+        if control_scope(await get_portal_session_user(request)) not in {Scope.TERRITORY, Scope.NETWORK}:
+            return web.Response(status=303, headers={**_HEADERS, "Location": "/mobile"})
+        # The existing registry, not the legacy bearer/login shell. Scope and
+        # report redaction are enforced by the same API as before.
+        raw = (frontend / "portal-control.html").read_text(encoding="utf-8").replace(
+            '<body>', '<body data-control-mobile-reports>', 1,
+        ).replace(
+            'href="/portal-pilot" aria-label="На главную портала"><b>W</b> WOKKER',
+            'href="/mobile" aria-label="Вернуться на портал"><b>W</b> На портал', 1,
+        ).replace(
+            'id="leave" type="button"', 'id="leave" type="button" hidden', 1,
+        ).replace(
+            '<p>Обычные проверки и результаты · Только просмотр</p>',
+            '<p>Только просмотр проверок и отчётов. Начать проверку в этом режиме нельзя.</p>', 1,
+        )
+        return web.Response(text=raw, content_type="text/html", headers=_HEADERS)
+
     async def action(request):
         user = await get_portal_session_user(request)
         if user is None:
@@ -138,4 +168,5 @@ def register_control(app, frontend):
             return _response({"error": "Проверь данные запроса."}, 400)
 
     app.router.add_get(PREFIX, page)
+    app.router.add_get(MOBILE_REPORTS_PATH, mobile_reports)
     app.router.add_post(API + "/{operation:registry|report}", action)

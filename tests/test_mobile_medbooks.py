@@ -20,9 +20,9 @@ def user(position="Специалист по стандартам", **more):
     ("Специалист по стандартам",False,{"control_view_all":True,"medbook_edit":True},None),
     ("Специалист по стандартам",False,{"mobile_medbooks_network":"true"},None),
     ("Территориальный управляющий",True,{},"territory_read"),
-    ("HR",True,{},"network_read"),
-    ("Руководитель проекта",True,{},"network_read"),
-    ("Администратор",True,{"medbook_edit":True},"network_read"),
+    ("HR",False,{},"network_read"),
+    ("Руководитель проекта",False,{},"network_read"),
+    ("Администратор",True,{"medbook_edit":True},None),
     ("Администратор",True,{"admin_access":True},None),
     ("Территориальный помощник",False,{},None),
     ("Аудитор",True,{"medbook_edit":True},None),
@@ -69,7 +69,9 @@ def test_service_writes_only_one_key_and_logs_metadata(workspace_db,monkeypatch)
               (42,'CI TU','Территориальный управляющий','a','aaa42',true,false,false,'{}','{}',NULL),
               (43,'CI Specialist','Специалист по стандартам','a','aaa43',true,false,false,
                 '{"mobile_medbooks_network":true}','{}',NULL),
-              (44,'CI HR','HR','a','aaa44',true,false,false,'{}','{}',NULL),
+              (44,'CI HR','HR',NULL,'aaa44',false,false,false,'{}','{}',NULL),
+              (46,'CI Project','Руководитель проекта',NULL,'aaa46',false,false,false,'{}','{}',NULL),
+              (47,'CI Title Admin','Администратор',NULL,'aaa47',true,false,false,'{"medbook_edit":true}','{}',NULL),
               (45,'CI closed worker','Повар','closed','aaa45',false,false,false,'{}','{}',NULL);
             UPDATE users SET medbook='{"doctors":{"10":"07.06.2026","86":"08.06.2026"},"vaccines":{"2":"09.06.2026"}}'
             WHERE user_id=5;""")
@@ -81,10 +83,13 @@ def test_service_writes_only_one_key_and_logs_metadata(workspace_db,monkeypatch)
     for uid in (6,7,45,999):
         assert mod.execute(43,"get",{"id":uid})[0]==404
     assert mod.execute(42,"get",{"id":5})[0]==404
-    assert mod.execute(44,"get",{"id":5})[1]["editable"] is False
+    for uid in (1,44,46):
+        assert [i["id"] for i in mod.execute(uid,"list",{})[1]["items"]]==[4,5]
+        assert mod.execute(uid,"get",{"id":5})[1]["editable"] is False
+    assert mod.execute(47,"list",{})[0]==403
     assert mod.execute(43,"get",{"id":5})[1]["entries"][0]["date"]=="2026-06-07"
     change={"id":5,"section":"doctors","reference":10,"expected":"2026-06-07","date":"2026-06-08"}
-    for uid in (42,44):
+    for uid in (1,42,44,46,47):
         assert mod.execute(uid,"date",change)[0]==403
     for extra,code in [({"reference":86},404),({"section":"files"},400),({"expected":"2026-06-06"},409),({"date":"2026-02-31"},400)]:
         assert mod.execute(43,"date",{**change,**extra})[0]==code
@@ -98,7 +103,11 @@ def test_service_writes_only_one_key_and_logs_metadata(workspace_db,monkeypatch)
         cur.execute("SELECT count(*) FROM admin_audit")
         assert cur.fetchone()[0]==0
         cur.execute("UPDATE users SET permissions='{}' WHERE user_id=43")
+        cur.execute("UPDATE users SET position='Повар' WHERE user_id=44")
+        cur.execute("UPDATE users SET is_fired=true WHERE user_id=46")
     assert mod.execute(43,"date",change)[0]==403
+    assert mod.execute(44,"list",{})[0]==403
+    assert mod.execute(46,"get",{"id":5})[0]==403
 
 
 def test_http_entry_points_reject_wrong_credentials_origin_and_host(monkeypatch):

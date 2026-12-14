@@ -14,7 +14,7 @@ from routes.portal_session import (
 )
 
 DESTINATIONS = {"/sales": "sales", "/sales/mobile": "sales", "/admin": "admin",
-                "/schedule": "schedule", "/timesheet": "time"}
+                "/schedule": "schedule", "/timesheet": "time", "/mobile/control": "control"}
 _ALIASES = frozenset({"/portal-pilot/sales", "/portal-pilot/schedule", "/portal-pilot/timesheet"})
 _COOKIE = "__Host-wokker_open"
 _TICKET_TTL = 20
@@ -63,6 +63,9 @@ async def _module_allowed(request, destination):
     user = await get_portal_session_user(request)
     if user is None:
         return False
+    if destination == "/mobile/control":
+        from routes.portal_control_mobile import allowed
+        return is_mobile_portal_session(request) and allowed(user)
     from routes.portal_original import original_links
     from routes.portal_pilot import connected_for
     key = DESTINATIONS[destination]

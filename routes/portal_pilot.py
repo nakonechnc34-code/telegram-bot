@@ -1,9 +1,13 @@
 """Opt-in corporate portal; primary entry has a separate rollout switch."""
+import json
+import logging
 import os
-from routes.mobile_medbooks import capability as medbooks_capability, register_pwa_medbooks
+from html import escape
 from pathlib import Path
 
 from aiohttp import web
+
+from routes.mobile_medbooks import capability as medbooks_capability, register_pwa_medbooks
 
 from routes.portal_access import role_for
 from routes.portal_academy import PREFIX as ACADEMY_PATH, register_academy
@@ -77,7 +81,10 @@ def primary_enabled(request):
     return is_portal_host(request) and pilot_enabled() and os.getenv("WOKKER_PORTAL_PRIMARY") == "1"
 
 
+_LOG = logging.getLogger(__name__)
 _DIRECTORY = Path(__file__).resolve().parents[1] / "frontend"
+_MOBILE_BOOT = b'<meta name="wokker-mobile-boot" content="">'
+_MOBILE_KITCHEN_POSITIONS = {"повар холодного цеха", "повар горячего цеха"}
 
 
 def _phone_entry(request):
@@ -143,8 +150,62 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
             return web.Response(status=404, headers=_HEADERS)
         name, mime = _MOBILE_ASSETS[request.path]
         csp = _HEADERS["Content-Security-Policy"] + "; img-src 'self'; manifest-src 'self'; worker-src 'self'"
-        return web.Response(body=(directory / name).read_bytes(), content_type=mime,
-                            charset="utf-8", headers={**_HEADERS, "Content-Security-Policy": csp})
+        headers = {**_HEADERS, "Content-Security-Policy": csp}
+        if request.path == "/mobile":
+            headers["Vary"] = "Cookie"
+        document = (directory / name).read_bytes()
+        if request.path == "/mobile" and request.method == "GET" and _MOBILE_BOOT in document:
+            # Fresh mobile-session check; no identity or working data in the document.
+            # No-store and an inert escaped attribute, never inline executable JSON.
+            payload = None
+            if is_mobile_portal_session(request):
+                try:
+                    user = await get_portal_session_user(request)
+                except Exception as exc:
+                    # Preserve the static shell and the existing API retry/error
+                    # behavior if the session store is temporarily unavailable.
+                    _LOG.warning("Mobile workspace bootstrap failed (%s)", type(exc).__name__)
+                    return web.Response(body=document, content_type=mime, charset="utf-8",
+                                        headers=headers)
+                if user is not None:
+                    workspace = workspace_payload(user, primary=True, mobile=True)
+                    position = " ".join(workspace["position"].lower().split())
+                    payload = {
+                        "workdesk_role": workspace["workdesk_role"],
+                        "connected_modules": workspace["connected_modules"],
+                        "kitchen_schedule_preview": position in _MOBILE_KITCHEN_POSITIONS,
+                        **({"control_mobile": workspace["control_mobile"]}
+                           if "control_mobile" in workspace else {}),
+                    }
+            encoded = escape(json.dumps(payload, ensure_ascii=True, separators=(",", ":")), quote=True)
+            document = document.replace(_MOBILE_BOOT,
+                                        f'<meta name="wokker-mobile-boot" content="{encoded}">'.encode("ascii"), 1)
+        return web.Response(body=document, content_type=mime, charset="utf-8", headers=headers)
+
+    def workspace_payload(user, *, primary, mobile):
+        modules, connected = connected_for(user, primary=primary)
+        extras = {}
+        if primary:
+            from routes.control import control_allowed, is_mystery_guest
+            from routes.portal_original import original_links
+            connected = original_links(user, connected)
+            if "control" in modules and control_allowed(user) and not is_mystery_guest(user):
+                extras["control_mobile"] = (
+                    CONTROL_MOBILE_PORTAL_PATH if mobile and control_mobile_portal_allowed(user) else "/control/mobile"
+                )
+        if mobile:
+            connected.pop("admin", None)
+            if primary and medbooks_capability(user):
+                connected["medbooks"] = "/mobile/medbooks"
+        return {
+            "name": user.get("full_name") or "",
+            "position": user.get("position") or "",
+            **({"workdesk_role": role_for(user.get("position"), user.get("is_super_admin") is True).value}
+               if primary else {}),
+            "preview_modules": modules,
+            "connected_modules": connected,
+            **extras,
+        }
 
     async def workspace(request):
         mobile = is_mobile_portal_session(request)
@@ -155,29 +216,7 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
         if user is None:
             return web.json_response({"error": "unauthorized"}, status=401, headers=_HEADERS)
         primary = primary_enabled(request)
-        modules, connected = connected_for(user, primary=primary)
-        mobile_link = {}
-        if primary:
-            from routes.control import control_allowed, is_mystery_guest
-            from routes.portal_original import original_links
-            connected = original_links(user, connected)
-            if "control" in modules and control_allowed(user) and not is_mystery_guest(user):
-                mobile_link = {"control_mobile": (
-                    CONTROL_MOBILE_PORTAL_PATH if mobile and control_mobile_portal_allowed(user) else "/control/mobile"
-                )}
-        if mobile:
-            connected.pop("admin", None)
-            if primary and medbooks_capability(user):
-                connected["medbooks"] = "/mobile/medbooks"
-        return web.json_response({
-            "name": user.get("full_name") or "",
-            "position": user.get("position") or "",
-            **({"workdesk_role": role_for(user.get("position"), user.get("is_super_admin") is True).value}
-               if primary else {}),
-            "preview_modules": modules,
-            "connected_modules": connected,
-            **mobile_link,
-        }, headers=_HEADERS)
+        return web.json_response(workspace_payload(user, primary=primary, mobile=mobile), headers=_HEADERS)
 
     async def workdesk_events(request):
         from db import _run

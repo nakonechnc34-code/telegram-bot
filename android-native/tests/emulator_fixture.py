@@ -1,21 +1,45 @@
 """Synthetic fixtures only. No production host, credentials or signed release artifact."""
+import base64
+import datetime
+import secrets
 import json
 import os
 import re
 import subprocess as sp
 import sys
 import time
+from threading import Event
 import xml.etree.ElementTree as ET
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
+from urllib.request import urlopen
+from zoneinfo import ZoneInfo
 
 ROOT = '/api/wokker/native/v1'
-TOKEN = 'wn1.1780000000.' + 'A' * 43
 PORT = 39147
-PEERS = [{'name': 'Точка А', 'key': 'a'}, {'name': 'Точка Б', 'key': 'b'}]
+PEERS = [{'name': 'Точка А', 'key': 'a'}, {'name': 'Точка Б', 'key': 'b'}, {'name': 'QA Север', 'key': 'north'}]
 
 class Fixture(BaseHTTPRequestHandler):
     enabled = False
+    token = None
+    session_ttl = 43200
+    workspace_mode = 200
+    daily_case = 'normal'
+    workspace_calls = 0
+    refresh_calls = 0
+    many_restaurants = False
+    overview_calls = 0
+    perf = False
+    directories = 0
+    plans = 0
+    ratings = 0
+    rating_status = 200
+    directory_answers = 0
+    directory_gate = Event()
+    directory_mode = 'full'
+    slow_directory = False
+    orders_enabled = False
+    orders_submitted = False
 
     def send(self, code, payload):
         data = json.dumps(payload, ensure_ascii=False).encode()
@@ -25,25 +49,153 @@ class Fixture(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def report(self, command):
-        if not type(self).enabled or self.headers.get('Authorization') != 'Bearer ' + TOKEN:
+    def report(self, command, payload=None):
+        server = type(self)
+        if not server.enabled or not server.token or self.headers.get('Authorization') != 'Bearer ' + server.token:
             self.send(401, {'error': 'unauthorized'})
             return
         if command == 'workspace':
-            self.send(200, {'name': 'Демо', 'role': 'hr', 'modules': ['sales']})
+            server.workspace_calls += 1
+            if server.workspace_mode in (401,403):
+                self.send(server.workspace_mode, {'error': 'fixture_access_denied'})
+                return
+            if server.daily_case == 'legacy':
+                self.send(200, {'name': 'Демо', 'role': 'owner', 'modules': ['sales']})
+                return
+            self.send(200, {'name': 'Демо', 'role': 'manager' if server.orders_enabled else 'hr',
+                'modules': ['sales','orders'] if server.orders_enabled else ['sales'], 'home': {
+                'tiles': ['orders','control','schedule','standards','team','admin'], 'preview_tiles':['time','academy'],
+                'directory': True, 'news': True, 'position': 'HR'}})
+        elif command.startswith('orders/') and server.orders_enabled:
+            day = datetime.datetime.now(ZoneInfo('Europe/Moscow')).date().isoformat()
+            action=command.split('/')[-1]
+            if action=='setup':
+                assert payload=={}, payload
+                result={'today':day,'restaurants':PEERS[:2]}
+            elif action=='history':
+                result={'orders':[{'batch':'1','restaurant':'b','restaurant_name':'Точка Б',
+                        'supplier':7,'supplier_name':'Демо поставщик','date':day,'status':'submitted'}]
+                        if server.orders_submitted else [], 'next_offset':None}
+            else:
+                assert payload.get('restaurant')=='b' and payload.get('date')==day, payload
+                if action=='supplier_choices':
+                    assert set(payload)=={'date','restaurant'}, payload
+                    result={'available':[{'id':7,'name':'Демо поставщик'}],'locked':[]}
+                elif action=='form':
+                    assert payload.get('supplier')==7, payload
+                    result={'catalog':[{'sku':'RICE','name':'Рис','unit':'кг'}],
+                            'version':'fixture','replacement_of':None,'quantities':{},'locked':False}
+                elif action=='submit':
+                    assert payload=={'restaurant':'b','supplier':7,'date':day,'version':'fixture',
+                                     'replacement_of':None,'quantities':{'RICE':'2'}}, payload
+                    assert not server.orders_submitted, 'Duplicate client submission'
+                    server.orders_submitted=True
+                    result={'submitted':True}
+                else:
+                    self.send(404,{'error':'fixture_missing'})
+                    return
+            self.send(200,{'data':result})
+        elif command == 'home/restaurants':
+            self.send(200, {'items':[{'name':'Точка А','key':'a','address':'Демо, 1','hours':'10:00–21:00','phone':'+7 000 000-00-00'}]})
+        elif command == 'home/news':
+            self.send(200, {'item':{'title':'Синтетическая новость', 'published_at': '2026-12-13T10:00:00+00:00'}})
         elif command == 'sales/restaurants':
+            if type(self).perf:
+                mode = type(self).directory_mode
+                type(self).directories += 1
+                type(self).directory_gate.wait(15)
+                type(self).directory_answers += 1
+                if mode in ('401', '403'):
+                    self.send(int(mode), {'error': 'unauthorized'})
+                else:
+                    self.send(200, {'restaurants': [] if mode == 'empty' else PEERS})
+                return
+            if type(self).slow_directory:
+                type(self).slow_directory = False
+                time.sleep(8)
             self.send(200, {'restaurants': PEERS})
         elif command == 'sales/overview':
+            day = datetime.datetime.now(ZoneInfo('Europe/Moscow')).date().isoformat()
+            case = server.daily_case
+            if case in ('empty', 'unknown', 'stale', 'discount') and payload.get('period') == '1d':
+                stamp = (datetime.date.fromisoformat(day) - datetime.timedelta(days=1)).isoformat() if case == 'stale' else day
+                value = None if case == 'unknown' else 99800 if case == 'stale' else 0
+                live = {'date': stamp, 'loaded_at': '00:13', 'turnover': value, 'closed_revision': case}
+                if case == 'empty':
+                    live['confirmed_empty'] = True
+                self.send(200, {'has_data': value is not None, 'date_from': stamp, 'date_to': stamp,
+                    'turnover': value, 'cutoff_hour': 0, 'live_today': live, 'discount_month': {'current': .048},
+                    'metrics': {'checks': None if value is None else 1 if case == 'discount' else 0,
+                        'discount_share': None if value is None else .037 if case == 'discount' else 0}})
+                return
+            if (payload or {}).get('mobile_refresh') is True:
+                assert payload.get('period') == '1d' and payload.get('mobile_summary') is True, payload
+                type(self).refresh_calls += 1
+                self.send(200, {'live_today': {'turnover': 65000, 'loaded_at': '15:21', 'date': day,
+                    # Update the live figure without making fixture channels disappear mid-navigation.
+                    'closed_revision': 'ci-closed-v1', 'channels': [
+                        {'type': 'Зал', 'sales': 52000}, {'type': 'Доставка', 'sales': 6000},
+                        {'type': 'Приложение', 'sales': 5000}, {'type': 'Киоск', 'sales': 2000}]}})
+                return
+            type(self).overview_calls += 1
+            prior = (datetime.date.fromisoformat(day) - datetime.timedelta(days=7)).isoformat()
+            by_channel_checks = None if (payload or {}).get('period') == 'yesterday' else 20
+            channels = ['hall', 'delivery', 'app', 'kiosk']
+            points = []
+            for n in range(1, 16):
+                current = {'sales': 2000 + 300*n, 'checks': n, 'avg_check': 300+n, 'discount_share': n/100}
+                previous = {'sales': 1900 + 290*n, 'checks': n-1, 'avg_check': 298+n, 'discount_share': max(0,n-2)/100}
+                for key in channels:
+                    current[key], previous[key] = 100*n, 99*n
+                    current[key+'_checks'], previous[key+'_checks'] = n,n-1
+                points.append({'name': f'Точка {n:02d}', 'current': current if n != 15 else {},
+                               'previous': previous if n != 15 else {}})
             self.send(200, {'has_data': True, 'turnover': 62000, 'previous_turnover': 53000,
-                            'live_today': {'turnover': 63000, 'loaded_at': '15:20'},
-                            'metrics': {'checks': 20, 'avg_check': 3100}})
+                            'cutoff_hour': 15 if (payload or {}).get('period') == '1d' else None,
+                            'live_today': {'turnover': 63000, 'loaded_at': '15:20', 'date': day,
+                                           'closed_revision': 'ci-closed-v1', 'channels': [{'type': 'Зал', 'sales': 50000},
+                                           {'type': 'Доставка', 'sales': 6000}, {'type': 'Приложение', 'sales': 5000}, {'type': 'Киоск', 'sales': 2000}]},
+                            'timeline': [{'label': f'{hour}:00', 'actual': actual, 'previous': past}
+                                         for hour,actual,past in [(10,8000,6000),(11,10000,8000),(12,12000,11000),(13,16000,14000),(14,16000,14000)]],
+                            'channels': [{'key': 'hall', 'turnover': 49000, 'previous': 49000, 'checks': by_channel_checks, 'previous_checks': 19}]
+                                        + [{'key': key, 'turnover': sales, 'previous': 1000, 'checks': 0, 'previous_checks': 1}
+                                           for key,sales in zip(channels[1:], [6000,5000,2000])],
+                            'comparisons': points, 'date_from': day, 'date_to': day,
+                            'previous_date_from': prior, 'previous_date_to': prior,
+                            'discount_month': {'current': .043, 'previous': .021, 'matched': 14, 'total': 15, 'restaurants': points,
+                                'start': day, 'end': day, 'previous_start': prior, 'previous_end': prior},
+                            'previous_metrics': {'checks': 19, 'avg_check': 2789, 'discount_share': .012},
+                            'metrics': {'checks': 20, 'avg_check': 3100, 'discount_share': .034}})
         elif command == 'sales/plans':
-            self.send(200, {'success': True, 'data': {'intraday': False, 'days': 1, 'hall_configured': True,
-                            'restaurants': [{'name': 'Точка А', 'actual': 200, 'plan': 400,
-                                             'actual_days': 1, 'plan_days': 1}]}})
+            restaurant = PEERS[0]
+            if type(self).perf:
+                type(self).plans += 1
+                time.sleep(6)
+                keys = (payload or {}).get('restaurant_keys', [])
+                if keys:
+                    restaurant = next(row for row in PEERS if row['key'] == keys[0])
+            day = datetime.datetime.now(ZoneInfo('Europe/Moscow')).date().isoformat()
+            today = (payload or {}).get('date_from') == day
+            points = ([{'name': f'Точка {i:02}', 'key': f'demo{i}'} for i in range(1, 16)]
+                      if self.many_restaurants else [restaurant])
+            self.send(200, {'success': True, 'data': {'intraday': today, 'days': 1, 'hall_configured': True,
+                            'restaurants': [{**point, 'actual': 200, 'plan': 400,
+                                             'actual_days': 1, 'plan_days': 1,
+                                             'pace': {'as_of': '13:20', 'history_days': 3, 'actual': 200, 'plan_to_now': 400,
+                                                      'hourly_plan': [0]*12 + [200, 200] + [0]*10}} for point in points]}})
         elif command == 'sales/rating':
-            self.send(200, {'configured': True, 'period_goal': 8,
-                            'rows': [{'name': 'Точка А', 'quantity': 7}, {'name': 'Точка Б', 'quantity': None}]})
+            if type(self).rating_status != 200:
+                self.send(type(self).rating_status, {'error': 'rating_denied'})
+                return
+            if type(self).perf:
+                type(self).ratings += 1
+                time.sleep(6)
+            enabled = (payload or {}).get('category') != 'lemonades'
+            points = ([{'name': f'Точка {i:02}', 'quantity': 20-i} for i in range(1, 16)]
+                      if self.many_restaurants else [{'name': 'Точка А', 'quantity': 7},
+                           {'name': 'Точка Б', 'quantity': None}, {'name': 'QA Север', 'quantity': 9}])
+            self.send(200, {'configured': enabled, 'period_goal': 8 if enabled else None,
+                            'rows': points if enabled else []})
         elif command == 'logout':
             type(self).enabled = False
             self.send(200, {'ok': True})
@@ -52,21 +204,99 @@ class Fixture(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlparse(self.path).path
+        if path.startswith('/__fixture_daily_'):
+            case = path.removeprefix('/__fixture_daily_')
+            assert case in ('normal','legacy','empty','unknown','discount','stale')
+            type(self).daily_case = case
+            self.send(200, {'case': case})
+            return
+        if path.startswith('/__fixture_rating_status_'):
+            mode = int(path.removeprefix('/__fixture_rating_status_'))
+            assert mode in (200,401,403)
+            type(self).rating_status = mode
+            self.send(200, {'status': mode})
+            return
+        if path.startswith('/__fixture_workspace_'):
+            mode = int(path.removeprefix('/__fixture_workspace_'))
+            assert mode in (200,401,403)
+            type(self).workspace_mode = mode
+            self.send(200, {'status': mode})
+            return
+        if path.startswith('/__fixture_session_ttl_'):
+            ttl = int(path.removeprefix('/__fixture_session_ttl_'))
+            assert ttl in (30,43200)
+            type(self).session_ttl = ttl
+            self.send(200, {'ttl': ttl})
+            return
+        if path == '/__fixture_session_state':
+            self.send(200, {'workspace_calls': type(self).workspace_calls, 'enabled': type(self).enabled})
+            return
+        if path.startswith('/__fixture_perf_on_'):
+            server = type(self)
+            server.perf = True
+            server.directory_mode = path.removeprefix('/__fixture_perf_on_')
+            server.directories = server.plans = server.ratings = server.directory_answers = 0
+            server.directory_gate.clear()
+            self.send(200, {'ok': True})
+            return
+        if path == '/__fixture_perf_release':
+            type(self).directory_gate.set()
+            self.send(200, {'ok': True})
+            return
+        if path in ('/__fixture_perf_off', '/__fixture_perf_state'):
+            server = type(self)
+            if path == '/__fixture_perf_off':
+                server.perf = False
+                server.directory_gate.set()
+            self.send(200, {'directories': server.directories, 'plans': server.plans, 'ratings': server.ratings,
+                            'directory_answers': server.directory_answers})
+            return
+        if path == '/__delay_next_directory':
+            type(self).slow_directory = True
+            self.send(200, {'ready': True})
+            return
+        if path == '/__fixture_many_restaurants':
+            type(self).many_restaurants = True
+            self.send(200, {'ready': True})
+            return
+        if path == '/__fixture_orders':
+            type(self).orders_enabled=True
+            self.send(200,{'ready':True})
+            return
+        if path == '/__fixture_counter':
+            self.send(200, {'calls': type(self).refresh_calls, 'overview_calls': type(self).overview_calls})
+            return
         self.report(path.removeprefix(ROOT + '/'))
 
     def do_POST(self):
         path = urlparse(self.path).path.removeprefix(ROOT + '/')
         raw = self.rfile.read(int(self.headers['Content-Length']))
         payload = json.loads(raw)
-        if path != 'login':
-            self.report(path)
+        if path == 'sales/overview' and 'restaurant_key' in payload:
+            assert payload['restaurant_key'] == 'a' and payload['mobile_summary'] is True and payload['channel'] == 'all', payload
+            assert 'restaurant_keys' not in payload, payload
+            if payload['period'] == 'custom':
+                yesterday = (datetime.datetime.now(ZoneInfo('Europe/Moscow')).date() - datetime.timedelta(days=1)).isoformat()
+                assert payload['date_from'] == payload['date_to'] == yesterday, payload
+            else:
+                assert payload['period'] == '1d' and 'date_from' not in payload and 'date_to' not in payload, payload
+            self.report(path, payload)
+        elif path == 'sales/overview' and payload.get('period') == 'custom':
+            start, end = payload.get('date_from', ''), payload.get('date_to', '')
+            assert start.endswith('-01') and end.endswith('-02') and start[:7] == end[:7], payload
+            self.report(path, payload)
+        elif path != 'login':
+            self.report(path, payload)
         elif payload == {'login': 'fixture12', 'password': 'testOnly42'}:
-            type(self).enabled = True
-            self.send(200, {'access_token': TOKEN, 'token_type': 'Bearer', 'expires_in': 43200})
+            server = type(self)
+            server.enabled = True
+            server.token = f'wn1.{int(time.time())}.{secrets.token_urlsafe(32)}'
+            self.send(200, {'access_token': server.token, 'token_type': 'Bearer', 'expires_in': server.session_ttl})
         else:
             self.send(401, {'error': 'invalid_credentials'})
 
-def run_ui(adb):
+def run_ui(adb, normal_dock=False):
+    viewport = 390 if normal_dock else 320
     def shell(*args):
         return sp.check_output([adb, 'shell', *args], timeout=30)
 
@@ -84,47 +314,689 @@ def run_ui(adb):
     def bounds(node):
         return tuple(map(int, re.findall(r'\d+', node.get('bounds', ''))))
 
-    def lookup(label):
+    def lookup(label, scroll_login=False):
         visible = []
         for _ in range(5):
             visible = nodes()
             for n in visible:
                 if label.casefold() in (n.get('text', '').casefold(), n.get('content-desc', '').casefold()):
                     a, b, c, d = bounds(n)
-                    assert 0 <= a < c <= 320 and b < d, (label, (a, b, c, d))
+                    assert 0 <= a < c <= viewport and b < d, (label, (a, b, c, d))
                     return n
+            if scroll_login:
+                scroller = next((n for n in visible if n.get('class') == 'android.widget.ScrollView'), None)
+                if scroller is not None:
+                    left, top, right, bottom = bounds(scroller)
+                    x = (left + right) // 2
+                    shell('input', 'swipe', str(x), str(bottom - 35), str(x), str(top + 50), '350')
             time.sleep(.5)
         raise AssertionError(('Visible control missing', label, [(n.get('text'), n.get('bounds')) for n in visible if n.get('text')]))
 
-    def tap(label):
-        a,b,c,d=bounds(lookup(label))
+    def tap(label, scroll_login=False):
+        a,b,c,d=bounds(lookup(label, scroll_login))
         shell('input','tap',str((a+c)//2),str((b+d)//2))
         time.sleep(.35)
 
+    shell('settings','put','system','screen_off_timeout','600000')
     real = os.getenv('NATIVE_CI_POSTGRES') == '1'
 
-    def sign_in(login):
+    def sign_in(login, expected='Разделы'):
         lookup('Вход для сотрудников')
         tap('Рабочий логин'); shell('input','text',login)
         tap('Рабочий пароль'); shell('input','text','testOnly42')
         shell('input','keyevent','4')
-        tap('Войти'); lookup('Разделы')
+        tap('Войти', scroll_login=True); lookup(expected)
 
     def sign_out():
-        tap('Выйти из Wokker'); tap('Выйти'); lookup('Вход для сотрудников')
+        tap('Профиль'); tap('Выйти из Wokker'); tap('Выйти'); lookup('Вход для сотрудников')
 
+    def amount(value):
+        wanted = str(value) + '₽'
+        for _ in range(5):
+            if any(re.sub(r'\s+', '', n.get('text','')) == wanted for n in nodes()):
+                assert all(n.get('text') != 'Товарооборот сейчас' for n in nodes())
+                return
+            time.sleep(.5)
+        raise AssertionError(('Missing sales amount', wanted))
+
+    def snapshot(name):
+        folder = os.getenv('NATIVE_CI_VISUAL_DIR')
+        if not folder:
+            return
+        assert not real, 'Only synthetic data can be captured'
+        data = sp.check_output([adb, 'exec-out', 'screencap', '-p'], timeout=20)
+        assert data.startswith(b'\x89PNG'), name
+        with open(os.path.join(folder, name + '.png'), 'wb') as image:
+            image.write(data)
+
+    def compact_directory():
+        actions = [bounds(lookup(item)) for item in ('Выбрать все','Снять все')]
+        assert actions[0][1] == actions[1][1] and actions[0][3] == actions[1][3], actions
+        assert bounds(lookup('Применить'))[1] - bounds(lookup('QA Север'))[3] < 30, 'Unused space under restaurant list'
+
+    def record_selection(from_label,to_label,pill):
+        # Record the rendered native surface (synthetic build only), not Accessibility's already final selected flag.
+        before, after = [bounds(lookup(item)) for item in (from_label,to_label)]
+        target_x, target_y = (after[0]+after[2])//2,(after[1]+after[3])//2
+        y = before[1]+(10 if pill=='mix' else 7)
+        remote='/data/local/tmp/wokker-animation-fixture.mp4'
+        shell('rm','-f',remote)
+        rec=sp.Popen([adb,'shell','screenrecord','--time-limit','2',remote],stdout=sp.DEVNULL,stderr=sp.PIPE)
+        try:
+            time.sleep(.65)
+            shell('input','tap',str(target_x),str(target_y))
+            _, errors=rec.communicate(timeout=10)
+            assert rec.returncode==0,errors
+            movie=sp.check_output([adb,'exec-out','cat',remote],timeout=10)
+        finally:
+            if rec.poll() is None: rec.kill()
+            shell('rm','-f',remote)
+        width=max(before[2],after[2]); left=min(before[0],after[0])
+        # Screenrecord rotation/resizing and codec color ranges are observed rather than assumed.
+        import tempfile
+        with tempfile.NamedTemporaryFile(suffix='.mp4') as file:
+            file.write(movie);file.flush()
+            frames=sp.check_output(['ffmpeg','-v','error','-i',file.name,'-vf',f'format=rgb24,crop={width-left}:1:{left}:{y}',
+                '-pix_fmt','rgb24','-f','rawvideo','-'],timeout=20)
+        stride=(width-left)*3
+        def match(r,g,b):
+            return min(r,g,b)>248 if pill in ('period','mix','rating') else 240<=r<=255 and 221<=g<=244 and 226<=b<=248 and r-g>=6
+        series=[]
+        for i in range(0,len(frames)-stride+1,stride):
+            row=frames[i:i+stride]
+            hits=[left+x for x in range(width-left) if match(*row[3*x:3*x+3])]
+            if len(hits)>=20:series.append(sum(hits)/len(hits))
+        # Android's variable-rate recorder emits only changed frames on a static screen.
+        assert len(series)>=2,(from_label,'no readable endpoints',len(series))
+        start,finish=series[0],series[-1]
+        assert abs(start-(before[0]+before[2])/2)<13,(from_label,start,before)
+        assert abs(finish-target_x)<13,(to_label,finish,after)
+        low,high=sorted([start,finish])
+        middle={round(x) for x in series if low+10<x<high-10}
+        print(f'MOTION {pill}: {from_label} → {to_label}, {len(series)} readable frames, intermediate x={sorted(middle)}')
+        return middle
+
+    def record_dialog_motion():
+        folder = os.getenv('NATIVE_CI_VISUAL_DIR')
+        if not folder:
+            return
+        assert not real, 'Only synthetic data can be captured'
+        a,b,c,d=bounds(lookup('Чеки'))
+        remote='/data/local/tmp/wokker-modal-fixture.mp4'
+        shell('rm','-f',remote)
+        window_scale=shell('settings','get','global','window_animation_scale').decode().strip()
+        animator_scale=shell('settings','get','global','animator_duration_scale').decode().strip()
+        rec=None
+        try:
+            shell('settings','put','global','window_animation_scale','1')
+            shell('settings','put','global','animator_duration_scale','1')
+            time.sleep(.35)
+            rec=sp.Popen([adb,'shell','screenrecord','--time-limit','3',remote],stdout=sp.DEVNULL,stderr=sp.PIPE)
+            time.sleep(.65)
+            shell('input','tap',str((a+c)//2),str((b+d)//2))
+            time.sleep(.8)
+            open_png=sp.check_output([adb,'exec-out','screencap','-p'],timeout=5)
+            shell('input','keyevent','4')
+            _,errors=rec.communicate(timeout=10)
+            assert rec.returncode==0,errors
+            movie=sp.check_output([adb,'exec-out','cat',remote],timeout=10)
+            assert b'ftyp' in movie[:20] and len(movie)>1000
+            evidence=os.path.join(folder, 'android-390-checks-dialog-motion.mp4')
+            with open(evidence, 'wb') as output:
+                output.write(movie)
+            # Measure rendered transitions between the settled closed/open poses, not just
+            # accessibility flags or codec frame count. Exclude OS bars and dock.
+            frame_filter='crop=300:620:45:112,scale=90:186,format=gray'
+            command=['ffmpeg','-v','error']
+            output_args=['-pix_fmt','gray','-f','rawvideo','-']
+            opened=sp.check_output(command+['-i','pipe:0','-vf',frame_filter]+output_args,
+                                   input=open_png,timeout=10)
+            # screenrecord is variable-rate. Sampling at 30 Hz can remove BOTH real
+            # 60 Hz entrance frames or duplicate a single settled frame. Keep each
+            # recorded frame exactly once; retain all pixel and motion thresholds.
+            raw=sp.check_output(command+['-i',evidence,'-vf',frame_filter,'-fps_mode','passthrough',
+                                         '-enc_time_base','1:1000000']+output_args,timeout=20)
+            stride=90*186
+            frames=[raw[i:i+stride] for i in range(0,len(raw)-stride+1,stride)]
+            assert len(frames)>=8 and len(opened)==stride, 'No readable Checks dialog video'
+            closed=frames[0]
+            changed=[(i,opened[i]-closed[i]) for i in range(stride) if abs(opened[i]-closed[i])>=32]
+            assert len(changed)>=500, 'No visible open Checks dialog'
+            span=sum(diff**2 for _,diff in changed)
+            phases=[sum((frame[i]-closed[i])*diff for i,diff in changed)/span for frame in frames]
+            # Aggregate only: never print or attach device contents on failure.
+            pts=sp.check_output(['ffprobe','-v','error','-select_streams','v:0',
+                                 '-show_entries','frame=best_effort_timestamp_time','-of','json',evidence],timeout=10)
+            stamps=[round(float(f['best_effort_timestamp_time'])*1000) for f in json.loads(pts)['frames']]
+            assert len(stamps)==len(phases), ('Checks frame count mismatch',len(stamps),len(phases))
+            print('Checks sampled (ms, projection):',[(t,round(p,3)) for t,p in zip(stamps,phases)])
+            settled=[i for i,value in enumerate(phases) if value>=.90]
+            assert len(settled)>=3, ('Checks dialog did not settle',max(phases))
+            enter=sum(.12<v<.88 for v in phases[:settled[0]])
+            leave=sum(.12<v<.88 for v in phases[settled[-1]+1:])
+            assert phases[-1]<.14 and enter and leave, ('Checks dialog motion', enter, leave, phases[-1])
+            dock('Сводка')
+            print(f'PASS: Checks opens and fades on system Back; intermediate frames (open={enter}, close={leave})')
+            # Interrupt a deliberately slowed entrance and verify the next Back
+            # is not needed to release the dialog or recover the summary.
+            shell('settings','put','global','animator_duration_scale','3')
+            time.sleep(.35)
+            shell('input','tap',str((a+c)//2),str((b+d)//2))
+            time.sleep(.18)
+            shell('input','keyevent','4')
+            lookup('Чеки'); dock('Сводка')
+            shell('settings','put','global','animator_duration_scale','0')
+            time.sleep(.35)
+            tap('Чеки'); lookup('Чеки по ресторанам'); tap('Закрыть')
+            dock('Сводка')
+            print('PASS: Checks Back interruption and reduced-motion reopen keep the original summary')
+        finally:
+            if rec is not None and rec.poll() is None:rec.kill()
+            shell('rm','-f',remote)
+            for name,value in [('window_animation_scale',window_scale),('animator_duration_scale',animator_scale)]:
+                if value == 'null':
+                    shell('settings','delete','global',name)
+                else:
+                    shell('settings','put','global',name,value)
+
+    def motion_fixture():
+        shell('settings','put','global','animator_duration_scale','1')
+        try:
+            assert len(record_selection('Сегодня','Вчера','period'))>=2, 'No intermediate preset frames'
+            assert len(record_selection('Сводка','План','dock'))>=2, 'No intermediate dock frames'
+            shell('settings','put','global','animator_duration_scale','0')
+            time.sleep(.4)
+            assert not record_selection('План','Сводка','dock'), 'Dock moved under reduced motion'
+            assert not record_selection('Вчера','Сегодня','period'), 'Preset moved under reduced motion'
+            amount(63000)
+            shell('settings','put','global','animator_duration_scale','1')
+            time.sleep(.4)
+            assert len(record_selection('Показать товарооборот по каналам','Показать чеки по каналам','mix'))>=2
+            tap('Касса'); lookup('Касса по ресторанам')
+            assert len(record_selection('Сравнить чеки канала','Сравнить товарооборот канала','mix'))>=2
+            shell('settings','put','global','animator_duration_scale','0')
+            time.sleep(.4)
+            assert not record_selection('Сравнить товарооборот канала','Сравнить чеки канала','mix')
+            tap('Закрыть')
+            assert not record_selection('Показать чеки по каналам','Показать товарооборот по каналам','mix')
+            tap('Рейтинг'); lookup('Цель на ресторан')
+            tap('Закуски')
+            shell('settings','put','global','animator_duration_scale','1')
+            time.sleep(.4)
+            assert len(record_selection('Закуски','Допы','rating'))>=2
+            assert len(record_selection('Допы','Топпинг','rating'))>=2
+            shell('settings','put','global','animator_duration_scale','0')
+            time.sleep(.4)
+            assert not record_selection('Топпинг','Допы','rating')
+            tap('Сводка'); amount(63000)
+        finally:
+            shell('settings','put','global','animator_duration_scale','0')
+        print('PASS: intermediate rendered movement in period and dock; zero intermediate frames with reduced motion')
+
+    def sales_filters(active):
+        labels = ('Сегодня','Вчера','7 дней','30 дней')
+        segments = [lookup(label) for label in labels]
+        measured = [bounds(view) for view in segments]
+        assert len({rect[1] for rect in measured}) == 1, measured
+        assert all(rect[3]-rect[1] >= 44 for rect in measured), measured
+        assert all(measured[i+1][0]-measured[i][2] == 2 for i in range(3)), measured
+        assert all(view.get('selected') == str(label==active).lower() for view,label in zip(segments,labels))
+        restaurants, dates = [bounds(lookup(item)) for item in ('Все рестораны', 'Свои даты')]
+        if not normal_dock:
+            assert all(rect[3]-rect[1]>=48 for rect in (restaurants, dates))
+        assert restaurants[1] == dates[1] and dates[0]-restaurants[2] == 8
+        assert 1.27 <= (restaurants[2]-restaurants[0])/(dates[2]-dates[0]) <= 1.33
+
+    def check_reads():
+        with urlopen(f'http://127.0.0.1:{PORT}/__fixture_counter', timeout=3) as response:
+            return json.load(response)['overview_calls']
+
+    def dock(active):
+        controls = ('Сводка','План','Рейтинг','Ещё')
+        state = {n.get('content-desc'): n for n in nodes() if n.get('content-desc') in controls}
+        assert set(state)==set(controls), list(state)
+        slots=[bounds(state[label]) for label in controls]
+        widths=[right-left for left,_,right,_ in slots]
+        assert max(widths)-min(widths)<=1, slots
+        assert all(bottom-top>=51 for _,top,_,bottom in slots), slots
+        assert slots[0][0]==17 and slots[-1][2]==viewport-17, slots
+        assert all(slots[i+1][0]-slots[i][2]==2 for i in range(3)), slots
+        assert all(state[label].get('selected') == str(label==active).lower() for label in controls), {label: state[label].get('selected') for label in controls}
+        assert all(state[label].get('class') == 'android.widget.Button' and state[label].get('clickable') == 'true' for label in controls)
+
+    def daily(case):
+        assert not real
+        with urlopen(f'http://127.0.0.1:{PORT}/__fixture_daily_{case}', timeout=2) as response:
+            assert json.load(response)['case'] == case
+
+    def compact_summary(case):
+        # mdpi fixtures: compare actual clickable card bounds, not glyph heights.
+        tree=nodes()
+        boxes={n.get('content-desc'):bounds(n) for n in tree if n.get('clickable')=='true'}
+        kpis=[boxes[label] for label in ('Чеки','Средний чек','Скидки')]
+        mix=next(bounds(n) for n in tree if n.get('text')=='Структура продаж')
+        cap=135 if viewport==320 else 110
+        assert all(48<=d-b<=cap and c-a>=48 for a,b,c,d in kpis), (case,kpis)
+        assert all(kpis[i][2]<=kpis[i+1][0] for i in range(2)), (case,kpis)
+        assert 0<=mix[1]-max(box[3] for box in kpis)<=65, (case,mix,kpis)
+        print('PASS: compact overview',viewport,case,kpis,'next block',mix)
+
+    if normal_dock:
+        def fixture(path):
+            with urlopen(f'http://127.0.0.1:{PORT}/__fixture_perf_{path}', timeout=2) as response:
+                return json.load(response)
+
+        def until_after_tap(control, visible, placeholder=False):
+            left, top, right, bottom = bounds(lookup(control))
+            start = time.monotonic()
+            shell('input', 'tap', str((left + right) // 2), str((top + bottom) // 2))
+            if placeholder:
+                lookup('Загружаем данные…')
+                assert not any(n.get('class') == 'android.widget.ProgressBar' for n in nodes())
+                snapshot('android-390-plan-placeholder')
+            lookup(visible)
+            return time.monotonic() - start
+
+        def overview_reads():
+            with urlopen(f'http://127.0.0.1:{PORT}/__fixture_counter', timeout=2) as response:
+                return json.load(response)['overview_calls']
+
+        def wait_fixture(name, expected):
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                if fixture('state')[name] == expected:
+                    return
+                time.sleep(.15)
+            raise AssertionError((name, expected, fixture('state')))
+
+        sign_in('fixture12')
+        lookup('Синтетическая новость')
+        lookup('Корпоративная система сети ресторанов')
+        assert all(n.get('text') not in ('Демо','HR','Админ-панель','Выйти из Wokker') for n in nodes())
+        for tile in ('Заказы','Wokker Control','Расписание','Библиотека стандартов','Моя команда','Табель','Академия'):
+            assert lookup(tile).get('clickable')=='false'
+        tap('Wokker Control'); lookup('Разделы')
+        tap('Моя команда'); lookup('Разделы')
+        tap('Библиотека стандартов'); lookup('Разделы')
+        snapshot('android-390-wokker-home')
+        tap('Рестораны'); lookup('Демо, 1'); lookup('10:00–21:00'); snapshot('android-390-wokker-directory')
+        tap('Профиль'); lookup('Демо'); lookup('HR'); lookup('Выйти из Wokker')
+        snapshot('android-390-wokker-profile'); tap('Главная'); lookup('Разделы')
+        print('PASS: native Home entitlement tiles, no name until Profile, scoped Restaurants, one News preview and exit in Profile')
+        sign_out()
+        daily('legacy'); sign_in('fixture12'); lookup('Sales')
+        lookup('Сервер пока не передал полный список разделов.')
+        assert not any(n.get(key) in ('Рестораны','Заказы','Моя команда','Админ-панель')
+                       for n in nodes() for key in ('text','content-desc'))
+        snapshot('android-390-legacy-owner'); sign_out()
+        print('PASS: legacy owner with Sales only has no invented directory or Admin route')
+        for case in ('empty','unknown','stale','discount'):
+            daily(case); sign_in('fixture12'); tap('Sales'); lookup('Сегодня')
+            if case == 'empty':
+                lookup('0,00 ₽'); lookup('0'); lookup('0%')
+            elif case == 'discount':
+                lookup('3,7%')
+            else:
+                lookup('Нет данных')
+            visible = {re.sub(r'\s+', '', n.get('text','')) for n in nodes()}
+            assert not {'4,8%', '99800₽'} & visible, (case, visible)
+            if case in ('unknown','stale'):
+                assert not {'0,00₽', '0%', '0₽'} & visible, (case, visible)
+            if case in ('empty','discount'):
+                compact_summary(case)
+            snapshot('android-390-today-' + case)
+            if case == 'empty':
+                tap('Вчера'); amount(62000); lookup('4,3%')
+                tap('Сегодня'); lookup('0,00 ₽')
+            shell('input','keyevent','4'); lookup('Разделы'); sign_out()
+            print('PASS: native Today KPI', case)
+        daily('normal')
+        assert fixture('on_full') == {'ok': True}
+        sign_in('fixture12')
+        # Only the one default Rating and restaurant-directory read start on the authorized portal.
+        wait_fixture('directories', 1)
+        wait_fixture('ratings', 1)
+        assert fixture('state')['directory_answers'] == 0
+        tap('Sales'); amount(63000)
+        tap('Все рестораны')
+        lookup('Загружаем рестораны…')
+        assert fixture('state')['directories'] == 1
+        start = time.monotonic()
+        fixture('release')
+        lookup('Снять все')
+        joined_directory = time.monotonic() - start
+        # Reopen immediately: running unrelated UI checks first can exceed the intentional
+        # 30-second directory cache lifetime on a slower emulator.
+        tap('Отмена')
+        repeat_directory = until_after_tap('Все рестораны', 'Снять все')
+        assert fixture('state')['directories'] == 1, 'Reopening a fresh directory made a duplicate read'
+        compact_directory(); snapshot('android-390-restaurants')
+        tap('Отмена'); dock('Сводка'); sales_filters('Сегодня'); snapshot('android-390-overview')
+        warm_rating = until_after_tap('Рейтинг', 'Цель на ресторан')
+        assert fixture('state')['ratings'] == 1, 'Default Rating did not join the authorized read'
+        tap('Сводка'); lookup('К прошлой неделе')
+        # This functional selection may legitimately refresh after cache expiry.
+        tap('Все рестораны'); tap('Снять все'); tap('QA Север'); tap('Применить'); lookup('QA Север')
+        amount(63000)
+        before_overview = overview_reads()
+        cold_plan = until_after_tap('План', 'По выбранным ресторанам', placeholder=True)
+        repeat_overview = until_after_tap('Сводка', 'К прошлой неделе')
+        assert overview_reads() == before_overview, 'Fresh Overview was fetched again on tab return'
+        repeat_plan = until_after_tap('План', 'По выбранным ресторанам')
+        dock('План')
+        cold_rating = until_after_tap('Рейтинг', 'Цель на ресторан')
+        dock('Рейтинг'); snapshot('android-390-rating')
+        counts = fixture('off')
+        assert counts['plans'] == 1 and counts['ratings'] == 2, counts
+        assert joined_directory < 5.8 and repeat_directory < 5.8, (joined_directory, repeat_directory)
+        assert cold_plan >= 5.8 and repeat_plan < 5.8 and repeat_overview < 5.8 and cold_rating >= 5.8 and warm_rating < 5.8, (cold_plan, repeat_plan, repeat_overview, cold_rating, warm_rating)
+        print(f'PASS: one in-flight prefetched directory; render after release={joined_directory:.2f}s, '
+              f'repeat={repeat_directory:.2f}s; 6s delayed plan cold/repeat={cold_plan:.2f}/{repeat_plan:.2f}s; '
+              f'overview return={repeat_overview:.2f}s; rating default/other scope={warm_rating:.2f}/{cold_rating:.2f}s; no duplicate default read')
+        tap('План'); lookup('По выбранным ресторанам')
+        dock('План'); snapshot('android-390-plan')
+        tap('Свои даты'); tap('Предыдущий месяц'); tap('1')
+        assert lookup('Применить').get('enabled') == 'false'
+        tap('3'); assert lookup('Применить').get('enabled') == 'true'
+        snapshot('android-390-calendar'); tap('Отмена')
+        tap('Сводка'); amount(63000)
+        tap('QA Север'); tap('Выбрать все'); tap('Применить'); lookup('Все рестораны')
+        lookup('График по завершённым часам до 15:00 МСК')
+        tap('Открыть график товарооборота'); lookup('К 15:00 МСК')
+        graph_amounts = {re.sub(r'\s+', '', n.get('text','')) for n in nodes()}
+        assert {'62000₽','53000₽'} <= graph_amounts and '63000₽' not in graph_amounts, graph_amounts
+        assert any(t.startswith('+9000₽') for t in graph_amounts), graph_amounts
+        tap('14:00'); lookup('К 14:00 МСК')
+        earlier = {re.sub(r'\s+', '', n.get('text','')) for n in nodes()}
+        assert {'46000₽','39000₽'} <= earlier, earlier
+        tap('11:00'); lookup('К 11:00 МСК'); assert lookup('11:00').get('selected') == 'true'
+        start = {re.sub(r'\s+', '', n.get('text','')) for n in nodes()}
+        assert {'8000₽','6000₽'} <= start, start
+        print('PASS: closed-hour chart accumulates the same amounts as weekly comparison, separately from live hero')
+        snapshot('android-390-turnover'); tap('Закрыть')
+        tap('К прошлой неделе'); lookup('Сравнение по ресторанам')
+        table_amounts = {re.sub(r'\s+', '', n.get('text','')) for n in nodes()}
+        assert {'62000₽','53000₽','+9000₽'} <= table_amounts, table_amounts
+        snapshot('android-390-comparison'); tap('Закрыть')
+        compact_summary('normal')
+        record_dialog_motion()
+        for metric in ('Чеки','Средний чек','Скидки'):
+            tap(metric); lookup(metric+' по ресторанам'); lookup('Ресторан')
+            if metric == 'Чеки':
+                snapshot('android-390-checks')
+            if metric == 'Средний чек':
+                snapshot('android-390-average-check')
+            if metric == 'Скидки':
+                assert any('п. п.' in n.get('text','') for n in nodes())
+                snapshot('android-390-discounts')
+            tap('Закрыть')
+        shell('input','swipe','190','690','190','330','350')
+        for channel in ('Касса','Доставка','Приложение','Киоск'):
+            tap(channel); lookup(channel+' по ресторанам'); lookup('Ресторан'); tap('Закрыть')
+        tap('Рейтинг'); lookup('Цель на ресторан'); dock('Рейтинг'); snapshot('android-390-rating')
+        tap('Ещё'); lookup('Аккаунт'); dock('Ещё'); snapshot(f'android-{viewport}-more')
+        assert all(n.get('text') != 'Выйти из Sales' for n in nodes())
+        tap('Вернуться на портал'); lookup('Разделы')
+        tap('Sales'); dock('Сводка')
+        shell('input','keyevent','4'); lookup('Разделы'); sign_out()
+
+        fixture('on_empty'); fixture('release')
+        sign_in('fixture12'); wait_fixture('directory_answers', 1)
+        tap('Sales'); amount(63000)
+        ready_directory = until_after_tap('Все рестораны', 'Нет доступных ресторанов.')
+        assert ready_directory < 5.8 and fixture('off')['directories'] == 1
+        assert lookup('Применить').get('enabled') == 'false'
+        tap('Отмена'); shell('input','keyevent','4'); sign_out()
+        print(f'PASS: first tap on completed prefetch opens empty dialog in {ready_directory:.2f}s')
+
+        fixture('on_403'); sign_in('fixture12'); wait_fixture('directories', 1); fixture('release')
+        lookup('Доступ к Sales больше не предоставлен.')
+        assert all(n.get('text') != 'Sales' for n in nodes())
+        fixture('off'); sign_out()
+        fixture('on_401'); sign_in('fixture12'); wait_fixture('directories', 1); fixture('release')
+        lookup('Вход для сотрудников'); fixture('off')
+        fixture('on_full'); sign_in('fixture12'); wait_fixture('directories', 1); sign_out()
+        fixture('release'); wait_fixture('directory_answers', 1)
+        lookup('Вход для сотрудников'); fixture('off')
+        print('PASS: warming applies 401/403; logout discards a late directory response')
+
+        def rating_status(status):
+            with urlopen(f'http://127.0.0.1:{PORT}/__fixture_rating_status_{status}', timeout=2) as response:
+                assert json.load(response)['status'] == status
+
+        rating_status(403); sign_in('fixture12', 'Доступ к Sales больше не предоставлен.')
+        lookup('Доступ к Sales больше не предоставлен.')
+        assert all(n.get('text') not in ('Sales','Цель на ресторан') for n in nodes())
+        rating_status(200); sign_out()
+        rating_status(401); sign_in('fixture12', 'Сессия истекла. Войдите снова.')
+        lookup('Сессия истекла. Войдите снова.')
+        assert all(n.get('text') != 'Цель на ресторан' for n in nodes())
+        rating_status(200)
+        print('PASS: prefetch revocation clears access on Rating 401 and 403')
+        # Activity is interrupted by launcher Home, not signed out by a network callback.
+        sign_in('fixture12'); tap('Sales'); dock('Сводка')
+        motion_fixture()
+        tap('Открыть график товарооборота'); lookup('Оборот нарастающим итогом')
+        shell('input','keyevent','4'); dock('Сводка')
+        shell('input','keyevent','3'); shell('am','start','-n','ru.wokker.nativepilot/.MainActivity')
+        lookup('W | Sales'); dock('Сводка')
+
+        # No privileged view may be shown until a fresh workspace reply after process death.
+        package = 'ru.wokker.nativepilot'
+        component = package + '/.MainActivity'
+
+        def session_fixture(path):
+            with urlopen(f'http://127.0.0.1:{PORT}/__fixture_{path}', timeout=3) as response:
+                return json.load(response)
+
+        def stop():
+            shell('am','force-stop',package)
+
+        def launch():
+            shell('am','start','-a','android.intent.action.MAIN','-c','android.intent.category.LAUNCHER',
+                  '-f','0x10200000','-n',component)
+
+        vault_path = 'no_backup/native-session-v1.bin'
+        def vault_bytes():
+            return sp.check_output([adb,'exec-out','run-as',package,'cat',vault_path],timeout=15)
+
+        def vault_empty():
+            result = sp.run([adb,'shell','run-as',package,'sh','-c',f"'test ! -e {vault_path}'"],timeout=15)
+            assert result.returncode == 0, 'Encrypted token file should be absent'
+
+        blob = vault_bytes()
+        assert len(blob)==91 and blob[:1]==b'\x01' and b'wn1.' not in blob and b'testOnly42' not in blob
+        old_calls = session_fixture('session_state')['workspace_calls']
+        sp.check_call([adb,'logcat','-c'], timeout=15)
+        # Directory is still delayed when the previous task is replaced.
+        time.sleep(31)
+        with urlopen(f'http://127.0.0.1:{PORT}/__delay_next_directory', timeout=3) as response:
+            assert json.load(response)['ready']
+        tap('Все рестораны')
+        shell('input','keyevent','3')
+        shell('am','start','-f','0x10008000','-n',component)
+        lookup('Разделы'); lookup('Sales')
+        assert session_fixture('session_state')['workspace_calls'] > old_calls
+        time.sleep(9)
+        lookup('Разделы'); assert all(n.get('text') != 'Снять все' for n in nodes())
+
+        # Force-stop revalidates the workspace before rewarming the default Rating.
+        old_calls = session_fixture('session_state')['workspace_calls']
+        fixture('on_full'); fixture('release')
+        stop(); launch(); lookup('Разделы'); lookup('Sales')
+        assert session_fixture('session_state')['workspace_calls'] > old_calls
+        wait_fixture('ratings', 1)
+        tap('Sales'); tap('Рейтинг'); lookup('Цель на ресторан')
+        assert fixture('off')['ratings'] == 1, 'Rating upon process restart started a duplicate read'
+        shell('input','keyevent','4'); lookup('Разделы')
+
+        # No connection: the locked recovery screen only offers retry or forget.
+        stop()
+        sp.check_call([adb,'reverse','--remove',f'tcp:{PORT}'],timeout=15)
+        try:
+            launch(); lookup('Повторить проверку')
+            assert all(n.get('text') not in ('Sales','Товарооборот','Вход для сотрудников') for n in nodes())
+        finally:
+            sp.check_call([adb,'reverse',f'tcp:{PORT}',f'tcp:{PORT}'],timeout=15)
+        tap('Повторить проверку'); lookup('Разделы'); lookup('Sales')
+        print('PASS: encrypted restart, fresh workspace and locked offline retry')
+
+        for denied in (401,403):
+            assert session_fixture(f'workspace_{denied}')['status'] == denied
+            stop(); launch(); lookup('Вход для сотрудников')
+            vault_empty()
+            session_fixture('workspace_200')
+            sign_in('fixture12'); lookup('Sales')
+        print('PASS: restore denial 401/403 wipes saved access')
+
+        # GCM authentication fails on a size-preserving edited record before the server sees it.
+        old_calls = session_fixture('session_state')['workspace_calls']
+        blob = vault_bytes()
+        changed = base64.b64encode(blob[:-1]+bytes([blob[-1]^1])).decode('ascii')
+        stop()
+        shell('run-as',package,'sh','-c',f"'printf %s {changed} | base64 -d > {vault_path}'")
+        launch(); lookup('Вход для сотрудников')
+        vault_empty()
+        assert session_fixture('session_state')['workspace_calls'] == old_calls
+
+        session_fixture('session_ttl_30')
+        sign_in('fixture12'); lookup('Sales'); stop()
+        old_calls = session_fixture('session_state')['workspace_calls']
+        time.sleep(31)
+        launch(); lookup('Вход для сотрудников'); vault_empty()
+        assert session_fixture('session_state')['workspace_calls'] == old_calls
+        session_fixture('session_ttl_43200')
+        sign_in('fixture12'); lookup('Sales')
+        sign_out(); vault_empty()
+        assert session_fixture('session_state')['enabled'] is False
+        stop(); launch(); lookup('Вход для сотрудников')
+        logs = sp.check_output([adb,'logcat','-d','-b','main','-b','crash','AndroidRuntime:E','*:S'], timeout=20).decode(errors='replace')
+        assert 'FATAL EXCEPTION' not in logs and 'WindowLeaked' not in logs, logs
+        print('PASS: authenticated encryption, expiry without contacting server and logout revocation')
+
+        with urlopen(f'http://127.0.0.1:{PORT}/__fixture_many_restaurants', timeout=3) as response:
+            assert json.load(response)['ready']
+        sign_in('fixture12'); tap('Sales'); tap('План'); lookup('По компании')
+        lookup('Точка 01'); snapshot('android-390-plan-15')
+        tap('По компании'); lookup('Сравнение: 15 из 15 ресторанов'); tap('Закрыть')
+        tap('Рейтинг'); lookup('Точка 01'); snapshot('android-390-rating-15')
+        tap('Продано, от большего к меньшему'); lookup('Точка 15')
+        tap('Ещё'); tap('Вернуться на портал'); sign_out()
+        print('PASS: 15 synthetic restaurants, plan coverage and rating sort')
+        with urlopen(f'http://127.0.0.1:{PORT}/__fixture_orders',timeout=3) as response:
+            assert json.load(response)['ready']
+        sign_in('fixture12');tap('Заказы');lookup('Мои заказы');tap('Создать заказ')
+        lookup('Выбрать ресторан');lookup('Точка А');tap('Точка Б')
+        lookup('Новый заказ');assert lookup('Создать').get('enabled')=='false'
+        tap('Изменить дату поставки');tap('Выбрать дату')
+        tap('Выбрать поставщика');tap('Демо поставщик');tap('Создать')
+        lookup('Новый заказ');lookup('кг')
+        tap('Количество: Рис');shell('input','text','2');shell('input','keyevent','4')
+        tap('Передать заказ');lookup('Передать заказ?');tap('Передать заказ')
+        lookup('Заказ передан на согласование');lookup('Демо поставщик');lookup('На согласовании')
+        tap('На портал');lookup('Разделы');sign_out()
+        print('PASS: fixed native Orders route, choose second assigned site, unit before quantity, confirmed submit and history')
+
+        print('PASS: Back from graph/Sales/Wokker, Home, Activity destruction during delayed response and relaunch')
+        print('PASS: 390 dp / 100% font dock geometry, tab states, accessibility and navigation')
+        return
+
+    # First launch at 320 dp/150%: hint text, accessible native fields and visible CTA.
+    lookup('Вход для сотрудников')
+    assert lookup('Рабочий логин').get('class') == 'android.widget.EditText'
+    assert lookup('Рабочий пароль').get('password') == 'true'
+    lookup('Логин'); lookup('Пароль')
+    tap('Войти', scroll_login=True); lookup('Укажите рабочий логин и пароль.', scroll_login=True)
+
+    # Hardware Enter invokes the same forward/submit handlers as IME Next/Done.
+    tap('Рабочий логин'); shell('input','text','nobody01')
+    shell('input','keyevent','66')
+    assert lookup('Рабочий пароль', scroll_login=True).get('focused') == 'true'
+    shell('input','text','incorrect123')
+    shell('input','keyevent','66')
+    lookup('Проверьте рабочий логин и пароль.', scroll_login=True)
+    lookup('Пароль')  # Password must be cleared upon failure.
     sign_in('dem01' if real else 'fixture12')
-    assert all(n.get('text') not in ('Админ-панель','Личный кабинет','Заказы') for n in nodes())
-    tap('Sales')
+    assert all(n.get('text') not in ('Админ-панель','Личный кабинет','Выйти из Wokker') for n in nodes())
+    if real:
+        tap('Рестораны'); lookup('Точка А')
+        assert all(n.get('text') not in ('Точка Б','Точка закрыта','Офис') for n in nodes())
+        tap('Главная'); lookup('Новости Wokker',scroll_login=True); lookup('Только для точки А',scroll_login=True)
+        tap('Профиль'); tap('Главная')
+    tap('Sales'); dock('Сводка'); sales_filters('Сегодня')
     if real:
         tap('Вчера')
-        lookup('Товарооборот')
-        assert any(re.sub(r'\s+', '', n.get('text', '')) == '62000₽' for n in nodes())
+        amount(62000)
     else:
-        lookup('Товарооборот сейчас')
-    tap('Рейтинг'); lookup('Цель на ресторан')
+        amount(63000); snapshot('android-320-overview')
+        for period in ('Вчера', '7 дней', '30 дней', 'Сегодня'):
+            tap(period); sales_filters(period); amount(63000 if period == 'Сегодня' else 62000)
+        tap('Открыть график товарооборота'); lookup('Оборот нарастающим итогом')
+        lookup('К 15:00 МСК'); tap('14:00'); lookup('К 14:00 МСК')
+        assert lookup('14:00').get('selected') == 'true'
+        snapshot('android-320-turnover'); tap('Закрыть')
+        tap('К прошлой неделе'); lookup('Сравнение по ресторанам'); lookup('Ресторан')
+        lookup('Точка 14'); snapshot('android-320-comparison')
+        tap('Сейчас, по убыванию'); lookup('Сейчас, по возрастанию')
+        assert bounds(lookup('Точка 01'))[1] < bounds(lookup('Точка 02'))[1]
+        tap('Разница, сортировать'); lookup('Разница, по возрастанию')
+        tap('Разница, по возрастанию'); lookup('Разница, по убыванию')
+        assert bounds(lookup('Точка 14'))[1] < bounds(lookup('Точка 13'))[1]
+        for _ in range(4):
+            shell('input','swipe','155','599','155','225','300')
+        lookup('Точка 15'); lookup('—'); tap('Закрыть')
+        shell('input','swipe','150','560','150','250','350')
+        title=lookup('Структура продаж')
+        compact_summary('normal')
+        snapshot('android-320-today-kpis')
+        assert title.get('clickable') == 'false', title.attrib
+        before_checks = check_reads()
+        tap('Показать чеки по каналам'); lookup('Касса'); lookup('20 шт.'); lookup('100%')
+        assert check_reads() == before_checks, 'Switching to known counts caused a full report request'
+        tap('Касса'); lookup('Касса по ресторанам')
+        tap('Сравнить товарооборот канала'); lookup('Касса по ресторанам')
+        tap('Сравнить чеки канала'); lookup('Касса по ресторанам'); lookup('Ресторан'); snapshot('android-320-channel'); tap('Закрыть')
+        tap('Ещё'); lookup('Аккаунт'); tap('Сводка'); tap('Вчера'); amount(62000)
+        shell('input','swipe','150','560','150','250','350')
+        before_checks = check_reads()
+        tap('Показать товарооборот по каналам')
+        tap('Показать чеки по каналам')
+        lookup('Нет данных о числе чеков по каналам.', scroll_login=True)
+        lookup('20 шт.', scroll_login=True)
+        assert not any(n.get('text') == '0 шт.' for n in nodes()), 'Missing channel counts became zero'
+        assert check_reads() == before_checks, 'Switching missing counts caused a full report request'
+        print('PASS: channel toggle uses current snapshot; missing breakdown retains known total without zero')
+        tap('Ещё'); lookup('Аккаунт'); tap('Сводка')
+        tap('Свои даты'); tap('Предыдущий месяц'); tap('2')
+        assert lookup('Применить').get('enabled') == 'false'
+        tap('1')
+        assert lookup('Применить').get('enabled') == 'true'
+        tap('Применить')
+        amount(62000)
+        assert any(re.match(r'01\.\d{2}\.\d{4} — 02\.\d{2}\.\d{4}', n.get('text','')) for n in nodes())
+        tap('Все рестораны'); lookup('Рестораны'); compact_directory(); snapshot('android-320-restaurants'); tap('Снять все')
+        assert lookup('Применить').get('enabled') == 'false'
+        tap('Поиск ресторана'); shell('input','text','QA'); shell('input','keyevent','4')
+        lookup('QA Север'); assert all(n.get('text') != 'Точка А' for n in nodes())
+        tap('QA Север'); tap('Применить'); lookup('QA Север')
+        tap('QA Север'); lookup('1 из 3'); tap('Выбрать все'); tap('Отмена')
+        lookup('QA Север')
+        tap('Рейтинг'); lookup('QA Север'); tap('Сводка')
+        tap('QA Север'); tap('Выбрать все'); tap('Применить'); lookup('Все рестораны')
+    tap('Рейтинг'); lookup('Цель на ресторан'); dock('Рейтинг')
     if real:
         lookup('8 шт.')
+    else:
+        snapshot('android-320-rating')
+        lookup('Данные за выбранный период ещё не полные.')
+        lookup('Нет данных')
+        def top(label):
+            return bounds(lookup(label))[1]
+        assert top('QA Север') < top('Точка А') < top('Точка Б')
+        tap('Продано, от большего к меньшему')
+        assert top('Точка А') < top('QA Север') < top('Точка Б')
+        tap('Лимонады'); lookup('Категория не настроена в Sales.')
+        assert lookup('Продано, от меньшего к большему').get('enabled') == 'false'
     tap('Допы'); lookup('Цель на ресторан')
     if real:
         lookup('6 шт.')
@@ -132,21 +1004,84 @@ def run_ui(adb):
     if real:
         assert all(n.get('text') != 'Точка Б' for n in nodes())
     tap('Отмена')
-    tap('Рестораны')
+    tap('План')
     if real:
         tap('Вчера')
         lookup('77,5% плана')
-    lookup('Точка А')
-    tap('‹ К разделам'); sign_out()
+    tap('По компании'); lookup('Сравнение: 1 из 1 ресторанов'); tap('Закрыть')
+    if not real: snapshot('android-320-plan')
+    if not real:
+        tap('Точка А'); lookup('Распределение плана по часам'); tap('Закрыть')
+        tap('Вчера')
+    tap('Точка А'); lookup('Каналы продаж'); tap('Закрыть')
+    assert all(n.get('text') != 'Вернуться на портал' for n in nodes())
+    tap('Ещё'); lookup('Аккаунт'); dock('Ещё')
+    assert all(n.get('text') != 'Выйти из Sales' for n in nodes())
+    tap('Вернуться на портал'); lookup('Разделы')
+    tap('Профиль'); lookup('Выйти из Wokker'); tap('Главная')
+    tap('Sales'); lookup('W | Sales')
+    tap('Свои даты'); lookup('Предыдущий месяц')
+    if not real: snapshot('android-320-calendar')
+    shell('input','keyevent','4'); lookup('W | Sales')
+    assert all(n.get('content-desc') != 'Предыдущий месяц' for n in nodes())
+    shell('input','keyevent','4'); lookup('Разделы')
+    tap('Sales'); lookup('W | Sales')
+    if not real:
+        tap('Сегодня'); lookup('Последнее обновление: 15:20 МСК')
+        tap('Свои даты'); lookup('Предыдущий месяц')
+        def count_refresh():
+            with urlopen(f'http://127.0.0.1:{PORT}/__fixture_counter', timeout=3) as response:
+                return json.load(response)['calls']
+        before = count_refresh()
+        time.sleep(65)
+        assert count_refresh() == before, 'Background refresh must not run while the calendar is open'
+        tap('Отмена')
+        for _ in range(75):
+            if count_refresh() > before:
+                break
+            time.sleep(1)
+        assert count_refresh() > before, 'Expected one mobile_refresh while the report is available'
+        lookup('Последнее обновление: 15:21 МСК')
+        assert any(re.sub(r'\s+', '', n.get('text','')) == '65000₽' for n in nodes())
+        lookup('Открыть график товарооборота')
+    tap('Ещё'); tap('Вернуться на портал'); sign_out()
+    if not real:
+        daily('empty')
+        sign_in('fixture12'); tap('Sales'); lookup('0,00 ₽'); lookup('0'); lookup('0%')
+        compact_summary('empty')
+        snapshot('android-320-today-empty')
+        shell('input','keyevent','4'); lookup('Разделы'); sign_out()
+        daily('normal')
     if real:
         sign_in('dem02')
-        lookup('Для этой учётной записи нет подключённых разделов.')
-        assert all(n.get('text') not in ('Sales','Админ-панель') for n in nodes())
+        lookup('Библиотека стандартов')
+        assert all(n.get('text') not in ('Sales','Админ-панель','Моя команда','Заказы','Только для точки А') for n in nodes())
+        lookup('Общая опубликованная новость',scroll_login=True)
         sign_out()
+        sign_in('dem03'); lookup('Sales'); lookup('Рестораны')
+        assert not any(n.get(key) in ('Админ-панель','Администрирование') for n in nodes()
+                       for key in ('text','content-desc'))
+        assert lookup('Заказы').get('clickable') == 'false'
+        tap('Рестораны'); lookup('Точка А'); lookup('Точка Б')
+        assert not any(n.get('text') in ('Офис','Точка закрыта') for n in nodes())
+        tap('Главная'); lookup('Sales'); sign_out()
+        print('PASS: owner login with real workspace, scoped directory and no Android Admin route')
+        sign_in('dem04'); tap('Заказы'); lookup('Пока нет заказов'); tap('Создать заказ')
+        lookup('Выбрать ресторан'); lookup('Ресторан Икс'); lookup('Ресторан Игрек')
+        assert not any(n.get('text') in ('Точка Б','Точка закрыта','Офис') for n in nodes())
+        tap('Ресторан Игрек'); tap('Изменить дату поставки'); tap('Выбрать дату')
+        tap('Выбрать поставщика'); tap('Демо поставщик'); tap('Создать')
+        lookup('кг',scroll_login=True); tap('Количество: Рис',scroll_login=True)
+        shell('input','text','2'); shell('input','keyevent','4')
+        tap('Передать заказ'); lookup('Передать заказ?'); tap('Передать заказ')
+        lookup('Заказ передан на согласование'); lookup('Демо поставщик',scroll_login=True)
+        lookup('На согласовании',scroll_login=True)
+        tap('На портал'); lookup('Разделы'); sign_out()
+        print('PASS: native manager, two assigned sites, real PostgreSQL catalog, date, kg, submit and history')
     print('PASS: Android 35, 320dp / 150% font scale:', 'real API + PostgreSQL' if real else 'mock API')
 
 if __name__ == '__main__':
     if sys.argv[1] == 'server':
-        HTTPServer(('127.0.0.1', PORT), Fixture).serve_forever()
+        ThreadingHTTPServer(('127.0.0.1', PORT), Fixture).serve_forever()
     else:
-        run_ui(sys.argv[2])
+        run_ui(sys.argv[2], sys.argv[1] == 'dock')

@@ -32,8 +32,18 @@ fixture_pid=$!
 # Rebuild a disposable isolated copy with loopback transport. It is not a distributable artifact.
 mkdir "$w/fixture-app"
 cp -a AndroidManifest.xml build.sh res src "$w/fixture-app/"
+# Only the disposable mock fixture may inspect its encrypted app-private file.
+if [[ "${NATIVE_CI_POSTGRES:-0}" != 1 ]]; then
+  sed -i 's/android:allowBackup="false"/android:allowBackup="false" android:debuggable="true"/' "$w/fixture-app/AndroidManifest.xml"
+fi
 sed -i 's/android:usesCleartextTraffic="false"/android:usesCleartextTraffic="true"/' "$w/fixture-app/AndroidManifest.xml"
 sed -i 's@new NativeHttp();@new NativeHttp(java.net.URI.create("http://127.0.0.1:39147"));@' "$w/fixture-app/src/ru/wokker/nativepilot/MainActivity.java"
+# Optional screenshots: only the disposable loopback/mock build, never the real-backend CI build or deliverable APK.
+if [[ -n "${NATIVE_CI_VISUAL_DIR:-}" ]]; then
+  test "${NATIVE_CI_POSTGRES:-0}" != 1
+  mkdir -p "$NATIVE_CI_VISUAL_DIR"
+  sed -i 's/getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);//' "$w/fixture-app/src/ru/wokker/nativepilot/MainActivity.java"
+fi
 bash "$w/fixture-app/build.sh"
 keytool -genkeypair -keystore "$w/test-only.jks" -alias local-test -storepass testonly -keypass testonly -dname "CN=Isolated CI" -keyalg RSA -validity 1
 "$tools/apksigner" sign --ks "$w/test-only.jks" --ks-pass pass:testonly --out "$w/signed-fixture.apk" "$w/fixture-app/build/Wokker-Native-Internal-UNSIGNED.apk"
@@ -58,9 +68,26 @@ fi
 "$adb" shell settings get system font_scale
 "$adb" shell input keyevent 82
 "$adb" install -r "$w/signed-fixture.apk"
+if [[ "${NATIVE_CI_POSTGRES:-0}" == 1 ]]; then
+  first_install="$("$adb" shell dumpsys package ru.wokker.nativepilot | awk '/firstInstallTime=/{print; exit}')"
+  test -n "$first_install"
+  WOKKER_ANDROID_VERSION_CODE=2 WOKKER_ANDROID_VERSION_NAME=0.1.1-ci bash "$w/fixture-app/build.sh"
+  "$tools/apksigner" sign --ks "$w/test-only.jks" --ks-pass pass:testonly --out "$w/signed-upgrade.apk" "$w/fixture-app/build/Wokker-Native-Internal-UNSIGNED.apk"
+  bash "$source_dir/verify-update.sh" "$w/signed-fixture.apk" "$w/signed-upgrade.apk"
+  "$adb" install -r "$w/signed-upgrade.apk"
+  installed="$("$adb" shell dumpsys package ru.wokker.nativepilot)"
+  grep -Fq 'versionCode=2 ' <<< "$installed"
+  grep -Fq "$first_install" <<< "$installed"
+fi
 "$adb" shell am start -n ru.wokker.nativepilot/.MainActivity
 python3 "$source_dir/tests/emulator_fixture.py" ui "$adb"
 
 if [[ "${NATIVE_CI_POSTGRES:-0}" == 1 ]]; then
   python3 -c 'import os, psycopg2; conn=psycopg2.connect(os.environ["DATABASE_URL"]); cur=conn.cursor(); cur.execute("SELECT COUNT(*) FROM web_sessions"); assert cur.fetchone()==(0,), "Native logout did not remove the sessions"'
+else
+  "$adb" shell am force-stop ru.wokker.nativepilot
+  "$adb" shell wm size 390x844
+  "$adb" shell settings put system font_scale 1.0
+  "$adb" shell am start -n ru.wokker.nativepilot/.MainActivity
+  python3 "$source_dir/tests/emulator_fixture.py" dock "$adb"
 fi

@@ -74,10 +74,10 @@ test.describe('iPhone Sales',()=>{
     await page.getByText('К прошлой неделе',{exact:true}).click();
     const details=page.getByRole('dialog',{name:'Сравнение по ресторанам'});
     await expect(details).toBeVisible();
-    const detailTop=()=>details.locator('.detail-heading').evaluate(el=>el.getBoundingClientRect().top);
-    await expect.poll(detailTop).toBeCloseTo(0,0);
+    const detailTop=()=>details.evaluate(el=>el.getBoundingClientRect().top);
+    await expect.poll(detailTop).toBeGreaterThanOrEqual(12);
     await details.evaluate(el=>el.style.setProperty('--sales-safe-top','47px'));
-    await expect.poll(detailTop).toBeCloseTo(47,0);
+    await expect.poll(detailTop).toBeGreaterThanOrEqual(47);
     await details.getByRole('button',{name:'Закрыть',exact:true}).click();
     await expect(details).toBeHidden();
     const native=await geometry();
@@ -127,6 +127,9 @@ test.describe('iPhone Sales',()=>{
   test('shared Sales header stays aligned and Plan shows no duplicate title',async ({page})=>{
     await mockSales(page);
     await page.goto('/sales/mobile');
+    await expect(page.locator('.sales-brand')).toHaveText(/W.*Sales/);
+    await expect(page.locator('.sales-brand span').first()).toHaveCSS('color','rgb(147, 36, 53)');
+
     const nav=page.getByRole('navigation',{name:'Разделы Sales'});
     const shared=page.locator('.sales-brand, #filters > .period, #filters > .controls');
     const positions=()=>shared.evaluateAll(nodes => nodes.map(n=>[n.offsetLeft,n.offsetTop,n.offsetWidth,n.offsetHeight]));
@@ -212,7 +215,7 @@ test.describe('iPhone Sales',()=>{
     await expect(page.getByRole('heading',{name:'Товарооборот сейчас'})).toHaveCount(0);
     await expect(page.getByRole('region',{name:'Товарооборот'}).locator('#live-amount')).toBeVisible();
     await expect(page.getByText('Последнее обновление: 15:07 МСК')).toBeVisible();
-    await expect(page.getByRole('button',{name:/Скидки.*5,2\s*%/})).toBeVisible();
+    await expect(page.getByRole('button',{name:/Скидки.*4\s*%/})).toBeVisible();
     await page.screenshot({path:testInfo.outputPath('w-sales-pwa-overview.png')});
     await page.getByRole('button',{name:'Все рестораны'}).click();
     const search=page.getByRole('searchbox',{name:'Поиск ресторана'});
@@ -260,7 +263,8 @@ test.describe('iPhone Sales',()=>{
     await expect(dialog.getByRole('heading',{level:2})).toHaveText('Доставка по ресторанам');
     await expect(dialog.getByRole('row',{name:/Беляево/})).toContainText(/950/);
     await dialog.getByRole('button',{name:'Закрыть'}).click();
-    await page.getByRole('button',{name:/Скидки.*5,2/}).click();
+    await page.getByRole('button',{name:/Скидки.*4/}).click();
+    await dialog.getByRole("button",{name:"Скидки за месяц"}).click();
     await expect(dialog.getByText(/1 декабря.*9 декабря.*1 ноября.*9 ноября/)).toBeVisible();
     await expect(dialog.locator('.comparison-company')).toContainText(/1,2 п\. п\./);
   });
@@ -276,6 +280,49 @@ test.describe('iPhone Sales',()=>{
     expect(calls.at(-1)?.body.mobile_refresh).toBe(true);
     await expect(page.getByRole('button',{name:'Сегодня'})).toHaveAttribute('aria-pressed','true');
     await expect(page.getByRole('button',{name:/К прошлой неделе/})).toBeVisible();
+  });
+
+  test('Moscow day rollover hides old data; Today distinguishes unknown, confirmed zero and monthly discounts',async ({page})=>{
+    await page.clock.install({time:new Date("2026-12-13T20:59:40Z")});
+    await mockSales(page);
+    let responseKind="before";
+    await page.route('**/api/portal/sales/overview',route=>{
+      const before=responseKind==="before", confirmed=responseKind==="empty";
+      const chosen=route.request().postDataJSON().period;
+      const day=before?"2026-12-13":"2026-12-14";
+      const value=before?1234:confirmed?0:null;
+      const discount=before ? .02 : confirmed ? 0 : null;
+      const old=chosen==="yesterday";
+      const live_today={date:day,closed_revision:responseKind,turnover:value, ...(confirmed?{confirmed_empty:true}:{})};
+      const response={date_from:day,date_to:day,turnover:value??0,has_data:value!=null,cutoff_hour:before?23:0,
+        live_today,metrics:{checks:before?12:confirmed?0:null,discount_share:discount},
+        restaurants:[],comparisons:[],channels:[],
+        discount_month:{current:.048,previous:.04,start:"2026-12-01",end:"2026-12-12",
+          previous_start:"2026-11-01",previous_end:"2026-11-12",restaurants:[]}};
+      if (old) response.date_from=response.date_to="2026-12-13";
+      return route.fulfill({json:route.request().postDataJSON().mobile_refresh?{live_today}:response});
+    });
+    const hero=page.locator("#live-amount"), discount=page.getByRole("button",{name:/^Скидки/});
+    await page.goto('/sales/mobile');
+    await expect(hero).toHaveText(/1\s*234/);
+    await expect(discount).toContainText(/2\s*%/);
+    responseKind="unknown";
+    await page.clock.fastForward(61000);
+    await expect(hero).toHaveText("—");
+    await expect(discount).toContainText("—");
+    await expect(discount).not.toContainText("4,8");
+    await expect(page.getByText("За этот период данных нет.")).toBeVisible();
+    responseKind="empty";
+    await page.clock.fastForward(61000);
+    await expect(hero).toHaveText(/0,00\s*₽/);
+    await expect(discount).toContainText(/0\s*%/);
+    await expect(page.getByRole("button",{name:/^Чеки/}).locator("strong")).toHaveText("0");
+    await discount.click();
+    await page.getByRole("button",{name:"Скидки за месяц"}).click();
+    await expect(page.locator(".comparison-company")).toContainText(/4,8\s*%/);
+    await page.getByRole("button",{name:"Закрыть"}).click();
+    await page.getByRole("button",{name:"Вчера",exact:true}).click();
+    await expect(discount).toContainText(/4,8\s*%/);
   });
 
   test('plan bands use exact boundaries and touch does not leave a focus outline',async ({page})=>{
@@ -397,6 +444,144 @@ test.describe('iPhone Sales',()=>{
     await expect(page).toHaveURL(/\/$/);
   });
 
+  test('Sales dialogs share the restaurant picker surface and animate both directions',async ({page})=>{
+    await page.emulateMedia({reducedMotion:'no-preference'});
+    await mockSales(page);
+    await page.goto('/sales/mobile');
+    await page.evaluate(()=>{
+      window.dialogMotion=[];
+      document.addEventListener('animationstart',event=>{
+        if(event.target instanceof HTMLDialogElement && !event.pseudoElement) {
+          window.dialogMotion.push([event.target.id,event.animationName,event.target.open]);
+        }
+      });
+    });
+    const check=async(trigger,id,name,closeName)=>{
+      await trigger.tap();
+      const dialog=page.getByRole('dialog',{name,exact:true});
+      await expect(dialog).toBeVisible();
+      await expect.poll(()=>page.evaluate(id=>window.dialogMotion.some(([target,motion,open])=>target===id && motion==='sales-dialog-in' && open),id)).toBe(true);
+      const surface=await dialog.evaluate(el=>{
+        const css=getComputedStyle(el), box=el.getBoundingClientRect();
+        return [css.backgroundColor,css.borderTopLeftRadius,box.width<window.innerWidth,box.height<window.innerHeight];
+      });
+      expect(surface).toEqual(['rgb(255, 255, 255)','24px',true,true]);
+      if(closeName) await dialog.getByRole('button',{name:closeName,exact:true}).tap();
+      else {
+        // Reproduce a delayed first render after native WebKit history traversal.
+        // Old timeout-based closing could remove the dialog before a frame.
+        await page.evaluate(()=>window.addEventListener('popstate',()=>{
+          const until=performance.now()+280;
+          while(performance.now()<until) {}
+        },{once:true}));
+        await page.goBack();
+      }
+      await expect(dialog).toBeHidden();
+      await expect.poll(()=>page.evaluate(id=>window.dialogMotion.some(([target,motion,open])=>target===id && motion==='sales-dialog-out' && open),id)).toBe(true);
+      await page.evaluate(()=>window.dialogMotion=[]);
+    };
+    await check(page.locator('#choose-restaurants'),'restaurants','Рестораны','Отмена');
+    await check(page.locator('#choose-dates'),'calendar-dialog','Свои даты',null);
+    await check(page.locator('#report').getByRole('button',{name:/^Чеки/}),'details','Чеки по ресторанам','Закрыть');
+    await check(page.locator('#report').getByRole('button',{name:/^Средний чек/}),'details','Средний чек по ресторанам','Закрыть');
+    await check(page.locator('#report').getByRole('button',{name:/^Скидки/}),'details','Скидки по ресторанам','Закрыть');
+    await check(page.getByRole('button',{name:'Структура продаж',exact:true}),'channels-dialog','Структура продаж','Закрыть');
+    await page.emulateMedia({reducedMotion:'reduce'});
+    await page.locator('#choose-dates').tap();
+    const calendar=page.getByRole('dialog',{name:'Свои даты',exact:true});
+    await expect(calendar).toBeVisible();
+    expect(await calendar.evaluate(el=>getComputedStyle(el).animationName)).toBe('none');
+    await page.keyboard.press('Escape');
+    await expect(calendar).toBeHidden();
+    expect(await page.evaluate(()=>window.dialogMotion)).toEqual([]);
+  });
+
+  test('Checks grows from the actual card, returns on Back, and never replays for another metric',async ({page})=>{
+    const calls=await mockSales(page);
+    await page.emulateMedia({reducedMotion:'no-preference'});
+    await page.goto('/sales/mobile');
+    const card=page.locator('.metrics').getByRole('button',{name:/^Чеки/});
+    const dialog=page.locator('#details');
+    await card.focus();
+    const before=await page.evaluate(()=>window.scrollY);
+    // Inspect the actual CSS animation deterministically, without sleeping or
+    // assuming CI can sample a particular display frame on a busy machine.
+    const pose=await card.evaluate(button=>{
+      const source=button.getBoundingClientRect();
+      button.click();
+      const dlg=document.getElementById('details');
+      const animation=dlg.getAnimations().find(a=>a.animationName==='sales-dialog-in');
+      animation.pause();
+      const sample=ms=>{
+        animation.currentTime=ms;
+        const b=dlg.getBoundingClientRect();
+        const css=getComputedStyle(dlg).clipPath;
+        const inset=(css.split(' round')[0].match(/[.0-9]+%/g)||[]).map(x=>parseFloat(x)/100);
+        const right=inset[1]??inset[0], left=inset[3]??right;
+        return [b.x+b.width*(1+left-right)/2,dlg.querySelector('.table-sort').getBoundingClientRect().height,b.width*(1-left-right)];
+      };
+      const start=sample(0), mid=sample(120), end=sample(340);
+      animation.finish();
+      return {duration:animation.effect.getTiming().duration,source:[source.x+source.width/2,source.width],start,mid,end};
+    });
+    expect(pose.duration).toBe(340);
+    for(const frame of [pose.start,pose.mid,pose.end])expect(frame[1]).toBeGreaterThanOrEqual(44);
+    expect(Math.abs(pose.start[0]-pose.source[0])).toBeLessThan(3);
+    expect(Math.abs(pose.start[2]-pose.source[1])).toBeLessThan(3);
+    expect(pose.mid[2]).toBeGreaterThan(pose.start[2]);
+    expect(pose.mid[2]).toBeLessThan(pose.end[2]);
+    await expect(dialog.getByRole('row',{name:/Беляево/})).toContainText('10');
+    await page.goBack();
+    await expect(dialog).toBeHidden();
+    expect(await page.evaluate(()=>window.scrollY)).toBe(before);
+    await page.locator('.metrics').getByRole('button',{name:/^Средний чек/}).tap();
+    await expect(dialog).not.toHaveAttribute('data-anchor','active');
+    await expect(dialog.getByRole('heading',{level:2})).toHaveText('Средний чек по ресторанам');
+    await page.goBack();await expect(dialog).toBeHidden();
+    expect(calls).toHaveLength(1);
+  });
+
+  test('Checks reverses a partial reveal, tolerates repeated close and respects reduced motion',async ({page})=>{
+    const calls=await mockSales(page);
+    await page.emulateMedia({reducedMotion:'no-preference'});
+    await page.goto('/sales/mobile');
+    const card=page.locator('.metrics').getByRole('button',{name:/^Чеки/});
+    const dialog=page.locator('#details');
+    const partial=await card.evaluate(button=>{
+      button.click();
+      const dlg=document.getElementById('details');
+      const animation=dlg.getAnimations().find(a=>a.animationName==='sales-dialog-in');
+      animation.pause();animation.currentTime=70;
+      const opacity=Number(getComputedStyle(dlg).opacity);
+      // Read the state at traversal, before WebKit delivers its first frame.
+      // It can postpone that frame past a short wall-clock timeout.
+      window.addEventListener('popstate',()=>{
+        window.checksExitStarted=dlg.hasAttribute('data-exiting') && dlg.open;
+      },{once:true});
+      const close=dlg.querySelector('[data-close]');
+      close.click();close.click();
+      return opacity;
+    });
+    expect(partial).toBeGreaterThan(0);
+    expect(partial).toBeLessThan(1);
+    await expect(dialog).toBeHidden();
+    const exit=await dialog.evaluate(d=>[Number(d.style.getPropertyValue('--exit-alpha')),parseFloat(d.style.getPropertyValue('--exit-duration'))]);
+    expect(await page.evaluate(()=>window.checksExitStarted)).toBe(true);
+    expect(exit[0]).toBeCloseTo(partial,2);
+    expect(exit[1]).toBe(Math.round(260*partial));
+    await expect(page.locator('nav [aria-current=page]')).toHaveText('Сводка');
+    await page.emulateMedia({reducedMotion:'reduce'});
+    await card.tap();
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toHaveCSS('animation-name','none');
+    await expect(dialog).toHaveCSS('transform','none');
+    await expect(dialog).toHaveCSS('opacity','1');
+    await expect(dialog).toHaveCSS('clip-path','none');
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    expect(calls).toHaveLength(1);
+  });
+
   test('each comparison action, channel with no data, close, and retry',async ({page})=>{
     const calls=await mockSales(page);let fail=true;
     await page.route('**/api/portal/sales/overview',route=>{
@@ -467,6 +652,7 @@ test.describe('iPhone Sales',()=>{
   });
 
   test('approved summary: paired turnover chart and channel counts stay in the same scope',async ({page},testInfo)=>{
+    await page.clock.install({time:new Date("2026-12-10T12:00:00Z")});
     await mockSales(page);
     let aligned=true;
     await page.route('**/api/portal/sales/overview',route=>route.fulfill({json:{

@@ -1,6 +1,8 @@
 "use strict";
 const $=id=>document.getElementById(id);
 const PORTAL_ORIGINAL=!!document.querySelector('meta[name="wokker-portal"][content="orders"]');
+const MOBILE_PORTAL=PORTAL_ORIGINAL && matchMedia("(pointer:coarse)").matches &&
+  (matchMedia("(max-width:46rem)").matches || /iPhone|iPod|Android.*Mobile/i.test(navigator.userAgent));
 const PILOT=PORTAL_ORIGINAL||location.pathname==="/portal-pilot/orders";
 const PORTAL_HOME=PORTAL_ORIGINAL?"/":"/portal-pilot";
 let token=PILOT?"":sessionStorage.getItem("wokker_orders_session")||"", model, mode, selection, pending=false, loginPending=false, loadSeq=0, historySelection=null, queueStatus="review", companiesArchive=false, companyFocus=null, routeTemplate=null;
@@ -74,7 +76,7 @@ async function api(action,data={},file=false){
 }
 function reset(){
   loadSeq++;shiftDraft=false;productSupplier=null; token=""; model=null; mode=null; selection=null; historySelection=null;queueStatus=tuDefault;matrixSelection=null;matrixDirty=false;tuFilters={};tuDateFilters={};companiesArchive=false;companyFocus=null;routeTemplate=null;
-  document.body.classList.remove("ops-shell");if($("orders-dialog").open)$("orders-dialog").close();
+  document.body.classList.remove("ops-shell","mobile-shift-shell","mobile-shift-form");if($("orders-dialog").open)$("orders-dialog").close();
   sessionStorage.removeItem("wokker_orders_session");$("workspace").hidden=true;$("logout").hidden=true;$("login").hidden=false;
   $("role").textContent="";panel.replaceChildren();$("modes").replaceChildren();$("restaurant-nav").replaceChildren();
 }
@@ -146,6 +148,8 @@ async function switchMode(next,afterSave=false){
   mode=next;
   const restaurantView=views.includes(next), operational=!restaurantView&&next!=="supplier";
   document.body.classList.toggle("ops-shell",operational);
+  document.body.classList.toggle("mobile-shift-shell",MOBILE_PORTAL&&restaurantView);
+  document.body.classList.toggle("mobile-shift-form",MOBILE_PORTAL&&next==="manager");
   $("workspace").classList.toggle("ops-workspace",operational);
   $("workspace").classList.toggle("products-mode",next==="products");
   $("workspace").classList.toggle("shift-workspace",restaurantView);
@@ -163,6 +167,10 @@ async function switchMode(next,afterSave=false){
   $("restaurant-field").hidden=true;
   for(const b of $("restaurant-nav").children){if(b.dataset.view===next)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current");}
   for(const b of $("modes").children){const on=b.dataset.mode===next&&(!b.dataset.queue||b.dataset.queue===queueStatus);if(on)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current");}
+  if(MOBILE_PORTAL&&restaurantView){
+    window.scrollTo(0,0);
+    $("heading").tabIndex=-1;$("heading").focus({preventScroll:true});
+  }
   await load();
 }
 function statusCard(s){const c=el("div",undefined,"card");c.append(el("p",s,"muted"));return c}
@@ -213,7 +221,8 @@ const deliveryFormat=new Intl.DateTimeFormat("ru-RU",{day:"numeric",month:"long"
 function allowDraftLeave(){return !shiftDraft||confirm("Количества в этом бланке не сохранены. Выйти без сохранения?");}
 function newOrder(){
   if(pending||!model.restaurants.length)return;
-  const {dialog,body,footer}=dialogOpen("Новый заказ");
+  const mobile=MOBILE_PORTAL, multi=model.restaurants.length>1;
+  const {dialog,body,footer,heading}=dialogOpen("Новый заказ",null,mobile?"shift":null);
   const restaurant=labeled("select","Ресторан"), supplier=labeled("select","Поставщик"), date=labeled("input","Дата поставки");
   restaurant.append(...model.restaurants.map(x=>option(x.key,x.name)));
   if(model.restaurants.some(x=>x.key===$("restaurant").value))restaurant.value=$("restaurant").value;
@@ -221,31 +230,79 @@ function newOrder(){
   supplier.required=true;
   const form=el("form",undefined,"shift-picker-fields"), note=el("p",undefined,"muted shift-picker-note");
   note.setAttribute("role","status");
-  form.append(
-    model.restaurants.length>1?field("Ресторан",restaurant):el("p",model.restaurants[0].name,"shift-picker-place"),
-    field("Дата поставки",date),field("Поставщик",supplier),note);
+  const placeName=el("strong"), placeRow=el("div",undefined,"mobile-shift-place");
+  const picker=el("div",undefined,"mobile-shift-restaurant-picker");
+  if(mobile){
+    const placeCopy=el("div",undefined,"mobile-shift-place-copy");
+    placeCopy.append(el("span","Ресторан","muted"),placeName);
+    placeRow.append(placeCopy);
+    if(multi)placeRow.append(button("Изменить",showRestaurants,"bare"));
+    form.append(placeRow);
+    const list=el("div",undefined,"mobile-shift-restaurant-list");
+    for(const entry of model.restaurants){
+      const choice=button(entry.name,()=>showFields(entry.key),"mobile-shift-restaurant-choice");
+      choice.append(el("span",undefined,"mobile-shift-radio"));choice.lastElementChild.setAttribute("aria-hidden","true");list.append(choice);
+    }
+    picker.append(el("p","Только закреплённые за тобой точки","muted"),list,
+      el("p","После выбора откроются дата и поставщик.","muted"));
+    picker.hidden=true;if(multi)body.append(picker);
+    footer.replaceChildren();
+  }else{
+    form.append(multi?field("Ресторан",restaurant):el("p",model.restaurants[0].name,"shift-picker-place"));
+  }
+  let dateControl=date, dateFace=null;
+  if(mobile){
+    date.lang="ru";
+    dateControl=el("span",undefined,"mobile-shift-date-control");
+    dateFace=el("span",undefined,"mobile-shift-date-face");dateFace.setAttribute("aria-hidden","true");
+    dateControl.append(date,dateFace);
+  }
+  form.append(field("Дата поставки",dateControl),field("Поставщик",supplier),note);
   body.append(form);
   const create=button("Создать",()=>form.requestSubmit(),"primary");footer.append(create);
-  let requestID=0;
-  async function refresh(){
-    const seq=++requestID;
+  let requestID=0, eligibleIds=new Set(), allowedPair=null;
+  function resetSupplier(){
+    requestID++;eligibleIds=new Set();allowedPair=null;
     supplier.replaceChildren(option("","Выбрать поставщика"));supplier.disabled=true;create.disabled=true;note.textContent="";
-    if(!date.value||!date.validity.valid)return;
+  }
+  function showRestaurants(){
+    resetSupplier();
+    heading.textContent="Выбрать ресторан";
+    form.hidden=true;footer.hidden=true;picker.hidden=false;
+    heading.tabIndex=-1;heading.focus({preventScroll:true});
+  }
+  function showFields(key){
+    const entry=model.restaurants.find(r=>r.key===key);
+    if(!entry)return;
+    restaurant.value=entry.key;placeName.textContent=entry.name;
+    heading.textContent="Новый заказ";
+    picker.hidden=true;form.hidden=false;footer.hidden=false;
+    heading.tabIndex=-1;heading.focus({preventScroll:true});
+    void refresh();
+  }
+  async function refresh(){
+    resetSupplier();
+    const seq=requestID, pair={restaurant:restaurant.value,date:date.value};
+    if(dateFace)dateFace.textContent=pair.date?(pair.date.slice(0,4)===model.today.slice(0,4)?compactDate:deliveryFormat).format(new Date(pair.date+"T00:00:00Z")):"Выбрать дату";
+    if(form.hidden||!pair.restaurant||!pair.date||!date.validity.valid)return;
     note.textContent="Загружаем поставщиков…";
     try{
-      const data=await api("supplier_choices",{restaurant:restaurant.value,date:date.value,detail:true});
-      if(!dialog.open||!form.isConnected||seq!==requestID)return;
+      const data=await api("supplier_choices",{...pair,detail:true});
+      if(!dialog.open||!form.isConnected||form.hidden||seq!==requestID)return;
       const eligible=data.available??model.suppliers.filter(x=>!x.archived&&data.ids.includes(x.id)
         &&!data.locked.some(row=>row.supplier===x.id));
+      eligibleIds=new Set(eligible.map(x=>String(x.id)));allowedPair=pair;
       supplier.append(...eligible.map(x=>option(x.id,x.name)));supplier.disabled=!eligible.length;
-      note.textContent=eligible.length?"":data.locked.length?"На эту дату нет новых бланков. Переданные заказы есть в «Моих заказах».":"Нет доступных поставщиков на эту дату.";
-    }catch(e){if(dialog.open&&form.isConnected&&seq===requestID)note.textContent=e.message;}
+      note.textContent=eligible.length?(mobile&&multi?"Показаны поставщики для выбранного ресторана.":""):
+        data.locked.length?"На эту дату нет новых бланков. Переданные заказы есть в «Моих заказах».":"Нет доступных поставщиков на эту дату.";
+    }catch(e){if(dialog.open&&form.isConnected&&!form.hidden&&seq===requestID)note.textContent=e.message;}
   }
   restaurant.onchange=date.onchange=refresh;
-  supplier.onchange=()=>{create.disabled=!supplier.value;};
+  supplier.onchange=()=>{create.disabled=!eligibleIds.has(supplier.value);};
   form.onsubmit=e=>{
     e.preventDefault();
-    if(create.disabled||supplier.disabled||!form.reportValidity()||!supplier.value||!allowDraftLeave())return;
+    if(form.hidden||create.disabled||supplier.disabled||!form.reportValidity()||!eligibleIds.has(supplier.value)
+       ||allowedPair?.restaurant!==restaurant.value||allowedPair?.date!==date.value||!allowDraftLeave())return;
     historySelection=null;shiftDraft=false;
     const id=Number(supplier.value), fresh={id,name:supplier.selectedOptions[0].textContent,archived:false};
     const known=model.suppliers.find(x=>x.id===id);
@@ -253,12 +310,16 @@ function newOrder(){
     suppliers();$("supplier").value=supplier.value;$("restaurant").value=restaurant.value;$("date").value=date.value;
     dialog.close();switchMode("manager");
   };
-  refresh();
+  if(mobile&&multi&&mode!=="manager")showRestaurants();
+  else if(mobile)showFields(restaurant.value);
+  else void refresh();
 }
 async function historyPanel(seq){
   const cta=button("Создать заказ",newOrder,"primary shift-create");
   cta.prepend(icon("manager"));$("heading-action").replaceChildren(cta);
-  $("lead").textContent=model.restaurants.length===1?"Ресторан · "+model.restaurants[0].name:"Заказы закреплённых ресторанов";
+  const assigned=model.restaurants.length;
+  $("lead").textContent=MOBILE_PORTAL?(assigned===1?model.restaurants[0].name:"Закреплённые рестораны: "+assigned):
+    assigned===1?"Ресторан · "+model.restaurants[0].name:"Заказы закреплённых ресторанов";
   $("lead").hidden=false;
   const body=el("div",undefined,"card history-card");
   body.append(el("p","Загружаем заказы…","muted history-loading"));panel.append(body);
@@ -280,16 +341,22 @@ async function historyPanel(seq){
         header.append(el("h2","История заказов"));
         const columns=el("div",undefined,"history-columns");
         columns.append(el("span","Дата поставки"),el("span","Поставщик"),el("span","Статус"));
-        body.append(header,columns,list);
+        if(MOBILE_PORTAL)body.append(header,list);else body.append(header,columns,list);
       }
       for(const row of data.orders){
         const item=el("li",undefined,"history-row");
         const description=el("div",undefined,"history-description");
-        const date=el("time",deliveryFormat.format(new Date(row.date+"T00:00:00Z")),"history-date");date.dateTime=row.date;
-        description.append(el("strong",row.supplier_name),el("span",(model.restaurants.length>1?row.restaurant_name+" · ":"")+"Позиций: "+row.positions,"sub"));
+        const dateLabel=MOBILE_PORTAL&&row.date.slice(0,4)===model.today.slice(0,4)?compactDate:deliveryFormat;
+        const date=el("time",dateLabel.format(new Date(row.date+"T00:00:00Z")),"history-date");date.dateTime=row.date;
+        description.append(el("strong",row.supplier_name));
+        if(MOBILE_PORTAL){
+          const meta=el("span",undefined,"mobile-shift-order-meta");meta.append(date,document.createTextNode(" · "+(row.restaurant_name||model.restaurants.find(r=>r.key===row.restaurant)?.name||"Ресторан")));
+          description.append(meta);
+        }else description.append(el("span",(model.restaurants.length>1?row.restaurant_name+" · ":"")+"Позиций: "+row.positions,"sub"));
         const [label,detail,tone]=historyStatus[row.status];
         const state=el("div",undefined,"history-state");
-        state.append(el("span",label,"state-chip "+tone));if(row.created_by_territory)state.append(el("span","Заказ от ТУ","sub"));if(detail)state.append(el("span",detail,"sub"));
+        const compactLabel=({sent:"Отправлен"})[row.status]||label;
+        state.append(el("span",MOBILE_PORTAL?compactLabel:label,"state-chip "+tone));if(row.created_by_territory)state.append(el("span","Заказ от ТУ","sub"));if(detail&&!MOBILE_PORTAL)state.append(el("span",detail,"sub"));
         const open=button("",()=>{
           if(pending)return;
           if(!allowDraftLeave())return;
@@ -299,7 +366,7 @@ async function historyPanel(seq){
         });
         open.classList.add("history-open");open.append(icon("open"));
         open.setAttribute("aria-label","Открыть заказ: "+row.supplier_name+", "+row.date+(model.restaurants.length>1?", "+row.restaurant_name:""));
-        item.append(date,description,state,open);list.append(item);
+        if(!MOBILE_PORTAL)item.append(date);item.append(description,state,open);list.append(item);
       }
       if(data.next_offset!==null){
         const next=button("Показать ещё",()=>page(data.next_offset,next));body.append(next);
@@ -745,10 +812,16 @@ function managerPanel(formData,selected){
   $("heading").textContent=formData.submitted?"Заказ": "Новый заказ";
   $("heading-action").replaceChildren(button("← Мои заказы",()=>switchMode("history")));
   const context=el("section",undefined,"card shift-context");
-  for(const [label,value] of [["Ресторан",restaurant],["Поставщик",supplier],["Дата поставки",date]]){
-    const node=el("div");node.append(el("span",label,"muted"),el("strong",value));context.append(node);
+  if(MOBILE_PORTAL){
+    const copy=el("div",undefined,"mobile-shift-context-copy");
+    copy.append(el("strong",supplier),el("span",restaurant+" · поставка "+compactDate.format(new Date(selected.date+"T00:00:00Z")),"muted"));
+    context.append(copy);
+  }else{
+    for(const [label,value] of [["Ресторан",restaurant],["Поставщик",supplier],["Дата поставки",date]]){
+      const node=el("div");node.append(el("span",label,"muted"),el("strong",value));context.append(node);
+    }
   }
-  if(!formData.locked)context.append(button("Изменить выбор",newOrder,"outline"));
+  if(!formData.locked)context.append(button(MOBILE_PORTAL?"Изменить":"Изменить выбор",newOrder,MOBILE_PORTAL?"bare":"outline"));
   panel.append(context);
   const c=el("section",undefined,"card shift-catalog"),head=el("div",undefined,"shift-catalog-head");
   head.append(el("h2","Позиции заказа"));
@@ -768,9 +841,13 @@ function managerPanel(formData,selected){
   const grid=items(catalog,formData.quantities,formData.locked);
   if(!catalog.length)c.append(el("p",formData.locked?"Нет заказанных позиций.":"Нет доступных позиций. Можно передать «Заказ не нужен».","muted shift-order-note"));
   else{
-    if(!formData.locked&&catalog.length>1){const {search,empty}=searchableCatalog(grid);c.append(search,empty);}
+    if(!formData.locked&&(MOBILE_PORTAL||catalog.length>1)){
+      const {search,empty}=searchableCatalog(grid);
+      if(MOBILE_PORTAL){search.classList.add("mobile-shift-search");panel.append(search);c.append(empty);}
+      else c.append(search,empty);
+    }
     const cols=el("div",undefined,"shift-col-head"), units=el("div",undefined,"shift-quantity");
-    units.append(el("span","Единица"),el("abbr","Кол-во","shift-amount-label"));units.lastChild.title="Количество";
+    units.append(el("span",MOBILE_PORTAL?"Ед.":"Единица"),el("abbr","Кол-во","shift-amount-label"));units.lastChild.title="Количество";
     cols.append(el("span","Товар"),units);c.append(cols,grid.holder);
   }
   const layout=el("div",undefined,"shift-form-layout");layout.append(c);panel.append(layout);
@@ -871,10 +948,11 @@ async function routePanel(seq){
     tab.onchange=show;show();
   }catch(e){if(seq===loadSeq){panel.replaceChildren();err(e)}}
 }
-function dialogOpen(title,description){
+function dialogOpen(title,description,kind=null){
   const dialog=$("orders-dialog");
   if(dialog.open)dialog.close();
   dialog.onclose=null;
+  if(kind)dialog.dataset.ui=kind;else delete dialog.dataset.ui;
   const head=el("header",undefined,"ops-dialog-head"), heading=el("h2",title);heading.id="orders-dialog-title";
   const x=button("",()=>{if(!pending)dialog.close()},"bare ops-dialog-close");x.setAttribute("aria-label","Закрыть");x.append(icon("close"));
   head.append(heading,x);if(description)head.append(el("p",description,"muted"));
@@ -883,7 +961,7 @@ function dialogOpen(title,description){
   dialog.oncancel=e=>{if(pending)e.preventDefault();};
   footer.append(button("Отмена",()=>{if(!pending)dialog.close()}));
   dialog.showModal();
-  return {dialog,body,footer};
+  return {dialog,body,footer,heading};
 }
 async function dialogSave(button,error,dialog,fn,notice,refresh=true){
   if(pending)return;

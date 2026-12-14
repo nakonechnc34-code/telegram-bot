@@ -42,6 +42,7 @@ def test_real_http_postgres_workflow():
     from uuid import uuid4
     from aiohttp import web
     from unittest.mock import patch
+    from routes import wokker_native as native
 
     async def scenario():
         dsn = os.environ["PROCUREMENT_TEST_DSN"]
@@ -70,9 +71,21 @@ def test_real_http_postgres_workflow():
                 """)
                 app = web.Application()
                 app.add_routes(p.routes)
+                native.register_wokker_native(app)
                 async def actor(req):
                     return {"user_id":int(req.headers["Authorization"].split()[-1])}, None
-                with patch.object(p,"get_auth_user",actor), patch.object(p.db,"get_pool",return_value=pool):
+                async def native_actor(req, secret):
+                    auth = req.headers.get("Authorization", "")
+                    if not auth.startswith("Bearer fixture-"):
+                        return None
+                    row = await pool.fetchrow(
+                        "SELECT user_id,position,restaurant_key,is_super_admin FROM users WHERE user_id=$1", int(auth.split("-")[-1]))
+                    return dict(row) if row else None
+
+                with (patch.object(p,"get_auth_user",actor), patch.object(p.db,"get_pool",return_value=pool),
+                      patch.object(native,"_secret",return_value=b"synthetic_only"),
+                      patch.object(native,"_native_user",native_actor),
+                      patch.object(native,"home_access",return_value={"tiles":["orders"]})):
                     async with TestClient(TestServer(app)) as client:
                         async def send(who, action, body, status=200, file=False):
                             headers={"Authorization":f"Bearer {who}"} if who is not None else {}
@@ -589,6 +602,56 @@ def test_real_http_postgres_workflow():
                         await send(1,"finalize",{**tomorrow,"revision":summ["revision"],"allow_incomplete":True})
                         ws=load_workbook(BytesIO(await send(1,"export",tomorrow,file=True)))["Заказ"]
                         assert [ws.cell(12,col).value for col in range(1,5)]==["00077","Новая упаковка","коробка",2]
+
+                        # Exercise the new, deliberately narrow native entry point through PostgreSQL.
+                        await pool.execute("""INSERT INTO users
+                            (user_id,full_name,position,restaurant_key,is_super_admin,additional_restaurant_keys)
+                            VALUES (10,'Мобильный УС','Управляющий сменой','a',false,ARRAY['b','d','office','closed']),
+                            (11,'УС закреплённый','Управляющий сменой','c',false,ARRAY[]::text[]);""")
+
+                        async def send_native(who, action, body, expected=200):
+                            hdr={"Authorization":f"Bearer fixture-{who}"} if who is not None else {}
+                            async with client.post("/api/wokker/native/v1/orders/"+action, json=body,headers=hdr) as res:
+                                assert res.status==expected,(action,res.status,await res.text())
+                                if expected!=404 or res.content_type=="application/json":
+                                    assert res.headers["Cache-Control"]=="no-store"
+                                    return (await res.json()).get("data")
+
+                        await send_native(None,"setup",{},401)
+                        await send_native(1,"setup",{},403)
+                        await send_native(6,"setup",{},403)
+                        await send_native(10,"mark_sent",{},404)
+                        await send_native(10,"history",{"restaurant":"d"},400)
+                        assert [i["key"] for i in (await send_native(10,"setup",{}))["restaurants"]]==["a","b"]
+                        assert [i["key"] for i in (await send_native(11,"setup",{}))["restaurants"]]==["c"]
+                        await send_native(10,"supplier_choices",{"restaurant":"d","date":p.today().isoformat()},403)
+                        new_party=(await send(1,"configure",{"action":"create","name":"Native fixture only","items":catalog}))["id"]
+                        order={"supplier":new_party,"date":p.today().isoformat(),"restaurant":"b"}
+                        choice=await send_native(10,"supplier_choices",{"restaurant":"b","date":order["date"]})
+                        assert any(item["id"]==new_party for item in choice["available"])
+                        draft=await send_native(10,"form",order)
+                        assert not draft["locked"] and draft["catalog"][0]["unit"]=="кг"
+                        payload={**order,"version":draft["version"],"replacement_of":None,"quantities":{"RICE":"1,5"}}
+
+                        async def native_race():
+                            async with client.post("/api/wokker/native/v1/orders/submit",json=payload,
+                                                   headers={"Authorization":"Bearer fixture-10"}) as res:
+                                await res.read()
+                                return res.status
+                        assert sorted(await asyncio.gather(native_race(),native_race()))==[200,409]
+                        assert not (await send(1,"summary",order))["sent"]
+                        h=await send_native(10,"history",{})
+                        match=next(i for i in h["orders"] if i["supplier"]==new_party)
+                        assert match["restaurant"]=="b" and match["status"]=="submitted"
+                        rev=(await send(1,"summary",order))["revision"]
+                        await send(1,"cancel_restaurant_order",{**order,"revision":rev})
+                        assert (await send_native(10,"form",{**order,"batch":match["batch"]}))["cancelled"]
+                        renewed=await send_native(10,"form",order)
+                        assert not renewed["locked"] and renewed["replacement_of"]==match["batch"]
+                        await send_native(10,"submit",payload,409)
+                        assert (await send_native(10,"submit",{**payload,"replacement_of":match["batch"]}))["submitted"]
+                        await pool.execute("UPDATE users SET position='HR' WHERE user_id=10")
+                        await send_native(10,"history",{},403)
 
 
         finally:

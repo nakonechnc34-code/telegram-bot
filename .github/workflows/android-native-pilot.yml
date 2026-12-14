@@ -65,3 +65,35 @@ jobs:
           "$sdkmanager" "emulator" "system-images;android-35;default;x86_64"
       - name: Run native Android against actual Wokker API and PostgreSQL
         run: bash android-native/emulator-smoke.sh
+
+  android-sales-overview-ui:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 38
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Android emulator and SDK image
+        run: |
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print -quit)"
+          test -x "$sdkmanager"
+          "$sdkmanager" "emulator" "system-images;android-35;default;x86_64"
+      - name: Install motion-video decoder
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: Android Sales UI with chart and channel fixtures
+        env:
+          NATIVE_CI_VISUAL_DIR: ${{ runner.temp }}/native-sales-ui
+        run: bash android-native/emulator-smoke.sh
+      - name: Save synthetic screenshots and dialog motion (no APK)
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-sales-synthetic-screens
+          path: |
+            ${{ runner.temp }}/native-sales-ui/*.png
+            ${{ runner.temp }}/native-sales-ui/*.mp4
+          retention-days: 7
+          if-no-files-found: error

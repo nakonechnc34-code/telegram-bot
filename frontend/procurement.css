@@ -402,3 +402,98 @@ summary{cursor:pointer;font-weight:680;min-height:2rem}.grid{display:grid;grid-t
 
 /* Mutation feedback must not move the catalogue below the viewport. */
 .products-mode #notice:not(:empty),.products-mode #error:not(:empty){position:fixed;z-index:3;inset:auto max(1rem,env(safe-area-inset-right)) max(1rem,env(safe-area-inset-bottom)) auto;max-width:min(26rem,calc(100% - 2rem));margin:0;padding:.6rem .8rem;background:#fff;border:1px solid var(--line);border-radius:.58rem;box-shadow:0 .25rem 1rem #211f2314;pointer-events:none}
+
+/* Only the authenticated mobile portal document uses the compact Orders title. */
+.brand-initial{display:none}
+@media(max-width:46rem) and (pointer:coarse){
+ html:has(meta[name="wokker-portal"][content="orders"]) .top :is(.brand-word,.orders-smile){display:none}
+ html:has(meta[name="wokker-portal"][content="orders"]) .top .brand-initial{display:block;color:#932435;font-size:1.32rem;font-weight:840;line-height:1;border-inline-end:1px solid currentColor;padding-inline-end:.32rem}
+ html:has(meta[name="wokker-portal"][content="orders"]) .top .brand-module{padding:0;border:0;color:var(--text);font-size:1.3rem;font-weight:780;letter-spacing:-.035em}
+}
+
+/* Canonical touch Orders: compact restaurant history, setup modal and separate form. */
+.mobile-shift-shell{background:#f4f6fa;color:#222b3b}
+.mobile-shift-shell main,.mobile-shift-shell .top{width:min(100% - 32px,34rem)}
+.mobile-shift-shell main{padding-block:1.05rem 2rem}
+.mobile-shift-shell .shift-workspace #order-side:not(:has(#modes:not([hidden]))){display:none}
+.mobile-shift-shell .shift-workspace .order-layout{display:block}
+.mobile-shift-shell .shift-workspace .intro{display:grid;grid-template-columns:1fr;gap:12px;margin:0 0 1.15rem}
+.mobile-shift-shell .intro .caps{display:none}
+.mobile-shift-shell .shift-workspace .intro h1{font-size:clamp(1.63rem,7.3vw,2rem);line-height:1.15;margin-bottom:.3rem}
+.mobile-shift-shell .intro .muted{color:#536074}
+.mobile-shift-shell .shift-create,.mobile-shift-shell .shift-order-actions .primary,
+dialog[data-ui=shift] .ops-dialog-footer .primary{background:#ad2745;border-color:#ad2745;border-radius:13px;font-size:.95rem;font-weight:750;min-height:48px}
+.mobile-shift-shell #heading-action .shift-create{width:100%;font-size:.95rem}
+.mobile-shift-shell #portal-home{color:#932435;text-decoration:none;display:inline-flex;align-items:center;min-height:44px;font-weight:650}
+.mobile-shift-shell #heading:focus,dialog[data-ui=shift] h2:focus{outline:none}
+.mobile-shift-shell .history-card{background:transparent;border:0;box-shadow:none;padding:0;overflow:visible}
+.mobile-shift-shell .history-header{padding:5px 0 9px}
+.mobile-shift-shell .history-header h2{font-size:1.12rem}
+.mobile-shift-shell .history-list{padding:0 12px;border:1px solid #e0e5ef;border-radius:16px;background:white}
+.mobile-shift-shell .history-row{grid-template-columns:minmax(0,1.15fr) minmax(0,.95fr);align-items:start;gap:8px;min-height:72px;padding:12px 0}
+.mobile-shift-shell .history-description{grid-column:1;min-width:0}
+.mobile-shift-shell .history-description strong{font-size:.98rem}
+.mobile-shift-order-meta{display:block;color:#546176;font-size:.76rem;overflow-wrap:anywhere}
+.mobile-shift-shell .history-date{display:inline;font-size:inherit;font-weight:inherit}
+.mobile-shift-shell .history-state{grid-column:2;justify-self:end;text-align:right}
+.mobile-shift-shell .history-state .state-chip{display:inline-block;font-size:.7rem;line-height:1.25;white-space:normal;text-align:center;max-width:100%}
+.mobile-shift-shell .history-open{position:absolute;grid-area:auto;inset:0;display:block;width:100%;height:100%;padding:0;background:transparent;border:0;border-radius:0}
+.mobile-shift-shell .history-open svg{display:none}
+.mobile-shift-shell .history-open:focus-visible{outline-offset:3px;border-radius:7px}
+.mobile-shift-shell .history-card>button{margin:.65rem 0}
+.mobile-shift-shell .history-card .orders-empty,.mobile-shift-shell .history-loading{background:#fff;border:1px solid #e0e5ef;border-radius:16px;margin:0;padding:16px}
+.mobile-shift-form .shift-workspace .intro{gap:.65rem}
+.mobile-shift-form #heading-action{grid-row:1;justify-self:start}
+.mobile-shift-form .shift-workspace #heading-action button{padding:0;color:#932435;background:transparent;border:0;font-size:.9rem;min-height:44px;font-weight:650}
+.mobile-shift-form .shift-context{gap:.55rem;border-color:#e0e5ef;border-radius:16px;padding:.7rem .8rem;margin-bottom:.75rem}
+.mobile-shift-form .mobile-shift-context-copy{flex:1}
+.mobile-shift-form .mobile-shift-context-copy strong{font-size:.98rem}
+.mobile-shift-form .mobile-shift-context-copy span{font-size:.77rem}
+.mobile-shift-form .shift-context button{color:#932435;min-height:44px;font-weight:700}
+.mobile-shift-form .mobile-shift-search{min-height:44px;background:white;border-color:#e0e5ef;border-radius:12px;margin:0 0 .75rem;padding-inline:.7rem;font-size:1rem}
+.mobile-shift-form .mobile-shift-search::placeholder{color:#5c687a}
+.mobile-shift-form .shift-catalog{border-color:#e0e5ef;border-radius:16px}
+.mobile-shift-form .shift-catalog-head:not(:has(.state-chip)){position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);padding:0}
+.mobile-shift-form .shift-col-head{border-top:0;background:#fff}
+.mobile-shift-form .shift-item,.mobile-shift-form .shift-col-head{padding-inline:.6rem;gap:.45rem;grid-template-columns:minmax(0,1fr) minmax(112px,8rem)}
+.mobile-shift-form .shift-quantity{grid-template-columns:minmax(0,1fr) 3.2rem}
+.mobile-shift-form .shift-quantity input,.mobile-shift-form .shift-quantity select{min-height:44px;background:#f7f8fa;border-color:#e0e5ef;border-radius:9px;font-size:1rem}
+.mobile-shift-form .shift-unit{padding:0;background:none;border:0;color:#536074}
+.mobile-shift-form .shift-form-layout:has(.shift-order-actions){grid-template-columns:minmax(0,1fr);padding-bottom:calc(10rem + env(safe-area-inset-bottom,0px))}
+.mobile-shift-form .shift-order-actions{position:fixed;inset:auto 0 0;margin:0 auto;width:min(100%,36rem);max-height:48dvh;overflow:auto;z-index:4;border-radius:16px 16px 0 0;border-color:#e0e5ef;grid-template-columns:1fr 1fr;padding:10px 12px calc(7px + env(safe-area-inset-bottom,0px));gap:7px}
+.mobile-shift-form .shift-order-actions .shift-tally{justify-content:flex-start;gap:.5rem;color:#536074}
+.mobile-shift-form .shift-order-actions .primary{grid-column:1/-1}
+.mobile-shift-form .shift-order-actions>button:not(.primary){min-height:44px;grid-column:1/-1}
+.mobile-shift-form .shift-order-actions>p{font-size:.7rem}
+dialog[data-ui=shift]{width:min(93vw,420px);max-height:calc(100dvh - 28px);border:1px solid #dfe5ef;border-radius:23px;background:#fff}
+dialog[data-ui=shift]::backdrop{background:#222b3b55}
+dialog[data-ui=shift][open]{animation:mobile-shift-in .23s cubic-bezier(.22,.71,.24,1) both}
+dialog[data-ui=shift] .ops-dialog-head{padding:13px 15px 7px;border:0}
+dialog[data-ui=shift] .ops-dialog-head h2{font-size:1.3rem}
+dialog[data-ui=shift] .ops-dialog-head .ops-dialog-close{min-width:44px;min-height:44px}
+dialog[data-ui=shift] .ops-dialog-body{padding:8px 15px}
+dialog[data-ui=shift] .ops-dialog-footer{padding:8px 15px 16px;border:0;background:white;justify-content:stretch}
+dialog[data-ui=shift] .ops-dialog-footer .primary{width:100%}
+dialog[data-ui=shift] .shift-picker-fields{grid-template-columns:minmax(0,1fr);gap:10px}
+dialog[data-ui=shift] .shift-picker-fields label{font-size:.83rem;color:#536074;font-weight:650}
+dialog[data-ui=shift] .shift-picker-fields input,dialog[data-ui=shift] .shift-picker-fields select{min-height:46px;background:#f7f8fa;border-color:#e0e5ef;border-radius:11px;font-size:1rem}
+.mobile-shift-date-control{position:relative;display:block}
+.mobile-shift-date-control input:not(:focus){color:transparent}
+.mobile-shift-date-control input:not(:focus)::-webkit-datetime-edit{opacity:0}
+.mobile-shift-date-control input:not(:focus)::-webkit-calendar-picker-indicator{opacity:0}
+.mobile-shift-date-face{position:absolute;inset:1px 9px;display:flex;align-items:center;justify-content:space-between;pointer-events:none;color:#222b3b;font-size:1rem;font-weight:650}
+.mobile-shift-date-face::after{content:"";width:7px;height:7px;border:solid #596478;border-width:0 1.5px 1.5px 0;transform:rotate(45deg);margin-right:5px}
+.mobile-shift-date-control input:focus+.mobile-shift-date-face{visibility:hidden}
+.mobile-shift-place{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:50px;padding:6px 9px;border:1px solid #eddae0;border-radius:11px;background:#fdf8fa}
+.mobile-shift-place-copy{min-width:0;overflow-wrap:anywhere}
+.mobile-shift-place-copy span,.mobile-shift-place-copy strong{display:block}
+.mobile-shift-place-copy span{font-size:.73rem}
+.mobile-shift-place-copy strong,.mobile-shift-place button{color:#932435}
+.mobile-shift-place button{min-height:44px;font-size:.82rem;font-weight:700}
+.mobile-shift-restaurant-picker>.muted{font-size:.86rem}
+.mobile-shift-restaurant-list{border:1px solid #e0e5ef;background:#f9fafc;border-radius:13px;padding:0 10px;margin:10px 0}
+.mobile-shift-restaurant-choice{display:flex;align-items:center;justify-content:space-between;gap:9px;width:100%;min-height:50px;padding:8px 0;border:0;background:transparent;text-align:left;font-weight:720;overflow-wrap:anywhere}
+.mobile-shift-restaurant-choice+.mobile-shift-restaurant-choice{border-top:1px solid #e0e5ef}
+.mobile-shift-radio{width:16px;height:16px;flex:none;border:1px solid #8894aa;border-radius:50%}
+@keyframes mobile-shift-in{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}
+@media(prefers-reduced-motion:reduce){dialog[data-ui=shift][open]{animation:none}}

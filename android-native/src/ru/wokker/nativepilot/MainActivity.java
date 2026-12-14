@@ -1,8 +1,8 @@
 package ru.wokker.nativepilot;
 
 import android.app.Activity;
+import android.content.res.ColorStateList;
 import android.app.AlertDialog;
-import android.app.DatePickerDialog;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -10,9 +10,12 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
-import android.text.InputType;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
 import android.view.Gravity;
 import android.view.View;
+import android.view.Window;
 import android.view.WindowManager;
 import android.widget.*;
 import java.text.NumberFormat;
@@ -22,6 +25,9 @@ import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -31,38 +37,178 @@ public final class MainActivity extends Activity {
     private static final Locale RU=new Locale("ru");
     private static final DateTimeFormatter DATE=DateTimeFormatter.ofPattern("dd.MM.yyyy",RU);
     private final ExecutorService queue=Executors.newSingleThreadExecutor();
+    // Discard only queued obsolete read-only reports, never login/access/logout.
+    private final ThreadPoolExecutor reportReads=new ThreadPoolExecutor(
+        2,2,15,TimeUnit.SECONDS,new ArrayBlockingQueue<>(1),new ThreadPoolExecutor.DiscardOldestPolicy());
+    private final ThreadPoolExecutor directoryReads=new ThreadPoolExecutor(
+        2,2,15,TimeUnit.SECONDS,new ArrayBlockingQueue<>(1),new ThreadPoolExecutor.DiscardOldestPolicy());
+    private final ThreadPoolExecutor homeReads=new ThreadPoolExecutor(
+        2,2,15,TimeUnit.SECONDS,new ArrayBlockingQueue<>(1),new ThreadPoolExecutor.DiscardOldestPolicy());
+    private static final long DIRECTORY_WARM_GAP_MS=30_000;
+    // Only exact reports from the verified session can be shown, never another filter.
+    private static final long REPORT_DISPLAY_MAX_AGE_MS=300_000;
+    private final SalesReadCache<JSONObject> reports=new SalesReadCache<>(8,REPORT_DISPLAY_MAX_AGE_MS);
+    private final SalesReadCache<Map<String,String>> directories=new SalesReadCache<>(1,30_000);
+    // One speculative Rating read after server authorization. No durable Sales state.
+    private String warmingRatingKey;
+    private int ratingWaitRevision=-1;
+    private long lastRatingWarmAt=-60_000;
+    private final ThreadPoolExecutor ratingWarmReads=new ThreadPoolExecutor(
+        1,1,15,TimeUnit.SECONDS,new ArrayBlockingQueue<>(1),new ThreadPoolExecutor.DiscardOldestPolicy());
+    private volatile long readsScope;
+    private boolean directoryLoading;
+    private int directoryRequestedTab=-1;
+    private long lastDirectoryWarmAt=-DIRECTORY_WARM_GAP_MS;
+    private String currentReportKey;
+    // Lifetime is one freshly authorized workspace, never disk or another employee.
+    private JSONObject homePermit,latestNews;
+    private OrdersScreen ordersScreen;
+    private boolean ordersPermit;
+    private JSONArray homeRestaurants;
+    private boolean homeDirectoryLoading,homeDirectoryFailed;
+    private int homeTab,homeContentTab=-1;
+    private FrameLayout homeFrame;
+    private ScrollView homeContent;
+    private PortalDock homeDock;
     private final Handler main=new Handler(Looper.getMainLooper());
     private final NativeHttp api=new NativeHttp();
     private final PilotFilters.Selection[] periods={new PilotFilters.Selection(),new PilotFilters.Selection(),new PilotFilters.Selection()};
     private final Set<String> selected=new LinkedHashSet<>();
+    private final Map<String,String> restaurantNames=new LinkedHashMap<>();
     private String token, name="", status="", kitchen="all";
-    private boolean grant, sales, busy, suspended, descending=true;
-    private long expireAt;
+    private NativeSessionVault sessionVault;
+    private NativeSessionTicket unverifiedTicket;
+    private boolean restoreMode;
+    private boolean grant, sales, busy, suspended, descending=true, mixChecks;
+    private static final long REFRESH_INTERVAL_MS=60_000, REFRESH_MAX_AGE_MS=55_000;
+    private long expireAt, latestReportAt;
+    private int refreshRevision=-1;
+    private ScrollView salesScrollView;
+    private FrameLayout salesFrame;
+    private SalesDock salesDock;
     private int revision, tab, category=2;
+    private final SalesControls.SwitchMotion mixMotion=new SalesControls.SwitchMotion();
+    private final SalesControls.SwitchMotion planMotion=new SalesControls.SwitchMotion();
+    private final SalesControls.SwitchMotion ratingMotion=new SalesControls.SwitchMotion();
+    private long salesPeriodStarted;
+    private int salesPeriodTab=-1;
+    private float salesPeriodStart=-1;
+    private boolean salesTransitionPending;
+    private long salesContentStarted;
+    private boolean salesContentHasReport;
     private JSONObject report;
     private AlertDialog popup;
-    private final Runnable expire=()->{if(token!=null&&SystemClock.elapsedRealtime()>=expireAt)clear("Сессия истекла. Войдите снова.");};
+    private Runnable pendingReply;
+    private volatile boolean disposed;
+    private final Runnable expire=()->{if(!suspended&&token!=null&&SystemClock.elapsedRealtime()>=expireAt)clear("Сессия истекла. Войдите снова.");};
+
+    private final Runnable refreshTick=new Runnable(){
+        @Override public void run(){
+            if(suspended||isFinishing()||isDestroyed())return;
+            refreshIfVisible();
+            main.postDelayed(this,REFRESH_INTERVAL_MS);
+        }
+    };
 
     @Override public void onCreate(Bundle state){
         super.onCreate(state);getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         getWindow().setStatusBarColor(PAPER);getWindow().setNavigationBarColor(PAPER);
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
-        render();
+        try{sessionVault=new NativeSessionVault(this);}catch(RuntimeException unavailable){sessionVault=null;}
+        if(sessionVault!=null)restoreSession();else render();
     }
-    @Override protected void onPause(){super.onPause();suspended=true;}
-    @Override protected void onResume(){super.onResume();if(suspended&&token!=null)workspace();suspended=false;}
-    @Override protected void onDestroy(){++revision;token=null;report=null;main.removeCallbacks(expire);queue.shutdownNow();super.onDestroy();}
+    @Override protected void onPause(){
+        suspended=true;
+        main.removeCallbacks(refreshTick);
+        super.onPause();
+    }
+    @Override protected void onResume(){
+        super.onResume();
+        boolean fromBackground=suspended;
+        suspended=false;
+        Runnable pending=pendingReply;
+        pendingReply=null;
+        if(token!=null&&SystemClock.elapsedRealtime()>=expireAt)active();
+        // Orders may have been submitted, but a stale callback is not authorization.
+        else if(fromBackground&&ordersScreen!=null&&token!=null)workspace();
+        else if(pending!=null)pending.run();
+        else if(fromBackground&&token!=null&&!busy)workspace();
+        main.removeCallbacks(refreshTick);
+        main.postDelayed(refreshTick,REFRESH_INTERVAL_MS);
+    }
+    @Override protected void onDestroy(){
+        disposed=true;
+        ++revision;
+        pendingReply=null;
+        token=null;unverifiedTicket=null;
+        report=null;
+        dismissPopup();
+        main.removeCallbacksAndMessages(null);
+        resetReadScope();
+        queue.shutdownNow();
+        reportReads.shutdownNow();
+        directoryReads.shutdownNow();ratingWarmReads.shutdownNow();homeReads.shutdownNow();
+        super.onDestroy();
+    }
+    private void dismissPopup(){
+        AlertDialog current=popup;
+        popup=null;
+        if(current!=null){
+            // Session/revocation/lifecycle exits must not fade out confidential content.
+            if(current.getWindow()!=null){
+                current.getWindow().setWindowAnimations(0);
+                current.getWindow().getDecorView().setVisibility(View.INVISIBLE);
+            }
+            current.dismiss();
+        }
+    }
     private interface Load { JSONObject run() throws Exception; }
     private interface Reply { void use(JSONObject payload) throws Exception; }
     private interface Fail { void run(Exception e); }
-    private void run(Load work,Reply onOk,Fail onErr){
+    private boolean alive(){return !disposed&&!isFinishing()&&!isDestroyed();}
+    private void deliver(int id,Runnable action){
+        if(disposed)return;
+        main.post(()->{
+            if(!alive()||id!=revision)return;
+            if(suspended)pendingReply=()->{if(alive()&&id==revision)action.run();};
+            else action.run();
+        });
+    }
+    private void run(Load work,Reply onOk,Fail onErr){ dispatch(queue,work,onOk,onErr); }
+    private void runReport(Load work,Reply onOk,Fail onErr){ dispatch(reportReads,work,onOk,onErr); }
+    private void dispatch(ExecutorService executor,Load work,Reply onOk,Fail onErr){
+        if(!alive())return;
         int id=++revision;
-        queue.execute(()->{
+        long scope=readsScope;
+        pendingReply=null;
+        executor.execute(()->{
             try{
                 JSONObject response=work.run();
-                main.post(()->{if(id!=revision||isFinishing()||isDestroyed())return;try{onOk.use(response);}catch(Exception e){onErr.run(e);}});
-            }catch(Exception e){main.post(()->{if(id==revision&&!isFinishing()&&!isDestroyed())onErr.run(e);});}
+                deliver(id,()->{if(scope==readsScope)try{onOk.use(response);}catch(Exception e){onErr.run(e);}});
+            }catch(Exception e){
+                if(executor!=reportReads||(code(e)!=401&&code(e)!=403)){
+                    deliver(id,()->{if(scope==readsScope)onErr.run(e);});
+                }else if(!disposed) main.post(()->{if(alive()&&scope==readsScope)denySalesRead(e);});
+            }
         });
+    }
+    private void denySalesRead(Exception error){
+        if(!suspended){reportFailure(error);return;}
+        // Revocation beats any successful sales reply still queued for this paused Activity.
+        int denied=++revision;
+        resetReadScope();
+        report=null;
+        pendingReply=()->{if(alive()&&denied==revision)reportFailure(error);};
+    }
+    private void resetReadScope(){
+        ++readsScope;reports.clear();directories.clear();reportReads.getQueue().clear();directoryReads.getQueue().clear();ratingWarmReads.getQueue().clear();
+        currentReportKey=null;warmingRatingKey=null;ratingWaitRevision=-1;directoryLoading=false;directoryRequestedTab=-1;restaurantNames.clear();
+    }
+    private String reportCacheKey(NativeHttp.Route route, LocalDate today,JSONObject input){
+        return SalesReadCache.key(route.name(),today.toString(),input.toString());
+    }
+    private void storeReport(String key,JSONObject value,long stamp){
+        if(key!=null&&value.toString().length()<=512*1024)reports.put(key,value,stamp);
     }
     private JSONObject read(NativeHttp.Route route,String key,JSONObject input)throws Exception{
         return new JSONObject(api.request(route,key,input==null?null:input.toString()));
@@ -80,12 +226,69 @@ public final class MainActivity extends Activity {
     private void signIn(String login,String password){
         if(busy)return;
         if(login.trim().isEmpty()||password.isEmpty()){status="Укажите рабочий логин и пароль.";render();return;}
+        if(restoreMode)return;
+        if(sessionVault!=null)sessionVault.clear();
+        long epoch=NativeSessionVault.generation();
         busy=true;status="Входим…";render();
-        run(()->read(NativeHttp.Route.LOGIN,null,new JSONObject().put("login",login.trim()).put("password",password)),body->{
-            String got=body.getString("access_token");int ttl=body.getInt("expires_in");
-            if(!NativeHttp.validToken(got)||!"Bearer".equals(body.getString("token_type"))||ttl<=0||ttl>43200)throw new IllegalStateException();
-            token=got;expireAt=SystemClock.elapsedRealtime()+ttl*1000L;main.removeCallbacks(expire);main.postDelayed(expire,ttl*1000L);workspace();
+        run(()->{
+            JSONObject response=read(NativeHttp.Route.LOGIN,null,new JSONObject().put("login",login.trim()).put("password",password));
+            NativeSessionTicket ticket=loginTicket(response);
+            if(ticket.remainingMillis(System.currentTimeMillis())<=0)throw new IllegalStateException();
+            if(sessionVault!=null)sessionVault.save(ticket,epoch);
+            return response;
+        },body->{
+            if(epoch!=NativeSessionVault.generation()){busy=false;status="";render();return;}
+            if(!acceptTicket(loginTicket(body))){clear("Сессия истекла. Войдите снова.");return;}
+            workspace();
         },e->{busy=false;status=signInError(e);render();});
+    }
+    private NativeSessionTicket loginTicket(JSONObject response)throws Exception{
+        if(!"Bearer".equals(response.getString("token_type")))throw new IllegalStateException();
+        return new NativeSessionTicket(response.getString("access_token"),response.getInt("expires_in"));
+    }
+    private boolean acceptTicket(NativeSessionTicket ticket){
+        long left=ticket.remainingMillis(System.currentTimeMillis());
+        if(left<=0)return false;
+        token=ticket.token;expireAt=SystemClock.elapsedRealtime()+left;
+        main.removeCallbacks(expire);main.postDelayed(expire,left);
+        return true;
+    }
+    private void restoreSession(){
+        if(sessionVault==null||token!=null)return;
+        long epoch=NativeSessionVault.generation();
+        NativeSessionTicket[] attempted=new NativeSessionTicket[1];
+        restoreMode=true;busy=true;status="Проверяем сохранённый вход…";render();
+        run(()->{
+            NativeSessionTicket saved=sessionVault.load(epoch);
+            if(saved==null)return new JSONObject();
+            if(saved.remainingMillis(System.currentTimeMillis())<=0){sessionVault.clearIf(epoch);return new JSONObject();}
+            attempted[0]=saved;
+            return read(NativeHttp.Route.WORKSPACE,saved.token,null);
+        },response->{
+            if(attempted[0]==null||epoch!=NativeSessionVault.generation()){
+                unverifiedTicket=null;restoreMode=false;busy=false;status="";render();return;
+            }
+            // Validate the fresh workdesk response before installing or displaying the bearer.
+            response.getString("name");response.getJSONArray("modules");
+            if(!acceptTicket(attempted[0])){clear("Сессия истекла. Войдите снова.");return;}
+            unverifiedTicket=null;restoreMode=false;
+            acceptWorkspace(response);
+        },error->{
+            token=null;expireAt=0;main.removeCallbacks(expire);grant=false;sales=false;report=null;resetReadScope();clearHomeData();
+            if(epoch!=NativeSessionVault.generation()){
+                unverifiedTicket=null;restoreMode=false;busy=false;status="";render();return;
+            }
+            NativeSessionTicket attemptedTicket=attempted[0];
+            if(code(error)==401||code(error)==403){
+                clear("Сохранённый вход больше недоступен. Войдите снова.");return;
+            }
+            if(attemptedTicket==null||attemptedTicket.remainingMillis(System.currentTimeMillis())<=0){
+                clear(attemptedTicket!=null?"Сессия истекла. Войдите снова.":"Не удалось восстановить вход.");return;
+            }
+            restoreMode=true;unverifiedTicket=attemptedTicket;busy=false;
+            status="Не удалось проверить сохранённый вход. Проверьте подключение и повторите.";
+            render();
+        });
     }
     private boolean active(){
         if(token==null || SystemClock.elapsedRealtime()>=expireAt){clear("Сессия истекла. Войдите снова.");return false;}
@@ -93,105 +296,277 @@ public final class MainActivity extends Activity {
     }
     private void workspace(){
         if(!active())return;
-        if(popup!=null)popup.dismiss();
-        String key=token;busy=true;report=null;status="Проверяем доступ…";render();
-        run(()->read(NativeHttp.Route.WORKSPACE,key,null),response->{
-            String label=response.getString("name");JSONArray modules=response.getJSONArray("modules");
-            name=label.trim().isEmpty()?"Сотрудник":label;
-            grant=false;for(int i=0;i<modules.length();i++)if("sales".equals(modules.optString(i)))grant=true;
-            busy=false;status="";
-            if(!grant){sales=false;selected.clear();}
-            if(sales)loadReport();else render();
-        },e->{
-            if(code(e)==401){clear("Сессия истекла. Войдите снова.");return;}
-            report=null;grant=false;name="";sales=false;busy=false;selected.clear();status=signInError(e);render();
+        dismissPopup();
+        resetReadScope();clearHomeData();String key=token;busy=true;report=null;status="Проверяем доступ…";render();
+        run(()->read(NativeHttp.Route.WORKSPACE,key,null),this::acceptWorkspace,e->{
+            if(code(e)==401||code(e)==403){clear("Сохранённый вход больше недоступен. Войдите снова.");return;}
+            report=null;grant=false;name="";sales=false;busy=false;selected.clear();restaurantNames.clear();status=signInError(e);render();
         });
     }
+    private void acceptWorkspace(JSONObject response)throws Exception{
+        String label=response.getString("name");JSONArray modules=response.getJSONArray("modules");
+        name=label.trim().isEmpty()?"Сотрудник":label;
+        homePermit=response.optJSONObject("home");
+        if(homeTab==1&&!WokkerHome.has(homePermit,"directory"))homeTab=0;
+        grant=false;ordersPermit=false;
+        for(int i=0;i<modules.length();i++){
+            if("sales".equals(modules.optString(i)))grant=true;
+            if("orders".equals(modules.optString(i)))ordersPermit=true;
+        }
+        busy=false;status="";
+        if(!grant){sales=false;selected.clear();restaurantNames.clear();}
+        else {warmDirectory();if(!sales)warmRating();}
+        if(sales)loadReport();else{
+            render();
+            if(WokkerHome.has(homePermit,"news"))loadHomeRead(NativeHttp.Route.HOME_NEWS);
+            if(homeTab==1)loadHomeDirectory();
+        }
+    }
+    private void clearHomeData(){
+        ordersScreen=null;ordersPermit=false;
+        homePermit=null;latestNews=null;homeRestaurants=null;homeDirectoryLoading=false;homeDirectoryFailed=false;
+        homeReads.getQueue().clear();
+    }
     private void clear(String message){
-        ++revision;if(popup!=null)popup.dismiss();popup=null;
+        if(sessionVault!=null)sessionVault.clear();
+        restoreMode=false;unverifiedTicket=null;
+        clearHomeData();homeTab=0;name="";
+        ++revision;pendingReply=null;resetReadScope();lastDirectoryWarmAt=-DIRECTORY_WARM_GAP_MS;lastRatingWarmAt=-60_000;dismissPopup();
         main.removeCallbacks(expire);token=null;expireAt=0;name="";grant=false;sales=false;busy=false;report=null;
-        tab=0;category=2;kitchen="all";descending=true;selected.clear();
+        tab=0;category=2;kitchen="all";descending=true;mixChecks=false;selected.clear();restaurantNames.clear();
         for(PilotFilters.Selection p:periods){p.period=0;p.from=null;p.to=null;}
         status=message;render();
     }
     private void logout(){
-        String key=token;
-        clear("Выходим…");busy=true;render();
+        String key=token!=null?token:unverifiedTicket==null?null:unverifiedTicket.token;
+        clear("Выходим…");
+        if(key==null){status="Вы вышли из Wokker.";render();return;}
+        busy=true;render();
         run(()->read(NativeHttp.Route.LOGOUT,key,null),response->clear("Вы вышли из Wokker."),
             e->clear("Вы вышли на устройстве. Сервер не подтвердил завершение сессии."));
     }
     private void reportFailure(Exception e){
         if(code(e)==401){clear("Сессия истекла. Войдите снова.");return;}
-        if(code(e)==403){sales=false;grant=false;report=null;busy=false;selected.clear();status="Доступ к Sales больше не предоставлен.";render();return;}
+        if(code(e)==403){++revision;resetReadScope();dismissPopup();sales=false;grant=false;report=null;busy=false;selected.clear();restaurantNames.clear();status="Доступ к Sales больше не предоставлен.";render();return;}
         busy=false;status="Не удалось загрузить данные. Попробуйте ещё раз.";render();
     }
-    private void loadReport(){
+    private void warmRating(){
+        if(!alive()||suspended||!grant||token==null||warmingRatingKey!=null||ratingWarmReads.getActiveCount()!=0)return;
+        long now=SystemClock.elapsedRealtime();
+        if(now>=expireAt||now-lastRatingWarmAt<60_000)return;
+        LocalDate today=LocalDate.now(PilotFilters.MSK);
+        JSONObject input;
+        try{
+            input=new JSONObject(PilotFilters.payload(NativeHttp.Route.RATING,periods[2],today,
+                new TreeSet<>(selected),kitchen,category));
+        }catch(Exception invalid){return;}
+        String signature=reportCacheKey(NativeHttp.Route.RATING,today,input);
+        if(reports.get(signature,now)!=null)return;
+        String session=token;long scope=readsScope;
+        warmingRatingKey=signature;lastRatingWarmAt=now;
+        ratingWarmReads.execute(()->{
+            if(disposed||scope!=readsScope)return;
+            try{
+                JSONObject result=read(NativeHttp.Route.RATING,session,input);
+                if(!result.optBoolean("success",result.has("rows"))||
+                    result.optJSONArray("rows")==null)throw new IllegalStateException();
+                main.post(()->completeRatingWarm(scope,session,today,signature,result,null));
+            }catch(Exception error){
+                main.post(()->completeRatingWarm(scope,session,today,signature,null,error));
+            }
+        });
+    }
+    private void completeRatingWarm(long scope,String session,LocalDate day,String signature,JSONObject result,Exception error){
+        if(!alive()||scope!=readsScope||!grant||!Objects.equals(session,token)||!signature.equals(warmingRatingKey))return;
+        int waiting=ratingWaitRevision;
+        warmingRatingKey=null;ratingWaitRevision=-1;
+        long now=SystemClock.elapsedRealtime();
+        if(now>=expireAt){if(!suspended)active();return;}
+        if(error!=null&&(code(error)==401||code(error)==403)){denySalesRead(error);return;}
+        boolean current=day.equals(LocalDate.now(PilotFilters.MSK));
+        if(result!=null&&current)storeReport(signature,result,now);
+        if(waiting!=revision||!signature.equals(currentReportKey)||!sales||tab!=2)return;
+        deliver(waiting,()->{
+            if(scope!=readsScope||!active()||!signature.equals(currentReportKey))return;
+            if(!day.equals(LocalDate.now(PilotFilters.MSK))){loadReport();return;}
+            if(result==null){reportFailure(error);return;}
+            report=result;latestReportAt=now;busy=false;status="";renderKeepingPosition();
+        });
+    }
+    private void loadReport(){loadReport(false);}
+    private void loadReport(boolean keepPosition){
+        final int offset=keepPosition&&salesScrollView!=null?salesScrollView.getScrollY():0;
         if(!active()||!grant)return;
+        if(tab==3){++revision;currentReportKey=null;report=null;busy=false;status="";render();return;}
         NativeHttp.Route endpoint=tab==0?NativeHttp.Route.OVERVIEW:tab==1?NativeHttp.Route.PLANS:NativeHttp.Route.RATING;
-        JSONObject input;String key=token;
-        try{input=new JSONObject(PilotFilters.payload(endpoint,periods[tab],LocalDate.now(PilotFilters.MSK),selected,kitchen,category));}
-        catch(IllegalArgumentException e){reportFailure(e);return;}
-        report=null;busy=true;status="Загружаем данные…";render();
-        run(()->read(endpoint,key,input),body->{
+        JSONObject input;String key=token;LocalDate today=LocalDate.now(PilotFilters.MSK);
+        try{input=new JSONObject(PilotFilters.payload(endpoint,periods[tab],today,new TreeSet<>(selected),kitchen,category));}
+        catch(IllegalArgumentException e){report=null;currentReportKey=null;reportFailure(e);return;}
+        String signature=reportCacheKey(endpoint,today,input);
+        long now=SystemClock.elapsedRealtime();
+        SalesReadCache.Entry<JSONObject> cached=reports.get(signature,now);
+        currentReportKey=signature;
+        report=cached==null?null:cached.value;
+        latestReportAt=cached==null?0:cached.at;
+        busy=cached==null;status="";
+        if(keepPosition)renderKeepingPosition();else render();
+        if(cached!=null&&now-cached.at<REFRESH_MAX_AGE_MS){
+            // A previous tab's delayed reply must not replace this exact cached report.
+            ++revision;pendingReply=null;
+            return;
+        }
+        if(cached==null&&endpoint==NativeHttp.Route.RATING&&signature.equals(warmingRatingKey)){
+            // The same scope/filters are already in flight; this revision may consume the reply.
+            pendingReply=null;ratingWaitRevision=++revision;
+            return;
+        }
+        // While showing cached numbers, the timed refresh must not launch a second read.
+        refreshRevision=revision+1;
+        runReport(()->read(endpoint,key,input),body->{
+            refreshRevision=-1;
             if(body.has("success")&&!body.optBoolean("success"))throw new IllegalStateException();
-            // The plans endpoint uses the same explicit envelope as web Sales.
+            // A full result replaces only this exact report; lightweight refresh never enters this path.
+            if(!today.equals(LocalDate.now(PilotFilters.MSK))){loadReport();return;}
             report=endpoint==NativeHttp.Route.PLANS ? body.getJSONObject("data") : body;
-            busy=false;status="";render();
-        },this::reportFailure);
+            latestReportAt=SystemClock.elapsedRealtime();storeReport(signature,report,latestReportAt);
+            busy=false;status="";
+            if(cached==null){render();if(keepPosition)restoreSalesPosition(offset);}else renderKeepingPosition();
+        },error->{
+            refreshRevision=-1;
+            if(cached==null||code(error)==401||code(error)==403){reportFailure(error);return;}
+            if(reports.get(signature,SystemClock.elapsedRealtime())==null){report=null;reportFailure(error);return;}
+            busy=false;status="Не удалось обновить отчёт. Показаны последние данные.";renderKeepingPosition();
+        });
+    }
+    private boolean unobstructedReport(){
+        return !suspended&&sales&&grant&&tab!=3&&!busy&&report!=null&&(popup==null||!popup.isShowing());
+    }
+    private void refreshIfVisible(){
+        if(unobstructedReport()&&SystemClock.elapsedRealtime()-latestReportAt>=REFRESH_MAX_AGE_MS){
+            quietRefresh(tab==0&&periods[0].period==0&&report.optJSONObject("live_today")!=null);
+        }
+    }
+    private void quietRefresh(boolean light){
+        if(!unobstructedReport()||refreshRevision==revision||!active())return;
+        NativeHttp.Route endpoint=tab==0?NativeHttp.Route.OVERVIEW:tab==1?NativeHttp.Route.PLANS:NativeHttp.Route.RATING;
+        JSONObject previous=report;String session=token;JSONObject input;
+        LocalDate today=LocalDate.now(PilotFilters.MSK);String previousKey=currentReportKey;
+        try{
+            input=new JSONObject(PilotFilters.payload(endpoint,periods[tab],today,new TreeSet<>(selected),kitchen,category));
+            if(!Objects.equals(previousKey,reportCacheKey(endpoint,today,input))){loadReport();return;}
+            if(light)input.put("mobile_refresh",true);
+        }catch(Exception e){return;}
+        refreshRevision=revision+1;
+        runReport(()->read(endpoint,session,input),result->{
+            refreshRevision=-1;
+            if(!unobstructedReport()||report!=previous||!Objects.equals(previousKey,currentReportKey))return;
+            if(!today.equals(LocalDate.now(PilotFilters.MSK))){loadReport();return;}
+            if(result.has("success")&&!result.optBoolean("success"))throw new IllegalStateException();
+            if(light){
+                JSONObject before=previous.optJSONObject("live_today"), next=result.optJSONObject("live_today");
+                if(before==null||next==null||!before.has("date")||!before.has("closed_revision")
+                    ||!Objects.equals(before.opt("date"),next.opt("date"))
+                    ||!Objects.equals(before.opt("closed_revision"),next.opt("closed_revision"))){
+                    quietRefresh(false);return;
+                }
+                // Keep the accepted closed snapshot immutable in the full-report cache.
+                report=new JSONObject(previous.toString()).put("live_today",next);
+            }else report=endpoint==NativeHttp.Route.PLANS?result.getJSONObject("data"):result;
+            latestReportAt=SystemClock.elapsedRealtime();
+            storeReport(previousKey,report,latestReportAt);
+            status="";renderKeepingPosition();
+        },error->{
+            refreshRevision=-1;
+            if(code(error)==401||code(error)==403){dismissPopup();reportFailure(error);}
+            else if(unobstructedReport()&&report==previous){status="Не удалось обновить отчёт. Показаны последние данные.";renderKeepingPosition();}
+        });
+    }
+    private void renderKeepingPosition(){
+        int offset=salesScrollView==null?0:salesScrollView.getScrollY();
+        render();restoreSalesPosition(offset);
+    }
+    private void restoreSalesPosition(int offset){
+        ScrollView replacement=salesScrollView;
+        if(replacement!=null)replacement.post(()->{if(replacement==salesScrollView)replacement.scrollTo(0,offset);});
+    }
+    private void warmDirectory(){
+        long now=SystemClock.elapsedRealtime();
+        if(directoryLoading||now-lastDirectoryWarmAt<DIRECTORY_WARM_GAP_MS)return;
+        lastDirectoryWarmAt=now;
+        requestDirectory();
     }
     private void directory(){
-        if(!active()||busy)return;
-        String key=token;busy=true;status="Загружаем рестораны…";render();
-        run(()->read(NativeHttp.Route.RESTAURANTS,key,null),body->{
-            List<JSONObject> source=rows(body.getJSONArray("restaurants"));
-            java.text.Collator order=java.text.Collator.getInstance(RU);
-            source.sort((a,b)->order.compare(a.optString("name"),b.optString("name")));
-            ArrayList<String> names=new ArrayList<>(), keys=new ArrayList<>();
-            for(JSONObject row:source){
-                String id=row.optString("key"), label=row.optString("name");
-                if(!id.isEmpty()&&!label.isEmpty()&&!keys.contains(id)){keys.add(id);names.add(label);}
-            }
-            busy=false;status="";render();
-            if(keys.isEmpty()){status="Нет доступных ресторанов.";render();return;}
-            boolean[] chosen=new boolean[keys.size()];
-            for(int i=0;i<chosen.length;i++)chosen[i]=selected.isEmpty()||selected.contains(keys.get(i));
-            AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Рестораны")
-                .setMultiChoiceItems(names.toArray(new String[0]),chosen,(d,i,on)->{chosen[i]=on;enable((AlertDialog)d,chosen);})
-                .setNegativeButton("Отмена",null).setNeutralButton("Все",null)
-                .setPositiveButton("Применить",(d,w)->{
-                    Set<String> next=new LinkedHashSet<>();for(int i=0;i<chosen.length;i++)if(chosen[i])next.add(keys.get(i));
-                    if(next.isEmpty())return;
-                    selected.clear();if(next.size()!=keys.size())selected.addAll(next);loadReport();
-                }).create();
-            popup=dialog;dialog.show();enable(dialog,chosen);
-            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v->{
-                Arrays.fill(chosen,true);for(int i=0;i<chosen.length;i++)dialog.getListView().setItemChecked(i,true);enable(dialog,chosen);
-            });
-        },this::reportFailure);
+        if(!active()||!sales||!grant||tab==3||directoryRequestedTab==tab)return;
+        SalesReadCache.Entry<Map<String,String>> cached=directories.get("restaurants",SystemClock.elapsedRealtime());
+        if(cached!=null){showDirectory(cached.value,readsScope);return;}
+        directoryRequestedTab=tab;renderKeepingPosition();
+        // Join the authorized prefetch, if it is still running.
+        requestDirectory();
     }
-    private void enable(AlertDialog d,boolean[] checked){
-        int n=0;for(boolean b:checked)if(b)n++;
-        d.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(n>0&&(n<=100||n==checked.length));
+    private void requestDirectory(){
+        if(directoryLoading||!alive()||!grant||token==null)return;
+        long scope=readsScope;String access=token;
+        directoryLoading=true;
+        directoryReads.execute(()->{
+            if(disposed||scope!=readsScope)return;
+            try{
+                JSONObject body=read(NativeHttp.Route.RESTAURANTS,access,null);
+                if(body.has("success")&&!body.optBoolean("success"))throw new IllegalStateException();
+                List<JSONObject> source=rows(body.getJSONArray("restaurants"));
+                java.text.Collator order=java.text.Collator.getInstance(RU);
+                source.sort((a,b)->order.compare(a.optString("name"),b.optString("name")));
+                Map<String,String> directory=new LinkedHashMap<>();
+                for(JSONObject row:source){
+                    String id=row.optString("key"), label=row.optString("name");
+                    if(!id.isEmpty()&&!label.isEmpty())directory.putIfAbsent(id,label);
+                }
+                main.post(()->{
+                    if(scope!=readsScope||!alive())return;
+                    directoryLoading=false;
+                    boolean requested=directoryRequestedTab==tab;
+                    directoryRequestedTab=-1;
+                    if(SystemClock.elapsedRealtime()>=expireAt){
+                        if(!suspended)active();
+                        return;
+                    }
+                    if(directory.size()<=500)directories.put("restaurants",directory,SystemClock.elapsedRealtime());
+                    if(!grant)return;
+                    String previousLabel=restaurantsLabel();
+                    restaurantNames.clear();restaurantNames.putAll(directory);
+                    if(suspended||!sales)return;
+                    if(requested||!previousLabel.equals(restaurantsLabel()))renderKeepingPosition();
+                    if(requested&&(popup==null||!popup.isShowing())&&active())showDirectory(directory,scope);
+                });
+            }catch(Exception e){main.post(()->{
+                if(scope!=readsScope||!alive())return;
+                directoryLoading=false;
+                boolean requested=directoryRequestedTab==tab;
+                directoryRequestedTab=-1;
+                if(code(e)==401||code(e)==403){denySalesRead(e);return;}
+                if(!suspended&&sales&&grant&&requested){
+                    status="Не удалось загрузить список ресторанов. Попробуйте ещё раз.";renderKeepingPosition();
+                }
+            });}
+        });
     }
-    private interface ChosenDate{void use(LocalDate value);}
-    private void calendar(String title,LocalDate initial,LocalDate min,LocalDate max,ChosenDate chosen){
-        if(initial.isBefore(min)||initial.isAfter(max))initial=max;
-        DatePickerDialog d=new DatePickerDialog(this,(view,y,m,day)->chosen.use(LocalDate.of(y,m+1,day)),
-            initial.getYear(),initial.getMonthValue()-1,initial.getDayOfMonth());
-        d.setTitle(title);ZoneId local=ZoneId.systemDefault();
-        d.getDatePicker().setMinDate(min.atStartOfDay(local).toInstant().toEpochMilli());
-        d.getDatePicker().setMaxDate(max.plusDays(1).atStartOfDay(local).toInstant().toEpochMilli()-1);
-        popup=d;d.show();
+    private void showDirectory(Map<String,String> directory,long scope){
+        new SalesFiltersDialog(this).restaurants(directory,selected,keys->{
+            if(scope!=readsScope||!active()||!sales||!grant)return;
+            selected.clear();selected.addAll(keys);loadReport();
+        });
     }
     private void dates(){
-        LocalDate now=LocalDate.now(PilotFilters.MSK), min=tab==2?now.minusDays(29):LocalDate.of(1900,1,1);
+        LocalDate now=LocalDate.now(PilotFilters.MSK);
+        LocalDate min=tab==2?now.minusDays(29):LocalDate.of(1900,1,1);
         PilotFilters.Selection p=periods[tab];int original=tab;
-        calendar("Начало периода",p.start(now),min,now,start->{
-            LocalDate limit=start.plusDays(366);if(limit.isAfter(now))limit=now;
-            LocalDate defaultEnd=p.end(now);
-            LocalDate end=defaultEnd.isBefore(start)||defaultEnd.isAfter(limit)?start:defaultEnd;
-            calendar("Конец периода",end,start,limit,finish->{if(tab==original){p.from=start;p.to=finish;p.period=4;loadReport();}});
+        new SalesFiltersDialog(this).calendar(now,min,p.start(now),p.end(now),(start,finish)->{
+            if(tab==original){p.from=start;p.to=finish;p.period=4;loadReport();}
         });
+    }
+    private String restaurantsLabel(){
+        if(selected.isEmpty())return "Все рестораны";
+        if(selected.size()==1){String name=restaurantNames.get(selected.iterator().next());if(name!=null)return name;}
+        return "Выбрано: "+selected.size();
     }
 
     private int dp(float n){return Math.round(n*getResources().getDisplayMetrics().density);}
@@ -213,7 +588,7 @@ public final class MainActivity extends Activity {
     private Button btn(String label,boolean on,Runnable action){
         Button b=new Button(this);b.setAllCaps(false);b.setMinHeight(dp(44));b.setMinimumHeight(dp(44));
         b.setMinWidth(0);b.setMinimumWidth(0);b.setTextSize(13);b.setText(label);b.setTextColor(on?RED:INK);
-        b.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x16932435),shape(on?TINT:WHITE,11),null));
+        b.setStateListAnimator(null);new SalesControls(this).actionStyle(b,on?TINT:WHITE,LINE,11);
         b.setPadding(dp(4),dp(5),dp(4),dp(5));b.setOnClickListener(v->action.run());return b;
     }
     private void buttons(LinearLayout parent,int top,Button... all){
@@ -228,12 +603,63 @@ public final class MainActivity extends Activity {
         }
     }
     private void render(){
-        ScrollView root=new ScrollView(this);root.setBackgroundColor(PAPER);root.setFillViewport(true);
+        getWindow().setStatusBarColor(token==null?LoginScreen.PAPER:PAPER);
+        getWindow().setNavigationBarColor(token==null?LoginScreen.BASE:PAPER);
+        getWindow().setSoftInputMode(token==null?WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE:
+            WindowManager.LayoutParams.SOFT_INPUT_ADJUST_UNSPECIFIED);
+        if(token==null){
+            if(restoreMode){renderLockedRestore();return;}
+            setContentView(new LoginScreen(this).create(busy,status,this::signIn));
+            return;
+        }
+        if(ordersScreen!=null&&ordersPermit)return;
+        if(!sales||!grant){
+            salesFrame=null;salesDock=null;salesScrollView=null;
+            salesTransitionPending=false;salesContentStarted=0;
+            mixMotion.reset();planMotion.reset();ratingMotion.reset();
+            renderPortal();return;
+        }
+        homeFrame=null;homeDock=null;homeContent=null;homeContentTab=-1;
+        // A short overview must keep its intrinsic height. A second, full-height
+        // measure stretches the equal-height KPI children into the unused space.
+        ScrollView root=new ScrollView(this);root.setBackgroundColor(PAPER);root.setFillViewport(tab!=0);
         LinearLayout body=col();body.setPadding(dp(16),dp(10),dp(16),dp(22));root.addView(body);
         body.setFocusableInTouchMode(true);body.requestFocus();
-        if(token==null)loginPage(body);else if(sales&&grant)salesPage(body);else homePage(body);
+        salesPage(body);
         if(!status.isEmpty())label(body,status,14,9,false);
-        setContentView(root);
+        salesScrollView=root;
+        if(salesFrame==null){
+                salesFrame=new FrameLayout(this);salesFrame.setBackgroundColor(PAPER);
+                salesFrame.addView(root,new FrameLayout.LayoutParams(-1,-1));
+                salesDock=new SalesDock(this,tab,index->{if(tab!=index){directoryRequestedTab=-1;tab=index;requestSalesTransition();loadReport();}});
+                FrameLayout.LayoutParams bottom=new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL);
+                bottom.setMargins(dp(12),0,dp(12),dp(2));salesFrame.addView(salesDock,bottom);
+                salesDock.addOnLayoutChangeListener((view,l,t,r,b,ol,ot,or,ob)->{
+                    if(salesScrollView!=null)padForDock((LinearLayout)salesScrollView.getChildAt(0));
+                });
+                padForDock(body);setContentView(salesFrame);
+        }else{
+            salesFrame.removeViewAt(0);salesFrame.addView(root,0,new FrameLayout.LayoutParams(-1,-1));
+            salesDock.setActive(tab);padForDock(body);
+        }
+    }
+    private void renderLockedRestore(){
+        ScrollView root=new ScrollView(this);root.setBackgroundColor(PAPER);root.setFillViewport(true);
+        LinearLayout box=col();box.setGravity(Gravity.CENTER_VERTICAL);box.setPadding(dp(20),dp(16),dp(20),dp(16));
+        brand(box);
+        TextView note=text(status,14,MUTED,false);
+        note.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        add(box,note,16);
+        if(busy)add(box,new ProgressBar(this),10);
+        else{
+            add(box,btn("Повторить проверку",true,this::restoreSession),10);
+            add(box,btn("Войти заново",false,this::logout),8);
+        }
+        root.addView(box);setContentView(root);
+    }
+    private void padForDock(LinearLayout body){
+        int bottom=salesDock!=null&&salesDock.getHeight()>0?salesDock.getHeight()+dp(10):dp(71);
+        if(body.getPaddingBottom()!=bottom||body.getPaddingLeft()!=dp(12))body.setPadding(dp(12),dp(10),dp(12),bottom);
     }
     private void brand(LinearLayout body){
         LinearLayout row=new LinearLayout(this);row.setGravity(Gravity.CENTER_VERTICAL);
@@ -243,50 +669,168 @@ public final class MainActivity extends Activity {
         label(caption,"Wokker",23,0,true);label(caption,"Корпоративная система сети ресторанов",11,2,false);
         row.addView(caption,new LinearLayout.LayoutParams(0,-2,1));add(body,row,0);
     }
-    private void loginPage(LinearLayout body){
-        brand(body);label(body,"Вход для сотрудников",24,15,true);
-        EditText login=new EditText(this), pass=new EditText(this);
-        login.setSingleLine(true);login.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
-        login.setHint("Рабочий логин");login.setContentDescription("Рабочий логин");
-        pass.setSingleLine(true);pass.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        pass.setHint("Рабочий пароль");pass.setContentDescription("Рабочий пароль");
-        for(EditText field:new EditText[]{login,pass}){field.setSaveEnabled(false);field.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);field.setEnabled(!busy);add(body,field,7);}
-        Button enter=btn("Войти",true,()->{
-            String value=pass.getText().toString();pass.getText().clear();signIn(login.getText().toString(),value);
-        });enter.setEnabled(!busy);add(body,enter,10);
+    private void renderPortal(){
+        WokkerHome design=new WokkerHome(this);
+        ScrollView scroll=new ScrollView(this);scroll.setBackgroundColor(WokkerHome.PAPER);scroll.setFillViewport(true);
+        LinearLayout body=col();body.setPadding(dp(16),dp(12),dp(16),dp(80));scroll.addView(body);
+        body.setFocusableInTouchMode(true);body.requestFocus();
+        if(busy){
+            homeFrame=null;homeDock=null;homeContent=null;homeContentTab=-1;
+            design.locked(body);setContentView(scroll);return;
+        }
+        boolean directory=WokkerHome.has(homePermit,"directory");
+        if(!directory&&homeTab==1)homeTab=0;
+        switch(homeTab){
+            case 1:design.directory(body,homeRestaurants,homeDirectoryLoading||homeRestaurants==null&&!homeDirectoryFailed,
+                homeDirectoryFailed,this::loadHomeDirectory);break;
+            case 2:design.profile(body,name,homePermit,()->showSalesDialog(new AlertDialog.Builder(this).setTitle("Выйти из Wokker?")
+                .setNegativeButton("Отмена",null).setPositiveButton("Выйти",(d,w)->logout()).create()));break;
+            default:design.main(body,homePermit,grant,latestNews,()->{
+                if(!grant||!active())return;
+                sales=true;tab=0;loadReport();
+            },ordersPermit?this::openOrders:null);
+        }
+        if(!status.isEmpty()){
+            label(body,status,13,9,false);
+            if(homeTab==0)add(body,btn("Проверить доступ",false,this::workspace),8);
+        }
+        int index=homeTab==2?(directory?2:1):homeTab;
+        int savedScroll=homeContentTab==homeTab&&homeContent!=null?homeContent.getScrollY():0;
+        homeContent=scroll;homeContentTab=homeTab;
+        if(homeFrame==null){
+            homeFrame=new FrameLayout(this);homeFrame.setBackgroundColor(WokkerHome.PAPER);
+            homeFrame.addView(scroll,new FrameLayout.LayoutParams(-1,-1));
+            String[] labels=directory?new String[]{"Главная","Рестораны","Профиль"}:new String[]{"Главная","Профиль"};
+            int[] icons=directory?new int[]{R.drawable.home_home,R.drawable.home_pin,R.drawable.home_profile}:
+                new int[]{R.drawable.home_home,R.drawable.home_profile};
+            homeDock=new PortalDock(this,index,labels,icons,next->selectHomeTab(!directory&&next==1?2:next));
+            FrameLayout.LayoutParams place=new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL);
+            place.setMargins(dp(12),0,dp(12),dp(3));
+            homeFrame.addView(homeDock,place);
+            homeDock.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->padHome());
+            padHome();setContentView(homeFrame);
+        }else{
+            homeFrame.removeViewAt(0);homeFrame.addView(scroll,0,new FrameLayout.LayoutParams(-1,-1));
+            homeDock.setActive(index);padHome();
+        }
+        if(savedScroll>0)scroll.post(()->{if(homeContent==scroll)scroll.scrollTo(0,savedScroll);});
     }
-    private void homePage(LinearLayout body){
-        brand(body);label(body,"Разделы",24,15,true);
-        if(busy){add(body,new ProgressBar(this),10);return;}
-        if(grant){
-            LinearLayout group=card(GROUP);label(group,"Работа ресторана",13,0,false);
-            add(group,btn("Sales",false,()->{sales=true;tab=0;loadReport();}),7);add(body,group,9);
-        }else if(!name.isEmpty())label(body,"Для этой учётной записи нет подключённых разделов.",14,10,false);
-        else add(body,btn("Проверить доступ",false,this::workspace),8);
-        if(!name.isEmpty())label(body,name,14,9,false);
-        add(body,btn("Выйти из Wokker",false,()->{
-            popup=new AlertDialog.Builder(this).setTitle("Выйти из Wokker?").setNegativeButton("Отмена",null)
-                .setPositiveButton("Выйти",(d,w)->logout()).show();
-        }),12);
+    private void padHome(){
+        if(homeContent==null||homeDock==null||homeDock.getHeight()==0)return;
+        LinearLayout body=(LinearLayout)homeContent.getChildAt(0);
+        int safe=homeDock.getHeight()+dp(12);
+        if(body.getPaddingBottom()!=safe)body.setPadding(dp(16),dp(12),dp(16),safe);
+    }
+    private void selectHomeTab(int selectedTab){
+        if(!active()||homeTab==selectedTab||busy)return;
+        if(selectedTab==1&&!WokkerHome.has(homePermit,"directory"))return;
+        homeTab=selectedTab;render();
+        if(homeTab==1&&homeRestaurants==null&&!homeDirectoryLoading)loadHomeDirectory();
+        if(homeContent!=null&&SalesControls.motionEnabled()){
+            homeContent.setAlpha(.84f);homeContent.setTranslationY(dp(5));
+            homeContent.animate().alpha(1f).translationY(0).setDuration(155)
+                    .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+        }
+    }
+    private void loadHomeDirectory(){
+        if(homeDirectoryLoading||!WokkerHome.has(homePermit,"directory")||!active())return;
+        homeDirectoryLoading=true;homeDirectoryFailed=false;
+        if(!sales&&homeTab==1)render();
+        loadHomeRead(NativeHttp.Route.HOME_DIRECTORY);
+    }
+    private void loadHomeRead(NativeHttp.Route route){
+        final String key=token;
+        final long scope=readsScope;
+        homeReads.execute(()->{
+            try{
+                JSONObject result=read(route,key,null);
+                main.post(()->{
+                    if(!alive()||suspended||scope!=readsScope||!Objects.equals(key,token)||!active())return;
+                    if(route==NativeHttp.Route.HOME_DIRECTORY){
+                        homeDirectoryLoading=false;homeRestaurants=result.optJSONArray("items");
+                        homeDirectoryFailed=homeRestaurants==null;
+                    }else latestNews=result.optJSONObject("item");
+                    if(!sales&&!busy&&(route==NativeHttp.Route.HOME_DIRECTORY?homeTab==1:homeTab==0))render();
+                });
+            }catch(Exception error){main.post(()->{
+                if(!alive()||scope!=readsScope||!Objects.equals(key,token))return;
+                int statusCode=code(error);
+                if(statusCode==401){
+                    if(!suspended)clear("Сессия истекла. Войдите снова.");
+                    // Foreground return always revalidates the workspace before opening home data.
+                    return;
+                }
+                if(statusCode==403){
+                    if(homePermit!=null)homePermit.remove(route==NativeHttp.Route.HOME_DIRECTORY?"directory":"news");
+                    if(route==NativeHttp.Route.HOME_DIRECTORY){
+                        homeRestaurants=null;homeDirectoryLoading=false;homeDirectoryFailed=false;
+                        if(homeTab==1)homeTab=0;
+                        homeFrame=null;homeDock=null;homeContent=null;homeContentTab=-1;
+                    }else latestNews=null;
+                    if(!suspended&&!sales&&!busy)render();
+                    return;
+                }
+                if(suspended||route!=NativeHttp.Route.HOME_DIRECTORY)return;
+                homeDirectoryLoading=false;homeDirectoryFailed=true;
+                if(!sales&&homeTab==1&&!busy)render();
+            });}
+        });
+    }
+    // Only explicit controls request motion. Refreshes and fast replies continue the existing
+    // timeline rather than restarting it when render() replaces the report views.
+    private void requestSalesTransition(){
+        salesTransitionPending=true;salesContentStarted=0;salesContentHasReport=false;
+    }
+    private void animateSalesContent(LinearLayout panel,boolean hasReport){
+        if(!SalesControls.motionEnabled()){salesTransitionPending=false;salesContentStarted=0;return;}
+        long now=SystemClock.uptimeMillis(), duration=SalesControls.periodDuration();
+        if(salesTransitionPending&&(salesContentStarted==0||(!salesContentHasReport&&hasReport&&now-salesContentStarted>=duration))){
+            salesContentStarted=now;salesContentHasReport=hasReport;
+            if(hasReport)salesTransitionPending=false;
+        }else if(hasReport){salesContentHasReport=true;salesTransitionPending=false;}
+        if(salesContentStarted==0||now-salesContentStarted>=duration)return;
+        long remaining=duration-(now-salesContentStarted);
+        float fraction=SalesControls.motionCurve().getInterpolation(1f-remaining/(float)duration);
+        panel.setAlpha(.38f+.62f*fraction);panel.setTranslationY(dp(12)*(1f-fraction));
+        float durationScale=android.os.Build.VERSION.SDK_INT>=33?android.animation.ValueAnimator.getDurationScale():1f;
+        panel.animate().alpha(1).translationY(0).setDuration(Math.max(1,Math.round(remaining/Math.max(.01f,durationScale))))
+            .setInterpolator(SalesControls.motionCurve()).start();
     }
     private void salesPage(LinearLayout body){
-        add(body,btn("‹ К разделам",false,this::home),0);
-        String[] labels={"Сводка","Рестораны","Рейтинг"};Button[] modes=new Button[labels.length];
-        for(int i=0;i<labels.length;i++){final int index=i;modes[i]=btn(labels[i],i==tab,()->{if(tab!=index){tab=index;loadReport();}});}buttons(body,7,modes);
-        Button[] choices=new Button[4];for(int i=0;i<4;i++){final int pick=i;choices[i]=btn(PilotFilters.PERIOD_LABELS[i],periods[tab].period==i,()->{periods[tab].period=pick;loadReport();});}
-        buttons(body,7,choices);
-        Button filter=btn(selected.isEmpty()?"Все рестораны":"Выбрано: "+selected.size(),false,this::directory);filter.setEnabled(!busy);
-        buttons(body,7,filter,btn("Свои даты",periods[tab].period==4,this::dates));
-        if(periods[tab].period==4)label(body,DATE.format(periods[tab].from)+" — "+DATE.format(periods[tab].to),12,5,false);
-        if(tab==1)buttons(body,7,btn("Все каналы",kitchen.equals("all"),()->{kitchen="all";loadReport();}),
-            btn("Зал",kitchen.equals("hall"),()->{kitchen="hall";loadReport();}));
-        if(tab==2){
-            Button[] categories=new Button[4];for(int i=0;i<4;i++){final int pick=i;categories[i]=btn(PilotFilters.CATEGORIES[i],i==category,()->{category=pick;loadReport();});}
-            buttons(body,7,categories);
-        }
-        if(busy){add(body,new ProgressBar(this),9);return;}
-        if(report==null){add(body,btn("Повторить загрузку",false,this::loadReport),8);return;}
-        if(tab==0)overview(body);else if(tab==1)plans(body);else rating(body);
+        TextView salesTitle=text("",21,INK,true);
+        SpannableString signature=new SpannableString("W | Sales");
+        signature.setSpan(new ForegroundColorSpan(RED),0,3,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        salesTitle.setText(signature);
+        if(android.os.Build.VERSION.SDK_INT>=28)salesTitle.setAccessibilityHeading(true);
+        add(body,salesTitle,0);
+        if(tab==3){LinearLayout item=card(WHITE);label(item,"Аккаунт",15,0,true);
+            label(item,"Права и рестораны назначает администратор WOKKER.",13,7,false);
+            add(item,btn("Вернуться на портал",false,this::home),7);add(body,item,14);animateSalesContent(item,true);return;}
+        SalesControls polished=new SalesControls(this);
+        add(body,polished.periods(PilotFilters.PERIOD_LABELS,periods[tab].period,salesPeriodTab==tab?salesPeriodStart:-1,salesPeriodStarted,index->{
+            if(periods[tab].period!=index){
+                long now=SystemClock.uptimeMillis();
+                int from=periods[tab].period;
+                if(salesPeriodTab==tab&&salesPeriodStart>=0&&from<4&&now-salesPeriodStarted<SalesControls.periodDuration()&&android.animation.ValueAnimator.areAnimatorsEnabled()){
+                    float elapsed=(now-salesPeriodStarted)/(float)SalesControls.periodDuration();
+                    salesPeriodStart+=(from-salesPeriodStart)*SalesControls.motionCurve().getInterpolation(elapsed);
+                }else salesPeriodStart=from<4?from:-1;
+                salesPeriodTab=tab;salesPeriodStarted=now;periods[tab].period=index;requestSalesTransition();loadReport(true);
+            }
+        }),7);
+        add(body,polished.filters((directoryRequestedTab==tab)?"Загружаем рестораны…":restaurantsLabel(),(directoryRequestedTab==tab),periods[tab].period==4,this::directory,this::dates),8);
+        if(periods[tab].period==4)label(body,periods[tab].from.equals(periods[tab].to)?DATE.format(periods[tab].from):DATE.format(periods[tab].from)+" — "+DATE.format(periods[tab].to),12,5,false);
+        if(tab==1)add(body,polished.plan("hall".equals(kitchen),planMotion,index->{
+            String next=index==1?"hall":"all";if(!next.equals(kitchen)){kitchen=next;requestSalesTransition();loadReport(true);}
+        }),6);
+        if(tab==2)add(body,polished.categories(PilotFilters.CATEGORIES,category,ratingMotion,index->{
+            if(index!=category){category=index;requestSalesTransition();loadReport(true);}
+        }),7);
+        LinearLayout panel=col();add(body,panel,0);
+        if(busy){add(panel,new SalesLoading(this,tab,"Загружаем данные…"),9);animateSalesContent(panel,false);return;}
+        if(report==null){add(panel,btn("Повторить загрузку",false,this::loadReport),8);animateSalesContent(panel,true);return;}
+        if(tab==0)new SalesOverview(this,report,periods[0],!selected.isEmpty(),mixChecks).draw(panel,LocalDate.now(PilotFilters.MSK));else if(tab==1)plans(panel);else rating(panel);
+        animateSalesContent(panel,true);
     }
     private static List<JSONObject> rows(JSONArray a){
         List<JSONObject> result=new ArrayList<>();for(int i=0;i<a.length();i++){JSONObject row=a.optJSONObject(i);if(row!=null)result.add(row);}return result;
@@ -295,58 +839,118 @@ public final class MainActivity extends Activity {
         if(value==null)return "—";NumberFormat f=NumberFormat.getNumberInstance(RU);f.setMaximumFractionDigits(1);return f.format(value);
     }
     private String money(Double value){return value==null?"—":number(value)+" ₽";}
-    private void overview(LinearLayout body){
-        JSONObject live=PilotData.obj(report,"live_today");
-        Double latest=periods[0].period==0?PilotData.value(live,"turnover"):null;
-        Double actual=report.optBoolean("has_data")?PilotData.value(report,"turnover"):null;
-        LinearLayout hero=card(0xffeff5fb);label(hero,latest!=null?"Товарооборот сейчас":"Товарооборот",15,0,true);
-        label(hero,money(latest!=null?latest:actual),30,2,true);
-        String time=live.optString("loaded_at","");
-        if(latest!=null)label(hero,time.matches("([01][0-9]|2[0-3]):[0-5][0-9]")?"Последнее обновление: "+time+" МСК":"Нет отметки о загрузке",12,3,false);
-        if(latest==null&&actual==null)label(hero,"За этот период данных нет.",13,3,false);
-        add(body,hero,10);
-        Double previous=PilotData.value(report,"previous_turnover");LinearLayout comparison=card(WHITE);
-        label(comparison,"Сравнение периодов",15,0,true);
-        label(comparison,"Было: "+money(previous)+"  ·  Разница: "+money(previous==null||actual==null?null:actual-previous),13,4,false);
-        add(body,comparison,8);
-        JSONObject metrics=PilotData.obj(report,"metrics");LinearLayout summary=card(WHITE);
-        label(summary,"Чеки: "+number(PilotData.value(metrics,"checks")),14,0,true);
-        label(summary,"Средний чек: "+money(PilotData.value(metrics,"avg_check")),14,3,true);add(body,summary,8);
-    }
-    private Double percent(JSONObject row,boolean today){
-        JSONObject pace=PilotData.obj(row,"pace");
-        if(!today){int days=report.optInt("days",-1);
-            if(days<1||row.optInt("plan_days")!=days||row.optInt("actual_days")!=days)return null;}
-        else if(!pace.optString("as_of").matches("([01][0-9]|2[0-3]):[0-5][0-9]")||pace.optInt("history_days")<2)return null;
-        Double plan=today?PilotData.value(pace,"plan_to_now"):PilotData.value(row,"plan");
-        Double fact=today?PilotData.value(pace,"actual"):PilotData.value(row,"actual");
-        return plan!=null&&plan>0&&fact!=null?fact/plan*100:null;
-    }
     private void plans(LinearLayout body){
-        boolean today=report.optBoolean("intraday");List<JSONObject> listing=rows(PilotData.array(report,"restaurants"));
-        if(kitchen.equals("hall")&&!report.optBoolean("hall_configured")){label(body,"Канал «Зал» не настроен.",14,9,false);return;}
-        listing.sort((a,b)->Comparator.nullsLast(Comparator.<Double>reverseOrder()).compare(percent(a,today),percent(b,today)));
-        for(JSONObject row:listing){
-            Double ratio=percent(row,today), live=PilotData.value(PilotData.obj(row,"pace"),"actual");LinearLayout card=card(WHITE);
-            label(card,row.optString("name","Ресторан"),15,0,true);
-            label(card,money(today&&live!=null?live:PilotData.value(row,"actual")),20,3,true);
-            label(card,ratio==null?"Нет сопоставимого плана":number(ratio)+"% плана",13,3,false);add(body,card,8);
-        }
-        if(listing.isEmpty())label(body,"Нет данных по ресторанам за выбранный период.",14,9,false);
+        new SalesPlans(this,report,periods[1],!selected.isEmpty(),"hall".equals(kitchen)).draw(body);
+    }
+    void loadPlanBreakdown(AlertDialog owner,String key,LocalDate from,LocalDate to,
+                           java.util.function.Consumer<JSONObject> ready,Runnable unavailable){
+        if(!active()||!grant||key.isEmpty()){unavailable.run();return;}
+        boolean isToday=from.equals(to)&&from.equals(LocalDate.now(PilotFilters.MSK));
+        String access=token;
+        run(()->{
+            JSONObject input=new JSONObject().put("mobile_summary",true).put("channel","all")
+                .put("restaurant_key",key).put("period",isToday?"1d":"custom");
+            if(!isToday)input.put("date_from",from.toString()).put("date_to",to.toString());
+            return read(NativeHttp.Route.OVERVIEW,access,input);
+        },body->{if(popup==owner&&owner.isShowing())ready.accept(body);},error->{
+            if(code(error)==401||code(error)==403){owner.dismiss();reportFailure(error);}
+            else if(popup==owner&&owner.isShowing())unavailable.run();
+        });
     }
     private void rating(LinearLayout body){
-        if(!report.optBoolean("configured")){label(body,"Категория не настроена в Sales.",14,9,false);return;}
-        LinearLayout goal=card(WHITE);label(goal,"Цель на ресторан",15,0,true);
-        Double target=PilotData.value(report,"period_goal");label(goal,target==null?"—":number(target)+" шт.",18,2,true);add(body,goal,8);
-        add(body,btn(descending?"Продано ↓":"Продано ↑",false,()->{descending=!descending;render();}),7);
-        List<JSONObject> listing=rows(PilotData.array(report,"rows"));Comparator<Double> order=descending?Comparator.reverseOrder():Comparator.naturalOrder();
-        listing.sort((a,b)->Comparator.nullsLast(order).compare(PilotData.value(a,"quantity"),PilotData.value(b,"quantity")));
-        for(JSONObject row:listing){
-            Double q=PilotData.value(row,"quantity");LinearLayout card=card(WHITE);label(card,row.optString("name","Ресторан"),15,0,true);
-            label(card,q==null?"Нет данных":number(q)+" шт.",13,2,false);add(body,card,5);
+        boolean configured=report.optBoolean("configured");
+        LinearLayout goal=card(0xfff9f1ef), goalRow=new LinearLayout(this);
+        goalRow.setGravity(Gravity.CENTER_VERTICAL);
+        Double target=PilotData.value(report,"period_goal");
+        goalRow.addView(text("Цель на ресторан",14,INK,true),new LinearLayout.LayoutParams(0,-2,1));
+        TextView goalValue=text(target==null?"—":number(target)+" шт.",18,INK,true);
+        goalValue.setGravity(Gravity.END);
+        goalRow.addView(goalValue,new LinearLayout.LayoutParams(-2,-2));
+        add(goal,goalRow,0);add(body,goal,8);
+        List<JSONObject> listing=rows(PilotData.array(report,"rows"));
+        if(!configured)label(body,"Товары категории или кассовый канал ещё не настроены.",13,7,false);
+        else if(listing.stream().anyMatch(row->PilotData.value(row,"quantity")==null)){
+            label(body,"Данные за выбранный период ещё не полные.",13,7,false);
         }
-        if(listing.isEmpty())label(body,"Нет доступных ресторанов.",14,9,false);
+        LinearLayout table=card(WHITE), headings=new LinearLayout(this);
+        headings.setGravity(Gravity.CENTER_VERTICAL);
+        headings.addView(text("Ресторан",12,MUTED,true),new LinearLayout.LayoutParams(0,-2,1));
+        Button orderButton=new Button(this);
+        orderButton.setText("Продано");
+        orderButton.setAllCaps(false);
+        orderButton.setTextSize(12);
+        orderButton.setTextColor(listing.isEmpty()?MUTED:RED);
+        orderButton.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
+        orderButton.setMinimumWidth(dp(48));orderButton.setMinWidth(dp(48));
+        orderButton.setMinimumHeight(dp(44));orderButton.setMinHeight(dp(44));
+        orderButton.setPadding(dp(7),0,0,0);
+        orderButton.setStateListAnimator(null);
+        new SalesControls(this).actionStyle(orderButton,WHITE,0,5);
+        orderButton.setContentDescription(descending?"Продано, от большего к меньшему":"Продано, от меньшего к большему");
+        orderButton.setEnabled(!listing.isEmpty());
+        orderButton.setOnClickListener(v->{descending=!descending;renderKeepingPosition();});
+        headings.addView(orderButton,new LinearLayout.LayoutParams(-2,-2));
+        add(table,headings,0);
+        Comparator<Double> order=descending?Comparator.reverseOrder():Comparator.naturalOrder();
+        java.text.Collator alphabet=java.text.Collator.getInstance(RU);
+        listing.sort((a,b)->{
+            int compared=Comparator.nullsLast(order).compare(PilotData.value(a,"quantity"),PilotData.value(b,"quantity"));
+            return compared!=0?compared:alphabet.compare(a.optString("name"),b.optString("name"));
+        });
+        for(JSONObject row:listing){
+            Double q=PilotData.value(row,"quantity");View divider=new View(this);divider.setBackgroundColor(LINE);
+            table.addView(divider,new LinearLayout.LayoutParams(-1,dp(1)));
+            LinearLayout item=new LinearLayout(this);item.setGravity(Gravity.CENTER_VERTICAL);item.setMinimumHeight(dp(44));
+            item.setPadding(0,dp(5),0,dp(5));
+            item.addView(text(row.optString("name","Ресторан"),14,INK,true),new LinearLayout.LayoutParams(0,-2,1.35f));
+            int tone=q==null?MUTED:target==null?INK:q>=target?0xff16704b:RED;
+            TextView value=text(q==null?"Нет данных":number(q)+" шт.",13,tone,true);value.setGravity(Gravity.END);
+            item.addView(value,new LinearLayout.LayoutParams(0,-2,1));add(table,item,1);
+        }
+        if(listing.isEmpty())label(table,configured?"Нет доступных ресторанов.":"Категория не настроена в Sales.",13,6,false);
+        add(body,table,8);
     }
-    private void home(){if(sales){sales=false;workspace();}}
-    @Override public void onBackPressed(){if(sales)home();else super.onBackPressed();}
+    void showSalesDialog(AlertDialog dialog){
+        if(!alive()||suspended)return;
+        dismissPopup();
+        popup=dialog;
+        dialog.setOnDismissListener(ignored->{if(popup==dialog)popup=null;});
+        Window window=dialog.getWindow();
+        if(window!=null)SalesDialog.prepare(this,window);
+        dialog.show();
+    }
+    SalesControls.SwitchMotion salesMixMotion(){return mixMotion;}
+    void salesMixChanged(boolean checks){mixChecks=checks;}
+    private void openOrders(){
+        if(!ordersPermit||!active()||busy||sales||ordersScreen!=null)return;
+        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        ordersScreen=new OrdersScreen(this,this::callOrders,()->{
+            ordersScreen=null;homeTab=0;workspace();
+        });
+        ordersScreen.start();
+    }
+    private void callOrders(NativeHttp.Route route,JSONObject args,OrdersScreen.Result ok,
+                            java.util.function.IntConsumer onError){
+        if(!ordersPermit||ordersScreen==null||!active())return;
+        OrdersScreen expected=ordersScreen;
+        String key=token;
+        run(()->read(route,key,args),response->{
+            if(ordersScreen!=expected||!ordersPermit||!active())return;
+            ok.accept(response.getJSONObject("data"));
+        },error->{
+            if(ordersScreen!=expected)return;
+            int http=code(error);
+            if(http==401){clear("Сессия истекла. Войдите снова.");return;}
+            if(http==403||http==404&&route==NativeHttp.Route.ORDERS_SETUP){
+                dismissPopup();ordersScreen=null;ordersPermit=false;
+                status="Заказы недоступны на устройстве.";render();return;
+            }
+            onError.accept(Math.max(0,http));
+        });
+    }
+    private void home(){if(sales){sales=false;homeTab=0;workspace();}}
+    @Override public void onBackPressed(){
+        if(ordersScreen!=null){ordersScreen.back();return;}
+        if(sales)home();else if(token!=null&&!busy&&homeTab!=0)selectHomeTab(0);else super.onBackPressed();
+    }
 }

@@ -34,6 +34,12 @@ def test_native_session_and_live_scope(monkeypatch):
     monkeypatch.setattr(native, "_reset_rate_limit", lambda _: None)
     monkeypatch.setattr(native, "sales_allowed", lambda user: user["sales_grant"])
     monkeypatch.setattr(native, "_mobile_restaurants", sales_reader)
+    async def order_reader(request, user):
+        assert request.match_info["action"] == "history" and user["user_id"] == 41
+        return native._json({"data":{"orders":[]}})
+    monkeypatch.setattr(native, "serve_order", order_reader)
+    monkeypatch.setattr(native, "read_directory", lambda user: {"items": [{"name": "Проверка каталога"}]})
+    monkeypatch.setattr(native, "read_news", lambda user: {"item": None})
     monkeypatch.setenv("WOKKER_NATIVE_ANDROID_SESSION_SECRET","ab"*32)
     monkeypatch.delenv("WOKKER_NATIVE_ANDROID_ENABLED",raising=False)
     monkeypatch.delenv("WOKKER_NATIVE_ANDROID_ALL_STAFF",raising=False)
@@ -68,7 +74,41 @@ def test_native_session_and_live_scope(monkeypatch):
             token=(await r.json())["access_token"]
             bearer={**on_host,"Authorization":"Bearer "+token}
             r=await client.get(path+"/workspace",headers=bearer)
-            assert r.status==200 and (await r.json())["modules"]==[]
+            assert r.status==200
+            work = await r.json()
+            assert work["modules"]==[] and work["home"]["tiles"]==["standards"]
+            assert work["home"]["directory"] is True and work["home"]["news"] is True
+            assert (await client.get(path+"/home/restaurants",headers=on_host)).status==401
+            result = await client.get(path+"/home/restaurants",headers=bearer)
+            assert result.status==200 and result.headers["Cache-Control"]=="no-store"
+            assert await result.json()=={"items":[{"name":"Проверка каталога"}]}
+            assert (await client.get(path+"/home/news",headers=bearer)).status==200
+            state["position"]="Повар холодного цеха"
+            cook=await (await client.get(path+"/workspace",headers=bearer)).json()
+            assert cook["modules"]==[] and "schedule" in cook["home"]["preview_tiles"]
+            assert "schedule" not in cook["home"]["tiles"]
+            state["position"]="Управляющий сменой"
+            manager=await (await client.get(path+"/workspace",headers=bearer)).json()
+            assert manager["modules"]==["orders"]
+            assert {"sales","time"} <= set(manager["home"]["preview_tiles"])
+            assert "sales" not in manager["home"]["tiles"] and "time" not in manager["home"]["tiles"]
+            assert "orders" in manager["home"]["tiles"] and "team" in manager["home"]["tiles"] and "admin" not in manager["home"]["tiles"]
+            raw=await client.post(path+"/orders/history",headers=bearer,json={})
+            assert raw.status==200 and await raw.json()=={"data":{"orders":[]}}
+            assert "Set-Cookie" not in raw.headers
+            assert (await client.post(path+"/orders/mark_sent",headers=bearer,json={})).status==404
+            assert (await client.post(path+"/orders/history",headers=on_host,json={})).status==401
+            state["position"]="Аудитор"
+            assert (await client.post(path+"/orders/history",headers=bearer,json={})).status==403
+            auditor=(await (await client.get(path+"/workspace",headers=bearer)).json())["home"]
+            assert auditor=={"tiles":[],"directory":False,"news":False}
+            assert (await client.get(path+"/home/restaurants",headers=bearer)).status==403
+            assert (await client.get(path+"/home/news",headers=bearer)).status==403
+            state["position"]="Тайный гость"
+            assert (await client.get(path+"/workspace",headers=bearer)).status==401
+            assert (await client.get(path+"/home/news",headers=bearer)).status==401
+            assert (await client.post(path+"/login",headers=on_host,json={"login":"dem01","password":"TestPwd123"})).status==403
+            state["position"]="Повар"
             assert (await client.get(path+"/sales/restaurants",headers=bearer)).status==403
             state["sales_grant"]=True
             r=await client.get(path+"/sales/restaurants",headers=bearer)

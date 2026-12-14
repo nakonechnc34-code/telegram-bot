@@ -1,4 +1,4 @@
-const {test,expect}=require('@playwright/test');
+const {test,expect,devices}=require('@playwright/test');
 
 test('Unified mobile manifest preserves legacy identity and uses available public PNG icons', async ({ request }) => {
  const old = await (await request.get('/manifest.json')).json();
@@ -60,7 +60,7 @@ test('Root portal worker caches public assets only and retires old document cach
 const mobileHome = fs.readFileSync(path.join(root,"portal-mobile.html"),"utf8");
 const profileDoc = fs.readFileSync(path.join(root,"portal-staff-mobile.html"),"utf8");
 const ownerHome = {
- name:"Администратор",position:"Администратор",workdesk_role:"owner",
+ name:"Тестова Ирина Петровна",position:"Администратор",workdesk_role:"owner",
  connected_modules:{sales:"/sales",orders:"/orders",schedule:"/schedule",time:"/timesheet",academy:"/academy",staff:"/employer"},
  control_mobile:"/control/mobile",
 };
@@ -73,21 +73,44 @@ async function mockHome(page, user, workdesk) {
 }
 
 for (const width of [320,390]) {
- test("Wokker home: approved groups, real news and low dock at "+width+"px",async ({page})=>{
+ test("Wokker home: compact authorized cards, real news and low dock at "+width+"px",async ({page})=>{
    await page.setViewportSize({width,height:590});
    await mockHome(page,ownerHome,{profile:true,can_see_team:true,
      news:[{status:"draft",title:"Черновик"},{status:"published",title:"Обновили инструкцию по заказам"}]});
    await page.goto("/mobile");
    await expect(page.getByRole("heading",{name:"Разделы",exact:true})).toBeVisible();
-   expect(await page.locator(".module-group h2").allTextContents()).toEqual(["Работа ресторана","Команда","Обучение"]);
-   await expect(page.locator(".module-group .grid")).toHaveCount(3);
-   await expect(page.locator(".module-group .grid").nth(0).locator("a")).toHaveText(["Sales","Заказы","Wokker Control"]);
-   await expect(page.locator(".module-group .grid").nth(1).locator("a")).toHaveText(["Расписание","Табель","Моя команда"]);
-   await expect(page.locator(".module-group .grid").nth(2).locator("a")).toHaveText(["Академия","Библиотека стандартов"]);
+   await expect(page.getByRole("heading",{name:"Wokker",exact:true})).toBeVisible();
+   await expect(page.locator("#workspace .wordmark").getByText("Корпоративная система сети ресторанов",{exact:true})).toBeVisible();
+   await expect(page.getByText(/Ирина|Тестова/)).toHaveCount(0);
+   await expect(page.locator("#sections .tile")).toHaveCount(8);
+   expect(await page.locator("#sections .tile").evaluateAll(tiles=>tiles.map(tile=>tile.querySelector('b').textContent))).toEqual([
+     "Sales","Заказы","Wokker Control","Расписание","Библиотека стандартов","Моя команда","Табель","Академия"]);
+   // A translated ancestor can quantize fractional DOMRect coordinates independently.
+   // Wait only in the test. The actual controls remain immediately interactive.
+   await page.locator("#sections").evaluate(async el=>{
+     const entrance=el.closest("section").getAnimations().filter(a=>a.animationName==="portal-in");
+     await Promise.all(entrance.map(a=>a.finished));
+   });
+   const bounds=await page.locator("#sections .tile").evaluateAll(tiles=>tiles.map(tile=>{
+     const {x,y,width,height}=tile.getBoundingClientRect();
+     return {x,y,width,height,disabled:tile.disabled===true,role:tile.dataset.module};
+   }));
+   const activeTiles=bounds.filter(b=>!b.disabled);
+   expect(bounds.every(b=>b.height>=48)).toBe(true);
+   expect(Math.min(...bounds.filter(b=>b.disabled).map(b=>b.y)))
+     .toBeGreaterThan(Math.max(...activeTiles.map(b=>b.y+b.height)));
+   expect(activeTiles.find(b=>b.role==="sales").width).toBeCloseTo((await page.locator("#sections").boundingBox()).width,0);
+   const current=page.locator("#dock [aria-current=page]");
+   await expect(current).toHaveText("Главная");
+   await expect(current).toHaveCSS("background-color","rgba(0, 0, 0, 0)");
+   expect((await current.boundingBox()).height).toBeGreaterThanOrEqual(56);
+   await expect(page.getByText(/Продажи и план|Заказы ресторанов/)).toHaveCount(0);
+   await expect(page.locator("#workspace .top a")).toHaveCount(0);
+   await expect(page.locator("#news a")).toHaveCount(0);
    await expect(page.getByText("Администратор",{exact:true})).toHaveCount(0);
    await expect(page.getByText("Под рукой",{exact:true})).toHaveCount(0);
    await expect(page.getByRole("button",{name:"Выйти",exact:true})).toHaveCount(0);
-   await expect(page.getByRole("link",{name:/Обновили инструкцию/})).toHaveAttribute("href","/mobile/news#record-1");
+   await expect(page.getByRole("button",{name:/Обновили инструкцию/})).toBeDisabled();
    await expect(page.getByText("Черновик",{exact:true})).toHaveCount(0);
    await expect(page.getByRole("link",{name:"Рестораны",exact:true})).toHaveCount(1);
    await expect(page.getByRole("link",{name:"Профиль",exact:true})).toHaveAttribute("href","/mobile/profile");
@@ -96,10 +119,16 @@ for (const width of [320,390]) {
    }
    const responsive=await page.locator("body").evaluate(el=>({width:el.scrollWidth,viewport:innerWidth}));
    expect(responsive.width).toBeLessThanOrEqual(responsive.viewport);
-   const tile=page.getByRole("link",{name:"Библиотека стандартов",exact:true});
+   const tile=page.getByRole("button",{name:/Библиотека стандартов/});
    const tileSize=await tile.boundingBox();expect(tileSize.width).toBeGreaterThanOrEqual(44);expect(tileSize.height).toBeGreaterThanOrEqual(44);
-   await tile.focus();
-   await expect(tile).toBeFocused();
+   await expect(tile).toBeDisabled();
+   await expect(tile).not.toHaveAttribute("href");
+   await tile.evaluate(el=>el.click());
+   await expect(page).toHaveURL(/\/mobile$/);
+   await expect(tile).toHaveCSS("background-color","rgb(231, 233, 239)");
+   const active=page.getByRole("link",{name:"Sales",exact:true});
+   await active.focus();
+   await expect(active).toBeFocused();
    await expect(tile).not.toHaveAttribute("title", /.+/);
    await page.emulateMedia({reducedMotion:"reduce"});
    expect(await tile.evaluate(el=>getComputedStyle(el).transitionDuration)).toBe("0s");
@@ -113,17 +142,131 @@ for (const width of [320,390]) {
  });
 }
 
-test("Wokker home hides missing grants, groups and unavailable published news",async ({page})=>{
+test("Wokker home hides missing grants and unavailable published news",async ({page})=>{
  await mockHome(page,{...ownerHome,workdesk_role:"employee",
    connected_modules:{staff:"/employer",sales:"https://other.invalid/sales"},control_mobile:"/admin"},
    {profile:true,can_see_team:true,news:[{status:"draft",title:"Неопубликованное"}]});
  await page.goto("/mobile");
- await expect(page.locator(".module-group:visible h2")).toHaveText(["Обучение"]);
- await expect(page.getByRole("link",{name:"Библиотека стандартов"})).toHaveCount(1);
+ await expect(page.locator("#sections .tile")).toHaveCount(1);
+ await expect(page.getByRole("button",{name:/Библиотека стандартов/})).toBeDisabled();
  await expect(page.getByRole("link",{name:"Моя команда"})).toHaveCount(0);
  await expect(page.getByRole("link",{name:"Sales"})).toHaveCount(0);
  await expect(page.getByRole("link",{name:"Wokker Control"})).toHaveCount(0);
  await expect(page.locator("#news")).toBeHidden();
+});
+
+const {defaultBrowserType: phoneEngine, ...phone}=devices["iPhone 13"];
+test.describe("Wokker iPhone role scoping and mobile-only titles",()=>{
+ test.use(phone);
+ const roleCases=[
+   ["hr",{staff:"/employer",sales:"/sales",orders:"/orders",time:"/timesheet",admin:"/admin"},true,["Sales","Заказы","Wokker Control","Библиотека стандартов","Моя команда","Табель"]],
+   ["territory_manager",{staff:"/employer",sales:"/sales",orders:"/orders",schedule:"/schedule"},true,["Sales","Заказы","Wokker Control","Расписание","Библиотека стандартов","Моя команда"]],
+   ["manager",{staff:"/employer",orders:"/orders",schedule:"/schedule",academy:"/academy"},false,["Sales","Заказы","Расписание","Библиотека стандартов","Моя команда","Табель","Академия"]],
+   ["employee",{staff:"/employer"},false,["Библиотека стандартов"]],
+   ["other",{},true,["Wokker Control"]],
+   ["secret_guest",{},false,[]],
+ ];
+ for (const [role,grants,allowControl,tiles] of roleCases) {
+   test("preserves authorized modules and portal destinations for "+role,async ({page})=>{
+     await mockHome(page,{...ownerHome,workdesk_role:role,connected_modules:grants,preview_modules:role==="secret_guest"?["control_guest"]:[],
+       control_mobile:allowControl?"/control/mobile":undefined},{profile:true,can_see_team:true});
+     await page.goto("/mobile");
+     await expect(page.locator("#sections .tile")).toHaveCount(tiles.length);
+     expect(await page.locator("#sections .tile").evaluateAll(cards=>cards.map(card=>card.querySelector('b').textContent))).toEqual(tiles);
+     await expect(page.locator("a[href='/admin'],a[href='/employer']")).toHaveCount(0);
+     await expect(page.locator("#dock a")).toHaveCount(grants.staff?3:1);
+     await expect(page.locator("#workspace .top a")).toHaveCount(0);
+     if (role==="manager"){
+       await expect(page.getByRole("button",{name:/^Sales/})).toBeDisabled();
+       await expect(page.getByRole("button",{name:/^Табель/})).toBeDisabled();
+       await expect(page.getByRole("link",{name:"Заказы",exact:true})).toHaveAttribute("href","/orders");
+     }
+     if (role==="secret_guest") await expect(page.locator("#empty")).toBeVisible();
+   });
+ }
+ for (const position of ["Повар холодного цеха","Повар горячего цеха"]){
+   test("future personal schedule stays disabled for "+position,async ({page})=>{
+     await mockHome(page,{position,workdesk_role:"other",connected_modules:{staff:"/employer",academy:"/academy"}},
+       {profile:true,can_see_team:false});
+     await page.goto("/mobile");
+     await expect(page.getByRole("button",{name:/^Расписание/})).toBeDisabled();
+     await expect(page.getByRole("button",{name:/^Академия/})).toBeDisabled();
+     await expect(page.locator("#sections a")).toHaveCount(0);
+     await expect(page.getByRole("link",{name:"Рестораны",exact:true})).toHaveAttribute("href","/mobile/directory");
+   });
+ }
+for (const width of [320,390]) {
+  test("Portal B: dock, legibility, safe area and motion at "+width+"px",async ({page})=>{
+    await page.setViewportSize({width,height:width===320?720:844});
+    await page.emulateMedia({reducedMotion:width===320?'reduce':'no-preference'});
+    await mockHome(page,ownerHome,{profile:true,can_see_team:true,
+      news:[{status:"published",title:"Отгрузки в выходные"}]});
+    await page.goto("/mobile");
+    if (width===320) await page.addStyleTag({content:":root{font-size:22.5px;--safe-bottom:34px}"});
+    await expect(page.getByRole("link",{name:"Моя команда"})).toBeVisible();
+    await expect(page.getByText("Отгрузки в выходные")).toBeVisible();
+    await expect(page.locator('.dock .sel')).toHaveAttribute('aria-current','page');
+    const metrics=await page.evaluate(()=>{
+      const dock=document.querySelector('.dock');
+      const labels=[...document.querySelectorAll('.tile b,.dock b')];
+      const links=[...dock.querySelectorAll('a')];
+      const sizes=links.map(el=>el.getBoundingClientRect());
+      return {
+        outside:labels.filter(el=>el.scrollWidth>el.clientWidth+1||el.scrollHeight>el.clientHeight+1).map(el=>el.textContent),
+        geometry:sizes.every(b=>b.height>=48&&b.width>=48&&b.x>=0&&b.right<=innerWidth),
+        fit:document.documentElement.scrollWidth<=innerWidth,
+        activeColor:getComputedStyle(links[0]).color,inactiveColor:getComputedStyle(links[1]).color,
+        delay:getComputedStyle(links[0]).transitionDuration,
+        allClosed:[...document.querySelectorAll('.tile.unavailable')].every(el=>el.disabled&&!el.hasAttribute('href'))
+      };
+    });
+    expect(metrics.outside).toEqual([]);expect(metrics.fit).toBe(true);
+    expect(metrics.geometry).toBe(true);expect(metrics.allClosed).toBe(true);
+    expect(metrics.activeColor).not.toEqual(metrics.inactiveColor);
+    if(width===320)expect(metrics.delay).toBe("0s");
+    await page.evaluate(()=>scrollTo(0,document.documentElement.scrollHeight));
+    const last=await page.locator("#news").boundingBox(),dock=await page.locator(".dock").boundingBox();
+    expect(last.y+last.height).toBeLessThan(dock.y);
+    // Rotate the same session, preserving both the selected tab and touch targets.
+    const landscapeWidth=width===320?720:844;
+    await page.setViewportSize({width:landscapeWidth,height:width});
+    await page.locator("#sections").evaluate(async el=>{
+      await Promise.all(el.closest("section").getAnimations().map(a=>a.finished));
+    });
+    const rotated=await page.locator("#sections .tile,.dock a").evaluateAll(items=>items.map(el=>{
+      const b=el.getBoundingClientRect();
+      return {width:b.width,height:b.height,left:b.left,right:b.right};
+    }));
+    expect(rotated).toHaveLength(11);
+    for(const box of rotated){
+      expect(box.width).toBeGreaterThanOrEqual(48);expect(box.height).toBeGreaterThanOrEqual(48);
+      expect(box.left).toBeGreaterThanOrEqual(0);expect(box.right).toBeLessThanOrEqual(landscapeWidth);
+    }
+    await expect(page.locator('.dock .sel')).toHaveAttribute('aria-current','page');
+  });
+}
+ test("mobile Orders uses compact title only on the canonical portal document",async ({page})=>{
+   const orders=fs.readFileSync(path.join(root,"procurement.html"),"utf8");
+   await page.route(url=>url.pathname==="/orders.css",r=>r.fulfill({path:path.join(root,"procurement.css")}));
+   await page.route(url=>url.pathname==="/orders.js",r=>r.fulfill({path:path.join(root,"procurement.js")}));
+   await page.route(url=>url.pathname==="/orders",r=>r.fulfill({contentType:"text/html",body:orders.replace("<head>",'<head><meta name="wokker-portal" content="orders">')}));
+   await page.goto("/orders");
+   await expect(page.locator(".brand-initial")).toBeVisible();
+   await expect(page.locator(".brand-initial")).toHaveCSS("color","rgb(147, 36, 53)");
+   await expect(page.locator(".brand-word")).toBeHidden();
+   await expect(page.locator(".brand-module")).toHaveText("Заказы");
+ });
+});
+
+test("narrow pointer desktop Orders retains its original portal brand",async ({page})=>{
+ const orders=fs.readFileSync(path.join(root,"procurement.html"),"utf8");
+ await page.setViewportSize({width:480,height:800});
+ await page.route(url=>url.pathname==="/orders.css",r=>r.fulfill({path:path.join(root,"procurement.css")}));
+ await page.route(url=>url.pathname==="/orders.js",r=>r.fulfill({path:path.join(root,"procurement.js")}));
+ await page.route(url=>url.pathname==="/orders",r=>r.fulfill({contentType:"text/html",body:orders.replace("<head>",'<head><meta name="wokker-portal" content="orders">')}));
+ await page.goto("/orders");
+ await expect(page.locator(".brand-initial")).toBeHidden();
+ await expect(page.locator(".brand-word")).toBeVisible();
 });
 
 test.describe("Wokker Android wrapper geometry",()=>{

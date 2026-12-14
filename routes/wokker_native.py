@@ -16,6 +16,8 @@ from routes.auth import _sync_get_user_by_login
 from routes.portal_access import role_for
 from routes.portal_sales import _mobile_report, _mobile_restaurants, sales_allowed
 from routes.portal_session import _staff_account, is_portal_host
+from routes.wokker_native_home import home_access, read_directory, read_news
+from routes.wokker_native_orders import manager_position, serve_order
 from utils.auth_helpers import _sync_delete_session, _sync_get_session_user, _sync_get_user
 from utils.security import _check_rate_limit, _reset_rate_limit, validate_login_data, verify_password
 from utils.wokker_native_token import TTL_SECONDS, from_authorization, issue, session_key
@@ -145,9 +147,42 @@ async def workspace(request):
         return _json({"error": "unauthorized"}, 401)
     # List only modules with a working native adapter; not direct browser URLs.
     modules = ["sales"] if sales_allowed(account) else []
+    home = home_access(account)
+    if _can_order(account, home):
+        modules.append("orders")
     return _json({"name": account.get("full_name") or "Сотрудник",
                   "role": role_for(account.get("position"), account.get("is_super_admin") is True).value,
-                  "modules": modules})
+                  "modules": modules, "home": home})
+
+
+def _can_order(account, home):
+    return manager_position(account.get("position")) and "orders" in home["tiles"]
+
+
+async def orders(request):
+    secret = _secret(request)
+    if secret is None:
+        return _json({"error": "native_unavailable"}, 404)
+    account = await _native_user(request, secret)
+    if not account:
+        return _json({"error": "unauthorized"}, 401)
+    if not _can_order(account, home_access(account)):
+        return _json({"error": "forbidden"}, 403)
+    return await serve_order(request, account)
+
+
+def _home_read(capability, reader):
+    async def endpoint(request):
+        secret = _secret(request)
+        if secret is None:
+            return _json({"error": "native_unavailable"}, 404)
+        account = await _native_user(request, secret)
+        if not account:
+            return _json({"error": "unauthorized"}, 401)
+        if not home_access(account).get(capability):
+            return _json({"error": "forbidden"}, 403)
+        return _json(await _run(reader, account))
+    return endpoint
 
 
 def _sales(reader):
@@ -170,5 +205,8 @@ def register_wokker_native(app):
     app.router.add_post(PREFIX+"/login", login)
     app.router.add_post(PREFIX+"/logout", logout)
     app.router.add_get(PREFIX+"/workspace", workspace, allow_head=False)
+    app.router.add_get(PREFIX+"/home/restaurants", _home_read("directory", read_directory), allow_head=False)
+    app.router.add_get(PREFIX+"/home/news", _home_read("news", read_news), allow_head=False)
     app.router.add_get(PREFIX+"/sales/restaurants", _sales(_mobile_restaurants), allow_head=False)
     app.router.add_post(PREFIX+"/sales/{operation:overview|plans|rating}", _sales(_mobile_report))
+    app.router.add_post(PREFIX+"/orders/{action:setup|history|supplier_choices|form|submit}", orders)

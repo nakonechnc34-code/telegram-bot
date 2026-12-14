@@ -27,6 +27,10 @@ MIGRATIONS = (
     "041_sales_hall_plans.sql", "044_sales_rating_goals.sql",
     "045_sales_rating_products.sql", "046_sales_rating_facts.sql",
     "049_sales_plan_hall_methods.sql", "051_sales_rating_attempt.sql",
+    "052_admin_office_employee.sql", "054_supplier_orders.sql", "055_procurement_item_blocks.sql",
+    "057_procurement_dispatch.sql", "058_mobile_staff_assignment.sql",
+    "059_procurement_admin_workspace.sql", "060_procurement_territory_matrix.sql",
+    "061_procurement_order_cancellation.sql", "062_procurement_replacement_orders.sql",
 )
 PASSWORD = "testOnly42"
 PORT = 39147
@@ -40,11 +44,18 @@ async def open_database(app):
     with db.get_conn() as conn, conn.cursor() as cur:
         for name in MIGRATIONS:
             cur.execute((source / name).read_text(encoding="utf-8"))
-        cur.execute("""INSERT INTO users(user_id,full_name,login,password_hash,position,is_admin,permissions) VALUES
-           (1,'Демо','dem01',%s,'Территориальный управляющий',TRUE,'{"sales_access":true}'),
-           (2,'Без доступа','dem02',%s,'Сотрудник',FALSE,'{}')""", (pw, pw))
+        cur.execute("""INSERT INTO users(user_id,full_name,login,password_hash,position,is_admin,permissions,restaurant_key) VALUES
+           (1,'Демо','dem01',%s,'Территориальный управляющий',TRUE,'{"sales_access":true}','a'),
+           (2,'Без доступа','dem02',%s,'Сотрудник',FALSE,'{}','b')""", (pw, pw))
         cur.execute("""INSERT INTO restaurants(key,name,territory_manager_id) VALUES
            ('a','Точка А',1),('b','Точка Б',2);
+           INSERT INTO restaurants(key,name,territory_manager_id,force_status) VALUES
+           ('closed-home','Точка закрыта',1,'closed'),('office','Офис',1,'open');
+           INSERT INTO news(title,restaurant_key,status,created_at) VALUES
+           ('Общая опубликованная новость',NULL,'published',now()-interval '2 hours'),
+           ('Только для точки А','a','published',now()-interval '1 hour'),
+           ('Неопубликованная новость','a','pending',now()),
+           ('Закрытая точка','closed-home','published',now());
            INSERT INTO sales_imports(id,restaurant_key,filename,file_path)
            VALUES (1,'a','fixture.xlsx','no-file');
            INSERT INTO sales_records(import_id,restaurant_key,sale_date,total_amount,payment_method)
@@ -60,6 +71,15 @@ async def open_database(app):
            ('topping',ARRAY['33333333-3333-3333-3333-333333333333'::uuid],1);
            INSERT INTO sales_rating_goal_versions(effective_from,extras,topping,updated_by)
            VALUES (%s,6,8,1)""", (yesterday, yesterday, yesterday, yesterday))
+        cur.execute("""INSERT INTO users(user_id,full_name,login,password_hash,position,
+                is_admin,is_super_admin,permissions,restaurant_key,additional_restaurant_keys) VALUES
+            (3,'Демо владелец','dem03',%s,'Администратор',TRUE,TRUE,'{}','',ARRAY[]::text[]),
+            (4,'Демо менеджер','dem04',%s,'Управляющий сменой',FALSE,FALSE,'{}','x',
+                ARRAY['y','b','office','closed-home']);
+            INSERT INTO restaurants(key,name,territory_manager_id) VALUES
+            ('x','Ресторан Икс',3),('y','Ресторан Игрек',3);
+            INSERT INTO procurement_suppliers(name,items) VALUES
+            ('Демо поставщик','[{"sku":"RICE","name":"Рис","unit":"кг"}]'::jsonb)""", (pw,pw))
     await db.init_async_pool()
     yield
     await db.close_async_pool()

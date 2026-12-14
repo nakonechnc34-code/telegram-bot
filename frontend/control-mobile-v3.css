@@ -230,7 +230,12 @@ body[data-portal-control-context] nav#navigation button svg{width:22px;height:22
   body[data-portal-control-context] main{padding-inline:max(12px,env(safe-area-inset-left)) max(12px,env(safe-area-inset-right))}
   body[data-portal-control-context] .card{padding:12px}
   body[data-portal-control-context] .self-start-catalog{padding:0}
-  body[data-portal-control-context] .audit-summary{flex-wrap:wrap}
+  body[data-portal-control-context] .audit-summary{grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 10px}
+  body[data-portal-control-context] .audit-summary .muted{overflow-wrap:normal}
+  body[data-portal-control-context] .audit-summary .muted:last-child{grid-column:1/-1}
+  body[data-portal-control-context] .audit-card .audit-sections button{max-width:100%;white-space:normal;overflow-wrap:break-word;text-align:left}
+  body[data-portal-control-context] .audit-card .answers{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(99px,1.34fr)}
+  body[data-portal-control-context] .audit-card .answers button{min-width:0;word-break:normal;overflow-wrap:normal}
   body[data-portal-control-context] nav#navigation button{font-size:clamp(10px,.74rem,3.8vw)}
 }
 @media(prefers-reduced-motion:no-preference){

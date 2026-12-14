@@ -250,6 +250,17 @@ for(const width of [390,320])test('Wokker iPhone portal Control: pick, conduct, 
  await audit.click();
  await expect(page.getByRole('heading',{name:'Итоговый отчёт'})).toBeVisible();
  await expect(page.getByText('80%',{exact:true}).first()).toBeVisible();
+ if(!compact&&width===320){
+   const metricsFit=await page.locator('.control-review-report .report-metrics').evaluate(node=>{
+     const lines=[...node.querySelectorAll('.report-metric')];
+     return lines.length===4&&lines.every(line=>{
+       const label=line.querySelector('span'),number=line.querySelector('strong');
+       const range=document.createRange();range.selectNodeContents(number);
+       return label.getBoundingClientRect().right+3<=number.getBoundingClientRect().left&&range.getClientRects().length===1;
+     });
+   });
+   expect(metricsFit).toBe(true);
+ }
  await expect(page.getByText(/Проверяющий|Провёл проверку/)).toHaveCount(0);
  await capture(page,'control-wokker-'+width+'-report');
  if(width===390){

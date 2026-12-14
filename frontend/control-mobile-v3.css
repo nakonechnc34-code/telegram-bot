@@ -562,3 +562,16 @@ body[data-portal-control-context] .control-task-submit[open]{padding-bottom:8px}
  body[data-portal-control-context] .control-results-filter>summary{padding-left:0}
  body[data-portal-control-context] .control-task-modes button{padding-inline:6px}
 }
+
+body[data-portal-control-context] .control-review-report .report-metric:first-child strong{
+  flex:none;white-space:nowrap;overflow-wrap:normal
+}
+@media (max-width:350px){
+ body[data-portal-control-context] .control-results-filter>summary::before{display:none}
+ body[data-portal-control-context] .control-review-report .report-metrics{grid-template-columns:minmax(0,1fr);gap:0}
+ body[data-portal-control-context] .control-review-report .report-metric:not(:first-child){
+   display:flex;align-items:baseline;justify-content:space-between;gap:6px;padding:4px 2px;
+ }
+ body[data-portal-control-context] .control-review-report .report-metric:not(:first-child):not(:last-child){border-bottom:1px solid #e1e6ee}
+ body[data-portal-control-context] .control-review-report .report-metric span{font-size:.72rem}
+}

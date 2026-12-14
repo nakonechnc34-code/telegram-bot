@@ -35,6 +35,18 @@ function downloadNative(raw,token,kind,current){
  document.body.append(form);
  try{form.submit()}finally{setTimeout(()=>form.remove(),1000)}
 }
+function downloadPortal(raw,context,current){
+ const id=reportId(raw);
+ if(!current())return;
+ if(typeof context!=='string'||!/^[a-f0-9]{32}$/.test(context))
+  throw Error('Сессия завершена. Войди через портал снова.');
+ const form=document.createElement('form');
+ form.method='POST';form.action='/api/control/checks/operational/download';form.hidden=true;
+ for(const [name,value] of Object.entries({id,kind:'control-mobile',session_hint:context})){
+  const field=document.createElement('input');field.type='hidden';field.name=name;field.value=value;form.append(field);
+ }
+ document.body.append(form);try{form.submit()}finally{setTimeout(()=>form.remove(),1000)}
+}
 async function pdfFile(raw,token,current,headers){
  const id=reportId(raw);
  const response=await fetch('/api/control/checks/operational/pdf',{method:'POST',headers:{'Content-Type':'application/json',...(headers||{Authorization:'Bearer '+token})},body:'{"id":'+id+'}',cache:'no-store'});
@@ -64,14 +76,8 @@ function reportActions(root,report,opts){
   if(!current())return;
   try{
    if(opts.mobile){
-    if(opts.portalContext){
-     const id=reportId(report.id),form=document.createElement('form');
-     form.method='POST';form.action='/api/control/checks/operational/download';form.hidden=true;
-     for(const [name,value] of Object.entries({id,kind:'control-mobile',session_hint:opts.portalContext})){
-      const field=document.createElement('input');field.type='hidden';field.name=name;field.value=value;form.append(field);
-     }
-     document.body.append(form);try{form.submit()}finally{setTimeout(()=>form.remove(),1000)}
-    }else downloadNative(report.id,opts.token,opts.kind||'mobile',current);
+    if(opts.portalContext)downloadPortal(report.id,opts.portalContext,current);
+    else downloadNative(report.id,opts.token,opts.kind||'mobile',current);
     notice.textContent='Запрошено скачивание PDF.';
    }else{
     notice.textContent='Формирование PDF…';
@@ -113,7 +119,16 @@ function reportActions(root,report,opts){
  });
 }
 function render(target,r,opts){
- const root=add(target,'article','','control-report'),header=add(root,'div','','report-header');add(header,'span','ВОККЕР / КОНТРОЛЬ','report-brand');add(header,'h2',r.definition.title);add(header,'p',r.restaurant_name+' · Отчёт №'+r.id);add(header,'p','Версия шаблона '+r.version+' · Завершено: '+date(r.completed_at));if(r.report_revision)add(header,'p','Редакция отчёта №'+r.report_revision,'report-muted');add(header,'p','Срок: '+date(r.due_at));
+ const root=add(target,'article','','control-report'),header=add(root,'div','','report-header');if(!opts.portalContext)add(header,'span','ВОККЕР / КОНТРОЛЬ','report-brand');add(header,'h2',r.definition.title);add(header,'p',r.restaurant_name+' · Отчёт №'+r.id);
+ if(opts.portalContext){
+  add(header,'p','Завершено '+date(r.completed_at),'report-muted');
+  const details=add(header,'details','','control-report-meta');add(details,'summary','Детали отчёта');
+  add(details,'p','Версия шаблона '+r.version,'report-muted');
+  if(r.report_revision)add(details,'p','Редакция отчёта №'+r.report_revision,'report-muted');
+  add(details,'p','Срок: '+date(r.due_at),'report-muted');
+ }else{
+  add(header,'p','Версия шаблона '+r.version+' · Завершено: '+date(r.completed_at));if(r.report_revision)add(header,'p','Редакция отчёта №'+r.report_revision,'report-muted');add(header,'p','Срок: '+date(r.due_at));
+ }
  const s=r.summary,metrics=add(root,'div','','report-metrics');
  for(const [name,value] of [['Итоговая оценка',score(r.score)],['Нарушения',s.failed],['Соответствует',s.passed],['Баллы',s.earned+' / '+s.possible]]){const box=add(metrics,'div','','report-metric');add(box,'span',name);add(box,'strong',String(value))}
  add(root,'p','Не применимо: '+s.excluded+' · Доказательства: '+s.evidence+' · Без ответа: '+s.unanswered,'report-muted');if(s.unknown)add(root,'p','Некоторые исторические ответы требуют проверки. Итоговая оценка сохранена без пересчёта.','report-warning');
@@ -123,5 +138,5 @@ function render(target,r,opts){
  for(const section of r.sections){const block=add(root,'section','','report-section'),top=add(block,'div','','report-section-top');add(top,'h3',section.title);add(top,'strong',score(section.score));add(block,'p',section.earned+' / '+section.possible+' баллов · Нарушения: '+section.failed,'report-muted');
  for(const q of section.items){const row=add(block,'div','','report-question'),line=add(row,'div','','report-question-head');add(line,'strong',q.text);add(line,'span',statusLabels[q.status]||'—','report-state '+q.status);if(q.critical)add(row,'span','Критический пункт','report-critical');add(row,'p','Ответ: '+val(q));if(['number','temperature'].includes(q.type))add(row,'p','Допустимый диапазон: '+q.lower+' … '+q.upper,'report-muted');if(q.comment)add(row,'p','Комментарий: '+q.comment,'report-comment');for(const pid of q.photo_ids||(q.photo_id?[q.photo_id]:[])){const box=add(row,'div','','report-photo-box'),item={id:pid,box,loaded:false,pending:null};item.button=button(box,'Показать фото',async()=>{try{await loadPhoto(item)}catch(e){opts.onError(e)}})}}}
 }
-window.ControlReport={render,pdfFile,downloadFile,downloadNative,fileShareSupported};
+window.ControlReport={render,pdfFile,downloadFile,downloadNative,downloadPortal,fileShareSupported};
 })();

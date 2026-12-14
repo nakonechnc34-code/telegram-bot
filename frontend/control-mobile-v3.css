@@ -115,3 +115,227 @@ body{font-family:Arial,system-ui,-apple-system,sans-serif}.audit-toolbar{margin:
 
 .receipt-original-option{display:flex;align-items:center;gap:8px;min-height:44px;margin:2px 0;font-size:13px}
 .receipt-original-option input[type=checkbox]{flex:0 0 auto;width:18px;height:18px;min-height:0;margin:0;accent-color:var(--red,#d50920)}
+
+
+/* Wokker portal edition. No selectors apply to standalone Control or desktop. */
+.control-portal-brand{display:none}
+body[data-portal-control-context]{
+  --ink:#191b28;--muted:#505869;--red:#b30f31;--border:#e3e6ee;
+  --surface:#f3f4f7;--green:#08714a;--control-radius:18px;
+  --control-pop:cubic-bezier(.22,.61,.36,1);
+  color:var(--ink);background:var(--surface);
+  font:.9375rem/1.4 system-ui,-apple-system,sans-serif;
+}
+body[data-portal-control-context] header{
+  min-height:calc(65px + env(safe-area-inset-top));padding:calc(7px + env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) 7px max(16px,env(safe-area-inset-left));
+  border-bottom:1px solid #e8ebf0;background:#fff;gap:12px;
+}
+body[data-portal-control-context] .control-legacy-brand{display:none}
+body[data-portal-control-context] .control-portal-brand{display:flex;align-items:center;gap:9px;color:var(--ink)}
+body[data-portal-control-context] .control-portal-mark{width:37px;height:37px;color:#d30030;flex:none}
+body[data-portal-control-context] .control-portal-brand>div{display:grid;gap:1px}
+body[data-portal-control-context] .control-portal-brand b{font-size:1.26rem;font-weight:790;letter-spacing:-.043em;line-height:1.05}
+body[data-portal-control-context] .control-portal-brand span{color:var(--red);font-size:.77rem;line-height:1.12;font-weight:680;letter-spacing:.015em}
+body[data-portal-control-context] header #portalReturn{display:none}
+body[data-portal-control-context] .control-profile-portal-link{
+  display:flex;align-items:center;width:100%;min-height:48px;margin-top:9px;
+  padding:8px 12px;border:1px solid #e7eaf0;border-radius:11px;background:#f7f8fb;
+  color:var(--ink);font-size:.875rem;line-height:1.25;font-weight:690;text-decoration:none;
+}
+body[data-portal-control-context] .control-profile-portal-link:active{background:#edf0f5}
+body[data-portal-control-context] .control-profile-portal-link:focus-visible{outline:2px solid var(--red);outline-offset:3px}
+body[data-portal-control-context] main{
+  max-width:490px;padding:16px max(16px,env(safe-area-inset-right)) calc(88px + env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left));
+}
+body[data-portal-control-context] #profile:not(:empty){display:none}
+body[data-portal-control-context] #view>h1{font-size:1.68rem;letter-spacing:-.044em;font-weight:790;line-height:1.12;margin:2px 0 5px}
+body[data-portal-control-context] #view>h1+.muted{margin:0 0 12px;color:var(--muted)}
+body[data-portal-control-context] .muted{color:var(--muted);font-size:.8rem}
+body[data-portal-control-context] h2{color:var(--ink);font-size:1rem;font-weight:740;line-height:1.25}
+body[data-portal-control-context] .card{
+  min-width:0;margin:9px 0;padding:14px;border:1px solid #e7eaf0;border-radius:var(--control-radius);
+  background:#fff;box-shadow:0 1px 2px #151c2d06,0 6px 12px -10px #151c2d24;
+}
+body[data-portal-control-context] button,body[data-portal-control-context] input,body[data-portal-control-context] select,body[data-portal-control-context] textarea{border-radius:11px}
+body[data-portal-control-context] button:enabled{color:var(--ink)}
+body[data-portal-control-context] button:enabled:focus-visible{outline-color:var(--red)}
+body[data-portal-control-context] .primary:enabled{background:var(--red);border-color:var(--red);color:white;box-shadow:none}
+body[data-portal-control-context] .primary::before{content:none}
+body[data-portal-control-context] .self-start-entry{
+  position:relative;display:grid;gap:5px;padding:15px 15px 14px;
+  background:linear-gradient(145deg,#fff 64%,#fff5f7);border-color:#f0dce2;
+}
+body[data-portal-control-context] .self-start-entry h2,body[data-portal-control-context] .self-start-catalog h2{font-size:1.18rem;letter-spacing:-.025em;font-weight:780}
+body[data-portal-control-context] .self-start-entry .primary{min-height:46px;margin:6px 0 0;font-size:.88rem}
+body[data-portal-control-context] .mobile-compact-filters>summary{min-height:44px;padding:9px 0;font-size:.875rem}
+body[data-portal-control-context] .mobile-compact-filters{padding-block:3px}
+body[data-portal-control-context] .mobile-overview-results h2{margin-bottom:8px}
+body[data-portal-control-context] .mobile-overview-results .overview-metric{
+  min-height:59px;padding:8px 10px;border:0;border-radius:12px;background:#f4f6fa
+}
+body[data-portal-control-context] .overview-metric strong{
+  color:var(--ink);font-size:1.29rem;line-height:1.16;font-variant-numeric:tabular-nums;letter-spacing:-.016em
+}
+body[data-portal-control-context] .overview-grid{gap:7px}
+body[data-portal-control-context] .overview-trend h2{margin:12px 0 4px}
+body[data-portal-control-context] .overview-rank h2{margin:10px 0 4px}
+body[data-portal-control-context] .self-start-catalog{padding:0}
+body[data-portal-control-context] .self-start-header{padding:14px 15px;background:#fdf8fa;border-bottom:1px solid #f1e4e9}
+body[data-portal-control-context] .self-start-kicker{color:var(--red);letter-spacing:.055em;font-size:.7rem;margin-bottom:4px}
+body[data-portal-control-context] .self-start-list{padding:14px;gap:8px}
+body[data-portal-control-context] .self-start-list select{background:#f6f7fa;border-color:#e0e5ee;min-height:48px}
+body[data-portal-control-context] .self-start-template{padding:10px 12px;border-color:#e3e8f0;min-height:57px;border-radius:13px}
+body[data-portal-control-context] .self-start-copy strong{font-size:.91rem;font-weight:720}
+body[data-portal-control-context] .self-start-arrow{background:#ffe9ef;color:var(--red);font-size:.72rem;border-radius:8px;font-weight:700}
+body[data-portal-control-context] .audit-history-view>h1{padding-right:0}
+body[data-portal-control-context] .audit-history-view .audit-history-tools{position:static;justify-content:flex-start;display:flex;gap:7px;flex-wrap:wrap;margin:7px 0 0}
+body[data-portal-control-context] .audit-history-tools button{width:auto;min-height:44px;padding:7px 12px}
+body[data-portal-control-context] .audit-history-view .audit-sections{gap:5px;margin:8px 0 4px}
+body[data-portal-control-context] .audit-sections button{min-height:44px;padding:7px 10px;border-color:#e3e8f0;font-size:.76rem}
+body[data-portal-control-context] .audit-history-view .audit-sections button{min-height:44px}
+body[data-portal-control-context] .audit-sections button[aria-pressed=true]{color:var(--red);background:#fff0f4;border-color:#eed6e0}
+body[data-portal-control-context] .audit-toolbar{margin:4px 0 8px}
+body[data-portal-control-context] .audit-toolbar button{min-height:44px;padding:7px 11px;background:#fff}
+body[data-portal-control-context] .audit-summary{gap:7px;color:var(--ink)}
+body[data-portal-control-context] .audit-summary .muted{font-size:.75rem;font-weight:650}
+body[data-portal-control-context] .audit-card .bar{margin:7px 0 1px;height:6px;background:#eef0f4}
+body[data-portal-control-context] .audit-card .bar i{background:var(--green)}
+body[data-portal-control-context] .audit-question-card .question{font-size:1rem;font-weight:740;line-height:1.3}
+body[data-portal-control-context] .audit-question-number{color:var(--red);background:#fff0f4;border-color:#f2dce4}
+body[data-portal-control-context] .audit-card .answers button{font-size:.82rem;min-height:47px}
+body[data-portal-control-context] .audit-compact-panel{border-color:#e5e9f1;border-radius:10px;background:#f8f9fc}
+body[data-portal-control-context] .audit-save-row button{min-height:44px}
+body[data-portal-control-context] .audit-controls .primary{min-height:48px}
+body[data-portal-control-context] .audit-negative{background:#fff8fa;border-color:#f1d8e1}
+body[data-portal-control-context] .report-header{padding-top:2px;border-color:#e5e9ef}
+body[data-portal-control-context] .report-header h2{font-size:1.17rem;line-height:1.2}
+body[data-portal-control-context] .report-brand{color:var(--red)}
+body[data-portal-control-context] .report-metrics{gap:7px;margin:12px 0}
+body[data-portal-control-context] .report-metric{background:#f4f6fa;border:0;border-radius:12px;padding:10px}
+body[data-portal-control-context] .report-metric strong{font-variant-numeric:tabular-nums;font-size:1.25rem}
+body[data-portal-control-context] .control-report .operational-actions{border-color:#e5e9ef;border-radius:14px;padding:10px}
+body[data-portal-control-context] .control-report .operational-controls button:first-child{background:var(--red);border-color:var(--red);color:white}
+body[data-portal-control-context] .control-report .operational-controls button{border-radius:10px}
+body[data-portal-control-context] nav#navigation{
+  inset:auto max(12px,env(safe-area-inset-right)) calc(3px + env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left));
+  max-width:456px;margin-inline:auto;min-height:58px;gap:0;padding:0 4px;
+  background:#fff;border:0;border-radius:23px;box-shadow:0 2px 3px #151c2d06,0 7px 21px #151c2d10;
+  -webkit-text-size-adjust:100%;text-size-adjust:100%;
+}
+body[data-portal-control-context] nav#navigation button{
+  min-height:58px;min-width:0;gap:3px;white-space:normal;
+  text-align:center;font-size:.74rem;line-height:1.12;color:#525c6e;font-weight:570;
+}
+body[data-portal-control-context] nav#navigation button[aria-current=page]{color:var(--red);font-weight:770;background:transparent}
+body[data-portal-control-context] nav#navigation button svg{width:22px;height:22px}
+@media(max-width:350px){
+  body[data-portal-control-context] header{padding-inline:max(12px,env(safe-area-inset-left)) max(12px,env(safe-area-inset-right))}
+  body[data-portal-control-context] main{padding-inline:max(12px,env(safe-area-inset-left)) max(12px,env(safe-area-inset-right))}
+  body[data-portal-control-context] .card{padding:12px}
+  body[data-portal-control-context] .self-start-catalog{padding:0}
+  body[data-portal-control-context] .audit-summary{grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 10px}
+  body[data-portal-control-context] .audit-summary .muted{overflow-wrap:normal}
+  body[data-portal-control-context] .audit-summary .muted:last-child{grid-column:1/-1}
+  body[data-portal-control-context] .audit-card .audit-sections button{max-width:100%;white-space:normal;overflow-wrap:break-word;text-align:left}
+  body[data-portal-control-context] .audit-card .answers{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(99px,1.34fr)}
+  body[data-portal-control-context] .audit-card .answers button{min-width:0;word-break:normal;overflow-wrap:normal}
+  body[data-portal-control-context] nav#navigation button{font-size:clamp(10px,.74rem,3.8vw)}
+}
+@media(prefers-reduced-motion:no-preference){
+  body[data-portal-control-context] #view>.card{animation:control-portal-in .155s var(--control-pop) both}
+  body[data-portal-control-context] button{transition:background-color .14s,color .14s,border-color .14s,transform .12s var(--control-pop);-webkit-tap-highlight-color:transparent}
+  body[data-portal-control-context] button:enabled:active{transform:scale(.986)}
+  body[data-portal-control-context] .audit-card .bar i{transition:width .20s var(--control-pop)}
+}
+@keyframes control-portal-in{from{opacity:.88;transform:translateY(4px)}to{opacity:1;transform:none}}
+@media(prefers-reduced-motion:reduce){
+  body[data-portal-control-context] *,body[data-portal-control-context] *::before,body[data-portal-control-context] *::after{animation:none!important;transition:none!important}
+}
+
+/* Refined portal layout: clear action, quiet data rows and uninterrupted work. */
+body[data-portal-control-context] header{min-height:calc(59px + env(safe-area-inset-top))}
+body[data-portal-control-context] .self-start-entry{
+  gap:7px;padding:12px 14px 14px;background:#fff;border-color:#e7eaf0
+}
+body[data-portal-control-context] .control-entry-caption{
+  color:var(--muted);font-size:.77rem;line-height:1.3;font-weight:650
+}
+body[data-portal-control-context] .self-start-entry .primary{
+  text-align:left;padding:9px 13px;margin:0;font-size:.99rem;font-weight:760;min-height:48px
+}
+body[data-portal-control-context] .control-results-title{
+  position:relative;display:grid;grid-template-columns:minmax(0,1fr) max-content;gap:6px;align-items:start;
+}
+body[data-portal-control-context] .control-results-title h2{margin:11px 0 0;font-size:1.12rem;letter-spacing:-.03em}
+body[data-portal-control-context] .control-results-filter[open]{grid-column:1/-1}
+body[data-portal-control-context] .control-results-filter>summary{
+  display:flex;align-items:center;min-height:44px;padding:4px 8px;cursor:pointer;list-style:none;
+  color:#555e70;font-size:.78rem;font-weight:720;
+}
+body[data-portal-control-context] summary::-webkit-details-marker{display:none}
+body[data-portal-control-context] .control-results-filter>summary::before,
+body[data-portal-control-context] .control-report-meta>summary::before{
+  content:'+';display:inline-grid;place-items:center;min-width:16px;margin-right:4px;font-weight:760
+}
+body[data-portal-control-context] .control-results-filter[open]>summary::before,
+body[data-portal-control-context] .control-report-meta[open]>summary::before{content:'−'}
+body[data-portal-control-context] .control-results-fields{padding:0 6px 6px}
+body[data-portal-control-context] .control-results-fields label{font-size:.81rem;margin:5px 0}
+body[data-portal-control-context] .control-results-fields select{min-height:48px;margin:3px 0 8px}
+body[data-portal-control-context] .mobile-overview-results .overview-metrics,
+body[data-portal-control-context] .control-overview-tasks .overview-metrics{
+  display:block;margin:0
+}
+body[data-portal-control-context] .mobile-overview-results .overview-metric,
+body[data-portal-control-context] .control-overview-tasks .overview-metric{
+  display:flex;align-items:baseline;justify-content:space-between;gap:10px;min-height:36px;padding:7px 0;
+  background:transparent;border:0;border-bottom:1px solid #eef0f4;border-radius:0
+}
+body[data-portal-control-context] .mobile-overview-results .overview-metric:last-child,
+body[data-portal-control-context] .control-overview-tasks .overview-metric:last-child{border-bottom:0}
+body[data-portal-control-context] .mobile-overview-results .overview-metric .muted,
+body[data-portal-control-context] .control-overview-tasks .overview-metric .muted{
+  order:-1;margin:0;font-size:.84rem;overflow-wrap:normal;line-height:1.25
+}
+body[data-portal-control-context] .mobile-overview-results .overview-metric strong,
+body[data-portal-control-context] .control-overview-tasks .overview-metric strong{font-size:1rem}
+body[data-portal-control-context] .overview-trend{padding-top:7px;margin-top:3px}
+body[data-portal-control-context] .overview-trend>.muted{margin:2px 0}
+body[data-portal-control-context] .control-overview-tasks h2{font-size:1.12rem;letter-spacing:-.03em}
+body[data-portal-control-context] .control-overview-tasks button,
+body[data-portal-control-context] .control-overview-assign button{text-align:left;min-height:44px;font-size:.84rem}
+body[data-portal-control-context] .self-start-header{padding:11px 14px;background:transparent;border-bottom:1px solid #eef0f4}
+body[data-portal-control-context] .self-start-header h2{margin:0}
+body[data-portal-control-context] .self-start-step{font-size:.79rem;margin:3px 0 0}
+body[data-portal-control-context] .self-start-template{min-height:54px}
+body[data-portal-control-context] .self-start-template .self-start-arrow{background:transparent;padding:5px 2px}
+body[data-portal-control-context] .audit-card .audit-summary{display:flex;align-items:baseline;justify-content:space-between;margin-bottom:8px;gap:4px 8px}
+body[data-portal-control-context] .audit-card .audit-summary .muted{font-size:.71rem;font-weight:560}
+body[data-portal-control-context] .control-audit-section{margin:4px 0 4px;letter-spacing:-.018em}
+body[data-portal-control-context] .audit-progress .muted{margin:0;font-size:.78rem;font-weight:700}
+body[data-portal-control-context] .audit-card .bar{margin:5px 0 0}
+body[data-portal-control-context] .audit-question-card .audit-compact-panel:not([open]){
+  border-color:transparent;background:transparent
+}
+body[data-portal-control-context] .audit-question-card .audit-compact-panel>summary{
+  color:#4e586b;font-size:.78rem;line-height:1.25;padding-block:0;display:flex;align-items:center;list-style:none
+}
+body[data-portal-control-context] .audit-question-card .audit-compact-panel>summary::before{
+  content:'+';margin-right:5px;font-weight:750
+}
+body[data-portal-control-context] .audit-question-card .audit-compact-panel[open]>summary::before{content:'−'}
+body[data-portal-control-context] .report-header{padding:2px 0 7px}
+body[data-portal-control-context] .control-report-meta summary{
+  display:flex;align-items:center;list-style:none;font-size:.79rem;color:#4e586b;min-height:44px;cursor:pointer
+}
+body[data-portal-control-context] .control-report .operational-actions{padding:0;border:0;margin:10px 0}
+body[data-portal-control-context] .control-report .operational-controls button{
+  font-size:.9rem;min-height:48px
+}
+body[data-portal-control-context] .control-report .report-metrics{
+  gap:0 12px;border-bottom:1px solid #eef0f4;margin:8px 0
+}
+body[data-portal-control-context] .control-report .report-metric{
+  background:transparent;border-radius:0;border-bottom:1px solid #eef0f4;padding:8px 2px
+}
+body[data-portal-control-context] .control-report .report-metric:nth-last-child(-n+2){border-bottom:0}

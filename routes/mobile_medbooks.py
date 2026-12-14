@@ -14,7 +14,6 @@ from routes.medbooks import (
 )
 
 from routes.portal_access import role_for
-from utils.auth_helpers import _sync_user_has_perm
 from utils.portal_policy import Role
 
 _HEADERS = {"Cache-Control": "no-store, private", "Referrer-Policy": "no-referrer"}
@@ -41,17 +40,15 @@ def capability(user):
     position = " ".join((user.get("position") or "").casefold().split())
     if position in {"тайный гость", "аудитор"}:
         return None
+    if user.get("is_super_admin") is True:
+        return "network_read"
     perms = user.get("permissions")
     if position == _SPECIALIST:
-        return "network_edit" if (isinstance(perms, dict) and perms.get(_PERMISSION) is True
-                                  and user.get("is_super_admin") is not True) else None
-    role = role_for(position, user.get("is_super_admin") is True)
+        return "network_edit" if (isinstance(perms, dict) and perms.get(_PERMISSION) is True) else None
+    role = role_for(position)
     if role == Role.TERRITORY:
         return "territory_read"
-    if role == Role.OWNER or (
-        (role in {Role.HR, Role.PROJECT} or position in {"администратор", "админ"})
-        and user.get("is_admin") is True and _sync_user_has_perm(user, "medbook_edit")
-    ):
+    if role in {Role.HR, Role.PROJECT}:
         return "network_read"
     return None
 

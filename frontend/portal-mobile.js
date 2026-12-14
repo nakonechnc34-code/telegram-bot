@@ -328,7 +328,8 @@ function draw(user, current) {
       if (grants[key] === byKey[key][1]) closed.add(key);
     }
     const position = String(user.position || "").trim().toLowerCase().replace(/\s+/g," ");
-    if (position === "повар холодного цеха" || position === "повар горячего цеха") closed.add("schedule");
+    if (user.kitchen_schedule_preview === true ||
+        position === "повар холодного цеха" || position === "повар горячего цеха") closed.add("schedule");
     if (user.workdesk_role === "manager") {
       closed.add("sales");
       closed.add("time");
@@ -403,7 +404,25 @@ node("login").addEventListener("submit", async event => {
 });
 window.addEventListener("pagehide", () => { ++revision; clearWorkspace(); });
 window.addEventListener("pageshow", event => { if (event.persisted) void load(); });
-void load();
+function boot(){
+  const meta = document.querySelector('meta[name="wokker-mobile-boot"]');
+  const raw = meta?.content;
+  meta?.remove();
+  if (raw) {
+    try {
+      const current = JSON.parse(raw);
+      if (current === null) return showLogin();
+      if (typeof current?.workdesk_role === "string" && current.connected_modules &&
+          typeof current.connected_modules === "object" && !Array.isArray(current.connected_modules)) {
+        return draw(current, ++revision);
+      }
+    } catch {
+      // Older/malformed shell: the authenticated reader remains the fallback.
+    }
+  }
+  void load();
+}
+boot();
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js", {updateViaCache: "none"}).catch(() => {});
 }

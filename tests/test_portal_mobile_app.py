@@ -1,5 +1,8 @@
 """Mobile Wokker uses the same account and one scoped cookie, never a client role."""
 import asyncio
+import json
+import re
+from html import unescape
 import secrets
 
 from aiohttp import web
@@ -38,6 +41,17 @@ def test_mobile_app_single_session_and_admin_denial(monkeypatch):
         return {"Host": portal.PORTAL_HOST, "Origin": portal.PORTAL_ORIGIN,
                 "Cookie": f"{portal.PORTAL_COOKIE_NAME}={cookie}"}
 
+    async def bootstrap(client, token):
+        reply = await client.get("/mobile", headers=headers(token))
+        assert reply.status == 200 and reply.headers["Cache-Control"] == "no-store"
+        assert reply.headers["Vary"] == "Cookie"
+        source = await reply.text()
+        raw = re.search(r'<meta name="wokker-mobile-boot" content="([^"]*)">', source).group(1)
+        assert "test password" not in source and "Проверка" not in source
+        if token:
+            assert token not in source
+        return json.loads(unescape(raw)) if raw else "fallback"
+
     async def scenario():
         app = web.Application(middlewares=[retire_pilot_documents])
         assert pilot.register_portal_pilot(app)
@@ -55,6 +69,7 @@ def test_mobile_app_single_session_and_admin_denial(monkeypatch):
             assert response.headers["Cache-Control"] == "no-store"
             assert (await client.get("/mobile", headers={"Host": "invalid.example"})).status == 404
             assert (await client.get("/api/portal/mobile/workspace", headers=headers())).status == 401
+            assert await bootstrap(client, "") is None
             credentials = {"login": "emp01", "password": "test password"}
             response = await client.post("/api/portal/mobile/login",
                                          headers={**headers(), "Origin": "https://invalid.example"}, json=credentials)
@@ -68,23 +83,37 @@ def test_mobile_app_single_session_and_admin_denial(monkeypatch):
             response = await client.get("/api/portal/mobile/workspace", headers=headers(mobile.value))
             grants = (await response.json())["connected_modules"]
             assert grants["sales"] == "/sales" and "admin" not in grants
+            fast = await bootstrap(client, mobile.value)
+            assert fast["connected_modules"] == grants
+            assert fast["workdesk_role"] == "owner"
+            assert set(fast) <= {"connected_modules", "workdesk_role", "kitchen_schedule_preview", "control_mobile"}
+            assert fast["kitchen_schedule_preview"] is False
+            def unavailable(key):
+                raise OSError("test store unavailable")
+            with monkeypatch.context() as simulated:
+                simulated.setattr(portal, "_sync_get_session_user", unavailable)
+                assert await bootstrap(client, mobile.value) == "fallback"
             assert (await client.get("/admin", headers=headers(mobile.value))).status == 403
             assert (await client.post("/api/admin/me", headers=headers(mobile.value))).status == 403
             redirect = await client.get("/", headers=headers(mobile.value), allow_redirects=False)
             assert redirect.status == 303 and redirect.headers["Location"] == "/mobile"
-            user.update(is_super_admin=False, position="Повар")
+            user.update(is_super_admin=False, position="Повар горячего цеха")
             response = await client.get("/api/portal/mobile/workspace", headers=headers(mobile.value))
             assert "sales" not in (await response.json())["connected_modules"]
+            changed = await bootstrap(client, mobile.value)
+            assert "sales" not in changed["connected_modules"] and changed["kitchen_schedule_preview"] is True
             user.update(is_super_admin=True, position="Администратор")
             response = await client.post("/api/portal/login", headers=headers(mobile.value), json=credentials)
             renewed = response.cookies[portal.PORTAL_COOKIE_NAME].value
             assert renewed.startswith("m.")
             assert (await client.post("/api/portal/logout", headers=headers(renewed))).status == 200
             assert (await client.get("/api/portal/mobile/workspace", headers=headers(renewed))).status == 401
+            assert await bootstrap(client, renewed) is None
             response = await client.post("/api/portal/login", headers=headers(), json=credentials)
             desktop = response.cookies[portal.PORTAL_COOKIE_NAME].value
             assert not desktop.startswith("m.")
             assert (await client.get("/admin", headers=headers(desktop))).status == 200
             assert (await client.get("/api/portal/mobile/workspace", headers=headers(desktop))).status == 401
+            assert await bootstrap(client, desktop) is None
 
     asyncio.run(scenario())

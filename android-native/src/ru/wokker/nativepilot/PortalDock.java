@@ -30,13 +30,13 @@ final class PortalDock extends LinearLayout {
         setOrientation(HORIZONTAL);setGravity(Gravity.CENTER_VERTICAL);setBaselineAligned(false);
         GradientDrawable surface=new GradientDrawable();
         surface.setColor(Color.WHITE);surface.setCornerRadius(controls.dp(24));
-        setBackground(surface);setElevation(controls.dp(3));setPadding(controls.dp(4),0,controls.dp(4),0);
+        setBackground(surface);setElevation(controls.dp(1));setPadding(controls.dp(4),0,controls.dp(4),0);
         for(int i=0;i<labels.length;i++){
             int target=i;
             LinearLayout button=new LinearLayout(context);
             button.setOrientation(VERTICAL);button.setGravity(Gravity.CENTER);
             button.setPadding(0,controls.dp(7),0,controls.dp(7));
-            button.setMinimumHeight(controls.dp(60));
+            button.setMinimumHeight(controls.dp(58));
             button.setFocusable(true);button.setContentDescription(labels[i]);
             button.setOnClickListener(v->select.accept(target));SalesControls.press(button);
             button.setAccessibilityDelegate(new AccessibilityDelegate(){
@@ -47,11 +47,11 @@ final class PortalDock extends LinearLayout {
             });
             marks[i]=new ImageView(context);marks[i].setImageResource(icons[i]);
             marks[i].setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
-            button.addView(marks[i],new LayoutParams(controls.dp(23),controls.dp(23)));
+            button.addView(marks[i],new LayoutParams(controls.dp(22),controls.dp(22)));
             TextView title=titles[i]=new TextView(context);
             title.setText(labels[i]);title.setGravity(Gravity.CENTER);title.setIncludeFontPadding(false);
             title.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
-            title.setTextSize(13);SalesControls.fitSingleLine(title,13);
+            title.setTextSize(12);SalesControls.fitSingleLine(title,12);
             LayoutParams caption=new LayoutParams(-1,title.getLineHeight()+controls.dp(2));
             caption.topMargin=controls.dp(3);button.addView(title,caption);
             addView(button,new LayoutParams(0,-2,1));

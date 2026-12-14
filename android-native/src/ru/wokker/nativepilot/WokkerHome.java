@@ -82,10 +82,10 @@ final class WokkerHome {
     }
     private void header(LinearLayout host,boolean corporateCaption){
         LinearLayout top=row();
-        top.addView(mark(R.drawable.wokker_login_mark,0),new LinearLayout.LayoutParams(dp(41),dp(41)));
-        LinearLayout name=group();name.setPadding(dp(9),0,0,0);
-        add(name,text("Wokker",25,INK,810),0);
-        if(corporateCaption)add(name,text("Корпоративная система сети ресторанов",12,MUTED,510),0);
+        top.addView(mark(R.drawable.wokker_login_mark,0),new LinearLayout.LayoutParams(dp(42),dp(42)));
+        LinearLayout name=group();name.setPadding(dp(11),0,0,0);
+        add(name,text("Wokker",24,INK,780),0);
+        if(corporateCaption)add(name,text("Корпоративная система сети ресторанов",13,MUTED,510),0);
         top.addView(name,new LinearLayout.LayoutParams(0,-2,1));
         add(host,top,0);
     }
@@ -101,31 +101,32 @@ final class WokkerHome {
         new Tile("sales","Sales",R.drawable.sales_dock_overview,RED,0xffffe8ed),
         new Tile("orders","Заказы",R.drawable.home_orders,0xff1a52b8,0xffe9f0ff),
         new Tile("control","Wokker Control",R.drawable.home_control,0xff654b77,0xffefe7f3),
-        new Tile("schedule","Расписание",R.drawable.sales_dock_plans,0xff425885,0xffe8edf8),
         new Tile("team","Моя команда",R.drawable.home_team,0xff335b4a,0xffe8f0ec),
-        new Tile("time","Табель",R.drawable.sales_dock_plans,0xff526282,0xffeef1f7),
-        new Tile("academy","Академия",R.drawable.home_standards,0xff526282,0xffeef1f7),
+        new Tile("schedule","Расписание",R.drawable.home_calendar,0xff425885,0xffe8edf8),
+        new Tile("time","Табель",R.drawable.home_clock,0xff526282,0xffeef1f7),
+        new Tile("academy","Академия",R.drawable.home_academy,0xff526282,0xffeef1f7),
         new Tile("standards","Библиотека стандартов",R.drawable.home_standards,0xff765427,0xfff6eee1),
     };
 
     private void active(LinearLayout host,Tile item,Runnable action,boolean legacy,JSONObject today,boolean loading,boolean failed,String orderHint){
         LinearLayout box=group();
-        box.setPadding(dp(15),dp(13),dp(15),dp(14));
-        box.setBackground(shape(WHITE,0xfffefeff,0,20));box.setElevation(dp(2));
+        box.setPadding(dp(16),dp(15),dp(16),dp(16));
+        box.setBackground(shape(WHITE,WHITE,0,21));box.setElevation(dp(1));
         LinearLayout head=row();head.addView(glyph(item.icon,item.ink,item.iconFill,34));
         TextView title=text(item.label,18,INK,760);title.setPadding(dp(9),0,0,0);
-        head.addView(title,new LinearLayout.LayoutParams(0,-2,1));add(box,head,0);
+        title.setIncludeFontPadding(false);head.addView(title,new LinearLayout.LayoutParams(0,-2,1));add(box,head,0);
         if("sales".equals(item.key)&&!legacy)new HomeSales(ui).draw(box,head,today,loading,failed);
         else {
             String hint="sales".equals(item.key)?"Сводка · План · Рейтинг":orderHint!=null?orderHint:"Мои заказы и новая заявка";
-            add(box,text(hint,14,item.ink,620),9);
+            if("orders".equals(item.key))box.setMinimumHeight(dp(108));
+            add(box,text(hint,14,item.ink,640),14);
         }
-        click(box,item.label,action);add(host,box,10);
+        click(box,item.label,action);add(host,box,"sales".equals(item.key)?18:9);
     }
 
     private View preview(Tile item){
-        LinearLayout cell=row();cell.setPadding(dp(11),dp(10),dp(9),dp(10));
-        cell.setBackground(shape(0xffe7e9ef,0xffe7e9ef,0,13));cell.setMinimumHeight(dp(48));
+        LinearLayout cell=row();cell.setPadding(dp(12),dp(9),dp(10),dp(9));
+        cell.setBackground(shape(0xffe7e9ef,0xffe7e9ef,0,14));cell.setMinimumHeight(dp(44));
         cell.addView(mark(item.icon,MUTED),new LinearLayout.LayoutParams(dp(19),dp(19)));
         TextView name=text(item.label,13,MUTED,630);name.setPadding(dp(7),0,0,0);
         cell.addView(name,new LinearLayout.LayoutParams(0,-2,1));
@@ -135,7 +136,7 @@ final class WokkerHome {
 
     private void previews(LinearLayout host,List<Tile> items){
         if(items.isEmpty())return;
-        add(host,heading("Скоро",14),15);
+        add(host,text("Скоро",14,MUTED,680),13);
         boolean single=ui.getResources().getConfiguration().screenWidthDp<350
                 ||ui.getResources().getConfiguration().fontScale>1.18f;
         for(int i=0;i<items.size();){
@@ -166,10 +167,13 @@ final class WokkerHome {
         previews(body,pending);
         String title=value(news,"title");
         if(has(permit,"news")&&!title.isEmpty()){
-            add(body,heading("Новости Wokker",13),15);
+            LinearLayout newsHead=row();TextView caption=text("Новости Wokker",13,MUTED,680);
+            newsHead.addView(caption,new LinearLayout.LayoutParams(0,-2,1));
+            newsHead.addView(text("Скоро",12,MUTED,510));add(body,newsHead,13);
             LinearLayout tile=row();tile.setPadding(dp(10),dp(9),dp(10),dp(9));
-            tile.setBackground(shape(WHITE,WHITE,0,16));
-            tile.addView(glyph(R.drawable.home_news,0xff625d6b,0xffe2dfe6,33));
+            tile.setBackground(shape(0xffe7e9ef,0xffe7e9ef,0,14));tile.setMinimumHeight(dp(49));
+            tile.setEnabled(false);tile.setClickable(false);tile.setFocusable(false);
+            tile.addView(mark(R.drawable.home_news,MUTED),new LinearLayout.LayoutParams(dp(19),dp(19)));
             LinearLayout story=group();story.setPadding(dp(10),0,0,0);
             add(story,text(title,13,0xff595562,690),0);
             try{

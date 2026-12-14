@@ -60,9 +60,9 @@ final class HomeSales {
         boolean hasTime=liveValue!=null&&clock.matches("([01][0-9]|2[0-3]):[0-5][0-9]");
         String stamp="Сегодня"+(hasTime?" к "+clock:current!=null&&!cutoff.isEmpty()?" "+cutoff:"");
         boolean tight=ui.getResources().getConfiguration().screenWidthDp<355||ui.getResources().getConfiguration().fontScale>1.16f;
-        TextView time=label(stamp,13,MUTED,540);
+        TextView time=label(stamp,13,MUTED,510);
         if(tight)add(card,time,7);else head.addView(time);
-        card.setMinimumHeight(dp(154));
+        card.setMinimumHeight(dp(158));
         if(loading){
             for(int width:new int[]{150,110,128}){
                 View bar=new View(ui);bar.setBackground(shape(0xffe9edf3,5));
@@ -82,7 +82,7 @@ final class HomeSales {
         LinearLayout group=new LinearLayout(ui);group.setOrientation(tight?LinearLayout.VERTICAL:LinearLayout.HORIZONTAL);
         group.setGravity(Gravity.CENTER_VERTICAL);group.setBaselineAligned(false);
         LinearLayout values=new LinearLayout(ui);values.setOrientation(LinearLayout.VERTICAL);
-        TextView amount=label(total,25,INK,790);add(values,amount,0);
+        TextView amount=label(total,26,INK,790);add(values,amount,0);
         if(prior!=null){
             add(values,label("К прошлой неделе"+(cutoff.isEmpty()?"":" · "+cutoff),12,MUTED,540),6);
             double diff=current-prior;String sign=diff>0?"+":"";
@@ -101,11 +101,11 @@ final class HomeSales {
         if(stack)group.setOrientation(LinearLayout.VERTICAL);
         group.addView(values,new LinearLayout.LayoutParams(stack?-1:0,-2,stack?0:1));
         if(!series.isEmpty()){
-            LinearLayout.LayoutParams chart=new LinearLayout.LayoutParams(stack?-1:dp(106),dp(stack?44:68));
-            if(stack)chart.topMargin=dp(8);else chart.leftMargin=dp(6);
+            LinearLayout.LayoutParams chart=new LinearLayout.LayoutParams(stack?-1:dp(132),dp(stack?45:64));
+            if(stack)chart.topMargin=dp(8);else chart.leftMargin=dp(7);
             group.addView(new Spark(series),chart);
         }
-        add(card,group,10);
+        add(card,group,9);
     }
 
     private final class Spark extends View {
@@ -118,7 +118,7 @@ final class HomeSales {
             stroke.setStyle(Paint.Style.STROKE);stroke.setStrokeCap(Paint.Cap.ROUND);stroke.setStrokeJoin(Paint.Join.ROUND);
         }
         @Override protected void onDraw(Canvas canvas){
-            float pad=dp(4),width=getWidth()-2*pad,height=getHeight()-2*pad;
+            float pad=dp(5),width=getWidth()-2*pad,height=getHeight()-2*pad;
             long first=series.get(0).slot,span=series.get(series.size()-1).slot-first;
             if(span<=0||width<=0||height<=0)return;
             double low=0,high=0;
@@ -134,6 +134,12 @@ final class HomeSales {
                 stroke.setStrokeWidth(dp(past?1.6f:2.4f));stroke.setColor(past?0xff8a94a5:0xffdb173c);
                 stroke.setPathEffect(past?dotted:null);canvas.drawPath(line,stroke);
             }
+            final SalesOverview.Point end=series.get(series.size()-1);
+            final float y=pad+height*(float)((high-end.current)/(high-low));
+            stroke.setStyle(Paint.Style.FILL);stroke.setColor(WokkerHome.WHITE);
+            canvas.drawCircle(getWidth()-pad,y,dp(4),stroke);
+            stroke.setColor(0xffdb173c);canvas.drawCircle(getWidth()-pad,y,dp(3),stroke);
+            stroke.setStyle(Paint.Style.STROKE);
         }
     }
 }

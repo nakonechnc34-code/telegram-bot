@@ -119,7 +119,16 @@ function reportActions(root,report,opts){
  });
 }
 function render(target,r,opts){
- const root=add(target,'article','','control-report'),header=add(root,'div','','report-header');add(header,'span','ВОККЕР / КОНТРОЛЬ','report-brand');add(header,'h2',r.definition.title);add(header,'p',r.restaurant_name+' · Отчёт №'+r.id);add(header,'p','Версия шаблона '+r.version+' · Завершено: '+date(r.completed_at));if(r.report_revision)add(header,'p','Редакция отчёта №'+r.report_revision,'report-muted');add(header,'p','Срок: '+date(r.due_at));
+ const root=add(target,'article','','control-report'),header=add(root,'div','','report-header');if(!opts.portalContext)add(header,'span','ВОККЕР / КОНТРОЛЬ','report-brand');add(header,'h2',r.definition.title);add(header,'p',r.restaurant_name+' · Отчёт №'+r.id);
+ if(opts.portalContext){
+  add(header,'p','Завершено '+date(r.completed_at),'report-muted');
+  const details=add(header,'details','','control-report-meta');add(details,'summary','Детали отчёта');
+  add(details,'p','Версия шаблона '+r.version,'report-muted');
+  if(r.report_revision)add(details,'p','Редакция отчёта №'+r.report_revision,'report-muted');
+  add(details,'p','Срок: '+date(r.due_at),'report-muted');
+ }else{
+  add(header,'p','Версия шаблона '+r.version+' · Завершено: '+date(r.completed_at));if(r.report_revision)add(header,'p','Редакция отчёта №'+r.report_revision,'report-muted');add(header,'p','Срок: '+date(r.due_at));
+ }
  const s=r.summary,metrics=add(root,'div','','report-metrics');
  for(const [name,value] of [['Итоговая оценка',score(r.score)],['Нарушения',s.failed],['Соответствует',s.passed],['Баллы',s.earned+' / '+s.possible]]){const box=add(metrics,'div','','report-metric');add(box,'span',name);add(box,'strong',String(value))}
  add(root,'p','Не применимо: '+s.excluded+' · Доказательства: '+s.evidence+' · Без ответа: '+s.unanswered,'report-muted');if(s.unknown)add(root,'p','Некоторые исторические ответы требуют проверки. Итоговая оценка сохранена без пересчёта.','report-warning');

@@ -153,7 +153,13 @@ for(const width of [390,320])test('Wokker iPhone portal Control: pick, conduct, 
  expect(await page.locator('#navigation button').evaluateAll(nodes=>nodes.every(n=>n.getBoundingClientRect().height>=48))).toBe(true);
  if(width===320)await expect(page.locator('#view .self-start-entry')).toHaveCSS('animation-name','none');
  await capture(page,'control-wokker-'+width+'-overview');
- await page.getByRole('button',{name:'Начать аудит',exact:true}).click();
+ await expect(page.locator('.mobile-overview-results .overview-metric')).toHaveCount(4);
+ await expect(page.locator('.mobile-overview-results .overview-metric').first()).toHaveCSS('background-color','rgba(0, 0, 0, 0)');
+ const filter=page.locator('.control-results-filter summary');
+ await filter.click();
+ await expect(page.getByLabel('Период',{exact:true})).toBeVisible();
+ await filter.click();
+ await page.getByRole('button',{name:'Начать проверку',exact:true}).click();
  await expect(page.getByRole('button',{name:'Начать аудит: Соблюдение стандартов'})).toBeVisible();
  await expect(page.locator('.self-start-arrow').first()).toHaveText('Начать');
  await capture(page,'control-wokker-'+width+'-catalog');
@@ -161,6 +167,7 @@ for(const width of [390,320])test('Wokker iPhone portal Control: pick, conduct, 
  await expect(page.getByText('Зона готова к работе?',{exact:true})).toBeVisible();
  await page.getByRole('button',{name:'Да',exact:true}).first().click();
  await expect(page.getByRole('progressbar')).toHaveAttribute('aria-valuenow','1');
+ await expect(page.getByText('Отвечено 1 из 2',{exact:true})).toBeVisible();
  await capture(page,'control-wokker-'+width+'-audit');
  await expect(page.locator('#navigation')).toBeHidden();
  await expect(page.getByRole('link',{name:'На портал',exact:true})).toHaveCount(0);

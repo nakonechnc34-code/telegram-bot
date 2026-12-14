@@ -61,3 +61,51 @@ def test_sales_screen_uses_separate_browser_context(monkeypatch):
             assert (await me(portal)).status == 401
 
     asyncio.run(scenario())
+
+
+def test_home_sales_preview_uses_only_mobile_portal_sales_grants(monkeypatch, tmp_path):
+    from routes import portal_sales
+
+    monkeypatch.setenv("WOKKER_PORTAL_PILOT", "1")
+    monkeypatch.setenv("WOKKER_PORTAL_PRIMARY", "1")
+    monkeypatch.setenv("WOKKER_PORTAL_SESSION_SECRET", "8f" * 32)
+    user = {"user_id": 41, "is_admin": True, "position": "Территориальный управляющий",
+            "permissions": {"sales_access": True}}
+    cookie = "m." + "a" * 43
+    desktop = "a" * 43
+    live = {portal_session._session_db_key(s, portal_session._portal_secret()): 41 for s in (cookie, desktop)}
+    monkeypatch.setattr(portal_session, "_sync_get_session_user", live.get)
+    monkeypatch.setattr(portal_session, "_sync_get_user", lambda uid: user if uid == 41 else None)
+
+    calls = []
+
+    async def report(request, body, *, portal_user, home_preview):
+        calls.append((body, portal_user["user_id"], home_preview))
+        return web.json_response({"has_data": True})
+
+    monkeypatch.setattr(portal_sales, "sales_dashboard_data", report)
+    endpoint = "/api/portal/sales/home-preview"
+
+    async def scenario():
+        app = web.Application()
+        portal_sales.register_sales(app, tmp_path)
+        async with TestClient(TestServer(app)) as client:
+            base = {"Host": portal_session.PORTAL_HOST, "Origin": portal_session.PORTAL_ORIGIN}
+            def headers(token):
+                return {**base, "Cookie": f"{portal_session.PORTAL_COOKIE_NAME}={token}"}
+            assert (await client.post(endpoint, headers=base, json={})).status == 401
+            assert (await client.post(endpoint, headers=headers(desktop), json={})).status == 401
+            assert (await client.get(endpoint, headers=headers(cookie))).status == 405
+            assert (await client.post(endpoint, headers={**headers(cookie), "Origin": "https://other.invalid"}, json={})).status == 401
+            assert (await client.post(endpoint, headers=headers(cookie), json={"key": "other"})).status == 400
+            assert not calls
+            result = await client.post(endpoint, headers=headers(cookie), json={})
+            assert result.status == 200 and result.headers["Cache-Control"] == "no-store"
+            assert calls == [({"period": "1d", "mobile_summary": True}, 41, True)]
+            user["permissions"] = {}
+            assert (await client.post(endpoint, headers=headers(cookie), json={})).status == 403
+            live.clear()
+            assert (await client.post(endpoint, headers=headers(cookie), json={})).status == 401
+            assert len(calls) == 1
+
+    asyncio.run(scenario())

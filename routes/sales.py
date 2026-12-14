@@ -2067,7 +2067,40 @@ async def sales_dashboard(request: web.Request) -> web.Response:
     return await sales_dashboard_data(request, await request.json())
 
 
-async def sales_dashboard_data(request, body, *, portal_user=None):
+async def _portal_home_sales_totals(conn, date_to, scoped_keys, cutoff, live, marker_only, confirmed_empty):
+    """Minimal main-screen projection; comparison uses the same closed hours as Sales."""
+    previous = date_to - timedelta(days=7)
+    cutoff_sql = _sales_completed_hour_condition(cutoff)
+    rows = await conn.fetch(f"""
+        SELECT sr.sale_date AS day,
+               CASE WHEN (sr.extra_data::jsonb->>'opening_hour') ~ '^(?:[0-9]|1[0-9]|2[0-3])$'
+                    THEN (sr.extra_data::jsonb->>'opening_hour')::int END AS hour,
+               SUM(sr.total_amount) AS turnover
+          FROM sales_records sr
+         WHERE sr.sale_date IN ($1, $2) AND sr.restaurant_key = ANY($3::text[])
+           AND {cutoff_sql}
+         GROUP BY 1, 2
+    """, date_to, previous, scoped_keys)
+    today = [r for r in rows if r["day"] == date_to]
+    prior = [r for r in rows if r["day"] == previous]
+    def by_hour(day_rows):
+        return {r["hour"]: float(r["turnover"]) for r in day_rows if r["hour"] is not None}
+    current_hours, previous_hours = by_hour(today), by_hour(prior)
+    return web.json_response({
+        "date_from": str(date_to), "date_to": str(date_to), "cutoff_hour": cutoff,
+        "has_data": (bool(today) and not marker_only) or confirmed_empty,
+        "turnover": float(sum(r["turnover"] for r in today)),
+        "previous_date_from": str(previous), "previous_date_to": str(previous),
+        "previous_turnover": float(sum(r["turnover"] for r in prior)) if prior else None,
+        "timeline": [{"label": f"{h:02d}:00", "actual": current_hours.get(h),
+                      "previous": previous_hours.get(h)}
+                     for h in sorted(current_hours.keys() | previous_hours.keys())],
+        "live_today": {key: live[key] for key in ("date", "turnover", "loaded_at", "confirmed_empty")
+                       if key in live},
+    })
+
+
+async def sales_dashboard_data(request, body, *, portal_user=None, home_preview=False):
     """Use the same revenue, channel and completed-hour definitions in both web readers."""
     if not isinstance(body, dict):
         return web.json_response({"error": "Некорректный запрос"}, status=400)
@@ -2129,7 +2162,7 @@ async def sales_dashboard_data(request, body, *, portal_user=None):
     summary_params = list(params)
     pool = db.get_pool(request.app)
     async with pool.acquire() as conn:
-        order_mapping = await _order_type_mapping(conn)
+        order_mapping = {} if home_preview else await _order_type_mapping(conn)
         channel_methods = None
         channel_condition = None
         if channel != "all":
@@ -2152,16 +2185,17 @@ async def sales_dashboard_data(request, body, *, portal_user=None):
             mobile_empty_column = ("""BOOL_AND(COALESCE(sr.extra_data::jsonb->>'iiko_confirmed_empty' = 'true',
                                            FALSE)) AS only_empty_markers,"""
                                    if mobile_summary and channel == "all" else "")
+            activity_sql = ("FALSE" if home_preview else """BOOL_OR(sr.total_amount <> 0 OR COALESCE(
+                        (sr.extra_data::jsonb->>'check_count')::numeric,
+                        CASE WHEN sr.extra_data::jsonb ? 'source_restaurant' THEN sr.quantity END, 0) > 0
+                    )""")
             live_rows = await conn.fetch(f"""
                 SELECT sr.payment_method AS method, SUM(sr.total_amount) AS turnover,
                     MAX(si.processed_at) AS loaded_at,
                     COUNT(*) FILTER (WHERE {cutoff_condition}) AS closed_count,
                     MAX(sr.id) FILTER (WHERE {cutoff_condition}) AS closed_latest_id,
                     {mobile_empty_column}
-                    BOOL_OR(sr.total_amount <> 0 OR COALESCE(
-                        (sr.extra_data::jsonb->>'check_count')::numeric,
-                        CASE WHEN sr.extra_data::jsonb ? 'source_restaurant' THEN sr.quantity END, 0) > 0
-                    ) AS has_activity
+                    {activity_sql} AS has_activity
                 FROM sales_records sr LEFT JOIN sales_imports si ON si.id = sr.import_id
                 {live_where}
                 GROUP BY sr.payment_method
@@ -2182,6 +2216,15 @@ async def sales_dashboard_data(request, body, *, portal_user=None):
                 """, *summary_params)
                 confirmed_empty = confirmed_count == len(scoped_keys)
             loaded = max((r["loaded_at"] for r in live_rows if r["loaded_at"]), default=None)
+            if home_preview:
+                live = {"date": str(date_to),
+                        "turnover": (float(sum(r["turnover"] for r in live_rows))
+                                     if live_rows and (not marker_only or confirmed_empty) else None),
+                        "loaded_at": loaded.astimezone(ZoneInfo("Europe/Moscow")).strftime("%H:%M") if loaded else None}
+                if confirmed_empty:
+                    live["confirmed_empty"] = True
+                return await _portal_home_sales_totals(
+                    conn, date_to, scoped_keys, cutoff, live, marker_only, confirmed_empty)
             live_channels = {}
             for r in live_rows:
                 category = order_mapping.get(r["method"] or "", "Не распределено")

@@ -124,10 +124,10 @@ function crew(card,result){
   if (!Array.isArray(result?.names))return;
   const names=result.names.filter(n=>typeof n==="string" && /^[\p{L}-]{2,32} \p{L}\.$/u.test(n)).slice(0,3);
   if (!names.length)return;
-  tileCaption(card,names.join(" · "));
+  tileCaption(card,names.map(name=>name.replace(" ","\u00a0")).join(" · "));
   const dots=span("initials");
   dots.setAttribute("aria-hidden","true");
-  for (const n of names)dots.append(span("",n[0].toLocaleUpperCase("ru")));
+  for (const n of names)dots.append(span("",(n[0]+n.split(" ")[1][0]).toLocaleUpperCase("ru")));
   card.append(dots);
 }
 // Exactly the closed hourly buckets behind Sales. Do not join gaps or graph
@@ -152,6 +152,7 @@ function trend(report){
   if(top<=bottom)return null;
   const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");
   svg.setAttribute("viewBox","0 0 112 66");svg.setAttribute("aria-hidden","true");
+  svg.setAttribute("preserveAspectRatio","none");
   const start=points[0].slot,range=points[points.length-1].slot-start;
   for(const field of ["prior","now"]){
     const path=document.createElementNS(svg.namespaceURI,"path");
@@ -159,6 +160,7 @@ function trend(report){
       const x=3+(p.slot-start)*106/range,y=3+(top-p[field])*60/(top-bottom);
       return (i&&points[i-1].slot+1===p.slot?"L":"M")+x.toFixed(2)+" "+y.toFixed(2);
     }).join(" "));
+    path.setAttribute("vector-effect","non-scaling-stroke");
     svg.append(path);
   }
   return svg;
@@ -237,6 +239,8 @@ function liveCards(current,user){
     }else tileCaption(orders,"Открыть заказы");
   }
   if(control){
+    // Compact visible label; preserve the full module name in the accessible link.
+    control.querySelector("b").textContent="Control";
     tileCaption(control,guest?"Проверка тайного гостя":"Проверки ресторанов");
     if(["territory_manager","hr","project_lead","owner"].includes(role)){
       readPreview(current,control,"/api/portal/control/registry",{mode:"pending"},data=>{
@@ -279,7 +283,7 @@ async function loadStaffCards(current, showTeam) {
     if (showTeam && staff.can_see_team === true) {
       const cards = node("sections");
       const team=link("team", byKey.team[1], "tile");
-      cards.insertBefore(team,cards.querySelector(".soon"));
+      cards.insertBefore(team,cards.querySelector('[data-module="time"],[data-module="academy"]'));
       tileCaption(team,"Сотрудники");
       readPreview(current,team,"/api/portal/employee/mobile/team",{preview:true},data=>crew(team,data));
       updateEmpty();

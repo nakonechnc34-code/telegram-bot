@@ -5,6 +5,7 @@ from db import _run, get_conn
 from routes.core import _auto_publish_scheduled, _portal_team_members, handle_bootstrap
 from routes.medbooks import _entry_date, _medbook_dict, _read_medbook_refs, _test_required, compute_medbook_status, entry_status
 from routes.portal_session import get_portal_session_user, is_mobile_portal_session
+from utils.auth_helpers import operations_admin
 
 _HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 _CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
@@ -24,27 +25,46 @@ def _json(data, status=200):
     return web.json_response(data, status=status, headers=_HEADERS)
 
 
+def _team_preview(cur, user):
+    # The existing team scope (manager's site, TU's territory or operations).
+    # Never materialize the full employee directory or medical data for Home.
+    position = (user.get("position") or "").lower()
+    manager = "управляющий сменой" in position
+    territory = "территориальный" in position
+    if user.get("is_fired") or not (manager or territory or operations_admin(user)):
+        return 403, {"error": "forbidden"}
+    if manager and not user.get("restaurant_key"):
+        return 200, {"names": []}
+    cur.execute(r"""
+        SELECT parts[2] AS given, left(parts[1],1) AS initial
+          FROM users u
+          LEFT JOIN restaurants r ON r.key=u.restaurant_key
+          CROSS JOIN LATERAL regexp_split_to_array(btrim(u.full_name), '\s+') AS names(parts)
+         WHERE u.user_id <> %s AND u.login IS NOT NULL AND NOT coalesce(u.is_fired,false)
+           AND NOT coalesce(u.is_admin,false)
+           AND lower(regexp_replace(btrim(coalesce(u.position,'')), '\s+', ' ', 'g')) <> 'тайный гость'
+           AND (r.key IS NULL OR (lower(coalesce(r.force_status,'open')) NOT IN ('closed','temporary_closed','temporarily_closed')
+                AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис'))
+           AND (NOT %s OR u.restaurant_key=%s)
+           AND (NOT %s OR r.territory_manager_id=%s)
+           AND length(parts[2]) BETWEEN 2 AND 32
+         ORDER BY u.full_name, u.user_id LIMIT 3
+    """, (user["user_id"], manager, user.get("restaurant_key"), territory, user["user_id"]))
+    names = []
+    for row in cur.fetchall():
+        given, initial = row.get("given") or "", row.get("initial") or ""
+        if 1 < len(given) <= 32 and given.replace("-", "").isalpha() and len(initial) == 1 and initial.isalpha():
+            names.append(f"{given} {initial.upper()}.")
+    return 200, {"names": names}
+
+
 def _team_data(user, ident=None, preview=False):
     with get_conn() as db, db.cursor(cursor_factory=RealDictCursor) as cur:
+        if preview:
+            return _team_preview(cur, user)
         rows, allowed = _portal_team_members(cur, user)
         if not allowed:
             return 403, {"error": "forbidden"}
-        if preview:
-            # Only a cropped name projection, never identifiers or contact details on Home.
-            names = []
-            for row in rows:
-                if " ".join((row.get("position") or "").lower().split()) == "тайный гость":
-                    continue
-                parts = (row.get("full_name") or "").split()
-                if len(parts) < 2:
-                    continue
-                surname, given = parts[:2]
-                if not surname[0].isalpha() or not 1 < len(given) <= 32 or not given.replace("-", "").isalpha():
-                    continue
-                names.append(f"{given} {surname[0].upper()}.")
-                if len(names) == 3:
-                    break
-            return 200, {"names": names}
         public = ("user_id", "full_name", "position", "restaurant_key", "restaurant_name")
         if ident is None:
             return 200, {"items": [{key: row.get(key) for key in public} for row in rows]}

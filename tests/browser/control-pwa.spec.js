@@ -84,7 +84,7 @@ for (const width of [320,390]) {
    await expect(page.getByText(/Ирина|Тестова/)).toHaveCount(0);
    await expect(page.locator("#sections .tile")).toHaveCount(8);
    expect(await page.locator("#sections .tile").evaluateAll(tiles=>tiles.map(tile=>tile.querySelector('b').textContent))).toEqual([
-     "Sales","Заказы","Wokker Control","Расписание","Библиотека стандартов","Моя команда","Табель","Академия"]);
+     "Sales","Заказы","Control","Расписание","Библиотека стандартов","Моя команда","Табель","Академия"]);
    // A translated ancestor can quantize fractional DOMRect coordinates independently.
    // Wait only in the test. The actual controls remain immediately interactive.
    await page.locator("#sections").evaluate(async el=>{
@@ -159,11 +159,11 @@ const {defaultBrowserType: phoneEngine, ...phone}=devices["iPhone 13"];
 test.describe("Wokker iPhone role scoping and mobile-only titles",()=>{
  test.use(phone);
  const roleCases=[
-   ["hr",{staff:"/employer",sales:"/sales",orders:"/orders",time:"/timesheet",admin:"/admin"},true,["Sales","Заказы","Wokker Control","Библиотека стандартов","Моя команда","Табель"]],
-   ["territory_manager",{staff:"/employer",sales:"/sales",orders:"/orders",schedule:"/schedule"},true,["Sales","Заказы","Wokker Control","Расписание","Библиотека стандартов","Моя команда"]],
+   ["hr",{staff:"/employer",sales:"/sales",orders:"/orders",time:"/timesheet",admin:"/admin"},true,["Sales","Заказы","Control","Библиотека стандартов","Моя команда","Табель"]],
+   ["territory_manager",{staff:"/employer",sales:"/sales",orders:"/orders",schedule:"/schedule"},true,["Sales","Заказы","Control","Расписание","Библиотека стандартов","Моя команда"]],
    ["manager",{staff:"/employer",orders:"/orders",schedule:"/schedule",academy:"/academy"},false,["Sales","Заказы","Расписание","Библиотека стандартов","Моя команда","Табель","Академия"]],
    ["employee",{staff:"/employer"},false,["Библиотека стандартов"]],
-   ["other",{},true,["Wokker Control"]],
+   ["other",{},true,["Control"]],
    ["secret_guest",{},false,[]],
  ];
  for (const [role,grants,allowControl,tiles] of roleCases) {

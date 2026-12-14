@@ -137,8 +137,10 @@ for(const width of [320,390])test('live portal amount, closed comparison and per
   await expect(sales.locator('small svg path')).toHaveCount(2);
   await expect(page.getByText('2 на согласовании')).toBeVisible();
   await expect(page.getByText('В работе: 4')).toBeVisible();
+  await expect(page.getByRole('link',{name:'Wokker Control'}).locator('b')).toHaveText('Control');
   await expect(page.getByText('Лена В. · Максим Д. · Анна К.')).toBeVisible();
   await expect(page.locator('button[data-module=standards]')).toBeDisabled();
+  await expect(page.locator('a[data-module=team] .initials span')).toHaveText(['ЛВ','МД','АК']);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(width);
   expect(fixture.paths.filter(p=>p==='sales/overview')).toHaveLength(1);
   const opening=page.waitForRequest(r=>r.url().endsWith('/api/portal/launch'));

@@ -290,3 +290,99 @@ test('home consumes the one-time server bootstrap and revalidates on return',asy
   await expect(page.getByRole('link',{name:'Заказы',exact:true})).toHaveCount(0);
   expect(workspaceRequests).toBe(1);
 });
+
+
+for(const [width,height] of [[390,844],[320,720]])test('approved iPhone entry: accessible fields and one portal login at '+width,async({page},info)=>{
+  await page.setViewportSize({width,height});
+  let workspace=0,signedIn=false;
+  const attempts=[];
+
+  if(width===320)await page.addInitScript(()=>document.addEventListener('DOMContentLoaded',()=>{
+    document.documentElement.style.fontSize='22.5px';
+  }));
+  const shell=fs.readFileSync(path.join(frontend,'portal-mobile.html'),'utf8');
+  await page.route(url=>url.pathname==='/mobile',r=>r.fulfill({contentType:'text/html; charset=utf-8',
+    body:shell.replace('name="wokker-mobile-boot" content=""','name="wokker-mobile-boot" content="null"')}));
+  await page.route('**/api/portal/mobile/login',r=>{
+    const data=r.request().postDataJSON();attempts.push(data);
+    expect(r.request().method()).toBe('POST');
+    if(data.login==='entry-test'&&data.password==='synthetic-good'){signedIn=true;return r.fulfill({json:{ok:true}})}
+    return r.fulfill({status:401,json:{error:'invalid_credentials'}});
+  });
+  await page.route('**/api/portal/mobile/workspace',r=>{
+    workspace++;
+    return r.fulfill(signedIn?{json:{workdesk_role:'employee',connected_modules:{}}}:{status:401,json:{}});
+  });
+  await page.goto('/mobile');
+  const box=page.locator('#entry');
+  const username=page.getByLabel('Логин',{exact:true}),password=page.getByLabel('Пароль',{exact:true});
+  const submit=box.getByRole('button',{name:'Войти'});
+  await expect(box.getByRole('heading',{name:'Вход для сотрудников',exact:true})).toBeVisible();
+  expect(workspace).toBe(0);
+  await expect(box.locator('.entry-emblem')).toBeVisible();
+  await expect(box.locator('.brand img')).toBeHidden();
+  await expect(box.locator('form')).toHaveCSS('background-color','rgba(0, 0, 0, 0)');
+  await expect(username).toHaveAttribute('autocomplete','username');
+  await expect(password).toHaveAttribute('autocomplete','current-password');
+  await expect(password).toHaveAttribute('type','password');
+  await expect(username).toHaveCSS('font-size',width===390?'16px':'22.5px');
+  expect(await submit.evaluate(el=>el.offsetHeight)).toBeGreaterThanOrEqual(48);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(width);
+  expect(await page.evaluate(()=>document.documentElement.clientWidth)).toBe(width);
+
+  async function capture(name){
+    if(info.project.use.browserName!=='webkit')return;
+    const directory=path.resolve(__dirname,'control-visual-review');
+    fs.mkdirSync(directory,{recursive:true});
+    await page.screenshot({path:path.join(directory,'wokker-iphone-entry-'+width+'-'+name+'.png'),animations:'disabled'});
+  }
+  await capture('entry');
+  await username.fill('entry-test');
+  await password.fill('synthetic-wrong');
+  await submit.click();
+  await expect(page.getByRole('status')).toHaveText('Неверный логин или пароль.');
+  await expect(password).toHaveValue('');
+  await expect(username).toHaveValue('entry-test');
+  await expect(submit).toBeEnabled();
+  expect(workspace).toBe(0);
+  await capture('error');
+  if(width===320){
+    // Reduced visual viewport under a keyboard, not an actual system keyboard or Keychain test.
+    await page.setViewportSize({width,height:430});
+    await password.focus();
+    await expect(password).toBeFocused();
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(width);
+    expect(await page.evaluate(()=>visualViewport.scale)).toBe(1);
+    await password.fill('synthetic-good');
+    await submit.scrollIntoViewIfNeeded();
+    await expect(submit).toBeInViewport();
+  }else await password.fill('synthetic-good');
+
+  await submit.click();
+  await expect(page.locator('#workspace')).toBeVisible();
+  await expect(box).toBeHidden();
+  await expect(page.locator('#workspace .home-mark')).toBeVisible();
+  await expect(page.locator('html')).toHaveCSS('background-color','rgb(243, 244, 247)');
+  expect(attempts.map(({login,password})=>[login,password])).toEqual([
+    ['entry-test','synthetic-wrong'],['entry-test','synthetic-good'],
+  ]);
+  expect(workspace).toBe(1);
+});
+
+for(const platform of ['android','desktop'])test('iPhone sign-in presentation does not change '+platform,async({browser})=>{
+  const userAgent=platform==='android'
+    ? devices['Pixel 7'].userAgent
+    : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36';
+  const context=await browser.newContext({userAgent,viewport:{width:platform==='android'?390:1280,height:844},baseURL:'http://127.0.0.1:8765'});
+  try{
+    const page=await context.newPage();
+    const shell=fs.readFileSync(path.join(frontend,'portal-mobile.html'),'utf8');
+    await page.route(url=>url.pathname==='/mobile',r=>r.fulfill({contentType:'text/html; charset=utf-8',
+      body:shell.replace('name="wokker-mobile-boot" content=""','name="wokker-mobile-boot" content="null"')}));
+    await page.goto('/mobile');
+    await expect(page.getByLabel('Рабочий логин',{exact:true})).toBeVisible();
+    await expect(page.getByLabel('Рабочий пароль',{exact:true})).toBeVisible();
+    await expect(page.locator('#entry .entry-emblem')).toBeHidden();
+    await expect(page.locator('#entry form')).toHaveCSS('background-color','rgb(255, 255, 255)');
+  }finally{await context.close()}
+});

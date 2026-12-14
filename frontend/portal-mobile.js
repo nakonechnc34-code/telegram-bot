@@ -1,4 +1,8 @@
 "use strict";
+// This selector is only a cosmetic choice for the unsigned iPhone layout.
+if (/\b(?:iPhone|iPod)\b/i.test(navigator.userAgent)) {
+  document.documentElement.dataset.portalIphoneEntry = "";
+}
 // This affects layout only. The Android Wokker wrapper applies system insets in its native parent.
 if (/\bAndroid\b[^)]*;\s*wv\b/i.test(navigator.userAgent)) {
   document.documentElement.dataset.portalNative = "";

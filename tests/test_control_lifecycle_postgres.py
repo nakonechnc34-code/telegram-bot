@@ -1118,3 +1118,154 @@ def test_private_auditor_receipts():
             await tx.rollback()
             await conn.close()
     asyncio.run(run())
+
+
+def test_portal_mobile_owner_runs_control_without_legacy_password(monkeypatch):
+    """Actual aiohttp routes plus disposable PostgreSQL; no working user or restaurant."""
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+    from routes import portal_control_mobile as bridge, portal_launch, portal_pilot, portal_session
+    from routes.portal_original import retire_pilot_documents
+    import re
+
+    dsn = os.getenv("CONTROL_TEST_DSN")
+    if not dsn:
+        pytest.skip("CONTROL_TEST_DSN is not configured")
+    monkeypatch.setenv("WOKKER_PORTAL_PILOT", "1")
+    monkeypatch.setenv("WOKKER_PORTAL_PRIMARY", "1")
+    monkeypatch.setenv("WOKKER_PORTAL_SESSION_SECRET", "8f" * 32)
+
+    async def run():
+        conn = await asyncpg.connect(dsn)
+        # The existing PDF renderer requires a repeatable-read snapshot.
+        tx = conn.transaction(isolation="repeatable_read")
+        await tx.start()
+        uid = 981897
+        cookie = "m." + "Q" * 43
+        key = portal_session._session_db_key(cookie, portal_session._portal_secret())
+
+        class SingleConnection:
+            @asynccontextmanager
+            async def acquire(self):
+                yield conn
+
+        async def session_db_call(fn, *args):
+            if fn is portal_session._sync_get_session_user:
+                return await conn.fetchval("SELECT user_id FROM web_sessions WHERE token=$1", args[0])
+            if fn is portal_session._sync_get_user:
+                row = await conn.fetchrow("SELECT * FROM users WHERE user_id=$1", args[0])
+                return dict(row) if row else None
+            if fn is portal_session._sync_delete_session:
+                await conn.execute("DELETE FROM web_sessions WHERE token=$1", args[0])
+                return
+            raise AssertionError(fn)
+
+        headers = {"Host": portal_session.PORTAL_HOST, "Origin": portal_session.PORTAL_ORIGIN,
+                   "Sec-Fetch-Site": "same-origin"}
+        session_cookie = f"{portal_session.PORTAL_COOKIE_NAME}={cookie}"
+
+        try:
+            await conn.execute("""INSERT INTO users(user_id,full_name,login,position,restaurant_key,is_super_admin,permissions)
+                VALUES($1,'CI portal owner','ci-portal-owner-control','Администратор',NULL,TRUE,'{}')""", uid)
+            await conn.execute("""INSERT INTO restaurants(key,name,force_status)
+                 VALUES ('portal-control-live-test','CI portal Control','open'),
+                        ('portal-control-closed-test','CI closed Control','closed')""")
+            await conn.execute("INSERT INTO web_sessions(token,user_id,last_used_at) VALUES($1,$2,NOW())",key,uid)
+            await conn.execute("""INSERT INTO users(user_id,full_name,login,position,is_super_admin)
+                VALUES($1,'CI portal owner','ci-portal-owner-control-other','Администратор',TRUE)""",uid+1)
+            other_cookie = "m." + "S" * 43
+            await conn.execute("INSERT INTO web_sessions(token,user_id,last_used_at) VALUES($1,$2,NOW())",
+                               portal_session._session_db_key(other_cookie,portal_session._portal_secret()),uid+1)
+            token = "R" * 64
+            await conn.execute("INSERT INTO control_sessions(token_hash,user_id,client_kind) VALUES($1,$2,'desktop')",
+                               hashlib.sha256(token.encode()).hexdigest(),uid)
+            with patch.object(control.db,"get_pool",return_value=SingleConnection()):
+                definition = {"title":"CI обычная проверка","category":"audit","sections":[{"title":"Стандарты","questions":[
+                    {"text":"Рабочая зона","type":"yes_no_na","weight":5,"required":True}]}]}
+                req = SimpleNamespace(app={}, path="/api/control/templates/save",
+                    headers={"Authorization":"Bearer "+token}, json=AsyncMock(return_value=definition))
+                template = await control.save_template(req)
+                assert template.status == 200, template.body
+                t = json.loads(template.text)
+                app = web.Application(middlewares=[portal_launch.browser_portal_gate,retire_pilot_documents])
+                app.router.add_post("/api/portal/launch",portal_launch.launch_module)
+                assert portal_pilot.register_portal_pilot(app)
+                app.add_routes(control.routes)
+                monkeypatch.setattr(portal_session,"_run",session_db_call)
+                async with TestClient(TestServer(app)) as client:
+                    portal = {**headers,"Cookie":session_cookie}
+                    home = await client.get("/api/portal/mobile/workspace",headers=portal)
+                    assert (await home.json())["control_mobile"] == bridge.PATH
+                    start = await client.post("/api/portal/launch",data={"destination":bridge.PATH},
+                                              headers={**portal,"Sec-Fetch-Mode":"navigate"},allow_redirects=False)
+                    assert start.status == 303 and start.headers["Location"] == bridge.PATH
+                    launch_cookie = start.cookies[portal_launch._COOKIE].value
+                    page = await client.get(bridge.PATH,headers={
+                        **portal,"Cookie":session_cookie + f"; {portal_launch._COOKIE}={launch_cookie}"
+                    },allow_redirects=False)
+                    assert page.status == 200 and page.headers["Cache-Control"] == "no-store"
+                    assert page.cookies[bridge.COOKIE]["httponly"] and page.cookies[bridge.COOKIE]["secure"]
+                    assert page.cookies[bridge.COOKIE]["path"] == "/api/control"
+                    doc = await page.text()
+                    assert 'type="password"' not in doc and 'href="/mobile"' in doc and 'href="/admin"' not in doc
+                    nonce = re.search(r'data-portal-control-context="([a-f0-9]{32})"',doc)[1]
+                    linked = session_cookie + f"; {bridge.COOKIE}={page.cookies[bridge.COOKIE].value}"
+                    proof = {**headers,"Cookie":linked,"X-Wokker-Portal":bridge.API_HEADER,
+                             bridge.CONTEXT_HEADER:nonce}
+                    async def call(path, body, status=200):
+                        r = await client.post("/api/control/"+path,headers=proof,json=body)
+                        assert r.status==status,(path,r.status,await r.text())
+                        return await r.json()
+                    # A second owner with the same display name is still a different actor.
+                    other_proof = {**proof,"Cookie":linked.replace(cookie,other_cookie,1)}
+                    assert (await client.post("/api/control/me",headers=other_proof,json={})).status == 403
+                    profile = await call("me",{})
+                    assert profile["full_name"]=="CI portal owner"
+                    assert profile["client_kind"]=="mobile" and profile["can_self_start"] is True
+                    assert not profile["template_editor"] and not profile["can_manage_reports"]
+                    catalog = await call("checks/self-catalog",{})
+                    assert "portal-control-live-test" in {r["key"] for r in catalog["restaurants"]}
+                    assert "portal-control-closed-test" not in {r["key"] for r in catalog["restaurants"]}
+                    payload = {"restaurant_key":"portal-control-live-test","template_id":t["id"],"version":t["version"]}
+                    await call("checks/self-start",dict(payload,restaurant_key="portal-control-closed-test"),404)
+                    started = await call("checks/self-start",payload,201)
+                    cid = started["check"]["id"]
+                    assert await conn.fetchval("SELECT self_started_by FROM control_checks WHERE id=$1",cid)==uid
+                    assert (await call("checks/self-start",payload))["check"]["id"]==cid
+                    # The portal bridge has not created any legacy bearer sessions.
+                    assert await conn.fetchval("SELECT count(*) FROM control_sessions WHERE user_id=$1",uid)==1
+                    await conn.execute("UPDATE users SET is_super_admin=FALSE,position='Сотрудник',permissions='{}' WHERE user_id=$1",uid)
+                    await call("me",{},403)
+                    await call("checks/draft",{"id":cid},403)
+                    await conn.execute("UPDATE users SET is_super_admin=TRUE,position='Администратор' WHERE user_id=$1",uid)
+                    draft = await call("checks/draft/save",{"id":cid,"revision":0,
+                        "draft":{"answers":{"0:0":{"value":"yes","comment":""}},"comments":{},"index":0}})
+                    image = io.BytesIO()
+                    Image.new("RGB",(640,320),"white").save(image,format="PNG")
+                    photo = await client.post("/api/control/checks/photo",headers={
+                        **proof,"Content-Type":"application/octet-stream","X-Control-Check-Id":str(cid),
+                        "X-Control-Revision":str(draft["revision"]),"X-Control-Gallery-Slot":"0",
+                        "X-Control-Question-Key":"0:0","X-Control-Request-Id":"a"*32,
+                    },data=image.getvalue())
+                    assert photo.status == 200, await photo.text()
+                    saved = await photo.json()
+                    thumb = await client.post("/api/control/checks/draft/photo",headers=proof,
+                                              json={"id":cid,"photo_id":str(saved["id"]),"thumbnail":True})
+                    assert thumb.status == 200 and thumb.content_type in ("image/jpeg","image/png")
+                    await call("checks/complete",{"id":cid,"revision":saved["revision"],"answers":{"0:0":{"value":"yes","comment":""}}})
+                    pdf = await client.post("/api/control/checks/operational/download",
+                        headers={**headers,"Cookie":linked},
+                        data={"id":str(cid),"kind":bridge.API_HEADER,"session_hint":nonce})
+                    assert pdf.status==200 and pdf.content_type=="application/pdf" and (await pdf.read()).startswith(b"%PDF-")
+                    assert "attachment" in pdf.headers["Content-Disposition"]
+                    assert (await client.get("/mobile",headers=portal)).status==200
+                    assert (await client.post("/api/portal/logout",headers=portal,json={})).status==200
+                    await call("me",{},403)
+                    await call("checks/self-start",payload,403)
+                    # The existing role-update trigger revokes even the original desktop fixture.
+                    assert await conn.fetchval("SELECT count(*) FROM control_sessions WHERE user_id=$1",uid)==0
+        finally:
+            await tx.rollback()
+            await conn.close()
+
+    asyncio.run(run())

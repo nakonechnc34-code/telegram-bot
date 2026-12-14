@@ -271,7 +271,10 @@ function showLogin(message = "") {
 }
 function targetFor(key, user, grants) {
   const [, path, mobile] = byKey[key];
-  if (key === "control") return user.control_mobile === mobile ? mobile : null;
+  if (key === "control") {
+    if (user.control_mobile === "/mobile/control") return "/mobile/control";
+    return user.control_mobile === mobile ? mobile : null;
+  }
   if (key !== "sales" && key !== "orders") return null;
   return grants[key] === path ? mobile || path : null;
 }

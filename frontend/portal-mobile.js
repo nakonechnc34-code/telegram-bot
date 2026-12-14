@@ -50,6 +50,12 @@ function link(key, url, kind, name = byKey[key][0]) {
   const title = document.createElement("b");
   title.textContent = name;
   a.append(glyph, title);
+  if (key === "sales" && kind === "tile") {
+    const hint = document.createElement("small");
+    hint.textContent = "Сводка · План · Рейтинг";
+    a.setAttribute("aria-label", name);
+    a.append(hint);
+  }
   return a;
 }
 function preview(key, kind = "tile", name = byKey[key][0]) {
@@ -141,6 +147,13 @@ function draw(user, current) {
     const target = targetFor(key, user, grants);
     if (closed.has(key)) node("sections").append(preview(key));
     else if (target) node("sections").append(link(key, target, "tile"));
+  }
+  const firstPreview = node("sections").querySelector("button.unavailable");
+  if (firstPreview) {
+    const soon = document.createElement("h3");
+    soon.className = "soon";
+    soon.textContent = "Скоро";
+    firstPreview.before(soon);
   }
   updateEmpty();
   const dock = node("dock");

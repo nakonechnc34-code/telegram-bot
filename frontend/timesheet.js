@@ -495,6 +495,28 @@ function showAttendanceReportDetail(record){
     }
     byId('attendance-report-detail').showModal();
 }
+async function loadIikoTestPreview() {
+    const panel = byId('iiko-preview-panel'), output = byId('iiko-preview-result'), toggle = byId('iiko-preview-toggle');
+    if (!panel || !output || !toggle) return;
+    panel.hidden = output.hidden = true;
+    toggle.setAttribute('aria-expanded', 'false');
+    output.textContent = '';
+    try {
+        const response = await api('/api/timesheet/iiko_preview', {method:'GET'});
+        if (response.test_fixture !== true || response.preview !== true) return;
+        const worked = response.records.reduce((sum, row) => sum + row.minutes, 0);
+        const rounded = response.records.reduce((sum, row) => sum + row.rounded_minutes, 0);
+        const skipped = Object.values(response.issues).reduce((sum, count) => sum + count, 0);
+        output.textContent = 'Пример: ' + worked + ' мин. фактически, ' + rounded + ' мин. после округления. Пропущено: ' + skipped + '.';
+        panel.hidden = false;
+    } catch { /* Missing preview, denied access, or ended session stays hidden. */ }
+}
+byId('iiko-preview-toggle')?.addEventListener('click', () => {
+    const toggle = byId('iiko-preview-toggle'), output = byId('iiko-preview-result');
+    output.hidden = !output.hidden;
+    toggle.setAttribute('aria-expanded', String(!output.hidden));
+});
+
 async function loadAttendanceHistory() {
     attendanceHistoryReady=false;clearAttendanceReportDetail();byId('attendance-history-empty').hidden=true;byId('attendance-history-table').hidden=true;
     const version = ++historyVersion;
@@ -2257,7 +2279,7 @@ function showPage(index) {
     if(index === 2 && token) openAccruals();
     byId('upload-panel').hidden = ![6,10].includes(index);
     if ([6,10].includes(index)) setWorkspaceTab('upload',index === 10 ? 'history' : 'file');
-    if ([6,10].includes(index) && token) { loadAttendanceHistory(); loadMatchingRegistry(); }
+    if ([6,10].includes(index) && token) { loadAttendanceHistory(); loadMatchingRegistry(); loadIikoTestPreview(); }
     document.querySelectorAll('nav [data-page]').forEach(button => {
         if (Number(button.dataset.page) === index) button.setAttribute('aria-current','page');
         else button.removeAttribute('aria-current');

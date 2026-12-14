@@ -1135,7 +1135,17 @@ def run_ui(adb, normal_dock=False):
         assert lookup(beta,scroll_login=True).get('clickable')=='true'
         tap(beta,scroll_login=True)
         med_no_files()
-        tap("Внести дату",scroll_login=True); lookup("Дата прохождения")
+        tap("Внести дату",scroll_login=True)
+        for _ in range(5):
+            calendar=nodes()
+            actions={n.get('resource-id') for n in calendar if n.get('clickable')=='true'}
+            labels=[n.get('text','') for n in calendar]
+            days={int(label) for label in labels if label.isdecimal() and 1<=int(label)<=31}
+            if {'android:id/button1','android:id/button2'}<=actions and len(days)>=28:
+                break
+            time.sleep(.5)
+        else:
+            raise AssertionError(('Visible date picker missing',sorted(days),sorted(str(x) for x in actions)))
         shell('input','keyevent','4')
         shell('input','keyevent','4'); lookup("Поиск сотрудника")
         shell('input','keyevent','4'); lookup("Разделы"); sign_out()

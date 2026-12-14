@@ -1,4 +1,5 @@
 const {test, expect, devices}=require('@playwright/test');
+const fs=require('node:fs');
 const path=require('node:path');
 const frontend=path.resolve(__dirname,'../../frontend');
 const {defaultBrowserType, ...phone}=devices['iPhone 13'];
@@ -90,7 +91,9 @@ async function liveHome(page, role='territory_manager'){
     const send=json=>r.fulfill({json});
     if(route==='mobile/workspace'){
       const grants={staff:'/employer'};
-      if(role==='territory_manager'||role==='manager')grants.orders='/orders';
+      if(['owner','territory_manager','manager'].includes(role))grants.orders='/orders';
+      if(role==='owner')grants.admin='/admin';
+      if(role==='territory_manager')Object.assign(grants,{schedule:'/schedule',time:'/timesheet',academy:'/academy'});
       if(role!=='secret_guest'&&role!=='manager')grants.sales='/sales';
       return send({connected_modules:grants,workdesk_role:role,control_mobile:'/control/mobile'});
     }
@@ -104,7 +107,10 @@ async function liveHome(page, role='territory_manager'){
       return send({names:['Лена В.','Максим Д.','Анна К.']});
     }
     if(route==='control/registry')return send({checks:[{},{},{},{}],more:false});
-    if(route==='orders/territory_queue')return send({data:{metrics:{review_ready:1,review_waiting:1}}});
+    if(route==='orders/territory_queue')return send({data:{orders:[], next_offset:null, metrics:{review_ready:1,review_waiting:1}}});
+    if(route==='orders/setup'&&['owner','territory_manager'].includes(role))return send({data:{today:day,restaurants:[],
+      territory:role==='territory_manager'?[{key:'test',name:'Тестовая точка'}]:[],
+      supplier_access:[],suppliers:[],configure:role==='owner',can_route:true}});
     if(route==='orders/history')return send({data:{orders:[{status:'submitted'}],next_offset:25}});
     if(route==='sales/overview'){
       expect(body).toEqual({period:'1d',channel:'all',mobile_summary:true});
@@ -142,6 +148,32 @@ for(const width of [320,390])test('live portal amount, closed comparison and per
   await expect(page.locator('button[data-module=standards]')).toBeDisabled();
   await expect(page.locator('a[data-module=team] .initials span')).toHaveText(['ЛВ','МД','АК']);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(width);
+  const orders=page.getByRole('link',{name:'Заказы',exact:true});
+  const control=page.getByRole('link',{name:'Wokker Control',exact:true});
+  const positions=await page.evaluate(()=>{
+    const rect=q=>document.querySelector(q).getBoundingClientRect().toJSON();
+    return {hero:rect('#home-today'),sales:rect('a[data-module=sales]'),chart:rect('#home-today svg'),
+      shelf:rect('.dock'),small:rect('[data-module=schedule]'),time:rect('[data-module=time]')};
+  });
+  expect(positions.shelf.height).toBeGreaterThanOrEqual(56);
+  expect(positions.shelf.x).toBeGreaterThanOrEqual(12);
+  expect(positions.shelf.right).toBeLessThanOrEqual(width-12);
+  expect(positions.small.height).toBeGreaterThanOrEqual(44);
+  const [a,b]=await Promise.all([orders.boundingBox(),control.boundingBox()]);
+  if(width===390){
+    expect(positions.sales.x).toBe(16);
+    expect(positions.sales.width).toBe(358);
+    expect(positions.sales.height).toBeGreaterThanOrEqual(156);
+    expect(positions.sales.height).toBeLessThanOrEqual(172);
+    expect(positions.chart.width).toBeGreaterThanOrEqual(125);
+    expect(positions.chart.height).toBe(64);
+    expect(Math.abs(a.y-b.y)).toBeLessThan(2);
+    expect(Math.abs(positions.small.y-positions.time.y)).toBeLessThan(2);
+  }else{
+    expect(positions.chart.height).toBe(45);
+    expect(positions.chart.width).toBeGreaterThan(240);
+    expect(b.y).toBeGreaterThan(a.y);
+  }
   expect(fixture.paths.filter(p=>p==='sales/overview')).toHaveLength(1);
   const opening=page.waitForRequest(r=>r.url().endsWith('/api/portal/launch'));
   await sales.click();
@@ -173,4 +205,38 @@ test('no home request for disabled manager Sales or guest team and ordinary chec
   await expect(page.getByText('Проверка тайного гостя')).toBeVisible();
   await expect(page.locator('a[data-module=team]')).toHaveCount(0);
   expect(guest.paths.some(p=>/sales|team|orders|registry/.test(p))).toBe(false);
+});
+
+
+for(const role of ['owner','territory_manager'])test('authorized iPhone opens the existing Orders workspace from the portal: '+role,async({page})=>{
+  const fixture=await liveHome(page,role);
+  const html=fs.readFileSync(path.join(frontend,'procurement.html'),'utf8')
+    .replace('<head>','<head><meta name="wokker-portal" content="orders">')
+    .replace('<section id="login" class="card entry">','<section id="login" class="card entry" hidden>');
+  await page.route(url=>url.pathname==='/orders',r=>r.fulfill({contentType:'text/html; charset=utf-8',body:html}));
+  for(const [suffix,contentType] of [['js','application/javascript'],['css','text/css']])
+    await page.route(url=>url.pathname==='/orders.'+suffix,
+      r=>r.fulfill({path:path.join(frontend,'procurement.'+suffix),contentType}));
+  await page.goto('/mobile');
+  const orders=page.getByRole('link',{name:'Заказы',exact:true});
+  await expect(orders).toHaveAttribute('href','/orders');
+  if(role==='territory_manager')await expect(orders).toContainText('2 на согласовании');
+  await expect(page.locator('a[href="/admin"]')).toHaveCount(0);
+  await orders.click();
+  await expect(page).toHaveURL(/\/orders$/);
+  await expect(page.locator('#workspace')).toBeVisible();
+  await expect(page.locator('#login')).toBeHidden();
+  await expect(page.locator('#portal-home')).toBeVisible();
+  await expect(page.locator('#portal-home')).toHaveAttribute('href','/');
+  if(role==='territory_manager')await expect(page.locator('button[data-mode="queue"]')).toHaveAttribute('aria-current','page');
+  else await expect(page.locator('button[data-mode="setup"]')).toHaveAttribute('aria-current','page');
+  expect(fixture.paths.filter(p=>p==='orders/setup')).toHaveLength(1);
+});
+
+test('HR mobile home never shows an Orders link or requests Orders without the server grant',async({page})=>{
+  const fixture=await liveHome(page,'hr');
+  await page.goto('/mobile');
+  await expect(page.locator('a[data-module=sales]')).toBeVisible();
+  await expect(page.locator('[data-module=orders]')).toHaveCount(0);
+  expect(fixture.paths.some(p=>p.startsWith('orders/'))).toBe(false);
 });

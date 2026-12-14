@@ -157,12 +157,16 @@ function trend(report){
   for(const field of ["prior","now"]){
     const path=document.createElementNS(svg.namespaceURI,"path");
     path.setAttribute("d",points.map((p,i)=>{
-      const x=3+(p.slot-start)*106/range,y=3+(top-p[field])*60/(top-bottom);
+      const x=5+(p.slot-start)*102/range,y=5+(top-p[field])*56/(top-bottom);
       return (i&&points[i-1].slot+1===p.slot?"L":"M")+x.toFixed(2)+" "+y.toFixed(2);
     }).join(" "));
     path.setAttribute("vector-effect","non-scaling-stroke");
     svg.append(path);
   }
+  const last=points[points.length-1],dot=document.createElementNS(svg.namespaceURI,"circle");
+  dot.setAttribute("cx","107");dot.setAttribute("cy",String(5+(top-last.now)*56/(top-bottom)));
+  dot.setAttribute("r","2.7");
+  svg.append(dot);
   return svg;
 }
 function salesCard(current,card){

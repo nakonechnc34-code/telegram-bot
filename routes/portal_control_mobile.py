@@ -74,6 +74,25 @@ async def bound_user(request, nonce):
     return {**user, "control_client_kind": "mobile", "control_portal_bound": True}
 
 
+def _render_shell(frontend, nonce=None):
+    raw = (frontend / "control-mobile-v3.html").read_text(encoding="utf-8")
+    raw = raw.replace("<body>", f'<body data-portal-control-context="{nonce or ""}"'
+                      + (' data-portal-control-readonly="">' if nonce is None else '>'), 1)
+    raw = raw.replace('</header>', '<a id="portalReturn" class="quiet" href="/mobile">На портал</a></header>', 1)
+    # Exact source markers deliberately fail closed if the legacy shell is edited.
+    start = raw.find('<section id="login">')
+    end = raw.find('</section>', start)
+    if start < 0 or end < 0:
+        return web.Response(status=503, headers=_HEADERS)
+    raw = raw[:start] + '<section id="login" hidden></section>' + raw[end+len('</section>'):]
+    raw = raw.replace('<script defer src="/control-mobile-pwa.js"></script>', '', 1)
+    raw = raw.replace('<link rel="manifest" href="/control-mobile.webmanifest">', '', 1)
+    if nonce is None:
+        raw = re.sub(r'<script defer src="/control-report-v3\.js[^"]*"></script>', '', raw, count=1)
+    raw = re.sub(r'src="/control-mobile-v3\.js(?:\?[^"]*)?"', 'src="/control-mobile-v3.js?v=journal-readonly-1"', raw, count=1)
+    return web.Response(text=raw, content_type="text/html", headers=_HEADERS)
+
+
 def register_portal_control_mobile(app, frontend):
     async def page(request):
         from routes.portal_pilot import primary_enabled
@@ -83,26 +102,15 @@ def register_portal_control_mobile(app, frontend):
             return web.Response(status=303, headers={**_HEADERS, "Location": "/mobile"})
         secret, key = _portal_secret(), _request_db_key(request)
         user = await get_portal_session_user(request)
-        from routes.portal_control import mobile_report_page, territory_mobile_reports_allowed
+        from routes.portal_control import territory_mobile_reports_allowed
         if territory_mobile_reports_allowed(user):
-            return mobile_report_page(frontend)
+            return _render_shell(frontend)
         if not secret or not key or not allowed(user):
             return web.Response(status=303, headers={**_HEADERS, "Location": "/mobile"})
         nonce, grant = _issue(secret, key, user["user_id"])
-        raw = (frontend / "control-mobile-v3.html").read_text(encoding="utf-8")
-        raw = raw.replace("<body>", f'<body data-portal-control-context="{nonce}">', 1)
-        raw = raw.replace('</header>', '<a id="portalReturn" class="quiet" href="/mobile">На портал</a></header>', 1)
-        # Exact source markers deliberately fail closed if the legacy shell is edited.
-        start = raw.find('<section id="login">')
-        end = raw.find('</section>', start)
-        if start < 0 or end < 0:
-            return web.Response(status=503, headers=_HEADERS)
-        raw = raw[:start] + '<section id="login" hidden></section>' + raw[end+len('</section>'):]
-        raw = raw.replace('<script defer src="/control-mobile-pwa.js"></script>', '', 1)
-        raw = raw.replace('<link rel="manifest" href="/control-mobile.webmanifest">', '', 1)
-        raw = raw.replace('src="/control-mobile-v3.js"', 'src="/control-mobile-v3.js?v=portal-session-1"', 1)
-        raw = raw.replace('src="/control-report-v3.js"', 'src="/control-report-v3.js?v=portal-session-1"', 1)
-        response = web.Response(text=raw, content_type="text/html", headers=_HEADERS)
+        response = _render_shell(frontend, nonce)
+        if response.status != 200:
+            return response
         response.set_cookie(COOKIE, grant, max_age=_TTL, path="/api/control",
                             secure=True, httponly=True, samesite="Strict")
         return response

@@ -86,7 +86,9 @@ def test_territorial_mobile_control_no_legacy_grant_and_no_author(monkeypatch):
             opened = await client.get("/mobile/control", headers=headers(ticket=ticket), allow_redirects=False)
             body = await opened.text()
             assert opened.status == 200 and 'href="/mobile"' in body
-            assert 'id="login"' not in body and portal_control_mobile.COOKIE not in opened.cookies
+            assert '<section id="login" hidden></section>' in body and 'id="loginForm"' not in body
+            assert 'data-portal-control-readonly' in body and 'control-mobile-v3.css' in body
+            assert 'control-report-v3.js' not in body and portal_control_mobile.COOKIE not in opened.cookies
 
             items = await client.post("/api/portal/control/registry", headers=headers(), json={"mode": "completed"})
             assert items.status == 200 and "Другая территория" == (await items.json())["checks"][0]["restaurant"]

@@ -42,15 +42,39 @@ test('Mobile 5 session and navigation guest='+guest,async({page})=>{
 }
 
 
-test('portal mobile Control opens the working audit without a second password or a legacy bearer',async({page})=>{
+for(const width of [390,320])test('Wokker iPhone portal Control: pick, conduct, report and return at '+width,async({page})=>{
  const frontend=path.resolve(__dirname,'../../frontend');
  const context='1'.repeat(32);
  const calls=[];
- let launched=false;
- const definition={title:'Проверка смены CI',sections:[{title:'Проверка',questions:[
-   {type:'yes_no_na',text:'Зона готова к работе?',weight:1,required:true}
+ const compact=process.env.CONTROL_VISUAL_BASELINE==='compact';
+ let launched=false,started=false,completed=false,revision=0;
+ let draft={answers:{},comments:{},index:0};
+ const definition={title:'Проверка смены',sections:[{title:'Готовность ресторана',questions:[
+   {type:'yes_no_na',text:'Зона готова к работе?',weight:4,required:true},
+   {type:'yes_no_na',text:'Маркировка на заготовках на месте?',weight:1,required:true}
  ]}]};
- await page.setViewportSize({width:390,height:844});
+ const stamp='2026-12-14T07:15:00Z';
+ const inspections=[
+  {id:50,title:'Контроль открытия',restaurant_name:'Точка А',restaurant_key:'alpha',score:94,completed_at:'2026-12-14T06:35:00Z'},
+  {id:51,title:'Соблюдение стандартов',restaurant_name:'Точка Б',restaurant_key:'beta',score:88,completed_at:'2026-12-13T16:10:00Z'},
+  {id:52,title:'Чистота и хранение',restaurant_name:'Точка В',restaurant_key:'gamma',score:76,completed_at:'2026-12-12T10:20:00Z'},
+  {id:53,title:'Приёмка смены',restaurant_name:'Точка А',restaurant_key:'alpha',score:null,due_at:'2026-12-14T16:00:00Z'},
+  {id:54,title:'Температурный контроль',restaurant_name:'Точка Б',restaurant_key:'beta',score:null,due_at:'2026-12-13T19:00:00Z'}
+ ].map(({title,...row})=>({...row,definition:{title,sections:[]},can_complete:true}));
+ const tasks=[
+  {id:1,assignee_id:1,status:'new',description:'Обновить маркировку заготовок',restaurant_name:'Точка А',restaurant_key:'alpha',due_at:'2026-12-13T10:00:00Z'},
+  {id:2,assignee_id:1,status:'in_progress',description:'Заменить лист журнала температур',restaurant_name:'Точка Б',restaurant_key:'beta',due_at:'2026-12-14T16:00:00Z'},
+  {id:3,assignee_id:1,status:'review',description:'Проверить освещение склада',restaurant_name:'Точка В',restaurant_key:'gamma',due_at:'2026-12-14T11:00:00Z'},
+  {id:4,assignee_id:1,status:'closed',description:'Очистить зону выдачи заказов',restaurant_name:'Точка А',restaurant_key:'alpha',due_at:'2026-12-12T09:00:00Z'}
+ ];
+ const check={id:99,definition,restaurant_key:'test',restaurant_name:'Тестовый ресторан',
+   can_complete:true,completed_at:stamp,due_at:stamp,score:80,version:1,report_revision:1};
+ await page.clock.setFixedTime(new Date('2026-12-14T09:00:00Z'));
+ await page.setViewportSize({width,height:width===320?720:844});
+ await page.emulateMedia({reducedMotion:width===320?'reduce':'no-preference'});
+ if(width===320)await page.addInitScript(()=>document.addEventListener('DOMContentLoaded',()=>{
+   document.documentElement.style.fontSize='24px';
+ }));
  await page.addInitScript(()=>sessionStorage.setItem('wokker_control_mobile_token','unrelated-legacy-fixture'));
  await page.route('http://control.test/**',async route=>{
    const request=route.request(),p=new URL(request.url()).pathname;
@@ -64,6 +88,14 @@ test('portal mobile Control opens the working audit without a second password or
    }
    if(p==='/api/portal/mobile/workspace')return route.fulfill({json:{
      connected_modules:{},workdesk_role:'owner',control_mobile:'/mobile/control'}});
+   if(p==='/api/control/checks/operational/download'){
+     calls.push('download');
+     const form=new URLSearchParams(request.postData());
+     expect(form.get('id')).toBe('99');
+     expect(form.get('kind')).toBe('control-mobile');
+     expect(form.get('session_hint')).toBe(context);
+     return route.fulfill({status:204});
+   }
    if(p.startsWith('/api/control/')){
      const action=p.slice(13);calls.push(action);
      expect(request.headers()['x-wokker-portal']).toBe('control-mobile');
@@ -71,19 +103,48 @@ test('portal mobile Control opens the working audit without a second password or
      expect(request.headers().authorization).toBeUndefined();
      if(action==='me')return route.fulfill({json:{full_name:'Тестовый владелец',client_kind:'mobile',
        mystery_guest:false,can_assign:true,can_self_start:true}});
-     if(action==='checks')return route.fulfill({json:{checks:[]}});
-     if(action==='tasks')return route.fulfill({json:{tasks:[],user_id:1}});
+     if(action==='checks')return route.fulfill({json:{checks:[...inspections,...(completed?[check]:
+       started?[{...check,completed_at:undefined,score:null}]:[])]}});
+     if(action==='tasks')return route.fulfill({json:{tasks,user_id:1}});
+     if(action==='tasks/evidence'){
+       expect(request.postDataJSON()).toEqual({id:3});
+       return route.fulfill({json:{after:[],history:[{action:'submit',created_at:'2026-12-14T06:40:00Z'}]}});
+     }
+     if(action==='tasks/change'){
+       expect(request.postDataJSON()).toEqual({id:1,action:'start'});
+       tasks[0].status='in_progress';return route.fulfill({json:{ok:true}});
+     }
      if(action==='checks/self-catalog')return route.fulfill({json:{
        restaurants:[{key:'test',name:'Тестовый ресторан'}],
-       templates:[{id:2,version:1,title:definition.title,question_count:1}]
+       templates:[{id:2,version:1,title:definition.title,question_count:2},
+         {id:3,version:3,title:'Соблюдение стандартов',question_count:8}]
      }});
      if(action==='checks/self-start'){
        expect(request.postDataJSON()).toEqual({restaurant_key:'test',template_id:2,version:1});
+       started=true;
        return route.fulfill({status:201,json:{resumed:false,check:{id:99,definition,
          restaurant_key:'test',restaurant_name:'Тестовый ресторан',can_complete:true}}});
      }
-     if(action==='checks/draft')return route.fulfill({json:{revision:0,photo_keys:[],
-       draft:{answers:{},comments:{},index:0}}});
+     if(action==='checks/draft')return route.fulfill({json:{revision,photo_keys:[],draft}});
+     if(action==='checks/draft/save'){
+       const body=request.postDataJSON();
+       expect(body.revision).toBe(revision);
+       draft=body.draft;
+       return route.fulfill({json:{revision:++revision}});
+     }
+     if(action==='checks/complete'){
+       const body=request.postDataJSON();
+       expect(body.revision).toBe(revision);
+       expect(body.answers['0:0'].value).toBe('yes');
+       expect(body.answers['0:1'].value).toBe('no');
+       completed=true;return route.fulfill({json:{ok:true}});
+     }
+     if(action==='checks/report')return route.fulfill({json:{report:{...check,summary:{
+       earned:4,possible:5,passed:1,failed:1,excluded:0,evidence:0,unanswered:0,unknown:0
+     },sections:[{title:'Готовность ресторана',score:80,earned:4,possible:5,failed:1,items:[
+       {...definition.sections[0].questions[0],status:'passed',value:'yes'},
+       {...definition.sections[0].questions[1],status:'failed',value:'no'}
+     ]}]}}});
      return route.fulfill({status:400,json:{error:'Unexpected fixture route: '+action}});
    }
    if(p==='/mobile/control'){
@@ -106,14 +167,129 @@ test('portal mobile Control opens the working audit without a second password or
  await expect(page).toHaveURL(/\/mobile\/control$/);
  await expect(page.locator('input[type=password]')).toHaveCount(0);
  await expect(page.locator('#view h1')).toHaveText('Обзор');
- await capture(page,'mobile-control-from-portal');
- await page.getByRole('button',{name:'Начать аудит',exact:true}).click();
- await page.getByRole('button',{name:'Начать аудит: Проверка смены CI'}).click();
+ await expect(page.locator('.control-portal-mark')).toBeVisible();
+ await expect(page.locator('.control-legacy-brand')).toBeHidden();
+ await expect(page.locator('header #portalReturn')).toHaveCount(0);
+ await expect(page.getByRole('link',{name:'На портал',exact:true})).toHaveCount(0);
+ await expect(page.locator('#navigation')).toHaveCSS('border-top-left-radius','23px');
+ await expect(page.locator('#navigation [aria-current=page]')).toHaveCSS('background-color','rgba(0, 0, 0, 0)');
+ expect(await page.locator('#navigation button').evaluateAll(nodes=>nodes.every(n=>n.getBoundingClientRect().height>=48))).toBe(true);
+ if(width===320)await expect(page.locator('#view .self-start-entry')).toHaveCSS('animation-name','none');
+ await capture(page,'control-wokker-'+width+'-overview');
+ await expect(page.locator('.mobile-overview-results .overview-metric')).toHaveCount(4);
+ if(!compact){
+   await expect(page.locator('.mobile-overview-results .overview-metric').first()).toContainText('86,0%');
+   await expect(page.getByRole('button',{name:'Открыть задачи'})).toHaveCount(0);
+ }
+ const dock=page.locator('#navigation');
+ await dock.getByRole('button',{name:'Задачи'}).click();
+ await expect(page.getByRole('heading',{name:'Обновить маркировку заготовок'})).toBeVisible();
+ await page.evaluate(()=>window.scrollTo(0,0));
+ await capture(page,'control-wokker-'+width+'-tasks');
+ if(!compact){
+   await expect(page.getByRole('heading',{name:'Очистить зону выдачи заказов'})).toBeHidden();
+   await page.getByRole('button',{name:'Готовые 1',exact:true}).click();
+   await expect(page.getByRole('heading',{name:'Очистить зону выдачи заказов'})).toBeVisible();
+   await expect(page.getByRole('heading',{name:'Обновить маркировку заготовок'})).toBeHidden();
+   await capture(page,'control-wokker-'+width+'-tasks-done');
+   await page.getByRole('button',{name:'Активные 3',exact:true}).click();
+   const reviewed=page.locator('article').filter({has:page.getByRole('heading',{name:'Проверить освещение склада'})});
+   await reviewed.getByText('Фото и история',{exact:true}).click();
+   await expect(reviewed.getByText(/Отправлено ·/)).toBeVisible();
+   await page.getByRole('button',{name:'Взять в работу',exact:true}).click();
+   const startedTask=page.locator('article').filter({has:page.getByRole('heading',{name:'Обновить маркировку заготовок'})});
+   await startedTask.getByText('Подтвердить исправление',{exact:true}).click();
+   await expect(startedTask.getByRole('button',{name:'Отправить на проверку',exact:true})).toBeVisible();
+ }
+ await dock.getByRole('button',{name:'Аудиты'}).click();
+ await expect(page.getByRole('button',{name:/Контроль открытия.*Отчёт готов/})).toBeVisible();
+ await page.evaluate(()=>window.scrollTo(0,0));
+ await capture(page,'control-wokker-'+width+'-history');
+ if(!compact){
+   await page.getByRole('button',{name:'В процессе 2',exact:true}).click();
+   await expect(page.getByRole('button',{name:/Приёмка смены.*В процессе/})).toBeVisible();
+   await expect(page.getByRole('button',{name:/Контроль открытия.*Отчёт готов/})).toHaveCount(0);
+   await capture(page,'control-wokker-'+width+'-history-active');
+ }
+ await dock.getByRole('button',{name:'Обзор'}).click();
+ await expect(page.getByRole('heading',{name:'Обзор',exact:true})).toBeVisible();
+ await expect(page.locator('.mobile-overview-results .overview-metric').first()).toHaveCSS('background-color','rgba(0, 0, 0, 0)');
+ const filter=page.locator('.control-results-filter summary');
+ await filter.click();
+ await expect(page.getByLabel('Период',{exact:true})).toBeVisible();
+ await filter.click();
+ await page.getByRole('button',{name:'Начать проверку',exact:true}).click();
+ await expect(page.getByRole('button',{name:'Начать аудит: Соблюдение стандартов'})).toBeVisible();
+ await expect(page.locator('.self-start-arrow').first()).toHaveText('Начать');
+ await capture(page,'control-wokker-'+width+'-catalog');
+ await page.getByRole('button',{name:'Начать аудит: Проверка смены'}).click();
  await expect(page.getByText('Зона готова к работе?',{exact:true})).toBeVisible();
- await capture(page,'mobile-control-portal-audit');
- await page.getByRole('link',{name:'На портал',exact:true}).click();
+ await page.getByRole('button',{name:'Да',exact:true}).first().click();
+ await expect(page.getByRole('progressbar')).toHaveAttribute('aria-valuenow','1');
+ await expect(page.getByText('Отвечено 1 из 2',{exact:true})).toBeVisible();
+ await page.evaluate(()=>window.scrollTo(0,0));
+ await capture(page,'control-wokker-'+width+'-audit');
+ await expect(page.locator('#navigation')).toBeHidden();
+ await expect(page.getByRole('link',{name:'На портал',exact:true})).toHaveCount(0);
+ await page.getByRole('button',{name:'Сохранить и выйти',exact:true}).click();
+ await expect(page.getByRole('heading',{name:'Мои проверки',exact:true})).toBeVisible();
+ expect(draft.answers['0:0'].value).toBe('yes');
+ await page.locator('.check-card').filter({has:page.getByRole('heading',{name:'Проверка смены'})}).getByRole('button',{name:'Начать проверку',exact:true}).click();
+ await expect(page.getByRole('progressbar')).toHaveAttribute('aria-valuenow','1');
+ await page.getByRole('button',{name:'Нет',exact:true}).last().click();
+ await expect(page.getByRole('progressbar')).toHaveAttribute('aria-valuenow','2');
+ await page.getByRole('button',{name:'Завершить проверку'}).click();
+ await expect(page.getByRole('heading',{name:'Аудиты',exact:true})).toBeVisible();
+ const audit=page.getByRole('button',{name:/Проверка смены.*Отчёт готов/});
+ await expect(audit).toBeVisible();
+ if(width===390){
+   const listDownload=page.waitForRequest(r=>r.url().endsWith('/api/control/checks/operational/download'));
+   await page.getByRole('button',{name:'Скачать PDF: Проверка смены'}).click();
+   await listDownload;
+ }
+ await audit.click();
+ await expect(page.getByRole('heading',{name:'Итоговый отчёт'})).toBeVisible();
+ await expect(page.getByText('80%',{exact:true}).first()).toBeVisible();
+ if(!compact&&width===320){
+   const metricsFit=await page.locator('.control-review-report .report-metrics').evaluate(node=>{
+     const lines=[...node.querySelectorAll('.report-metric')];
+     return lines.length===4&&lines.every(line=>{
+       const label=line.querySelector('span'),number=line.querySelector('strong');
+       const range=document.createRange();range.selectNodeContents(number);
+       return label.getBoundingClientRect().right+3<=number.getBoundingClientRect().left&&range.getClientRects().length===1;
+     });
+   });
+   expect(metricsFit).toBe(true);
+ }
+ await expect(page.getByText(/Проверяющий|Провёл проверку/)).toHaveCount(0);
+ await capture(page,'control-wokker-'+width+'-report');
+ if(width===390){
+   const download=page.waitForRequest(r=>r.url().endsWith('/api/control/checks/operational/download'));
+   await page.getByRole('button',{name:'Скачать PDF'}).click();
+   await download;
+ }
+ await expect(page.getByRole('link',{name:'На портал',exact:true})).toHaveCount(0);
+ await page.getByRole('button',{name:'Профиль',exact:true}).click();
+ await expect(page.getByRole('heading',{name:'Профиль',exact:true})).toBeVisible();
+ const portalLink=page.getByRole('link',{name:'На портал',exact:true});
+ await expect(portalLink).toHaveAttribute('href','/mobile');
+ await expect(page.locator('.mobile-profile-card').getByRole('link',{name:'На портал',exact:true})).toBeVisible();
+ await expect(page.locator('#view').getByRole('button',{name:'Выйти',exact:true})).toBeVisible();
+ await page.evaluate(()=>window.scrollTo(0,0));
+ const hit=await portalLink.boundingBox();
+ // Verify the layout target; a translated ancestor can produce a fractional DOMRect.
+ expect(await portalLink.evaluate(el=>el.offsetHeight)).toBeGreaterThanOrEqual(48);
+ expect(hit.y+hit.height).toBeLessThan(page.viewportSize().height-58);
+ await capture(page,'control-wokker-'+width+'-profile');
+ await portalLink.click();
  await expect(page).toHaveURL(/\/mobile$/);
+ await expect(page.getByRole('link',{name:'Wokker Control',exact:true})).toBeVisible();
+ await page.goBack();
+ await expect(page).toHaveURL(/\/mobile\/control$/);
+ await expect(page.locator('input[type=password]')).toHaveCount(0);
+ await expect(page.getByRole('heading',{name:'Обзор',exact:true})).toBeVisible();
  expect(calls.filter(action=>action==='checks/self-start')).toHaveLength(1);
+ expect(calls).not.toContain('session/logout');
  expect(calls).not.toContain('session/resume');
  expect(calls).not.toContain('mobile/login');
 });

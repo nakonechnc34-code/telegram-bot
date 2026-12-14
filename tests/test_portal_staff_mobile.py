@@ -55,7 +55,10 @@ def test_mobile_staff_entry_routes(monkeypatch):
             for body in ({"id":True},{"offset":True},{"id":1,"offset":30},{"preview":0}):
                 response=await client.post("/api/portal/employee/mobile/news",headers=_headers(cookie),json=body)
                 assert response.status==400
-            assert (await client.post("/api/portal/employee/mobile/team",headers=_headers(cookie),json={})).status==403
+            for body in ({"preview":1},{"preview":True,"id":2},{"offset":0}):
+                assert (await client.post("/api/portal/employee/mobile/team",headers=_headers(cookie),json=body)).status==400
+            for body in ({}, {"preview":True}):
+                assert (await client.post("/api/portal/employee/mobile/team",headers=_headers(cookie),json=body)).status==403
             assert (await client.post("/api/portal/employee/mobile/team",headers=_headers(cookie,"https://outside.invalid"),json={})).status==401
     asyncio.run(run())
 
@@ -90,7 +93,7 @@ def test_mobile_staff_data_postgres(monkeypatch):
                 INSERT INTO restaurants(key,name,force_status) VALUES ('one','Ресторан А','open'),('two','Ресторан Б','open');
                 INSERT INTO users(user_id,login,full_name,position,restaurant_key,phone) VALUES
                     (1,'mgr01','Управляющий А','Управляющий сменой','one',NULL),
-                    (2,'emp02','Профиль А','Повар','one','+70000000000'),
+                    (2,'emp02','Летова Анна Олеговна','Повар','one','+70000000000'),
                     (3,'oth03','Профиль Б','Повар','two','private'),
                     (4,'gst04','Скрытый гость','Тайный гость','one',NULL);
                 INSERT INTO news(id,title,restaurant_key,status,image_url,created_at) VALUES
@@ -107,6 +110,8 @@ def test_mobile_staff_data_postgres(monkeypatch):
         status,payload=mobile._team_data(manager)
         assert status==200 and [row["user_id"] for row in payload["items"]]==[2]
         assert set(payload["items"][0])=={"user_id","full_name","position","restaurant_key","restaurant_name"}
+        assert mobile._team_data(manager,preview=True)==(200, {"names":["Анна Л."]})
+        assert mobile._team_data(employee,preview=True)[0]==403
         assert mobile._team_data(employee)[0]==403
         assert mobile._team_data(manager,3)[0]==404 and mobile._team_data(manager,4)[0]==404
         person=mobile._team_data(manager,2)[1]["item"]

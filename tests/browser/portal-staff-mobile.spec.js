@@ -77,3 +77,98 @@ test('five workspaces use the mobile shell, not the legacy employee app',async (
   expect(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   expect(legacy).toEqual([]);
 });
+
+async function liveHome(page, role='territory_manager'){
+  const paths=[];
+  let mode='full';
+  const date=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Moscow'});
+  const day=date.format(new Date()),prior=date.format(new Date(Date.now()-7*86400000));
+  await page.route(url=>url.pathname==='/mobile',r=>r.fulfill({path:path.join(frontend,'portal-mobile.html')}));
+  await page.route('**/api/portal/**',r=>{
+    const route=new URL(r.request().url()).pathname.split('/api/portal/')[1];
+    paths.push(route);
+    const send=json=>r.fulfill({json});
+    if(route==='mobile/workspace'){
+      const grants={staff:'/employer'};
+      if(role==='territory_manager'||role==='manager')grants.orders='/orders';
+      if(role!=='secret_guest'&&role!=='manager')grants.sales='/sales';
+      return send({connected_modules:grants,workdesk_role:role,control_mobile:'/control/mobile'});
+    }
+    if(route==='launch')return r.fulfill({body:'ok'});
+    const body=r.request().postDataJSON();
+    if(route==='employee/workdesk')return send({profile:true,can_see_team:role!=='secret_guest'});
+    if(route==='employee/mobile/news')return send({items:[]});
+    if(route==='employee/mobile/team'){
+      expect(body).toEqual({preview:true});
+      if(mode==='denied')return r.fulfill({status:403,json:{}});
+      return send({names:['Лена В.','Максим Д.','Анна К.']});
+    }
+    if(route==='control/registry')return send({checks:[{},{},{},{}],more:false});
+    if(route==='orders/territory_queue')return send({data:{metrics:{review_ready:1,review_waiting:1}}});
+    if(route==='orders/history')return send({data:{orders:[{status:'submitted'}],next_offset:25}});
+    if(route==='sales/overview'){
+      expect(body).toEqual({period:'1d',channel:'all',mobile_summary:true});
+      if(mode==='offline')return r.fulfill({status:503,json:{}});
+      if(mode==='empty'||mode==='unknown'){
+        const known=mode==='empty';
+        return send({has_data:known,date_from:day,date_to:day,turnover:known?0:null,
+          live_today:{date:day,turnover:known?0:null,confirmed_empty:known}});
+      }
+      return send({date_from:day,date_to:day,has_data:true,previous_date_from:prior,previous_date_to:prior,
+        turnover:62000,previous_turnover:53000,cutoff_hour:15,
+        live_today:{date:mode==='stale'?prior:day,turnover:63000,loaded_at:'15:20'},
+        timeline:[8000,10000,12000,16000,16000].map((actual,i)=>({label:(10+i)+':00',actual,previous:[6000,8000,11000,14000,14000][i]}))});
+    }
+    return r.fulfill({status:404,json:{}});
+  });
+  return {paths,setMode:value=>{mode=value;}};
+}
+for(const width of [320,390])test('live portal amount, closed comparison and permitted actions '+width,async({page})=>{
+  await page.setViewportSize({width,height:width===320?640:844});
+  const fixture=await liveHome(page);
+  await page.goto('/mobile');
+  if(width===320)await page.addStyleTag({content:'html:root{font-size:22.5px}'});
+  const sales=page.getByRole('link',{name:'Sales',exact:true});
+  await expect(sales).toContainText('Сегодня к 15:20');
+  await expect(sales).toContainText('63 000 ₽');
+  await expect(sales).toContainText('до 15:00');
+  await expect(sales).toContainText('+17%');
+  await expect(sales).toContainText('+9 000 ₽');
+  await expect(sales.locator('small svg path')).toHaveCount(2);
+  await expect(page.getByText('2 на согласовании')).toBeVisible();
+  await expect(page.getByText('В работе: 4')).toBeVisible();
+  await expect(page.getByText('Лена В. · Максим Д. · Анна К.')).toBeVisible();
+  await expect(page.locator('button[data-module=standards]')).toBeDisabled();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(width);
+  expect(fixture.paths.filter(p=>p==='sales/overview')).toHaveLength(1);
+  const opening=page.waitForRequest(r=>r.url().endsWith('/api/portal/launch'));
+  await sales.click();
+  const request=await opening;
+  expect(request.method()).toBe('POST');
+  expect(new URLSearchParams(request.postData()).get('destination')).toBe('/sales/mobile');
+});
+test('home distinguishes no activity, unknown, older date and offline; denied crew is removed',async({page})=>{
+  const fixture=await liveHome(page,'hr');
+  for(const [state,title] of [['empty','0,00 ₽'],['unknown','Нет данных'],['stale','Нет данных'],['offline','Не удалось обновить'],['denied','63 000 ₽']]){
+    fixture.setMode(state);
+    await page.goto('/mobile');
+    const card=page.locator('a[data-module=sales]');
+    await expect(card).toContainText(title);
+    if(['unknown','stale','offline'].includes(state))await expect(card).not.toContainText('₽');
+    if(state==='denied')await expect(page.locator('a[data-module=team]')).toHaveCount(0);
+  }
+  expect(fixture.paths.some(p=>p.startsWith('orders/'))).toBe(false);
+});
+test('no home request for disabled manager Sales or guest team and ordinary checks',async({page})=>{
+  const staff=await liveHome(page,'manager');
+  await page.goto('/mobile');
+  await expect(page.locator('button[data-module=sales]')).toBeDisabled();
+  await expect(page.getByText('1+ на согласовании')).toBeVisible();
+  expect(staff.paths.includes('sales/overview')).toBe(false);
+  await page.unrouteAll({behavior:'wait'});
+  const guest=await liveHome(page,'secret_guest');
+  await page.goto('/mobile');
+  await expect(page.getByText('Проверка тайного гостя')).toBeVisible();
+  await expect(page.locator('a[data-module=team]')).toHaveCount(0);
+  expect(guest.paths.some(p=>/sales|team|orders|registry/.test(p))).toBe(false);
+});

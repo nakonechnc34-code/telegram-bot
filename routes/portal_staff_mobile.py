@@ -24,11 +24,27 @@ def _json(data, status=200):
     return web.json_response(data, status=status, headers=_HEADERS)
 
 
-def _team_data(user, ident=None):
+def _team_data(user, ident=None, preview=False):
     with get_conn() as db, db.cursor(cursor_factory=RealDictCursor) as cur:
         rows, allowed = _portal_team_members(cur, user)
         if not allowed:
             return 403, {"error": "forbidden"}
+        if preview:
+            # Only a cropped name projection, never identifiers or contact details on Home.
+            names = []
+            for row in rows:
+                if " ".join((row.get("position") or "").lower().split()) == "тайный гость":
+                    continue
+                parts = (row.get("full_name") or "").split()
+                if len(parts) < 2:
+                    continue
+                surname, given = parts[:2]
+                if not surname[0].isalpha() or not 1 < len(given) <= 32 or not given.replace("-", "").isalpha():
+                    continue
+                names.append(f"{given} {surname[0].upper()}.")
+                if len(names) == 3:
+                    break
+            return 200, {"names": names}
         public = ("user_id", "full_name", "position", "restaurant_key", "restaurant_name")
         if ident is None:
             return 200, {"items": [{key: row.get(key) for key in public} for row in rows]}
@@ -139,15 +155,16 @@ def register_mobile_content(app, frontend, can_open):
             return response
         ident, offset, preview = body.get("id"), body.get("offset", 0), body.get("preview", False)
         max_id = 9007199254740991 if view == "team" else 2147483647
+        keys = {"news": {"id", "offset", "preview"}, "team": {"id", "preview"}}
         if ("id" in body and (type(ident) is not int or not 0 < ident <= max_id)
                 or type(offset) is not int or not 0 <= offset <= 100000
-                or set(body) - ({"id", "offset", "preview"} if view == "news" else {"id"})
+                or set(body) - keys.get(view, {"id"})
                 or type(preview) is not bool
                 or ("preview" in body and len(body) != 1)
                 or ("id" in body and "offset" in body)):
             return _json({"error": "invalid_request"}, 400)
         if view == "team":
-            status, payload = await _run(_team_data, user, ident)
+            status, payload = await _run(_team_data, user, ident, preview)
         else:
             status, payload = await _run(_read_content, user, view, ident, offset, preview)
         return _json(payload, status)

@@ -265,3 +265,28 @@ test('a slow Sales preview does not delay portal navigation',async({page})=>{
   expect(fixture.paths.filter(p=>p==='sales/home-preview')).toHaveLength(1);
   expect(fixture.paths.includes('sales/overview')).toBe(false);
 });
+
+test('home consumes the one-time server bootstrap and revalidates on return',async({page})=>{
+  const shell=fs.readFileSync(path.join(frontend,'portal-mobile.html'),'utf8');
+  const grants=JSON.stringify({workdesk_role:'owner',connected_modules:{sales:'/sales',orders:'/orders'},kitchen_schedule_preview:false})
+    .replaceAll('"','&quot;');
+  let workspaceRequests=0;
+  await page.route(url=>url.pathname==='/mobile',r=>r.fulfill({contentType:'text/html',
+    body:shell.replace('name="wokker-mobile-boot" content=""','name="wokker-mobile-boot" content="'+grants+'"')}));
+  await page.route('**/api/portal/sales/home-preview',r=>r.fulfill({json:{has_data:false}}));
+  await page.route('**/api/portal/mobile/workspace',r=>{
+    workspaceRequests++;
+    return r.fulfill({status:401,json:{}});
+  });
+  await page.goto('/mobile');
+  await expect(page.getByRole('link',{name:'Заказы',exact:true})).toBeVisible();
+  expect(workspaceRequests).toBe(0);
+  await expect(page.locator('meta[name="wokker-mobile-boot"]')).toHaveCount(0);
+  await page.evaluate(()=>{
+    window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}));
+    window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}));
+  });
+  await expect(page.getByRole('heading',{name:'Вход для сотрудников'})).toBeVisible();
+  await expect(page.getByRole('link',{name:'Заказы',exact:true})).toHaveCount(0);
+  expect(workspaceRequests).toBe(1);
+});

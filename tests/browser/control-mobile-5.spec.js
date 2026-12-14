@@ -207,7 +207,8 @@ for(const width of [390,320])test('Wokker iPhone portal Control: pick, conduct, 
  await expect(page.locator('#view').getByRole('button',{name:'Выйти',exact:true})).toBeVisible();
  await page.evaluate(()=>window.scrollTo(0,0));
  const hit=await portalLink.boundingBox();
- expect(hit.height).toBeGreaterThanOrEqual(48);
+ // Verify the layout target; a translated ancestor can produce a fractional DOMRect.
+ expect(await portalLink.evaluate(el=>el.offsetHeight)).toBeGreaterThanOrEqual(48);
  expect(hit.y+hit.height).toBeLessThan(page.viewportSize().height-58);
  await capture(page,'control-wokker-'+width+'-profile');
  await portalLink.click();

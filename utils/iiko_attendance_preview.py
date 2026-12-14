@@ -23,6 +23,7 @@ def read_pages(post, organization_id, start, end):
     if not _aware(start) or not _aware(end) or not start < end or end - start > timedelta(days=32):
         raise ValueError("Expected an offset-aware interval of at most 32 days")
     rows, expected = [], None
+    seen = set()
     while True:
         page = post(ATTENDANCE_LIST, {
             "organizationId": org, "startAt": start.isoformat(), "endAt": end.isoformat(),
@@ -37,6 +38,13 @@ def read_pages(post, organization_id, start, end):
                 or not isinstance(items, list) or len(items) > _PAGE_SIZE
                 or len(rows) + len(items) > total or (len(rows) < total and not items)):
             raise ValueError("Incomplete or changing attendance pagination")
+        try:
+            ids = [_uuid(item.get("id")) for item in items if _uuid(item.get("organizationId")) == org]
+        except (ValueError, AttributeError) as error:
+            raise ValueError("Invalid organization or attendance UUID in pagination") from error
+        if len(set(ids)) != len(items) or seen.intersection(ids):
+            raise ValueError("Duplicate or foreign organization in pagination")
+        seen.update(ids)
         expected = total
         rows.extend(items)
         if len(rows) == total:

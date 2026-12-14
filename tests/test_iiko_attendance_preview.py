@@ -63,11 +63,14 @@ def test_pagination_requires_exact_completion_without_payment_details():
         assert payload["isClosed"] and "shouldIncludePaymentDetails" not in payload
         calls.append(payload["offset"])
         count = 200 if payload["offset"] == 0 else 1
-        return {"items": [event()] * count, "offset": payload["offset"], "totalCount": 201}
+        return {"items": [event(payload["offset"] + i + 1) for i in range(count)], "offset": payload["offset"], "totalCount": 201}
 
     start = datetime(2026, 12, 1, tzinfo=timezone.utc)
     assert len(read_pages(post, uid(3), start, start + timedelta(days=2))) == 201
     assert calls == [0, 200]
+    with TestCase().assertRaisesRegex(ValueError, "foreign organization"):
+        read_pages(lambda *_: {"items": [event(organizationId=uid(6))], "offset": 0, "totalCount": 1},
+                   uid(3), start, start + timedelta(days=2))
     with TestCase().assertRaisesRegex(ValueError, "pagination"):
         read_pages(lambda *_: {"items": [], "offset": 0, "totalCount": 1},
                    uid(3), start, start + timedelta(days=2))

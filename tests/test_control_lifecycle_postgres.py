@@ -1228,8 +1228,20 @@ def test_portal_mobile_owner_runs_control_without_legacy_password(monkeypatch):
                     await call("checks/draft",{"id":cid},403)
                     await conn.execute("UPDATE users SET is_super_admin=TRUE,position='Администратор' WHERE user_id=$1",uid)
                     draft = await call("checks/draft/save",{"id":cid,"revision":0,
-                        "draft":{"answers":{"0:0":"yes"},"comments":{},"index":0}})
-                    await call("checks/complete",{"id":cid,"revision":draft["revision"],"answers":{"0:0":"yes"}})
+                        "draft":{"answers":{"0:0":{"value":"yes","comment":""}},"comments":{},"index":0}})
+                    image = io.BytesIO()
+                    Image.new("RGB",(640,320),"white").save(image,format="PNG")
+                    photo = await client.post("/api/control/checks/photo",headers={
+                        **proof,"Content-Type":"application/octet-stream","X-Control-Check-Id":str(cid),
+                        "X-Control-Revision":str(draft["revision"]),"X-Control-Gallery-Slot":"0",
+                        "X-Control-Question-Key":"0:0","X-Control-Request-Id":"a"*32,
+                    },data=image.getvalue())
+                    assert photo.status == 200, await photo.text()
+                    saved = await photo.json()
+                    thumb = await client.post("/api/control/checks/draft/photo",headers=proof,
+                                              json={"id":cid,"photo_id":str(saved["id"]),"thumbnail":True})
+                    assert thumb.status == 200 and thumb.content_type in ("image/jpeg","image/png")
+                    await call("checks/complete",{"id":cid,"revision":saved["revision"],"answers":{"0:0":{"value":"yes","comment":""}}})
                     pdf = await client.post("/api/control/checks/operational/download",
                         headers={**headers,"Cookie":linked},
                         data={"id":str(cid),"kind":bridge.API_HEADER,"session_hint":nonce})

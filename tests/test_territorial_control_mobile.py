@@ -37,6 +37,14 @@ def test_territorial_mobile_control_no_legacy_grant_and_no_author(monkeypatch):
                      "title": "Проверка", "category": "audit", "score": 99,
                      "completed_at": None, "due_at": None, "created_by": "DO NOT EXPOSE"}]
 
+        async def fetchrow(self, query, *args):
+            assert args == (None, 17) and "guest_id IS NULL" in query
+            return {"id": 17, "report_state": "active", "restaurant_name": "Другая территория",
+                    "title": "Проверка", "category": "audit", "score": 99,
+                    "completed_at": None, "due_at": None, "created_by": "DO NOT EXPOSE",
+                    "definition": {"sections": [{"title": "Зал", "questions": []}]},
+                    "answers": {"note": "DO NOT EXPOSE"}, "evidence": []}
+
     @asynccontextmanager
     async def connection():
         yield Conn()
@@ -83,6 +91,9 @@ def test_territorial_mobile_control_no_legacy_grant_and_no_author(monkeypatch):
             items = await client.post("/api/portal/control/registry", headers=headers(), json={"mode": "completed"})
             assert items.status == 200 and "Другая территория" == (await items.json())["checks"][0]["restaurant"]
             assert "DO NOT EXPOSE" not in await items.text() and "created_by" not in await items.text()
+            detail = await client.post("/api/portal/control/report", headers=headers(), json={"id": "17"})
+            assert detail.status == 200 and (await detail.json())["sections"][0]["title"] == "Зал"
+            assert "DO NOT EXPOSE" not in await detail.text() and "evidence" not in await detail.text()
             denied = await client.post("/api/portal/control/registry", headers=headers(mobile=False), json={})
             assert denied.status == 403
             attempt = {**headers(), "X-Wokker-Portal": "control-mobile", "X-Wokker-Control-Context": "1"*32}

@@ -150,3 +150,62 @@ def test_http_entry_points_reject_wrong_credentials_origin_and_host(monkeypatch)
                 assert r.status==404
     asyncio.run(visit())
     assert seen==[(42,"list",{}),(42,"list",{})]
+
+
+def test_admin_and_mobile_reject_each_others_stale_dates(workspace_db, monkeypatch):
+    from routes import medbooks as admin
+
+    monkeypatch.setenv("WOKKER_MOBILE_MEDBOOKS_ENABLED","1")
+    monkeypatch.setattr(mod,"get_conn",workspace_db)
+    monkeypatch.setattr(admin,"get_admin_user",AsyncMock(return_value=(
+        {"user_id":1,"position":"HR","is_admin":True,"is_super_admin":True},None,
+    )))
+    fixture = ([{"id":10,"name":"Синтетический осмотр","validity_months":12}],[],[])
+    monkeypatch.setattr(mod,"_read_medbook_refs",lambda cur: fixture)
+    monkeypatch.setattr(admin,"_sync_get_medbook_refs",lambda: fixture)
+    with workspace_db() as db,db.cursor() as cur:
+        cur.execute((Path(__file__).parents[1]/"database/063_mobile_medbooks_audit.sql").read_text())
+        cur.execute("""ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS force_status text;
+            CREATE TABLE medbook_doctors (id integer PRIMARY KEY);
+            INSERT INTO medbook_doctors VALUES (10);
+            INSERT INTO users(user_id,full_name,position,restaurant_key,login,is_admin,is_super_admin,
+               is_fired,permissions,medbook,citizenship_id) VALUES
+               (43,'CI Specialist','Специалист по стандартам','a','aaa43',true,false,false,
+                '{"mobile_medbooks_network":true}','{}',NULL);
+            UPDATE users SET medbook='{"doctors":{"10":"07.06.2026","86":"08.06.2026"},"vaccines":{"2":"09.06.2026"}}'
+            WHERE user_id=5;""")
+    def admin_read(uid=5):
+        response = asyncio.run(admin.handle_admin_medbook_get(req({"user_id":uid})))
+        assert response.status==200
+        import json
+        return json.loads(response.text)
+    def admin_save(book, revision=None, uid=5):
+        payload={"user_id":uid,"medbook":book}
+        if revision is not None:
+            payload["revision"]=revision
+        return asyncio.run(admin.handle_admin_medbook_save(req(payload)))
+
+    initially = admin_read()
+    # While an Admin editor is open, mobile edits the same and only that date.
+    assert mod.execute(43,"date",{"id":5,"section":"doctors","reference":10,
+                                 "expected":"2026-06-07","date":"2026-06-08"})[0]==200
+    initially["medbook"]["doctors"]["10"]="10.06.2026"
+    stale = admin_save(initially["medbook"],initially["revision"])
+    assert stale.status==409 and "medbook_reload_required" in stale.text
+    assert admin_save(initially["medbook"]).status==409
+    current = admin_read()
+    assert current["medbook"]["doctors"]["10"]=="08.06.2026"
+    old_mobile = mod.execute(43,"get",{"id":5})[1]["entries"][0]["date"]
+    # Now reverse: mobile editor is open while a freshly reopened Admin saves.
+    current["medbook"]["doctors"]["10"]="10.06.2026"
+    assert admin_save(current["medbook"],current["revision"]).status==200
+    assert mod.execute(43,"date",{"id":5,"section":"doctors","reference":10,
+                                 "expected":old_mobile,"date":"2026-06-11"})[0]==409
+    assert admin_read()["medbook"]=={"doctors":{"10":"10.06.2026","86":"08.06.2026"},"vaccines":{"2":"09.06.2026"}}
+    assert admin_save(current["medbook"],current["revision"],uid=99999).status==404
+    with workspace_db() as db,db.cursor() as cur:
+        cur.execute("SELECT actor_user_id,target_user_id FROM mobile_medbook_audit")
+        assert cur.fetchall()==[(43,5)]
+    # Old standalone Admin still works in the dark rollout mode.
+    monkeypatch.delenv("WOKKER_MOBILE_MEDBOOKS_ENABLED")
+    assert admin_save(current["medbook"]).status==200

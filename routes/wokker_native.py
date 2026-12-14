@@ -12,6 +12,7 @@ from psycopg2.extras import RealDictCursor
 
 from db import _run, get_conn
 from middleware.rate_limit import get_client_ip
+from routes.mobile_medbooks import capability as medbooks_capability, serve as serve_medbooks
 from routes.auth import _sync_get_user_by_login
 from routes.portal_access import role_for
 from routes.portal_sales import _mobile_report, _mobile_restaurants, sales_allowed
@@ -150,6 +151,8 @@ async def workspace(request):
     home = home_access(account)
     if _can_order(account, home):
         modules.append("orders")
+    if medbooks_capability(account):
+        modules.append("medbooks")
     return _json({"name": account.get("full_name") or "Сотрудник",
                   "role": role_for(account.get("position"), account.get("is_super_admin") is True).value,
                   "modules": modules, "home": home})
@@ -169,6 +172,16 @@ async def orders(request):
     if not _can_order(account, home_access(account)):
         return _json({"error": "forbidden"}, 403)
     return await serve_order(request, account)
+
+
+async def medbooks(request):
+    secret = _secret(request)
+    if secret is None:
+        return _json({"error": "native_unavailable"}, 404)
+    account = await _native_user(request, secret)
+    if not account:
+        return _json({"error": "unauthorized"}, 401)
+    return await serve_medbooks(request, account)
 
 
 def _home_read(capability, reader):
@@ -209,4 +222,5 @@ def register_wokker_native(app):
     app.router.add_get(PREFIX+"/home/news", _home_read("news", read_news), allow_head=False)
     app.router.add_get(PREFIX+"/sales/restaurants", _sales(_mobile_restaurants), allow_head=False)
     app.router.add_post(PREFIX+"/sales/{operation:overview|plans|rating}", _sales(_mobile_report))
+    app.router.add_post(PREFIX+"/medbooks/{operation:list|get|date}", medbooks)
     app.router.add_post(PREFIX+"/orders/{action:setup|history|supplier_choices|form|submit}", orders)

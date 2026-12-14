@@ -17,6 +17,7 @@ def test_mobile_app_single_session_and_admin_denial(monkeypatch):
     monkeypatch.setenv("WOKKER_PORTAL_SESSION_SECRET", "8f" * 32)
     monkeypatch.setenv("WOKKER_PORTAL_PILOT", "1")
     monkeypatch.setenv("WOKKER_PORTAL_PRIMARY", "1")
+    monkeypatch.setenv("WOKKER_MOBILE_MEDBOOKS_ENABLED", "0")
     user = {"user_id": 41, "login": "emp01", "full_name": "Проверка",
             "is_super_admin": True, "position": "Администратор",
             "password_hash": hash_password("test password")}
@@ -48,6 +49,7 @@ def test_mobile_app_single_session_and_admin_denial(monkeypatch):
         source = await reply.text()
         raw = re.search(r'<meta name="wokker-mobile-boot" content="([^"]*)">', source).group(1)
         assert "test password" not in source and "Проверка" not in source
+        assert "MEDBOOK-ONLY-FIXTURE" not in source and "2026-03-19" not in source
         if token:
             assert token not in source
         return json.loads(unescape(raw)) if raw else "fallback"
@@ -102,6 +104,19 @@ def test_mobile_app_single_session_and_admin_denial(monkeypatch):
             assert "sales" not in (await response.json())["connected_modules"]
             changed = await bootstrap(client, mobile.value)
             assert "sales" not in changed["connected_modules"] and changed["kitchen_schedule_preview"] is True
+            user.update(is_super_admin=False, position="Специалист по стандартам",
+                        permissions={"mobile_medbooks_network": True},
+                        medbook={"doctors":{"MEDBOOK-ONLY-FIXTURE":"2026-03-19"}})
+            assert "medbooks" not in (await bootstrap(client, mobile.value))["connected_modules"]
+            monkeypatch.setenv("WOKKER_MOBILE_MEDBOOKS_ENABLED", "1")
+            fast = await bootstrap(client, mobile.value)
+            assert fast["connected_modules"]["medbooks"] == "/mobile/medbooks"
+            assert set(fast) <= {"connected_modules", "workdesk_role", "kitchen_schedule_preview", "control_mobile"}
+            response = await client.get("/api/portal/mobile/workspace", headers=headers(mobile.value))
+            assert fast["connected_modules"] == (await response.json())["connected_modules"]
+            user["permissions"] = {}
+            assert "medbooks" not in (await bootstrap(client, mobile.value))["connected_modules"]
+            monkeypatch.setenv("WOKKER_MOBILE_MEDBOOKS_ENABLED", "0")
             user.update(is_super_admin=True, position="Администратор")
             response = await client.post("/api/portal/login", headers=headers(mobile.value), json=credentials)
             renewed = response.cookies[portal.PORTAL_COOKIE_NAME].value

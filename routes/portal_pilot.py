@@ -7,6 +7,8 @@ from pathlib import Path
 
 from aiohttp import web
 
+from routes.mobile_medbooks import capability as medbooks_capability, register_pwa_medbooks
+
 from routes.portal_access import role_for
 from routes.portal_academy import PREFIX as ACADEMY_PATH, register_academy
 from routes.portal_control import PREFIX as CONTROL_PATH, control_scope, register_control
@@ -193,6 +195,8 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
                 )
         if mobile:
             connected.pop("admin", None)
+            if primary and medbooks_capability(user):
+                connected["medbooks"] = "/mobile/medbooks"
         return {
             "name": user.get("full_name") or "",
             "position": user.get("position") or "",
@@ -239,6 +243,7 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
     app.router.add_get("/api/portal/mobile/workspace", workspace, allow_head=False)
     app.router.add_get("/api/portal/workdesk/events", workdesk_events, allow_head=False)
     register_portal_session_routes(app)
+    register_pwa_medbooks(app, directory, primary_enabled)
     register_academy(app, directory, module_allowed, upload_dir)
     register_orders(app, directory, orders_allowed)
     register_staff(app, directory, module_allowed, upload_dir)

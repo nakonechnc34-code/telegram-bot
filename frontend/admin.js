@@ -1181,10 +1181,10 @@ async function loadMedbooks(options = {}) {
 async function openEditMedbook(uid) {
     if (!hasPerm('medbook_edit')) { toast('Нет права', 'error'); return; }
     const token=getToken(), revision=workspaceFormRevision, page=$('page-content').dataset.page;
-    let user, medbook, doctors = [], tests = [], vaccines = [];
+    let user, medbook, medbookRevision, doctors = [], tests = [], vaccines = [];
     try {
         const d = await api('/api/admin/medbook/get', { user_id: uid });
-        user = d.user; medbook = d.medbook || {}; doctors = d.doctors || []; tests = d.tests || []; vaccines = d.vaccines || [];
+        user = d.user; medbook = d.medbook || {}; medbookRevision = d.revision; doctors = d.doctors || []; tests = d.tests || []; vaccines = d.vaccines || [];
     } catch (e) {
         if(token===getToken()&&revision===workspaceFormRevision)toast('Ошибка: ' + e.message, 'error');
         return;
@@ -1235,21 +1235,27 @@ async function openEditMedbook(uid) {
     save.addEventListener('click', async () => {
         if(!isCurrent()||save.disabled)return;
         const errEl = $('med-error'); errEl.textContent = '';
-        const mb = { doctors: {}, tests: {}, vaccines: {} };
+        // Retain keys that are not editable in this form, e.g. retired items.
+        const mb = { ...medbook };
+        for (const section of ['doctors','tests','vaccines']) mb[section] = {...mb[section]};
         fields.querySelectorAll('.med-date').forEach(inp => {
             const src = inp.dataset.src, id = inp.dataset.id, val = inp.value.trim();
-            if (val) { if (!mb[src]) mb[src] = {}; mb[src][id] = val; }
+            if (val) mb[src][id] = val; else delete mb[src][id];
         });
         const reset=beginAdminSave(save);
         if(!reset)return;
         try {
-            await api('/api/admin/medbook/save', { user_id: uid, medbook: mb });
+            await api('/api/admin/medbook/save', { user_id: uid, medbook: mb, revision: medbookRevision });
             if(token!==getToken())return;
             clearCache();
             toast('Медкнижка сохранена', 'success');
             if(isCurrent())closeModal();
             if($('page-content').dataset.page==='medbooks')loadMedbooks();
-        } catch (e) { if(isCurrent())errEl.textContent = 'Ошибка: ' + e.message; }
+        } catch (e) {
+            if(isCurrent())errEl.textContent = e.message === 'medbook_reload_required'
+                ? 'Запись изменилась. Закройте и откройте карточку заново. Ваши правки не сохранены.'
+                : 'Ошибка: ' + e.message;
+        }
         finally { reset(); }
     });
 }

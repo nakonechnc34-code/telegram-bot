@@ -3,17 +3,18 @@
 if (/\bAndroid\b[^)]*;\s*wv\b/i.test(navigator.userAgent)) {
   document.documentElement.dataset.portalNative = "";
 }
-const icons={home:'M3 11 12 4l9 7v9h-6v-6H9v6H3z',profile:'M5 20v-1a7 7 0 0 1 14 0v1M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0',sales:'M4 4v15h16M8 16v-4m4 4V8m4 8v-6m4 6v-8',orders:'m3 7 9-4 9 4v10l-9 4-9-4zm0 0 9 4 9-4m-9 4v10',restaurants:'M20 10c0 5-8 11-8 11S4 15 4 10a8 8 0 0 1 16 0zm-5 0a3 3 0 1 0-6 0 3 3 0 0 0 6 0',schedule:'M4 6h16v15H4zM7 3v6m10-6v6M4 11h16',control:'M12 3 21 7v5c0 3-2.6 6.7-9 10-6.4-3.3-9-7-9-10V7l9-4Zm-4 9 2.8 2.8 5-5',academy:'m3 9 9-5 9 5-9 5zM7 12v5c3 2 7 2 10 0v-5',standards:'M12 5c-3-2-6-2-9-1v15c3-1 6-1 9 1 3-2 6-2 9-1V4c-3-1-6-1-9 1v15',team:'M4 20v-2a5 5 0 0 1 5-5h1a5 5 0 0 1 5 5v2m1-8a4 4 0 0 1 4 4v3M13 7a3 3 0 1 1-6 0 3 3 0 0 1 6 0',time:'M12 7v5l3 2m6-2a9 9 0 1 1-18 0 9 9 0 0 1 18 0',news:'M4 5h16v14H4zM8 9h8m-8 3h8m-8 3h5'};
+const icons={medbooks:'M6 3h12v18H6zM9 10h6m-3-3v6',home:'M3 11 12 4l9 7v9h-6v-6H9v6H3z',profile:'M5 20v-1a7 7 0 0 1 14 0v1M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0',sales:'M4 4v15h16M8 16v-4m4 4V8m4 8v-6m4 6v-8',orders:'m3 7 9-4 9 4v10l-9 4-9-4zm0 0 9 4 9-4m-9 4v10',restaurants:'M20 10c0 5-8 11-8 11S4 15 4 10a8 8 0 0 1 16 0zm-5 0a3 3 0 1 0-6 0 3 3 0 0 0 6 0',schedule:'M4 6h16v15H4zM7 3v6m10-6v6M4 11h16',control:'M12 3 21 7v5c0 3-2.6 6.7-9 10-6.4-3.3-9-7-9-10V7l9-4Zm-4 9 2.8 2.8 5-5',academy:'m3 9 9-5 9 5-9 5zM7 12v5c3 2 7 2 10 0v-5',standards:'M12 5c-3-2-6-2-9-1v15c3-1 6-1 9 1 3-2 6-2 9-1V4c-3-1-6-1-9 1v15',team:'M4 20v-2a5 5 0 0 1 5-5h1a5 5 0 0 1 5 5v2m1-8a4 4 0 0 1 4 4v3M13 7a3 3 0 1 1-6 0 3 3 0 0 1 6 0',time:'M12 7v5l3 2m6-2a9 9 0 1 1-18 0 9 9 0 0 1 18 0',news:'M4 5h16v14H4zM8 9h8m-8 3h8m-8 3h5'};
 const node = id => document.getElementById(id);
 const byKey = {
   sales: ["Sales", "/sales", "/sales/mobile"], orders: ["Заказы", "/orders"],
   control: ["Wokker Control", "/control", "/control/mobile"], schedule: ["Расписание", "/schedule"],
   time: ["Табель", "/timesheet"], academy: ["Академия", "/academy"],
+  medbooks: ["Медкнижки", "/mobile/medbooks"],
   team: ["Моя команда", "/mobile/team"], standards: ["Библиотека стандартов", "/mobile/standards"],
   restaurants: ["Рестораны", "/mobile/directory"], profile: ["Личный кабинет", "/mobile/profile"],
   news: ["Открыть новости", "/mobile/news"], home: ["Главная", "/mobile"],
 };
-const displayOrder = ["sales", "orders", "control", "schedule", "standards", "team", "time", "academy"];
+const displayOrder = ["sales", "orders", "control", "medbooks", "schedule", "standards", "team", "time", "academy"];
 const shortDate = new Intl.DateTimeFormat("ru", {timeZone:"Europe/Moscow",day:"numeric",month:"long"});
 const teamRoles = new Set(["manager", "territory_manager", "hr", "project_lead", "owner"]);
 const timeOut = 12000;
@@ -275,7 +276,7 @@ function targetFor(key, user, grants) {
     if (user.control_mobile === "/mobile/control") return "/mobile/control";
     return user.control_mobile === mobile ? mobile : null;
   }
-  if (key !== "sales" && key !== "orders") return null;
+  if (key !== "sales" && key !== "orders" && key !== "medbooks") return null;
   return grants[key] === path ? mobile || path : null;
 }
 function updateEmpty() {

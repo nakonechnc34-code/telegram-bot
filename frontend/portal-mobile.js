@@ -206,8 +206,8 @@ function salesCard(current,card){
     change.append(span("",sign+number.format(diff)+" ₽"));values.append(change);
     const chart=trend(data);if(chart)area.append(chart);
   }
-  const update=()=>readPreview(current,card,"/api/portal/sales/overview",
-    {period:"1d",channel:"all",mobile_summary:true},data=>paint(data),()=>paint(null,true));
+  const update=()=>readPreview(current,card,"/api/portal/sales/home-preview",
+    {},data=>paint(data),()=>paint(null,true));
   function schedule(){
     // Hide yesterday before a delayed response can be reused on the new Moscow day.
     const ms=86400000-(Date.now()+10800000)%86400000;

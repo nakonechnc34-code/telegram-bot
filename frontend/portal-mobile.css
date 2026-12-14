@@ -155,7 +155,7 @@ a.tile .sales-preview.pending{background:
 }
 
 /* The approved light iPhone entry. Outside this login the existing portal is unchanged. */
-.entry-emblem-frame,.entry-label-iphone{display:none}
+.entry-emblem-frame{display:none}
 .entry-field{display:contents}
 :root[data-portal-iphone-entry]:not([data-portal-native]):has(.wrap>#entry:not([hidden])){
   background-color:#fdfbfc;
@@ -211,8 +211,6 @@ a.tile .sales-preview.pending{background:
   display:block;position:absolute;inset:auto auto auto 13px;top:50%;z-index:1;transform:translateY(-50%);
   color:#62585e;font-size:1rem;font-weight:450;line-height:1.02;cursor:text
 }
-:root[data-portal-iphone-entry]:not([data-portal-native]) #entry .entry-label-legacy{display:none}
-:root[data-portal-iphone-entry]:not([data-portal-native]) #entry .entry-label-iphone{display:inline}
 :root[data-portal-iphone-entry]:not([data-portal-native]) #entry .entry-field:focus-within label,
 :root[data-portal-iphone-entry]:not([data-portal-native]) #entry .entry-field:has(input:not(:placeholder-shown)) label{
   top:7px;transform:none;font-size:max(11px,.73rem);line-height:1.1;color:#654d57;font-weight:600

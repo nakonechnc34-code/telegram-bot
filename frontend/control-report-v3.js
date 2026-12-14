@@ -119,7 +119,7 @@ function reportActions(root,report,opts){
  });
 }
 function render(target,r,opts){
- const root=add(target,'article','','control-report'),header=add(root,'div','','report-header');if(!opts.portalContext)add(header,'span','ВОККЕР / КОНТРОЛЬ','report-brand');add(header,'h2',r.definition.title);add(header,'p',r.restaurant_name+' · Отчёт №'+r.id);
+ const root=add(target,'article','','control-report'),header=add(root,'div','','report-header');if(opts.portalContext)root.classList.add('control-review-report');if(!opts.portalContext)add(header,'span','ВОККЕР / КОНТРОЛЬ','report-brand');add(header,'h2',r.definition.title);add(header,'p',r.restaurant_name+' · Отчёт №'+r.id);
  if(opts.portalContext){
   add(header,'p','Завершено '+date(r.completed_at),'report-muted');
   const details=add(header,'details','','control-report-meta');add(details,'summary','Детали отчёта');
@@ -131,8 +131,10 @@ function render(target,r,opts){
  }
  const s=r.summary,metrics=add(root,'div','','report-metrics');
  for(const [name,value] of [['Итоговая оценка',score(r.score)],['Нарушения',s.failed],['Соответствует',s.passed],['Баллы',s.earned+' / '+s.possible]]){const box=add(metrics,'div','','report-metric');add(box,'span',name);add(box,'strong',String(value))}
- add(root,'p','Не применимо: '+s.excluded+' · Доказательства: '+s.evidence+' · Без ответа: '+s.unanswered,'report-muted');if(s.unknown)add(root,'p','Некоторые исторические ответы требуют проверки. Итоговая оценка сохранена без пересчёта.','report-warning');
- reportActions(root,r,opts);
+ if(opts.portalContext)reportActions(root,r,opts);
+ const notes=opts.portalContext?header.querySelector('.control-report-meta'):root;
+ add(notes,'p','Не применимо: '+s.excluded+' · Доказательства: '+s.evidence+' · Без ответа: '+s.unanswered,'report-muted');if(s.unknown)add(root,'p','Некоторые исторические ответы требуют проверки. Итоговая оценка сохранена без пересчёта.','report-warning');
+ if(!opts.portalContext)reportActions(root,r,opts);
  async function loadPhoto(item){if(item.loaded)return;if(!opts.current()||!root.isConnected)throw Error('Отчёт закрыт.');if(item.pending)return item.pending;item.pending=(async()=>{const response=await fetch('/api/control/checks/report/photo',{method:'POST',headers:{'Content-Type':'application/json',...(opts.headers||{Authorization:'Bearer '+opts.token})},body:JSON.stringify({id:r.id,photo_id:item.id}),cache:'no-store'});if(!response.ok)throw Error('Фото недоступно.');const blob=await response.blob();if(!['image/jpeg','image/png'].includes(blob.type))throw Error('Формат фотографии не поддерживается.');const src=await readBlob(blob);if(!opts.current()||!root.isConnected)throw Error('Отчёт закрыт.');const image=add(item.box,'img','','report-photo');image.alt='Фото пункта проверки';image.src=src;try{await image.decode()}catch(e){image.remove();throw Error('Не удалось открыть фото.')}item.loaded=true;item.button.hidden=true})();try{await item.pending}finally{item.pending=null}}
 
  for(const section of r.sections){const block=add(root,'section','','report-section'),top=add(block,'div','','report-section-top');add(top,'h3',section.title);add(top,'strong',score(section.score));add(block,'p',section.earned+' / '+section.possible+' баллов · Нарушения: '+section.failed,'report-muted');

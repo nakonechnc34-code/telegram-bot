@@ -339,3 +339,202 @@ body[data-portal-control-context] .control-report .report-metric{
   background:transparent;border-radius:0;border-bottom:1px solid #eef0f4;padding:8px 2px
 }
 body[data-portal-control-context] .control-report .report-metric:nth-last-child(-n+2){border-bottom:0}
+
+/* Journal proposal. The existing portal marker keeps legacy mobile and desktop unchanged. */
+body[data-portal-control-context]{
+  --surface:#f5f6f8;--line-quiet:#eceef3;--journal-muted:#586477;
+  --journal-green:#106e4c;--journal-warm:#755415
+}
+body[data-portal-control-context] #view>h1{
+  font-size:clamp(1.47rem,6.9vw,1.71rem);margin-block:2px 9px
+}
+body[data-portal-control-context] .self-start-entry{
+  position:relative;padding:0;gap:0;overflow:hidden;border:0;border-radius:16px;background:var(--red);
+  box-shadow:0 6px 12px -9px #8302217d;color:white
+}
+body[data-portal-control-context] .self-start-entry .primary{
+  display:flex;flex-direction:row-reverse;justify-content:flex-end;align-items:flex-start;gap:9px;
+  min-height:69px;margin:0;padding:13px 15px 26px;border:0;border-radius:16px;
+  font-size:1.04rem;line-height:1.16;font-weight:770;
+}
+body[data-portal-control-context] .self-start-entry .control-start-mark{
+  pointer-events:none;align-self:center;display:grid;place-items:center;min-width:23px;margin-top:3px;
+  font-size:1.45rem;font-weight:430;line-height:1.15
+}
+body[data-portal-control-context] .self-start-entry .control-entry-caption{
+  position:absolute;pointer-events:none;left:47px;bottom:9px;color:#ffe9ef;font-size:.73rem;font-weight:630;line-height:1.2
+}
+body[data-portal-control-context] .self-start-entry .primary:focus-visible{outline-offset:-4px;outline-color:white}
+body[data-portal-control-context] .self-start-entry .primary:active{transform:none;background:#9c0d2b}
+body[data-portal-control-context] .mobile-overview-results,
+body[data-portal-control-context] .control-overview-tasks{
+  border:0;border-radius:16px;box-shadow:none;padding:11px 14px;
+}
+body[data-portal-control-context] .control-results-title h2{
+  margin-top:11px;font-size:1.14rem;
+}
+body[data-portal-control-context] .control-results-title .control-results-filter>summary{
+  padding-right:0;font-size:.73rem;
+}
+body[data-portal-control-context] .mobile-overview-results .overview-metrics{
+  display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);align-items:stretch;
+  column-gap:12px;row-gap:0;margin:3px 0 7px;
+}
+body[data-portal-control-context] .mobile-overview-results .overview-metric:first-child{
+  grid-row:1/4;display:flex;flex-direction:column;justify-content:center;align-items:flex-start;
+  align-content:center;gap:5px;border:0;border-right:1px solid var(--line-quiet);padding:3px 11px 3px 0;
+}
+body[data-portal-control-context] .mobile-overview-results .overview-metric:first-child strong{
+  font-size:1.9rem;letter-spacing:-.06em;line-height:1;
+}
+body[data-portal-control-context] .mobile-overview-results .overview-metric:first-child .muted{
+  font-size:.72rem;
+}
+body[data-portal-control-context] .mobile-overview-results .overview-metric:not(:first-child){
+  min-height:31px;gap:6px;padding:5px 0;
+}
+body[data-portal-control-context] .mobile-overview-results .overview-metric:not(:first-child) .muted{font-size:.77rem}
+body[data-portal-control-context] .overview-trend{padding-top:8px;margin-top:4px}
+body[data-portal-control-context] .overview-trend h2,
+body[data-portal-control-context] .overview-comparison h2{
+  font-size:.83rem;margin:0 0 4px;color:#3a4659;letter-spacing:-.018em;
+}
+body[data-portal-control-context] .overview-trend-row{
+  min-height:24px;margin:0;grid-template-columns:minmax(0,1fr) minmax(26px,17%) auto;gap:7px;
+}
+body[data-portal-control-context] .overview-trend-row .muted{overflow-wrap:normal;font-size:.74rem;line-height:1.17}
+body[data-portal-control-context] .overview-trend-row strong,
+body[data-portal-control-context] .overview-comparison strong{font-size:.76rem}
+body[data-portal-control-context] .overview-trend-row progress{accent-color:#b69aa3;height:5px}
+body[data-portal-control-context] .overview-comparison{padding-top:7px;margin-top:6px}
+body[data-portal-control-context] .overview-comparison .row{padding-block:3px}
+body[data-portal-control-context] .overview-comparison .muted{font-size:.74rem}
+body[data-portal-control-context] .control-overview-tasks h2{margin-bottom:4px}
+body[data-portal-control-context] .control-overview-tasks .overview-metrics{
+ display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:13px;
+}
+body[data-portal-control-context] .control-overview-tasks .overview-metric{
+  min-height:30px;border:0;padding:4px 0;gap:4px
+}
+body[data-portal-control-context] .control-overview-tasks .overview-metric .muted{font-size:.76rem}
+body[data-portal-control-context] .control-overview-assign button{
+  margin:0;padding:3px 12px;min-height:44px;background:transparent;
+  border-color:transparent;color:#48546a;text-decoration:underline;text-underline-offset:4px
+}
+body[data-portal-control-context] .control-task-toolbar{display:grid;gap:4px;margin:0 0 7px}
+body[data-portal-control-context] .control-task-modes,
+body[data-portal-control-context] .audit-history-view .audit-sections{
+  display:flex;gap:4px;padding:3px;background:#eaedf2;border-radius:13px;margin:0 0 5px;
+}
+body[data-portal-control-context] .control-task-modes button,
+body[data-portal-control-context] .audit-history-view .audit-sections button{
+  flex:1 1 0;white-space:normal;min-height:44px;border:0;background:transparent;border-radius:11px;
+  font-size:.76rem;line-height:1.19
+}
+body[data-portal-control-context] .control-task-modes button[aria-pressed=true],
+body[data-portal-control-context] .audit-history-view .audit-sections button[aria-pressed=true]{
+  color:var(--ink);background:#fff;font-weight:750;box-shadow:0 1px 3px #1a213017
+}
+body[data-portal-control-context] .control-task-filter summary{
+  display:flex;align-items:center;min-height:44px;padding-inline:5px;cursor:pointer;list-style:none;
+  color:var(--journal-muted);font-size:.77rem;font-weight:710;
+}
+body[data-portal-control-context] .control-task-filter summary::before,
+body[data-portal-control-context] .control-task-evidence summary::before{
+  content:'+';display:inline-grid;place-items:center;min-width:15px;margin-right:5px;font-weight:740
+}
+body[data-portal-control-context] .control-task-filter[open] summary::before,
+body[data-portal-control-context] .control-task-evidence[open] summary::before{content:'−'}
+body[data-portal-control-context] .control-task-ledger{
+  background:#fff;border-radius:16px;overflow:hidden;padding-inline:13px;
+}
+body[data-portal-control-context] .control-task-ledger article{
+  padding:12px 0;margin:0;border-bottom:1px solid var(--line-quiet);border-radius:0;
+}
+body[data-portal-control-context] .control-task-ledger article:last-child{border-bottom:0}
+body[data-portal-control-context] .control-task-ledger h2{
+  letter-spacing:-.023em;font-size:1rem;margin:5px 0;line-height:1.24;overflow-wrap:normal
+}
+body[data-portal-control-context] .control-task-ledger .muted{font-size:.77rem}
+body[data-portal-control-context] .control-task-ledger .check-card-top{gap:4px 8px;align-items:center}
+body[data-portal-control-context] .control-task-ledger .check-card-top .tag{
+  font-size:.7rem;line-height:1.16;padding:4px 7px
+}
+body[data-portal-control-context] .control-task-ledger .task-overdue>p:first-of-type{color:#a01333;font-weight:650}
+body[data-portal-control-context] .control-task-evidence summary{
+  display:flex;align-items:center;min-height:44px;list-style:none;cursor:pointer;
+  font-size:.78rem;color:#4f5a70;font-weight:710
+}
+body[data-portal-control-context] .control-task-ledger .primary{
+  width:auto;max-width:100%;margin:0;padding:7px 11px;min-height:44px;font-size:.8rem
+}
+body[data-portal-control-context] .control-task-ledger>.muted{padding:10px 0;margin:0}
+body[data-portal-control-context] .audit-history-view .audit-history-tools{margin:0 0 5px}
+body[data-portal-control-context] .audit-history-view .audit-history-tools button{
+  margin:0;padding-inline:9px;text-align:left;background:transparent;border-color:transparent;
+  color:#4d596f;font-size:.77rem
+}
+body[data-portal-control-context] .audit-history-view .audit-date{
+  margin:9px 3px 3px;color:#4c596b;font-size:.7rem
+}
+body[data-portal-control-context] .audit-history-view .audit-history{border:0;border-radius:15px}
+body[data-portal-control-context] .audit-history-entry .audit-history-row{
+  min-height:57px;height:auto;padding:7px 8px;font-size:.84rem;line-height:1.23
+}
+body[data-portal-control-context] .audit-history-copy strong,
+body[data-portal-control-context] .audit-history-meta>span:last-child{
+  white-space:normal;text-overflow:clip;overflow-wrap:normal;
+}
+body[data-portal-control-context] .audit-history-score{
+  background:transparent;font-size:.9rem;flex-basis:40px;height:auto;min-height:35px;
+  letter-spacing:-.035em;color:#20283a
+}
+body[data-portal-control-context] .audit-history-active .audit-history-score::after{
+  content:'';width:8px;height:8px;border-radius:50%;background:#a9680a
+}
+body[data-portal-control-context] .audit-history-meta{
+  flex-wrap:wrap;gap:3px 6px;font-size:.71rem;line-height:1.2
+}
+body[data-portal-control-context] .audit-history-meta .tag{
+  font-size:.68rem;line-height:1.12;padding:0;background:transparent;border:0;
+}
+body[data-portal-control-context] .audit-history-meta .tag.good{color:var(--journal-green)}
+body[data-portal-control-context] .audit-history-meta .tag.scheduled{color:var(--journal-warm)}
+body[data-portal-control-context] .audit-history-pdf{
+  min-width:44px;min-height:44px;font-size:.74rem;border:0;margin:0 3px 0 0;
+  background:transparent;color:#46536b;
+}
+body[data-portal-control-context] .control-review-report .report-header{border:0}
+body[data-portal-control-context] .control-review-report .report-metrics{
+  display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;
+  border:0;padding:10px;border-radius:14px;background:#f3f5f8
+}
+body[data-portal-control-context] .control-review-report .report-metric{
+  border:0;text-align:left;padding-block:3px;
+}
+body[data-portal-control-context] .control-review-report .report-metric span{
+  font-size:.73rem;line-height:1.13;overflow-wrap:normal;
+}
+body[data-portal-control-context] .control-review-report .report-metric strong{
+  font-size:1.07rem;letter-spacing:-.02em;color:var(--ink)
+}
+body[data-portal-control-context] .control-review-report .report-metric:first-child{
+  grid-column:1/-1;border-bottom:1px solid #e1e6ee;display:flex;justify-content:space-between;align-items:baseline;
+  gap:10px;padding-bottom:7px
+}
+body[data-portal-control-context] .control-review-report .report-metric:first-child strong{font-size:1.82rem;line-height:1;letter-spacing:-.05em}
+body[data-portal-control-context] .control-review-report .operational-controls{margin-block:7px;}
+body[data-portal-control-context] .control-review-report .report-section-top{gap:5px;font-size:.85rem}
+body[data-portal-control-context] .control-review-report .report-state{font-size:.69rem;border-radius:5px}
+body[data-portal-control-context] .control-review-report .report-question{padding-block:7px}
+@media(max-width:350px){
+ body[data-portal-control-context] .mobile-overview-results .overview-metrics{column-gap:8px}
+ body[data-portal-control-context] .mobile-overview-results .overview-metric:first-child strong{font-size:1.45rem}
+ body[data-portal-control-context] .mobile-overview-results .overview-metric:first-child{padding-inline-end:7px}
+ body[data-portal-control-context] .overview-trend-row{grid-template-columns:minmax(0,1fr) auto}
+ body[data-portal-control-context] .overview-trend-row progress{display:none}
+ body[data-portal-control-context] .audit-history-entry .audit-history-row{padding-inline:6px}
+ body[data-portal-control-context] .audit-history-score{flex-basis:38px}
+ body[data-portal-control-context] .control-review-report .report-metrics{gap:4px}
+ body[data-portal-control-context] .control-review-report .report-metric span{font-size:.69rem}
+}

@@ -89,6 +89,7 @@ jobs:
           NATIVE_CI_VISUAL_DIR: ${{ runner.temp }}/native-sales-ui
         run: bash android-native/emulator-smoke.sh
       - name: Save synthetic screenshots and dialog motion (no APK)
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: android-sales-synthetic-screens

@@ -1078,6 +1078,73 @@ def run_ui(adb, normal_dock=False):
         lookup('На согласовании',scroll_login=True)
         tap('На портал'); lookup('Разделы'); sign_out()
         print('PASS: native manager, two assigned sites, real PostgreSQL catalog, date, kg, submit and history')
+        # Enable only after the existing real-API UI scenarios have completed.
+        import urllib.request
+        request=urllib.request.Request('http://127.0.0.1:39147/api/wokker/native/v1/__fixture_medbooks_on',
+                                      data=b'',method='POST')
+        with urllib.request.urlopen(request,timeout=5) as response:
+            assert json.load(response)=={"ok":True}
+
+        def med_visible(*words):
+            return any(term in n.get(field,'') for n in nodes()
+                       for field in ('text','content-desc') for term in words)
+
+        def med_open():
+            assert not med_visible("ALPHAMED","BETAMED","Синтетический осмотр")
+            tap("Медкнижки",scroll_login=True)
+            lookup("Поиск сотрудника")
+
+        def med_search(keyword):
+            tap("Поиск сотрудника")
+            shell('input','text',keyword)
+            shell('input','keyevent','4')
+            tap("Найти")
+
+        def med_no_files():
+            lookup("Здесь только даты. Сканы не загружаются и не открываются.",scroll_login=True)
+            assert not med_visible("Выбрать файл","Загрузить скан","Скачать скан","Открыть файл")
+
+        sign_in('dem01'); med_open()
+        tap("Ресторан: Все доступные рестораны")
+        lookup("Точка А")
+        assert not med_visible("Точка Б","Точка закрыта","Офис")
+        shell('input','keyevent','4')
+        med_search("BETAMED")
+        lookup("По выбранным условиям ничего не найдено.")
+        tap("Сбросить",scroll_login=True)
+        med_search("ALPHAMED")
+        alpha="ALPHAMED, Точка А, Нужно обновить"
+        assert lookup(alpha,scroll_login=True).get('clickable')=='true'
+        tap(alpha,scroll_login=True)
+        med_no_files()
+        assert not med_visible("Внести дату")
+        shell('input','keyevent','4'); lookup("Поиск сотрудника")
+        shell('input','keyevent','4'); lookup("Разделы"); sign_out()
+        print("PASS: real native medbooks territory search cannot find staff or filter restaurant outside territory; read-only card and no files")
+
+        sign_in('dem05'); med_open()
+        tap("Ресторан: Все доступные рестораны")
+        lookup("Точка А"); lookup("Точка Б")
+        assert not med_visible("Точка закрыта","Офис")
+        tap("Точка А")
+        med_search("BETAMED")
+        lookup("По выбранным условиям ничего не найдено.")
+        tap("Сбросить",scroll_login=True)
+        med_search("BETAMED")
+        beta="BETAMED, Точка Б, Нужно обновить"
+        assert lookup(beta,scroll_login=True).get('clickable')=='true'
+        tap(beta,scroll_login=True)
+        med_no_files()
+        tap("Внести дату",scroll_login=True); lookup("Дата прохождения")
+        shell('input','keyevent','4')
+        shell('input','keyevent','4'); lookup("Поиск сотрудника")
+        shell('input','keyevent','4'); lookup("Разделы"); sign_out()
+        print("PASS: real native specialist sees network, combines filters and search, reaches date editing, no file affordances")
+
+        sign_in('dem02')
+        assert not med_visible("Медкнижки","ALPHAMED","BETAMED")
+        sign_out()
+        print("PASS: real native ordinary employee has no medbook tile even with pilot flag on")
     print('PASS: Android 35, 320dp / 150% font scale:', 'real API + PostgreSQL' if real else 'mock API')
 
 if __name__ == '__main__':

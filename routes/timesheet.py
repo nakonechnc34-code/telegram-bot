@@ -9,6 +9,7 @@ from datetime import datetime, date, time
 import io
 import json
 import math
+import os
 import re
 import traceback
 import logging
@@ -1504,6 +1505,34 @@ async def handle_partial_reports(request):
     if not _is_hr_or_super(user):
         return denied(403)
     return web.json_response({"records": await _run(_sync_partial_report_list)}, headers={"Cache-Control": "no-store"})
+
+
+@routes.get('/api/timesheet/iiko_preview')
+async def handle_iiko_preview(request):
+    """Test-only demonstration. Not an upload route and cannot read live iiko."""
+    if os.getenv("ENV") != "test" or os.getenv("WOKKER_TEST_IIKO_ATTENDANCE_PREVIEW") != "1":
+        return web.json_response({"error": "Сверка iiko недоступна"}, status=404,
+                                 headers={"Cache-Control": "no-store"})
+    user, err = await _timesheet_user(request)
+    if err:
+        return denied(err)
+    _require_timesheet_access(user)
+    if not _is_hr_or_super(user):
+        return denied(403)
+    from utils.iiko_attendance_preview import preview
+    from uuid import UUID
+    moment = date(2026, 12, 1)
+    ids = [str(UUID(int=n)) for n in range(1, 8)]
+    employee_id, restaurant_id, work_type = ids[:3]
+    row = {"id": ids[3], "employeeId": employee_id, "organizationId": restaurant_id,
+           "attendanceTypeId": work_type, "startAt": "2026-12-01T22:58:00+03:00",
+           "endAt": "2026-12-02T03:01:00+03:00", "isClosed": True}
+    result = preview([row, {**row, "id": ids[4], "employeeId": ids[5]},
+                      {**row, "id": ids[6], "isClosed": False, "endAt": None}],
+                     employee_ids={employee_id: "demo"}, restaurant_ids={restaurant_id: "demo"},
+                     presence_types={restaurant_id: {work_type}}, from_day=moment, thru_day=moment,
+                     locked=set(), rounding_step=5)
+    return web.json_response({"test_fixture": True, **result}, headers={"Cache-Control": "no-store"})
 
 
 @routes.post('/api/timesheet/import_attendance/partial_reports/{report_id}/preview')

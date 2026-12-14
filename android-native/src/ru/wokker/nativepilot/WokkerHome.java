@@ -27,7 +27,7 @@ final class WokkerHome {
 
     static boolean has(JSONObject permit,String capability){return permit!=null&&Boolean.TRUE.equals(permit.opt(capability));}
 
-    private static boolean includes(JSONObject permit,String field,String key){
+    static boolean includes(JSONObject permit,String field,String key){
         JSONArray keys=permit==null?null:permit.optJSONArray(field);
         if(keys!=null)for(int i=0;i<keys.length();i++)if(key.equals(keys.opt(i)))return true;
         return false;
@@ -82,9 +82,9 @@ final class WokkerHome {
     }
     private void header(LinearLayout host,boolean corporateCaption){
         LinearLayout top=row();
-        top.addView(mark(R.drawable.wokker_login_mark,0),new LinearLayout.LayoutParams(dp(37),dp(37)));
+        top.addView(mark(R.drawable.wokker_login_mark,0),new LinearLayout.LayoutParams(dp(41),dp(41)));
         LinearLayout name=group();name.setPadding(dp(9),0,0,0);
-        add(name,text("Wokker",26,INK,810),0);
+        add(name,text("Wokker",25,INK,810),0);
         if(corporateCaption)add(name,text("Корпоративная система сети ресторанов",12,MUTED,510),0);
         top.addView(name,new LinearLayout.LayoutParams(0,-2,1));
         add(host,top,0);
@@ -108,16 +108,18 @@ final class WokkerHome {
         new Tile("standards","Библиотека стандартов",R.drawable.home_standards,0xff765427,0xfff6eee1),
     };
 
-    private void active(LinearLayout host,Tile item,Runnable action){
+    private void active(LinearLayout host,Tile item,Runnable action,boolean legacy,JSONObject today,boolean loading,boolean failed,String orderHint){
         LinearLayout box=group();
         box.setPadding(dp(15),dp(13),dp(15),dp(14));
         box.setBackground(shape(WHITE,0xfffefeff,0,20));box.setElevation(dp(2));
         LinearLayout head=row();head.addView(glyph(item.icon,item.ink,item.iconFill,34));
         TextView title=text(item.label,18,INK,760);title.setPadding(dp(9),0,0,0);
         head.addView(title,new LinearLayout.LayoutParams(0,-2,1));add(box,head,0);
-        // No made-up amounts, counts, staff or charts. Only the module can request its report.
-        String hint="sales".equals(item.key)?"Сводка · План · Рейтинг":"Мои заказы и новая заявка";
-        add(box,text(hint,14,item.ink,620),9);
+        if("sales".equals(item.key)&&!legacy)new HomeSales(ui).draw(box,head,today,loading,failed);
+        else {
+            String hint="sales".equals(item.key)?"Сводка · План · Рейтинг":orderHint!=null?orderHint:"Мои заказы и новая заявка";
+            add(box,text(hint,14,item.ink,620),9);
+        }
         click(box,item.label,action);add(host,box,10);
     }
 
@@ -147,9 +149,9 @@ final class WokkerHome {
         }
     }
 
-    void main(LinearLayout body,JSONObject permit,boolean sales,JSONObject news,Runnable openSales,Runnable openOrders){
+    void main(LinearLayout body,JSONObject permit,boolean sales,JSONObject news,JSONObject today,boolean loading,boolean failed,String orderHint,Runnable openSales,Runnable openOrders){
         header(body,true);
-        add(body,heading("Разделы",14),14);
+        body.setContentDescription("Разделы");body.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
         if(permit==null)add(body,text("Сервер пока не передал полный список разделов.",13,MUTED,540),6);
         ArrayList<Tile> pending=new ArrayList<>();
         boolean opened=false;
@@ -157,7 +159,7 @@ final class WokkerHome {
             boolean granted="sales".equals(item.key)?sales:includes(permit,"tiles",item.key);
             if(!granted&&!includes(permit,"preview_tiles",item.key))continue;
             Runnable action=!granted?null:"sales".equals(item.key)?openSales:"orders".equals(item.key)?openOrders:null;
-            if(action!=null){active(body,item,action);opened=true;}
+            if(action!=null){active(body,item,action,permit==null,today,loading,failed,orderHint);opened=true;}
             else pending.add(item);
         }
         if(!opened&&pending.isEmpty())add(body,text("Для этой учётной записи нет подключённых разделов.",13,MUTED,530),8);

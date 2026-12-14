@@ -25,7 +25,7 @@ for(const width of [390,320])test('Territorial manager sees the authorized Journ
      connected_modules:{control:'/mobile/control'},workdesk_role:'territory_manager',control_mobile:'/mobile/control'}});
    if(p.startsWith('/api/control/')){calls.push(p);return route.fulfill({status:403});}
    if(p==='/api/portal/control/registry'){
-     const {mode,offset}=request.postDataJSON();
+     const {mode,offset=0}=request.postDataJSON();
      expect(['pending','completed']).toContain(mode);expect(offset).toBe(0);
      expect(request.headers().authorization).toBeUndefined();
      return route.fulfill({json:{checks:[mode==='completed'?done:active],more:false}});

@@ -168,6 +168,7 @@ for(const width of [390,320])test('Wokker iPhone portal Control: pick, conduct, 
  await page.getByRole('button',{name:'Да',exact:true}).first().click();
  await expect(page.getByRole('progressbar')).toHaveAttribute('aria-valuenow','1');
  await expect(page.getByText('Отвечено 1 из 2',{exact:true})).toBeVisible();
+ await page.evaluate(()=>window.scrollTo(0,0));
  await capture(page,'control-wokker-'+width+'-audit');
  await expect(page.locator('#navigation')).toBeHidden();
  await expect(page.getByRole('link',{name:'На портал',exact:true})).toHaveCount(0);
@@ -202,10 +203,12 @@ for(const width of [390,320])test('Wokker iPhone portal Control: pick, conduct, 
  await expect(page.getByRole('heading',{name:'Профиль',exact:true})).toBeVisible();
  const portalLink=page.getByRole('link',{name:'На портал',exact:true});
  await expect(portalLink).toHaveAttribute('href','/mobile');
- await expect(portalLink.locator('..').getByRole('heading',{name:'Приложение'})).toBeVisible();
+ await expect(page.locator('.mobile-profile-card').getByRole('link',{name:'На портал',exact:true})).toBeVisible();
  await expect(page.locator('#view').getByRole('button',{name:'Выйти',exact:true})).toBeVisible();
- expect((await portalLink.boundingBox()).height).toBeGreaterThanOrEqual(48);
  await page.evaluate(()=>window.scrollTo(0,0));
+ const hit=await portalLink.boundingBox();
+ expect(hit.height).toBeGreaterThanOrEqual(48);
+ expect(hit.y+hit.height).toBeLessThan(page.viewportSize().height-58);
  await capture(page,'control-wokker-'+width+'-profile');
  await portalLink.click();
  await expect(page).toHaveURL(/\/mobile$/);

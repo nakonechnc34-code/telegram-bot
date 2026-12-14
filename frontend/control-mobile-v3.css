@@ -138,8 +138,8 @@ body[data-portal-control-context] .control-portal-brand b{font-size:1.26rem;font
 body[data-portal-control-context] .control-portal-brand span{color:var(--red);font-size:.77rem;line-height:1.12;font-weight:680;letter-spacing:.015em}
 body[data-portal-control-context] header #portalReturn{display:none}
 body[data-portal-control-context] .control-profile-portal-link{
-  display:flex;align-items:center;width:100%;min-height:48px;margin-top:8px;
-  padding:8px 12px;border:1px solid #e3e8f0;border-radius:11px;background:#f7f8fb;
+  display:flex;align-items:center;width:100%;min-height:48px;margin-top:9px;
+  padding:8px 12px;border:1px solid #e7eaf0;border-radius:11px;background:#f7f8fb;
   color:var(--ink);font-size:.875rem;line-height:1.25;font-weight:690;text-decoration:none;
 }
 body[data-portal-control-context] .control-profile-portal-link:active{background:#edf0f5}

@@ -8,7 +8,7 @@ from routes.control import (
     control_allowed, control_network_view, control_permission, is_mystery_guest, report_sections,
 )
 from routes.portal_access import role_for
-from routes.portal_session import get_portal_session_user, is_portal_host
+from routes.portal_session import get_portal_session_user, is_mobile_portal_session, is_portal_host
 from utils.portal_policy import Role, Scope, action_scope
 from utils.sales_restaurant_status import active_sql
 
@@ -33,6 +33,20 @@ _ORDINARY = f"""
       AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис'
       AND c.guest_id IS NULL AND v.definition->>'category' IN ('audit','checklist')
 """
+
+
+def territory_mobile_reports_allowed(user):
+    """Network-wide ordinary reports only, never legacy CONTROL execution."""
+    return bool(user and not user.get("is_fired") and type(user.get("user_id")) is int
+                and user["user_id"] > 0 and not is_mystery_guest(user)
+                and role_for(user.get("position"), user.get("is_super_admin") is True) is Role.TERRITORY
+                and action_scope(Role.TERRITORY, "control.reports") is Scope.TERRITORY)
+
+
+def mobile_report_page(frontend):
+    raw = (frontend / "portal-control.html").read_bytes()
+    raw = raw.replace(b'href="/portal-pilot" aria-label=', b'href="/mobile" aria-label=', 1)
+    return web.Response(body=raw, content_type="text/html", charset="utf-8", headers=_HEADERS)
 
 
 def control_scope(user):
@@ -122,7 +136,9 @@ def register_control(app, frontend):
         user = await get_portal_session_user(request)
         if user is None:
             return _response({"error": "Войди через рабочий портал."}, 401)
-        scope = control_scope(user)
+        from routes.portal_pilot import primary_enabled
+        scope = (Scope.NETWORK if primary_enabled(request) and is_mobile_portal_session(request)
+                 and territory_mobile_reports_allowed(user) else control_scope(user))
         if scope not in {Scope.TERRITORY, Scope.NETWORK}:
             return _response({"error": "Control недоступен."}, 403)
         if request.content_type != "application/json" or not 0 < (request.content_length or 0) <= 8192:

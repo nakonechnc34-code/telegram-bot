@@ -64,8 +64,9 @@ async def _module_allowed(request, destination):
     if user is None:
         return False
     if destination == "/mobile/control":
+        from routes.portal_control import territory_mobile_reports_allowed
         from routes.portal_control_mobile import allowed
-        return is_mobile_portal_session(request) and allowed(user)
+        return is_mobile_portal_session(request) and (allowed(user) or territory_mobile_reports_allowed(user))
     from routes.portal_original import original_links
     from routes.portal_pilot import connected_for
     key = DESTINATIONS[destination]

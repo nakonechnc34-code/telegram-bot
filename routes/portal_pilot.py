@@ -193,6 +193,13 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
                 extras["control_mobile"] = (
                     CONTROL_MOBILE_PORTAL_PATH if mobile and control_mobile_portal_allowed(user) else "/control/mobile"
                 )
+        if primary and mobile:
+            from routes.portal_control import territory_mobile_reports_allowed
+            if territory_mobile_reports_allowed(user):
+                connected["control"] = CONTROL_MOBILE_PORTAL_PATH
+                if "control" not in modules:
+                    modules.append("control")
+                extras["control_mobile"] = CONTROL_MOBILE_PORTAL_PATH
         if mobile:
             connected.pop("admin", None)
             if primary and medbooks_capability(user):

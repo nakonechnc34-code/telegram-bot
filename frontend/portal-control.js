@@ -23,7 +23,7 @@ async function request(path, body) {
       headers:{"Content-Type":"application/json"}, body:JSON.stringify(body), signal:controller.signal});
     if (pending !== controller) return null;
     if (response.status === 401 || response.status === 403) {
-      window.location.replace("/portal-pilot");
+      window.location.replace(document.querySelector("header a.brand")?.getAttribute("href") === "/mobile" ? "/mobile" : "/portal-pilot");
       return null;
     }
     const payload = await response.json();
@@ -122,7 +122,7 @@ node("leave").addEventListener("click", async () => {
   button.disabled = true;
   clearPage();
   const result = await request("/api/portal/logout", {});
-  if (result) window.location.replace("/portal-pilot");
+  if (result) window.location.replace(document.querySelector("header a.brand")?.getAttribute("href") === "/mobile" ? "/mobile" : "/portal-pilot");
   else button.disabled = false;
 });
 window.addEventListener("pagehide", clearPage);

@@ -94,8 +94,14 @@ def execute(actor, op, body):
     ident = body.get("id")
     if op == "list":
         offset = body.get("offset", 0)
-        if set(body) - {"offset"} or type(offset) is not int or not 0 <= offset <= 100000:
+        search = body.get("query", "")
+        restaurant = body.get("restaurant", "")
+        if (set(body) - {"offset", "query", "restaurant"} or type(offset) is not int
+                or not 0 <= offset <= 100000 or not isinstance(search, str)
+                or len(search) > 80 or not isinstance(restaurant, str) or len(restaurant) > 120
+                or any(ord(char) < 32 or ord(char) == 127 for char in search + restaurant)):
             return invalid
+        search = search.strip()
     elif op == "get":
         if set(body) != {"id"} or not _ident(ident):
             return invalid
@@ -125,19 +131,29 @@ def execute(actor, op, body):
             if cur.fetchone() is None:
                 return 404, {"error": "not_found"}
         refs = _read_medbook_refs(cur)
-        query = """SELECT u.user_id,u.full_name,u.medbook,u.citizenship_id,r.name AS restaurant
-                   FROM users u JOIN restaurants r ON r.key=u.restaurant_key WHERE """ + _SCOPE
-        query += " AND u.user_id<>%s"
+        scope = " FROM users u JOIN restaurants r ON r.key=u.restaurant_key WHERE " + _SCOPE
+        scope += " AND u.user_id<>%s"
         params = (actor,)
         if access == "territory_read":
-            query += " AND r.territory_manager_id=%s"
+            scope += " AND r.territory_manager_id=%s"
             params += (actor,)
+        query = "SELECT u.user_id,u.full_name,u.medbook,u.citizenship_id,r.name AS restaurant" + scope
         if op == "list":
+            # Use the same current object scope for choices and all search results.
+            cur.execute("SELECT DISTINCT r.key,r.name" + scope + " ORDER BY r.name,r.key", params)
+            restaurants = [dict(row) for row in cur.fetchall()]
+            if restaurant:
+                query += " AND r.key=%s"
+                params += (restaurant,)
+            if search:
+                query += " AND strpos(lower(u.full_name),lower(%s)) > 0"
+                params += (search,)
             cur.execute(query + " ORDER BY u.full_name,u.user_id LIMIT %s OFFSET %s", params + (_PAGE+1, offset))
             rows = cur.fetchall()
             return 200, {"items": [{"id": row["user_id"], "name": row["full_name"],
                 "restaurant": row["restaurant"], "status": compute_medbook_status(row["medbook"], *refs, row["citizenship_id"])}
-                for row in rows[:_PAGE]], "next_offset": offset+_PAGE if len(rows) > _PAGE else None}
+                for row in rows[:_PAGE]], "restaurants": restaurants,
+                "next_offset": offset+_PAGE if len(rows) > _PAGE else None}
         cur.execute(query + " AND u.user_id=%s" + (" FOR UPDATE OF u FOR SHARE OF r" if op == "date" else ""), params + (ident,))
         row = cur.fetchone()
         if row is None:

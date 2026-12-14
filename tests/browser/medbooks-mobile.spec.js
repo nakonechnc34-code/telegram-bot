@@ -25,7 +25,14 @@ for(const actor of clients) test('Мобильные медкнижки: ' + act
       position:actor.position,workdesk_role:actor.role,connected_modules:{staff:'/employer',medbooks:'/mobile/medbooks'}});
     if(pathname==='/api/portal/employee/workdesk')return json({profile:true});
     if(pathname==='/api/portal/employee/mobile/news')return json({items:[]});
-    if(pathname===prefix+'list'){requests.push('list');return json({items:persons,next_offset:null});}
+    if(pathname===prefix+'list'){
+      requests.push('list');
+      const body=r.request().postDataJSON();
+      const sites=[{key:'a',name:'Демо А'},...(actor.siteB?[{key:'b',name:'Демо Б'}]:[])];
+      const items=persons.filter(row=>(!body.restaurant||row.id===(body.restaurant==='a'?1:2)) &&
+        (!body.query||row.name.toLowerCase().includes(body.query.toLowerCase())));
+      return json({items,restaurants:sites,next_offset:null});
+    }
     if(pathname===prefix+'get'){
       requests.push('get');let who=persons.find(item=>item.id===r.request().postDataJSON().id);
       if(!who)return r.fulfill({status:404,json:{error:'not_found'}});
@@ -63,9 +70,25 @@ for(const actor of clients) test('Мобильные медкнижки: ' + act
     await expect(page.getByRole('button',{name:'Сотрудник 01'})).toBeVisible();
     await expect(page.getByRole('button',{name:'Сотрудник 02'})).toHaveCount(actor.siteB?1:0);
     await shot('list');
+    const filter=page.getByLabel("Ресторан",{exact:true});
+    await expect(filter.locator("option")).toHaveCount(actor.siteB?3:2);
+    await filter.selectOption("a");
+    await expect(page.getByRole("button",{name:"Сотрудник 01"})).toBeVisible();
+    await expect(page.getByRole("button",{name:"Сотрудник 02"})).toHaveCount(0);
+    const search=page.getByRole("searchbox",{name:"Поиск сотрудника"});
+    await search.fill("02");
+    await page.getByRole("button",{name:"Найти",exact:true}).click();
+    await expect(page.getByText("По выбранным условиям ничего не найдено.")).toBeVisible();
+    await page.getByRole("button",{name:"Сбросить",exact:true}).click();
+    await expect(page.getByRole("button",{name:"Сотрудник 01"})).toBeVisible();
+    await page.getByRole("searchbox",{name:"Поиск сотрудника"}).fill("02");
+    await page.getByRole("button",{name:"Найти",exact:true}).click();
+    if(actor.siteB) await expect(page.getByRole("button",{name:"Сотрудник 02"})).toBeVisible();
+    else await expect(page.getByText("По выбранным условиям ничего не найдено.")).toBeVisible();
+    await page.getByRole("button",{name:"Сбросить",exact:true}).click();
     await page.getByRole('button',{name:'Сотрудник 01'}).click();
     await expect(page.getByText('Врачебный осмотр: Синтетический осмотр')).toBeVisible();
-    await expect(page.getByText('Загрузка документов пока недоступна.')).toBeVisible();
+    await expect(page.getByText('Здесь только даты. Сканы не загружаются и не открываются.')).toBeVisible();
     await expect(page.locator('input[type=file]')).toHaveCount(0);
     await expect(page.getByRole('button',{name:'Сохранить дату'})).toHaveCount(actor.editable?1:0);
     await shot('card');
@@ -76,7 +99,8 @@ for(const actor of clients) test('Мобильные медкнижки: ' + act
       await expect(page.locator('input[type=date]')).toHaveValue('2026-06-08');
     }else{
       await expect(page.getByText('07.06.2026',{exact:true})).toBeVisible();
-      expect(requests).toEqual(['list','get']);
+      expect(requests.at(-1)).toBe('get');
+      expect(requests.includes('date')).toBe(false);
     }
     expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(actor.width);
   } finally {await ctx.close();}

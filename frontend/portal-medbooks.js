@@ -3,7 +3,7 @@ const sections = {doctors:"Врачебный осмотр", tests:"Анализ
 const printDate = value => value ? value.split("-").reverse().join(".") : "Дата не внесена";
 const statuses = {invalid:"Нужно обновить", expired:"Истекла", expiring:"Скоро истекает", missing:"Не заполнена", invalid_date:"Уточнить дату", ok:"Актуальна"};
 const box = document.getElementById("contents"), notice = document.getElementById("status");
-let generation = 0;
+let generation = 0, filters = {query:"", restaurant:""}, offsetCurrent = 0;
 const el = (tag, text, parent) => {
   const x = document.createElement(tag);
   if (text) x.textContent = text;
@@ -35,22 +35,56 @@ async function request(action, body, run) {
 }
 async function list(offset=0) {
   const run=++generation;
+  offsetCurrent=offset;
+  const chosen={...filters};
   box.replaceChildren(); notice.textContent = "Загружаем список…";
-  const data = await request("list", {offset}, run);
-  if (run!==generation || !data) return;
-  notice.textContent = data.items.length ? "" : "Нет сотрудников в доступных ресторанах.";
-  data.items.forEach(row => {
-    const item = el("article",null,box);
-    button(row.name,()=>void detail(row.id),item);
-    el("p",row.restaurant+" · "+(statuses[row.status]||"Неизвестно"),item);
-  });
+  const data = await request("list", {offset,...chosen}, run);
+  if (run!==generation) return;
+  if (!data) {
+    button("Обновить список",()=>void list(offset),box);
+    return;
+  }
+  notice.textContent = data.items.length ? "" : "По выбранным условиям ничего не найдено.";
+  const controls=el("form",null,box);
+  controls.className="medbook-filters";
+  const searchField=el("div",null,controls);searchField.className="medbook-filter-field";
+  const searchLabel=el("label","Поиск сотрудника",searchField);searchLabel.htmlFor="medbook-query";
+  const search=el("input",null,searchField);search.id="medbook-query";
+  search.type="search";search.maxLength=80;search.value=chosen.query;search.autocomplete="off";
+  search.spellcheck=false;search.setAttribute("autocorrect","off");
+  search.placeholder="Имя или фамилия";
+  const submit=el("button","Найти",controls);submit.type="submit";submit.className="staff-action";
+  const siteField=el("div",null,controls);siteField.className="medbook-filter-field";
+  const siteLabel=el("label","Ресторан",siteField);siteLabel.htmlFor="medbook-site";
+  const select=el("select",null,siteField);select.id="medbook-site";
+  el("option","Все доступные рестораны",select).value="";
+  for(const site of data.restaurants || [])el("option",site.name,select).value=site.key;
+  select.value=chosen.restaurant;
+  function apply(){
+    filters={query:search.value.trim(),restaurant:select.value};
+    void list();
+  }
+  controls.addEventListener("submit",event=>{event.preventDefault();apply();});
+  select.addEventListener("change",apply);
+  if(chosen.query || chosen.restaurant)button("Сбросить",()=>{
+    filters={query:"",restaurant:""};void list();
+  },box);
+  for(const row of data.items){
+    const item=button("",()=>void detail(row.id),box);
+    item.className="medbook-person";
+    el("strong",row.name,item);
+    el("span",row.restaurant,item).className="medbook-place";
+    const state=el("span",statuses[row.status]||"Неизвестно",item);
+    state.className="medbook-state";
+    if(row.status==="ok"||row.status==="expiring")state.dataset.state=row.status;
+  }
   if (offset>0) button("Назад",()=>void list(Math.max(0,offset-30)),box);
   if (data.next_offset!==null) button("Дальше",()=>void list(data.next_offset),box);
   button("Обновить список",()=>void list(offset),box);
 }
 async function detail(id,saved=false) {
   const run=++generation;
-  box.replaceChildren(); button("‹ К списку",()=>void list(),box);
+  box.replaceChildren(); button("‹ К списку",()=>void list(offsetCurrent),box);
   notice.textContent="Открываем карточку…";
   const data=await request("get",{id},run);
   if (run!==generation || !data) return;
@@ -73,10 +107,11 @@ async function detail(id,saved=false) {
       if(result?.ok) void detail(id, true);
     },row);
   });
-  el("p","Загрузка документов пока недоступна.",box);
+  el("p","Здесь только даты. Сканы не загружаются и не открываются.",box);
 }
 function clear(){
-  generation++;box.replaceChildren();notice.textContent="";
+  generation++;filters={query:"",restaurant:""};offsetCurrent=0;
+  box.replaceChildren();notice.textContent="";
 }
 document.addEventListener("visibilitychange",()=>{
   if(document.hidden)clear();else void list();

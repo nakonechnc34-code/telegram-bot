@@ -218,3 +218,40 @@ def test_admin_and_mobile_reject_each_others_stale_dates(workspace_db, monkeypat
     # Old standalone Admin still works in the dark rollout mode.
     monkeypatch.delenv("WOKKER_MOBILE_MEDBOOKS_ENABLED")
     assert admin_save(current["medbook"]).status==200
+
+
+def test_search_precedes_pagination_and_filter_obeys_scope(workspace_db, monkeypatch):
+    monkeypatch.setenv("WOKKER_MOBILE_MEDBOOKS_ENABLED","1")
+    monkeypatch.setattr(mod,"get_conn",workspace_db)
+    monkeypatch.setattr(mod,"_read_medbook_refs",lambda cur: ([],[],[]))
+    with workspace_db() as db,db.cursor() as cur:
+        cur.execute("""ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS force_status text;
+            INSERT INTO restaurants(key,name,territory_manager_id,force_status) VALUES('closed','Do not reveal',42,'closed');
+            INSERT INTO users(user_id,full_name,position,restaurant_key,login,is_admin,is_super_admin,
+               is_fired,permissions,medbook,citizenship_id) VALUES
+               (42,'CI TU','Территориальный управляющий','a','aaa42',true,false,false,'{}','{}',NULL),
+               (43,'CI Specialist','Специалист по стандартам','a','aaa43',true,false,false,
+                '{"mobile_medbooks_network":true}','{}',NULL),
+               (44,'ZZ Целевая запись А','Cook','a','aaa44',false,false,false,'{}','{}',NULL),
+               (45,'ZZ Целевая запись Б','Cook','b','aaa45',false,false,false,'{}','{}',NULL),
+               (46,'ZZ Целевая запись закрытая','Cook','closed','aaa46',false,false,false,'{}','{}',NULL);
+            INSERT INTO users(user_id,full_name,position,restaurant_key,login,is_admin,is_super_admin,
+               is_fired,permissions,medbook) SELECT 100+i,'A filler '||i,'Cook','a','x'||i,
+               false,false,false,'{}','{}' FROM generate_series(1,35) AS i;""")
+    first = mod.execute(43,"list",{})[1]
+    assert len(first["items"])==30 and first["next_offset"]==30
+    assert {44,45}.isdisjoint(row["id"] for row in first["items"])
+    both = mod.execute(43,"list",{"query":"Целевая"})[1]
+    assert {row["id"] for row in both["items"]}=={44,45}
+    assert [r["key"] for r in both["restaurants"]]==["a","b"]
+    in_b = mod.execute(43,"list",{"query":"Целевая","restaurant":"b"})[1]
+    assert [row["id"] for row in in_b["items"]]==[45] and in_b["next_offset"] is None
+    limited = mod.execute(42,"list",{"query":"Целевая"})[1]
+    assert [row["id"] for row in limited["items"]]==[44]
+    assert [r["key"] for r in limited["restaurants"]]==["a"]
+    narrowed = mod.execute(42,"list",{"query":"Целевая","restaurant":"b"})[1]
+    assert narrowed["items"]==[] and [r["key"] for r in narrowed["restaurants"]]==["a"]
+    assert mod.execute(43,"list",{"restaurant":"closed"})[1]["items"]==[]
+    assert mod.execute(43,"list",{"query":"%"})[1]["items"]==[]  # literal substring, not wildcard
+    for patch in ({"query":[]},{"query":"x"*81},{"restaurant":23},{"query":"A\nB"}):
+        assert mod.execute(43,"list",patch)[0]==400

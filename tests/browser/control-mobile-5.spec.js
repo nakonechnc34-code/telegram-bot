@@ -46,7 +46,8 @@ for(const width of [390,320])test('Wokker iPhone portal Control: pick, conduct, 
  const frontend=path.resolve(__dirname,'../../frontend');
  const context='1'.repeat(32);
  const calls=[];
- let launched=false,completed=false,revision=0;
+ let launched=false,started=false,completed=false,revision=0;
+ let draft={answers:{},comments:{},index:0};
  const definition={title:'Проверка смены',sections:[{title:'Готовность ресторана',questions:[
    {type:'yes_no_na',text:'Зона готова к работе?',weight:4,required:true},
    {type:'yes_no_na',text:'Маркировка на заготовках на месте?',weight:1,required:true}
@@ -87,7 +88,8 @@ for(const width of [390,320])test('Wokker iPhone portal Control: pick, conduct, 
      expect(request.headers().authorization).toBeUndefined();
      if(action==='me')return route.fulfill({json:{full_name:'Тестовый владелец',client_kind:'mobile',
        mystery_guest:false,can_assign:true,can_self_start:true}});
-     if(action==='checks')return route.fulfill({json:{checks:completed?[check]:[]}});
+     if(action==='checks')return route.fulfill({json:{checks:completed?[check]:
+       started?[{...check,completed_at:undefined,score:null}]:[]}});
      if(action==='tasks')return route.fulfill({json:{tasks:[],user_id:1}});
      if(action==='checks/self-catalog')return route.fulfill({json:{
        restaurants:[{key:'test',name:'Тестовый ресторан'}],
@@ -96,13 +98,15 @@ for(const width of [390,320])test('Wokker iPhone portal Control: pick, conduct, 
      }});
      if(action==='checks/self-start'){
        expect(request.postDataJSON()).toEqual({restaurant_key:'test',template_id:2,version:1});
+       started=true;
        return route.fulfill({status:201,json:{resumed:false,check:{id:99,definition,
          restaurant_key:'test',restaurant_name:'Тестовый ресторан',can_complete:true}}});
      }
-     if(action==='checks/draft')return route.fulfill({json:{revision,photo_keys:[],
-       draft:{answers:{},comments:{},index:0}}});
+     if(action==='checks/draft')return route.fulfill({json:{revision,photo_keys:[],draft}});
      if(action==='checks/draft/save'){
-       expect(request.postDataJSON().revision).toBe(revision);
+       const body=request.postDataJSON();
+       expect(body.revision).toBe(revision);
+       draft=body.draft;
        return route.fulfill({json:{revision:++revision}});
      }
      if(action==='checks/complete'){
@@ -142,6 +146,8 @@ for(const width of [390,320])test('Wokker iPhone portal Control: pick, conduct, 
  await expect(page.locator('#view h1')).toHaveText('Обзор');
  await expect(page.locator('.control-portal-mark')).toBeVisible();
  await expect(page.locator('.control-legacy-brand')).toBeHidden();
+ await expect(page.locator('header #portalReturn')).toHaveCount(0);
+ await expect(page.getByRole('link',{name:'На портал',exact:true})).toHaveCount(0);
  await expect(page.locator('#navigation')).toHaveCSS('border-top-left-radius','23px');
  await expect(page.locator('#navigation [aria-current=page]')).toHaveCSS('background-color','rgba(0, 0, 0, 0)');
  expect(await page.locator('#navigation button').evaluateAll(nodes=>nodes.every(n=>n.getBoundingClientRect().height>=48))).toBe(true);
@@ -156,6 +162,13 @@ for(const width of [390,320])test('Wokker iPhone portal Control: pick, conduct, 
  await page.getByRole('button',{name:'Да',exact:true}).first().click();
  await expect(page.getByRole('progressbar')).toHaveAttribute('aria-valuenow','1');
  await capture(page,'control-wokker-'+width+'-audit');
+ await expect(page.locator('#navigation')).toBeHidden();
+ await expect(page.getByRole('link',{name:'На портал',exact:true})).toHaveCount(0);
+ await page.getByRole('button',{name:'Сохранить и выйти',exact:true}).click();
+ await expect(page.getByRole('heading',{name:'Мои проверки',exact:true})).toBeVisible();
+ expect(draft.answers['0:0'].value).toBe('yes');
+ await page.getByRole('button',{name:'Начать проверку',exact:true}).click();
+ await expect(page.getByRole('progressbar')).toHaveAttribute('aria-valuenow','1');
  await page.getByRole('button',{name:'Нет',exact:true}).last().click();
  await expect(page.getByRole('progressbar')).toHaveAttribute('aria-valuenow','2');
  await page.getByRole('button',{name:'Завершить проверку'}).click();
@@ -176,12 +189,26 @@ for(const width of [390,320])test('Wokker iPhone portal Control: pick, conduct, 
    const download=page.waitForRequest(r=>r.url().endsWith('/api/control/checks/operational/download'));
    await page.getByRole('button',{name:'Скачать PDF'}).click();
    await download;
-   await page.goto('http://control.test/mobile');
- }else{
-   await page.getByRole('link',{name:'На портал',exact:true}).click();
-   await expect(page).toHaveURL(/\/mobile$/);
  }
+ await expect(page.getByRole('link',{name:'На портал',exact:true})).toHaveCount(0);
+ await page.getByRole('button',{name:'Профиль',exact:true}).click();
+ await expect(page.getByRole('heading',{name:'Профиль',exact:true})).toBeVisible();
+ const portalLink=page.getByRole('link',{name:'На портал',exact:true});
+ await expect(portalLink).toHaveAttribute('href','/mobile');
+ await expect(portalLink.locator('..').getByRole('heading',{name:'Приложение'})).toBeVisible();
+ await expect(page.locator('#view').getByRole('button',{name:'Выйти',exact:true})).toBeVisible();
+ expect((await portalLink.boundingBox()).height).toBeGreaterThanOrEqual(48);
+ await page.evaluate(()=>window.scrollTo(0,0));
+ await capture(page,'control-wokker-'+width+'-profile');
+ await portalLink.click();
+ await expect(page).toHaveURL(/\/mobile$/);
+ await expect(page.getByRole('link',{name:'Wokker Control',exact:true})).toBeVisible();
+ await page.goBack();
+ await expect(page).toHaveURL(/\/mobile\/control$/);
+ await expect(page.locator('input[type=password]')).toHaveCount(0);
+ await expect(page.getByRole('heading',{name:'Обзор',exact:true})).toBeVisible();
  expect(calls.filter(action=>action==='checks/self-start')).toHaveLength(1);
+ expect(calls).not.toContain('session/logout');
  expect(calls).not.toContain('session/resume');
  expect(calls).not.toContain('mobile/login');
 });

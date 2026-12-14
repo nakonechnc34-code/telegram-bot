@@ -136,11 +136,14 @@ body[data-portal-control-context] .control-portal-mark{width:37px;height:37px;co
 body[data-portal-control-context] .control-portal-brand>div{display:grid;gap:1px}
 body[data-portal-control-context] .control-portal-brand b{font-size:1.26rem;font-weight:790;letter-spacing:-.043em;line-height:1.05}
 body[data-portal-control-context] .control-portal-brand span{color:var(--red);font-size:.77rem;line-height:1.12;font-weight:680;letter-spacing:.015em}
-body[data-portal-control-context] #portalReturn{
-  display:inline-flex;align-items:center;min-height:44px;padding:4px 2px;color:#4f5969;
-  font-size:.79rem;line-height:1.2;font-weight:650;text-decoration:none;
+body[data-portal-control-context] header #portalReturn{display:none}
+body[data-portal-control-context] .control-profile-portal-link{
+  display:flex;align-items:center;width:100%;min-height:48px;margin-top:8px;
+  padding:8px 12px;border:1px solid #e3e8f0;border-radius:11px;background:#f7f8fb;
+  color:var(--ink);font-size:.875rem;line-height:1.25;font-weight:690;text-decoration:none;
 }
-body[data-portal-control-context] #portalReturn:focus-visible{outline:2px solid var(--red);outline-offset:3px;border-radius:4px}
+body[data-portal-control-context] .control-profile-portal-link:active{background:#edf0f5}
+body[data-portal-control-context] .control-profile-portal-link:focus-visible{outline:2px solid var(--red);outline-offset:3px}
 body[data-portal-control-context] main{
   max-width:490px;padding:16px max(16px,env(safe-area-inset-right)) calc(88px + env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left));
 }

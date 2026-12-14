@@ -1137,7 +1137,8 @@ def test_portal_mobile_owner_runs_control_without_legacy_password(monkeypatch):
 
     async def run():
         conn = await asyncpg.connect(dsn)
-        tx = conn.transaction()
+        # The existing PDF renderer requires a repeatable-read snapshot.
+        tx = conn.transaction(isolation="repeatable_read")
         await tx.start()
         uid = 981897
         cookie = "m." + "Q" * 43
@@ -1170,6 +1171,11 @@ def test_portal_mobile_owner_runs_control_without_legacy_password(monkeypatch):
                  VALUES ('portal-control-live-test','CI portal Control','open'),
                         ('portal-control-closed-test','CI closed Control','closed')""")
             await conn.execute("INSERT INTO web_sessions(token,user_id,last_used_at) VALUES($1,$2,NOW())",key,uid)
+            await conn.execute("""INSERT INTO users(user_id,full_name,login,position,is_super_admin)
+                VALUES($1,'CI portal owner','ci-portal-owner-control-other','Администратор',TRUE)""",uid+1)
+            other_cookie = "m." + "S" * 43
+            await conn.execute("INSERT INTO web_sessions(token,user_id,last_used_at) VALUES($1,$2,NOW())",
+                               portal_session._session_db_key(other_cookie,portal_session._portal_secret()),uid+1)
             token = "R" * 64
             await conn.execute("INSERT INTO control_sessions(token_hash,user_id,client_kind) VALUES($1,$2,'desktop')",
                                hashlib.sha256(token.encode()).hexdigest(),uid)
@@ -1210,6 +1216,9 @@ def test_portal_mobile_owner_runs_control_without_legacy_password(monkeypatch):
                         r = await client.post("/api/control/"+path,headers=proof,json=body)
                         assert r.status==status,(path,r.status,await r.text())
                         return await r.json()
+                    # A second owner with the same display name is still a different actor.
+                    other_proof = {**proof,"Cookie":linked.replace(cookie,other_cookie,1)}
+                    assert (await client.post("/api/control/me",headers=other_proof,json={})).status == 403
                     profile = await call("me",{})
                     assert profile["full_name"]=="CI portal owner"
                     assert profile["client_kind"]=="mobile" and profile["can_self_start"] is True

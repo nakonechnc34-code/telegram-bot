@@ -143,7 +143,11 @@ a.tile .sales-preview.pending{background:
   .sales-preview .values{flex-basis:100%}
   .sales-preview svg{height:45px}
   .sales-preview svg circle{transform-box:fill-box;transform-origin:center;transform:scaleX(.34)}
-  .dock a{font-size:.74rem;min-height:58px}
+  /* Chromium inflates narrow mobile text to improve readability. The dock
+     already follows root type size; a second inflation splits two captions. */
+  .dock{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+  .dock a{font-size:clamp(12px,.74rem,4.7vw);min-height:58px;grid-template-columns:minmax(0,1fr)}
+  .dock a b{width:100%}
   .dock a[data-module=restaurants]{flex-grow:1.16}
   .top{margin-bottom:14px}
   .wordmark h1{font-size:1.48rem}

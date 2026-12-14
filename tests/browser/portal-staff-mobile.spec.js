@@ -157,10 +157,17 @@ for(const width of [320,390])test('live portal amount, closed comparison and per
     const rect=q=>document.querySelector(q).getBoundingClientRect().toJSON();
     return {hero:rect('#home-today'),sales:rect('a[data-module=sales]'),chart:rect('#home-today svg'),
       shelf:rect('.dock'),small:rect('[data-module=schedule]'),time:rect('[data-module=time]'),
-      oneLineDock:[...document.querySelectorAll('.dock b')].every(e=>e.getBoundingClientRect().height <= parseFloat(getComputedStyle(e).lineHeight)+1)};
+      dockLabels:[...document.querySelectorAll('.dock b')].map(e=>{
+        const css=getComputedStyle(e);
+        return {name:e.textContent,font:css.fontSize,available:e.getBoundingClientRect().width,actual:e.scrollWidth,
+          height:e.getBoundingClientRect().height,line:parseFloat(css.lineHeight)};
+      })};
   });
   expect(positions.shelf.height).toBeGreaterThanOrEqual(56);
-  expect(positions.oneLineDock).toBe(true);
+  for(const label of positions.dockLabels){
+    expect(label.height,JSON.stringify(label)).toBeLessThanOrEqual(label.line+1);
+    expect(label.actual,JSON.stringify(label)).toBeLessThanOrEqual(label.available+1);
+  }
   expect(positions.shelf.x).toBeGreaterThanOrEqual(12);
   expect(positions.shelf.right).toBeLessThanOrEqual(width-12);
   expect(positions.small.height).toBeGreaterThanOrEqual(48);

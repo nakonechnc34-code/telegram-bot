@@ -83,3 +83,73 @@ def test_primary_original_routes_and_distinct_legacy_supplier(monkeypatch):
             fallback = await client.get("/sales",headers=headers)
             assert await fallback.text() == "legacy sales"
     asyncio.run(scenario())
+
+
+def test_mobile_orders_entry_keeps_role_and_cookie_boundaries(monkeypatch):
+    from routes import portal_orders
+
+    monkeypatch.setenv("WOKKER_PORTAL_PILOT", "1")
+    monkeypatch.setenv("WOKKER_PORTAL_PRIMARY", "1")
+    monkeypatch.setenv("WOKKER_PORTAL_SESSION_SECRET", "8f" * 32)
+    account = [{}]
+    calls = []
+
+    async def current(request):
+        return account[0] if portal_session.is_mobile_portal_session(request) else None
+
+    async def procurement(request, *, portal_user):
+        assert request.match_info["action"] == "setup"
+        assert await request.json() == {}
+        calls.append(portal_user["user_id"])
+        return web.json_response({"data": {"opened": True}})
+
+    for mod in (portal_pilot, portal_original, portal_orders):
+        monkeypatch.setattr(mod, "get_portal_session_user", current)
+    monkeypatch.setattr(portal_orders, "handle_order", procurement)
+
+    async def scenario():
+        app = web.Application(middlewares=[portal_original.retire_pilot_documents])
+        assert portal_pilot.register_portal_pilot(app)
+
+        async def orders_page(request):
+            original = await portal_original.original_document(request, "orders")
+            return original if original is not None else web.Response(text="legacy supplier")
+
+        async def admin_page(request):
+            raise AssertionError("Mobile may not render the administration document")
+
+        app.router.add_get("/orders", orders_page)
+        app.router.add_get("/admin", admin_page)
+        headers = {"Host": portal_session.PORTAL_HOST,
+                   "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)",
+                   "Cookie": f"{portal_session.PORTAL_COOKIE_NAME}=m." + "a" * 43}
+        async with TestClient(TestServer(app)) as client:
+            for uid, position, superadmin, allowed in [
+                (1, "Администратор", True, True),
+                (2, "Территориальный управляющий", False, True),
+                (3, "Управляющий сменой", False, True),
+                (4, "HR", False, False),
+                (5, "Тайный гость", False, False),
+                (6, "Администратор", False, False),
+            ]:
+                account[0] = {"user_id": uid, "position": position, "is_super_admin": superadmin,
+                              "is_admin": superadmin or position in {"HR", "Администратор"}}
+                response = await client.get("/api/portal/mobile/workspace", headers=headers)
+                assert response.status == 200
+                modules = (await response.json())["connected_modules"]
+                assert modules.get("orders") == ("/orders" if allowed else None)
+                assert "admin" not in modules
+                assert (await client.get("/admin", headers=headers)).status == 403
+                page = await client.get("/orders", headers=headers)
+                shell = await page.text()
+                assert ('<meta name="wokker-portal" content="orders">' in shell) is allowed
+                if allowed:
+                    assert '<section id="login" class="card entry" hidden>' in shell
+                response = await client.post("/api/portal/orders/setup", headers=headers, json={})
+                assert response.status == (200 if allowed else 403)
+            no_cookie = {k: v for k, v in headers.items() if k != "Cookie"}
+            assert (await client.get("/api/portal/mobile/workspace", headers=no_cookie)).status == 401
+            assert (await client.post("/api/portal/orders/setup", headers=no_cookie, json={})).status == 401
+            assert calls == [1, 2, 3]
+
+    asyncio.run(scenario())

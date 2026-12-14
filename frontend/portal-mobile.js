@@ -73,7 +73,192 @@ function preview(key, kind = "tile", name = byKey[key][0]) {
   button.append(glyph, title);
   return button;
 }
+// Optional previews share the mobile session. No names or amounts survive logout,
+// a page-cache return or a workspace change. A preview never creates a launch grant.
+const previewReads = new Set();
+const waiting = [];
+let rollover;
+const number = new Intl.NumberFormat("ru", {maximumFractionDigits:1});
+const moscow = new Intl.DateTimeFormat("sv-SE", {timeZone:"Europe/Moscow"});
+function drain() {
+  while (previewReads.size<2 && waiting.length) {
+    const {current,card,path,body,paint,fallback} = waiting.shift();
+    if (current!==revision || !card.isConnected) continue;
+    const abort = new AbortController();
+    previewReads.add(abort);
+    const timeout=setTimeout(()=>abort.abort(),7000);
+    const ready=()=>current===revision && card.isConnected;
+    void fetch(path,{method:"POST", credentials:"same-origin", cache:"no-store",
+      headers:{"Content-Type":"application/json"},body:JSON.stringify(body),signal:abort.signal})
+      .then(async response=>{
+        if (!ready()) return;
+        if (response.status===401) {
+          ++revision;showLogin("Войди в Wokker снова.");return;
+        }
+        if (response.status===403 && card.dataset.module==="team") {
+          card.remove();updateEmpty();return;
+        }
+        if (!response.ok) throw new Error();
+        const value=await response.json();
+        if (ready()) paint(value);
+      }).catch(()=>{if(ready() && fallback)fallback();})
+      .finally(()=>{clearTimeout(timeout);previewReads.delete(abort);drain();});
+  }
+}
+function readPreview(current,card,path,body,paint,fallback) {
+  waiting.push({current,card,path,body,paint,fallback});drain();
+}
+function span(style,copy=""){
+  const item=document.createElement("span");
+  item.className=style;item.textContent=copy;return item;
+}
+function tileCaption(card,text){
+  let caption=card.querySelector("small");
+  if(!caption){caption=document.createElement("small");card.append(caption);}
+  caption.textContent=text;
+  card.setAttribute("aria-label",byKey[card.dataset.module][0]);
+  caption.id="preview-"+card.dataset.module;
+  card.setAttribute("aria-describedby",caption.id);
+}
+function crew(card,result){
+  if (!Array.isArray(result?.names))return;
+  const names=result.names.filter(n=>typeof n==="string" && /^[\p{L}-]{2,32} \p{L}\.$/u.test(n)).slice(0,3);
+  if (!names.length)return;
+  tileCaption(card,names.map(name=>name.replace(" ","\u00a0")).join(" · "));
+  const dots=span("initials");
+  dots.setAttribute("aria-hidden","true");
+  for (const n of names)dots.append(span("",(n[0]+n.split(" ")[1][0]).toLocaleUpperCase("ru")));
+  card.append(dots);
+}
+// Exactly the closed hourly buckets behind Sales. Do not join gaps or graph
+// a pair of totals which fails to reconcile, even when live turnover is valid.
+function trend(report){
+  if (!Array.isArray(report.timeline)||report.timeline.length>24)return null;
+  let now=0,prior=0,index=-1;
+  const points=[];
+  for(const row of report.timeline){
+    if (!/^(?:[01]\d|2[0-3]):00$/.test(row?.label))return null;
+    const slot=Number(row.label.slice(0,2));
+    if(slot<=index)return null;
+    index=slot;
+    if (row.actual!=null&&!Number.isFinite(row.actual)||row.previous!=null&&!Number.isFinite(row.previous))return null;
+    now+=row.actual??0;prior+=row.previous??0;
+    if (row.actual!=null && row.previous!=null)points.push({slot,now,prior});
+  }
+  if(Math.abs(now-report.turnover)>.05||Math.abs(prior-report.previous_turnover)>.05||
+    !points.some((p,i)=>i && p.slot===points[i-1].slot+1))return null;
+  const values=points.flatMap(p=>[p.now,p.prior]);
+  const top=Math.max(0,...values),bottom=Math.min(0,...values);
+  if(top<=bottom)return null;
+  const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");
+  svg.setAttribute("viewBox","0 0 112 66");svg.setAttribute("aria-hidden","true");
+  svg.setAttribute("preserveAspectRatio","none");
+  const start=points[0].slot,range=points[points.length-1].slot-start;
+  for(const field of ["prior","now"]){
+    const path=document.createElementNS(svg.namespaceURI,"path");
+    path.setAttribute("d",points.map((p,i)=>{
+      const x=5+(p.slot-start)*102/range,y=5+(top-p[field])*56/(top-bottom);
+      return (i&&points[i-1].slot+1===p.slot?"L":"M")+x.toFixed(2)+" "+y.toFixed(2);
+    }).join(" "));
+    path.setAttribute("vector-effect","non-scaling-stroke");
+    svg.append(path);
+  }
+  const last=points[points.length-1],dot=document.createElementNS(svg.namespaceURI,"circle");
+  dot.setAttribute("cx","107");dot.setAttribute("cy",String(5+(top-last.now)*56/(top-bottom)));
+  dot.setAttribute("r","2.7");
+  svg.append(dot);
+  return svg;
+}
+function salesCard(current,card){
+  const area=card.querySelector("small"), stamp=span("stamp","Сегодня");
+  card.insertBefore(stamp,area);
+  area.id="home-today";stamp.id="home-today-time";
+  card.setAttribute("aria-describedby","home-today-time home-today");
+  area.className="sales-preview pending";
+  area.textContent="";area.setAttribute("aria-busy","true");
+  function paint(data,failed=false){
+    area.removeAttribute("aria-busy");area.className="sales-preview";
+    area.replaceChildren();stamp.textContent="Сегодня";
+    const day=moscow.format(new Date()),live=data?.live_today;
+    const valid=data?.date_from===day&&data?.date_to===day&&
+      (live==null||!Object.keys(live).length||live.date===day);
+    const actual=valid&&data.has_data===true&&Number.isFinite(data.turnover)?data.turnover:null;
+    const latest=valid&&Number.isFinite(live?.turnover)?live.turnover:null;
+    if(actual===null&&(latest===null||latest===0)){
+      area.append(span("missing",failed?"Не удалось обновить":"Нет данных"),span("secondary","Сводка · План · Рейтинг"));return;
+    }
+    const cutoff=Number.isInteger(data.cutoff_hour)&&data.cutoff_hour>=0&&data.cutoff_hour<=24?
+      "до "+String(data.cutoff_hour).padStart(2,"0")+":00":"";
+    if(latest!==null && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(live.loaded_at))stamp.textContent+=" к "+live.loaded_at;
+    else if(cutoff&&actual!==null)stamp.textContent+=" "+cutoff;
+    const total=latest??actual;
+    const sum=span("turnover",(live?.confirmed_empty===true&&total===0?"0,00":number.format(total))+" ₽");
+    const values=span("values");values.append(sum);area.append(values);
+    const lastWeek=new Date(Date.parse(day+"T00:00:00Z")-7*86400000).toISOString().slice(0,10);
+    const past=data.previous_turnover;
+    if(actual===null||!Number.isFinite(past)||data.previous_date_from!==lastWeek||data.previous_date_to!==lastWeek){
+      values.append(span("secondary","Нет сравнения"));return;
+    }
+    values.append(span("secondary","К прошлой неделе"+(cutoff?" · "+cutoff:"")));
+    const diff=actual-past,sign=diff>0?"+":"";
+    const change=span("change "+(diff>0?"gain":diff<0?"loss":"even"));
+    if(past>0)change.append(span("percent",sign+number.format(100*diff/past)+"%"));
+    change.append(span("",sign+number.format(diff)+" ₽"));values.append(change);
+    const chart=trend(data);if(chart)area.append(chart);
+  }
+  const update=()=>readPreview(current,card,"/api/portal/sales/overview",
+    {period:"1d",channel:"all",mobile_summary:true},data=>paint(data),()=>paint(null,true));
+  function schedule(){
+    // Hide yesterday before a delayed response can be reused on the new Moscow day.
+    const ms=86400000-(Date.now()+10800000)%86400000;
+    rollover=setTimeout(()=>{
+      if(current!==revision||!card.isConnected)return;
+      paint(null);update();schedule();
+    },ms+25);
+  }
+  update();schedule();
+}
+function liveCards(current,user){
+  const role=user.workdesk_role;
+  const tile=key=>node("sections").querySelector('a[data-module="'+key+'"]');
+  const sales=tile("sales"), orders=tile("orders"),control=tile("control");
+  const guest=role==="secret_guest";
+  if(sales&&!guest)salesCard(current,sales);
+  if(orders&&!guest){
+    if(role==="territory_manager"){
+      tileCaption(orders,"Очередь заказов");
+      readPreview(current,orders,"/api/portal/orders/territory_queue",{status:"review",offset:0},result=>{
+        const stats=result?.data?.metrics,a=stats?.review_ready,b=stats?.review_waiting;
+        if([a,b].every(n=>Number.isSafeInteger(n)&&n>=0))tileCaption(orders,a+b?(a+b)+" на согласовании":"Нет на согласовании");
+      });
+    }else if(role==="manager"){
+      tileCaption(orders,"Мои заказы и новая заявка");
+      readPreview(current,orders,"/api/portal/orders/history",{offset:0},result=>{
+        const rows=result?.data?.orders;
+        if(!Array.isArray(rows))return;
+        const count=rows.filter(row=>row?.status==="submitted").length;
+        if(count)tileCaption(orders,count+(result.data.next_offset!=null?"+":"")+" на согласовании");
+        else if(!rows.length)tileCaption(orders,"Пока нет заказов");
+      });
+    }else tileCaption(orders,"Открыть заказы");
+  }
+  if(control){
+    // Compact visible label; preserve the full module name in the accessible link.
+    control.querySelector("b").textContent="Control";
+    tileCaption(control,guest?"Проверка тайного гостя":"Проверки ресторанов");
+    if(["territory_manager","hr","project_lead","owner"].includes(role)){
+      readPreview(current,control,"/api/portal/control/registry",{mode:"pending"},data=>{
+        if(!Array.isArray(data?.checks)||typeof data.more!=="boolean")return;
+        const count=data.checks.length;
+        tileCaption(control,"В работе: "+count+(data.more?"+":""));
+      });
+    }
+  }
+}
 function clearWorkspace() {
+  clearTimeout(rollover);
+  waiting.length=0;
+  for(const abort of previewReads)abort.abort();
   workspace.hidden = true;
   for (const id of ["sections", "news-preview", "dock"]) node(id).replaceChildren();
   node("news").hidden = true;
@@ -101,7 +286,10 @@ async function loadStaffCards(current, showTeam) {
     if (current !== revision || staff.profile !== true) return;
     if (showTeam && staff.can_see_team === true) {
       const cards = node("sections");
-      cards.insertBefore(link("team", byKey.team[1], "tile"), cards.querySelector('[data-module="time"],[data-module="academy"]'));
+      const team=link("team", byKey.team[1], "tile");
+      cards.insertBefore(team,cards.querySelector('[data-module="time"],[data-module="academy"]'));
+      tileCaption(team,"Сотрудники");
+      readPreview(current,team,"/api/portal/employee/mobile/team",{preview:true},data=>crew(team,data));
       updateEmpty();
     }
     const responseNews = await request("/api/portal/employee/mobile/news", {preview:true});
@@ -170,6 +358,7 @@ function draw(user, current) {
   entry.hidden = true;
   status.textContent = "";
   workspace.hidden = false;
+  liveCards(current,user);
 }
 async function load() {
   const current = ++revision;

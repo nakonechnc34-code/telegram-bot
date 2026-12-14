@@ -87,7 +87,7 @@ async function selfStartCatalog(g){
   const templates=add(list,'div','','self-start-templates');let starting=false;
   for(const t of catalog.templates){
    const b=add(templates,'button','','self-start-template');b.type='button';
-   const copy=add(b,'span','','self-start-copy');add(copy,'strong',t.title);add(copy,'span',t.question_count+' пунктов','muted');add(b,'span','Начать →','self-start-arrow');
+   const copy=add(b,'span','','self-start-copy');add(copy,'strong',t.title);add(copy,'span',t.question_count+' пунктов','muted');add(b,'span',portal?'Начать':'Начать →','self-start-arrow');
    b.setAttribute('aria-label','Начать аудит: '+t.title);
    b.onclick=()=>busy(b,async()=>{
     if(starting||!current(g))return;

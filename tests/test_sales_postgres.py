@@ -73,7 +73,7 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch, tmp_path):
                 async def acquire(self):
                     yield conn
             async def allowed(user):
-                return None if user.get("is_super_admin") else ["a", "empty"]
+                return None if user.get("is_super_admin") else ([] if user["user_id"] == 99 else ["a", "empty"])
             monkeypatch.setattr(sales.db, "get_pool", lambda app: Pool())
             monkeypatch.setattr(sales, "_allowed_rests", allowed)
             monkeypatch.setattr(sales, "datetime", FixedClock)
@@ -187,6 +187,33 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch, tmp_path):
             assert with_live["overview"]["live_today"] == {**expected_live, "closed_revision": baseline_revision}
             assert with_live["overview"]["total_sales"] == 1000
             assert with_live["overview"]["previous_metrics"]["total_sales"] == 800
+            async def home(user=manager):
+                result = await sales.sales_dashboard_data(
+                    Request(), {"period": "1d", "mobile_summary": True},
+                    portal_user=user, home_preview=True)
+                assert result.status == 200
+                return json.loads(result.text)
+
+            home_queries, full_queries = [], []
+            with conn.query_logger(home_queries.append):
+                compact = await home()
+                await asyncio.sleep(0)
+            with conn.query_logger(full_queries.append):
+                full = json.loads((await sales.sales_dashboard_data(
+                    Request(), {"period": "1d", "mobile_summary": True}, portal_user=manager)).text)
+                await asyncio.sleep(0)
+            assert len(home_queries) == 3   # Directory, live turnover, two closed days.
+            assert len(full_queries) >= 9   # Includes the full multi-widget and monthly analytics.
+            assert set(compact) == {"date_from", "date_to", "turnover", "has_data", "cutoff_hour",
+                                    "previous_date_from", "previous_date_to", "previous_turnover",
+                                    "timeline", "live_today"}
+            assert all(compact[k] == full[k] for k in compact if k != "live_today")
+            assert compact["live_today"] == {"date": "2026-11-28", "turnover": 1300, "loaded_at": "16:15"}
+            assert compact["turnover"] == 1000 and compact["previous_turnover"] == 800
+            assert (await home(admin))["turnover"] == 10999  # Network, but never office.
+            restricted = await home({"user_id": 99, "is_super_admin": False})
+            assert not restricted["has_data"] and restricted["live_today"]["turnover"] is None
+            assert restricted["previous_turnover"] is None and restricted["timeline"] == []
             live_hall = await call(sales.sales_dashboard, {"period":"1d","channel":"hall","live_turnover":"only"})
             assert live_hall["live_today"]["turnover"] == 1100
             live_empty = await call(sales.sales_dashboard, {"period":"1d","restaurant_key":"empty","live_turnover":"only"})
@@ -598,6 +625,7 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch, tmp_path):
             assert before["date_from"] == before["date_to"] == "2026-11-29"
             assert before["cutoff_hour"] == 0 and not before["has_data"]
             assert before["live_today"]["turnover"] is None
+            assert not (await home())["has_data"]
             assert before["metrics"] == {"checks":None,"avg_check":None,"discount_share":None}
             assert (await mobile(period="yesterday"))["turnover"] == 1399
             assert (await mobile(period="custom", date_from="2026-11-28", date_to="2026-11-28"))["turnover"] == 1399
@@ -612,12 +640,17 @@ def test_sales_postgres_dashboard_plans_and_scope(monkeypatch, tmp_path):
             partial = await mobile()
             assert not partial["has_data"] and partial["live_today"]["turnover"] is None
             assert partial["metrics"] == before["metrics"]
+            assert not (await home())["has_data"]
+            assert (await home())["live_today"]["turnover"] is None
             assert (await mobile(restaurant_keys=["a"]))["live_today"]["confirmed_empty"] is True
             await empty_marker("empty")
             known = await mobile()
             assert known["has_data"] and known["turnover"] == 0
             assert known["metrics"] == {"checks":0,"avg_check":None,"discount_share":0}
             assert known["live_today"]["turnover"] == 0 and known["live_today"]["confirmed_empty"] is True
+            compact_zero = await home()
+            assert compact_zero["has_data"] and compact_zero["live_today"]["confirmed_empty"] is True
+            assert compact_zero["turnover"] == compact_zero["live_today"]["turnover"] == 0
             assert known["live_today"]["closed_revision"] != partial["live_today"]["closed_revision"]
             assert (await mobile(mobile_refresh=True))["live_today"] == known["live_today"]
             assert all(row["current"]["discount_share"] == 0 for row in known["comparisons"])

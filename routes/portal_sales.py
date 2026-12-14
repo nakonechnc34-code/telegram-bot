@@ -162,6 +162,26 @@ def register_sales(app, frontend):
     async def report(request):
         return await portal_user(request, _mobile_report)
 
+    async def home_preview(request):
+        from routes.portal_pilot import primary_enabled
+        from routes.portal_session import is_mobile_portal_session
+        if not primary_enabled(request) or not is_mobile_portal_session(request):
+            return response({"error": "Войди через рабочий портал."}, 401)
+
+        async def read_home(req, user):
+            if req.content_type != "application/json" or not 0 < (req.content_length or 0) <= 16:
+                return response({"error": "Некорректный запрос."}, 400)
+            try:
+                if await req.json() != {}:
+                    raise ValueError()
+            except (ValueError, TypeError, RecursionError):
+                return response({"error": "Некорректный запрос."}, 400)
+            result = await sales_dashboard_data(req, {"period": "1d", "mobile_summary": True},
+                                                portal_user=user, home_preview=True)
+            result.headers.update(_HEADERS)
+            return result
+        return await portal_user(request, read_home)
+
     async def android_restaurants(request):
         return await android_user(request, _mobile_restaurants)
 
@@ -173,6 +193,7 @@ def register_sales(app, frontend):
     for suffix in _MOBILE_ASSETS:
         app.router.add_get(MOBILE + suffix, mobile_asset)
     app.router.add_get(API + "/restaurants", restaurants)
+    app.router.add_post(API + "/home-preview", home_preview)
     app.router.add_post(API + "/{operation:overview|plans|rating}", report)
     app.router.add_get(ANDROID_API + "/restaurants", android_restaurants)
     app.router.add_post(ANDROID_API + "/{operation:overview|plans|rating}", android_report)

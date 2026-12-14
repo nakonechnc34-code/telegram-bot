@@ -1,0 +1,9 @@
+#medbooks{padding-bottom:max(20px,env(safe-area-inset-bottom))}
+#medbooks h1{font-size:clamp(22px,6vw,27px);margin:8px 0 14px}
+#medbooks h2,#medbooks h3,#medbooks p{overflow-wrap:anywhere}
+#contents{display:grid;gap:10px}
+#contents article{background:#fff;border:1px solid #e5e3e8;border-radius:15px;padding:12px}
+#contents p{color:#5d5866;margin:6px 0 0}
+#contents label{display:block;color:#554d5a;margin:10px 0;font-size:14px}
+#contents input{display:block;max-width:100%;width:100%;min-height:44px;background:#fff;color:#252233;border:1px solid #dedbe2;border-radius:10px;padding:8px;font:inherit}
+#contents .staff-action{justify-self:start;max-width:100%;text-align:left}

@@ -1,5 +1,6 @@
 """Opt-in corporate portal; primary entry has a separate rollout switch."""
 import os
+from routes.mobile_medbooks import capability as medbooks_capability, register_pwa_medbooks
 from pathlib import Path
 
 from aiohttp import web
@@ -161,6 +162,8 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
                 mobile_link = {"control_mobile": "/control/mobile"}
         if mobile:
             connected.pop("admin", None)
+            if primary and medbooks_capability(user):
+                connected["medbooks"] = "/mobile/medbooks"
         return web.json_response({
             "name": user.get("full_name") or "",
             "position": user.get("position") or "",
@@ -196,6 +199,7 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
     app.router.add_get("/api/portal/mobile/workspace", workspace, allow_head=False)
     app.router.add_get("/api/portal/workdesk/events", workdesk_events, allow_head=False)
     register_portal_session_routes(app)
+    register_pwa_medbooks(app, directory, primary_enabled)
     register_academy(app, directory, module_allowed, upload_dir)
     register_orders(app, directory, orders_allowed)
     register_staff(app, directory, module_allowed, upload_dir)

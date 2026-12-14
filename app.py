@@ -239,6 +239,7 @@ def run_migrations():
                 cur.execute((migrations / "060_procurement_territory_matrix.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "061_procurement_order_cancellation.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "062_procurement_replacement_orders.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "063_mobile_medbooks_audit.sql").read_text(encoding="utf-8"))
                 cur.execute("SELECT 1 FROM users LIMIT 1")
                 if cur.fetchone() is None:
                     if not config.LOGIN_RE.fullmatch(config.ADMIN_LOGIN):
@@ -323,6 +324,11 @@ async def security_headers_middleware(request, handler):
     if request.path in ("/control/operational", "/orders", "/orders/", "/portal-pilot/orders"):
         csp = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; "
                "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self';")
+        response.headers["Referrer-Policy"] = "no-referrer"
+    if request.path == "/mobile/medbooks":
+        csp = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+               "frame-ancestors 'none'; base-uri 'none'; form-action 'none';")
+    if request.path == "/mobile/medbooks" or "/mobile/medbooks/" in request.path or "/native/v1/medbooks/" in request.path:
         response.headers["Referrer-Policy"] = "no-referrer"
     if request.path == "/telegram/reminders":
         # Telegram Web may embed the Mini App. Only this public shell allows those origins.

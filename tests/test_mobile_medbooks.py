@@ -1,0 +1,152 @@
+"""Role/HTTP gates; optional real PostgreSQL synthetic writes and scope."""
+import asyncio
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from routes import mobile_medbooks as mod
+from tests.test_workspace_postgres import workspace_db
+
+
+def user(position="Специалист по стандартам", **more):
+    return {"user_id":42, "position":position, "login":"abc42",
+            "permissions":{"mobile_medbooks_network": True}, **more}
+
+
+@pytest.mark.parametrize("role,admin,perms,expected",[
+    ("Специалист по стандартам",True,{"mobile_medbooks_network":True},"network_edit"),
+    ("Специалист по стандартам",False,{"control_view_all":True,"medbook_edit":True},None),
+    ("Специалист по стандартам",False,{"mobile_medbooks_network":"true"},None),
+    ("Территориальный управляющий",True,{},"territory_read"),
+    ("HR",True,{},"network_read"),
+    ("Руководитель проекта",True,{},"network_read"),
+    ("Администратор",True,{"medbook_edit":True},"network_read"),
+    ("Администратор",True,{"admin_access":True},None),
+    ("Территориальный помощник",False,{},None),
+    ("Аудитор",True,{"medbook_edit":True},None),
+    ("Тайный гость",True,{"medbook_edit":True},None),
+    ("Сотрудник",True,{"medbook_edit":True},None),
+    ("Управляющий сменой",True,{"medbook_edit":True},None),
+])
+def test_role(monkeypatch,role,admin,perms,expected):
+    monkeypatch.setenv("WOKKER_MOBILE_MEDBOOKS_ENABLED","1")
+    assert mod.capability(user(role,is_admin=admin,permissions=perms))==expected
+    assert mod.capability(user(role,is_admin=admin,permissions=perms,is_fired=True)) is None
+
+
+def req(body,op="get",length=30):
+    return SimpleNamespace(content_type="application/json",content_length=length,
+        json=AsyncMock(return_value=body),match_info={"operation":op})
+
+
+def test_api_gate_does_not_query_book_when_closed(monkeypatch):
+    monkeypatch.delenv("WOKKER_MOBILE_MEDBOOKS_ENABLED",raising=False)
+    never=AsyncMock(side_effect=AssertionError("Must not query"))
+    monkeypatch.setattr(mod,"_run",never)
+    denied=asyncio.run(mod.serve(req({"id":4}), user()))
+    assert denied.status==404 and "no-store" in denied.headers["Cache-Control"]
+    monkeypatch.setenv("WOKKER_MOBILE_MEDBOOKS_ENABLED","1")
+    assert asyncio.run(mod.serve(req({"id":4}),user("Сотрудник"))).status==403
+    assert asyncio.run(mod.serve(req({},length=1025),user())).status==400
+    assert never.await_count==0
+
+
+def test_service_writes_only_one_key_and_logs_metadata(workspace_db,monkeypatch):
+    monkeypatch.setenv("WOKKER_MOBILE_MEDBOOKS_ENABLED","1")
+    monkeypatch.setattr(mod,"get_conn",workspace_db)
+    monkeypatch.setattr(mod,"_read_medbook_refs",lambda cur: ([{"id":10,"name":"Демо осмотр","validity_months":12}],[],[]))
+    with workspace_db() as db, db.cursor() as cur:
+        sql = (Path(__file__).parents[1] / "database/063_mobile_medbooks_audit.sql").read_text()
+        cur.execute(sql)
+        cur.execute(sql)   # controlled replay
+        cur.execute("CREATE TABLE medbook_doctors (id integer PRIMARY KEY); INSERT INTO medbook_doctors VALUES (10)")
+        cur.execute("""ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS force_status text;
+            INSERT INTO restaurants(key,name,territory_manager_id,force_status) VALUES('closed','Demo C',42,'closed');
+            INSERT INTO users(user_id,full_name,position,restaurant_key,login,is_admin,is_super_admin,
+              is_fired,permissions,medbook,citizenship_id) VALUES
+              (42,'CI TU','Территориальный управляющий','a','aaa42',true,false,false,'{}','{}',NULL),
+              (43,'CI Specialist','Специалист по стандартам','a','aaa43',true,false,false,
+                '{"mobile_medbooks_network":true}','{}',NULL),
+              (44,'CI HR','HR','a','aaa44',true,false,false,'{}','{}',NULL),
+              (45,'CI closed worker','Повар','closed','aaa45',false,false,false,'{}','{}',NULL);
+            UPDATE users SET medbook='{"doctors":{"10":"07.06.2026","86":"08.06.2026"},"vaccines":{"2":"09.06.2026"}}'
+            WHERE user_id=5;""")
+    assert [i["id"] for i in mod.execute(42,"list",{})[1]["items"]]==[4]
+    assert [i["id"] for i in mod.execute(43,"list",{})[1]["items"]]==[4,5]
+    assert [i["id"] for i in mod.execute(44,"list",{})[1]["items"]]==[4,5]
+    for uid in (6,7,45,999):
+        assert mod.execute(43,"get",{"id":uid})[0]==404
+    assert mod.execute(42,"get",{"id":5})[0]==404
+    assert mod.execute(44,"get",{"id":5})[1]["editable"] is False
+    assert mod.execute(43,"get",{"id":5})[1]["entries"][0]["date"]=="2026-06-07"
+    change={"id":5,"section":"doctors","reference":10,"expected":"2026-06-07","date":"2026-06-08"}
+    for uid in (42,44):
+        assert mod.execute(uid,"date",change)[0]==403
+    for extra,code in [({"reference":86},404),({"section":"files"},400),({"expected":"2026-06-06"},409),({"date":"2026-02-31"},400)]:
+        assert mod.execute(43,"date",{**change,**extra})[0]==code
+    assert mod.execute(43,"date",change)[0]==200
+    assert mod.execute(43,"date",change)[0]==200
+    with workspace_db() as db,db.cursor() as cur:
+        cur.execute("SELECT medbook FROM users WHERE user_id=5")
+        assert cur.fetchone()[0]=={"doctors":{"10":"08.06.2026","86":"08.06.2026"},"vaccines":{"2":"09.06.2026"}}
+        cur.execute("SELECT actor_user_id,target_user_id FROM mobile_medbook_audit")
+        assert cur.fetchall()==[(43,5)]
+        cur.execute("SELECT count(*) FROM admin_audit")
+        assert cur.fetchone()[0]==0
+        cur.execute("UPDATE users SET permissions='{}' WHERE user_id=43")
+    assert mod.execute(43,"date",change)[0]==403
+
+
+def test_http_entry_points_reject_wrong_credentials_origin_and_host(monkeypatch):
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+    from routes import portal_session, wokker_native
+    from utils import wokker_native_token
+    import time
+
+    monkeypatch.setenv("WOKKER_MOBILE_MEDBOOKS_ENABLED","1")
+    monkeypatch.setenv("WOKKER_PORTAL_SESSION_SECRET","ab"*32)
+    monkeypatch.setenv("WOKKER_NATIVE_ANDROID_SESSION_SECRET","cd"*32)
+    monkeypatch.setenv("WOKKER_NATIVE_ANDROID_ENABLED","1")
+    monkeypatch.setenv("WOKKER_NATIVE_ANDROID_ALL_STAFF","1")
+    actor = user()
+    monkeypatch.setattr(portal_session,"_sync_get_session_user",lambda key: actor["user_id"] if key else None)
+    monkeypatch.setattr(portal_session,"_sync_get_user",lambda uid: actor)
+    monkeypatch.setattr(wokker_native,"_sync_get_session_user",lambda key: actor["user_id"] if key else None)
+    monkeypatch.setattr(wokker_native,"_sync_get_user",lambda uid: actor)
+    seen=[]
+    def execute(uid,op,body):
+        seen.append((uid,op,body))
+        return 200,{"items":[]}
+    monkeypatch.setattr(mod,"execute",execute)
+    app=web.Application()
+    mod.register_pwa_medbooks(app,Path(__file__).parents[1]/"frontend",portal_session.is_portal_host)
+    wokker_native.register_wokker_native(app)
+    site={"Host":portal_session.PORTAL_HOST,"Origin":portal_session.PORTAL_ORIGIN}
+    marked = portal_session.PORTAL_COOKIE_NAME+"=m."+"a"*43
+    plain = portal_session.PORTAL_COOKIE_NAME+"="+"a"*43
+    token = wokker_native_token.issue(int(time.time()))
+    pwa="/api/portal/employee/mobile/medbooks/list"
+    native="/api/wokker/native/v1/medbooks/list"
+    async def visit():
+        async with TestClient(TestServer(app)) as client:
+            for uri,h,status in [
+                (pwa,{**site,"Cookie":marked},200),
+                (pwa,{**site,"Cookie":plain},401),
+                (pwa,{**site,"Cookie":marked,"Origin":"https://external.invalid"},401),
+                (pwa,{**site,"Cookie":marked,"Sec-Fetch-Site":"cross-site"},401),
+                (pwa,{**site,"Authorization":"Bearer "+token},401),
+                (pwa,{**site,"Host":"external.invalid","Cookie":marked},401),
+                (native,{**site,"Authorization":"Bearer "+token},200),
+                (native,{**site,"Cookie":marked},401),
+                (native,{**site,"Host":"external.invalid","Authorization":"Bearer "+token},404),
+            ]:
+                async with client.post(uri,json={},headers=h) as r:
+                    assert r.status==status
+                    assert "no-store" in r.headers["Cache-Control"]
+            async with client.post(native.replace("list","upload"),json={},headers=site) as r:
+                assert r.status==404
+    asyncio.run(visit())
+    assert seen==[(42,"list",{}),(42,"list",{})]

@@ -76,6 +76,11 @@ def test_mobile_app_single_session_and_admin_denial(monkeypatch):
             response = await client.post("/api/portal/mobile/login",
                                          headers={**headers(), "Origin": "https://invalid.example"}, json=credentials)
             assert response.status == 403
+            response = await client.post("/api/portal/mobile/login", headers=headers(),
+                                         json={"login": "emp01", "password": "wrong synthetic password"})
+            assert response.status == 401
+            assert portal.PORTAL_COOKIE_NAME not in response.cookies
+            assert await bootstrap(client, "") is None
             response = await client.post("/api/portal/mobile/login", headers=headers(), json=credentials)
             assert response.status == 200
             mobile = response.cookies[portal.PORTAL_COOKIE_NAME]

@@ -1,4 +1,12 @@
 "use strict";
+// This selector is only a cosmetic choice for the unsigned iPhone layout.
+if (/\b(?:iPhone|iPod)\b/i.test(navigator.userAgent)) {
+  document.documentElement.dataset.portalIphoneEntry = "";
+  for (const [field, title] of [["username", "Логин"], ["password", "Пароль"]]) {
+    const label = document.querySelector('#entry label[for="' + field + '"]');
+    if (label) label.textContent = title;
+  }
+}
 // This affects layout only. The Android Wokker wrapper applies system insets in its native parent.
 if (/\bAndroid\b[^)]*;\s*wv\b/i.test(navigator.userAgent)) {
   document.documentElement.dataset.portalNative = "";

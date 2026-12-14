@@ -153,3 +153,91 @@ a.tile .sales-preview.pending{background:
   .wordmark h1{font-size:1.48rem}
   .wordmark p{font-size:.8rem}
 }
+
+/* The approved light iPhone entry. Outside this login the existing portal is unchanged. */
+.entry-emblem-frame{display:none}
+.entry-field{display:contents}
+:root[data-portal-iphone-entry]:not([data-portal-native]):has(.wrap>#entry:not([hidden])){
+  background-color:#fdfbfc;
+  background-image:
+    radial-gradient(circle at 13px 18px,#d9bdc566 0 .8px,transparent 1.5px),
+    radial-gradient(circle at 39px 39px,#d8bac54f 0 .7px,transparent 1.35px),
+    radial-gradient(circle at 80px 51px,#d5b5c05c 0 .9px,transparent 1.45px),
+    radial-gradient(circle at 63px 22px,#cdaab747 0 .7px,transparent 1.3px),
+    radial-gradient(circle at 49px 70px,#d7b6c25c 0 1px,transparent 1.6px),
+    radial-gradient(circle at 8px 58px,#dec4cb59 0 .65px,transparent 1.4px),
+    radial-gradient(circle at 96px 76px,#d2acba4c 0 .75px,transparent 1.45px),
+    radial-gradient(circle at 27px 86px,#d2acba55 0 .7px,transparent 1.45px),
+    linear-gradient(180deg,#fefdfd,#fcf8f9);
+  background-size:104px 93px,104px 93px,104px 93px,104px 93px,104px 93px,104px 93px,104px 93px,104px 93px,100% 100%;
+}
+:root[data-portal-iphone-entry]:not([data-portal-native]) .wrap:has(>#entry:not([hidden])){
+  --entry-width:clamp(240px,73.5vw,294px);
+  padding-top:max(calc(var(--safe-top) + 32px),clamp(64px,15svh,132px));
+  padding-bottom:calc(30px + var(--safe-bottom));
+}
+:root[data-portal-iphone-entry]:not([data-portal-native]) #entry{
+  --entry-ink:#231d20;--entry-accent:#ac2544;--entry-border:#e9dde0;
+  margin:0 auto;width:min(100%,var(--entry-width,294px));color:var(--entry-ink);animation:none
+}
+:root[data-portal-iphone-entry]:not([data-portal-native]) #entry .brand{
+  display:grid;justify-items:center;gap:15px;margin:0 0 28px;text-align:center
+}
+:root[data-portal-iphone-entry]:not([data-portal-native]) #entry .brand img{display:none}
+:root[data-portal-iphone-entry]:not([data-portal-native]) #entry .entry-emblem-frame{
+  display:grid;place-items:center;inline-size:88px;block-size:88px;border-radius:50%;
+  color:#b12042;background:radial-gradient(circle,#fff 51%,#fcf1f3 53%,#f7e3e7 77%,#fdf7f9 100%);
+  border:1px solid #f3e5e9;box-shadow:0 4px 16px #a84c6012
+}
+:root[data-portal-iphone-entry]:not([data-portal-native]) #entry .entry-emblem{
+  display:block;inline-size:59px;block-size:59px
+}
+:root[data-portal-iphone-entry]:not([data-portal-native]) #entry .brand strong{
+  display:block;font-size:2.43rem;font-weight:790;letter-spacing:-.04em;line-height:1.04
+}
+:root[data-portal-iphone-entry]:not([data-portal-native]) #entry .brand small{
+  margin-top:7px;font-size:.81rem;line-height:1.3;color:#665a61
+}
+:root[data-portal-iphone-entry]:not([data-portal-native]) #entry .card{
+  padding:0;background:transparent;border:0;border-radius:0;box-shadow:none
+}
+:root[data-portal-iphone-entry]:not([data-portal-native]) #entry h1{
+  font-size:1.03rem;font-weight:750;line-height:1.27;margin:0 0 15px;letter-spacing:-.014em
+}
+:root[data-portal-iphone-entry]:not([data-portal-native]) #entry .entry-field{
+  display:block;position:relative;margin:0 0 12px
+}
+:root[data-portal-iphone-entry]:not([data-portal-native]) #entry label{
+  display:block;position:absolute;inset:auto auto auto 13px;top:50%;z-index:1;transform:translateY(-50%);
+  color:#62585e;font-size:1rem;font-weight:450;line-height:1.02;cursor:text
+}
+:root[data-portal-iphone-entry]:not([data-portal-native]) #entry .entry-field:focus-within label,
+:root[data-portal-iphone-entry]:not([data-portal-native]) #entry .entry-field:has(input:not(:placeholder-shown)) label{
+  top:7px;transform:none;font-size:max(11px,.73rem);line-height:1.1;color:#654d57;font-weight:600
+}
+:root[data-portal-iphone-entry]:not([data-portal-native]) #entry input{
+  display:block;width:100%;margin:0;min-height:53px;padding:max(20px,calc(.75rem + 11px)) 12px 6px;
+  font-size:max(16px,1rem);line-height:1.29;color:var(--entry-ink);
+  background:#fff;border:1px solid var(--entry-border);border-radius:12px;
+}
+:root[data-portal-iphone-entry]:not([data-portal-native]) #entry input:focus{
+  border-color:#ae3955;outline:2px solid #ae3955;outline-offset:1px
+}
+:root[data-portal-iphone-entry]:not([data-portal-native]) #entry .primary{
+  min-height:49px;margin-top:8px;font-size:1rem;border-radius:12px;
+  background:linear-gradient(90deg,#ac2643,#b72e4b);color:white;box-shadow:0 4px 12px #a92c441c
+}
+:root[data-portal-iphone-entry]:not([data-portal-native]) #entry .primary:active{transform:none;background:#9c1e39}
+:root[data-portal-iphone-entry]:not([data-portal-native]) .wrap:has(>#entry:not([hidden])) >#status:not(:empty){
+  width:min(100%,var(--entry-width));margin:12px auto 0;padding:9px 10px;
+  color:#8d2641;background:#fff2f5;border:1px solid #f2dce4;border-radius:10px;font-size:.9rem
+}
+@media (max-height:590px){
+  :root[data-portal-iphone-entry]:not([data-portal-native]) .wrap:has(>#entry:not([hidden])){
+    padding-top:max(calc(var(--safe-top) + 12px),clamp(20px,7svh,55px))
+  }
+  :root[data-portal-iphone-entry]:not([data-portal-native]) #entry .brand{gap:8px;margin-bottom:16px}
+  :root[data-portal-iphone-entry]:not([data-portal-native]) #entry .brand strong{font-size:1.99rem}
+  :root[data-portal-iphone-entry]:not([data-portal-native]) #entry .entry-emblem-frame{inline-size:64px;block-size:64px}
+  :root[data-portal-iphone-entry]:not([data-portal-native]) #entry .entry-emblem{inline-size:43px;block-size:43px}
+}

@@ -72,6 +72,7 @@ test('portal mobile Control opens the working audit without a second password or
      if(action==='me')return route.fulfill({json:{full_name:'Тестовый владелец',client_kind:'mobile',
        mystery_guest:false,can_assign:true,can_self_start:true}});
      if(action==='checks')return route.fulfill({json:{checks:[]}});
+     if(action==='tasks')return route.fulfill({json:{tasks:[],user_id:1}});
      if(action==='checks/self-catalog')return route.fulfill({json:{
        restaurants:[{key:'test',name:'Тестовый ресторан'}],
        templates:[{id:2,version:1,title:definition.title,question_count:1}]

@@ -1232,6 +1232,8 @@ def test_portal_mobile_owner_runs_control_without_legacy_password(monkeypatch):
                     cid = started["check"]["id"]
                     assert await conn.fetchval("SELECT self_started_by FROM control_checks WHERE id=$1",cid)==uid
                     assert (await call("checks/self-start",payload))["check"]["id"]==cid
+                    # The portal bridge has not created any legacy bearer sessions.
+                    assert await conn.fetchval("SELECT count(*) FROM control_sessions WHERE user_id=$1",uid)==1
                     await conn.execute("UPDATE users SET is_super_admin=FALSE,position='Сотрудник',permissions='{}' WHERE user_id=$1",uid)
                     await call("me",{},403)
                     await call("checks/draft",{"id":cid},403)
@@ -1260,7 +1262,8 @@ def test_portal_mobile_owner_runs_control_without_legacy_password(monkeypatch):
                     assert (await client.post("/api/portal/logout",headers=portal,json={})).status==200
                     await call("me",{},403)
                     await call("checks/self-start",payload,403)
-                    assert await conn.fetchval("SELECT count(*) FROM control_sessions WHERE user_id=$1",uid)==1
+                    # The existing role-update trigger revokes even the original desktop fixture.
+                    assert await conn.fetchval("SELECT count(*) FROM control_sessions WHERE user_id=$1",uid)==0
         finally:
             await tx.rollback()
             await conn.close()

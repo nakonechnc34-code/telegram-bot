@@ -13,16 +13,20 @@ const clients = [
 for(const actor of clients) test('Мобильные медкнижки: ' + actor.role, async ({browser}) => {
   const ctx=await browser.newContext({viewport:{width:actor.width,height:844},serviceWorkers:'block',
     isMobile:true,hasTouch:true,deviceScaleFactor:1,locale:"ru-RU"});
-  const page=await ctx.newPage(), requests=[];
-  let date='2026-06-07';
+  const page=await ctx.newPage(), requests=[], homeReads=[];
+  let date='2026-06-07', workspaceReads=0;
+  const grants={...(!actor.editable?{staff:'/employer'}:{}),medbooks:'/mobile/medbooks'};
   const persons=[{id:1,name:'Сотрудник 01',restaurant:'Демо А',status:'expiring'}];
   if(actor.siteB)persons.push({id:2,name:'Сотрудник 02',restaurant:'Демо Б',status:'ok'});
   await page.route('**/*',async r=>{
     const url=new URL(r.request().url()), pathname=url.pathname;
     if(url.origin!==origin) return r.abort();
+    if(pathname.startsWith('/api/'))homeReads.push(pathname);
     const json=data=>r.fulfill({json:data,headers:{'Cache-Control':'no-store'}});
-    if(pathname==='/api/portal/mobile/workspace')return json({name:'Демо вход',
-      position:actor.position,workdesk_role:actor.role,connected_modules:{staff:'/employer',medbooks:'/mobile/medbooks'}});
+    if(pathname==='/api/portal/mobile/workspace'){
+      workspaceReads++;
+      return json({name:'Демо вход',position:actor.position,workdesk_role:actor.role,connected_modules:grants});
+    }
     if(pathname==='/api/portal/employee/workdesk')return json({profile:true});
     if(pathname==='/api/portal/employee/mobile/news')return json({items:[]});
     if(pathname===prefix+'list'){
@@ -54,7 +58,16 @@ for(const actor of clients) test('Мобильные медкнижки: ' + act
       '/portal-medbooks.css':'portal-medbooks.css','/portal-medbooks.js':'portal-medbooks.js'};
     const file=names[pathname];if(!file)return r.fulfill({status:404,body:''});
     const ext=path.extname(file), contentType={'.html':'text/html','.js':'application/javascript','.css':'text/css'}[ext];
-    return r.fulfill({contentType,body:await fs.readFile(path.join(frontend,file),'utf8')});
+    let body=await fs.readFile(path.join(frontend,file),'utf8');
+    // Fresh document grants on iPhone, with no identity, date or medical data.
+    // Keep the territory scenario on the original workspace API fallback.
+    if(pathname==='/mobile' && actor.editable){
+      const boot=JSON.stringify({workdesk_role:'other',connected_modules:grants,kitchen_schedule_preview:false})
+        .replace(/&/g,'&amp;').replace(/"/g,'&quot;');
+      body=body.replace('<meta name="wokker-mobile-boot" content="">',
+        '<meta name="wokker-mobile-boot" content="'+boot+'">');
+    }
+    return r.fulfill({contentType,body,headers:{'Cache-Control':'no-store'}});
   });
   const shot=async label=>{if(photos){await fs.mkdir(photos,{recursive:true});await page.screenshot({path:path.join(photos,actor.role+'-'+label+'.png'),fullPage:true});}};
   try{
@@ -62,6 +75,8 @@ for(const actor of clients) test('Мобильные медкнижки: ' + act
     const tile=page.getByRole('link',{name:'Медкнижки',exact:true});
     await expect(tile).toBeVisible();
     await expect(tile).toHaveText('Медкнижки');
+    expect(workspaceReads).toBe(actor.editable?0:1);
+    if(actor.editable)expect(homeReads).toEqual([]);
     await expect(page.getByText('Сотрудник 01',{exact:true})).toHaveCount(0);
     await expect(page.getByText('07.06.2026',{exact:true})).toHaveCount(0);
     expect(requests).toEqual([]);

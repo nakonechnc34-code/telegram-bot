@@ -144,6 +144,7 @@ a.tile .sales-preview.pending{background:
   .sales-preview svg{height:45px}
   .sales-preview svg circle{transform-box:fill-box;transform-origin:center;transform:scaleX(.34)}
   .dock a{font-size:.74rem;min-height:58px}
+  .dock a[data-module=restaurants]{flex-grow:1.16}
   .top{margin-bottom:14px}
   .wordmark h1{font-size:1.48rem}
   .wordmark p{font-size:.8rem}

@@ -150,6 +150,9 @@ for(const width of [320,390])test('live portal amount, closed comparison and per
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(width);
   const orders=page.getByRole('link',{name:'Заказы',exact:true});
   const control=page.getByRole('link',{name:'Wokker Control',exact:true});
+  await page.locator('#sections').evaluate(async el=>{
+    await Promise.all(el.closest('section').getAnimations().map(anim=>anim.finished));
+  });
   const positions=await page.evaluate(()=>{
     const rect=q=>document.querySelector(q).getBoundingClientRect().toJSON();
     return {hero:rect('#home-today'),sales:rect('a[data-module=sales]'),chart:rect('#home-today svg'),

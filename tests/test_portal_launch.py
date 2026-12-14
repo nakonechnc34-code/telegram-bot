@@ -59,12 +59,12 @@ def test_portal_document_launch_lifecycle(monkeypatch):
                 assert response.headers["Location"] == session.PORTAL_ORIGIN + "/"
 
             for path in launch.DESTINATIONS:
-                opened = await open_(path)
+                opened = await open_(path, mobile if path == "/mobile/control" else desktop)
                 assert opened.status == 303 and opened.headers["Location"] == path
                 ticket = opened.cookies[launch._COOKIE]
                 assert ticket["secure"] and ticket["httponly"] and ticket["samesite"] == "Strict"
                 assert ticket["path"] == "/" and ticket["max-age"] == str(launch._TICKET_TTL)
-                result = await get(path, desktop, ticket.value)
+                result = await get(path, mobile if path == "/mobile/control" else desktop, ticket.value)
                 assert result.status == 200 and await result.text() == "original launch"
                 assert result.cookies[launch._COOKIE]["max-age"] == "0"
                 assert session.PORTAL_COOKIE_NAME not in result.cookies

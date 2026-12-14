@@ -64,7 +64,14 @@ function reportActions(root,report,opts){
   if(!current())return;
   try{
    if(opts.mobile){
-    downloadNative(report.id,opts.token,opts.kind||'mobile',current);
+    if(opts.portalContext){
+     const id=reportId(report.id),form=document.createElement('form');
+     form.method='POST';form.action='/api/control/checks/operational/download';form.hidden=true;
+     for(const [name,value] of Object.entries({id,kind:'control-mobile',session_hint:opts.portalContext})){
+      const field=document.createElement('input');field.type='hidden';field.name=name;field.value=value;form.append(field);
+     }
+     document.body.append(form);try{form.submit()}finally{setTimeout(()=>form.remove(),1000)}
+    }else downloadNative(report.id,opts.token,opts.kind||'mobile',current);
     notice.textContent='Запрошено скачивание PDF.';
    }else{
     notice.textContent='Формирование PDF…';

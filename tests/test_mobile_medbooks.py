@@ -74,7 +74,9 @@ def test_service_writes_only_one_key_and_logs_metadata(workspace_db,monkeypatch)
             UPDATE users SET medbook='{"doctors":{"10":"07.06.2026","86":"08.06.2026"},"vaccines":{"2":"09.06.2026"}}'
             WHERE user_id=5;""")
     assert [i["id"] for i in mod.execute(42,"list",{})[1]["items"]]==[4]
-    assert [i["id"] for i in mod.execute(43,"list",{})[1]["items"]]==[4,5]
+    network=mod.execute(43,"list",{})[1]["items"]
+    assert [i["id"] for i in network]==[4,5]
+    assert all(set(row)=={"id","name","restaurant","status"} for row in network)
     assert [i["id"] for i in mod.execute(44,"list",{})[1]["items"]]==[4,5]
     for uid in (6,7,45,999):
         assert mod.execute(43,"get",{"id":uid})[0]==404
@@ -146,8 +148,15 @@ def test_http_entry_points_reject_wrong_credentials_origin_and_host(monkeypatch)
                 async with client.post(uri,json={},headers=h) as r:
                     assert r.status==status
                     assert "no-store" in r.headers["Cache-Control"]
-            async with client.post(native.replace("list","upload"),json={},headers=site) as r:
-                assert r.status==404
+            # No file operation is wired even with a valid privileged session.
+            for path, headers in ((pwa, {**site, "Cookie": marked}),
+                                  (native, {**site, "Authorization": "Bearer " + token})):
+                for operation in ("upload", "download", "delete", "attachments"):
+                    file_path = path.removesuffix("list") + operation
+                    async with client.post(file_path, data=b"synthetic-file", headers=headers) as r:
+                        assert r.status == 404
+                    async with client.get(file_path + "/1", headers=headers) as r:
+                        assert r.status == 404
     asyncio.run(visit())
     assert seen==[(42,"list",{}),(42,"list",{})]
 

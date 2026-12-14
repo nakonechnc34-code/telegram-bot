@@ -11,12 +11,14 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
 import java.util.function.IntConsumer;
 
 /** Native, volatile medical view. No API content survives closing the view. */
 final class MedbooksScreen {
     interface Result { void accept(JSONObject data) throws Exception; }
     interface Endpoint { void request(NativeHttp.Route route, JSONObject input, Result okay, IntConsumer error); }
+    private static final DateTimeFormatter RUSSIAN_DATE=DateTimeFormatter.ofPattern("dd.MM.uuuu");
     private final Activity host;
     private final Endpoint endpoint;
     private final Runnable leave;
@@ -119,7 +121,7 @@ final class MedbooksScreen {
                 LinearLayout c=card();String key=item.optString("section");
                 add(c,text(section(key)+": "+item.getString("label"),15),0);
                 String date=item.isNull("date")?null:item.getString("date");
-                add(c,text((date==null?"Дата не внесена":date)+" · "+label(item.optString("status")),13),5);
+                add(c,text((date==null?"Дата не внесена":LocalDate.parse(date).format(RUSSIAN_DATE))+" · "+label(item.optString("status")),13),5);
                 if(data.optBoolean("editable"))add(c,btn("Внести дату",()->choose(id,item,date,ver)),8);
             }
             add(body,text("Загрузка документов пока недоступна.",13),11);

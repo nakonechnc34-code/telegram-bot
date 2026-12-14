@@ -182,6 +182,12 @@ async def portal_control_user(request):
 
 async def control_user(request, *, session_digest=None):
     if "X-Wokker-Portal" in request.headers:
+        from routes.portal_control_mobile import API_HEADER, CONTEXT_HEADER, bound_user
+        if request.headers.getall("X-Wokker-Portal", []) == [API_HEADER]:
+            context = request.headers.getall(CONTEXT_HEADER, [])
+            if session_digest is not None or request.path not in MOBILE_PATHS or len(context) != 1:
+                return None
+            return await bound_user(request, context[0])
         if session_digest is not None:
             return None
         return await portal_control_user(request)
@@ -888,13 +894,30 @@ async def operational_report(request):
     native = request.path.endswith("/download")
     pdf = native or request.path.endswith("/pdf")
     if native:
-        digest, kind, cid = await native_pdf_session(request)
-        if not digest:
-            return web.json_response({"error": "forbidden"}, status=403, headers=NO_STORE)
-        user = await control_user(request, session_digest=digest)
-        if user and user.get("control_client_kind") != kind:
-            user = None
-        body = {"id": cid}
+        from routes.portal_control_mobile import API_HEADER, bound_user
+        form = None
+        if request.content_type == "application/x-www-form-urlencoded" and 0 < (request.content_length or 0) <= 1024:
+            try:
+                form = await request.post()
+            except (ValueError, TypeError):
+                return report_error("forbidden", 403)
+        if form is not None and form.get("kind") == API_HEADER:
+            if (set(form) != {"id", "kind", "session_hint"} or len(form) != 3
+                    or form.getall("kind") != [API_HEADER]):
+                return report_error("forbidden", 403)
+            user = await bound_user(request, form["session_hint"])
+            try:
+                body = {"id": receipt_id(form["id"])}
+            except (ValueError, TypeError):
+                return report_error("invalid_id", 400)
+        else:
+            digest, kind, cid = await native_pdf_session(request)
+            if not digest:
+                return web.json_response({"error": "forbidden"}, status=403, headers=NO_STORE)
+            user = await control_user(request, session_digest=digest)
+            if user and user.get("control_client_kind") != kind:
+                user = None
+            body = {"id": cid}
     else:
         user = await control_user(request)
     if not user:
@@ -3191,6 +3214,8 @@ async def self_start_check(request):
             # current authorization before inserting any check.
             actor=await conn.fetchrow("SELECT * FROM users WHERE user_id=$1 FOR UPDATE",user["user_id"])
             if not actor:
+                return report_error("forbidden",403)
+            if user.get("control_portal_bound") and actor["is_super_admin"] is not True:
                 return report_error("forbidden",403)
             user=dict(actor,control_client_kind=user["control_client_kind"])
             if not can_self_start(user):

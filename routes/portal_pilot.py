@@ -9,6 +9,9 @@ from routes.portal_access import role_for
 from routes.portal_academy import PREFIX as ACADEMY_PATH, register_academy
 from routes.portal_control import PREFIX as CONTROL_PATH, control_scope, register_control
 from routes.portal_orders import PREFIX as ORDERS_PATH, orders_role_allowed, register_orders
+from routes.portal_control_mobile import (
+    PATH as CONTROL_MOBILE_PORTAL_PATH, allowed as control_mobile_portal_allowed, register_portal_control_mobile,
+)
 from routes.portal_sales import PREFIX as SALES_PATH, register_sales, sales_allowed
 from routes.portal_schedule import PREFIX as SCHEDULE_PATH, register_schedule, schedule_allowed, primary_shift_manager
 from routes.portal_timesheet import PREFIX as TIMESHEET_PATH, register_timesheet
@@ -159,7 +162,9 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
             from routes.portal_original import original_links
             connected = original_links(user, connected)
             if "control" in modules and control_allowed(user) and not is_mystery_guest(user):
-                mobile_link = {"control_mobile": "/control/mobile"}
+                mobile_link = {"control_mobile": (
+                    CONTROL_MOBILE_PORTAL_PATH if mobile and control_mobile_portal_allowed(user) else "/control/mobile"
+                )}
         if mobile:
             connected.pop("admin", None)
             if primary and medbooks_capability(user):
@@ -204,6 +209,7 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None):
     register_orders(app, directory, orders_allowed)
     register_staff(app, directory, module_allowed, upload_dir)
     register_control(app, directory)
+    register_portal_control_mobile(app, directory)
     register_sales(app, directory)
     register_schedule(app, directory)
     register_timesheet(app, directory)

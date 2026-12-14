@@ -1,0 +1,83 @@
+const {test, expect} = require('@playwright/test');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const frontend = path.resolve(__dirname, '../../frontend');
+const origin = 'https://medbooks-fixture.invalid';
+const prefix = '/api/portal/employee/mobile/medbooks/';
+const photos = process.env.MEDBOOKS_SCREENSHOT_DIR;
+const clients = [
+  {role:'specialist', width:390, editable:true, siteB:true, position:'Специалист по стандартам'},
+  {role:'territory', width:320, editable:false, siteB:false, position:'Территориальный управляющий'},
+];
+
+for(const actor of clients) test('Мобильные медкнижки: ' + actor.role, async ({browser}) => {
+  const ctx=await browser.newContext({viewport:{width:actor.width,height:844},serviceWorkers:'block',
+    isMobile:true,hasTouch:true,deviceScaleFactor:1,locale:"ru-RU"});
+  const page=await ctx.newPage(), requests=[];
+  let date='2026-06-07';
+  const persons=[{id:1,name:'Сотрудник 01',restaurant:'Демо А',status:'expiring'}];
+  if(actor.siteB)persons.push({id:2,name:'Сотрудник 02',restaurant:'Демо Б',status:'ok'});
+  await page.route('**/*',async r=>{
+    const url=new URL(r.request().url()), pathname=url.pathname;
+    if(url.origin!==origin) return r.abort();
+    const json=data=>r.fulfill({json:data,headers:{'Cache-Control':'no-store'}});
+    if(pathname==='/api/portal/mobile/workspace')return json({name:'Демо вход',
+      position:actor.position,workdesk_role:actor.role,connected_modules:{staff:'/employer',medbooks:'/mobile/medbooks'}});
+    if(pathname==='/api/portal/employee/workdesk')return json({profile:true});
+    if(pathname==='/api/portal/employee/mobile/news')return json({items:[]});
+    if(pathname===prefix+'list'){requests.push('list');return json({items:persons,next_offset:null});}
+    if(pathname===prefix+'get'){
+      requests.push('get');let who=persons.find(item=>item.id===r.request().postDataJSON().id);
+      if(!who)return r.fulfill({status:404,json:{error:'not_found'}});
+      return json({id:who.id,name:who.name,restaurant:who.restaurant,editable:actor.editable,entries:[
+        {section:'doctors',reference:10,label:'Синтетический осмотр',status:'expiring',date},
+      ]});
+    }
+    if(pathname===prefix+'date'){
+      requests.push('date');
+      expect(actor.editable).toBe(true);
+      const body=r.request().postDataJSON();
+      expect(body).toEqual({id:1,section:'doctors',reference:10,expected:'2026-06-07',date:'2026-06-08'});
+      date=body.date;return json({ok:true});
+    }
+    if(pathname.startsWith('/api/'))return r.fulfill({status:404,json:{error:'not_found'}});
+    const names={'/mobile':'portal-mobile.html','/mobile/medbooks':'portal-medbooks.html',
+      '/portal-mobile.css':'portal-mobile.css','/portal-mobile.js':'portal-mobile.js',
+      '/portal-staff-mobile.css':'portal-staff-mobile.css',
+      '/portal-medbooks.css':'portal-medbooks.css','/portal-medbooks.js':'portal-medbooks.js'};
+    const file=names[pathname];if(!file)return r.fulfill({status:404,body:''});
+    const ext=path.extname(file), contentType={'.html':'text/html','.js':'application/javascript','.css':'text/css'}[ext];
+    return r.fulfill({contentType,body:await fs.readFile(path.join(frontend,file),'utf8')});
+  });
+  const shot=async label=>{if(photos){await fs.mkdir(photos,{recursive:true});await page.screenshot({path:path.join(photos,actor.role+'-'+label+'.png'),fullPage:true});}};
+  try{
+    await page.goto(origin+'/mobile');
+    const tile=page.getByRole('link',{name:'Медкнижки',exact:true});
+    await expect(tile).toBeVisible();
+    await expect(tile).toHaveText('Медкнижки');
+    await expect(page.getByText('Сотрудник 01',{exact:true})).toHaveCount(0);
+    await expect(page.getByText('07.06.2026',{exact:true})).toHaveCount(0);
+    expect(requests).toEqual([]);
+    await shot('home');
+    await tile.click();
+    await expect(page.getByRole('button',{name:'Сотрудник 01'})).toBeVisible();
+    await expect(page.getByRole('button',{name:'Сотрудник 02'})).toHaveCount(actor.siteB?1:0);
+    await shot('list');
+    await page.getByRole('button',{name:'Сотрудник 01'}).click();
+    await expect(page.getByText('Врачебный осмотр: Синтетический осмотр')).toBeVisible();
+    await expect(page.getByText('Загрузка документов пока недоступна.')).toBeVisible();
+    await expect(page.locator('input[type=file]')).toHaveCount(0);
+    await expect(page.getByRole('button',{name:'Сохранить дату'})).toHaveCount(actor.editable?1:0);
+    await shot('card');
+    if(actor.editable){
+      await page.locator('input[type=date]').fill('2026-06-08');
+      await page.getByRole('button',{name:'Сохранить дату'}).click();
+      await expect(page.getByText('Дата сохранена.')).toBeVisible();
+      await expect(page.locator('input[type=date]')).toHaveValue('2026-06-08');
+    }else{
+      await expect(page.getByText('07.06.2026',{exact:true})).toBeVisible();
+      expect(requests).toEqual(['list','get']);
+    }
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(actor.width);
+  } finally {await ctx.close();}
+});

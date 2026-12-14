@@ -1,5 +1,6 @@
 "use strict";
 const sections = {doctors:"Врачебный осмотр", tests:"Анализ", vaccines:"Прививка"};
+const printDate = value => value ? value.split("-").reverse().join(".") : "Дата не внесена";
 const statuses = {invalid:"Нужно обновить", expired:"Истекла", expiring:"Скоро истекает", missing:"Не заполнена", invalid_date:"Уточнить дату", ok:"Актуальна"};
 const box = document.getElementById("contents"), notice = document.getElementById("status");
 let generation = 0;
@@ -59,7 +60,7 @@ async function detail(id,saved=false) {
     const row=el("article",null,box);
     el("h3",(sections[i.section]||"Запись")+": "+i.label,row);
     el("p",statuses[i.status]||"Неизвестно",row);
-    if(!data.editable) {el("p",i.date||"Дата не внесена",row); return;}
+    if(!data.editable) {el("p",printDate(i.date),row); return;}
     const label=el("label","Дата прохождения",row);
     const input=el("input",null,label);
     input.type="date"; input.required=true; input.value=i.date||"";

@@ -43,12 +43,6 @@ def territory_mobile_reports_allowed(user):
                 and action_scope(Role.TERRITORY, "control.reports") is Scope.TERRITORY)
 
 
-def mobile_report_page(frontend):
-    raw = (frontend / "portal-control.html").read_bytes()
-    raw = raw.replace(b'href="/portal-pilot" aria-label=', b'href="/mobile" aria-label=', 1)
-    return web.Response(body=raw, content_type="text/html", charset="utf-8", headers=_HEADERS)
-
-
 def control_scope(user):
     if not control_allowed(user) or is_mystery_guest(user):
         return Scope.NONE

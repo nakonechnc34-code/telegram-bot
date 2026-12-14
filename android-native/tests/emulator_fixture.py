@@ -117,6 +117,9 @@ class Fixture(BaseHTTPRequestHandler):
         elif command == 'sales/overview':
             day = datetime.datetime.now(ZoneInfo('Europe/Moscow')).date().isoformat()
             case = server.daily_case
+            if case == 'offline':
+                self.send(503, {'error': 'temporary'})
+                return
             if case in ('empty', 'unknown', 'stale', 'discount') and payload.get('period') == '1d':
                 stamp = (datetime.date.fromisoformat(day) - datetime.timedelta(days=1)).isoformat() if case == 'stale' else day
                 value = None if case == 'unknown' else 99800 if case == 'stale' else 0
@@ -206,7 +209,7 @@ class Fixture(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path.startswith('/__fixture_daily_'):
             case = path.removeprefix('/__fixture_daily_')
-            assert case in ('normal','legacy','empty','unknown','discount','stale')
+            assert case in ('normal','legacy','empty','unknown','discount','stale','offline')
             type(self).daily_case = case
             self.send(200, {'case': case})
             return
@@ -610,6 +613,9 @@ def run_ui(adb, normal_dock=False):
             raise AssertionError((name, expected, fixture('state')))
 
         sign_in('fixture12')
+        amount(63000)
+        lookup('Сегодня к 15:20'); lookup('+17%')
+        assert '+9000₽' in {re.sub(r'\s+', '', n.get('text','')) for n in nodes()}
         lookup('Синтетическая новость')
         lookup('Корпоративная система сети ресторанов')
         assert all(n.get('text') not in ('Демо','HR','Админ-панель','Выйти из Wokker') for n in nodes())
@@ -618,6 +624,10 @@ def run_ui(adb, normal_dock=False):
         tap('Wokker Control'); lookup('Разделы')
         tap('Моя команда'); lookup('Разделы')
         tap('Библиотека стандартов'); lookup('Разделы')
+        card = next(n for n in nodes() if n.get('content-desc') == 'Sales' and n.get('clickable') == 'true')
+        left, top, right, bottom = bounds(card)
+        assert 14 <= left <= 18 and 14 <= viewport-right <= 18, (left,right)
+        assert 154 <= bottom-top <= 172, (top,bottom)
         snapshot('android-390-wokker-home')
         tap('Рестораны'); lookup('Демо, 1'); lookup('10:00–21:00'); snapshot('android-390-wokker-directory')
         tap('Профиль'); lookup('Демо'); lookup('HR'); lookup('Выйти из Wokker')
@@ -630,8 +640,17 @@ def run_ui(adb, normal_dock=False):
                        for n in nodes() for key in ('text','content-desc'))
         snapshot('android-390-legacy-owner'); sign_out()
         print('PASS: legacy owner with Sales only has no invented directory or Admin route')
+        daily('offline'); sign_in('fixture12'); lookup('Не удалось обновить')
+        snapshot('android-390-portal-offline'); sign_out()
         for case in ('empty','unknown','stale','discount'):
-            daily(case); sign_in('fixture12'); tap('Sales'); lookup('Сегодня')
+            daily(case); sign_in('fixture12')
+            if case in ('unknown','stale'):
+                lookup('Нет данных')
+                assert not {'0,00₽','0₽','99800₽','63000₽'} & {re.sub(r'\s+', '', n.get('text','')) for n in nodes()}
+            elif case == 'empty':
+                lookup('0,00 ₽')
+            snapshot('android-390-portal-' + case)
+            tap('Sales'); lookup('Сегодня')
             if case == 'empty':
                 lookup('0,00 ₽'); lookup('0'); lookup('0%')
             elif case == 'discount':
@@ -652,12 +671,14 @@ def run_ui(adb, normal_dock=False):
             print('PASS: native Today KPI', case)
         daily('normal')
         assert fixture('on_full') == {'ok': True}
+        initial_reads=overview_reads()
         sign_in('fixture12')
-        # Only the one default Rating and restaurant-directory read start on the authorized portal.
+        # The authorized overview is also the first Sales screen, not an extra request.
         wait_fixture('directories', 1)
         wait_fixture('ratings', 1)
         assert fixture('state')['directory_answers'] == 0
         tap('Sales'); amount(63000)
+        assert overview_reads()==initial_reads+1, 'Home and Sales did not share the fresh Today read'
         tap('Все рестораны')
         lookup('Загружаем рестораны…')
         assert fixture('state')['directories'] == 1
@@ -885,7 +906,7 @@ def run_ui(adb, normal_dock=False):
         print('PASS: 15 synthetic restaurants, plan coverage and rating sort')
         with urlopen(f'http://127.0.0.1:{PORT}/__fixture_orders',timeout=3) as response:
             assert json.load(response)['ready']
-        sign_in('fixture12');tap('Заказы');lookup('Мои заказы');tap('Создать заказ')
+        sign_in('fixture12');lookup('Пока нет заказов');tap('Заказы');lookup('Мои заказы');tap('Создать заказ')
         lookup('Выбрать ресторан');lookup('Точка А');tap('Точка Б')
         lookup('Новый заказ');assert lookup('Создать').get('enabled')=='false'
         tap('Изменить дату поставки');tap('Выбрать дату')
@@ -894,7 +915,7 @@ def run_ui(adb, normal_dock=False):
         tap('Количество: Рис');shell('input','text','2');shell('input','keyevent','4')
         tap('Передать заказ');lookup('Передать заказ?');tap('Передать заказ')
         lookup('Заказ передан на согласование');lookup('Демо поставщик');lookup('На согласовании')
-        tap('На портал');lookup('Разделы');sign_out()
+        tap('На портал');lookup('Разделы');lookup('1 на согласовании');snapshot('android-390-portal-order');sign_out()
         print('PASS: fixed native Orders route, choose second assigned site, unit before quantity, confirmed submit and history')
 
         print('PASS: Back from graph/Sales/Wokker, Home, Activity destruction during delayed response and relaunch')
@@ -923,6 +944,9 @@ def run_ui(adb, normal_dock=False):
         assert all(n.get('text') not in ('Точка Б','Точка закрыта','Офис') for n in nodes())
         tap('Главная'); lookup('Новости Wokker',scroll_login=True); lookup('Только для точки А',scroll_login=True)
         tap('Профиль'); tap('Главная')
+    if not real:
+        amount(63000); lookup('Сегодня к 15:20'); lookup('+17%')
+        snapshot('android-320-wokker-home')
     tap('Sales'); dock('Сводка'); sales_filters('Сегодня')
     if real:
         tap('Вчера')
@@ -1047,7 +1071,8 @@ def run_ui(adb, normal_dock=False):
     tap('Ещё'); tap('Вернуться на портал'); sign_out()
     if not real:
         daily('empty')
-        sign_in('fixture12'); tap('Sales'); lookup('0,00 ₽'); lookup('0'); lookup('0%')
+        sign_in('fixture12'); lookup('0,00 ₽'); snapshot('android-320-portal-empty')
+        tap('Sales'); lookup('0,00 ₽'); lookup('0'); lookup('0%')
         compact_summary('empty')
         snapshot('android-320-today-empty')
         shell('input','keyevent','4'); lookup('Разделы'); sign_out()

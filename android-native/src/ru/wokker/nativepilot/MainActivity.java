@@ -50,7 +50,11 @@ public final class MainActivity extends Activity {
     private final SalesReadCache<JSONObject> reports=new SalesReadCache<>(8,REPORT_DISPLAY_MAX_AGE_MS);
     private final SalesReadCache<Map<String,String>> directories=new SalesReadCache<>(1,30_000);
     // One speculative Rating read after server authorization. No durable Sales state.
-    private String warmingRatingKey;
+    private String warmingRatingKey,warmingTodayKey,homeOrders;
+    private int todayWaitRevision=-1;
+    private JSONObject homeToday;
+    private LocalDate homeDay;
+    private boolean homeTodayFailed;
     private int ratingWaitRevision=-1;
     private long lastRatingWarmAt=-60_000;
     private final ThreadPoolExecutor ratingWarmReads=new ThreadPoolExecutor(
@@ -105,7 +109,9 @@ public final class MainActivity extends Activity {
     private final Runnable refreshTick=new Runnable(){
         @Override public void run(){
             if(suspended||isFinishing()||isDestroyed())return;
-            refreshIfVisible();
+            if(!sales&&!busy&&homeTab==0&&ordersScreen==null&&homeDay!=null&&!homeDay.equals(LocalDate.now(PilotFilters.MSK))){
+                warmToday();render();
+            }else refreshIfVisible();
             main.postDelayed(this,REFRESH_INTERVAL_MS);
         }
     };
@@ -202,6 +208,7 @@ public final class MainActivity extends Activity {
     }
     private void resetReadScope(){
         ++readsScope;reports.clear();directories.clear();reportReads.getQueue().clear();directoryReads.getQueue().clear();ratingWarmReads.getQueue().clear();
+        warmingTodayKey=null;homeToday=null;homeDay=null;todayWaitRevision=-1;homeTodayFailed=false;
         currentReportKey=null;warmingRatingKey=null;ratingWaitRevision=-1;directoryLoading=false;directoryRequestedTab=-1;restaurantNames.clear();
     }
     private String reportCacheKey(NativeHttp.Route route, LocalDate today,JSONObject input){
@@ -317,13 +324,15 @@ public final class MainActivity extends Activity {
         if(!grant){sales=false;selected.clear();restaurantNames.clear();}
         else {warmDirectory();if(!sales)warmRating();}
         if(sales)loadReport();else{
+            if(grant&&homePermit!=null)warmToday();
+            if(ordersPermit&&WokkerHome.includes(homePermit,"tiles","orders"))warmOrderHint();
             render();
             if(WokkerHome.has(homePermit,"news"))loadHomeRead(NativeHttp.Route.HOME_NEWS);
             if(homeTab==1)loadHomeDirectory();
         }
     }
     private void clearHomeData(){
-        ordersScreen=null;ordersPermit=false;
+        ordersScreen=null;ordersPermit=false;homeOrders=null;
         homePermit=null;latestNews=null;homeRestaurants=null;homeDirectoryLoading=false;homeDirectoryFailed=false;
         homeReads.getQueue().clear();
     }
@@ -349,6 +358,77 @@ public final class MainActivity extends Activity {
         if(code(e)==401){clear("Сессия истекла. Войдите снова.");return;}
         if(code(e)==403){++revision;resetReadScope();dismissPopup();sales=false;grant=false;report=null;busy=false;selected.clear();restaurantNames.clear();status="Доступ к Sales больше не предоставлен.";render();return;}
         busy=false;status="Не удалось загрузить данные. Попробуйте ещё раз.";render();
+    }
+    private void warmToday(){
+        if(!alive()||suspended||!grant||token==null||homePermit==null||!active())return;
+        LocalDate today=LocalDate.now(PilotFilters.MSK);
+        JSONObject input=new JSONObject(PilotFilters.payload(NativeHttp.Route.OVERVIEW,new PilotFilters.Selection(),
+            today,new TreeSet<>(),"all",0));
+        String signature=reportCacheKey(NativeHttp.Route.OVERVIEW,today,input);
+        if(signature.equals(warmingTodayKey))return;
+        homeDay=today;homeToday=null;homeTodayFailed=false;
+        String session=token;long scope=readsScope;
+        warmingTodayKey=signature;todayWaitRevision=-1;
+        reportReads.execute(()->{
+            if(disposed||scope!=readsScope)return;
+            try{
+                JSONObject result=read(NativeHttp.Route.OVERVIEW,session,input);
+                main.post(()->completeToday(scope,session,today,signature,result,null));
+            }catch(Exception error){
+                main.post(()->completeToday(scope,session,today,signature,null,error));
+            }
+        });
+    }
+    private void completeToday(long scope,String session,LocalDate day,String signature,JSONObject result,Exception error){
+        if(!alive()||scope!=readsScope||!grant||!Objects.equals(session,token)||!signature.equals(warmingTodayKey))return;
+        int waiting=todayWaitRevision;
+        warmingTodayKey=null;todayWaitRevision=-1;
+        long now=SystemClock.elapsedRealtime();
+        if(now>=expireAt){if(!suspended)active();return;}
+        if(error!=null&&(code(error)==401||code(error)==403)){denySalesRead(error);return;}
+        boolean current=day.equals(LocalDate.now(PilotFilters.MSK));
+        if(current&&HomeSales.matches(result,day)){
+            homeToday=result;
+            storeReport(signature,result,now);
+        }else homeTodayFailed=error!=null;
+        if(!suspended&&!sales&&homeTab==0&&!busy&&ordersScreen==null){
+            if(!current)warmToday();
+            render();
+        }
+        if(waiting!=revision||!signature.equals(currentReportKey)||!sales||tab!=0)return;
+        deliver(waiting,()->{
+            if(scope!=readsScope||!active()||!signature.equals(currentReportKey))return;
+            if(!day.equals(LocalDate.now(PilotFilters.MSK))){loadReport();return;}
+            if(result==null){reportFailure(error);return;}
+            report=result;latestReportAt=now;busy=false;status="";renderKeepingPosition();
+        });
+    }
+    private void warmOrderHint(){
+        String session=token;long scope=readsScope;
+        homeReads.execute(()->{
+            if(disposed||scope!=readsScope)return;
+            try{
+                JSONObject page=read(NativeHttp.Route.ORDERS_HISTORY,session,new JSONObject().put("offset",0)).getJSONObject("data");
+                JSONArray list=page.getJSONArray("orders");
+                int submitted=0;
+                for(int i=0;i<list.length();i++)if("submitted".equals(list.getJSONObject(i).optString("status")))submitted++;
+                String hint=submitted>0?submitted+(page.isNull("next_offset")?"":"+")+" на согласовании":
+                    list.length()==0?"Пока нет заказов":"Мои заказы и новая заявка";
+                main.post(()->{
+                    if(!alive()||suspended||scope!=readsScope||!ordersPermit||!Objects.equals(session,token)||!active())return;
+                    homeOrders=hint;
+                    if(!sales&&!busy&&homeTab==0&&ordersScreen==null)render();
+                });
+            }catch(Exception error){main.post(()->{
+                if(!alive()||suspended||scope!=readsScope||!Objects.equals(session,token))return;
+                if(code(error)==401){clear("Сессия истекла. Войдите снова.");return;}
+                if(code(error)==403||code(error)==404){
+                    ordersPermit=false;homeOrders=null;
+                    if(ordersScreen!=null){dismissPopup();ordersScreen=null;workspace();return;}
+                    if(!sales&&!busy&&homeTab==0)render();
+                }
+            });}
+        });
     }
     private void warmRating(){
         if(!alive()||suspended||!grant||token==null||warmingRatingKey!=null||ratingWarmReads.getActiveCount()!=0)return;
@@ -414,6 +494,9 @@ public final class MainActivity extends Activity {
             // A previous tab's delayed reply must not replace this exact cached report.
             ++revision;pendingReply=null;
             return;
+        }
+        if(cached==null&&endpoint==NativeHttp.Route.OVERVIEW&&signature.equals(warmingTodayKey)){
+            pendingReply=null;todayWaitRevision=++revision;return;
         }
         if(cached==null&&endpoint==NativeHttp.Route.RATING&&signature.equals(warmingRatingKey)){
             // The same scope/filters are already in flight; this revision may consume the reply.
@@ -685,7 +768,7 @@ public final class MainActivity extends Activity {
                 homeDirectoryFailed,this::loadHomeDirectory);break;
             case 2:design.profile(body,name,homePermit,()->showSalesDialog(new AlertDialog.Builder(this).setTitle("Выйти из Wokker?")
                 .setNegativeButton("Отмена",null).setPositiveButton("Выйти",(d,w)->logout()).create()));break;
-            default:design.main(body,homePermit,grant,latestNews,()->{
+            default:design.main(body,homePermit,grant,latestNews,homeToday,warmingTodayKey!=null,homeTodayFailed,homeOrders,()->{
                 if(!grant||!active())return;
                 sales=true;tab=0;loadReport();
             },ordersPermit?this::openOrders:null);

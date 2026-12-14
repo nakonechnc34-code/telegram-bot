@@ -78,7 +78,7 @@ for(const width of [390,320])test('Wokker iPhone portal Control: pick, conduct, 
      expect(form.get('id')).toBe('99');
      expect(form.get('kind')).toBe('control-mobile');
      expect(form.get('session_hint')).toBe(context);
-     return route.fulfill({status:200,body:'Preview fixture: PDF transport covered by the real PostgreSQL scenario.'});
+     return route.fulfill({status:204});
    }
    if(p.startsWith('/api/control/')){
      const action=p.slice(13);calls.push(action);
@@ -159,7 +159,15 @@ for(const width of [390,320])test('Wokker iPhone portal Control: pick, conduct, 
  await page.getByRole('button',{name:'Нет',exact:true}).last().click();
  await expect(page.getByRole('progressbar')).toHaveAttribute('aria-valuenow','2');
  await page.getByRole('button',{name:'Завершить проверку'}).click();
- await page.getByRole('button',{name:'Открыть сохранённый отчёт'}).click();
+ await expect(page.getByRole('heading',{name:'Аудиты',exact:true})).toBeVisible();
+ const audit=page.getByRole('button',{name:/Проверка смены.*Отчёт готов/});
+ await expect(audit).toBeVisible();
+ if(width===390){
+   const listDownload=page.waitForRequest(r=>r.url().endsWith('/api/control/checks/operational/download'));
+   await page.getByRole('button',{name:'Скачать PDF: Проверка смены'}).click();
+   await listDownload;
+ }
+ await audit.click();
  await expect(page.getByRole('heading',{name:'Итоговый отчёт'})).toBeVisible();
  await expect(page.getByText('80%',{exact:true}).first()).toBeVisible();
  await expect(page.getByText(/Проверяющий|Провёл проверку/)).toHaveCount(0);

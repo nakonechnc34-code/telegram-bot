@@ -478,6 +478,7 @@ body[data-portal-control-context] .audit-history-view .audit-date{
   margin:9px 3px 3px;color:#4c596b;font-size:.7rem
 }
 body[data-portal-control-context] .audit-history-view .audit-history{border:0;border-radius:15px}
+body[data-portal-control-context] .audit-history-entry{min-height:57px;height:auto}
 body[data-portal-control-context] .audit-history-entry .audit-history-row{
   min-height:57px;height:auto;padding:7px 8px;font-size:.84rem;line-height:1.23
 }
@@ -537,4 +538,9 @@ body[data-portal-control-context] .control-review-report .report-question{paddin
  body[data-portal-control-context] .audit-history-score{flex-basis:38px}
  body[data-portal-control-context] .control-review-report .report-metrics{gap:4px}
  body[data-portal-control-context] .control-review-report .report-metric span{font-size:.69rem}
+}
+
+@media (prefers-reduced-motion:no-preference){
+ body[data-portal-control-context] .control-task-ledger,
+ body[data-portal-control-context] .audit-history-view .audit-history{animation:control-portal-in .145s var(--control-pop) both}
 }

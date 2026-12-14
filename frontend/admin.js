@@ -929,6 +929,57 @@ async function openAddUser() {
     });
 }
 
+// Dedicated action: never include this grant in the employee/profile save.
+function bindMobileMedbookGrant(uid, isCurrent) {
+    const group=$('ed-mobile-medbook-grant'), button=$('ed-medbook-grant-button');
+    if (!group || !button) return;
+    const label=$('ed-medbook-grant-state'), note=$('ed-medbook-grant-note');
+    const position=$('ed-position'), admin=$('ed-isadmin');
+    const eligibleInForm=()=>position.value.trim().replace(/\s+/g,' ').toLocaleLowerCase('ru')==='специалист по стандартам'
+        && !admin?.checked;
+    let state=null, busy=false;
+    const paint=()=>{
+        if (!isCurrent() || !group.isConnected) return;
+        group.hidden=!state || !eligibleInForm();
+        if (!state) return;
+        label.textContent=state.enabled?'Мобильные «Медкнижки»: доступ выдан':'Мобильные «Медкнижки»: доступ не выдан';
+        button.textContent=state.enabled?'Отозвать доступ':'Выдать доступ';
+        button.disabled=busy;
+        group.setAttribute('aria-busy',String(busy));
+    };
+    const read=async()=>{
+        try {
+            state=await api('/api/admin/mobile-medbook-grant/read',{user_id:uid});
+        } catch (_) { state=null; }
+        paint();
+    };
+    position.addEventListener('change',paint);
+    admin?.addEventListener('change',paint);
+    button.addEventListener('click',async()=>{
+        if (!state || busy || !isCurrent() || !eligibleInForm()) return;
+        busy=true;
+        const enabled=!state.enabled;
+        note.textContent='';paint();
+        try {
+            state=await api('/api/admin/mobile-medbook-grant/save',{
+                user_id:uid,enabled,revision:state.revision,
+            });
+            if (isCurrent()) note.textContent=enabled?'Доступ выдан.':'Доступ отозван.';
+        } catch (e) {
+            if (isCurrent()) {
+                if (e.message==='medbook_grant_reload_required') {
+                    await read();
+                    if (isCurrent()) note.textContent='Доступ уже изменился. Проверьте текущее состояние.';
+                } else {
+                    note.textContent='Изменить доступ не удалось. Откройте карточку заново.';
+                    await read();
+                }
+            }
+        } finally { busy=false;paint(); }
+    });
+    read();
+}
+
 async function openEditUser(uid) {
     let user, restaurants, positions, citizens;
     try {
@@ -961,6 +1012,14 @@ async function openEditUser(uid) {
         </div>
         ${isSuperAdmin() && !user.is_super_admin ? `<div class="form-group"><label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="ed-isadmin" ${user.is_admin?'checked':''}> Права администратора</label><p class="form-hint">Для руководителя проекта и HR включает рабочие права по всей сети. Для остальных вход в платформы назначается отдельно в разделе «Администраторы».</p></div>` : ''}
         ${(isSuperAdmin() || isHR()) && !user.is_super_admin && !user.is_fired ? `<div class="form-group" id="ed-guest-control-group" hidden><label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="ed-guest-control" ${user.permissions?.control_access===true?'checked':''}> Доступ к WOKKER CONTROL</label><p class="form-hint">Разрешает вход тайному гостю и назначение проверок. Не выдаёт права администратора.</p></div>` : ''}
+        ${PORTAL_ADMIN && isSuperAdmin() && !user.is_admin && !user.is_super_admin && !user.is_fired
+          && String(user.position||'').trim().replace(/\s+/g,' ').toLocaleLowerCase('ru')==='специалист по стандартам' ? `
+        <section class="form-group" id="ed-mobile-medbook-grant" aria-labelledby="ed-medbook-grant-state" hidden>
+            <p id="ed-medbook-grant-state"><strong>Мобильные «Медкнижки»</strong></p>
+            <p class="form-hint">Только просмотр и внесение дат по сети. Без сканов и доступа в админ-панель.</p>
+            <button type="button" class="btn btn--sm btn--ghost" id="ed-medbook-grant-button" disabled>Управление доступом</button>
+            <p class="form-hint" id="ed-medbook-grant-note" role="status"></p>
+        </section>` : ''}
         <div class="form-hint" id="ed-error"></div>
     `, `<button class="btn btn--ghost" onclick="closeModal()">Отмена</button><button class="btn btn--primary" id="ed-save">Сохранить</button>`);
 
@@ -977,6 +1036,7 @@ async function openEditUser(uid) {
     refreshGuestControl();
     const editSave=$('ed-save'), editToken=getToken(), editRevision=workspaceFormRevision;
     const editIsCurrent=()=>editSave.isConnected&&editToken===getToken()&&editRevision===workspaceFormRevision;
+    bindMobileMedbookGrant(uid,editIsCurrent);
     editSave.addEventListener('click', async () => {
         if(!editIsCurrent()||editSave.disabled)return;
         const errEl = $('ed-error'); errEl.textContent = '';
@@ -1181,10 +1241,10 @@ async function loadMedbooks(options = {}) {
 async function openEditMedbook(uid) {
     if (!hasPerm('medbook_edit')) { toast('Нет права', 'error'); return; }
     const token=getToken(), revision=workspaceFormRevision, page=$('page-content').dataset.page;
-    let user, medbook, doctors = [], tests = [], vaccines = [];
+    let user, medbook, medbookRevision, doctors = [], tests = [], vaccines = [];
     try {
         const d = await api('/api/admin/medbook/get', { user_id: uid });
-        user = d.user; medbook = d.medbook || {}; doctors = d.doctors || []; tests = d.tests || []; vaccines = d.vaccines || [];
+        user = d.user; medbook = d.medbook || {}; medbookRevision = d.revision; doctors = d.doctors || []; tests = d.tests || []; vaccines = d.vaccines || [];
     } catch (e) {
         if(token===getToken()&&revision===workspaceFormRevision)toast('Ошибка: ' + e.message, 'error');
         return;
@@ -1235,21 +1295,27 @@ async function openEditMedbook(uid) {
     save.addEventListener('click', async () => {
         if(!isCurrent()||save.disabled)return;
         const errEl = $('med-error'); errEl.textContent = '';
-        const mb = { doctors: {}, tests: {}, vaccines: {} };
+        // Retain keys that are not editable in this form, e.g. retired items.
+        const mb = { ...medbook };
+        for (const section of ['doctors','tests','vaccines']) mb[section] = {...mb[section]};
         fields.querySelectorAll('.med-date').forEach(inp => {
             const src = inp.dataset.src, id = inp.dataset.id, val = inp.value.trim();
-            if (val) { if (!mb[src]) mb[src] = {}; mb[src][id] = val; }
+            if (val) mb[src][id] = val; else delete mb[src][id];
         });
         const reset=beginAdminSave(save);
         if(!reset)return;
         try {
-            await api('/api/admin/medbook/save', { user_id: uid, medbook: mb });
+            await api('/api/admin/medbook/save', { user_id: uid, medbook: mb, revision: medbookRevision });
             if(token!==getToken())return;
             clearCache();
             toast('Медкнижка сохранена', 'success');
             if(isCurrent())closeModal();
             if($('page-content').dataset.page==='medbooks')loadMedbooks();
-        } catch (e) { if(isCurrent())errEl.textContent = 'Ошибка: ' + e.message; }
+        } catch (e) {
+            if(isCurrent())errEl.textContent = e.message === 'medbook_reload_required'
+                ? 'Запись изменилась. Закройте и откройте карточку заново. Ваши правки не сохранены.'
+                : 'Ошибка: ' + e.message;
+        }
         finally { reset(); }
     });
 }

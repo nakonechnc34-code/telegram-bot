@@ -12,6 +12,7 @@ from aiohttp import web
 EXPECTED_DSN = "postgresql://native_ci:ci-only@127.0.0.1:5432/wokker_native_test"
 if os.getenv("DATABASE_URL") != EXPECTED_DSN or os.getenv("ENV") != "test":
     raise SystemExit("Expected the disposable Android CI database")
+os.environ["WOKKER_MOBILE_MEDBOOKS_ENABLED"] = "0"
 os.environ["WOKKER_NATIVE_ANDROID_ENABLED"] = "1"
 os.environ["WOKKER_NATIVE_ANDROID_ALL_STAFF"] = "1"
 os.environ["WOKKER_NATIVE_ANDROID_SESSION_SECRET"] = secrets.token_hex(32)
@@ -22,7 +23,7 @@ from utils.security import hash_password
 
 MIGRATIONS = (
     "000_create_core_tables.sql", "002_create_sales_tables.sql",
-    "004_sales_order_type_settings.sql", "023_sales_daily_plans.sql",
+    "004_sales_order_type_settings.sql", "023_sales_daily_plans.sql", "034_medbook_test_rules.sql",
     "036_sales_iiko_pilot.sql", "037_restaurant_integrations.sql",
     "041_sales_hall_plans.sql", "044_sales_rating_goals.sql",
     "045_sales_rating_products.sql", "046_sales_rating_facts.sql",
@@ -30,7 +31,7 @@ MIGRATIONS = (
     "052_admin_office_employee.sql", "054_supplier_orders.sql", "055_procurement_item_blocks.sql",
     "057_procurement_dispatch.sql", "058_mobile_staff_assignment.sql",
     "059_procurement_admin_workspace.sql", "060_procurement_territory_matrix.sql",
-    "061_procurement_order_cancellation.sql", "062_procurement_replacement_orders.sql",
+    "061_procurement_order_cancellation.sql", "062_procurement_replacement_orders.sql", "063_mobile_medbooks_audit.sql",
 )
 PASSWORD = "testOnly42"
 PORT = 39147
@@ -80,6 +81,14 @@ async def open_database(app):
             ('x','Ресторан Икс',3),('y','Ресторан Игрек',3);
             INSERT INTO procurement_suppliers(name,items) VALUES
             ('Демо поставщик','[{"sku":"RICE","name":"Рис","unit":"кг"}]'::jsonb)""", (pw,pw))
+        cur.execute("""INSERT INTO users(user_id,full_name,login,password_hash,position,
+                is_admin,is_super_admin,permissions,restaurant_key) VALUES
+            (5,'Демо специалист','dem05',%s,'Специалист по стандартам',FALSE,FALSE,
+                '{"mobile_medbooks_network":true}','a'),
+            (6,'ALPHAMED','dem06',%s,'Сотрудник',FALSE,FALSE,'{}','a'),
+            (7,'BETAMED','dem07',%s,'Сотрудник',FALSE,FALSE,'{}','b');
+            INSERT INTO medbook_doctors(name,required,validity_months)
+            VALUES ('Синтетический осмотр',TRUE,12)""", (pw,pw,pw))
     await db.init_async_pool()
     yield
     await db.close_async_pool()
@@ -93,10 +102,16 @@ async def isolated_ingress(request, handler):
     return await handler(request)
 
 
+async def enable_medbooks_fixture(request):
+    os.environ["WOKKER_MOBILE_MEDBOOKS_ENABLED"] = "1"
+    return web.json_response({"ok": True})
+
+
 def main():
     app = web.Application(middlewares=[isolated_ingress])
     app.cleanup_ctx.append(open_database)
     register_wokker_native(app)
+    app.router.add_post(PREFIX + "/__fixture_medbooks_on", enable_medbooks_fixture)
     # The canonical production Host guard is covered in the web integration tests.
     # Here only the deliberately isolated emulator loopback ingress is accepted.
     with patch("routes.wokker_native.is_portal_host",

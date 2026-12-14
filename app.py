@@ -59,6 +59,7 @@ web.json_response = _safe_json_response
 from routes.auth import routes as auth_routes
 from routes.users import routes as users_routes
 from routes.medbooks import routes as medbooks_routes
+from routes.mobile_medbook_grants import routes as mobile_medbook_grant_routes
 from routes.timesheet import routes as timesheet_routes
 from routes.timesheet_payments import routes as timesheet_payment_routes
 from routes.content import routes as content_routes
@@ -239,6 +240,8 @@ def run_migrations():
                 cur.execute((migrations / "060_procurement_territory_matrix.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "061_procurement_order_cancellation.sql").read_text(encoding="utf-8"))
                 cur.execute((migrations / "062_procurement_replacement_orders.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "063_mobile_medbooks_audit.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "064_mobile_medbook_grants.sql").read_text(encoding="utf-8"))
                 cur.execute("SELECT 1 FROM users LIMIT 1")
                 if cur.fetchone() is None:
                     if not config.LOGIN_RE.fullmatch(config.ADMIN_LOGIN):
@@ -323,6 +326,11 @@ async def security_headers_middleware(request, handler):
     if request.path in ("/control/operational", "/orders", "/orders/", "/portal-pilot/orders"):
         csp = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; "
                "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self';")
+        response.headers["Referrer-Policy"] = "no-referrer"
+    if request.path == "/mobile/medbooks":
+        csp = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+               "frame-ancestors 'none'; base-uri 'none'; form-action 'none';")
+    if request.path == "/mobile/medbooks" or "/mobile/medbooks/" in request.path or "/native/v1/medbooks/" in request.path:
         response.headers["Referrer-Policy"] = "no-referrer"
     if request.path == "/telegram/reminders":
         # Telegram Web may embed the Mini App. Only this public shell allows those origins.
@@ -650,6 +658,7 @@ app = web.Application(
 app.add_routes(auth_routes)
 app.add_routes(users_routes)
 app.add_routes(medbooks_routes)
+app.add_routes(mobile_medbook_grant_routes)
 app.add_routes(timesheet_routes)
 app.add_routes(timesheet_payment_routes)
 app.add_routes(content_routes)

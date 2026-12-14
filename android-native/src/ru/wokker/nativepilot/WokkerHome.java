@@ -101,6 +101,7 @@ final class WokkerHome {
         new Tile("sales","Sales",R.drawable.sales_dock_overview,RED,0xffffe8ed),
         new Tile("orders","Заказы",R.drawable.home_orders,0xff1a52b8,0xffe9f0ff),
         new Tile("control","Wokker Control",R.drawable.home_control,0xff654b77,0xffefe7f3),
+        new Tile("medbooks","Медкнижки",R.drawable.home_medbooks,RED,0xffffe8ed),
         new Tile("schedule","Расписание",R.drawable.sales_dock_plans,0xff425885,0xffe8edf8),
         new Tile("team","Моя команда",R.drawable.home_team,0xff335b4a,0xffe8f0ec),
         new Tile("time","Табель",R.drawable.sales_dock_plans,0xff526282,0xffeef1f7),
@@ -147,16 +148,16 @@ final class WokkerHome {
         }
     }
 
-    void main(LinearLayout body,JSONObject permit,boolean sales,JSONObject news,Runnable openSales,Runnable openOrders){
+    void main(LinearLayout body,JSONObject permit,boolean sales,JSONObject news,Runnable openSales,Runnable openOrders,Runnable openMedbooks){
         header(body,true);
         add(body,heading("Разделы",14),14);
         if(permit==null)add(body,text("Сервер пока не передал полный список разделов.",13,MUTED,540),6);
         ArrayList<Tile> pending=new ArrayList<>();
         boolean opened=false;
         for(Tile item:TILES){
-            boolean granted="sales".equals(item.key)?sales:includes(permit,"tiles",item.key);
+            boolean granted="medbooks".equals(item.key)?openMedbooks!=null:"sales".equals(item.key)?sales:includes(permit,"tiles",item.key);
             if(!granted&&!includes(permit,"preview_tiles",item.key))continue;
-            Runnable action=!granted?null:"sales".equals(item.key)?openSales:"orders".equals(item.key)?openOrders:null;
+            Runnable action=!granted?null:"sales".equals(item.key)?openSales:"orders".equals(item.key)?openOrders:"medbooks".equals(item.key)?openMedbooks:null;
             if(action!=null){active(body,item,action);opened=true;}
             else pending.add(item);
         }

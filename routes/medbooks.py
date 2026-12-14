@@ -6,6 +6,9 @@ from utils.auth_helpers import get_admin_user, denied, require_perm, _is_tu, _sy
 import datetime
 import calendar
 import json
+import hashlib
+import os
+import re
 from utils.common import safe_int
 
 routes = web.RouteTableDef()
@@ -189,6 +192,11 @@ async def handle_admin_medbooks(request):
     return web.json_response({"doctors": doctors, "tests": tests, "vaccines": vaccines, "users": users})
 
 
+def _medbook_revision(raw):
+    serialized = json.dumps(raw, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
 @routes.post('/api/admin/medbook/get')
 async def handle_admin_medbook_get(request):
     admin, err = await get_admin_user(request)
@@ -241,6 +249,7 @@ async def handle_admin_medbook_get(request):
             "restaurant_name": user.get("restaurant_name") or "",
         },
         "medbook": medbook,
+        "revision": _medbook_revision(user.get("medbook")),
         "doctors": doctors,
         "tests": employee_tests,
         "vaccines": vaccines,
@@ -271,24 +280,39 @@ async def handle_admin_medbook_save(request):
     ):
         return web.json_response({"error": "invalid_medbook"}, status=400)
 
+    expected = body.get("revision")
+    # Keep old clients supported while the mobile editor is off. When it is
+    # enabled, an old page must reopen rather than overwrite newer mobile data.
+    guard = expected is not None or os.getenv("WOKKER_MOBILE_MEDBOOKS_ENABLED") == "1"
+    if guard and (not isinstance(expected, str) or not re.fullmatch(r"[a-f0-9]{64}", expected)):
+        return web.json_response({"error": "medbook_reload_required"}, status=409)
+
     def _sync():
-        query = ("UPDATE users SET medbook = %s WHERE user_id = %s "
+        where = (" WHERE user_id = %s "
                  "AND COALESCE(is_admin, FALSE) = FALSE AND COALESCE(is_super_admin, FALSE) = FALSE "
                  "AND COALESCE(is_fired, FALSE) = FALSE AND login IS NOT NULL")
-        params = (Json(mb), uid)
-        query += " AND (%s OR lower(btrim(COALESCE(position, ''))) <> 'тайный гость')"
-        params += (_is_hr_or_super(admin),)
+        args = (uid,)
+        where += " AND (%s OR lower(btrim(COALESCE(position, ''))) <> 'тайный гость')"
+        args += (_is_hr_or_super(admin),)
         if _is_tu(admin):
-            query += (" AND restaurant_key IN "
+            where += (" AND restaurant_key IN "
                       "(SELECT key FROM restaurants WHERE territory_manager_id = %s)")
-            params += (admin["user_id"],)
+            args += (admin["user_id"],)
         with get_conn() as conn:
             with conn.cursor() as cur:
-                cur.execute(query, params)
-                return cur.rowcount > 0
+                if guard:
+                    cur.execute("SELECT medbook FROM users" + where + " FOR UPDATE", args)
+                    row = cur.fetchone()
+                    if row is None:
+                        return 404
+                    if _medbook_revision(row[0]) != expected:
+                        return 409
+                cur.execute("UPDATE users SET medbook = %s" + where, (Json(mb),) + args)
+                return 200 if cur.rowcount > 0 else 404
 
-    if not await _run(_sync):
-        return web.json_response({"error": "not_found"}, status=404)
+    status = await _run(_sync)
+    if status != 200:
+        return web.json_response({"error": "medbook_reload_required" if status == 409 else "not_found"}, status=status)
     return web.json_response({"ok": True})
 
 

@@ -320,6 +320,30 @@ async function checkAdminAndLoad() {
             roleEl.className = 'badge-role ' + (ME.is_super_admin ? 'super' : isHR() ? 'hr' : 'regular');
         }
         const adminsNav = $('nav-admins'); if (adminsNav) adminsNav.style.display = ME.is_super_admin ? 'flex' : 'none';
+        $('nav-medbook-grant-diagnostics')?.remove();
+        if (PORTAL_ADMIN && ME.is_super_admin === true && adminsNav) {
+            const button = document.createElement('button');
+            button.id = 'nav-medbook-grant-diagnostics';
+            button.className = 'nav-item';
+            button.type = 'button';
+            button.textContent = 'Проверить права на медкнижки';
+            adminsNav.after(button);
+            button.addEventListener('click', async () => {
+                const session = getToken(), reset = beginAdminSave(button, 'Проверяю…');
+                if (!reset) return;
+                try {
+                    const {keys, enabled} = await api('/api/admin/mobile-medbook-grant/diagnostics', {});
+                    if (!button.isConnected || session !== getToken()) return;
+                    if (!Number.isSafeInteger(keys) || !Number.isSafeInteger(enabled)
+                        || enabled < 0 || keys < enabled) throw new Error('invalid_counts');
+                    openModal('Права на мобильные медкнижки',
+                        '<p>Записей с ключом: <strong>'+keys+'</strong></p><p>Активных прав: <strong>'+enabled+'</strong></p>',
+                        '<button type="button" class="btn btn--ghost" onclick="closeModal()">Закрыть</button>');
+                } catch (_) {
+                    if (button.isConnected && session === getToken()) toast('Проверка прав сейчас недоступна.', 'error');
+                } finally { reset(); }
+            });
+        }
         const avatarEl = $('topbar-avatar'); if (avatarEl && ME.full_name) avatarEl.textContent = ME.full_name.charAt(0).toUpperCase();
         showApp();
         if (!PORTAL_ADMIN && 'serviceWorker' in navigator && navigator.serviceWorker.controller) {

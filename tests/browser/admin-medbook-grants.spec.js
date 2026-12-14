@@ -30,6 +30,7 @@ async function desktopOwner(page,{owner=true,gate=true}={}) {
       expect(r.request().headers()['x-wokker-portal']).toBe('admin');
       calls.push({route,body});
       if(!owner || !gate) return r.fulfill({status:404,json:{error:'unavailable'}});
+      if(route.endsWith('/diagnostics')) return r.fulfill({json:{keys:2,enabled:1}});
       if(route.endsWith('/save')) {
         if(body.revision!==server.revision) return r.fulfill({status:409,json:{error:'medbook_grant_reload_required'}});
         server.enabled=body.enabled; server.revision=String(Number(server.revision)+1);
@@ -88,5 +89,15 @@ test('desktop HR gets no grant control or request, even with employee update rig
   const hr=await desktopOwner(page,{owner:false});
   await hr.edit();
   await expect(page.locator('#ed-mobile-medbook-grant')).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Проверить права на медкнижки'})).toHaveCount(0);
   expect(hr.calls).toEqual([]);
+});
+
+
+test('desktop owner opens aggregate without sending employee identifiers',async ({page})=>{
+  const {calls}=await desktopOwner(page);
+  await page.getByRole('button',{name:'Проверить права на медкнижки',exact:true}).click();
+  await expect(page.locator('#modal-body')).toContainText('Записей с ключом: 2');
+  await expect(page.locator('#modal-body')).toContainText('Активных прав: 1');
+  expect(calls).toEqual([{route:'/api/admin/mobile-medbook-grant/diagnostics',body:{}}]);
 });

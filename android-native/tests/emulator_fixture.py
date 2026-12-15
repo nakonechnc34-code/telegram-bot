@@ -731,6 +731,7 @@ def run_ui(adb, normal_dock=False):
                 snapshot('android-390-discounts')
             tap('Закрыть')
         shell('input','swipe','190','690','190','330','350')
+        snapshot('android-390-reference-channels')
         for channel in ('Касса','Доставка','Приложение','Киоск'):
             tap(channel); lookup(channel+' по ресторанам'); lookup('Ресторан'); tap('Закрыть')
         tap('Рейтинг'); lookup('Цель на ресторан'); dock('Рейтинг'); snapshot('android-390-rating')
@@ -951,7 +952,7 @@ def run_ui(adb, normal_dock=False):
         snapshot('android-320-today-kpis')
         assert title.get('clickable') == 'false', title.attrib
         before_checks = check_reads()
-        tap('Показать чеки по каналам'); lookup('Касса'); lookup('20 шт.'); lookup('100%')
+        snapshot('android-320-reference-channels'); tap('Показать чеки по каналам'); lookup('Касса'); lookup('20 шт.'); lookup('100%')
         assert check_reads() == before_checks, 'Switching to known counts caused a full report request'
         tap('Касса'); lookup('Касса по ресторанам')
         tap('Сравнить товарооборот канала'); lookup('Касса по ресторанам')

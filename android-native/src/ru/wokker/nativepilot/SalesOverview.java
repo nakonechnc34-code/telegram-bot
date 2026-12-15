@@ -23,7 +23,7 @@ final class SalesOverview {
         LINE=0xffdfe6f0, RED=0xff932435, TINT=0xfff8e9ed, GREEN=0xff16704b;
     private static final String[] KEYS={"hall","delivery","app","kiosk","other"};
     private static final String[] NAMES={"Касса","Доставка","Приложение","Киоск","Не распределено"};
-    private static final int[] COLORS={0xffb73256,0xff597fb4,0xff5e947b,0xffdba355,0xff948da1};
+    private static final int[] COLORS={0xffe54461,0xff237cfa,0xff169a73,0xff9a57dc,0xff60749b};
     private final MainActivity ui;
     private final JSONObject report;
     private final PilotFilters.Selection range;
@@ -110,7 +110,11 @@ final class SalesOverview {
                 return;
             }
         }
-        LinearLayout hero=card(PAPER);
+        LinearLayout hero=card(WHITE);
+        GradientDrawable turnoverFill=new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+            new int[]{WHITE,WHITE,0xfffdf6f6});
+        turnoverFill.setCornerRadius(dp(17));turnoverFill.setStroke(dp(1),0xffeadde1);
+        hero.setBackground(turnoverFill);
         add(hero,text(daily&&live.optBoolean("confirmed_empty")&&latest!=null&&latest==0?"0,00 ₽":format(latest!=null?latest:actual," ₽"),32,INK,true),0);
         String time=live.optString("loaded_at","");
         if(latest!=null&&time.matches("([01][0-9]|2[0-3]):[0-5][0-9]"))
@@ -122,7 +126,7 @@ final class SalesOverview {
             TurnoverGraph picture=new TurnoverGraph(chart);
             picture.setContentDescription("Открыть график товарооборота");
             picture.setOnClickListener(v->graphDialog(chart,actual,prior));picture.setFocusable(true);SalesControls.press(picture);
-            LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,dp(100));p.topMargin=dp(8);hero.addView(picture,p);
+            LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.topMargin=dp(8);hero.addView(picture,p);
             if(latest!=null&&!cutoff().isEmpty())
                 add(hero,text("График по завершённым часам "+cutoff(),11,MUTED,false),2);
         }
@@ -270,7 +274,7 @@ final class SalesOverview {
             add(host,triple("Канал",checks?"Чеки":"Сумма","Доля",MUTED),7);
             for(int i=0;i<KEYS.length;i++)if(present[i]){
                 final int channel=i;
-                LinearLayout item=triple("● "+NAMES[i],format(values[i],checks?" шт.":" ₽"),shares?format(values[i]/sum,"%"):"",COLORS[i]);
+                LinearLayout item=triple(NAMES[i],format(values[i],checks?" шт.":" ₽"),shares?format(values[i]/sum,"%"):"",COLORS[i]);
                 touch(item,NAMES[i],()->channel(channel));add(host,item,2);
             }
         }
@@ -280,11 +284,22 @@ final class SalesOverview {
     private boolean exactCount(Double n){return n!=null&&n>=0&&n<=9007199254740991d&&n==Math.rint(n);}
     private LinearLayout triple(String a,String b,String c,int color){
         LinearLayout row=row();row.setPadding(0,dp(3),0,dp(3));
-        row.addView(text(a,12,color,true),new LinearLayout.LayoutParams(0,-2,1.3f));
-        TextView value=text(b,12,INK,true);value.setGravity(Gravity.END);
-        row.addView(value,new LinearLayout.LayoutParams(0,-2,1));
-        TextView share=text(c,11,MUTED,false);share.setGravity(Gravity.END);
-        row.addView(share,new LinearLayout.LayoutParams(0,-2,.55f));return row;
+        boolean channel=color!=MUTED&&color!=INK;
+        LinearLayout label=row();label.setBaselineAligned(false);
+        if(channel){
+            View dot=new View(ui);GradientDrawable fill=new GradientDrawable();
+            fill.setShape(GradientDrawable.OVAL);fill.setColor(color);dot.setBackground(fill);
+            LinearLayout.LayoutParams mark=new LinearLayout.LayoutParams(dp(8),dp(8));mark.rightMargin=dp(7);
+            label.addView(dot,mark);
+        }
+        label.addView(text(a,color==MUTED?11:13,channel?INK:color,color==INK));
+        row.addView(label,new LinearLayout.LayoutParams(0,-2,1));
+        TextView value=text(b,color==MUTED?11:13,color==MUTED?MUTED:INK,color!=MUTED);
+        value.setGravity(Gravity.END);value.setMaxWidth(dp(112));
+        row.addView(value,new LinearLayout.LayoutParams(-2,-2));
+        TextView share=text(c,11,color==INK?INK:MUTED,color==INK);share.setGravity(Gravity.END);
+        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(dp(50),-2);p.leftMargin=dp(6);
+        row.addView(share,p);return row;
     }
     private void switchBasis(LinearLayout host,boolean value){if(checks!=value){checks=value;ui.salesMixChanged(value);paintMix(host);}}
     private void channel(int i){channel(i,checks);}
@@ -362,7 +377,7 @@ final class SalesOverview {
         if(!dateTitle.trim().isEmpty())add(body,text(dateTitle,12,MUTED,false),0);
         add(body,text("Оборот нарастающим итогом",15,INK,true),8);
         TurnoverGraph chart=new TurnoverGraph(points,true);
-        body.addView(chart,new LinearLayout.LayoutParams(-1,dp(160)));
+        body.addView(chart,new LinearLayout.LayoutParams(-1,-2));
         add(body,text("Сплошная: сейчас · пунктир: прошлый период",11,MUTED,false),0);
         Point last=points.get(points.size()-1);
         if(Math.abs(last.current-actual)>.05||Math.abs(last.past-previous)>.05)
@@ -425,11 +440,16 @@ final class SalesOverview {
             if(Math.abs(value)>=1_000)return number(value/1_000)+" тыс";
             return number(value);
         }
+        @Override protected void onMeasure(int widthSpec,int heightSpec){
+            int width=MeasureSpec.getSize(widthSpec), height=Math.round(width*(detail?172f:110f)/330f);
+            setMeasuredDimension(width,resolveSize(Math.max(dp(72),height),heightSpec));
+        }
         @Override protected void onDraw(Canvas c){
-            float left=dp(detail?45:4), right=getWidth()-dp(4), top=dp(8), bottom=getHeight()-dp(21);
+            float scale=getWidth()/330f;
+            float left=(detail?57:4)*scale,right=getWidth()-9*scale,top=9*scale,bottom=getHeight()-22*scale;
             double low=0,high=0;for(Point a:rows){low=Math.min(low,Math.min(a.current,a.past));high=Math.max(high,Math.max(a.current,a.past));}
             double spread=Math.max(1,high-low), span=Math.max(1,rows.get(rows.size()-1).slot-rows.get(0).slot);
-            p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(dp(1));p.setColor(LINE);
+            p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(Math.max(1,scale));p.setColor(detail?0xffdbe4ef:0xffe6dce2);
             for(int i=0;i<3;i++){float y=top+(bottom-top)*i/2;c.drawLine(left,y,right,y,p);}
             Point point=rows.get(selectedPoint);
             float focus=left+(float)((point.slot-rows.get(0).slot)/span)*(right-left);
@@ -437,11 +457,28 @@ final class SalesOverview {
                 p.setStyle(Paint.Style.FILL);p.setTextSize(dp(10));p.setColor(MUTED);
                 c.drawText(compact(high),dp(1),top+dp(3),p);
                 if(high!=low){c.drawText(compact((high+low)/2),dp(1),(top+bottom)/2+dp(3),p);c.drawText(compact(low),dp(1),bottom,p);}
-                p.setStyle(Paint.Style.STROKE);p.setColor(0xffa4afbf);c.drawLine(focus,top,focus,bottom,p);
+                p.setStyle(Paint.Style.STROKE);p.setColor(0xff9db1c9);
+                p.setPathEffect(new DashPathEffect(new float[]{3*scale,3*scale},0));c.drawLine(focus,top,focus,bottom,p);
+                p.setPathEffect(null);
+            }else{
+                p.setStyle(Paint.Style.FILL);p.setShader(new android.graphics.LinearGradient(0,top,0,bottom,
+                    0x339b3047,0x009b3047,android.graphics.Shader.TileMode.CLAMP));
+                Path area=new Path();float priorX=0;long last=Long.MIN_VALUE;
+                for(Point row:rows){
+                    float x=left+(float)((row.slot-rows.get(0).slot)/span)*(right-left);
+                    if(row.slot!=last+1){
+                        if(last!=Long.MIN_VALUE){area.lineTo(priorX,bottom);area.close();}
+                        area.moveTo(x,bottom);
+                    }
+                    float y=bottom-(float)((row.current-low)/spread)*(bottom-top);
+                    area.lineTo(x,y);priorX=x;last=row.slot;
+                }
+                area.lineTo(priorX,bottom);area.close();c.drawPath(area,p);p.setShader(null);p.setStyle(Paint.Style.STROKE);
             }
-            for(int series=0;series<2;series++){
-                p.setColor(series==0?RED:0xff7c91ad);p.setStrokeWidth(dp(2));
-                p.setPathEffect(series==0?null:new DashPathEffect(new float[]{dp(4),dp(3)},0));
+            for(int series=1;series>=0;series--){
+                int ink=series==0?(detail?0xff3069ae:0xff9b3047):0xff667890;
+                p.setColor(ink);p.setStrokeWidth((series==0&&!detail?3f:2.5f)*scale);
+                p.setPathEffect(series==0?null:new DashPathEffect(new float[]{3*scale,4*scale},0));
                 Path path=new Path();long previous=Long.MIN_VALUE;
                 for(Point row:rows){
                     float x=left+(float)((row.slot-rows.get(0).slot)/span)*(right-left);
@@ -451,11 +488,19 @@ final class SalesOverview {
                 if(detail||series==0){
                     p.setPathEffect(null);p.setStyle(Paint.Style.FILL);
                     float dot=bottom-(float)(((series==0?point.current:point.past)-low)/spread)*(bottom-top);
-                    c.drawCircle(focus,dot,dp(3),p);p.setStyle(Paint.Style.STROKE);
+                    p.setColor(series==1?WHITE:ink);c.drawCircle(focus,dot,4*scale,p);
+                    p.setStyle(Paint.Style.STROKE);p.setColor(series==1?ink:WHITE);p.setStrokeWidth(1.3f*scale);
+                    c.drawCircle(focus,dot,4*scale,p);
                 }
             }
             p.setPathEffect(null);p.setStyle(Paint.Style.FILL);p.setColor(MUTED);p.setTextSize(dp(10));
             Point first=rows.get(0),last=rows.get(rows.size()-1);c.drawText(first.text,left,getHeight()-dp(3),p);
+            Point middle=rows.get(rows.size()/2);
+            if(middle!=first&&middle!=last){
+                float x=left+(float)((middle.slot-first.slot)/span)*(right-left),half=p.measureText(middle.text)/2;
+                if(x-half>left+p.measureText(first.text)+dp(4)&&x+half<right-p.measureText(last.text)-dp(4))
+                    c.drawText(middle.text,x-half,getHeight()-dp(3),p);
+            }
             c.drawText(last.text,right-p.measureText(last.text),getHeight()-dp(3),p);
         }
     }

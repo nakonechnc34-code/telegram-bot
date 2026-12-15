@@ -79,7 +79,7 @@ test('five workspaces use the mobile shell, not the legacy employee app',async (
   expect(legacy).toEqual([]);
 });
 
-async function liveHome(page, role='territory_manager'){
+async function liveHome(page, role='territory_manager', {medbooks=false}={}){
   const paths=[];
   let mode='full';
   const date=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Moscow'});
@@ -93,6 +93,7 @@ async function liveHome(page, role='territory_manager'){
       const grants={staff:'/employer'};
       if(['owner','territory_manager','manager'].includes(role))grants.orders='/orders';
       if(role==='owner')grants.admin='/admin';
+      if(medbooks)grants.medbooks='/mobile/medbooks';
       if(role==='territory_manager')Object.assign(grants,{schedule:'/schedule',time:'/timesheet',academy:'/academy'});
       if(role!=='secret_guest'&&role!=='manager')grants.sales='/sales';
       return send({connected_modules:grants,workdesk_role:role,control_mobile:'/control/mobile'});
@@ -101,6 +102,8 @@ async function liveHome(page, role='territory_manager'){
     const body=r.request().postDataJSON();
     if(route==='employee/workdesk')return send({profile:true,can_see_team:role!=='secret_guest'});
     if(route==='employee/mobile/news')return send({items:[]});
+    if(route==='employee/mobile/directory')return send({items:[{key:'alpha',name:'Тестовая точка А',address:'Тестовый адрес'}]});
+    if(route==='employee/mobile/profile')return send({profile:{full_name:'Тестовый управляющий',position:'Территориальный управляющий'}});
     if(route==='employee/mobile/team'){
       expect(body).toEqual({preview:true});
       if(mode==='denied')return r.fulfill({status:403,json:{}});
@@ -385,4 +388,91 @@ for(const platform of ['android','desktop'])test('iPhone sign-in presentation do
     await expect(page.locator('#entry .entry-emblem')).toBeHidden();
     await expect(page.locator('#entry form')).toHaveCSS('background-color','rgb(255, 255, 255)');
   }finally{await context.close()}
+});
+
+
+for(const width of [390,320])test('Wokker compact menus keep dock B stable across real mobile routes '+width,async({page,browserName},info)=>{
+  await page.setViewportSize({width,height:width===320?720:844});
+  if(width===320)await page.addInitScript(()=>document.addEventListener('DOMContentLoaded',()=>{
+    document.documentElement.style.fontSize='22.5px';
+  }));
+  const fixture=await liveHome(page,'territory_manager',{medbooks:true});
+  await page.route(url=>/^\/mobile\/(directory|profile)$/.test(url.pathname),
+    r=>r.fulfill({path:path.join(frontend,'portal-staff-mobile.html')}));
+  const tabNames=['Главная','Рестораны','Профиль'];
+  const nav=page.getByRole('navigation',{name:'Навигация'});
+  async function capture(name){
+    if(browserName!=='webkit')return;
+    const directory=path.resolve(__dirname,'control-visual-review');
+    fs.mkdirSync(directory,{recursive:true});
+    await page.screenshot({path:path.join(directory,'wokker-compact-menu-'+width+'-'+name+'.png'),animations:'disabled'});
+  }
+  async function dock(selected){
+    await expect(nav.getByRole('link')).toHaveText(tabNames);
+    await expect(nav.locator('a[aria-current=page]')).toHaveText(selected);
+    await expect(nav.locator('a[aria-current=page]')).toHaveCSS('color','rgb(179, 15, 49)');
+    await expect(nav.locator('a[aria-current=page]')).toHaveCSS('background-color','rgba(0, 0, 0, 0)');
+    await expect(nav).toHaveCSS('border-top-left-radius','24px');
+    return nav.evaluate(el=>{
+      const links=[...el.querySelectorAll('a')], rect=el.getBoundingClientRect();
+      return {x:rect.x,y:rect.y,height:rect.height,bottom:innerHeight-rect.bottom,
+        marks:links.map(link=>{
+          const xy=link.querySelector('svg').getBoundingClientRect();
+          const title=link.querySelector('b'), b=title.getBoundingClientRect(), l=link.getBoundingClientRect();
+          return {center:xy.x+xy.width/2,width:l.width,height:l.height,labelHeight:b.height,
+            lineHeight:parseFloat(getComputedStyle(title).lineHeight),labelFits:title.scrollWidth<=b.width+1};
+        }),decorations:[el,...links].flatMap(n=>['::before','::after'].map(p=>getComputedStyle(n,p).content))};
+    });
+  }
+  await page.goto('/mobile');
+  await expect(page.getByRole('link',{name:'Sales',exact:true})).toContainText('63 000 ₽');
+  await expect(page.getByText('2 на согласовании')).toBeVisible();
+  await expect(page.getByText('В работе: 4')).toBeVisible();
+  await expect(page.getByText('Лена В. · Максим Д. · Анна К.')).toBeVisible();
+  const medbooks=page.getByRole('link',{name:'Медкнижки',exact:true});
+  await expect(medbooks).toHaveAttribute('href','/mobile/medbooks');
+  const grid=page.locator('#sections');
+  const [tile,row]=await Promise.all([medbooks.boundingBox(),grid.boundingBox()]);
+  expect(Math.abs(tile.width-row.width)).toBeLessThan(1.1);
+  for(const key of ['schedule','time','standards','academy']){
+    const soon=grid.locator('button[data-module="'+key+'"]');
+    await expect(soon).toBeDisabled();
+    await expect(soon).toHaveCSS('background-color','rgb(231, 233, 239)');
+  }
+  await expect(page.getByRole('link',{name:'На портал',exact:true})).toHaveCount(0);
+  const base=await dock('Главная');
+  expect(base.height).toBeGreaterThanOrEqual(58);
+  expect(base.bottom).toBeGreaterThanOrEqual(3);
+  expect(base.decorations.every(x=>x==='none'||x==='normal')).toBe(true);
+  await capture('home');
+
+  await nav.getByRole('link',{name:'Рестораны',exact:true}).click();
+  await expect(page).toHaveURL(/\/mobile\/directory$/);
+  await expect(page.getByText('Тестовая точка А',{exact:true})).toBeVisible();
+  await expect(page.getByRole('link',{name:'На портал',exact:true})).toHaveCount(0);
+  const directory=await dock('Рестораны');
+  await capture('directory');
+
+  await nav.getByRole('link',{name:'Профиль',exact:true}).click();
+  await expect(page).toHaveURL(/\/mobile\/profile$/);
+  await expect(page.getByText('Тестовый управляющий',{exact:true})).toBeVisible();
+  const profile=await dock('Профиль');
+  await capture('profile');
+  for(const state of [base,directory,profile]){
+    expect(Math.abs(state.x-base.x)).toBeLessThan(1.1);
+    expect(Math.abs(state.y-base.y)).toBeLessThan(1.1);
+    expect(Math.abs(state.bottom-base.bottom)).toBeLessThan(1.1);
+    expect(state.decorations.every(x=>x==='none'||x==='normal')).toBe(true);
+    for(const [i,x] of state.marks.entries()){
+      expect(Math.abs(x.center-base.marks[i].center)).toBeLessThan(1.1);
+      expect(x.height).toBeGreaterThanOrEqual(48);
+      expect(x.width).toBeGreaterThanOrEqual(48);
+      expect(x.labelHeight).toBeLessThanOrEqual(x.lineHeight+1.1);
+      expect(x.labelFits).toBe(true);
+    }
+  }
+  await nav.getByRole('link',{name:'Главная',exact:true}).click();
+  await expect(page).toHaveURL(/\/mobile$/);
+  await expect(nav.locator('a[aria-current=page]')).toHaveText('Главная');
+  expect(fixture.paths.some(p=>/^(schedule|attendance|timesheet|medbooks|logout)(\/|$)/.test(p))).toBe(false);
 });

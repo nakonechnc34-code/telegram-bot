@@ -320,6 +320,8 @@ async def security_headers_middleware(request, handler):
     )
     if request.path == "/":
         csp += " worker-src 'self';"
+    if request.path == SALES_WORKSPACE and response.status == 200:
+        response.headers["Referrer-Policy"] = "same-origin"
     if request.path in ("/control/mobile", "/control/mobile/"):
         # Authenticated evidence is rendered from same-document object URLs.
         csp = csp.replace("img-src 'self' data:", "img-src 'self' data: blob:")

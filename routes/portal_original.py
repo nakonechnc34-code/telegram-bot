@@ -68,7 +68,10 @@ async def original_document(request, key):
     if key == "orders":
         raw = raw.replace('<section id="login" class="card entry">',
                           '<section id="login" class="card entry" hidden>', 1)
-    return web.Response(text=raw, content_type="text/html", headers=_HEADERS)
+    # no-referrer would make browsers send Origin: null on the same-origin
+    # HTML return form. Keep explicit origin validation, not a header exception.
+    headers = {**_HEADERS, "Referrer-Policy": "same-origin"} if workspace else _HEADERS
+    return web.Response(text=raw, content_type="text/html", headers=headers)
 
 
 def _mobile_staff_redirect(request):

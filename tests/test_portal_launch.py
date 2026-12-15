@@ -99,6 +99,7 @@ def test_portal_document_launch_lifecycle(monkeypatch):
                 clock[0] = issued + minutes * 60
                 doc = await get(workspace, desktop, lease=lease)
                 assert doc.status == 200 and doc.headers["Cache-Control"] == "no-store"
+                assert doc.headers["Referrer-Policy"] == "same-origin"
                 html = await doc.text()
                 assert '<meta name="wokker-portal" content="sales">' in html and "portal-module.js" in html
                 assert originals.SALES_WORKSPACE_RETURN in html

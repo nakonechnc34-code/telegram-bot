@@ -120,11 +120,36 @@ test('real desktop and mobile order workflow',async({browser,page})=>{
   if(preview)await page.screenshot({path:join(preview,'wokker-orders-queue.png'),fullPage:true});
   await picked.getByRole('button',{name:'Открыть сводную'}).click();
   await expect(page.locator('.tu-qty-total').last()).toHaveText('5,5');
-  await expect(page.getByText('Нет заказа',{exact:true})).toBeVisible();
-  await page.getByLabel('Рис жасмин — Тест Арбат',{exact:true}).fill('4');
-  await page.getByRole('button',{name:'Сохранить правки'}).click();
+  const restaurants=page.getByRole('complementary',{name:'Рестораны бланка'});
+  await expect(restaurants.getByRole('button',{name:/Тест Выхино · Нет ответа/})).toBeVisible();
+  await expect(restaurants.getByRole('button',{name:/Чужой ресторан/})).toHaveCount(0);
+  await restaurants.getByRole('button',{name:'Ждём',exact:true}).click();
+  await expect(restaurants.locator('.tu-branch-site')).toHaveCount(1);
+  await expect(page.locator('.tu-branch-total')).toContainText('Нет ответа');
+  await restaurants.getByRole('button',{name:'Все',exact:true}).click();
+  const arbat=restaurants.getByRole('button',{name:/Тест Арбат · Ответил/});
+  await arbat.click();
+  const amount=page.getByLabel('Рис жасмин — Тест Арбат',{exact:true});
+  await amount.fill('4');
+  await restaurants.getByRole('button',{name:/Тест Сокол · Ответил/}).click();
+  await expect(page.getByLabel('Рис жасмин — Тест Сокол',{exact:true})).toHaveValue('2.5');
+  await arbat.click();
+  await expect(amount).toHaveValue('4');
+  const save=page.getByRole('button',{name:'Сохранить правки',exact:true});
+  await expect(save).toBeInViewport();
+  await save.click();
   await expect(page.locator('.tu-qty-total').last()).toHaveText('6,5');
-  await expect(page.getByText('Изменено ТУ',{exact:true})).toBeVisible();
+  await expect(amount).toBeVisible();
+  await expect(amount).toHaveValue('4');
+  await page.getByRole('button',{name:'Рис жасмин — по ресторанам',exact:true}).click();
+  const breakdown=page.getByRole('dialog',{name:'Рис жасмин'});
+  await expect(breakdown.getByText('Всего: 6,5 · кг')).toBeVisible();
+  await expect(breakdown.getByRole('row').filter({hasText:'Тест Выхино'})).toContainText('Нет ответа');
+  await breakdown.getByRole('button',{name:'Закрыть',exact:true}).last().click();
+  await page.setViewportSize({width:1280,height:800});
+  await expect(page.locator('.tu-branch-ledger')).toBeInViewport();
+  await expect(page.getByRole('button',{name:'Согласовать',exact:true})).toBeInViewport();
+  expect(await page.locator('.tu-scroller').evaluate(e=>e.scrollWidth===e.clientWidth)).toBe(true);
   for(const w of [390,320]){
     await page.setViewportSize({width:w,height:844});
     expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(w);
@@ -192,7 +217,7 @@ test('real desktop and mobile order workflow',async({browser,page})=>{
   const cancel=page.getByRole('dialog',{name:'Отменить заказ ресторана'});
   await cancel.getByLabel('Ресторан',{exact:true}).selectOption({label:'Тест Арбат'});
   await cancel.getByRole('button',{name:'Отменить только в WOKKER'}).click();
-  await expect(page.getByRole('columnheader',{name:/Тест Арбат Отменён ТУ/})).toBeVisible();
+  await expect(restaurants.getByRole('button',{name:/Тест Арбат · Отменён/})).toBeVisible();
   const again=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
   again.on('dialog',d=>d.accept());
   await again.goto('http://localhost:8769/');
@@ -412,7 +437,7 @@ test('shared template keeps the second supplier hidden until a restaurant is ass
   const manual=page.getByLabel('Новое имя товара — Тест Выхино',{exact:true});
   await manual.fill('2');
   await page.getByRole('button',{name:'Сохранить правки'}).click();
-  await expect(page.getByRole('columnheader',{name:/Тест Выхино Заказ от ТУ/})).toBeVisible();
+  await expect(page.getByRole('complementary',{name:'Рестораны бланка'}).getByRole('button',{name:'Тест Выхино · Внесено ТУ'})).toHaveAttribute('aria-pressed','true');
   for(const w of [390,320]){
     await page.setViewportSize({width:w,height:844});
     expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(w);

@@ -1,0 +1,39 @@
+const {test, expect, devices}=require('@playwright/test');
+const path=require('node:path');
+const frontend=path.resolve(__dirname,'../../frontend');
+const {defaultBrowserType, ...phone}=devices['iPhone 13'];
+test.use({...phone,timezoneId:'America/New_York',reducedMotion:'reduce'});
+const start=Date.UTC(2026,11,19,21);
+const tag=(page)=>page.locator('html');
+async function wire(page,{broken=false}={}){
+  await page.route('**/mobile',r=>r.fulfill({path:path.join(frontend,'portal-mobile.html')}));
+  await page.route('**/api/portal/mobile/workspace',r=>r.fulfill({status:401,json:{}}));
+  await page.route('**/api/portal/mobile/vitrine',r=>r.fulfill({json:{
+    enabled:true,version:1,theme:'wokker-winter-2026-vitrine-v1',startsAtMs:start,
+    endsAtMs:null,serverNowMs:start-1000,validUntilMs:start+59000
+  }}));
+  await page.route('**/portal-vitrine-v1/*.png',r=>broken?r.abort():
+    r.fulfill({path:path.join(frontend,new URL(r.request().url()).pathname.split('/').pop())}));
+}
+test('opened login crosses UTC boundary and loses decoration offline',async({page})=>{
+  await page.clock.install({time:new Date(start-2000)});
+  await wire(page);
+  await page.goto('/mobile');
+  await expect(page.locator('#entry')).toBeVisible();
+  await expect(tag(page)).not.toHaveAttribute('data-vitrine','login');
+  await page.clock.runFor(2500);
+  await expect(tag(page)).toHaveAttribute('data-vitrine','login');
+  await expect(page.getByText('С наступающим Новым годом!')).toBeVisible();
+  await page.evaluate(()=>window.dispatchEvent(new Event('offline')));
+  await expect(tag(page)).not.toHaveAttribute('data-vitrine','login');
+});
+test('320 compact and a broken main asset stay ordinary',async({page})=>{
+  await page.setViewportSize({width:320,height:680});
+  await page.clock.install({time:new Date(start)});
+  await wire(page,{broken:true});
+  await page.goto('/mobile');
+  await expect(page.locator('#entry')).toBeVisible();
+  await page.clock.runFor(2500);
+  await expect(tag(page)).not.toHaveAttribute('data-vitrine','login');
+  await expect(tag(page)).not.toHaveAttribute('data-vitrine-gifts','');
+});

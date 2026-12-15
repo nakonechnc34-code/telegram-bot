@@ -1,0 +1,12 @@
+.vitrine-gifts,.vitrine-greeting{display:none}
+html[data-vitrine="login"] #entry .brand{position:relative;isolation:isolate}
+html[data-vitrine="login"] #entry .brand:before{content:"";position:absolute;inset:0 -16px;z-index:-1;
+ pointer-events:none;background:linear-gradient(to bottom,transparent 58%,#fffaf4 100%),url("/portal-vitrine-v1/login-fir.png") center top/100% auto no-repeat}
+html[data-vitrine="login"] #entry .entry-emblem-frame{visibility:hidden}
+html[data-vitrine="login"] #entry .vitrine-greeting{display:block;color:#9d233d;font-weight:700}
+html[data-vitrine="home"] #workspace .top{background:linear-gradient(180deg,#ffffffad,#fff 96%),url("/portal-vitrine-v1/home-fir.png") center top/cover no-repeat}
+.vitrine-gifts{position:fixed;left:50%;transform:translateX(-50%);pointer-events:none;object-fit:contain;z-index:-1}
+html[data-vitrine-gifts] .vitrine-gifts{display:block}
+@media (max-width:359px), (prefers-reduced-motion:reduce){.vitrine-gifts,.vitrine-greeting{animation:none!important}}
+
+html[data-vitrine="login"] #entry .brand > div > small:not(.vitrine-greeting){display:none}

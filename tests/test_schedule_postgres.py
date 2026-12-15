@@ -215,7 +215,7 @@ def test_schedule_api_bearer_only_and_conflict(monkeypatch):
     auth = AsyncMock(return_value=({"user_id":1,"position":"Территориальный управляющий"},None))
     monkeypatch.setattr(schedule,"get_auth_user",auth)
     def request(headers,body):
-        return SimpleNamespace(host="127.0.0.1",headers=headers,content_length=10,json=AsyncMock(return_value=body))
+        return SimpleNamespace(host="127.0.0.1",cookies={},headers=headers,content_length=10,json=AsyncMock(return_value=body))
     assert asyncio.run(schedule.restaurants(request({},{"monday":str(MONDAY)}))).status == 401
     auth.assert_not_called()
     headers = {"Authorization":"Bearer synthetic"}
@@ -349,7 +349,7 @@ def test_legacy_schedule_rejects_mobile_edits_and_primary_portal_requires_cookie
     headers = {"Authorization": "Bearer synthetic"}
     for primary, extra_headers in ((False, {"Sec-CH-UA-Mobile": "?1"}), (True, {})):
         monkeypatch.setattr(portal_launch, "_entry_active", lambda: primary)
-        request = SimpleNamespace(host="127.0.0.1", headers={**headers, **extra_headers})
+        request = SimpleNamespace(host="127.0.0.1", cookies={}, headers={**headers, **extra_headers})
         for operation in (schedule.save_day, schedule.save_company_settings,
                           schedule.save_restaurant_settings, schedule.read_settings):
             assert asyncio.run(operation(request)).status == 403

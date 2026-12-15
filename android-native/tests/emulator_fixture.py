@@ -368,9 +368,12 @@ def run_ui(adb, normal_dock=False, entry_only=False):
     def bounds(node):
         return tuple(map(int, re.findall(r'\d+', node.get('bounds', ''))))
 
-    def lookup(label, scroll_login=False):
+    def lookup(label, scroll_login=False, *, wait_seconds=None):
         visible = []
-        for _ in range(5):
+        deadline = None if wait_seconds is None else time.monotonic() + wait_seconds
+        attempts = 0
+        while (attempts < 5 if deadline is None else attempts == 0 or time.monotonic() < deadline):
+            attempts += 1
             visible = nodes()
             for n in visible:
                 if label.casefold() in (n.get('text', '').casefold(), n.get('content-desc', '').casefold()):
@@ -601,12 +604,14 @@ def run_ui(adb, normal_dock=False, entry_only=False):
         rec=None
         try:
             shell('settings','put','global','window_animation_scale','1')
-            shell('settings','put','global','animator_duration_scale','1')
+            # Slow this test's rendered capture via Android's animator scale;
+            # the app and pixel thresholds are unchanged, including both intermediate phases.
+            shell('settings','put','global','animator_duration_scale','3')
             time.sleep(.35)
-            rec=sp.Popen([adb,'shell','screenrecord','--time-limit','3',remote],stdout=sp.DEVNULL,stderr=sp.PIPE)
+            rec=sp.Popen([adb,'shell','screenrecord','--time-limit','4',remote],stdout=sp.DEVNULL,stderr=sp.PIPE)
             time.sleep(.65)
             shell('input','tap',str((a+c)//2),str((b+d)//2))
-            time.sleep(.8)
+            time.sleep(1.2)
             open_png=sp.check_output([adb,'exec-out','screencap','-p'],timeout=5)
             shell('input','keyevent','4')
             _,errors=rec.communicate(timeout=10)
@@ -822,7 +827,9 @@ def run_ui(adb, normal_dock=False, entry_only=False):
             elif case == 'discount':
                 lookup('3,7%')
             else:
-                lookup('Нет данных')
+                # The period controls are already visible while the initial overview loads.
+                # Require the actual server-driven empty state, not the loading placeholder.
+                lookup('Нет данных', wait_seconds=25)
             visible = {re.sub(r'\s+', '', n.get('text','')) for n in nodes()}
             assert not {'4,8%', '99800₽'} & visible, (case, visible)
             if case in ('unknown','stale'):

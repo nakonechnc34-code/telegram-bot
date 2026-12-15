@@ -552,8 +552,8 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
             assert overview.headers["Cache-Control"] == "no-store"
             assert await overview.json() == {"date_from":"2020-05-01","date_to":"2020-05-01",
                 "cutoff_hour":None,"turnover":950.75,"has_data":True,
-                "restaurants":[{"key":"my","name":"Мой","turnover":150.75},
-                               {"key":"other","name":"Чужой","turnover":800.0},
+                "restaurants":[{"key":"other","name":"Чужой","turnover":800.0},
+                               {"key":"my","name":"Мой","turnover":150.75},
                                {"key":"zero","name":"Открыт без продаж","turnover":0.0}]}
             mobile_page = "/sales/mobile"
             assert (await client.get(mobile_page, headers=signed_in)).status == 404

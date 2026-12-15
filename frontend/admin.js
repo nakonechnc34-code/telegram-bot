@@ -258,6 +258,19 @@ function openModal(title, bodyHtml, footerHtml, opts) {
         if($('modal-footer')?.querySelector('button[id*="save"],#create-news-btn'))workspaceFormBaseline=workspaceFormSnapshot();
     });
 }
+function dismissDesktopReview() {
+    const box = $('modal-box');
+    if (!accessibleModalRestore || !box.classList.contains('desktop-review-dialog')) return closeModal();
+    if (desktopPermissionDraft?.isSaving() || box.classList.contains('desktop-review-closing')) return;
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return closeModal();
+    const revision = workspaceFormRevision;
+    box.classList.add('desktop-review-closing');
+    const exit = box.getAnimations().find(animation => animation.animationName === 'desktop-review-out');
+    const finish = () => { if (workspaceFormRevision === revision) closeModal(); };
+    if (exit) exit.finished.then(finish, finish);
+    else finish();
+}
+
 function closeModal() {
     workspaceFormBaseline=null;
     workspaceFormRevision++;
@@ -266,6 +279,7 @@ function closeModal() {
         const box = $('modal-box'), restore = accessibleModalRestore;
         accessibleModalRestore = null;
         ['role','aria-modal','aria-labelledby','tabindex'].forEach(attr=>box.removeAttribute(attr));
+        box.classList.remove('desktop-review-dialog','desktop-review-closing');
         $('app').inert = false;
         if (restore.isConnected) restore.focus();
     }
@@ -2989,6 +3003,7 @@ async function openDesktopAdminPermissions(person, list, trigger) {
         content.querySelector('h3').focus();
         content.querySelector('.desktop-rights-back').onclick = () => navigate('admins');
         content.querySelectorAll('[data-studio-tab]').forEach(tab=>tab.onclick = () => {
+            content.querySelector('.desktop-rights').classList.add('desktop-rights-tabbed');
             content.querySelectorAll('[data-studio-tab]').forEach(b=>b.setAttribute('aria-pressed',String(b===tab)));
             content.querySelectorAll('[data-studio-group]').forEach(group=>group.hidden = group.dataset.studioGroup !== tab.dataset.studioTab);
         });
@@ -2998,9 +3013,10 @@ async function openDesktopAdminPermissions(person, list, trigger) {
             if (!active() || review.disabled) return;
             openModal('Проверка изменений','<div class="desktop-rights-check"><p>'+esc(name)+' · '+esc(person.position || 'Администратор')+'</p>'+changed().map(p=>'<div class="desktop-review-row"><b>'+esc(label(p))+'</b><small>'+ (initial.has(p.key)?'Назначено':'Не назначено')+' → <span class="tag '+(chosen.has(p.key)?'tag--green':'desktop-admin-source-personal')+'">'+(chosen.has(p.key)?'Назначить':'Отозвать')+'</span></small></div>').join('')+'<p class="desktop-rights-note">Изменения затронут личные разрешения этого администратора, но не права по должности.</p><div role="alert" class="form-hint error" id="desktop-rights-error"></div></div>', '<button type="button" class="btn btn--ghost" id="desktop-rights-back">Назад</button><button type="button" class="btn btn--primary" id="desktop-rights-confirm">Подтвердить</button>',{accessible:review});
             const back = $('desktop-rights-back'), apply = $('desktop-rights-confirm');
-            back.onclick = () => closeModal();
+            $('modal-box').classList.add('desktop-review-dialog');
+            back.onclick = dismissDesktopReview;
             apply.onclick = async () => {
-                if (!active() || saving || !apply.isConnected || !changed().length) return;
+                if (!active() || saving || !apply.isConnected || !changed().length || $('modal-box').classList.contains('desktop-review-closing')) return;
                 const error = $('desktop-rights-error');
                 saving = true; apply.disabled = true; back.disabled = true; update();
                 const template = Object.fromEntries([...chosen].map(k=>[k,true]));
@@ -3346,8 +3362,8 @@ document.addEventListener('DOMContentLoaded', () => {
         const dismiss=e.target===$('modal-overlay')||button?.id==='modal-close'||button?.id==='perm-cancel'||(button&&$('modal-footer')?.contains(button)&&['Отмена','Закрыть'].includes(button.textContent.trim()));
         if(dismiss&&!workspaceCanDismiss()){e.preventDefault();e.stopImmediatePropagation();}
     },true);
-    $('modal-close')?.addEventListener('click', closeModal);
-    $('modal-overlay')?.addEventListener('click', e => { if (e.target === $('modal-overlay')) closeModal(); });
+    $('modal-close')?.addEventListener('click', dismissDesktopReview);
+    $('modal-overlay')?.addEventListener('click', e => { if (e.target === $('modal-overlay')) dismissDesktopReview(); });
     document.addEventListener('keydown',e=>{
         if (e.key === 'Tab' && accessibleModalRestore) {
             const box = $('modal-box');
@@ -3358,7 +3374,7 @@ document.addEventListener('DOMContentLoaded', () => {
             else if (!e.shiftKey && active === last) { e.preventDefault();first.focus(); }
         }
         if(e.key==='Escape'&&$('modal-overlay')?.classList.contains('show')&&!document.querySelector('dialog[open]')){
-            e.preventDefault();if(workspaceCanDismiss())closeModal();
+            e.preventDefault();if(workspaceCanDismiss())dismissDesktopReview();
         }
     });
     window.addEventListener('beforeunload',e=>{if(workspaceDirtyForm() || desktopPermissionDraft?.isDirty()){e.preventDefault();e.returnValue='';}});

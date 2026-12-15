@@ -820,7 +820,8 @@ html:has(.desktop-admin-header:not([hidden])) .modal-overlay {background:#172336
 html:has(.desktop-admin-header:not([hidden])) .modal {border-radius:19px;box-shadow:0 24px 80px #10192f26}
 @media(min-width:950px) and (prefers-reduced-motion:no-preference) {
     html:has(.desktop-admin-header:not([hidden])) #app #page-content > .neu-card,
-    .desktop-rights,.desktop-rights-main section:not([hidden]),.desktop-rights-check {animation:desktop-admin-enter .17s ease-out}
+    .desktop-rights,.desktop-rights-person,
+    .desktop-rights-tabbed .desktop-rights-main section:not([hidden]) {animation:desktop-admin-enter .17s cubic-bezier(.2,.7,.25,1)}
     @keyframes desktop-admin-enter {from{opacity:.68;transform:translateY(4px)}to{opacity:1;transform:none}}
 }
 @media (max-width:1100px) {
@@ -852,4 +853,13 @@ html:has(.desktop-admin-header:not([hidden])) #app #page-content .desktop-admin-
 html:has(.desktop-admin-header:not([hidden])) #app #page-content .desktop-rights-footer .btn--primary:disabled {background:#eef1f4;color:#596679;opacity:1}
 @media(min-width:1050px) {
     html:has(.desktop-admin-header:not([hidden])) #app .desktop-admin-list-head {margin-top:-54px;min-height:40px;margin-bottom:14px}
+}
+
+@media (prefers-reduced-motion:no-preference) {
+    .modal-overlay.show .modal.desktop-review-dialog {animation:desktop-review-in .20s cubic-bezier(.2,.7,.25,1)}
+    .modal-overlay.show .modal.desktop-review-closing {animation:desktop-review-out .20s ease-out both}
+    .modal-overlay.show:has(.desktop-review-closing) {animation:desktop-review-backdrop-out .20s ease-out both}
+    @keyframes desktop-review-in {from {opacity:.2;transform:translateY(7px)} to {opacity:1;transform:none}}
+    @keyframes desktop-review-out {to {opacity:0;transform:translateY(4px)}}
+    @keyframes desktop-review-backdrop-out {to {background-color:transparent;backdrop-filter:blur(0)}}
 }

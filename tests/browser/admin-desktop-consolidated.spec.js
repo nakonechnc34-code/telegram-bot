@@ -74,10 +74,15 @@ for (const width of [1440,1280]) {
     await receipts.press('Space');
     await page.getByRole('button',{name:'Проверить изменения'}).click();
     await expect(page.getByRole('dialog')).toBeFocused();
+    await expect(page.getByRole('dialog')).toHaveCSS('animation-duration','0.2s');
     await expect(page.locator('#modal-title')).toHaveText('Проверка изменений');
     expect(writes).toEqual([]);
     if(width===1440)await page.screenshot({path:testInfo.outputPath('03-review.png'),animations:'disabled'});
+    const closeAnimation = page.getByRole('dialog').evaluate(el=>new Promise(resolve=>{
+      el.addEventListener('animationstart',e=>resolve(e.animationName),{once:true});
+    }));
     await page.keyboard.press('Escape');
+    expect(await closeAnimation).toBe('desktop-review-out');
     await expect(page.getByRole('button',{name:'Проверить изменения'})).toBeFocused();
     await page.getByRole('button',{name:'Проверить изменения'}).click();
     await page.getByRole('button',{name:'Подтвердить',exact:true}).click();
@@ -110,4 +115,9 @@ test('reduced motion preference disables desktop rights animation',async ({page}
   await page.locator('#nav-admins').click();
   await page.getByRole('button',{name:'Права: '+admin.full_name}).click();
   await expect(page.locator('.desktop-rights')).toHaveCSS('animation-name','none');
+  await page.getByRole('checkbox',{name:'Просматривать и скачивать чеки'}).press('Space');
+  await page.getByRole('button',{name:'Проверить изменения'}).click();
+  await expect(page.getByRole('dialog')).toHaveCSS('animation-name','none');
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('button',{name:'Проверить изменения'})).toBeFocused();
 });

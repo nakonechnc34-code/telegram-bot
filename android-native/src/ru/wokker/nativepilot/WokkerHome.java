@@ -100,39 +100,57 @@ final class WokkerHome {
     private static final Tile[] TILES={
         new Tile("sales","Sales",R.drawable.sales_dock_overview,RED,0xffffe8ed),
         new Tile("orders","Заказы",R.drawable.home_orders,0xff1a52b8,0xffe9f0ff),
-        new Tile("control","Wokker Control",R.drawable.home_control,0xff654b77,0xffefe7f3),
+        new Tile("control","Wokker Control",R.drawable.home_control,0xff087c61,0xffddf2eb),
         new Tile("medbooks","Медкнижки",R.drawable.home_medbooks,RED,0xffffe8ed),
         new Tile("schedule","Расписание",R.drawable.sales_dock_plans,0xff425885,0xffe8edf8),
-        new Tile("team","Моя команда",R.drawable.home_team,0xff335b4a,0xffe8f0ec),
+        new Tile("team","Моя команда",R.drawable.home_team,0xff6345a7,0xffece6fa),
         new Tile("time","Табель",R.drawable.sales_dock_plans,0xff526282,0xffeef1f7),
         new Tile("academy","Академия",R.drawable.home_standards,0xff526282,0xffeef1f7),
         new Tile("standards","Библиотека стандартов",R.drawable.home_standards,0xff765427,0xfff6eee1),
     };
 
-    private void active(LinearLayout host,Tile item,Runnable action,boolean ownerOrders){
+    private View active(Tile item,Runnable action,boolean ownerOrders,boolean homeOverview,
+                        JSONObject overview,boolean loading,boolean failed,boolean stale){
         LinearLayout box=group();
-        box.setPadding(dp(15),dp(13),dp(15),dp(14));
-        box.setBackground(shape(WHITE,0xfffefeff,0,20));box.setElevation(dp(2));
-        LinearLayout head=row();head.addView(glyph(item.icon,item.ink,item.iconFill,34));
-        TextView title=text(item.label,18,INK,760);title.setPadding(dp(9),0,0,0);
-        head.addView(title,new LinearLayout.LayoutParams(0,-2,1));add(box,head,0);
+        String key=item.key;
+        boolean primary="sales".equals(key), paired="orders".equals(key)||"control".equals(key);
+        box.setPadding(dp(paired?12:15),dp(12),dp(paired?12:15),dp(12));
+        box.setBackground(shape(WHITE,WHITE,0,21));box.setElevation(dp(1));
+        boolean narrowPair=paired&&(ui.getResources().getConfiguration().screenWidthDp<350
+                ||ui.getResources().getConfiguration().fontScale>1.25f);
+        LinearLayout head=narrowPair?group():row();
+        head.addView(glyph(item.icon,item.ink,item.iconFill,paired?32:36));
+        TextView title=text("control".equals(key)?"Control":item.label,primary?18:16,INK,760);
+        title.setPadding(narrowPair?0:dp(paired?7:9),0,0,0);title.setIncludeFontPadding(false);
+        if(narrowPair)add(head,title,5);
+        else head.addView(title,new LinearLayout.LayoutParams(0,-2,1));
+        add(box,head,0);
         // No made-up amounts, counts, staff or charts. Only the module can request its report.
         String hint;
         switch(item.key){
             case "sales": hint="Сводка · План · Рейтинг"; break;
             case "orders": hint=ownerOrders?"Сводка заказов":"Мои заказы и новая заявка"; break;
-            case "control": hint="Журнал смены · Итоги проверок"; break;
+            case "control": hint=narrowPair?"Журнал смены":"Журнал смены · Итоги проверок"; break;
             case "team": hint="Сотрудники и рестораны"; break;
             case "medbooks": hint="Сроки и статусы"; break;
             default: hint=null;
         }
-        if(hint!=null)add(box,text(hint,14,item.ink,620),9);
-        click(box,item.label,action);add(host,box,10);
+        if(primary&&homeOverview)new HomeSales(ui).draw(box,head,overview,loading,failed,stale);
+        else if(hint!=null)add(box,text(hint,paired?13:14,"orders".equals(key)?item.ink:MUTED,paired?640:530),8);
+        click(box,item.label,action);return box;
+    }
+    private void placePaired(LinearLayout host,List<View> tiles){
+        if(tiles.isEmpty())return;
+        if(tiles.size()==1){add(host,tiles.get(0),9);tiles.clear();return;}
+        LinearLayout pair=row();pair.setBaselineAligned(false);
+        pair.addView(tiles.get(0),new LinearLayout.LayoutParams(0,-1,1));
+        LinearLayout.LayoutParams other=new LinearLayout.LayoutParams(0,-1,1);other.leftMargin=dp(9);
+        pair.addView(tiles.get(1),other);add(host,pair,9);tiles.clear();
     }
 
     private View preview(Tile item){
         LinearLayout cell=row();cell.setPadding(dp(11),dp(10),dp(9),dp(10));
-        cell.setBackground(shape(0xffe7e9ef,0xffe7e9ef,0,13));cell.setMinimumHeight(dp(48));
+        cell.setBackground(shape(0xffe7e9ef,0xffe7e9ef,0,14));cell.setMinimumHeight(dp(46));
         cell.addView(mark(item.icon,MUTED),new LinearLayout.LayoutParams(dp(19),dp(19)));
         TextView name=text(item.label,13,MUTED,630);name.setPadding(dp(7),0,0,0);
         cell.addView(name,new LinearLayout.LayoutParams(0,-2,1));
@@ -156,20 +174,27 @@ final class WokkerHome {
         }
     }
 
-    void main(LinearLayout body,JSONObject permit,boolean sales,JSONObject news,Runnable openSales,Runnable openOrders,Runnable openMedbooks,Runnable openTeam,Runnable openControl,boolean ownerOrders){
+    void main(LinearLayout body,JSONObject permit,boolean sales,JSONObject news,JSONObject overview,
+              boolean loading,boolean failed,boolean stale,Runnable openSales,Runnable openOrders,
+              Runnable openMedbooks,Runnable openTeam,Runnable openControl,boolean ownerOrders){
         header(body,true);
         add(body,heading("Разделы",14),14);
         if(permit==null)add(body,text("Сервер пока не передал полный список разделов.",13,MUTED,540),6);
         ArrayList<Tile> pending=new ArrayList<>();
+        ArrayList<View> paired=new ArrayList<>(2);
         boolean opened=false;
         for(Tile item:TILES){
             boolean granted="medbooks".equals(item.key)?openMedbooks!=null:"sales".equals(item.key)?sales:includes(permit,"tiles",item.key);
             if(!granted&&!includes(permit,"preview_tiles",item.key))continue;
             Runnable action=!granted?null:"sales".equals(item.key)?openSales:"orders".equals(item.key)?openOrders:"medbooks".equals(item.key)?openMedbooks:
                 "team".equals(item.key)?openTeam:"control".equals(item.key)?openControl:null;
-            if(action!=null){active(body,item,action,ownerOrders);opened=true;}
-            else pending.add(item);
+            if(action==null){pending.add(item);continue;}
+            View tile=active(item,action,ownerOrders,permit!=null,overview,loading,failed,stale);
+            if("orders".equals(item.key)||"control".equals(item.key))paired.add(tile);
+            else {placePaired(body,paired);add(body,tile,9);}
+            opened=true;
         }
+        placePaired(body,paired);
         if(!opened&&pending.isEmpty())add(body,text("Для этой учётной записи нет подключённых разделов.",13,MUTED,530),8);
         previews(body,pending);
         String title=value(news,"title");

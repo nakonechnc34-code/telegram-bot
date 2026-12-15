@@ -56,3 +56,21 @@ test('iPhone home shows the dedicated decoration, staff subpages do not',async({
   await page.goto('/mobile/profile');
   await expect(tag(page)).not.toHaveAttribute('data-vitrine','home');
 });
+
+test('320 layout with 150% text keeps login usable and skips gifts',async({page})=>{
+  await page.setViewportSize({width:320,height:680});
+  await page.addInitScript(()=>document.documentElement.style.fontSize='150%');
+  await page.clock.install({time:new Date(start)});
+  await wire(page);
+  await page.goto('/mobile');
+  await page.clock.runFor(2500);
+  await expect(tag(page)).toHaveAttribute('data-vitrine','login');
+  await expect(page.getByText('С наступающим Новым годом!')).toBeVisible();
+  await expect(tag(page)).not.toHaveAttribute('data-vitrine-gifts','');
+  await expect(page.getByLabel('Логин')).toBeVisible();
+  await expect(page.getByLabel('Пароль')).toBeVisible();
+  const enter=page.getByRole('button',{name:'Войти'});
+  await enter.scrollIntoViewIfNeeded();
+  await expect(enter).toBeInViewport();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(320);
+});

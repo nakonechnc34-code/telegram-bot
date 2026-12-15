@@ -1,6 +1,6 @@
 .vitrine-gifts,.vitrine-greeting{display:none}
 html[data-vitrine="login"] #entry .brand{position:relative;isolation:isolate}
-html[data-vitrine="login"] #entry .brand:before{content:"";position:absolute;inset:0 -16px;z-index:-1;
+html[data-vitrine="login"] #entry .brand:before{content:"";position:absolute;inset:-24px -16px 0;z-index:-1;
  pointer-events:none;background:linear-gradient(to bottom,transparent 58%,#fffaf4 100%),url("/portal-vitrine-v1/login-fir.png") center top/100% auto no-repeat}
 html[data-vitrine="login"] #entry .entry-emblem-frame{visibility:hidden}
 html[data-vitrine="login"] #entry .vitrine-greeting{display:block;color:#9d233d;font-weight:700}

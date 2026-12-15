@@ -241,3 +241,9 @@ a.tile .sales-preview.pending{background:
   :root[data-portal-iphone-entry]:not([data-portal-native]) #entry .entry-emblem-frame{inline-size:64px;block-size:64px}
   :root[data-portal-iphone-entry]:not([data-portal-native]) #entry .entry-emblem{inline-size:43px;block-size:43px}
 }
+
+/* A single title-only module takes the full row, like the approved compact team tile.
+   This styles an existing authorized link; it never creates or activates a module. */
+@media(max-width:600px){
+  #workspace .home-grid>a.tile[data-module=medbooks]{grid-column:1/-1;min-height:74px;align-content:center;padding-block:12px}
+}

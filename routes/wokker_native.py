@@ -149,7 +149,9 @@ async def workspace(request):
     # List only modules with a working native adapter; not direct browser URLs.
     modules = ["sales"] if sales_allowed(account) else []
     home = home_access(account)
-    if _can_order(account, home):
+    if _can_owner_order(account, home):
+        modules.append("orders_owner_read")
+    elif _can_order(account, home):
         modules.append("orders")
     if medbooks_capability(account):
         modules.append("medbooks")
@@ -159,7 +161,11 @@ async def workspace(request):
 
 
 def _can_order(account, home):
-    return manager_position(account.get("position")) and "orders" in home["tiles"]
+    return account.get("is_super_admin") is not True and manager_position(account.get("position")) and "orders" in home["tiles"]
+
+
+def _can_owner_order(account, home):
+    return account.get("is_super_admin") is True and "orders" in home["tiles"]
 
 
 async def orders(request):
@@ -169,7 +175,10 @@ async def orders(request):
     account = await _native_user(request, secret)
     if not account:
         return _json({"error": "unauthorized"}, 401)
-    if not _can_order(account, home_access(account)):
+    home = home_access(account)
+    allowed = (_can_owner_order(account, home) if request.match_info.get("action") == "owner_queue"
+               else _can_order(account, home))
+    if not allowed:
         return _json({"error": "forbidden"}, 403)
     return await serve_order(request, account)
 
@@ -223,4 +232,4 @@ def register_wokker_native(app):
     app.router.add_get(PREFIX+"/sales/restaurants", _sales(_mobile_restaurants), allow_head=False)
     app.router.add_post(PREFIX+"/sales/{operation:overview|plans|rating}", _sales(_mobile_report))
     app.router.add_post(PREFIX+"/medbooks/{operation:list|get|date}", medbooks)
-    app.router.add_post(PREFIX+"/orders/{action:setup|history|supplier_choices|form|submit}", orders)
+    app.router.add_post(PREFIX+"/orders/{action:setup|history|supplier_choices|form|submit|owner_queue}", orders)

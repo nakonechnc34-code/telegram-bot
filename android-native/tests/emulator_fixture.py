@@ -1294,8 +1294,10 @@ def run_ui(adb, normal_dock=False, entry_only=False):
             time.sleep(.5)
         else:
             raise AssertionError(('Visible date picker missing',sorted(days),sorted(str(x) for x in actions)))
-        shell('input','keyevent','4')
-        shell('input','keyevent','4'); lookup("Поиск сотрудника")
+        cancel=next(n for n in calendar if n.get('resource-id')=='android:id/button2')
+        l,t,r,b=bounds(cancel)
+        shell('input','tap',str((l+r)//2),str((t+b)//2))
+        lookup("‹ К списку"); tap("‹ К списку"); lookup("Поиск сотрудника")
         shell('input','keyevent','4'); lookup("Разделы"); sign_out()
         print("PASS: real native specialist sees network, combines filters and search, reaches date editing, no file affordances")
 

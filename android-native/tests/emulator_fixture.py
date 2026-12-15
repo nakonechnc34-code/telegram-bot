@@ -26,6 +26,10 @@ class Fixture(BaseHTTPRequestHandler):
     workspace_mode = 200
     daily_case = 'normal'
     workspace_calls = 0
+    login_calls = 0
+    entry_login_gate = Event()
+    entry_workspace_gate = Event()
+    entry_hold = False
     refresh_calls = 0
     many_restaurants = False
     overview_calls = 0
@@ -56,7 +60,10 @@ class Fixture(BaseHTTPRequestHandler):
             return
         if command == 'workspace':
             server.workspace_calls += 1
-            if server.workspace_mode in (401,403):
+            if server.entry_hold and not server.entry_workspace_gate.wait(15):
+                self.send(503, {'error': 'fixture_gate_timed_out'})
+                return
+            if server.workspace_mode in (401,403,503):
                 self.send(server.workspace_mode, {'error': 'fixture_access_denied'})
                 return
             if server.daily_case == 'legacy':
@@ -218,7 +225,7 @@ class Fixture(BaseHTTPRequestHandler):
             return
         if path.startswith('/__fixture_workspace_'):
             mode = int(path.removeprefix('/__fixture_workspace_'))
-            assert mode in (200,401,403)
+            assert mode in (200,401,403,503)
             type(self).workspace_mode = mode
             self.send(200, {'status': mode})
             return
@@ -228,8 +235,26 @@ class Fixture(BaseHTTPRequestHandler):
             type(self).session_ttl = ttl
             self.send(200, {'ttl': ttl})
             return
+        if path.startswith('/__fixture_entry_'):
+            server = type(self)
+            command = path.removeprefix('/__fixture_entry_')
+            if command == 'hold':
+                server.entry_login_gate.clear()
+                server.entry_workspace_gate.clear()
+                server.entry_hold = True
+            elif command == 'login':
+                server.entry_login_gate.set()
+            elif command == 'release':
+                server.entry_hold = False
+                server.entry_login_gate.set()
+                server.entry_workspace_gate.set()
+            else:
+                raise AssertionError(command)
+            self.send(200, {'ok': True})
+            return
         if path == '/__fixture_session_state':
-            self.send(200, {'workspace_calls': type(self).workspace_calls, 'enabled': type(self).enabled})
+            self.send(200, {'workspace_calls': type(self).workspace_calls, 'login_calls': type(self).login_calls,
+                            'enabled': type(self).enabled})
             return
         if path.startswith('/__fixture_perf_on_'):
             server = type(self)
@@ -289,13 +314,17 @@ class Fixture(BaseHTTPRequestHandler):
             self.report(path, payload)
         elif payload == {'login': 'fixture12', 'password': 'testOnly42'}:
             server = type(self)
+            server.login_calls += 1
+            if server.entry_hold and not server.entry_login_gate.wait(15):
+                self.send(503, {'error': 'fixture_gate_timed_out'})
+                return
             server.enabled = True
             server.token = f'wn1.{int(time.time())}.{secrets.token_urlsafe(32)}'
             self.send(200, {'access_token': server.token, 'token_type': 'Bearer', 'expires_in': server.session_ttl})
         else:
             self.send(401, {'error': 'invalid_credentials'})
 
-def run_ui(adb, normal_dock=False):
+def run_ui(adb, normal_dock=False, entry_only=False):
     viewport = 390 if normal_dock else 320
     def shell(*args):
         return sp.check_output([adb, 'shell', *args], timeout=30)
@@ -368,6 +397,94 @@ def run_ui(adb, normal_dock=False):
         assert data.startswith(b'\x89PNG'), name
         with open(os.path.join(folder, name + '.png'), 'wb') as image:
             image.write(data)
+
+
+    if entry_only:
+        assert not real, 'Only the disposable mock API provides deliberate waiting states'
+        prefix = f'entry-{viewport}'
+        def fixture(path):
+            with urlopen(f'http://127.0.0.1:{PORT}/__fixture_{path}', timeout=5) as response:
+                return json.load(response)
+        def wait_for_call(field, count):
+            until = time.monotonic() + 6
+            while time.monotonic() < until:
+                if fixture('session_state')[field] == count:
+                    return
+                time.sleep(.15)
+            raise AssertionError((field, count, fixture('session_state')))
+        def check_locked():
+            waiting = lookup('Проверяем вход…')
+            visible = nodes()
+            assert not any(n.get('class') == 'android.widget.EditText' for n in visible)
+            assert all(n.get('text') not in ('Входим…','Проверяем сохранённый вход…','Проверяем доступ…',
+                                           'Разделы','Рестораны','Профиль','Демо') for n in visible)
+            return bounds(waiting)
+
+        lookup('Вход для сотрудников')
+        brand = bounds(lookup('Wokker'))
+        assert bounds(lookup('Логин'))[3] - bounds(lookup('Логин'))[1] >= 48
+        assert lookup('Пароль').get('password') == 'true'
+        snapshot(prefix + '-form')
+
+        tap('Войти', scroll_login=True)
+        lookup('Укажите рабочий логин и пароль.', scroll_login=True)
+        tap('Рабочий логин'); shell('input','text','fixture12')
+        tap('Рабочий пароль'); shell('input','text','invalidFixture')
+        shell('input','keyevent','4')
+        tap('Войти', scroll_login=True)
+        lookup('Проверьте рабочий логин и пароль.', scroll_login=True)
+        assert lookup('Пароль').get('password') == 'true'
+        snapshot(prefix + '-invalid')
+
+        # One visible, stable waiting screen spans both existing requests.
+        before = fixture('session_state')
+        fixture('entry_hold')
+        try:
+            tap('Рабочий логин'); shell('input','text','fixture12')
+            tap('Рабочий пароль'); shell('input','text','testOnly42')
+            shell('input','keyevent','4')
+            a,b,c,d=bounds(lookup('Войти', scroll_login=True))
+            shell('input','tap',str((a+c)//2),str((b+d)//2))
+            wait_for_call('login_calls',before['login_calls']+1)
+            shell('input','tap',str((a+c)//2),str((b+d)//2))  # Rapid repeat must not issue another login.
+            waiting = check_locked()
+            assert bounds(lookup('Wokker')) == brand
+            snapshot(prefix + '-checking')
+            fixture('entry_login')
+            wait_for_call('workspace_calls',before['workspace_calls']+1)
+            assert check_locked() == waiting
+            assert fixture('session_state')['login_calls'] == before['login_calls']+1
+        finally:
+            fixture('entry_release')
+        lookup('Разделы')
+
+        # Relaunch from a valid stored session, with Android Remove animations enabled.
+        shell('settings','put','global','animator_duration_scale','0')
+        before = fixture('session_state')
+        fixture('workspace_503')
+        fixture('entry_hold')
+        try:
+            shell('am','force-stop','ru.wokker.nativepilot')
+            shell('am','start','-n','ru.wokker.nativepilot/.MainActivity')
+            wait_for_call('workspace_calls',before['workspace_calls']+1)
+            assert check_locked() == waiting
+            assert bounds(lookup('Wokker')) == brand
+            snapshot(prefix + '-restore-reduced')
+        finally:
+            fixture('entry_release')
+            shell('settings','put','global','animator_duration_scale','1')
+        lookup('Не удалось проверить сохранённый вход. Проверьте подключение и повторите.')
+        for text in ('Повторить проверку','Войти заново'):
+            a,b,c,d = bounds(lookup(text))
+            assert d-b >= 48 and c-a >= 48, (text,a,b,c,d)
+        snapshot(prefix + '-offline')
+        fixture('workspace_200')
+        tap('Повторить проверку')
+        lookup('Разделы')
+        assert fixture('session_state')['login_calls'] == before['login_calls']
+        sign_out()
+        print(f'PASS: native login at {viewport}: validation, masked fields, single login, stable workspace, restored session, reduced motion and same-account retry')
+        return
 
     def compact_directory():
         actions = [bounds(lookup(item)) for item in ('Выбрать все','Снять все')]
@@ -1161,4 +1278,5 @@ if __name__ == '__main__':
     if sys.argv[1] == 'server':
         ThreadingHTTPServer(('127.0.0.1', PORT), Fixture).serve_forever()
     else:
-        run_ui(sys.argv[2], sys.argv[1] == 'dock')
+        mode=sys.argv[1]
+        run_ui(sys.argv[2], mode in ('dock','entry390'), mode in ('entry320','entry390'))

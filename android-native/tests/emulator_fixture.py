@@ -382,6 +382,10 @@ def run_ui(adb, normal_dock=False, entry_only=False):
                 if scroller is not None:
                     left, top, right, bottom = bounds(scroller)
                     x = (left + right) // 2
+                    # Expanded TU Home extends behind the fixed dock. Starting
+                    # a gesture on the dock does not scroll the underlying page.
+                    if any(n.get('text') == 'Главная' for n in visible):
+                        bottom = min(bottom, top + (bottom - top) * 4 // 5)
                     shell('input', 'swipe', str(x), str(bottom - 35), str(x), str(top + 50), '350')
             time.sleep(.5)
         raise AssertionError(('Visible control missing', label, [(n.get('text'), n.get('bounds')) for n in visible if n.get('text')]))

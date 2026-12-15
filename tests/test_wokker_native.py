@@ -114,6 +114,21 @@ def test_native_session_and_live_scope(monkeypatch):
             r=await client.get(path+"/sales/restaurants",headers=bearer)
             assert r.status==200 and await r.json()=={"scope":"fixture-for-41"}
             assert (await client.get(path+"/admin",headers=bearer)).status==404
+            from routes import portal_pilot, wokker_native_control
+            monkeypatch.setattr(portal_pilot, "primary_enabled", lambda request: False)
+            monkeypatch.setattr(wokker_native_control, "primary_enabled", lambda request: False)
+            state.update(position="Администратор", is_admin=True, is_super_admin=True)
+            assert "control" not in (await (await client.get(path+"/workspace", headers=bearer)).json())["modules"]
+            assert (await client.post(path+"/control/registry",headers=bearer,json={})).status==403
+            monkeypatch.setattr(wokker_native_control, "primary_enabled", lambda request: True)
+            assert "control" in (await (await client.get(path+"/workspace", headers=bearer)).json())["modules"]
+            assert (await client.post(path+"/control/registry",headers=on_host,json={})).status==401
+            assert (await client.post(path+"/control/registry",headers=bearer,json={"mode":"pending"})).status==400
+            assert (await client.post(path+"/control/write",headers=bearer,json={})).status==404
+            state.update(position="Администратор", is_admin=True, is_super_admin=False)
+            assert "control" not in (await (await client.get(path+"/workspace", headers=bearer)).json())["modules"]
+            assert (await client.post(path+"/control/report",headers=bearer,json={"id":"1"})).status==403
+            state.update(position="Повар", is_admin=False, is_super_admin=False)
             monkeypatch.setenv("WOKKER_NATIVE_ANDROID_PILOT_LOGINS","dem02")
             assert (await client.get(path+"/workspace",headers=bearer)).status==401
             monkeypatch.setenv("WOKKER_NATIVE_ANDROID_PILOT_LOGINS","dem01")

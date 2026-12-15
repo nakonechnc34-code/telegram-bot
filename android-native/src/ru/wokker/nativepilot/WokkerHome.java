@@ -117,7 +117,8 @@ final class WokkerHome {
         TextView title=text(item.label,18,INK,760);title.setPadding(dp(9),0,0,0);
         head.addView(title,new LinearLayout.LayoutParams(0,-2,1));add(box,head,0);
         // No made-up amounts, counts, staff or charts. Only the module can request its report.
-        String hint="sales".equals(item.key)?"Сводка · План · Рейтинг":"Мои заказы и новая заявка";
+        String hint="control".equals(item.key)?"Журнал смены · Итоги проверок":
+                "sales".equals(item.key)?"Сводка · План · Рейтинг":"Мои заказы и новая заявка";
         add(box,text(hint,14,item.ink,620),9);
         click(box,item.label,action);add(host,box,10);
     }
@@ -148,7 +149,7 @@ final class WokkerHome {
         }
     }
 
-    void main(LinearLayout body,JSONObject permit,boolean sales,JSONObject news,Runnable openSales,Runnable openOrders,Runnable openMedbooks){
+    void main(LinearLayout body,JSONObject permit,boolean sales,JSONObject news,Runnable openSales,Runnable openOrders,Runnable openMedbooks,Runnable openControl){
         header(body,true);
         add(body,heading("Разделы",14),14);
         if(permit==null)add(body,text("Сервер пока не передал полный список разделов.",13,MUTED,540),6);
@@ -157,7 +158,8 @@ final class WokkerHome {
         for(Tile item:TILES){
             boolean granted="medbooks".equals(item.key)?openMedbooks!=null:"sales".equals(item.key)?sales:includes(permit,"tiles",item.key);
             if(!granted&&!includes(permit,"preview_tiles",item.key))continue;
-            Runnable action=!granted?null:"sales".equals(item.key)?openSales:"orders".equals(item.key)?openOrders:"medbooks".equals(item.key)?openMedbooks:null;
+            Runnable action=!granted?null:"sales".equals(item.key)?openSales:"orders".equals(item.key)?openOrders:"medbooks".equals(item.key)?openMedbooks:
+                "control".equals(item.key)?openControl:null;
             if(action!=null){active(body,item,action);opened=true;}
             else pending.add(item);
         }

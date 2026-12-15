@@ -13,6 +13,9 @@ EXPECTED_DSN = "postgresql://native_ci:ci-only@127.0.0.1:5432/wokker_native_test
 if os.getenv("DATABASE_URL") != EXPECTED_DSN or os.getenv("ENV") != "test":
     raise SystemExit("Expected the disposable Android CI database")
 os.environ["WOKKER_MOBILE_MEDBOOKS_ENABLED"] = "0"
+os.environ["WOKKER_PORTAL_PILOT"] = "1"
+os.environ["WOKKER_PORTAL_PRIMARY"] = "1"
+os.environ["WOKKER_PORTAL_SESSION_SECRET"] = secrets.token_hex(32)
 os.environ["WOKKER_NATIVE_ANDROID_ENABLED"] = "1"
 os.environ["WOKKER_NATIVE_ANDROID_ALL_STAFF"] = "1"
 os.environ["WOKKER_NATIVE_ANDROID_SESSION_SECRET"] = secrets.token_hex(32)
@@ -23,7 +26,9 @@ from utils.security import hash_password
 
 MIGRATIONS = (
     "000_create_core_tables.sql", "002_create_sales_tables.sql",
-    "004_sales_order_type_settings.sql", "023_sales_daily_plans.sql", "034_medbook_test_rules.sql",
+    "004_sales_order_type_settings.sql", "008_control_templates.sql", "009_control_checks.sql",
+    "014_control_photos.sql", "016_control_guest.sql", "023_sales_daily_plans.sql",
+    "027_control_report_management.sql", "028_control_self_start.sql", "034_medbook_test_rules.sql",
     "036_sales_iiko_pilot.sql", "037_restaurant_integrations.sql",
     "041_sales_hall_plans.sql", "044_sales_rating_goals.sql",
     "045_sales_rating_products.sql", "046_sales_rating_facts.sql",
@@ -89,6 +94,15 @@ async def open_database(app):
             (7,'BETAMED','dem07',%s,'Сотрудник',FALSE,FALSE,'{}','b');
             INSERT INTO medbook_doctors(name,required,validity_months)
             VALUES ('Синтетический осмотр',TRUE,12)""", (pw,pw,pw))
+        cur.execute("""INSERT INTO control_templates(id,title,created_by) VALUES
+            (9001,'Тестовое качество',3);
+            INSERT INTO control_template_versions(id,template_id,version,definition) VALUES
+            (9001,9001,1,'{"title":"Тестовое качество","category":"audit","sections":[{"title":"Зал","questions":[]}]}'),
+            (9002,9001,2,'{"title":"Скрытый гостевой аудит","category":"audit","sections":[{"title":"Зал","questions":[]}]}');
+            INSERT INTO control_checks(id,restaurant_key,version_id,assigned_by,due_at,completed_by,completed_at,answers,score,guest_id) VALUES
+            (9001,'a',9001,3,now(),3,now(),'{"private":"Непубличный ответ"}',80,NULL),
+            (9002,'a',9002,3,now(),3,now(),'{}',70,2),
+            (9003,'closed-home',9001,3,now(),3,now(),'{}',65,NULL)""")
     await db.init_async_pool()
     yield
     await db.close_async_pool()
@@ -114,8 +128,9 @@ def main():
     app.router.add_post(PREFIX + "/__fixture_medbooks_on", enable_medbooks_fixture)
     # The canonical production Host guard is covered in the web integration tests.
     # Here only the deliberately isolated emulator loopback ingress is accepted.
-    with patch("routes.wokker_native.is_portal_host",
-               lambda request: request.host == f"127.0.0.1:{PORT}"):
+    loopback_host = lambda request: request.host == f"127.0.0.1:{PORT}"
+    with patch("routes.wokker_native.is_portal_host", loopback_host), \
+            patch("routes.portal_pilot.is_portal_host", loopback_host):
         web.run_app(app, host="127.0.0.1", port=PORT, access_log=None, print=None)
 
 

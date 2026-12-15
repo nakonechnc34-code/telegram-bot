@@ -30,12 +30,12 @@ final class PortalDock extends LinearLayout {
         setOrientation(HORIZONTAL);setGravity(Gravity.CENTER_VERTICAL);setBaselineAligned(false);
         GradientDrawable surface=new GradientDrawable();
         surface.setColor(Color.WHITE);surface.setCornerRadius(controls.dp(24));
-        setBackground(surface);setElevation(controls.dp(3));setPadding(controls.dp(4),0,controls.dp(4),0);
+        setBackground(surface);setElevation(controls.dp(1));setPadding(controls.dp(4),0,controls.dp(4),0);
         for(int i=0;i<labels.length;i++){
             int target=i;
             LinearLayout button=new LinearLayout(context);
             button.setOrientation(VERTICAL);button.setGravity(Gravity.CENTER);
-            button.setPadding(0,controls.dp(7),0,controls.dp(7));
+            button.setPadding(0,controls.dp(6),0,controls.dp(6));
             button.setMinimumHeight(controls.dp(60));
             button.setFocusable(true);button.setContentDescription(labels[i]);
             button.setOnClickListener(v->select.accept(target));SalesControls.press(button);
@@ -69,7 +69,8 @@ final class PortalDock extends LinearLayout {
         int[] from=new int[titles.length],to=new int[titles.length];
         for(int i=0;i<titles.length;i++){
             boolean active=i==index;
-            getChildAt(i).setSelected(active);titles[i].setTypeface(SalesControls.weight(active?770:570));
+            getChildAt(i).setSelected(active);titles[i].setTypeface(SalesControls.weight(active?800:630));
+            marks[i].setScaleX(active?1.09f:1f);marks[i].setScaleY(active?1.09f:1f);
             from[i]=titles[i].getCurrentTextColor();to[i]=active?BRAND:REST;
             if(!animate)paint(i,to[i]);
         }

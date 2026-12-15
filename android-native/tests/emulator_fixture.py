@@ -44,6 +44,7 @@ class Fixture(BaseHTTPRequestHandler):
     slow_directory = False
     orders_enabled = False
     orders_submitted = False
+    layout_role = False
 
     def send(self, code, payload):
         data = json.dumps(payload, ensure_ascii=False).encode()
@@ -68,6 +69,11 @@ class Fixture(BaseHTTPRequestHandler):
                 return
             if server.daily_case == 'legacy':
                 self.send(200, {'name': 'Демо', 'role': 'owner', 'modules': ['sales']})
+                return
+            if server.layout_role:
+                self.send(200, {'name':'Демо', 'role':'owner', 'modules':['sales','orders_owner_read','control','team'],
+                    'home':{'tiles':['orders','control','team','schedule','time','academy','standards'],
+                            'preview_tiles':[], 'directory':True,'news':True,'position':'Руководитель проекта'}})
                 return
             self.send(200, {'name': 'Демо', 'role': 'manager' if server.orders_enabled else 'hr',
                 'modules': ['sales','orders'] if server.orders_enabled else ['sales'], 'home': {
@@ -284,6 +290,10 @@ class Fixture(BaseHTTPRequestHandler):
             type(self).many_restaurants = True
             self.send(200, {'ready': True})
             return
+        if path in ('/__fixture_layout_on','/__fixture_layout_off'):
+            type(self).layout_role=path.endswith('_on')
+            self.send(200,{'ready':True})
+            return
         if path == '/__fixture_orders':
             type(self).orders_enabled=True
             self.send(200,{'ready':True})
@@ -378,6 +388,21 @@ def run_ui(adb, normal_dock=False, entry_only=False):
 
     def sign_out():
         tap('Профиль'); tap('Выйти из Wokker'); tap('Выйти'); lookup('Вход для сотрудников')
+
+    def home_layout(width):
+        for state in ('on','off'):
+            with urlopen(f'http://127.0.0.1:{PORT}/__fixture_layout_{state}', timeout=3) as response:
+                assert json.load(response)['ready']
+            if state == 'off':
+                break
+            sign_in('fixture12')
+            order,control=map(lambda label: bounds(lookup(label)),('Заказы','Wokker Control'))
+            team=bounds(lookup('Моя команда'))
+            assert order[1]==control[1] and order[2]<control[0] and team[1]>order[1], (order,control,team)
+            snapshot(f'android-{width}-wokker-layout-owner')
+            tap('Рестораны');lookup('Точка А');snapshot(f'android-{width}-wokker-layout-directory')
+            tap('Профиль');lookup('Руководитель проекта');snapshot(f'android-{width}-wokker-layout-profile')
+            sign_out()
 
     def amount(value):
         wanted = str(value) + '₽'
@@ -1014,6 +1039,7 @@ def run_ui(adb, normal_dock=False, entry_only=False):
         tap('Продано, от большего к меньшему'); lookup('Точка 15')
         tap('Ещё'); tap('Вернуться на портал'); sign_out()
         print('PASS: 15 synthetic restaurants, plan coverage and rating sort')
+        home_layout(390)
         with urlopen(f'http://127.0.0.1:{PORT}/__fixture_orders',timeout=3) as response:
             assert json.load(response)['ready']
         sign_in('fixture12');tap('Заказы');lookup('Мои заказы');tap('Создать заказ')
@@ -1183,6 +1209,7 @@ def run_ui(adb, normal_dock=False, entry_only=False):
         snapshot('android-320-today-empty')
         shell('input','keyevent','4'); lookup('Разделы'); sign_out()
         daily('normal')
+        home_layout(320)
     if real:
         sign_in('dem02')
         lookup('Библиотека стандартов')

@@ -713,7 +713,7 @@ public final class MainActivity extends Activity {
                 new int[]{R.drawable.home_home,R.drawable.home_profile};
             homeDock=new PortalDock(this,index,labels,icons,next->selectHomeTab(!directory&&next==1?2:next));
             FrameLayout.LayoutParams place=new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL);
-            place.setMargins(dp(12),0,dp(12),dp(3));
+            place.setMargins(dp(15),0,dp(15),dp(4));
             homeFrame.addView(homeDock,place);
             homeDock.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->padHome());
             padHome();setContentView(homeFrame);

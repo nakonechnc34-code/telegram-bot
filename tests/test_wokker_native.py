@@ -40,6 +40,8 @@ def test_native_session_and_live_scope(monkeypatch):
     monkeypatch.setattr(native, "serve_order", order_reader)
     monkeypatch.setattr(native, "read_directory", lambda user: {"items": [{"name": "Проверка каталога"}]})
     monkeypatch.setattr(native, "read_news", lambda user: {"item": None})
+    fake_team = {"items": [{"full_name": "Тестовый сотрудник", "position": "Повар", "restaurant_name": "Демо"}], "has_more": False}
+    monkeypatch.setattr(native, "read_team", lambda user: fake_team)
     monkeypatch.setenv("WOKKER_NATIVE_ANDROID_SESSION_SECRET","ab"*32)
     monkeypatch.delenv("WOKKER_NATIVE_ANDROID_ENABLED",raising=False)
     monkeypatch.delenv("WOKKER_NATIVE_ANDROID_ALL_STAFF",raising=False)
@@ -113,7 +115,34 @@ def test_native_session_and_live_scope(monkeypatch):
             state["sales_grant"]=True
             r=await client.get(path+"/sales/restaurants",headers=bearer)
             assert r.status==200 and await r.json()=={"scope":"fixture-for-41"}
+            assert (await client.get(path+"/team",headers=on_host)).status==401
+            assert (await client.get(path+"/team",headers=bearer)).status==403
+            state["position"]="Территориальный управляющий"
+            assert (await client.get(path+"/team",headers=bearer)).status==403
+            state["position"]="Администратор"
+            state["is_super_admin"]=True
+            assert "team" in (await (await client.get(path+"/workspace",headers=bearer)).json())["modules"]
+            result=await client.get(path+"/team",headers=bearer)
+            assert result.status==200 and result.headers["Cache-Control"]=="no-store" and await result.json()==fake_team
+            state["is_super_admin"]=False
+            assert (await client.get(path+"/team",headers=bearer)).status==403
+            state["position"]="Повар"
             assert (await client.get(path+"/admin",headers=bearer)).status==404
+            from routes import portal_pilot, wokker_native_control
+            monkeypatch.setattr(portal_pilot, "primary_enabled", lambda request: False)
+            monkeypatch.setattr(wokker_native_control, "primary_enabled", lambda request: False)
+            state.update(position="Администратор", is_admin=True, is_super_admin=True)
+            assert "control" not in (await (await client.get(path+"/workspace", headers=bearer)).json())["modules"]
+            assert (await client.post(path+"/control/registry",headers=bearer,json={})).status==403
+            monkeypatch.setattr(wokker_native_control, "primary_enabled", lambda request: True)
+            assert "control" in (await (await client.get(path+"/workspace", headers=bearer)).json())["modules"]
+            assert (await client.post(path+"/control/registry",headers=on_host,json={})).status==401
+            assert (await client.post(path+"/control/registry",headers=bearer,json={"mode":"pending"})).status==400
+            assert (await client.post(path+"/control/write",headers=bearer,json={})).status==404
+            state.update(position="Администратор", is_admin=True, is_super_admin=False)
+            assert "control" not in (await (await client.get(path+"/workspace", headers=bearer)).json())["modules"]
+            assert (await client.post(path+"/control/report",headers=bearer,json={"id":"1"})).status==403
+            state.update(position="Повар", is_admin=False, is_super_admin=False)
             monkeypatch.setenv("WOKKER_NATIVE_ANDROID_PILOT_LOGINS","dem02")
             assert (await client.get(path+"/workspace",headers=bearer)).status==401
             monkeypatch.setenv("WOKKER_NATIVE_ANDROID_PILOT_LOGINS","dem01")
@@ -123,3 +152,44 @@ def test_native_session_and_live_scope(monkeypatch):
             assert (await client.post(path+"/logout",headers=bearer)).status==200
             assert (await client.get(path+"/workspace",headers=bearer)).status==401
     asyncio.run(check())
+
+
+def test_native_owner_orders_reuses_only_assigned_portal_queue(monkeypatch):
+    from unittest.mock import AsyncMock
+    from routes import wokker_native_orders as adapter
+    from routes import procurement
+
+    class Conn:
+        fetchrow = AsyncMock(return_value={"is_super_admin": True, "is_fired": False})
+    owner = {"user_id": 41, "is_super_admin": True, "position": "Администратор"}
+    area = [{"key": "fixture"}]
+    access = AsyncMock(return_value=(True, area, []))
+    row = dict(name="Fixture",date="2026-12-15",status="submitted",received=1,missing_count=2,
+               batch="internal", template_name="omit")
+    queue = AsyncMock(return_value={"orders":[row],"next_offset":25})
+    monkeypatch.setattr(procurement, "access", access)
+    monkeypatch.setattr(procurement, "territory_queue", queue)
+    async def verify():
+        result = await adapter.dispatch_order(Conn(), owner, "owner_queue", {"offset":0})
+        assert result == {"orders":[{"name":"Fixture","date":"2026-12-15","status":"submitted",
+                                     "received":1,"missing_count":2}],"next_offset":25,"assigned":True}
+        assert access.await_args.args[1:] == (41,) and access.await_args.kwargs == {"from_portal":True}
+        queue.assert_awaited_once()
+        assert queue.await_args.args[1:] == (41, {"status":"all","offset":0}, area)
+        import pytest
+        for rejected,action,body in (
+            (owner, "owner_queue", {"territory_id": 55}),
+            ({**owner,"is_super_admin":False},"owner_queue",{}),
+            (owner,"submit",{}),
+        ):
+            with pytest.raises(procurement.OrderError):
+                await adapter.dispatch_order(Conn(), rejected, action, body)
+        Conn.fetchrow.return_value = {"is_super_admin":False, "is_fired":False}
+        with pytest.raises(procurement.OrderError):
+            await adapter.dispatch_order(Conn(), owner, "owner_queue", {})
+        Conn.fetchrow.return_value = {"is_super_admin":True, "is_fired":False}
+        access.return_value = (True, [], [])
+        empty = await adapter.dispatch_order(Conn(), owner, "owner_queue", {})
+        assert empty == {"orders":[],"next_offset":None,"assigned":False}
+        assert queue.await_count == 1
+    asyncio.run(verify())

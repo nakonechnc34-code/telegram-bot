@@ -6,6 +6,7 @@ from aiohttp import web
 from routes import procurement
 
 ACTION_FIELDS = {
+    "owner_queue": (frozenset(), frozenset({"offset"})),
     "setup": (frozenset(), frozenset()),
     "history": (frozenset(), frozenset({"offset"})),
     "supplier_choices": (frozenset({"restaurant", "date"}), frozenset()),
@@ -22,7 +23,28 @@ def manager_position(position):
 
 
 async def dispatch_order(conn, account, action, body):
-    if action not in ACTION_FIELDS or not manager_position(account.get("position")):
+    if action == "owner_queue":
+        if (account.get("is_super_admin") is not True or not isinstance(body, dict)
+                or set(body) - {"offset"}):
+            raise procurement.denied()
+        # The canonical portal access check rejects revoked/fired actors and
+        # only returns restaurants assigned to this territorial actor.
+        owner = await conn.fetchrow("SELECT is_super_admin,is_fired FROM users WHERE user_id=$1 FOR SHARE",
+                                    account["user_id"])
+        if not owner or owner["is_super_admin"] is not True or owner["is_fired"]:
+            raise procurement.denied()
+        configure, territory, _ = await procurement.access(conn, account["user_id"], from_portal=True)
+        if not configure:
+            raise procurement.denied()
+        offset = procurement.integer(body.get("offset", 0), 0, 100000)
+        if not territory:
+            return {"orders": [], "next_offset": None, "assigned": False}
+        result = await procurement.territory_queue(conn, account["user_id"],
+                                                  {"status": "all", "offset": offset}, territory)
+        return {"orders": [{key: row[key] for key in ("name", "date", "status", "received", "missing_count")}
+                           for row in result["orders"]],
+                "next_offset": result["next_offset"], "assigned": True}
+    if action not in ACTION_FIELDS or account.get("is_super_admin") is True or not manager_position(account.get("position")):
         raise procurement.denied()
     required, optional = ACTION_FIELDS[action]
     if not isinstance(body, dict) or not required <= body.keys() <= required | optional:

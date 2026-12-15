@@ -62,10 +62,13 @@ public final class MainActivity extends Activity {
     private String currentReportKey;
     // Lifetime is one freshly authorized workspace, never disk or another employee.
     private JSONObject homePermit,latestNews;
+    private ControlScreen controlScreen;
+    private boolean controlPermit;
     private OrdersScreen ordersScreen;
-    private boolean ordersPermit;
+    private boolean ordersPermit, ownerOrders;
     private MedbooksScreen medbooks;
-    private boolean medbooksPermit;
+    private boolean medbooksPermit, teamPermit;
+    private TeamScreen teamScreen;
     private JSONArray homeRestaurants;
     private boolean homeDirectoryLoading,homeDirectoryFailed;
     private int homeTab,homeContentTab=-1;
@@ -80,7 +83,8 @@ public final class MainActivity extends Activity {
     private String token, name="", status="", kitchen="all";
     private NativeSessionVault sessionVault;
     private NativeSessionTicket unverifiedTicket;
-    private boolean restoreMode;
+    private boolean restoreMode,openingSession;
+    private View verifyingEntry;
     private boolean grant, sales, busy, suspended, descending=true, mixChecks;
     private static final long REFRESH_INTERVAL_MS=60_000, REFRESH_MAX_AGE_MS=55_000;
     private long expireAt, latestReportAt;
@@ -122,6 +126,7 @@ public final class MainActivity extends Activity {
     @Override protected void onPause(){
         suspended=true;
         if(medbooks!=null)medbooks.suspend();
+        if(teamScreen!=null)teamScreen.clear();
         main.removeCallbacks(refreshTick);
         super.onPause();
     }
@@ -133,7 +138,7 @@ public final class MainActivity extends Activity {
         pendingReply=null;
         if(token!=null&&SystemClock.elapsedRealtime()>=expireAt)active();
         // Orders may have been submitted, but a stale callback is not authorization.
-        else if(fromBackground&&(ordersScreen!=null||medbooks!=null)&&token!=null)workspace();
+        else if(fromBackground&&(ordersScreen!=null||medbooks!=null||teamScreen!=null||controlScreen!=null)&&token!=null)workspace();
         else if(pending!=null)pending.run();
         else if(fromBackground&&token!=null&&!busy)workspace();
         main.removeCallbacks(refreshTick);
@@ -232,7 +237,7 @@ public final class MainActivity extends Activity {
         if(restoreMode)return;
         if(sessionVault!=null)sessionVault.clear();
         long epoch=NativeSessionVault.generation();
-        busy=true;status="Входим…";render();
+        openingSession=true;busy=true;status="Входим…";render();
         run(()->{
             JSONObject response=read(NativeHttp.Route.LOGIN,null,new JSONObject().put("login",login.trim()).put("password",password));
             NativeSessionTicket ticket=loginTicket(response);
@@ -240,10 +245,10 @@ public final class MainActivity extends Activity {
             if(sessionVault!=null)sessionVault.save(ticket,epoch);
             return response;
         },body->{
-            if(epoch!=NativeSessionVault.generation()){busy=false;status="";render();return;}
+            if(epoch!=NativeSessionVault.generation()){openingSession=false;busy=false;status="";render();return;}
             if(!acceptTicket(loginTicket(body))){clear("Сессия истекла. Войдите снова.");return;}
             workspace();
-        },e->{busy=false;status=signInError(e);render();});
+        },e->{openingSession=false;busy=false;status=signInError(e);render();});
     }
     private NativeSessionTicket loginTicket(JSONObject response)throws Exception{
         if(!"Bearer".equals(response.getString("token_type")))throw new IllegalStateException();
@@ -303,7 +308,7 @@ public final class MainActivity extends Activity {
         resetReadScope();clearHomeData();String key=token;busy=true;report=null;status="Проверяем доступ…";render();
         run(()->read(NativeHttp.Route.WORKSPACE,key,null),this::acceptWorkspace,e->{
             if(code(e)==401||code(e)==403){clear("Сохранённый вход больше недоступен. Войдите снова.");return;}
-            report=null;grant=false;name="";sales=false;busy=false;selected.clear();restaurantNames.clear();status=signInError(e);render();
+            report=null;grant=false;name="";sales=false;openingSession=false;busy=false;selected.clear();restaurantNames.clear();status=signInError(e);render();
         });
     }
     private void acceptWorkspace(JSONObject response)throws Exception{
@@ -311,13 +316,16 @@ public final class MainActivity extends Activity {
         name=label.trim().isEmpty()?"Сотрудник":label;
         homePermit=response.optJSONObject("home");
         if(homeTab==1&&!WokkerHome.has(homePermit,"directory"))homeTab=0;
-        grant=false;ordersPermit=false;medbooksPermit=false;
+        grant=false;ordersPermit=false;ownerOrders=false;medbooksPermit=false;teamPermit=false;controlPermit=false;
         for(int i=0;i<modules.length();i++){
             if("sales".equals(modules.optString(i)))grant=true;
             if("orders".equals(modules.optString(i)))ordersPermit=true;
+            if("orders_owner_read".equals(modules.optString(i))){ordersPermit=true;ownerOrders=true;}
+            if("control".equals(modules.optString(i)))controlPermit=true;
             if("medbooks".equals(modules.optString(i)))medbooksPermit=true;
+            if("team".equals(modules.optString(i)))teamPermit=true;
         }
-        busy=false;status="";
+        openingSession=false;busy=false;status="";
         if(!grant){sales=false;selected.clear();restaurantNames.clear();}
         else {warmDirectory();if(!sales)warmRating();}
         if(sales)loadReport();else{
@@ -327,15 +335,16 @@ public final class MainActivity extends Activity {
         }
     }
     private void clearHomeData(){
-        ordersScreen=null;ordersPermit=false;
+        controlScreen=null;controlPermit=false;
+        ordersScreen=null;ordersPermit=false;ownerOrders=false;
         if(medbooks!=null){medbooks.suspend();getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);}
-        medbooks=null;medbooksPermit=false;
+        medbooks=null;medbooksPermit=false;teamScreen=null;teamPermit=false;
         homePermit=null;latestNews=null;homeRestaurants=null;homeDirectoryLoading=false;homeDirectoryFailed=false;
         homeReads.getQueue().clear();
     }
     private void clear(String message){
         if(sessionVault!=null)sessionVault.clear();
-        restoreMode=false;unverifiedTicket=null;
+        restoreMode=false;openingSession=false;unverifiedTicket=null;
         clearHomeData();homeTab=0;name="";
         ++revision;pendingReply=null;resetReadScope();lastDirectoryWarmAt=-DIRECTORY_WARM_GAP_MS;lastRatingWarmAt=-60_000;dismissPopup();
         main.removeCallbacks(expire);token=null;expireAt=0;name="";grant=false;sales=false;busy=false;report=null;
@@ -609,16 +618,30 @@ public final class MainActivity extends Activity {
         }
     }
     private void render(){
-        getWindow().setStatusBarColor(token==null?LoginScreen.PAPER:PAPER);
-        getWindow().setNavigationBarColor(token==null?LoginScreen.BASE:PAPER);
-        getWindow().setSoftInputMode(token==null?WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE:
+        boolean checking=busy&&(openingSession||restoreMode);
+        boolean entry=token==null||checking;
+        getWindow().setStatusBarColor(entry?LoginScreen.PAPER:PAPER);
+        getWindow().setNavigationBarColor(entry?LoginScreen.BASE:PAPER);
+        getWindow().setSoftInputMode(entry?WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE:
             WindowManager.LayoutParams.SOFT_INPUT_ADJUST_UNSPECIFIED);
-        if(token==null){
-            if(restoreMode){renderLockedRestore();return;}
-            setContentView(new LoginScreen(this).create(busy,status,this::signIn));
+        if(checking){
+            homeFrame=null;homeDock=null;homeContent=null;homeContentTab=-1;
+            // Keep one view from credential submission through the workspace reply.
+            if(verifyingEntry==null){
+                verifyingEntry=new LoginScreen(this).verification(true,status,this::restoreSession,this::logout);
+                setContentView(verifyingEntry);
+            }
             return;
         }
-        if((ordersScreen!=null&&ordersPermit)||(medbooks!=null&&medbooksPermit))return;
+        verifyingEntry=null;
+        if(token==null){
+            LoginScreen screen=new LoginScreen(this);
+            setContentView(restoreMode?screen.verification(false,status,this::restoreSession,this::logout):
+                screen.create(busy,status,this::signIn));
+            return;
+        }
+        if((ordersScreen!=null&&ordersPermit)||(medbooks!=null&&medbooksPermit)
+                ||(teamScreen!=null&&teamPermit)||(controlScreen!=null&&controlPermit))return;
         if(!sales||!grant){
             salesFrame=null;salesDock=null;salesScrollView=null;
             salesTransitionPending=false;salesContentStarted=0;
@@ -649,31 +672,9 @@ public final class MainActivity extends Activity {
             salesDock.setActive(tab);padForDock(body);
         }
     }
-    private void renderLockedRestore(){
-        ScrollView root=new ScrollView(this);root.setBackgroundColor(PAPER);root.setFillViewport(true);
-        LinearLayout box=col();box.setGravity(Gravity.CENTER_VERTICAL);box.setPadding(dp(20),dp(16),dp(20),dp(16));
-        brand(box);
-        TextView note=text(status,14,MUTED,false);
-        note.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        add(box,note,16);
-        if(busy)add(box,new ProgressBar(this),10);
-        else{
-            add(box,btn("Повторить проверку",true,this::restoreSession),10);
-            add(box,btn("Войти заново",false,this::logout),8);
-        }
-        root.addView(box);setContentView(root);
-    }
     private void padForDock(LinearLayout body){
         int bottom=salesDock!=null&&salesDock.getHeight()>0?salesDock.getHeight()+dp(10):dp(71);
         if(body.getPaddingBottom()!=bottom||body.getPaddingLeft()!=dp(12))body.setPadding(dp(12),dp(10),dp(12),bottom);
-    }
-    private void brand(LinearLayout body){
-        LinearLayout row=new LinearLayout(this);row.setGravity(Gravity.CENTER_VERTICAL);
-        ImageView mark=new ImageView(this);mark.setImageResource(R.drawable.wokker);
-        row.addView(mark,new LinearLayout.LayoutParams(dp(37),dp(37)));
-        LinearLayout caption=col();caption.setPadding(dp(9),0,0,0);
-        label(caption,"Wokker",23,0,true);label(caption,"Корпоративная система сети ресторанов",11,2,false);
-        row.addView(caption,new LinearLayout.LayoutParams(0,-2,1));add(body,row,0);
     }
     private void renderPortal(){
         WokkerHome design=new WokkerHome(this);
@@ -694,7 +695,8 @@ public final class MainActivity extends Activity {
             default:design.main(body,homePermit,grant,latestNews,()->{
                 if(!grant||!active())return;
                 sales=true;tab=0;loadReport();
-            },ordersPermit?this::openOrders:null,medbooksPermit?this::openMedbooks:null);
+            },ordersPermit?this::openOrders:null,medbooksPermit?this::openMedbooks:null,
+                teamPermit?this::openTeam:null,controlPermit?this::openControl:null,ownerOrders);
         }
         if(!status.isEmpty()){
             label(body,status,13,9,false);
@@ -927,12 +929,33 @@ public final class MainActivity extends Activity {
     }
     SalesControls.SwitchMotion salesMixMotion(){return mixMotion;}
     void salesMixChanged(boolean checks){mixChecks=checks;}
+    private void openControl(){
+        if(!controlPermit||!active()||busy||sales||controlScreen!=null||ordersScreen!=null||medbooks!=null)return;
+        controlScreen=new ControlScreen(this,this::callControl,tab->{homeTab=tab;workspace();});
+        controlScreen.start();
+    }
+    private void callControl(NativeHttp.Route route,JSONObject args,ControlScreen.Result ok,
+                             java.util.function.IntConsumer onError){
+        if(!controlPermit||controlScreen==null||!active())return;
+        ControlScreen expected=controlScreen;String key=token;
+        run(()->read(route,key,args),response->{
+            if(controlScreen==expected&&controlPermit&&active())ok.accept(response);
+        },error->{
+            if(controlScreen!=expected||!active())return;
+            int http=code(error);
+            if(http==401){clear("Сессия истекла. Войдите снова.");return;}
+            if(http==403||http==404&&route==NativeHttp.Route.CONTROL_LIST){
+                workspace();return;
+            }
+            onError.accept(Math.max(0,http));
+        });
+    }
     private void openOrders(){
         if(!ordersPermit||!active()||busy||sales||ordersScreen!=null)return;
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         ordersScreen=new OrdersScreen(this,this::callOrders,()->{
             ordersScreen=null;homeTab=0;workspace();
-        });
+        },ownerOrders);
         ordersScreen.start();
     }
     private void callOrders(NativeHttp.Route route,JSONObject args,OrdersScreen.Result ok,
@@ -976,10 +999,28 @@ public final class MainActivity extends Activity {
             onError.accept(Math.max(0,http));
         });
     }
+    private void openTeam(){
+        if(!teamPermit||!active()||busy||sales||ordersScreen!=null||medbooks!=null||teamScreen!=null)return;
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        TeamScreen current=new TeamScreen(this,()->{homeTab=0;workspace();});
+        teamScreen=current;String key=token;
+        current.loading();
+        run(()->read(NativeHttp.Route.TEAM,key,null), data->{
+            if(teamScreen==current&&teamPermit&&active())current.render(data);
+        }, error->{
+            if(teamScreen!=current)return;
+            int http=code(error);
+            if(http==401){clear("Сессия истекла. Войдите снова.");return;}
+            if(http==403||http==404){workspace();return;}
+            current.failed(()->{teamScreen=null;openTeam();});
+        });
+    }
     private void home(){if(sales){sales=false;homeTab=0;workspace();}}
     @Override public void onBackPressed(){
+        if(controlScreen!=null){controlScreen.back();return;}
         if(ordersScreen!=null){ordersScreen.back();return;}
         if(medbooks!=null){medbooks.back();return;}
+        if(teamScreen!=null){homeTab=0;workspace();return;}
         if(sales)home();else if(token!=null&&!busy&&homeTab!=0)selectHomeTab(0);else super.onBackPressed();
     }
 }

@@ -109,7 +109,7 @@ final class WokkerHome {
         new Tile("standards","Библиотека стандартов",R.drawable.home_standards,0xff765427,0xfff6eee1),
     };
 
-    private void active(LinearLayout host,Tile item,Runnable action){
+    private void active(LinearLayout host,Tile item,Runnable action,boolean ownerOrders){
         LinearLayout box=group();
         box.setPadding(dp(15),dp(13),dp(15),dp(14));
         box.setBackground(shape(WHITE,0xfffefeff,0,20));box.setElevation(dp(2));
@@ -117,8 +117,16 @@ final class WokkerHome {
         TextView title=text(item.label,18,INK,760);title.setPadding(dp(9),0,0,0);
         head.addView(title,new LinearLayout.LayoutParams(0,-2,1));add(box,head,0);
         // No made-up amounts, counts, staff or charts. Only the module can request its report.
-        String hint="sales".equals(item.key)?"Сводка · План · Рейтинг":"Мои заказы и новая заявка";
-        add(box,text(hint,14,item.ink,620),9);
+        String hint;
+        switch(item.key){
+            case "sales": hint="Сводка · План · Рейтинг"; break;
+            case "orders": hint=ownerOrders?"Сводка заказов":"Мои заказы и новая заявка"; break;
+            case "control": hint="Журнал смены · Итоги проверок"; break;
+            case "team": hint="Сотрудники и рестораны"; break;
+            case "medbooks": hint="Сроки и статусы"; break;
+            default: hint=null;
+        }
+        if(hint!=null)add(box,text(hint,14,item.ink,620),9);
         click(box,item.label,action);add(host,box,10);
     }
 
@@ -148,7 +156,7 @@ final class WokkerHome {
         }
     }
 
-    void main(LinearLayout body,JSONObject permit,boolean sales,JSONObject news,Runnable openSales,Runnable openOrders,Runnable openMedbooks){
+    void main(LinearLayout body,JSONObject permit,boolean sales,JSONObject news,Runnable openSales,Runnable openOrders,Runnable openMedbooks,Runnable openTeam,Runnable openControl,boolean ownerOrders){
         header(body,true);
         add(body,heading("Разделы",14),14);
         if(permit==null)add(body,text("Сервер пока не передал полный список разделов.",13,MUTED,540),6);
@@ -157,8 +165,9 @@ final class WokkerHome {
         for(Tile item:TILES){
             boolean granted="medbooks".equals(item.key)?openMedbooks!=null:"sales".equals(item.key)?sales:includes(permit,"tiles",item.key);
             if(!granted&&!includes(permit,"preview_tiles",item.key))continue;
-            Runnable action=!granted?null:"sales".equals(item.key)?openSales:"orders".equals(item.key)?openOrders:"medbooks".equals(item.key)?openMedbooks:null;
-            if(action!=null){active(body,item,action);opened=true;}
+            Runnable action=!granted?null:"sales".equals(item.key)?openSales:"orders".equals(item.key)?openOrders:"medbooks".equals(item.key)?openMedbooks:
+                "team".equals(item.key)?openTeam:"control".equals(item.key)?openControl:null;
+            if(action!=null){active(body,item,action,ownerOrders);opened=true;}
             else pending.add(item);
         }
         if(!opened&&pending.isEmpty())add(body,text("Для этой учётной записи нет подключённых разделов.",13,MUTED,530),8);

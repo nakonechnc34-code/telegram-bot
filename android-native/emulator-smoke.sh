@@ -11,10 +11,26 @@ w="$(mktemp -d)"
 export ANDROID_AVD_HOME="$w/avd" ANDROID_USER_HOME="$w/android" ANDROID_SERIAL=emulator-5554
 mkdir -p "$ANDROID_AVD_HOME" "$ANDROID_USER_HOME"
 finish(){
-  if [[ -n "${emulator_pid:-}" ]]; then kill "$emulator_pid" 2>/dev/null || true; fi
+  local status=$?
+  # Shut down the isolated emulator before removing its writable AVD.
+  if [[ -n "${emulator_pid:-}" ]]; then
+    timeout 5 "$adb" emu kill >/dev/null 2>&1 || true
+    kill "$emulator_pid" 2>/dev/null || true
+    for attempt in 1 2 3 4 5; do
+      kill -0 "$emulator_pid" 2>/dev/null || break
+      sleep 1
+    done
+    kill -KILL "$emulator_pid" 2>/dev/null || true
+    wait "$emulator_pid" 2>/dev/null || true
+  fi
   if [[ -n "${fixture_pid:-}" ]]; then kill "$fixture_pid" 2>/dev/null || true; fi
   if [[ -f "$w/emulator.log" ]]; then tail -35 "$w/emulator.log"; fi
-  rm -rf "$w"
+  for attempt in 1 2 3; do
+    if rm -rf -- "$w"; then return "$status"; fi
+    sleep 1
+  done
+  echo "Temporary emulator directory requires runner cleanup." >&2
+  return "$status"
 }
 trap finish EXIT
 avd="$(find "$sdk/cmdline-tools" -type f -name avdmanager -print -quit)"
@@ -80,6 +96,11 @@ if [[ "${NATIVE_CI_POSTGRES:-0}" == 1 ]]; then
   grep -Fq "$first_install" <<< "$installed"
 fi
 "$adb" shell am start -n ru.wokker.nativepilot/.MainActivity
+if [[ "${NATIVE_CI_POSTGRES:-0}" != 1 ]]; then
+  python3 "$source_dir/tests/emulator_fixture.py" entry320 "$adb"
+  "$adb" shell pm clear ru.wokker.nativepilot
+  "$adb" shell am start -n ru.wokker.nativepilot/.MainActivity
+fi
 python3 "$source_dir/tests/emulator_fixture.py" ui "$adb"
 
 if [[ "${NATIVE_CI_POSTGRES:-0}" == 1 ]]; then
@@ -88,6 +109,10 @@ else
   "$adb" shell am force-stop ru.wokker.nativepilot
   "$adb" shell wm size 390x844
   "$adb" shell settings put system font_scale 1.0
+  "$adb" shell pm clear ru.wokker.nativepilot
+  "$adb" shell am start -n ru.wokker.nativepilot/.MainActivity
+  python3 "$source_dir/tests/emulator_fixture.py" entry390 "$adb"
+  "$adb" shell pm clear ru.wokker.nativepilot
   "$adb" shell am start -n ru.wokker.nativepilot/.MainActivity
   python3 "$source_dir/tests/emulator_fixture.py" dock "$adb"
 fi

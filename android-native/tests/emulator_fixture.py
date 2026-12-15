@@ -1062,7 +1062,7 @@ def run_ui(adb, normal_dock=False):
         assert not any(n.get(key) in ('Админ-панель','Администрирование') for n in nodes()
                        for key in ('text','content-desc'))
         tap('Заказы'); lookup('Сводка заказов'); lookup('Только просмотр · закреплённые рестораны')
-        lookup('Нет закреплённых ресторанов для заказов.')
+        lookup('Заказов пока нет')
         assert not any(n.get(key) in ('Создать заказ','Передать заказ','Согласовать','Удалить заказ')
                        for n in nodes() for key in ('text','content-desc'))
         tap('На портал'); lookup('Разделы')

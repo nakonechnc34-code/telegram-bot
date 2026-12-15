@@ -1245,8 +1245,16 @@ def run_ui(adb, normal_dock=False, entry_only=False):
         assert not any(n.get(key) in ('BETAMED','Админ-панель')
                        for n in nodes() for key in ('text','content-desc'))
         tap('На главную'); lookup('Разделы')
-        tap('Wokker Control',scroll_login=True); lookup('Тестовое качество',scroll_login=True)
-        shell('input','keyevent','4'); lookup('Разделы'); sign_out()
+        tap('Wokker Control',scroll_login=True); lookup('Профиль')
+        # Both supported clients: the compact layout opens the journal first,
+        # the tabbed layout opens Overview with the same list under Audits.
+        if any(n.get(key)=='Аудиты' for n in nodes() for key in ('text','content-desc')):
+            tap('Аудиты'); lookup('Тестовое качество',scroll_login=True)
+            tap('Профиль'); tap('На портал')
+        else:
+            lookup('Тестовое качество',scroll_login=True)
+            shell('input','keyevent','4')
+        lookup('Разделы'); sign_out()
         print('PASS: TU single session, assigned Orders + Team and Control')
         sign_in('dem02')
         lookup('Библиотека стандартов')

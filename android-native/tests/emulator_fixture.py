@@ -416,6 +416,8 @@ def run_ui(adb, normal_dock=False, entry_only=False):
             assert state('state')['reads']==1, state('state')
             tap('Ещё');tap('Вернуться на портал')
             lookup('Сегодня к 15:20 МСК')
+            after_workspace=state('state')
+            assert after_workspace['reads']==2, after_workspace
             order,control=map(lambda label: bounds(lookup(label)),('Заказы','Wokker Control'))
             team=bounds(lookup('Моя команда'))
             assert order[1]==control[1] and order[2]<control[0] and team[1]>order[1], (order,control,team)
@@ -423,7 +425,8 @@ def run_ui(adb, normal_dock=False, entry_only=False):
             tap('Рестораны');lookup('Точка А');snapshot(f'android-{width}-wokker-layout-directory')
             tap('Профиль');lookup('Руководитель проекта');snapshot(f'android-{width}-wokker-layout-profile')
             tap('Главная');lookup('Сегодня к 15:20 МСК')
-            assert state('state')['reads']==1, state('state')
+            assert state('state')['reads']==after_workspace['reads'], state('state')
+            print(f'PASS: Home overview {width}: cold tap joined one read; returning reverified grants; portal tabs reused it')
             sign_out()
         finally:state('off')
 

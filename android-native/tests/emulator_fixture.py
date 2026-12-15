@@ -499,6 +499,19 @@ def run_ui(adb, normal_dock=False):
                 else:
                     shell('settings','put','global',name,value)
 
+    def motion_today_snapshot():
+        # Motion probes take long enough for the legitimate live refresh to land.
+        observed=set()
+        for _ in range(5):
+            copy={n.get('text','') for n in nodes()}
+            values={re.sub(r'\s+', '', item) for item in copy}
+            for minute, value in ((20,'63000₽'),(21,'65000₽')):
+                if value in values and f'Последнее обновление: 15:{minute} МСК' in copy:
+                    return
+            observed.update(item for item in copy if 'МСК' in item or '₽' in item)
+            time.sleep(.5)
+        raise AssertionError(('Missing consistent live Today snapshot after motion', sorted(observed)))
+
     def motion_fixture():
         shell('settings','put','global','animator_duration_scale','1')
         try:
@@ -508,7 +521,7 @@ def run_ui(adb, normal_dock=False):
             time.sleep(.4)
             assert not record_selection('План','Сводка','dock'), 'Dock moved under reduced motion'
             assert not record_selection('Вчера','Сегодня','period'), 'Preset moved under reduced motion'
-            amount(63000)
+            motion_today_snapshot()
             shell('settings','put','global','animator_duration_scale','1')
             time.sleep(.4)
             assert len(record_selection('Показать товарооборот по каналам','Показать чеки по каналам','mix'))>=2
@@ -528,7 +541,7 @@ def run_ui(adb, normal_dock=False):
             shell('settings','put','global','animator_duration_scale','0')
             time.sleep(.4)
             assert not record_selection('Топпинг','Допы','rating')
-            tap('Сводка'); amount(63000)
+            tap('Сводка'); motion_today_snapshot()
         finally:
             shell('settings','put','global','animator_duration_scale','0')
         print('PASS: intermediate rendered movement in period and dock; zero intermediate frames with reduced motion')
@@ -731,6 +744,7 @@ def run_ui(adb, normal_dock=False):
                 snapshot('android-390-discounts')
             tap('Закрыть')
         shell('input','swipe','190','690','190','330','350')
+        snapshot('android-390-reference-channels')
         for channel in ('Касса','Доставка','Приложение','Киоск'):
             tap(channel); lookup(channel+' по ресторанам'); lookup('Ресторан'); tap('Закрыть')
         tap('Рейтинг'); lookup('Цель на ресторан'); dock('Рейтинг'); snapshot('android-390-rating')
@@ -951,7 +965,7 @@ def run_ui(adb, normal_dock=False):
         snapshot('android-320-today-kpis')
         assert title.get('clickable') == 'false', title.attrib
         before_checks = check_reads()
-        tap('Показать чеки по каналам'); lookup('Касса'); lookup('20 шт.'); lookup('100%')
+        snapshot('android-320-reference-channels'); tap('Показать чеки по каналам'); lookup('Касса'); lookup('20 шт.'); lookup('100%')
         assert check_reads() == before_checks, 'Switching to known counts caused a full report request'
         tap('Касса'); lookup('Касса по ресторанам')
         tap('Сравнить товарооборот канала'); lookup('Касса по ресторанам')

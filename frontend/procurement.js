@@ -188,6 +188,7 @@ function renderDesktopOrderNav(view){
   for(const entry of [...$("modes").querySelectorAll("button[data-mode]"),...restaurantEntries]){
     const next=entry.dataset.mode;
     const clone=entry.cloneNode(true);
+    delete clone.dataset.mode;delete clone.dataset.view;
     clone.onclick=()=>{advanced.open=false;entry.click();};
     if(next===view)clone.setAttribute("aria-current","page");
     if(["queue","dates","tu_settings"].includes(next))primary.push(clone);else controls.append(clone);

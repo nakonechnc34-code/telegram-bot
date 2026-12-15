@@ -45,6 +45,8 @@ class Fixture(BaseHTTPRequestHandler):
     orders_enabled = False
     orders_submitted = False
     layout_role = False
+    layout_gate = Event()
+    layout_reads = 0
 
     def send(self, code, payload):
         data = json.dumps(payload, ensure_ascii=False).encode()
@@ -128,6 +130,11 @@ class Fixture(BaseHTTPRequestHandler):
                 time.sleep(8)
             self.send(200, {'restaurants': PEERS})
         elif command == 'sales/overview':
+            if server.layout_role and (payload or {}).get('period')=='1d' and not (payload or {}).get('mobile_refresh'):
+                server.layout_reads += 1
+                if not server.layout_gate.wait(15):
+                    self.send(503,{'error':'fixture_gate_timed_out'})
+                    return
             day = datetime.datetime.now(ZoneInfo('Europe/Moscow')).date().isoformat()
             case = server.daily_case
             if case in ('empty', 'unknown', 'stale', 'discount') and payload.get('period') == '1d':
@@ -290,9 +297,17 @@ class Fixture(BaseHTTPRequestHandler):
             type(self).many_restaurants = True
             self.send(200, {'ready': True})
             return
-        if path in ('/__fixture_layout_on','/__fixture_layout_off'):
-            type(self).layout_role=path.endswith('_on')
-            self.send(200,{'ready':True})
+        if path in ('/__fixture_layout_on','/__fixture_layout_off','/__fixture_layout_release','/__fixture_layout_state'):
+            mode=path.removeprefix('/__fixture_layout_')
+            if mode=='on':
+                type(self).layout_role=True
+                type(self).layout_reads=0
+                type(self).layout_gate.clear()
+            elif mode=='off':
+                type(self).layout_role=False
+                type(self).layout_gate.set()
+            elif mode=='release':type(self).layout_gate.set()
+            self.send(200,{'ready':True,'reads':type(self).layout_reads})
             return
         if path == '/__fixture_orders':
             type(self).orders_enabled=True
@@ -390,19 +405,27 @@ def run_ui(adb, normal_dock=False, entry_only=False):
         tap('Профиль'); tap('Выйти из Wokker'); tap('Выйти'); lookup('Вход для сотрудников')
 
     def home_layout(width):
-        for state in ('on','off'):
-            with urlopen(f'http://127.0.0.1:{PORT}/__fixture_layout_{state}', timeout=3) as response:
-                assert json.load(response)['ready']
-            if state == 'off':
-                break
-            sign_in('fixture12')
+        def state(mode):
+            with urlopen(f'http://127.0.0.1:{PORT}/__fixture_layout_{mode}', timeout=3) as response:
+                response=json.load(response);assert response['ready'];return response
+        state('on')
+        try:
+            sign_in('fixture12');lookup('Загружаем данные Sales…')
+            # Joining the pending read must not start a second request.
+            tap('Sales');state('release');amount(63000)
+            assert state('state')['reads']==1, state('state')
+            tap('Ещё');tap('Вернуться на портал')
+            lookup('Сегодня к 15:20 МСК')
             order,control=map(lambda label: bounds(lookup(label)),('Заказы','Wokker Control'))
             team=bounds(lookup('Моя команда'))
             assert order[1]==control[1] and order[2]<control[0] and team[1]>order[1], (order,control,team)
             snapshot(f'android-{width}-wokker-layout-owner')
             tap('Рестораны');lookup('Точка А');snapshot(f'android-{width}-wokker-layout-directory')
             tap('Профиль');lookup('Руководитель проекта');snapshot(f'android-{width}-wokker-layout-profile')
+            tap('Главная');lookup('Сегодня к 15:20 МСК')
+            assert state('state')['reads']==1, state('state')
             sign_out()
+        finally:state('off')
 
     def amount(value):
         wanted = str(value) + '₽'

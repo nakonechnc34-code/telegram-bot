@@ -121,7 +121,7 @@ final class SalesOverview {
             add(hero,text("Последнее обновление: "+time+" МСК",12,MUTED,false),1);
         else if(!cutoff().isEmpty())add(hero,text("Завершённые часы "+cutoff(),12,MUTED,false),1);
         else if(actual==null&&latest==null)add(hero,text("За этот период данных нет.",13,MUTED,false),1);
-        List<Point> chart=points(actual,prior);
+        List<Point> chart=points(report,actual,prior);
         if(!chart.isEmpty()){
             TurnoverGraph picture=new TurnoverGraph(chart);
             picture.setContentDescription("Открыть график товарооборота");
@@ -339,11 +339,11 @@ final class SalesOverview {
         if(now!=null&&before!=null)add(item,text(relative(now,before,kind),11,now<before?RED:GREEN,true),4);
         side(row,item,row.getChildCount()==0?0:4);
     }
-    private static final class Point{
+    static final class Point{
         final String text,priorText;final long slot;final double current,past;
         Point(String text,String pastLabel,long slot,double current,double past){this.text=text;priorText=pastLabel;this.slot=slot;this.current=current;this.past=past;}
     }
-    private List<Point> points(Double actual,Double previous){
+    static List<Point> points(JSONObject report,Double actual,Double previous){
         ArrayList<Point> out=new ArrayList<>();
         if(actual==null||previous==null)return out;
         double now=0,old=0;boolean joined=false;

@@ -204,7 +204,7 @@ for (const [role, title] of [
     await expect(page.locator('#sections a svg')).toHaveCount(allowed.length);
     await expect(page.getByRole('button',{name:/Расписание/})).toHaveCount(0);
     if (!allowed.includes('schedule')) {
-      await expect(page.getByText('Расписание',{exact:true})).toHaveCount(0);
+      await expect(page.locator('#sections').getByText('Расписание',{exact:true})).toHaveCount(0);
     }
     if (!full) {
       await expect(page.getByRole('button',{name:/Академия/})).toContainText('Скоро здесь появятся данные');

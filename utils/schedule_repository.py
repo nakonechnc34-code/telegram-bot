@@ -22,17 +22,27 @@ class ScheduleInvalid(ValueError):
     pass
 
 
-def _access(cur, actor_id, key, *, write=False):
+ACTIVE_RESTAURANT = """lower(btrim(COALESCE(r.force_status,'open')))
+                        NOT IN ('closed','temporary_closed','temporarily_closed')
+                        AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис'"""
+
+
+def _access(cur, actor_id, key, *, write=False, week_end=None):
     cur.execute("""SELECT user_id, position, is_admin, is_super_admin, is_fired
                    FROM users WHERE user_id=%s FOR SHARE""", (actor_id,))
     actor = cur.fetchone()
     if not schedule_allowed(actor, "schedule.write" if write else "schedule.open"):
         raise ScheduleForbidden()
     network = schedule_network_scope(actor)
-    cur.execute("""SELECT key, name, territory_manager_id FROM restaurants
-                   WHERE key=%s AND COALESCE(force_status,'open') <> 'closed'
-                     AND lower(btrim(key)) <> 'office'
-                     AND lower(btrim(name)) <> 'офис' FOR SHARE""", (key,))
+    # Only an explicitly requested finished week can be read during a temporary closure.
+    # No settings or write call supplies week_end. Recheck the locked point on every save.
+    cur.execute(f"""SELECT r.key, r.name, r.territory_manager_id, ({ACTIVE_RESTAURANT}) AS active
+                    FROM restaurants r WHERE r.key=%s AND (
+                       ({ACTIVE_RESTAURANT}) OR (
+                           %s::date < (CURRENT_TIMESTAMP AT TIME ZONE 'Europe/Moscow')::date
+                           AND lower(btrim(r.force_status)) IN ('temporary_closed','temporarily_closed')
+                           AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис'
+                       )) FOR SHARE""", (key, None if write else week_end))
     rest = cur.fetchone()
     if not rest or (not network and rest["territory_manager_id"] != actor_id):
         raise ScheduleForbidden()
@@ -102,12 +112,29 @@ def _validate_directory(cur, key, shifts):
             raise ScheduleInvalid("Сотрудник или должность недоступны для ресторана")
 
 
+def transferred_assignments(cur, key, shifts):
+    """Only an ordinary transfer with unchanged, active role may be preserved in place."""
+    if not shifts:
+        return set()
+    cur.execute(f"""SELECT u.user_id, p.id, p.name
+                    FROM users u JOIN restaurants r ON r.key=u.restaurant_key
+                    JOIN positions p ON lower(btrim(p.name))=lower(btrim(u.position))
+                    WHERE u.user_id=ANY(%s::bigint[]) AND u.restaurant_key <> %s
+                      AND {ACTIVE_RESTAURANT}
+                      AND NOT COALESCE(u.is_fired,FALSE) AND NOT COALESCE(p.is_archived,FALSE)
+                      AND NOT EXISTS (SELECT 1 FROM control_guest_identity_history g WHERE g.user_id=u.user_id)
+                    ORDER BY u.user_id,p.id FOR SHARE OF u,p,r""",
+                (sorted({s["employee_id"] for s in shifts}),key))
+    return {(r["user_id"],r["id"]) for r in cur.fetchall()
+            if " ".join(r["name"].casefold().split()) != "тайный гость"}
+
+
 def read_week(actor_id, key, monday):
     _validate_date(monday)
     if monday.weekday() != 0:
         raise ScheduleInvalid("Выберите понедельник")
     with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
-        _access(cur, actor_id, key)
+        _access(cur, actor_id, key, week_end=monday+timedelta(days=6))
         cur.execute("""SELECT work_date, revision, shifts, updated_at
                        FROM schedule_days WHERE restaurant_key=%s
                        AND work_date BETWEEN %s AND %s ORDER BY work_date""",
@@ -118,7 +145,7 @@ def read_week(actor_id, key, monday):
             "updated_at": None}) for i in range(7)]
 
 
-def save_day(actor_id, key, day, expected_revision, shifts):
+def save_day(actor_id, key, day, expected_revision, shifts, visible_before=None):
     _validate_date(day)
     if type(expected_revision) is not int or not 0 <= expected_revision < 2**31-1:
         raise ScheduleInvalid("Некорректная версия расписания")
@@ -133,6 +160,7 @@ def save_day(actor_id, key, day, expected_revision, shifts):
         revision = old["revision"] if old else 0
         if revision != expected_revision:
             raise ScheduleConflict("Расписание изменилось. Обновите день.")
+        preserved = []
         if old:
             ids = sorted({s["employee_id"] for s in old["shifts"]})
             cur.execute("""SELECT 1 FROM users u WHERE u.user_id=ANY(%s::bigint[])
@@ -141,8 +169,20 @@ def save_day(actor_id, key, day, expected_revision, shifts):
                            WHERE g.user_id=ANY(%s::bigint[]) LIMIT 1""", (ids,ids))
             if cur.fetchone():
                 raise ScheduleConflict("Изменение дня недоступно. Обратитесь к администратору.")
+            moved = transferred_assignments(cur,key,old["shifts"])
+            visible = []
+            for shift in old["shifts"]:
+                target = preserved if (shift["employee_id"],shift["role_id"]) in moved else visible
+                target.append(shift)
+            # Transfers do not bump schedule revision. Reject stale or legacy partial drafts,
+            # including the case where a previously hidden employee returned before save.
+            if preserved or visible_before is not None:
+                if (not preserved or not isinstance(visible_before,list)
+                        or any(type(i) is not int for i in visible_before)
+                        or visible_before != [s["employee_id"] for s in visible]):
+                    raise ScheduleConflict("Состав команды изменился. Обновите день.")
             try:
-                _validate_directory(cur,key,old["shifts"])
+                _validate_directory(cur,key,visible)
             except ScheduleInvalid as exc:
                 raise ScheduleConflict("Изменение дня недоступно. Обратитесь к администратору.") from exc
 
@@ -153,7 +193,12 @@ def save_day(actor_id, key, day, expected_revision, shifts):
             raise ScheduleInvalid("Сначала настройте режим работы ресторана")
         normalized = _validate_shifts(shifts,hours["open_minute"],hours["close_minute"])
         _validate_directory(cur,key,normalized)
-        if old and old["shifts"] == normalized:
+        # Hidden rows never come from the client and never appear in the response.
+        combined = sorted(normalized + preserved,
+                          key=lambda s: (s["employee_id"],s["start"],s["end"],s["role_id"]))
+        if len(combined)>250:
+            raise ScheduleInvalid("Некорректный список смен")
+        if old and old["shifts"] == combined:
             return {"revision": revision, "shifts": normalized}
         revision += 1
         cur.execute("""INSERT INTO schedule_days(restaurant_key,work_date,revision,shifts,updated_by)
@@ -161,7 +206,7 @@ def save_day(actor_id, key, day, expected_revision, shifts):
                        ON CONFLICT(restaurant_key,work_date) DO UPDATE SET
                          revision=EXCLUDED.revision,shifts=EXCLUDED.shifts,
                          updated_by=EXCLUDED.updated_by,updated_at=NOW()""",
-                    (key,day,revision,Json(normalized),actor_id))
+                    (key,day,revision,Json(combined),actor_id))
         cur.execute("""INSERT INTO schedule_day_history(restaurant_key,work_date,revision,shifts,actor_id)
-                       VALUES (%s,%s,%s,%s,%s)""", (key,day,revision,Json(normalized),actor_id))
+                       VALUES (%s,%s,%s,%s,%s)""", (key,day,revision,Json(combined),actor_id))
         return {"revision": revision, "shifts": normalized}

@@ -870,7 +870,8 @@ public final class MainActivity extends Activity {
         Double target=PilotData.value(report,"period_goal");
         goalRow.addView(text("Цель на ресторан",14,INK,true),new LinearLayout.LayoutParams(0,-2,1));
         TextView goalValue=text(target==null?"—":number(target)+" шт.",18,INK,true);
-        goalValue.setGravity(Gravity.END);
+        goalValue.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
+        goalValue.setPadding(dp(8),0,0,0);
         goalRow.addView(goalValue,new LinearLayout.LayoutParams(-2,-2));
         add(goal,goalRow,0);add(body,goal,8);
         List<JSONObject> listing=rows(PilotData.array(report,"rows"));
@@ -880,11 +881,12 @@ public final class MainActivity extends Activity {
         }
         LinearLayout table=card(WHITE), headings=new LinearLayout(this);
         headings.setGravity(Gravity.CENTER_VERTICAL);
-        headings.addView(text("Ресторан",12,MUTED,true),new LinearLayout.LayoutParams(0,-2,1));
+        headings.addView(text("Ресторан",13,MUTED,false),new LinearLayout.LayoutParams(0,-2,1));
         Button orderButton=new Button(this);
         orderButton.setText("Продано");
         orderButton.setAllCaps(false);
-        orderButton.setTextSize(12);
+        orderButton.setTextSize(13);
+        orderButton.setTypeface(android.graphics.Typeface.create("sans-serif-medium",0));
         orderButton.setTextColor(listing.isEmpty()?MUTED:RED);
         orderButton.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
         orderButton.setMinimumWidth(dp(48));orderButton.setMinWidth(dp(48));
@@ -904,14 +906,15 @@ public final class MainActivity extends Activity {
             return compared!=0?compared:alphabet.compare(a.optString("name"),b.optString("name"));
         });
         for(JSONObject row:listing){
-            Double q=PilotData.value(row,"quantity");View divider=new View(this);divider.setBackgroundColor(LINE);
+            Double q=PilotData.value(row,"quantity");View divider=new View(this);divider.setBackgroundColor(0xffe8e4e2);
             table.addView(divider,new LinearLayout.LayoutParams(-1,dp(1)));
             LinearLayout item=new LinearLayout(this);item.setGravity(Gravity.CENTER_VERTICAL);item.setMinimumHeight(dp(44));
-            item.setPadding(0,dp(5),0,dp(5));
-            item.addView(text(row.optString("name","Ресторан"),14,INK,true),new LinearLayout.LayoutParams(0,-2,1.35f));
+            item.setPadding(0,dp(4),0,dp(4));
+            item.addView(text(row.optString("name","Ресторан"),14,INK,false),new LinearLayout.LayoutParams(0,-2,1.5f));
             int tone=q==null?MUTED:target==null?INK:q>=target?0xff16704b:RED;
-            TextView value=text(q==null?"Нет данных":number(q)+" шт.",13,tone,true);value.setGravity(Gravity.END);
-            item.addView(value,new LinearLayout.LayoutParams(0,-2,1));add(table,item,1);
+            TextView value=text(q==null?"Нет данных":number(q)+" шт.",14,tone,true);value.setGravity(Gravity.END);
+            value.setPadding(dp(6),0,0,0);
+            item.addView(value,new LinearLayout.LayoutParams(0,-2,1));add(table,item,0);
         }
         if(listing.isEmpty())label(table,configured?"Нет доступных ресторанов.":"Категория не настроена в Sales.",13,6,false);
         add(body,table,8);

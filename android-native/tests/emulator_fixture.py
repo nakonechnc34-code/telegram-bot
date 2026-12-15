@@ -877,6 +877,7 @@ def run_ui(adb, normal_dock=False):
         with urlopen(f'http://127.0.0.1:{PORT}/__fixture_many_restaurants', timeout=3) as response:
             assert json.load(response)['ready']
         sign_in('fixture12'); tap('Sales'); tap('План'); lookup('По компании')
+        lookup('Подробнее'); lookup('Выполнение плана: 50%')
         lookup('Точка 01'); snapshot('android-390-plan-15')
         tap('По компании'); lookup('Сравнение: 15 из 15 ресторанов'); tap('Закрыть')
         tap('Рейтинг'); lookup('Точка 01'); snapshot('android-390-rating-15')
@@ -1008,6 +1009,7 @@ def run_ui(adb, normal_dock=False):
     if real:
         tap('Вчера')
         lookup('77,5% плана')
+    lookup('Подробнее')
     tap('По компании'); lookup('Сравнение: 1 из 1 ресторанов'); tap('Закрыть')
     if not real: snapshot('android-320-plan')
     if not real:

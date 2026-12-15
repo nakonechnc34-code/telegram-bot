@@ -382,6 +382,10 @@ def run_ui(adb, normal_dock=False, entry_only=False):
                 if scroller is not None:
                     left, top, right, bottom = bounds(scroller)
                     x = (left + right) // 2
+                    # Expanded TU Home extends behind the fixed dock. Starting
+                    # a gesture on the dock does not scroll the underlying page.
+                    if any(n.get('text') == 'Главная' for n in visible):
+                        bottom = min(bottom, top + (bottom - top) * 4 // 5)
                     shell('input', 'swipe', str(x), str(bottom - 35), str(x), str(top + 50), '350')
             time.sleep(.5)
         raise AssertionError(('Visible control missing', label, [(n.get('text'), n.get('bounds')) for n in visible if n.get('text')]))
@@ -1237,6 +1241,25 @@ def run_ui(adb, normal_dock=False, entry_only=False):
         daily('normal')
         home_layout(320)
     if real:
+        # A non-owner TU uses one native session for all three adapters.
+        sign_in('dem01')
+        tap('Заказы',scroll_login=True); lookup('Сводка заказов'); lookup('Заказов пока нет')
+        tap('На портал'); lookup('Разделы')
+        tap('Моя команда',scroll_login=True); lookup('ALPHAMED',scroll_login=True)
+        assert not any(n.get(key) in ('BETAMED','Админ-панель')
+                       for n in nodes() for key in ('text','content-desc'))
+        tap('На главную'); lookup('Разделы')
+        tap('Wokker Control',scroll_login=True); lookup('Профиль')
+        # Both supported clients: the compact layout opens the journal first,
+        # the tabbed layout opens Overview with the same list under Audits.
+        if any(n.get(key)=='Аудиты' for n in nodes() for key in ('text','content-desc')):
+            tap('Аудиты'); lookup('Тестовое качество',scroll_login=True)
+            tap('Профиль'); tap('На портал')
+        else:
+            lookup('Тестовое качество',scroll_login=True)
+            shell('input','keyevent','4')
+        lookup('Разделы'); sign_out()
+        print('PASS: TU single session, assigned Orders + Team and Control')
         sign_in('dem02')
         lookup('Библиотека стандартов')
         assert all(n.get('text') not in ('Sales','Админ-панель','Моя команда','Заказы','Только для точки А') for n in nodes())

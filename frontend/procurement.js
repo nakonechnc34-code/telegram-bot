@@ -616,6 +616,37 @@ function territoryMatrix(s,pick,args){
   const addable=new Map((s.addable_restaurants||[]).map(r=>[r.key,r]));
   const catalog=s.catalog;
   const editable=!!s.editable;
+  const rowsByRestaurant=new Map(),restHeader=new Map();
+  let selectedRestaurant=null,onlyWaiting=false;
+  const layout=el("div",undefined,"tu-branch-layout");
+  const side=el("aside",undefined,"ops-card tu-branch-side");
+  side.setAttribute("aria-label","Рестораны бланка");
+  const sideTop=el("div",undefined,"tu-branch-side-head");
+  const sideRows=el("div",undefined,"tu-branch-rows");sideRows.tabIndex=0;
+  sideRows.setAttribute("aria-label","Список ресторанов");
+  const sideFooter=el("p","Выбери ресторан, чтобы открыть его бланк.","tu-branch-footer");
+  const sideTitle=el("div");
+  const sideCount=el("small",undefined,"muted");
+  sideTitle.append(el("h2","Рестораны"),sideCount);
+  const scopeTabs=el("div",undefined,"tu-branch-tabs");
+  const allSites=button("Все",()=>filterRestaurants(false));
+  const waitingSites=button("Ждём",()=>filterRestaurants(true));
+  scopeTabs.append(allSites,waitingSites);
+  sideTop.append(sideTitle,scopeTabs);side.append(sideTop,sideRows,sideFooter);
+  const detailTitle=el("div",undefined,"tu-branch-detail-head");
+  const branchName=el("h2"),branchStatus=el("small",undefined,"muted");
+  detailTitle.append(branchName,branchStatus);
+  const detailTotal=el("div",undefined,"tu-branch-total");
+  const pointMoney=el("strong");detailTotal.append(el("span","Итого по точке:"),pointMoney);
+  const ledger=el("div",undefined,"tu-branch-ledger");
+  ledger.setAttribute("aria-label","Итоги заказа");
+  const netMoney=el("strong"), responses=el("strong"), noResponse=el("strong",undefined,"tu-branch-unanswered");
+  function metric(label,value){
+    const col=el("div");col.append(el("small",label),typeof value==="string"?el("strong",value):value);return col;
+  }
+  ledger.append(metric("Сумма заказа",netMoney),metric("Товарных позиций",String(catalog.length)),
+      metric("Ответили",responses),metric("Не ответили",noResponse));
+
   const top=el("div",undefined,"tu-matrix-head");
   const info=el("div",undefined,"tu-context"), actions=el("div",undefined,"tu-actions");
   const title=el("strong",pick.name,"tu-matrix-title");title.setAttribute("aria-hidden","true");
@@ -626,8 +657,10 @@ function territoryMatrix(s,pick,args){
   const date=editable&&(s.movable??s.has_batch)?button(dateLabel,()=>moveDialog(),"outline tu-date"):el("span",dateLabel);
   if(date.tagName==="BUTTON")date.setAttribute("aria-label","Изменить дату поставки: "+quickDate(pick.date));
   const responded=s.orders.filter(order=>!order.cancelled).length;
-  info.append(el("span",pick.template||pick.name),date,
-    el("span","Ответили "+responded+" из "+restaurants.length),statusChip(state,s.sent||s.shared?"sent":s.missing.length?"waiting":s.finalized?"ready approved":"approved"));
+  const templateName=el("span",pick.template||pick.name);
+  if(!pick.template||pick.template===pick.name)templateName.classList.add("tu-branch-mobile-only");
+  info.append(templateName,date,
+    el("span","Ответили "+responded+" из "+restaurants.length,"tu-branch-mobile-only"),statusChip(state,s.sent||s.shared?"sent":s.missing.length?"waiting":s.finalized?"ready approved":"approved"));
   const label=el("div",undefined,"tu-matrix-label");label.append(title,info);
   top.append(back,label,actions);
   const card=el("section",undefined,"ops-card tu-matrix-card");
@@ -639,7 +672,8 @@ function territoryMatrix(s,pick,args){
   const cancellable=s.orders.filter(r=>!r.cancelled&&scope.has(r.key));
   const cancel=cancellable.length?button("Отменить заказ",()=>cancelOrderDialog(),"outline tu-cancel-order"):null;
   if(cancel)tools.append(cancel);
-  if(catalog.length>12)tools.append(lookup);
+  if(catalog.length<=12)lookup.classList.add("tu-branch-desktop-only");
+  tools.append(lookup);
   const missingText=s.missing.length?el("span","Не ответили: "+s.missing.map(r=>r.name).join(", "),"tu-matrix-missing"):null;
   if(missingText)tools.prepend(missingText);
   const density=button(tuCompact?"Обычные строки":"Компактные строки",()=>{
@@ -650,7 +684,7 @@ function territoryMatrix(s,pick,args){
     localStorage.setItem(tuSettingsKey,JSON.stringify({default:tuDefault,compact:tuCompact}));
   },"outline tu-density");
   density.setAttribute("aria-pressed",String(tuCompact));tools.append(density);
-  if(tools.children.length)banner.append(tools);
+  banner.append(detailTitle,detailTotal,tools);
   const scroller=labeled("div","Общий бланк: товары и количества по ресторанам","tu-scroller");scroller.tabIndex=0;
   const table=el("table",undefined,"tu-table"+(tuCompact?" tu-compact":""));
   const thead=el("thead"), tr=el("tr");
@@ -661,11 +695,13 @@ function territoryMatrix(s,pick,args){
     if(!actual)th.classList.add("tu-no-response");
     th.append(el("small",actual?.cancelled?"Отменён ТУ":actual?(actual.created_by_territory?"Заказ от ТУ":actual.adjusted_at?"Изменено ТУ":"Заказ ресторана"):
       manual.has(r.key)?"Добавлен вручную":"Нет заказа","sub"));
+    restHeader.set(r.key,th);
     return th;
   }
   for(const r of restaurants)tr.append(restaurantHeader(r));
   const lastHeader=header("Всего","tu-qty-total");
-  tr.append(lastHeader);thead.append(tr);table.append(thead);
+  const amountHeader=header("Сумма","tu-branch-amount tu-branch-desktop-only");
+  tr.append(lastHeader,amountHeader);thead.append(tr);table.append(thead);
   const tb=el("tbody"), foot=el("tfoot"), footerRow=el("tr"), totals=new Map(), rendered=[];
   const totalTitle=el("th","Итого, ₽","tu-product");totalTitle.scope="row";
   const gap=el("td",undefined,"tu-sum-spacer");gap.colSpan=2;
@@ -677,7 +713,93 @@ function territoryMatrix(s,pick,args){
   totalSummary.append(el("span","Сумма заказа"),grandInline);
   const amountExists=()=>[...memory.values()].some(m=>[...m.values()].some(x=>tuParse(x.input.value)[0]>0));
   const save=button("Сохранить правки",()=>saveChanges(),"primary"); save.hidden=true;
+  const saveTop=button("Сохранить правки",()=>save.click(),"primary tu-branch-desktop-only");saveTop.hidden=true;
+  const statusText=el("div",undefined,"tu-branch-hint");
+  statusText.append(el("span",catalog.length+" позиций"),el("span","Нажми на товар, чтобы увидеть количество по всем ресторанам."));
   saveBar.append(summaryText,totalSummary,save);
+  function replyState(r){
+    const order=original.get(r.key);
+    if(order?.cancelled)return ["Отменён","neutral"];
+    if(!order&&!manual.has(r.key))return ["Нет ответа","waiting"];
+    if(!order)return ["Не сохранён","neutral"];
+    if(order.created_by_territory)return ["Внесено ТУ","neutral"];
+    return ["Ответил","received"];
+  }
+  function filterRestaurants(waiting){
+    onlyWaiting=waiting;
+    drawRestaurants();
+    if(!selectedRestaurant)return;
+    const listed=rowsByRestaurant.get(selectedRestaurant.key);
+    (listed||rowsByRestaurant.values().next().value||allSites).focus({preventScroll:true});
+  }
+  function drawRestaurants(){
+    const n=restaurants.filter(r=>replyState(r)[1]==="received").length;
+    const outstanding=restaurants.filter(r=>replyState(r)[1]==="waiting");
+    responses.textContent=n+" из "+restaurants.length+" ресторанов";
+    sideCount.textContent="Ответили "+n+" из "+restaurants.length;
+    noResponse.textContent=outstanding.map(r=>r.name).join(", ")||"Все ответили";
+    noResponse.classList.toggle("has-missing",!!outstanding.length);
+    allSites.setAttribute("aria-pressed",String(!onlyWaiting));
+    waitingSites.setAttribute("aria-pressed",String(onlyWaiting));
+    rowsByRestaurant.clear();sideRows.replaceChildren();
+    for(const r of onlyWaiting?outstanding:restaurants){
+      const [text,tone]=replyState(r);
+      const b=button("",()=>{if(!pending)selectRestaurant(r);},"tu-branch-site");
+      b.setAttribute("aria-label",r.name+" · "+text);
+      b.append(el("strong",r.name),el("small",text,"tu-branch-reply "+tone));
+      rowsByRestaurant.set(r.key,b);sideRows.append(b);
+    }
+    const shown=onlyWaiting?outstanding:restaurants;
+    if(!shown.length)sideRows.append(el("p",onlyWaiting?"Ожидающих ответа нет.":"В бланке пока нет ресторанов.","tu-branch-footer"));
+    if(!selectedRestaurant||!shown.some(r=>r.key===selectedRestaurant.key)){
+      if(shown.length)selectRestaurant(shown.find(r=>r.key===pick.branchKey)||shown.find(r=>replyState(r)[1]==="received")||shown[0]);
+    }else selectRestaurant(selectedRestaurant,false);
+  }
+  function selectRestaurant(r,resetScroll=true){
+    if(!memory.has(r.key))return;
+    selectedRestaurant=r;pick.branchKey=r.key;
+    for(const [key,b] of rowsByRestaurant)b.setAttribute("aria-pressed",String(key===r.key));
+    for(const [key,head] of restHeader)head.classList.toggle("tu-branch-active",key===r.key);
+    for(const entry of rendered)for(const rec of entry.records)rec.cell.classList.toggle("tu-branch-active",rec.key===r.key);
+    const [text,tone]=replyState(r);
+    branchName.textContent=r.name;
+    branchStatus.textContent=(!scope.has(r.key)?"Вне текущей территории · только просмотр":tone==="waiting"?"Ресторан ещё не ответил":tone==="neutral"?text:editable?"Бланк ресторана · количество можно изменить":"Бланк ресторана · только просмотр");
+    if(resetScroll&&orderDesktop.matches)scroller.scrollTop=0;
+    showBranchSums();
+  }
+  function lineSum(rec){
+    const q=tuParse(rec.input.value)[0];
+    if(!q)return 0;
+    return rec.price===null||rec.select?.value&&rec.select.value!==rec.item.unit?null:Math.round(q*rec.price);
+  }
+  function showBranchSums(){
+    netMoney.textContent=grand.textContent;
+    if(!selectedRestaurant)return;
+    const key=selectedRestaurant.key,order=original.get(key);
+    pointMoney.textContent=!order&&!manual.has(key)&&!dirty.has(key)?"Нет ответа":totals.get(key).textContent;
+    for(const entry of rendered){
+      const rec=memory.get(key).get(entry.item.sku), amount=lineSum(rec);
+      entry.amount.textContent=(!order&&!manual.has(key)&&!rec.input.value)||order?.cancelled?"—":amount===null?"Нет цены":tuMoney.format(amount/100);
+    }
+  }
+  function showProduct(visible){
+    if(pending)return;
+    const {dialog,body,footer}=dialogOpen(visible.item.name,"По всем ресторанам бланка");
+    const box=el("div",undefined,"tu-product-breakdown");
+    box.append(el("p","Всего: "+visible.rowTotal.textContent+(visible.item.unit?" · "+visible.item.unit:""),"muted"));
+    const list=el("table"),head=el("thead"),row=el("tr");
+    row.append(header("Ресторан",""),header("Ед.",""),header("Кол-во",""));head.append(row);
+    const data=el("tbody");
+    for(const r of restaurants){
+      const rec=memory.get(r.key).get(visible.item.sku), current=original.get(r.key);
+      const tr=el("tr"), waiting=!current&&!manual.has(r.key)&&!rec.input.value;
+      tr.append(el("td",r.name),el("td",rec.select?.value||visible.item.unit||"—"),
+        el("td",current?.cancelled?"Отменён":waiting?"Нет ответа":rec.input.value||"0"));
+      data.append(tr);
+    }
+    list.append(head,data);box.append(list);body.append(box);
+    footer.append(button("Закрыть",()=>dialog.close()));
+  }
   function read(record){
     return record.input.value.trim()+(record.select?.value&&record.input.value.trim()?" "+record.select.value:"");
   }
@@ -693,7 +815,7 @@ function territoryMatrix(s,pick,args){
       const a=tuParse(now[k]),b=tuParse(before[k]);return a[0]!==b[0]||a[1]!==b[1];
     })||[...memory.get(key).values()].some(({input})=>!input.validity.valid))dirty.add(key);else dirty.delete(key);
     matrixDirty=!!dirty.size;
-    save.hidden=!matrixDirty;
+    save.hidden=!matrixDirty;saveTop.hidden=!matrixDirty;
     summaryText.textContent=matrixDirty?"Есть несохранённые правки.":editable?(s.finalized?"Правка вернёт бланк на согласование.":"Заказы ресторанов сохранены."):"";
     approve.disabled=!editable||s.finalized||matrixDirty||!amountExists();
     send.disabled=!s.finalized||s.sent||s.shared||!editable||matrixDirty;
@@ -720,15 +842,22 @@ function territoryMatrix(s,pick,args){
       for(const rec of records){const [q]=tuParse(rec.input.value);const u=rec.select?.value||item.unit;if(q)groups.set(u,(groups.get(u)||0)+q);}
       rowTotal.textContent=[...groups].map(([u,n])=>tuNumber.format(n)+(groups.size>1&&u?" "+u:"")).join(" + ")||"—";
     }
+    showBranchSums();
   }
   for(const item of catalog){
-    const row=el("tr"), name=el("th",item.name,"tu-product"), value=tuPrice(item.price);name.scope="row";
+    const row=el("tr"), name=el("th",undefined,"tu-product"), value=tuPrice(item.price);name.scope="row";
+    const plainName=el("span",item.name,"tu-branch-mobile-only");
+    const productLink=button(item.name,()=>showProduct(entry),"tu-product-link tu-branch-desktop-only");
+    productLink.setAttribute("aria-label",item.name+" — по ресторанам");
+    name.append(plainName,productLink);
     name.append(el("small",value===null?(item.unit||"Ед. не указана"):tuMoney.format(value/100)+(item.unit?" / "+item.unit:""),"tu-mobile-price sub"));
     if(item.blocked)name.append(el("small","Временно заблокирован","blocked-label"));
     row.append(name,el("td",item.unit||"—","tu-unit"),el("td",value===null?"—":tuMoney.format(value/100),"tu-price"));
     const records=[];
     for(const r of restaurants)row.append(restaurantCell(r,item,value,records));
-    const rowTotal=el("td",undefined,"tu-qty-total");row.append(rowTotal);tb.append(row);rendered.push({row,records,rowTotal,item,value});
+    const rowTotal=el("td",undefined,"tu-qty-total"),amount=el("td",undefined,"tu-branch-amount tu-branch-desktop-only");
+    row.append(rowTotal,amount);tb.append(row);
+    const entry={row,records,rowTotal,item,value,amount};rendered.push(entry);
   }
   function restaurantCell(r,item,value,records){
     const prior=original.get(r.key)?.quantities[item.sku]||"";
@@ -744,7 +873,7 @@ function territoryMatrix(s,pick,args){
       select.append(option("",item.unit||"Ед."),...item.suffixes.map(u=>option(u,u)));
       select.value=suffix||"";select.disabled=input.readOnly||!!item.blocked;cell.append(select);
     }
-    const rec={input,select,item,price:value};records.push(rec);memory.get(r.key).set(item.sku,rec);
+    const rec={input,select,item,price:value,cell,key:r.key};records.push(rec);memory.get(r.key).set(item.sku,rec);
     input.oninput=()=>{updateDirty(r.key);updateTotals();};
     if(select)select.onchange=input.oninput;
     return cell;
@@ -763,12 +892,12 @@ function territoryMatrix(s,pick,args){
       tr.insertBefore(restaurantHeader(r),lastHeader);
       const total=el("td");totals.set(r.key,total);footerRow.insertBefore(total,grand);
       for(const {row,records,rowTotal,item,value} of rendered)row.insertBefore(restaurantCell(r,item,value,records),rowTotal);
-      updateTotals();
+      onlyWaiting=false;drawRestaurants();selectRestaurant(r);updateTotals();
       dialog.close();
       if(!addable.size)tools.querySelector(".tu-add-restaurant").disabled=true;
       const first=rendered.find(v=>!v.row.hidden&&!memory.get(r.key).get(v.item.sku).input.readOnly);
       first&&memory.get(r.key).get(first.item.sku).input.focus({preventScroll:true});
-      scroller.scrollLeft=scroller.scrollWidth;
+      if(!orderDesktop.matches)scroller.scrollLeft=scroller.scrollWidth;
     },"primary");
     add.disabled=true;select.onchange=()=>{add.disabled=!select.value;};footer.append(add);select.focus();
   }
@@ -776,7 +905,12 @@ function territoryMatrix(s,pick,args){
   function valid(){
     for(const key of dirty)for(const {input,select,item} of memory.get(key).values()){
       input.setCustomValidity(!item.unit&&tuParse(input.value)[0]>0&&!select?.value?"Выбери единицу заказа.":"");
-      if(!input.reportValidity())return false;
+      if(!input.validity.valid){
+        const restaurant=restaurants.find(r=>r.key===key);
+        if(restaurant&&orderDesktop.matches){onlyWaiting=false;drawRestaurants();selectRestaurant(restaurant);}
+        if(input.closest("tr")?.hidden){lookup.value="";lookup.oninput();}
+        input.reportValidity();return false;
+      }
     }
     return true;
   }
@@ -836,14 +970,18 @@ function territoryMatrix(s,pick,args){
     top.append(sendHelp);
   }
   const excel=button("Скачать Excel",()=>mutate(excel,()=>exportFile("export",args),"Excel скачан. Статус не изменился.",false));
-  actions.append(excel,send,approve);
+  actions.append(saveTop,excel,send,approve);
+  const originalSendText=send.textContent;
+  const brandSend=el("span","Отметить отправку","tu-branch-desktop-only");
+  send.replaceChildren(el("span",originalSendText,"tu-branch-mobile-only"),brandSend);
   send.classList.toggle("tu-action-desktop-hidden",!s.finalized||s.sent||s.shared);
   approve.classList.toggle("tu-action-desktop-hidden",s.finalized);
   approve.disabled=!editable||s.finalized||!amountExists();send.disabled=!s.finalized||s.sent||s.shared||!editable;excel.disabled=!s.finalized;
   summaryText.textContent=(s.sent||s.shared)&&s.orders.some(r=>r.cancelled)?
     "Excel содержит исходный переданный бланк. Поставщик не получает отмену автоматически.":
     s.finalized?"Excel по бланку поставщика, без сумм заказа.":onlyCancelled?"Отменённые заказы остались в истории.":"Excel станет доступен после согласования.";
-  table.append(tb,foot);scroller.append(table);card.append(banner,scroller,saveBar);panel.append(top,card);updateTotals();
+  table.append(tb,foot);scroller.append(table);card.append(banner,scroller,statusText,saveBar);
+  layout.append(side,card);panel.append(top,ledger,layout);drawRestaurants();updateTotals();
 }
 const unitLabels={
   к:"коробка",п:"пачка",б:"б · из бланка",шт:"штука",уп:"упаковка",

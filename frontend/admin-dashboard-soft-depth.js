@@ -1,3 +1,5 @@
+// The portal desktop uses its own navigation and fixed light palette.
+if (!PORTAL_ADMIN) {
 /* WOKKER Control — dashboard presentation only. Existing API and permissions remain unchanged. */
 (function () {
   'use strict';
@@ -574,3 +576,5 @@ document.addEventListener('DOMContentLoaded',()=>{
     dialog.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();e.stopPropagation();dialog.close();}});
     new MutationObserver(()=>{if(!active()&&dialog.open)dialog.close();}).observe(app,{attributes:true,attributeFilter:['style']});
 });
+
+}

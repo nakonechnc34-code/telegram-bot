@@ -1066,7 +1066,7 @@ def run_ui(adb, normal_dock=False):
         assert not any(n.get('text') in ('Офис','Точка закрыта') for n in nodes())
         tap('Главная'); lookup('Sales')
         tap('Wokker Control',scroll_login=True); lookup('Журнал смены'); lookup('Проведённые проверки')
-        lookup('Тестовое качество'); lookup('80,0%'); tap('Открыть итог'); lookup('Итог проверки')
+        lookup('Тестовое качество'); lookup('80,0%'); lookup('15.12.2026'); tap('Открыть итог'); lookup('Итог проверки')
         lookup('Баллы: 0 / 0')
         assert not any(n.get('text') in ('Скрытый гостевой аудит','Непубличный ответ','Скачать PDF')
                        for n in nodes())

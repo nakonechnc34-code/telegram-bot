@@ -118,8 +118,11 @@ final class ControlScreen {
         return Double.isNaN(score)?"Без оценки":String.format(Locale.forLanguageTag("ru-RU"),"%.1f%%",score);
     }
     private static String date(JSONObject item){
-        String dt=item.optString("completed_at","");
-        return dt.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}.*")?dt.substring(8,10)+"."+dt.substring(5,7)+"."+dt.substring(0,4):"";
+        try{
+            return java.time.OffsetDateTime.parse(item.optString("completed_at",""))
+                .atZoneSameInstant(java.time.ZoneId.of("Europe/Moscow"))
+                .format(java.time.format.DateTimeFormatter.ofPattern("dd.MM.uuuu",Locale.ROOT));
+        }catch(java.time.format.DateTimeParseException invalid){return "";}
     }
     private void summary(LinearLayout card,JSONObject item){
         TextView value=text(score(item),15,RED,true);value.setBackground(shape(BRAND_BG,0,10));

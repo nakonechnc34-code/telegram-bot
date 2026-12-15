@@ -100,7 +100,7 @@ async def open_database(app):
             (9001,9001,1,'{"title":"Тестовое качество","category":"audit","sections":[{"title":"Зал","questions":[]}]}'),
             (9002,9001,2,'{"title":"Скрытый гостевой аудит","category":"audit","sections":[{"title":"Зал","questions":[]}]}');
             INSERT INTO control_checks(id,restaurant_key,version_id,assigned_by,due_at,completed_by,completed_at,answers,score,guest_id) VALUES
-            (9001,'a',9001,3,now(),3,now(),'{"private":"Непубличный ответ"}',80,NULL),
+            (9001,'a',9001,3,now(),3,'2026-12-14T22:00:00Z','{"private":"Непубличный ответ"}',80,NULL),
             (9002,'a',9002,3,now(),3,now(),'{}',70,2),
             (9003,'closed-home',9001,3,now(),3,now(),'{}',65,NULL)""")
     await db.init_async_pool()

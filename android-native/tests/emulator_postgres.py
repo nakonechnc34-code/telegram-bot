@@ -37,6 +37,7 @@ MIGRATIONS = (
     "057_procurement_dispatch.sql", "058_mobile_staff_assignment.sql",
     "059_procurement_admin_workspace.sql", "060_procurement_territory_matrix.sql",
     "061_procurement_order_cancellation.sql", "062_procurement_replacement_orders.sql", "063_mobile_medbooks_audit.sql",
+    "065_mobile_medbook_locale.sql",
 )
 PASSWORD = "testOnly42"
 PORT = 39147

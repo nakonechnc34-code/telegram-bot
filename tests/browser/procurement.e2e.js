@@ -428,6 +428,13 @@ test('shared template keeps the second supplier hidden until a restaurant is ass
   await page.getByRole('button',{name:'Найти',exact:true}).click();
   await page.getByRole('button',{name:/Открыть бланк: Импорт для теста/}).dblclick();
   const rice=page.getByLabel('Новое имя товара — Тест Сокол',{exact:true});
+  const riceUnit=page.getByLabel('Единица: Новое имя товара — Тест Сокол',{exact:true});
+  await expect(riceUnit.locator('..')).toHaveClass('tu-unit');
+  await expect(rice.locator('..').locator('select')).toHaveCount(0);
+  await riceUnit.focus();
+  await page.keyboard.press('Tab');
+  await expect(rice).toBeFocused();
+  await riceUnit.selectOption('к');
   await rice.fill('4');
   await page.getByRole('button',{name:'+ Добавить ресторан',exact:true}).click();
   const add=page.getByRole('dialog',{name:'Добавить ресторан'});
@@ -437,12 +444,25 @@ test('shared template keeps the second supplier hidden until a restaurant is ass
   const manual=page.getByLabel('Новое имя товара — Тест Выхино',{exact:true});
   await manual.fill('2');
   await page.getByRole('button',{name:'Сохранить правки'}).click();
-  await expect(page.getByRole('complementary',{name:'Рестораны бланка'}).getByRole('button',{name:'Тест Выхино · Внесено ТУ'})).toHaveAttribute('aria-pressed','true');
+  const sites=page.getByRole('complementary',{name:'Рестораны бланка'});
+  await expect(sites.getByRole('button',{name:'Тест Выхино · Внесено ТУ'})).toHaveAttribute('aria-pressed','true');
+  await sites.getByRole('button',{name:'Тест Сокол · Ответил'}).click();
+  await expect(riceUnit).toHaveValue('к');
+  await expect(rice).toHaveValue('4');
+  await expect(riceUnit.locator('..')).toHaveClass('tu-unit');
+  await expect(rice.locator('..').locator('select')).toHaveCount(0);
+  if(preview)await page.screenshot({path:join(preview,'wokker-orders-desktop-unit-left.png')});
   for(const w of [390,320]){
     await page.setViewportSize({width:w,height:844});
+    await expect(riceUnit.locator('..')).toHaveClass(/tu-quantity/);
+    await expect(riceUnit).toHaveValue('к');
     expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(w);
     await expect(page.getByRole('button',{name:'Отменить заказ',exact:true})).toBeVisible();
   }
+  await page.setViewportSize({width:1280,height:800});
+  await expect(riceUnit.locator('..')).toHaveClass('tu-unit');
+  await expect(riceUnit).toHaveValue('к');
+  await expect(rice.locator('..').locator('select')).toHaveCount(0);
   await page.setViewportSize({width:1440,height:900});
   await chooseSuppliers(page);
   await page.getByRole('button',{name:'Выбрать компанию: Импорт для теста'}).click();

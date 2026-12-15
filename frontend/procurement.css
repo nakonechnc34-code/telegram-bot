@@ -687,7 +687,7 @@ dialog[data-ui=shift] .shift-picker-fields input,dialog[data-ui=shift] .shift-pi
   .desktop-orders-work .tu-branch-layout .tu-table .tu-quantity input{max-width:5.7rem;width:100%;min-height:1.77rem;border:1px solid #e5e9ef;border-radius:.48rem;text-align:right;padding-right:.44rem}
   .desktop-orders-work .tu-branch-layout .tu-table .tu-quantity input:focus{border-color:var(--orders-red);background:#fff2f3}
   .desktop-orders-work .tu-branch-layout .tu-table .tu-quantity input::selection{background:#ffc9d0;color:#7a1521}
-  .desktop-orders-work .tu-branch-layout .tu-table .tu-quantity select{max-width:67px;width:auto;min-height:1.75rem;margin:.13rem 0 0}
+  .desktop-orders-work .tu-branch-layout .tu-table .tu-unit select{max-width:100%;width:4rem;min-height:1.75rem;margin:0;padding:.22rem .3rem;font-size:.81rem}
   .desktop-orders-work .tu-branch-layout .tu-product-link{display:inline!important;background:none;border:0;color:#254563;font-size:inherit;font-weight:590;text-align:left;min-height:0;padding:0}
   .desktop-orders-work .tu-product-link:hover{text-decoration:underline}
   .desktop-orders-work .tu-branch-mobile-only{display:none}

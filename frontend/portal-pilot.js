@@ -50,9 +50,9 @@ const resourceIconPaths = {
 };
 // Availability of tiles on the home screen. Real access is always checked by the server.
 const stagedModules = {
-  employee: ["schedule", "academy"],
-  other: ["schedule", "academy"],
-  manager: ["schedule", "orders", "academy"],
+  employee: ["academy"],
+  other: ["academy"],
+  manager: ["orders", "academy"],
   territory_manager: ["sales", "control", "orders", "schedule", "time", "academy"],
   project_lead: ["sales", "control", "orders", "schedule", "time", "academy"],
 };
@@ -266,14 +266,14 @@ async function loadWorkspace() {
     for (const key of roleModules) {
       const [, name, target] = sections.find(item => item[0] === key);
       const hasAccess = maybe[key] === target;
-      const ready = full || liveForRole[role]?.has(key);
+      const ready = full || key === "schedule" || liveForRole[role]?.has(key);
       if (key === "control" && touchControl.matches) {
         if (ready && user.control_mobile === "/control/mobile") appendTile(node("sections"), name, "/control/mobile");
         continue;
       }
       if (ready && hasAccess) appendTile(node("sections"), name,
         key === "sales" && touchControl.matches ? "/sales/mobile" : target);
-      else if (["schedule", "time", "academy"].includes(key)) appendTile(node("sections"), name, null, soon);
+      else if (["time", "academy"].includes(key)) appendTile(node("sections"), name, null, soon);
     }
     const profile = node("workdesk-profile");
     if (maybe.staff === "/employer") {

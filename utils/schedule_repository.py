@@ -7,7 +7,7 @@ from datetime import date, timedelta
 from psycopg2.extras import RealDictCursor, Json
 from db import get_conn
 from utils.schedule_calculations import minute
-from utils.auth_helpers import operations_admin
+from utils.schedule_access import schedule_allowed, schedule_network_scope
 
 
 class ScheduleForbidden(Exception):
@@ -26,19 +26,15 @@ def _access(cur, actor_id, key, *, write=False):
     cur.execute("""SELECT user_id, position, is_admin, is_super_admin, is_fired
                    FROM users WHERE user_id=%s FOR SHARE""", (actor_id,))
     actor = cur.fetchone()
-    if not actor or actor["is_fired"]:
+    if not schedule_allowed(actor, "schedule.write" if write else "schedule.open"):
         raise ScheduleForbidden()
-    position = (actor["position"] or "").strip().casefold()
-    network = operations_admin(actor)
-    tu = "территориальный" in position and not network
-    if position == "тайный гость" or not (network or tu):
-        raise ScheduleForbidden()
+    network = schedule_network_scope(actor)
     cur.execute("""SELECT key, name, territory_manager_id FROM restaurants
                    WHERE key=%s AND COALESCE(force_status,'open') <> 'closed'
                      AND lower(btrim(key)) <> 'office'
                      AND lower(btrim(name)) <> 'офис' FOR SHARE""", (key,))
     rest = cur.fetchone()
-    if not rest or (tu and rest["territory_manager_id"] != actor_id):
+    if not rest or (not network and rest["territory_manager_id"] != actor_id):
         raise ScheduleForbidden()
     return rest
 

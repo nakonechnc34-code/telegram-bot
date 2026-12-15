@@ -259,18 +259,10 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
                                          "news": [{"title":"News own","status":"published"}]}
             monkeypatch.setenv("WOKKER_PORTAL_PRIMARY", "1")
             shift_desk = await (await client.get("/api/portal/workspace", headers=signed_in)).json()
-            assert shift_desk["connected_modules"]["schedule"] == "/schedule"
-            own_response = await client.post(schedule + "/overview", headers=signed_in, json=week)
-            assert own_response.status == 200
-            assert [r["key"] for r in (await own_response.json())["data"]["restaurants"]] == ["my"]
-            mine = await client.post(schedule + "/week", headers=signed_in,
-                                     json={**week, "restaurant_key": "my"})
-            assert mine.status == 200
-            own_week = (await mine.json())["data"]
-            assert own_week["shift_manager_view"] and not own_week["can_edit"]
-            assert all({"forecast", "plan"}.isdisjoint(d) for d in own_week["days"])
+            assert "schedule" not in shift_desk["connected_modules"]
+            assert (await client.post(schedule + "/overview", headers=signed_in, json=week)).status == 403
             assert (await client.post(schedule + "/week", headers=signed_in,
-                                      json={**week, "restaurant_key": "other"})).status == 403
+                                      json={**week, "restaurant_key": "my"})).status == 403
             assert (await client.post(schedule + "/day/save", headers=signed_in, json={})).status == 403
             assert (await client.get("/api/portal/workdesk/events", headers=signed_in)).status == 403
             monkeypatch.delenv("WOKKER_PORTAL_PRIMARY")

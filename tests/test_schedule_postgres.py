@@ -53,12 +53,12 @@ def database(monkeypatch):
                 INSERT INTO users VALUES
                     (1,'Территориальный управляющий','a',true,false,false),
                     (2,'Территориальный управляющий','b',true,false,false),
-                    (3,'HR','a',true,false,false),(4,'HR','a',true,true,false),
+                    (3,'HR','a',false,false,false),(4,'HR','a',true,true,false),
                     (5,'Жарщик','a',false,false,false),(6,'Жарщик','b',false,false,false),
                     (7,'Тайный гость','a',true,false,false),(8,'Жарщик','a',false,false,true),
                     (9,'Территориальный управляющий','a',true,false,true),
                     (10,'Холодный цех','a',false,false,false),
-                    (11,'Руководитель проекта','b',true,false,false);
+                    (11,'Руководитель проекта','b',false,false,false);
                 INSERT INTO positions VALUES (1,'Жарщик',false),(2,'Холодный цех',false),
                     (3,'Тайный гость',false),(4,'Жарщик',true);
             """)
@@ -212,10 +212,10 @@ def test_schedule_api_bearer_only_and_conflict(monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
     from routes import schedule
-    auth = AsyncMock(return_value=({"user_id":1},None))
+    auth = AsyncMock(return_value=({"user_id":1,"position":"Территориальный управляющий"},None))
     monkeypatch.setattr(schedule,"get_auth_user",auth)
     def request(headers,body):
-        return SimpleNamespace(headers=headers,content_length=10,json=AsyncMock(return_value=body))
+        return SimpleNamespace(host="127.0.0.1",headers=headers,content_length=10,json=AsyncMock(return_value=body))
     assert asyncio.run(schedule.restaurants(request({},{"monday":str(MONDAY)}))).status == 401
     auth.assert_not_called()
     headers = {"Authorization":"Bearer synthetic"}
@@ -314,3 +314,43 @@ def test_overview_weekly_status_and_privacy(database):
     assert workspace.overview(1,MONDAY+timedelta(days=7))["restaurants"][0]["status"]=="not_created"
     with pytest.raises(store.ScheduleForbidden):
         workspace.overview(7,MONDAY)
+
+
+@pytest.mark.parametrize("position,owner,allowed,configures", [
+    ("Территориальный управляющий", False, True, False),
+    ("HR‑специалист", False, True, False),
+    ("Руководитель проекта", False, True, False),
+    ("Администратор", True, True, True),
+    ("Администратор", False, False, False),
+    ("Управляющий сменой", False, False, False),
+    ("Сотрудник", False, False, False),
+    ("Тайный гость", True, False, False),
+])
+def test_schedule_access_depends_on_position_not_admin_flag(position, owner, allowed, configures):
+    from utils.schedule_access import schedule_allowed
+    for admin in (False, True):
+        user = {"position": position, "is_super_admin": owner, "is_admin": admin}
+        assert schedule_allowed(user) is allowed
+        assert schedule_allowed(user, "schedule.write") is allowed
+        assert schedule_allowed(user, "schedule.configure") is configures
+        assert not schedule_allowed({**user, "is_fired": True})
+
+
+def test_legacy_schedule_rejects_mobile_edits_and_primary_portal_requires_cookie(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from routes import schedule, portal_launch
+
+    auth = AsyncMock(return_value=({"user_id": 1, "is_super_admin": True}, None))
+    run = AsyncMock()
+    monkeypatch.setattr(schedule, "get_auth_user", auth)
+    monkeypatch.setattr(schedule, "_run", run)
+    headers = {"Authorization": "Bearer synthetic"}
+    for primary, extra_headers in ((False, {"Sec-CH-UA-Mobile": "?1"}), (True, {})):
+        monkeypatch.setattr(portal_launch, "_entry_active", lambda: primary)
+        request = SimpleNamespace(host="127.0.0.1", headers={**headers, **extra_headers})
+        for operation in (schedule.save_day, schedule.save_company_settings,
+                          schedule.save_restaurant_settings, schedule.read_settings):
+            assert asyncio.run(operation(request)).status == 403
+    run.assert_not_called()

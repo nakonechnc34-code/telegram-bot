@@ -8,12 +8,30 @@ dsn = urlparse(os.environ.get("DATABASE_URL", ""))
 if dsn.hostname not in ("127.0.0.1", "localhost") or dsn.path != "/schedule_browser_test":
     raise RuntimeError("Only a local disposable schedule_browser_test database is allowed")
 
+# Enable the real unified entry only inside this throwaway local server.
+os.environ.update(WOKKER_PORTAL_PRIMARY="1", WOKKER_PORTAL_PILOT="1",
+                  WOKKER_PORTAL_SESSION_SECRET=os.urandom(32).hex())
+
 from aiohttp import web
+from multidict import CIMultiDict
 from app import app, run_migrations
+from routes.portal_session import PORTAL_HOST, PORTAL_ORIGIN
 from db import get_conn, init_pool, close_pool
 from utils.security import hash_password
 from utils.schedule_workspace import comparable_dates
 
+@web.middleware
+async def loopback_portal(request, handler):
+    # The browser never contacts production. Map the exact local origin/Host to
+    # their production equivalents so the actual portal routing and gates run.
+    if request.host != "127.0.0.1:8766":
+        raise web.HTTPBadRequest()
+    headers = CIMultiDict(request.headers)
+    if headers.get("Origin") == "http://127.0.0.1:8766":
+        headers["Origin"] = PORTAL_ORIGIN
+    return await handler(request.clone(headers=headers, host=PORTAL_HOST))
+
+app.middlewares.insert(0, loopback_portal)
 init_pool()
 run_migrations()
 today = datetime.now(ZoneInfo("Europe/Moscow")).date()
@@ -34,16 +52,18 @@ with get_conn() as conn, conn.cursor() as cur:
         cur.execute("""INSERT INTO restaurants(key,name,force_status) VALUES (%s,%s,%s)
                        ON CONFLICT(key) DO UPDATE SET name=EXCLUDED.name,force_status=EXCLUDED.force_status""",
                     (key,name,status))
-    for login, name, position, restaurant, admin in (
-        ("sch01","Тестовый ТУ","Территориальный управляющий","schedule-ci-a",True),
-        ("sch02","Другой ТУ","Территориальный управляющий","schedule-ci-b",True),
-        ("sch03","Тестовый HR","HR","schedule-ci-a",True),
-        ("sch05","Тестовый руководитель","Руководитель проекта","schedule-ci-b",True),
-        ("sch04","Тестовый сотрудник","Тестовый холодный цех","schedule-ci-a",False),
+    for login, name, position, restaurant, admin, super_admin in (
+        ("sch01","Тестовый ТУ","Территориальный управляющий","schedule-ci-a",True,False),
+        ("sch02","Другой ТУ","Территориальный управляющий","schedule-ci-b",True,False),
+        ("sch03","Тестовый HR","HR","schedule-ci-a",False,False),
+        ("sch05","Тестовый руководитель","Руководитель проекта","schedule-ci-b",False,False),
+        ("sch06","Тестовый владелец","Администратор","schedule-ci-a",True,True),
+        ("sch07","Тестовый УС","Управляющий сменой","schedule-ci-a",False,False),
+        ("sch04","Тестовый сотрудник","Тестовый холодный цех","schedule-ci-a",False,False),
     ):
-        cur.execute("""INSERT INTO users(login,password_hash,full_name,position,restaurant_key,is_admin)
-                       VALUES (%s,%s,%s,%s,%s,%s) RETURNING user_id""",
-                    (login,password,name,position,restaurant,admin))
+        cur.execute("""INSERT INTO users(login,password_hash,full_name,position,restaurant_key,is_admin,is_super_admin)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING user_id""",
+                    (login,password,name,position,restaurant,admin,super_admin))
         uid = cur.fetchone()[0]
         if login in ("sch01","sch02"):
             cur.execute("UPDATE restaurants SET territory_manager_id=%s WHERE key=%s",(uid,restaurant))

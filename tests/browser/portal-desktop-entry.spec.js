@@ -162,8 +162,8 @@ test('compact desktop login fits a short viewport without wrapping the title', a
 });
 
 const readyModules = {
-  employee:[], other:[], manager:["orders"], territory_manager:["sales","control","orders"],
-  project_lead:["sales","control","orders"],
+  employee:[], other:[], manager:["orders"], territory_manager:["sales","control","orders","schedule"],
+  project_lead:["sales","control","orders","schedule"],
 };
 for (const [role, title] of [
   ['employee','Сотрудник'], ['other','Повар холодного цеха'], ['manager','Управляющий сменой'],
@@ -202,8 +202,11 @@ for (const [role, title] of [
     }
     await expect(page.locator('#sections a')).toHaveCount(allowed.length);
     await expect(page.locator('#sections a svg')).toHaveCount(allowed.length);
+    await expect(page.getByRole('button',{name:/Расписание/})).toHaveCount(0);
+    if (!allowed.includes('schedule')) {
+      await expect(page.getByText('Расписание',{exact:true})).toHaveCount(0);
+    }
     if (!full) {
-      await expect(page.getByRole('button',{name:/Расписание/})).toContainText('Скоро здесь появятся данные');
       await expect(page.getByRole('button',{name:/Академия/})).toContainText('Скоро здесь появятся данные');
     }
     if (role==='territory_manager') await expect(page.getByRole('button',{name:/Табель/})).toBeVisible();

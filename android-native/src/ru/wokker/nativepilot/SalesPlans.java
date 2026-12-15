@@ -1,7 +1,8 @@
 package ru.wokker.nativepilot;
 
 import android.app.AlertDialog;
-import android.content.res.ColorStateList;
+import android.graphics.drawable.ClipDrawable;
+import android.graphics.drawable.LayerDrawable;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.drawable.GradientDrawable;
@@ -18,8 +19,9 @@ import org.json.JSONObject;
 
 /** Displays server-provided plan/pace evidence using the same presentation rules as the mobile PWA. */
 final class SalesPlans {
-    private static final int PAPER=0xffeef4fa, WHITE=0xffffffff, INK=0xff172338, MUTED=0xff52647a,
-        LINE=0xffdfe6f0, RED=0xff932435, GREEN=0xff16704b, AMBER=0xff8a601b;
+    private static final int WHITE=0xffffffff, INK=0xff172338, MUTED=0xff52647a,
+        LINE=0xffdfe6f0, RED=0xffa62339, GREEN=0xff14663f, AMBER=0xff795300;
+    private static final int PROGRESS_TRACK=0xffede8e9, PROGRESS_AMBER=0xffbd8800;
     private static final Locale RU=new Locale("ru");
     private static final DateTimeFormatter DATE=DateTimeFormatter.ofPattern("dd.MM.yyyy",RU);
     private final MainActivity ui;
@@ -79,9 +81,17 @@ final class SalesPlans {
         TextView t=new TextView(ui);t.setText(label);t.setTextSize(size);t.setTextColor(color);
         if(bold)t.setTypeface(android.graphics.Typeface.create("sans-serif-medium",0));return t;
     }
-    private LinearLayout card(int fill){
-        LinearLayout box=col();box.setPadding(dp(13),dp(10),dp(13),dp(10));GradientDrawable d=new GradientDrawable();
-        d.setCornerRadius(dp(14));d.setColor(fill);d.setStroke(dp(1),LINE);box.setBackground(d);return box;
+    private GradientDrawable rounded(int fill,int radius){
+        GradientDrawable shape=new GradientDrawable();shape.setColor(fill);shape.setCornerRadius(dp(radius));return shape;
+    }
+    private LinearLayout card(boolean company){
+        LinearLayout box=col();box.setPadding(dp(13),dp(10),dp(13),dp(10));
+        GradientDrawable surface=company
+            ?new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{0xfff9fcff,0xffedf4fa})
+            :rounded(WHITE,14);
+        surface.setCornerRadius(dp(14));surface.setStroke(dp(1),company?0xffdae5f0:LINE);
+        box.setBackground(surface);
+        return box;
     }
     private String number(Double val){
         if(val==null)return "—";
@@ -105,8 +115,11 @@ final class SalesPlans {
     private void summaryRow(LinearLayout card,String name,Double amount,boolean company){
         LinearLayout row=new LinearLayout(ui);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.addView(text(name,company?14:13,INK,true),new LinearLayout.LayoutParams(0,-2,1.15f));
-        TextView metric=text(money(amount),company?23:16,INK,true);
+        LinearLayout label=col();
+        add(label,text(name,company?14:13,INK,true),0);
+        if(company)add(label,text("Подробнее",12,0xff5d7087,true),2);
+        row.addView(label,new LinearLayout.LayoutParams(0,-2,1.1f));
+        TextView metric=text(money(amount),company?22:16,INK,true);
         metric.setGravity(Gravity.END);metric.setPadding(dp(6),0,0,0);
         row.addView(metric,new LinearLayout.LayoutParams(0,-2,1));
         add(card,row,0);
@@ -114,10 +127,19 @@ final class SalesPlans {
     private void progress(LinearLayout card,Double ratio,String note,Double difference){
         if(ratio==null){add(card,text(note,13,MUTED,false),4);return;}
         ProgressBar progress=new ProgressBar(ui,null,android.R.attr.progressBarStyleHorizontal);
+        ClipDrawable fill=new ClipDrawable(rounded(tone(ratio)==AMBER?PROGRESS_AMBER:tone(ratio),9),
+            Gravity.START,ClipDrawable.HORIZONTAL);
+        LayerDrawable layers=new LayerDrawable(new android.graphics.drawable.Drawable[]{rounded(PROGRESS_TRACK,9),fill});
+        layers.setId(0,android.R.id.background);layers.setId(1,android.R.id.progress);
+        progress.setProgressDrawable(layers);
         progress.setMax(10000);progress.setProgress((int)Math.round(Math.max(0,Math.min(1,ratio))*10000));
-        progress.setProgressTintList(ColorStateList.valueOf(tone(ratio)));
         progress.setContentDescription("Выполнение плана: "+percent(ratio));
-        add(card,progress,4);line(card,percent(ratio)+" плана",difference==null?"":signed(difference),tone(ratio));
+        LinearLayout.LayoutParams barSize=new LinearLayout.LayoutParams(-1,dp(7));
+        barSize.topMargin=dp(6);card.addView(progress,barSize);
+        LinearLayout summary=new LinearLayout(ui);summary.setGravity(Gravity.CENTER_VERTICAL);
+        summary.addView(text(percent(ratio)+" плана",13,tone(ratio),true),new LinearLayout.LayoutParams(0,-2,1));
+        TextView delta=text(difference==null?"":signed(difference),13,tone(ratio),true);delta.setGravity(Gravity.END);
+        summary.addView(delta,new LinearLayout.LayoutParams(0,-2,1));add(card,summary,4);
     }
     private void tappable(LinearLayout panel,String label,Runnable open){
         panel.setContentDescription(label);panel.setFocusable(true);SalesControls.press(panel);panel.setOnClickListener(v->open.run());
@@ -136,13 +158,13 @@ final class SalesPlans {
         String coverage="Сравнение: "+matched+" из "+points.size()+" ресторанов";
         String noPlan=configured?"Нет сопоставимого плана":"Канал «Зал» не настроен";
         String company=selected?"По выбранным ресторанам":"По компании";
-        LinearLayout totalCard=card(PAPER);
+        LinearLayout totalCard=card(true);
         summaryRow(totalCard,company,total,true);
         progress(totalCard,ratio,noPlan,change);
         if(pair&&matched<points.size())add(totalCard,text(coverage,12,MUTED,false),4);
         tappable(totalCard,company,()->company(company,total,target,ratio,change,noPlan,coverage));add(body,totalCard,8);
         for(PlanRow item:points){
-            LinearLayout box=card(WHITE);summaryRow(box,item.name,item.shown,false);
+            LinearLayout box=card(false);summaryRow(box,item.name,item.shown,false);
             progress(box,item.ratio,item.note(),item.ratio==null?null:item.fact-item.plan);
             tappable(box,item.name,()->restaurant(item));add(body,box,8);
         }

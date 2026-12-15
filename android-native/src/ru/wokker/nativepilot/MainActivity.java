@@ -65,7 +65,8 @@ public final class MainActivity extends Activity {
     private OrdersScreen ordersScreen;
     private boolean ordersPermit;
     private MedbooksScreen medbooks;
-    private boolean medbooksPermit;
+    private boolean medbooksPermit, teamPermit;
+    private TeamScreen teamScreen;
     private JSONArray homeRestaurants;
     private boolean homeDirectoryLoading,homeDirectoryFailed;
     private int homeTab,homeContentTab=-1;
@@ -122,6 +123,7 @@ public final class MainActivity extends Activity {
     @Override protected void onPause(){
         suspended=true;
         if(medbooks!=null)medbooks.suspend();
+        if(teamScreen!=null)teamScreen.clear();
         main.removeCallbacks(refreshTick);
         super.onPause();
     }
@@ -133,7 +135,7 @@ public final class MainActivity extends Activity {
         pendingReply=null;
         if(token!=null&&SystemClock.elapsedRealtime()>=expireAt)active();
         // Orders may have been submitted, but a stale callback is not authorization.
-        else if(fromBackground&&(ordersScreen!=null||medbooks!=null)&&token!=null)workspace();
+        else if(fromBackground&&(ordersScreen!=null||medbooks!=null||teamScreen!=null)&&token!=null)workspace();
         else if(pending!=null)pending.run();
         else if(fromBackground&&token!=null&&!busy)workspace();
         main.removeCallbacks(refreshTick);
@@ -311,11 +313,12 @@ public final class MainActivity extends Activity {
         name=label.trim().isEmpty()?"Сотрудник":label;
         homePermit=response.optJSONObject("home");
         if(homeTab==1&&!WokkerHome.has(homePermit,"directory"))homeTab=0;
-        grant=false;ordersPermit=false;medbooksPermit=false;
+        grant=false;ordersPermit=false;medbooksPermit=false;teamPermit=false;
         for(int i=0;i<modules.length();i++){
             if("sales".equals(modules.optString(i)))grant=true;
             if("orders".equals(modules.optString(i)))ordersPermit=true;
             if("medbooks".equals(modules.optString(i)))medbooksPermit=true;
+            if("team".equals(modules.optString(i)))teamPermit=true;
         }
         busy=false;status="";
         if(!grant){sales=false;selected.clear();restaurantNames.clear();}
@@ -329,7 +332,7 @@ public final class MainActivity extends Activity {
     private void clearHomeData(){
         ordersScreen=null;ordersPermit=false;
         if(medbooks!=null){medbooks.suspend();getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);}
-        medbooks=null;medbooksPermit=false;
+        medbooks=null;medbooksPermit=false;teamScreen=null;teamPermit=false;
         homePermit=null;latestNews=null;homeRestaurants=null;homeDirectoryLoading=false;homeDirectoryFailed=false;
         homeReads.getQueue().clear();
     }
@@ -618,7 +621,7 @@ public final class MainActivity extends Activity {
             setContentView(new LoginScreen(this).create(busy,status,this::signIn));
             return;
         }
-        if((ordersScreen!=null&&ordersPermit)||(medbooks!=null&&medbooksPermit))return;
+        if((ordersScreen!=null&&ordersPermit)||(medbooks!=null&&medbooksPermit)||(teamScreen!=null&&teamPermit))return;
         if(!sales||!grant){
             salesFrame=null;salesDock=null;salesScrollView=null;
             salesTransitionPending=false;salesContentStarted=0;
@@ -694,7 +697,7 @@ public final class MainActivity extends Activity {
             default:design.main(body,homePermit,grant,latestNews,()->{
                 if(!grant||!active())return;
                 sales=true;tab=0;loadReport();
-            },ordersPermit?this::openOrders:null,medbooksPermit?this::openMedbooks:null);
+            },ordersPermit?this::openOrders:null,medbooksPermit?this::openMedbooks:null,teamPermit?this::openTeam:null);
         }
         if(!status.isEmpty()){
             label(body,status,13,9,false);
@@ -976,10 +979,27 @@ public final class MainActivity extends Activity {
             onError.accept(Math.max(0,http));
         });
     }
+    private void openTeam(){
+        if(!teamPermit||!active()||busy||sales||ordersScreen!=null||medbooks!=null||teamScreen!=null)return;
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        TeamScreen current=new TeamScreen(this,()->{homeTab=0;workspace();});
+        teamScreen=current;String key=token;
+        current.loading();
+        run(()->read(NativeHttp.Route.TEAM,key,null), data->{
+            if(teamScreen==current&&teamPermit&&active())current.render(data);
+        }, error->{
+            if(teamScreen!=current)return;
+            int http=code(error);
+            if(http==401){clear("Сессия истекла. Войдите снова.");return;}
+            if(http==403||http==404){workspace();return;}
+            current.failed(()->{teamScreen=null;openTeam();});
+        });
+    }
     private void home(){if(sales){sales=false;homeTab=0;workspace();}}
     @Override public void onBackPressed(){
         if(ordersScreen!=null){ordersScreen.back();return;}
         if(medbooks!=null){medbooks.back();return;}
+        if(teamScreen!=null){homeTab=0;workspace();return;}
         if(sales)home();else if(token!=null&&!busy&&homeTab!=0)selectHomeTab(0);else super.onBackPressed();
     }
 }

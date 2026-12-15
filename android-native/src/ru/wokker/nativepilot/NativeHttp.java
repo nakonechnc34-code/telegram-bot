@@ -21,6 +21,7 @@ final class NativeHttp {
         ORDERS_SETUP("POST","/orders/setup"), ORDERS_HISTORY("POST","/orders/history"),
         ORDERS_SUPPLIERS("POST","/orders/supplier_choices"), ORDERS_FORM("POST","/orders/form"),
         ORDERS_SUBMIT("POST","/orders/submit"),
+        TEAM("GET","/team"),
         MEDBOOKS_LIST("POST","/medbooks/list"), MEDBOOKS_GET("POST","/medbooks/get"), MEDBOOKS_DATE("POST","/medbooks/date");
         final String method, path;
         Route(String method,String path){this.method=method;this.path=path;}

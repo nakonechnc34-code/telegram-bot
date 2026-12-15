@@ -42,6 +42,9 @@ async def run():
         for key, name in (("order-a","Тест Сокол"),("order-b","Тест Арбат"),("order-c","Тест Выхино")):
             cur.execute("INSERT INTO restaurants(key,name,territory_manager_id) VALUES (%s,%s,%s)",(key,name,lead))
         cur.execute("UPDATE users SET additional_restaurant_keys=ARRAY['order-b'] WHERE login='ord05'")
+        cur.execute("INSERT INTO users(login,password_hash,full_name,position) VALUES ('ord06',%s,'ord06','Территориальный управляющий') RETURNING user_id",(password,))
+        foreign=cur.fetchone()[0]
+        cur.execute("INSERT INTO restaurants(key,name,territory_manager_id) VALUES ('order-foreign','Чужой ресторан',%s)",(foreign,))
     await init_async_pool()
     runner=web.AppRunner(app, access_log=None)
     await runner.setup()

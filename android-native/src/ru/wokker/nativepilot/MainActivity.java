@@ -63,7 +63,7 @@ public final class MainActivity extends Activity {
     // Lifetime is one freshly authorized workspace, never disk or another employee.
     private JSONObject homePermit,latestNews;
     private OrdersScreen ordersScreen;
-    private boolean ordersPermit;
+    private boolean ordersPermit, ownerOrders;
     private MedbooksScreen medbooks;
     private boolean medbooksPermit;
     private JSONArray homeRestaurants;
@@ -311,10 +311,11 @@ public final class MainActivity extends Activity {
         name=label.trim().isEmpty()?"Сотрудник":label;
         homePermit=response.optJSONObject("home");
         if(homeTab==1&&!WokkerHome.has(homePermit,"directory"))homeTab=0;
-        grant=false;ordersPermit=false;medbooksPermit=false;
+        grant=false;ordersPermit=false;ownerOrders=false;medbooksPermit=false;
         for(int i=0;i<modules.length();i++){
             if("sales".equals(modules.optString(i)))grant=true;
             if("orders".equals(modules.optString(i)))ordersPermit=true;
+            if("orders_owner_read".equals(modules.optString(i))){ordersPermit=true;ownerOrders=true;}
             if("medbooks".equals(modules.optString(i)))medbooksPermit=true;
         }
         busy=false;status="";
@@ -327,7 +328,7 @@ public final class MainActivity extends Activity {
         }
     }
     private void clearHomeData(){
-        ordersScreen=null;ordersPermit=false;
+        ordersScreen=null;ordersPermit=false;ownerOrders=false;
         if(medbooks!=null){medbooks.suspend();getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);}
         medbooks=null;medbooksPermit=false;
         homePermit=null;latestNews=null;homeRestaurants=null;homeDirectoryLoading=false;homeDirectoryFailed=false;
@@ -932,7 +933,7 @@ public final class MainActivity extends Activity {
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         ordersScreen=new OrdersScreen(this,this::callOrders,()->{
             ordersScreen=null;homeTab=0;workspace();
-        });
+        },ownerOrders);
         ordersScreen.start();
     }
     private void callOrders(NativeHttp.Route route,JSONObject args,OrdersScreen.Result ok,

@@ -19,8 +19,8 @@ from routes.portal_sales import _mobile_report, _mobile_restaurants, sales_allow
 from routes.portal_session import _staff_account, is_portal_host
 from routes.wokker_native_control import control_access, serve_control
 from routes.wokker_native_home import home_access, read_directory, read_news
-from routes.wokker_native_team import owner_team_allowed, read_team
-from routes.wokker_native_orders import manager_position, serve_order
+from routes.wokker_native_team import team_allowed, read_team
+from routes.wokker_native_orders import manager_position, queue_reader, serve_order
 from utils.auth_helpers import _sync_delete_session, _sync_get_session_user, _sync_get_user
 from utils.security import _check_rate_limit, _reset_rate_limit, validate_login_data, verify_password
 from utils.wokker_native_token import TTL_SECONDS, from_authorization, issue, session_key
@@ -153,11 +153,15 @@ async def workspace(request):
     home = home_access(account)
     if control_access(request, account):
         modules.append("control")
-    if _can_owner_order(account, home):
+        # Android needs both the module and its tile. A mobile TU has the
+        # redacted report route even without the separate desktop grant.
+        if home.get("directory") and "control" not in home["tiles"]:
+            home["tiles"].append("control")
+    if _can_read_queue(account, home):
         modules.append("orders_owner_read")
     elif _can_order(account, home):
         modules.append("orders")
-    if owner_team_allowed(account, home):
+    if team_allowed(account, home):
         modules.append("team")
     if medbooks_capability(account):
         modules.append("medbooks")
@@ -170,8 +174,8 @@ def _can_order(account, home):
     return account.get("is_super_admin") is not True and manager_position(account.get("position")) and "orders" in home["tiles"]
 
 
-def _can_owner_order(account, home):
-    return account.get("is_super_admin") is True and "orders" in home["tiles"]
+def _can_read_queue(account, home):
+    return queue_reader(account) is not None and "orders" in home["tiles"]
 
 
 async def orders(request):
@@ -182,7 +186,7 @@ async def orders(request):
     if not account:
         return _json({"error": "unauthorized"}, 401)
     home = home_access(account)
-    allowed = (_can_owner_order(account, home) if request.match_info.get("action") == "owner_queue"
+    allowed = (_can_read_queue(account, home) if request.match_info.get("action") == "owner_queue"
                else _can_order(account, home))
     if not allowed:
         return _json({"error": "forbidden"}, 403)
@@ -248,7 +252,7 @@ async def team(request):
     account = await _native_user(request, secret)
     if not account:
         return _json({"error": "unauthorized"}, 401)
-    if not owner_team_allowed(account, home_access(account)):
+    if not team_allowed(account, home_access(account)):
         return _json({"error": "forbidden"}, 403)
     return _json(await _run(read_team, account))
 

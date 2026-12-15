@@ -8,6 +8,8 @@ const PORTAL_HOME=PORTAL_ORIGINAL?"/":"/portal-pilot";
 let token=PILOT?"":sessionStorage.getItem("wokker_orders_session")||"", model, mode, selection, pending=false, loginPending=false, loadSeq=0, historySelection=null, queueStatus="review", companiesArchive=false, companyFocus=null, routeTemplate=null;
 const panel=$("panel");
 const orderDesktop=matchMedia("(min-width: 62rem)");
+let refreshMatrixUnits=null;
+orderDesktop.addEventListener("change",()=>refreshMatrixUnits?.());
 const workNav=el("nav",undefined,"order-work-nav");
 workNav.setAttribute("aria-label","Закупки");
 document.querySelector(".top .brand").after(workNav);
@@ -213,6 +215,7 @@ for(const id of ["supplier","date","restaurant"])$(id).onchange=()=>{
   if($("filters").reportValidity())load();else{loadSeq++;panel.replaceChildren()}
 };
 async function load(clear=true){
+  refreshMatrixUnits=null;
   const seq=++loadSeq;selection=current();const selected=selection;const view=mode;
   $("heading-action").replaceChildren();
   $("error").textContent="";if(clear)msg("");panel.replaceChildren();
@@ -765,7 +768,21 @@ function territoryMatrix(s,pick,args){
     branchName.textContent=r.name;
     branchStatus.textContent=(!scope.has(r.key)?"Вне текущей территории · только просмотр":tone==="waiting"?"Ресторан ещё не ответил":tone==="neutral"?text:editable?"Бланк ресторана · количество можно изменить":"Бланк ресторана · только просмотр");
     if(resetScroll&&orderDesktop.matches)scroller.scrollTop=0;
+    renderUnitColumn();
     showBranchSums();
+  }
+  function renderUnitColumn(){
+    if(!table.isConnected)return;
+    for(const entry of rendered){
+      const next=orderDesktop.matches&&selectedRestaurant
+        ?memory.get(selectedRestaurant.key)?.get(entry.item.sku):null;
+      // Move the existing control, so switching restaurant or viewport keeps edits.
+      const current=entry.unitControl;
+      if(current&&current!==next)current.cell.append(current.select);
+      if(next?.select&&current!==next)entry.unitCell.append(next.select);
+      entry.unitControl=next?.select?next:null;
+      entry.unitLabel.hidden=!!entry.unitControl;
+    }
   }
   function lineSum(rec){
     const q=tuParse(rec.input.value)[0];
@@ -852,12 +869,14 @@ function territoryMatrix(s,pick,args){
     name.append(plainName,productLink);
     name.append(el("small",value===null?(item.unit||"Ед. не указана"):tuMoney.format(value/100)+(item.unit?" / "+item.unit:""),"tu-mobile-price sub"));
     if(item.blocked)name.append(el("small","Временно заблокирован","blocked-label"));
-    row.append(name,el("td",item.unit||"—","tu-unit"),el("td",value===null?"—":tuMoney.format(value/100),"tu-price"));
+    const unitCell=el("td",undefined,"tu-unit"),unitLabel=el("span",item.unit||"—");
+    unitCell.append(unitLabel);
+    row.append(name,unitCell,el("td",value===null?"—":tuMoney.format(value/100),"tu-price"));
     const records=[];
     for(const r of restaurants)row.append(restaurantCell(r,item,value,records));
     const rowTotal=el("td",undefined,"tu-qty-total"),amount=el("td",undefined,"tu-branch-amount tu-branch-desktop-only");
     row.append(rowTotal,amount);tb.append(row);
-    const entry={row,records,rowTotal,item,value,amount};rendered.push(entry);
+    const entry={row,records,rowTotal,item,value,amount,unitCell,unitLabel};rendered.push(entry);
   }
   function restaurantCell(r,item,value,records){
     const prior=original.get(r.key)?.quantities[item.sku]||"";
@@ -981,7 +1000,8 @@ function territoryMatrix(s,pick,args){
     "Excel содержит исходный переданный бланк. Поставщик не получает отмену автоматически.":
     s.finalized?"Excel по бланку поставщика, без сумм заказа.":onlyCancelled?"Отменённые заказы остались в истории.":"Excel станет доступен после согласования.";
   table.append(tb,foot);scroller.append(table);card.append(banner,scroller,statusText,saveBar);
-  layout.append(side,card);panel.append(top,ledger,layout);drawRestaurants();updateTotals();
+  layout.append(side,card);panel.append(top,ledger,layout);
+  refreshMatrixUnits=renderUnitColumn;drawRestaurants();updateTotals();
 }
 const unitLabels={
   к:"коробка",п:"пачка",б:"б · из бланка",шт:"штука",уп:"упаковка",

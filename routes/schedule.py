@@ -103,7 +103,8 @@ async def handle_schedule(request, action, user):
             if action=="week":
                 result = await _run(workspace.week,actor,key,day)
             else:
-                result = await _run(store.save_day,actor,key,day,body["revision"],body["shifts"])
+                result = await _run(store.save_day,actor,key,day,body["revision"],body["shifts"],
+                                    body.get("visible_before"))
         if mobile and action in {"overview", "week"}:
             result["can_edit"] = False
         return respond({"success":True,"data":result})

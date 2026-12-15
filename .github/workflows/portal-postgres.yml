@@ -60,6 +60,7 @@ jobs:
     env:
       PYTHONPATH: ../..
       ADMIN_PASSWORD: ci-only-not-used-for-login
+      DATABASE_URL: postgresql://unused:unused@127.0.0.1:1/unused
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

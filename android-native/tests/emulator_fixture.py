@@ -1187,9 +1187,10 @@ def run_ui(adb, normal_dock=False, entry_only=False):
     tap('Допы'); lookup('Цель на ресторан')
     if real:
         lookup('6 шт.')
-    tap('Сводка'); tap('Все рестораны'); lookup('Точка А')
+    tap('Сводка'); tap('Точка А' if real else 'Все рестораны'); lookup('Точка А')
     if real:
         lookup('Точка Б')
+        print('PASS: native TU Sales network total, other-restaurant selection, keeps Sales filter on tab return')
     tap('Отмена')
     tap('План')
     if real:

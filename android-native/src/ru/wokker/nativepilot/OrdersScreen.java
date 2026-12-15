@@ -27,6 +27,8 @@ final class OrdersScreen {
     private final MainActivity ui;
     private final Connector server;
     private final Runnable leave;
+    private final boolean ownerView;
+    private boolean assigned;
     private JSONArray restaurants=new JSONArray(), history=new JSONArray();
     private LocalDate today;
     private Integer next;
@@ -41,11 +43,12 @@ final class OrdersScreen {
     private final HashMap<String,String> suffixes=new HashMap<>();
     private int visibleLimit=40;
 
-    OrdersScreen(MainActivity ui,Connector server,Runnable leave) {
-        this.ui=ui;this.server=server;this.leave=leave;
+    OrdersScreen(MainActivity ui,Connector server,Runnable leave,boolean ownerView) {
+        this.ui=ui;this.server=server;this.leave=leave;this.ownerView=ownerView;
     }
     void start(){
         display();
+        if(ownerView){loadOwnerQueue(0);return;}
         request(NativeHttp.Route.ORDERS_SETUP,new JSONObject(),response->{
             JSONArray received=response.optJSONArray("restaurants");
             if(received==null||received.length()==0){
@@ -274,7 +277,7 @@ final class OrdersScreen {
         surface.setPadding(dp(16),dp(5),dp(16),dp(17));scroll.addView(surface);
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         if(!error.isEmpty())add(surface,text(error,14,RED,true),8);
-        if(form==null)historyLayout();else{
+        if(ownerView)ownerLayout();else if(form==null)historyLayout();else{
             renderForm();
             if(!readOnly){
                 LinearLayout footer=box();footer.setPadding(dp(15),dp(5),dp(15),dp(10));
@@ -284,6 +287,46 @@ final class OrdersScreen {
             }
         }
         ui.setContentView(root);
+    }
+    private void loadOwnerQueue(int offset){
+        request(NativeHttp.Route.ORDERS_OWNER_QUEUE,fields("offset",offset),data->{
+            JSONArray rows=data.optJSONArray("orders");
+            if(rows==null){failure("Не удалось открыть список заказов.");return;}
+            if(offset==0)history=new JSONArray();
+            for(int i=0;i<rows.length();i++)if(rows.optJSONObject(i)!=null)history.put(rows.optJSONObject(i));
+            assigned=data.optBoolean("assigned");initialized=true;
+            next=data.isNull("next_offset")?null:data.optInt("next_offset");
+            display();
+        });
+    }
+    private void ownerLayout(){
+        add(surface,text("Сводка заказов",24,INK,true),7);
+        add(surface,text("Только просмотр · закреплённые рестораны",13,MUTED,false),5);
+        if(busy)add(surface,text("Загружаем заказы…",14,MUTED,false),10);
+        if(initialized&&history.length()==0){
+            add(surface,text(assigned?"Заказов пока нет":"Нет закреплённых ресторанов для заказов.",14,MUTED,false),10);
+        }
+        for(int i=0;i<history.length();i++){
+            JSONObject row=history.optJSONObject(i);
+            LinearLayout panel=box();panel.setPadding(dp(13),dp(10),dp(13),dp(10));
+            panel.setBackground(rounded(WHITE,BORDER,14));
+            add(panel,text(value(row,"name"),16,INK,true),0);
+            String state=value(row,"status"),label;
+            switch(state){
+                case "submitted":label="На согласовании";break;
+                case "approved":label="Согласован";break;
+                case "sent":case "shared":label="Передан поставщику";break;
+                case "cancelled":label="Отменён";break;
+                default:label="Статус не указан";
+            }
+            add(panel,text(value(row,"date")+" · "+label,13,MUTED,false),5);
+            add(panel,text("Заказов: "+row.optInt("received")+" · ожидается: "+row.optInt("missing_count"),13,MUTED,false),3);
+            add(surface,panel,9);
+        }
+        if(!busy){
+            if(next!=null){int offset=next;add(surface,button("Показать ещё",()->loadOwnerQueue(offset),false),12);}
+            add(surface,button("Обновить",()->loadOwnerQueue(0),false),10);
+        }
     }
     private void historyLayout(){
         add(surface,text("Мои заказы",26,INK,true),7);

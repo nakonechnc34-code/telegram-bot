@@ -1061,7 +1061,11 @@ def run_ui(adb, normal_dock=False):
         sign_in('dem03'); lookup('Sales'); lookup('Рестораны')
         assert not any(n.get(key) in ('Админ-панель','Администрирование') for n in nodes()
                        for key in ('text','content-desc'))
-        assert lookup('Заказы').get('clickable') == 'false'
+        tap('Заказы'); lookup('Сводка заказов'); lookup('Только просмотр · закреплённые рестораны')
+        lookup('Заказов пока нет')
+        assert not any(n.get(key) in ('Создать заказ','Передать заказ','Согласовать','Удалить заказ')
+                       for n in nodes() for key in ('text','content-desc'))
+        tap('На портал'); lookup('Разделы')
         tap('Рестораны'); lookup('Точка А'); lookup('Точка Б')
         assert not any(n.get('text') in ('Офис','Точка закрыта') for n in nodes())
         tap('Главная'); lookup('Sales'); sign_out()

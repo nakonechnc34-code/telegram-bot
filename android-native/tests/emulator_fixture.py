@@ -1196,7 +1196,8 @@ def run_ui(adb, normal_dock=False, entry_only=False):
     if real:
         tap('Вчера')
         lookup('77,5% плана')
-    tap('По компании'); lookup('Сравнение: 1 из 1 ресторанов'); tap('Закрыть')
+    tap('По выбранным ресторанам' if real else 'По компании')
+    lookup('Сравнение: 1 из 1 ресторанов'); tap('Закрыть')
     if not real: snapshot('android-320-plan')
     if not real:
         tap('Точка А'); lookup('Распределение плана по часам'); tap('Закрыть')

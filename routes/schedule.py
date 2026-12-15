@@ -53,9 +53,12 @@ def _mobile_client(request):
     )
 
 
+from utils.schedule_access import publication_start
+
+
 async def handle_schedule(request, action, user):
     """Shared authorization and dispatch for portal cookies and legacy bearer sessions."""
-    permission = "schedule.write" if action == "save" else (
+    permission = "schedule.write" if action in {"save", "publish"} else (
         "schedule.configure" if action.startswith("settings_") else "schedule.open"
     )
     if not schedule_allowed(user, permission):
@@ -83,7 +86,7 @@ async def handle_schedule(request, action, user):
                     raise store.ScheduleInvalid("Выберите ресторан")
                 result = await _run(settings.save_restaurant,actor,key,body["revision"],body["fot_percent"],body["hours"])
             return respond({"success":True,"data":result})
-        field = "date" if action=="save" else "monday"
+        field = "date" if action in {"save", "publish"} else "monday"
         raw = body[field]
         if not isinstance(raw,str) or len(raw)!=10:
             raise store.ScheduleInvalid("Некорректная дата")
@@ -102,6 +105,11 @@ async def handle_schedule(request, action, user):
                 raise store.ScheduleInvalid("Некорректный ресторан")
             if action=="week":
                 result = await _run(workspace.week,actor,key,day)
+            elif action == "publish":
+                start = publication_start()
+                if start is None or day < start:
+                    return respond({"error":"Публикация недоступна на эту дату."},404)
+                result = await _run(store.publish_day,actor,key,day,body["revision"])
             else:
                 result = await _run(store.save_day,actor,key,day,body["revision"],body["shifts"],
                                     body.get("visible_before"))

@@ -80,7 +80,8 @@ public final class MainActivity extends Activity {
     private String token, name="", status="", kitchen="all";
     private NativeSessionVault sessionVault;
     private NativeSessionTicket unverifiedTicket;
-    private boolean restoreMode;
+    private boolean restoreMode,openingSession;
+    private View verifyingEntry;
     private boolean grant, sales, busy, suspended, descending=true, mixChecks;
     private static final long REFRESH_INTERVAL_MS=60_000, REFRESH_MAX_AGE_MS=55_000;
     private long expireAt, latestReportAt;
@@ -232,7 +233,7 @@ public final class MainActivity extends Activity {
         if(restoreMode)return;
         if(sessionVault!=null)sessionVault.clear();
         long epoch=NativeSessionVault.generation();
-        busy=true;status="Входим…";render();
+        openingSession=true;busy=true;status="Входим…";render();
         run(()->{
             JSONObject response=read(NativeHttp.Route.LOGIN,null,new JSONObject().put("login",login.trim()).put("password",password));
             NativeSessionTicket ticket=loginTicket(response);
@@ -240,10 +241,10 @@ public final class MainActivity extends Activity {
             if(sessionVault!=null)sessionVault.save(ticket,epoch);
             return response;
         },body->{
-            if(epoch!=NativeSessionVault.generation()){busy=false;status="";render();return;}
+            if(epoch!=NativeSessionVault.generation()){openingSession=false;busy=false;status="";render();return;}
             if(!acceptTicket(loginTicket(body))){clear("Сессия истекла. Войдите снова.");return;}
             workspace();
-        },e->{busy=false;status=signInError(e);render();});
+        },e->{openingSession=false;busy=false;status=signInError(e);render();});
     }
     private NativeSessionTicket loginTicket(JSONObject response)throws Exception{
         if(!"Bearer".equals(response.getString("token_type")))throw new IllegalStateException();
@@ -303,7 +304,7 @@ public final class MainActivity extends Activity {
         resetReadScope();clearHomeData();String key=token;busy=true;report=null;status="Проверяем доступ…";render();
         run(()->read(NativeHttp.Route.WORKSPACE,key,null),this::acceptWorkspace,e->{
             if(code(e)==401||code(e)==403){clear("Сохранённый вход больше недоступен. Войдите снова.");return;}
-            report=null;grant=false;name="";sales=false;busy=false;selected.clear();restaurantNames.clear();status=signInError(e);render();
+            report=null;grant=false;name="";sales=false;openingSession=false;busy=false;selected.clear();restaurantNames.clear();status=signInError(e);render();
         });
     }
     private void acceptWorkspace(JSONObject response)throws Exception{
@@ -317,7 +318,7 @@ public final class MainActivity extends Activity {
             if("orders".equals(modules.optString(i)))ordersPermit=true;
             if("medbooks".equals(modules.optString(i)))medbooksPermit=true;
         }
-        busy=false;status="";
+        openingSession=false;busy=false;status="";
         if(!grant){sales=false;selected.clear();restaurantNames.clear();}
         else {warmDirectory();if(!sales)warmRating();}
         if(sales)loadReport();else{
@@ -335,7 +336,7 @@ public final class MainActivity extends Activity {
     }
     private void clear(String message){
         if(sessionVault!=null)sessionVault.clear();
-        restoreMode=false;unverifiedTicket=null;
+        restoreMode=false;openingSession=false;unverifiedTicket=null;
         clearHomeData();homeTab=0;name="";
         ++revision;pendingReply=null;resetReadScope();lastDirectoryWarmAt=-DIRECTORY_WARM_GAP_MS;lastRatingWarmAt=-60_000;dismissPopup();
         main.removeCallbacks(expire);token=null;expireAt=0;name="";grant=false;sales=false;busy=false;report=null;
@@ -609,13 +610,26 @@ public final class MainActivity extends Activity {
         }
     }
     private void render(){
-        getWindow().setStatusBarColor(token==null?LoginScreen.PAPER:PAPER);
-        getWindow().setNavigationBarColor(token==null?LoginScreen.BASE:PAPER);
-        getWindow().setSoftInputMode(token==null?WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE:
+        boolean checking=busy&&(openingSession||restoreMode);
+        boolean entry=token==null||checking;
+        getWindow().setStatusBarColor(entry?LoginScreen.PAPER:PAPER);
+        getWindow().setNavigationBarColor(entry?LoginScreen.BASE:PAPER);
+        getWindow().setSoftInputMode(entry?WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE:
             WindowManager.LayoutParams.SOFT_INPUT_ADJUST_UNSPECIFIED);
+        if(checking){
+            homeFrame=null;homeDock=null;homeContent=null;homeContentTab=-1;
+            // Keep one view from credential submission through the workspace reply.
+            if(verifyingEntry==null){
+                verifyingEntry=new LoginScreen(this).verification(true,status,this::restoreSession,this::logout);
+                setContentView(verifyingEntry);
+            }
+            return;
+        }
+        verifyingEntry=null;
         if(token==null){
-            if(restoreMode){renderLockedRestore();return;}
-            setContentView(new LoginScreen(this).create(busy,status,this::signIn));
+            LoginScreen screen=new LoginScreen(this);
+            setContentView(restoreMode?screen.verification(false,status,this::restoreSession,this::logout):
+                screen.create(busy,status,this::signIn));
             return;
         }
         if((ordersScreen!=null&&ordersPermit)||(medbooks!=null&&medbooksPermit))return;
@@ -649,31 +663,9 @@ public final class MainActivity extends Activity {
             salesDock.setActive(tab);padForDock(body);
         }
     }
-    private void renderLockedRestore(){
-        ScrollView root=new ScrollView(this);root.setBackgroundColor(PAPER);root.setFillViewport(true);
-        LinearLayout box=col();box.setGravity(Gravity.CENTER_VERTICAL);box.setPadding(dp(20),dp(16),dp(20),dp(16));
-        brand(box);
-        TextView note=text(status,14,MUTED,false);
-        note.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        add(box,note,16);
-        if(busy)add(box,new ProgressBar(this),10);
-        else{
-            add(box,btn("Повторить проверку",true,this::restoreSession),10);
-            add(box,btn("Войти заново",false,this::logout),8);
-        }
-        root.addView(box);setContentView(root);
-    }
     private void padForDock(LinearLayout body){
         int bottom=salesDock!=null&&salesDock.getHeight()>0?salesDock.getHeight()+dp(10):dp(71);
         if(body.getPaddingBottom()!=bottom||body.getPaddingLeft()!=dp(12))body.setPadding(dp(12),dp(10),dp(12),bottom);
-    }
-    private void brand(LinearLayout body){
-        LinearLayout row=new LinearLayout(this);row.setGravity(Gravity.CENTER_VERTICAL);
-        ImageView mark=new ImageView(this);mark.setImageResource(R.drawable.wokker);
-        row.addView(mark,new LinearLayout.LayoutParams(dp(37),dp(37)));
-        LinearLayout caption=col();caption.setPadding(dp(9),0,0,0);
-        label(caption,"Wokker",23,0,true);label(caption,"Корпоративная система сети ресторанов",11,2,false);
-        row.addView(caption,new LinearLayout.LayoutParams(0,-2,1));add(body,row,0);
     }
     private void renderPortal(){
         WokkerHome design=new WokkerHome(this);

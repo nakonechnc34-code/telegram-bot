@@ -1,5 +1,6 @@
 package ru.wokker.nativepilot;
 
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Canvas;
@@ -15,6 +16,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.os.Build;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
@@ -28,6 +30,7 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
@@ -42,49 +45,13 @@ final class LoginScreen {
     LoginScreen(Context context) {this.context=context;}
 
     View create(boolean busy,String status,Submit submit) {
-        ScrollView root=new ScrollView(context);
-        root.setFillViewport(true);
-        root.setClipToPadding(false);
-        root.setBackground(new Grid());
-        root.setFocusableInTouchMode(true);
-
-        FrameLayout surface=new FrameLayout(context);
-        root.addView(surface,new ScrollView.LayoutParams(-1,-2));
-        LinearLayout form=new LinearLayout(context);
-        form.setOrientation(LinearLayout.VERTICAL);
-        final int width=context.getResources().getConfiguration().screenWidthDp;
-        final boolean compact=width<360||context.getResources().getConfiguration().fontScale>1.2f;
-        final int side=dp(compact?24:48);
-        FrameLayout.LayoutParams placement=new FrameLayout.LayoutParams(
-            Math.min(dp(360),Math.max(dp(160),dp(width)-2*side)), -2, Gravity.TOP|Gravity.CENTER_HORIZONTAL);
-        placement.topMargin=dp(compact?23:Math.min(90,Math.max(52,context.getResources().getConfiguration().screenHeightDp/8)));
-        placement.bottomMargin=dp(24);
-        surface.addView(form,placement);
-
-        final int seal=compact?62:88;
-        FrameLayout medallion=new FrameLayout(context);
-        medallion.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-        medallion.setBackground(round(0xfff5e3e7,seal/2,0xffeed2d9));
-        medallion.setElevation(dp(2));
-        View inset=new View(context);
-        inset.setBackground(round(0xfffaf0f2,(seal-10)/2,Color.WHITE));
-        medallion.addView(inset,new FrameLayout.LayoutParams(dp(seal-10),dp(seal-10),Gravity.CENTER));
-        ImageView mark=new ImageView(context);
-        mark.setImageResource(R.drawable.wokker_login_mark);
-        medallion.addView(mark,new FrameLayout.LayoutParams(dp(compact?42:57),dp(compact?42:57),Gravity.CENTER));
-        LinearLayout.LayoutParams centered=new LinearLayout.LayoutParams(dp(seal),dp(seal));
-        centered.gravity=Gravity.CENTER_HORIZONTAL;
-        form.addView(medallion,centered);
-
-        TextView wordmark=label("Wokker",34,INK,true);
-        wordmark.setGravity(Gravity.CENTER_HORIZONTAL);
-        add(form,wordmark,compact?9:21);
-        TextView subtitle=label("Корпоративная система сети ресторанов",12,MUTED,false);
-        subtitle.setGravity(Gravity.CENTER_HORIZONTAL);
-        add(form,subtitle,compact?4:7);
+        Surface surface=new Surface();
+        ScrollView root=surface.root;
+        LinearLayout form=surface.body;
+        boolean compact=surface.compact;
 
         TextView heading=label("Вход для сотрудников",15,INK,true);
-        heading.setAccessibilityHeading(true);
+        if(Build.VERSION.SDK_INT>=28)heading.setAccessibilityHeading(true);
         add(form,heading,compact?13:30);
 
         EditText login=field(form,"Логин","Рабочий логин",false,busy,compact?11:19);
@@ -134,6 +101,109 @@ final class LoginScreen {
         }
         root.requestFocus();
         return root;
+    }
+
+    /** Same canvas and header as the credential form, never a second splash or a timer. */
+    View verification(boolean busy,String status,Runnable retry,Runnable signInAgain) {
+        Surface surface=new Surface();
+        LinearLayout body=surface.body;
+        TextView message=label(busy?"Проверяем вход…":status,busy?17:14,busy?INK:ACCENT,busy);
+        message.setGravity(Gravity.CENTER_HORIZONTAL);
+        message.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        add(body,message,surface.compact?18:32);
+
+        if(busy) {
+            FrameLayout track=new FrameLayout(context);
+            track.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            track.setBackground(round(0xfff0dce1,3,0xfff0dce1));
+            if(ValueAnimator.areAnimatorsEnabled()) {
+                ProgressBar progress=new ProgressBar(context,null,android.R.attr.progressBarStyleHorizontal);
+                progress.setPadding(0,0,0,0);
+                progress.setIndeterminate(true);
+                progress.setIndeterminateTintList(ColorStateList.valueOf(ACCENT));
+                track.addView(progress,new FrameLayout.LayoutParams(-1,-1));
+            } else {
+                // In reduced motion, keep a static accent; don't fabricate percent completion.
+                View accent=new View(context);
+                accent.setBackground(round(ACCENT,3,ACCENT));
+                track.addView(accent,new FrameLayout.LayoutParams(dp(26),-1,Gravity.START));
+            }
+            LinearLayout.LayoutParams ruler=new LinearLayout.LayoutParams(dp(76),dp(4));
+            ruler.gravity=Gravity.CENTER_HORIZONTAL;
+            ruler.topMargin=dp(12);
+            body.addView(track,ruler);
+        } else {
+            Button recheck=action("Повторить проверку",true,retry);
+            add(body,recheck,16);
+            add(body,action("Войти заново",false,signInAgain),9);
+        }
+        surface.root.requestFocus();
+        return surface.root;
+    }
+
+    private Button action(String title,boolean primary,Runnable onClick) {
+        Button action=new Button(context);
+        action.setText(title);action.setAllCaps(false);action.setTextSize(15);
+        action.setTextColor(primary?Color.WHITE:ACCENT);
+        action.setTypeface(Typeface.DEFAULT,Typeface.BOLD);
+        action.setMinimumHeight(0);action.setMinHeight(dp(48));
+        action.setPadding(dp(12),dp(7),dp(12),dp(7));
+        action.setStateListAnimator(null);
+        int color=primary?ACCENT:PAPER;
+        action.setBackground(new RippleDrawable(ColorStateList.valueOf(primary?0x20ffffff:0x14a1263c),
+            round(color,13,primary?color:0xffe6cdd4),null));
+        action.setOnClickListener(v->onClick.run());
+        return action;
+    }
+
+    private final class Surface {
+        final ScrollView root=new ScrollView(context);
+        final LinearLayout body=new LinearLayout(context);
+        final boolean compact;
+
+        Surface() {
+            root.setFillViewport(true);
+            root.setClipToPadding(false);
+            root.setBackground(new Grid());
+            root.setFocusableInTouchMode(true);
+
+            FrameLayout surface=new FrameLayout(context);
+            root.addView(surface,new ScrollView.LayoutParams(-1,-2));
+            body.setOrientation(LinearLayout.VERTICAL);
+            int width=context.getResources().getConfiguration().screenWidthDp;
+            compact=width<360||context.getResources().getConfiguration().fontScale>1.2f;
+            int side=dp(compact?24:48);
+            FrameLayout.LayoutParams placement=new FrameLayout.LayoutParams(
+                Math.min(dp(360),Math.max(dp(160),dp(width)-2*side)),-2,Gravity.TOP|Gravity.CENTER_HORIZONTAL);
+            placement.topMargin=dp(compact?23:Math.min(90,Math.max(52,context.getResources().getConfiguration().screenHeightDp/8)));
+            placement.bottomMargin=dp(24);
+            surface.addView(body,placement);
+            addBrand(body,compact);
+        }
+    }
+
+    private void addBrand(LinearLayout body,boolean compact) {
+        final int seal=compact?62:88;
+        FrameLayout medallion=new FrameLayout(context);
+        medallion.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        medallion.setBackground(round(0xfff5e3e7,seal/2,0xffeed2d9));
+        medallion.setElevation(dp(2));
+        View inset=new View(context);
+        inset.setBackground(round(0xfffaf0f2,(seal-10)/2,Color.WHITE));
+        medallion.addView(inset,new FrameLayout.LayoutParams(dp(seal-10),dp(seal-10),Gravity.CENTER));
+        ImageView mark=new ImageView(context);
+        mark.setImageResource(R.drawable.wokker_login_mark);
+        medallion.addView(mark,new FrameLayout.LayoutParams(dp(compact?42:57),dp(compact?42:57),Gravity.CENTER));
+        LinearLayout.LayoutParams centered=new LinearLayout.LayoutParams(dp(seal),dp(seal));
+        centered.gravity=Gravity.CENTER_HORIZONTAL;
+        body.addView(medallion,centered);
+
+        TextView wordmark=label("Wokker",34,INK,true);
+        wordmark.setGravity(Gravity.CENTER_HORIZONTAL);
+        add(body,wordmark,compact?9:21);
+        TextView subtitle=label("Корпоративная система сети ресторанов",12,MUTED,false);
+        subtitle.setGravity(Gravity.CENTER_HORIZONTAL);
+        add(body,subtitle,compact?4:7);
     }
 
     private static boolean isEnter(KeyEvent event) {

@@ -65,6 +65,7 @@ async def sales_api(request):
 
 app = web.Application(middlewares=[fixture_host, launch.browser_portal_gate, originals.retire_pilot_documents])
 app.router.add_get("/", portal)
+app.router.add_get("/mobile", portal)
 app.router.add_get("/sales{tail:/?}", workspace)
 app.router.add_get(originals.SALES_WORKSPACE, workspace)
 app.router.add_post("/api/portal/launch", launch.launch_module)

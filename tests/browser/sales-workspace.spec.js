@@ -42,10 +42,12 @@ test('Sales remains open after browser Reload, but direct entry still goes to po
 for (const [label, session] of [['mobile','m.'+'b'.repeat(43)], ['no Sales access','c'.repeat(43)]]) {
   test(label+' must not open the desktop workspace', async ({context,page}) => {
     await signIn(context,session);
+    const landing = label === 'mobile' ? '/mobile' : '/';
     await page.goto('/');
+    await expect(page).toHaveURL(origin+landing);
     await page.getByRole('button',{name:'Sales'}).click();
-    await expect(page).toHaveURL(origin+'/');
+    await expect(page).toHaveURL(origin+landing);
     await page.goto(workspace);
-    await expect(page).toHaveURL(origin+'/');
+    await expect(page).toHaveURL(origin+landing);
   });
 }

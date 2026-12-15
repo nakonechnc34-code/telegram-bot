@@ -631,3 +631,76 @@ dialog[data-ui=shift] .shift-picker-fields input,dialog[data-ui=shift] .shift-pi
 @media(prefers-reduced-motion:no-preference){
   .desktop-orders-work :is(.tu-row,.tu-tab,.tu-order-detail button){transition:background .16s ease,color .16s ease}
 }
+/* Desktop supplier order: restaurants plus one compact editable product list. */
+.tu-branch-side,.tu-branch-ledger,.tu-branch-detail-head,.tu-branch-total,.tu-branch-hint,.tu-branch-desktop-only{display:none!important}
+.tu-product-breakdown{max-height:min(50vh,26rem);overflow:auto}
+.tu-product-breakdown table{border-collapse:collapse;width:100%;text-align:left;font-size:.86rem}
+.tu-product-breakdown :is(th,td){padding:.42rem .5rem;border-bottom:1px solid #e8ebef}
+.tu-product-breakdown th{position:sticky;top:0;background:#f6f7f9}
+@media(min-width:62rem){
+  .desktop-orders-work .tu-branch-layout{display:grid;grid-template-columns:clamp(13.8rem,22.2vw,20.25rem) minmax(0,1fr);gap:.88rem;align-items:start}
+  .desktop-orders-work .tu-branch-layout button:focus-visible,.desktop-orders-work .tu-branch-layout input:focus-visible{outline:2px solid #cf2337;outline-offset:1px}
+  .desktop-orders-work .tu-branch-side{display:grid!important;grid-template-rows:auto minmax(0,1fr) auto;max-height:calc(100vh - 16rem);overflow:hidden}
+  .tu-branch-side-head{display:flex;align-items:center;justify-content:space-between;gap:.45rem;padding:.75rem .85rem;border-bottom:1px solid var(--orders-rule)}
+  .tu-branch-side-head h2,.tu-branch-detail-head h2{margin:0;font-size:1rem;font-weight:690;line-height:1.28}
+  .tu-branch-side-head small,.tu-branch-detail-head small{display:block;font-size:.74rem;line-height:1.32}
+  .tu-branch-tabs{display:flex;align-items:center;padding:3px;gap:2px;background:#edf0f4;border-radius:.48rem}
+  .tu-branch-tabs>button{padding:.17rem .48rem;border:0;border-radius:.36rem;min-height:1.85rem;background:transparent;color:#576171;font-size:.78rem}
+  .tu-branch-tabs>button[aria-pressed=true]{background:white;box-shadow:0 1px 5px #15263615;color:#181d26}
+  .tu-branch-rows{overflow:auto;min-height:0;scrollbar-color:#cdd3dc transparent;scrollbar-width:thin}
+  .tu-branch-rows button{display:flex;width:100%;align-items:center;justify-content:space-between;gap:.54rem;padding:.3rem .85rem;border:0;border-bottom:1px solid #edf0f4;border-radius:0;min-height:2rem;color:#222b37;background:white;text-align:left;font-size:.81rem}
+  .tu-branch-rows button strong{font-weight:620;overflow-wrap:anywhere}
+  .tu-branch-rows button:hover,.tu-branch-rows button[aria-pressed=true]{background:#fff1f4;color:#b1192d}
+  .tu-branch-reply{display:inline-flex;align-items:center;gap:.36rem;color:#5d6876;white-space:nowrap;font-size:.7rem;font-weight:500}
+  .tu-branch-reply:before{content:"";width:.39rem;height:.39rem;border-radius:50%;background:#32a281}
+  .tu-branch-reply.waiting:before{background:#da8f26}
+  .tu-branch-reply.neutral:before{background:#949ea8}
+  .tu-branch-footer,.tu-branch-hint{margin:0;color:#626d7d;font-size:.74rem;padding:.58rem .85rem;background:#fafbfc;border-top:1px solid #e9ebef}
+  .desktop-orders-work .tu-branch-hint{display:flex!important;justify-content:space-between;gap:.7rem}
+  .desktop-orders-work .tu-branch-ledger{display:grid!important;grid-template-columns:.94fr .8fr 1.17fr 1.28fr;background:white;border:1px solid var(--orders-rule);border-radius:.7rem;margin:0 0 1.16rem;box-shadow:0 3px 12px #20304006}
+  .tu-branch-ledger>div{min-width:0;padding:.57rem .94rem}
+  .tu-branch-ledger>div:not(:last-child){border-right:1px solid var(--orders-rule)}
+  .tu-branch-ledger small{display:block;color:#626d7d;font-size:.74rem;margin-bottom:.13rem}
+  .tu-branch-ledger strong{font-size:1.19rem;line-height:1.26;font-weight:680;letter-spacing:-.03em}
+  .tu-branch-ledger .tu-branch-unanswered{display:block;max-height:2.55rem;overflow:auto;font-size:.82rem;font-weight:640;letter-spacing:0;overflow-wrap:anywhere}
+  .tu-branch-unanswered.has-missing{color:#955310}
+  .desktop-orders-work .tu-branch-layout .tu-banner{display:flex;align-items:center;justify-content:space-between;padding:.69rem .9rem;gap:.54rem;flex-wrap:wrap}
+  .desktop-orders-work .tu-branch-detail-head{display:block!important;min-width:8rem;margin-right:auto}
+  .desktop-orders-work .tu-branch-total{display:flex!important;align-items:center;gap:.28rem;color:#626d7d;font-size:.75rem}
+  .tu-branch-total strong{color:#273647;font-weight:680}
+  .desktop-orders-work .tu-branch-layout .tu-banner-tools{width:auto;gap:.45rem}
+  .desktop-orders-work .tu-branch-layout .tu-banner-tools input[type=search]{width:clamp(8.5rem,15.2vw,13.5rem);min-height:2.3rem;max-width:none;display:block!important}
+  .desktop-orders-work .tu-branch-layout .tu-banner-tools button{min-height:2.3rem;font-size:.74rem}
+  .desktop-orders-work .tu-branch-layout .tu-density,.desktop-orders-work .tu-branch-layout .tu-matrix-missing{display:none}
+  .desktop-orders-work .tu-branch-layout .tu-scroller{max-height:calc(100vh - 25rem);overflow-y:auto;overflow-x:hidden;min-height:0;scrollbar-color:#cdd3dc transparent;scrollbar-width:thin}
+  .desktop-orders-work .tu-branch-layout .tu-table{table-layout:fixed;min-width:0}
+  .desktop-orders-work .tu-branch-layout .tu-table :is(.tu-restaurant,.tu-quantity):not(.tu-branch-active),.desktop-orders-work .tu-branch-layout :is(.tu-qty-total,tfoot,.tu-total-summary),.desktop-orders-work .tu-branch-layout .tu-save>button{display:none}
+  .desktop-orders-work .tu-branch-layout .tu-table :is(th,td){position:static;min-width:0;max-width:none;height:2.36rem;white-space:normal;overflow-wrap:anywhere;border-right:none;text-align:right;padding:.25rem .74rem;box-shadow:none}
+  .desktop-orders-work .tu-branch-layout .tu-table thead th{position:sticky;z-index:2;top:0;background:#f7f8fa;font-size:.75rem;height:2.35rem}
+  .desktop-orders-work .tu-branch-layout .tu-table :is(th,td).tu-product{width:37%;text-align:left;padding-left:1rem}
+  .desktop-orders-work .tu-branch-layout .tu-table .tu-unit{width:9%}
+  .desktop-orders-work .tu-branch-layout .tu-table .tu-price{width:14%}
+  .desktop-orders-work .tu-branch-layout .tu-table .tu-restaurant{width:20%;font-size:0}
+  .desktop-orders-work .tu-branch-layout .tu-table .tu-restaurant .sub{display:none}
+  .desktop-orders-work .tu-branch-layout .tu-table .tu-restaurant:after{content:"Кол-во ресторана";font-size:.75rem}
+  .desktop-orders-work .tu-branch-layout .tu-table .tu-branch-amount{display:table-cell!important;background:#f6f8fb;color:#202936;font-weight:670;padding-right:1rem}
+  .desktop-orders-work .tu-branch-layout .tu-table .tu-quantity input{max-width:5.7rem;width:100%;min-height:1.77rem;border:1px solid #e5e9ef;border-radius:.48rem;text-align:right;padding-right:.44rem}
+  .desktop-orders-work .tu-branch-layout .tu-table .tu-quantity input:focus{border-color:var(--orders-red);background:#fff2f3}
+  .desktop-orders-work .tu-branch-layout .tu-table .tu-quantity input::selection{background:#ffc9d0;color:#7a1521}
+  .desktop-orders-work .tu-branch-layout .tu-table .tu-quantity select{max-width:67px;width:auto;min-height:1.75rem;margin:.13rem 0 0}
+  .desktop-orders-work .tu-branch-layout .tu-product-link{display:inline!important;background:none;border:0;color:#254563;font-size:inherit;font-weight:590;text-align:left;min-height:0;padding:0}
+  .desktop-orders-work .tu-product-link:hover{text-decoration:underline}
+  .desktop-orders-work .tu-branch-mobile-only{display:none}
+  .desktop-orders-work .tu-actions .tu-branch-desktop-only:not([hidden]){display:inline!important}
+  .desktop-orders-work .tu-branch-layout .tu-save{padding:.35rem .85rem;min-height:0;line-height:1.28}
+  .desktop-orders-work .tu-branch-layout .tu-save:not(:has(.muted:not(:empty))){display:none}
+}
+@media(min-width:62rem) and (max-height:52rem){
+  .tu-branch-rows button{min-height:1.59rem;padding-block:.22rem}
+}
+
+@media(min-width:62rem){
+  .desktop-orders-work .tu-branch-detail-head h2{color:#181d26}
+  .desktop-orders-work .tu-branch-layout .tu-table .tu-quantity input:focus-visible{outline:0;box-shadow:0 0 0 2px #d51e3226}
+  .desktop-orders-work .tu-branch-layout .tu-table.tu-compact tbody :is(td,th){height:1.9rem}
+}

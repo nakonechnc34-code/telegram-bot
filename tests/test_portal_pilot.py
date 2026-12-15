@@ -552,7 +552,7 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
             assert overview.headers["Cache-Control"] == "no-store"
             assert await overview.json() == {"date_from":"2020-05-01","date_to":"2020-05-01",
                 "cutoff_hour":None,"turnover":950.75,"has_data":True,
-                "restaurants":[{"key":"other","name":"Чужой","turnover":800.0},
+                "restaurants":[{"key":"other","name":"Другой","turnover":800.0},
                                {"key":"my","name":"Мой","turnover":150.75},
                                {"key":"zero","name":"Открыт без продаж","turnover":0.0}]}
             mobile_page = "/sales/mobile"
@@ -722,7 +722,7 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
             assert {r["key"]:r["quantity"] for r in rating_data["rows"]} == {"my":4,"zero":None,"other":9}
             other_rating = await client.post(rating_api, headers=signed_in, json={**rating_form,"restaurant_keys":["other"]})
             assert other_rating.status == 200
-            assert (await other_rating.json())["rows"] == [{"key":"other","name":"Чужой","quantity":9}]
+            assert (await other_rating.json())["rows"] == [{"key":"other","name":"Другой","quantity":9}]
             assert (await client.post(rating_api, headers={**signed_in,"Origin":"https://other.invalid"},json=rating_form)).status == 401
             with connect() as db, db.cursor() as cur:
                 cur.execute("UPDATE users SET is_super_admin=TRUE WHERE user_id=1")
@@ -803,7 +803,7 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
                 elif operation == "plans":
                     assert result["data"]["restaurants"][0]["plan"] == 1000 and not result["data"]["can_edit"]
                 else:
-                    assert result["rows"] == [{"key":"other","name":"Чужой","quantity":9}]
+                    assert result["rows"] == [{"key":"other","name":"Другой","quantity":9}]
             assert (await client.post(native + "/sales/plans",headers=native_auth,
                     json={**period,"action":"save","restaurant_key":"other","amount":300})).status == 400
             for excluded in ("import", "settings", "manual-turnover"):

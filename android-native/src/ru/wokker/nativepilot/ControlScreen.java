@@ -219,7 +219,8 @@ final class ControlScreen {
                 View fill=new View(host);fill.setBackground(shape(0xffb797a1,3));
                 meter.addView(fill,new LinearLayout.LayoutParams(dp((int)Math.round(.55*Math.max(0,Math.min(100,score(c))))),-1));
                 trend.addView(meter,new LinearLayout.LayoutParams(dp(55),dp(6)));
-                trend.addView(text("  "+percent(score(c)),12,INK,700));add(box,trend,6);
+                TextView result=text(percent(score(c)),12,INK,700);result.setPadding(dp(6),0,0,0);
+                trend.addView(result);add(box,trend,6);
             }
             line(box,8);add(box,text("Результаты ресторанов",14,INK,700),7);
             for(Map.Entry<String,List<Double>> entry:groups.entrySet()){
@@ -263,13 +264,13 @@ final class ControlScreen {
             String id=item.optString("id","");
             LinearLayout check=row(),copy=column();
             check.setPadding(0,dp(7),0,dp(7));check.setMinimumHeight(dp(54));
-            check.addView(text(percent(score(item))+"   ",14,INK,750));
+            TextView value=text(percent(score(item)),14,INK,750);value.setPadding(0,0,dp(9),0);check.addView(value);
             add(copy,text(item.optString("title","Проверка"),14,INK,700),0);
             add(copy,text(item.optString("restaurant","Ресторан"),12,MUTED,450),4);
             grow(check,copy);
             if(id.matches("[0-9]{1,19}")){
                 check.setFocusable(true);check.setOnClickListener(v->showReport(id));SalesControls.press(check);
-                check.addView(text("  Итог",12,GREEN,650));
+                TextView hint=text("Итог",12,GREEN,650);hint.setPadding(dp(6),0,0,0);check.addView(hint);
             }
             add(rows,check,0);
         }

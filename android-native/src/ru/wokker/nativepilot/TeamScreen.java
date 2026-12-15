@@ -28,7 +28,7 @@ final class TeamScreen {
         body=new LinearLayout(host);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(dp(16),dp(10),dp(16),dp(20));
         scroll.addView(body);host.setContentView(scroll);
         button("На главную",back);
-        TextView heading=text("Моя команда",24,0xff261e29,true);heading.setAccessibilityHeading(true);
+        TextView heading=text("Моя команда",24,0xff261e29,true);if(android.os.Build.VERSION.SDK_INT>=28)heading.setAccessibilityHeading(true);
         body.addView(heading);
     }
     private void button(String label,Runnable action){

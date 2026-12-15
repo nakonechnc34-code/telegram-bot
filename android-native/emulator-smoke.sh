@@ -11,10 +11,26 @@ w="$(mktemp -d)"
 export ANDROID_AVD_HOME="$w/avd" ANDROID_USER_HOME="$w/android" ANDROID_SERIAL=emulator-5554
 mkdir -p "$ANDROID_AVD_HOME" "$ANDROID_USER_HOME"
 finish(){
-  if [[ -n "${emulator_pid:-}" ]]; then kill "$emulator_pid" 2>/dev/null || true; fi
+  local status=$?
+  # Shut down the isolated emulator before removing its writable AVD.
+  if [[ -n "${emulator_pid:-}" ]]; then
+    timeout 5 "$adb" emu kill >/dev/null 2>&1 || true
+    kill "$emulator_pid" 2>/dev/null || true
+    for attempt in 1 2 3 4 5; do
+      kill -0 "$emulator_pid" 2>/dev/null || break
+      sleep 1
+    done
+    kill -KILL "$emulator_pid" 2>/dev/null || true
+    wait "$emulator_pid" 2>/dev/null || true
+  fi
   if [[ -n "${fixture_pid:-}" ]]; then kill "$fixture_pid" 2>/dev/null || true; fi
   if [[ -f "$w/emulator.log" ]]; then tail -35 "$w/emulator.log"; fi
-  rm -rf "$w"
+  for attempt in 1 2 3; do
+    if rm -rf -- "$w"; then return "$status"; fi
+    sleep 1
+  done
+  echo "Temporary emulator directory requires runner cleanup." >&2
+  return "$status"
 }
 trap finish EXIT
 avd="$(find "$sdk/cmdline-tools" -type f -name avdmanager -print -quit)"

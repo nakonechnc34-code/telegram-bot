@@ -354,3 +354,104 @@ def test_legacy_schedule_rejects_mobile_edits_and_primary_portal_requires_cookie
                           schedule.save_restaurant_settings, schedule.read_settings):
             assert asyncio.run(operation(request)).status == 403
     run.assert_not_called()
+
+
+@pytest.mark.parametrize("status",["temporary_closed","temporarily_closed"," TEMPORARY_CLOSED "])
+def test_temporary_closure_hides_point_and_stops_open_draft_without_erasing_history(database,status):
+    from utils import schedule_workspace as workspace, schedule_settings as settings
+    archived = date(2020,1,6)
+    future = date(2099,1,5)
+    store.save_day(1,"a",archived,0,[shift()])
+    store.save_day(1,"a",future,0,[shift()])
+    with database() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE restaurants SET force_status=%s WHERE key='a'",(status,))
+    for actor in (1,3,4,11):
+        for read in (workspace.restaurants, workspace.overview):
+            assert "a" not in {r["key"] for r in read(actor,future)["restaurants"]}
+        with pytest.raises(store.ScheduleForbidden):
+            workspace.week(actor,"a",future)
+        with pytest.raises(store.ScheduleForbidden):
+            store.save_day(actor,"a",future,1,[])
+        with pytest.raises(store.ScheduleForbidden):
+            store.save_day(actor,"a",archived,1,[])
+        past = workspace.week(actor,"a",archived)
+        assert not past["can_edit"] and not any(d["can_edit"] for d in past["days"])
+        assert past["days"][0]["shifts"] == [shift()]
+    with pytest.raises(store.ScheduleForbidden):
+        workspace.week(2,"a",archived)
+    with pytest.raises(store.ScheduleForbidden):
+        settings.save_restaurant(4,"a",0,20,restaurant_hours())
+    assert query(database,"SELECT revision,shifts FROM schedule_day_history") == [(1,[shift()])]*2
+
+
+def test_transfer_preserves_hidden_shifts_on_edit_and_rejects_stale_draft(database):
+    from utils import schedule_workspace as workspace
+    moved = shift()
+    moved["breaks"] = [[720,750]]
+    local = shift(10,2)
+    store.save_day(1,"a",MONDAY,0,[moved,local])
+    with database() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE users SET restaurant_key='b' WHERE user_id=5")
+    week = workspace.week(1,"a",MONDAY,today=MONDAY)
+    day = week["days"][0]
+    assert day["can_edit"] and day["has_transfers"] and day["shifts"] == [local]
+    assert week["summary"] is None
+    assert {e["user_id"] for e in week["employees"]} == {10}
+    assert {"code":"transferred_schedule_data","date":MONDAY.isoformat()} in week["warnings"]
+    for stale in (None, [], [5,10], [True]):
+        with pytest.raises(store.ScheduleConflict):
+            store.save_day(1,"a",MONDAY,1,[],stale)
+    with pytest.raises(store.ScheduleInvalid):
+        store.save_day(1,"a",MONDAY,1,[shift(end=1380)],[10])
+    edit = shift(10,2,end=1290)
+    expected = {"revision":2,"shifts":[edit]}
+    assert store.save_day(1,"a",MONDAY,1,[edit],[10]) == expected
+    assert store.save_day(1,"a",MONDAY,2,[edit],[10]) == expected
+    assert query(database,"SELECT revision,shifts FROM schedule_day_history ORDER BY revision") == [
+        (1,[moved,local]), (2,[moved,edit])]
+    with database() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE users SET restaurant_key='a' WHERE user_id=5")
+    with pytest.raises(store.ScheduleConflict):
+        store.save_day(1,"a",MONDAY,2,[],[10])
+    assert workspace.week(1,"a",MONDAY)["days"][0]["shifts"] == [moved,edit]
+
+
+@pytest.mark.parametrize("change",[
+    "UPDATE users SET is_fired=true WHERE user_id=5",
+    "UPDATE users SET position='Холодный цех' WHERE user_id=5",
+    "UPDATE users SET position='Тайный гость' WHERE user_id=5",
+    "INSERT INTO control_guest_identity_history VALUES (5,'Synthetic','synthetic')",
+    "UPDATE positions SET is_archived=true WHERE id=1",
+    "UPDATE users SET restaurant_key=NULL WHERE user_id=5",
+])
+def test_transfer_never_unblocks_restricted_rows(database,change):
+    from utils import schedule_workspace as workspace
+    store.save_day(1,"a",MONDAY,0,[shift()])
+    with database() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE users SET restaurant_key='b' WHERE user_id=5")
+        cur.execute(change)
+    day = workspace.week(1,"a",MONDAY)["days"][0]
+    assert not day["can_edit"] and not day["has_transfers"] and day["shifts"] == []
+    with pytest.raises(store.ScheduleConflict):
+        store.save_day(1,"a",MONDAY,1,[],[])
+    assert query(database,"SELECT revision,shifts FROM schedule_days") == [(1,[shift()])]
+
+
+def test_concurrent_edits_after_transfer_preserve_the_old_shift(database):
+    store.save_day(1,"a",MONDAY,0,[shift()])
+    with database() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE users SET restaurant_key='b' WHERE user_id=5")
+    barrier = Barrier(2)
+
+    def write(end):
+        barrier.wait(timeout=5)
+        try:
+            return store.save_day(1,"a",MONDAY,1,[shift(10,2,end=end)],[])["revision"]
+        except store.ScheduleConflict:
+            return 409
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(write,[1320,1380])) == [2,409]
+    rows = query(database,"SELECT shifts FROM schedule_day_history ORDER BY revision")
+    assert len(rows)==2 and rows[0][0]==[shift()]
+    assert rows[1][0] in ([shift(),shift(10,2)],[shift(),shift(10,2,end=1380)])

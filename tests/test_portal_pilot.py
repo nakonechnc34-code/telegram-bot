@@ -16,7 +16,7 @@ from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from openpyxl import load_workbook
 
 from routes import academy, auth, portal_academy, portal_pilot as pilot, portal_session as session, procurement, portal_staff, core, timesheet, sales
-from routes import portal_workdesk_events, wokker_native
+from routes import portal_workdesk_events, portal_staff_mobile, wokker_native, wokker_native_team
 from utils import auth_helpers, iiko_rating_worker, schedule_repository
 from utils.security import hash_password
 
@@ -157,7 +157,8 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
         (tmp_path / "hidden.txt").write_text("черновик")
         monkeypatch.setenv("WOKKER_PORTAL_PILOT", "1")
         monkeypatch.setenv("WOKKER_PORTAL_SESSION_SECRET", "8f" * 32)
-        for module in (auth, auth_helpers, session, portal_academy, academy, portal_staff, portal_workdesk_events, core, schedule_repository, timesheet, wokker_native):
+        for module in (auth, auth_helpers, session, portal_academy, academy, portal_staff, portal_workdesk_events, core, schedule_repository, timesheet, wokker_native,
+                       portal_staff_mobile, wokker_native_team):
             monkeypatch.setattr(module, "get_conn", connect)
 
         monkeypatch.setattr(core, "_read_medbook_refs", lambda _cursor: ([], [], []))
@@ -579,7 +580,20 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
                 app_headers = {**headers, "Cookie": f"{session.PORTAL_COOKIE_NAME}={marker}"}
                 app_workspace = await client.get("/api/portal/mobile/workspace", headers=app_headers)
                 assert app_workspace.status == 200
-                assert (await app_workspace.json())["connected_modules"]["sales"] == "/sales"
+                grants = (await app_workspace.json())["connected_modules"]
+                assert grants["sales"] == "/sales"
+                assert grants["control"] == "/mobile/control" and grants["orders"] == "/orders"
+                assert grants["staff"] == "/employer" and "admin" not in grants
+                setup = await client.post(orders + "/setup", headers=app_headers, json={})
+                assert {r["key"] for r in (await setup.json())["data"]["territory"]} == {"my", "zero"}
+                desk = await client.post(staff + "/workdesk", headers=app_headers, json={})
+                assert (await desk.json())["can_see_team"]
+                members = await client.post(staff + "/mobile/team", headers=app_headers, json={})
+                assert {r["user_id"] for r in (await members.json())["items"]} == {31, 34}
+                forbidden = await client.post(staff + "/mobile/team", headers=app_headers, json={"id":32})
+                assert forbidden.status == 404
+                reports = await client.post(control_api + "/registry", headers=app_headers, json={"mode":"completed"})
+                assert {r["id"] for r in (await reports.json())["checks"]} == {"70", "71"}
                 assert (await client.get(mobile_page, headers=app_headers)).status == 200
                 mobile_network = await client.post(sales_api,headers=app_headers,json={
                     **sales_filter,"mobile_summary":True,"restaurant_keys":["other"]})
@@ -785,7 +799,9 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
             native_auth = {**native_host, "Authorization": "Bearer " + raw_native}
             assert (await client.get("/api/portal/session", headers=native_auth)).status == 401
             native_home = await client.get(native + "/workspace", headers=native_auth)
-            assert native_home.status == 200 and (await native_home.json())["modules"] == ["sales"]
+            assert native_home.status == 200
+            assert (await native_home.json())["modules"] == ["sales", "orders_owner_read", "team"]
+            assert (await client.post(native + "/control/registry", headers=native_auth, json={})).status == 403
             rows = await client.get(native + "/sales/restaurants", headers=native_auth)
             assert rows.status == 200 and {x["key"] for x in (await rows.json())["restaurants"]} == {"my","other","zero"}
             overview = await client.post(native + "/sales/overview", headers=native_auth, json=sales_filter)
@@ -811,6 +827,36 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
             with connect() as db, db.cursor() as cur:
                 cur.execute("UPDATE users SET permissions='{}' WHERE user_id=1")
             assert (await client.get(native + "/sales/restaurants", headers=native_auth)).status == 403
+            # Same native token; no admin status or individual Control grant.
+            monkeypatch.setenv("WOKKER_PORTAL_PRIMARY", "1")
+            with connect() as db, db.cursor() as cur:
+                cur.execute("UPDATE users SET is_admin=FALSE WHERE user_id=1")
+            async def post_native(route, body=None):
+                return await client.post(native + route, headers=native_auth, json=body or {})
+            workspace = await (await client.get(native + "/workspace", headers=native_auth)).json()
+            assert workspace["modules"] == ["control", "orders_owner_read", "team"]
+            assert {"orders", "team", "control"} <= set(workspace["home"]["tiles"])
+            assert "admin" not in workspace["home"]["tiles"]
+            directory = await (await client.get(native + "/team", headers=native_auth)).json()
+            assert {r["full_name"] for r in directory["items"]} == {"Свой повар", "Закрытая история"}
+            assert all(set(r) == {"full_name", "position", "restaurant_name"} and
+                       r["restaurant_name"] == "Мой" for r in directory["items"])
+            assert (await (await post_native("/orders/owner_queue")).json())["data"]["assigned"]
+            assert (await post_native("/orders/submit")).status == 403
+            reports = await (await post_native("/control/registry")).json()
+            assert {r["id"] for r in reports["checks"]} == {"70", "71"}
+            assert (await post_native("/control/report", {"id":"71"})).status == 200
+            assert (await post_native("/control/report", {"id":"72"})).status == 404
+            with connect() as db, db.cursor() as cur:
+                cur.execute("UPDATE restaurants SET territory_manager_id=2 WHERE territory_manager_id=1")
+            assert (await (await client.get(native + "/team", headers=native_auth)).json())["items"] == []
+            empty = await (await post_native("/orders/owner_queue")).json()
+            assert empty["data"] == {"assigned":False, "orders":[], "next_offset":None}
+            with connect() as db, db.cursor() as cur:
+                cur.execute("UPDATE users SET position='Сотрудник' WHERE user_id=1")
+            assert (await client.get(native + "/team", headers=native_auth)).status == 403
+            assert (await post_native("/orders/owner_queue")).status == 403
+            assert (await post_native("/control/registry")).status == 403
             assert (await client.post(native + "/logout", headers=native_auth)).status == 200
             assert (await client.get(native + "/workspace", headers=native_auth)).status == 401
 

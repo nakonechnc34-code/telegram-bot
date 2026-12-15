@@ -19,6 +19,7 @@ from routes.portal_session import PORTAL_HOST, PORTAL_ORIGIN
 from db import get_conn, init_pool, close_pool
 from utils.security import hash_password
 from utils.schedule_workspace import comparable_dates
+from utils.schedule_repository import save_day
 
 @web.middleware
 async def loopback_portal(request, handler):
@@ -47,6 +48,7 @@ with get_conn() as conn, conn.cursor() as cur:
         ("schedule-ci-a", "Тест А1", "open"),
         ("schedule-ci-b", "Тест А2", "open"),
         ("schedule-ci-closed", "Тест закрыт", "closed"),
+        ("schedule-ci-temp", "Тест пауза", "temporary_closed"),
         ("office", "Офис", "open"),
     ):
         cur.execute("""INSERT INTO restaurants(key,name,force_status) VALUES (%s,%s,%s)
@@ -59,6 +61,7 @@ with get_conn() as conn, conn.cursor() as cur:
         ("sch05","Тестовый руководитель","Руководитель проекта","schedule-ci-b",False,False),
         ("sch06","Тестовый владелец","Администратор","schedule-ci-a",True,True),
         ("sch07","Тестовый УС","Управляющий сменой","schedule-ci-a",False,False),
+        ("sch08","Переведённый сотрудник","Тестовый холодный цех","schedule-ci-a",False,False),
         ("sch04","Тестовый сотрудник","Тестовый холодный цех","schedule-ci-a",False,False),
     ):
         cur.execute("""INSERT INTO users(login,password_hash,full_name,position,restaurant_key,is_admin,is_super_admin)
@@ -69,6 +72,9 @@ with get_conn() as conn, conn.cursor() as cur:
             cur.execute("UPDATE restaurants SET territory_manager_id=%s WHERE key=%s",(uid,restaurant))
         if login=="sch01":
             tu=uid
+            cur.execute("UPDATE restaurants SET territory_manager_id=%s WHERE key='schedule-ci-temp'",(tu,))
+        if login=="sch08":
+            moved=uid
     cur.execute("INSERT INTO schedule_role_rules(position_id,hourly_rate,minimum_present) VALUES (%s,400,1)",(role_id,))
     cur.execute("INSERT INTO schedule_restaurant_settings(restaurant_key,fot_percent) VALUES ('schedule-ci-a',0.5)")
     cur.execute("""INSERT INTO schedule_restaurant_hours
@@ -82,6 +88,12 @@ with get_conn() as conn, conn.cursor() as cur:
         cur.execute("""INSERT INTO sales_records(import_id,restaurant_key,sale_date,total_amount,extra_data)
                        VALUES (%s,'schedule-ci-a',%s,%s,'{"opening_hour":10}')""",
                     (import_id,day,amount))
+
+# Save a real shift, then move that employee outside the TU's scope.
+save_day(tu, "schedule-ci-a", monday+timedelta(days=7), 0,
+         [dict(employee_id=moved,role_id=role_id,start=600,end=690,breaks=[])])
+with get_conn() as conn, conn.cursor() as cur:
+    cur.execute("UPDATE users SET restaurant_key='schedule-ci-b' WHERE user_id=%s",(moved,))
 
 try:
     web.run_app(app, host="127.0.0.1", port=8766, print=None)

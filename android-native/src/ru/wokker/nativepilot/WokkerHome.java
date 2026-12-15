@@ -117,8 +117,14 @@ final class WokkerHome {
         TextView title=text(item.label,18,INK,760);title.setPadding(dp(9),0,0,0);
         head.addView(title,new LinearLayout.LayoutParams(0,-2,1));add(box,head,0);
         // No made-up amounts, counts, staff or charts. Only the module can request its report.
-        String hint="sales".equals(item.key)?"Сводка · План · Рейтинг":"Мои заказы и новая заявка";
-        add(box,text(hint,14,item.ink,620),9);
+        String hint;
+        switch(item.key){
+            case "sales": hint="Сводка · План · Рейтинг"; break;
+            case "orders": hint="Мои заказы и новая заявка"; break;
+            case "medbooks": hint="Сроки и статусы"; break;
+            default: hint=null;
+        }
+        if(hint!=null)add(box,text(hint,14,item.ink,620),9);
         click(box,item.label,action);add(host,box,10);
     }
 

@@ -98,6 +98,18 @@ def test_native_session_and_live_scope(monkeypatch):
             assert "Set-Cookie" not in raw.headers
             assert (await client.post(path+"/orders/mark_sent",headers=bearer,json={})).status==404
             assert (await client.post(path+"/orders/history",headers=on_host,json={})).status==401
+            # Keep genuine web eligibility distinct from a native adapter.
+            for position,owner in (("Территориальный управляющий",False),("Администратор",True)):
+                state.update(position=position,is_super_admin=owner,permissions={"control_access":True})
+                workspace_response=await client.get(path+"/workspace",headers=bearer)
+                assert workspace_response.status==200
+                portal=await workspace_response.json()
+                assert {"orders","control","team"} <= set(portal["home"]["tiles"]), portal
+                assert not {"orders","control","team"} & set(portal["modules"]), portal
+                assert (await client.post(path+"/orders/history",headers=bearer,json={})).status==403
+                assert (await client.get(path+"/control",headers=bearer)).status==404
+                assert (await client.get(path+"/home/team",headers=bearer)).status==404
+            state.update(is_super_admin=False,permissions={})
             state["position"]="Аудитор"
             assert (await client.post(path+"/orders/history",headers=bearer,json={})).status==403
             auditor=(await (await client.get(path+"/workspace",headers=bearer)).json())["home"]

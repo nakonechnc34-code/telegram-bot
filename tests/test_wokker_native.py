@@ -40,6 +40,8 @@ def test_native_session_and_live_scope(monkeypatch):
     monkeypatch.setattr(native, "serve_order", order_reader)
     monkeypatch.setattr(native, "read_directory", lambda user: {"items": [{"name": "Проверка каталога"}]})
     monkeypatch.setattr(native, "read_news", lambda user: {"item": None})
+    fake_team = {"items": [{"full_name": "Тестовый сотрудник", "position": "Повар", "restaurant_name": "Демо"}], "has_more": False}
+    monkeypatch.setattr(native, "read_team", lambda user: fake_team)
     monkeypatch.setenv("WOKKER_NATIVE_ANDROID_SESSION_SECRET","ab"*32)
     monkeypatch.delenv("WOKKER_NATIVE_ANDROID_ENABLED",raising=False)
     monkeypatch.delenv("WOKKER_NATIVE_ANDROID_ALL_STAFF",raising=False)
@@ -113,6 +115,18 @@ def test_native_session_and_live_scope(monkeypatch):
             state["sales_grant"]=True
             r=await client.get(path+"/sales/restaurants",headers=bearer)
             assert r.status==200 and await r.json()=={"scope":"fixture-for-41"}
+            assert (await client.get(path+"/team",headers=on_host)).status==401
+            assert (await client.get(path+"/team",headers=bearer)).status==403
+            state["position"]="Территориальный управляющий"
+            assert (await client.get(path+"/team",headers=bearer)).status==403
+            state["position"]="Администратор"
+            state["is_super_admin"]=True
+            assert "team" in (await (await client.get(path+"/workspace",headers=bearer)).json())["modules"]
+            result=await client.get(path+"/team",headers=bearer)
+            assert result.status==200 and result.headers["Cache-Control"]=="no-store" and await result.json()==fake_team
+            state["is_super_admin"]=False
+            assert (await client.get(path+"/team",headers=bearer)).status==403
+            state["position"]="Повар"
             assert (await client.get(path+"/admin",headers=bearer)).status==404
             monkeypatch.setenv("WOKKER_NATIVE_ANDROID_PILOT_LOGINS","dem02")
             assert (await client.get(path+"/workspace",headers=bearer)).status==401

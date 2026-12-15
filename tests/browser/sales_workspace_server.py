@@ -3,7 +3,9 @@ import os
 import ssl
 import subprocess
 import tempfile
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 from aiohttp import web
 from multidict import CIMultiDict
@@ -14,6 +16,9 @@ from routes.portal_session import PORTAL_COOKIE_NAME, PORTAL_HOST, PORTAL_ORIGIN
 os.environ.update(WOKKER_PORTAL_PILOT="1", WOKKER_PORTAL_PRIMARY="1",
                   WOKKER_PORTAL_SESSION_SECRET="8f" * 32)
 ORIGIN = "https://localhost:8891"
+minute = 0
+start = int(time.time())
+launch.time = SimpleNamespace(time=lambda: start + 60 * minute)
 
 
 async def current_user(request):
@@ -63,12 +68,23 @@ async def sales_api(request):
     return web.json_response({"success":True,"data":[]})
 
 
+async def fixture_clock(request):
+    global minute
+    value = (await request.json()).get("minute")
+    if type(value) is not int or value not in (0,29,31):
+        raise web.HTTPBadRequest()
+    minute = value
+    return web.json_response({"minute": minute})
+
+
 app = web.Application(middlewares=[fixture_host, launch.browser_portal_gate, originals.retire_pilot_documents])
 app.router.add_get("/", portal)
 app.router.add_get("/mobile", portal)
 app.router.add_get("/sales{tail:/?}", workspace)
 app.router.add_get(originals.SALES_WORKSPACE, workspace)
 app.router.add_post("/api/portal/launch", launch.launch_module)
+app.router.add_post(originals.SALES_WORKSPACE_RETURN, launch.return_from_sales)
+app.router.add_post("/__fixture_clock", fixture_clock)
 app.router.add_post("/api/sales/{operation:me|restaurants|dashboard}", sales_api)
 app.router.add_get("/{name:[A-Za-z0-9._-]+\\.(?:js|css)}", asset)
 

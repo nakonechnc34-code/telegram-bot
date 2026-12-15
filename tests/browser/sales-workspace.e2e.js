@@ -10,6 +10,7 @@ async function signIn(context, value) {
 
 test('Sales remains open after browser Reload, but direct entry still goes to portal', async ({context,page,browser}) => {
   await context.route(/^https:\/\/fonts\.(?:googleapis|gstatic)\.com\//, route => route.abort());
+  expect((await context.request.post('/__fixture_clock',{data:{minute:0}})).ok()).toBe(true);
   await signIn(context, 'a'.repeat(43));
   await page.goto('/sales');
   await expect(page).toHaveURL(origin+'/');
@@ -18,12 +19,19 @@ test('Sales remains open after browser Reload, but direct entry still goes to po
   const marker = page.locator('meta[name=wokker-portal]');
   await expect(marker).toHaveAttribute('content','sales');
   await expect(page.locator('#sales-app-shell')).toBeVisible();
-  const reload = await page.reload();
-  expect(reload.status()).toBe(200);
-  expect(reload.headers()['cache-control']).toBe('no-store');
-  await expect(page).toHaveURL(origin+workspace);
-  await expect(marker).toHaveAttribute('content','sales');
-  await expect(page.locator('#sales-app-shell')).toBeVisible();
+  const secondTab = await context.newPage();
+  await secondTab.goto('/');
+  await expect(secondTab).toHaveURL(origin+'/');
+  await secondTab.close();
+  for (const minute of [29,31]) {
+    expect((await context.request.post('/__fixture_clock',{data:{minute}})).ok()).toBe(true);
+    const reload = await page.reload();
+    expect(reload.status()).toBe(200);
+    expect(reload.headers()['cache-control']).toBe('no-store');
+    await expect(page).toHaveURL(origin+workspace);
+    await expect(marker).toHaveAttribute('content','sales');
+    await expect(page.locator('#sales-app-shell')).toBeVisible();
+  }
   expect(await page.evaluate(() => document.cookie.includes('wokker_sales_workspace'))).toBe(false);
 
   const other = await browser.newContext({ignoreHTTPSErrors:true});
@@ -31,7 +39,7 @@ test('Sales remains open after browser Reload, but direct entry still goes to po
   await newBrowserPage.goto(origin+workspace);
   await expect(newBrowserPage).toHaveURL(origin+'/');
   await other.close();
-  await page.getByRole('link',{name:'Вернуться на портал'}).click();
+  await page.getByRole('button',{name:'Вернуться на портал'}).click();
   await expect(page).toHaveURL(origin+'/');
   await page.goto('/sales/');
   await expect(page).toHaveURL(origin+'/');

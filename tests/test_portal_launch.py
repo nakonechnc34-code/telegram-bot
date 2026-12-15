@@ -41,6 +41,7 @@ def test_portal_document_launch_lifecycle(monkeypatch):
     async def scenario():
         app = web.Application(middlewares=[launch.browser_portal_gate, retire_pilot_documents])
         app.router.add_post("/api/portal/launch", launch.launch_module)
+        app.router.add_post(originals.SALES_WORKSPACE_RETURN, launch.return_from_sales)
 
         async def original(request):
             return web.Response(text="original launch" if request.get("portal_module_launch") else "unchanged")
@@ -91,13 +92,17 @@ def test_portal_document_launch_lifecycle(monkeypatch):
             grant = (await get("/sales", desktop, t)).cookies[launch._SALES_LEASE_COOKIE]
             lease = grant.value
             assert grant["secure"] and grant["httponly"] and grant["samesite"] == "Strict"
-            assert grant["path"] == "/" and 0 < int(grant["max-age"]) <= session._COOKIE_MAX_AGE
+            assert grant["path"] == "/" and int(grant["max-age"]) == session._COOKIE_MAX_AGE
             workspace = originals.SALES_WORKSPACE
-            for _ in range(2):  # Initial document and browser reload use the same credentials.
+            issued = clock[0]
+            for minutes in (0, 29, 31):  # Still valid after a long break with live portal credentials.
+                clock[0] = issued + minutes * 60
                 doc = await get(workspace, desktop, lease=lease)
                 assert doc.status == 200 and doc.headers["Cache-Control"] == "no-store"
                 html = await doc.text()
                 assert '<meta name="wokker-portal" content="sales">' in html and "portal-module.js" in html
+                assert originals.SALES_WORKSPACE_RETURN in html
+            clock[0] = issued
             for forbidden in ("/sales", "/sales/", "/schedule", "/admin", workspace+"/", workspace+"?state=unsafe"):
                 assert (await get(forbidden, desktop, lease=lease)).headers["Location"] == "/"
             for cookie, proof in ((None, lease), (mobile, lease), (stranger, lease),
@@ -105,7 +110,13 @@ def test_portal_document_launch_lifecycle(monkeypatch):
                 assert (await get(workspace, cookie, lease=proof)).headers["Location"] == "/"
             assert (await get(workspace, desktop, lease=lease,host="old-app.example")).headers["Location"] == session.PORTAL_ORIGIN+"/"
             r = await get("/",desktop,lease=lease)
-            assert r.cookies[launch._SALES_LEASE_COOKIE]["max-age"] == "0"
+            assert launch._SALES_LEASE_COOKIE not in r.cookies
+            assert (await get(workspace,desktop,lease=lease)).status == 200
+            other_origin = await client.post(originals.SALES_WORKSPACE_RETURN,
+                headers=headers(desktop,lease=lease,origin="https://outside.example"),allow_redirects=False)
+            assert other_origin.status == 403 and launch._SALES_LEASE_COOKIE not in other_origin.cookies
+            r = await client.post(originals.SALES_WORKSPACE_RETURN,headers=headers(desktop,lease=lease),allow_redirects=False)
+            assert r.headers["Location"] == "/" and r.cookies[launch._SALES_LEASE_COOKIE]["max-age"] == "0"
             assert (await get(workspace,desktop)).headers["Location"] == "/"
             r = await client.post("/api/portal/logout",headers=headers(desktop,lease=lease),allow_redirects=False)
             assert r.cookies[launch._SALES_LEASE_COOKIE]["max-age"] == "0"

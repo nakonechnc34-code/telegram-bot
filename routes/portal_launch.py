@@ -20,7 +20,9 @@ _ALIASES = frozenset({"/portal-pilot/sales", "/portal-pilot/schedule", "/portal-
 _COOKIE = "__Host-wokker_open"
 _TICKET_TTL = 20
 _SALES_LEASE_COOKIE = "__Host-wokker_sales_workspace"
-_SALES_LEASE_TTL = min(1800, _COOKIE_MAX_AGE)
+# The continuation cannot authorize anything beyond the existing live portal session.
+# Its browser deadline must not expire earlier than that session just because Sales opened.
+_SALES_LEASE_TTL = _COOKIE_MAX_AGE
 _TICKET = re.compile(r"[0-9]{1,12}\.[A-Za-z0-9_-]{22}\.[0-9a-f]{64}")
 _HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 
@@ -129,6 +131,14 @@ async def launch_module(request):
     return _set_ticket(_redirect(destination), _issue_ticket(secret, session_key, destination), age=_TICKET_TTL)
 
 
+async def return_from_sales(request):
+    if not _entry_active() or not is_portal_host(request):
+        return web.Response(status=404, headers=_HEADERS)
+    if not is_portal_same_origin(request) or request.query_string:
+        return web.Response(status=403, headers=_HEADERS)
+    return _set_sales_lease(_redirect(), "", age=0)
+
+
 @web.middleware
 async def browser_portal_gate(request, handler):
     read = request.method in {"GET", "HEAD"}
@@ -141,9 +151,9 @@ async def browser_portal_gate(request, handler):
                 and await _module_allowed(request, "/sales")):
             request["portal_module_launch"] = True
             return await handler(request)
-        return _set_sales_lease(_redirect(), "", age=0) if request.cookies.get(_SALES_LEASE_COOKIE) else _redirect()
-    if (is_portal_host(request) and request.cookies.get(_SALES_LEASE_COOKIE)
-            and (read and path == "/" or request.method == "POST" and path == "/api/portal/logout")):
+        return _redirect()
+    if (request.method == "POST" and path == "/api/portal/logout"
+            and request.cookies.get(_SALES_LEASE_COOKIE) and is_portal_same_origin(request)):
         response = await handler(request)
         return _set_sales_lease(response, "", age=0)
     if not read or not _entry_active():

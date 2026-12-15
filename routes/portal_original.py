@@ -18,6 +18,7 @@ DOCUMENTS = {
     "admin": ("/admin", "admin.html", None),
 }
 SALES_WORKSPACE = "/sales/workspace"
+SALES_WORKSPACE_RETURN = "/api/portal/sales-workspace/return"
 _DIRECTORY = Path(__file__).resolve().parents[1] / "frontend"
 _HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 
@@ -53,6 +54,13 @@ async def original_document(request, key):
     raw = (_DIRECTORY / filename).read_text(encoding="utf-8")
     mode = "timesheet" if key == "time" else key
     raw = raw.replace("<head>", f'<head><meta name="wokker-portal" content="{mode}">\n', 1)
+    if workspace:
+        # Match the existing Sales JS hook, but leave the continuation through
+        # an explicit same-origin action, not incidental navigation in another tab.
+        raw = raw.replace('<a class="nav-link portal-return" id="sales-portal-home" href="/" hidden>Вернуться на портал</a>',
+                          f'<form method="post" action="{SALES_WORKSPACE_RETURN}">'
+                          '<button type="submit" class="nav-link portal-return" id="sales-portal-home" hidden>'
+                          'Вернуться на портал</button></form>', 1)
     if request.get("portal_module_launch"):
         raw = raw.replace("</head>", '<link rel="stylesheet" href="/portal-module.css"><script defer src="/portal-module.js"></script></head>', 1)
     if key == "control":

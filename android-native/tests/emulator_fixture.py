@@ -1202,7 +1202,15 @@ def run_ui(adb, normal_dock=False, entry_only=False):
     if not real:
         tap('Точка А'); lookup('Распределение плана по часам'); tap('Закрыть')
         tap('Вчера')
-    tap('Точка А'); lookup('Каналы продаж'); tap('Закрыть')
+    if real:
+        # The filter and the plan card now have the same restaurant label.
+        filter_bottom=bounds(lookup('Точка А'))[3]
+        card=next(n for n in nodes() if n.get('content-desc')=='Точка А'
+                  and n.get('clickable')=='true' and bounds(n)[1]>filter_bottom)
+        left,top,right,bottom=bounds(card)
+        shell('input','tap',str((left+right)//2),str((top+bottom)//2))
+    else: tap('Точка А')
+    lookup('Каналы продаж'); tap('Закрыть')
     assert all(n.get('text') != 'Вернуться на портал' for n in nodes())
     tap('Ещё'); lookup('Аккаунт'); dock('Ещё')
     assert all(n.get('text') != 'Выйти из Sales' for n in nodes())

@@ -20,7 +20,10 @@ final class NativeHttp {
         PLANS("POST","/sales/plans"), RATING("POST","/sales/rating"),
         ORDERS_SETUP("POST","/orders/setup"), ORDERS_HISTORY("POST","/orders/history"),
         ORDERS_SUPPLIERS("POST","/orders/supplier_choices"), ORDERS_FORM("POST","/orders/form"),
+        ORDERS_OWNER_QUEUE("POST","/orders/owner_queue"),
         ORDERS_SUBMIT("POST","/orders/submit"),
+        TEAM("GET","/team"),
+        CONTROL_LIST("POST","/control/registry"), CONTROL_REPORT("POST","/control/report"),
         MEDBOOKS_LIST("POST","/medbooks/list"), MEDBOOKS_GET("POST","/medbooks/get"), MEDBOOKS_DATE("POST","/medbooks/date");
         final String method, path;
         Route(String method,String path){this.method=method;this.path=path;}

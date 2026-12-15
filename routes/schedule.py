@@ -2,6 +2,7 @@
 import json
 from datetime import date, datetime
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 from aiohttp import web
 from db import _run
 from routes.portal_session import is_mobile_portal_session
@@ -105,6 +106,9 @@ async def handle_schedule(request, action, user):
                 raise store.ScheduleInvalid("Некорректный ресторан")
             if action=="week":
                 result = await _run(workspace.week,actor,key,day)
+                start = publication_start()
+                if start is not None and not mobile and schedule_allowed(user, "schedule.write"):
+                    result["publication_start"] = max(start, datetime.now(ZoneInfo("Europe/Moscow")).date())
             elif action == "publish":
                 start = publication_start()
                 if start is None or day < start:

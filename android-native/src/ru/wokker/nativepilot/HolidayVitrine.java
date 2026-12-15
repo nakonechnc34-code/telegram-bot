@@ -41,20 +41,23 @@ final class HolidayVitrine {
     private ImageView fir, boxes;
     private final View.OnAttachStateChangeListener attachListener=new View.OnAttachStateChangeListener(){
         public void onViewAttachedToWindow(View v){tick();}
-        public void onViewDetachedFromWindow(View v){if(v==anchor)bind(null,false);}
+        public void onViewDetachedFromWindow(View v){
+            main.post(()->{if(v==anchor&&!v.isAttachedToWindow())bind(null,false);});
+        }
     };
     private final View.OnLayoutChangeListener layout=(v,l,t,r,b,ol,ot,or,ob)->placeGifts();
 
     HolidayVitrine(Activity host,NativeHttp api){this.host=host;this.api=api;}
     void bind(View view, boolean loginScene){
         if(view==anchor && login==loginScene)return;
-        if(anchor!=null){anchor.removeOnAttachStateChangeListener(attachListener);anchor.removeOnLayoutChangeListener(layout);}
+        if(anchor!=null){anchor.removeOnAttachStateChangeListener(attachListener);anchor.removeOnLayoutChangeListener(layout);anchor.setOnScrollChangeListener(null);}
         clearArt();
         anchor=view instanceof ScrollView?(ScrollView)view:null;
         login=loginScene;
         if(anchor==null){invalidate();return;}
         anchor.addOnAttachStateChangeListener(attachListener);
         anchor.addOnLayoutChangeListener(layout);
+        anchor.setOnScrollChangeListener((v,x,y,oldX,oldY)->placeGifts());
         anchor.post(tick);
     }
     void pause(){foreground=false;invalidate();}
@@ -144,6 +147,7 @@ final class HolidayVitrine {
     }
     private void placeGifts(){
         if(!applied||anchor==null)return;
+        if(anchor.getScrollY()!=0){removeGifts();return;}
         boolean keyboard=anchor.getHeight()<anchor.getRootView().getHeight()-dp(155);
         if(!VitrineWindow.gifts(host.getResources().getConfiguration().screenWidthDp,
             host.getResources().getConfiguration().fontScale,keyboard)||!(anchor.getParent() instanceof FrameLayout)){removeGifts();return;}

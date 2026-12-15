@@ -24,6 +24,11 @@ test('opened login crosses UTC boundary and loses decoration offline',async({pag
   await page.clock.runFor(2500);
   await expect(tag(page)).toHaveAttribute('data-vitrine','login');
   await expect(page.getByText('С наступающим Новым годом!')).toBeVisible();
+  await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')));
+  await expect(tag(page)).not.toHaveAttribute('data-vitrine','login');
+  await page.evaluate(()=>window.dispatchEvent(new Event('pageshow')));
+  await page.clock.runFor(2500);
+  await expect(tag(page)).toHaveAttribute('data-vitrine','login');
   await page.evaluate(()=>window.dispatchEvent(new Event('offline')));
   await expect(tag(page)).not.toHaveAttribute('data-vitrine','login');
 });
@@ -36,4 +41,18 @@ test('320 compact and a broken main asset stay ordinary',async({page})=>{
   await page.clock.runFor(2500);
   await expect(tag(page)).not.toHaveAttribute('data-vitrine','login');
   await expect(tag(page)).not.toHaveAttribute('data-vitrine-gifts','');
+});
+
+test('iPhone home shows the dedicated decoration, staff subpages do not',async({page})=>{
+  await page.clock.install({time:new Date(start)});
+  await wire(page);
+  await page.route('**/api/portal/mobile/workspace',r=>r.fulfill({json:{workdesk_role:'other',connected_modules:{}}}));
+  await page.goto('/mobile');
+  await expect(page.locator('#workspace')).toBeVisible();
+  await page.clock.runFor(2500);
+  await expect(tag(page)).toHaveAttribute('data-vitrine','home');
+  await expect(page.locator('#entry')).toBeHidden();
+  await page.route('**/mobile/profile', r=>r.fulfill({path:path.join(frontend,'portal-staff-mobile.html')}));
+  await page.goto('/mobile/profile');
+  await expect(tag(page)).not.toHaveAttribute('data-vitrine','home');
 });

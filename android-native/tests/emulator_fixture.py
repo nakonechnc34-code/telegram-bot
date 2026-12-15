@@ -1066,7 +1066,7 @@ def run_ui(adb, normal_dock=False):
         assert not any(n.get('text') in ('Офис','Точка закрыта') for n in nodes())
         tap('Главная'); lookup('Sales'); sign_out()
         print('PASS: owner login with real workspace, scoped directory and no Android Admin route')
-        sign_in('dem04'); tap('Заказы'); lookup('Пока нет заказов'); tap('Создать заказ')
+        sign_in('dem04'); lookup('Мои заказы и новая заявка',scroll_login=True); tap('Заказы'); lookup('Пока нет заказов'); tap('Создать заказ')
         lookup('Выбрать ресторан'); lookup('Ресторан Икс'); lookup('Ресторан Игрек')
         assert not any(n.get('text') in ('Точка Б','Точка закрыта','Офис') for n in nodes())
         tap('Ресторан Игрек'); tap('Изменить дату поставки'); tap('Выбрать дату')
@@ -1091,6 +1091,8 @@ def run_ui(adb, normal_dock=False):
 
         def med_open():
             assert not med_visible("ALPHAMED","BETAMED","Синтетический осмотр")
+            lookup("Сроки и статусы",scroll_login=True)
+            assert not med_visible("Мои заказы и новая заявка")
             tap("Медкнижки",scroll_login=True)
             lookup("Поиск сотрудника")
 

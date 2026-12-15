@@ -17,7 +17,8 @@ from routes.portal_control_mobile import (
     PATH as CONTROL_MOBILE_PORTAL_PATH, allowed as control_mobile_portal_allowed, register_portal_control_mobile,
 )
 from routes.portal_sales import PREFIX as SALES_PATH, register_sales, sales_allowed
-from routes.portal_schedule import PREFIX as SCHEDULE_PATH, register_schedule, schedule_allowed, primary_shift_manager
+from routes.portal_schedule import PREFIX as SCHEDULE_PATH, register_schedule
+from utils.schedule_access import schedule_allowed
 from routes.portal_timesheet import PREFIX as TIMESHEET_PATH, register_timesheet
 from routes.timesheet import portal_timesheet_allowed
 from routes.portal_staff import PREFIX as STAFF_PATH, register_staff
@@ -123,7 +124,7 @@ def connected_for(user, *, primary=False):
         connected["sales"] = SALES_PATH
     if "control" in modules:
         connected["control"] = CONTROL_PATH
-    if schedule_allowed(user) or (primary and primary_shift_manager(user)):
+    if schedule_allowed(user):
         connected["schedule"] = SCHEDULE_PATH
     if portal_timesheet_allowed(user):
         connected["time"] = TIMESHEET_PATH

@@ -4,7 +4,9 @@ from datetime import date, datetime
 from decimal import Decimal
 from aiohttp import web
 from db import _run
+from routes.portal_session import is_mobile_portal_session
 from utils.auth_helpers import get_auth_user
+from utils.schedule_access import schedule_allowed
 from utils import schedule_repository as store, schedule_workspace as workspace, schedule_settings as settings
 
 routes = web.RouteTableDef()
@@ -32,11 +34,35 @@ async def _dispatch(request, action):
     user, err = await get_auth_user(request)
     if err or not user:
         return respond({"error":"Доступ запрещён"},403 if err in (403,"fired") else 401)
+    if action == "save" or action.startswith("settings_"):
+        from routes.portal_launch import _entry_active
+        if _entry_active():
+            return respond({"error": "Откройте расписание через Wokker Users на компьютере."}, 403)
     return await handle_schedule(request, action, user)
 
 
+def _mobile_client(request):
+    if is_mobile_portal_session(request):
+        return True
+    headers = request.headers
+    ua = headers.get("User-Agent", "").lower()
+    return (
+        headers.get("Sec-CH-UA-Mobile") == "?1"
+        or headers.get("Sec-CH-UA-Platform", "").strip('"').lower() in {"android", "ios"}
+        or any(device in ua for device in ("android", "iphone", "ipad", "ipod"))
+    )
+
+
 async def handle_schedule(request, action, user):
-    """Shared application dispatch after the calling route authenticates the user."""
+    """Shared authorization and dispatch for portal cookies and legacy bearer sessions."""
+    permission = "schedule.write" if action == "save" else (
+        "schedule.configure" if action.startswith("settings_") else "schedule.open"
+    )
+    if not schedule_allowed(user, permission):
+        return respond({"error": "Доступ запрещён"}, 403)
+    mobile = _mobile_client(request)
+    if mobile and permission != "schedule.open":
+        return respond({"error": "Расписание настраивается только на компьютере."}, 403)
     try:
         if request.content_length is not None and request.content_length > 262144:
             return respond({"error":"Слишком большой запрос"},413)
@@ -44,8 +70,6 @@ async def handle_schedule(request, action, user):
         if not isinstance(body,dict):
             raise store.ScheduleInvalid("Некорректный запрос")
         if action.startswith("settings_"):
-            if user.get("is_super_admin") is not True:
-                raise store.ScheduleForbidden()
             key = body.get("restaurant_key")
             if key is not None and (not isinstance(key,str) or not key or len(key)>200):
                 raise store.ScheduleInvalid("Некорректный ресторан")
@@ -69,7 +93,7 @@ async def handle_schedule(request, action, user):
         actor = user["user_id"]
         if action=="overview":
             result = await _run(workspace.overview,actor,day)
-            result["can_configure"] = user.get("is_super_admin") is True
+            result["can_configure"] = not mobile and schedule_allowed(user, "schedule.configure")
         elif action=="restaurants":
             result = await _run(workspace.restaurants,actor,day)
         else:
@@ -80,6 +104,8 @@ async def handle_schedule(request, action, user):
                 result = await _run(workspace.week,actor,key,day)
             else:
                 result = await _run(store.save_day,actor,key,day,body["revision"],body["shifts"])
+        if mobile and action in {"overview", "week"}:
+            result["can_edit"] = False
         return respond({"success":True,"data":result})
     except store.ScheduleForbidden:
         return respond({"error":"Доступ запрещён"},403)

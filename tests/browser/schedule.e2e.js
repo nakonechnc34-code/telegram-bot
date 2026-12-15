@@ -1,16 +1,27 @@
 const {test,expect}=require('@playwright/test');
-async function login(page,login){
- await page.goto('/schedule');
- await page.locator('[name=login]').fill(login);
- await page.locator('[name=password]').fill('schedule-ci-only');
- await page.locator('#login-form button[type=submit]').click();
+const BASE = 'http://127.0.0.1:8766';
+async function portalLogin(page, login) {
+ await page.goto(BASE);
+ await page.locator('#username').fill(login);
+ await page.locator('#password').fill('schedule-ci-only');
+ await page.locator('#login button[type=submit]').click();
  await expect(page.locator('#workspace')).toBeVisible();
+}
+async function openSchedule(page) {
+ await page.getByRole('link',{name:'Расписание',exact:true}).click();
+ await expect(page).toHaveURL(BASE+'/schedule');
+ await expect(page.locator('meta[name=wokker-portal]')).toHaveAttribute('content','schedule');
+ await expect(page.locator('#login')).toBeHidden();
  await expect(page.locator('#workspace')).toHaveAttribute('aria-busy','false');
+ await expect(page.locator('#message')).toBeHidden();
+}
+async function login(page,login) {
+ await portalLogin(page,login);
+ await openSchedule(page);
 }
 async function rpc(page,route,body){
  return page.evaluate(async({route,body})=>{
-  const token=sessionStorage.getItem('wokker_schedule_session');
-  const r=await fetch('/api/schedule/'+route,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify(body)});
+  const r=await fetch('/api/portal/schedule/'+route,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   return {status:r.status,data:await r.json()};
  },{route,body});
 }
@@ -33,9 +44,9 @@ test('real PostgreSQL: TU scope, HR and project lead can edit shifts but not set
  await expect(page.locator('#report-content')).toContainText(/5\s200 ₽/);
  await expect(page.locator('#report-content')).toContainText(/1\s700 ₽/);
  await page.locator('[data-close=report-dialog]').click();
- await page.reload();
- await expect(page.locator('#workspace')).toBeVisible();
- await expect(page.locator('#workspace')).toHaveAttribute('aria-busy','false');
+ await page.locator('#portal-home').click();
+ await expect(page).toHaveURL(BASE+'/');
+ await openSchedule(page);
  await page.locator('.day').first().click();
  await expect(page.locator('.shift-bar')).toHaveCount(1);
  const result=await rpc(page,'week',{monday,restaurant_key:'schedule-ci-a'});
@@ -62,5 +73,43 @@ test('real PostgreSQL: TU scope, HR and project lead can edit shifts but not set
    const denied=await rpc(ops,'settings/company/save',{revision:0,roles:[]});
    expect(denied.status).toBe(403);
   }finally{await ops.close()}
+ }
+});
+
+test('desktop owner configures; mobile owner cannot write schedule or rules', async({page,browser})=>{
+ await login(page,'sch06');
+ await expect(page.locator('#nav-settings')).toBeVisible();
+ const desktop=await rpc(page,'settings',{restaurant_key:'schedule-ci-a'});
+ expect(desktop.status).toBe(200);
+ const mobile=await browser.newPage();
+ try {
+  await mobile.goto(BASE);
+  const signed=await mobile.evaluate(async()=> {
+    const response=await fetch('/api/portal/mobile/login',{
+      method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({login:'sch06',password:'schedule-ci-only'})
+    });
+    return response.status;
+  });
+  expect(signed).toBe(200);
+  const overview=await rpc(mobile,'overview',{monday:'2026-12-14'});
+  expect(overview.status).toBe(200);
+  expect(overview.data.data.can_configure).toBe(false);
+  expect(overview.data.data.can_edit).toBe(false);
+  for(const operation of ['day/save','settings','settings/company/save','settings/restaurant/save']){
+   expect((await rpc(mobile,operation,{})).status).toBe(403);
+  }
+ } finally {await mobile.close()}
+});
+test('shift managers and employees cannot open or read the editor',async({browser})=>{
+ for(const name of ['sch04','sch07']){
+  const page=await browser.newPage();
+  try{
+   await portalLogin(page,name);
+   await expect(page.getByRole('link',{name:'Расписание',exact:true})).toHaveCount(0);
+   expect((await rpc(page,'overview',{monday:'2026-12-14'})).status).toBe(403);
+   await page.goto(BASE+'/schedule');
+   await expect(page).toHaveURL(BASE+'/');
+  }finally{await page.close()}
  }
 });

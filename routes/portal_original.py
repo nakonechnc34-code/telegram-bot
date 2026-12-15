@@ -17,6 +17,7 @@ DOCUMENTS = {
     "control": ("/control", "control.html", "/portal-pilot/control"),
     "admin": ("/admin", "admin.html", None),
 }
+SALES_WORKSPACE = "/sales/workspace"
 _DIRECTORY = Path(__file__).resolve().parents[1] / "frontend"
 _HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 
@@ -44,7 +45,8 @@ async def original_document(request, key):
     _, connected = connected_for(user, primary=True)
     if original_links(user, connected).get(key) != canonical:
         return web.Response(status=303, headers={**_HEADERS, "Location": "/"}) if request.get("portal_module_launch") else None
-    if request.path != canonical:
+    workspace = key == "sales" and request.path == SALES_WORKSPACE and request.get("portal_module_launch")
+    if request.path != canonical and not workspace:
         return web.Response(status=303, headers={**_HEADERS, "Location": canonical})
     if key == "staff" and request.query.get("view") not in {"team", "legacy"}:
         filename = "employee-workspace.html"

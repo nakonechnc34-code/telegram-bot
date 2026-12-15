@@ -118,7 +118,10 @@ def test_native_session_and_live_scope(monkeypatch):
             assert (await client.get(path+"/team",headers=on_host)).status==401
             assert (await client.get(path+"/team",headers=bearer)).status==403
             state["position"]="Территориальный управляющий"
-            assert (await client.get(path+"/team",headers=bearer)).status==403
+            tu_modules=(await (await client.get(path+"/workspace", headers=bearer)).json())["modules"]
+            assert {"orders_owner_read", "team"} <= set(tu_modules) and "orders" not in tu_modules
+            assert (await client.get(path+"/team",headers=bearer)).status==200
+            assert (await client.post(path+"/orders/submit",headers=bearer,json={})).status==403
             state["position"]="Администратор"
             state["is_super_admin"]=True
             assert "team" in (await (await client.get(path+"/workspace",headers=bearer)).json())["modules"]
@@ -191,5 +194,10 @@ def test_native_owner_orders_reuses_only_assigned_portal_queue(monkeypatch):
         access.return_value = (True, [], [])
         empty = await adapter.dispatch_order(Conn(), owner, "owner_queue", {})
         assert empty == {"orders":[],"next_offset":None,"assigned":False}
+        tu = dict(user_id=41, position="Территориальный управляющий", is_super_admin=False)
+        for live in (owner, {**tu, "is_fired":True}, {**tu, "position":"Сотрудник"}):
+            Conn.fetchrow.return_value = live
+            with pytest.raises(procurement.OrderError):
+                await adapter.dispatch_order(Conn(), tu, "owner_queue", {})
         assert queue.await_count == 1
     asyncio.run(verify())

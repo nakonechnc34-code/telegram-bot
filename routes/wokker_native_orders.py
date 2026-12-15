@@ -1,9 +1,11 @@
-"""Native shift-manager Orders commands with the same transactional business rules as the portal."""
+"""Native Orders commands with the same transactional business rules as the portal."""
 import json
 
 import db
 from aiohttp import web
 from routes import procurement
+from routes.portal_access import role_for
+from utils.portal_policy import Role
 
 ACTION_FIELDS = {
     "owner_queue": (frozenset(), frozenset({"offset"})),
@@ -22,19 +24,27 @@ def manager_position(position):
     return " ".join((position or "").casefold().split()) == "управляющий сменой"
 
 
+def queue_reader(account):
+    if not account or account.get("is_fired"):
+        return None
+    role = role_for(account.get("position"), account.get("is_super_admin") is True)
+    return role if role in (Role.OWNER, Role.TERRITORY) else None
+
+
 async def dispatch_order(conn, account, action, body):
+    # 'owner_queue' is the existing 0.1.5 wire name for a read-only
+    # territorial summary. It never gives the caller an owner role.
     if action == "owner_queue":
-        if (account.get("is_super_admin") is not True or not isinstance(body, dict)
-                or set(body) - {"offset"}):
+        reader = queue_reader(account)
+        if not reader or not isinstance(body, dict) or set(body) - {"offset"}:
             raise procurement.denied()
-        # The canonical portal access check rejects revoked/fired actors and
-        # only returns restaurants assigned to this territorial actor.
-        owner = await conn.fetchrow("SELECT is_super_admin,is_fired FROM users WHERE user_id=$1 FOR SHARE",
-                                    account["user_id"])
-        if not owner or owner["is_super_admin"] is not True or owner["is_fired"]:
+        actor = await conn.fetchrow(
+            "SELECT position,is_super_admin,is_fired FROM users WHERE user_id=$1 FOR SHARE",
+            account["user_id"])
+        if queue_reader(actor) is not reader:
             raise procurement.denied()
         configure, territory, _ = await procurement.access(conn, account["user_id"], from_portal=True)
-        if not configure:
+        if bool(configure) != (reader is Role.OWNER):
             raise procurement.denied()
         offset = procurement.integer(body.get("offset", 0), 0, 100000)
         if not territory:

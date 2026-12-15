@@ -652,6 +652,15 @@ def test_real_http_postgres_workflow():
                         assert (await send_native(10,"submit",{**payload,"replacement_of":match["batch"]}))["submitted"]
                         await pool.execute("UPDATE users SET position='HR' WHERE user_id=10")
                         await send_native(10,"history",{},403)
+                        # Same queue protocol, two ordinary TUs, different assignments.
+                        await pool.execute("UPDATE users SET is_super_admin=false WHERE user_id=1")
+                        first = await send_native(1,"owner_queue",{})
+                        second = await send_native(2,"owner_queue",{})
+                        assert first["assigned"] and second["assigned"]
+                        assert any(i["name"]=="Native fixture only" for i in first["orders"])
+                        assert all(i["name"]!="Native fixture only" for i in second["orders"])
+                        await send_native(2,"owner_queue",{"territory_id":1},403)
+                        await send_native(1,"submit",payload,403)
 
 
         finally:

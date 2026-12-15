@@ -1237,6 +1237,17 @@ def run_ui(adb, normal_dock=False, entry_only=False):
         daily('normal')
         home_layout(320)
     if real:
+        # A non-owner TU uses one native session for all three adapters.
+        sign_in('dem01')
+        tap('Заказы',scroll_login=True); lookup('Сводка заказов'); lookup('Заказов пока нет')
+        tap('На портал'); lookup('Разделы')
+        tap('Моя команда',scroll_login=True); lookup('ALPHAMED',scroll_login=True)
+        assert not any(n.get(key) in ('BETAMED','Админ-панель')
+                       for n in nodes() for key in ('text','content-desc'))
+        tap('На главную'); lookup('Разделы')
+        tap('Wokker Control',scroll_login=True); lookup('Тестовое качество',scroll_login=True)
+        shell('input','keyevent','4'); lookup('Разделы'); sign_out()
+        print('PASS: TU single session, assigned Orders + Team and Control')
         sign_in('dem02')
         lookup('Библиотека стандартов')
         assert all(n.get('text') not in ('Sales','Админ-панель','Моя команда','Заказы','Только для точки А') for n in nodes())

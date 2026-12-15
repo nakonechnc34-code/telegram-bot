@@ -1109,7 +1109,11 @@ def run_ui(adb, normal_dock=False, entry_only=False):
     tap('Sales'); dock('Сводка'); sales_filters('Сегодня')
     if real:
         tap('Вчера')
-        amount(62000)
+        amount(71000)
+        tap('Все рестораны'); lookup('Точка А'); lookup('Точка Б')
+        assert all(n.get('text') not in ('Точка закрыта','Офис') for n in nodes())
+        tap('Снять все'); tap('Точка Б'); tap('Применить'); amount(9000)
+        tap('Точка Б'); tap('Снять все'); tap('Точка А'); tap('Применить'); amount(62000)
     else:
         amount(63000); snapshot('android-320-overview')
         for period in ('Вчера', '7 дней', '30 дней', 'Сегодня'):
@@ -1185,7 +1189,7 @@ def run_ui(adb, normal_dock=False, entry_only=False):
         lookup('6 шт.')
     tap('Сводка'); tap('Все рестораны'); lookup('Точка А')
     if real:
-        assert all(n.get('text') != 'Точка Б' for n in nodes())
+        lookup('Точка Б')
     tap('Отмена')
     tap('План')
     if real:

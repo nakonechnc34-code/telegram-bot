@@ -451,7 +451,8 @@ test('shared template keeps the second supplier hidden until a restaurant is ass
   const archiveDialog=page.getByRole('dialog',{name:'Удалить компанию «Импорт для теста»?'});
   const archiveButton=archiveDialog.getByRole('button',{name:'Удалить компанию',exact:true});
   await expect(archiveButton).toBeDisabled();
-  await expect(archiveDialog.getByText('Ресторанов, для которых поменяется поставщик новых заказов: 2.')).toBeVisible();
+  // The unassigned test territory still uses this company's default supplier.
+  await expect(archiveDialog.getByText('Ресторанов, для которых поменяется поставщик новых заказов: 3.')).toBeVisible();
   await archiveDialog.getByLabel('Что сделать с новыми заказами').selectOption({label:'Другая компания'});
   await expect(archiveButton).toBeEnabled();
   let simulateConflict=true;
@@ -478,7 +479,7 @@ test('shared template keeps the second supplier hidden until a restaurant is ass
   const cancel=page.getByRole('dialog',{name:'Отменить заказ ресторана'});
   await cancel.getByLabel('Ресторан',{exact:true}).selectOption({label:'Тест Выхино'});
   await cancel.getByRole('button',{name:'Подтвердить отмену'}).click();
-  await expect(page.getByRole('columnheader',{name:/Тест Выхино Отменён ТУ/})).toBeVisible();
+  await expect(page.getByRole('complementary',{name:'Рестораны бланка'}).getByRole('button',{name:'Тест Выхино · Отменён'})).toBeVisible();
   await expect(rice).toHaveValue('4');
   const cancelled=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
   await login(cancelled,'ord04');

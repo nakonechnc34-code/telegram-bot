@@ -643,6 +643,10 @@ def test_real_http_postgres_workflow():
                         h=await send_native(10,"history",{})
                         match=next(i for i in h["orders"] if i["supplier"]==new_party)
                         assert match["restaurant"]=="b" and match["status"]=="submitted"
+                        # a and b now share a batch; later, only b moves to another TU.
+                        own = {**order, "restaurant":"a"}
+                        own_form = await send_native(10,"form",own)
+                        assert (await send_native(10,"submit",{**payload, **own, "version":own_form["version"]}))["submitted"]
                         rev=(await send(1,"summary",order))["revision"]
                         await send(1,"cancel_restaurant_order",{**order,"revision":rev})
                         assert (await send_native(10,"form",{**order,"batch":match["batch"]}))["cancelled"]
@@ -652,6 +656,25 @@ def test_real_http_postgres_workflow():
                         assert (await send_native(10,"submit",{**payload,"replacement_of":match["batch"]}))["submitted"]
                         await pool.execute("UPDATE users SET position='HR' WHERE user_id=10")
                         await send_native(10,"history",{},403)
+                        # Same queue protocol, two ordinary TUs, different assignments.
+                        await pool.execute("UPDATE users SET is_super_admin=false WHERE user_id=1")
+                        first = await send_native(1,"owner_queue",{})
+                        second = await send_native(2,"owner_queue",{})
+                        assert first["assigned"] and second["assigned"]
+                        assert {i["received"] for i in first["orders"] if i["name"]=="Native fixture only"} == {1, 2}
+                        assert all(i["name"]!="Native fixture only" for i in second["orders"])
+                        await send_native(2,"owner_queue",{"territory_id":1},403)
+                        await send_native(1,"submit",payload,403)
+                        # b moves to TU 2; TU 1 still has a and c. Historical
+                        # batches for b must not keep surfacing to TU 1.
+                        await pool.execute("UPDATE restaurants SET territory_manager_id=2 WHERE key='b'")
+                        for who in (1, 2):
+                            queue = await send_native(who,"owner_queue",{})
+                            assert queue["assigned"]
+                            assert not [r for r in queue["orders"] if r["name"]=="Native fixture only"]
+                        # No rewriting old batches, no change to the portal's history.
+                        previous = await send(1,"territory_queue",{"status":"all"})
+                        assert any(i["name"]=="Native fixture only" for i in previous["orders"])
 
 
         finally:

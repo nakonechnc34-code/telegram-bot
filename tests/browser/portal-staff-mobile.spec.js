@@ -79,7 +79,7 @@ test('five workspaces use the mobile shell, not the legacy employee app',async (
   expect(legacy).toEqual([]);
 });
 
-async function liveHome(page, role='territory_manager', {medbooks=false}={}){
+async function liveHome(page, role='territory_manager', {medbooks=false,tuMobile=false}={}){
   const paths=[];
   let mode='full';
   const date=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Moscow'});
@@ -96,7 +96,8 @@ async function liveHome(page, role='territory_manager', {medbooks=false}={}){
       if(medbooks)grants.medbooks='/mobile/medbooks';
       if(role==='territory_manager')Object.assign(grants,{schedule:'/schedule',time:'/timesheet',academy:'/academy'});
       if(role!=='secret_guest'&&role!=='manager')grants.sales='/sales';
-      return send({connected_modules:grants,workdesk_role:role,control_mobile:'/control/mobile'});
+      if(tuMobile)grants.control='/mobile/control';
+      return send({connected_modules:grants,workdesk_role:role,control_mobile:tuMobile?grants.control:'/control/mobile'});
     }
     if(route==='launch')return r.fulfill({body:'ok'});
     const body=r.request().postDataJSON();
@@ -105,6 +106,9 @@ async function liveHome(page, role='territory_manager', {medbooks=false}={}){
     if(route==='employee/mobile/directory')return send({items:[{key:'alpha',name:'Тестовая точка А',address:'Тестовый адрес'}]});
     if(route==='employee/mobile/profile')return send({profile:{full_name:'Тестовый управляющий',position:'Территориальный управляющий'}});
     if(route==='employee/mobile/team'){
+      if(tuMobile&&!body.preview)return send({items:[{
+        user_id:31,full_name:'Свой повар',position:'Жарщик',restaurant_name:'Мой',restaurant_key:'my'
+      }]});
       expect(body).toEqual({preview:true});
       if(mode==='denied')return r.fulfill({status:403,json:{}});
       return send({names:['Лена В.','Максим Д.','Анна К.']});
@@ -475,4 +479,19 @@ for(const width of [390,320])test('Wokker compact menus keep dock B stable acros
   await expect(page).toHaveURL(/\/mobile$/);
   await expect(nav.locator('a[aria-current=page]')).toHaveText('Главная');
   expect(fixture.paths.some(p=>/^(schedule|attendance|timesheet|medbooks|logout)(\/|$)/.test(p))).toBe(false);
+});
+
+test('iPhone TU: assigned Orders, network Control and scoped Team from one session',async({page})=>{
+  const fixture=await liveHome(page,'territory_manager',{tuMobile:true});
+  await page.route(url=>url.pathname==='/mobile/team',
+    r=>r.fulfill({path:path.join(frontend,'portal-staff-mobile.html')}));
+  await page.goto('/mobile');
+  for(const [name,href] of [['Заказы','/orders'],['Wokker Control','/mobile/control'],['Моя команда','/mobile/team']])
+    await expect(page.getByRole('link',{name,exact:true})).toHaveAttribute('href',href);
+  await expect(page.locator('a[href="/admin"]')).toHaveCount(0);
+  await page.getByRole('link',{name:'Моя команда',exact:true}).click();
+  await expect(page).toHaveURL(/\/mobile\/team$/);
+  await expect(page.getByRole('button',{name:/Свой повар/})).toBeVisible();
+  expect(fixture.paths).toContain('employee/mobile/team');
+  expect(fixture.paths.some(p=>p.includes('login'))).toBe(false);
 });

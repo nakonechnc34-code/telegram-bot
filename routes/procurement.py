@@ -891,7 +891,10 @@ async def move_delivery(conn, actor, supplier, territory, record, day, body, ord
     return {"ok":True,"date":new_day.isoformat(),"changed":True}
 
 
-async def territory_queue(conn, actor, body, territory):
+async def territory_queue(conn, actor, body, territory, *, current_only=False):
+    # A new read surface can require all rows in a historical batch to
+    # remain in the actor's current assignment. Filter whole batches before
+    # statuses, pagination or aggregates; don't change portal history.
     state = body.get("status","review")
     if state not in ("review","approved","delivered","all"):
         raise ValueError()
@@ -928,6 +931,9 @@ async def territory_queue(conn, actor, body, territory):
           AND ($9::text IS NULL OR EXISTS (SELECT 1 FROM procurement_orders o
               WHERE o.batch_id=b.id AND o.restaurant_key=$9))
           AND EXISTS (SELECT 1 FROM procurement_orders o WHERE o.batch_id=b.id)
+          AND (NOT $12::boolean OR NOT EXISTS (
+              SELECT 1 FROM procurement_orders o WHERE o.batch_id=b.id
+                AND (o.restaurant_key IS NULL OR o.restaurant_key<>ALL($6::text[]))))
     ), page AS (
         SELECT * FROM filtered WHERE $2='all'
             OR ($2='review' AND status='submitted')
@@ -962,7 +968,7 @@ async def territory_queue(conn, actor, body, territory):
     )
     SELECT p.*,c.received,c.missing_count,m.* FROM metrics m
     LEFT JOIN page p ON TRUE LEFT JOIN counts c ON c.id=p.id
-    ORDER BY p.delivery_date DESC,p.id DESC""",actor,state,offset,search.strip(),day,[r["key"] for r in territory],supplier_id,template_id,restaurant,start,end)
+    ORDER BY p.delivery_date DESC,p.id DESC""",actor,state,offset,search.strip(),day,[r["key"] for r in territory],supplier_id,template_id,restaurant,start,end,current_only)
     metrics = {k:rows[0][k] for k in ("review_ready","review_waiting","approved")}
     orders = [{"batch":str(r["id"]),"replacement":bool(r["replacement_for"]),"supplier":r["supplier_id"],"name":r["supplier"],"date":iso(r["delivery_date"]),
                "status":r["status"],"received":r["received"],"missing_count":r["missing_count"],

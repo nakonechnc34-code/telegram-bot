@@ -118,7 +118,17 @@ test('real desktop and mobile order workflow',async({browser,page})=>{
   await expect(picked.locator('.tu-reply-list.received li')).toHaveCount(2);
   await expect(picked.locator('.tu-reply-list.waiting li')).toHaveCount(1);
   if(preview)await page.screenshot({path:join(preview,'wokker-orders-queue.png'),fullPage:true});
+  // The actual portal request is held on the wire, not delayed by application motion.
+  let resumeSummary;
+  const summaryGate=new Promise(resolve=>{resumeSummary=resolve;});
+  await page.route('**/api/portal/orders/summary',async route=>{
+    await summaryGate;
+    await route.continue();
+  },{times:1});
   await picked.getByRole('button',{name:'Открыть сводную'}).click();
+  await expect(page.locator('.tu-order-loading')).toHaveAttribute('aria-busy','true');
+  await expect(page.locator('.tu-order-skeleton')).toHaveCSS('opacity','1');
+  resumeSummary();
   await expect(page.locator('.tu-qty-total').last()).toHaveText('5,5');
   const restaurants=page.getByRole('complementary',{name:'Рестораны бланка'});
   await expect(restaurants.getByRole('button',{name:/Тест Выхино · Нет ответа/})).toBeVisible();
@@ -126,17 +136,52 @@ test('real desktop and mobile order workflow',async({browser,page})=>{
   await restaurants.getByRole('button',{name:'Ждём',exact:true}).click();
   await expect(restaurants.locator('.tu-branch-site')).toHaveCount(1);
   await expect(page.locator('.tu-branch-total')).toContainText('Нет ответа');
+  await expect(page.locator('.tu-branch-amount').last()).toHaveText('—');
   await restaurants.getByRole('button',{name:'Все',exact:true}).click();
   const arbat=restaurants.getByRole('button',{name:/Тест Арбат · Ответил/});
-  await arbat.click();
+  await arbat.focus();
+  await page.keyboard.press('Enter');
+  await expect(arbat).toBeFocused();
   const amount=page.getByLabel('Рис жасмин — Тест Арбат',{exact:true});
+  const branch=page.locator('.tu-branch-detail-head h2');
+  const point=page.locator('.tu-branch-total strong');
+  const rowSum=page.locator('.tu-branch-amount').last();
+  await expect(branch).toHaveText('Тест Арбат');
+  const motion=await page.evaluate(()=>{
+    const scope=document.querySelector('.tu-branch-layout');
+    // Both actions in the same frame: the final click wins, without a timer or disabled control.
+    scope.querySelector('button[aria-label^="Тест Сокол"]').click();
+    scope.querySelector('button[aria-label^="Тест Арбат"]').click();
+    const list=scope.querySelector('tbody');
+    return {selected:scope.querySelector('.tu-branch-detail-head h2').textContent,
+      duration:list.getAnimations().at(-1)?.effect.getTiming().duration,
+      geometry:list.getAnimations().flatMap(a=>a.effect.getKeyframes().map(f=>f.transform??'none'))};
+  });
+  expect(motion.selected).toBe('Тест Арбат');
+  expect(motion.duration).toBe(145);
+  expect(motion.geometry.every(x=>x==='none')).toBe(true);
+  await amount.fill('0');
+  await expect(rowSum).toHaveText(/^0/);
+  const isPulsing=await rowSum.evaluate(el=>el.getAnimations().some(a=>a.effect.getTiming().duration===310));
+  expect(isPulsing).toBe(true);
+  await expect(amount).toBeFocused();
+  const before=await amount.boundingBox();
   await amount.fill('4');
+  expect(await amount.boundingBox()).toEqual(before);
+  await expect(amount).toBeFocused();
+  await expect(point).toHaveText('Нет цены');
   await restaurants.getByRole('button',{name:/Тест Сокол · Ответил/}).click();
   await expect(page.getByLabel('Рис жасмин — Тест Сокол',{exact:true})).toHaveValue('2.5');
   await arbat.click();
   await expect(amount).toHaveValue('4');
   const save=page.getByRole('button',{name:'Сохранить правки',exact:true});
   await expect(save).toBeInViewport();
+  await page.route('**/api/portal/orders/matrix_save',route=>route.fulfill({status:503,json:{error:'Временно не удалось сохранить.'}}),{times:1});
+  const beforeSave=await amount.boundingBox();
+  await save.click();
+  await expect(page.getByRole('alert')).toHaveText('Временно не удалось сохранить.');
+  await expect(amount).toHaveValue('4');
+  expect(await amount.boundingBox()).toEqual(beforeSave);
   await save.click();
   await expect(page.locator('.tu-qty-total').last()).toHaveText('6,5');
   await expect(amount).toBeVisible();
@@ -147,6 +192,14 @@ test('real desktop and mobile order workflow',async({browser,page})=>{
   await expect(breakdown.getByRole('row').filter({hasText:'Тест Выхино'})).toContainText('Нет ответа');
   await breakdown.getByRole('button',{name:'Закрыть',exact:true}).last().click();
   await page.setViewportSize({width:1280,height:800});
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await page.evaluate(()=>{
+    document.querySelector('.tu-branch-layout button[aria-label^="Тест Сокол"]').click();
+    document.querySelector('.tu-branch-layout button[aria-label^="Тест Арбат"]').click();
+  });
+  await expect(branch).toHaveText('Тест Арбат');
+  expect(await page.locator('.tu-branch-layout').evaluate(el=>el.getAnimations({subtree:true}).length)).toBe(0);
+  await page.emulateMedia({reducedMotion:'no-preference'});
   await expect(page.locator('.tu-branch-ledger')).toBeInViewport();
   await expect(page.getByRole('button',{name:'Согласовать',exact:true})).toBeInViewport();
   expect(await page.locator('.tu-scroller').evaluate(e=>e.scrollWidth===e.clientWidth)).toBe(true);
@@ -428,6 +481,13 @@ test('shared template keeps the second supplier hidden until a restaurant is ass
   await page.getByRole('button',{name:'Найти',exact:true}).click();
   await page.getByRole('button',{name:/Открыть бланк: Импорт для теста/}).dblclick();
   const rice=page.getByLabel('Новое имя товара — Тест Сокол',{exact:true});
+  const riceUnit=page.getByLabel('Единица: Новое имя товара — Тест Сокол',{exact:true});
+  await expect(riceUnit.locator('..')).toHaveClass('tu-unit');
+  await expect(rice.locator('..').locator('select')).toHaveCount(0);
+  await riceUnit.focus();
+  await page.keyboard.press('Tab');
+  await expect(rice).toBeFocused();
+  await riceUnit.selectOption('к');
   await rice.fill('4');
   await page.getByRole('button',{name:'+ Добавить ресторан',exact:true}).click();
   const add=page.getByRole('dialog',{name:'Добавить ресторан'});
@@ -437,12 +497,25 @@ test('shared template keeps the second supplier hidden until a restaurant is ass
   const manual=page.getByLabel('Новое имя товара — Тест Выхино',{exact:true});
   await manual.fill('2');
   await page.getByRole('button',{name:'Сохранить правки'}).click();
-  await expect(page.getByRole('complementary',{name:'Рестораны бланка'}).getByRole('button',{name:'Тест Выхино · Внесено ТУ'})).toHaveAttribute('aria-pressed','true');
+  const sites=page.getByRole('complementary',{name:'Рестораны бланка'});
+  await expect(sites.getByRole('button',{name:'Тест Выхино · Внесено ТУ'})).toHaveAttribute('aria-pressed','true');
+  await sites.getByRole('button',{name:'Тест Сокол · Ответил'}).click();
+  await expect(riceUnit).toHaveValue('к');
+  await expect(rice).toHaveValue('4');
+  await expect(riceUnit.locator('..')).toHaveClass('tu-unit');
+  await expect(rice.locator('..').locator('select')).toHaveCount(0);
+  if(preview)await page.screenshot({path:join(preview,'wokker-orders-desktop-unit-left.png')});
   for(const w of [390,320]){
     await page.setViewportSize({width:w,height:844});
+    await expect(riceUnit.locator('..')).toHaveClass(/tu-quantity/);
+    await expect(riceUnit).toHaveValue('к');
     expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(w);
     await expect(page.getByRole('button',{name:'Отменить заказ',exact:true})).toBeVisible();
   }
+  await page.setViewportSize({width:1280,height:800});
+  await expect(riceUnit.locator('..')).toHaveClass('tu-unit');
+  await expect(riceUnit).toHaveValue('к');
+  await expect(rice.locator('..').locator('select')).toHaveCount(0);
   await page.setViewportSize({width:1440,height:900});
   await chooseSuppliers(page);
   await page.getByRole('button',{name:'Выбрать компанию: Импорт для теста'}).click();

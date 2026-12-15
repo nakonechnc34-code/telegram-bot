@@ -687,7 +687,7 @@ dialog[data-ui=shift] .shift-picker-fields input,dialog[data-ui=shift] .shift-pi
   .desktop-orders-work .tu-branch-layout .tu-table .tu-quantity input{max-width:5.7rem;width:100%;min-height:1.77rem;border:1px solid #e5e9ef;border-radius:.48rem;text-align:right;padding-right:.44rem}
   .desktop-orders-work .tu-branch-layout .tu-table .tu-quantity input:focus{border-color:var(--orders-red);background:#fff2f3}
   .desktop-orders-work .tu-branch-layout .tu-table .tu-quantity input::selection{background:#ffc9d0;color:#7a1521}
-  .desktop-orders-work .tu-branch-layout .tu-table .tu-quantity select{max-width:67px;width:auto;min-height:1.75rem;margin:.13rem 0 0}
+  .desktop-orders-work .tu-branch-layout .tu-table .tu-unit select{max-width:100%;width:4rem;min-height:1.75rem;margin:0;padding:.22rem .3rem;font-size:.81rem}
   .desktop-orders-work .tu-branch-layout .tu-product-link{display:inline!important;background:none;border:0;color:#254563;font-size:inherit;font-weight:590;text-align:left;min-height:0;padding:0}
   .desktop-orders-work .tu-product-link:hover{text-decoration:underline}
   .desktop-orders-work .tu-branch-mobile-only{display:none}
@@ -704,3 +704,26 @@ dialog[data-ui=shift] .shift-picker-fields input,dialog[data-ui=shift] .shift-pi
   .desktop-orders-work .tu-branch-layout .tu-table .tu-quantity input:focus-visible{outline:0;box-shadow:0 0 0 2px #d51e3226}
   .desktop-orders-work .tu-branch-layout .tu-table.tu-compact tbody :is(td,th){height:1.9rem}
 }
+/* Desktop orders only. Motion uses opacity or a quiet color cue, never geometry. */
+.tu-order-skeleton,.tu-order-feedback{display:none}
+@media(min-width:62rem){
+  .desktop-orders-work .tu-order-loading{margin:0;padding:0;border:0;background:transparent}
+  .desktop-orders-work .tu-order-loading>p{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;margin:0}
+  .desktop-orders-work .tu-order-skeleton{display:grid;grid-template-columns:clamp(13.8rem,22.2vw,20.25rem) minmax(0,1fr);gap:.88rem}
+  .tu-order-skeleton>div{border:1px solid var(--orders-rule);background:white;border-radius:.9rem;padding:.9rem;display:grid;align-content:start;gap:1.04rem}
+  .tu-order-skeleton span{display:block;width:52%;height:.65rem;background:#e8ecf1;border-radius:.3rem}
+  .tu-order-skeleton span:nth-child(3n){width:34%}
+  .tu-order-skeleton span:first-child{width:63%;height:.9rem}
+  .desktop-orders-work .tu-branch-ledger{margin-bottom:.4rem}
+  .desktop-orders-work .tu-order-feedback{display:block;height:1.9rem;margin:0 0 .45rem;overflow:auto;scrollbar-width:thin}
+  .desktop-orders-work .tu-order-feedback :is(#error,#notice):not(:empty){border-radius:.5rem;margin:0;padding:.29rem .65rem;font-size:.78rem;line-height:1.25}
+  .desktop-orders-work .tu-order-feedback #error{background:#fff0f2;color:#a81d32}
+  .desktop-orders-work .tu-order-feedback #notice{background:#e8f6ee;color:#176a55}
+  .desktop-orders-work .tu-order-feedback:has(#error:not(:empty)) #notice{display:none}
+  .desktop-orders-work .tu-branch-layout .tu-scroller{max-height:calc(100vh - 26.5rem)}
+}
+@media(min-width:62rem) and (prefers-reduced-motion:no-preference){
+  .desktop-orders-work .tu-order-skeleton{animation:tu-order-skeleton-in 145ms 145ms both}
+  .desktop-orders-work :is(.tu-branch-site,.tu-branch-tabs button,.tu-actions button,.tu-product-link,.tu-branch-layout .tu-quantity input){transition:background-color .12s ease,border-color .12s ease,color .12s ease}
+}
+@keyframes tu-order-skeleton-in{from{opacity:0}to{opacity:1}}

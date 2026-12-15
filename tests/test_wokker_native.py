@@ -123,3 +123,44 @@ def test_native_session_and_live_scope(monkeypatch):
             assert (await client.post(path+"/logout",headers=bearer)).status==200
             assert (await client.get(path+"/workspace",headers=bearer)).status==401
     asyncio.run(check())
+
+
+def test_native_owner_orders_reuses_only_assigned_portal_queue(monkeypatch):
+    from unittest.mock import AsyncMock
+    from routes import wokker_native_orders as adapter
+    from routes import procurement
+
+    class Conn:
+        fetchrow = AsyncMock(return_value={"is_super_admin": True, "is_fired": False})
+    owner = {"user_id": 41, "is_super_admin": True, "position": "Администратор"}
+    area = [{"key": "fixture"}]
+    access = AsyncMock(return_value=(True, area, []))
+    row = dict(name="Fixture",date="2026-12-15",status="submitted",received=1,missing_count=2,
+               batch="internal", template_name="omit")
+    queue = AsyncMock(return_value={"orders":[row],"next_offset":25})
+    monkeypatch.setattr(procurement, "access", access)
+    monkeypatch.setattr(procurement, "territory_queue", queue)
+    async def verify():
+        result = await adapter.dispatch_order(Conn(), owner, "owner_queue", {"offset":0})
+        assert result == {"orders":[{"name":"Fixture","date":"2026-12-15","status":"submitted",
+                                     "received":1,"missing_count":2}],"next_offset":25,"assigned":True}
+        assert access.await_args.args[1:] == (41,) and access.await_args.kwargs == {"from_portal":True}
+        queue.assert_awaited_once()
+        assert queue.await_args.args[1:] == (41, {"status":"all","offset":0}, area)
+        import pytest
+        for rejected,action,body in (
+            (owner, "owner_queue", {"territory_id": 55}),
+            ({**owner,"is_super_admin":False},"owner_queue",{}),
+            (owner,"submit",{}),
+        ):
+            with pytest.raises(procurement.OrderError):
+                await adapter.dispatch_order(Conn(), rejected, action, body)
+        Conn.fetchrow.return_value = {"is_super_admin":False, "is_fired":False}
+        with pytest.raises(procurement.OrderError):
+            await adapter.dispatch_order(Conn(), owner, "owner_queue", {})
+        Conn.fetchrow.return_value = {"is_super_admin":True, "is_fired":False}
+        access.return_value = (True, [], [])
+        empty = await adapter.dispatch_order(Conn(), owner, "owner_queue", {})
+        assert empty == {"orders":[],"next_offset":None,"assigned":False}
+        assert queue.await_count == 1
+    asyncio.run(verify())

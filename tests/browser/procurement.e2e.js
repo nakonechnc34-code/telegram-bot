@@ -8,6 +8,13 @@ async function login(page,login){
   await page.getByLabel('Пароль').fill('order-ci-only');
   await page.getByRole('button',{name:'Войти',exact:true}).click();
 }
+async function chooseSuppliers(page){
+  const advanced=page.locator('.order-work-more');
+  const suppliers=page.getByRole('button',{name:'Поставщики',exact:true});
+  await expect.poll(async()=>await advanced.isVisible()||await suppliers.isVisible()).toBe(true);
+  if(await advanced.isVisible()&&!await advanced.evaluate(el=>el.open))await advanced.locator('summary').click();
+  await suppliers.click();
+}
 async function chooseOrder(page,supplier,{restaurant,date,capture=false}={}){
   await page.getByRole('button',{name:'Создать заказ',exact:true}).click();
   const picker=page.getByRole('dialog',{name:'Новый заказ'});
@@ -43,7 +50,7 @@ async function chooseOrder(page,supplier,{restaurant,date,capture=false}={}){
 test('real desktop and mobile order workflow',async({browser,page})=>{
   page.on('dialog',d=>d.accept());
   await login(page,'ord01');
-  await page.getByRole('button',{name:'Поставщики',exact:true}).click();
+  await chooseSuppliers(page);
   await page.getByText('+ Добавить компанию',{exact:true}).click();
   await page.getByText('Создать поставщика вручную',{exact:true}).click();
   await page.getByLabel('Название',{exact:true}).fill('Пилот продукты');
@@ -86,6 +93,13 @@ test('real desktop and mobile order workflow',async({browser,page})=>{
     await expect(phone.getByLabel('Рис жасмин, кг')).toHaveAttribute('readonly','');
     await phone.close();
   }
+  // Desktop starts at the same corporate portal, with no second Orders sign-in.
+  await page.goto('http://localhost:8769/');
+  await page.locator('#username').fill('ord01');
+  await page.locator('#password').fill('order-ci-only');
+  await page.locator('#submit').click();
+  await page.getByRole('link',{name:'Заказы',exact:true}).click();
+  await expect(page.locator('#login')).toBeHidden();
   await page.getByRole('button',{name:'Заказы',exact:true}).click();
   const picker=page.getByRole('button',{name:/Открыть бланк: Пилот продукты/});
   await expect(picker).toContainText('Ждём рестораны');
@@ -98,14 +112,97 @@ test('real desktop and mobile order workflow',async({browser,page})=>{
   await page.setViewportSize({width:390,height:844});
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   await page.setViewportSize({width:1440,height:900});
-  if(preview)await page.screenshot({path:join(preview,'wokker-orders-queue.png'),fullPage:true});
   await picker.click();
+  const picked=page.getByRole('complementary',{name:'Выбранный бланк'});
+  await expect(picked.getByRole('listitem').filter({hasText:'Тест Выхино'})).toBeVisible();
+  await expect(picked.locator('.tu-reply-list.received li')).toHaveCount(2);
+  await expect(picked.locator('.tu-reply-list.waiting li')).toHaveCount(1);
+  if(preview)await page.screenshot({path:join(preview,'wokker-orders-queue.png'),fullPage:true});
+  // The actual portal request is held on the wire, not delayed by application motion.
+  let resumeSummary;
+  const summaryGate=new Promise(resolve=>{resumeSummary=resolve;});
+  await page.route('**/api/portal/orders/summary',async route=>{
+    await summaryGate;
+    await route.continue();
+  },{times:1});
+  await picked.getByRole('button',{name:'Открыть сводную'}).click();
+  await expect(page.locator('.tu-order-loading')).toHaveAttribute('aria-busy','true');
+  await expect(page.locator('.tu-order-skeleton')).toHaveCSS('opacity','1');
+  resumeSummary();
   await expect(page.locator('.tu-qty-total').last()).toHaveText('5,5');
-  await expect(page.getByText('Нет заказа',{exact:true})).toBeVisible();
-  await page.getByLabel('Рис жасмин — Тест Арбат',{exact:true}).fill('4');
-  await page.getByRole('button',{name:'Сохранить правки'}).click();
+  const restaurants=page.getByRole('complementary',{name:'Рестораны бланка'});
+  await expect(restaurants.getByRole('button',{name:/Тест Выхино · Нет ответа/})).toBeVisible();
+  await expect(restaurants.getByRole('button',{name:/Чужой ресторан/})).toHaveCount(0);
+  await restaurants.getByRole('button',{name:'Ждём',exact:true}).click();
+  await expect(restaurants.locator('.tu-branch-site')).toHaveCount(1);
+  await expect(page.locator('.tu-branch-total')).toContainText('Нет ответа');
+  await expect(page.locator('.tu-branch-amount').last()).toHaveText('—');
+  await restaurants.getByRole('button',{name:'Все',exact:true}).click();
+  const arbat=restaurants.getByRole('button',{name:/Тест Арбат · Ответил/});
+  await arbat.focus();
+  await page.keyboard.press('Enter');
+  await expect(arbat).toBeFocused();
+  const amount=page.getByLabel('Рис жасмин — Тест Арбат',{exact:true});
+  const branch=page.locator('.tu-branch-detail-head h2');
+  const point=page.locator('.tu-branch-total strong');
+  const rowSum=page.locator('.tu-branch-amount').last();
+  await expect(branch).toHaveText('Тест Арбат');
+  const motion=await page.evaluate(()=>{
+    const scope=document.querySelector('.tu-branch-layout');
+    // Both actions in the same frame: the final click wins, without a timer or disabled control.
+    scope.querySelector('button[aria-label^="Тест Сокол"]').click();
+    scope.querySelector('button[aria-label^="Тест Арбат"]').click();
+    const list=scope.querySelector('tbody');
+    return {selected:scope.querySelector('.tu-branch-detail-head h2').textContent,
+      duration:list.getAnimations().at(-1)?.effect.getTiming().duration,
+      geometry:list.getAnimations().flatMap(a=>a.effect.getKeyframes().map(f=>f.transform??'none'))};
+  });
+  expect(motion.selected).toBe('Тест Арбат');
+  expect(motion.duration).toBe(145);
+  expect(motion.geometry.every(x=>x==='none')).toBe(true);
+  await amount.fill('0');
+  await expect(rowSum).toHaveText(/^0/);
+  const isPulsing=await rowSum.evaluate(el=>el.getAnimations().some(a=>a.effect.getTiming().duration===310));
+  expect(isPulsing).toBe(true);
+  await expect(amount).toBeFocused();
+  const before=await amount.boundingBox();
+  await amount.fill('4');
+  expect(await amount.boundingBox()).toEqual(before);
+  await expect(amount).toBeFocused();
+  await expect(point).toHaveText('Нет цены');
+  await restaurants.getByRole('button',{name:/Тест Сокол · Ответил/}).click();
+  await expect(page.getByLabel('Рис жасмин — Тест Сокол',{exact:true})).toHaveValue('2.5');
+  await arbat.click();
+  await expect(amount).toHaveValue('4');
+  const save=page.getByRole('button',{name:'Сохранить правки',exact:true});
+  await expect(save).toBeInViewport();
+  await page.route('**/api/portal/orders/matrix_save',route=>route.fulfill({status:503,json:{error:'Временно не удалось сохранить.'}}),{times:1});
+  const beforeSave=await amount.boundingBox();
+  await save.click();
+  await expect(page.getByRole('alert')).toHaveText('Временно не удалось сохранить.');
+  await expect(amount).toHaveValue('4');
+  expect(await amount.boundingBox()).toEqual(beforeSave);
+  await save.click();
   await expect(page.locator('.tu-qty-total').last()).toHaveText('6,5');
-  await expect(page.getByText('Изменено ТУ',{exact:true})).toBeVisible();
+  await expect(amount).toBeVisible();
+  await expect(amount).toHaveValue('4');
+  await page.getByRole('button',{name:'Рис жасмин — по ресторанам',exact:true}).click();
+  const breakdown=page.getByRole('dialog',{name:'Рис жасмин'});
+  await expect(breakdown.getByText('Всего: 6,5 · кг')).toBeVisible();
+  await expect(breakdown.getByRole('row').filter({hasText:'Тест Выхино'})).toContainText('Нет ответа');
+  await breakdown.getByRole('button',{name:'Закрыть',exact:true}).last().click();
+  await page.setViewportSize({width:1280,height:800});
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await page.evaluate(()=>{
+    document.querySelector('.tu-branch-layout button[aria-label^="Тест Сокол"]').click();
+    document.querySelector('.tu-branch-layout button[aria-label^="Тест Арбат"]').click();
+  });
+  await expect(branch).toHaveText('Тест Арбат');
+  expect(await page.locator('.tu-branch-layout').evaluate(el=>el.getAnimations({subtree:true}).length)).toBe(0);
+  await page.emulateMedia({reducedMotion:'no-preference'});
+  await expect(page.locator('.tu-branch-ledger')).toBeInViewport();
+  await expect(page.getByRole('button',{name:'Согласовать',exact:true})).toBeInViewport();
+  expect(await page.locator('.tu-scroller').evaluate(e=>e.scrollWidth===e.clientWidth)).toBe(true);
   for(const w of [390,320]){
     await page.setViewportSize({width:w,height:844});
     expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(w);
@@ -125,7 +222,7 @@ test('real desktop and mobile order workflow',async({browser,page})=>{
   await page.getByRole('button',{name:'Сводная по датам',exact:true}).click();
   await page.getByRole('form',{name:'Фильтры заказов'}).getByLabel('Дата поставки',{exact:true}).fill(next);
   await expect(page.getByRole('button',{name:'Открыть бланк: Пилот продукты, '+next,exact:true})).toBeVisible();
-  await page.getByRole('button',{name:'Открыть бланк: Пилот продукты, '+next,exact:true}).click();
+  await page.getByRole('button',{name:'Открыть бланк: Пилот продукты, '+next,exact:true}).dblclick();
   await move(today);
   if(preview)await page.screenshot({path:join(preview,'wokker-orders-summary.png'),fullPage:true});
   await page.getByRole('button',{name:'Согласовать',exact:true}).click();
@@ -146,14 +243,14 @@ test('real desktop and mobile order workflow',async({browser,page})=>{
   await page.setViewportSize({width:390,height:844});
   const send=page.getByRole('button',{name:'Отправить поставщику',exact:true});
   await expect(send).toHaveAccessibleDescription(/Кнопка только отмечает отправку/);
-  const markUrl='**/api/orders/mark_sent';
+  const markUrl='**/api/portal/orders/mark_sent';
   await page.route(markUrl,r=>r.abort(),{times:1});
   await send.click();
   await expect(page.locator('#error')).not.toBeEmpty();
   await expect(page.locator('.tu-context').getByText('К отправке',{exact:true})).toBeVisible();
   const nativeDialogs=[];
   page.on('dialog',d=>nativeDialogs.push(d.type()));
-  const posted=page.waitForResponse(r=>r.url().endsWith('/api/orders/mark_sent')&&r.request().method()==='POST');
+  const posted=page.waitForResponse(r=>r.url().endsWith('/api/portal/orders/mark_sent')&&r.request().method()==='POST');
   await send.click();
   const response=await posted;
   expect(response.ok()).toBe(true);
@@ -173,7 +270,7 @@ test('real desktop and mobile order workflow',async({browser,page})=>{
   const cancel=page.getByRole('dialog',{name:'Отменить заказ ресторана'});
   await cancel.getByLabel('Ресторан',{exact:true}).selectOption({label:'Тест Арбат'});
   await cancel.getByRole('button',{name:'Отменить только в WOKKER'}).click();
-  await expect(page.getByRole('columnheader',{name:/Тест Арбат Отменён ТУ/})).toBeVisible();
+  await expect(restaurants.getByRole('button',{name:/Тест Арбат · Отменён/})).toBeVisible();
   const again=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
   again.on('dialog',d=>d.accept());
   await again.goto('http://localhost:8769/');
@@ -194,7 +291,7 @@ test('real desktop and mobile order workflow',async({browser,page})=>{
   await expect(again.getByText('На согласовании',{exact:true})).toBeVisible();
   await expect(historical).toBeVisible();
   await page.getByRole('button',{name:'← К заказам',exact:true}).click();
-  await page.getByRole('button',{name:/Открыть бланк: Пилот продукты, .*повторный заказ/}).click();
+  await page.getByRole('button',{name:/Открыть бланк: Пилот продукты, .*повторный заказ/}).dblclick();
   await expect(page.locator('.tu-qty-total').last()).toHaveText('7');
   await expect(page.getByRole('columnheader',{name:/Тест Сокол/})).toHaveCount(0);
   await supplier.getByRole('button',{name:'Открыть',exact:true}).click();
@@ -228,7 +325,7 @@ test('owner imports and assigns a template, edits a product and receiving hours'
   await expect(page.locator('#modal-body')).toContainText('09:00–13:00');
 
   await login(page,'ord01');
-  await page.getByRole('button',{name:'Поставщики',exact:true}).click();
+  await chooseSuppliers(page);
   const pack={version:1,suppliers:[{
     name:"Импорт для теста",sheet:"Матрица",headers:["№","Товар","Единица","Цена"],header_row:6,unit_column:3,
     site_fields:{name:3,address:4,window:5,phone:6},suffixes:["к"],
@@ -242,7 +339,7 @@ test('owner imports and assigns a template, edits a product and receiving hours'
   await expect(page.getByText('В заказе: 1 · скрыто: 0')).toBeVisible();
   await page.getByRole('button',{name:'Добавить бланки'}).click();
   await expect(page.getByRole('status')).toContainText('Новые бланки добавлены');
-  await page.getByRole('button',{name:'Поставщики',exact:true}).click();
+  await chooseSuppliers(page);
   await page.getByRole('button',{name:'Выбрать компанию: Импорт для теста'}).click();
   await page.getByRole('button',{name:'Бланк и рестораны',exact:true}).click();
   await expect(page.getByLabel('Бланк поставщика').locator('option:checked')).toHaveText('Импорт для теста');
@@ -327,7 +424,7 @@ test('owner can block an item while a manager has the form open',async({browser,
   }, {times:1});
   try {
     await login(page,'ord01');
-    await page.getByRole('button',{name:'Поставщики',exact:true}).click();
+    await chooseSuppliers(page);
     await page.getByRole('button',{name:'Выбрать компанию: Импорт для теста'}).click();
     await page.getByRole('button',{name:'Товары компании',exact:true}).click();
   } finally { releaseSummary(); }
@@ -355,7 +452,7 @@ test('owner can block an item while a manager has the form open',async({browser,
 test('shared template keeps the second supplier hidden until a restaurant is assigned',async({browser,page})=>{
   page.on('dialog',d=>d.accept());
   await login(page,'ord01');
-  await page.getByRole('button',{name:'Поставщики',exact:true}).click();
+  await chooseSuppliers(page);
   await page.getByText('+ Добавить компанию',{exact:true}).click();
   await page.getByLabel('Название компании').fill('Другая компания');
   await page.getByRole('button',{name:'Добавить компанию',exact:true}).click();
@@ -382,8 +479,15 @@ test('shared template keeps the second supplier hidden until a restaurant is ass
   await page.getByRole('button',{name:'Заказы',exact:true}).click();
   await page.getByLabel('Поиск поставщика').fill('Импорт для теста');
   await page.getByRole('button',{name:'Найти',exact:true}).click();
-  await page.getByRole('button',{name:/Открыть бланк: Импорт для теста/}).click();
+  await page.getByRole('button',{name:/Открыть бланк: Импорт для теста/}).dblclick();
   const rice=page.getByLabel('Новое имя товара — Тест Сокол',{exact:true});
+  const riceUnit=page.getByLabel('Единица: Новое имя товара — Тест Сокол',{exact:true});
+  await expect(riceUnit.locator('..')).toHaveClass('tu-unit');
+  await expect(rice.locator('..').locator('select')).toHaveCount(0);
+  await riceUnit.focus();
+  await page.keyboard.press('Tab');
+  await expect(rice).toBeFocused();
+  await riceUnit.selectOption('к');
   await rice.fill('4');
   await page.getByRole('button',{name:'+ Добавить ресторан',exact:true}).click();
   const add=page.getByRole('dialog',{name:'Добавить ресторан'});
@@ -393,21 +497,35 @@ test('shared template keeps the second supplier hidden until a restaurant is ass
   const manual=page.getByLabel('Новое имя товара — Тест Выхино',{exact:true});
   await manual.fill('2');
   await page.getByRole('button',{name:'Сохранить правки'}).click();
-  await expect(page.getByRole('columnheader',{name:/Тест Выхино Заказ от ТУ/})).toBeVisible();
+  const sites=page.getByRole('complementary',{name:'Рестораны бланка'});
+  await expect(sites.getByRole('button',{name:'Тест Выхино · Внесено ТУ'})).toHaveAttribute('aria-pressed','true');
+  await sites.getByRole('button',{name:'Тест Сокол · Ответил'}).click();
+  await expect(riceUnit).toHaveValue('к');
+  await expect(rice).toHaveValue('4');
+  await expect(riceUnit.locator('..')).toHaveClass('tu-unit');
+  await expect(rice.locator('..').locator('select')).toHaveCount(0);
+  if(preview)await page.screenshot({path:join(preview,'wokker-orders-desktop-unit-left.png')});
   for(const w of [390,320]){
     await page.setViewportSize({width:w,height:844});
+    await expect(riceUnit.locator('..')).toHaveClass(/tu-quantity/);
+    await expect(riceUnit).toHaveValue('к');
     expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(w);
     await expect(page.getByRole('button',{name:'Отменить заказ',exact:true})).toBeVisible();
   }
+  await page.setViewportSize({width:1280,height:800});
+  await expect(riceUnit.locator('..')).toHaveClass('tu-unit');
+  await expect(riceUnit).toHaveValue('к');
+  await expect(rice.locator('..').locator('select')).toHaveCount(0);
   await page.setViewportSize({width:1440,height:900});
-  await page.getByRole('button',{name:'Поставщики',exact:true}).click();
+  await chooseSuppliers(page);
   await page.getByRole('button',{name:'Выбрать компанию: Импорт для теста'}).click();
   if(preview)await page.screenshot({path:join(preview,'wokker-orders-companies.png'),fullPage:true});
   await page.getByRole('button',{name:'Удалить компанию',exact:true}).click();
   const archiveDialog=page.getByRole('dialog',{name:'Удалить компанию «Импорт для теста»?'});
   const archiveButton=archiveDialog.getByRole('button',{name:'Удалить компанию',exact:true});
   await expect(archiveButton).toBeDisabled();
-  await expect(archiveDialog.getByText('Ресторанов, для которых поменяется поставщик новых заказов: 2.')).toBeVisible();
+  // The unassigned test territory still uses this company's default supplier.
+  await expect(archiveDialog.getByText('Ресторанов, для которых поменяется поставщик новых заказов: 3.')).toBeVisible();
   await archiveDialog.getByLabel('Что сделать с новыми заказами').selectOption({label:'Другая компания'});
   await expect(archiveButton).toBeEnabled();
   let simulateConflict=true;
@@ -429,18 +547,18 @@ test('shared template keeps the second supplier hidden until a restaurant is ass
   await expect(page.getByRole('button',{name:'Выбрать компанию: Импорт для теста'})).toBeVisible();
   await expect(page.getByRole('button',{name:'Вернуть компанию'})).toBeVisible();
   await page.getByRole('button',{name:'Заказы',exact:true}).click();
-  await page.getByRole('button',{name:/Открыть бланк: Импорт для теста/}).click();
+  await page.getByRole('button',{name:/Открыть бланк: Импорт для теста/}).dblclick();
   await page.getByRole('button',{name:'Отменить заказ',exact:true}).click();
   const cancel=page.getByRole('dialog',{name:'Отменить заказ ресторана'});
   await cancel.getByLabel('Ресторан',{exact:true}).selectOption({label:'Тест Выхино'});
   await cancel.getByRole('button',{name:'Подтвердить отмену'}).click();
-  await expect(page.getByRole('columnheader',{name:/Тест Выхино Отменён ТУ/})).toBeVisible();
+  await expect(page.getByRole('complementary',{name:'Рестораны бланка'}).getByRole('button',{name:'Тест Выхино · Отменён'})).toBeVisible();
   await expect(rice).toHaveValue('4');
   const cancelled=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
   await login(cancelled,'ord04');
   await expect(cancelled.getByRole('listitem').filter({hasText:'Импорт для теста'})).toContainText('Отменён ТУ');
   await cancelled.close();
-  await page.getByRole('button',{name:'Поставщики',exact:true}).click();
+  await chooseSuppliers(page);
   const past=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
   await login(past,'ord02');
   await past.getByRole('button',{name:/Открыть заказ: Импорт для теста/}).click();
@@ -463,7 +581,7 @@ test('shared template keeps the second supplier hidden until a restaurant is ass
 test('mobile shift manager orders for a selected restaurant without losing unsubmitted quantities',async({browser,page})=>{
   const owner=await browser.newPage();
   await login(owner,'ord01');
-  await owner.getByRole('button',{name:'Поставщики',exact:true}).click();
+  await chooseSuppliers(owner);
   await owner.getByText('+ Добавить компанию',{exact:true}).click();
   await owner.getByText('Создать поставщика вручную',{exact:true}).click();
   const supplier='Продукты и упаковка · тест';
@@ -534,7 +652,7 @@ test('mobile shift manager orders for a selected restaurant without losing unsub
 
 test('product blocking updates the affected row without refetching or moving the catalogue',async({page})=>{
   await login(page,'ord01');
-  await page.getByRole('button',{name:'Поставщики',exact:true}).click();
+  await chooseSuppliers(page);
   await page.getByText('+ Добавить компанию',{exact:true}).click();
   await page.getByText('Создать поставщика вручную',{exact:true}).click();
   await page.getByLabel('Название',{exact:true}).fill('Проверка прокрутки товаров');

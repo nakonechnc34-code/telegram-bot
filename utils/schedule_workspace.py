@@ -34,11 +34,10 @@ def restaurants(actor_id, monday):
     _week_date(monday)
     with store.get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
         privileged = _actor(cur, actor_id)
-        cur.execute("""SELECT r.key,r.name,COUNT(s.work_date)::int AS saved_days
+        cur.execute(f"""SELECT r.key,r.name,COUNT(s.work_date)::int AS saved_days
                        FROM restaurants r LEFT JOIN schedule_days s ON s.restaurant_key=r.key
                          AND s.work_date BETWEEN %s AND %s
-                       WHERE COALESCE(r.force_status,'open') <> 'closed'
-                         AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис'
+                       WHERE {store.ACTIVE_RESTAURANT}
                          AND (%s OR r.territory_manager_id=%s)
                        GROUP BY r.key,r.name,r.sort ORDER BY r.sort,r.name,r.key""",
                     (monday,monday+timedelta(days=6),privileged,actor_id))
@@ -76,7 +75,7 @@ def week(actor_id, key, monday, *, today=None):
         # A consistent read snapshot, not multiple disconnected HTTP calls.
         cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         privileged = _actor(cur,actor_id)
-        rest = store._access(cur,actor_id,key)
+        rest = store._access(cur,actor_id,key,week_end=dates[-1])
         cur.execute("""SELECT fot_percent,revision FROM schedule_restaurant_settings
                        WHERE restaurant_key=%s""",(key,))
         settings = cur.fetchone()
@@ -106,21 +105,29 @@ def week(actor_id, key, monday, *, today=None):
                        AND plan_date BETWEEN %s AND %s""",(key,dates[0],dates[-1]))
         plans = {r["plan_date"]:r["amount"] for r in cur.fetchall()}
         forecast = _forecast(cur,key,dates,today)
+        hidden = [s for row in stored.values() for s in row["shifts"]
+                  if (s["employee_id"],s["role_id"]) not in allowed]
+        moved = store.transferred_assignments(cur,key,hidden)
         output, calculation, warnings = [], [], []
         for day in dates:
             row = stored.get(day)
             raw = row["shifts"] if row else []
             visible = [s for s in raw if (s["employee_id"],s["role_id"]) in allowed]
             unavailable = len(visible)!=len(raw)
+            transfers_only = unavailable and all(
+                (s["employee_id"],s["role_id"]) in allowed or (s["employee_id"],s["role_id"]) in moved
+                for s in raw)
             if unavailable:
-                warnings.append({"code":"unavailable_schedule_data","date":day.isoformat()})
+                code = "transferred_schedule_data" if transfers_only else "unavailable_schedule_data"
+                warnings.append({"code":code,"date":day.isoformat()})
             period = hours.get(day.weekday())
             if not period:
                 warnings.append({"code":"missing_working_hours","date":day.isoformat()})
             if not forecast[day]["complete"]:
                 warnings.append({"code":"incomplete_sales_history","date":day.isoformat()})
             output.append({"date":day,"revision":row["revision"] if row else 0,
-                           "shifts":visible,"can_edit":not unavailable,
+                           "shifts":visible,"can_edit":rest["active"] and (not unavailable or transfers_only),
+                           "has_transfers":transfers_only,
                            "open":period[0] if period else None,"close":period[1] if period else None,
                            "plan":plans.get(day),"forecast":forecast[day]})
             if period and not unavailable:
@@ -141,7 +148,7 @@ def week(actor_id, key, monday, *, today=None):
         if summary:
             warnings.extend(summary["warnings"])
         return {"restaurant":{"key":rest["key"],"name":rest["name"]},"monday":monday,
-                "can_edit":True,"employees":employees,"roles":roles,
+                "can_edit":rest["active"],"employees":employees,"roles":roles,
                 "fot_percent":settings["fot_percent"] if settings else None,
                 "days":output,"summary":summary,"warnings":warnings}
 
@@ -153,10 +160,9 @@ def overview(actor_id,monday):
     with store.get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
         cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         privileged = _actor(cur,actor_id)
-        cur.execute("""SELECT r.key,r.name,s.fot_percent FROM restaurants r
+        cur.execute(f"""SELECT r.key,r.name,s.fot_percent FROM restaurants r
                        LEFT JOIN schedule_restaurant_settings s ON s.restaurant_key=r.key
-                       WHERE COALESCE(r.force_status,'open') <> 'closed'
-                         AND lower(btrim(r.key)) <> 'office' AND lower(btrim(r.name)) <> 'офис'
+                       WHERE {store.ACTIVE_RESTAURANT}
                          AND (%s OR r.territory_manager_id=%s)
                        ORDER BY r.sort,r.name,r.key""",(privileged,actor_id))
         rests = [dict(r) for r in cur.fetchall()]

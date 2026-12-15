@@ -409,6 +409,10 @@ def run_ui(adb, normal_dock=False, entry_only=False):
                 if scroller is not None:
                     left, top, right, bottom = bounds(scroller)
                     x = (left + right) // 2
+                    # Expanded TU Home extends behind the fixed dock. Starting
+                    # a gesture on the dock does not scroll the underlying page.
+                    if any(n.get('text') == 'Главная' for n in visible):
+                        bottom = min(bottom, top + (bottom - top) * 4 // 5)
                     shell('input', 'swipe', str(x), str(bottom - 35), str(x), str(top + 50), '350')
             time.sleep(.5)
         raise AssertionError(('Visible control missing', label, [(n.get('text'), n.get('bounds')) for n in visible if n.get('text')]))
@@ -1335,6 +1339,12 @@ def run_ui(adb, normal_dock=False, entry_only=False):
         print('PASS: owner login with native Orders, Team and Control, plus scoped directory')
         print('PASS: native owner Control, redacted completed report from PostgreSQL, back and Profile')
         sign_in('dem01')
+        tap('Заказы',scroll_login=True); lookup('Сводка заказов'); lookup('Заказов пока нет')
+        tap('На портал'); lookup('Разделы')
+        tap('Моя команда',scroll_login=True); lookup('ALPHAMED',scroll_login=True)
+        assert not any(n.get(key) in ('BETAMED','Админ-панель')
+                       for n in nodes() for key in ('text','content-desc'))
+        tap('На главную'); lookup('Разделы')
         tap('Wokker Control',scroll_login=True); lookup('Обзор'); lookup('Результаты')
         tap('Аудиты'); lookup('Тестовое качество'); lookup('80,0%'); lookup('15.12.2026')
         tap('Тестовое качество'); lookup('Итоговый отчёт'); lookup('Баллы: 0 / 0')

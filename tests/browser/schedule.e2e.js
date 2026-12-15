@@ -113,3 +113,29 @@ test('shift managers and employees cannot open or read the editor',async({browse
   }finally{await page.close()}
  }
 });
+
+test('TU edits the current team after transfer, temporary closure blocks direct writes',async({page})=>{
+ await login(page,'sch01');
+ await expect(page.locator('.restaurant-select')).toHaveCount(1);
+ const current=await page.locator('#period').inputValue();
+ expect((await rpc(page,'day/save',{restaurant_key:'schedule-ci-temp',date:current,revision:0,shifts:[]})).status).toBe(403);
+ await page.locator('#next').click();
+ await expect(page.locator('#period')).not.toHaveValue(current);
+ await expect(page.locator('#warning-text')).toContainText('Смены переведённых сотрудников сохранены');
+ await expect(page.locator('.gap-bar')).toHaveCount(0);
+ await page.locator('#add').click();
+ await expect(page.locator('#employee')).not.toContainText('Переведённый сотрудник');
+ await page.locator('#shift-form button[type=submit]').click();
+ const saved=page.waitForResponse(r=>r.url().endsWith('/api/portal/schedule/day/save'));
+ await page.locator('#save').click();
+ const result=await (await saved).json();
+ expect(result.data.revision).toBe(2);
+ expect(result.data.shifts).toHaveLength(1);
+ await expect(page.locator('#report-dialog')).toBeVisible();
+ await page.locator('[data-close=report-dialog]').click();
+ await expect(page.locator('.shift-bar')).toHaveCount(1);
+ const monday=await page.locator('#period').inputValue();
+ const week=await rpc(page,'week',{restaurant_key:'schedule-ci-a',monday});
+ expect(week.data.data.days[0].shifts).toEqual(result.data.shifts);
+ expect(week.data.data.summary).toBeNull();
+});

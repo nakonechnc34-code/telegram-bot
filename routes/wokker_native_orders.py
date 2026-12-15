@@ -43,14 +43,16 @@ async def dispatch_order(conn, account, action, body):
             account["user_id"])
         if queue_reader(actor) is not reader:
             raise procurement.denied()
-        configure, territory, _ = await procurement.access(conn, account["user_id"], from_portal=True)
+        configure, territory, _ = await procurement.access(
+            conn, account["user_id"], from_portal=True, lock=reader is Role.TERRITORY)
         if bool(configure) != (reader is Role.OWNER):
             raise procurement.denied()
         offset = procurement.integer(body.get("offset", 0), 0, 100000)
         if not territory:
             return {"orders": [], "next_offset": None, "assigned": False}
-        result = await procurement.territory_queue(conn, account["user_id"],
-                                                  {"status": "all", "offset": offset}, territory)
+        result = await procurement.territory_queue(
+            conn, account["user_id"], {"status": "all", "offset": offset}, territory,
+            current_only=reader is Role.TERRITORY)
         return {"orders": [{key: row[key] for key in ("name", "date", "status", "received", "missing_count")}
                            for row in result["orders"]],
                 "next_offset": result["next_offset"], "assigned": True}

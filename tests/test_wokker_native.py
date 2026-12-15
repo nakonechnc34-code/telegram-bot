@@ -176,7 +176,7 @@ def test_native_owner_orders_reuses_only_assigned_portal_queue(monkeypatch):
         result = await adapter.dispatch_order(Conn(), owner, "owner_queue", {"offset":0})
         assert result == {"orders":[{"name":"Fixture","date":"2026-12-15","status":"submitted",
                                      "received":1,"missing_count":2}],"next_offset":25,"assigned":True}
-        assert access.await_args.args[1:] == (41,) and access.await_args.kwargs == {"from_portal":True}
+        assert access.await_args.args[1:] == (41,) and access.await_args.kwargs == {"from_portal":True, "lock":False}
         queue.assert_awaited_once()
         assert queue.await_args.args[1:] == (41, {"status":"all","offset":0}, area)
         import pytest

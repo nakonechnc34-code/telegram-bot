@@ -81,6 +81,20 @@ class Fixture(BaseHTTPRequestHandler):
                 'modules': ['sales','orders'] if server.orders_enabled else ['sales'], 'home': {
                 'tiles': ['orders','control','schedule','standards','team','admin'], 'preview_tiles':['time','academy'],
                 'directory': True, 'news': True, 'position': 'HR'}})
+        elif command in ('control/registry','control/report') and server.layout_role:
+            now=datetime.datetime.now(ZoneInfo('Europe/Moscow'))
+            checks=[{'id':str(i),'restaurant':'Точка '+site,'title':title,'score':score,
+                     'completed_at':(now-datetime.timedelta(days=ago)).isoformat()}
+                    for i,(site,title,score,ago) in enumerate((
+                        ('А','Контроль открытия',94,1),('Б','Соблюдение стандартов',88,2),
+                        ('В','Чистота и хранение',76,10),('Б','Без оценки',None,12)),1)]
+            if command=='control/registry':
+                assert payload=={'offset':0},payload
+                self.send(200,{'checks':checks,'more':False})
+            else:
+                assert payload=={'id':'1'},payload
+                self.send(200,{'check':checks[0],'sections':[
+                    {'title':'Готовность ресторана','earned':47,'possible':50,'passed':9,'failed':1,'score':94}]})
         elif command.startswith('orders/') and server.orders_enabled:
             day = datetime.datetime.now(ZoneInfo('Europe/Moscow')).date().isoformat()
             action=command.split('/')[-1]
@@ -427,6 +441,19 @@ def run_ui(adb, normal_dock=False, entry_only=False):
             tap('Главная');lookup('Сегодня к 15:20 МСК')
             assert state('state')['reads']==after_workspace['reads'], state('state')
             print(f'PASS: Home overview {width}: cold tap joined one read; returning reverified grants; portal tabs reused it')
+            tap('Wokker Control',scroll_login=True);lookup('Обзор');lookup('86,0%')
+            assert not any(n.get('text') in ('На портал','Начать проверку','Скачать PDF','Задачи') for n in nodes())
+            snapshot(f'android-{width}-journal-overview')
+            tap('+  Фильтры');tap('7 дней');lookup('91,0%')
+            tap('Аудиты');lookup('Контроль открытия')
+            snapshot(f'android-{width}-journal-audits')
+            tap('Контроль открытия');lookup('Итоговый отчёт');lookup('Баллы: 47 / 50')
+            snapshot(f'android-{width}-journal-report')
+            tap('К отчётам',scroll_login=True);lookup('Контроль открытия')
+            tap('Профиль');lookup('На портал')
+            snapshot(f'android-{width}-journal-profile')
+            tap('На портал');lookup('Разделы')
+            print(f'PASS: Control {width}: completed-only journal, unscored row, 30/7-day filters, audit, profile and portal')
             sign_out()
         finally:state('off')
 
@@ -1258,13 +1285,15 @@ def run_ui(adb, normal_dock=False, entry_only=False):
         assert not any(n.get(key) in ('Демо владелец','Админ-панель','Медкнижка')
                        for n in nodes() for key in ('text','content-desc'))
         tap('На главную'); lookup('Sales')
-        tap('Wokker Control',scroll_login=True); lookup('Журнал смены'); lookup('Проведённые проверки')
-        lookup('Тестовое качество'); lookup('80,0%'); lookup('15.12.2026'); tap('Открыть итог'); lookup('Итог проверки')
+        tap('Wokker Control',scroll_login=True); lookup('Обзор'); lookup('Результаты')
+        tap('Аудиты'); lookup('Тестовое качество'); lookup('80,0%'); lookup('15.12.2026')
+        tap('Тестовое качество'); lookup('Итоговый отчёт')
         lookup('Баллы: 0 / 0')
         assert not any(n.get('text') in ('Скрытый гостевой аудит','Непубличный ответ','Скачать PDF')
                        for n in nodes())
-        shell('input','keyevent','4'); lookup('Проведённые проверки')
-        tap('Профиль'); lookup('Выйти из Wokker'); tap('Главная'); lookup('Разделы'); sign_out()
+        shell('input','keyevent','4'); lookup('Тестовое качество')
+        tap('Профиль'); lookup('На портал'); tap('Профиль Wokker',scroll_login=True)
+        lookup('Выйти из Wokker'); tap('Главная'); lookup('Разделы'); sign_out()
         print('PASS: owner login with native Orders, Team and Control, plus scoped directory')
         print('PASS: native owner Control, redacted completed report from PostgreSQL, back and Profile')
         sign_in('dem04'); tap('Заказы'); lookup('Пока нет заказов'); tap('Создать заказ')

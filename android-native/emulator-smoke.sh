@@ -121,7 +121,9 @@ if [[ "${NATIVE_CI_DIRECT_UPDATE:-0}" == 1 ]]; then
   "$adb" shell settings put system font_scale 1.0
   "$adb" shell am start -n ru.wokker.nativepilot/.MainActivity
   if [[ -n "${NATIVE_CI_VISUAL_DIR:-}" ]]; then
+    "$adb" shell wm size 360x800
     python3 "$source_dir/tests/emulator_fixture.py" tu-design "$adb"
+    "$adb" shell wm size 390x844
     "$adb" shell pm clear ru.wokker.nativepilot
     "$adb" shell am start -n ru.wokker.nativepilot/.MainActivity
   fi

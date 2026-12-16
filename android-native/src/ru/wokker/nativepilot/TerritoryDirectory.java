@@ -25,15 +25,20 @@ final class TerritoryDirectory {
             style.add(body,style.text("Не удалось загрузить рестораны.",14,SUB,550),9);
             style.add(body,style.action("Повторить",RED,PINK,retry),10);return;
         }
-        style.add(body,style.text("Моя территория",13,SUB,520),7);
         ArrayList<JSONObject> valid=new ArrayList<>();
         if(restaurants!=null)for(int i=0;i<restaurants.length();i++){
             JSONObject row=restaurants.optJSONObject(i);if(!value(row,"name").isEmpty())valid.add(row);
         }
+        String caption=valid.size()<200?"Моя территория · "+valid.size()+" "+plural(valid.size()):"Моя территория · показано "+valid.size();
+        style.add(body,style.text(caption,13,SUB,520),7);
         if(valid.isEmpty()){style.add(body,style.text("Нет доступных ресторанов.",14,SUB,550),11);return;}
-        LinearLayout items=style.card(13);
+        LinearLayout items=style.card(0);style.pad(items,14,0);
         style.add(body,style.search("Название или адрес",query->rows(items,valid,query)),14);
         style.add(body,items,12);rows(items,valid,"");
+    }
+    private static String plural(int n){
+        if(n%100>=11&&n%100<=14)return "ресторанов";
+        switch(n%10){case 1:return "ресторан";case 2:case 3:case 4:return "ресторана";default:return "ресторанов";}
     }
     private void rows(LinearLayout items,ArrayList<JSONObject> valid,String query){
         items.removeAllViews();
@@ -41,11 +46,11 @@ final class TerritoryDirectory {
             String name=value(data,"name"),address=value(data,"address"),hours=value(data,"hours");
             if(!(name+" "+address).toLowerCase(Locale.ROOT).contains(query))continue;
             if(items.getChildCount()>0)items.addView(style.divider());
-            LinearLayout row=style.row();style.pad(row,0,13);row.setMinimumHeight(style.dp(54));
+            LinearLayout row=style.row();style.pad(row,0,16);row.setMinimumHeight(style.dp(hours.isEmpty()?72:91));
             row.addView(style.glyph(R.drawable.ws_store,SUB,PAPER,39,20));
             LinearLayout words=style.group();words.setPadding(style.dp(10),0,style.dp(9),0);
-            style.add(words,style.heading(name,16),0);
-            if(!address.isEmpty())style.add(words,style.text(address,13,SUB,500),4);
+            style.add(words,style.heading(name,15),0);
+            if(!address.isEmpty())style.add(words,style.text(address,12,SUB,500),4);
             if(!hours.isEmpty()){
                 LinearLayout when=style.row();
                 when.addView(style.mark(R.drawable.ws_clock,SUB),new LinearLayout.LayoutParams(style.dp(13),style.dp(13)));
@@ -75,19 +80,24 @@ final class TerritoryDirectory {
         Uri map=mapUri(org),tel=phoneUri(phone);
         LinearLayout content=style.group();
         if(map!=null){
-            ImageView preview=style.mark(R.drawable.ws_map_art,0);
-            preview.setScaleType(ImageView.ScaleType.CENTER_CROP);preview.setBackground(style.shape(PAPER,19));
-            preview.setClipToOutline(true);content.addView(preview,new LinearLayout.LayoutParams(-1,style.dp(126)));
-            TextView note=style.text("Иллюстрация · точный адрес в Картах",11,SUB,520);
-            style.add(content,note,5);style.gap(content,6);
+            FrameLayout panel=new FrameLayout(host);panel.setBackground(style.shape(PAPER,20));panel.setClipToOutline(true);
+            ImageView preview=style.mark(R.drawable.ws_map_art,0);preview.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            panel.addView(preview,new FrameLayout.LayoutParams(-1,-1));
+            ImageView brand=style.mark(R.drawable.wokker_login_mark,0);
+            FrameLayout.LayoutParams mark=new FrameLayout.LayoutParams(style.dp(30),style.dp(30),Gravity.TOP|Gravity.CENTER_HORIZONTAL);
+            mark.topMargin=style.dp(32);panel.addView(brand,mark);
+            TextView note=style.text("Иллюстрация",11,SUB,540);style.pad(note,7,3);note.setBackground(style.shape(WHITE,9));
+            FrameLayout.LayoutParams badge=new FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM|Gravity.END);
+            badge.setMargins(0,0,style.dp(7),style.dp(7));panel.addView(note,badge);
+            content.addView(panel,new LinearLayout.LayoutParams(-1,style.dp(138)));style.gap(content,4);
         }
         field(content,R.drawable.home_pin,"Адрес",value(data,"address"),null);
         field(content,R.drawable.ws_clock,"Часы работы",value(data,"hours"),null);
         field(content,R.drawable.ws_call,"Телефон",phone,tel==null?null:()->launch(Intent.ACTION_DIAL,tel));
         LinearLayout actions=style.row();boolean stack=host.getResources().getConfiguration().fontScale>1.17f;
         if(stack)actions.setOrientation(LinearLayout.VERTICAL);
-        TextView open=style.action("Открыть на карте",map==null?SUB:WHITE,map==null?PAPER:RED,map==null?null:()->launch(Intent.ACTION_VIEW,map));
-        TextView call=style.action("Позвонить",tel==null?SUB:RED,tel==null?PAPER:PINK,tel==null?null:()->launch(Intent.ACTION_DIAL,tel));
+        TextView open=style.action("Открыть на карте",map==null?SUB:WHITE,map==null?PAPER:RED,R.drawable.ws_map,map==null?null:()->launch(Intent.ACTION_VIEW,map));
+        TextView call=style.action("Позвонить",tel==null?SUB:RED,tel==null?PAPER:PINK,R.drawable.ws_call,tel==null?null:()->launch(Intent.ACTION_DIAL,tel));
         if(stack){style.add(actions,open,0);style.add(actions,call,8);}
         else{
             actions.addView(open,new LinearLayout.LayoutParams(0,-2,1.35f));LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,-2,1f);
@@ -99,7 +109,7 @@ final class TerritoryDirectory {
     private void field(LinearLayout content,int icon,String key,String value,Runnable run){
         if(value.isEmpty())return;
         if(content.getChildCount()>0)content.addView(style.divider());
-        LinearLayout row=style.row();style.pad(row,0,10);row.setMinimumHeight(style.dp(49));
+        LinearLayout row=style.row();style.pad(row,0,13);row.setMinimumHeight(style.dp(65));
         row.addView(style.glyph(icon,SUB,PAPER,36,19));
         LinearLayout text=style.group();text.setPadding(style.dp(10),0,0,0);
         style.add(text,style.text(key,12,SUB,500),0);style.add(text,style.text(value,15,run==null?INK:RED,700),4);

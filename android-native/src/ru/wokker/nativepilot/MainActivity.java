@@ -757,7 +757,7 @@ public final class MainActivity extends Activity {
     private void renderPortal(){
         WokkerHome design=new WokkerHome(this);
         ScrollView scroll=new ScrollView(this);scroll.setBackgroundColor(territoryPresentation()?WorkspaceStyle.PAPER:WokkerHome.PAPER);scroll.setFillViewport(true);
-        LinearLayout body=col();body.setPadding(dp(16),dp(12),dp(16),dp(80));scroll.addView(body);
+        LinearLayout body=col();int edge=dp(territoryPresentation()?15:16);body.setPadding(edge,dp(12),edge,dp(80));scroll.addView(body);
         body.setFocusableInTouchMode(true);body.requestFocus();
         if(busy){
             homeFrame=null;homeDock=null;homeContent=null;homeContentTab=-1;
@@ -843,7 +843,8 @@ public final class MainActivity extends Activity {
         if(homeContent==null||homeDock==null||homeDock.getHeight()==0)return;
         LinearLayout body=(LinearLayout)homeContent.getChildAt(0);
         int safe=homeDock.getHeight()+dp(12);
-        if(body.getPaddingBottom()!=safe)body.setPadding(dp(16),dp(12),dp(16),safe);
+        int edge=dp(territoryPresentation()?15:16);
+        if(body.getPaddingBottom()!=safe)body.setPadding(edge,dp(12),edge,safe);
     }
     private void selectHomeTab(int selectedTab){
         if(!active()||homeTab==selectedTab||busy)return;

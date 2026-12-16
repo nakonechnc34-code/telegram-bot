@@ -13,15 +13,15 @@ final class TerritoryProfile {
     TerritoryProfile(MainActivity host){this.host=host;style=new WorkspaceStyle(host);}
     void draw(LinearLayout body,String name,String position,Runnable directory,Runnable team,Runnable logout,
               String token,BooleanSupplier visible){
-        style.add(body,style.heading("Профиль",26),3);
+        style.add(body,style.heading("Профиль",26),9);
         LinearLayout identity=style.card(15);LinearLayout row=style.row();
-        row.addView(initials(name,44,RED,PINK));
+        row.addView(initials(name,50,RED,PINK));
         LinearLayout user=style.group();user.setPadding(style.dp(11),0,0,0);
         style.add(user,style.heading(name==null||name.isEmpty()?"Сотрудник":name,17),0);
         if(!position.isEmpty())style.add(user,style.text(position,12,SUB,520),5);
         style.weighted(row,user);style.add(identity,row,0);style.add(body,identity,15);
         if(directory!=null||team!=null){
-            style.add(body,style.heading("Моя территория",15),18);LinearLayout links=style.card(13);
+            style.add(body,style.heading("Моя территория",15),18);LinearLayout links=style.card(0);style.pad(links,14,0);
             if(directory!=null)link(links,R.drawable.ws_store,"Рестораны",directory);
             if(team!=null){if(directory!=null)links.addView(style.divider());link(links,R.drawable.home_team,"Моя команда",team);}
             style.add(body,links,10);
@@ -29,7 +29,8 @@ final class TerritoryProfile {
         style.add(body,style.heading("Приложение",15),18);
         LinearLayout release=style.card(15);renderUpdate(release,token,visible,null,null);
         style.add(body,release,10);
-        style.add(body,style.action("Выйти из Wokker",SUB,PAPER,logout),13);
+        LinearLayout leave=style.row();leave.setGravity(Gravity.CENTER);
+        leave.addView(style.action("Выйти из Wokker",SUB,PAPER,R.drawable.ws_exit,logout));style.add(body,leave,15);
     }
     private TextView initials(String name,int size,int tint,int fill){
         StringBuilder initials=new StringBuilder();if(name!=null)for(String w:name.trim().split("\\s+")){
@@ -48,7 +49,7 @@ final class TerritoryProfile {
     }
     private void renderUpdate(LinearLayout release,String token,BooleanSupplier visible,Integer code,Runnable offer){
         release.removeAllViews();LinearLayout row=style.row();
-        row.addView(style.glyph(code==null?R.drawable.wokker_login_mark:R.drawable.ws_refresh,code==null?0:RED,code==null?PAPER:PINK,40,25));
+        row.addView(style.glyph(code==null?R.drawable.wokker_login_mark:R.drawable.ws_download,code==null?0:RED,code==null?PAPER:PINK,40,25));
         LinearLayout label=style.group();label.setPadding(style.dp(10),0,0,0);
         style.add(label,style.heading(code==null?"Wokker":"Доступно обновление",16),0);
         style.add(label,style.text(code==null?installedVersion():installedVersion()+" · новая сборка "+code,12,SUB,530),5);
@@ -61,7 +62,7 @@ final class TerritoryProfile {
                 (newCode,transfer)->renderUpdate(release,token,visible,newCode,transfer)));
         }else{
             LinearLayout next=style.row();style.weighted(next,style.text("Установка после подтверждения",12,SUB,520));
-            next.addView(style.action("Обновить",WHITE,RED,offer));style.add(release,next,7);
+            next.addView(style.action("Обновить",WHITE,RED,R.drawable.ws_download,offer));style.add(release,next,7);
             if(SalesControls.motionEnabled()){release.setAlpha(.7f);release.animate().alpha(1).setDuration(150).start();}
         }
     }

@@ -19,14 +19,14 @@ final class TerritoryHome {
         LinearLayout lockup=style.group();lockup.setPadding(style.dp(8),0,0,0);
         style.add(lockup,style.heading("Wokker",26),0);
         style.add(lockup,style.text("Корпоративная система сети ресторанов",12,SUB,520),3);
-        style.weighted(brand,lockup);style.add(body,brand,1);
+        style.weighted(brand,lockup);brand.setMinimumHeight(style.dp(46));style.add(body,brand,1);
         if(permit==null)style.add(body,style.text("Сервер пока не передал полный список разделов.",13,SUB,540),8);
         if(sales!=null){
             LinearLayout card=style.card(15);LinearLayout header=style.row();
             header.addView(style.glyph(R.drawable.sales_dock_overview,RED,PINK,34,19));
             TextView title=style.heading("Sales",17);title.setPadding(style.dp(9),0,style.dp(5),0);
             style.weighted(header,title);style.add(card,header,0);
-            new HomeSales(host).draw(card,header,overview,loading,failed,stale);
+            new HomeSales(host,style).draw(card,header,overview,loading,failed,stale);
             style.bind(card,"Sales",sales);style.add(body,card,17);
         }
         pair(body,orders==null?null:tile(R.drawable.home_orders,"Заказы","Сводка заказов",BLUE,SKY,orders),
@@ -60,7 +60,7 @@ final class TerritoryHome {
         style.add(body,row,10);
     }
     private View tile(int icon,String title,String desc,int color,int fill,Runnable action){
-        LinearLayout box=style.card(13);LinearLayout head=style.row();
+        LinearLayout box=style.card(13);box.setMinimumHeight(style.dp(113));LinearLayout head=style.row();
         head.addView(style.glyph(icon,color,fill,34,19));
         View spacer=new View(host);head.addView(spacer,new LinearLayout.LayoutParams(0,0,1));
         head.addView(style.mark(R.drawable.ws_right,SUB),new LinearLayout.LayoutParams(style.dp(17),style.dp(17)));
@@ -68,7 +68,7 @@ final class TerritoryHome {
         style.bind(box,"Control".equals(title)?"Wokker Control":title,action);return box;
     }
     private View line(int icon,String title,String desc,int color,int fill,Runnable action){
-        LinearLayout box=style.card(13);LinearLayout row=style.row();row.addView(style.glyph(icon,color,fill,34,19));
+        LinearLayout box=style.card(13);box.setMinimumHeight(style.dp(70));LinearLayout row=style.row();row.addView(style.glyph(icon,color,fill,34,19));
         LinearLayout copy=style.group();copy.setPadding(style.dp(10),0,style.dp(9),0);
         style.add(copy,style.heading(title,16),0);style.add(copy,style.text(desc,12,SUB,520),5);
         style.weighted(row,copy);row.addView(style.mark(R.drawable.ws_right,SUB),new LinearLayout.LayoutParams(style.dp(17),style.dp(17)));

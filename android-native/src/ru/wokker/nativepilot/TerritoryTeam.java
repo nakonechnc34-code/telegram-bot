@@ -49,7 +49,7 @@ final class TerritoryTeam {
         }
         if(bySite.isEmpty()){style.add(body,style.text("Список сотрудников пока пуст.",14,SUB,550),12);return;}
         LinearLayout filters=style.row();
-        selection=style.action("Мои рестораны  ⌄",INK,PAPER,this::choose);selection.setGravity(Gravity.CENTER_VERTICAL);
+        selection=style.action("Мои рестораны  ⌄",INK,PAPER,R.drawable.ws_store,this::choose);selection.setGravity(Gravity.CENTER_VERTICAL);
         selection.setPadding(0,0,style.dp(5),0);style.weighted(filters,selection);
         filters.addView(style.text("Только просмотр",12,SUB,500));
         style.add(body,filters,5);
@@ -74,7 +74,7 @@ final class TerritoryTeam {
         items.removeAllViews();int palette=0;
         for(String site:bySite.keySet()){
             if(!selected.isEmpty()&&!site.equals(selected))continue;
-            LinearLayout list=style.card(13);int count=0;
+            LinearLayout list=style.card(0);style.pad(list,14,0);int count=0;
             for(JSONObject person:bySite.get(site)){
                 String name=value(person,"full_name"),role=value(person,"position");
                 if(!(name+" "+role).toLowerCase(Locale.ROOT).contains(query))continue;
@@ -87,7 +87,7 @@ final class TerritoryTeam {
         if(items.getChildCount()==0)style.add(items,style.text("Сотрудники не найдены",14,SUB,550),11);
     }
     private View person(String name,String role,int palette){
-        LinearLayout row=style.row();style.pad(row,0,10);
+        LinearLayout row=style.row();style.pad(row,0,13);row.setMinimumHeight(style.dp(63));
         int[] ink={RED,BLUE,GREEN,PURPLE}, bg={PINK,SKY,MINT,LAV};int i=palette%ink.length;
         StringBuilder initials=new StringBuilder();for(String part:name.split("\\s+")){
             if(!part.isEmpty())initials.appendCodePoint(part.codePointAt(0));

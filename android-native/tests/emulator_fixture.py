@@ -383,7 +383,7 @@ class Fixture(BaseHTTPRequestHandler):
             self.send(401, {'error': 'invalid_credentials'})
 
 def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_design=False):
-    viewport = 390 if normal_dock else 320
+    viewport = 360 if tu_design else (390 if normal_dock else 320)
     def shell(*args):
         return sp.check_output([adb, 'shell', *args], timeout=30)
 
@@ -504,33 +504,33 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         folder=os.environ['NATIVE_CI_VISUAL_DIR']
         sign_in('fixture13')
         lookup('Сегодня к 15:20 МСК')
-        snapshot('android-390-tu-01-home')
+        snapshot('android-360-tu-01-home')
         remote='/sdcard/tu-design.mp4'
-        rec=sp.Popen([adb,'shell','screenrecord','--size','384x832','--bit-rate','4000000','--time-limit','52',remote],
+        rec=sp.Popen([adb,'shell','screenrecord','--size','360x800','--bit-rate','4000000','--time-limit','52',remote],
                      stdout=sp.DEVNULL,stderr=sp.PIPE)
         try:
             time.sleep(.8)
-            tap('Рестораны');lookup('Северный');snapshot('android-390-tu-02-restaurants')
-            tap('Северный');lookup('Открыть на карте');lookup('Позвонить');snapshot('android-390-tu-03-restaurant')
+            tap('Рестораны');lookup('Северный');snapshot('android-360-tu-02-restaurants')
+            tap('Северный');lookup('Открыть на карте');lookup('Позвонить');snapshot('android-360-tu-03-restaurant')
             tap('Закрыть');tap('Главная')
-            tap('Заказы');lookup('Лидер');snapshot('android-390-tu-04-orders')
+            tap('Заказы');lookup('Лидер');snapshot('android-360-tu-04-orders')
             tap('Сводные по датам');lookup('Лима')
-            tap('Настройки вида');snapshot('android-390-tu-05-settings');tap('На согласовании')
+            tap('Настройки вида');snapshot('android-360-tu-05-settings');tap('На согласовании')
             assert not any(n.get('text')=='Лима' for n in nodes())
-            tap('Лидер');lookup('Ожидается');snapshot('android-390-tu-06-order')
+            tap('Лидер');lookup('Ожидается');snapshot('android-360-tu-06-order')
             tap('Назад к заказам');assert lookup('Сводные по датам').get('selected')=='true'
             assert not any(n.get('text')=='Лима' for n in nodes())
             tap('На портал');home_visible()
-            tap('Моя команда');lookup('Анна Л.');snapshot('android-390-tu-07-team')
-            tap('Профиль');lookup('Территориальный управляющий');snapshot('android-390-tu-08-profile')
+            tap('Моя команда');lookup('Анна Л.');snapshot('android-360-tu-07-team')
+            tap('Профиль');lookup('Территориальный управляющий');snapshot('android-360-tu-08-profile')
             with open(os.environ['WOKKER_TEST_UPDATE_MODE'], 'w', encoding='ascii') as marker:
                 marker.write('valid')
             tap('Проверить обновления');lookup('Доступно обновление',wait_seconds=15)
-            snapshot('android-390-tu-09-profile-update')
+            snapshot('android-360-tu-09-profile-update')
         finally:
             err=rec.communicate(timeout=58)[1]
             assert rec.returncode==0, err
-            sp.check_call([adb,'pull',remote,os.path.join(folder,'android-390-tu-motion.mp4')],timeout=20)
+            sp.check_call([adb,'pull',remote,os.path.join(folder,'android-360-tu-motion.mp4')],timeout=20)
             shell('rm','-f',remote)
             with open(os.environ['WOKKER_TEST_UPDATE_MODE'], 'w', encoding='ascii') as marker:
                 marker.write('stale')

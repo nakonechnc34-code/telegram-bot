@@ -13,17 +13,21 @@ RELEASE_HINT = "android_release"
 
 
 def registration(body):
-    if not isinstance(body, dict) or set(body) != {"token", "versionCode"}:
+    if not isinstance(body, dict) or set(body) not in ({"token", "versionCode"}, {"token", "versionCode", "workConsent"}):
         return None
     token, version = body["token"], body["versionCode"]
     if not isinstance(token, str) or not TOKEN.fullmatch(token):
         return None
     if type(version) is not int or not 1 <= version <= MAX_VERSION:
         return None
+    if 'workConsent' in body:
+        if type(body['workConsent']) is not bool:
+            return None
+        return token, version, body['workConsent']
     return token, version
 
 
-def register(key, uid, expires, token, installed):
+def register(key, uid, expires, token, installed, work_consent=False):
     digest = hashlib.sha256(token.encode("ascii")).hexdigest()
     with get_conn() as conn, conn.cursor() as cur:
         # The session lock serializes registration with logout and another registration.
@@ -41,13 +45,14 @@ def register(key, uid, expires, token, installed):
         )
         cur.execute(
             """INSERT INTO wokker_native_push_devices
-               (session_key, token_digest, provider_token, installed, expires_at)
-               VALUES (%s, %s, %s, %s, to_timestamp(%s))
+               (session_key, token_digest, provider_token, installed, expires_at, work_consent)
+               VALUES (%s, %s, %s, %s, to_timestamp(%s), %s)
                ON CONFLICT (token_digest) DO UPDATE SET
-                 installed = EXCLUDED.installed, expires_at = EXCLUDED.expires_at
+                 installed = EXCLUDED.installed, expires_at = EXCLUDED.expires_at,
+                 work_consent = EXCLUDED.work_consent
                WHERE wokker_native_push_devices.session_key = EXCLUDED.session_key
                RETURNING 1""",
-            (key, digest, token, installed, expires),
+            (key, digest, token, installed, expires, work_consent),
         )
         if cur.fetchone() is None:
             conn.rollback()

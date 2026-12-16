@@ -1,0 +1,167 @@
+"""Protected worker-side work notification policy. No scheduled consumer."""
+from datetime import date
+import os
+import re
+
+from psycopg2.extras import RealDictCursor
+
+from db import get_conn
+from routes.portal_access import role_for
+from routes.portal_session import _staff_account
+from routes.wokker_native_home import _RESTAURANT_ACTIVE, home_access
+from routes.wokker_native_orders import queue_reader
+from utils.portal_policy import Role
+from utils.schedule_access import publication_start
+from utils.wokker_notification_contract import (
+    DESTINATION, Event, Kind, LiveAccess, claim_recipient, eligible, event_enabled, restaurant_ref,
+)
+
+WORK_HINT = "work_event"
+_PILOT = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{2,31}")
+_SCHEDULE = re.compile(r"pub:([0-9a-f]{64}):([0-9]{4}-[0-9]{2}-[0-9]{2}):([1-9][0-9]{0,9})")
+_ORDER = re.compile(r"order:([1-9][0-9]{0,18}):([a-f0-9]{64})")
+_ACTIONABLE = {Kind.SCHEDULE_PUBLISHED, Kind.ORDER_SUBMITTED}
+_MAX_BIGINT = 9223372036854775807
+
+
+def enabled():
+    return os.getenv("WOKKER_WORK_PUSH_ENABLED") == "1" and bool(pilots())
+
+
+def pilots():
+    return {value for raw in os.getenv("WOKKER_WORK_PUSH_LOGINS", "").split(",")
+            if _PILOT.fullmatch(value := raw.strip())}
+
+
+def can_subscribe(account):
+    return bool(_staff_account(account) and account.get("login") in pilots())
+
+
+def _load_scope(cur, event, account):
+    """Re-read only information necessary for authorization of this exact source."""
+    if not event_enabled(event.kind) or event.kind not in _ACTIONABLE or not can_subscribe(account):
+        return None
+    position = " ".join((account.get("position") or "").casefold().split())
+    if position == "аудитор":
+        return None
+    role = role_for(position, account.get("is_super_admin") is True)
+    who, primary, point = account["user_id"], account.get("restaurant_key"), event.restaurant_key
+    state = LiveAccess(active_staff=True, role=role.value, primary_restaurant=primary)
+    if event.kind == Kind.SCHEDULE_PUBLISHED:
+        ident, start = _SCHEDULE.fullmatch(event.occurrence), publication_start()
+        if not ident or not start or primary != point or ident[1] != restaurant_ref(point):
+            return None
+        try:
+            day = date.fromisoformat(ident[2])
+        except ValueError:
+            return None
+        if day < start or int(ident[3]) >= 2**31:
+            return None
+        cur.execute(f"""SELECT (SELECT max(p.revision) FROM schedule_day_publications p
+                                WHERE p.restaurant_key=r.key AND p.work_date=%s) AS revision
+                         FROM restaurants r WHERE r.key=%s AND {_RESTAURANT_ACTIVE}
+                         AND %s >= (CURRENT_TIMESTAMP AT TIME ZONE 'Europe/Moscow')::date""",
+                    (day, point, day))
+        published = cur.fetchone()
+        if not published or published["revision"] != int(ident[3]) or not home_access(account).get("directory"):
+            return None
+        if role is Role.MANAGER:
+            cur.execute("""SELECT user_id, position, is_super_admin FROM users
+                            WHERE restaurant_key=%s AND login IS NOT NULL AND COALESCE(is_fired,FALSE)=FALSE""", (point,))
+            assigned = [row["user_id"] for row in cur.fetchall()
+                        if role_for(row["position"], row["is_super_admin"] is True) is Role.MANAGER]
+            # An ambiguous shift-manager mapping is not permission to broadcast.
+            return LiveAccess(active_staff=True, role=role.value, primary_restaurant=primary,
+                              assigned_shift_manager=assigned == [who])
+        return LiveAccess(active_staff=True, role=role.value, primary_restaurant=primary,
+                          can_read_personal_schedule=True)
+    if event.kind == Kind.ORDER_SUBMITTED:
+        ident = _ORDER.fullmatch(event.occurrence)
+        if not ident or int(ident[1]) > _MAX_BIGINT or ident[2] != restaurant_ref(point) or queue_reader(account) is not Role.TERRITORY:
+            return None
+        cur.execute(f"""SELECT 1 FROM procurement_orders o JOIN restaurants r ON r.key=o.restaurant_key
+                       WHERE o.batch_id=%s AND o.restaurant_key=%s AND o.cancelled_at IS NULL
+                         AND COALESCE(o.created_by_territory,FALSE)=FALSE AND r.territory_manager_id=%s
+                         AND {_RESTAURANT_ACTIVE}""", (int(ident[1]), point, who))
+        return LiveAccess(active_staff=True, role=role.value, primary_restaurant=primary,
+                          manages_source_order_restaurant=cur.fetchone() is not None)
+    return None
+
+
+def authorize(cur, event, account):
+    scope = _load_scope(cur, event, account)
+    return scope is not None and eligible(event, scope)
+
+
+def _event(row):
+    try:
+        return Event(Kind(row["kind"]), row["occurrence"], row["restaurant_key"])
+    except (ValueError, TypeError, KeyError):
+        return None
+
+
+def read_latest(session_key, uid, event_id=None):
+    """Only a currently eligible, claimed work event for this registered session."""
+    with get_conn() as db, db.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("""SELECT u.* FROM wokker_native_push_devices d
+                       JOIN web_sessions s ON s.token=d.session_key
+                       JOIN users u ON u.user_id=s.user_id
+                       WHERE d.session_key=%s AND u.user_id=%s AND d.work_consent AND d.expires_at>now()""",
+                    (session_key, uid))
+        account = cur.fetchone()
+        if not enabled() or not can_subscribe(account):
+            return None
+        cur.execute("""SELECT o.kind,o.occurrence,o.restaurant_key
+                         FROM wokker_notification_recipient_claims c
+                         JOIN wokker_notification_outbox o ON o.id=c.outbox_id
+                         WHERE c.user_id=%s AND c.claimed_at>now()-interval '2 days'
+                           AND (%s::bigint IS NULL OR o.id=%s::bigint)
+                         ORDER BY c.claimed_at DESC,o.id DESC LIMIT 20""", (uid,event_id,event_id))
+        for row in cur.fetchall():
+            event = _event(row)
+            if event and authorize(cur, event, account):
+                return DESTINATION[event.kind]
+    return None
+
+
+def extract_fixture_batch(limit=10):
+    """Claim a bounded test batch after live checks. No provider call in this transaction."""
+    if not enabled():
+        return []
+    if type(limit) is not int or not 1 <= limit <= 20:
+        raise ValueError("Invalid batch size")
+    claims = []
+    with get_conn() as db, db.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("""SELECT o.id,o.kind,o.occurrence,o.restaurant_key,d.session_key,u.user_id
+                         FROM wokker_notification_outbox o CROSS JOIN wokker_native_push_devices d
+                         JOIN web_sessions s ON s.token=d.session_key
+                         JOIN users u ON u.user_id=s.user_id
+                         WHERE o.created_at>now()-interval '2 days' AND d.work_consent AND d.expires_at>now()
+                           AND u.login=ANY(%s) AND COALESCE(u.is_fired,FALSE)=FALSE
+                           AND NOT EXISTS (SELECT 1 FROM wokker_notification_recipient_claims c
+                                            WHERE c.outbox_id=o.id AND c.user_id=u.user_id)
+                         ORDER BY o.id,d.session_key LIMIT %s""", (sorted(pilots()), limit))
+        for row in cur.fetchall():
+            event = _event(row)
+            if not event:
+                continue
+            cur.execute("""SELECT u.*,d.provider_token FROM users u JOIN web_sessions s ON s.user_id=u.user_id
+                            JOIN wokker_native_push_devices d ON d.session_key=s.token
+                            WHERE d.session_key=%s AND u.user_id=%s AND d.work_consent AND d.expires_at>now()
+                            FOR SHARE OF d,s,u""", (row["session_key"], row["user_id"]))
+            account = cur.fetchone()
+            if account and authorize(cur,event,account) and claim_recipient(cur,row["id"],row["user_id"]):
+                claims.append((row["session_key"],row["user_id"],row["id"],account["provider_token"]))
+    return claims
+
+
+def dispatch_fixture(send, *, batch=extract_fixture_batch, lookup=read_latest):
+    """Only called by an explicit fixture; no scheduled sender."""
+    if not enabled():
+        return 0
+    count = 0
+    for session_key, uid, event_id, token in batch():
+        if lookup(session_key, uid, event_id) is not None:
+            send(token, {"kind": WORK_HINT})
+            count += 1
+    return count

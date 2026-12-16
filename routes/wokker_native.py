@@ -23,6 +23,7 @@ from routes.wokker_native_control import control_access, serve_control
 from routes.wokker_native_home import home_access, read_directory, read_news
 from routes.wokker_native_team import team_allowed, read_team
 from routes import wokker_native_push as release_push
+from routes import wokker_work_notifications as work_push
 from routes.wokker_native_update import UPDATE_SLOTS, serve_update
 from routes.wokker_native_orders import manager_position, queue_reader, serve_order
 from utils.auth_helpers import _sync_delete_session, _sync_get_session_user, _sync_get_user
@@ -336,9 +337,27 @@ async def _update_push(request):
     return _json({"ok": True}) if saved else _json({"error": "registration_conflict"}, 409)
 
 
+async def _work_push_status(request):
+    secret = _secret(request)
+    if secret is None or not work_push.enabled():
+        return _json({"error": "work_push_unavailable"}, 404)
+    key = _request_key(request, secret)
+    account = await _native_user(request, secret)
+    if key is None or account is None:
+        return _json({"error": "unauthorized"}, 401)
+    if not work_push.can_subscribe(account):
+        return _json({"error": "forbidden"}, 403)
+    try:
+        target = await _run(work_push.read_latest, key, account["user_id"])
+    except DatabaseError:
+        return _json({"error": "work_push_unavailable"}, 503)
+    return _json({"target": target})
+
+
 def register_wokker_native(app):
     app[UPDATE_SLOTS] = asyncio.Semaphore(2)
     app.router.add_get(PREFIX+"/updates/push", _update_push, allow_head=False)
+    app.router.add_get(PREFIX+"/updates/push/work", _work_push_status, allow_head=False)
     app.router.add_post(PREFIX+"/updates/push", _update_push)
     app.router.add_delete(PREFIX+"/updates/push", _update_push)
     app.router.add_get(PREFIX+"/updates/latest", _update, allow_head=False)

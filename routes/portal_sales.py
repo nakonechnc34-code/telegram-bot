@@ -46,7 +46,7 @@ def sales_allowed(user):
     # does not enable this pilot. An owner uses the existing owner exception.
     if role != Role.OWNER and not _explicit_permission(user, "sales_access"):
         return False
-    # Never call the network reader if the legacy scope would miss a pilot TU.
+    # Keep requiring the existing Sales identity for a territorial manager.
     return role != Role.TERRITORY or _is_tu(user)
 
 
@@ -83,7 +83,7 @@ def validate_overview(body):
 
 async def _mobile_restaurants(request, user):
     async with db.get_pool(request.app).acquire() as conn:
-        keys = await _sales_restaurant_scope(request, conn, user=user, active_only=True)
+        keys = await _sales_restaurant_scope(request, conn, user=user, active_only=True, portal_read=True)
         rows = await conn.fetch("SELECT key,name FROM restaurants WHERE key=ANY($1::text[]) ORDER BY name,key", keys)
     return response({"restaurants": [dict(row) for row in rows]}, 200)
 
@@ -91,7 +91,7 @@ async def _mobile_restaurants(request, user):
 async def _mobile_report(request, user):
     operation = request.match_info["operation"]
     if operation == "rating":
-        allowed = await _sales_restaurant_scope(request, user=user, active_only=True)
+        allowed = await _sales_restaurant_scope(request, user=user, active_only=True, portal_read=True)
         result = await board(request, allowed)
     else:
         if request.content_type != "application/json" or not 0 < (request.content_length or 0) <= 8192:

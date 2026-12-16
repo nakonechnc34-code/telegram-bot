@@ -23,6 +23,7 @@ from routes.wokker_native_control import control_access, serve_control
 from routes.wokker_native_home import home_access, read_directory, read_news
 from routes.wokker_native_team import team_allowed, read_team
 from routes import wokker_native_push as release_push
+from routes import wokker_native_manual_news_pilot as manual_news_pilot
 from routes import wokker_work_notifications as work_push
 from routes.wokker_native_update import UPDATE_SLOTS, serve_update
 from routes.wokker_native_orders import manager_position, queue_reader, serve_order
@@ -339,13 +340,15 @@ async def _update_push(request):
 
 async def _work_push_status(request):
     secret = _secret(request)
-    if secret is None or not work_push.enabled():
+    manual_scope = manual_news_pilot.scope_from_env()
+    if secret is None or (not work_push.enabled() and manual_scope is None):
         return _json({"error": "work_push_unavailable"}, 404)
     key = _request_key(request, secret)
     account = await _native_user(request, secret)
     if key is None or account is None:
         return _json({"error": "unauthorized"}, 401)
-    if not work_push.can_subscribe(account):
+    manual_access = manual_news_pilot.can_open(manual_scope, account)
+    if not manual_access and not (work_push.enabled() and work_push.can_subscribe(account)):
         return _json({"error": "forbidden"}, 403)
     notice_id = None
     if request.method == "POST":
@@ -360,7 +363,10 @@ async def _work_push_status(request):
         except (ValueError, UnicodeError, RecursionError):
             return _json({"error": "invalid_notice"}, 400)
     try:
-        notice = await _run(work_push.read_current, key, account["user_id"], notice_id)
+        if manual_access:
+            notice = await _run(manual_news_pilot.read_notice, manual_scope, key, account["user_id"], notice_id)
+        else:
+            notice = await _run(work_push.read_current, key, account["user_id"], notice_id)
     except DatabaseError:
         return _json({"error": "work_push_unavailable"}, 503)
     return _json({"notice": notice})

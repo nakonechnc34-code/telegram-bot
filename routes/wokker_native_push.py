@@ -30,6 +30,10 @@ def registration(body):
 def register(key, uid, expires, token, installed, work_consent=False):
     digest = hashlib.sha256(token.encode("ascii")).hexdigest()
     with get_conn() as conn, conn.cursor() as cur:
+        # Serialize enrollment with a manual single-owner receipt targeting read.
+        cur.execute("SELECT user_id FROM users WHERE user_id=%s FOR UPDATE", (uid,))
+        if cur.fetchone() is None:
+            return False
         # The session lock serializes registration with logout and another registration.
         cur.execute(
             "SELECT 1 FROM web_sessions WHERE token = %s AND user_id = %s FOR UPDATE",

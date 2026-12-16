@@ -1,0 +1,36 @@
+name: Wokker owner-only manual News notification
+on:
+  pull_request:
+    paths:
+      - 'routes/wokker_native_manual_news_pilot.py'
+      - 'routes/wokker_native.py'
+      - 'routes/wokker_native_push.py'
+      - 'utils/wokker_manual_news_pilot_once.py'
+      - 'tests/test_wokker_native_manual_news_pilot*.py'
+      - '.github/workflows/wokker-manual-news-pilot-contract.yml'
+permissions:
+  contents: read
+jobs:
+  synthetic-owner-and-postgres:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: wokker_manual_news_ci
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U ci -d wokker_manual_news_ci" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      ENV: test
+      ADMIN_PASSWORD: ci-only-not-used-for-login
+      WOKKER_MANUAL_NEWS_CI_DSN: postgresql://ci:ci@127.0.0.1:5432/wokker_manual_news_ci
+      DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/wokker_manual_news_ci
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt pytest
+      - run: python -m pytest tests/test_wokker_native_manual_news_pilot*.py tests/test_wokker_native_push.py tests/test_wokker_fcm_transport.py -q

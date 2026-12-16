@@ -506,7 +506,7 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         lookup('Сегодня к 15:20 МСК')
         snapshot('android-360-tu-01-home')
         remote='/sdcard/tu-design.mp4'
-        rec=sp.Popen([adb,'shell','screenrecord','--size','360x800','--bit-rate','4000000','--time-limit','52',remote],
+        rec=sp.Popen([adb,'shell','screenrecord','--size','360x800','--bit-rate','4000000','--time-limit','80',remote],
                      stdout=sp.DEVNULL,stderr=sp.PIPE)
         try:
             time.sleep(.8)
@@ -528,7 +528,7 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
             tap('Проверить обновления');lookup('Доступно обновление',wait_seconds=15)
             snapshot('android-360-tu-09-profile-update')
         finally:
-            err=rec.communicate(timeout=58)[1]
+            err=rec.communicate(timeout=88)[1]
             assert rec.returncode==0, err
             sp.check_call([adb,'pull',remote,os.path.join(folder,'android-360-tu-motion.mp4')],timeout=20)
             shell('rm','-f',remote)

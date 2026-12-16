@@ -4,15 +4,20 @@ CREATE TABLE wokker_notification_outbox (
     kind text NOT NULL CHECK (kind IN
       ('android.release','schedule.published','order.submitted','news.published','medbook.expired')),
     occurrence text NOT NULL CHECK (occurrence ~ '^[A-Za-z0-9._:-]{1,120}$'),
-    restaurant_id bigint CHECK (restaurant_id > 0),
+    restaurant_key text CHECK (length(restaurant_key) BETWEEN 1 AND 200),
     created_at timestamptz NOT NULL DEFAULT now(),
     UNIQUE (kind, occurrence),
-    CHECK (kind NOT IN ('schedule.published','order.submitted') OR restaurant_id IS NOT NULL),
-    CHECK (kind NOT IN ('android.release','medbook.expired') OR restaurant_id IS NULL)
+    CHECK (kind NOT IN ('schedule.published','order.submitted') OR restaurant_key IS NOT NULL),
+    CHECK (kind NOT IN ('android.release','medbook.expired') OR restaurant_key IS NULL)
 );
 CREATE TABLE wokker_notification_recipient_claims (
     outbox_id bigint NOT NULL REFERENCES wokker_notification_outbox(id) ON DELETE CASCADE,
     user_id bigint NOT NULL,
     claimed_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (outbox_id, user_id)
+);
+CREATE TABLE wokker_notification_medbook_state (
+    opaque_ref char(64) PRIMARY KEY CHECK (opaque_ref ~ '^[a-f0-9]{64}$'),
+    expired boolean NOT NULL,
+    generation integer NOT NULL DEFAULT 0 CHECK (generation >= 0)
 );

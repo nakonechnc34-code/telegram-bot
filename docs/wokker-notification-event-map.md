@@ -1,4 +1,4 @@
-# Internal event boundaries (draft, no producers/sender activated)
+# Internal event boundaries (draft, no source enabled or sender wired)
 
 Authoritative trigger and stable occurrence identity for each category:
 
@@ -10,7 +10,13 @@ Authoritative trigger and stable occurrence identity for each category:
 | News | A genuinely published insert or draft→published change in `routes/content.py`, or actual lazy publication in `routes/core.py:_auto_publish_scheduled` | News ID only; active currently entitled audience, with any restaurant restrictions rechecked just like the normal feed. Lazy publication cannot promise a time of delivery. |
 | Medical book | An actual transition to exact expired issue state, from `routes/medbooks.py:_read_medbook_refs` and existing issue rules, no generic invalid state | Opaque episode key scoped internally to the record and expiration instance. Preserve current UTC date/valid-on-expiration semantics. Only active HR with existing medical-book access. No name or medical content on lock screen. |
 
-The supplied outbox SQL and tests do not activate any source. A source must
+The supplied outbox SQL is operator-applied only, and none of its source flags are set.
+Schedule (`WOKKER_NOTIFICATION_OUTBOX_SCHEDULE`), Orders (`..._ORDERS`) and News
+(`..._NEWS`) contain transactional staging hooks. Medical books (`..._MEDBOOKS`) has
+an internal, bounded scanner entry point but no scheduler. Its first snapshot is a
+silent baseline; only subsequent false→true expired transitions are staged. The
+episode reference key is HMAC-derived with an operator-held 256-bit secret, not an
+employee ID. There is no active outbox consumer for these producers. A source must
 enqueue in the same commit, never from an HTTP view or a draft-save call.
 Dispatch must re-resolve domain object, current audience, device opt-in and
 role before a stable per-account claim; transport has no authority to open
@@ -19,7 +25,7 @@ sensitive data in payload, lock screen or transport logs. No iPhone transport
 yet: a future iPhone PWA subscription should be a separate provider adapter to
 the same policy/outbox, with device-specific capability checks.
 
-Before wiring Schedule/Orders/News/Medbooks, prove each repository trigger,
+Before enabling Schedule/Orders/News/Medbooks, prove each repository trigger,
 disabled modules' behavior, dedup/rollback with real PostgreSQL, exact audience
 including lost access, and local navigation to a currently authorized section.
 Local selector fixtures are not a production audience lookup.

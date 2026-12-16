@@ -2,6 +2,8 @@
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from io import BytesIO
+
+from utils.wokker_notification_contract import Event, Kind, event_enabled, enqueue_async_if_enabled, restaurant_ref
 import hashlib
 import json
 from uuid import uuid4
@@ -1121,6 +1123,9 @@ async def operation(conn, actor, action, body, *, from_portal=False):
         if not inserted:
             raise conflict("Заказ на эту дату уже передан.")
         await conn.execute("UPDATE procurement_batches SET revision=revision+1 WHERE id=$1",record["id"])
+        if event_enabled(Kind.ORDER_SUBMITTED):
+            await enqueue_async_if_enabled(conn,Event(Kind.ORDER_SUBMITTED,
+                f"order:{record['id']}:{restaurant_ref(key)}",key))
         return {"submitted":True}
 
     record=await batch(conn,territory_id,supplier,day,batch_id=bid,

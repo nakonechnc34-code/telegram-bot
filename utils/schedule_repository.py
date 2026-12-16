@@ -3,6 +3,8 @@
 The database rechecks actor and restaurant ownership on every operation.
 No writes to attendance, employee records, or Sales.
 """
+
+from utils.wokker_notification_contract import Event, Kind, event_enabled, enqueue_if_enabled, restaurant_ref
 from datetime import date, timedelta
 from psycopg2.extras import RealDictCursor, Json
 from db import get_conn
@@ -213,7 +215,7 @@ def save_day(actor_id, key, day, expected_revision, shifts, visible_before=None)
 
 
 def publish_day(actor_id, key, day, expected_revision):
-    """Snapshot an explicit draft revision. Do not send notifications."""
+    """Snapshot an explicit draft revision; optional inactive-by-default outbox only."""
     _validate_date(day)
     if type(expected_revision) is not int or not 1 <= expected_revision < 2**31:
         raise ScheduleInvalid("Некорректная версия расписания")
@@ -235,4 +237,8 @@ def publish_day(actor_id, key, day, expected_revision):
                        VALUES (%s,%s,%s,%s,%s)
                        ON CONFLICT(restaurant_key,work_date,revision) DO NOTHING
                        RETURNING revision""", (key,day,expected_revision,Json(draft["shifts"]),actor_id))
-        return {"revision":expected_revision,"published":cur.fetchone() is not None}
+        published=cur.fetchone() is not None
+        if published and event_enabled(Kind.SCHEDULE_PUBLISHED):
+            enqueue_if_enabled(cur,Event(Kind.SCHEDULE_PUBLISHED,
+                f"pub:{restaurant_ref(key)}:{day.isoformat()}:{expected_revision}",key))
+        return {"revision":expected_revision,"published":published}

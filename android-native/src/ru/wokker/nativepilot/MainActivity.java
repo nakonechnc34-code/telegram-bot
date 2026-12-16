@@ -756,7 +756,7 @@ public final class MainActivity extends Activity {
     }
     private void renderPortal(){
         WokkerHome design=new WokkerHome(this);
-        ScrollView scroll=new ScrollView(this);scroll.setBackgroundColor(WokkerHome.PAPER);scroll.setFillViewport(true);
+        ScrollView scroll=new ScrollView(this);scroll.setBackgroundColor(territoryPresentation()?WorkspaceStyle.PAPER:WokkerHome.PAPER);scroll.setFillViewport(true);
         LinearLayout body=col();body.setPadding(dp(16),dp(12),dp(16),dp(80));scroll.addView(body);
         body.setFocusableInTouchMode(true);body.requestFocus();
         if(busy){
@@ -796,13 +796,23 @@ public final class MainActivity extends Activity {
                 long now=SystemClock.elapsedRealtime();
                 String signature=reportCacheKey(NativeHttp.Route.OVERVIEW,day,homeOverviewInput(day));
                 SalesReadCache.Entry<JSONObject> preview=grant&&homePermit!=null?reports.get(signature,now):null;
-                design.main(body,homePermit,grant,latestNews,preview==null?null:preview.value,
-                    preview==null&&signature.equals(warmingHomeOverview),homeOverviewFailed,
-                    preview!=null&&now-preview.at>=REFRESH_MAX_AGE_MS,()->{
-                        if(!grant||!active())return;
-                        sales=true;tab=0;loadReport();
-                    },ordersPermit?this::openOrders:null,medbooksPermit?this::openMedbooks:null,
-                    teamPermit?this::openTeam:null,controlPermit?this::openControl:null,ownerOrders);
+                Runnable openSales=()->{
+                    if(!grant||!active())return;
+                    sales=true;tab=0;loadReport();
+                };
+                if(territoryPresentation()){
+                    new TerritoryHome(this).draw(body,homePermit,latestNews,preview==null?null:preview.value,
+                        preview==null&&signature.equals(warmingHomeOverview),homeOverviewFailed,
+                        preview!=null&&now-preview.at>=REFRESH_MAX_AGE_MS,grant?openSales:null,
+                        ordersPermit?this::openOrders:null,medbooksPermit?this::openMedbooks:null,
+                        teamPermit?this::openTeam:null,controlPermit?this::openControl:null);
+                }else{
+                    design.main(body,homePermit,grant,latestNews,preview==null?null:preview.value,
+                        preview==null&&signature.equals(warmingHomeOverview),homeOverviewFailed,
+                        preview!=null&&now-preview.at>=REFRESH_MAX_AGE_MS,openSales,
+                        ordersPermit?this::openOrders:null,medbooksPermit?this::openMedbooks:null,
+                        teamPermit?this::openTeam:null,controlPermit?this::openControl:null,ownerOrders);
+                }
         }
         if(!status.isEmpty()){
             label(body,status,13,9,false);

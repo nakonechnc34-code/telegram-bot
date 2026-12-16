@@ -1026,12 +1026,15 @@ public final class MainActivity extends Activity {
             onError.accept(Math.max(0,http));
         });
     }
+    private boolean territoryPresentation(){
+        return WorkspaceStyle.value(homePermit,"position").toLowerCase(java.util.Locale.ROOT).contains("территориальный");
+    }
     private void openOrders(){
         if(!ordersPermit||!active()||busy||sales||ordersScreen!=null)return;
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         ordersScreen=new OrdersScreen(this,this::callOrders,()->{
             ordersScreen=null;homeTab=0;workspace();
-        },ownerOrders);
+        },ownerOrders,territoryPresentation());
         ordersScreen.start();
     }
     private void callOrders(NativeHttp.Route route,JSONObject args,OrdersScreen.Result ok,

@@ -28,6 +28,7 @@ final class OrdersScreen {
     private final Connector server;
     private final Runnable leave;
     private final boolean ownerView;
+    private final TerritorialOrders territorial;
     private boolean assigned;
     private JSONArray restaurants=new JSONArray(), history=new JSONArray();
     private LocalDate today;
@@ -43,8 +44,9 @@ final class OrdersScreen {
     private final HashMap<String,String> suffixes=new HashMap<>();
     private int visibleLimit=40;
 
-    OrdersScreen(MainActivity ui,Connector server,Runnable leave,boolean ownerView) {
+    OrdersScreen(MainActivity ui,Connector server,Runnable leave,boolean ownerView,boolean territoryPresentation) {
         this.ui=ui;this.server=server;this.leave=leave;this.ownerView=ownerView;
+        territorial=ownerView&&territoryPresentation?new TerritorialOrders(ui,this::back,()->loadOwnerQueue(0)):null;
     }
     void start(){
         display();
@@ -61,7 +63,8 @@ final class OrdersScreen {
         });
     }
     boolean back(){
-        if(busy)return true;
+        if(territorial!=null&&territorial.closeDetail())return true;
+        if(busy&&territorial==null)return true;
         if(form!=null){
             if(!readOnly&&!amounts.isEmpty()){
                 dialog("Выйти из бланка?", "Введённые количества не сохранены.",
@@ -266,6 +269,12 @@ final class OrdersScreen {
         b.setOnClickListener(v->onClick.run());b.setEnabled(!busy);b.setAlpha(busy?.55f:1f);return b;
     }
     private void display(){
+        if(territorial!=null){
+            final Integer offset=next;
+            territorial.render(history,busy,initialized,assigned,error,offset,()->{
+                if(offset!=null)loadOwnerQueue(offset);
+            });return;
+        }
         LinearLayout root=box();root.setBackgroundColor(PAPER);
         LinearLayout brand=horizontal();brand.setPadding(dp(16),dp(6),dp(16),dp(5));
         brand.addView(text("W | ",21,RED,true));TextView head=text("Заказы",21,INK,true);

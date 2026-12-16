@@ -125,4 +125,15 @@ jobs:
       - name: Verify consent, system installer, and retained synthetic login
         env:
           NATIVE_CI_DIRECT_UPDATE: '1'
+          NATIVE_CI_VISUAL_DIR: ${{ runner.temp }}/native-tu-design
         run: bash android-native/emulator-smoke.sh
+      - name: Save synthetic territorial design frames (no APK)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-tu-synthetic-design
+          path: |
+            ${{ runner.temp }}/native-tu-design/*.png
+            ${{ runner.temp }}/native-tu-design/*.mp4
+          retention-days: 7
+          if-no-files-found: error

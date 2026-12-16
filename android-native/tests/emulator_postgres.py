@@ -94,6 +94,22 @@ async def open_database(app):
             (7,'BETAMED','dem07',%s,'Сотрудник',FALSE,FALSE,'{}','b');
             INSERT INTO medbook_doctors(name,required,validity_months)
             VALUES ('Синтетический осмотр',TRUE,12)""", (pw,pw,pw))
+        cur.execute("""UPDATE restaurants SET org='fixture/123456', address='Синтетический адрес, 1',
+                        hours='10:00 – 22:00', phone='+7 (000) 000-01-01' WHERE key='a';
+            INSERT INTO procurement_suppliers(name,items) VALUES
+                ('Поставщик ТУ','[]'::jsonb),('Чужая партия ТУ','[]'::jsonb);
+            WITH batches AS (
+                INSERT INTO procurement_batches(territory_id,supplier_id,delivery_date,catalog)
+                    SELECT 1,id,%s,items FROM procurement_suppliers
+                     WHERE name IN ('Поставщик ТУ','Чужая партия ТУ')
+                RETURNING id,supplier_id,delivery_date
+            )
+            INSERT INTO procurement_orders(batch_id,supplier_id,delivery_date,restaurant_key,restaurant_name,submitted_by,original)
+                SELECT b.id,b.supplier_id,b.delivery_date,
+                       CASE WHEN s.name='Поставщик ТУ' THEN 'a' ELSE 'b' END,
+                       CASE WHEN s.name='Поставщик ТУ' THEN 'Точка А' ELSE 'Точка Б' END,
+                       1,'{}'::jsonb
+                  FROM batches b JOIN procurement_suppliers s ON b.supplier_id=s.id""", (today,))
         cur.execute("""INSERT INTO control_templates(id,title,created_by) VALUES
             (9001,'Тестовое качество',3);
             INSERT INTO control_template_versions(id,template_id,version,definition) VALUES

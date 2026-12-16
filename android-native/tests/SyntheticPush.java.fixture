@@ -7,8 +7,10 @@ import android.content.Intent;
 /** Present only in the signed isolated CI fixture. Requires shell DUMP permission. */
 public final class SyntheticPush extends BroadcastReceiver {
     @Override public void onReceive(Context host,Intent delivered){
-        if(!"ru.wokker.nativepilot.CI_RELEASE".equals(delivered.getAction()))return;
-        ReleaseNotificationCard.show(host,ReleaseNotificationActivity.class);
+        if("ru.wokker.nativepilot.CI_RELEASE".equals(delivered.getAction()))
+            ReleaseNotificationCard.show(host,ReleaseNotificationActivity.class);
+        else if("ru.wokker.nativepilot.CI_WORK".equals(delivered.getAction()))
+            ReleaseNotificationCard.showWork(host,WorkNotificationActivity.class);
     }
 }
 

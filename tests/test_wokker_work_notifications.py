@@ -49,3 +49,36 @@ def test_fixture_rechecks_current_event_after_claim_before_transmitting(monkeypa
     monkeypatch.setenv("WOKKER_WORK_PUSH_ENABLED","1")
     assert work.dispatch_fixture(sender,batch=lambda:data,lookup=lookup)==1
     assert sent==[("token-a",{"kind":"work_event"})]
+
+
+def test_current_news_scope_and_hr_only_open_medbook(monkeypatch):
+    from routes import medbooks
+    monkeypatch.setenv("WOKKER_WORK_PUSH_LOGINS","fixture01")
+    monkeypatch.setenv("WOKKER_NOTIFICATION_OUTBOX_NEWS","1")
+    monkeypatch.setenv("WOKKER_NOTIFICATION_OUTBOX_MEDBOOKS","1")
+    monkeypatch.setattr(work,"home_access",lambda _account: {"news":True})
+    monkeypatch.setattr(work,"medbook_capability",lambda user: "network_read")
+    monkeypatch.setattr(work,"_sync_user_has_perm",lambda user, action: user.get("grant",False))
+    monkeypatch.setattr(medbooks,"_read_medbook_refs",lambda cur: ([],[],[]))
+    monkeypatch.setattr(medbooks,"medbook_issue_reasons",lambda book,*_: book["reasons"])
+    account={"login":"fixture01","user_id":21,"position":"HR","restaurant_key":"point-a","grant":True}
+    news=Event(Kind.NEWS_PUBLISHED,"news:51","point-a")
+    f=Fixture([{"found":1}])
+    assert work.authorize(f,news,account) and f.checked==[(51,"point-a","point-a")]
+    assert not work.authorize(Fixture([None]),news,account)
+    assert not work.authorize(Fixture([{"found":1}]),news,dict(account,restaurant_key="point-b"))
+    overdue=Event(Kind.MEDBOOK_EXPIRED,"episode:"+ "c"*64 +":1")
+    assert not work.authorize(Fixture([]),overdue,dict(account,is_super_admin=True))
+    assert not work.authorize(Fixture([]),overdue,dict(account,grant=False))
+    person={"position":"Повар","medbook":{"reasons":["expired"]},"citizenship_id":None}
+    assert work.authorize(Fixture([person]),overdue,account)
+    assert not work.authorize(Fixture([dict(person,medbook={"reasons":["invalid_date"]})]),overdue,account)
+    assert not work.authorize(Fixture([dict(person,position="Тайный гость")]),overdue,account)
+
+
+def test_schedule_projection_only_current_staff_members_own_saved_shift():
+    event=Event(Kind.SCHEDULE_PUBLISHED,f"pub:{restaurant_ref('point-a')}:2026-12-20:2","point-a")
+    fake=Fixture([[{"start":480,"end":900},{"start":-1,"end":880}]])
+    notice=work._projection(fake,event,21,"123")
+    assert notice == {"target":"personal_schedule","notice":"123","day":"2026-12-20","shifts":[[480,900]]}
+    assert fake.checked[0][-1]==21

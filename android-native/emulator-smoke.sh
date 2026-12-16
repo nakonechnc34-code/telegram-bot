@@ -82,9 +82,10 @@ XML
   # Do not expose a synthetic receiver outside the disposable signed loopback fixture.
   mock_dir="$w/fixture-app/src/ru/wokker/nativepilot"
   cp "$source_dir/tests/SyntheticPush.java.fixture" "$mock_dir/SyntheticPush.java"
-  cp "$source_dir/fcm-production/src/main/java/ru/wokker/nativepilot/ReleaseNotificationActivity.java" "$mock_dir/"
+  cp "$source_dir/fcm-production/src/main/java/ru/wokker/nativepilot/"{ReleaseNotificationActivity,WorkNotificationActivity}.java "$mock_dir/"
   sed -i -e '/<application /i <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>' \
     -e '/<activity /i <receiver android:name=".SyntheticPush" android:exported="true" android:permission="android.permission.DUMP"/>' \
+    -e '/<activity /i <activity android:name=".WorkNotificationActivity" android:exported="false" android:noHistory="true" android:theme="@android:style/Theme.NoDisplay"/>' \
     -e '/<activity /i <activity android:name=".ReleaseNotificationActivity" android:exported="false" android:noHistory="true" android:theme="@android:style/Theme.NoDisplay"/>' \
     "$w/fixture-app/AndroidManifest.xml"
   export WOKKER_ANDROID_PILOT_UPDATE_ORIGIN=https://localhost:39148

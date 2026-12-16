@@ -1323,7 +1323,10 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False):
     tap('Ещё'); tap('Вернуться на портал'); sign_out()
     if not real:
         daily('empty')
-        sign_in('fixture12'); tap('Sales'); lookup('0,00 ₽'); lookup('0'); lookup('0%')
+        sign_in('fixture12'); tap('Sales')
+        # Cold overview may still show loading while cached/default reads settle.
+        # Keep the exact zero-data assertions; wait for the real snapshot.
+        lookup('0,00 ₽', wait_seconds=25); lookup('0'); lookup('0%')
         compact_summary('empty')
         snapshot('android-320-today-empty')
         shell('input','keyevent','4'); lookup('Разделы'); sign_out()

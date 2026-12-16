@@ -39,8 +39,14 @@ final class DirectUpdate {
     }
 
     static void check(Activity a, String bearer) {
+        check(a,bearer,()->true,null);
+    }
+
+    interface UpdateOffer { void show(int code,Runnable download); }
+
+    static void check(Activity a,String bearer,java.util.function.BooleanSupplier visible,UpdateOffer offer) {
         String origin = origin(a);
-        if (origin.isEmpty() || !NativeHttp.validToken(bearer)) return;
+        if (origin.isEmpty() || !NativeHttp.validToken(bearer) || !visible.getAsBoolean()) return;
         if (installing != null) { message(a, "Установщик Android уже открыт."); return; }
         work(a, () -> {
             JSONObject m;
@@ -58,13 +64,18 @@ final class DirectUpdate {
             int version = (Integer)v;
             long bytes = m.getLong("size");
             if (version <= version(a.getPackageManager().getPackageInfo(a.getPackageName(), 0))) {
-                tell(a, () -> message(a, "Установлена актуальная версия."));
+                tell(a, () -> {if(visible.getAsBoolean())message(a, "Установлена актуальная версия.");});
                 return;
             }
-            tell(a, () -> new AlertDialog.Builder(a).setTitle("Доступно обновление")
-                .setMessage("Скачать обновление Wokker (" + ((bytes + 1048575) / 1048576) + " МБ)?")
-                .setNegativeButton("Не сейчас", null)
-                .setPositiveButton("Скачать", (d,w) -> download(a, origin, bearer, version, bytes, hash)).show());
+            tell(a, () -> {
+                if(!visible.getAsBoolean())return;
+                Runnable transfer=()->{if(visible.getAsBoolean())download(a, origin, bearer, version, bytes, hash);};
+                if(offer!=null){offer.show(version,transfer);return;}
+                new AlertDialog.Builder(a).setTitle("Доступно обновление")
+                    .setMessage("Скачать обновление Wokker (" + ((bytes + 1048575) / 1048576) + " МБ)?")
+                    .setNegativeButton("Не сейчас", null)
+                    .setPositiveButton("Скачать", (d,w) -> transfer.run()).show();
+            });
         });
     }
 

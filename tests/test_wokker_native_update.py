@@ -7,6 +7,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from routes import wokker_native as native
+from routes import wokker_native_update as updater
 from utils.wokker_native_token import issue, session_key, TTL_SECONDS
 
 
@@ -36,7 +37,8 @@ def test_update_feed_reauthorizes_each_read_and_fails_closed(monkeypatch, tmp_pa
                 "size": len(apk_bytes), "sha256": hashlib.sha256(apk_bytes).hexdigest()}
     manifest_path = tmp_path / "latest.json"
     apk_path = tmp_path / "wokker-12.apk"
-    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    # A writable metadata file is never authoritative.
+    manifest_path.write_text(json.dumps({**manifest, "sha256": "0" * 64}), encoding="utf-8")
     apk_path.write_bytes(apk_bytes)
     monkeypatch.setenv("WOKKER_NATIVE_ANDROID_SESSION_SECRET", secret.hex())
     monkeypatch.setenv("WOKKER_NATIVE_ANDROID_ENABLED", "1")
@@ -44,6 +46,7 @@ def test_update_feed_reauthorizes_each_read_and_fails_closed(monkeypatch, tmp_pa
     monkeypatch.setenv("WOKKER_NATIVE_ANDROID_UPDATE_DIR", str(tmp_path))
     monkeypatch.delenv("WOKKER_NATIVE_ANDROID_UPDATE_ENABLED", raising=False)
     monkeypatch.delenv("WOKKER_NATIVE_ANDROID_UPDATE_LOGINS", raising=False)
+    monkeypatch.delenv("WOKKER_NATIVE_ANDROID_UPDATE_PIN", raising=False)
     path = native.PREFIX + "/updates"
 
     async def run():
@@ -64,6 +67,11 @@ def test_update_feed_reauthorizes_each_read_and_fails_closed(monkeypatch, tmp_pa
                 assert (await c.get(path + suffix, headers=employee_auth)).status == 403
             assert (await c.head(path + "/latest", headers=auth)).status == 405
             assert (await c.post(path + "/latest", headers=auth)).status == 405
+            assert (await c.get(path + "/latest", headers=auth)).status == 404
+            monkeypatch.setenv("WOKKER_NATIVE_ANDROID_UPDATE_PIN", "12:" + ("0" * 64))
+            assert (await c.get(path + "/latest", headers=auth)).status == 404
+            assert (await c.get(path + "/apk/12", headers=auth)).status == 404
+            monkeypatch.setenv("WOKKER_NATIVE_ANDROID_UPDATE_PIN", "12:" + manifest["sha256"])
             response = await c.get(path + "/latest", headers=auth)
             assert response.status == 200 and await response.json() == manifest
             assert response.headers["Cache-Control"] == "private, no-store"
@@ -80,6 +88,22 @@ def test_update_feed_reauthorizes_each_read_and_fails_closed(monkeypatch, tmp_pa
             accounts[41]["is_fired"] = True
             assert (await c.get(path + "/apk/12", headers=auth)).status == 401
             accounts[41]["is_fired"] = False
+            apk_path.write_bytes(b"x" * len(apk_bytes))
+            assert (await c.get(path + "/latest", headers=auth)).status == 404
+            assert (await c.get(path + "/apk/12", headers=auth)).status == 404
+            apk_path.write_bytes(apk_bytes)
+            read = updater._read_verified
+            def swap_after_verification(*args):
+                snapshot = read(*args)
+                apk_path.write_bytes(b"x" * len(apk_bytes))
+                return snapshot
+            with monkeypatch.context() as local:
+                local.setattr(updater, "_read_verified", swap_after_verification)
+                response = await c.get(path + "/apk/12", headers=auth)
+                assert response.status == 200 and await response.read() == apk_bytes
+            assert (await c.get(path + "/apk/12", headers=auth)).status == 404
+            apk_path.write_bytes(b"x" * (updater._MAX_APK + 1))
+            assert (await c.get(path + "/apk/12", headers=auth)).status == 404
             apk_path.write_bytes(b"wrong size")
             assert (await c.get(path + "/latest", headers=auth)).status == 404
             assert (await c.get(path + "/apk/12", headers=auth)).status == 404

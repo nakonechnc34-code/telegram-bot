@@ -26,6 +26,7 @@ jobs:
         options: --health-cmd "pg_isready -U ci -d wokker_work_ci" --health-interval 5s --health-timeout 5s --health-retries 10
     env:
       ENV: test
+      ADMIN_PASSWORD: ci-only-not-used-for-login
       WOKKER_WORK_CI_DSN: postgresql://ci:ci@127.0.0.1:5432/wokker_work_ci
       DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/wokker_work_ci
     steps:

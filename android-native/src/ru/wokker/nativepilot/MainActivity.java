@@ -449,10 +449,10 @@ public final class MainActivity extends Activity {
                         if(range==null||range.length()!=2)continue;
                         int start=range.optInt(0,-1),end=range.optInt(1,-1);
                         if(start<0||end<=start||end>2880)continue;
-                        message.append("\\n").append(shiftTime(start)).append(" — ").append(shiftTime(end));
+                        message.append("\n").append(shiftTime(start)).append(" — ").append(shiftTime(end));
                         included++;
                     }
-                    if(included==0)message.append("\\nУ тебя нет смен в этой публикации.");
+                    if(included==0)message.append("\nУ тебя нет смен в этой публикации.");
                     showSalesDialog(new AlertDialog.Builder(this).setTitle("Моё расписание")
                         .setMessage(message.toString()).setPositiveButton("Закрыть",null).create());
                     return;

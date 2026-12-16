@@ -43,6 +43,7 @@ class Fixture(BaseHTTPRequestHandler):
     directory_mode = 'full'
     slow_directory = False
     orders_enabled = False
+    territorial_design = False
     orders_submitted = False
     layout_role = False
     layout_gate = Event()
@@ -72,6 +73,13 @@ class Fixture(BaseHTTPRequestHandler):
             if server.daily_case == 'legacy':
                 self.send(200, {'name': 'Демо', 'role': 'owner', 'modules': ['sales']})
                 return
+            if server.territorial_design:
+                self.send(200, {'name':'Алексей К.', 'role':'territory_manager',
+                    'modules':['sales','orders_owner_read','control','team'],
+                    'home':{'tiles':['orders','control','team','schedule','standards'],
+                            'preview_tiles':['time','academy'], 'directory':True,'news':True,
+                            'position':'Территориальный управляющий'}})
+                return
             if server.layout_role:
                 self.send(200, {'name':'Демо', 'role':'owner', 'modules':['sales','orders_owner_read','control','team'],
                     'home':{'tiles':['orders','control','team','schedule','time','academy','standards'],
@@ -81,6 +89,30 @@ class Fixture(BaseHTTPRequestHandler):
                 'modules': ['sales','orders'] if server.orders_enabled else ['sales'], 'home': {
                 'tiles': ['orders','control','schedule','standards','team','admin'], 'preview_tiles':['time','academy'],
                 'directory': True, 'news': True, 'position': 'HR'}})
+        elif server.territorial_design and command == 'orders/owner_queue':
+            assert payload == {'offset':0}, payload
+            self.send(200, {'data':{'orders':[
+                {'name':'Лидер','date':'2026-12-17','status':'submitted','received':4,'missing_count':1},
+                {'name':'Лима','date':'2026-12-17','status':'approved','received':5,'missing_count':0},
+                {'name':'Овощи','date':'2026-12-17','status':'submitted','received':3,'missing_count':2},
+                {'name':'Мясо','date':'2026-12-16','status':'shared','received':5,'missing_count':0},
+            ], 'assigned':True,'next_offset':None}})
+        elif server.territorial_design and command == 'home/restaurants':
+            self.send(200, {'items':[
+                {'key':'a','name':'Северный','address':'Северная ул., 17','hours':'10:00 – 22:00','phone':'+7 (000) 000-01-01','map_org':'synthetic/123456'},
+                {'key':'b','name':'Парк','address':'Парковая ул., 9','hours':'09:00 – 22:00','phone':'+7 (000) 000-02-02'},
+                {'key':'c','name':'Центральный','address':'Центральная пл., 3','hours':'10:00 – 23:00'},
+                {'key':'d','name':'Речной','address':'Речная наб., 21'},
+                {'key':'e','name':'Южный','address':'Южный проспект, 14'},
+            ]})
+        elif server.territorial_design and command == 'team':
+            self.send(200, {'items':[
+                {'full_name':'Анна Л.','position':'Управляющий смены','restaurant_name':'Северный'},
+                {'full_name':'Илья К.','position':'Повар горячего цеха','restaurant_name':'Северный'},
+                {'full_name':'Ева С.','position':'Кассир','restaurant_name':'Северный'},
+                {'full_name':'Денис Т.','position':'Управляющий смены','restaurant_name':'Парк'},
+                {'full_name':'Антон Р.','position':'Повар холодного цеха','restaurant_name':'Парк'},
+            ], 'has_more':False})
         elif command.startswith('orders/') and server.orders_enabled:
             day = datetime.datetime.now(ZoneInfo('Europe/Moscow')).date().isoformat()
             action=command.split('/')[-1]
@@ -337,8 +369,9 @@ class Fixture(BaseHTTPRequestHandler):
             self.report(path, payload)
         elif path != 'login':
             self.report(path, payload)
-        elif payload == {'login': 'fixture12', 'password': 'testOnly42'}:
+        elif payload.get('login') in ('fixture12','fixture13') and payload.get('password')=='testOnly42' and set(payload)=={'login','password'}:
             server = type(self)
+            server.territorial_design = payload['login']=='fixture13'
             server.login_calls += 1
             if server.entry_hold and not server.entry_login_gate.wait(15):
                 self.send(503, {'error': 'fixture_gate_timed_out'})
@@ -349,8 +382,8 @@ class Fixture(BaseHTTPRequestHandler):
         else:
             self.send(401, {'error': 'invalid_credentials'})
 
-def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False):
-    viewport = 390 if normal_dock else 320
+def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_design=False):
+    viewport = 360 if tu_design else (390 if normal_dock else 320)
     def shell(*args):
         return sp.check_output([adb, 'shell', *args], timeout=30)
 
@@ -401,12 +434,21 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False):
     shell('settings','put','system','screen_off_timeout','600000')
     real = os.getenv('NATIVE_CI_POSTGRES') == '1'
 
+    tu_session = False
+
+    def home_visible():
+        lookup('Wokker' if tu_session else 'Разделы')
+
     def sign_in(login, expected='Разделы'):
+        nonlocal tu_session
+        tu_session = login in ('dem01','fixture13')
         lookup('Вход для сотрудников')
         tap('Рабочий логин'); shell('input','text',login)
         tap('Рабочий пароль'); shell('input','text','testOnly42')
         shell('input','keyevent','4')
-        tap('Войти', scroll_login=True); lookup(expected)
+        tap('Войти', scroll_login=True)
+        if expected=='Разделы': home_visible()
+        else: lookup(expected)
 
     def sign_out():
         tap('Профиль'); tap('Выйти из Wokker'); tap('Выйти'); lookup('Вход для сотрудников')
@@ -457,6 +499,43 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False):
             image.write(data)
 
 
+    if tu_design:
+        assert not real
+        folder=os.environ['NATIVE_CI_VISUAL_DIR']
+        sign_in('fixture13')
+        lookup('Сегодня к 15:20 МСК')
+        snapshot('android-360-tu-01-home')
+        remote='/sdcard/tu-design.mp4'
+        rec=sp.Popen([adb,'shell','screenrecord','--size','360x800','--bit-rate','4000000','--time-limit','80',remote],
+                     stdout=sp.DEVNULL,stderr=sp.PIPE)
+        try:
+            time.sleep(.8)
+            tap('Рестораны');lookup('Северный');snapshot('android-360-tu-02-restaurants')
+            tap('Северный');lookup('Открыть на карте');lookup('Позвонить');snapshot('android-360-tu-03-restaurant')
+            tap('Закрыть');tap('Главная')
+            tap('Заказы');lookup('Лидер');snapshot('android-360-tu-04-orders')
+            tap('Сводные по датам');lookup('Лима')
+            tap('Настройки вида');snapshot('android-360-tu-05-settings');tap('На согласовании')
+            assert not any(n.get('text')=='Лима' for n in nodes())
+            tap('Лидер');lookup('Ожидается');snapshot('android-360-tu-06-order')
+            tap('Назад к заказам');assert lookup('Сводные по датам').get('selected')=='true'
+            assert not any(n.get('text')=='Лима' for n in nodes())
+            tap('На портал');home_visible()
+            tap('Моя команда');lookup('Анна Л.');snapshot('android-360-tu-07-team')
+            tap('Профиль');lookup('Территориальный управляющий');snapshot('android-360-tu-08-profile')
+            with open(os.environ['WOKKER_TEST_UPDATE_MODE'], 'w', encoding='ascii') as marker:
+                marker.write('valid')
+            tap('Проверить обновления');lookup('Доступно обновление',wait_seconds=15)
+            snapshot('android-360-tu-09-profile-update')
+        finally:
+            err=rec.communicate(timeout=88)[1]
+            assert rec.returncode==0, err
+            sp.check_call([adb,'pull',remote,os.path.join(folder,'android-360-tu-motion.mp4')],timeout=20)
+            shell('rm','-f',remote)
+            with open(os.environ['WOKKER_TEST_UPDATE_MODE'], 'w', encoding='ascii') as marker:
+                marker.write('stale')
+        print('PASS: native territorial design from staff sign-in; cards, filters and Back; directory/map and dial affordances; team and updater')
+        return
     if direct_update:
         assert not real
         def login_calls():
@@ -589,7 +668,7 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False):
             assert fixture('session_state')['login_calls'] == before['login_calls']+1
         finally:
             fixture('entry_release')
-        lookup('Разделы')
+        home_visible()
 
         # Relaunch from a valid stored session, with Android Remove animations enabled.
         shell('settings','put','global','animator_duration_scale','0')
@@ -613,7 +692,7 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False):
         snapshot(prefix + '-offline')
         fixture('workspace_200')
         tap('Повторить проверку')
-        lookup('Разделы')
+        home_visible()
         assert fixture('session_state')['login_calls'] == before['login_calls']
         sign_out()
         print(f'PASS: native login at {viewport}: validation, masked fields, single login, stable workspace, restored session, reduced motion and same-account retry')
@@ -880,13 +959,13 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False):
         assert all(n.get('text') not in ('Демо','HR','Админ-панель','Выйти из Wokker') for n in nodes())
         for tile in ('Заказы','Wokker Control','Расписание','Библиотека стандартов','Моя команда','Табель','Академия'):
             assert lookup(tile).get('clickable')=='false'
-        tap('Wokker Control'); lookup('Разделы')
-        tap('Моя команда'); lookup('Разделы')
-        tap('Библиотека стандартов'); lookup('Разделы')
+        tap('Wokker Control'); home_visible()
+        tap('Моя команда'); home_visible()
+        tap('Библиотека стандартов'); home_visible()
         snapshot('android-390-wokker-home')
         tap('Рестораны'); lookup('Демо, 1'); lookup('10:00–21:00'); snapshot('android-390-wokker-directory')
         tap('Профиль'); lookup('Демо'); lookup('HR'); lookup('Выйти из Wokker')
-        snapshot('android-390-wokker-profile'); tap('Главная'); lookup('Разделы')
+        snapshot('android-390-wokker-profile'); tap('Главная'); home_visible()
         print('PASS: native Home entitlement tiles, no name until Profile, scoped Restaurants, one News preview and exit in Profile')
         sign_out()
         daily('legacy'); sign_in('fixture12'); lookup('Sales')
@@ -915,7 +994,7 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False):
             if case == 'empty':
                 tap('Вчера'); amount(62000); lookup('4,3%')
                 tap('Сегодня'); lookup('0,00 ₽')
-            shell('input','keyevent','4'); lookup('Разделы'); sign_out()
+            shell('input','keyevent','4'); home_visible(); sign_out()
             print('PASS: native Today KPI', case)
         daily('normal')
         assert fixture('on_full') == {'ok': True}
@@ -1004,9 +1083,9 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False):
         tap('Рейтинг'); lookup('Цель на ресторан'); dock('Рейтинг'); snapshot('android-390-rating')
         tap('Ещё'); lookup('Аккаунт'); dock('Ещё'); snapshot(f'android-{viewport}-more')
         assert all(n.get('text') != 'Выйти из Sales' for n in nodes())
-        tap('Вернуться на портал'); lookup('Разделы')
+        tap('Вернуться на портал'); home_visible()
         tap('Sales'); dock('Сводка')
-        shell('input','keyevent','4'); lookup('Разделы'); sign_out()
+        shell('input','keyevent','4'); home_visible(); sign_out()
 
         fixture('on_empty'); fixture('release')
         sign_in('fixture12'); wait_fixture('directory_answers', 1)
@@ -1083,20 +1162,20 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False):
         tap('Все рестораны')
         shell('input','keyevent','3')
         shell('am','start','-f','0x10008000','-n',component)
-        lookup('Разделы'); lookup('Sales')
+        home_visible(); lookup('Sales')
         assert session_fixture('session_state')['workspace_calls'] > old_calls
         time.sleep(9)
-        lookup('Разделы'); assert all(n.get('text') != 'Снять все' for n in nodes())
+        home_visible(); assert all(n.get('text') != 'Снять все' for n in nodes())
 
         # Force-stop revalidates the workspace before rewarming the default Rating.
         old_calls = session_fixture('session_state')['workspace_calls']
         fixture('on_full'); fixture('release')
-        stop(); launch(); lookup('Разделы'); lookup('Sales')
+        stop(); launch(); home_visible(); lookup('Sales')
         assert session_fixture('session_state')['workspace_calls'] > old_calls
         wait_fixture('ratings', 1)
         tap('Sales'); tap('Рейтинг'); lookup('Цель на ресторан')
         assert fixture('off')['ratings'] == 1, 'Rating upon process restart started a duplicate read'
-        shell('input','keyevent','4'); lookup('Разделы')
+        shell('input','keyevent','4'); home_visible()
 
         # No connection: the locked recovery screen only offers retry or forget.
         stop()
@@ -1106,7 +1185,7 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False):
             assert all(n.get('text') not in ('Sales','Товарооборот','Вход для сотрудников') for n in nodes())
         finally:
             sp.check_call([adb,'reverse',f'tcp:{PORT}',f'tcp:{PORT}'],timeout=15)
-        tap('Повторить проверку'); lookup('Разделы'); lookup('Sales')
+        tap('Повторить проверку'); home_visible(); lookup('Sales')
         print('PASS: encrypted restart, fresh workspace and locked offline retry')
 
         for denied in (401,403):
@@ -1163,7 +1242,7 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False):
         tap('Количество: Рис');shell('input','text','2');shell('input','keyevent','4')
         tap('Передать заказ');lookup('Передать заказ?');tap('Передать заказ')
         lookup('Заказ передан на согласование');lookup('Демо поставщик');lookup('На согласовании')
-        tap('На портал');lookup('Разделы');sign_out()
+        tap('На портал');home_visible();sign_out()
         print('PASS: fixed native Orders route, choose second assigned site, unit before quantity, confirmed submit and history')
 
         print('PASS: Back from graph/Sales/Wokker, Home, Activity destruction during delayed response and relaunch')
@@ -1300,14 +1379,14 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False):
     assert all(n.get('text') != 'Вернуться на портал' for n in nodes())
     tap('Ещё'); lookup('Аккаунт'); dock('Ещё')
     assert all(n.get('text') != 'Выйти из Sales' for n in nodes())
-    tap('Вернуться на портал'); lookup('Разделы')
+    tap('Вернуться на портал'); home_visible()
     tap('Профиль'); lookup('Выйти из Wokker'); tap('Главная')
     tap('Sales'); lookup('W | Sales')
     tap('Свои даты'); lookup('Предыдущий месяц')
     if not real: snapshot('android-320-calendar')
     shell('input','keyevent','4'); lookup('W | Sales')
     assert all(n.get('content-desc') != 'Предыдущий месяц' for n in nodes())
-    shell('input','keyevent','4'); lookup('Разделы')
+    shell('input','keyevent','4'); home_visible()
     tap('Sales'); lookup('W | Sales')
     if not real:
         tap('Сегодня'); lookup('Последнее обновление: 15:20 МСК')
@@ -1336,18 +1415,28 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False):
         lookup('0,00 ₽', wait_seconds=25); lookup('0'); lookup('0%')
         compact_summary('empty')
         snapshot('android-320-today-empty')
-        shell('input','keyevent','4'); lookup('Разделы'); sign_out()
+        shell('input','keyevent','4'); home_visible(); sign_out()
         daily('normal')
         home_layout(320)
     if real:
         # A non-owner TU uses one native session for all three adapters.
         sign_in('dem01')
-        tap('Заказы',scroll_login=True); lookup('Сводка заказов'); lookup('Заказов пока нет')
-        tap('На портал'); lookup('Разделы')
+        tap('Заказы',scroll_login=True); lookup('Мои рестораны'); lookup('Поставщик ТУ')
+        assert not any(n.get('text') in ('Чужая партия ТУ','Передать заказ','Создать заказ') for n in nodes())
+        tap('Сводные по датам'); tap('Настройки вида'); tap('На согласовании')
+        tap('Поставщик ТУ'); lookup('Получено'); lookup('Ожидается')
+        shell('input','keyevent','4')
+        assert lookup('Сводные по датам').get('selected')=='true'; lookup('Поставщик ТУ')
+        tap('На портал'); home_visible()
+        tap('Рестораны');lookup('Точка А')
+        assert not any(n.get('text') in ('Точка Б','Точка закрыта','Офис') for n in nodes())
+        tap('Точка А');assert lookup('Открыть на карте',scroll_login=True).get('enabled')=='true'
+        assert lookup('Позвонить',scroll_login=True).get('enabled')=='true'
+        tap('Закрыть');tap('Главная')
         tap('Моя команда',scroll_login=True); lookup('ALPHAMED',scroll_login=True)
         assert not any(n.get(key) in ('BETAMED','Админ-панель')
                        for n in nodes() for key in ('text','content-desc'))
-        tap('На главную'); lookup('Разделы')
+        tap('Главная'); home_visible()
         tap('Wokker Control',scroll_login=True); lookup('Профиль')
         # Both supported clients: the compact layout opens the journal first,
         # the tabbed layout opens Overview with the same list under Audits.
@@ -1357,7 +1446,7 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False):
         else:
             lookup('Тестовое качество',scroll_login=True)
             shell('input','keyevent','4')
-        lookup('Разделы'); sign_out()
+        home_visible(); sign_out()
         print('PASS: TU single session, assigned Orders + Team and Control')
         sign_in('dem02')
         lookup('Библиотека стандартов')
@@ -1371,7 +1460,7 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False):
         lookup('Заказов пока нет')
         assert not any(n.get(key) in ('Создать заказ','Передать заказ','Согласовать','Удалить заказ')
                        for n in nodes() for key in ('text','content-desc'))
-        tap('На портал'); lookup('Разделы')
+        tap('На портал'); home_visible()
         tap('Рестораны'); lookup('Точка А'); lookup('Точка Б')
         assert not any(n.get('text') in ('Офис','Точка закрыта') for n in nodes())
         tap('Главная'); lookup('Sales')
@@ -1386,7 +1475,7 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False):
         assert not any(n.get('text') in ('Скрытый гостевой аудит','Непубличный ответ','Скачать PDF')
                        for n in nodes())
         shell('input','keyevent','4'); lookup('Проведённые проверки')
-        tap('Профиль'); lookup('Выйти из Wokker'); tap('Главная'); lookup('Разделы'); sign_out()
+        tap('Профиль'); lookup('Выйти из Wokker'); tap('Главная'); home_visible(); sign_out()
         print('PASS: owner login with native Orders, Team and Control, plus scoped directory')
         print('PASS: native owner Control, redacted completed report from PostgreSQL, back and Profile')
         sign_in('dem04'); tap('Заказы'); lookup('Пока нет заказов'); tap('Создать заказ')
@@ -1399,7 +1488,7 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False):
         tap('Передать заказ'); lookup('Передать заказ?'); tap('Передать заказ')
         lookup('Заказ передан на согласование'); lookup('Демо поставщик',scroll_login=True)
         lookup('На согласовании',scroll_login=True)
-        tap('На портал'); lookup('Разделы'); sign_out()
+        tap('На портал'); home_visible(); sign_out()
         print('PASS: native manager, two assigned sites, real PostgreSQL catalog, date, kg, submit and history')
         # Enable only after the existing real-API UI scenarios have completed.
         import urllib.request
@@ -1414,6 +1503,10 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False):
 
         def med_open():
             assert not med_visible("ALPHAMED","BETAMED","Синтетический осмотр")
+            button=lookup("Медкнижки",scroll_login=True)
+            if tu_session:
+                dock=lookup("Главная")
+                assert bounds(button)[3]<bounds(dock)[1], "The floating navigation catches taps intended for Medbooks"
             tap("Медкнижки",scroll_login=True)
             lookup("Поиск сотрудника")
 
@@ -1442,7 +1535,7 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False):
         med_no_files()
         assert not med_visible("Внести дату")
         shell('input','keyevent','4'); lookup("Поиск сотрудника")
-        shell('input','keyevent','4'); lookup("Разделы"); sign_out()
+        shell('input','keyevent','4'); home_visible(); sign_out()
         print("PASS: real native medbooks territory search cannot find staff or filter restaurant outside territory; read-only card and no files")
 
         sign_in('dem05'); med_open()
@@ -1473,7 +1566,7 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False):
         l,t,r,b=bounds(cancel)
         shell('input','tap',str((l+r)//2),str((t+b)//2))
         lookup("‹ К списку"); tap("‹ К списку"); lookup("Поиск сотрудника")
-        shell('input','keyevent','4'); lookup("Разделы"); sign_out()
+        shell('input','keyevent','4'); home_visible(); sign_out()
         print("PASS: real native specialist sees network, combines filters and search, reaches date editing, no file affordances")
 
         sign_in('dem02')
@@ -1487,4 +1580,4 @@ if __name__ == '__main__':
         ThreadingHTTPServer(('127.0.0.1', PORT), Fixture).serve_forever()
     else:
         mode=sys.argv[1]
-        run_ui(sys.argv[2], mode in ('dock','entry390','direct-update'), mode in ('entry320','entry390'), mode == 'direct-update')
+        run_ui(sys.argv[2], mode in ('dock','entry390','direct-update','tu-design'), mode in ('entry320','entry390'), mode == 'direct-update', mode == 'tu-design')

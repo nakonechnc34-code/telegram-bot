@@ -21,7 +21,9 @@ import org.json.JSONObject;
 final class HomeSales {
     private static final int INK=WokkerHome.INK, MUTED=WokkerHome.MUTED;
     private final Context ui;
-    HomeSales(Context context){ui=context;}
+    private final WorkspaceStyle style;
+    HomeSales(Context context){this(context,null);}
+    HomeSales(Context context,WorkspaceStyle style){ui=context;this.style=style;}
 
     static boolean matches(JSONObject raw,LocalDate day){
         if(raw==null)return false;
@@ -33,7 +35,7 @@ final class HomeSales {
     private int dp(float v){return Math.round(v*ui.getResources().getDisplayMetrics().density);}
     private TextView label(String copy,int size,int ink,int weight){
         TextView t=new TextView(ui);t.setText(copy);t.setTextColor(ink);t.setTextSize(size);
-        t.setTypeface(SalesControls.weight(weight));t.setIncludeFontPadding(false);return t;
+        t.setTypeface(style==null?SalesControls.weight(weight):weight>=620?style.bold:style.regular);t.setIncludeFontPadding(false);return t;
     }
     private void add(LinearLayout parent,View child,int gap){
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(gap);parent.addView(child,lp);

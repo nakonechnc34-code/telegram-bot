@@ -83,25 +83,35 @@ final class DirectUpdate {
         }, "wokker-update-discovery").start();
     }
 
-    interface SessionCheck { boolean valid(); }
+    static void check(Activity a, String bearer) {
+        check(a,bearer,()->true,null);
+    }
 
-    static void check(Activity a, String bearer, SessionCheck session) {
+    interface UpdateOffer { void show(int code,Runnable download); }
+
+    static void check(Activity a,String bearer,java.util.function.BooleanSupplier visible,UpdateOffer offer) {
         String origin = origin(a);
-        if (origin.isEmpty() || !NativeHttp.validToken(bearer) || !session.valid()) return;
+        if (origin.isEmpty() || !NativeHttp.validToken(bearer) || !visible.getAsBoolean()) return;
         if (installing != null) { message(a, "Установщик Android уже открыт."); return; }
         work(a, () -> {
-            Release release = latest(a, origin, bearer);
+            Release release=latest(a,origin,bearer);
+            if(release==null){
+                tell(a, () -> {if(visible.getAsBoolean())message(a, "Установлена актуальная версия.");});
+                return;
+            }
+            int version=release.version;
+            long bytes=release.bytes;
+            String hash=release.hash;
             tell(a, () -> {
-                if (!session.valid()) return;
-                if (release == null) { message(a, "Установлена актуальная версия."); return; }
+                if(!visible.getAsBoolean())return;
+                Runnable transfer=()->{if(visible.getAsBoolean())download(a, origin, bearer, version, bytes, hash);};
+                if(offer!=null){offer.show(version,transfer);return;}
                 new AlertDialog.Builder(a).setTitle("Доступно обновление")
-                    .setMessage("Скачать обновление Wokker (" + ((release.bytes + 1048575) / 1048576) + " МБ)?")
+                    .setMessage("Скачать обновление Wokker (" + ((bytes + 1048575) / 1048576) + " МБ)?")
                     .setNegativeButton("Не сейчас", null)
-                    .setPositiveButton("Скачать", (d,w) -> {
-                        if (session.valid()) download(a, origin, bearer, release.version, release.bytes, release.hash);
-                    }).show();
+                    .setPositiveButton("Скачать", (d,w) -> transfer.run()).show();
             });
-        }, session);
+        },visible);
     }
 
     private static void download(Activity a, String origin, String bearer, int code, long bytes, String hash) {
@@ -227,12 +237,12 @@ final class DirectUpdate {
     }
 
     private interface Job { void run() throws Exception; }
-    private static void work(Activity a, Job job) { work(a, job, () -> true); }
-    private static void work(Activity a, Job job, SessionCheck session) {
+    private static void work(Activity a, Job job) { work(a,job,()->true); }
+    private static void work(Activity a, Job job, java.util.function.BooleanSupplier visible) {
         if (!BUSY.compareAndSet(false, true)) { message(a, "Обновление уже проверяется или скачивается."); return; }
         new Thread(() -> {
             try { job.run(); }
-            catch (Exception e) { tell(a, () -> { if (session.valid()) message(a, "Не удалось проверить или скачать обновление."); }); }
+            catch (Exception e) { tell(a, () -> { if(visible.getAsBoolean()) message(a, "Не удалось проверить или скачать обновление."); }); }
             finally { BUSY.set(false); }
         }, "wokker-direct-update").start();
     }

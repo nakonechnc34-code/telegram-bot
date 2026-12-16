@@ -47,6 +47,7 @@ def test_update_feed_reauthorizes_each_read_and_fails_closed(monkeypatch, tmp_pa
     monkeypatch.delenv("WOKKER_NATIVE_ANDROID_UPDATE_ENABLED", raising=False)
     monkeypatch.delenv("WOKKER_NATIVE_ANDROID_UPDATE_LOGINS", raising=False)
     monkeypatch.delenv("WOKKER_NATIVE_ANDROID_UPDATE_PIN", raising=False)
+    monkeypatch.delenv("WOKKER_NATIVE_ANDROID_UPDATE_ALL_STAFF", raising=False)
     path = native.PREFIX + "/updates"
 
     async def run():
@@ -82,6 +83,42 @@ def test_update_feed_reauthorizes_each_read_and_fails_closed(monkeypatch, tmp_pa
             assert response.headers["Content-Type"] == "application/vnd.android.package-archive"
             assert response.headers["Cache-Control"] == "private, no-store"
             assert response.headers["Content-Length"] == str(len(apk_bytes))
+            # The separate explicit gate widens only this feed. A truthy
+            # noncanonical value is not authorization.
+            monkeypatch.setenv("WOKKER_NATIVE_ANDROID_UPDATE_ALL_STAFF", "true")
+            assert (await c.get(path + "/apk/12", headers=employee_auth)).status == 403
+            monkeypatch.setenv("WOKKER_NATIVE_ANDROID_UPDATE_ALL_STAFF", "1")
+            monkeypatch.setenv("WOKKER_NATIVE_ANDROID_UPDATE_ENABLED", "0")
+            assert (await c.get(path + "/latest", headers=employee_auth)).status == 404
+            monkeypatch.setenv("WOKKER_NATIVE_ANDROID_UPDATE_ENABLED", "1")
+            monkeypatch.delenv("WOKKER_NATIVE_ANDROID_UPDATE_LOGINS")
+            for suffix in ("/latest", "/apk/12"):
+                assert (await c.get(path + suffix, headers=host)).status == 401
+                assert (await c.get(path + suffix, headers={**auth, "Host": "localhost"})).status == 404
+            response = await c.get(path + "/latest", headers=employee_auth)
+            assert response.status == 200 and await response.json() == manifest
+            response = await c.get(path + "/apk/12", headers=employee_auth)
+            assert response.status == 200 and await response.read() == apk_bytes
+            monkeypatch.setenv("WOKKER_NATIVE_ANDROID_UPDATE_PIN", "12:" + ("0" * 64))
+            assert (await c.get(path + "/apk/12", headers=employee_auth)).status == 404
+            monkeypatch.setenv("WOKKER_NATIVE_ANDROID_UPDATE_PIN", "12:" + manifest["sha256"])
+            assert (await c.get(path + "/apk/11", headers=employee_auth)).status == 404
+            accounts[42]["is_fired"] = True
+            assert (await c.get(path + "/apk/12", headers=employee_auth)).status == 401
+            accounts[42]["is_fired"] = False
+            accounts[42]["position"] = "Тайный гость"
+            assert (await c.get(path + "/latest", headers=employee_auth)).status == 401
+            accounts[42]["position"] = "Повар"
+            monkeypatch.setenv("WOKKER_NATIVE_ANDROID_ALL_STAFF", "0")
+            monkeypatch.setenv("WOKKER_NATIVE_ANDROID_PILOT_LOGINS", "dem01")
+            assert (await c.get(path + "/apk/12", headers=employee_auth)).status == 401
+            monkeypatch.setenv("WOKKER_NATIVE_ANDROID_ALL_STAFF", "1")
+            revoked = session_key(employee, secret, now)
+            sessions.pop(revoked)
+            assert (await c.get(path + "/latest", headers=employee_auth)).status == 401
+            sessions[revoked] = 42
+            monkeypatch.delenv("WOKKER_NATIVE_ANDROID_UPDATE_ALL_STAFF")
+            assert (await c.get(path + "/latest", headers=employee_auth)).status == 404
             monkeypatch.setenv("WOKKER_NATIVE_ANDROID_UPDATE_LOGINS", "dem02")
             assert (await c.get(path + "/apk/12", headers=auth)).status == 403
             monkeypatch.setenv("WOKKER_NATIVE_ANDROID_UPDATE_LOGINS", "dem01")

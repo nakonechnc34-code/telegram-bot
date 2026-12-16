@@ -18,6 +18,8 @@ public final class ReleaseNotificationWorker extends Worker {
         NativeSessionTicket ticket=transport.session();
         if(ticket==null)return Result.success();
         try{
+            if(!new org.json.JSONObject(new NativeHttp().request(NativeHttp.Route.PUSH_STATUS,ticket.token,null))
+                .optBoolean("ok",false))return Result.success();
             int confirmed=DirectUpdate.verifiedNewer(host,ticket.token);
             if(confirmed==0)return Result.success();
             transport.displayConfirmed(ticket.token,confirmed,()->{

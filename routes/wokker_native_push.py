@@ -55,6 +55,17 @@ def register(key, uid, expires, token, installed):
         return True
 
 
+def active_registration(key, uid):
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """SELECT 1 FROM wokker_native_push_devices d JOIN web_sessions s
+               ON s.token = d.session_key WHERE d.session_key = %s AND
+               s.user_id = %s AND d.expires_at > now()""",
+            (key, uid),
+        )
+        return cur.fetchone() is not None
+
+
 def revoke(key):
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute("DELETE FROM wokker_native_push_devices WHERE session_key = %s", (key,))

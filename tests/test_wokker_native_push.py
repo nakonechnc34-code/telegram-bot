@@ -32,6 +32,7 @@ def test_registration_only_active_opted_in_pilot(monkeypatch):
     monkeypatch.setattr(native, "_sync_get_user", users.get)
     monkeypatch.setattr(push, "register", lambda *args: saved.append(args) or True)
     monkeypatch.setattr(push, "revoke", revoked.append)
+    monkeypatch.setattr(push, "active_registration", lambda key, uid: uid == 41 and bool(saved) and key not in revoked)
     for k in ("ENABLED", "ALL_STAFF", "UPDATE_ENABLED", "UPDATE_ALL_STAFF"):
         monkeypatch.setenv("WOKKER_NATIVE_ANDROID_" + k, "1")
     monkeypatch.setenv("WOKKER_NATIVE_ANDROID_SESSION_SECRET", secret.hex())
@@ -54,10 +55,16 @@ def test_registration_only_active_opted_in_pilot(monkeypatch):
             assert (await client.post(path, headers=headers(guest), json=payload)).status == 401
             assert (await client.post(path, headers=headers(pilot), json=dict(payload, url="https://invalid"))).status == 400
             assert (await client.post(path, headers=headers(pilot), json=dict(payload, versionCode=True))).status == 400
+            assert (await client.get(path, headers=headers(pilot))).status == 403
             assert (await client.post(path, headers=headers(pilot), json=payload)).status == 200
+            assert (await client.get(path, headers=headers(pilot))).status == 200
+            monkeypatch.setenv("WOKKER_NATIVE_ANDROID_UPDATE_PUSH_LOGINS", "dem03")
+            assert (await client.get(path, headers=headers(pilot))).status == 403
+            monkeypatch.setenv("WOKKER_NATIVE_ANDROID_UPDATE_PUSH_LOGINS", "dem01,dem03")
             assert saved == [(pilot_key, 41, now + TTL_SECONDS, fcm, 7)]
             assert (await client.delete(path, headers=headers(pilot))).status == 200
             assert revoked == [pilot_key]
+            assert (await client.get(path, headers=headers(pilot))).status == 403
             del sessions[pilot_key]
             assert (await client.post(path, headers=headers(pilot), json=payload)).status == 401
 

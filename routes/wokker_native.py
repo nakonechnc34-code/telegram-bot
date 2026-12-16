@@ -311,6 +311,12 @@ async def _update_push(request):
         return _json({"error": "unauthorized"}, 401)
     if account.get("login") not in pilots or (not all_staff and account.get("login") not in allowed):
         return _json({"error": "forbidden"}, 403)
+    if request.method == "GET":
+        try:
+            active = await _run(release_push.active_registration, key, account["user_id"])
+        except DatabaseError:
+            return _json({"error": "push_unavailable"}, 503)
+        return _json({"ok": True}) if active else _json({"error": "push_not_registered"}, 403)
     if request.content_type != "application/json" or not 0 < (request.content_length or 0) <= 4608:
         return _json({"error": "invalid_json"}, 400)
     try:
@@ -332,6 +338,7 @@ async def _update_push(request):
 
 def register_wokker_native(app):
     app[UPDATE_SLOTS] = asyncio.Semaphore(2)
+    app.router.add_get(PREFIX+"/updates/push", _update_push, allow_head=False)
     app.router.add_post(PREFIX+"/updates/push", _update_push)
     app.router.add_delete(PREFIX+"/updates/push", _update_push)
     app.router.add_get(PREFIX+"/updates/latest", _update, allow_head=False)

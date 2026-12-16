@@ -133,6 +133,11 @@ public final class MainActivity extends Activity {
         main.removeCallbacks(refreshTick);
         super.onPause();
     }
+    @Override protected void onActivityResult(int requestCode,int resultCode,android.content.Intent data){
+        super.onActivityResult(requestCode,resultCode,data);
+        if(requestCode==DirectUpdate.INSTALL_REQUEST) DirectUpdate.installerReturned();
+    }
+
     @Override protected void onResume(){
         super.onResume();
         boolean fromBackground=suspended;
@@ -748,7 +753,14 @@ public final class MainActivity extends Activity {
             case 1:design.directory(body,homeRestaurants,homeDirectoryLoading||homeRestaurants==null&&!homeDirectoryFailed,
                 homeDirectoryFailed,this::loadHomeDirectory);break;
             case 2:design.profile(body,name,homePermit,()->showSalesDialog(new AlertDialog.Builder(this).setTitle("Выйти из Wokker?")
-                .setNegativeButton("Отмена",null).setPositiveButton("Выйти",(d,w)->logout()).create()));break;
+                .setNegativeButton("Отмена",null).setPositiveButton("Выйти",(d,w)->logout()).create()));
+                if (!DirectUpdate.origin(this).isEmpty()) {
+                    Button update = new Button(this);
+                    update.setText("Проверить обновления");
+                    update.setOnClickListener(v -> DirectUpdate.check(this));
+                    body.addView(update);
+                }
+                break;
             default:
                 LocalDate day=LocalDate.now(PilotFilters.MSK);
                 long now=SystemClock.elapsedRealtime();

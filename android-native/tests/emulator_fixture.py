@@ -503,7 +503,7 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False):
         tap('Закрыть')
         assert app_version() == b'1'
         mode('valid')
-        for action in ('Cancel','Install'):
+        for action in ('Cancel','Update'):
             check()
             tap('Скачать')
             lookup('Обновление скачано',wait_seconds=20)

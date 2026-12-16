@@ -24,6 +24,8 @@ final class DirectUpdate {
     static final String APK = "application/vnd.android.package-archive";
     private static final long LIMIT = 80L * 1024 * 1024;
     private static final AtomicBoolean BUSY = new AtomicBoolean();
+    static final int INSTALL_REQUEST = 4826;
+    private static File installing;
     private DirectUpdate() {}
 
     static String origin(Activity a) {
@@ -39,6 +41,7 @@ final class DirectUpdate {
     static void check(Activity a) {
         String origin = origin(a);
         if (origin.isEmpty()) return;
+        if (installing != null) { message(a, "Установщик Android уже открыт."); return; }
         work(a, () -> {
             JSONObject m;
             try (ByteArrayOutputStream data = new ByteArrayOutputStream()) {
@@ -85,6 +88,12 @@ final class DirectUpdate {
                 if (file.getName().matches("[a-f0-9-]{36}\\.(apk|part\\.apk)") &&
                     System.currentTimeMillis() - file.lastModified() > 86400000L) file.delete();
             }
+            int retained = 0;
+            File[] current = dir.listFiles();
+            if (current != null) for (File file : current) {
+                if (file.getName().matches("[a-f0-9-]{36}\\.(apk|part\\.apk)")) retained++;
+            }
+            if (retained >= 2) throw new IOException("update cache limit");
             String name = UUID.randomUUID().toString();
             File part = new File(dir, name + ".part.apk"), apk = new File(dir, name + ".apk");
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
@@ -100,22 +109,32 @@ final class DirectUpdate {
             tell(a, () -> new AlertDialog.Builder(a).setTitle("Обновление скачано")
                 .setMessage("Android попросит подтвердить установку.")
                 .setNegativeButton("Отмена", (d,w) -> apk.delete())
+                .setOnCancelListener(d -> apk.delete())
                 .setPositiveButton("Установить", (d,w) -> install(a, apk)).show());
         });
     }
 
     private static void install(Activity a, File apk) {
+        if (installing != null) { apk.delete(); message(a, "Установщик Android уже открыт."); return; }
         Uri uri = Uri.parse("content://" + a.getPackageName() + ".update/" + apk.getName());
         Intent i = new Intent(Intent.ACTION_INSTALL_PACKAGE).setData(uri)
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            .putExtra(Intent.EXTRA_RETURN_RESULT, true);
         i.setClipData(ClipData.newRawUri("Wokker APK", uri));
         try {
             android.content.pm.ResolveInfo ri = a.getPackageManager().resolveActivity(i, PackageManager.MATCH_SYSTEM_ONLY);
             if (ri == null || ri.activityInfo == null) throw new IllegalStateException("system installer missing");
             i.setClassName(ri.activityInfo.packageName, ri.activityInfo.name);
-            a.startActivity(i);
+            installing = apk;
+            a.startActivityForResult(i, INSTALL_REQUEST);
         }
-        catch (RuntimeException e) { apk.delete(); message(a, "Не удалось открыть установщик Android."); }
+        catch (RuntimeException e) { installing = null; apk.delete(); message(a, "Не удалось открыть установщик Android."); }
+    }
+
+    static void installerReturned() {
+        File completed = installing;
+        installing = null;
+        if (completed != null) completed.delete();
     }
 
     static void verify(Activity a, File apk, int expected) throws Exception {

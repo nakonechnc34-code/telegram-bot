@@ -133,6 +133,11 @@ public final class MainActivity extends Activity {
         main.removeCallbacks(refreshTick);
         super.onPause();
     }
+    @Override protected void onActivityResult(int requestCode,int resultCode,android.content.Intent data){
+        super.onActivityResult(requestCode,resultCode,data);
+        if(requestCode==DirectUpdate.INSTALL_REQUEST) DirectUpdate.installerReturned();
+    }
+
     @Override protected void onResume(){
         super.onResume();
         boolean fromBackground=suspended;

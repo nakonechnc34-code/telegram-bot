@@ -13,6 +13,7 @@ _ACTIONS = {
     "restaurants": ("restaurants", "schedule.open"),
     "week": ("week", "schedule.open"),
     "day/save": ("save", "schedule.write"),
+    "day/publish": ("publish", "schedule.write"),
     "settings": ("settings_read", "schedule.configure"),
     "settings/company/save": ("settings_company", "schedule.configure"),
     "settings/restaurant/save": ("settings_restaurant", "schedule.configure"),

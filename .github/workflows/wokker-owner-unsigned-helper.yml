@@ -1,0 +1,24 @@
+name: Windows Wokker unsigned helper preflight checks
+on:
+  pull_request:
+    paths:
+      - 'scripts/android-firebase/Build-Wokker-v9-Unsigned.ps1'
+      - '.github/workflows/wokker-owner-unsigned-helper.yml'
+permissions:
+  contents: read
+jobs:
+  syntax-and-metadata:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - shell: powershell
+        run: |
+          $script = Resolve-Path .\scripts\android-firebase\Build-Wokker-v9-Unsigned.ps1
+          $tokens = $null; $errors = $null
+          $null = [Management.Automation.Language.Parser]::ParseFile($script, [ref]$tokens, [ref]$errors)
+          if ($errors.Count) { throw ($errors | Out-String) }
+          & $script -SelfTest
+          $expected = $false
+          try { & $script -FirebaseJson "$env:TEMP\missing-wokker-ci-config-do-not-create.json" }
+          catch { $expected = $_.Exception.Message -like 'No google-services.json*' }
+          if (-not $expected) { throw 'Expected clear missing-config preflight.' }

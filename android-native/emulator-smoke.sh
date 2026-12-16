@@ -77,8 +77,8 @@ if [[ "${NATIVE_CI_DIRECT_UPDATE:-0}" == 1 ]]; then
 </network-security-config>
 XML
   sed -i 's/android:allowBackup="false"/android:allowBackup="false" android:networkSecurityConfig="@xml\/test_update_trust"/' "$w/fixture-app/AndroidManifest.xml"
-  sed -i 's@^  \[\[ "\$origin" =~ .*@  [[ "$origin" == https://localhost:39148 ]] || {@' "$w/fixture-app/build.sh"
-  sed -i 's@^            return s.matches.*@            return "https://localhost:39148".equals(s) ? s : "";@' "$w/fixture-app/src/ru/wokker/nativepilot/DirectUpdate.java"
+  sed -i 's@^  \[\[ "\$origin" == .*@  [[ "$origin" == https://localhost:39148 ]] || {@' "$w/fixture-app/build.sh"
+  sed -i 's@^            return "https://wokkeruser.ru".equals(s).*@            return "https://localhost:39148".equals(s) ? s : "";@' "$w/fixture-app/src/ru/wokker/nativepilot/DirectUpdate.java"
   export WOKKER_ANDROID_PILOT_UPDATE_ORIGIN=https://localhost:39148
 fi
 bash "$w/fixture-app/build.sh"

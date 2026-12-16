@@ -1,13 +1,14 @@
 # Direct Android update pilot
 
 This is disabled in ordinary builds. Only a separate test build sets
-`WOKKER_ANDROID_PILOT_UPDATE_ORIGIN` to an isolated HTTPS DNS origin with a
-trusted certificate. No server, release key, or publishing step is supplied.
+`WOKKER_ANDROID_PILOT_UPDATE_ORIGIN` to the trusted Wokker portal origin. Production remains off until a separate
+approval. CI uses a disposable loopback certificate and mock account. No
+release key, production artifact, or publishing step is supplied.
 Never configure production until staged validation and separate approval.
 
-Serve GET /updates/android/latest.json (no redirects), for example
+Serve GET /api/wokker/native/v1/updates/latest (no redirects), for example
 `{"packageName":"ru.wokker.nativepilot","versionCode":102,"size":1234567,"sha256":"<64 lowercase hex characters>"}`.
-Serve the signed, monolithic APK at /updates/android/wokker-102.apk.
+Serve the signed, monolithic APK through GET /api/wokker/native/v1/updates/apk/102.
 Publish the archive before changing the metadata atomically. Use a uniquely named
 APK for every build; do not overwrite prior artifacts.
 
@@ -25,3 +26,15 @@ Separately test stale metadata, truncated data, wrong digest, wrong certificate,
 wrong package, download failure, redirection and denial of source permission.
 All must avoid presenting an install action. Do not copy real credentials,
 reuse test signing keys for release, or place permanent signing keys in Git.
+
+The native pilot bearer is used only on the fixed portal origin. Server-side
+UPDATE_ENABLED and a nonempty explicit UPDATE_LOGINS allowlist are required in
+addition to existing pilot auth. The full names are
+WOKKER_NATIVE_ANDROID_UPDATE_ENABLED and WOKKER_NATIVE_ANDROID_UPDATE_LOGINS.
+WOKKER_NATIVE_ANDROID_UPDATE_DIR points to a dedicated private read-only
+artifact directory, outside static roots. Expected filenames: latest.json and
+wokker-<version>.apk. Use immutable, versioned APKs staged with the owner-side
+verification script; update latest.json atomically after the file exists.
+The signed APK is checked against the installed signer; JSON relies on same-origin
+HTTPS and restricted access, it is not separately signed in this draft.
+No production flag, paths, allowlist or keys were set.

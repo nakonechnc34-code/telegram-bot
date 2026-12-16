@@ -32,20 +32,20 @@ final class DirectUpdate {
         try {
             String s = a.getPackageManager().getApplicationInfo(a.getPackageName(),
                 PackageManager.GET_META_DATA).metaData.getString("wokker.updates.origin", "");
-            return s.matches("https://[a-z0-9][a-z0-9.-]*\\.[a-z]{2,63}") ? s : "";
+            return "https://wokkeruser.ru".equals(s) ? s : "";
         } catch (PackageManager.NameNotFoundException | NullPointerException e) {
             return "";
         }
     }
 
-    static void check(Activity a) {
+    static void check(Activity a, String bearer) {
         String origin = origin(a);
-        if (origin.isEmpty()) return;
+        if (origin.isEmpty() || !NativeHttp.validToken(bearer)) return;
         if (installing != null) { message(a, "Установщик Android уже открыт."); return; }
         work(a, () -> {
             JSONObject m;
             try (ByteArrayOutputStream data = new ByteArrayOutputStream()) {
-                fetch(origin + "/updates/android/latest.json", data, 4096);
+                fetch(origin, "/updates/latest", bearer, data, 4096);
                 m = new JSONObject(new String(data.toByteArray(), StandardCharsets.UTF_8));
             }
             Object v = m.get("versionCode"), size = m.get("size");
@@ -64,11 +64,11 @@ final class DirectUpdate {
             tell(a, () -> new AlertDialog.Builder(a).setTitle("Доступно обновление")
                 .setMessage("Скачать обновление Wokker (" + ((bytes + 1048575) / 1048576) + " МБ)?")
                 .setNegativeButton("Не сейчас", null)
-                .setPositiveButton("Скачать", (d,w) -> download(a, origin, version, bytes, hash)).show());
+                .setPositiveButton("Скачать", (d,w) -> download(a, origin, bearer, version, bytes, hash)).show());
         });
     }
 
-    private static void download(Activity a, String origin, int code, long bytes, String hash) {
+    private static void download(Activity a, String origin, String bearer, int code, long bytes, String hash) {
         if (!a.getPackageManager().canRequestPackageInstalls()) {
             new AlertDialog.Builder(a).setTitle("Разрешение Android")
                 .setMessage("Разреши Wokker устанавливать обновления. Затем вернись и повтори проверку.")
@@ -100,7 +100,7 @@ final class DirectUpdate {
             try {
                 long n;
                 try (OutputStream out = new java.security.DigestOutputStream(new FileOutputStream(part), digest)) {
-                    n = fetch(origin + "/updates/android/wokker-" + code + ".apk", out, bytes);
+                    n = fetch(origin, "/updates/apk/" + code, bearer, out, bytes);
                 }
                 if (n != bytes || !hex(digest.digest()).equals(hash)) throw new IOException("digest or size mismatch");
                 verify(a, part, code);
@@ -158,13 +158,14 @@ final class DirectUpdate {
         return Build.VERSION.SDK_INT >= 28 ? p.getLongVersionCode() : p.versionCode;
     }
 
-    private static long fetch(String url, OutputStream output, long max) throws IOException {
-        HttpsURLConnection c = (HttpsURLConnection)new URL(url).openConnection();
+    private static long fetch(String origin, String path, String bearer, OutputStream output, long max) throws IOException {
+        HttpsURLConnection c = (HttpsURLConnection)new URL(origin + NativeHttp.PREFIX + path).openConnection();
         c.setInstanceFollowRedirects(false);
         c.setConnectTimeout(5000);
         c.setReadTimeout(7000);
         c.setUseCaches(false);
         c.setRequestProperty("Accept-Encoding", "identity");
+        c.setRequestProperty("Authorization", "Bearer " + bearer);
         long start = SystemClock.elapsedRealtime();
         try {
             if (c.getResponseCode() != 200 || c.getContentLengthLong() > max)

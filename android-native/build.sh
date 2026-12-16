@@ -21,8 +21,8 @@ fi
 manifest=AndroidManifest.xml
 if [[ -n "${WOKKER_ANDROID_PILOT_UPDATE_ORIGIN:-}" ]]; then
   origin="$WOKKER_ANDROID_PILOT_UPDATE_ORIGIN"
-  [[ "$origin" =~ ^https://[a-z0-9][a-z0-9.-]*\.[a-z]{2,63}$ ]] || {
-    echo 'Pilot updater requires a fixed HTTPS origin without port, path or credentials.' >&2; exit 1;
+  [[ "$origin" == "https://wokkeruser.ru" ]] || {
+    echo 'Protected updater requires the verified corporate Wokker origin.' >&2; exit 1;
   }
   manifest=build/AndroidManifest-pilot-update.xml
   sed -e '/<application /i <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>' \

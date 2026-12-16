@@ -757,7 +757,7 @@ public final class MainActivity extends Activity {
                 if (!DirectUpdate.origin(this).isEmpty()) {
                     Button update = new Button(this);
                     update.setText("Проверить обновления");
-                    update.setOnClickListener(v -> DirectUpdate.check(this));
+                    update.setOnClickListener(v -> { if (active()) DirectUpdate.check(this, token); });
                     body.addView(update);
                 }
                 break;

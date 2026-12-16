@@ -2,6 +2,7 @@
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import re
 from pathlib import Path
 import ssl
 import sys
@@ -12,13 +13,17 @@ digest = hashlib.sha256(archive).hexdigest()
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path == '/updates/android/latest.json':
+        bearer = self.headers.get("Authorization", "")
+        if not re.fullmatch(r"Bearer wn1\.[0-9]{10}\.[A-Za-z0-9_-]{43}", bearer):
+            self.send_error(401)
+            return
+        if self.path == '/api/wokker/native/v1/updates/latest':
             current = mode.read_text().strip()
             data = json.dumps({
                 'packageName': 'ru.wokker.nativepilot', 'versionCode': 1 if current == 'stale' else 2,
                 'size': len(archive), 'sha256': '0' * 64 if current == 'bad-digest' else digest,
             }).encode()
-        elif self.path == '/updates/android/wokker-2.apk':
+        elif self.path == '/api/wokker/native/v1/updates/apk/2':
             data = archive
         else:
             self.send_error(404)

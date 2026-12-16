@@ -560,6 +560,13 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         lookup('Доступно обновление',wait_seconds=15)
         tap('Не сейчас')
         assert app_version() == b'1'
+        shell('am','broadcast','-n','ru.wokker.nativepilot/.SyntheticPush',
+              '-a','ru.wokker.nativepilot.CI_RELEASE')
+        shell('cmd','statusbar','expand-notifications')
+        tap('Доступна новая версия')
+        lookup('Доступно обновление',wait_seconds=20)
+        tap('Не сейчас')
+        assert app_version() == b'1' and login_calls() == before
         mode('stale')
         tap('Профиль')
         check()

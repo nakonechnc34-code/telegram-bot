@@ -79,6 +79,14 @@ XML
   sed -i 's/android:allowBackup="false"/android:allowBackup="false" android:networkSecurityConfig="@xml\/test_update_trust"/' "$w/fixture-app/AndroidManifest.xml"
   sed -i 's@^  \[\[ "\$origin" == .*@  [[ "$origin" == https://localhost:39148 ]] || {@' "$w/fixture-app/build.sh"
   sed -i 's@^            return "https://wokkeruser.ru".equals(s).*@            return "https://localhost:39148".equals(s) ? s : "";@' "$w/fixture-app/src/ru/wokker/nativepilot/DirectUpdate.java"
+  # Do not expose a synthetic receiver outside the disposable signed loopback fixture.
+  mock_dir="$w/fixture-app/src/ru/wokker/nativepilot"
+  cp "$source_dir/tests/SyntheticPush.java.fixture" "$mock_dir/SyntheticPush.java"
+  cp "$source_dir/fcm-production/src/main/java/ru/wokker/nativepilot/ReleaseNotificationActivity.java" "$mock_dir/"
+  sed -i -e '/<application /i <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>' \
+    -e '/<activity /i <receiver android:name=".SyntheticPush" android:exported="true" android:permission="android.permission.DUMP"/>' \
+    -e '/<activity /i <activity android:name=".ReleaseNotificationActivity" android:exported="false" android:noHistory="true" android:theme="@android:style/Theme.NoDisplay"/>' \
+    "$w/fixture-app/AndroidManifest.xml"
   export WOKKER_ANDROID_PILOT_UPDATE_ORIGIN=https://localhost:39148
 fi
 bash "$w/fixture-app/build.sh"
@@ -127,6 +135,7 @@ if [[ "${NATIVE_CI_DIRECT_UPDATE:-0}" == 1 ]]; then
     "$adb" shell pm clear ru.wokker.nativepilot
     "$adb" shell am start -n ru.wokker.nativepilot/.MainActivity
   fi
+  "$adb" shell pm grant ru.wokker.nativepilot android.permission.POST_NOTIFICATIONS
   python3 "$source_dir/tests/emulator_fixture.py" direct-update "$adb"
   exit 0
 fi

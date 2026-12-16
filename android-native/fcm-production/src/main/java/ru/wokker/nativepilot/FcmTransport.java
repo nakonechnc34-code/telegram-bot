@@ -24,8 +24,8 @@ public final class FcmTransport implements ReleasePush.Transport {
     private static final AtomicLong GENERATION=new AtomicLong();
     private static final AtomicBoolean REGISTERING=new AtomicBoolean();
     private static final Object STATE=new Object();
-    static final int NOTICE=10719;
-    static final String CHANNEL="wokker_releases";
+    static final int NOTICE=ReleaseNotificationCard.NOTICE;
+    static final String CHANNEL=ReleaseNotificationCard.CHANNEL;
     private final Context host;
     private final SharedPreferences state;
 

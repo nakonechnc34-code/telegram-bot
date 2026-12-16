@@ -455,3 +455,20 @@ def test_concurrent_edits_after_transfer_preserve_the_old_shift(database):
     rows = query(database,"SELECT shifts FROM schedule_day_history ORDER BY revision")
     assert len(rows)==2 and rows[0][0]==[shift()]
     assert rows[1][0] in ([shift(),shift(10,2)],[shift(),shift(10,2,end=1380)])
+
+
+def test_publication_is_explicit_scoped_and_idempotent(database):
+    day = query(database, "SELECT (CURRENT_TIMESTAMP AT TIME ZONE 'Europe/Moscow')::date + 7")[0][0]
+    draft = store.save_day(1, "a", day, 0, [shift()])
+    assert query(database, "SELECT revision FROM schedule_day_publications") == []
+    with pytest.raises(store.ScheduleForbidden):
+        store.publish_day(2, "a", day, draft["revision"])
+    with pytest.raises(store.ScheduleConflict):
+        store.publish_day(1, "a", day, draft["revision"] + 1)
+    assert store.publish_day(1, "a", day, 1) == {"revision": 1, "published": True}
+    assert store.publish_day(1, "a", day, 1) == {"revision": 1, "published": False}
+    assert store.save_day(1, "a", day, 1, [shift(end=1380)])["revision"] == 2
+    assert query(database, "SELECT revision,shifts->0->>'end' FROM schedule_day_publications") == [(1, "1320")]
+    assert store.publish_day(3, "a", day, 2) == {"revision": 2, "published": True}
+    assert query(database, "SELECT revision,shifts->0->>'end' FROM schedule_day_publications ORDER BY revision") == [
+        (1, "1320"), (2, "1380")]

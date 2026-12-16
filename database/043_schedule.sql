@@ -57,3 +57,14 @@ CREATE TABLE IF NOT EXISTS schedule_settings_history (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     UNIQUE(scope,target_key,revision)
 );
+
+-- A draft is not a publication; do not backfill existing schedules.
+CREATE TABLE IF NOT EXISTS schedule_day_publications (
+    restaurant_key TEXT NOT NULL REFERENCES restaurants(key) ON DELETE RESTRICT,
+    work_date DATE NOT NULL,
+    revision INTEGER NOT NULL CHECK (revision > 0),
+    shifts JSONB NOT NULL CHECK (jsonb_typeof(shifts) = 'array'),
+    published_by BIGINT REFERENCES users(user_id) ON DELETE SET NULL,
+    published_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (restaurant_key,work_date,revision)
+);

@@ -139,3 +139,30 @@ test('TU edits the current team after transfer, temporary closure blocks direct 
  expect(week.data.data.days[0].shifts).toEqual(result.data.shifts);
  expect(week.data.data.summary).toBeNull();
 });
+
+
+test('явная публикация сохранённого дня, отмена и конфликт ревизии',async({page})=>{
+ await login(page,'sch01');
+ const publish=page.getByRole('button',{name:'Опубликовать день',exact:true});
+ await expect(publish).toBeHidden();
+ await page.locator('#next').click();
+ await expect(page.locator('#workspace')).toHaveAttribute('aria-busy','false');
+ await page.locator('#next').click();
+ await expect(publish).toBeEnabled();
+ // Cancel explicitly, then confirm and verify that no prior hidden click fired.
+ page.once('dialog', d=>d.dismiss());
+ await publish.click();
+ const sent=page.waitForResponse(r=>r.url().endsWith('/api/portal/schedule/day/publish'));
+ page.once('dialog',d=>d.accept());
+ await publish.click();
+ const response=await sent;
+ expect(response.request().postDataJSON().revision).toBe(1);
+ expect((await response.json()).data.published).toBe(true);
+ await expect(page.locator('#message')).toHaveText('День опубликован.');
+ const day=await page.locator('#period').inputValue();
+ const draft=(await rpc(page,'week',{monday:day,restaurant_key:'schedule-ci-a'})).data.data.days[0];
+ expect((await rpc(page,'day/save',{date:day,restaurant_key:'schedule-ci-a',revision:1,shifts:draft.shifts.map(s=>({...s,end:720}))})).status).toBe(200);
+ page.once('dialog',d=>d.accept());
+ await publish.click();
+ await expect(page.locator('#message')).toContainText('Расписание изменилось');
+});

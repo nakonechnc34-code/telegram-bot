@@ -20,6 +20,7 @@ from routes.portal_session import _staff_account, is_portal_host
 from routes.wokker_native_control import control_access, serve_control
 from routes.wokker_native_home import home_access, read_directory, read_news
 from routes.wokker_native_team import team_allowed, read_team
+from routes.wokker_native_update import serve_update
 from routes.wokker_native_orders import manager_position, queue_reader, serve_order
 from utils.auth_helpers import _sync_delete_session, _sync_get_session_user, _sync_get_user
 from utils.security import _check_rate_limit, _reset_rate_limit, validate_login_data, verify_password
@@ -31,8 +32,8 @@ _CORPORATE_LOGIN = re.compile(r"[a-z]{3}[0-9]{2}")
 _HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 
 
-def _pilots():
-    raw = os.getenv("WOKKER_NATIVE_ANDROID_PILOT_LOGINS", "")
+def _pilots(name="WOKKER_NATIVE_ANDROID_PILOT_LOGINS"):
+    raw = os.getenv(name, "")
     logins = tuple(login.strip() for login in raw.split(","))
     if len(logins) > 25 or not all(_CORPORATE_LOGIN.fullmatch(login) for login in logins):
         return frozenset()
@@ -257,7 +258,22 @@ async def team(request):
     return _json(await _run(read_team, account))
 
 
+async def _update(request):
+    secret = _secret(request)
+    allowed = _pilots("WOKKER_NATIVE_ANDROID_UPDATE_LOGINS")
+    if secret is None or os.getenv("WOKKER_NATIVE_ANDROID_UPDATE_ENABLED") != "1" or not allowed:
+        return _json({"error": "update_unavailable"}, 404)
+    account = await _native_user(request, secret)
+    if not account:
+        return _json({"error": "unauthorized"}, 401)
+    if account.get("login") not in allowed:
+        return _json({"error": "forbidden"}, 403)
+    return await serve_update(request, _HEADERS)
+
+
 def register_wokker_native(app):
+    app.router.add_get(PREFIX+"/updates/latest", _update, allow_head=False)
+    app.router.add_get(PREFIX+r"/updates/apk/{version:[1-9][0-9]{0,9}}", _update, allow_head=False)
     app.router.add_post(PREFIX+"/login", login)
     app.router.add_post(PREFIX+"/logout", logout)
     app.router.add_get(PREFIX+"/workspace", workspace, allow_head=False)

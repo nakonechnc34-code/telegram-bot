@@ -24,6 +24,7 @@ finish(){
     wait "$emulator_pid" 2>/dev/null || true
   fi
   if [[ -n "${fixture_pid:-}" ]]; then kill "$fixture_pid" 2>/dev/null || true; fi
+  if [[ -n "${https_pid:-}" ]]; then kill "$https_pid" 2>/dev/null || true; fi
   if [[ -f "$w/emulator.log" ]]; then tail -35 "$w/emulator.log"; fi
   for attempt in 1 2 3; do
     if rm -rf -- "$w"; then return "$status"; fi
@@ -60,9 +61,39 @@ if [[ -n "${NATIVE_CI_VISUAL_DIR:-}" ]]; then
   mkdir -p "$NATIVE_CI_VISUAL_DIR"
   sed -i 's/getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);//' "$w/fixture-app/src/ru/wokker/nativepilot/MainActivity.java"
 fi
+if [[ "${NATIVE_CI_DIRECT_UPDATE:-0}" == 1 ]]; then
+  test "${NATIVE_CI_POSTGRES:-0}" != 1
+  mkdir -p "$w/fixture-app/res/raw" "$w/fixture-app/res/xml"
+  openssl req -new -x509 -nodes -newkey rsa:2048 -days 1 -subj /CN=localhost \
+    -addext subjectAltName=DNS:localhost -addext basicConstraints=critical,CA:TRUE \
+    -keyout "$w/tls-key.pem" -out "$w/fixture-app/res/raw/test_update_ca.pem"
+  cat >"$w/fixture-app/res/xml/test_update_trust.xml" <<'XML'
+<network-security-config>
+  <base-config cleartextTrafficPermitted="true" />
+  <domain-config cleartextTrafficPermitted="false">
+    <domain>localhost</domain>
+    <trust-anchors><certificates src="@raw/test_update_ca" /></trust-anchors>
+  </domain-config>
+</network-security-config>
+XML
+  sed -i 's/android:allowBackup="false"/android:allowBackup="false" android:networkSecurityConfig="@xml\/test_update_trust"/' "$w/fixture-app/AndroidManifest.xml"
+  sed -i 's@^  \[\[ "\$origin" == .*@  [[ "$origin" == https://localhost:39148 ]] || {@' "$w/fixture-app/build.sh"
+  sed -i 's@^            return "https://wokkeruser.ru".equals(s).*@            return "https://localhost:39148".equals(s) ? s : "";@' "$w/fixture-app/src/ru/wokker/nativepilot/DirectUpdate.java"
+  export WOKKER_ANDROID_PILOT_UPDATE_ORIGIN=https://localhost:39148
+fi
 bash "$w/fixture-app/build.sh"
 keytool -genkeypair -keystore "$w/test-only.jks" -alias local-test -storepass testonly -keypass testonly -dname "CN=Isolated CI" -keyalg RSA -validity 1
 "$tools/apksigner" sign --ks "$w/test-only.jks" --ks-pass pass:testonly --out "$w/signed-fixture.apk" "$w/fixture-app/build/Wokker-Native-Internal-UNSIGNED.apk"
+if [[ "${NATIVE_CI_DIRECT_UPDATE:-0}" == 1 ]]; then
+  WOKKER_ANDROID_VERSION_CODE=2 WOKKER_ANDROID_VERSION_NAME=0.1.1-update-ci bash "$w/fixture-app/build.sh"
+  "$tools/apksigner" sign --ks "$w/test-only.jks" --ks-pass pass:testonly --out "$w/signed-upgrade.apk" "$w/fixture-app/build/Wokker-Native-Internal-UNSIGNED.apk"
+  bash "$source_dir/verify-update.sh" "$w/signed-fixture.apk" "$w/signed-upgrade.apk"
+  export WOKKER_TEST_UPDATE_MODE="$w/update-mode"
+  printf '%s' stale > "$WOKKER_TEST_UPDATE_MODE"
+  python3 "$source_dir/tests/update_https_fixture.py" "$w/signed-upgrade.apk" \
+    "$w/fixture-app/res/raw/test_update_ca.pem" "$w/tls-key.pem" "$WOKKER_TEST_UPDATE_MODE" &
+  https_pid=$!
+fi
 booted=
 for ((i=0;i<80;i++)); do
   kill -0 "$emulator_pid"
@@ -84,6 +115,14 @@ fi
 "$adb" shell settings get system font_scale
 "$adb" shell input keyevent 82
 "$adb" install -r "$w/signed-fixture.apk"
+if [[ "${NATIVE_CI_DIRECT_UPDATE:-0}" == 1 ]]; then
+  "$adb" reverse tcp:39148 tcp:39148
+  "$adb" shell wm size 390x844
+  "$adb" shell settings put system font_scale 1.0
+  "$adb" shell am start -n ru.wokker.nativepilot/.MainActivity
+  python3 "$source_dir/tests/emulator_fixture.py" direct-update "$adb"
+  exit 0
+fi
 if [[ "${NATIVE_CI_POSTGRES:-0}" == 1 ]]; then
   first_install="$("$adb" shell dumpsys package ru.wokker.nativepilot | awk '/firstInstallTime=/{print; exit}')"
   test -n "$first_install"

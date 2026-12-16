@@ -262,12 +262,15 @@ async def team(request):
 async def _update(request):
     secret = _secret(request)
     allowed = _pilots("WOKKER_NATIVE_ANDROID_UPDATE_LOGINS")
-    if secret is None or os.getenv("WOKKER_NATIVE_ANDROID_UPDATE_ENABLED") != "1" or not allowed:
+    all_staff = os.getenv("WOKKER_NATIVE_ANDROID_UPDATE_ALL_STAFF") == "1"
+    if secret is None or os.getenv("WOKKER_NATIVE_ANDROID_UPDATE_ENABLED") != "1" or not (allowed or all_staff):
         return _json({"error": "update_unavailable"}, 404)
     account = await _native_user(request, secret)
     if not account:
         return _json({"error": "unauthorized"}, 401)
-    if account.get("login") not in allowed:
+    # This only widens the update audience; _native_user still enforces the
+    # current native-login policy and employee/session state on both routes.
+    if not all_staff and account.get("login") not in allowed:
         return _json({"error": "forbidden"}, 403)
     return await serve_update(request, _HEADERS)
 

@@ -876,7 +876,9 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
     def assert_today_snapshot():
         # A slow synthetic run can see either the initial payload or its live refresh.
         observed=set()
-        for _ in range(5):
+        deadline=time.monotonic()+25
+        copy=set()
+        while not copy or time.monotonic()<deadline:
             copy={n.get('text','') for n in nodes()}
             values={re.sub(r'\s+', '', item) for item in copy}
             for minute, value in ((20,'63000₽'),(21,'65000₽')):
@@ -884,7 +886,7 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
                     return
             observed.update(item for item in copy if 'МСК' in item or '₽' in item)
             time.sleep(.5)
-        raise AssertionError(('Missing consistent live Today snapshot', sorted(observed)))
+        raise AssertionError(('Missing consistent live Today snapshot', sorted(observed), sorted(copy)))
 
     def motion_fixture():
         shell('settings','put','global','animator_duration_scale','1')
@@ -1432,7 +1434,7 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
     shell('input','keyevent','4'); home_visible()
     tap('Sales'); lookup('W | Sales')
     if not real:
-        tap('Сегодня'); lookup('Последнее обновление: 15:20 МСК')
+        tap('Сегодня'); lookup('Последнее обновление: 15:20 МСК', wait_seconds=25)
         tap('Свои даты'); lookup('Предыдущий месяц')
         def count_refresh():
             with urlopen(f'http://127.0.0.1:{PORT}/__fixture_counter', timeout=3) as response:

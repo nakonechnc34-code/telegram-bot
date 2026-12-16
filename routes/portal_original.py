@@ -17,6 +17,8 @@ DOCUMENTS = {
     "control": ("/control", "control.html", "/portal-pilot/control"),
     "admin": ("/admin", "admin.html", None),
 }
+SALES_WORKSPACE = "/sales/workspace"
+SALES_WORKSPACE_RETURN = "/api/portal/sales-workspace/return"
 _DIRECTORY = Path(__file__).resolve().parents[1] / "frontend"
 _HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 
@@ -44,13 +46,21 @@ async def original_document(request, key):
     _, connected = connected_for(user, primary=True)
     if original_links(user, connected).get(key) != canonical:
         return web.Response(status=303, headers={**_HEADERS, "Location": "/"}) if request.get("portal_module_launch") else None
-    if request.path != canonical:
+    workspace = key == "sales" and request.path == SALES_WORKSPACE and request.get("portal_module_launch")
+    if request.path != canonical and not workspace:
         return web.Response(status=303, headers={**_HEADERS, "Location": canonical})
     if key == "staff" and request.query.get("view") not in {"team", "legacy"}:
         filename = "employee-workspace.html"
     raw = (_DIRECTORY / filename).read_text(encoding="utf-8")
     mode = "timesheet" if key == "time" else key
     raw = raw.replace("<head>", f'<head><meta name="wokker-portal" content="{mode}">\n', 1)
+    if workspace:
+        # Match the existing Sales JS hook, but leave the continuation through
+        # an explicit same-origin action, not incidental navigation in another tab.
+        raw = raw.replace('<a class="nav-link portal-return" id="sales-portal-home" href="/" hidden>Вернуться на портал</a>',
+                          f'<form method="post" action="{SALES_WORKSPACE_RETURN}">'
+                          '<button type="submit" class="nav-link portal-return" id="sales-portal-home" hidden>'
+                          'Вернуться на портал</button></form>', 1)
     if request.get("portal_module_launch"):
         raw = raw.replace("</head>", '<link rel="stylesheet" href="/portal-module.css"><script defer src="/portal-module.js"></script></head>', 1)
     if key == "control":
@@ -58,7 +68,10 @@ async def original_document(request, key):
     if key == "orders":
         raw = raw.replace('<section id="login" class="card entry">',
                           '<section id="login" class="card entry" hidden>', 1)
-    return web.Response(text=raw, content_type="text/html", headers=_HEADERS)
+    # no-referrer would make browsers send Origin: null on the same-origin
+    # HTML return form. Keep explicit origin validation, not a header exception.
+    headers = {**_HEADERS, "Referrer-Policy": "same-origin"} if workspace else _HEADERS
+    return web.Response(text=raw, content_type="text/html", headers=headers)
 
 
 def _mobile_staff_redirect(request):

@@ -1,0 +1,71 @@
+"""Does not run against an existing deployment. Dedicated loopback CI DB only."""
+from contextlib import contextmanager
+from datetime import date, timedelta
+import os
+from pathlib import Path
+
+import pytest
+
+
+def test_real_postgresql_claim_dedupe_and_revoked_recipient(monkeypatch):
+    dsn=os.getenv("WOKKER_WORK_CI_DSN")
+    if dsn != "postgresql://ci:ci@127.0.0.1:5432/wokker_work_ci":
+        pytest.skip("requires dedicated disposable work notifications PostgreSQL service")
+    import psycopg2
+    from routes import wokker_native_push as release
+    from routes import wokker_work_notifications as work
+    from utils.wokker_notification_contract import Event, Kind, enqueue, restaurant_ref
+    @contextmanager
+    def conn():
+        db=psycopg2.connect(dsn)
+        try:
+            with db:
+                yield db
+        finally:
+            db.close()
+    for module in (release,work):
+        monkeypatch.setattr(module,"get_conn",conn)
+    monkeypatch.setattr(work,"home_access",lambda user: {"directory":True})
+    monkeypatch.setenv("WOKKER_WORK_PUSH_ENABLED","1")
+    monkeypatch.setenv("WOKKER_WORK_PUSH_LOGINS","fixture01,fixture02")
+    monkeypatch.setenv("WOKKER_NOTIFICATION_OUTBOX_SCHEDULE","1")
+    monkeypatch.setenv("WOKKER_SCHEDULE_PUBLICATION_START","2026-01-01")
+    day=date.today()+timedelta(days=2)
+    with conn() as db, db.cursor() as cur:
+        cur.execute("""
+            CREATE TABLE users (user_id bigint PRIMARY KEY, login text, position text, restaurant_key text,
+                is_fired bool DEFAULT false, is_super_admin bool DEFAULT false);
+            CREATE TABLE web_sessions (token text PRIMARY KEY, user_id bigint NOT NULL);
+            CREATE TABLE restaurants (key text PRIMARY KEY, name text, force_status text);
+            CREATE TABLE schedule_day_publications (restaurant_key text,work_date date,revision integer,shifts jsonb);
+            INSERT INTO users (user_id,login,position,restaurant_key) VALUES
+                (21,'fixture01','Повар','point-a'), (22,'fixture02','Повар','point-b');
+            INSERT INTO web_sessions VALUES ('session-a',21),('session-b',22);
+            INSERT INTO restaurants VALUES ('point-a','Fixture A','open'),('point-b','Fixture B','open');
+        """)
+        cur.execute(Path("docs/sql/wokker-native-push-pilot.sql").read_text())
+        cur.execute(Path("docs/sql/wokker-notification-outbox-draft.sql").read_text())
+        cur.execute("INSERT INTO schedule_day_publications VALUES ('point-a',%s,2,%s::jsonb)",
+                    (day,'[{"employee_id":21,"start":540,"end":1020},{"employee_id":22,"start":600,"end":1080}]'))
+        event=Event(Kind.SCHEDULE_PUBLISHED,f"pub:{restaurant_ref('point-a')}:{day.isoformat()}:2","point-a")
+        notice=enqueue(cur,event)
+        assert notice and enqueue(cur,event) is None
+    future=4102444800
+    assert release.register("session-a",21,future,"fixture_device_token:user21",7,True)
+    assert release.register("session-b",22,future,"fixture_device_token:user22",7,True)
+    sent=[]
+    send=lambda token,data:sent.append((token,data))
+    assert work.read_current("session-a",21) is None
+    assert work.dispatch_fixture(send)==1
+    assert sent==[("fixture_device_token:user21",{"kind":"work_event"})]
+    assert work.dispatch_fixture(send)==0
+    assert work.read_current("session-a",21)=={"notice":str(notice)}
+    assert work.read_current("session-a",21,notice)["shifts"]==[[540,1020]]
+    assert work.read_current("session-a",21,notice+1) is None
+    assert work.read_current("session-b",22,notice) is None
+    with conn() as db,db.cursor() as cur:
+        cur.execute("UPDATE users SET restaurant_key='point-b' WHERE user_id=21")
+    assert work.read_current("session-a",21,notice) is None
+    with conn() as db,db.cursor() as cur:
+        cur.execute("DELETE FROM web_sessions WHERE token='session-a'")
+    assert work.read_current("session-a",21,notice) is None

@@ -100,7 +100,7 @@ def _event(row):
         return None
 
 
-def read_latest(session_key, uid, event_id=None):
+def read_latest(session_key, uid, event_id=None, *, details=False):
     """Only a currently eligible, claimed work event for this registered session."""
     with get_conn() as db, db.cursor(cursor_factory=RealDictCursor) as cur:
         cur.execute("""SELECT u.* FROM wokker_native_push_devices d
@@ -111,7 +111,7 @@ def read_latest(session_key, uid, event_id=None):
         account = cur.fetchone()
         if not enabled() or not can_subscribe(account):
             return None
-        cur.execute("""SELECT o.kind,o.occurrence,o.restaurant_key
+        cur.execute("""SELECT o.id,o.kind,o.occurrence,o.restaurant_key
                          FROM wokker_notification_recipient_claims c
                          JOIN wokker_notification_outbox o ON o.id=c.outbox_id
                          WHERE c.user_id=%s AND c.claimed_at>now()-interval '2 days'
@@ -120,8 +120,34 @@ def read_latest(session_key, uid, event_id=None):
         for row in cur.fetchall():
             event = _event(row)
             if event and authorize(cur, event, account):
-                return DESTINATION[event.kind]
+                if not details:
+                    return DESTINATION[event.kind]
+                if details == 'identity':
+                    return {'notice': str(row['id'])}
+                return _projection(cur,event,uid,str(row['id']))
     return None
+
+
+def read_current(session_key, uid, include_details=False):
+    return read_latest(session_key, uid, details=True if include_details else "identity")
+
+
+def _projection(cur, event, uid, handle):
+    target = DESTINATION[event.kind]
+    result = {"target": target, "notice": handle}
+    if event.kind == Kind.SCHEDULE_PUBLISHED:
+        matched = _SCHEDULE.fullmatch(event.occurrence)
+        cur.execute("""SELECT e.s->'start' AS start, e.s->'end' AS end
+                         FROM schedule_day_publications p
+                         CROSS JOIN LATERAL jsonb_array_elements(p.shifts) AS e(s)
+                         WHERE p.restaurant_key=%s AND p.work_date=%s AND p.revision=%s
+                           AND e.s->'employee_id'=to_jsonb(%s::bigint)
+                         ORDER BY e.s->'start' LIMIT 16""",
+                    (event.restaurant_key,date.fromisoformat(matched[2]),int(matched[3]),uid))
+        result["day"] = matched[2]
+        result["shifts"] = [[row["start"],row["end"]] for row in cur.fetchall()
+            if type(row["start"]) is int and type(row["end"]) is int and 0 <= row["start"] < row["end"] <= 2880]
+    return result
 
 
 def extract_fixture_batch(limit=10):

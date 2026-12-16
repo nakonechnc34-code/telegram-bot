@@ -169,15 +169,22 @@ public final class MainActivity extends Activity {
     private void appendReleasePush(LinearLayout body){
         if(releasePush==null||!releasePush.available())return;
         boolean optedIn=releasePush.subscribed();
-        add(body,btn(optedIn?"Отключить уведомления об обновлениях":"Включить уведомления об обновлениях",false,()->{
+        add(body,btn(optedIn?"Отключить уведомления Wokker":"Включить уведомления Wokker",false,()->{
             if(!active())return;
             if(releasePush.subscribed()){releasePush.optOut(token);render();return;}
-            if(android.os.Build.VERSION.SDK_INT>=33&&checkSelfPermission("android.permission.POST_NOTIFICATIONS")
+            new AlertDialog.Builder(this).setTitle("Уведомления Wokker")
+                .setMessage("Новые версии и рабочие события, к которым у тебя есть доступ. Можно отключить в профиле.")
+                .setNegativeButton("Не сейчас",null)
+                .setPositiveButton("Включить",(d,w)->requestWorkNotificationPermission()).show();
+        }),8);
+    }
+    private void requestWorkNotificationPermission(){
+        if(!active())return;
+        if(android.os.Build.VERSION.SDK_INT>=33&&checkSelfPermission("android.permission.POST_NOTIFICATIONS")
                 !=android.content.pm.PackageManager.PERMISSION_GRANTED){
                 notificationPermissionSession=token;
                 requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},RELEASE_PUSH_PERMISSION);
-            }else activateReleasePush(token);
-        }),8);
+        }else activateReleasePush(token);
     }
     @Override protected void onPause(){
         suspended=true;
@@ -393,8 +400,8 @@ public final class MainActivity extends Activity {
         openingSession=false;busy=false;status="";
         checkReleaseHint();
         if(releasePush!=null)releasePush.refresh(token);
-        boolean updateTap=ReleasePush.consumeTap();
-        if(updateTap){sales=false;homeTab=0;}
+        boolean updateTap=ReleasePush.consumeTap(),workTap=ReleasePush.consumeWorkTap();
+        if(updateTap||workTap){sales=false;homeTab=0;}
         if(!grant){sales=false;selected.clear();restaurantNames.clear();}
         else {warmDirectory();if(!sales)warmRating();}
         if(sales)loadReport();else{
@@ -403,7 +410,57 @@ public final class MainActivity extends Activity {
             if(WokkerHome.has(homePermit,"news"))loadHomeRead(NativeHttp.Route.HOME_NEWS);
             if(homeTab==1)loadHomeDirectory();
         }
-        if(updateTap)openDirectUpdater();
+        if(workTap)openWorkNotification();
+        else if(updateTap)openDirectUpdater();
+    }
+    private void openWorkNotification(){
+        if(!active())return;
+        String checked=token;
+        run(()->read(NativeHttp.Route.WORK_NOTICE_OPEN,checked,null),response->{
+            if(!Objects.equals(checked,token)||!active())return;
+            JSONObject item=response.optJSONObject("notice");
+            if(item==null){workUnavailable();return;}
+            switch(item.optString("target")){
+                case "orders":
+                    if(ordersPermit){openOrders();return;}
+                    break;
+                case "news":
+                    if(WokkerHome.has(homePermit,"news")){
+                        loadHomeRead(NativeHttp.Route.HOME_NEWS);
+                        android.widget.Toast.makeText(this,"Опубликована новость Wokker.",android.widget.Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    break;
+                case "medbooks":
+                    if(medbooksPermit){openMedbooks();return;}
+                    break;
+                case "personal_schedule":
+                    String day=item.optString("day");
+                    if(!day.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}"))break;
+                    StringBuilder message=new StringBuilder(day);
+                    JSONArray shifts=item.optJSONArray("shifts");
+                    int included=0;
+                    for(int i=0;shifts!=null&&i<Math.min(16,shifts.length());i++){
+                        JSONArray range=shifts.optJSONArray(i);
+                        if(range==null||range.length()!=2)continue;
+                        int start=range.optInt(0,-1),end=range.optInt(1,-1);
+                        if(start<0||end<=start||end>2880)continue;
+                        message.append("\\n").append(shiftTime(start)).append(" — ").append(shiftTime(end));
+                        included++;
+                    }
+                    if(included==0)message.append("\\nУ тебя нет смен в этой публикации.");
+                    showSalesDialog(new AlertDialog.Builder(this).setTitle("Моё расписание")
+                        .setMessage(message.toString()).setPositiveButton("Закрыть",null).create());
+                    return;
+            }
+            workUnavailable();
+        },error->workUnavailable());
+    }
+    private static String shiftTime(int minutes){
+        return String.format(java.util.Locale.ROOT,"%02d:%02d",minutes/60%24,minutes%60)+(minutes>=1440?" (+1 день)":"");
+    }
+    private void workUnavailable(){
+        android.widget.Toast.makeText(this,"Рабочее уведомление больше недоступно.",android.widget.Toast.LENGTH_SHORT).show();
     }
     private void clearHomeData(){
         controlScreen=null;controlPermit=false;

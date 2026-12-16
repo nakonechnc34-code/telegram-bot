@@ -348,16 +348,17 @@ async def _work_push_status(request):
     if not work_push.can_subscribe(account):
         return _json({"error": "forbidden"}, 403)
     try:
-        target = await _run(work_push.read_latest, key, account["user_id"])
+        notice = await _run(work_push.read_current, key, account["user_id"], request.path.endswith("/open"))
     except DatabaseError:
         return _json({"error": "work_push_unavailable"}, 503)
-    return _json({"target": target})
+    return _json({"notice": notice})
 
 
 def register_wokker_native(app):
     app[UPDATE_SLOTS] = asyncio.Semaphore(2)
     app.router.add_get(PREFIX+"/updates/push", _update_push, allow_head=False)
     app.router.add_get(PREFIX+"/updates/push/work", _work_push_status, allow_head=False)
+    app.router.add_get(PREFIX+"/updates/push/work/open", _work_push_status, allow_head=False)
     app.router.add_post(PREFIX+"/updates/push", _update_push)
     app.router.add_delete(PREFIX+"/updates/push", _update_push)
     app.router.add_get(PREFIX+"/updates/latest", _update, allow_head=False)

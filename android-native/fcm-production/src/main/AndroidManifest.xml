@@ -25,5 +25,7 @@
         </service>
         <activity android:name="ru.wokker.nativepilot.ReleaseNotificationActivity" android:exported="false"
             android:noHistory="true" android:theme="@android:style/Theme.NoDisplay"/>
+        <activity android:name="ru.wokker.nativepilot.WorkNotificationActivity" android:exported="false"
+            android:noHistory="true" android:theme="@android:style/Theme.NoDisplay"/>
     </application>
 </manifest>

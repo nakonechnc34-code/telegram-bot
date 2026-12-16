@@ -10,20 +10,26 @@ import android.content.Intent;
 
 /** No payload or deep-link argument; only an app-owned non-exported destination. */
 final class ReleaseNotificationCard {
-    static final int NOTICE=10719;
+    static final int NOTICE=10719, WORK_NOTICE=10720;
     static final String CHANNEL="wokker_releases";
     private ReleaseNotificationCard(){}
     static void show(Context host,Class<? extends Activity> tap){
+        build(host,tap,NOTICE,CHANNEL,"Обновления Wokker","Доступна новая версия");
+    }
+    static void showWork(Context host,Class<? extends Activity> tap){
+        build(host,tap,WORK_NOTICE,"wokker_work","Рабочие уведомления Wokker","Есть рабочее уведомление");
+    }
+    private static void build(Context host,Class<? extends Activity> tap,int id,String channel,String group,String message){
         NotificationManager manager=host.getSystemService(NotificationManager.class);
         if(manager==null||!manager.areNotificationsEnabled())return;
-        manager.createNotificationChannel(new NotificationChannel(CHANNEL,
-            "Обновления Wokker",NotificationManager.IMPORTANCE_DEFAULT));
-        PendingIntent open=PendingIntent.getActivity(host,NOTICE,new Intent(host,tap),
+        manager.createNotificationChannel(new NotificationChannel(channel,
+            group,NotificationManager.IMPORTANCE_DEFAULT));
+        PendingIntent open=PendingIntent.getActivity(host,id,new Intent(host,tap),
             PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
-        Notification notice=new Notification.Builder(host,CHANNEL)
+        Notification notice=new Notification.Builder(host,channel)
             .setSmallIcon(R.drawable.ws_download).setContentTitle("Wokker")
-            .setContentText("Доступна новая версия").setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setContentText(message).setVisibility(Notification.VISIBILITY_PRIVATE)
             .setContentIntent(open).setAutoCancel(true).build();
-        manager.notify(NOTICE,notice);
+        manager.notify(id,notice);
     }
 }

@@ -14,9 +14,12 @@ final class ReleasePush {
         void refresh(String session);
     }
     private static final AtomicBoolean ARRIVAL=new AtomicBoolean();
+    private static final AtomicBoolean WORK_ARRIVAL=new AtomicBoolean();
     private ReleasePush(){}
+    static void verifiedWorkTap(){ WORK_ARRIVAL.set(true); }
+    static boolean consumeWorkTap(){ return WORK_ARRIVAL.getAndSet(false); }
     static void verifiedTap(){ ARRIVAL.set(true); }
-    static boolean pendingTap(){ return ARRIVAL.get(); }
+    static boolean pendingTap(){ return ARRIVAL.get()||WORK_ARRIVAL.get(); }
     static boolean consumeTap(){ return ARRIVAL.getAndSet(false); }
     static Transport optional(Activity host){
         try {

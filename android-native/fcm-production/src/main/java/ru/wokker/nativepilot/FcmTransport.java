@@ -99,7 +99,7 @@ public final class FcmTransport implements ReleasePush.Transport {
                 try{
                     if(GENERATION.get()!=generation||!current(bearer)||!notificationAllowed())return;
                     JSONObject body=new JSONObject().put("token",task.getResult())
-                        .put("versionCode",installed());
+                        .put("versionCode",installed()).put("workConsent",true);
                     ok=new JSONObject(new NativeHttp().request(NativeHttp.Route.PUSH_REGISTER,bearer,body.toString()))
                         .optBoolean("ok",false);
                     synchronized(STATE){
@@ -120,10 +120,10 @@ public final class FcmTransport implements ReleasePush.Transport {
     @Override public void optOut(String bearer){
         synchronized(STATE){
             GENERATION.incrementAndGet();
-            state.edit().remove("consent").remove("lastVersion").apply();
+            state.edit().remove("consent").remove("lastVersion").remove("workNotice").apply();
         }
         NotificationManager manager=host.getSystemService(NotificationManager.class);
-        if(manager!=null)manager.cancel(NOTICE);
+        if(manager!=null){manager.cancel(NOTICE);manager.cancel(ReleaseNotificationCard.WORK_NOTICE);}
         IO.execute(()->{
             if(NativeHttp.validToken(bearer)){
                 try{new NativeHttp().request(NativeHttp.Route.PUSH_REVOKE,bearer,null);}
@@ -134,6 +134,15 @@ public final class FcmTransport implements ReleasePush.Transport {
                 .anyMatch(app->FirebaseApp.DEFAULT_APP_NAME.equals(app.getName())))
                 FirebaseMessaging.getInstance().deleteToken();}
         });
+    }
+    boolean displayWork(String bearer,String notice,Runnable show){
+        synchronized(STATE){
+            if(!subscribed()||!notificationAllowed()||!current(bearer)||
+                !notice.matches("[1-9][0-9]{0,18}")||notice.equals(state.getString("workNotice","")))return false;
+            show.run();
+            state.edit().putString("workNotice",notice).apply();
+            return true;
+        }
     }
     boolean displayConfirmed(String bearer,int version,Runnable show){
         synchronized(STATE){

@@ -722,3 +722,144 @@ html[data-workspace-theme="dark"] .user-create-error{background:var(--red-bg);co
 @media(prefers-reduced-motion:no-preference){
  .admin-med-unsaved:not([hidden]){animation:admin-section-in .16s ease-out}
 }
+
+/* Desktop Admin via Wokker Users. The emergency/legacy standalone shell is unchanged. */
+html:has(meta[name="wokker-portal"][content="admin"]) {
+  --bg-body:#f4f5f7;--bg-card:#fff;--bg-sidebar:#fff;--text-main:#181d26;--text-sec:#5d6879;
+  --primary:#d11e32;--primary-hov:#b81227;--primary-bg:#fff0f2;--border:#e4e7ec;--radius:17px;
+  --shadow-sm:0 2px 6px #1a284503;--shadow-md:0 3px 9px #1a284509;
+  color-scheme:light
+}
+html:has(meta[name="wokker-portal"][content="admin"]) body {background:var(--bg-body);font-family:Inter,"Segoe UI",system-ui,sans-serif}
+html:has(meta[name="wokker-portal"][content="admin"]) :focus-visible {outline:2px solid #c91d37;outline-offset:3px}
+.desktop-admin-header {background:#fff;border-bottom:1px solid var(--border)}
+.desktop-admin-width,html:has(.desktop-admin-header:not([hidden])) #app .layout {width:93%;max-width:1512px;margin:0 auto}
+.desktop-admin-width {min-height:70px;display:flex;align-items:center;justify-content:space-between}
+.desktop-admin-brand {display:flex;align-items:center;gap:12px}
+.desktop-admin-logo {color:var(--primary);width:36px;height:36px}
+.desktop-admin-brand strong {font-size:23px;line-height:1;font-weight:840;letter-spacing:-1.35px}
+.desktop-admin-brand span {font-size:16px;font-weight:620;letter-spacing:-.3px;color:#4d5867;border-left:1px solid var(--border);padding-left:12px}
+.desktop-admin-header .portal-return {display:inline-flex!important;margin:0;color:var(--text-sec);font-size:13px;font-weight:600;background:none;padding:6px 0}
+.desktop-admin-header .portal-return:hover {color:var(--primary);text-decoration:underline}
+html:has(.desktop-admin-header:not([hidden])) #app .layout {display:grid;grid-template-columns:214px minmax(0,1fr);gap:30px;padding:20px 0 34px}
+html:has(.desktop-admin-header:not([hidden])) #app .sidebar {position:static;align-self:start;display:block;width:auto;border:1px solid var(--border);border-radius:17px;padding:12px;box-shadow:none;background:#fff;overflow:visible}
+html:has(.desktop-admin-header:not([hidden])) #app .sidebar-logo,html:has(.desktop-admin-header:not([hidden])) #app :is(.hamburger,.sidebar-overlay) {display:none}
+html:has(.desktop-admin-header:not([hidden])) #app .sidebar .nav-item {min-height:39px;margin:2px 0;padding:9px 10px;gap:10px;font-size:13.5px;border:0;border-radius:10px;background:transparent;color:#414c5b;box-shadow:none}
+html:has(.desktop-admin-header:not([hidden])) #app .sidebar .nav-item:hover:not(.nav-item--active) {background:#f4f6f8}
+html:has(.desktop-admin-header:not([hidden])) #app .sidebar .nav-item--active {background:var(--primary-bg);color:#bf1b30}
+html:has(.desktop-admin-header:not([hidden])) #app .sidebar .nav-icon {width:18px;height:18px;color:inherit}
+html:has(.desktop-admin-header:not([hidden])) #app .sd-nav-heading {margin:14px 10px 4px;padding-top:8px;border:0;color:#626d7d}
+html:has(.desktop-admin-header:not([hidden])) #app .sidebar-footer {border-color:var(--border);display:grid;grid-template-columns:36px minmax(0,1fr);padding:12px 4px 0;margin-top:12px;gap:2px 8px;align-items:center}
+html:has(.desktop-admin-header:not([hidden])) #app .sidebar-footer .who {color:var(--text-main);grid-column:2;font-size:13px;overflow-wrap:anywhere;margin:0}
+.desktop-admin-profile-avatar {display:grid;place-items:center;grid-row:span 2;width:34px;height:34px;color:#3b4e62;background:#e8edf2;border-radius:50%;font-weight:680}
+html:has(.desktop-admin-header:not([hidden])) #app .sidebar-footer .badge-role {grid-column:2;justify-self:start;margin:0 0 2px;background:none;color:var(--text-sec);font-size:12px;padding:0}
+html:has(.desktop-admin-header:not([hidden])) #app .sidebar-footer .login-line {display:none}
+html:has(.desktop-admin-header:not([hidden])) #app .sidebar-footer button {color:#505d6e;grid-column:1/-1;margin:7px 0 0;padding:8px;font-size:12px;background:#f4f5f7}
+html:has(.desktop-admin-header:not([hidden])) #app .sidebar-footer button:hover {background:#eeeef0}
+html:has(.desktop-admin-header:not([hidden])) #app #nav-medbook-grant-diagnostics {font-size:11.5px;border-top:1px solid #f0f1f3;border-radius:0;padding:10px 8px}
+html:has(.desktop-admin-header:not([hidden])) #app .main {margin:0;padding:0;min-width:0;min-height:0}
+html:has(.desktop-admin-header:not([hidden])) #app .topbar {margin:0 0 14px;min-height:40px;padding:0;background:transparent;border:0}
+html:has(.desktop-admin-header:not([hidden])) #app .topbar-title {font-size:30px;letter-spacing:-1.1px;font-weight:730}
+html:has(.desktop-admin-header:not([hidden])) #app #page-content[data-page="admins"] {position:relative}
+html:has(.desktop-admin-header:not([hidden])) #app #page-content .neu-card {border-color:var(--border);border-radius:17px;background:#fff;box-shadow:0 2px 6px #1a284503}
+html:has(.desktop-admin-header:not([hidden])) #app .t th {background:#f7f8fa;color:var(--text-sec);font-size:12px;text-transform:none;letter-spacing:normal}
+html:has(.desktop-admin-header:not([hidden])) #app .t :is(th,td) {border-color:var(--border)}
+html:has(.desktop-admin-header:not([hidden])) #app .btn--primary {background:var(--primary)}
+html:has(.desktop-admin-header:not([hidden])) #app .btn--primary:disabled {background:#eef1f4;color:#596679;opacity:1}
+html:has(.desktop-admin-header:not([hidden])) #app .btn {transition:background .16s ease,color .16s ease,border-color .16s ease}
+.desktop-admin-list-head {display:flex;align-items:center;gap:8px;justify-content:flex-end;margin-bottom:12px}
+html:has(.desktop-admin-header:not([hidden])) #app .desktop-admin-list {padding:0;overflow:hidden}
+.desktop-admin-filters {display:flex;align-items:center;gap:12px;padding:16px 21px}
+.desktop-admin-filters input {width:min(380px,52%);background:#fff}
+.desktop-admin-filters select {width:min(265px,42%);background:#fff}
+.desktop-admin-list .t :is(th,td):first-child {padding-left:21px}
+.desktop-admin-list .t :is(th,td):last-child {padding-right:21px;text-align:right}
+.desktop-admin-list .t td {padding-block:12px}
+.desktop-admin-person {display:flex;align-items:center;gap:11px}
+.desktop-admin-person b {font-weight:660}
+.desktop-admin-person small {display:block;font-size:12px;color:var(--text-sec);line-height:1.55}
+.desktop-admin-initials {width:37px;height:37px;display:grid;place-items:center;flex:none;border-radius:50%;color:#52648c;background:#e7edf7;font-size:13px;font-weight:660}
+.desktop-admin-list tr:nth-child(3n+1) .desktop-admin-initials,.desktop-rights-person .desktop-admin-initials {color:#b31d32;background:#ffe8eb}
+.desktop-admin-list tr:nth-child(3n+2) .desktop-admin-initials {color:#256a55;background:#e6f4ec}
+.desktop-admin-list tr:nth-child(3n) .desktop-admin-initials {color:#665480;background:#eee9f6}
+.desktop-admin-source-personal {background:#fff0f2;color:#b11b34}
+.desktop-admin-list-foot {padding:13px 21px;border-top:1px solid var(--border);color:var(--text-sec);font-size:12px}
+.desktop-admin-subtle {font-size:12px;color:var(--text-sec)}
+.desktop-rights-back {padding-left:0;margin:-4px 0 8px}
+.desktop-rights-person {margin-bottom:14px}
+.desktop-rights-person h3 {font-size:25px;font-weight:730;letter-spacing:-.75px}
+.desktop-rights-person h3:focus {outline:none}
+.desktop-rights-person .desktop-admin-initials {width:43px;height:43px;font-size:16px}
+.desktop-rights {display:grid;grid-template-columns:209px minmax(0,1fr);border:1px solid var(--border);background:white;border-radius:17px;overflow:clip;box-shadow:var(--shadow-sm)}
+.desktop-rights-nav {border-right:1px solid var(--border);background:#fbfbfc;padding:15px 11px}
+.desktop-rights-nav p {margin:1px 9px 10px;text-transform:uppercase;letter-spacing:1px;font-size:10px;color:var(--text-sec);font-weight:700}
+.desktop-rights-nav .btn {display:flex;justify-content:flex-start;white-space:normal;width:100%;margin:2px 0;color:#445163;font-size:13px;padding:9px 10px;min-height:38px;box-shadow:none}
+.desktop-rights-nav .btn:hover {background:#f3f5f7}
+.desktop-rights-nav .btn[aria-pressed=true] {background:var(--primary-bg);color:#b81c31;font-weight:670}
+.desktop-rights-main {padding:16px 21px;min-width:0;min-height:314px}
+.desktop-rights-main h3 {font-size:19px;margin:1px 0 13px;letter-spacing:-.4px}
+.desktop-rights-row {display:grid;grid-template-columns:minmax(0,1fr) 114px 100px;align-items:center;gap:10px;border-top:1px solid var(--border);padding:9px 0;min-height:40px;font-size:13px}
+.desktop-rights-row strong {font-weight:640}
+.desktop-rights-row small {display:block;font-size:11.5px;color:var(--text-sec);margin-top:3px;line-height:1.4}
+.desktop-rights-row :is(span:nth-child(2),span:nth-child(3)) {justify-self:end}
+.desktop-rights-row.desktop-rights-captions {font-size:11px;font-weight:620;color:var(--text-sec);background:#f7f8fa;padding:6px 0;min-height:31px;border-top:0}
+.desktop-rights-switch {cursor:pointer;position:relative;display:inline-grid;width:40px;height:26px;place-items:center}
+.desktop-rights-switch input {position:absolute;inset:0;opacity:0;width:100%;height:100%;margin:0;cursor:pointer}
+.desktop-rights-switch i {display:block;border-radius:30px;width:38px;height:23px;background:#cfd5dc;pointer-events:none;position:relative;transition:background .16s ease}
+.desktop-rights-switch i::after {content:"";position:absolute;top:3px;left:3px;width:17px;height:17px;background:#fff;border-radius:50%;transition:transform .19s cubic-bezier(.2,.8,.2,1)}
+.desktop-rights-switch input:checked+i {background:var(--primary)}
+.desktop-rights-switch input:checked+i::after {transform:translateX(15px)}
+.desktop-rights-switch input:focus-visible+i {outline:2px solid var(--primary);outline-offset:3px}
+.desktop-rights-footer {grid-column:1/-1;display:flex;align-items:center;gap:10px;padding:11px 20px;border-top:1px solid var(--border)}
+.desktop-rights-footer output {margin-right:auto;color:var(--text-sec);font-size:12px;font-weight:550}
+.desktop-rights-note {font-size:12px;line-height:1.5;color:var(--text-sec);background:#f5f7fa;padding:10px 12px;border-radius:9px;margin:12px 0 0}
+.desktop-rights-check > p:first-child {margin:0 0 12px;color:var(--text-sec)}
+.desktop-review-row {border-top:1px solid var(--border);padding:11px 0;display:grid;gap:5px}
+.desktop-review-row small {display:block;color:var(--text-sec)}
+html:has(.desktop-admin-header:not([hidden])) .modal-overlay {background:#17233660}
+html:has(.desktop-admin-header:not([hidden])) .modal {border-radius:19px;box-shadow:0 24px 80px #10192f26}
+@media(min-width:950px) and (prefers-reduced-motion:no-preference) {
+    html:has(.desktop-admin-header:not([hidden])) #app #page-content > .neu-card,
+    .desktop-rights,.desktop-rights-person,
+    .desktop-rights-tabbed .desktop-rights-main section:not([hidden]) {animation:desktop-admin-enter .17s cubic-bezier(.2,.7,.25,1)}
+    @keyframes desktop-admin-enter {from{opacity:.68;transform:translateY(4px)}to{opacity:1;transform:none}}
+}
+@media (max-width:1100px) {
+  html:has(.desktop-admin-header:not([hidden])) #app .layout {grid-template-columns:184px minmax(0,1fr);gap:16px}
+  .desktop-rights {grid-template-columns:170px minmax(0,1fr)}
+}
+@media (max-width:850px) {
+  html:has(.desktop-admin-header:not([hidden])) #app .layout {grid-template-columns:minmax(0,1fr)}
+  html:has(.desktop-admin-header:not([hidden])) #app .sidebar #nav {display:flex;flex-wrap:wrap}
+  html:has(.desktop-admin-header:not([hidden])) #app .sidebar .nav-item {width:auto}
+  html:has(.desktop-admin-header:not([hidden])) #app .sidebar .sd-nav-heading {display:none}
+  .desktop-rights {grid-template-columns:minmax(0,1fr)}
+  .desktop-rights-nav {display:flex;flex-wrap:wrap;border-right:0;border-bottom:1px solid var(--border)}
+  .desktop-rights-nav p {flex-basis:100%}
+  .desktop-rights-nav .btn {width:auto}
+}
+
+html:has(.desktop-admin-header:not([hidden])) #app .sidebar-footer button.danger {color:#af2435;background:#fff0f2}
+html:has(.desktop-admin-header:not([hidden])) #app .main:has(.desktop-rights) .topbar {display:none}
+html:has(.desktop-admin-header:not([hidden])) #app #page-content .desktop-admin-list {padding:0}
+html:has(.desktop-admin-header:not([hidden])) #app #page-content .desktop-admin-list .table-wrap {border:0;border-radius:0}
+html:has(.desktop-admin-header:not([hidden])) #app :is(.desktop-admin-list,.desktop-admin-list-head) .btn--outline {background:#fff;border:1px solid #dfe3e9;border-radius:10px;color:var(--text-main);font-weight:570;box-shadow:none}
+html:has(.desktop-admin-header:not([hidden])) #app :is(.desktop-admin-list,.desktop-admin-list-head) .btn--outline:hover {background:#f6f7f9;color:#b11b34}
+html:has(.desktop-admin-header:not([hidden])) #app .desktop-rights-nav .btn:not([aria-pressed=true]) {background:transparent}
+html:has(.desktop-admin-header:not([hidden])) #app .desktop-rights-nav .btn {border-radius:10px}
+html:has(.desktop-admin-header:not([hidden])) #app .desktop-rights-row.desktop-rights-captions {padding-inline:6px;border-radius:8px}
+html:has(.desktop-admin-header:not([hidden])) #app #page-content .desktop-admin-filters :is(input,select) {border:1px solid #dfe3e9;border-radius:10px!important;box-shadow:none}
+html:has(.desktop-admin-header:not([hidden])) #app #page-content .desktop-admin-filters input:focus-visible {outline:2px solid #c91d37;outline-offset:2px}
+html:has(.desktop-admin-header:not([hidden])) #app #page-content .desktop-rights-footer .btn--primary:disabled {background:#eef1f4;color:#596679;opacity:1}
+@media(min-width:1050px) {
+    html:has(.desktop-admin-header:not([hidden])) #app .desktop-admin-list-head {margin-top:-54px;min-height:40px;margin-bottom:14px}
+}
+
+@media (prefers-reduced-motion:no-preference) {
+    .modal-overlay.show .modal.desktop-review-dialog {animation:desktop-review-in .20s cubic-bezier(.2,.7,.25,1)}
+    .modal-overlay.show .modal.desktop-review-closing {animation:desktop-review-out .20s ease-out both}
+    .modal-overlay.show:has(.desktop-review-closing) {animation:desktop-review-backdrop-out .20s ease-out both}
+    @keyframes desktop-review-in {from {opacity:.2;transform:translateY(7px)} to {opacity:1;transform:none}}
+    @keyframes desktop-review-out {to {opacity:0;transform:translateY(4px)}}
+    @keyframes desktop-review-backdrop-out {to {background-color:transparent;backdrop-filter:blur(0)}}
+}

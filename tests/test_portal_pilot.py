@@ -552,8 +552,9 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
             assert overview.status == 200, await overview.text()
             assert overview.headers["Cache-Control"] == "no-store"
             assert await overview.json() == {"date_from":"2020-05-01","date_to":"2020-05-01",
-                "cutoff_hour":None,"turnover":150.75,"has_data":True,
-                "restaurants":[{"key":"my","name":"Мой","turnover":150.75},
+                "cutoff_hour":None,"turnover":950.75,"has_data":True,
+                "restaurants":[{"key":"other","name":"Другой","turnover":800.0},
+                               {"key":"my","name":"Мой","turnover":150.75},
                                {"key":"zero","name":"Открыт без продаж","turnover":0.0}]}
             mobile_page = "/sales/mobile"
             assert (await client.get(mobile_page, headers=signed_in)).status == 404
@@ -594,6 +595,9 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
                 reports = await client.post(control_api + "/registry", headers=app_headers, json={"mode":"completed"})
                 assert {r["id"] for r in (await reports.json())["checks"]} == {"70", "71"}
                 assert (await client.get(mobile_page, headers=app_headers)).status == 200
+                mobile_network = await client.post(sales_api,headers=app_headers,json={
+                    **sales_filter,"mobile_summary":True,"restaurant_keys":["other"]})
+                assert mobile_network.status == 200 and (await mobile_network.json())["turnover"] == 800
                 with connect() as db, db.cursor() as cur:
                     cur.execute("UPDATE users SET permissions='{}' WHERE user_id=1")
                 denied = await client.get(mobile_page, headers=app_headers, allow_redirects=False)
@@ -608,7 +612,7 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
             assert (await client.get(directory, headers=headers)).status == 401
             scoped = await client.get(directory, headers=signed_in)
             assert scoped.headers["Cache-Control"] == "no-store"
-            assert {r["key"] for r in (await scoped.json())["restaurants"]} == {"my","zero"}
+            assert {r["key"] for r in (await scoped.json())["restaurants"]} == {"my","other","zero"}
             summary = {**sales_filter,"mobile_summary":True,"restaurant_keys":["my"]}
             mobile = await client.post(sales_api, headers=signed_in, json=summary)
             assert mobile.status == 200, await mobile.text()
@@ -616,8 +620,9 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
             assert report["turnover"] == 150.75 and report["previous_turnover"] is None
             assert report["metrics"] == {"checks":None,"avg_check":None,"discount_share":None}
             assert [r["key"] for r in report["restaurants"]] == ["my"]
-            assert (await client.post(sales_api, headers=signed_in,
-                                      json={**summary,"restaurant_keys":["other"]})).status == 403
+            other_summary = await client.post(sales_api, headers=signed_in,
+                                               json={**summary,"restaurant_keys":["other"]})
+            assert other_summary.status == 200 and (await other_summary.json())["turnover"] == 800
             today_overview = await client.post(sales_api, headers=signed_in,
                                               json={"period":"1d","mobile_summary":True})
             assert today_overview.status == 200, await today_overview.text()
@@ -626,7 +631,7 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
             live_response = await client.post(sales_api, headers=signed_in, json=live_form)
             assert live_response.status == 200 and set(await live_response.json()) == {"live_today"}
             assert (await client.post(sales_api, headers=signed_in,
-                                      json={**live_form,"restaurant_keys":["other"]})).status == 403
+                                      json={**live_form,"restaurant_keys":["other"]})).status == 200
             assert (await client.post(sales_api, headers=signed_in,
                                       json={**live_form,"period":"yesterday"})).status == 400
             assert report["comparisons"] == [{"key":"my","name":"Мой","current":
@@ -672,14 +677,14 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
                 assert discount["restaurants"][0]["current"]["discount_share"] == pytest.approx(50/1400)
                 full = await client.post(sales_api,headers=signed_in,json={**sales_filter,"mobile_summary":True})
                 paired = (await full.json())["discount_month"]
-                assert paired["matched"]==1 and paired["total"]==2
+                assert paired["matched"]==1 and paired["total"]==3
                 assert (paired["current"],paired["previous"]) == pytest.approx((50/1400,40/960))
                 assert next(r for r in paired["restaurants"] if r["key"]=="zero")["previous"] is None
                 with connect() as db, db.cursor() as cur:
                     cur.execute("DELETE FROM sales_imports WHERE id=1000")
             cash = await client.post(sales_api, headers=signed_in, json={**sales_filter,"channel":"hall"})
-            assert (await cash.json())["turnover"] == 120.5
-            for forbidden in ("other", "closed", "paused", "office"):
+            assert (await cash.json())["turnover"] == 920.5
+            for forbidden in ("closed", "paused", "office"):
                 assert (await client.post(sales_api, headers=signed_in,
                     json={**sales_filter,"restaurant_key":forbidden})).status == 403
             for invalid in ({"live_turnover":"only"}, {"restaurant_keys":[]}, {"period":[]}, {"channel":"bad"},
@@ -716,17 +721,22 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
             assert report.status == 200, await report.text()
             plan_data = (await report.json())["data"]
             by_key = {row["key"]:row for row in plan_data["restaurants"]}
-            assert set(by_key) == {"my","zero"} and not plan_data["can_edit"]
+            assert set(by_key) == {"my","other","zero"} and not plan_data["can_edit"]
             assert (by_key["my"]["plan"],by_key["my"]["actual"],by_key["zero"]["plan"]) == (300,150.75,400)
             hall = await client.post(plans_api, headers=signed_in, json={**period,"channel":"hall","restaurant_key":"my"})
             hall_data = (await hall.json())["data"]["restaurants"][0]
             assert (hall_data["plan"],hall_data["actual"]) == (800,120.50)
-            assert (await client.post(plans_api, headers=signed_in, json={**period,"restaurant_key":"other"})).status == 403
+            other_plan = await client.post(plans_api, headers=signed_in, json={**period,"restaurant_key":"other"})
+            assert other_plan.status == 200
+            assert [(r["key"],r["plan"],r["actual"]) for r in (await other_plan.json())["data"]["restaurants"]] == [("other",1000,800)]
             rating = await client.post(rating_api, headers=signed_in, json=rating_form)
             assert rating.status == 200, await rating.text()
-            assert await rating.json() == {"success":True,"category":"extras","period_goal":6,"configured":True,
-                "rows":[{"key":"my","name":"Мой","quantity":4},{"key":"zero","name":"Открыт без продаж","quantity":None}]}
-            assert (await client.post(rating_api, headers=signed_in, json={**rating_form,"restaurant_keys":["other"]})).status == 403
+            rating_data = await rating.json()
+            assert rating_data["success"] and rating_data["configured"] and rating_data["period_goal"] == 6
+            assert {r["key"]:r["quantity"] for r in rating_data["rows"]} == {"my":4,"zero":None,"other":9}
+            other_rating = await client.post(rating_api, headers=signed_in, json={**rating_form,"restaurant_keys":["other"]})
+            assert other_rating.status == 200
+            assert (await other_rating.json())["rows"] == [{"key":"other","name":"Другой","quantity":9}]
             assert (await client.post(rating_api, headers={**signed_in,"Origin":"https://other.invalid"},json=rating_form)).status == 401
             with connect() as db, db.cursor() as cur:
                 cur.execute("UPDATE users SET is_super_admin=TRUE WHERE user_id=1")
@@ -740,15 +750,16 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
                 assert (await client.post("/api/portal/sales/" + excluded, headers=signed_in, json={})).status == 404
             with connect() as db, db.cursor() as cur:
                 cur.execute("UPDATE restaurants SET territory_manager_id=2 WHERE territory_manager_id=1")
-            empty = await client.post(sales_api, headers=signed_in, json=sales_filter)
-            assert (await empty.json())["restaurants"] == []
+            unassigned = await client.post(sales_api, headers=signed_in, json=sales_filter)
+            assert (await unassigned.json())["turnover"] == 950.75
             with connect() as db, db.cursor() as cur:
                 cur.execute("UPDATE users SET position='HR' WHERE user_id=1")
             network = await client.post(sales_api, headers=signed_in, json=sales_filter)
             assert (await network.json())["turnover"] == 950.75
             with connect() as db, db.cursor() as cur:
                 cur.execute("""UPDATE users SET position='Управляющий' WHERE user_id=1""")
-            assert (await client.post(sales_api, headers=signed_in, json=sales_filter)).status == 403
+            forged = {**signed_in,"X-Role":"territorial_manager","X-Position":"territorial_manager"}
+            assert (await client.post(sales_api, headers=forged, json=sales_filter)).status == 403
             with connect() as db, db.cursor() as cur:
                 cur.execute("""UPDATE users SET position='Территориальный управляющий',
                                 is_admin=FALSE,permissions='{}' WHERE user_id=1""")
@@ -792,9 +803,27 @@ def test_pilot_login_live_role_and_logout(monkeypatch, tmp_path):
             assert (await native_home.json())["modules"] == ["sales", "orders_owner_read", "team"]
             assert (await client.post(native + "/control/registry", headers=native_auth, json={})).status == 403
             rows = await client.get(native + "/sales/restaurants", headers=native_auth)
-            assert rows.status == 200 and [x["key"] for x in (await rows.json())["restaurants"]] == ["my"]
+            assert rows.status == 200 and {x["key"] for x in (await rows.json())["restaurants"]} == {"my","other","zero"}
             overview = await client.post(native + "/sales/overview", headers=native_auth, json=sales_filter)
-            assert overview.status == 200 and (await overview.json())["turnover"] == 150.75
+            assert overview.status == 200 and (await overview.json())["turnover"] == 950.75
+            for operation, query in (
+                ("overview", {**sales_filter,"restaurant_key":"other"}),
+                ("plans", {**period,"restaurant_key":"other"}),
+                ("rating", {**rating_form,"restaurant_keys":["other"]}),
+            ):
+                checked = await client.post(native + "/sales/" + operation, headers=native_auth, json=query)
+                assert checked.status == 200, await checked.text()
+                result = await checked.json()
+                if operation == "overview":
+                    assert result["turnover"] == 800
+                elif operation == "plans":
+                    assert result["data"]["restaurants"][0]["plan"] == 1000 and not result["data"]["can_edit"]
+                else:
+                    assert result["rows"] == [{"key":"other","name":"Другой","quantity":9}]
+            assert (await client.post(native + "/sales/plans",headers=native_auth,
+                    json={**period,"action":"save","restaurant_key":"other","amount":300})).status == 400
+            for excluded in ("import", "settings", "manual-turnover"):
+                assert (await client.post(native + "/sales/" + excluded,headers=native_auth,json={})).status == 404
             with connect() as db, db.cursor() as cur:
                 cur.execute("UPDATE users SET permissions='{}' WHERE user_id=1")
             assert (await client.get(native + "/sales/restaurants", headers=native_auth)).status == 403

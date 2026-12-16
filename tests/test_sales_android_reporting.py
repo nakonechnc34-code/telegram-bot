@@ -17,8 +17,8 @@ def test_android_reuses_report_contract_and_preserves_auth_boundaries(monkeypatc
     async def identify_portal(request):
         return portal if request.cookies.get("test_portal") == "signed" else None
 
-    async def scope(request, conn=None, *, user, active_only=False):
-        assert active_only
+    async def scope(request, conn=None, *, user, active_only=False, portal_read=False):
+        assert active_only and portal_read
         used.append(user["user_id"])
         return ["allowed"]
 
@@ -34,7 +34,7 @@ def test_android_reuses_report_contract_and_preserves_auth_boundaries(monkeypatc
         return web.json_response({"configured":True})
 
     async def restaurants(request, user):
-        keys = await portal_sales._sales_restaurant_scope(request, user=user, active_only=True)
+        keys = await portal_sales._sales_restaurant_scope(request, user=user, active_only=True, portal_read=True)
         return web.json_response({"restaurants":[{"key":k} for k in keys]})
 
     monkeypatch.setattr(portal_sales, "_sales_user", identify_native)

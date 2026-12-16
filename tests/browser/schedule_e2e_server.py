@@ -37,6 +37,8 @@ init_pool()
 run_migrations()
 today = datetime.now(ZoneInfo("Europe/Moscow")).date()
 monday = today - timedelta(days=today.weekday())
+publication_day = monday + timedelta(days=14)
+os.environ['WOKKER_SCHEDULE_PUBLICATION_START'] = publication_day.isoformat()
 password = hash_password("schedule-ci-only")
 
 with get_conn() as conn, conn.cursor() as cur:
@@ -73,6 +75,8 @@ with get_conn() as conn, conn.cursor() as cur:
         if login=="sch01":
             tu=uid
             cur.execute("UPDATE restaurants SET territory_manager_id=%s WHERE key='schedule-ci-temp'",(tu,))
+        if login=="sch04":
+            publication_employee=uid
         if login=="sch08":
             moved=uid
     cur.execute("INSERT INTO schedule_role_rules(position_id,hourly_rate,minimum_present) VALUES (%s,400,1)",(role_id,))
@@ -95,6 +99,8 @@ save_day(tu, "schedule-ci-a", monday+timedelta(days=7), 0,
 with get_conn() as conn, conn.cursor() as cur:
     cur.execute("UPDATE users SET restaurant_key='schedule-ci-b' WHERE user_id=%s",(moved,))
 
+save_day(tu, "schedule-ci-a", publication_day, 0,
+         [dict(employee_id=publication_employee,role_id=role_id,start=600,end=690,breaks=[])])
 try:
     web.run_app(app, host="127.0.0.1", port=8766, print=None)
 finally:

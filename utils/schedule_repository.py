@@ -210,3 +210,29 @@ def save_day(actor_id, key, day, expected_revision, shifts, visible_before=None)
         cur.execute("""INSERT INTO schedule_day_history(restaurant_key,work_date,revision,shifts,actor_id)
                        VALUES (%s,%s,%s,%s,%s)""", (key,day,revision,Json(combined),actor_id))
         return {"revision": revision, "shifts": normalized}
+
+
+def publish_day(actor_id, key, day, expected_revision):
+    """Snapshot an explicit draft revision. Do not send notifications."""
+    _validate_date(day)
+    if type(expected_revision) is not int or not 1 <= expected_revision < 2**31:
+        raise ScheduleInvalid("Некорректная версия расписания")
+    with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        _access(cur, actor_id, key, write=True)
+        cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s), %s)",
+                    ("wokker-schedule:"+key, day.toordinal()))
+        cur.execute("""SELECT revision,shifts,
+                              work_date >= (CURRENT_TIMESTAMP AT TIME ZONE 'Europe/Moscow')::date AS current_day
+                       FROM schedule_days WHERE restaurant_key=%s AND work_date=%s FOR UPDATE""", (key,day))
+        draft = cur.fetchone()
+        if not draft or draft["revision"] != expected_revision:
+            raise ScheduleConflict("Расписание изменилось. Обновите день.")
+        if not draft["current_day"]:
+            raise ScheduleConflict("Нельзя публиковать прошедший день.")
+        _validate_directory(cur, key, draft["shifts"])
+        cur.execute("""INSERT INTO schedule_day_publications
+                          (restaurant_key,work_date,revision,shifts,published_by)
+                       VALUES (%s,%s,%s,%s,%s)
+                       ON CONFLICT(restaurant_key,work_date,revision) DO NOTHING
+                       RETURNING revision""", (key,day,expected_revision,Json(draft["shifts"]),actor_id))
+        return {"revision":expected_revision,"published":cur.fetchone() is not None}

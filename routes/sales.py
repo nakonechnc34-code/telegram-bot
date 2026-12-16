@@ -31,7 +31,9 @@ from routes import sales_daily_report, sales_rating_board, sales_rating_goals, s
 from routes import sales_telegram_demo, sales_telegram_schedule
 from routes import sales_manual_turnover
 from routes.auth import _sync_get_user_by_login
-from utils.auth_helpers import _is_tu, _sync_get_tu_rests
+from routes.portal_access import role_for
+from utils.portal_policy import Role
+from utils.auth_helpers import _explicit_permission, _is_tu, _sync_get_tu_rests
 from utils.auth_helpers import can_enter_sales_turnover
 
 from scripts import check_iiko_sales_access as iiko_probe, check_iiko_sales_rating as iiko_rating_probe
@@ -926,13 +928,19 @@ def _is_sales_office(name, key=None):
             or str(name or "").strip().casefold() == "офис")
 
 
-async def _sales_restaurant_scope(request, conn=None, *, active_only=False, period=None, user=None):
+async def _sales_restaurant_scope(request, conn=None, *, active_only=False, period=None, user=None, portal_read=False):
     """Use the Sales directory, not the presence of revenue, to choose points.
 
     For a past-only report preserve closed points with actual historical activity.
     Current reports never reintroduce a closed point due to stored transactions.
     """
-    allowed = await _allowed_rests(request["admin"] if user is None else user)
+    # The portal's read-only Sales endpoints give a server-confirmed, already
+    # authorized TU the whole network. Never infer this from a filter/header,
+    # and keep the legacy desktop and all write scopes unchanged.
+    network_tu = (portal_read and user is not None
+                  and role_for(user.get("position"), user.get("is_super_admin") is True) == Role.TERRITORY
+                  and _sales_allowed(user) and _explicit_permission(user, "sales_access"))
+    allowed = None if network_tu else await _allowed_rests(request["admin"] if user is None else user)
     clause, params = "", []
     if active_only:
         clause = " WHERE " + active_sql("r.force_status")
@@ -1938,7 +1946,7 @@ async def sales_plans_data(request, body, *, portal_user=None):
     if portal_user is None:
         allowed = await _sales_restaurant_scope(request, active_only=action != "get", period=(start, end))
     else:
-        allowed = await _sales_restaurant_scope(request, user=portal_user, active_only=True)
+        allowed = await _sales_restaurant_scope(request, user=portal_user, active_only=True, portal_read=True)
     key = body.get("restaurant_key")
     selected = body.get("restaurant_keys")
     if key is not None and (not isinstance(key, str) or not key or len(key) > 200):
@@ -2137,7 +2145,7 @@ async def sales_dashboard_data(request, body, *, portal_user=None, home_preview=
     if portal_user is None:
         allowed = await _sales_restaurant_scope(request, period=(date_from, date_to))
     else:
-        allowed = await _sales_restaurant_scope(request, user=portal_user, active_only=True)
+        allowed = await _sales_restaurant_scope(request, user=portal_user, active_only=True, portal_read=True)
     if allowed is not None and key and key not in allowed:
         return web.json_response({"error": "Forbidden"}, status=403)
     # An empty authorized selection must stay empty, not fall back to all points.

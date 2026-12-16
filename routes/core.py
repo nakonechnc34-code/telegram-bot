@@ -1,3 +1,4 @@
+from routes.news_outbox import enabled as news_outbox_enabled, published as enqueue_published_news
 import asyncio
 import time
 import os
@@ -46,7 +47,13 @@ def _medbook_missing_count(medbook, doctors, tests, vaccines, citizenship_id=Non
 
 
 def _auto_publish_scheduled(cur):
-    cur.execute("UPDATE news SET status = 'published' WHERE status = 'scheduled' AND publish_at IS NOT NULL AND publish_at <= NOW()")
+    sql = "UPDATE news SET status = 'published' WHERE status = 'scheduled' AND publish_at IS NOT NULL AND publish_at <= NOW()"
+    if not news_outbox_enabled():
+        cur.execute(sql)
+        return
+    cur.execute(sql + " RETURNING id, restaurant_key")
+    for row in cur.fetchall():
+        enqueue_published_news(cur, row["id"], row["restaurant_key"])
 
 
 def _portal_team_members(cur, user):

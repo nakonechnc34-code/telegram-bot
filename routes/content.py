@@ -1,3 +1,4 @@
+from routes.news_outbox import enabled as news_outbox_enabled, published as enqueue_published_news
 from aiohttp import web
 from psycopg2.extras import RealDictCursor
 from db import get_conn, _run
@@ -222,7 +223,10 @@ async def handle_admin_news_create(request):
                            VALUES (%s, %s, %s, %s, %s, %s) RETURNING *""",
                         (title, text, image_url or None, admin["user_id"], restaurant_key, status)
                     )
-                return dict(cur.fetchone())
+                row = dict(cur.fetchone())
+                if row["status"] == "published" and news_outbox_enabled():
+                    enqueue_published_news(cur, row["id"], row["restaurant_key"])
+                return row
 
     item = await _run(_sync)
     return web.json_response({"ok": True, "item": item})
@@ -274,6 +278,11 @@ async def handle_admin_news_update(request):
     def _sync():
         with get_conn() as conn:
             with conn.cursor() as cur:
+                first_transition = False
+                if status == "published" and news_outbox_enabled():
+                    cur.execute("SELECT status FROM news WHERE id = %s FOR UPDATE", (nid,))
+                    before = cur.fetchone()
+                    first_transition = before is not None and before[0] != "published"
                 if title:
                     cur.execute("UPDATE news SET title = %s WHERE id = %s", (title, nid))
                 if text:
@@ -289,6 +298,9 @@ async def handle_admin_news_update(request):
                         pass
                 if restaurant_key is not None:
                     cur.execute("UPDATE news SET restaurant_key = %s WHERE id = %s", ((restaurant_key or "").strip() or None, nid))
+                if first_transition:
+                    cur.execute("SELECT restaurant_key FROM news WHERE id = %s", (nid,))
+                    enqueue_published_news(cur, nid, cur.fetchone()[0])
 
     await _run(_sync)
     return web.json_response({"ok": True})
@@ -359,6 +371,9 @@ async def handle_admin_news_approve(request):
                     "INSERT INTO admin_audit (admin_id, action, target_type, target_id, details) VALUES (%s,%s,%s,%s,%s)",
                     (admin["user_id"], "moderate_approve", "news", str(nid), "published"),
                 )
+                if news_outbox_enabled():
+                    cur.execute("SELECT restaurant_key FROM news WHERE id = %s", (nid,))
+                    enqueue_published_news(cur, nid, cur.fetchone()[0])
                 return True
 
     if not await _run(_sync):
@@ -440,6 +455,10 @@ async def handle_admin_content_moderate_batch(request):
                         "INSERT INTO admin_audit (admin_id, action, target_type, target_id, details) VALUES (%s,%s,%s,%s,%s)",
                         (admin["user_id"], "moderate_batch_" + action, kind, str(item_id), status),
                     )
+                if table == "news" and status == "published" and news_outbox_enabled():
+                    cur.execute("SELECT id, restaurant_key FROM news WHERE id = ANY(%s) ORDER BY id", (ids,))
+                    for item_id, restaurant_key in cur.fetchall():
+                        enqueue_published_news(cur, item_id, restaurant_key)
                 return True
     if not await _run(_sync):
         return web.json_response({"error": "moderation_conflict"}, status=409)

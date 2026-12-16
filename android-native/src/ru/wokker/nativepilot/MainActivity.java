@@ -427,7 +427,11 @@ public final class MainActivity extends Activity {
                 case "news":
                     if(WokkerHome.has(homePermit,"news")){
                         loadHomeRead(NativeHttp.Route.HOME_NEWS);
-                        android.widget.Toast.makeText(this,"Опубликована новость Wokker.",android.widget.Toast.LENGTH_SHORT).show();
+                        String title=item.optString("title").trim();
+                        if(title.isEmpty())break;
+                        showSalesDialog(new AlertDialog.Builder(this).setTitle("Новости Wokker")
+                            .setMessage(title.substring(0,Math.min(title.length(),240)))
+                            .setPositiveButton("Закрыть",null).create());
                         return;
                     }
                     break;

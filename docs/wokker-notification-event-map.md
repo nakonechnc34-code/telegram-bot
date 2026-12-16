@@ -16,7 +16,7 @@ Schedule (`WOKKER_NOTIFICATION_OUTBOX_SCHEDULE`), Orders (`..._ORDERS`) and News
 an internal, bounded scanner entry point but no scheduler. Its first snapshot is a
 silent baseline; only subsequent false→true expired transitions are staged. The
 episode reference key is HMAC-derived with an operator-held 256-bit secret, not an
-employee ID. There is no active outbox consumer for these producers. A source must
+employee ID. There is no scheduled outbox consumer. The synthetic dispatcher checks source, recipient and opted-in session at claim and again at send; the Android notification carries no identifier or URL. A work-tap retrieves only current eligible content via an authenticated same-origin read. The separately disabled work opt-in pilot is controlled by WOKKER_WORK_PUSH_ENABLED and WOKKER_WORK_PUSH_LOGINS. For the first owner-only real test, retain the existing APK signing key, use a higher versionCode, and enroll the approved single login only. A source must
 enqueue in the same commit, never from an HTTP view or a draft-save call.
 Dispatch must re-resolve domain object, current audience, device opt-in and
 role before a stable per-account claim; transport has no authority to open

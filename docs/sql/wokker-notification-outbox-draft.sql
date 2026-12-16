@@ -19,5 +19,6 @@ CREATE TABLE wokker_notification_recipient_claims (
 CREATE TABLE wokker_notification_medbook_state (
     opaque_ref char(64) PRIMARY KEY CHECK (opaque_ref ~ '^[a-f0-9]{64}$'),
     expired boolean NOT NULL,
+    subject_user_id bigint,
     generation integer NOT NULL DEFAULT 0 CHECK (generation >= 0)
 );

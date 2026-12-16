@@ -18,7 +18,7 @@ this JSON, the repository or the APK. Sender credential belongs only in
 owner-controlled server secrets or federated workload identity.
 
 For a real release, exercise a single authorized account and an opt-in
-phone with Google Play services before expanding. Verify permission denial,
+phone with Google Play services and Play Store before expanding. Prefer a separate clean test device or profile with working services but no signed-in Google user; do not sign the owner out of a personal account for this test. Also verify an Android device without, or with deliberately disabled, Google Play services uses only in-app fallback. Verify permission denial,
 missing Google services, background + tap, same signed update, opting out,
 logout, revoked role and obsolete version. Do not send live events from CI.
 FCM payload is strictly data-only and carries neither account data nor URL.

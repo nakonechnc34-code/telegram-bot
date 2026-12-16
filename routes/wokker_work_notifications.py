@@ -7,6 +7,8 @@ from psycopg2.extras import RealDictCursor
 
 from db import get_conn
 from routes.portal_access import role_for
+from routes.mobile_medbooks import capability as medbook_capability
+from utils.auth_helpers import _sync_user_has_perm
 from routes.portal_session import _staff_account
 from routes.wokker_native_home import _RESTAURANT_ACTIVE, home_access
 from routes.wokker_native_orders import queue_reader
@@ -20,7 +22,9 @@ WORK_HINT = "work_event"
 _PILOT = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{2,31}")
 _SCHEDULE = re.compile(r"pub:([0-9a-f]{64}):([0-9]{4}-[0-9]{2}-[0-9]{2}):([1-9][0-9]{0,9})")
 _ORDER = re.compile(r"order:([1-9][0-9]{0,18}):([a-f0-9]{64})")
-_ACTIONABLE = {Kind.SCHEDULE_PUBLISHED, Kind.ORDER_SUBMITTED}
+_NEWS = re.compile(r"news:([1-9][0-9]{0,18})")
+_MEDBOOK = re.compile(r"episode:([a-f0-9]{64}):([1-9][0-9]{0,9})")
+_ACTIONABLE = {Kind.SCHEDULE_PUBLISHED, Kind.ORDER_SUBMITTED, Kind.NEWS_PUBLISHED, Kind.MEDBOOK_EXPIRED}
 _MAX_BIGINT = 9223372036854775807
 
 
@@ -85,6 +89,37 @@ def _load_scope(cur, event, account):
                          AND {_RESTAURANT_ACTIVE}""", (int(ident[1]), point, who))
         return LiveAccess(active_staff=True, role=role.value, primary_restaurant=primary,
                           manages_source_order_restaurant=cur.fetchone() is not None)
+    if event.kind == Kind.NEWS_PUBLISHED:
+        ident = _NEWS.fullmatch(event.occurrence)
+        if not ident or int(ident[1]) > _MAX_BIGINT or not home_access(account).get("news"):
+            return None
+        cur.execute(f"""SELECT 1 FROM news n LEFT JOIN restaurants r ON r.key=n.restaurant_key
+                        WHERE n.id=%s AND n.status='published'
+                          AND NULLIF(n.restaurant_key,'') IS NOT DISTINCT FROM %s
+                          AND (NULLIF(n.restaurant_key,'') IS NULL OR
+                              (n.restaurant_key=%s AND r.key IS NOT NULL AND {_RESTAURANT_ACTIVE}))""",
+                    (int(ident[1]),point,primary))
+        return LiveAccess(active_staff=True,role=role.value,primary_restaurant=primary,
+                          can_read_current_news=cur.fetchone() is not None)
+    if event.kind == Kind.MEDBOOK_EXPIRED:
+        ident = _MEDBOOK.fullmatch(event.occurrence)
+        if (not ident or int(ident[2]) >= 2**31 or role is not Role.HR or
+                medbook_capability(account) != "network_read" or not _sync_user_has_perm(account,"medbook_edit")):
+            return None
+        cur.execute("""SELECT u.position,u.medbook,u.citizenship_id
+                         FROM wokker_notification_medbook_state m JOIN users u ON u.user_id=m.subject_user_id
+                         WHERE m.opaque_ref=%s AND m.generation=%s AND m.expired
+                           AND u.login IS NOT NULL AND NOT COALESCE(u.is_fired,FALSE)
+                           AND NOT COALESCE(u.is_admin,FALSE) AND NOT COALESCE(u.is_super_admin,FALSE)""",
+                    (ident[1],int(ident[2])))
+        subject = cur.fetchone()
+        if not subject or role_for(subject["position"]) is Role.GUEST:
+            return None
+        from routes.medbooks import _read_medbook_refs, medbook_issue_reasons
+        doctors, tests, vaccines = _read_medbook_refs(cur)
+        still_expired = "expired" in medbook_issue_reasons(
+            subject["medbook"] or {},doctors,tests,vaccines,subject["citizenship_id"])
+        return LiveAccess(active_staff=True,role=role.value,can_read_medbooks=still_expired)
     return None
 
 
@@ -147,6 +182,15 @@ def _projection(cur, event, uid, handle):
         result["day"] = matched[2]
         result["shifts"] = [[row["start"],row["end"]] for row in cur.fetchall()
             if type(row["start"]) is int and type(row["end"]) is int and 0 <= row["start"] < row["end"] <= 2880]
+    elif event.kind == Kind.NEWS_PUBLISHED:
+        m = _NEWS.fullmatch(event.occurrence)
+        cur.execute("""SELECT left(n.title,240) AS title FROM news n
+                       WHERE n.id=%s AND n.status='published'
+                         AND NULLIF(n.restaurant_key,'') IS NOT DISTINCT FROM %s""",
+                    (int(m[1]),event.restaurant_key))
+        row=cur.fetchone()
+        if row:
+            result["title"]=row["title"] or ""
     return result
 
 

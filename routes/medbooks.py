@@ -173,7 +173,7 @@ def stage_medbook_expiry_batch(after_user_id=0, limit=100):
                 row["medbook"] or {}, doctors, tests, vaccines, row["citizenship_id"])
             ref = hmac.new(bytes.fromhex(secret), f"medbook:{row['user_id']}".encode(),
                            hashlib.sha256).hexdigest()
-            staged += observe_medbook_expiry(cur, ref, expired) is not None
+            staged += observe_medbook_expiry(cur, ref, expired, row['user_id']) is not None
     return {"processed": len(rows), "last_user_id": rows[-1]["user_id"] if rows else after_user_id,
             "staged": staged}
 

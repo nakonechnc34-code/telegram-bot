@@ -138,16 +138,18 @@ def claim_recipient(cur, event_id: int, user_id: int):
     )
     return cur.fetchone() is not None
 
-def observe_medbook_expiry(cur, opaque_ref, expired):
+def observe_medbook_expiry(cur, opaque_ref, expired, subject_user_id=None):
     """Record aggregate transition; an already expired initial baseline stays silent."""
     if not event_enabled(Kind.MEDBOOK_EXPIRED):
         return None
     if not isinstance(opaque_ref, str) or not re.fullmatch(r"[a-f0-9]{64}", opaque_ref) or type(expired) is not bool:
         raise ValueError("Invalid opaque medical episode")
+    if subject_user_id is not None and (type(subject_user_id) is not int or not 0 < subject_user_id < 2**63):
+        raise ValueError("Invalid internal medical subject")
     # The row is seeded before locking to serialize concurrent first observations.
     cur.execute(
-        """INSERT INTO wokker_notification_medbook_state (opaque_ref, expired)
-           VALUES (%s, %s) ON CONFLICT (opaque_ref) DO NOTHING""", (opaque_ref, expired))
+        """INSERT INTO wokker_notification_medbook_state (opaque_ref, expired, subject_user_id)
+           VALUES (%s, %s, %s) ON CONFLICT (opaque_ref) DO NOTHING""", (opaque_ref, expired, subject_user_id))
     cur.execute(
         """SELECT expired, generation FROM wokker_notification_medbook_state
            WHERE opaque_ref = %s FOR UPDATE""", (opaque_ref,))

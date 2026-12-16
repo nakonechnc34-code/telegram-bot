@@ -41,7 +41,7 @@ def find(label, *, scroll=False):
     while time.monotonic() < end:
         current = nodes()
         for n in current:
-            if label in labels(n):
+            if label.casefold() in (text.casefold() for text in labels(n)):
                 return n
         if scroll:
             height = 800
@@ -57,8 +57,8 @@ def tap(label, *, scroll=False):
 
 
 def expect_no(*names):
-    present={name for node in nodes() for name in labels(node)}
-    assert present and not present.intersection(names), present
+    present={name.casefold() for node in nodes() for name in labels(node) if name}
+    assert present and not present.intersection(name.casefold() for name in names), present
 
 
 def logout():

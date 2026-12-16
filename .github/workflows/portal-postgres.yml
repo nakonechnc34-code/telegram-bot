@@ -18,6 +18,8 @@ on:
       - 'utils/portal_policy.py'
       - 'database/056_portal_grants.sql'
       - 'tests/test_portal_*.py'
+      - 'tests/browser/sales-workspace.*'
+      - 'tests/browser/sales_workspace_server.py'
       - '.github/workflows/portal-postgres.yml'
   workflow_dispatch:
 permissions:
@@ -51,3 +53,26 @@ jobs:
           python-version: '3.11'
       - run: python -m pip install -r requirements.txt
       - run: python -m pytest -q tests/test_portal_*.py tests/test_control_portal_desktop.py
+
+  desktop-sales-reload:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      PYTHONPATH: ../..
+      ADMIN_PASSWORD: ci-only-not-used-for-login
+      DATABASE_URL: postgresql://unused:unused@127.0.0.1:1/unused
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: python -m pip install -r requirements.txt
+      - run: npm install --no-audit --no-fund
+        working-directory: tests/browser
+      - run: npx playwright install --with-deps chromium
+        working-directory: tests/browser
+      - run: npx playwright test -c sales-workspace.config.js
+        working-directory: tests/browser

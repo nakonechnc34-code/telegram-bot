@@ -76,8 +76,8 @@ from routes.schedule import routes as schedule_routes
 from routes.procurement import routes as procurement_routes
 from routes.portal_pilot import primary_portal_page, register_portal_pilot
 from routes.wokker_native import register_wokker_native
-from routes.portal_original import employee_document, original_document, retire_pilot_documents
-from routes.portal_launch import browser_portal_gate, launch_module
+from routes.portal_original import SALES_WORKSPACE, SALES_WORKSPACE_RETURN, employee_document, original_document, retire_pilot_documents
+from routes.portal_launch import browser_portal_gate, launch_module, return_from_sales
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
@@ -320,6 +320,8 @@ async def security_headers_middleware(request, handler):
     )
     if request.path == "/":
         csp += " worker-src 'self';"
+    if request.path == SALES_WORKSPACE and response.status == 200:
+        response.headers["Referrer-Policy"] = "same-origin"
     if request.path in ("/control/mobile", "/control/mobile/"):
         # Authenticated evidence is rendered from same-document object URLs.
         csp = csp.replace("img-src 'self' data:", "img-src 'self' data: blob:")
@@ -824,6 +826,8 @@ app.router.add_get("/control-operational.css", handle_control_operational_css)
 
 app.router.add_get("/sales", handle_sales_page)
 app.router.add_get("/sales/", handle_sales_page)
+app.router.add_get(SALES_WORKSPACE, handle_sales_page, allow_head=False)
+app.router.add_post(SALES_WORKSPACE_RETURN, return_from_sales)
 app.router.add_get("/sales.css", handle_sales_css)
 app.router.add_get("/sales-v47.css", handle_sales_v47_css)
 app.router.add_get("/sales.js", handle_sales_js)

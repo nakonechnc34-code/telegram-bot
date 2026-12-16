@@ -31,7 +31,7 @@ final class TerritorialOrders {
     private View detail, source;
     private Dialog settings;
     private boolean closing, dates, busy, initialized, assigned;
-    private int filter;
+    private int filter, detailScrollY;
     private JSONArray rows;
     private Integer next;
     private String error;
@@ -45,7 +45,7 @@ final class TerritorialOrders {
         tabs=new FrameLayout(host);style.pad(tabs,3,3);tabs.setBackground(style.shape(0xffe6e9ef,15));
         segment=style.row();segment.setBaselineAligned(false);
         segmentMark=new View(host);segmentMark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        segmentMark.setBackground(style.shape(WHITE,12));tabs.addView(segmentMark,new FrameLayout.LayoutParams(0,-1));
+        segmentMark.setBackground(style.shape(WHITE,12));tabs.addView(segmentMark,new FrameLayout.LayoutParams(0,0));
         tabs.addView(segment,new FrameLayout.LayoutParams(-1,-2));style.add(list,tabs,11);
         scroller=new ScrollView(host);scroller.setFillViewport(true);scroller.setVerticalScrollBarEnabled(false);
         for(int i=0;i<2;i++){
@@ -55,7 +55,7 @@ final class TerritorialOrders {
             });
             select.setTextSize(13);tabViews[i]=select;segment.addView(select,new LinearLayout.LayoutParams(0,-2,next?1.7f:1f));
         }
-        tabs.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{if(r-l!=or-ol)paintTabs(false);});
+        segment.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{if(r-l!=or-ol||b-t!=ob-ot)paintTabs(false);});
         caption=style.row();caption.setMinimumHeight(style.dp(44));style.add(list,caption,4);
         content=style.group();content.setPadding(style.dp(1),style.dp(2),style.dp(1),style.dp(4));
         scroller.addView(content);list.addView(scroller,new LinearLayout.LayoutParams(-1,0,1));
@@ -150,7 +150,10 @@ final class TerritorialOrders {
     }
     private void positionMark(int x,int width){
         FrameLayout.LayoutParams p=(FrameLayout.LayoutParams)segmentMark.getLayoutParams();
-        if(p.leftMargin!=x||p.width!=width){p.leftMargin=x;p.width=width;segmentMark.setLayoutParams(p);}
+        int height=segment.getHeight();
+        if(p.leftMargin!=x||p.width!=width||p.height!=height){
+            p.leftMargin=x;p.width=width;p.height=height;segmentMark.setLayoutParams(p);
+        }
     }
     private boolean include(JSONObject row){
         String status=value(row,"status");
@@ -211,7 +214,7 @@ final class TerritorialOrders {
     }
     private void open(View from,JSONObject item){
         if(detail!=null)return;
-        source=from;list.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        source=from;detailScrollY=scroller.getScrollY();list.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         list.setDescendantFocusability(android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS);
         ScrollView scroll=new ScrollView(host);scroll.setFillViewport(true);scroll.setVerticalScrollBarEnabled(false);
         scroll.setBackgroundColor(PAPER);scroll.setClickable(true);
@@ -248,7 +251,8 @@ final class TerritorialOrders {
         Runnable end=()->{root.removeView(old);detail=null;closing=false;
             list.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
             list.setDescendantFocusability(android.view.ViewGroup.FOCUS_AFTER_DESCENDANTS);
-            if(source!=null&&source.isAttachedToWindow())source.requestFocus();source=null;};
+            if(source!=null&&source.isAttachedToWindow())source.requestFocus();source=null;
+            scroller.scrollTo(0,detailScrollY);};
         if(SalesControls.motionEnabled())old.animate().translationX(style.dp(58)).alpha(0).setDuration(175)
             .setInterpolator(SalesControls.motionCurve()).withEndAction(end).start();else end.run();
         return true;

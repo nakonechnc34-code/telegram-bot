@@ -771,8 +771,18 @@ public final class MainActivity extends Activity {
                 else design.directory(body,homeRestaurants,homeDirectoryLoading||homeRestaurants==null&&!homeDirectoryFailed,
                     homeDirectoryFailed,this::loadHomeDirectory);
                 break;
-            case 2:design.profile(body,name,homePermit,()->showSalesDialog(new AlertDialog.Builder(this).setTitle("Выйти из Wokker?")
-                .setNegativeButton("Отмена",null).setPositiveButton("Выйти",(d,w)->logout()).create()));
+            case 2:
+                Runnable exit=()->showSalesDialog(new AlertDialog.Builder(this).setTitle("Выйти из Wokker?")
+                    .setNegativeButton("Отмена",null).setPositiveButton("Выйти",(d,w)->logout()).create());
+                if(territoryPresentation()){
+                    String loggedToken=token;long loggedRevision=revision;
+                    new TerritoryProfile(this).draw(body,name,WorkspaceStyle.value(homePermit,"position"),
+                        directory?()->selectHomeTab(1):null,teamPermit?this::openTeam:null,exit,loggedToken,
+                        ()->homeTab==2&&!busy&&!suspended&&teamScreen==null&&ordersScreen==null&&revision==loggedRevision&&
+                            java.util.Objects.equals(loggedToken,token)&&active());
+                    break;
+                }
+                design.profile(body,name,homePermit,exit);
                 if (!DirectUpdate.origin(this).isEmpty()) {
                     Button update = new Button(this);
                     update.setText("Проверить обновления");

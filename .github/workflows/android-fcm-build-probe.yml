@@ -1,0 +1,40 @@
+name: Optional Android FCM build probe
+on:
+  pull_request:
+    paths:
+      - 'android-native/fcm-probe/**'
+      - '.github/workflows/android-fcm-build-probe.yml'
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Verify that only a data-only release hint is accepted
+        run: |
+          classes="$(mktemp -d)"
+          javac -d "$classes" android-native/fcm-probe/src/main/java/ru/wokker/nativepilot/ReleaseHint.java android-native/fcm-probe/tests/ReleaseHintTest.java
+          java -cp "$classes" ru.wokker.nativepilot.ReleaseHintTest
+      - name: Fetch SDK and compile isolated unsigned app
+        run: |
+          sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print -quit)"
+          test -x "$sdkmanager"
+          "$sdkmanager" 'platforms;android-35' 'build-tools;34.0.0'
+          gradle --no-daemon -p android-native/fcm-probe assembleRelease
+          apk="$(find android-native/fcm-probe/build/outputs/apk/release -name '*-unsigned.apk' -print -quit)"
+          test -f "$apk"
+          aapt="$ANDROID_HOME/build-tools/34.0.0/aapt"
+          "$aapt" dump badging "$apk" | grep -q '^package: name=.ru\.wokker\.nativepilot\.fcmprobe.'
+          "$aapt" dump permissions "$apk" > permissions.txt
+          ! grep -q 'android.permission.POST_NOTIFICATIONS' permissions.txt
+          "$aapt" dump xmltree "$apk" AndroidManifest.xml > manifest.txt
+          grep -q 'ru.wokker.nativepilot.FcmReleaseHintService' manifest.txt
+          ! grep -q 'com.google.firebase.provider.FirebaseInitProvider' manifest.txt

@@ -25,7 +25,9 @@ jobs:
           java -cp "$classes" ru.wokker.nativepilot.ReleaseHintTest
       - name: Fetch SDK and compile isolated unsigned app
         run: |
-          sdkmanager 'platforms;android-35' 'build-tools;34.0.0'
+          sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print -quit)"
+          test -x "$sdkmanager"
+          "$sdkmanager" 'platforms;android-35' 'build-tools;34.0.0'
           gradle --no-daemon -p android-native/fcm-probe assembleRelease
           apk="$(find android-native/fcm-probe/build/outputs/apk/release -name '*-unsigned.apk' -print -quit)"
           test -f "$apk"

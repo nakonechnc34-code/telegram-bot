@@ -1,0 +1,16 @@
+name: Windows Wokker public Firebase config converter
+on:
+  pull_request:
+    paths:
+      - 'scripts/android-firebase/Convert-WokkerFirebaseConfig.ps1'
+      - 'scripts/android-firebase/FirebaseConfigConverterTest.ps1'
+      - '.github/workflows/wokker-firebase-config-converter.yml'
+permissions:
+  contents: read
+jobs:
+  windows-powershell-51:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - shell: powershell
+        run: .\scripts\android-firebase\FirebaseConfigConverterTest.ps1

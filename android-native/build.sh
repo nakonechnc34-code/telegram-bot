@@ -66,7 +66,15 @@ if [[ -n "${WOKKER_ANDROID_PILOT_UPDATE_ORIGIN:-}" ]]; then
       AndroidManifest.xml > "$manifest"
 fi
 "$tools/aapt2" link "${version[@]}" "${manifest_package[@]}" -I "$platform" --manifest "$manifest" --java "$output" -o "$output/base.apk" "$output/res.zip"
-javac --release 8 -encoding UTF-8 -classpath "$platform" -d "$output/classes" $(find src "variants/$variant" "$output/ru" -name '*.java')
+java_roots=(src "$output/ru")
+java_exclude=()
+if [[ "$variant" == preview ]]; then
+  java_roots+=(variants/preview)
+  java_exclude=(! -path src/ru/wokker/nativepilot/BuildChannel.java)
+fi
+sources=()
+while IFS= read -r source; do sources+=("$source"); done < <(find "${java_roots[@]}" -name '*.java' "${java_exclude[@]}")
+javac --release 8 -encoding UTF-8 -classpath "$platform" -d "$output/classes" "${sources[@]}"
 jar cf "$output/classes.jar" -C "$output/classes" .
 "$tools/d8" --min-api 26 --lib "$platform" --output "$output/dex" "$output/classes.jar"
 (cd "$output/dex"; zip -q ../base.apk classes.dex)

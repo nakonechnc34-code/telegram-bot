@@ -117,6 +117,7 @@ final class TerritoryDirectory {
     }
     private void launch(String action,Uri uri){
         if(!host.directoryPresentationActive())return;
+        if(BuildChannel.PREVIEW){Toast.makeText(host,"Демо: внешний переход не выполняется",Toast.LENGTH_SHORT).show();return;}
         host.dismissWorkspaceSheet();
         try{host.startActivity(new Intent(action,uri));}
         catch(ActivityNotFoundException | SecurityException unavailable){

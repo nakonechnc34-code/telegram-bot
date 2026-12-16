@@ -48,7 +48,7 @@ fi
 fixture_pid=$!
 # Rebuild a disposable isolated copy with loopback transport. It is not a distributable artifact.
 mkdir "$w/fixture-app"
-cp -a AndroidManifest.xml build.sh res src "$w/fixture-app/"
+cp -a AndroidManifest.xml build.sh res src variants "$w/fixture-app/"
 # Only the disposable mock fixture may inspect its encrypted app-private file.
 if [[ "${NATIVE_CI_POSTGRES:-0}" != 1 ]]; then
   sed -i 's/android:allowBackup="false"/android:allowBackup="false" android:debuggable="true"/' "$w/fixture-app/AndroidManifest.xml"
@@ -81,7 +81,16 @@ XML
   sed -i 's@^            return "https://wokkeruser.ru".equals(s).*@            return "https://localhost:39148".equals(s) ? s : "";@' "$w/fixture-app/src/ru/wokker/nativepilot/DirectUpdate.java"
   export WOKKER_ANDROID_PILOT_UPDATE_ORIGIN=https://localhost:39148
 fi
-bash "$w/fixture-app/build.sh"
+if [[ "${NATIVE_CI_PARALLEL:-0}" == 1 ]]; then
+  test "${NATIVE_CI_POSTGRES:-0}" != 1
+  test "${NATIVE_CI_DIRECT_UPDATE:-0}" != 1
+  WOKKER_ANDROID_PILOT_UPDATE_ORIGIN=https://wokkeruser.ru bash "$w/fixture-app/build.sh"
+  WOKKER_ANDROID_VARIANT=preview bash "$source_dir/build.sh"
+  preview="$source_dir/build/preview/Wokker-Test-UNSIGNED.apk"
+  bash "$source_dir/preview/verify-package.sh" "$preview" "$w/fixture-app/build/Wokker-Native-Internal-UNSIGNED.apk"
+else
+  bash "$w/fixture-app/build.sh"
+fi
 keytool -genkeypair -keystore "$w/test-only.jks" -alias local-test -storepass testonly -keypass testonly -dname "CN=Isolated CI" -keyalg RSA -validity 1
 "$tools/apksigner" sign --ks "$w/test-only.jks" --ks-pass pass:testonly --out "$w/signed-fixture.apk" "$w/fixture-app/build/Wokker-Native-Internal-UNSIGNED.apk"
 if [[ "${NATIVE_CI_DIRECT_UPDATE:-0}" == 1 ]]; then
@@ -115,6 +124,14 @@ fi
 "$adb" shell settings get system font_scale
 "$adb" shell input keyevent 82
 "$adb" install -r "$w/signed-fixture.apk"
+if [[ "${NATIVE_CI_PARALLEL:-0}" == 1 ]]; then
+  keytool -genkeypair -keystore "$w/preview-ci.jks" -alias local-test -storepass testonly -keypass testonly -dname "CN=Isolated Preview CI" -keyalg RSA -validity 1
+  "$tools/apksigner" sign --ks "$w/preview-ci.jks" --ks-pass pass:testonly --out "$w/signed-preview.apk" "$preview"
+  "$tools/apksigner" verify --print-certs "$w/signed-preview.apk"
+  "$adb" install "$w/signed-preview.apk"
+  python3 "$source_dir/tests/preview_ui.py" "$adb"
+  exit 0
+fi
 if [[ "${NATIVE_CI_DIRECT_UPDATE:-0}" == 1 ]]; then
   "$adb" reverse tcp:39148 tcp:39148
   "$adb" shell wm size 390x844

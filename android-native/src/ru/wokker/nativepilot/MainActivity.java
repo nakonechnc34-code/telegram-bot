@@ -244,7 +244,7 @@ public final class MainActivity extends Activity {
         if(key!=null&&value.toString().length()<=512*1024)reports.put(key,value,stamp);
     }
     private JSONObject read(NativeHttp.Route route,String key,JSONObject input)throws Exception{
-        return new JSONObject(api.request(route,key,input==null?null:input.toString()));
+        return BuildChannel.read(this,api,route,key,input);
     }
     private int code(Exception e){return e instanceof NativeHttp.Status?((NativeHttp.Status)e).status:0;}
     private String signInError(Exception e){
@@ -715,7 +715,7 @@ public final class MainActivity extends Activity {
         if(token==null){
             LoginScreen screen=new LoginScreen(this);
             setContentView(restoreMode?screen.verification(false,status,this::restoreSession,this::logout):
-                screen.create(busy,status,this::signIn));
+                BuildChannel.PREVIEW?previewEntry():screen.create(busy,status,this::signIn));
             return;
         }
         if((ordersScreen!=null&&ordersPermit)||(medbooks!=null&&medbooksPermit)
@@ -750,6 +750,21 @@ public final class MainActivity extends Activity {
             salesDock.setActive(tab);padForDock(body);
         }
     }
+    private View previewEntry(){
+        WorkspaceStyle style=new WorkspaceStyle(this);
+        ScrollView root=new ScrollView(this);root.setBackgroundColor(WorkspaceStyle.PAPER);root.setFillViewport(true);
+        LinearLayout outer=style.group();outer.setGravity(Gravity.CENTER_VERTICAL);style.pad(outer,24,24);
+        root.addView(outer,new ScrollView.LayoutParams(-1,-1));
+        LinearLayout card=style.card(20);
+        style.add(card,style.glyph(R.drawable.wokker_login_mark,0,WorkspaceStyle.PINK,48,30),0);
+        style.add(card,style.heading("Wokker Тест",26),15);
+        style.add(card,style.text("Демонстрационные данные. Рабочий логин не нужен.",14,WorkspaceStyle.SUB,530),8);
+        style.add(card,style.action("Войти как ТУ",WorkspaceStyle.WHITE,WorkspaceStyle.RED,
+            ()->signIn("preview-tu","demo-only")),18);
+        if(!status.isEmpty())style.add(card,style.text(status,13,WorkspaceStyle.SUB,530),8);
+        style.add(outer,card,0);
+        return root;
+    }
     private void padForDock(LinearLayout body){
         int bottom=salesDock!=null&&salesDock.getHeight()>0?salesDock.getHeight()+dp(10):dp(71);
         if(body.getPaddingBottom()!=bottom||body.getPaddingLeft()!=dp(12))body.setPadding(dp(12),dp(10),dp(12),bottom);
@@ -762,6 +777,10 @@ public final class MainActivity extends Activity {
         if(busy){
             homeFrame=null;homeDock=null;homeContent=null;homeContentTab=-1;
             design.locked(body);setContentView(scroll);return;
+        }
+        if(BuildChannel.PREVIEW){
+            WorkspaceStyle badge=new WorkspaceStyle(this);
+            badge.add(body,badge.text("Wokker Тест · демоданные",12,WorkspaceStyle.SUB,650),0);
         }
         boolean directory=WokkerHome.has(homePermit,"directory");
         if(!directory&&homeTab==1)homeTab=0;

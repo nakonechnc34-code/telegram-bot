@@ -22,7 +22,14 @@ jobs:
       - name: JVM loopback contract tests
         run: bash android-native/test.sh
       - name: Compile native unsigned APK (do not publish)
-        run: bash android-native/build.sh
+        run: |
+          bash android-native/build.sh
+          aapt="$ANDROID_HOME/build-tools/35.0.0/aapt"
+          apk=android-native/build/Wokker-Native-Internal-UNSIGNED.apk
+          ! "$aapt" dump permissions "$apk" | grep -q REQUEST_INSTALL_PACKAGES
+          WOKKER_ANDROID_PILOT_UPDATE_ORIGIN=https://updates.example.invalid bash android-native/build.sh
+          "$aapt" dump permissions "$apk" | grep REQUEST_INSTALL_PACKAGES
+          "$aapt" dump xmltree "$apk" AndroidManifest.xml | grep -F ru.wokker.nativepilot.update
 
   android-320dp:
     runs-on: ubuntu-24.04

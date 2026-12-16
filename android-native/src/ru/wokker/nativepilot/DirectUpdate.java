@@ -28,7 +28,7 @@ final class DirectUpdate {
     private static File installing;
     private DirectUpdate() {}
 
-    static String origin(Activity a) {
+    static String origin(android.content.Context a) {
         try {
             String s = a.getPackageManager().getApplicationInfo(a.getPackageName(),
                 PackageManager.GET_META_DATA).metaData.getString("wokker.updates.origin", "");
@@ -47,7 +47,7 @@ final class DirectUpdate {
         }
     }
 
-    private static Release latest(Activity a, String origin, String bearer) throws Exception {
+    private static Release latest(android.content.Context a, String origin, String bearer) throws Exception {
         JSONObject m;
         try (ByteArrayOutputStream data = new ByteArrayOutputStream()) {
             fetch(origin, "/updates/latest", bearer, data, 4096);
@@ -63,6 +63,13 @@ final class DirectUpdate {
         int version = (Integer)v;
         return version > version(a.getPackageManager().getPackageInfo(a.getPackageName(), 0)) ?
             new Release(version, m.getLong("size"), hash) : null;
+    }
+
+    static int verifiedNewer(android.content.Context host,String session) throws Exception {
+        String origin=origin(host);
+        if(origin.isEmpty()||!NativeHttp.validToken(session))return 0;
+        Release release=latest(host,origin,session);
+        return release==null?0:release.version;
     }
 
     interface Discovery { void complete(int version); }

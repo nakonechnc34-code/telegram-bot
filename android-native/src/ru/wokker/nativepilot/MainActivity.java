@@ -87,6 +87,9 @@ public final class MainActivity extends Activity {
     private String token, name="", status="", kitchen="all";
     private final ReleaseNotice releaseNotice = new ReleaseNotice();
     private NativeSessionVault sessionVault;
+    private ReleasePush.Transport releasePush;
+    private String notificationPermissionSession;
+    private static final int RELEASE_PUSH_PERMISSION=4827;
     private NativeSessionTicket unverifiedTicket;
     private boolean restoreMode,openingSession;
     private View verifyingEntry;
@@ -139,7 +142,42 @@ public final class MainActivity extends Activity {
         getWindow().setStatusBarColor(PAPER);getWindow().setNavigationBarColor(PAPER);
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         try{sessionVault=new NativeSessionVault(this);}catch(RuntimeException unavailable){sessionVault=null;}
+        releasePush=ReleasePush.optional(this);
         if(sessionVault!=null)restoreSession();else render();
+    }
+    @Override protected void onNewIntent(android.content.Intent intent){
+        super.onNewIntent(intent);
+        if(ReleasePush.pendingTap()&&token!=null&&!suspended)workspace();
+    }
+    @Override public void onRequestPermissionsResult(int code,String[] permissions,int[] results){
+        super.onRequestPermissionsResult(code,permissions,results);
+        if(code!=RELEASE_PUSH_PERMISSION)return;
+        String requested=notificationPermissionSession;notificationPermissionSession=null;
+        if(requested!=null&&Objects.equals(requested,token)&&results.length==1&&
+            results[0]==android.content.pm.PackageManager.PERMISSION_GRANTED)activateReleasePush(requested);
+    }
+    private void activateReleasePush(String session){
+        if(releasePush==null||!active()||!Objects.equals(session,token))return;
+        releasePush.optIn(session,success->main.post(()->{
+            if(!alive()||suspended||!Objects.equals(session,token))return;
+            android.widget.Toast.makeText(this,success?"Уведомления включены":
+                "Не удалось подключить уведомления. Проверка обновлений в приложении доступна.",
+                android.widget.Toast.LENGTH_SHORT).show();
+            if(homeTab==2&&!busy&&!sales)render();
+        }));
+    }
+    private void appendReleasePush(LinearLayout body){
+        if(releasePush==null||!releasePush.available())return;
+        boolean optedIn=releasePush.subscribed();
+        add(body,btn(optedIn?"Отключить уведомления об обновлениях":"Включить уведомления об обновлениях",false,()->{
+            if(!active())return;
+            if(releasePush.subscribed()){releasePush.optOut(token);render();return;}
+            if(android.os.Build.VERSION.SDK_INT>=33&&checkSelfPermission("android.permission.POST_NOTIFICATIONS")
+                !=android.content.pm.PackageManager.PERMISSION_GRANTED){
+                notificationPermissionSession=token;
+                requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},RELEASE_PUSH_PERMISSION);
+            }else activateReleasePush(token);
+        }),8);
     }
     @Override protected void onPause(){
         suspended=true;
@@ -162,6 +200,7 @@ public final class MainActivity extends Activity {
         pendingReply=null;
         if(token!=null&&SystemClock.elapsedRealtime()>=expireAt)active();
         // Orders may have been submitted, but a stale callback is not authorization.
+        else if(ReleasePush.pendingTap()&&token!=null&&!busy)workspace();
         else if(fromBackground&&(ordersScreen!=null||medbooks!=null||teamScreen!=null||controlScreen!=null)&&token!=null)workspace();
         else if(pending!=null)pending.run();
         else if(fromBackground&&token!=null&&!busy)workspace();
@@ -353,6 +392,9 @@ public final class MainActivity extends Activity {
         }
         openingSession=false;busy=false;status="";
         checkReleaseHint();
+        if(releasePush!=null)releasePush.refresh(token);
+        boolean updateTap=ReleasePush.consumeTap();
+        if(updateTap){sales=false;homeTab=0;}
         if(!grant){sales=false;selected.clear();restaurantNames.clear();}
         else {warmDirectory();if(!sales)warmRating();}
         if(sales)loadReport();else{
@@ -361,6 +403,7 @@ public final class MainActivity extends Activity {
             if(WokkerHome.has(homePermit,"news"))loadHomeRead(NativeHttp.Route.HOME_NEWS);
             if(homeTab==1)loadHomeDirectory();
         }
+        if(updateTap)openDirectUpdater();
     }
     private void clearHomeData(){
         controlScreen=null;controlPermit=false;
@@ -372,6 +415,8 @@ public final class MainActivity extends Activity {
     }
     private void clear(String message){
         releaseNotice.clear();
+        notificationPermissionSession=null;
+        if(releasePush!=null&&releasePush.subscribed())releasePush.optOut(token);
         if(sessionVault!=null)sessionVault.clear();
         restoreMode=false;openingSession=false;unverifiedTicket=null;
         clearHomeData();homeTab=0;name="";
@@ -804,6 +849,7 @@ public final class MainActivity extends Activity {
                         directory?()->selectHomeTab(1):null,teamPermit?this::openTeam:null,exit,loggedToken,
                         ()->homeTab==2&&!busy&&!suspended&&teamScreen==null&&ordersScreen==null&&revision==loggedRevision&&
                             java.util.Objects.equals(loggedToken,token)&&active());
+                    appendReleasePush(body);
                     break;
                 }
                 design.profile(body,name,homePermit,exit);
@@ -813,6 +859,7 @@ public final class MainActivity extends Activity {
                     update.setOnClickListener(v -> openDirectUpdater());
                     body.addView(update);
                 }
+                appendReleasePush(body);
                 break;
             default:
                 LocalDate day=LocalDate.now(PilotFilters.MSK);

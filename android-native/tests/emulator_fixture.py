@@ -676,8 +676,8 @@ def run_ui(adb, normal_dock=False, entry_only=False):
                 else:
                     shell('settings','put','global',name,value)
 
-    def motion_today_snapshot():
-        # Motion probes take long enough for the legitimate live refresh to land.
+    def assert_today_snapshot():
+        # A slow synthetic run can see either the initial payload or its live refresh.
         observed=set()
         for _ in range(5):
             copy={n.get('text','') for n in nodes()}
@@ -687,7 +687,7 @@ def run_ui(adb, normal_dock=False, entry_only=False):
                     return
             observed.update(item for item in copy if 'МСК' in item or '₽' in item)
             time.sleep(.5)
-        raise AssertionError(('Missing consistent live Today snapshot after motion', sorted(observed)))
+        raise AssertionError(('Missing consistent live Today snapshot', sorted(observed)))
 
     def motion_fixture():
         shell('settings','put','global','animator_duration_scale','1')
@@ -698,7 +698,7 @@ def run_ui(adb, normal_dock=False, entry_only=False):
             time.sleep(.4)
             assert not record_selection('План','Сводка','dock'), 'Dock moved under reduced motion'
             assert not record_selection('Вчера','Сегодня','period'), 'Preset moved under reduced motion'
-            motion_today_snapshot()
+            assert_today_snapshot()
             shell('settings','put','global','animator_duration_scale','1')
             time.sleep(.4)
             assert len(record_selection('Показать товарооборот по каналам','Показать чеки по каналам','mix'))>=2
@@ -718,7 +718,7 @@ def run_ui(adb, normal_dock=False, entry_only=False):
             shell('settings','put','global','animator_duration_scale','0')
             time.sleep(.4)
             assert not record_selection('Топпинг','Допы','rating')
-            tap('Сводка'); motion_today_snapshot()
+            tap('Сводка'); assert_today_snapshot()
         finally:
             shell('settings','put','global','animator_duration_scale','0')
         print('PASS: intermediate rendered movement in period and dock; zero intermediate frames with reduced motion')
@@ -935,7 +935,7 @@ def run_ui(adb, normal_dock=False, entry_only=False):
 
         fixture('on_empty'); fixture('release')
         sign_in('fixture12'); wait_fixture('directory_answers', 1)
-        tap('Sales'); amount(63000)
+        tap('Sales'); assert_today_snapshot()
         ready_directory = until_after_tap('Все рестораны', 'Нет доступных ресторанов.')
         assert ready_directory < 5.8 and fixture('off')['directories'] == 1
         assert lookup('Применить').get('enabled') == 'false'

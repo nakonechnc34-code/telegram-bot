@@ -5,7 +5,7 @@ from aiohttp import FormData, web
 from aiohttp.test_utils import TestClient, TestServer
 from multidict import CIMultiDict
 
-from routes import auth, content, core, portal_session
+from routes import auth, content, core, portal_session, users
 from utils import auth_helpers
 
 
@@ -37,6 +37,12 @@ def test_original_admin_portal_gates_and_preserves_legacy(monkeypatch, tmp_path)
         return [{"question": "Вопрос"}]
 
     monkeypatch.setattr(content, "_run", content_work)
+
+    async def user_work(fn, *args):
+        assert fn is users._sync_get_user_by_id and args == (1,)
+        return owner
+
+    monkeypatch.setattr(users, "_run", user_work)
     monkeypatch.setenv("WOKKER_PORTAL_PILOT", "1")
     monkeypatch.setenv("WOKKER_PORTAL_PRIMARY", "1")
     monkeypatch.setenv("WOKKER_PORTAL_SESSION_SECRET", "8f" * 32)
@@ -47,6 +53,7 @@ def test_original_admin_portal_gates_and_preserves_legacy(monkeypatch, tmp_path)
         app.add_routes(auth.routes)
         app.add_routes(content.routes)
         app.add_routes(core.routes)
+        app.add_routes(users.routes)
         good = {"Host": portal_session.PORTAL_HOST, "Origin": portal_session.PORTAL_ORIGIN,
                 "Sec-Fetch-Site": "same-origin", "X-Wokker-Portal": "admin"}
         def principal(name):
@@ -72,8 +79,13 @@ def test_original_admin_portal_gates_and_preserves_legacy(monkeypatch, tmp_path)
             # The marker is not a bearer token accepted by employee APIs.
             assert (await client.post("/api/faq", headers=principal("owner"), json={})).status == 401
             # Network readers still cannot enter owner-only operations.
-            response = await client.post("/api/admin/set-permissions", headers=principal("hr"), json={})
+            response = await client.post("/api/admin/set-permissions", headers=principal("hr"),
+                                         json={"user_id": 1, "permissions": {"control_access": True}})
             assert response.status == 403
+            # The sole active owner is not a valid target for the existing dismissal action.
+            response = await client.post("/api/admin/user/fire", headers=principal("owner"), json={"user_id": 1})
+            assert response.status == 403
+            assert (await response.json())["error"] == "cannot_fire_super"
             form = FormData()
             form.add_field("file", b"fixture", filename="report.png", content_type="image/png")
             saved = await client.post("/api/admin/upload", headers=principal("owner"), data=form)

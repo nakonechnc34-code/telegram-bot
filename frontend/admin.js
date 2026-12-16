@@ -13,6 +13,7 @@ const LOGIN_RE = /^[a-z]{3}\d{2}$/;
 let ME = null;
 let _cache = {};
 let _adminPermsMap = {};
+let desktopPermissionDraft = null;
 
 const $ = id => document.getElementById(id);
 const esc = s => (s == null ? '' : String(s)).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -216,6 +217,7 @@ function hasPerm(perm) {
 
 let workspaceFormBaseline=null;
 let workspaceFormRevision=0;
+let accessibleModalRestore = null;
 function workspaceFormSnapshot() {
     const body=$('modal-body');
     if(!body)return '';
@@ -240,6 +242,15 @@ function openModal(title, bodyHtml, footerHtml, opts) {
     const bodyEl = $('modal-body'); if (bodyEl) bodyEl.innerHTML = bodyHtml;
     const footerEl = $('modal-footer'); if (footerEl) footerEl.innerHTML = footerHtml || '';
     const boxEl = $('modal-box'); if (boxEl) boxEl.className = 'modal' + (opts.wide ? ' wide' : '') + (opts.drawer ? ' workspace-record-drawer' : '');
+    if (opts.accessible) {
+        accessibleModalRestore = opts.accessible;
+        boxEl.setAttribute('role','dialog');
+        boxEl.setAttribute('aria-modal','true');
+        boxEl.setAttribute('aria-labelledby','modal-title');
+        boxEl.setAttribute('tabindex','-1');
+        $('app').inert = true;
+        queueMicrotask(() => { if(revision === workspaceFormRevision) boxEl.focus(); });
+    }
     const overlayEl = $('modal-overlay'); if (overlayEl) overlayEl.classList.add('show');
     // Capture after synchronous editor initialization (table rows, selects, existing attachments).
     queueMicrotask(()=>{
@@ -247,14 +258,36 @@ function openModal(title, bodyHtml, footerHtml, opts) {
         if($('modal-footer')?.querySelector('button[id*="save"],#create-news-btn'))workspaceFormBaseline=workspaceFormSnapshot();
     });
 }
+function dismissDesktopReview() {
+    const box = $('modal-box');
+    if (!accessibleModalRestore || !box.classList.contains('desktop-review-dialog')) return closeModal();
+    if (desktopPermissionDraft?.isSaving() || box.classList.contains('desktop-review-closing')) return;
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return closeModal();
+    const revision = workspaceFormRevision;
+    box.classList.add('desktop-review-closing');
+    const exit = box.getAnimations().find(animation => animation.animationName === 'desktop-review-out');
+    const finish = () => { if (workspaceFormRevision === revision) closeModal(); };
+    if (exit) exit.finished.then(finish, finish);
+    else finish();
+}
+
 function closeModal() {
     workspaceFormBaseline=null;
     workspaceFormRevision++;
     const overlayEl = $('modal-overlay'); if (overlayEl) overlayEl.classList.remove('show');
+    if (accessibleModalRestore) {
+        const box = $('modal-box'), restore = accessibleModalRestore;
+        accessibleModalRestore = null;
+        ['role','aria-modal','aria-labelledby','tabindex'].forEach(attr=>box.removeAttribute(attr));
+        box.classList.remove('desktop-review-dialog','desktop-review-closing');
+        $('app').inert = false;
+        if (restore.isConnected) restore.focus();
+    }
 }
 
 function showLogin() {
     ME = null;
+    desktopPermissionDraft = null;
     clearPortalPreviews();
     _adminPermsMap = {};
     window._restaurants = [];
@@ -327,7 +360,7 @@ async function checkAdminAndLoad() {
             button.className = 'nav-item';
             button.type = 'button';
             button.textContent = 'Проверить права на медкнижки';
-            adminsNav.after(button);
+            $('nav').append(button);
             button.addEventListener('click', async () => {
                 const session = getToken(), reset = beginAdminSave(button, 'Проверяю…');
                 if (!reset) return;
@@ -349,8 +382,8 @@ async function checkAdminAndLoad() {
         if (!PORTAL_ADMIN && 'serviceWorker' in navigator && navigator.serviceWorker.controller) {
             navigator.serviceWorker.controller.postMessage({ type: 'SET_TOKEN', token: getToken() });
         }
-        navigate('dashboard');
-        refreshCounters();
+        navigate(PORTAL_ADMIN ? 'users' : 'dashboard');
+        if (!PORTAL_ADMIN) refreshCounters();
     } catch (e) {
         showLogin();
         const errEl = $('login-error'); if (errEl) errEl.textContent = 'Ошибка: ' + e.message;
@@ -365,10 +398,43 @@ const PAGE_TITLES = {
     admins: 'Администраторы', reports: 'Отчёты', audit: 'История'
 };
 
+const DESKTOP_ADMIN_PAGES = ['users', 'medbooks', 'admins', 'restaurants', 'positions', 'citizenships', 'audit'];
+function setupDesktopAdmin() {
+    const nav = $('nav');
+    const pages = Object.fromEntries([...nav.querySelectorAll('[data-page]')].map(button => [button.dataset.page,button]));
+    const directories = document.createElement('div');
+    directories.className = 'sd-nav-heading';
+    directories.textContent = 'Справочники';
+    nav.setAttribute('aria-label','Разделы админ-панели');
+    nav.replaceChildren(pages.users, pages.medbooks, pages.admins, directories, pages.restaurants, pages.positions, pages.citizenships, pages.audit);
+    pages.citizenships.lastChild.textContent = 'Гражданство';
+    pages.audit.classList.add('desktop-nav-secondary');
+    const header = $('desktop-admin-header');
+    header.hidden = false;
+    const back = $('portal-admin-home');
+    back.textContent = 'На портал';
+    header.firstElementChild.append(back);
+    document.querySelectorAll('.topbar-right').forEach(node => node.remove());
+    const profile = $('admin-name').parentNode;
+    const avatar = document.createElement('span');
+    avatar.className = 'desktop-admin-profile-avatar';
+    avatar.id = 'topbar-avatar';
+    avatar.setAttribute('aria-hidden','true');
+    profile.prepend(avatar);
+}
+
 function navigate(page, options) {
     if (!ME || !getToken() || (page === 'admins' && !isSuperAdmin()) || !Object.hasOwn(PAGE_LOADERS, page)) return;
+    if (PORTAL_ADMIN) {
+        if (!DESKTOP_ADMIN_PAGES.includes(page)) return;
+        if (desktopPermissionDraft?.isSaving()) return;
+        if (desktopPermissionDraft?.isDirty() && !window.confirm('Сбросить несохранённые изменения прав?')) return;
+        desktopPermissionDraft = null;
+    }
     document.querySelectorAll('.nav-item').forEach(item => {
         item.classList.toggle('nav-item--active', item.dataset.page === page);
+        if (item.dataset.page === page) item.setAttribute('aria-current','page');
+        else item.removeAttribute('aria-current');
     });
     $('page-title').textContent = PAGE_TITLES[page] || page;
     // Presentation hook for page-specific styling; routing and permissions stay unchanged.
@@ -376,7 +442,7 @@ function navigate(page, options) {
     $('page-content').innerHTML = '<div class="loading">Загрузка...</div>';
     const loader = PAGE_LOADERS[page];
     if (loader) {
-        loader(options).then(() => refreshCounters()).catch(e => {
+        loader(options).then(() => { if (!PORTAL_ADMIN) return refreshCounters(); }).catch(e => {
             console.error('load:', e);
             if (e.message !== 'unauthorized' && e.message !== 'fired') {
                 $('page-content').innerHTML = '<div class="empty">Ошибка: ' + esc(e.message) + '</div>';
@@ -2847,7 +2913,136 @@ async function loadQuestions() {
 // ═══════════════════════════════════════════
 // ADMINS
 // ═══════════════════════════════════════════
+// Desktop portal only: these controls edit the same legacy boolean grants, not portal presets.
+async function loadDesktopAdminDirectory() {
+    const content = $('page-content'), session = getToken();
+    content.innerHTML = '<div class="desktop-admin-list-head"><button type="button" class="btn btn--outline" id="workspace-permission-matrix">Матрица полномочий</button><button type="button" class="btn btn--outline" id="desktop-admin-audit">Журнал изменений</button></div><section class="neu-card desktop-admin-list"><div id="admins-list"><div class="loading">Загрузка…</div></div></section>';
+    const root = $('admins-list');
+    $('desktop-admin-audit').onclick = () => navigate('audit');
+    $('workspace-permission-matrix').onclick = openWorkspacePermissionMatrix;
+    try {
+        const {admins} = await api('/api/admin/admins', {});
+        if (!root.isConnected || getToken() !== session || !isSuperAdmin()) return;
+        if (!Array.isArray(admins)) throw new Error('Неполный ответ сервера');
+        root.innerHTML = '<div class="desktop-admin-filters"><input aria-label="Поиск администратора" type="search" class="form-input" placeholder="Найти по имени или логину"><select aria-label="Должность" class="form-select"><option value="">Все должности</option></select></div><div class="table-wrap"><table class="t"><thead><tr><th>Администратор</th><th>Должность</th><th>Источник полномочий</th><th>Действия</th></tr></thead><tbody></tbody></table></div><p class="desktop-admin-list-foot" aria-live="polite"></p>';
+        const query = root.querySelector('input'), scope = root.querySelector('select');
+        const options = [...new Set(admins.map(a => a.position).filter(Boolean))].sort((a,b) => a.localeCompare(b,'ru'));
+        for (const position of options) scope.add(new Option(position, position));
+        const render = () => {
+            const q = query.value.trim().toLocaleLowerCase('ru');
+            const rows = admins.filter(a => (!scope.value || a.position === scope.value) && [a.full_name,a.login].some(v => String(v || '').toLocaleLowerCase('ru').includes(q)));
+            root.querySelector('tbody').innerHTML = rows.map((a,i) => {
+                const identity = a.full_name || '—';
+                const summary = Object.values(a.workspace_permissions || {});
+                const assigned = summary.includes('direct');
+                const source = a.is_super_admin ? 'Системные' : assigned ? 'Назначено лично' : summary.includes('role') ? 'По роли' : summary.includes('none') ? 'Нет в сводке' : 'Нет данных';
+                const editable = !a.is_super_admin && (typeof a.user_id === 'number' ? Number.isSafeInteger(a.user_id) && a.user_id > 0 : /^[1-9]\d{0,18}$/.test(a.user_id));
+                return '<tr><td><div class="desktop-admin-person"><span class="desktop-admin-initials" aria-hidden="true">'+esc(adminInitials(identity))+'</span><div><b>'+esc(identity)+'</b><small>@'+esc(a.login || '—')+'</small></div></div></td><td>'+esc(a.is_super_admin ? 'Суперадмин' : a.position || 'Не указана')+'</td><td><span class="tag '+(a.is_super_admin ? '' : assigned ? 'desktop-admin-source-personal' : summary.includes('role') ? 'tag--green' : '')+'">'+source+'</span></td><td>'+(editable ? '<button type="button" class="btn btn--outline btn--sm" data-edit-admin="'+i+'" aria-label="Права: '+esc(identity)+'">Права</button>' : '<span class="desktop-admin-subtle">'+(a.is_super_admin ? 'Не редактируются' : 'Недоступно')+'</span>')+'</td></tr>';
+            }).join('') || '<tr><td colspan="4" class="empty">Нет совпадений</td></tr>';
+            root.querySelector('.desktop-admin-list-foot').textContent = 'Показано '+rows.length+' из '+admins.length+' · Изменять разрешения может только суперадмин';
+            root.querySelectorAll('[data-edit-admin]').forEach(button => button.onclick = () => openDesktopAdminPermissions(rows[Number(button.dataset.editAdmin)],root,button));
+        };
+        query.addEventListener('input',render);scope.addEventListener('change',render);render();
+    } catch (error) {
+        if (root.isConnected && getToken() === session) root.innerHTML = '<div class="empty">Ошибка: '+esc(error.message)+'</div>';
+    }
+}
+function adminInitials(name) {
+    return String(name || '').trim().split(/\s+/).slice(0,2).map(text => [...text][0] || '').join('').toLocaleUpperCase('ru') || '—';
+}
+
+async function openDesktopAdminPermissions(person, list, trigger) {
+    if (!isSuperAdmin() || person.is_super_admin || trigger.disabled || desktopPermissionDraft?.isSaving()) return;
+    const session = getToken(), content = $('page-content');
+    const active = () => getToken() === session && isSuperAdmin() && content.dataset.page === 'admins';
+    trigger.disabled = true;
+    try {
+        const {permissions} = await api('/api/admin/permissions-list', {});
+        if (!active() || !list.isConnected) return;
+        if (!Array.isArray(permissions) || !permissions.length || permissions.some(p => typeof p?.key !== 'string')) throw new Error('Список разрешений недоступен');
+        const groups = [
+            ['Wokker Control', ['control_access','control_view_all','control_manage','control_receipts_view','checklist_create','checklist_edit']],
+            ['Sales', ['sales_access']],
+            ['Сотрудники',['users_create','users_edit','users_fire']],
+            ['Табель',['timesheet_access']],
+            ['Медкнижки',['medbook_edit','medbook_doctors_manage','medbook_tests_manage','medbook_vaccines_manage']],
+            ['Справочники',['restaurant_tu','restaurant_create','restaurant_edit','positions_edit','citizenships_edit']],
+            ['Администрирование',['admin_access']],
+        ];
+        const seen = new Set(groups.flatMap(g => g[1]));
+        groups.push(['Другие действующие права',permissions.map(p=>p.key).filter(k=>!seen.has(k))]);
+        const data = groups.map(([title,keys])=>({title,items:keys.map(k=>permissions.find(p=>p.key===k)).filter(Boolean)})).filter(g=>g.items.length);
+        let raw = person.permissions;
+        if (typeof raw === 'string') raw = raw.trim() ? JSON.parse(raw) : {};
+        if ((raw != null && (typeof raw !== 'object' || Array.isArray(raw))) ||
+                Object.keys(raw || {}).some(k => !permissions.some(p => p.key === k))) {
+            throw new Error('Включены отдельные настройки. Чтобы не перезаписать их, этот профиль нельзя изменить здесь.');
+        }
+        const initial = new Set(permissions.filter(p=>workspaceAssignedPermission(person.permissions,p.key)).map(p=>p.key));
+        const chosen = new Set(initial);
+        const changed = () => permissions.filter(p=>initial.has(p.key)!==chosen.has(p.key));
+        let saving = false;
+        desktopPermissionDraft = {isDirty:()=>changed().length>0, isSaving:()=>saving};
+        const name = person.full_name || 'Администратор';
+        const sources = {role:'По роли',direct:'Действует',none:'Не действует',unknown:'Не подтверждено'};
+        const label = p => ({control_access:'Вход в Wokker Control',control_view_all:'Просматривать все рестораны',control_manage:'Управлять проверками',control_receipts_view:'Просматривать и скачивать чеки'}[p.key] || p.label || p.key);
+        const legacyNote = k => ({
+            control_view_all:'Некоторые должности уже видят всю сеть по роли.',
+            control_manage:'Действует в области, которую Control определяет для этой роли.',
+            control_receipts_view:'Единое разрешение текущей системы. Раздельная настройка пока недоступна.',
+        }[k] || '');
+        content.innerHTML = '<button type="button" class="btn btn--ghost desktop-rights-back">← Администраторы</button><div class="desktop-admin-person desktop-rights-person"><span class="desktop-admin-initials" aria-hidden="true">'+esc(adminInitials(name))+'</span><div><h3 tabindex="-1">'+esc(name)+'</h3><small>'+esc(person.position || 'Администратор')+' · @'+esc(person.login || '—')+'</small></div></div><section class="desktop-rights" aria-label="Права администратора"><nav class="desktop-rights-nav" aria-label="Группы разрешений"><p>Права по разделам</p>'+data.map((g,i)=>'<button type="button" class="btn" aria-pressed="'+(i===0)+'" data-studio-tab="'+i+'">'+esc(g.title)+'</button>').join('')+'</nav><div class="desktop-rights-main">'+data.map((g,i)=>'<section data-studio-group="'+i+'" '+(i===0?'':'hidden')+'><h3>'+esc(g.title)+'</h3><div class="desktop-rights-row desktop-rights-captions"><span>Разрешение</span><span>Сводка сервера</span><span>Личное право</span></div>'+g.items.map(p=>'<label class="desktop-rights-row"><span><strong>'+esc(label(p))+'</strong>'+(legacyNote(p.key)?'<small>'+esc(legacyNote(p.key))+'</small>':'')+'</span><span class="desktop-admin-subtle">'+sources[workspacePermissionCell(person,p.key)]+'</span><span class="desktop-rights-switch"><input type="checkbox" aria-label="'+esc(label(p))+'" value="'+esc(p.key)+'" '+(chosen.has(p.key)?'checked':'')+'><i aria-hidden="true"></i></span></label>').join('')+'</section>').join('')+'<p class="desktop-rights-note">Отметка меняет личное разрешение. Ролевые правила и границы по ресторанам проверяет сервер каждого раздела. Раздельных прав на чтение и скачивание чеков, область управления и доступ к автору в этом редакторе пока нет.</p></div><div class="desktop-rights-footer"><output aria-live="polite"></output><button type="button" class="btn btn--ghost" id="desktop-rights-reset">Отменить изменения</button><button type="button" class="btn btn--primary" id="desktop-rights-review">Проверить изменения</button></div></section>';
+        const boxes = [...content.querySelectorAll('.desktop-rights-switch input')];
+        const review = $('desktop-rights-review'), reset = $('desktop-rights-reset');
+        const update = () => {
+            const n = changed().length;
+            content.querySelector('output').textContent = n ? 'Изменений: '+n : 'Изменений нет';
+            review.disabled = saving || n === 0;
+            reset.disabled = saving || n === 0;
+        };
+        content.querySelector('h3').focus();
+        content.querySelector('.desktop-rights-back').onclick = () => navigate('admins');
+        content.querySelectorAll('[data-studio-tab]').forEach(tab=>tab.onclick = () => {
+            content.querySelector('.desktop-rights').classList.add('desktop-rights-tabbed');
+            content.querySelectorAll('[data-studio-tab]').forEach(b=>b.setAttribute('aria-pressed',String(b===tab)));
+            content.querySelectorAll('[data-studio-group]').forEach(group=>group.hidden = group.dataset.studioGroup !== tab.dataset.studioTab);
+        });
+        boxes.forEach(box=>box.onchange = () => {if(box.checked) chosen.add(box.value); else chosen.delete(box.value);update();});
+        reset.onclick = () => {chosen.clear(); for (const key of initial) chosen.add(key);boxes.forEach(box=>box.checked=initial.has(box.value));update();};
+        review.onclick = () => {
+            if (!active() || review.disabled) return;
+            openModal('Проверка изменений','<div class="desktop-rights-check"><p>'+esc(name)+' · '+esc(person.position || 'Администратор')+'</p>'+changed().map(p=>'<div class="desktop-review-row"><b>'+esc(label(p))+'</b><small>'+ (initial.has(p.key)?'Назначено':'Не назначено')+' → <span class="tag '+(chosen.has(p.key)?'tag--green':'desktop-admin-source-personal')+'">'+(chosen.has(p.key)?'Назначить':'Отозвать')+'</span></small></div>').join('')+'<p class="desktop-rights-note">Изменения затронут личные разрешения этого администратора, но не права по должности.</p><div role="alert" class="form-hint error" id="desktop-rights-error"></div></div>', '<button type="button" class="btn btn--ghost" id="desktop-rights-back">Назад</button><button type="button" class="btn btn--primary" id="desktop-rights-confirm">Подтвердить</button>',{accessible:review});
+            const back = $('desktop-rights-back'), apply = $('desktop-rights-confirm');
+            $('modal-box').classList.add('desktop-review-dialog');
+            back.onclick = dismissDesktopReview;
+            apply.onclick = async () => {
+                if (!active() || saving || !apply.isConnected || !changed().length || $('modal-box').classList.contains('desktop-review-closing')) return;
+                const error = $('desktop-rights-error');
+                saving = true; apply.disabled = true; back.disabled = true; update();
+                const template = Object.fromEntries([...chosen].map(k=>[k,true]));
+                try {
+                    // Same route and authorization as before; no client-assigned roles/scope keys.
+                    await api('/api/admin/set-permissions',{user_id:person.user_id,permissions:template});
+                    if (!active()) return;
+                    clearCache();desktopPermissionDraft = null;closeModal();toast('Права обновлены','success');
+                    await loadDesktopAdminDirectory();
+                } catch (e) {
+                    if (active() && error?.isConnected) error.textContent = 'Не удалось сохранить: '+e.message;
+                } finally {
+                    saving = false;
+                    if (active() && apply.isConnected) {apply.disabled = false; back.disabled = false;}
+                    if (review.isConnected) update();
+                }
+            };
+        };
+        update();
+    } catch (error) {
+        if (active()) toast('Не удалось открыть права: '+error.message,'error');
+    } finally { trigger.disabled = false; }
+}
+
 async function loadAdmins() {
+    if (PORTAL_ADMIN) return loadDesktopAdminDirectory();
     $('page-content').innerHTML = `
         <div class="neu-card">
             <div class="neu-card__header"><div class="neu-card__header-title">Администраторы</div>${isSuperAdmin()?'<button type="button" class="btn btn--outline" id="workspace-permission-matrix">Матрица полномочий</button>':''}</div>
@@ -3116,6 +3311,7 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 
     if (PORTAL_ADMIN) {
+        setupDesktopAdmin();
         $('portal-admin-home').hidden = false;
         $('login-screen').style.display = 'none';
         const images = new MutationObserver(loadPortalImages);
@@ -3166,14 +3362,22 @@ document.addEventListener('DOMContentLoaded', () => {
         const dismiss=e.target===$('modal-overlay')||button?.id==='modal-close'||button?.id==='perm-cancel'||(button&&$('modal-footer')?.contains(button)&&['Отмена','Закрыть'].includes(button.textContent.trim()));
         if(dismiss&&!workspaceCanDismiss()){e.preventDefault();e.stopImmediatePropagation();}
     },true);
-    $('modal-close')?.addEventListener('click', closeModal);
-    $('modal-overlay')?.addEventListener('click', e => { if (e.target === $('modal-overlay')) closeModal(); });
+    $('modal-close')?.addEventListener('click', dismissDesktopReview);
+    $('modal-overlay')?.addEventListener('click', e => { if (e.target === $('modal-overlay')) dismissDesktopReview(); });
     document.addEventListener('keydown',e=>{
+        if (e.key === 'Tab' && accessibleModalRestore) {
+            const box = $('modal-box');
+            const fields = [...box.querySelectorAll('button:not(:disabled),input:not(:disabled),a[href]')].filter(el=>el.getClientRects().length);
+            if (!fields.length) {e.preventDefault();return;}
+            const first = fields[0], last = fields.at(-1), active = document.activeElement;
+            if (e.shiftKey && (active === first || active === box)) { e.preventDefault();last.focus(); }
+            else if (!e.shiftKey && active === last) { e.preventDefault();first.focus(); }
+        }
         if(e.key==='Escape'&&$('modal-overlay')?.classList.contains('show')&&!document.querySelector('dialog[open]')){
-            e.preventDefault();if(workspaceCanDismiss())closeModal();
+            e.preventDefault();if(workspaceCanDismiss())dismissDesktopReview();
         }
     });
-    window.addEventListener('beforeunload',e=>{if(workspaceDirtyForm()){e.preventDefault();e.returnValue='';}});
+    window.addEventListener('beforeunload',e=>{if(workspaceDirtyForm() || desktopPermissionDraft?.isDirty()){e.preventDefault();e.returnValue='';}});
 
     // Auto-init
     if (getToken()) {

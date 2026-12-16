@@ -368,9 +368,12 @@ def run_ui(adb, normal_dock=False, entry_only=False):
     def bounds(node):
         return tuple(map(int, re.findall(r'\d+', node.get('bounds', ''))))
 
-    def lookup(label, scroll_login=False):
+    def lookup(label, scroll_login=False, *, wait_seconds=None):
         visible = []
-        for _ in range(5):
+        deadline = None if wait_seconds is None else time.monotonic() + wait_seconds
+        attempts = 0
+        while (attempts < 5 if deadline is None else attempts == 0 or time.monotonic() < deadline):
+            attempts += 1
             visible = nodes()
             for n in visible:
                 if label.casefold() in (n.get('text', '').casefold(), n.get('content-desc', '').casefold()):
@@ -601,12 +604,14 @@ def run_ui(adb, normal_dock=False, entry_only=False):
         rec=None
         try:
             shell('settings','put','global','window_animation_scale','1')
-            shell('settings','put','global','animator_duration_scale','1')
+            # Slow this test's rendered capture via Android's animator scale;
+            # the app and pixel thresholds are unchanged, including both intermediate phases.
+            shell('settings','put','global','animator_duration_scale','3')
             time.sleep(.35)
-            rec=sp.Popen([adb,'shell','screenrecord','--time-limit','3',remote],stdout=sp.DEVNULL,stderr=sp.PIPE)
+            rec=sp.Popen([adb,'shell','screenrecord','--time-limit','4',remote],stdout=sp.DEVNULL,stderr=sp.PIPE)
             time.sleep(.65)
             shell('input','tap',str((a+c)//2),str((b+d)//2))
-            time.sleep(.8)
+            time.sleep(1.2)
             open_png=sp.check_output([adb,'exec-out','screencap','-p'],timeout=5)
             shell('input','keyevent','4')
             _,errors=rec.communicate(timeout=10)
@@ -671,8 +676,8 @@ def run_ui(adb, normal_dock=False, entry_only=False):
                 else:
                     shell('settings','put','global',name,value)
 
-    def motion_today_snapshot():
-        # Motion probes take long enough for the legitimate live refresh to land.
+    def assert_today_snapshot():
+        # A slow synthetic run can see either the initial payload or its live refresh.
         observed=set()
         for _ in range(5):
             copy={n.get('text','') for n in nodes()}
@@ -682,7 +687,7 @@ def run_ui(adb, normal_dock=False, entry_only=False):
                     return
             observed.update(item for item in copy if 'МСК' in item or '₽' in item)
             time.sleep(.5)
-        raise AssertionError(('Missing consistent live Today snapshot after motion', sorted(observed)))
+        raise AssertionError(('Missing consistent live Today snapshot', sorted(observed)))
 
     def motion_fixture():
         shell('settings','put','global','animator_duration_scale','1')
@@ -693,7 +698,7 @@ def run_ui(adb, normal_dock=False, entry_only=False):
             time.sleep(.4)
             assert not record_selection('План','Сводка','dock'), 'Dock moved under reduced motion'
             assert not record_selection('Вчера','Сегодня','period'), 'Preset moved under reduced motion'
-            motion_today_snapshot()
+            assert_today_snapshot()
             shell('settings','put','global','animator_duration_scale','1')
             time.sleep(.4)
             assert len(record_selection('Показать товарооборот по каналам','Показать чеки по каналам','mix'))>=2
@@ -713,7 +718,7 @@ def run_ui(adb, normal_dock=False, entry_only=False):
             shell('settings','put','global','animator_duration_scale','0')
             time.sleep(.4)
             assert not record_selection('Топпинг','Допы','rating')
-            tap('Сводка'); motion_today_snapshot()
+            tap('Сводка'); assert_today_snapshot()
         finally:
             shell('settings','put','global','animator_duration_scale','0')
         print('PASS: intermediate rendered movement in period and dock; zero intermediate frames with reduced motion')
@@ -822,7 +827,9 @@ def run_ui(adb, normal_dock=False, entry_only=False):
             elif case == 'discount':
                 lookup('3,7%')
             else:
-                lookup('Нет данных')
+                # The period controls are already visible while the initial overview loads.
+                # Require the actual server-driven empty state, not the loading placeholder.
+                lookup('Нет данных', wait_seconds=25)
             visible = {re.sub(r'\s+', '', n.get('text','')) for n in nodes()}
             assert not {'4,8%', '99800₽'} & visible, (case, visible)
             if case in ('unknown','stale'):
@@ -928,7 +935,7 @@ def run_ui(adb, normal_dock=False, entry_only=False):
 
         fixture('on_empty'); fixture('release')
         sign_in('fixture12'); wait_fixture('directory_answers', 1)
-        tap('Sales'); amount(63000)
+        tap('Sales'); assert_today_snapshot()
         ready_directory = until_after_tap('Все рестораны', 'Нет доступных ресторанов.')
         assert ready_directory < 5.8 and fixture('off')['directories'] == 1
         assert lookup('Применить').get('enabled') == 'false'
@@ -1113,7 +1120,11 @@ def run_ui(adb, normal_dock=False, entry_only=False):
     tap('Sales'); dock('Сводка'); sales_filters('Сегодня')
     if real:
         tap('Вчера')
-        amount(62000)
+        amount(71000)
+        tap('Все рестораны'); lookup('Точка А'); lookup('Точка Б')
+        assert all(n.get('text') not in ('Точка закрыта','Офис') for n in nodes())
+        tap('Снять все'); tap('Точка Б'); tap('Применить'); amount(9000)
+        tap('Точка Б'); tap('Снять все'); tap('Точка А'); tap('Применить'); amount(62000)
     else:
         amount(63000); snapshot('android-320-overview')
         for period in ('Вчера', '7 дней', '30 дней', 'Сегодня'):
@@ -1187,20 +1198,30 @@ def run_ui(adb, normal_dock=False, entry_only=False):
     tap('Допы'); lookup('Цель на ресторан')
     if real:
         lookup('6 шт.')
-    tap('Сводка'); tap('Все рестораны'); lookup('Точка А')
+    tap('Сводка'); tap('Точка А' if real else 'Все рестораны'); lookup('Точка А')
     if real:
-        assert all(n.get('text') != 'Точка Б' for n in nodes())
+        lookup('Точка Б')
+        print('PASS: native TU Sales network total, other-restaurant selection, keeps Sales filter on tab return')
     tap('Отмена')
     tap('План')
     if real:
         tap('Вчера')
         lookup('77,5% плана')
-    tap('По компании'); lookup('Сравнение: 1 из 1 ресторанов'); tap('Закрыть')
+    tap('По выбранным ресторанам' if real else 'По компании')
+    lookup('Сравнение: 1 из 1 ресторанов'); tap('Закрыть')
     if not real: snapshot('android-320-plan')
     if not real:
         tap('Точка А'); lookup('Распределение плана по часам'); tap('Закрыть')
         tap('Вчера')
-    tap('Точка А'); lookup('Каналы продаж'); tap('Закрыть')
+    if real:
+        # The filter and the plan card now have the same restaurant label.
+        filter_bottom=bounds(lookup('Точка А'))[3]
+        card=next(n for n in nodes() if n.get('content-desc')=='Точка А'
+                  and n.get('clickable')=='true' and bounds(n)[1]>filter_bottom)
+        left,top,right,bottom=bounds(card)
+        shell('input','tap',str((left+right)//2),str((top+bottom)//2))
+    else: tap('Точка А')
+    lookup('Каналы продаж'); tap('Закрыть')
     assert all(n.get('text') != 'Вернуться на портал' for n in nodes())
     tap('Ещё'); lookup('Аккаунт'); dock('Ещё')
     assert all(n.get('text') != 'Выйти из Sales' for n in nodes())

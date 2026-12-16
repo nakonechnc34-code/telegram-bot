@@ -82,6 +82,16 @@ final class WorkspaceStyle {
         if(run==null){v.setEnabled(false);}else bind(v,null,run);
         return v;
     }
+    EditText search(String hint,java.util.function.Consumer<String> filter){
+        EditText v=new EditText(ui);v.setSingleLine(true);v.setHint(hint);v.setTextSize(14);
+        v.setTextColor(INK);v.setHintTextColor(SUB);v.setBackground(shape(0xffe7eaf0,14));v.setMinHeight(dp(48));pad(v,13,7);
+        v.setInputType(android.text.InputType.TYPE_CLASS_TEXT);
+        v.addTextChangedListener(new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+            public void onTextChanged(CharSequence s,int start,int before,int count){filter.accept(s.toString().trim().toLowerCase(java.util.Locale.ROOT));}
+            public void afterTextChanged(android.text.Editable s){}
+        });return v;
+    }
     Dialog sheet(String title,LinearLayout content){
         Dialog d=new Dialog(ui);d.requestWindowFeature(Window.FEATURE_NO_TITLE);
         LinearLayout body=group();body.setPadding(dp(16),dp(10),dp(16),dp(17));
@@ -90,7 +100,12 @@ final class WorkspaceStyle {
         LinearLayout.LayoutParams hp=new LinearLayout.LayoutParams(dp(38),dp(4));hp.gravity=Gravity.CENTER;body.addView(handle,hp);
         LinearLayout titleRow=row();weighted(titleRow,heading(title,22));
         titleRow.addView(circle(R.drawable.ws_close,"Закрыть",d::dismiss));add(body,titleRow,7);
-        ScrollView scroll=new ScrollView(ui);scroll.setVerticalScrollBarEnabled(false);
+        ScrollView scroll=new ScrollView(ui){
+            @Override protected void onMeasure(int width,int height){
+                int max=Math.round(ui.getResources().getDisplayMetrics().heightPixels*.72f);
+                super.onMeasure(width,MeasureSpec.makeMeasureSpec(Math.min(max,MeasureSpec.getSize(height)),MeasureSpec.AT_MOST));
+            }
+        };scroll.setVerticalScrollBarEnabled(false);
         scroll.addView(content);add(body,scroll,3);
         d.setContentView(body);Window w=d.getWindow();if(w==null)return d;
         w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));w.setDimAmount(.38f);
@@ -100,6 +115,7 @@ final class WorkspaceStyle {
             if(SalesControls.motionEnabled()){body.setTranslationY(dp(48));body.setAlpha(.45f);
                 body.animate().translationY(0).alpha(1).setInterpolator(SalesControls.motionCurve()).setDuration(245).start();}
         });
+        if(ui instanceof MainActivity)((MainActivity)ui).trackWorkspaceSheet(d);
         d.show();return d;
     }
 }

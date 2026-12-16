@@ -107,6 +107,19 @@ public final class MainActivity extends Activity {
     private boolean salesContentHasReport;
     private JSONObject report;
     private AlertDialog popup;
+    private android.app.Dialog workspaceSheet;
+    void trackWorkspaceSheet(android.app.Dialog sheet){
+        dismissWorkspaceSheet();workspaceSheet=sheet;
+        sheet.setOnDismissListener(d->{if(workspaceSheet==sheet)workspaceSheet=null;});
+    }
+    void dismissWorkspaceSheet(){
+        android.app.Dialog sheet=workspaceSheet;workspaceSheet=null;
+        if(sheet!=null){if(sheet.getWindow()!=null){sheet.getWindow().setWindowAnimations(0);
+            sheet.getWindow().getDecorView().setVisibility(View.INVISIBLE);}sheet.dismiss();}
+    }
+    boolean directoryPresentationActive(){
+        return homeTab==1&&!busy&&!suspended&&territoryPresentation()&&WokkerHome.has(homePermit,"directory")&&active();
+    }
     private Runnable pendingReply;
     private volatile boolean disposed;
     private final Runnable expire=()->{if(!suspended&&token!=null&&SystemClock.elapsedRealtime()>=expireAt)clear("Сессия истекла. Войдите снова.");};
@@ -128,6 +141,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onPause(){
         suspended=true;
+        dismissWorkspaceSheet();
         if(medbooks!=null)medbooks.suspend();
         if(teamScreen!=null)teamScreen.clear();
         main.removeCallbacks(refreshTick);
@@ -167,6 +181,7 @@ public final class MainActivity extends Activity {
         super.onDestroy();
     }
     private void dismissPopup(){
+        dismissWorkspaceSheet();
         AlertDialog current=popup;
         popup=null;
         if(current!=null){
@@ -750,8 +765,12 @@ public final class MainActivity extends Activity {
         boolean directory=WokkerHome.has(homePermit,"directory");
         if(!directory&&homeTab==1)homeTab=0;
         switch(homeTab){
-            case 1:design.directory(body,homeRestaurants,homeDirectoryLoading||homeRestaurants==null&&!homeDirectoryFailed,
-                homeDirectoryFailed,this::loadHomeDirectory);break;
+            case 1:
+                if(territoryPresentation())new TerritoryDirectory(this).draw(body,homeRestaurants,
+                    homeDirectoryLoading||homeRestaurants==null&&!homeDirectoryFailed,homeDirectoryFailed,this::loadHomeDirectory);
+                else design.directory(body,homeRestaurants,homeDirectoryLoading||homeRestaurants==null&&!homeDirectoryFailed,
+                    homeDirectoryFailed,this::loadHomeDirectory);
+                break;
             case 2:design.profile(body,name,homePermit,()->showSalesDialog(new AlertDialog.Builder(this).setTitle("Выйти из Wokker?")
                 .setNegativeButton("Отмена",null).setPositiveButton("Выйти",(d,w)->logout()).create()));
                 if (!DirectUpdate.origin(this).isEmpty()) {
@@ -847,6 +866,7 @@ public final class MainActivity extends Activity {
                 if(statusCode==403){
                     if(homePermit!=null)homePermit.remove(route==NativeHttp.Route.HOME_DIRECTORY?"directory":"news");
                     if(route==NativeHttp.Route.HOME_DIRECTORY){
+                        dismissWorkspaceSheet();
                         homeRestaurants=null;homeDirectoryLoading=false;homeDirectoryFailed=false;
                         if(homeTab==1)homeTab=0;
                         homeFrame=null;homeDock=null;homeContent=null;homeContentTab=-1;

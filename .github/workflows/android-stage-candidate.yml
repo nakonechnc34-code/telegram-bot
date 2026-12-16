@@ -1,0 +1,46 @@
+name: Offline Android candidate staging smoke
+on:
+  push:
+    branches:
+      - draft/android-leadership-candidate-signing
+    paths:
+      - 'android-native/stage-direct-update.sh'
+      - '.github/workflows/android-stage-candidate.yml'
+permissions:
+  contents: read
+jobs:
+  disposable-signing:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Stage and verify offline with disposable signer, no artifact upload
+        shell: bash
+        run: |
+          export WOKKER_ANDROID_PILOT_UPDATE_ORIGIN=https://wokkeruser.ru
+          export WOKKER_ANDROID_VERSION_CODE=7 WOKKER_ANDROID_VERSION_NAME=0.1.6-staging-smoke
+          export WOKKER_ANDROID_SIGNING_KEYSTORE="$RUNNER_TEMP/throwaway.jks"
+          export WOKKER_ANDROID_SIGNING_KEY_ALIAS=local-test
+          export WOKKER_ANDROID_CANDIDATE_DIR="$RUNNER_TEMP/staging-output"
+          export WOKKER_ANDROID_RELEASE_EXPECTED_COMMIT="$GITHUB_SHA"
+          export WOKKER_ANDROID_FIRST_STABLE_RELEASE=1
+          trap 'rm -rf -- "$WOKKER_ANDROID_SIGNING_KEYSTORE" "$WOKKER_ANDROID_CANDIDATE_DIR"' EXIT
+          keytool -genkeypair -keystore "$WOKKER_ANDROID_SIGNING_KEYSTORE" -alias local-test -storepass testonly -keypass testonly -dname "CN=Disposable CI" -keyalg RSA -validity 1
+          export WOKKER_ANDROID_SIGNING_CERT_SHA256="$(keytool -exportcert -alias local-test -keystore "$WOKKER_ANDROID_SIGNING_KEYSTORE" -storepass testonly | sha256sum | cut -d' ' -f1)"
+          printf 'testonly\n' | script -q -e -c 'bash android-native/stage-direct-update.sh' /dev/null
+          python3 - "$WOKKER_ANDROID_CANDIDATE_DIR" <<'PY'
+          import hashlib, json, sys
+          from pathlib import Path
+          p = Path(sys.argv[1])
+          m = json.loads((p/'latest.json').read_text())
+          apk = (p/'wokker-7.apk').read_bytes()
+          assert m == {
+              'packageName': 'ru.wokker.nativepilot', 'versionCode': 7,
+              'size': len(apk), 'sha256': hashlib.sha256(apk).hexdigest(),
+          }
+          print('PASS: offline release-shaped candidate has matching exact metadata; nothing published')
+          PY

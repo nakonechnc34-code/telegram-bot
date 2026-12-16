@@ -224,6 +224,16 @@ class Fixture(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlparse(self.path).path
+        if path in ('/__fixture_vitrine_on','/__fixture_vitrine_off'):
+            type(self).vitrine = path.endswith('_on')
+            self.send(200, {'ok': True})
+            return
+        if path == '/api/portal/mobile/vitrine':
+            start=1797714000000
+            self.send(200, {'enabled':getattr(type(self),'vitrine',False),'version':1,
+                'theme':'wokker-winter-2026-vitrine-v1','startsAtMs':start,'endsAtMs':None,
+                'serverNowMs':start,'validUntilMs':start+60000})
+            return
         if path.startswith('/__fixture_daily_'):
             case = path.removeprefix('/__fixture_daily_')
             assert case in ('normal','legacy','empty','unknown','discount','stale')
@@ -349,7 +359,7 @@ class Fixture(BaseHTTPRequestHandler):
         else:
             self.send(401, {'error': 'invalid_credentials'})
 
-def run_ui(adb, normal_dock=False, entry_only=False):
+def run_ui(adb, normal_dock=False, entry_only=False, vitrine_only=False):
     viewport = 390 if normal_dock else 320
     def shell(*args):
         return sp.check_output([adb, 'shell', *args], timeout=30)
@@ -397,6 +407,27 @@ def run_ui(adb, normal_dock=False, entry_only=False):
 
     shell('settings','put','system','screen_off_timeout','600000')
     real = os.getenv('NATIVE_CI_POSTGRES') == '1'
+
+    if vitrine_only:
+        assert not real
+        def switch(value):
+            with urlopen(f'http://127.0.0.1:{PORT}/__fixture_vitrine_{value}',timeout=5) as response:
+                assert json.load(response)['ok']
+        shell('am','force-stop','ru.wokker.nativepilot')
+        switch('on')
+        try:
+            shell('am','start','-n','ru.wokker.nativepilot/.MainActivity')
+            lookup('С наступающим Новым годом!')
+            lookup('Рабочий логин');lookup('Рабочий пароль')
+            shell('input','keyevent','3')
+            switch('off')
+            shell('am','start','-n','ru.wokker.nativepilot/.MainActivity')
+            lookup('Корпоративная система сети ресторанов')
+            assert not any(n.get('text')=='С наступающим Новым годом!' for n in nodes())
+            print('PASS: native Vitrine on compact login, intact fields, removes decoration on resume with fresh denied lease')
+        finally:
+            switch('off')
+        return
 
     def sign_in(login, expected='Разделы'):
         lookup('Вход для сотрудников')
@@ -1388,4 +1419,4 @@ if __name__ == '__main__':
         ThreadingHTTPServer(('127.0.0.1', PORT), Fixture).serve_forever()
     else:
         mode=sys.argv[1]
-        run_ui(sys.argv[2], mode in ('dock','entry390'), mode in ('entry320','entry390'))
+        run_ui(sys.argv[2], mode in ('dock','entry390'), mode in ('entry320','entry390'), mode=='vitrine')

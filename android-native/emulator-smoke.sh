@@ -97,6 +97,7 @@ if [[ "${NATIVE_CI_POSTGRES:-0}" == 1 ]]; then
 fi
 "$adb" shell am start -n ru.wokker.nativepilot/.MainActivity
 if [[ "${NATIVE_CI_POSTGRES:-0}" != 1 ]]; then
+  python3 "$source_dir/tests/emulator_fixture.py" vitrine "$adb"
   python3 "$source_dir/tests/emulator_fixture.py" entry320 "$adb"
   "$adb" shell pm clear ru.wokker.nativepilot
   "$adb" shell am start -n ru.wokker.nativepilot/.MainActivity

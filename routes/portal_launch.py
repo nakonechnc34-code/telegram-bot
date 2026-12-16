@@ -8,8 +8,9 @@ import time
 
 from aiohttp import web
 
+from routes.portal_original import SALES_WORKSPACE
 from routes.portal_session import (
-    PORTAL_ORIGIN, _portal_secret, _request_db_key, get_portal_session_user,
+    PORTAL_ORIGIN, _COOKIE_MAX_AGE, _portal_secret, _request_db_key, get_portal_session_user,
     is_mobile_portal_session, is_portal_host, is_portal_same_origin,
 )
 
@@ -18,6 +19,10 @@ DESTINATIONS = {"/sales": "sales", "/sales/mobile": "sales", "/admin": "admin",
 _ALIASES = frozenset({"/portal-pilot/sales", "/portal-pilot/schedule", "/portal-pilot/timesheet"})
 _COOKIE = "__Host-wokker_open"
 _TICKET_TTL = 20
+_SALES_LEASE_COOKIE = "__Host-wokker_sales_workspace"
+# The continuation cannot authorize anything beyond the existing live portal session.
+# Its browser deadline must not expire earlier than that session just because Sales opened.
+_SALES_LEASE_TTL = _COOKIE_MAX_AGE
 _TICKET = re.compile(r"[0-9]{1,12}\.[A-Za-z0-9_-]{22}\.[0-9a-f]{64}")
 _HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 
@@ -50,6 +55,37 @@ def _valid_ticket(request):
     deadline, _, digest = ticket.split(".")
     return (0 < int(deadline) - int(time.time()) <= _TICKET_TTL and
             hmac.compare_digest(digest, _mac(secret, session_key, request.path, ticket.rsplit(".", 1)[0])))
+
+
+def _set_sales_lease(response, value, *, age):
+    response.set_cookie(_SALES_LEASE_COOKIE, value, max_age=age, httponly=True, secure=True,
+                        samesite="Strict", path="/")
+    response.headers.update(_HEADERS)
+    return response
+
+
+def _sales_lease_mac(secret, session_key, signed):
+    payload = "\x00".join(("wokker-sales-workspace-v1", session_key, SALES_WORKSPACE, signed)).encode("ascii")
+    return hmac.new(secret, payload, hashlib.sha256).hexdigest()
+
+
+def _issue_sales_lease(request, response):
+    secret, key = _portal_secret(), _request_db_key(request)
+    if not secret or not key or is_mobile_portal_session(request):
+        return _redirect()
+    signed = f"{int(time.time()) + _SALES_LEASE_TTL}.{secrets.token_urlsafe(16)}"
+    lease = f"{signed}.{_sales_lease_mac(secret, key, signed)}"
+    return _set_sales_lease(response, lease, age=_SALES_LEASE_TTL)
+
+
+def _valid_sales_lease(request):
+    secret, key = _portal_secret(), _request_db_key(request)
+    lease = request.cookies.get(_SALES_LEASE_COOKIE, "")
+    if not (secret and key and not is_mobile_portal_session(request) and _TICKET.fullmatch(lease)):
+        return False
+    deadline, _, digest = lease.split(".")
+    return (0 < int(deadline) - int(time.time()) <= _SALES_LEASE_TTL and
+            hmac.compare_digest(digest, _sales_lease_mac(secret, key, lease.rsplit(".", 1)[0])))
 
 
 def _entry_active():
@@ -95,11 +131,33 @@ async def launch_module(request):
     return _set_ticket(_redirect(destination), _issue_ticket(secret, session_key, destination), age=_TICKET_TTL)
 
 
+async def return_from_sales(request):
+    if not _entry_active() or not is_portal_host(request):
+        return web.Response(status=404, headers=_HEADERS)
+    if not is_portal_same_origin(request) or request.query_string:
+        return web.Response(status=403, headers=_HEADERS)
+    return _set_sales_lease(_redirect(), "", age=0)
+
+
 @web.middleware
 async def browser_portal_gate(request, handler):
-    if request.method not in {"GET", "HEAD"} or not _entry_active():
+    read = request.method in {"GET", "HEAD"}
+    path = request.path.rstrip("/") or "/"
+    if path == SALES_WORKSPACE:
+        if not is_portal_host(request):
+            return _redirect(PORTAL_ORIGIN + "/")
+        if (read and request.method == "GET" and request.path == SALES_WORKSPACE
+                and _entry_active() and not request.query_string and _valid_sales_lease(request)
+                and await _module_allowed(request, "/sales")):
+            request["portal_module_launch"] = True
+            return await handler(request)
+        return _redirect()
+    if (request.method == "POST" and path == "/api/portal/logout"
+            and request.cookies.get(_SALES_LEASE_COOKIE) and is_portal_same_origin(request)):
+        response = await handler(request)
+        return _set_sales_lease(response, "", age=0)
+    if not read or not _entry_active():
         return await handler(request)
-    path = request.path.rstrip("/")
     if path not in DESTINATIONS and path not in _ALIASES:
         return await handler(request)
     if not is_portal_host(request):
@@ -108,8 +166,11 @@ async def browser_portal_gate(request, handler):
         return await handler(request)
     if (request.method == "GET" and request.path in DESTINATIONS and not request.query_string
             and _valid_ticket(request) and await _module_allowed(request, request.path)):
-        request["portal_module_launch"] = True
-        response = await handler(request)
+        if request.path == "/sales":
+            response = _issue_sales_lease(request, _redirect(SALES_WORKSPACE))
+        else:
+            request["portal_module_launch"] = True
+            response = await handler(request)
     else:
         response = _redirect()
     if request.cookies.get(_COOKIE):

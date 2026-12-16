@@ -51,9 +51,10 @@ final class TerritoryProfile {
         release.removeAllViews();LinearLayout row=style.row();
         row.addView(style.glyph(code==null?R.drawable.wokker_login_mark:R.drawable.ws_download,code==null?0:RED,code==null?PAPER:PINK,40,25));
         LinearLayout label=style.group();label.setPadding(style.dp(10),0,0,0);
-        style.add(label,style.heading(code==null?"Wokker":"Доступно обновление",16),0);
+        style.add(label,style.heading(code==null?(BuildChannel.PREVIEW?"Wokker Тест":"Wokker"):"Доступно обновление",16),0);
         style.add(label,style.text(code==null?installedVersion():installedVersion()+" · новая сборка "+code,12,SUB,530),5);
         style.weighted(row,label);style.add(release,row,0);
+        if(BuildChannel.PREVIEW){style.add(release,style.text("Рабочий канал обновлений недоступен",12,SUB,530),8);return;}
         if(DirectUpdate.origin(host).isEmpty())return;
         style.gap(release,13);release.addView(style.divider());style.gap(release,4);
         BooleanSupplier current=()->release.isAttachedToWindow()&&visible.getAsBoolean();

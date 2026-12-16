@@ -842,8 +842,12 @@ public final class MainActivity extends Activity {
     private void padHome(){
         if(homeContent==null||homeDock==null||homeDock.getHeight()==0)return;
         LinearLayout body=(LinearLayout)homeContent.getChildAt(0);
-        int safe=homeDock.getHeight()+dp(12);
-        int edge=dp(territoryPresentation()?15:16);
+        boolean territorial=territoryPresentation();
+        int overlap=territorial?homeDock.getHeight()+dp(8):0;
+        FrameLayout.LayoutParams content=(FrameLayout.LayoutParams)homeContent.getLayoutParams();
+        if(content.bottomMargin!=overlap){content.bottomMargin=overlap;homeContent.setLayoutParams(content);}
+        int safe=territorial?dp(12):homeDock.getHeight()+dp(12);
+        int edge=dp(territorial?15:16);
         if(body.getPaddingBottom()!=safe)body.setPadding(edge,dp(12),edge,safe);
     }
     private void selectHomeTab(int selectedTab){

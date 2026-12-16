@@ -1496,6 +1496,10 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
 
         def med_open():
             assert not med_visible("ALPHAMED","BETAMED","Синтетический осмотр")
+            button=lookup("Медкнижки",scroll_login=True)
+            if tu_session:
+                dock=lookup("Главная")
+                assert bounds(button)[3]<bounds(dock)[1], "The floating navigation catches taps intended for Medbooks"
             tap("Медкнижки",scroll_login=True)
             lookup("Поиск сотрудника")
 

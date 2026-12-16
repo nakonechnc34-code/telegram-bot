@@ -24,14 +24,19 @@ final class TerritoryTeam {
         this.host=host;style=new WorkspaceStyle(host);
         FrameLayout root=new FrameLayout(host);root.setBackgroundColor(PAPER);
         ScrollView scroll=new ScrollView(host);scroll.setFillViewport(true);scroll.setVerticalScrollBarEnabled(false);
-        body=style.group();body.setFocusableInTouchMode(true);body.setPadding(style.dp(15),style.dp(13),style.dp(15),style.dp(78));
+        body=style.group();body.setFocusableInTouchMode(true);body.setPadding(style.dp(15),style.dp(13),style.dp(15),style.dp(12));
         scroll.addView(body);root.addView(scroll,new FrameLayout.LayoutParams(-1,-1));
         String[] labels=directory?new String[]{"Главная","Рестораны","Профиль"}:new String[]{"Главная","Профиль"};
         int[] icons=directory?new int[]{R.drawable.home_home,R.drawable.home_pin,R.drawable.home_profile}:
             new int[]{R.drawable.home_home,R.drawable.home_profile};
         PortalDock dock=new PortalDock(host,0,labels,icons,index->tabs.accept(!directory&&index==1?2:index));
         FrameLayout.LayoutParams bottom=new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM);
-        bottom.setMargins(style.dp(13),0,style.dp(13),style.dp(4));root.addView(dock,bottom);host.setContentView(root);body.requestFocus();
+        bottom.setMargins(style.dp(13),0,style.dp(13),style.dp(4));root.addView(dock,bottom);
+        dock.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
+            FrameLayout.LayoutParams p=(FrameLayout.LayoutParams)scroll.getLayoutParams();
+            int safe=dock.getHeight()+style.dp(8);if(p.bottomMargin!=safe){p.bottomMargin=safe;scroll.setLayoutParams(p);}
+        });
+        host.setContentView(root);body.requestFocus();
         style.add(body,style.heading("Моя команда",26),0);items=style.group();
     }
     void loading(){style.add(body,style.text("Загружаем сотрудников…",14,SUB,550),12);}

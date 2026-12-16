@@ -15,8 +15,17 @@ final class TeamScreen {
     private final Activity host;
     private final Runnable back;
     private LinearLayout body;
+    private TerritoryTeam territory;
+    private final java.util.function.IntConsumer territorialTabs;
+    private final boolean showDirectory;
+    private TerritoryTeam territory(){
+        if(territorialTabs==null)return null;
+        territory=new TerritoryTeam(host,territorialTabs,showDirectory);return territory;
+    }
 
-    TeamScreen(Activity host,Runnable back){this.host=host;this.back=back;}
+    TeamScreen(Activity host,Runnable back,java.util.function.IntConsumer territorialTabs,boolean showDirectory){
+        this.host=host;this.back=back;this.territorialTabs=territorialTabs;this.showDirectory=showDirectory;
+    }
     private int dp(int value){return Math.round(value*host.getResources().getDisplayMetrics().density);}
     private TextView text(String value,int sp,int color,boolean bold){
         TextView view=new TextView(host);view.setText(value);view.setTextSize(sp);view.setTextColor(color);
@@ -36,12 +45,14 @@ final class TeamScreen {
         button.setMinimumHeight(dp(48));button.setOnClickListener(v->action.run());
         body.addView(button,new LinearLayout.LayoutParams(-2,-2));
     }
-    void clear(){if(body!=null)body.removeAllViews();}
-    void loading(){screen();body.addView(text("Загружаем сотрудников…",15,0xff635a66,false));}
+    void clear(){if(territory!=null)territory.clear();if(body!=null)body.removeAllViews();}
+    void loading(){if(territory()!=null){territory.loading();return;}screen();body.addView(text("Загружаем сотрудников…",15,0xff635a66,false));}
     void failed(Runnable retry){
+        if(territory()!=null){territory.failed(retry);return;}
         screen();body.addView(text("Не удалось загрузить список.",15,0xff635a66,false));button("Повторить",retry);
     }
     void render(JSONObject data){
+        if(territory()!=null){territory.render(data);return;}
         screen();JSONArray rows=data.optJSONArray("items");
         if(rows==null||rows.length()==0){
             body.addView(text("Список сотрудников пока пуст.",15,0xff635a66,false));return;

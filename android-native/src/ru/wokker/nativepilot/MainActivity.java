@@ -73,6 +73,7 @@ public final class MainActivity extends Activity {
     private boolean medbooksPermit, teamPermit;
     private TeamScreen teamScreen;
     private JSONArray homeRestaurants;
+    private String homeRole="";
     private boolean homeDirectoryLoading,homeDirectoryFailed;
     private int homeTab,homeContentTab=-1;
     private FrameLayout homeFrame;
@@ -338,7 +339,7 @@ public final class MainActivity extends Activity {
     private void acceptWorkspace(JSONObject response)throws Exception{
         String label=response.getString("name");JSONArray modules=response.getJSONArray("modules");
         name=label.trim().isEmpty()?"Сотрудник":label;
-        homePermit=response.optJSONObject("home");
+        homePermit=response.optJSONObject("home");homeRole=response.optString("role","");
         if(homeTab==1&&!WokkerHome.has(homePermit,"directory"))homeTab=0;
         grant=false;ordersPermit=false;ownerOrders=false;medbooksPermit=false;teamPermit=false;controlPermit=false;
         for(int i=0;i<modules.length();i++){
@@ -364,7 +365,7 @@ public final class MainActivity extends Activity {
         ordersScreen=null;ordersPermit=false;ownerOrders=false;
         if(medbooks!=null){medbooks.suspend();getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);}
         medbooks=null;medbooksPermit=false;teamScreen=null;teamPermit=false;
-        homePermit=null;latestNews=null;homeRestaurants=null;homeDirectoryLoading=false;homeDirectoryFailed=false;
+        homeRole="";homePermit=null;latestNews=null;homeRestaurants=null;homeDirectoryLoading=false;homeDirectoryFailed=false;
         homeReads.getQueue().clear();
     }
     private void clear(String message){
@@ -1057,7 +1058,7 @@ public final class MainActivity extends Activity {
         });
     }
     private boolean territoryPresentation(){
-        return WorkspaceStyle.value(homePermit,"position").toLowerCase(java.util.Locale.ROOT).contains("территориальный");
+        return "territory_manager".equals(homeRole);
     }
     private void openOrders(){
         if(!ordersPermit||!active()||busy||sales||ordersScreen!=null)return;
@@ -1111,7 +1112,8 @@ public final class MainActivity extends Activity {
     private void openTeam(){
         if(!teamPermit||!active()||busy||sales||ordersScreen!=null||medbooks!=null||teamScreen!=null)return;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        TeamScreen current=new TeamScreen(this,()->{homeTab=0;workspace();});
+        TeamScreen current=new TeamScreen(this,()->{homeTab=0;workspace();},
+            territoryPresentation()?tab->{homeTab=tab;workspace();}:null,WokkerHome.has(homePermit,"directory"));
         teamScreen=current;String key=token;
         current.loading();
         run(()->read(NativeHttp.Route.TEAM,key,null), data->{

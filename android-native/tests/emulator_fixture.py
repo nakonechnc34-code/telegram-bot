@@ -472,9 +472,16 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False):
             shell('input','tap',str((l+r)//2),str((t+b)//2))
         def check():
             tap('Проверить обновления', scroll_login=True)
+        mode('valid')
         sign_in('fixture12')
         assert app_version() == b'1'
         before = login_calls()
+        lookup('Доступно обновление Wokker',wait_seconds=15)
+        tap('Доступно обновление Wokker')
+        lookup('Доступно обновление',wait_seconds=15)
+        tap('Не сейчас')
+        assert app_version() == b'1'
+        mode('stale')
         tap('Профиль')
         check()
         lookup('Установлена актуальная версия.',wait_seconds=15)

@@ -84,6 +84,7 @@ public final class MainActivity extends Activity {
     private final Set<String> selected=new LinkedHashSet<>();
     private final Map<String,String> restaurantNames=new LinkedHashMap<>();
     private String token, name="", status="", kitchen="all";
+    private final ReleaseNotice releaseNotice = new ReleaseNotice();
     private NativeSessionVault sessionVault;
     private NativeSessionTicket unverifiedTicket;
     private boolean restoreMode,openingSession;
@@ -335,6 +336,7 @@ public final class MainActivity extends Activity {
             if("team".equals(modules.optString(i)))teamPermit=true;
         }
         openingSession=false;busy=false;status="";
+        checkReleaseHint();
         if(!grant){sales=false;selected.clear();restaurantNames.clear();}
         else {warmDirectory();if(!sales)warmRating();}
         if(sales)loadReport();else{
@@ -353,6 +355,7 @@ public final class MainActivity extends Activity {
         homeReads.getQueue().clear();
     }
     private void clear(String message){
+        releaseNotice.clear();
         if(sessionVault!=null)sessionVault.clear();
         restoreMode=false;openingSession=false;unverifiedTicket=null;
         clearHomeData();homeTab=0;name="";
@@ -738,6 +741,26 @@ public final class MainActivity extends Activity {
         int bottom=salesDock!=null&&salesDock.getHeight()>0?salesDock.getHeight()+dp(10):dp(71);
         if(body.getPaddingBottom()!=bottom||body.getPaddingLeft()!=dp(12))body.setPadding(dp(12),dp(10),dp(12),bottom);
     }
+    // An optional transport may only request this revalidation, supplying no URL or metadata.
+    void checkReleaseHint(){
+        if(suspended||!alive()||busy||token==null||SystemClock.elapsedRealtime()>=expireAt||
+            DirectUpdate.origin(this).isEmpty())return;
+        String bearer=token;
+        long request=releaseNotice.begin(SystemClock.elapsedRealtime());
+        if(request==0)return;
+        DirectUpdate.discover(this,bearer,version->{
+            if(!alive()||!Objects.equals(bearer,token)||SystemClock.elapsedRealtime()>=expireAt)return;
+            boolean changed=releaseNotice.complete(request,version,SystemClock.elapsedRealtime());
+            if(changed&&!suspended&&!busy&&!sales&&homeTab==0&&ordersScreen==null&&medbooks==null&&
+                teamScreen==null&&controlScreen==null)render();
+        });
+    }
+    private void openDirectUpdater(){
+        if(!active())return;
+        String bearer=token;
+        DirectUpdate.check(this,bearer,()->alive()&&!suspended&&Objects.equals(bearer,token)&&
+            SystemClock.elapsedRealtime()<expireAt);
+    }
     private void renderPortal(){
         WokkerHome design=new WokkerHome(this);
         ScrollView scroll=new ScrollView(this);scroll.setBackgroundColor(WokkerHome.PAPER);scroll.setFillViewport(true);
@@ -757,11 +780,13 @@ public final class MainActivity extends Activity {
                 if (!DirectUpdate.origin(this).isEmpty()) {
                     Button update = new Button(this);
                     update.setText("Проверить обновления");
-                    update.setOnClickListener(v -> { if (active()) DirectUpdate.check(this, token); });
+                    update.setOnClickListener(v -> openDirectUpdater());
                     body.addView(update);
                 }
                 break;
             default:
+                if(releaseNotice.visible(SystemClock.elapsedRealtime()))
+                    add(body,btn("Доступно обновление Wokker",false,this::openDirectUpdater),8);
                 LocalDate day=LocalDate.now(PilotFilters.MSK);
                 long now=SystemClock.elapsedRealtime();
                 String signature=reportCacheKey(NativeHttp.Route.OVERVIEW,day,homeOverviewInput(day));

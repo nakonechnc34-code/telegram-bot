@@ -38,34 +38,70 @@ final class DirectUpdate {
         }
     }
 
-    static void check(Activity a, String bearer) {
+    private static final class Release {
+        final int version;
+        final long bytes;
+        final String hash;
+        Release(int version, long bytes, String hash) {
+            this.version = version; this.bytes = bytes; this.hash = hash;
+        }
+    }
+
+    private static Release latest(Activity a, String origin, String bearer) throws Exception {
+        JSONObject m;
+        try (ByteArrayOutputStream data = new ByteArrayOutputStream()) {
+            fetch(origin, "/updates/latest", bearer, data, 4096);
+            m = new JSONObject(new String(data.toByteArray(), StandardCharsets.UTF_8));
+        }
+        Object v = m.get("versionCode"), size = m.get("size");
+        String hash = m.getString("sha256");
+        if (!(v instanceof Integer) || (!(size instanceof Integer) && !(size instanceof Long)) ||
+            !a.getPackageName().equals(m.getString("packageName")) ||
+            (Integer)v <= 0 || (Integer)v > 2100000000 ||
+            m.getLong("size") <= 0 || m.getLong("size") > LIMIT || !hash.matches("[a-f0-9]{64}"))
+            throw new IOException("invalid metadata");
+        int version = (Integer)v;
+        return version > version(a.getPackageManager().getPackageInfo(a.getPackageName(), 0)) ?
+            new Release(version, m.getLong("size"), hash) : null;
+    }
+
+    interface Discovery { void complete(int version); }
+
+    static void discover(Activity a, String bearer, Discovery callback) {
         String origin = origin(a);
-        if (origin.isEmpty() || !NativeHttp.validToken(bearer)) return;
+        if (origin.isEmpty() || !NativeHttp.validToken(bearer)) { callback.complete(0); return; }
+        new Thread(() -> {
+            int code = 0;
+            try {
+                Release release = latest(a, origin, bearer);
+                if (release != null) code = release.version;
+            } catch (Exception unavailable) {
+                // A failed or denied probe never advertises an update.
+            }
+            final int confirmed = code;
+            tell(a, () -> callback.complete(confirmed));
+        }, "wokker-update-discovery").start();
+    }
+
+    interface SessionCheck { boolean valid(); }
+
+    static void check(Activity a, String bearer, SessionCheck session) {
+        String origin = origin(a);
+        if (origin.isEmpty() || !NativeHttp.validToken(bearer) || !session.valid()) return;
         if (installing != null) { message(a, "Установщик Android уже открыт."); return; }
         work(a, () -> {
-            JSONObject m;
-            try (ByteArrayOutputStream data = new ByteArrayOutputStream()) {
-                fetch(origin, "/updates/latest", bearer, data, 4096);
-                m = new JSONObject(new String(data.toByteArray(), StandardCharsets.UTF_8));
-            }
-            Object v = m.get("versionCode"), size = m.get("size");
-            String hash = m.getString("sha256");
-            if (!(v instanceof Integer) || (!(size instanceof Integer) && !(size instanceof Long)) ||
-                !a.getPackageName().equals(m.getString("packageName")) ||
-                (Integer)v <= 0 || (Integer)v > 2100000000 ||
-                m.getLong("size") <= 0 || m.getLong("size") > LIMIT || !hash.matches("[a-f0-9]{64}"))
-                throw new IOException("invalid metadata");
-            int version = (Integer)v;
-            long bytes = m.getLong("size");
-            if (version <= version(a.getPackageManager().getPackageInfo(a.getPackageName(), 0))) {
-                tell(a, () -> message(a, "Установлена актуальная версия."));
-                return;
-            }
-            tell(a, () -> new AlertDialog.Builder(a).setTitle("Доступно обновление")
-                .setMessage("Скачать обновление Wokker (" + ((bytes + 1048575) / 1048576) + " МБ)?")
-                .setNegativeButton("Не сейчас", null)
-                .setPositiveButton("Скачать", (d,w) -> download(a, origin, bearer, version, bytes, hash)).show());
-        });
+            Release release = latest(a, origin, bearer);
+            tell(a, () -> {
+                if (!session.valid()) return;
+                if (release == null) { message(a, "Установлена актуальная версия."); return; }
+                new AlertDialog.Builder(a).setTitle("Доступно обновление")
+                    .setMessage("Скачать обновление Wokker (" + ((release.bytes + 1048575) / 1048576) + " МБ)?")
+                    .setNegativeButton("Не сейчас", null)
+                    .setPositiveButton("Скачать", (d,w) -> {
+                        if (session.valid()) download(a, origin, bearer, release.version, release.bytes, release.hash);
+                    }).show();
+            });
+        }, session);
     }
 
     private static void download(Activity a, String origin, String bearer, int code, long bytes, String hash) {
@@ -191,11 +227,12 @@ final class DirectUpdate {
     }
 
     private interface Job { void run() throws Exception; }
-    private static void work(Activity a, Job job) {
+    private static void work(Activity a, Job job) { work(a, job, () -> true); }
+    private static void work(Activity a, Job job, SessionCheck session) {
         if (!BUSY.compareAndSet(false, true)) { message(a, "Обновление уже проверяется или скачивается."); return; }
         new Thread(() -> {
             try { job.run(); }
-            catch (Exception e) { tell(a, () -> message(a, "Не удалось проверить или скачать обновление.")); }
+            catch (Exception e) { tell(a, () -> { if (session.valid()) message(a, "Не удалось проверить или скачать обновление."); }); }
             finally { BUSY.set(false); }
         }, "wokker-direct-update").start();
     }

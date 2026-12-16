@@ -26,7 +26,7 @@ jobs:
           bash android-native/build.sh
           aapt="$ANDROID_HOME/build-tools/35.0.0/aapt"
           apk=android-native/build/Wokker-Native-Internal-UNSIGNED.apk
-          ! "$aapt" dump permissions "$apk" | grep -q REQUEST_INSTALL_PACKAGES
+          if "$aapt" dump permissions "$apk" | grep REQUEST_INSTALL_PACKAGES; then exit 1; fi
           WOKKER_ANDROID_PILOT_UPDATE_ORIGIN=https://updates.example.invalid bash android-native/build.sh
           "$aapt" dump permissions "$apk" | grep REQUEST_INSTALL_PACKAGES
           "$aapt" dump xmltree "$apk" AndroidManifest.xml | grep -F ru.wokker.nativepilot.update

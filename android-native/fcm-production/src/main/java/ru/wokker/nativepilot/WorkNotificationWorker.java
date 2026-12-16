@@ -18,7 +18,7 @@ public final class WorkNotificationWorker extends Worker {
             JSONObject envelope=new JSONObject(new NativeHttp().request(NativeHttp.Route.WORK_NOTICE,ticket.token,null));
             JSONObject notice=envelope.optJSONObject("notice");
             if(notice!=null)transport.displayWork(ticket.token,notice.optString("notice"),()->
-                ReleaseNotificationCard.showWork(host,WorkNotificationActivity.class));
+                ReleaseNotificationCard.showWork(host,WorkNotificationActivity.class,notice.optString("notice")));
         }catch(Exception unavailable){/* No unverified event reaches the lock screen. */}
         return Result.success();
     }

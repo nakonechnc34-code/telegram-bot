@@ -67,7 +67,7 @@ class Fixture(BaseHTTPRequestHandler):
         if command == 'updates/push/work/open':
             server.work_notice_calls += 1
             self.send(200, {'notice': {'target':'personal_schedule','notice':'5','day':'2026-12-20',
-                'shifts':[[540,1020]]} if server.work_notice_allowed else None})
+                'shifts':[[540,1020]]} if server.work_notice_allowed and payload == {'notice':'5'} else None})
             return
         if command == 'workspace':
             server.workspace_calls += 1

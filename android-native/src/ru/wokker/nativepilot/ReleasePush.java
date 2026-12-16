@@ -14,12 +14,12 @@ final class ReleasePush {
         void refresh(String session);
     }
     private static final AtomicBoolean ARRIVAL=new AtomicBoolean();
-    private static final AtomicBoolean WORK_ARRIVAL=new AtomicBoolean();
+    private static final java.util.concurrent.atomic.AtomicReference<String> WORK_ARRIVAL=new java.util.concurrent.atomic.AtomicReference<>();
     private ReleasePush(){}
-    static void verifiedWorkTap(){ WORK_ARRIVAL.set(true); }
-    static boolean consumeWorkTap(){ return WORK_ARRIVAL.getAndSet(false); }
+    static void verifiedWorkTap(String id){ if(id!=null&&id.matches("[1-9][0-9]{0,18}"))WORK_ARRIVAL.set(id); }
+    static String consumeWorkTap(){ return WORK_ARRIVAL.getAndSet(null); }
     static void verifiedTap(){ ARRIVAL.set(true); }
-    static boolean pendingTap(){ return ARRIVAL.get()||WORK_ARRIVAL.get(); }
+    static boolean pendingTap(){ return ARRIVAL.get()||WORK_ARRIVAL.get()!=null; }
     static boolean consumeTap(){ return ARRIVAL.getAndSet(false); }
     static Transport optional(Activity host){
         try {

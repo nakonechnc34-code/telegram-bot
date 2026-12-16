@@ -400,8 +400,8 @@ public final class MainActivity extends Activity {
         openingSession=false;busy=false;status="";
         checkReleaseHint();
         if(releasePush!=null)releasePush.refresh(token);
-        boolean updateTap=ReleasePush.consumeTap(),workTap=ReleasePush.consumeWorkTap();
-        if(updateTap||workTap){sales=false;homeTab=0;}
+        boolean updateTap=ReleasePush.consumeTap();String workTap=ReleasePush.consumeWorkTap();
+        if(updateTap||workTap!=null){sales=false;homeTab=0;}
         if(!grant){sales=false;selected.clear();restaurantNames.clear();}
         else {warmDirectory();if(!sales)warmRating();}
         if(sales)loadReport();else{
@@ -410,13 +410,13 @@ public final class MainActivity extends Activity {
             if(WokkerHome.has(homePermit,"news"))loadHomeRead(NativeHttp.Route.HOME_NEWS);
             if(homeTab==1)loadHomeDirectory();
         }
-        if(workTap)openWorkNotification();
+        if(workTap!=null)openWorkNotification(workTap);
         else if(updateTap)openDirectUpdater();
     }
-    private void openWorkNotification(){
+    private void openWorkNotification(String notice){
         if(!active())return;
         String checked=token;
-        run(()->read(NativeHttp.Route.WORK_NOTICE_OPEN,checked,null),response->{
+        run(()->read(NativeHttp.Route.WORK_NOTICE_OPEN,checked,new JSONObject().put("notice",notice)),response->{
             if(!Objects.equals(checked,token)||!active())return;
             JSONObject item=response.optJSONObject("notice");
             if(item==null){workUnavailable();return;}

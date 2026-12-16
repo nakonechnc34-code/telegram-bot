@@ -10,7 +10,7 @@ public final class SyntheticPush extends BroadcastReceiver {
         if("ru.wokker.nativepilot.CI_RELEASE".equals(delivered.getAction()))
             ReleaseNotificationCard.show(host,ReleaseNotificationActivity.class);
         else if("ru.wokker.nativepilot.CI_WORK".equals(delivered.getAction()))
-            ReleaseNotificationCard.showWork(host,WorkNotificationActivity.class);
+            ReleaseNotificationCard.showWork(host,WorkNotificationActivity.class,"5");
     }
 }
 

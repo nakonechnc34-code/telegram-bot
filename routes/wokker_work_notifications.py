@@ -141,7 +141,8 @@ def read_latest(session_key, uid, event_id=None, *, details=False):
         cur.execute("""SELECT u.* FROM wokker_native_push_devices d
                        JOIN web_sessions s ON s.token=d.session_key
                        JOIN users u ON u.user_id=s.user_id
-                       WHERE d.session_key=%s AND u.user_id=%s AND d.work_consent AND d.expires_at>now()""",
+                       WHERE d.session_key=%s AND u.user_id=%s AND d.work_consent AND d.expires_at>now()
+                       FOR SHARE OF d,s,u""",
                     (session_key, uid))
         account = cur.fetchone()
         if not enabled() or not can_subscribe(account):
@@ -163,8 +164,8 @@ def read_latest(session_key, uid, event_id=None, *, details=False):
     return None
 
 
-def read_current(session_key, uid, include_details=False):
-    return read_latest(session_key, uid, details=True if include_details else "identity")
+def read_current(session_key, uid, notice_id=None):
+    return read_latest(session_key, uid, notice_id, details=True if notice_id is not None else "identity")
 
 
 def _projection(cur, event, uid, handle):

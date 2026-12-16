@@ -347,8 +347,20 @@ async def _work_push_status(request):
         return _json({"error": "unauthorized"}, 401)
     if not work_push.can_subscribe(account):
         return _json({"error": "forbidden"}, 403)
+    notice_id = None
+    if request.method == "POST":
+        if request.content_type != "application/json" or not 0 < (request.content_length or 0) <= 100:
+            return _json({"error": "invalid_notice"}, 400)
+        try:
+            body = await request.json()
+            raw = body.get("notice") if isinstance(body, dict) and set(body) == {"notice"} else None
+            if not isinstance(raw,str) or not re.fullmatch(r"[1-9][0-9]{0,18}",raw) or int(raw) > 9223372036854775807:
+                return _json({"error": "invalid_notice"}, 400)
+            notice_id = int(raw)
+        except (ValueError, UnicodeError, RecursionError):
+            return _json({"error": "invalid_notice"}, 400)
     try:
-        notice = await _run(work_push.read_current, key, account["user_id"], request.path.endswith("/open"))
+        notice = await _run(work_push.read_current, key, account["user_id"], notice_id)
     except DatabaseError:
         return _json({"error": "work_push_unavailable"}, 503)
     return _json({"notice": notice})
@@ -358,7 +370,7 @@ def register_wokker_native(app):
     app[UPDATE_SLOTS] = asyncio.Semaphore(2)
     app.router.add_get(PREFIX+"/updates/push", _update_push, allow_head=False)
     app.router.add_get(PREFIX+"/updates/push/work", _work_push_status, allow_head=False)
-    app.router.add_get(PREFIX+"/updates/push/work/open", _work_push_status, allow_head=False)
+    app.router.add_post(PREFIX+"/updates/push/work/open", _work_push_status)
     app.router.add_post(PREFIX+"/updates/push", _update_push)
     app.router.add_delete(PREFIX+"/updates/push", _update_push)
     app.router.add_get(PREFIX+"/updates/latest", _update, allow_head=False)

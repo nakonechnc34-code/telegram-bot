@@ -349,7 +349,7 @@ class Fixture(BaseHTTPRequestHandler):
         else:
             self.send(401, {'error': 'invalid_credentials'})
 
-def run_ui(adb, normal_dock=False, entry_only=False):
+def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False):
     viewport = 390 if normal_dock else 320
     def shell(*args):
         return sp.check_output([adb, 'shell', *args], timeout=30)
@@ -457,6 +457,74 @@ def run_ui(adb, normal_dock=False, entry_only=False):
             image.write(data)
 
 
+    if direct_update:
+        assert not real
+        def login_calls():
+            with urlopen(f'http://127.0.0.1:{PORT}/__fixture_session_state', timeout=5) as reply:
+                return json.load(reply)['login_calls']
+        def app_version():
+            return re.search(rb'versionCode=(\d+) ', shell('dumpsys','package','ru.wokker.nativepilot')).group(1)
+        def mode(value):
+            with open(os.environ['WOKKER_TEST_UPDATE_MODE'], 'w', encoding='ascii') as marker:
+                marker.write(value)
+        def center(node):
+            l,t,r,b=bounds(node)
+            shell('input','tap',str((l+r)//2),str((t+b)//2))
+        def check():
+            tap('Проверить обновления', scroll_login=True)
+        sign_in('fixture12')
+        assert app_version() == b'1'
+        before = login_calls()
+        tap('Профиль')
+        check()
+        lookup('Установлена актуальная версия.',wait_seconds=15)
+        tap('Закрыть')
+        mode('bad-digest')
+        check()
+        tap('Скачать')
+        lookup('Разрешение Android')
+        tap('Отмена')
+        check()
+        tap('Скачать')
+        tap('Настройки')
+        deadline=time.monotonic()+15
+        while time.monotonic()<deadline:
+            switch=next((n for n in nodes() if n.get('package')=='com.android.settings' and n.get('checkable')=='true' and n.get('enabled')=='true'),None)
+            if switch is not None:
+                if switch.get('checked')!='true':
+                    center(switch)
+                break
+        else:
+            raise AssertionError('Android source permission switch not shown')
+        shell('input','keyevent','4')
+        check()
+        tap('Скачать')
+        lookup('Не удалось проверить или скачать обновление.',wait_seconds=20)
+        tap('Закрыть')
+        assert app_version() == b'1'
+        mode('valid')
+        for action in ('Cancel','Install'):
+            check()
+            tap('Скачать')
+            lookup('Обновление скачано',wait_seconds=20)
+            tap('Установить')
+            control=lookup(action,wait_seconds=20)
+            assert control.get('package') != 'ru.wokker.nativepilot'
+            center(control)
+            if action=='Cancel':
+                lookup('Профиль',wait_seconds=20)
+                assert app_version() == b'1'
+        deadline=time.monotonic()+30
+        while time.monotonic()<deadline and app_version()!=b'2':
+            time.sleep(.5)
+        assert app_version()==b'2'
+        # Relaunch from launcher entry without a second sign-in.
+        shell('am','force-stop','ru.wokker.nativepilot')
+        shell('am','start','-n','ru.wokker.nativepilot/.MainActivity')
+        lookup('Разделы',wait_seconds=25)
+        assert login_calls()==before
+        print('PASS: stale and bad digest rejected; actual Android installer cancel/retry and update; existing login restored')
+        return
     if entry_only:
         assert not real, 'Only the disposable mock API provides deliberate waiting states'
         prefix = f'entry-{viewport}'
@@ -1409,4 +1477,4 @@ if __name__ == '__main__':
         ThreadingHTTPServer(('127.0.0.1', PORT), Fixture).serve_forever()
     else:
         mode=sys.argv[1]
-        run_ui(sys.argv[2], mode in ('dock','entry390'), mode in ('entry320','entry390'))
+        run_ui(sys.argv[2], mode in ('dock','entry390','direct-update'), mode in ('entry320','entry390'), mode == 'direct-update')

@@ -812,27 +812,49 @@ async def handle_admin_set_permissions(request):
     if not isinstance(perms, dict) or any(k not in PERM_KEYS or type(v) is not bool for k, v in perms.items()):
         return web.json_response({"error": "invalid_permissions"}, status=400)
     cleaned = {k: True for k in PERM_KEYS if perms.get(k) is True}
+    # Opt-in compare-and-save. Existing clients omit the field and retain
+    # their existing contract; the new desktop UI must not fall back on 409.
+    compare = "expected_permissions" in body
+    expected = body.get("expected_permissions")
+    if compare and (not isinstance(expected, dict) or any(
+        k not in PERM_KEYS or type(v) is not bool for k, v in expected.items()
+    )):
+        return web.json_response({"error": "invalid_expected_permissions"}, status=400)
 
     def _sync():
         with get_conn() as conn:
             with conn.cursor() as cur:
-                # The target predicate is part of the UPDATE, not a separate read.
-                cur.execute(
-                    "UPDATE users SET permissions = %s WHERE user_id = %s "
-                    "AND COALESCE(is_admin, FALSE) = TRUE "
+                target_filter = (
+                    "user_id = %s AND COALESCE(is_admin, FALSE) = TRUE "
                     "AND COALESCE(is_super_admin, FALSE) = FALSE "
                     "AND COALESCE(is_fired, FALSE) = FALSE "
-                    "AND LOWER(BTRIM(COALESCE(position, ''))) <> 'тайный гость'",
-                    (Json(cleaned), uid),
+                    "AND LOWER(BTRIM(COALESCE(position, ''))) <> 'тайный гость'"
                 )
+                if compare:
+                    # Hold the row lock until update and the existing audit
+                    # record commit. A stale snapshot never writes or audits.
+                    cur.execute("SELECT permissions FROM users WHERE " + target_filter + " FOR UPDATE", (uid,))
+                    current = cur.fetchone()
+                    if current is None:
+                        return "not_found"
+                    snapshot = current[0] if current[0] is not None else {}
+                    if (not isinstance(snapshot, dict)
+                        or any(type(v) is not bool for v in snapshot.values())
+                        or snapshot != expected):
+                        return "permissions_changed"
+                # Keep the existing target predicate on the UPDATE.
+                cur.execute("UPDATE users SET permissions = %s WHERE " + target_filter, (Json(cleaned), uid))
                 if cur.rowcount != 1:
-                    return False
+                    return "not_found"
                 cur.execute(
                     "INSERT INTO admin_audit (admin_id, action, target_type, target_id, details) VALUES (%s,%s,%s,%s,%s)",
                     (admin["user_id"], "set_permissions", "user", str(uid), ",".join(sorted(cleaned)))
                 )
                 return True
-    if not await _run(_sync):
+    result = await _run(_sync)
+    if result == "permissions_changed":
+        return web.json_response({"error": result}, status=409)
+    if result is not True:
         return web.json_response({"error": "not_found"}, status=404)
     return web.json_response({"ok": True})
 

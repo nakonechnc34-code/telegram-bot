@@ -209,12 +209,14 @@ class DeliveryCursor:
             raise ValueError("Invalid delivery cursor")
 
 
-def claim_delivery_page(after=None, *, limit=10, scan_limit=80):
+def claim_delivery_page(after=None, *, limit=10, scan_limit=80, stage_durable=False, connection=None):
     """Bound and advance candidate reads even when a page has zero authorized recipients.
 
     Existing explicit pilot opt-in only. Do not schedule until a durable send/retry
     lifecycle exists; this still reserves only one claim per event/account.
     """
+    if type(stage_durable) is not bool:
+        raise ValueError("Invalid delivery staging mode")
     if (after is not None and not isinstance(after, DeliveryCursor)) or (
         type(limit) is not int or type(scan_limit) is not int or not 1 <= limit <= 20 or not limit <= scan_limit <= 100
     ):
@@ -224,7 +226,7 @@ def claim_delivery_page(after=None, *, limit=10, scan_limit=80):
         return [], None
     claims = []
     position = after
-    with get_conn() as db, db.cursor(cursor_factory=RealDictCursor) as cur:
+    with (connection or get_conn)() as db, db.cursor(cursor_factory=RealDictCursor) as cur:
         cur.execute("""SELECT o.id,o.kind,o.occurrence,o.restaurant_key,d.session_key,u.user_id,d.token_digest
                          FROM wokker_notification_outbox o CROSS JOIN wokker_native_push_devices d
                          JOIN web_sessions s ON s.token=d.session_key
@@ -245,14 +247,22 @@ def claim_delivery_page(after=None, *, limit=10, scan_limit=80):
             event = _event(row)
             if not event:
                 continue
-            cur.execute("""SELECT u.*,d.provider_token FROM users u JOIN web_sessions s ON s.user_id=u.user_id
+            cur.execute("""SELECT u.*,CASE WHEN %s THEN NULL ELSE d.provider_token END AS provider_token
+                            FROM users u JOIN web_sessions s ON s.user_id=u.user_id
                             JOIN wokker_native_push_devices d ON d.session_key=s.token
                             WHERE d.session_key=%s AND u.user_id=%s AND d.work_consent AND d.expires_at>now()
                               AND d.token_digest=%s
-                            FOR SHARE OF d,s,u""", (row["session_key"], row["user_id"], row["token_digest"]))
+                            FOR SHARE OF d,s,u""", (stage_durable, row["session_key"], row["user_id"], row["token_digest"]))
             account = cur.fetchone()
             if account and authorize(cur,event,account) and claim_recipient(cur,row["id"],row["user_id"]):
-                claims.append((row["session_key"],row["user_id"],row["id"],account["provider_token"]))
+                if stage_durable:
+                    from utils import wokker_notification_delivery as durable
+                    if not durable.stage(cur,row["id"],row["user_id"]):
+                        raise RuntimeError("delivery_staging_did_not_commit")
+                    # No session key or provider token returned to the dry-run runner.
+                    claims.append((row["id"],row["user_id"]))
+                else:
+                    claims.append((row["session_key"],row["user_id"],row["id"],account["provider_token"]))
                 if len(claims) == limit:
                     break
     return claims, position if scanned < len(rows) else None

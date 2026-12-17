@@ -537,20 +537,17 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
             switch('off')
         return
 
-    tu_session = False
-
     def home_visible():
-        lookup('Wokker' if tu_session else 'Разделы')
+        lookup('Главная')
+        lookup('Wokker')
 
-    def sign_in(login, expected='Разделы'):
-        nonlocal tu_session
-        tu_session = login in ('dem01','dem03','fixture13','fixture14')
+    def sign_in(login, expected='Главная'):
         lookup('Вход для сотрудников')
         tap('Рабочий логин'); shell('input','text',login)
         tap('Рабочий пароль'); shell('input','text','testOnly42')
         shell('input','keyevent','4')
         tap('Войти', scroll_login=True)
-        if expected=='Разделы': home_visible()
+        if expected=='Главная': home_visible()
         else: lookup(expected)
 
     def sign_out():
@@ -582,11 +579,13 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
             a,b,c,d=bounds(lookup('Wokker Control',scroll_login=True))
             started=time.monotonic()
             shell('input','tap',str((a+c)//2),str((b+d)//2))
+            lookup('Проведённые проверки')
+            tap('Обзор',scroll_login=True)
             lookup('Средняя оценка: 86,0%')
             elapsed_ms=round((time.monotonic()-started)*1000)
             lookup('Обзор')
-            assert state('state')['control_offsets']==[0], state('state')
-            print(f'PASS: Control {width}: tap to visible results {elapsed_ms} ms including ADB/UIAutomator; one loopback registry request')
+            assert state('state')['control_offsets']==[0,0], state('state')
+            print(f'PASS: Control {width}: tap to visible results {elapsed_ms} ms including ADB/UIAutomator and the explicit Overview action')
             assert not any(n.get('text') in ('На портал','Начать проверку','Скачать PDF','Задачи') for n in nodes())
             snapshot(f'android-{width}-journal-overview')
             tap('+  Фильтры');tap('7 дней');lookup('Средняя оценка: 91,0%')
@@ -597,11 +596,12 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
             tap('К отчётам',scroll_login=True);lookup('Контроль открытия')
             tap('Профиль');lookup('На портал')
             snapshot(f'android-{width}-journal-profile')
-            tap('На портал');lookup('Разделы')
+            tap('На портал');lookup('Главная')
             print(f'PASS: Control {width}: completed-only journal, unscored row, 30/7-day filters, audit, profile and portal')
             if width==320:
                 state('control_pages')
                 tap('Wokker Control',scroll_login=True)
+                tap('Обзор',scroll_login=True)
                 lookup('Обзор по последним 50 проверкам. Остальные в «Аудитах».')
                 lookup('Средняя оценка: 86,0%')
                 tap('Аудиты');lookup('Контроль открытия')
@@ -614,7 +614,7 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
                 tap('Следующие',scroll_login=True);lookup('Архивная проверка 51')
                 tap('Предыдущие');lookup('Контроль открытия')
                 assert state('state')['control_offsets'][-4:]==[0,0,50,0],state('state')
-                tap('Профиль');tap('На портал');lookup('Разделы')
+                tap('Профиль');tap('На портал');lookup('Главная')
                 print('PASS: Control 320/150%: partial overview, 51 audits, next/previous and portal')
             sign_out()
         finally:state('off')
@@ -713,6 +713,12 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         snapshot('android-360-admin-05-team')
         tap('Главная');home_visible();sign_out()
         print('PASS: administrator receives the same v9 design components; access and restaurant labels remain distinct')
+        sign_in('fixture12');home_visible()
+        tap('Профиль');lookup('HR');lookup('Приложение',scroll_login=True)
+        assert not any(n.get('text') in ('Админ-панель','Администрирование') for n in nodes())
+        snapshot('android-360-staff-06-profile')
+        tap('Главная');home_visible();sign_out()
+        print('PASS: the common v9 profile applies to non-administrative users without new privileges')
         return
     if direct_update:
         assert not real
@@ -729,6 +735,10 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
             shell('input','tap',str((l+r)//2),str((t+b)//2))
         def check():
             tap('Проверить обновления', scroll_login=True)
+        def download():
+            # The compact v9 profile presents the approved candidate in its card.
+            lookup('Доступно обновление',wait_seconds=15)
+            tap('Обновить',scroll_login=True)
         mode('valid')
         sign_in('fixture12')
         assert app_version() == b'1'
@@ -757,7 +767,7 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         with urlopen(f'http://127.0.0.1:{PORT}/__fixture_work_notice_revoke', timeout=5) as reply:
             attempted = json.load(reply)['calls']
         work_event()
-        lookup('Разделы',wait_seconds=20)
+        lookup('Главная',wait_seconds=20)
         deadline=time.monotonic()+15
         while time.monotonic()<deadline:
             with urlopen(f'http://127.0.0.1:{PORT}/__fixture_work_notice_state', timeout=5) as reply:
@@ -774,11 +784,10 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         tap('Закрыть')
         mode('bad-digest')
         check()
-        tap('Скачать')
+        download()
         lookup('Разрешение Android')
         tap('Отмена')
-        check()
-        tap('Скачать')
+        download()
         tap('Настройки')
         deadline=time.monotonic()+15
         while time.monotonic()<deadline:
@@ -791,14 +800,17 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
             raise AssertionError('Android source permission switch not shown')
         shell('input','keyevent','4')
         check()
-        tap('Скачать')
+        download()
         lookup('Не удалось проверить или скачать обновление.',wait_seconds=20)
         tap('Закрыть')
         assert app_version() == b'1'
         mode('valid')
+        # After an invalid candidate, navigate away and back to force
+        # a new metadata check instead of reusing the declined offer.
+        tap('Главная'); tap('Профиль')
         for action in ('Cancel','Update'):
             check()
-            tap('Скачать')
+            download()
             lookup('Обновление скачано',wait_seconds=20)
             tap('Установить')
             control=lookup(action,wait_seconds=20)
@@ -807,6 +819,7 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
             if action=='Cancel':
                 lookup('Профиль',wait_seconds=20)
                 assert app_version() == b'1'
+                tap('Главная');tap('Профиль')
         deadline=time.monotonic()+30
         while time.monotonic()<deadline and app_version()!=b'2':
             time.sleep(.5)
@@ -814,7 +827,7 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         # Relaunch from launcher entry without a second sign-in.
         shell('am','force-stop','ru.wokker.nativepilot')
         shell('am','start','-n','ru.wokker.nativepilot/.MainActivity')
-        lookup('Разделы',wait_seconds=25)
+        lookup('Главная',wait_seconds=25)
         assert login_calls()==before
         print('PASS: stale and bad digest rejected; actual Android installer cancel/retry and update; existing login restored')
         return
@@ -836,7 +849,7 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
             visible = nodes()
             assert not any(n.get('class') == 'android.widget.EditText' for n in visible)
             assert all(n.get('text') not in ('Входим…','Проверяем сохранённый вход…','Проверяем доступ…',
-                                           'Разделы','Рестораны','Профиль','Демо') for n in visible)
+                                           'Главная','Рестораны','Профиль','Демо') for n in visible)
             return bounds(waiting)
 
         lookup('Вход для сотрудников')

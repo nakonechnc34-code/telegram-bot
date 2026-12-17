@@ -27,6 +27,7 @@ final class ClassicControlScreen {
     private final Activity host;
     private final ControlScreen.Request request;
     private final IntConsumer exit;
+    private final Runnable overview;
     private int offset, requestRevision;
     private boolean detail, loading, more;
     private String selectedId, error;
@@ -34,8 +35,8 @@ final class ClassicControlScreen {
     private JSONObject report;
     private LinearLayout body;
 
-    ClassicControlScreen(Activity host,ControlScreen.Request request,IntConsumer exit){
-        this.host=host;this.request=request;this.exit=exit;
+    ClassicControlScreen(Activity host,ControlScreen.Request request,IntConsumer exit,Runnable overview){
+        this.host=host;this.request=request;this.exit=exit;this.overview=overview;
     }
     void start(){list(0);}
     void back(){if(detail)list(offset);else exit.accept(0);}
@@ -110,7 +111,10 @@ final class ClassicControlScreen {
             add(body,text(error,15,INK,true),11);
             add(body,action("Повторить",()->{if(detail)showReport(selectedId);else list(offset);}),9);
         }else if(detail&&report!=null)renderReport();
-        else if(checks!=null)renderChecks();
+        else if(checks!=null){
+            add(body,action("Обзор",overview),8);
+            renderChecks();
+        }
         host.setContentView(scroll);
     }
     private static String score(JSONObject value){

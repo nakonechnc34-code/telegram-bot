@@ -47,6 +47,7 @@ final class ControlScreen {
     private final String name, position;
     private final SalesControls controls;
     private final ClassicControlScreen classic;
+    private boolean modern;
     private int requestRevision;
     private int tab, offset, days=30;
     private boolean filters, chooseRestaurant, loading, more;
@@ -57,13 +58,16 @@ final class ControlScreen {
     private ScrollView scroll;
     private PortalDock dock;
 
-    ControlScreen(Activity host,Request request,IntConsumer exit,String name,String position,boolean classicPresentation){
+    ControlScreen(Activity host,Request request,IntConsumer exit,String name,String position){
         this.host=host;this.request=request;this.exit=exit;
         this.name=name;this.position=position;controls=new SalesControls(host);
-        classic=classicPresentation?new ClassicControlScreen(host,request,exit):null;
+        classic=new ClassicControlScreen(host,request,exit,this::startOverview);
     }
     void start(){
-        if(classic!=null){classic.start();return;}
+        modern=false;classic.start();
+    }
+    private void startOverview(){
+        modern=true;tab=OVERVIEW;
         LinearLayout root=column();root.setBackgroundColor(PAPER);
         LinearLayout header=row();header.setBackgroundColor(WHITE);
         header.setPadding(dp(16),dp(10),dp(16),dp(10));
@@ -83,10 +87,10 @@ final class ControlScreen {
         host.setContentView(root);list(0);
     }
     void back(){
-        if(classic!=null){classic.back();return;}
+        if(!modern){classic.back();return;}
         if(selectedId!=null)list(offset);
         else if(tab!=OVERVIEW)select(OVERVIEW);
-        else exit.accept(0);
+        else start();
     }
     private void select(int next){
         if(next==tab&&selectedId==null)return;

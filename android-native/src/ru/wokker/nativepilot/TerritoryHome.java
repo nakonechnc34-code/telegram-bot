@@ -37,9 +37,19 @@ final class TerritoryHome {
         if(medbooks!=null)style.add(body,line(R.drawable.home_medbooks,"Медкнижки","Сроки и статусы",RED,PINK,medbooks),10);
         if(week!=null)style.add(body,line(R.drawable.sales_dock_plans,"Расписание","Мои смены на неделю",BLUE,SKY,week),10);
         boolean schedule=week==null&&present(permit,"schedule"),time=present(permit,"time"),academy=present(permit,"academy"),
-            standards=present(permit,"standards");
-        if(schedule||time||academy||standards){
+            standards=present(permit,"standards"),salesPreview=sales==null&&present(permit,"sales"),
+            orderPreview=orders==null&&present(permit,"orders"),controlPreview=control==null&&present(permit,"control"),
+            teamPreview=team==null&&present(permit,"team");
+        boolean pending=schedule||time||academy||standards||salesPreview||orderPreview||controlPreview||teamPreview;
+        if(!pending&&sales==null&&orders==null&&control==null&&team==null&&medbooks==null&&week==null&&permit!=null){
+            style.add(body,style.text("Для этой учётной записи нет подключённых разделов.",13,SUB,530),14);
+        }
+        if(pending){
             style.add(body,style.heading("Скоро",15),18);
+            if(salesPreview)style.add(body,placeholder("Sales",R.drawable.sales_dock_overview),8);
+            pair(body,orderPreview?placeholder("Заказы",R.drawable.home_orders):null,
+                controlPreview?placeholder("Wokker Control",R.drawable.home_control):null);
+            if(teamPreview)style.add(body,placeholder("Моя команда",R.drawable.home_team),8);
             pair(body,schedule?placeholder("Расписание",R.drawable.sales_dock_plans):null,
                 time?placeholder("Табель",R.drawable.ws_clock):null);
             if(academy)style.add(body,placeholder("Академия",R.drawable.home_standards),8);

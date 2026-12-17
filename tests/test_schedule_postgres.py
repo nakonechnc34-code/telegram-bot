@@ -623,3 +623,26 @@ def test_directory_hours_align_workspace_and_save_without_rewriting_history(data
     assert (fallback["open"], fallback["close"], fallback["hours_source"]) == (600, 1380, "schedule")
     assert fallback["revision"] == 1
     assert fallback["shifts"] == [shift(start=660, end=1200)]
+
+
+def test_changed_admin_hours_preserve_saved_shift_and_report_conflict(database):
+    today = query(database, "SELECT (CURRENT_TIMESTAMP AT TIME ZONE 'Europe/Moscow')::date")[0][0]
+    day = today + timedelta(days=7)
+    monday = day - timedelta(days=day.weekday())
+    original = shift(start=600, end=1320)
+    assert store.save_day(1, "a", day, 0, [original])["revision"] == 1
+    with database() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE restaurants SET hours=%s WHERE key='a'", ("Ежедневно 11:00–21:00",))
+    week_data = workspace.week(1, "a", monday, today=today)
+    shown = week_data["days"][day.weekday()]
+    assert (shown["open"], shown["close"], shown["revision"], shown["shifts"]) == (600, 1380, 1, [original])
+    assert shown["hours_conflict"] and not shown["can_edit"]
+    assert week_data["summary"] is not None
+    status = next(r for r in workspace.overview(1, monday, today=today)["restaurants"] if r["key"] == "a")
+    assert status["days"][day.weekday()]["has_warnings"]
+    with pytest.raises(store.ScheduleConflict):
+        store.save_day(1, "a", day, 1, [original, shift(start=1260, end=1320)])
+    with pytest.raises(store.ScheduleInvalid):
+        store.save_day(1, "a", day + timedelta(days=1), 0, [original])
+    persisted = store.read_week(1, "a", monday)[day.weekday()]
+    assert (persisted["revision"], persisted["shifts"]) == (1, [original])

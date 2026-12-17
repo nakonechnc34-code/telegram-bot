@@ -188,6 +188,66 @@ def test_synthetic_runner_atomic_stage_live_consent_and_no_lock_at_sink(monkeypa
         with connect() as db,db.cursor() as c:
             c.execute("SELECT state FROM wokker_notification_deliveries WHERE outbox_id=%s",(next_event,))
             assert c.fetchone()==("accepted",)
+
+        import asyncpg
+        from utils import wokker_notification_async_runtime as async_runtime
+        from utils import wokker_notification_authorization as async_policy
+        from utils.wokker_notification_contract import claim_recipient
+        monkeypatch.setenv("WOKKER_NOTIFICATION_OUTBOX_ORDERS","1")
+        monkeypatch.setenv("WOKKER_NOTIFICATION_OUTBOX_NEWS","1")
+        async_schedule=publish(8)
+        with connect() as db,db.cursor() as c:
+            c.execute("""
+                ALTER TABLE restaurants ADD COLUMN territory_manager_id bigint;
+                UPDATE restaurants SET territory_manager_id=22 WHERE key='fixture-point';
+                INSERT INTO users(user_id,login,position,restaurant_key)
+                    VALUES (22,'fixture02','Территориальный управляющий','fixture-point');
+                INSERT INTO web_sessions VALUES ('fixture-tu',22);
+                CREATE TABLE procurement_orders(batch_id bigint,restaurant_key text,cancelled_at timestamptz,created_by_territory bool);
+                CREATE TABLE news(id bigint,status text,restaurant_key text);
+                INSERT INTO procurement_orders VALUES (30,'fixture-point',NULL,false);
+                INSERT INTO news VALUES (31,'published','fixture-point'),(32,'published','fixture-point');
+            """)
+            async_order=enqueue(c,Event(Kind.ORDER_SUBMITTED,
+                              f"order:30:{restaurant_ref('fixture-point')}","fixture-point"))
+            async_news=enqueue(c,Event(Kind.NEWS_PUBLISHED,"news:31","fixture-point"))
+            revoked_news=enqueue(c,Event(Kind.NEWS_PUBLISHED,"news:32","fixture-point"))
+            for event_id,uid in ((async_schedule,21),(async_order,22),(async_news,21),(revoked_news,21)):
+                assert claim_recipient(c,event_id,uid)
+                assert durable.stage(c,event_id,uid)
+        assert tokens.register("fixture-tu",22,4102444800,"fixture_tu_token_abcdefghijklmnopqrstuvwxyz",12,True)
+
+        async def try_async_sources():
+            pool=await asyncpg.create_pool(dsn,min_size=1,max_size=3,
+                                            server_settings={"search_path":schema+",pg_catalog"})
+            calls=[]
+            event_id=None
+            async def accept(token):
+                expected="fixture_tu_token_abcdefghijklmnopqrstuvwxyz" if event_id==async_order else "fixture_token_abcdefghijklmnopqrstuvwxyz"
+                if token!=expected:
+                    pytest.fail("provider target did not match the single authorized fixture")
+                async with pool.acquire() as conn,conn.transaction():
+                    state=await conn.fetchval("SELECT state FROM wokker_notification_deliveries "
+                                              "WHERE outbox_id=$1 FOR UPDATE NOWAIT",event_id)
+                    assert state=="sending"
+                calls.append(event_id)
+                return SimpleNamespace(outcome=durable.ProviderOutcome.ACCEPTED,retry_after_seconds=None)
+            try:
+                for event_id in (async_schedule,async_order,async_news):
+                    result=await async_runtime.run_async_leases(pool,event_id,authorize=async_policy.authorize_live_device,
+                                                                 sender=accept,enabled=True)
+                    assert result.outcomes==("accepted",)
+                async with pool.acquire() as conn:
+                    await conn.execute("UPDATE news SET status='draft' WHERE id=32")
+                event_id=revoked_news
+                result=await async_runtime.run_async_leases(pool,event_id,authorize=async_policy.authorize_live_device,
+                                                             sender=accept,enabled=True)
+                assert result.authorized==0 and calls==[async_schedule,async_order,async_news]
+                async with pool.acquire() as conn:
+                    assert await conn.fetchval("SELECT state FROM wokker_notification_deliveries WHERE outbox_id=$1",event_id)=="suppressed"
+            finally:
+                await pool.close()
+        asyncio.run(try_async_sources())
     finally:
         try:
             with control,control.cursor() as cur:

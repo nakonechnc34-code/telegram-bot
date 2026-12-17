@@ -1,7 +1,7 @@
 """Disposable PostgreSQL integration tests for WOKKER scheduling."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
-from datetime import date
+from datetime import date, timedelta
 import os
 from pathlib import Path
 from threading import Barrier
@@ -11,7 +11,7 @@ import psycopg2
 from psycopg2 import sql
 import pytest
 
-from utils import schedule_repository as store
+from utils import schedule_repository as store, schedule_workspace as workspace
 
 
 MONDAY = date(2026, 12, 7)

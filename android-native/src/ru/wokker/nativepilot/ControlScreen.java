@@ -46,7 +46,7 @@ final class ControlScreen {
     private final IntConsumer exit;
     private final String name, position;
     private final SalesControls controls;
-    private final int landingTab;
+    private final ClassicControlScreen classic;
     private int requestRevision;
     private int tab, offset, days=30;
     private boolean filters, chooseRestaurant, loading, more;
@@ -57,20 +57,16 @@ final class ControlScreen {
     private ScrollView scroll;
     private PortalDock dock;
 
-    ControlScreen(Activity host,Request request,IntConsumer exit,String name,String position,boolean territoryPresentation){
+    ControlScreen(Activity host,Request request,IntConsumer exit,String name,String position,boolean classicPresentation){
         this.host=host;this.request=request;this.exit=exit;
         this.name=name;this.position=position;controls=new SalesControls(host);
-        landingTab=territoryPresentation?AUDITS:OVERVIEW;
-        tab=landingTab;
+        classic=classicPresentation?new ClassicControlScreen(host,request,exit):null;
     }
     void start(){
+        if(classic!=null){classic.start();return;}
         LinearLayout root=column();root.setBackgroundColor(PAPER);
         LinearLayout header=row();header.setBackgroundColor(WHITE);
         header.setPadding(dp(16),dp(10),dp(16),dp(10));
-        if(landingTab==AUDITS){
-            WorkspaceStyle style=new WorkspaceStyle(host);
-            header.addView(style.circle(R.drawable.ws_back,"Назад",this::back));
-        }
         ImageView mark=new ImageView(host);mark.setImageResource(R.drawable.wokker_login_mark);
         header.addView(mark,new LinearLayout.LayoutParams(dp(37),dp(37)));
         LinearLayout brand=column();brand.setPadding(dp(9),0,0,0);
@@ -80,15 +76,16 @@ final class ControlScreen {
         add(root,header,0);line(root,0);
         scroll=new ScrollView(host);
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
-        dock=new PortalDock(host,landingTab,new String[]{"Обзор","Аудиты","Профиль"},
+        dock=new PortalDock(host,OVERVIEW,new String[]{"Обзор","Аудиты","Профиль"},
             new int[]{R.drawable.control_overview,R.drawable.control_audits,R.drawable.home_profile},this::select);
         LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);
         p.setMargins(dp(12),dp(3),dp(12),dp(4));root.addView(dock,p);
         host.setContentView(root);list(0);
     }
     void back(){
+        if(classic!=null){classic.back();return;}
         if(selectedId!=null)list(offset);
-        else if(tab!=landingTab)select(landingTab);
+        else if(tab!=OVERVIEW)select(OVERVIEW);
         else exit.accept(0);
     }
     private void select(int next){
@@ -161,7 +158,7 @@ final class ControlScreen {
         scroll.removeAllViews();
         body=column();body.setPadding(dp(16),dp(16),dp(16),dp(16));
         scroll.addView(body);scroll.scrollTo(0,0);
-        String title=tab==PROFILE?"Профиль":tab==OVERVIEW?"Обзор":selectedId!=null?"Итоговый отчёт":landingTab==AUDITS?"Проведённые проверки":"Аудиты";
+        String title=tab==PROFILE?"Профиль":tab==OVERVIEW?"Обзор":selectedId!=null?"Итоговый отчёт":"Аудиты";
         add(body,text(title,26,INK,800),0);
         if(tab==PROFILE)renderProfile();
         else if(loading){

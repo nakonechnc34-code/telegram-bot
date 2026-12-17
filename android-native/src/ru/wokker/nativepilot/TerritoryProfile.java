@@ -12,7 +12,7 @@ final class TerritoryProfile {
     private final WorkspaceStyle style;
     TerritoryProfile(MainActivity host){this.host=host;style=new WorkspaceStyle(host);}
     void draw(LinearLayout body,String name,String position,Runnable directory,Runnable team,Runnable logout,
-              String token,BooleanSupplier visible){
+              String token,boolean territory,BooleanSupplier visible){
         style.add(body,style.heading("Профиль",26),9);
         LinearLayout identity=style.card(15);LinearLayout row=style.row();
         row.addView(initials(name,50,RED,PINK));
@@ -21,7 +21,7 @@ final class TerritoryProfile {
         if(!position.isEmpty())style.add(user,style.text(position,12,SUB,520),5);
         style.weighted(row,user);style.add(identity,row,0);style.add(body,identity,15);
         if(directory!=null||team!=null){
-            style.add(body,style.heading("Моя территория",15),18);LinearLayout links=style.card(0);style.pad(links,14,0);
+            style.add(body,style.heading(territory?"Моя территория":"Рабочие разделы",15),18);LinearLayout links=style.card(0);style.pad(links,14,0);
             if(directory!=null)link(links,R.drawable.ws_store,"Рестораны",directory);
             if(team!=null){if(directory!=null)links.addView(style.divider());link(links,R.drawable.home_team,"Моя команда",team);}
             style.add(body,links,10);

@@ -49,6 +49,7 @@ class Fixture(BaseHTTPRequestHandler):
     orders_submitted = False
     reject_first_order = True
     layout_role = False
+    owner_design = False
     layout_gate = Event()
     layout_reads = 0
     layout_control_pages = False
@@ -84,14 +85,14 @@ class Fixture(BaseHTTPRequestHandler):
                 self.send(200, {'name': 'Демо', 'role': 'owner', 'modules': ['sales']})
                 return
             if server.territorial_design:
-                self.send(200, {'name':'Алексей К.', 'role':'territory_manager',
+                self.send(200, {'name':'Алексей К.', 'role':'owner' if server.owner_design else 'territory_manager',
                     'modules':['sales','orders_owner_read','control','team'],
                     'home':{'tiles':['orders','control','team','schedule','standards'],
                             'preview_tiles':['time','academy'], 'directory':True,'news':True,
-                            'position':'Территориальный управляющий'}})
+                            'position':'Администратор' if server.owner_design else 'Территориальный управляющий'}})
                 return
             if server.layout_role:
-                self.send(200, {'name':'Демо', 'role':'owner', 'modules':['sales','orders_owner_read','control','team'],
+                self.send(200, {'name':'Демо', 'role':'project_manager', 'modules':['sales','orders_owner_read','control','team'],
                     'home':{'tiles':['orders','control','team','schedule','time','academy','standards'],
                             'preview_tiles':[], 'directory':True,'news':True,'position':'Руководитель проекта'}})
                 return
@@ -425,9 +426,10 @@ class Fixture(BaseHTTPRequestHandler):
             self.report(path, payload)
         elif path != 'login':
             self.report(path, payload)
-        elif payload.get('login') in ('fixture12','fixture13') and payload.get('password')=='testOnly42' and set(payload)=={'login','password'}:
+        elif payload.get('login') in ('fixture12','fixture13','fixture14') and payload.get('password')=='testOnly42' and set(payload)=={'login','password'}:
             server = type(self)
-            server.territorial_design = payload['login']=='fixture13'
+            server.territorial_design = payload['login'] in ('fixture13','fixture14')
+            server.owner_design = payload['login']=='fixture14'
             server.login_calls += 1
             if server.entry_hold and not server.entry_login_gate.wait(15):
                 self.send(503, {'error': 'fixture_gate_timed_out'})
@@ -542,7 +544,7 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
 
     def sign_in(login, expected='Разделы'):
         nonlocal tu_session
-        tu_session = login in ('dem01','fixture13')
+        tu_session = login in ('dem01','dem03','fixture13','fixture14')
         lookup('Вход для сотрудников')
         tap('Рабочий логин'); shell('input','text',login)
         tap('Рабочий пароль'); shell('input','text','testOnly42')
@@ -699,6 +701,18 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
             with open(os.environ['WOKKER_TEST_UPDATE_MODE'], 'w', encoding='ascii') as marker:
                 marker.write('stale')
         print('PASS: native territorial design from staff sign-in; cards, filters and Back; directory/map and dial affordances; team and updater')
+        tap('Главная');home_visible();sign_out()
+        sign_in('fixture14');lookup('Сегодня к 15:20 МСК')
+        snapshot('android-360-admin-01-home')
+        tap('Рестораны');lookup('Доступные рестораны · 5 ресторанов');snapshot('android-360-admin-02-restaurants')
+        tap('Профиль');lookup('Администратор');lookup('Рабочие разделы')
+        lookup('Проверить обновления');snapshot('android-360-admin-03-profile')
+        tap('Главная');tap('Заказы');lookup('Доступные рестораны')
+        snapshot('android-360-admin-04-orders')
+        tap('На портал');tap('Моя команда');lookup('Анна Л.')
+        snapshot('android-360-admin-05-team')
+        tap('Главная');home_visible();sign_out()
+        print('PASS: administrator receives the same v9 design components; access and restaurant labels remain distinct')
         return
     if direct_update:
         assert not real
@@ -1620,21 +1634,20 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         assert not any(n.get(key) in ('BETAMED','Админ-панель')
                        for n in nodes() for key in ('text','content-desc'))
         tap('Главная'); home_visible()
-        tap('Wokker Control',scroll_login=True); lookup('Профиль')
+        tap('Wokker Control',scroll_login=True); lookup('Журнал смены')
         lookup('Проведённые проверки'); lookup('Тестовое качество',scroll_login=True)
-        assert lookup('Аудиты').get('selected')=='true'
         tap('Назад'); home_visible()
         tap('Wokker Control',scroll_login=True); lookup('Проведённые проверки')
-        tap('Обзор'); lookup('Результаты')
-        tap('Аудиты'); lookup('Тестовое качество',scroll_login=True)
-        lookup('Проверка другой территории',scroll_login=True); tap('Проверка другой территории')
-        lookup('Итоговый отчёт'); lookup('Баллы: 0 / 0')
+        lookup('Проверка другой территории',scroll_login=True)
+        tap('Открыть итог: Проверка другой территории',scroll_login=True)
+        lookup('Итог проверки'); lookup('Баллы: 0 / 0')
         assert not any(n.get(key) in ('Скрытый гостевой аудит','Непубличный ответ','Скачать PDF','Начать проверку',
-                                    'Рабочий пароль','На портал','Задачи','Демо владелец','Проверяющий')
+                                    'Рабочий пароль','Админ-панель','Задачи','Демо владелец','Проверяющий')
                        for n in nodes() for key in ('text','content-desc'))
-        tap('Профиль'); lookup('Территориальный управляющий'); tap('На портал')
-        home_visible(); sign_out()
-        print('PASS: TU single session, assigned Orders + Team and Control')
+        tap('Профиль'); lookup('Территориальный управляющий')
+        lookup('Приложение',scroll_login=True)
+        tap('Главная'); home_visible(); sign_out()
+        print('PASS: TU single session and restored v9 classic journal with exact read-only access')
         sign_in('dem02')
         lookup('Библиотека стандартов')
         assert all(n.get('text') not in ('Sales','Админ-панель','Моя команда','Заказы','Только для точки А') for n in nodes())
@@ -1643,30 +1656,29 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         sign_in('dem03'); lookup('Sales'); lookup('Рестораны')
         assert not any(n.get(key) in ('Админ-панель','Администрирование') for n in nodes()
                        for key in ('text','content-desc'))
-        tap('Заказы'); lookup('Сводка заказов'); lookup('Только просмотр · закреплённые рестораны')
-        lookup('Заказов пока нет')
+        tap('Заказы'); lookup('Доступные рестораны'); lookup('Заказов пока нет')
         assert not any(n.get(key) in ('Создать заказ','Передать заказ','Согласовать','Удалить заказ')
                        for n in nodes() for key in ('text','content-desc'))
         tap('На портал'); home_visible()
         tap('Рестораны'); lookup('Точка А'); lookup('Точка Б')
         assert not any(n.get('text') in ('Офис','Точка закрыта') for n in nodes())
         tap('Главная'); lookup('Sales')
-        lookup('Моя команда',scroll_login=True); tap('Моя команда')
-        lookup('ALPHAMED',scroll_login=True)
+        tap('Моя команда',scroll_login=True); lookup('ALPHAMED',scroll_login=True)
         assert not any(n.get(key) in ('Демо владелец','Админ-панель','Медкнижка')
                        for n in nodes() for key in ('text','content-desc'))
-        tap('На главную'); lookup('Sales')
-        tap('Wokker Control',scroll_login=True); lookup('Обзор'); lookup('Результаты')
-        tap('Аудиты'); lookup('Тестовое качество'); lookup('80,0%'); lookup('15.12.2026')
-        tap('Тестовое качество'); lookup('Итоговый отчёт')
-        lookup('Баллы: 0 / 0')
+        tap('Главная'); home_visible()
+        tap('Wokker Control',scroll_login=True); lookup('Журнал смены')
+        lookup('Проведённые проверки'); lookup('Тестовое качество',scroll_login=True)
+        lookup('80,0%',scroll_login=True); lookup('15.12.2026',scroll_login=True)
+        tap('Открыть итог: Тестовое качество',scroll_login=True)
+        lookup('Итог проверки'); lookup('Баллы: 0 / 0')
         assert not any(n.get(key) in ('Скрытый гостевой аудит','Непубличный ответ','Скачать PDF','Начать проверку',
                                     'Рабочий пароль','На портал','Задачи')
                        for n in nodes() for key in ('text','content-desc'))
-        shell('input','keyevent','4'); lookup('Тестовое качество')
-        tap('Профиль'); lookup('На портал'); tap('Профиль Wokker',scroll_login=True)
-        lookup('Выйти из Wokker'); tap('Главная'); lookup('Разделы'); sign_out()
-        print('PASS: owner login with native Orders, Team and Control, plus scoped directory')
+        shell('input','keyevent','4'); lookup('Тестовое качество',scroll_login=True)
+        tap('Профиль'); lookup('Администратор'); lookup('Приложение',scroll_login=True)
+        lookup('Выйти из Wokker',scroll_login=True); tap('Главная'); home_visible(); sign_out()
+        print('PASS: administrator sees the v9-style home, native Orders, Team and scoped directory')
         print('PASS: native owner Control, redacted completed report from PostgreSQL, back and Profile')
         sign_in('dem04'); tap('Заказы'); lookup('Пока нет заказов'); tap('Создать заказ')
         lookup('Выбрать ресторан'); lookup('Ресторан Икс'); lookup('Ресторан Игрек')

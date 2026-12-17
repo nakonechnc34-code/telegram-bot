@@ -17,14 +17,14 @@ final class TeamScreen {
     private LinearLayout body;
     private TerritoryTeam territory;
     private final java.util.function.IntConsumer territorialTabs;
-    private final boolean showDirectory;
+    private final boolean showDirectory, territoryPresentation;
     private TerritoryTeam territory(){
         if(territorialTabs==null)return null;
-        territory=new TerritoryTeam(host,territorialTabs,showDirectory);return territory;
+        territory=new TerritoryTeam(host,territorialTabs,showDirectory,territoryPresentation);return territory;
     }
 
-    TeamScreen(Activity host,Runnable back,java.util.function.IntConsumer territorialTabs,boolean showDirectory){
-        this.host=host;this.back=back;this.territorialTabs=territorialTabs;this.showDirectory=showDirectory;
+    TeamScreen(Activity host,Runnable back,java.util.function.IntConsumer territorialTabs,boolean showDirectory,boolean territoryPresentation){
+        this.host=host;this.back=back;this.territorialTabs=territorialTabs;this.showDirectory=showDirectory;this.territoryPresentation=territoryPresentation;
     }
     private int dp(int value){return Math.round(value*host.getResources().getDisplayMetrics().density);}
     private TextView text(String value,int sp,int color,boolean bold){

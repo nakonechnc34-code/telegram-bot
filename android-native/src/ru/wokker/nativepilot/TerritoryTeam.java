@@ -20,7 +20,9 @@ final class TerritoryTeam {
     private String selected="", query="";
     private TextView selection;
 
-    TerritoryTeam(Activity host,IntConsumer tabs,boolean directory){
+    private final String allRestaurants;
+    TerritoryTeam(Activity host,IntConsumer tabs,boolean directory,boolean territoryPresentation){
+        allRestaurants=territoryPresentation?"Мои рестораны":"Доступные рестораны";
         this.host=host;style=new WorkspaceStyle(host);
         FrameLayout root=new FrameLayout(host);root.setBackgroundColor(PAPER);
         ScrollView scroll=new ScrollView(host);scroll.setFillViewport(true);scroll.setVerticalScrollBarEnabled(false);
@@ -54,7 +56,7 @@ final class TerritoryTeam {
         }
         if(bySite.isEmpty()){style.add(body,style.text("Список сотрудников пока пуст.",14,SUB,550),12);return;}
         LinearLayout filters=style.row();
-        selection=style.action("Мои рестораны  ⌄",INK,PAPER,R.drawable.ws_store,this::choose);selection.setGravity(Gravity.CENTER_VERTICAL);
+        selection=style.action(allRestaurants+"  ⌄",INK,PAPER,R.drawable.ws_store,this::choose);selection.setGravity(Gravity.CENTER_VERTICAL);
         selection.setPadding(0,0,style.dp(5),0);style.weighted(filters,selection);
         filters.addView(style.text("Только просмотр",12,SUB,500));
         style.add(body,filters,5);
@@ -67,7 +69,7 @@ final class TerritoryTeam {
         LinearLayout options=style.group();
         ArrayList<String> sites=new ArrayList<>(bySite.keySet());sites.add(0,"");
         for(String site:sites){
-            boolean checked=selected.equals(site);String caption=site.isEmpty()?"Мои рестораны":site;
+            boolean checked=selected.equals(site);String caption=site.isEmpty()?allRestaurants:site;
             TextView t=style.action((checked?"✓  ":"")+caption,checked?RED:INK,WHITE,()->{
                 selected=site;selection.setText(caption+"  ⌄");show();
                 if(host instanceof MainActivity)((MainActivity)host).dismissWorkspaceSheet();

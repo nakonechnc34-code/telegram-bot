@@ -49,9 +49,9 @@ final class OrdersScreen {
     private final HashMap<String,String> suffixes=new HashMap<>();
     private int visibleLimit=40;
 
-    OrdersScreen(MainActivity ui,Connector server,Runnable leave,boolean ownerView,boolean territoryPresentation) {
+    OrdersScreen(MainActivity ui,Connector server,Runnable leave,boolean ownerView,boolean classicPresentation,boolean territoryPresentation) {
         this.ui=ui;this.server=server;this.leave=leave;this.ownerView=ownerView;style=new WorkspaceStyle(ui);
-        territorial=ownerView&&territoryPresentation?new TerritorialOrders(ui,this::back,()->loadOwnerQueue(0)):null;
+        territorial=ownerView&&classicPresentation?new TerritorialOrders(ui,this::back,()->loadOwnerQueue(0),territoryPresentation):null;
     }
     void start(){
         display();

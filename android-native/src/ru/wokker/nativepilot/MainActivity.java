@@ -130,7 +130,7 @@ public final class MainActivity extends Activity {
             sheet.getWindow().getDecorView().setVisibility(View.INVISIBLE);}sheet.dismiss();}
     }
     boolean directoryPresentationActive(){
-        return homeTab==1&&!busy&&!suspended&&territoryPresentation()&&WokkerHome.has(homePermit,"directory")&&active();
+        return homeTab==1&&!busy&&!suspended&&classicWorkspacePresentation()&&WokkerHome.has(homePermit,"directory")&&active();
     }
     private Runnable pendingReply;
     private volatile boolean disposed;
@@ -908,8 +908,8 @@ public final class MainActivity extends Activity {
     }
     private void renderPortal(){
         WokkerHome design=new WokkerHome(this);
-        ScrollView scroll=new ScrollView(this);scroll.setBackgroundColor(territoryPresentation()?WorkspaceStyle.PAPER:WokkerHome.PAPER);scroll.setFillViewport(true);
-        LinearLayout body=col();int edge=dp(territoryPresentation()?15:16);body.setPadding(edge,dp(12),edge,dp(80));scroll.addView(body);
+        ScrollView scroll=new ScrollView(this);scroll.setBackgroundColor(classicWorkspacePresentation()?WorkspaceStyle.PAPER:WokkerHome.PAPER);scroll.setFillViewport(true);
+        LinearLayout body=col();int edge=dp(classicWorkspacePresentation()?15:16);body.setPadding(edge,dp(12),edge,dp(80));scroll.addView(body);
         body.setFocusableInTouchMode(true);body.requestFocus();
         if(busy){
             homeFrame=null;homeDock=null;homeContent=null;homeContentTab=-1;
@@ -919,18 +919,18 @@ public final class MainActivity extends Activity {
         if(!directory&&homeTab==1)homeTab=0;
         switch(homeTab){
             case 1:
-                if(territoryPresentation())new TerritoryDirectory(this).draw(body,homeRestaurants,
-                    homeDirectoryLoading||homeRestaurants==null&&!homeDirectoryFailed,homeDirectoryFailed,this::loadHomeDirectory);
+                if(classicWorkspacePresentation())new TerritoryDirectory(this).draw(body,homeRestaurants,
+                    homeDirectoryLoading||homeRestaurants==null&&!homeDirectoryFailed,homeDirectoryFailed,this::loadHomeDirectory,territoryPresentation());
                 else design.directory(body,homeRestaurants,homeDirectoryLoading||homeRestaurants==null&&!homeDirectoryFailed,
                     homeDirectoryFailed,this::loadHomeDirectory);
                 break;
             case 2:
                 Runnable exit=()->showSalesDialog(new AlertDialog.Builder(this).setTitle("Выйти из Wokker?")
                     .setNegativeButton("Отмена",null).setPositiveButton("Выйти",(d,w)->logout()).create());
-                if(territoryPresentation()){
+                if(classicWorkspacePresentation()){
                     String loggedToken=token;long loggedRevision=revision;
                     new TerritoryProfile(this).draw(body,name,WorkspaceStyle.value(homePermit,"position"),
-                        directory?()->selectHomeTab(1):null,teamPermit?this::openTeam:null,exit,loggedToken,
+                        directory?()->selectHomeTab(1):null,teamPermit?this::openTeam:null,exit,loggedToken,territoryPresentation(),
                         ()->homeTab==2&&!busy&&!suspended&&teamScreen==null&&ordersScreen==null&&revision==loggedRevision&&
                             java.util.Objects.equals(loggedToken,token)&&active());
                     appendReleasePush(body);
@@ -955,12 +955,16 @@ public final class MainActivity extends Activity {
                     sales=true;tab=0;loadReport();
                 };
                 Runnable updateAction=releaseNotice.visible(now)?this::openDirectUpdater:null;
-                if(territoryPresentation()){
+                if(classicWorkspacePresentation()){
                     new TerritoryHome(this).draw(body,homePermit,latestNews,preview==null?null:preview.value,
                         preview==null&&signature.equals(warmingHomeOverview),homeOverviewFailed,
                         preview!=null&&now-preview.at>=REFRESH_MAX_AGE_MS,grant?openSales:null,
-                        ordersPermit?this::openOrders:null,medbooksPermit?this::openMedbooks:null,
-                        teamPermit?this::openTeam:null,controlPermit?this::openControl:null,updateAction);
+                        ordersPermit&&WokkerHome.includes(homePermit,"tiles","orders")?this::openOrders:null,
+                        medbooksPermit?this::openMedbooks:null,
+                        teamPermit&&WokkerHome.includes(homePermit,"tiles","team")?this::openTeam:null,
+                        controlPermit&&WokkerHome.includes(homePermit,"tiles","control")?this::openControl:null,
+                        weekPermit&&WokkerHome.includes(homePermit,"tiles","schedule")?()->openWeek(false):null,
+                        ownerOrders,updateAction);
                 }else{
                     if(updateAction!=null)add(body,btn("Доступно обновление Wokker",false,updateAction),8);
                     design.main(body,homePermit,grant,latestNews,preview==null?null:preview.value,
@@ -1000,7 +1004,7 @@ public final class MainActivity extends Activity {
     private void padHome(){
         if(homeContent==null||homeDock==null||homeDock.getHeight()==0)return;
         LinearLayout body=(LinearLayout)homeContent.getChildAt(0);
-        boolean territorial=territoryPresentation();
+        boolean territorial=classicWorkspacePresentation();
         int overlap=territorial?homeDock.getHeight()+dp(8):0;
         FrameLayout.LayoutParams content=(FrameLayout.LayoutParams)homeContent.getLayoutParams();
         if(content.bottomMargin!=overlap){content.bottomMargin=overlap;homeContent.setLayoutParams(content);}
@@ -1212,7 +1216,7 @@ public final class MainActivity extends Activity {
     private void openControl(){
         if(!controlPermit||!active()||busy||sales||controlScreen!=null||ordersScreen!=null||medbooks!=null)return;
         controlScreen=new ControlScreen(this,this::callControl,tab->{homeTab=tab;workspace();},
-            name,homePermit==null?"":homePermit.optString("position",""),territoryPresentation());
+            name,homePermit==null?"":homePermit.optString("position",""),classicWorkspacePresentation());
         controlScreen.start();
     }
     private void callControl(NativeHttp.Route route,JSONObject args,ControlScreen.Result ok,
@@ -1234,12 +1238,17 @@ public final class MainActivity extends Activity {
     private boolean territoryPresentation(){
         return "territory_manager".equals(homeRole);
     }
+    // Choose presentation only. Module permits and API requests stay independent of this predicate.
+    private boolean classicWorkspacePresentation(){
+        return homePermit!=null && (territoryPresentation()||"owner".equals(homeRole)
+            ||"администратор".equals(WorkspaceStyle.value(homePermit,"position").trim().toLowerCase(Locale.ROOT)));
+    }
     private void openOrders(){
         if(!ordersPermit||!active()||busy||sales||ordersScreen!=null)return;
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         ordersScreen=new OrdersScreen(this,this::callOrders,()->{
             ordersScreen=null;homeTab=0;workspace();
-        },ownerOrders,territoryPresentation());
+        },ownerOrders,classicWorkspacePresentation(),territoryPresentation());
         ordersScreen.start();
     }
     private void callOrders(NativeHttp.Route route,JSONObject args,OrdersScreen.Result ok,
@@ -1305,7 +1314,7 @@ public final class MainActivity extends Activity {
         if(!teamPermit||!active()||busy||sales||ordersScreen!=null||medbooks!=null||teamScreen!=null)return;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         TeamScreen current=new TeamScreen(this,()->{homeTab=0;workspace();},
-            territoryPresentation()?tab->{homeTab=tab;workspace();}:null,WokkerHome.has(homePermit,"directory"));
+            classicWorkspacePresentation()?tab->{homeTab=tab;workspace();}:null,WokkerHome.has(homePermit,"directory"),territoryPresentation());
         teamScreen=current;String key=token;
         current.loading();
         run(()->read(NativeHttp.Route.TEAM,key,null), data->{

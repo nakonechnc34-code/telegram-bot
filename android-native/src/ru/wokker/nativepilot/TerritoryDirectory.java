@@ -18,7 +18,7 @@ final class TerritoryDirectory {
     private final MainActivity host;
     private final WorkspaceStyle style;
     TerritoryDirectory(MainActivity host){this.host=host;style=new WorkspaceStyle(host);}
-    void draw(LinearLayout body,JSONArray restaurants,boolean loading,boolean failed,Runnable retry){
+    void draw(LinearLayout body,JSONArray restaurants,boolean loading,boolean failed,Runnable retry,boolean territory){
         style.add(body,style.heading("Рестораны",26),3);
         if(loading){style.add(body,style.text("Загружаем рестораны…",14,SUB,550),9);return;}
         if(failed){
@@ -29,7 +29,8 @@ final class TerritoryDirectory {
         if(restaurants!=null)for(int i=0;i<restaurants.length();i++){
             JSONObject row=restaurants.optJSONObject(i);if(!value(row,"name").isEmpty())valid.add(row);
         }
-        String caption=valid.size()<200?"Моя территория · "+valid.size()+" "+plural(valid.size()):"Моя территория · показано "+valid.size();
+        String scope=territory?"Моя территория":"Доступные рестораны";
+        String caption=scope+" · "+(valid.size()<200?valid.size()+" "+plural(valid.size()):"показано "+valid.size());
         style.add(body,style.text(caption,13,SUB,520),7);
         if(valid.isEmpty()){style.add(body,style.text("Нет доступных ресторанов.",14,SUB,550),11);return;}
         LinearLayout items=style.card(0);style.pad(items,14,0);

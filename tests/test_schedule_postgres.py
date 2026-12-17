@@ -65,6 +65,7 @@ def database(monkeypatch):
             cur.execute("""
                 ALTER TABLE users ADD COLUMN full_name text NOT NULL DEFAULT 'Synthetic';
                 ALTER TABLE restaurants ADD COLUMN sort integer NOT NULL DEFAULT 0;
+                ALTER TABLE restaurants ADD COLUMN hours text;
                 ALTER TABLE positions ADD COLUMN sort integer NOT NULL DEFAULT 0;
                 CREATE TABLE sales_daily_plans(restaurant_key text,plan_date date,amount numeric);
                 CREATE TABLE sales_records(restaurant_key text,sale_date date,total_amount numeric,extra_data jsonb);

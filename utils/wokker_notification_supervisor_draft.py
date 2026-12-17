@@ -25,7 +25,7 @@ def _claim(cur,kinds):
         return None
     generation,after=lease
     cur.execute("""SELECT id FROM wokker_notification_outbox
-                   WHERE id>%s AND created_at>now()-interval '2 days' AND kind=ANY(%s)
+                   WHERE id>%s AND created_at>now()-interval '2 days' AND kind IN ('schedule.published','order.submitted','news.published') AND kind=ANY(%s)
                    ORDER BY id LIMIT 1""",(after,kinds))
     event=cur.fetchone()
     if event is None:
@@ -43,12 +43,12 @@ def _still_current(cur,generation):
     return cur.fetchone() is not None
 
 
-def _finish(cur,generation,event_id,after_account,completed):
+def _finish(cur,generation,event_id,after_account,completed,advance):
     _timeout(cur)
     cur.execute("""UPDATE wokker_notification_supervisor SET lease_until='-infinity',
                        after_event=CASE WHEN %s THEN %s ELSE after_event END
                    WHERE singleton AND generation=%s AND lease_until>clock_timestamp() RETURNING 1""",
-                (completed,event_id or 0,generation))
+                (advance,event_id or 0,generation))
     if not cur.fetchone() or not completed or event_id is None:
         return
     if after_account:
@@ -95,6 +95,9 @@ async def run_cycle(*,connection,prepared_sender,env=None,worker=None):
         next_account=batch.next_account
         completed=True
         return "processed"
+    except Exception:
+        # Do not log exceptions or starve later events; resume its saved cursor on wrap.
+        return "cycle_failed"
     finally:
         with connection() as db,db.cursor() as cur:
-            _finish(cur,generation,event_id,next_account,completed)
+            _finish(cur,generation,event_id,next_account,completed,completed or event_id is not None)

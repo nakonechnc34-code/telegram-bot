@@ -106,6 +106,30 @@ async def _load_scope_async(conn,event,account):
         response=await fetch(_bind(query,args),*args,timeout=2)
 
 
+async def approved_registration(conn,event,user_id):
+    """Recheck scope/consent from a short transaction; return no provider token."""
+    if not conn.is_in_transaction() or event.kind not in KINDS or not event_enabled(event.kind):
+        return None
+    records=await conn.fetch("""WITH current_devices AS MATERIALIZED (
+        SELECT u.user_id,u.login,u.position,u.restaurant_key,u.is_fired,u.is_super_admin,
+                                          d.session_key,d.token_digest
+        FROM users u JOIN web_sessions s ON s.user_id=u.user_id
+        JOIN wokker_native_push_devices d ON d.session_key=s.token
+        WHERE u.user_id=$1 AND d.work_consent AND d.expires_at>now()
+        ORDER BY d.token_digest LIMIT 2 FOR SHARE OF d,s,u
+        ) SELECT * FROM current_devices WHERE (SELECT count(*) FROM current_devices)=1""",user_id,timeout=2)
+    if len(records)!=1:
+        return None
+    account=dict(records[0])
+    session_key,digest=account.pop("session_key"),account.pop("token_digest")
+    if account.get("is_fired") or not (account.get("login") or "").strip():
+        return None
+    scope=await _load_scope_async(conn,event,account)
+    if not event_enabled(event.kind) or scope is None or not eligible(event,scope):
+        return None
+    return session_key,digest
+
+
 async def authorize_live_device(conn,lease):
     """Trusted callback in the same async transaction as the durable send boundary.
 
@@ -127,23 +151,10 @@ async def authorize_live_device(conn,lease):
         return None
     if event.kind not in KINDS or not event_enabled(event.kind):
         return None
-    records=await conn.fetch("""WITH current_devices AS MATERIALIZED (
-        SELECT u.user_id,u.login,u.position,u.restaurant_key,u.is_fired,u.is_super_admin,
-                                          d.session_key,d.token_digest
-        FROM users u JOIN web_sessions s ON s.user_id=u.user_id
-        JOIN wokker_native_push_devices d ON d.session_key=s.token
-        WHERE u.user_id=$1 AND d.work_consent AND d.expires_at>now()
-        ORDER BY d.token_digest LIMIT 2 FOR SHARE OF d,s,u
-        ) SELECT * FROM current_devices WHERE (SELECT count(*) FROM current_devices)=1""",lease.user_id,timeout=2)
-    if len(records)!=1:
+    target=await approved_registration(conn,event,lease.user_id)
+    if target is None:
         return None
-    account=dict(records[0])
-    session_key,digest=account.pop("session_key"),account.pop("token_digest")
-    if account.get("is_fired") or not (account.get("login") or "").strip():
-        return None
-    scope=await _load_scope_async(conn,event,account)
-    if not event_enabled(event.kind) or scope is None or not eligible(event,scope):
-        return None
+    session_key,digest=target
     token=await conn.fetchval("""SELECT provider_token FROM wokker_native_push_devices
         WHERE session_key=$1 AND token_digest=$2 AND work_consent AND expires_at>clock_timestamp()""",
                               session_key,digest,timeout=2)

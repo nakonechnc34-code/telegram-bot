@@ -114,6 +114,32 @@ def test_synthetic_runner_atomic_stage_live_consent_and_no_lock_at_sink(monkeypa
         assert runner.simulate_page(schema,timeout)["outcomes"]==("uncertain",)
         assert runner.simulate_page(schema,timeout)["outcomes"]==()
         assert len(sent)==2
+
+        from types import SimpleNamespace
+        import asyncio
+        from utils import wokker_notification_manual_batch as manual
+        manual_event=publish(4)
+        handoffs=[]
+        async def mock_sender(token):
+            assert token=="fixture_token_abcdefghijklmnopqrstuvwxyz"
+            with connect() as db,db.cursor() as c:
+                c.execute("SELECT state FROM wokker_notification_deliveries WHERE outbox_id=%s FOR UPDATE NOWAIT",(manual_event,))
+                assert c.fetchone()[0]=="sending"
+            handoffs.append("one")
+            return SimpleNamespace(outcome=durable.ProviderOutcome.ACCEPTED,retry_after_seconds=None)
+        async def run(env):
+            return await manual.run_once(manual_event,connection=connect,prepared_sender=mock_sender,env=env)
+        assert not asyncio.run(run({})).authorized
+        with connect() as db,db.cursor() as c:
+            c.execute("INSERT INTO web_sessions VALUES ('fixture-other-session',21)")
+        assert tokens.register("fixture-other-session",21,4102444800,"fixture_other_token_abcdefghijklmnopqrstuvwxyz",12,True)
+        enabled={"WOKKER_WORK_NOTIFICATION_MANUAL_BATCH":"1"}
+        assert not asyncio.run(run(enabled)).authorized
+        with connect() as db,db.cursor() as c:
+            c.execute("DELETE FROM web_sessions WHERE token='fixture-other-session'")
+        assert asyncio.run(run(enabled)).provider_outcomes==("accepted",)
+        assert not asyncio.run(run(enabled)).authorized
+        assert handoffs==["one"]
     finally:
         try:
             with control,control.cursor() as cur:

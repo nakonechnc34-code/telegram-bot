@@ -183,6 +183,8 @@ test('real desktop and mobile order workflow',async({browser,page})=>{
   await expect(amount).toHaveValue('4');
   expect(await amount.boundingBox()).toEqual(beforeSave);
   await save.click();
+  // Черновик уже показывает новую сумму. Дожидаемся ответа, прежде чем открывать детализацию.
+  await expect(page.locator('#notice')).toHaveText('Правки сохранены.');
   await expect(page.locator('.tu-qty-total').last()).toHaveText('6,5');
   await expect(amount).toBeVisible();
   await expect(amount).toHaveValue('4');

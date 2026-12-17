@@ -1212,7 +1212,7 @@ public final class MainActivity extends Activity {
     private void openControl(){
         if(!controlPermit||!active()||busy||sales||controlScreen!=null||ordersScreen!=null||medbooks!=null)return;
         controlScreen=new ControlScreen(this,this::callControl,tab->{homeTab=tab;workspace();},
-            name,homePermit==null?"":homePermit.optString("position",""));
+            name,homePermit==null?"":homePermit.optString("position",""),territoryPresentation());
         controlScreen.start();
     }
     private void callControl(NativeHttp.Route route,JSONObject args,ControlScreen.Result ok,

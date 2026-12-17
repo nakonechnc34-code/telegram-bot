@@ -46,6 +46,8 @@ final class ControlScreen {
     private final IntConsumer exit;
     private final String name, position;
     private final SalesControls controls;
+    private final int landingTab;
+    private int requestRevision;
     private int tab, offset, days=30;
     private boolean filters, chooseRestaurant, loading, more;
     private String selectedId, error, restaurant="";
@@ -55,14 +57,20 @@ final class ControlScreen {
     private ScrollView scroll;
     private PortalDock dock;
 
-    ControlScreen(Activity host,Request request,IntConsumer exit,String name,String position){
+    ControlScreen(Activity host,Request request,IntConsumer exit,String name,String position,boolean territoryPresentation){
         this.host=host;this.request=request;this.exit=exit;
         this.name=name;this.position=position;controls=new SalesControls(host);
+        landingTab=territoryPresentation?AUDITS:OVERVIEW;
+        tab=landingTab;
     }
     void start(){
         LinearLayout root=column();root.setBackgroundColor(PAPER);
         LinearLayout header=row();header.setBackgroundColor(WHITE);
         header.setPadding(dp(16),dp(10),dp(16),dp(10));
+        if(landingTab==AUDITS){
+            WorkspaceStyle style=new WorkspaceStyle(host);
+            header.addView(style.circle(R.drawable.ws_back,"Назад",this::back));
+        }
         ImageView mark=new ImageView(host);mark.setImageResource(R.drawable.wokker_login_mark);
         header.addView(mark,new LinearLayout.LayoutParams(dp(37),dp(37)));
         LinearLayout brand=column();brand.setPadding(dp(9),0,0,0);
@@ -72,7 +80,7 @@ final class ControlScreen {
         add(root,header,0);line(root,0);
         scroll=new ScrollView(host);
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
-        dock=new PortalDock(host,OVERVIEW,new String[]{"Обзор","Аудиты","Профиль"},
+        dock=new PortalDock(host,landingTab,new String[]{"Обзор","Аудиты","Профиль"},
             new int[]{R.drawable.control_overview,R.drawable.control_audits,R.drawable.home_profile},this::select);
         LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);
         p.setMargins(dp(12),dp(3),dp(12),dp(4));root.addView(dock,p);
@@ -80,14 +88,14 @@ final class ControlScreen {
     }
     void back(){
         if(selectedId!=null)list(offset);
-        else if(tab!=OVERVIEW)select(OVERVIEW);
+        else if(tab!=landingTab)select(landingTab);
         else exit.accept(0);
     }
     private void select(int next){
         if(next==tab&&selectedId==null)return;
         tab=next;dock.setActive(tab);
         if(next==PROFILE){
-            selectedId=null;report=null;checks.clear();error=null;render();
+            requestRevision++;selectedId=null;report=null;checks.clear();error=null;render();
         }else list(next==OVERVIEW?0:offset);
     }
     private void list(int next){
@@ -108,14 +116,15 @@ final class ControlScreen {
         });
     }
     private void fetch(NativeHttp.Route route,String key,Object value,Result result){
+        final int revision=++requestRevision;
         loading=true;error=null;render();
         JSONObject args=new JSONObject();
         try{args.put(key,value);}catch(org.json.JSONException impossible){throw new IllegalStateException(impossible);}
         request.fetch(route,args,data->{
-            if(tab==PROFILE)return;
+            if(revision!=requestRevision||tab==PROFILE)return;
             result.accept(data);loading=false;render();
         },status->{
-            if(tab==PROFILE)return;
+            if(revision!=requestRevision||tab==PROFILE)return;
             loading=false;error=status==404?"Отчёт не найден.":"Не удалось загрузить данные.";render();
         });
     }
@@ -152,7 +161,7 @@ final class ControlScreen {
         scroll.removeAllViews();
         body=column();body.setPadding(dp(16),dp(16),dp(16),dp(16));
         scroll.addView(body);scroll.scrollTo(0,0);
-        String title=tab==PROFILE?"Профиль":tab==OVERVIEW?"Обзор":selectedId==null?"Аудиты":"Итоговый отчёт";
+        String title=tab==PROFILE?"Профиль":tab==OVERVIEW?"Обзор":selectedId!=null?"Итоговый отчёт":landingTab==AUDITS?"Проведённые проверки":"Аудиты";
         add(body,text(title,26,INK,800),0);
         if(tab==PROFILE)renderProfile();
         else if(loading){

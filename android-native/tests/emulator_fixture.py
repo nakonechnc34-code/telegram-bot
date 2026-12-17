@@ -1597,7 +1597,11 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
                        for n in nodes() for key in ('text','content-desc'))
         tap('Главная'); home_visible()
         tap('Wokker Control',scroll_login=True); lookup('Профиль')
-        lookup('Обзор'); lookup('Результаты')
+        lookup('Проведённые проверки'); lookup('Тестовое качество',scroll_login=True)
+        assert lookup('Аудиты').get('selected')=='true'
+        tap('Назад'); home_visible()
+        tap('Wokker Control',scroll_login=True); lookup('Проведённые проверки')
+        tap('Обзор'); lookup('Результаты')
         tap('Аудиты'); lookup('Тестовое качество',scroll_login=True)
         lookup('Проверка другой территории',scroll_login=True); tap('Проверка другой территории')
         lookup('Итоговый отчёт'); lookup('Баллы: 0 / 0')

@@ -23,12 +23,17 @@ final class OrdersScreen {
 
     private static final int PAPER=0xfff7f6f8, WHITE=Color.WHITE, INK=0xff201e26, MUTED=0xff595468,
         RED=0xffa32640, BORDER=0xffe6e2eb;
+    private static final int SHIFT_FIELD=0xfff4f5f8, SHIFT_BORDER=0xffe4e7ef;
     private static final DateTimeFormatter RU_DATE=DateTimeFormatter.ofPattern("d MMMM",new Locale("ru"));
     private final MainActivity ui;
     private final Connector server;
     private final Runnable leave;
     private final boolean ownerView;
     private final TerritorialOrders territorial;
+    private final WorkspaceStyle style;
+    private TextView draftCount;
+    private AlertDialog submitReview;
+    private String viewedStatus="";
     private boolean assigned;
     private JSONArray restaurants=new JSONArray(), history=new JSONArray();
     private LocalDate today;
@@ -45,7 +50,7 @@ final class OrdersScreen {
     private int visibleLimit=40;
 
     OrdersScreen(MainActivity ui,Connector server,Runnable leave,boolean ownerView,boolean territoryPresentation) {
-        this.ui=ui;this.server=server;this.leave=leave;this.ownerView=ownerView;
+        this.ui=ui;this.server=server;this.leave=leave;this.ownerView=ownerView;style=new WorkspaceStyle(ui);
         territorial=ownerView&&territoryPresentation?new TerritorialOrders(ui,this::back,()->loadOwnerQueue(0)):null;
     }
     void start(){
@@ -75,7 +80,7 @@ final class OrdersScreen {
     }
     private void resetDraft(){
         form=null;amounts.clear();suffixes.clear();readOnly=false;needsCheck=false;restaurant="";date=null;
-        supply="";supplierId=0;filter="";visibleLimit=40;error="";
+        supply="";supplierId=0;filter="";visibleLimit=40;error="";viewedStatus="";draftCount=null;
     }
     private static String value(JSONObject obj,String key){
         return obj==null||obj.isNull(key)?"":obj.optString(key,"");
@@ -140,7 +145,7 @@ final class OrdersScreen {
         if(date==null||restaurant.isEmpty())return;
         LinearLayout content=box();
         content.setPadding(dp(18),dp(11),dp(18),dp(8));
-        add(content,text("Ресторан",12,MUTED,true),0);
+        add(content,text("Закреплённый ресторан",12,MUTED,true),0);
         if(restaurants.length()>1){
             Button restaurantButton=button(restaurantName(restaurant)+"  ·  Изменить",this::chooseRestaurantDialog,false);
             restaurantButton.setContentDescription("Изменить ресторан");
@@ -157,7 +162,7 @@ final class OrdersScreen {
         ScrollView scroll=SalesDialog.scrollBody(ui);scroll.addView(content);
         // Keep the location and date visible before opening the draft.
         AlertDialog view=new AlertDialog.Builder(ui).setTitle("Новый заказ").setView(scroll)
-            .setNegativeButton("Отмена",null).setPositiveButton("Создать",(d,w)->{
+            .setNegativeButton("Отмена",null).setPositiveButton("Открыть бланк",(d,w)->{
                 if(supplierId>0)loadForm(null);
             }).create();
         supplierButton.setOnClickListener(v->{view.dismiss();supplierChoices();});
@@ -209,6 +214,7 @@ final class OrdersScreen {
     }
     private void openHistory(JSONObject row){
         resetDraft();restaurant=value(row,"restaurant");supplierId=row.optLong("supplier",0);supply=value(row,"supplier_name");
+        viewedStatus=status(value(row,"status"));
         try{date=LocalDate.parse(value(row,"date"));}catch(Exception e){failure("Дата заказа недоступна.");return;}
         String batch=value(row,"batch");
         if(!batch.isEmpty())loadForm(batch);
@@ -254,7 +260,9 @@ final class OrdersScreen {
     }
     private TextView text(String copy,float size,int ink,boolean bold){
         TextView t=new TextView(ui);t.setText(copy);t.setTextSize(size);t.setTextColor(ink);
-        t.setTypeface(Typeface.DEFAULT,bold?Typeface.BOLD:Typeface.NORMAL);return t;
+        t.setTypeface(ownerView?(bold?Typeface.DEFAULT_BOLD:Typeface.DEFAULT):(bold?style.bold:style.regular));
+        if(!ownerView)t.setIncludeFontPadding(false);
+        return t;
     }
     private GradientDrawable rounded(int fill,int outline,int radius){
         GradientDrawable bg=new GradientDrawable();bg.setColor(fill);bg.setCornerRadius(dp(radius));
@@ -262,9 +270,10 @@ final class OrdersScreen {
     }
     private Button button(String label,Runnable onClick,boolean primary){
         Button b=new Button(ui);b.setAllCaps(false);b.setText(label);b.setTextSize(15);
-        b.setMinHeight(dp(48));b.setTextColor(primary?WHITE:RED);
+        b.setMinHeight(dp(48));b.setTextColor(primary?WHITE:ownerView?RED:WorkspaceStyle.INK);
+        if(!ownerView)b.setTypeface(style.bold);
         b.setBackground(new android.graphics.drawable.RippleDrawable(
-            ColorStateList.valueOf(0x16912644),rounded(primary?RED:WHITE,primary?0:BORDER,13),null));
+            ColorStateList.valueOf(0x16912644),rounded(primary?(ownerView?RED:WorkspaceStyle.RED):WHITE,primary?0:(ownerView?BORDER:SHIFT_BORDER),13),null));
         if(label.startsWith("+"))b.setContentDescription(label.substring(1).trim());
         b.setOnClickListener(v->onClick.run());b.setEnabled(!busy);b.setAlpha(busy?.55f:1f);return b;
     }
@@ -275,13 +284,22 @@ final class OrdersScreen {
                 if(offset!=null)loadOwnerQueue(offset);
             });return;
         }
-        LinearLayout root=box();root.setBackgroundColor(PAPER);
+        LinearLayout root=box();root.setBackgroundColor(ownerView?PAPER:SHIFT_FIELD);
         LinearLayout brand=horizontal();brand.setPadding(dp(16),dp(6),dp(16),dp(5));
-        brand.addView(text("W | ",21,RED,true));TextView head=text("Заказы",21,INK,true);
-        brand.addView(head,new LinearLayout.LayoutParams(0,-2,1));
-        TextView out=text(form==null?"На портал":"Мои заказы",13,RED,true);
-        out.setMinHeight(dp(44));out.setGravity(Gravity.CENTER);if(!busy)out.setOnClickListener(v->back());
-        brand.addView(out);add(root,brand,0);
+        if(ownerView){
+            brand.addView(text("W | ",21,RED,true));TextView head=text("Заказы",21,INK,true);
+            brand.addView(head,new LinearLayout.LayoutParams(0,-2,1));
+            TextView out=text(form==null?"На портал":"Мои заказы",13,RED,true);
+            out.setMinHeight(dp(44));out.setGravity(Gravity.CENTER);if(!busy)out.setOnClickListener(v->back());
+            brand.addView(out);
+        }else{
+            View backButton=style.circle(R.drawable.ws_back,form==null?"Назад на главную":"Мои заказы",()->back());
+            brand.addView(backButton);
+            TextView heading=style.heading("Заказы",20);
+            LinearLayout.LayoutParams headingSlot=new LinearLayout.LayoutParams(0,-2,1);
+            headingSlot.leftMargin=dp(10);brand.addView(heading,headingSlot);
+        }
+        add(root,brand,0);
         scroll=new ScrollView(ui);scroll.setFillViewport(true);surface=box();
         surface.setPadding(dp(16),dp(5),dp(16),dp(17));scroll.addView(surface);
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
@@ -291,8 +309,14 @@ final class OrdersScreen {
             if(!readOnly){
                 LinearLayout footer=box();footer.setPadding(dp(15),dp(5),dp(15),dp(10));
                 footer.setBackgroundColor(WHITE);
+                LinearLayout tally=horizontal();
+                tally.addView(text("Позиций в заказе",13,MUTED,true),new LinearLayout.LayoutParams(0,-2,1));
+                draftCount=text("0",21,INK,true);tally.addView(draftCount);refreshDraftCount();
+                add(footer,tally,0);
                 add(footer,button(needsCheck?"Проверить «Мои заказы»":"Передать заказ",
-                    needsCheck?()->{resetDraft();loadHistory(0);}:this::confirm,true),0);add(root,footer,0);
+                    needsCheck?()->{resetDraft();loadHistory(0);}:this::confirm,true),5);
+                add(footer,text("Заказ уйдёт на согласование территориальному управляющему.",11,MUTED,false),5);
+                add(root,footer,0);
             }
         }
         ui.setContentView(root);
@@ -338,8 +362,13 @@ final class OrdersScreen {
         }
     }
     private void historyLayout(){
-        add(surface,text("Мои заказы",26,INK,true),7);
-        if(!banner.isEmpty())add(surface,text(banner,14,0xff286347,true),8);
+        add(surface,text("УПРАВЛЯЮЩИЙ СМЕНЫ",10,MUTED,true),4);
+        add(surface,style.heading("Мои заказы",29),5);
+        if(!banner.isEmpty()){
+            TextView success=text(banner,13,WorkspaceStyle.GREEN,true);
+            success.setPadding(dp(11),dp(9),dp(11),dp(9));success.setBackground(rounded(WorkspaceStyle.MINT,0,10));
+            add(surface,success,8);
+        }
         if(initialized){
             String where=restaurants.length()==1?value(restaurants.optJSONObject(0),"name"):"Закреплённые рестораны: "+restaurants.length();
             add(surface,text(where,13,MUTED,false),5);add(surface,button("+  Создать заказ",this::create,true),14);
@@ -348,11 +377,11 @@ final class OrdersScreen {
         for(int i=0;i<history.length();i++){
             JSONObject row=history.optJSONObject(i);if(row==null)continue;
             LinearLayout panel=box();panel.setPadding(dp(12),dp(10),dp(12),dp(10));
-            panel.setBackground(rounded(WHITE,BORDER,14));panel.setMinimumHeight(dp(60));
+            panel.setBackground(rounded(WHITE,SHIFT_BORDER,16));panel.setMinimumHeight(dp(64));
             LinearLayout first=horizontal();
             first.addView(text(value(row,"supplier_name"),15,INK,true),new LinearLayout.LayoutParams(0,-2,1));
             String key=value(row,"status");
-            first.addView(text(status(key),12,"sent".equals(key)?0xff286347:RED,true));
+            first.addView(statusChip(key));
             add(panel,first,0);String name=value(row,"restaurant_name");
             add(panel,text(name+" · "+dateLabel(value(row,"date")),13,MUTED,false),5);
             if(!busy){panel.setFocusable(true);panel.setOnClickListener(v->openHistory(row));}
@@ -363,20 +392,46 @@ final class OrdersScreen {
         if(!busy&&next!=null&&next>0)add(surface,button("Показать ещё",()->loadHistory(next),false),9);
         if(!busy&&!error.isEmpty())add(surface,button("Обновить",()->{if(initialized)loadHistory(0);else start();},false),9);
     }
+    private TextView statusChip(String key){
+        boolean success="sent".equals(key)||"shared".equals(key), neutral="cancelled".equals(key)||"not_needed".equals(key)||"adjusted_empty".equals(key);
+        boolean approved="approved".equals(key);
+        return style.chip(status(key),success?WorkspaceStyle.GREEN:neutral?MUTED:approved?WorkspaceStyle.BLUE:WorkspaceStyle.AMBER,
+            success?WorkspaceStyle.MINT:neutral?SHIFT_FIELD:approved?WorkspaceStyle.SKY:WorkspaceStyle.CREAM);
+    }
     private void renderForm(){
-        add(surface,text(readOnly?"Заказ":"Новый заказ",26,INK,true),8);
-        LinearLayout ctx=box();ctx.setPadding(dp(12),dp(10),dp(12),dp(10));ctx.setBackground(rounded(WHITE,BORDER,14));
-        add(ctx,text(supply,16,INK,true),0);add(ctx,text(restaurantName(restaurant)+" · "+date.format(RU_DATE),13,MUTED,false),5);
-        if(!readOnly)add(ctx,button("Изменить выбор",()->{
-            if(amounts.isEmpty())create();else dialog("Изменить выбор?","Введённые количества не будут перенесены в другой бланк.",
-                "Продолжить",this::create);
-        },false),8);
+        add(surface,text("УПРАВЛЯЮЩИЙ СМЕНЫ",10,MUTED,true),3);
+        add(surface,style.heading(readOnly?"Заказ":"Новый заказ",29),5);
+        LinearLayout ctx=horizontal();ctx.setPadding(dp(11),dp(9),dp(11),dp(9));
+        ctx.setBackground(rounded(WHITE,SHIFT_BORDER,16));
+        LinearLayout copy=box();
+        add(copy,text(supply,16,INK,true),0);
+        add(copy,text(restaurantName(restaurant)+" · "+date.format(RU_DATE),12,MUTED,false),4);
+        ctx.addView(copy,new LinearLayout.LayoutParams(0,-2,1));
+        if(!readOnly){
+            Button change=button("Изменить выбор",()->{
+                if(amounts.isEmpty())create();else dialog("Изменить выбор?","Введённые количества не будут перенесены в другой бланк.",
+                    "Продолжить",this::create);
+            },false);
+            change.setTextSize(11);change.setPadding(dp(7),dp(3),dp(7),dp(3));change.setMinimumWidth(0);
+            change.setBackground(rounded(SHIFT_FIELD,SHIFT_BORDER,11));ctx.addView(change);
+        }
         add(surface,ctx,10);
+        if(readOnly&& !viewedStatus.isEmpty())add(surface,text(viewedStatus+" · Только просмотр",12,MUTED,true),8);
         if(busy)add(surface,text("Передаём заказ…",13,MUTED,false),8);
-        EditText search=new EditText(ui);search.setSingleLine(true);search.setTextSize(14);
+        LinearLayout catalog=box();catalog.setBackground(rounded(WHITE,SHIFT_BORDER,17));
+        add(surface,catalog,10);
+        LinearLayout title=box();title.setPadding(dp(11),dp(11),dp(11),dp(8));
+        add(title,style.heading("Позиции заказа",18),0);
+        if(!readOnly)add(title,text("Пусто или 0: позиция не попадёт в заказ.",12,MUTED,false),4);
+        EditText search=new EditText(ui);search.setSingleLine(true);search.setTextSize(16);search.setTypeface(style.regular);
         search.setHint("Название или код товара");search.setContentDescription("Поиск по названию или коду");
-        search.setPadding(dp(12),0,dp(12),0);search.setMinHeight(dp(46));search.setBackground(rounded(WHITE,BORDER,12));
-        search.setText(filter);add(surface,search,10);entries=box();add(surface,entries,7);
+        search.setPadding(dp(12),0,dp(12),0);search.setMinHeight(dp(46));search.setBackground(rounded(SHIFT_FIELD,SHIFT_BORDER,11));
+        search.setText(filter);add(title,search,8);add(catalog,title,0);
+        LinearLayout captions=horizontal();captions.setPadding(dp(10),dp(6),dp(10),dp(6));captions.setBackgroundColor(SHIFT_FIELD);
+        captions.addView(text("Товар",11,MUTED,true),new LinearLayout.LayoutParams(0,-2,1));
+        captions.addView(text("Ед.",11,MUTED,true),new LinearLayout.LayoutParams(dp(57),-2));
+        captions.addView(text("Кол-во",11,MUTED,true),new LinearLayout.LayoutParams(dp(56),-2));add(catalog,captions,0);
+        entries=box();add(catalog,entries,0);
         search.addTextChangedListener(watch(v->{filter=v;visibleLimit=40;renderItems();}));
         renderItems();surface.setFocusableInTouchMode(true);surface.requestFocus();
     }
@@ -395,13 +450,13 @@ final class OrdersScreen {
             JSONObject item=catalog.optJSONObject(i);String sku=value(item,"sku"),label=value(item,"name");
             String article=value(item,"article");if(article.isEmpty())article=sku;
             if(sku.isEmpty()||!((label+" "+article+" "+sku).toLowerCase(new Locale("ru"))).contains(q))continue;
-            if(++found<=visibleLimit)add(entries,product(item,label,article,sku),6);
+            if(++found<=visibleLimit){if(entries.getChildCount()>0)entries.addView(style.divider());add(entries,product(item,label,article,sku),0);}
         }
         if(found==0)add(entries,text("Ничего не найдено",13,MUTED,false),12);
         if(found>visibleLimit)add(entries,button("Показать ещё",()->{visibleLimit+=40;renderItems();},false),8);
     }
     private View product(JSONObject item,String label,String article,String sku){
-        LinearLayout row=horizontal();row.setPadding(dp(9),dp(6),dp(9),dp(6));row.setBackground(rounded(WHITE,BORDER,12));
+        LinearLayout row=horizontal();row.setPadding(dp(10),dp(5),dp(10),dp(5));
         LinearLayout info=box();add(info,text(label,14,INK,true),0);
         String sub=article;String price=value(item,"price");if(!price.isEmpty())sub+=" · "+price+" ₽";
         add(info,text(sub,11,MUTED,false),3);
@@ -424,22 +479,42 @@ final class OrdersScreen {
                     .setNegativeButton("Отмена",null).create();
                 ui.showSalesDialog(d);
             },false);select.setContentDescription("Единица заказа: "+label);
-            row.addView(select,new LinearLayout.LayoutParams(dp(65),-2));
+            select.setTextSize(12);select.setPadding(dp(3),0,dp(3),0);select.setMinimumWidth(0);
+            row.addView(select,new LinearLayout.LayoutParams(dp(52),-2));
+            View gap=new View(ui);row.addView(gap,new LinearLayout.LayoutParams(dp(5),1));
         }else{
             TextView u=text(selected.isEmpty()?unit:selected,12,MUTED,true);u.setGravity(Gravity.CENTER);
-            row.addView(u,new LinearLayout.LayoutParams(dp(53),-2));
+            row.addView(u,new LinearLayout.LayoutParams(dp(57),-2));
         }
-        EditText amount=new EditText(ui);amount.setSingleLine(true);amount.setTextSize(15);amount.setGravity(Gravity.CENTER);
+        EditText amount=new EditText(ui);amount.setSingleLine(true);amount.setTextSize(16);amount.setTypeface(style.regular);amount.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
         amount.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL);
         amount.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(10)});
         amount.setContentDescription("Количество: "+label);
-        amount.setHint("0");amount.setText(parts[0]);amount.setPadding(0,0,0,0);amount.setMinHeight(dp(44));
-        amount.setBackground(rounded(PAPER,BORDER,9));amount.setEnabled(!readOnly&&!blocked&&!busy);
-        amount.addTextChangedListener(watch(v->{String normalized=v.trim();if(normalized.isEmpty())amounts.remove(sku);else amounts.put(sku,normalized);}));
-        row.addView(amount,new LinearLayout.LayoutParams(dp(52),-2));return row;
+        amount.setHint("0");amount.setText(parts[0]);amount.setPadding(dp(6),0,dp(6),0);amount.setMinHeight(dp(44));
+        amountState(amount,parts[0],readOnly);
+        amount.setEnabled(!readOnly&&!blocked&&!busy);
+        amount.addTextChangedListener(watch(v->{
+            String normalized=v.trim();if(normalized.isEmpty())amounts.remove(sku);else amounts.put(sku,normalized);
+            amountState(amount,normalized,readOnly);refreshDraftCount();
+        }));
+        row.addView(amount,new LinearLayout.LayoutParams(dp(56),-2));return row;
+    }
+    private static boolean positive(String value){
+        String n=value.replace(',','.');
+        return n.matches("[0-9]{1,6}(\\.[0-9]{1,3})?")&&new java.math.BigDecimal(n).signum()>0;
+    }
+    private void amountState(EditText input,String value,boolean locked){
+        boolean filled=!locked&&positive(value);
+        input.setBackground(rounded(filled?0xfffff8f9:locked?SHIFT_FIELD:WHITE,filled?0xffe4a6b0:SHIFT_BORDER,9));
+        input.setTextColor(filled?0xffad1432:INK);input.setTypeface(filled?style.bold:style.regular);
+    }
+    private void refreshDraftCount(){
+        if(draftCount==null)return;
+        int n=0;for(String value:amounts.values())if(positive(value))n++;
+        draftCount.setText(String.valueOf(n));draftCount.setContentDescription("Позиций в заказе: "+n);
     }
     private void confirm(){
-        if(readOnly||busy||needsCheck||form==null)return;
+        if(readOnly||busy||needsCheck||form==null||submitReview!=null&&submitReview.isShowing())return;
         JSONObject quantity=new JSONObject();JSONArray catalog=form.optJSONArray("catalog");
         try{
             for(int i=0;i<catalog.length();i++){
@@ -458,15 +533,31 @@ final class OrdersScreen {
             }
         }catch(JSONException impossible){return;}
         if(quantity.length()==0){failure("Укажи количество хотя бы в одной позиции.");return;}
-        JSONObject body=fields("restaurant",restaurant,"supplier",supplierId,"date",date.toString(),
+        JSONObject requestBody=fields("restaurant",restaurant,"supplier",supplierId,"date",date.toString(),
             "version",value(form,"version"),"replacement_of",form.opt("replacement_of")==null?JSONObject.NULL:form.opt("replacement_of"),
             "quantities",quantity);
-        String note=restaurantName(restaurant)+" · "+supply+" · "+date.format(RU_DATE)+
-            "\nЗаказ поступит на согласование, не напрямую поставщику.";
-        dialog("Передать заказ?",note,"Передать заказ",()->request(NativeHttp.Route.ORDERS_SUBMIT,body,data->{
-            if(!data.optBoolean("submitted")){failure("Проверь статус заказа в списке.");return;}
-            resetDraft();banner="Заказ передан на согласование";loadHistory(0);
-        }));
+        LinearLayout preview=box();preview.setPadding(dp(18),0,dp(18),dp(4));
+        add(preview,text(restaurantName(restaurant)+" · "+supply+" · "+date.format(RU_DATE),13,MUTED,false),3);
+        for(int i=0;i<catalog.length();i++){
+            JSONObject item=catalog.optJSONObject(i);String sku=value(item,"sku");
+            if(!quantity.has(sku))continue;
+            String[] parts=value(quantity,sku).split(" ",2);
+            LinearLayout line=horizontal();line.setPadding(0,dp(8),0,dp(8));
+            line.addView(text(value(item,"name"),14,INK,false),new LinearLayout.LayoutParams(0,-2,1));
+            line.addView(text(parts[0]+" "+(parts.length>1?parts[1]:value(item,"unit")),14,INK,true));
+            add(preview,line,0);preview.addView(style.divider());
+        }
+        add(preview,text("После передачи изменить заказ нельзя. Поставщику он напрямую не отправляется.",12,MUTED,false),9);
+        ScrollView body=SalesDialog.scrollBody(ui);body.addView(preview);
+        submitReview=new AlertDialog.Builder(ui).setTitle("Передать заказ ТУ?").setView(body)
+            .setNegativeButton("Вернуться к бланку",null).setPositiveButton("Передать заказ",(v,w)->{
+                if(busy||readOnly||needsCheck||form==null)return;
+                request(NativeHttp.Route.ORDERS_SUBMIT,requestBody,data->{
+                    if(!data.optBoolean("submitted")){needsCheck=true;failure("Проверь статус заказа в списке.");return;}
+                    resetDraft();banner="Заказ передан на согласование";loadHistory(0);
+                });
+            }).create();
+        ui.showSalesDialog(submitReview);
     }
     private void dialog(String title,String message,String action,Runnable confirmed){
         AlertDialog d=new AlertDialog.Builder(ui).setTitle(title).setMessage(message).setNegativeButton("Отмена",null)

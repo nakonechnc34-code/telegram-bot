@@ -47,6 +47,7 @@ class Fixture(BaseHTTPRequestHandler):
     orders_enabled = False
     territorial_design = False
     orders_submitted = False
+    reject_first_order = True
     layout_role = False
     layout_gate = Event()
     layout_reads = 0
@@ -143,6 +144,10 @@ class Fixture(BaseHTTPRequestHandler):
                     assert payload=={'restaurant':'b','supplier':7,'date':day,'version':'fixture',
                                      'replacement_of':None,'quantities':{'RICE':'2'}}, payload
                     assert not server.orders_submitted, 'Duplicate client submission'
+                    if server.reject_first_order:
+                        server.reject_first_order=False
+                        self.send(400,{'error':'fixture_validation'})
+                        return
                     server.orders_submitted=True
                     result={'submitted':True}
                 else:
@@ -406,7 +411,7 @@ class Fixture(BaseHTTPRequestHandler):
         else:
             self.send(401, {'error': 'invalid_credentials'})
 
-def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_design=False, vitrine_only=False):
+def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_design=False, orders_only=False, vitrine_only=False):
     viewport = 360 if tu_design else (390 if normal_dock else 320)
     def shell(*args):
         return sp.check_output([adb, 'shell', *args], timeout=30)
@@ -543,6 +548,32 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         with open(os.path.join(folder, name + '.png'), 'wb') as image:
             image.write(data)
 
+
+    def shift_order_path():
+        with urlopen(f'http://127.0.0.1:{PORT}/__fixture_orders',timeout=3) as response:
+            assert json.load(response)['ready']
+        sign_in('fixture12');tap('Заказы');lookup('Мои заказы');tap('Создать заказ')
+        lookup('Выбрать ресторан');lookup('Точка А');tap('Точка Б')
+        lookup('Новый заказ');assert lookup('Открыть бланк').get('enabled')=='false'
+        tap('Изменить дату поставки');tap('Выбрать дату')
+        tap('Выбрать поставщика');tap('Демо поставщик');snapshot('android-390-shift-order-01-selector');tap('Открыть бланк')
+        lookup('Новый заказ');lookup('кг')
+        tap('Количество: Рис');shell('input','text','2');shell('input','keyevent','4')
+        assert not any(n.get('text')=='Заказ не нужен' for n in nodes())
+        lookup('Позиций в заказе: 1');snapshot('android-390-shift-order-02-form')
+        tap('Передать заказ');lookup('Передать заказ ТУ?');lookup('2 кг');snapshot('android-390-shift-order-03-review')
+        tap('Вернуться к бланку');lookup('Позиций в заказе: 1')
+        tap('Передать заказ');lookup('Передать заказ ТУ?');tap('Передать заказ')
+        lookup('Проверь заполнение заказа.');lookup('Позиций в заказе: 1')
+        tap('Передать заказ');lookup('Передать заказ ТУ?');lookup('2 кг');tap('Передать заказ')
+        lookup('Заказ передан на согласование');lookup('Демо поставщик');lookup('На согласовании');snapshot('android-390-shift-order-04-submitted')
+        tap('Назад на главную');home_visible();sign_out()
+        print('PASS: fixed native Orders route, choose second assigned site, unit before quantity, confirmed submit and history')
+
+    if orders_only:
+        assert not real
+        shift_order_path()
+        return
 
     if tu_design:
         assert not real
@@ -1307,19 +1338,7 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         tap('Ещё'); tap('Вернуться на портал'); sign_out()
         print('PASS: 15 synthetic restaurants, plan coverage and rating sort')
         home_layout(390)
-        with urlopen(f'http://127.0.0.1:{PORT}/__fixture_orders',timeout=3) as response:
-            assert json.load(response)['ready']
-        sign_in('fixture12');tap('Заказы');lookup('Мои заказы');tap('Создать заказ')
-        lookup('Выбрать ресторан');lookup('Точка А');tap('Точка Б')
-        lookup('Новый заказ');assert lookup('Создать').get('enabled')=='false'
-        tap('Изменить дату поставки');tap('Выбрать дату')
-        tap('Выбрать поставщика');tap('Демо поставщик');tap('Создать')
-        lookup('Новый заказ');lookup('кг')
-        tap('Количество: Рис');shell('input','text','2');shell('input','keyevent','4')
-        tap('Передать заказ');lookup('Передать заказ?');tap('Передать заказ')
-        lookup('Заказ передан на согласование');lookup('Демо поставщик');lookup('На согласовании')
-        tap('На портал');home_visible();sign_out()
-        print('PASS: fixed native Orders route, choose second assigned site, unit before quantity, confirmed submit and history')
+        shift_order_path()
 
         print('PASS: Back from graph/Sales/Wokker, Home, Activity destruction during delayed response and relaunch')
         print('PASS: 390 dp / 100% font dock geometry, tab states, accessibility and navigation')
@@ -1558,13 +1577,13 @@ def run_ui(adb, normal_dock=False, entry_only=False, direct_update=False, tu_des
         lookup('Выбрать ресторан'); lookup('Ресторан Икс'); lookup('Ресторан Игрек')
         assert not any(n.get('text') in ('Точка Б','Точка закрыта','Офис') for n in nodes())
         tap('Ресторан Игрек'); tap('Изменить дату поставки'); tap('Выбрать дату')
-        tap('Выбрать поставщика'); tap('Демо поставщик'); tap('Создать')
+        tap('Выбрать поставщика'); tap('Демо поставщик'); tap('Открыть бланк')
         lookup('кг',scroll_login=True); tap('Количество: Рис',scroll_login=True)
         shell('input','text','2'); shell('input','keyevent','4')
-        tap('Передать заказ'); lookup('Передать заказ?'); tap('Передать заказ')
+        tap('Передать заказ'); lookup('Передать заказ ТУ?'); tap('Передать заказ')
         lookup('Заказ передан на согласование'); lookup('Демо поставщик',scroll_login=True)
         lookup('На согласовании',scroll_login=True)
-        tap('На портал'); home_visible(); sign_out()
+        tap('Назад на главную'); home_visible(); sign_out()
         print('PASS: native manager, two assigned sites, real PostgreSQL catalog, date, kg, submit and history')
         # Enable only after the existing real-API UI scenarios have completed.
         import urllib.request
@@ -1656,4 +1675,6 @@ if __name__ == '__main__':
         ThreadingHTTPServer(('127.0.0.1', PORT), Fixture).serve_forever()
     else:
         mode=sys.argv[1]
-        run_ui(sys.argv[2], mode in ('dock','entry390','direct-update','tu-design'), mode in ('entry320','entry390'), mode == 'direct-update', mode == 'tu-design', mode == 'vitrine')
+        run_ui(sys.argv[2], normal_dock=mode in ('dock','entry390','direct-update','tu-design','orders-shift'),
+               entry_only=mode in ('entry320','entry390'), direct_update=mode=='direct-update',
+               tu_design=mode=='tu-design', orders_only=mode=='orders-shift', vitrine_only=mode=='vitrine')

@@ -72,6 +72,8 @@ public final class MainActivity extends Activity {
     private MedbooksScreen medbooks;
     private boolean medbooksPermit, teamPermit;
     private TeamScreen teamScreen;
+    private PersonalWeek weekScreen;
+    private boolean weekPermit;
     private JSONArray homeRestaurants;
     private String homeRole="";
     private boolean homeDirectoryLoading,homeDirectoryFailed;
@@ -193,6 +195,7 @@ public final class MainActivity extends Activity {
         dismissWorkspaceSheet();
         if(medbooks!=null)medbooks.suspend();
         if(teamScreen!=null)teamScreen.clear();
+        if(weekScreen!=null)weekScreen.clear();
         main.removeCallbacks(refreshTick);
         super.onPause();
     }
@@ -211,7 +214,7 @@ public final class MainActivity extends Activity {
         if(token!=null&&SystemClock.elapsedRealtime()>=expireAt)active();
         // Orders may have been submitted, but a stale callback is not authorization.
         else if(ReleasePush.pendingTap()&&token!=null&&!busy)workspace();
-        else if(fromBackground&&(ordersScreen!=null||medbooks!=null||teamScreen!=null||controlScreen!=null)&&token!=null)workspace();
+        else if(fromBackground&&(weekScreen!=null||ordersScreen!=null||medbooks!=null||teamScreen!=null||controlScreen!=null)&&token!=null)workspace();
         else if(pending!=null)pending.run();
         else if(fromBackground&&token!=null&&!busy)workspace();
         main.removeCallbacks(refreshTick);
@@ -392,6 +395,7 @@ public final class MainActivity extends Activity {
         name=label.trim().isEmpty()?"Сотрудник":label;
         homePermit=response.optJSONObject("home");homeRole=response.optString("role","");
         if(homeTab==1&&!WokkerHome.has(homePermit,"directory"))homeTab=0;
+        weekPermit=false;
         grant=false;ordersPermit=false;ownerOrders=false;medbooksPermit=false;teamPermit=false;controlPermit=false;
         for(int i=0;i<modules.length();i++){
             if("sales".equals(modules.optString(i)))grant=true;
@@ -400,6 +404,7 @@ public final class MainActivity extends Activity {
             if("control".equals(modules.optString(i)))controlPermit=true;
             if("medbooks".equals(modules.optString(i)))medbooksPermit=true;
             if("team".equals(modules.optString(i)))teamPermit=true;
+            if("personal_week".equals(modules.optString(i)))weekPermit=true;
         }
         openingSession=false;busy=false;status="";
         checkReleaseHint();
@@ -471,6 +476,8 @@ public final class MainActivity extends Activity {
         android.widget.Toast.makeText(this,"Рабочее уведомление больше недоступно.",android.widget.Toast.LENGTH_SHORT).show();
     }
     private void clearHomeData(){
+        if(weekScreen!=null){weekScreen.clear();getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);}
+        weekScreen=null;weekPermit=false;
         controlScreen=null;controlPermit=false;
         ordersScreen=null;ordersPermit=false;ownerOrders=false;
         if(medbooks!=null){medbooks.suspend();getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);}
@@ -833,7 +840,7 @@ public final class MainActivity extends Activity {
             setContentView(loginView);vitrine.bind(restoreMode?null:loginView,true);
             return;
         }
-        if((ordersScreen!=null&&ordersPermit)||(medbooks!=null&&medbooksPermit)
+        if((weekScreen!=null&&weekPermit)||(ordersScreen!=null&&ordersPermit)||(medbooks!=null&&medbooksPermit)
                 ||(teamScreen!=null&&teamPermit)||(controlScreen!=null&&controlPermit)){vitrine.bind(null,false);return;}
         if(!sales||!grant){
             salesFrame=null;salesDock=null;salesScrollView=null;
@@ -951,7 +958,8 @@ public final class MainActivity extends Activity {
                         preview==null&&signature.equals(warmingHomeOverview),homeOverviewFailed,
                         preview!=null&&now-preview.at>=REFRESH_MAX_AGE_MS,openSales,
                         ordersPermit?this::openOrders:null,medbooksPermit?this::openMedbooks:null,
-                        teamPermit?this::openTeam:null,controlPermit?this::openControl:null,ownerOrders);
+                        teamPermit?this::openTeam:null,controlPermit?this::openControl:null,
+                        weekPermit?()->openWeek(false):null,ownerOrders);
                 }
         }
         if(!status.isEmpty()){
@@ -1265,6 +1273,24 @@ public final class MainActivity extends Activity {
             onError.accept(Math.max(0,http));
         });
     }
+    private void openWeek(boolean next){
+        if(!weekPermit||!active()||busy||sales||ordersScreen!=null||medbooks!=null
+                ||teamScreen!=null||controlScreen!=null)return;
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        PersonalWeek current=new PersonalWeek(this,next,this::workspace,this::openWeek);
+        weekScreen=current;
+        String key=token;
+        NativeHttp.Route route=next?NativeHttp.Route.WEEK_NEXT:NativeHttp.Route.WEEK_CURRENT;
+        run(()->read(route,key,null), data->{
+            if(weekScreen==current&&weekPermit&&active())current.render(data);
+        }, error->{
+            if(weekScreen!=current)return;
+            int http=code(error);
+            if(http==401){clear("Сессия истекла. Войдите снова.");return;}
+            if(http==403||http==404){workspace();return;}
+            current.failed();
+        });
+    }
     private void openTeam(){
         if(!teamPermit||!active()||busy||sales||ordersScreen!=null||medbooks!=null||teamScreen!=null)return;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
@@ -1287,7 +1313,7 @@ public final class MainActivity extends Activity {
         if(controlScreen!=null){controlScreen.back();return;}
         if(ordersScreen!=null){ordersScreen.back();return;}
         if(medbooks!=null){medbooks.back();return;}
-        if(teamScreen!=null){homeTab=0;workspace();return;}
+        if(weekScreen!=null||teamScreen!=null){homeTab=0;workspace();return;}
         if(sales)home();else if(token!=null&&!busy&&homeTab!=0)selectHomeTab(0);else super.onBackPressed();
     }
 }

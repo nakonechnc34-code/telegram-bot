@@ -155,6 +155,39 @@ def test_synthetic_runner_atomic_stage_live_consent_and_no_lock_at_sink(monkeypa
         with connect() as db,db.cursor() as c:
             c.execute("SELECT state,attempts FROM wokker_notification_deliveries WHERE outbox_id=%s",(drift_event,))
             assert c.fetchone()==("suppressed",0)
+
+        from utils import wokker_notification_supervisor_draft as supervisor
+        with connect() as db,db.cursor() as c:
+            c.execute(Path("docs/sql/wokker-notification-supervisor-draft.sql").read_text())
+            c.execute("UPDATE users SET restaurant_key='fixture-point' WHERE user_id=21")
+            c.execute("UPDATE wokker_notification_supervisor SET after_event=%s",(drift_event,))
+            assert enqueue(c,Event(Kind.MEDBOOK_EXPIRED,"episode:"+"a"*64+":1"))
+        monkeypatch.setenv("WOKKER_NOTIFICATION_OUTBOX_MEDBOOKS","1")
+        supervisor_event=publish(6)
+        next_event=publish(7)
+        env={"WOKKER_WORK_NOTIFICATION_MANUAL_BATCH":"1","WOKKER_WORK_NOTIFICATION_SUPERVISOR":"1"}
+        supervisor_sends=[]
+        async def supervised_sink(token):
+            assert token=="fixture_token_abcdefghijklmnopqrstuvwxyz"
+            assert await supervisor.run_cycle(connection=connect,prepared_sender=supervised_sink,env=env)=="busy"
+            with connect() as db,db.cursor() as c:
+                c.execute("SELECT generation FROM wokker_notification_supervisor FOR UPDATE NOWAIT")
+                assert c.fetchone()[0]>0
+            supervisor_sends.append("once")
+            return SimpleNamespace(outcome=durable.ProviderOutcome.ACCEPTED,retry_after_seconds=None)
+        async def cycle(configuration):
+            return await supervisor.run_cycle(connection=connect,prepared_sender=supervised_sink,env=configuration)
+        assert asyncio.run(cycle({}))=="disabled"
+        assert asyncio.run(cycle(env))=="processed"  # Revision 6 is superseded, no sends.
+        with connect() as db,db.cursor() as c:
+            c.execute("SELECT after_event FROM wokker_notification_supervisor")
+            assert c.fetchone()[0]==supervisor_event
+        assert asyncio.run(cycle(env))=="processed"
+        assert supervisor_sends==["once"]
+        assert asyncio.run(cycle(env))=="sweep_complete"
+        with connect() as db,db.cursor() as c:
+            c.execute("SELECT state FROM wokker_notification_deliveries WHERE outbox_id=%s",(next_event,))
+            assert c.fetchone()==("accepted",)
     finally:
         try:
             with control,control.cursor() as cur:

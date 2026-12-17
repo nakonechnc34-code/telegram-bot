@@ -69,7 +69,7 @@ const navIcons={history:"M5 5h14v14H5z M8 9h8 M8 12h8 M8 15h5",
                 approve:"M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18 M12 7v5l3 2",
                 delivered:"M21 3 3 10l7 3 3 7 8-17 M10 13l11-10",
                 search:"M10 4a6 6 0 1 0 0 12 6 6 0 0 0 0-12m5 11 5 5",
-                close:"M6 6l12 12M18 6 6 18", tick:"M5 12l4 4L19 6",
+                close:"M6 6l12 12M18 6 6 18", back:"M19 12H5m7-7-7 7 7 7", tick:"M5 12l4 4L19 6",
                 manager:"M12 5v14 M5 12h14",open:"M9 6l6 6-6 6",stocks:"M4 8l8 -4 8 4v9l-8 4 -8 -4z M4 8l8 4 8 -4 M12 12v9"};
 const historyStatus={
   submitted:["На согласовании","Ожидает утверждения ТУ","waiting"],
@@ -190,7 +190,7 @@ async function switchMode(next,afterSave=false){
   $("restaurant-nav").hidden=!restaurantView && !model.restaurants.length;
   $("sidebar-place").hidden=!restaurantView;
   $("workspace").classList.toggle("restaurant-workspace",next!=="supplier");
-  $("role").textContent={history:"Заказы ресторана",manager:"Заказы ресторана",stocks:"Заказы ресторана",dates:"Закупки территории",tu_settings:"Закупки территории",
+  $("role").textContent={history:MOBILE_PORTAL?"Управляющий смены":"Заказы ресторана",manager:"Заказы ресторана",stocks:"Заказы ресторана",dates:"Закупки территории",tu_settings:"Закупки территории",
     queue:"Закупки территории",supplier:"Поставщик",setup:"Настройки заказов",templates:"Настройки заказов",products:"Администрирование заказов",routing:"Настройки заказов"}[next];
   $("heading").textContent=tabs[next][0];
   $("lead").textContent=next==="routing"&&model.configure?"Назначь поставщика для новых заказов выбранных ресторанов.":tabs[next][1];
@@ -311,7 +311,7 @@ function newOrder(){
   }
   form.append(field("Дата поставки",dateControl),field("Поставщик",supplier),note);
   body.append(form);
-  const create=button("Создать",()=>form.requestSubmit(),"primary");footer.append(create);
+  const create=button(mobile?"Открыть бланк":"Создать",()=>form.requestSubmit(),"primary");footer.append(create);
   let requestID=0, eligibleIds=new Set(), allowedPair=null;
   function resetSupplier(){
     requestID++;eligibleIds=new Set();allowedPair=null;
@@ -1126,6 +1126,7 @@ function managerPanel(formData,selected){
   const supplier=model.suppliers.find(r=>r.id===selected.supplier)?.name||"Поставщик";
   const date=deliveryFormat.format(new Date(selected.date+"T00:00:00Z"));
   $("heading").textContent=formData.submitted?"Заказ": "Новый заказ";
+  if(MOBILE_PORTAL)$("role").textContent="Управляющий смены";
   $("heading-action").replaceChildren(button("← Мои заказы",()=>switchMode("history")));
   const context=el("section",undefined,"card shift-context");
   if(MOBILE_PORTAL){
@@ -1137,10 +1138,11 @@ function managerPanel(formData,selected){
       const node=el("div");node.append(el("span",label,"muted"),el("strong",value));context.append(node);
     }
   }
-  if(!formData.locked)context.append(button(MOBILE_PORTAL?"Изменить":"Изменить выбор",newOrder,MOBILE_PORTAL?"bare":"outline"));
+  if(!formData.locked)context.append(button("Изменить выбор",newOrder,MOBILE_PORTAL?"bare":"outline"));
   panel.append(context);
   const c=el("section",undefined,"card shift-catalog"),head=el("div",undefined,"shift-catalog-head");
   head.append(el("h2","Позиции заказа"));
+  if(MOBILE_PORTAL&&!formData.locked)head.append(el("p","Пусто или 0: позиция не попадёт в заказ.","muted shift-count-hint"));
   if(formData.locked){
     const row=historySelection;
     if(formData.cancelled)head.append(statusChip("Отменён ТУ","neutral"));
@@ -1159,7 +1161,7 @@ function managerPanel(formData,selected){
   else{
     if(!formData.locked&&(MOBILE_PORTAL||catalog.length>1)){
       const {search,empty}=searchableCatalog(grid);
-      if(MOBILE_PORTAL){search.classList.add("mobile-shift-search");panel.append(search);c.append(empty);}
+      if(MOBILE_PORTAL){search.classList.add("mobile-shift-search");head.append(search);c.append(empty);}
       else c.append(search,empty);
     }
     const cols=el("div",undefined,"shift-col-head"), units=el("div",undefined,"shift-quantity");
@@ -1169,12 +1171,14 @@ function managerPanel(formData,selected){
   const layout=el("div",undefined,"shift-form-layout");layout.append(c);panel.append(layout);
   if(!formData.locked){
     const actions=el("aside",undefined,"card shift-order-actions"),count=el("strong", "0","shift-position-count");
+    if(MOBILE_PORTAL)count.setAttribute("aria-live","polite");
     const tally=el("div",undefined,"shift-tally");tally.append(el("span","Позиций в заказе"),count);
-    const prompt=el("p","После передачи заказ уйдёт на согласование ТУ. Изменить его будет нельзя.","muted");
+    const prompt=el("p",MOBILE_PORTAL?"Заказ уйдёт на согласование территориальному управляющему.":"После передачи заказ уйдёт на согласование ТУ. Изменить его будет нельзя.","muted");
     const hasQuantity=v=>Number(v.split(" ")[0].replace(",","."))>0;
     const update=e=>{
       if(!e.target.matches("input:not([type=search]),select"))return;
       const q=Object.values(grid.values());shiftDraft=q.some(Boolean);
+      if(MOBILE_PORTAL&&e.target.matches("input"))e.target.classList.toggle("shift-filled",e.target.validity.valid&&hasQuantity(e.target.value));
       count.textContent=String(q.filter(hasQuantity).length);
     };
     grid.holder.addEventListener("input",update);grid.holder.addEventListener("change",update);
@@ -1182,15 +1186,62 @@ function managerPanel(formData,selected){
       await api("submit",{...selected,version:formData.version,replacement_of:formData.replacement_of,quantities:q});
       shiftDraft=false;await switchMode("history",true);
     };
+
+    let checkBeforeRetry=false;
+    function mobileReview(q,noOrder){
+      const {dialog,body,footer,heading}=dialogOpen(noOrder?"Заказ не нужен?":"Передать заказ ТУ?",
+        restaurant+" · "+supplier+" · "+compactDate.format(new Date(selected.date+"T00:00:00Z")),"shift");
+      if(noOrder){
+        body.append(el("p",shiftDraft?"Введённые количества не сохранятся.":"Ресторану ничего не нужно на эту дату.","shift-review-note"));
+      }else{
+        const list=el("ul",undefined,"shift-review-lines");
+        for(const item of catalog){
+          const raw=q[item.sku];if(!raw||!hasQuantity(raw))continue;
+          const [number,suffix]=raw.split(" ",2),row=el("li");
+          row.append(el("span",item.name),el("strong",number+" "+(suffix||item.unit||"")));list.append(row);
+        }
+        body.append(list);
+      }
+      body.append(el("p",noOrder?"Территориальный управляющий увидит отметку.":
+        "После передачи изменить заказ нельзя. Поставщику он напрямую не отправляется.","muted shift-review-note"));
+      const feedback=el("p",undefined,"error");feedback.setAttribute("role","alert");body.append(feedback);
+      const back=button(noOrder?"Назад":"Вернуться к бланку",()=>{if(!pending)dialog.close()});
+      const go=button(noOrder?"Передать отметку":"Передать заказ",async()=>{
+        if(pending||checkBeforeRetry||!dialog.open)return;
+        pending=true;go.disabled=true;feedback.textContent="";
+        try{
+          const reply=await api("submit",{...selected,version:formData.version,replacement_of:formData.replacement_of,quantities:q});
+          if(!reply?.submitted)throw Error("Не удалось подтвердить передачу заказа.");
+          dialog.close();shiftDraft=false;await switchMode("history",true);
+          msg(noOrder?"Отметка передана.":"Заказ передан на согласование.");
+        }catch(e){
+          if(!e.status||e.status===409||e.status>=500){
+            checkBeforeRetry=true;submit.textContent="Проверить «Мои заказы»";skip.disabled=true;
+            feedback.textContent="Не удалось подтвердить передачу. Проверь «Мои заказы» перед повторной попыткой.";
+            go.textContent="Проверить «Мои заказы»";
+            go.onclick=checkHistory;
+          }else feedback.textContent=e.message;
+        }finally{pending=false;go.disabled=false;}
+      },"primary");
+      footer.replaceChildren(back,go);heading.tabIndex=-1;heading.focus({preventScroll:true});
+    }
+    function checkHistory(){
+      if(pending)return;
+      if($("orders-dialog").open)$("orders-dialog").close();
+      shiftDraft=false;void switchMode("history",true);
+    }
     const submit=button("Передать заказ",()=>{
+      if(checkBeforeRetry){checkHistory();return;}
       if(pending||!grid.valid())return;
       const q=grid.values();
       if(!Object.values(q).some(hasQuantity)){err(Error("Введи количество или выбери «Заказ не нужен»."));return;}
+      if(MOBILE_PORTAL){mobileReview(q,false);return;}
       if(confirm("Передать заказ территориальному управляющему? После передачи изменить его нельзя."))
         mutate(submit,()=>send(q),"Заказ передан на согласование.",false);
     },"primary");
     const skip=button("Заказ не нужен",()=>{
       if(pending)return;
+      if(MOBILE_PORTAL){mobileReview({},true);return;}
       if(confirm(shiftDraft?"Убрать введённые количества и передать, что заказ не нужен?":"Передать, что ресторану ничего не нужно на эту дату?"))
         mutate(skip,()=>send({}),"Отметка передана.",false);
     });
@@ -1750,6 +1801,15 @@ function companyEditor(company){
 if(PILOT){
   $("portal-home").href=PORTAL_HOME;
   $("portal-home").hidden=false;
+  if(MOBILE_PORTAL){
+    const shiftBack=button("",()=>{
+      if(mode==="manager"){void switchMode("history");return;}
+      if(pending||!allowDraftLeave())return;
+      location.assign(PORTAL_HOME);
+    },"bare mobile-shift-back");
+    shiftBack.setAttribute("aria-label","Назад");shiftBack.append(icon("back"));
+    $("portal-home").before(shiftBack);
+  }
   $("login").hidden=true;
   enter().catch(e=>{$("portal-error").hidden=false;$("portal-error").textContent=e.message;});
 }else if(token)enter().catch(e=>{reset();$("login-error").textContent=e.message});

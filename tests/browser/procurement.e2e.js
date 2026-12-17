@@ -39,10 +39,10 @@ async function chooseOrder(page,supplier,{restaurant,date,capture=false}={}){
   if(date)await picker.getByLabel('Дата поставки').fill(date);
   const supplierField=picker.getByRole('combobox',{name:'Поставщик',exact:true});
   await expect(supplierField).toBeEnabled();
-  await expect(picker.getByRole('button',{name:'Создать',exact:true})).toBeDisabled();
+  await expect(picker.getByRole('button',{name:usesTouchPortal?'Открыть бланк':'Создать',exact:true})).toBeDisabled();
   await supplierField.selectOption({label:supplier});
   if(preview&&capture)await page.screenshot({path:join(preview,'wokker-orders-shift-chooser.png'),fullPage:true});
-  await picker.getByRole('button',{name:'Создать',exact:true}).click();
+  await picker.getByRole('button',{name:usesTouchPortal?'Открыть бланк':'Создать',exact:true}).click();
   await expect(picker).not.toBeVisible();
   await expect(page.getByRole('heading',{name:'Позиции заказа'})).toBeVisible();
 }
@@ -283,11 +283,12 @@ test('real desktop and mobile order workflow',async({browser,page})=>{
   await expect(historical).toBeVisible();
   await historical.getByRole('button',{name:/Открыть заказ: Пилот продукты/}).click();
   await expect(again.getByLabel('Рис жасмин, кг')).toHaveValue('4');
-  await again.getByRole('button',{name:'← Мои заказы',exact:true}).click();
+  await again.getByRole('button',{name:'Назад',exact:true}).click();
   await chooseOrder(again,'Пилот продукты',{restaurant:'Тест Арбат'});
   await expect(again.getByLabel('Рис жасмин, кг')).toHaveValue('');
   await again.getByLabel('Рис жасмин, кг').fill('7');
   await again.getByRole('button',{name:'Передать заказ',exact:true}).click();
+  await again.getByRole('dialog',{name:'Передать заказ ТУ?'}).getByRole('button',{name:'Передать заказ',exact:true}).click();
   await expect(again.getByText('На согласовании',{exact:true})).toBeVisible();
   await expect(historical).toBeVisible();
   await page.getByRole('button',{name:'← К заказам',exact:true}).click();
@@ -578,7 +579,8 @@ test('shared template keeps the second supplier hidden until a restaurant is ass
   await expect(routing.locator('option:checked')).toHaveText('Не назначен');
 });
 
-test('mobile shift manager orders for a selected restaurant without losing unsubmitted quantities',async({browser,page})=>{
+test('mobile shift manager orders for a selected restaurant without losing unsubmitted quantities',async({browser})=>{
+  const page=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
   const owner=await browser.newPage();
   await login(owner,'ord01');
   await chooseSuppliers(owner);
@@ -633,10 +635,19 @@ test('mobile shift manager orders for a selected restaurant without losing unsub
       expect(action.y+action.height).toBeLessThan(844);
     }
   }
-  await page.getByRole('button',{name:'← Мои заказы',exact:true}).click();
+  await page.getByRole('button',{name:'Назад',exact:true}).click();
   await expect(page.getByLabel('Рис жасмин, кг')).toHaveValue('4,5');
   expect(dialogs[0]).toContain('не сохранены');
   await page.getByRole('button',{name:'Передать заказ',exact:true}).click();
+  const review=page.getByRole('dialog',{name:'Передать заказ ТУ?'});
+  await expect(review).toContainText('Салатник 750 мл');
+  await expect(review).toContainText('4,5 кг');
+  await expect(review).toContainText('Поставщику он напрямую не отправляется.');
+  await review.getByRole('button',{name:'Вернуться к бланку'}).click();
+  await expect(page.getByLabel('Рис жасмин, кг')).toHaveValue('4,5');
+  await page.getByRole('button',{name:'Передать заказ',exact:true}).click();
+  await review.getByRole('button',{name:'Передать заказ',exact:true}).click();
+
   const row=page.getByRole('listitem').filter({hasText:supplier}).filter({hasText:'Тест Арбат'}).filter({hasText:'На согласовании'});
   await expect(row).toContainText(supplier);
   if(preview){
@@ -648,6 +659,7 @@ test('mobile shift manager orders for a selected restaurant without losing unsub
   await expect(quantity).toHaveAttribute('readonly','');
   await expect(quantity).toHaveValue('4.5');
   await expect(page.getByRole('button',{name:'Передать заказ',exact:true})).toHaveCount(0);
+  await page.close();
 });
 
 test('product blocking updates the affected row without refetching or moving the catalogue',async({page})=>{

@@ -192,7 +192,6 @@ def test_synthetic_runner_atomic_stage_live_consent_and_no_lock_at_sink(monkeypa
         import asyncpg
         from utils import wokker_notification_async_runtime as async_runtime
         from utils import wokker_notification_authorization as async_policy
-        from utils.wokker_notification_contract import claim_recipient
         monkeypatch.setenv("WOKKER_NOTIFICATION_OUTBOX_ORDERS","1")
         monkeypatch.setenv("WOKKER_NOTIFICATION_OUTBOX_NEWS","1")
         async_schedule=publish(8)
@@ -212,9 +211,6 @@ def test_synthetic_runner_atomic_stage_live_consent_and_no_lock_at_sink(monkeypa
                               f"order:30:{restaurant_ref('fixture-point')}","fixture-point"))
             async_news=enqueue(c,Event(Kind.NEWS_PUBLISHED,"news:31","fixture-point"))
             revoked_news=enqueue(c,Event(Kind.NEWS_PUBLISHED,"news:32","fixture-point"))
-            for event_id,uid in ((async_schedule,21),(async_order,22),(async_news,21),(revoked_news,21)):
-                assert claim_recipient(c,event_id,uid)
-                assert durable.stage(c,event_id,uid)
         assert tokens.register("fixture-tu",22,4102444800,"fixture_tu_token_abcdefghijklmnopqrstuvwxyz",12,True)
 
         async def try_async_sources():
@@ -233,6 +229,23 @@ def test_synthetic_runner_atomic_stage_live_consent_and_no_lock_at_sink(monkeypa
                 calls.append(event_id)
                 return SimpleNamespace(outcome=durable.ProviderOutcome.ACCEPTED,retry_after_seconds=None)
             try:
+                assert not (await async_runtime.stage_async_page(pool)).staged
+                first=await async_runtime.stage_async_page(pool,after_event=async_schedule-1,limit=1,enabled=True)
+                assert (first.event_id,first.next_account,first.staged)==(async_schedule,21,1)
+                resumed=await async_runtime.stage_async_page(pool,resume_event=async_schedule,after_account=21,
+                                                              limit=1,enabled=True)
+                assert resumed.next_account is None and resumed.staged==0
+                concurrent=await asyncio.gather(*[async_runtime.stage_async_page(pool,resume_event=async_order,
+                                                                             enabled=True) for _ in range(2)])
+                assert sorted(page.staged for page in concurrent)==[0,1]
+                # One page cannot starve later event IDs; submitted News stage separately.
+                for later in (async_news,revoked_news):
+                    # Remove TU opt-in solely in this fixture before broader News staging.
+                    async with pool.acquire() as conn:
+                        await conn.execute("UPDATE wokker_native_push_devices SET work_consent=false WHERE session_key='fixture-tu'")
+                    assert (await async_runtime.stage_async_page(pool,resume_event=later,enabled=True)).staged==1
+                    async with pool.acquire() as conn:
+                        await conn.execute("UPDATE wokker_native_push_devices SET work_consent=true WHERE session_key='fixture-tu'")
                 for event_id in (async_schedule,async_order,async_news):
                     result=await async_runtime.run_async_leases(pool,event_id,authorize=async_policy.authorize_live_device,
                                                                  sender=accept,enabled=True)

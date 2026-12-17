@@ -79,5 +79,44 @@ def test_consent_exact_device_and_four_current_sources(monkeypatch):
             assert not check(news,1)
             monkeypatch.setenv("WOKKER_NOTIFICATION_OUTBOX_SCHEDULE","0")
             assert not check(schedule,1)
+
+            # Transactional projection uses the same canonical ACL, without the
+            # pilot allowlist, and does not transfer a token to the caller.
+            from utils import wokker_notification_authorization as independent
+            monkeypatch.setenv("WOKKER_NOTIFICATION_OUTBOX_SCHEDULE","1")
+            monkeypatch.setattr(work,"home_access",lambda account: {
+                "news":independent.native_staff_access(account),
+                "directory":independent.native_staff_access(account)})
+            c.execute("UPDATE news SET status='published'")
+            c.execute("UPDATE wokker_native_push_devices SET expires_at=now()+interval '1 hour' WHERE session_key='s4'")
+            for event,uid in ((schedule,1),(schedule,3),(order,4),(order,5),(news,1),(news,2),(news,3)):
+                assert independent.admit(c,event,uid,f"s{uid}")==check(event,uid)
+            assert not independent.admit(c,med,6,"s6")
+            c.execute("UPDATE wokker_native_push_devices SET work_consent=false WHERE session_key='s1'")
+            assert not independent.admit(c,news,1,"s1")
+
+            # Real minimal DB role: read permissions alone intentionally do
+            # not grant row-lock admission on users/sessions/device tables.
+            from psycopg2 import sql
+            from psycopg2.errors import InsufficientPrivilege
+            c.execute("SELECT nspname FROM pg_namespace WHERE oid=pg_my_temp_schema()")
+            namespace=c.fetchone()["nspname"]
+            role=sql.Identifier("wokker_ci_notify_readonly")
+            c.execute(sql.SQL("CREATE ROLE {} NOLOGIN").format(role))
+            c.execute(sql.SQL("GRANT USAGE ON SCHEMA {} TO {}").format(sql.Identifier(namespace),role))
+            for table,cols in (("users","user_id,login,position,restaurant_key,is_fired,is_super_admin"),
+                               ("web_sessions","token,user_id"),
+                               ("wokker_native_push_devices","session_key,work_consent,expires_at")):
+                c.execute(sql.SQL("GRANT SELECT ({}) ON {}.{} TO {}").format(
+                    sql.SQL(cols),sql.Identifier(namespace),sql.Identifier(table),role))
+            c.execute("SAVEPOINT verify_minimal_access")
+            c.execute(sql.SQL("SET LOCAL ROLE {}").format(role))
+            c.execute(sql.SQL("SELECT user_id FROM {}.users WHERE user_id=1").format(sql.Identifier(namespace)))
+            assert c.fetchone()["user_id"]==1
+            with pytest.raises(InsufficientPrivilege):
+                independent.admit(c,news,1,"s1")
+            c.execute("ROLLBACK TO SAVEPOINT verify_minimal_access")
+            c.execute(sql.SQL("DROP OWNED BY {}").format(role))
+            c.execute(sql.SQL("DROP ROLE {}").format(role))
     finally:
         db.close()

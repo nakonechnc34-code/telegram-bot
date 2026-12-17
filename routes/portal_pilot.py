@@ -30,6 +30,7 @@ from routes.portal_session import (
     register_portal_session_routes,
 )
 from utils.portal_policy import ENTRY_ACTION, Role, Scope, action_scope
+from utils.portal_staff_orders_policy import staff_module_allowed
 
 
 _MOBILE_ASSETS = {
@@ -69,6 +70,8 @@ _HEADERS = {
 
 
 def module_allowed(user, key):
+    if key == "staff":
+        return staff_module_allowed(user)
     role = role_for(user.get("position"), user.get("is_super_admin") is True)
     if key not in ENTRY_ACTION or action_scope(role, ENTRY_ACTION[key]) == Scope.NONE:
         return False

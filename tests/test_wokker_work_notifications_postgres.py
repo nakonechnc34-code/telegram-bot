@@ -63,6 +63,32 @@ def test_real_postgresql_claim_dedupe_and_revoked_recipient(monkeypatch):
     assert work.read_current("session-a",21,notice)["shifts"]==[[540,1020]]
     assert work.read_current("session-a",21,notice+1) is None
     assert work.read_current("session-b",22,notice) is None
+    # Several pages of unclaimable candidates precede the next eligible one.
+    with conn() as db, db.cursor() as cur:
+        for revision in range(10, 17):
+            event = Event(Kind.SCHEDULE_PUBLISHED,
+                          f"pub:{restaurant_ref('point-b')}:{day.isoformat()}:{revision}", "point-b")
+            assert enqueue(cur, event)
+        cur.execute("INSERT INTO schedule_day_publications VALUES ('point-a',%s,3,%s::jsonb)",
+                    (day, '[{"employee_id":21,"start":540,"end":1020}]'))
+        event = Event(Kind.SCHEDULE_PUBLISHED, f"pub:{restaurant_ref('point-a')}:{day.isoformat()}:3", "point-a")
+        later_notice = enqueue(cur, event)
+    cursor = None
+    for page in range(10):
+        claims, continuation = work.claim_delivery_page(cursor, limit=1, scan_limit=2)
+        if claims:
+            break
+        assert continuation is not None and continuation != cursor
+        cursor = continuation
+    assert page > 0
+    assert claims == [("session-a", 21, later_notice, "fixture_device_token:user21")]
+
+    # Replacing a device registration in the same session keeps the account
+    # authorized but must not send to the token originally selected.
+    assert release.register("session-a",21,future,"fixture_device_token:replacement21",7,True)
+    assert work.read_latest("session-a", 21, later_notice) == "personal_schedule"
+    assert work.dispatch_fixture(send, batch=lambda: claims) == 0
+    assert len(sent) == 1
     with conn() as db,db.cursor() as cur:
         cur.execute("UPDATE users SET restaurant_key='point-b' WHERE user_id=21")
     assert work.read_current("session-a",21,notice) is None

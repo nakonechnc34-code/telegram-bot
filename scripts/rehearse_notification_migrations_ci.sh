@@ -26,7 +26,7 @@ SQL
 apply() {
   local db="$1" file name sum
   for file in docs/sql/wokker-native-push-pilot.sql docs/sql/wokker-notification-outbox-draft.sql \
-              docs/sql/wokker-notification-delivery-draft.sql; do
+              docs/sql/wokker-notification-delivery-draft.sql docs/sql/wokker-notification-supervisor-draft.sql; do
     name="${file##*/}"
     sum=$(sha256sum "$file" | cut -d' ' -f1)
     [[ "$name" =~ ^[a-z.-]+$ && "$sum" =~ ^[a-f0-9]{64}$ ]]
@@ -55,8 +55,8 @@ SQL
 }
 apply "$source_db" > "$stage/first"
 apply "$source_db" > "$stage/second"
-[[ $(grep -c '^applied$' "$stage/first") == 3 && $(grep -c '^verified-skip$' "$stage/second") == 3 ]]
-echo 'Migration rehearsal: 3 applied, 3 exact-digest idempotent skips.'
+[[ $(grep -c '^applied$' "$stage/first") == 4 && $(grep -c '^verified-skip$' "$stage/second") == 4 ]]
+echo 'Migration rehearsal: 4 applied, 4 exact-digest idempotent skips.'
 
 sql "$source_db" >/dev/null <<'SQL'
 INSERT INTO users SELECT g,'synthetic-'||g,CASE WHEN g%100=0 THEN 'small' ELSE 'large' END,false
@@ -86,9 +86,9 @@ SQL
 probe "$source_db" > "$stage/source"
 probe "$restored_db" > "$stage/restored"
 cmp "$stage/source" "$stage/restored"
-grep -Fxq '50000|50000|50000|1|1|3|uncertain:1' "$stage/restored"
+grep -Fxq '50000|50000|50000|1|1|4|uncertain:1' "$stage/restored"
 apply "$restored_db" > "$stage/restored-apply"
-[[ $(grep -c '^verified-skip$' "$stage/restored-apply") == 3 ]]
+[[ $(grep -c '^verified-skip$' "$stage/restored-apply") == 4 ]]
 echo 'Backup/restore preserved 50,000 synthetic accounts, consent, schema checks and terminal uncertainty.'
 sql "$restored_db" -Atq <<'SQL' > "$stage/plans"
 ANALYZE;
